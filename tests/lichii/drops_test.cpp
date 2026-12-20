@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -71,12 +72,17 @@ struct Game {
     std::uint64_t now = 1'000'000;
     std::vector<Seen> seen;
     std::optional<Vec3> player = Vec3{100.0f, 0.0f, 0.0f};
-    std::vector<Vec3> owned;
     std::map<std::uint64_t, std::uint64_t> made;
+    // design-drop-owner-roll-0142: what the create wrap says of each new own drop actor. By default our game is the
+    // roller of every drop it rolls (the old tests' "our roll"); `unshared` ones have no shared maker (rule 1) and
+    // `not_roller` ones are supply rolls for a thing another game rolls, by source.
+    std::set<std::uint64_t> rolled, unshared;
+    bool no_maker = false;  // fix-regress-lichii-0144: no roll gets a source (the maker never found, or the switch off)
+    std::map<std::uint64_t, proto::ObjectId> not_roller;
+    std::map<std::uint64_t, proto::ObjectId> source_of;  // a chosen source (default: one per actor)
     std::vector<proto::Message> send;
     std::vector<Create> creates;
     std::vector<Remove> removes;
-    std::map<std::uint64_t, Vec3> actors;  // the other actors on the list (given while a quiet kill waits)
 
     explicit Game(std::uint8_t number) : self(number) {}
 
@@ -85,10 +91,23 @@ struct Game {
         send.clear();
         creates.clear();
         removes.clear();
-        if (sync.Watching()) {
-            sync.Actors(actors);
+        std::vector<CoopDrops::RollSource> rolls;
+        for (const Seen& s : seen) {
+            const bool copy = std::any_of(made.begin(), made.end(), [&](const auto& m) { return m.second == s.address; });
+            if (s.hash != 0 || copy || !rolled.insert(s.address).second || unshared.contains(s.address) ||
+            no_maker) {
+                continue;
+            }
+            CoopDrops::RollSource r{s.name, s.position, {proto::ObjectKind::placed, 0, 0x5000 + s.address}, 0};
+            if (const auto it = source_of.find(s.address); it != source_of.end()) r.source = it->second;
+            if (const auto it = not_roller.find(s.address); it != not_roller.end()) {
+                r.source = it->second;
+                r.roller = false;
+            }
+            rolls.push_back(r);
         }
-        sync.Tick(kScene, self, now, seen, player, owned, made, send, creates, removes);
+        sync.AddRolls(std::move(rolls));
+        sync.Tick(kScene, self, now, seen, player, made, send, creates, removes);
     }
     void Gone(std::uint64_t address) {
         std::erase_if(seen, [&](const Seen& s) { return s.address == address; });
@@ -180,7 +199,7 @@ TEST_CASE("drops: a new scene asks, our game's drop is told once") {
     CHECK(told[0].id.maker == 1);
     CHECK(told[0].position[0] == doctest::Approx(5.0f));
     CHECK(told[0].time_us == a.now);
-    CHECK(told[0].flags == 0);
+    CHECK(told[0].flags == proto::drop_spawn::sourced);  // design-drop-owner-roll-0142: we rolled it, with its source
     CHECK(a.sync.IdOf(0x2000) == told[0].id);
     CHECK(a.creates.empty());
 
@@ -189,178 +208,14 @@ TEST_CASE("drops: a new scene asks, our game's drop is told once") {
     CHECK(a.sync.Live() == 1);
 }
 
-TEST_CASE("drops: our roll at a kill from before we came is deleted, not told (NEXT2-72)") {
-    // A returner's game kills its fresh copy of an enemy killed while it was away: that kill's drop was rolled
-    // in the killer's game long ago. The quiet kill comes before our first walk of the scene.
-    Game a(1);
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy's actor
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();  // the scene's first walk
-    a.Tick(1000);  // it dies
-    // Its end: the actor leaves the list and the game's roll comes in that walk.
-    a.actors.erase(0x900);
-    a.seen.push_back(Lying(0x2000, 5.5f, "Obj_DekuNut"));
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).empty());
-    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
-    CHECK(a.sync.Quieted() == 1);
-    CHECK(a.sync.Live() == 0);
-    a.Gone(0x2000);
-    a.Tick();
-    CHECK_FALSE(a.sync.Watching());
-    // Further away, or later: a roll of its own, told as before.
-    a.seen.push_back(Lying(0x3000, 12.0f));
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    a.seen.push_back(Lying(0x4000, 5.0f));
-    a.Tick(7000);
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(a.sync.Quieted() == 1);
-}
-
-TEST_CASE("drops: a quiet kill takes one drop only, another enemy killed beside it keeps its own (NEXT2-72)") {
-    Game a(1);
-    a.Tick();  // the scene's first walk
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();
-    // The quiet kill's drop: two actors of one roll, in the walk its actor ends, both deleted.
-    a.actors.erase(0x900);
-    a.seen.push_back(Lying(0x2000, 5.5f, "Obj_DekuNut"));
-    a.seen.push_back(Lying(0x2100, 4.6f, "Obj_DekuNut"));
-    a.Tick(500);
-    CHECK(Of<proto::DropSpawn>(a.send).empty());
-    CHECK(a.sync.Quieted() == 2);
-    // Another enemy killed beside it right after (within 3 m): its drop is told.
-    a.seen.push_back(Lying(0x3000, 5.2f, kHeart));
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(a.sync.Quieted() == 2);
-}
-
-TEST_CASE("drops: a quiet kill that rolled nothing leaves a pot's drop beside it alone (review PR 406)") {
-    Game a(1);
-    a.Tick();
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy
-    a.actors[0x950] = {6.0f, 0.0f, 0.0f};  // a pot beside it
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();
-    a.actors.erase(0x900);  // its end, with no roll
-    a.Tick();
-    a.Tick(CoopDrops::Sync::kQuietAfterUs / kMs + 100);
-    CHECK_FALSE(a.sync.Watching());  // ended long before the 6 s
-    // A second later Link breaks the pot: its drop is the pot's, told.
-    a.actors.erase(0x950);
-    a.seen.push_back(Lying(0x2000, 5.8f));
-    a.Tick(1000);
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(a.removes.empty());
-    CHECK(a.sync.Quieted() == 0);
-}
-
-TEST_CASE("drops: a pot that breaks as the quiet kill ends keeps its drop, the enemy's goes (review PR 406)") {
-    Game a(1);
-    a.Tick();
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy
-    a.actors[0x950] = {7.5f, 0.0f, 0.0f};  // a pot 2.5 m from it
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();
-    // Both end in one walk, each with its roll at its own place.
-    a.actors.clear();
-    a.seen.push_back(Lying(0x2000, 5.2f, "Obj_DekuNut"));
-    a.seen.push_back(Lying(0x2100, 7.4f));
-    a.Tick();
-    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(Of<proto::DropSpawn>(a.send)[0].actor == kGreen);
-    CHECK(a.sync.Quieted() == 1);
-}
-
-TEST_CASE("drops: a roll beside a quiet kill still dying waits for its end (NEXT2-72)") {
-    Game a(1);
-    a.Tick();
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();
-    // The roll is listed a walk before the actor leaves: held, not told, not deleted.
-    a.actors[0x900] = {5.5f, 0.0f, 0.0f};  // it moved while dying
-    a.seen.push_back(Lying(0x2000, 6.0f, "Obj_DekuNut"));
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).empty());
-    CHECK(a.removes.empty());
-    a.actors.erase(0x900);
-    a.Tick();
-    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
-    CHECK(a.sync.Quieted() == 1);
-}
-
-TEST_CASE("drops: a roll beside a quiet kill that does not end is told after the hold (NEXT2-72)") {
-    Game a(1);
-    a.Tick();
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();
-    a.seen.push_back(Lying(0x2000, 6.0f));  // grass cut beside it (the grass does not leave the list)
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).empty());
-    a.Tick(CoopDrops::Sync::kQuietHoldUs / kMs + 33);
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(a.sync.Quieted() == 0);
-}
-
-TEST_CASE("drops: two quiet kills ending in one walk each take only their own roll (NEXT2-72)") {
-    Game a(1);
-    a.Tick();
-    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // two enemies 2 m apart, both killed before we came
-    a.actors[0x901] = {7.0f, 0.0f, 0.0f};
-    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
-    a.sync.Quiet(0x901, {7.0f, 0.0f, 0.0f}, a.now);
-    a.Tick();
-    a.actors.clear();  // both end in one walk, each with its roll at its own place
-    a.seen.push_back(Lying(0x2000, 5.2f, "Obj_DekuNut"));
-    a.seen.push_back(Lying(0x2100, 7.1f));
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).empty());
-    CHECK(a.removes.size() == 2);
-    CHECK(a.sync.Quieted() == 2);
-    // A pot broken beside them a second later keeps its drop.
-    a.Gone(0x2000);
-    a.Gone(0x2100);
-    a.Tick(1000);
-    a.seen.push_back(Lying(0x3000, 6.0f));
-    a.Tick();
-    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(a.sync.Quieted() == 2);
-}
-
-TEST_CASE("drops: a drop beside something we own is told as its owner's") {
-    Game a(2);
-    a.Tick();
-    a.owned = {Vec3{6.0f, 0.0f, 0.0f}};
-    a.Tick();
-    a.owned.clear();  // the enemy died and left the list
-    a.Tick(2000);
-    a.seen = {Lying(0x2000, 5.0f)};
-    a.Tick();
-    const auto told = Of<proto::DropSpawn>(a.send);
-    REQUIRE(told.size() == 1);
-    CHECK(told[0].flags == proto::drop_spawn::owned);
-
-    // Long after, or far from it, it is nobody's.
-    a.Tick(6000);
-    a.seen.push_back(Lying(0x3000, 6.0f, kHeart));
-    a.Tick();
-    REQUIRE(Of<proto::DropSpawn>(a.send).size() == 1);
-    CHECK(Of<proto::DropSpawn>(a.send)[0].flags == 0);
-}
-
 TEST_CASE("drops: another game's drop is made here, then let go of") {
     Game b(2);
     b.Tick();
     b.sync.Receive(Told(1, 7, 5.0f, b.now));
     b.Tick();
-    CHECK(b.creates.empty());  // our own roll may still come
-    b.Tick(CoopDrops::Sync::kAdoptWaitUs / kMs);
+    // fix-regress-lichii-0144: an unsourced drop waits kAdoptWaitUs for our own roll of the same thing (v0.14.3)
+    CHECK(b.creates.empty());
+    b.Tick(600);
     REQUIRE(b.creates.size() == 1);
     CHECK(b.creates[0].name == kGreen);
     CHECK(b.creates[0].position[0] == doctest::Approx(5.0f));
@@ -408,350 +263,6 @@ TEST_CASE("drops: a copy seen on the list before the director reports it is not 
     REQUIRE(b.creates.size() == 1);
     CHECK(b.creates[0].release);
     CHECK(b.sync.Adopted() == 0);
-}
-
-TEST_CASE("drops: both games rolled: the lower number's stays, the same kind is kept in place") {
-    Game a(1), b(2);
-    a.Tick();
-    b.Tick();
-    a.seen = {Lying(0x1000, 5.0f)};
-    b.seen = {Lying(0x2000, 5.5f)};
-    a.Tick();
-    b.Tick();
-    const auto from_a = Of<proto::DropSpawn>(a.send);
-    const auto from_b = Of<proto::DropSpawn>(b.send);
-    REQUIRE(from_a.size() == 1);
-    REQUIRE(from_b.size() == 1);
-
-    auto to_b = from_a[0];
-    to_b.player_number = 1;
-    auto to_a = from_b[0];
-    to_a.player_number = 2;
-    a.sync.Receive(to_a);
-    b.sync.Receive(to_b);
-    a.Tick();
-    b.Tick();
-    // A keeps its own and makes nothing for B's.
-    CHECK(a.sync.IdOf(0x1000) == from_a[0].id);
-    CHECK(a.removes.empty());
-    a.Tick(1000);
-    CHECK(a.creates.empty());
-    CHECK(a.sync.Live() == 1);
-    // B's own rupee is now A's drop: nothing deleted, nothing made.
-    CHECK(b.sync.IdOf(0x2000) == from_a[0].id);
-    CHECK(b.removes.empty());
-    b.Tick(1000);
-    CHECK(b.creates.empty());
-    CHECK(b.sync.Live() == 1);
-}
-
-TEST_CASE("drops: both games rolled another kind: the loser's is deleted and the winner's made") {
-    Game b(2);
-    b.Tick();
-    b.seen = {Lying(0x2000, 5.5f, kBlue)};
-    b.Tick();
-    REQUIRE(Of<proto::DropSpawn>(b.send).size() == 1);
-    b.sync.Receive(Told(1, 7, 5.0f, b.now));
-    b.Tick();
-    REQUIRE(b.removes.size() == 1);
-    CHECK(b.removes[0] == Remove{0x2000, kBlue});
-    REQUIRE(b.creates.size() == 1);  // at once: our own roll was already there
-    CHECK(b.creates[0].name == kGreen);
-    // Still on the list until the game deletes it: not a new roll.
-    b.Tick();
-    CHECK(Of<proto::DropSpawn>(b.send).empty());
-    CHECK(b.removes.empty());
-    CHECK(b.sync.Live() == 1);
-}
-
-TEST_CASE("drops: our stick that loses to another kind stays ours, the winner's is made beside it (row 168)") {
-    // Dodongo's Cavern, the stair room's pot: our game (P3, out of sticks) rolled a stick, P1's a rupee, both
-    // flagged owned; P1's stays for everyone. Our stick was deleted at once (player log 2026-11-20).
-    Game c(3);
-    c.Tick();
-    c.owned = {Vec3{5.0f, 0.0f, 0.0f}};
-    c.Tick();
-    c.seen = {Lying(0x3000, 5.2f, kStick)};
-    c.Tick();
-    REQUIRE(Of<proto::DropSpawn>(c.send).size() == 1);
-    c.sync.Receive(Told(1, 7, 5.0f, c.now, kGreen, proto::drop_spawn::owned));
-    c.Tick();
-    CHECK(c.removes.empty());  // our stick is not deleted
-    CHECK_FALSE(c.sync.IdOf(0x3000));  // and no longer shared
-    CHECK(c.sync.KeptOwn() == 1);
-    c.Tick(600);
-    REQUIRE(c.creates.size() == 1);  // P1's rupee is made here too
-    CHECK(c.creates[0].name == kGreen);
-    // Still listed: never told again as a new roll, never deleted.
-    c.Tick();
-    c.Tick(1000);
-    CHECK(Of<proto::DropSpawn>(c.send).empty());
-    CHECK(c.removes.empty());
-    // Picked up here: nothing is told (only our player had it).
-    c.player = Vec3{5.2f, 0.0f, 0.0f};
-    c.Gone(0x3000);
-    c.Tick();
-    c.Tick();
-    c.Tick(600);
-    CHECK(Of<proto::DropTake>(c.send).empty());
-}
-
-TEST_CASE("drops: our stick rolled after another kind's winner is known stays ours (row 168)") {
-    Game b(2);
-    b.Tick();
-    b.sync.Receive(Told(1, 7, 5.0f, b.now));
-    b.Tick(100);
-    b.seen = {Lying(0x2000, 5.5f, kStick)};
-    b.Tick(100);
-    CHECK(Of<proto::DropSpawn>(b.send).empty());
-    CHECK(b.removes.empty());
-    CHECK_FALSE(b.sync.IdOf(0x2000));
-    CHECK(b.sync.KeptOwn() == 1);
-    CHECK(b.sync.Refused() == 0);
-    b.Tick(1000);
-    REQUIRE(b.creates.size() == 1);  // the rupee is still made
-    CHECK(b.creates[0].name == kGreen);
-    CHECK(b.removes.empty());
-}
-
-TEST_CASE("drops: a stick against a stick is still one drop for all (row 168)") {
-    Game b(2);
-    b.Tick();
-    b.seen = {Lying(0x2000, 5.5f, kStick)};
-    b.Tick();
-    REQUIRE(Of<proto::DropSpawn>(b.send).size() == 1);
-    b.sync.Receive(Told(1, 7, 5.0f, b.now, kStick));
-    b.Tick();
-    CHECK(b.sync.IdOf(0x2000) == Id(1, 7));  // kept as the winner's
-    CHECK(b.removes.empty());
-    CHECK(b.sync.KeptOwn() == 0);
-    b.Tick(1000);
-    CHECK(b.creates.empty());
-}
-
-TEST_CASE("drops: another game's stick that loses to our rupee is not made here (row 168)") {
-    // The other side of the first case: P1 (us) rolled a rupee, P3 a stick for its own player.
-    Game a(1);
-    a.Tick();
-    a.owned = {Vec3{5.0f, 0.0f, 0.0f}};
-    a.Tick();
-    a.seen = {Lying(0x1000, 5.0f)};
-    a.Tick();
-    a.sync.Receive(Told(3, 9, 5.2f, a.now, kStick, proto::drop_spawn::owned));
-    a.Tick();
-    a.Tick(1000);
-    CHECK(a.creates.empty());
-    CHECK(a.removes.empty());
-    CHECK(a.sync.Live() == 1);
-}
-
-TEST_CASE("drops: another game's winning stick against our rupee is its player's own: our rupee stays (row 168)") {
-    // The mirror case: the needy player's stick beats our rupee (owned, or a lower number). Before, our rupee was
-    // deleted and their stick made here as shared, so our pickup took it from them.
-    Game b(2);
-    b.Tick();
-    b.seen = {Lying(0x2000, 5.5f)};
-    b.Tick();
-    const auto told = Of<proto::DropSpawn>(b.send);
-    REQUIRE(told.size() == 1);
-    b.sync.Receive(Told(1, 7, 5.0f, b.now, kStick, proto::drop_spawn::owned));
-    b.Tick();
-    CHECK(b.removes.empty());                    // our rupee is not deleted
-    CHECK(b.sync.IdOf(0x2000) == told[0].id);   // and stays the shared drop
-    b.Tick(1000);
-    CHECK(b.creates.empty());                    // their stick is never made here
-    CHECK(b.sync.Live() == 1);
-    // Their stick taken in their game: nothing of ours goes.
-    proto::DropTake take;
-    take.player_number = 1;
-    take.id = Id(1, 7);
-    b.sync.Receive(take);
-    b.Tick();
-    CHECK(b.removes.empty());
-    CHECK(b.sync.IdOf(0x2000) == told[0].id);
-}
-
-TEST_CASE("drops: our rupee rolled after another game's stick is known stays, the stick is not made (row 168)") {
-    Game b(2);
-    b.Tick();
-    b.sync.Receive(Told(1, 7, 5.0f, b.now, kStick, proto::drop_spawn::owned));
-    b.Tick(100);
-    b.seen = {Lying(0x2000, 5.5f)};
-    b.Tick(100);
-    const auto told = Of<proto::DropSpawn>(b.send);
-    REQUIRE(told.size() == 1);  // ours is the shared one
-    CHECK(b.sync.IdOf(0x2000) == told[0].id);
-    CHECK(b.removes.empty());
-    b.Tick(1000);
-    CHECK(b.creates.empty());
-}
-
-TEST_CASE("drops: a third game makes the rupee, never the needy player's stick (row 168)") {
-    const auto stick = Told(1, 7, 5.0f, 1'000'000, kStick, proto::drop_spawn::owned);
-    const auto rupee = Told(2, 9, 5.5f, 1'100'000);
-    for (int order = 0; order < 2; ++order) {
-        Game c(3);
-        c.Tick();
-        c.sync.Receive(order == 0 ? stick : rupee);
-        c.Tick();
-        c.Tick(700);
-        REQUIRE(c.creates.size() == 1);  // the first one heard is made
-        const std::uint64_t key = c.creates[0].key;
-        const std::string first = c.creates[0].name;
-        c.made[key] = 0x7000;
-        c.seen = {Lying(0x7000, 5.0f, first)};
-        c.Tick();
-        c.sync.Receive(order == 0 ? rupee : stick);
-        c.Tick();
-        std::vector<Create> later = c.creates;
-        c.Tick(700);
-        later.insert(later.end(), c.creates.begin(), c.creates.end());
-        CHECK(c.sync.Live() == 1);
-        CHECK(std::none_of(later.begin(), later.end(), [](const Create& k) { return k.name == kStick; }));
-        if (order == 0) {
-            // The stick copy is no longer the drop (the director deletes it); the rupee is made.
-            CHECK_FALSE(c.sync.IdOf(0x7000));
-            CHECK(std::any_of(later.begin(), later.end(),
-                              [&](const Create& k) { return k.name == kGreen && k.key != key; }));
-        } else {
-            CHECK(c.sync.IdOf(0x7000) == rupee.id);  // the rupee stays
-        }
-    }
-}
-
-TEST_CASE("drops: a stick against a nut: each player keeps their own, nothing is made (row 168)") {
-    Game b(2);
-    b.Tick();
-    b.seen = {Lying(0x2000, 5.5f, kStick)};
-    b.Tick();
-    b.sync.Receive(Told(1, 7, 5.0f, b.now, "Obj_DekuNut"));
-    b.Tick();
-    b.Tick(1000);
-    CHECK(b.removes.empty());
-    CHECK(b.creates.empty());
-    CHECK(b.sync.KeptOwn() == 1);
-    CHECK(b.sync.Live() == 0);
-}
-
-TEST_CASE("drops: the owner's roll beats a lower player number") {
-    // P1 rolled without owning the thing; P2, its owner, rolled too.
-    Game a(1);
-    a.Tick();
-    a.seen = {Lying(0x1000, 5.0f)};
-    a.Tick();
-    const auto mine = Of<proto::DropSpawn>(a.send);
-    REQUIRE(mine.size() == 1);
-    a.sync.Receive(Told(2, 9, 5.5f, a.now, kGreen, proto::drop_spawn::owned));
-    a.Tick();
-    CHECK(a.sync.IdOf(0x1000) == Id(2, 9));
-    CHECK(a.removes.empty());
-
-    // And P2 itself keeps its own against P1's.
-    Game b(2);
-    b.Tick();
-    b.owned = {Vec3{5.0f, 0.0f, 0.0f}};
-    b.Tick();
-    b.sync.Receive(Told(1, 3, 5.0f, b.now));
-    b.Tick();
-    b.seen = {Lying(0x2000, 5.5f)};
-    b.Tick();
-    const auto told = Of<proto::DropSpawn>(b.send);
-    REQUIRE(told.size() == 1);
-    CHECK(told[0].flags == proto::drop_spawn::owned);
-    CHECK(b.sync.IdOf(0x2000) == told[0].id);
-    b.Tick(1000);
-    CHECK(b.creates.empty());
-    CHECK(b.removes.empty());
-}
-
-TEST_CASE("drops: our roll that comes after the winner's copy was made is deleted") {
-    Game b(2);
-    b.Tick();
-    b.sync.Receive(Told(1, 7, 5.0f, b.now));
-    b.Tick();
-    b.Tick(600);
-    REQUIRE(b.creates.size() == 1);
-    b.made[b.creates[0].key] = 0x7000;
-    b.seen = {Lying(0x7000, 5.0f)};
-    b.Tick();
-    b.made.clear();
-    // Now our own game rolls for the same thing.
-    b.seen.push_back(Lying(0x2000, 5.5f, kBlue));
-    b.Tick();
-    CHECK(Of<proto::DropSpawn>(b.send).empty());
-    REQUIRE(b.removes.size() == 1);
-    CHECK(b.removes[0] == Remove{0x2000, kBlue});
-    CHECK(b.sync.Refused() == 1);
-}
-
-TEST_CASE("drops: our roll within the wait is kept as the winner's") {
-    Game b(2);
-    b.Tick();
-    b.sync.Receive(Told(1, 7, 5.0f, b.now));
-    b.Tick(100);
-    b.seen = {Lying(0x2000, 5.5f)};
-    b.Tick(100);
-    CHECK(Of<proto::DropSpawn>(b.send).empty());
-    CHECK(b.sync.IdOf(0x2000) == Id(1, 7));
-    CHECK(b.sync.Adopted() == 1);
-    b.Tick(1000);
-    CHECK(b.creates.empty());
-    CHECK(b.removes.empty());
-}
-
-TEST_CASE("drops: rolls far apart in place or time are different things") {
-    Game b(2);
-    b.Tick();
-    b.sync.Receive(Told(1, 7, 5.0f, b.now));
-    b.Tick();
-    b.Tick(600);
-    b.seen = {Lying(0x2000, 5.0f + CoopDrops::Sync::kMatchM + 1.0f)};
-    b.Tick();
-    CHECK(Of<proto::DropSpawn>(b.send).size() == 1);
-    b.Tick(CoopDrops::Sync::kMatchUs / kMs);
-    b.seen.push_back(Lying(0x3000, 5.5f, kHeart));
-    // (the copy of P1's was never made here; its create is still asked)
-    b.Tick();
-    CHECK(Of<proto::DropSpawn>(b.send).size() == 1);
-    CHECK(b.removes.empty());
-}
-
-TEST_CASE("drops: a third game ends with the same drop whatever order the rolls came in") {
-    const auto low = Told(1, 7, 5.0f, 1'000'000);
-    const auto high = Told(2, 9, 5.5f, 1'200'000, kHeart);
-    for (int order = 0; order < 2; ++order) {
-        Game c(3);
-        c.Tick();
-        c.sync.Receive(order == 0 ? low : high);
-        c.Tick();
-        c.Tick(700);
-        // The first one's copy is made.
-        REQUIRE(c.creates.size() == 1);
-        const std::uint64_t key = c.creates[0].key;
-        const std::string first = c.creates[0].name;
-        c.made[key] = 0x7000;
-        c.seen = {Lying(0x7000, 5.0f, first)};
-        c.Tick();
-        c.sync.Receive(order == 0 ? high : low);
-        c.Tick();
-        c.Tick();
-        c.Tick(700);
-        CHECK(c.sync.Live() == 1);
-        if (order == 0) {
-            // The lower number's copy stays; nothing is made for the other.
-            CHECK(c.sync.IdOf(0x7000) == low.id);
-            CHECK(c.creates.size() == 1);  // still held by the director: released
-            CHECK(c.creates[0].release);
-        } else {
-            // The heart copy goes (no longer listed: the director deletes it),
-            // the rupee is made.
-            CHECK_FALSE(c.sync.IdOf(0x7000));
-            REQUIRE(c.creates.size() == 1);
-            CHECK(c.creates[0].name == kGreen);
-            CHECK(c.creates[0].key != key);
-            CHECK(c.removes.empty());
-        }
-    }
 }
 
 TEST_CASE("drops: picked up, blinked out, unloaded") {
@@ -1025,7 +536,7 @@ TEST_CASE("drops: a player who comes in is told the drops still lying, where the
     const auto again = Of<proto::DropSpawn>(a.send);
     REQUIRE(again.size() == 1);
     CHECK(again[0].actor == kGreen);
-    CHECK(again[0].flags == proto::drop_spawn::again);
+    CHECK(again[0].flags == (proto::drop_spawn::again | proto::drop_spawn::sourced));
     CHECK(again[0].position[0] == doctest::Approx(6.0f));
     CHECK(again[0].time_us == made_at);
 
@@ -1057,7 +568,7 @@ TEST_CASE("drops: drops of another scene are not ours, a new scene forgets") {
     std::vector<proto::Message> send;
     std::vector<Create> creates;
     std::vector<Remove> removes;
-    b.sync.Tick("Another_Scene", 2, b.now + 33'000, {}, b.player, {}, {}, send, creates, removes);
+    b.sync.Tick("Another_Scene", 2, b.now + 33'000, {}, b.player, {}, send, creates, removes);
     CHECK(b.sync.Known() == 0);
     CHECK(Of<proto::DropAsk>(send).size() == 1);
 }
@@ -1191,11 +702,11 @@ TEST_CASE("drops: a take held while the scene changes is never told") {
     a.creates.clear();
     a.removes.clear();
     a.now += 100 * kMs;
-    a.sync.Tick("Another_Scene", 1, a.now, {}, a.player, {}, {}, a.send, a.creates, a.removes);
+    a.sync.Tick("Another_Scene", 1, a.now, {}, a.player, {}, a.send, a.creates, a.removes);
     for (int i = 0; i < 30; ++i) {
         a.now += 33 * kMs;
         a.send.clear();
-        a.sync.Tick("Another_Scene", 1, a.now, {}, a.player, {}, {}, a.send, a.creates, a.removes);
+        a.sync.Tick("Another_Scene", 1, a.now, {}, a.player, {}, a.send, a.creates, a.removes);
         CHECK(Of<proto::DropTake>(a.send).empty());
     }
 }
@@ -1440,7 +951,7 @@ TEST_CASE("drops: placed loot gone with no Link is not taken, and a new scene fo
     CHECK(a.removes.size() == 1);
     // Another scene and back: the game lays the bush's loot out again.
     a.now += 33 * kMs;
-    a.sync.Tick("Another_Scene", a.self, a.now, {}, a.player, {}, {}, a.send, a.creates, a.removes);
+    a.sync.Tick("Another_Scene", a.self, a.now, {}, a.player, {}, a.send, a.creates, a.removes);
     a.Tick();
     a.removes.clear();
     a.Tick();
@@ -1551,6 +1062,7 @@ TEST_CASE("drops: another drop at an unloaded drop's address but elsewhere is a 
     a.Tick();
     a.Tick();
     a.seen = {Lying(0x1000, 90.0f)};  // the game reused the address for a new rupee far from the old one
+    a.rolled.erase(0x1000);           // (a new create, so a new roll)
     a.Tick();
     CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
 }
@@ -1637,3 +1149,458 @@ TEST_CASE("drops: TakePicked names nothing for a take called off (an unload, Lin
     CHECK(Of<proto::DropTake>(a.send).empty());
     CHECK(a.sync.TakePicked().empty());
 }
+
+// design-drop-owner-roll-0142 phase 1: the owner's roll is the drop.
+TEST_CASE("drops: the roller verdict, one rule each (design-drop-owner-roll-0142 P1)") {
+    using CoopDrops::MakerRow;
+    using CoopDrops::Verdict;
+    using CoopDrops::VerdictOf;
+    using CoopDrops::Stops;
+    // 1. no shared thing (solo, an unshared actor): the game's own roll passes.
+    CHECK(VerdictOf(nullptr) == Verdict::unshared);
+    CHECK_FALSE(Stops(Verdict::unshared));
+    MakerRow r;
+    r.id = {proto::ObjectKind::placed, 0, 0x99};
+    // 7. a copy (killed by the owner's write, by its own hand, a crate, a Mover-missed own death): stopped.
+    CHECK(VerdictOf(&r) == Verdict::copy);
+    CHECK(Stops(VerdictOf(&r)));
+    // 6. a lifeless copy dies by our hand: we roll.
+    r.lifeless = true;
+    CHECK(VerdictOf(&r) == Verdict::lifeless);
+    CHECK_FALSE(Stops(VerdictOf(&r)));
+    // 5. ours: we roll.
+    r.lifeless = false;
+    r.owned = true;
+    CHECK(VerdictOf(&r) == Verdict::owned);
+    CHECK_FALSE(Stops(VerdictOf(&r)));
+    // 4. another game's Link moves it (a thrown pot), even when we own it: stopped, the mover rolls where it lands.
+    r.moved_by_other = true;
+    CHECK(VerdictOf(&r) == Verdict::moved_elsewhere);
+    CHECK(Stops(VerdictOf(&r)));
+    // 3. our Link moves it: we roll.
+    r.moved_by_us = true;
+    CHECK(VerdictOf(&r) == Verdict::moved_here);
+    CHECK_FALSE(Stops(VerdictOf(&r)));
+    // 2. its roller's word said it dead first (an owner's OBJECT_REMOVE dead, a mover's break): stopped, before rule 6.
+    r = MakerRow{};
+    r.lifeless = true;
+    r.died_by_word = true;
+    CHECK(VerdictOf(&r) == Verdict::by_word);
+    CHECK(Stops(VerdictOf(&r)));
+}
+
+TEST_CASE("drops: the maker is the shared thing nearest the create argument in its caller's frame (P1 guess)") {
+    std::map<std::uint64_t, std::uint64_t> words;  // a fake stack, u64 words
+    const auto read = [&words](std::uint64_t at, void* out, std::size_t size) {
+        auto* w = static_cast<std::uint64_t*>(out);
+        for (std::size_t i = 0; i < size / 8; ++i) {
+            const auto it = words.find(at + i * 8);
+            w[i] = it == words.end() ? 0 : it->second;
+        }
+        return true;
+    };
+    CoopDrops::Makers makers;
+    const std::uint64_t arg = 0x7f0000100;
+    words[arg + 0x40] = 0x1111000;   // a pot we own, 0x40 above
+    words[arg - 0x18] = 0x2222000;   // an enemy copy, 0x18 below: nearer
+    words[arg + 0x8] = 0x3333000;    // not a shared thing
+    std::map<std::uint64_t, CoopDrops::MakerRow> rows;
+    rows[0x1111000].owned = true;
+    rows[0x2222000].id = {proto::ObjectKind::placed, 0, 0x22};
+    makers.Publish(rows);
+    const auto found = makers.InFrame(read, arg);
+    REQUIRE(found);
+    CHECK(found->address == 0x2222000);
+    CHECK(found->offset == -0x18);
+    CHECK(CoopDrops::Stops(CoopDrops::VerdictOf(&found->row)));
+    words.erase(arg - 0x18);
+    REQUIRE(makers.InFrame(read, arg));
+    CHECK(makers.InFrame(read, arg)->address == 0x1111000);
+    makers.Clear();
+    CHECK_FALSE(makers.InFrame(read, arg));  // nothing published: the game's own roll (rule 1)
+}
+
+TEST_CASE("drops: our roller's common roll is told with its source, never paired by place (P1)") {
+    Game a(1);
+    a.Tick();
+    const proto::ObjectId pot{proto::ObjectKind::placed, 0, 0x55};
+    a.source_of[0x100] = pot;
+    a.seen = {Lying(0x100, 2.2f, kBlue)};
+    a.Tick();
+    const auto told = Of<proto::DropSpawn>(a.send);
+    REQUIRE(told.size() == 1);
+    CHECK((told[0].flags & proto::drop_spawn::sourced) != 0);
+    CHECK(told[0].source == pot);
+    CHECK(a.sync.Sourced() == 1);
+    // Another game's unsourced roll beside it (an older pairing) never takes its place.
+    a.sync.Receive(Told(2, 9, 2.0f, a.now, kBlue, proto::drop_spawn::owned));
+    a.Tick();
+    CHECK(a.removes.empty());
+}
+
+TEST_CASE("drops: the roller's sourced drop is made at once, and beats our own for the same source (P1)") {
+    const proto::ObjectId pot{proto::ObjectKind::placed, 0, 0x55};
+    // A copy here: our own roll was stopped at the create; the roller's drop is made with no adopt wait.
+    Game b(2);
+    b.Tick();
+    proto::DropSpawn theirs = Told(1, 7, 3.0f, b.now, kBlue, proto::drop_spawn::sourced);
+    theirs.source = pot;
+    b.sync.Receive(theirs);
+    b.Tick();
+    REQUIRE(b.creates.size() == 1);
+    CHECK(b.creates[0].name == kBlue);
+    // A race: we rolled for the same source too and told it; the roller's came first (the server withheld ours).
+    Game c(3);
+    c.Tick();
+    c.source_of[0x300] = pot;
+    c.seen = {Lying(0x300, 3.0f, kBlue)};
+    c.Tick();
+    REQUIRE(Of<proto::DropSpawn>(c.send).size() == 1);
+    c.sync.Receive(theirs);
+    c.Tick();
+    // Ours is kept as theirs (the same kind) or deleted: never two.
+    CHECK(c.sync.Live() == 1);
+}
+
+TEST_CASE("drops: two things side by side in one walk leave two drops for everyone (P2)") {
+    Game a(1);
+    Game b(2);
+    a.Tick();
+    b.Tick();
+    a.seen = {Lying(0x100, 2.0f, kBlue), Lying(0x101, 3.0f, kBlue)};  // two pots 1 m apart, broken together
+    a.Tick();
+    const auto told = Of<proto::DropSpawn>(a.send);
+    REQUIRE(told.size() == 2);
+    CHECK(told[0].source != told[1].source);
+    for (const auto& m : told) b.sync.Receive(m);
+    b.Tick();
+    CHECK(b.creates.size() == 2);
+}
+
+TEST_CASE("drops: our supply roll of the roller's kind for the same source is that drop (P2)") {
+    const proto::ObjectId bokoblin{proto::ObjectKind::placed, 0, 0x77};
+    Game b(2);
+    b.Tick();
+    // The roller's heart for it comes first: never made here by itself ...
+    proto::DropSpawn theirs = Told(1, 7, 3.0f, b.now, kHeart, proto::drop_spawn::sourced);
+    theirs.source = bokoblin;
+    b.sync.Receive(theirs);
+    b.Tick();
+    CHECK(b.creates.empty());
+    // ... but our own heart for the same thing is kept as it: one actor, its pickup shared.
+    b.not_roller[0x200] = bokoblin;
+    b.seen = {Lying(0x200, 3.2f, kHeart)};
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).empty());
+    CHECK(b.sync.IdOf(0x200) == theirs.id);
+    CHECK(b.sync.Adopted() == 1);
+    // The other order: ours waits for theirs.
+    Game c(3);
+    c.Tick();
+    c.not_roller[0x300] = bokoblin;
+    c.seen = {Lying(0x300, 3.0f, kHeart)};
+    c.Tick();
+    CHECK_FALSE(c.sync.IdOf(0x300));
+    c.sync.Receive(theirs);
+    c.Tick();
+    CHECK(c.sync.IdOf(0x300) == theirs.id);
+    CHECK(c.removes.empty());
+}
+
+TEST_CASE("drops: a non-roller's lone supply roll stays its player's own, the roller's other kind is not made (P2)") {
+    const proto::ObjectId bokoblin{proto::ObjectKind::placed, 0, 0x77};
+    Game b(2);
+    b.Tick();
+    b.not_roller[0x200] = bokoblin;
+    b.seen = {Lying(0x200, 3.0f, kStick)};
+    b.Tick();
+    b.Tick(600);  // past kAdoptWaitUs: no roller's stick came
+    CHECK(b.sync.KeptOwn() == 1);
+    CHECK_FALSE(b.sync.IdOf(0x200));
+    proto::DropSpawn theirs = Told(1, 7, 3.0f, b.now, kHeart, proto::drop_spawn::sourced);
+    theirs.source = bokoblin;
+    b.sync.Receive(theirs);
+    b.Tick();
+    CHECK(b.creates.empty());  // the roller's heart is its player's own
+    CHECK(b.removes.empty());  // our stick stays
+    // Its pickup is never told.
+    b.Gone(0x200);
+    b.player = Vec3{3.0f, 0.0f, 0.0f};
+    b.Tick();
+    b.Tick();
+    b.Tick(600);
+    CHECK(Of<proto::DropTake>(b.send).empty());
+}
+
+TEST_CASE("drops: a roll with no shared maker found is told with no source and paired, never kept apart (fix-regress-lichii-0144)") {
+    // Before the fix: kept here only and never told, so each game kept its own drop for the same kill.
+    Game a(1), b(2);
+    a.Tick();
+    b.Tick();
+    a.unshared.insert(0x100);
+    b.unshared.insert(0x200);
+    a.seen = {Lying(0x100, 2.0f, kGreen)};
+    b.seen = {Lying(0x200, 2.4f, kBlue)};
+    a.Tick();
+    b.Tick();
+    const auto from_a = Of<proto::DropSpawn>(a.send);
+    const auto from_b = Of<proto::DropSpawn>(b.send);
+    REQUIRE(from_a.size() == 1);
+    REQUIRE(from_b.size() == 1);
+    CHECK((from_a[0].flags & proto::drop_spawn::sourced) == 0);
+    CHECK(a.sync.Paired() == 1);
+    CHECK(a.sync.KeptOwn() == 0);
+    a.sync.Receive(from_b[0]);
+    b.sync.Receive(from_a[0]);
+    a.Tick();
+    b.Tick();
+    // One winner shown everywhere: P1's green. B's blue goes, the green is made there.
+    CHECK(a.removes.empty());
+    REQUIRE(b.removes.size() == 1);
+    CHECK(b.removes[0] == Remove{0x200, kBlue});
+    REQUIRE(b.creates.size() == 1);
+    CHECK(b.creates[0].name == kGreen);
+    a.Tick(1000);
+    CHECK(a.creates.empty());
+    CHECK(a.sync.Live() == 1);
+}
+
+TEST_CASE("drops: the roller's sourced drop beats a missed maker's unsourced roll of the same thing (fix-regress-lichii-0144)") {
+    const proto::ObjectId pot{proto::ObjectKind::placed, 0, 0x55};
+    proto::DropSpawn theirs = Told(1, 7, 3.0f, 0, kBlue, proto::drop_spawn::sourced);
+    theirs.source = pot;
+    // B's create wrap missed the maker: its copy's roll was not stopped. Theirs first: ours is it.
+    Game b(2);
+    b.Tick();
+    theirs.time_us = b.now;
+    b.sync.Receive(theirs);
+    b.unshared.insert(0x200);
+    b.seen = {Lying(0x200, 3.3f, kBlue)};
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).empty());
+    CHECK(b.sync.IdOf(0x200) == theirs.id);
+    CHECK(b.removes.empty());
+    // Ours first (told unsourced), theirs after: ours is kept as theirs, nothing more made.
+    Game c(3);
+    c.Tick();
+    c.unshared.insert(0x300);
+    c.seen = {Lying(0x300, 3.3f, kBlue)};
+    c.Tick();
+    const auto from_c = Of<proto::DropSpawn>(c.send);
+    REQUIRE(from_c.size() == 1);
+    theirs.time_us = c.now;
+    c.sync.Receive(theirs);
+    c.Tick();
+    CHECK(c.sync.IdOf(0x300) == theirs.id);
+    CHECK(c.removes.empty());
+    c.Tick(1000);
+    CHECK(c.creates.empty());
+    CHECK(c.sync.Live() == 1);
+    // The roller keeps its own and makes nothing for C's.
+    Game a(1);
+    a.Tick();
+    a.source_of[0x100] = pot;
+    a.seen = {Lying(0x100, 3.0f, kBlue)};
+    a.Tick();
+    auto to_a = from_c[0];
+    to_a.time_us = a.now;
+    a.sync.Receive(to_a);
+    a.Tick();
+    a.Tick(1000);
+    CHECK(a.removes.empty());
+    CHECK(a.creates.empty());
+    CHECK(a.sync.Live() == 1);
+}
+
+TEST_CASE("drops: another game's unsourced lone roll is made here after the adopt wait (fix-regress-lichii-0144)") {
+    Game b(2);
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    CHECK(b.creates.empty());  // (our own roll for it may still come: kAdoptWaitUs)
+    b.Tick(600);
+    REQUIRE(b.creates.size() == 1);
+    CHECK(b.creates[0].name == kGreen);
+}
+
+TEST_CASE("drops: no maker found: both games rolled: the lower number's stays, the same kind is kept in place (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game a(1), b(2);
+    a.no_maker = b.no_maker = true;
+    a.Tick();
+    b.Tick();
+    a.seen = {Lying(0x1000, 5.0f)};
+    b.seen = {Lying(0x2000, 5.5f)};
+    a.Tick();
+    b.Tick();
+    const auto from_a = Of<proto::DropSpawn>(a.send);
+    const auto from_b = Of<proto::DropSpawn>(b.send);
+    REQUIRE(from_a.size() == 1);
+    REQUIRE(from_b.size() == 1);
+
+    auto to_b = from_a[0];
+    to_b.player_number = 1;
+    auto to_a = from_b[0];
+    to_a.player_number = 2;
+    a.sync.Receive(to_a);
+    b.sync.Receive(to_b);
+    a.Tick();
+    b.Tick();
+    // A keeps its own and makes nothing for B's.
+    CHECK(a.sync.IdOf(0x1000) == from_a[0].id);
+    CHECK(a.removes.empty());
+    a.Tick(1000);
+    CHECK(a.creates.empty());
+    CHECK(a.sync.Live() == 1);
+    // B's own rupee is now A's drop: nothing deleted, nothing made.
+    CHECK(b.sync.IdOf(0x2000) == from_a[0].id);
+    CHECK(b.removes.empty());
+    b.Tick(1000);
+    CHECK(b.creates.empty());
+    CHECK(b.sync.Live() == 1);
+}
+
+TEST_CASE("drops: no maker found: both games rolled another kind: the loser's is deleted and the winner's made (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game b(2);
+    b.no_maker = true;
+    b.Tick();
+    b.seen = {Lying(0x2000, 5.5f, kBlue)};
+    b.Tick();
+    REQUIRE(Of<proto::DropSpawn>(b.send).size() == 1);
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    REQUIRE(b.removes.size() == 1);
+    CHECK(b.removes[0] == Remove{0x2000, kBlue});
+    REQUIRE(b.creates.size() == 1);  // at once: our own roll was already there
+    CHECK(b.creates[0].name == kGreen);
+    // Still on the list until the game deletes it: not a new roll.
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).empty());
+    CHECK(b.removes.empty());
+    CHECK(b.sync.Live() == 1);
+}
+
+TEST_CASE("drops: no maker found: a stick against a nut: each player keeps their own, nothing is made (row 168) (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game b(2);
+    b.no_maker = true;
+    b.Tick();
+    b.seen = {Lying(0x2000, 5.5f, kStick)};
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now, "Obj_DekuNut"));
+    b.Tick();
+    b.Tick(1000);
+    CHECK(b.removes.empty());
+    CHECK(b.creates.empty());
+    CHECK(b.sync.KeptOwn() == 1);
+    CHECK(b.sync.Live() == 0);
+}
+
+TEST_CASE("drops: no maker found: a third game ends with the same drop whatever order the rolls came in (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    const auto low = Told(1, 7, 5.0f, 1'000'000);
+    const auto high = Told(2, 9, 5.5f, 1'200'000, kHeart);
+    for (int order = 0; order < 2; ++order) {
+        Game c(3);
+        c.no_maker = true;
+        c.Tick();
+        c.sync.Receive(order == 0 ? low : high);
+        c.Tick();
+        c.Tick(700);
+        // The first one's copy is made.
+        REQUIRE(c.creates.size() == 1);
+        const std::uint64_t key = c.creates[0].key;
+        const std::string first = c.creates[0].name;
+        c.made[key] = 0x7000;
+        c.seen = {Lying(0x7000, 5.0f, first)};
+        c.Tick();
+        c.sync.Receive(order == 0 ? high : low);
+        c.Tick();
+        c.Tick();
+        c.Tick(700);
+        CHECK(c.sync.Live() == 1);
+        if (order == 0) {
+            // The lower number's copy stays; nothing is made for the other.
+            CHECK(c.sync.IdOf(0x7000) == low.id);
+            CHECK(c.creates.size() == 1);  // still held by the director: released
+            CHECK(c.creates[0].release);
+        } else {
+            // The heart copy goes (no longer listed: the director deletes it),
+            // the rupee is made.
+            CHECK_FALSE(c.sync.IdOf(0x7000));
+            REQUIRE(c.creates.size() == 1);
+            CHECK(c.creates[0].name == kGreen);
+            CHECK(c.creates[0].key != key);
+            CHECK(c.removes.empty());
+        }
+    }
+}
+
+TEST_CASE("drops: no maker found: our roll within the wait is kept as the winner's (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game b(2);
+    b.no_maker = true;
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick(100);
+    b.seen = {Lying(0x2000, 5.5f)};
+    b.Tick(100);
+    CHECK(Of<proto::DropSpawn>(b.send).empty());
+    CHECK(b.sync.IdOf(0x2000) == Id(1, 7));
+    CHECK(b.sync.Adopted() == 1);
+    b.Tick(1000);
+    CHECK(b.creates.empty());
+    CHECK(b.removes.empty());
+}
+
+TEST_CASE("drops: no maker found: rolls far apart in place or time are different things (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game b(2);
+    b.no_maker = true;
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    b.Tick(600);
+    b.seen = {Lying(0x2000, 5.0f + CoopDrops::Sync::kMatchM + 1.0f)};
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).size() == 1);
+    b.Tick(CoopDrops::Sync::kMatchUs / kMs);
+    b.seen.push_back(Lying(0x3000, 5.5f, kHeart));
+    // (the copy of P1's was never made here; its create is still asked)
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).size() == 1);
+    CHECK(b.removes.empty());
+}
+
+TEST_CASE("drops: no maker found: our roll that comes after the winner's copy was made is deleted (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game b(2);
+    b.no_maker = true;
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    b.Tick(600);
+    REQUIRE(b.creates.size() == 1);
+    b.made[b.creates[0].key] = 0x7000;
+    b.seen = {Lying(0x7000, 5.0f)};
+    b.Tick();
+    b.made.clear();
+    // Now our own game rolls for the same thing.
+    b.seen.push_back(Lying(0x2000, 5.5f, kBlue));
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).empty());
+    REQUIRE(b.removes.size() == 1);
+    CHECK(b.removes[0] == Remove{0x2000, kBlue});
+    CHECK(b.sync.Refused() == 1);
+}
+
+TEST_CASE("drops: no maker found: a stick against a stick is still one drop for all (row 168) (v0.14.3 pairing, fix-regress-lichii-0144)") {
+    Game b(2);
+    b.no_maker = true;
+    b.Tick();
+    b.seen = {Lying(0x2000, 5.5f, kStick)};
+    b.Tick();
+    REQUIRE(Of<proto::DropSpawn>(b.send).size() == 1);
+    b.sync.Receive(Told(1, 7, 5.0f, b.now, kStick));
+    b.Tick();
+    CHECK(b.sync.IdOf(0x2000) == Id(1, 7));  // kept as the winner's
+    CHECK(b.removes.empty());
+    CHECK(b.sync.KeptOwn() == 0);
+    b.Tick(1000);
+    CHECK(b.creates.empty());
+}
+

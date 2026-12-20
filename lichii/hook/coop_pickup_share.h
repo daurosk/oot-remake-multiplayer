@@ -32,7 +32,8 @@
 #include <vector>
 
 #include "coop/host/flags.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/messages/world.hpp"
 
 namespace CoopPickupShare {
 

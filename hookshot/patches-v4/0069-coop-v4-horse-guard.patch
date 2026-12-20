@@ -1,0 +1,111 @@
+coop: v4 horse guard (v3 0095): another player's horse copy is never last ridden or owned (coop.wrap.horseLastRidden 56, horseCopyOwned 57, horseRegister 58)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0068. Apply with: git apply hookshot/patches-v4/0069-coop-v4-horse-guard.patch
+
+port-horse-guard-v4-0144 (design-epona-native-seat-0144 phase 2): with LICHII_COOP_HORSE_SEAT another player's horse is drawn
+as the game's own Animal_Epona_Adult, its brain held. Three game functions would make a horse ours; each is a wrap site
+(patches-v4 0014's shape, hos_coop_wrap_<id>, host/coop_bridge.c) answered by the module's hos_coop_wrap (hookshot/src/
+coop_hookshot.cpp, shared with v3: the ids and the header hos_coop_horse_guard.h are the module's):
+- 56 coop.wrap.horseLastRidden, main+0x329f0c0 (f_832bf0c0): the last-ridden link (x1 the horse, linked at mgr+0xa0);
+- 57 coop.wrap.horseCopyOwned, main+0x329d500 (f_832bd500): ExecuteHorseCopyAndRegisterOwnedHorse's copy (x1 the horse);
+- 58 coop.wrap.horseRegister, main+0x2e3d170 (f_82e5d170): OneShotHorseRegisterOwnedHorse's register (the horse at [x0+0x18]).
+At phase 0 the module answers 1 (the function is not run: each returns nothing) for one of its horse copies, else 0. Solo,
+co-op with no copy or the switch off: every function runs as shipped. Bits 56-58 in hos_coop_wrap_mask. Each signature is
+three words, unique in build e0f3ccfa's main (checked on its flat image; no relative words). Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 5012d8d11..3dda666a5 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -446,6 +446,9 @@ coop.wrap.tempLoadStart	core
+ coop.wrap.gameOverSave	core
+ coop.wrap.bossOrder	core
+ coop.wrap.bossShield	core
++coop.wrap.horseLastRidden	core
++coop.wrap.horseCopyOwned	core
++coop.wrap.horseRegister	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+ coop.wrap.paneAlias	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 7ed9478eb..d070e42bb 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -5895,6 +5895,44 @@ signature_offset = 0x18
+ signature = "b9400028 2a0303f5 aa0203f3"   # (ldr w8, [x1]; mov w21, w3; mov x19, x2: the category read, n kept)
+ builds.e0f3ccfa = { fn = "f_800dc3e0" }
+ 
++# Co-op horse guard (oot-remake-multiplayer patches-v4 0069 = v3 patch 0095, nx2/coop_horse_guard.py WRAPS ids 56-58): with
++# LICHII_COOP_HORSE_SEAT another player's horse is drawn as the game's own Animal_Epona_Adult. Each game function runs
++# inside hos_coop_wrap_<id> (host/coop_bridge.c), as patches-v4 0014's wraps; at phase 0 the module answers 1 (the function
++# is not run, each returns nothing) for one of its horse copies, else 0 (as shipped). Solo, or the switch off: always 0.
++
++[[site]]
++name = "coop.wrap.horseLastRidden"
++doc = "v3 0095, wrap 56 (main+0x329f0c0): the game's last-ridden link (x0 the OwnedHorseMgr, x1 the horse, w2 a flag): links x1 at mgr+0xa0 (OneShotHorseSetLastRiddenAnimal and six more callers). Phase 0: the module answers 1 (not run) for another player's horse copy, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_56"
++shape = "event"
++thread = "worker"
++signature_offset = 0x1c
++signature = "b9401828 b940b269 6b09011f"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_832bf0c0" }
++
++[[site]]
++name = "coop.wrap.horseCopyOwned"
++doc = "v3 0095, wrap 57 (main+0x329d500): ExecuteHorseCopyAndRegisterOwnedHorse's copy of a horse into the owned list (x0 the manager, x1 the horse; sole caller main+0x26fd8e8). Phase 0: the module answers 1 (not run) for another player's horse copy, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_57"
++shape = "event"
++thread = "worker"
++signature_offset = 0x14
++signature = "a90e4ff4 910303fd f9413828"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_832bd500" }
++
++[[site]]
++name = "coop.wrap.horseRegister"
++doc = "v3 0095, wrap 58 (main+0x2e3d170): OneShotHorseRegisterOwnedHorse's write into the owned list (x0 a part, the horse at [x0+0x18]; sole caller main+0x28e3c00). Phase 0: the module answers 1 (not run) when that horse is another player's copy, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_58"
++shape = "event"
++thread = "worker"
++signature_offset = 0x34
++signature = "aa0003f3 910023e1 910043e2"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_82e5d170" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 05be7e77b..40b74ca27 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1058,6 +1058,8 @@ COOP_WRAPPER(11)
+ COOP_WRAPPER(13)
+ /* coop.wrap.naviPick (patches-v4 0042 = v3 0086): Navi's own pick of our Link's lock-on list. */
+ COOP_WRAPPER(48)
++/* coop.wrap.horse* (patches-v4 0069 = v3 0095): the horse guard, the game's last-ridden link, owned copy and owned register. */
++COOP_WRAPPER(56) COOP_WRAPPER(57) COOP_WRAPPER(58)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_world.c b/host/coop_world.c
+index 1c7a7cecc..958725f82 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -34,12 +34,13 @@
+    hos_coop_wrap_<id>). Bit 11 = patches-v4 0031 (v3 0081): coop.wrap.bossTile, Ganondorf's floor tiles. Bit 12 =
+    patches-v4 0033 (v3 0082): coop.poseWorld1..5, the skeletons' world build (entry sites, all five placed in every build).
+    Bit 13 = patches-v4 0037 (v3 0083): coop.wrap.bossShield, Twinrova's battle manager's Mirror Shield query.
+-   Bit 48 = patches-v4 0042 (v3 0086): coop.wrap.naviPick, Navi's own pick of our Link's lock-on list. */
++   Bit 48 = patches-v4 0042 (v3 0086): coop.wrap.naviPick, Navi's own pick of our Link's lock-on list.
++   Bits 56-58 = patches-v4 0069 (v3 0095): coop.wrap.horseLastRidden, horseCopyOwned, horseRegister, the horse guard. */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+                                     (1ull << 39) | COOP_BITS(41, 47) | (1ull << 11) | (1ull << 12) |
+-                                    (1ull << 13) | (1ull << 48);
++                                    (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;

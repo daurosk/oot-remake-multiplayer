@@ -363,6 +363,30 @@ function Get-KitLocalPads([string]$Kit) {
     try { return , @($sdl.List() | ForEach-Object { @{ Key = (Get-KitLocalPadText $_.Key); Name = "$($_.Name)"; A = [bool]$_.A } }) } catch { return $null }
 }
 
+# The setup window's controller list for player $Player: @{ Items; Values; Index } from $Pads (Get-KitLocalPads's; $null:
+# cannot list, controller 1-4 by number) and the saved value $Want (local_pads' entry). A saved controller the list does
+# not show (a key not plugged in, a number past the controllers listed, an empty list) stays in the list as its own row,
+# chosen: Start saves it as it was. (rc-0144-4, 12-20: the row fell back to "Press A or B" and Start saved local_pads
+# 'keyboard,' over 'keyboard,1': player 2's controller lost.) Pure.
+function Get-KitLocalPadItems([int]$Player, $Pads, [string]$Want) {
+    $items = @('Press A or B on your controller'); $vals = @('')
+    if ($Player -eq 1) { $items += 'Keyboard + mouse'; $vals += 'keyboard' }
+    if ($null -ne $Pads) {
+        $k = 0
+        foreach ($pd in @($Pads)) { $k++; $items += "Controller ${k}: $(if ($pd.Name) { $pd.Name } else { 'controller' })"; $vals += "$($pd.Key)".ToLowerInvariant() }
+    } else {
+        foreach ($k in 1..4) { $items += "Controller $k (as plugged in)"; $vals += "$k" }
+    }
+    $w = "$Want".Trim().ToLowerInvariant()
+    $at = [Array]::IndexOf([string[]]$vals, $w)
+    if ($at -lt 0 -and $w -match '^[1-8]$' -and $null -ne $Pads -and [int]$w -le @($Pads).Count) { $at = [Array]::IndexOf([string[]]$vals, "$(@($Pads)[[int]$w - 1].Key)".ToLowerInvariant()) }
+    if ($at -lt 0 -and ($w -match '^[1-8]$' -or $w -match '^[0-9a-f]{16}$')) {
+        $items += $(if ($w -match '^[1-8]$') { "Controller $w (not plugged in now)" } else { 'Saved controller (not plugged in now)' }); $vals += $w
+        $at = $vals.Count - 1
+    }
+    return @{ Items = $items; Values = $vals; Index = [Math]::Max(0, $at) }
+}
+
 # Each player's controller for this start (per player 1..$Players): 'keyboard' (player 1 only), a hex key, a number
 # ('2': claim by order), or '' (none left). $Saved: local_pads; $Pads: Get-KitLocalPads's ($null: cannot list). A saved
 # key that is plugged in and not another player's stays; the other players take the next plugged pad nobody has, in

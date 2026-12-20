@@ -115,13 +115,20 @@ public:
     // What a settings string holds in words (CoopRandoSchema::Summary, OOTRR's warnings after it; or why OOTRR could
     // not read it); "" until known (the first call asks OOTRR). Cheap: called every frame.
     std::string SummaryOf(const std::string& settings_string);
+    // The values of a settings string SummaryOf has had decoded (phase 3: the seed gate's View settings); none until then
+    // or when OOTRR could not read it.
+    std::optional<Values> ValuesOf(const std::string& settings_string) const;
+
+    // Phase 4: the location names OOTRR's plando options give (POST /api/plando/options, the website's Excluded locations
+    // list) for these settings; asked once (the first call queues it), empty until known or when OOTRR could not say.
+    std::vector<std::string> Locations(const Values& values);
 
     bool Busy() const;
     void Wait();  // until nothing is queued or running (tests)
 
 private:
     struct Job {
-        enum class What { kSchema, kDecode, kEncode, kSummary } what = What::kSchema;
+        enum class What { kSchema, kDecode, kEncode, kSummary, kOptions } what = What::kSchema;
         std::uint64_t generation = 0;
         std::string text;
         Values values;
@@ -131,6 +138,9 @@ private:
     void DoSchema();
     Settings DoDecode(const std::filesystem::path& ootrr, const std::string& text);
     Settings DoEncode(const std::filesystem::path& ootrr, const Values& values);
+    // One serve --stdio request (the request file as stdin, the token in the child's environment): its answer and
+    // the program's exit code.
+    Answer Serve(const std::filesystem::path& ootrr, std::string_view path, const std::string& body, int* code);
     std::filesystem::path Stage() const;
     void Log(const std::string& line) const;
 
@@ -147,8 +157,11 @@ private:
     std::string problem_;     // mutex_
     std::optional<Result> result_;  // mutex_
     std::map<std::string, std::string> summaries_;  // settings string -> words (mutex_)
+    std::map<std::string, Values> decoded_;         // settings string -> its values, when OOTRR read it (mutex_)
     std::string summary_asked_;  // the string a summary job is queued or running for (mutex_)
     std::uint64_t calls_ = 0;    // file names (worker only)
+    std::vector<std::string> locations_;  // phase 4 (mutex_)
+    bool locations_asked_ = false;        // (mutex_)
 };
 
 }  // namespace CoopRandoTool

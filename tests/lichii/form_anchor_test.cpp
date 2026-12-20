@@ -109,7 +109,9 @@ TEST_CASE("form anchor: the fake node gives the Free node's functions our actor"
 namespace {
 struct Mem final : CoopPuppet::Guest {
     std::map<std::uint64_t, std::uint8_t> bytes;  // unwritten bytes read as 0
+    std::uint64_t fail_at = 0;                     // a read starting here fails (0: none)
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
+        if (fail_at != 0 && a == fail_at) return false;
         auto* o = static_cast<std::uint8_t*>(out);
         for (std::size_t i = 0; i < n; ++i) {
             const auto it = bytes.find(a + i);
@@ -1497,19 +1499,19 @@ TEST_CASE("form target player: NearPlayerAhead takes the nearest player ahead of
     const std::array<float, 3> at{7.0f, 1.0f, -2.0f};
     const auto rows = Facing(1.5707964f);  // (+x)
     CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {}));
-    CHECK_FALSE(NearPlayerAhead(at, std::nullopt, 2.0f, {{2, {8.0f, 1.0f, -2.0f}}}));  // (no rows: no ahead)
-    auto p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, -2.0f}}});
+    CHECK_FALSE(NearPlayerAhead(at, std::nullopt, 2.0f, {{2, {8.0f, 1.0f, -2.0f}, {}}}));  // (no rows: no ahead)
+    auto p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, -2.0f}, {}}});
     REQUIRE(p);
     CHECK(p->number == 2);
     CHECK(p->ahead_m == doctest::Approx(1.0f));
     CHECK(p->flat_m == doctest::Approx(1.0f));
     // Behind the form, at R or past it (in front of Link already), or out of reach to the side: none.
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {6.0f, 1.0f, -2.0f}}}));
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {9.5f, 1.0f, -2.0f}}}));
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, 3.0f}}}));
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {std::nanf(""), 1.0f, -2.0f}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {6.0f, 1.0f, -2.0f}, {}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {9.5f, 1.0f, -2.0f}, {}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, 3.0f}, {}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {std::nanf(""), 1.0f, -2.0f}, {}}}));
     // The nearest of two (flat distance), one to the side.
-    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.5f, 1.0f, -2.0f}}, {3, {7.5f, 1.0f, -1.0f}}});
+    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.5f, 1.0f, -2.0f}, {}}, {3, {7.5f, 1.0f, -1.0f}, {}}});
     REQUIRE(p);
     CHECK(p->number == 3);
     CHECK(p->ahead_m == doctest::Approx(0.5f));
@@ -1517,7 +1519,7 @@ TEST_CASE("form target player: NearPlayerAhead takes the nearest player ahead of
 
 TEST_CASE("form target player: a ZL hold with no lock stands Link half-way to a player up close, a live lock wins") {
     Hold w;  // form at (7, 1, -2) facing +x, R 2.0
-    const std::vector<NearPlayer> near{{2, {8.4f, 1.0f, -2.0f}}};  // 1.4 m ahead: behind Link at R
+    const std::vector<NearPlayer> near{{2, {8.4f, 1.0f, -2.0f}, {}}};  // 1.4 m ahead: behind Link at R
     w.a.SetNearPlayers(near);
     w.Step(false);  // ZL up: kLeadM, the players change nothing
     CHECK(w.X() == doctest::Approx(7.0f + addr::kLeadM));
@@ -1543,7 +1545,7 @@ TEST_CASE("form target player: a ZL hold with no lock stands Link half-way to a 
 
 TEST_CASE("form target player: the winner line says when no player was ahead within R") {
     Hold w;
-    w.a.SetNearPlayers({{2, {12.0f, 1.0f, -2.0f}}});  // 5 m ahead: in front of Link at R already
+    w.a.SetNearPlayers({{2, {12.0f, 1.0f, -2.0f}, {}}});  // 5 m ahead: in front of Link at R already
     w.Step(true);
     CHECK(w.X() == doctest::Approx(9.0f));
     w.Step(false);
@@ -1554,7 +1556,7 @@ TEST_CASE("form target player: the winner line says when no player was ahead wit
 TEST_CASE("form target player: the lockable players' list goes stale") {
     NearPlayers n;
     CHECK(n.Get().empty());
-    n.Publish({{2, {1.0f, 2.0f, 3.0f}}});
+    n.Publish({{2, {1.0f, 2.0f, 3.0f}, {}}});
     REQUIRE(n.Get().size() == 1);
     CHECK(n.Get()[0].number == 2);
     n.Publish({});
@@ -1569,11 +1571,13 @@ struct Lead {
     int out = 0;
     std::uint32_t id = 0;
     std::uint64_t ms = 1000;
+    bool lock = false;  // fix-form-swap-lockon-0144: the game's live lock (In::game_lock)
     ZlLead::Out Step(bool zl, bool through = false) {
         ms += 16;
         ZlLead::In in;
         in.zl = zl;
         in.through = through;
+        in.game_lock = lock;
         in.out_frames = out;
         in.hold_id = id;
         in.now_ms = ms;
@@ -1660,6 +1664,81 @@ TEST_CASE("form lock-on 0143 P1: ZlLead, a form swap with ZL held is a new press
     CHECK_FALSE(o.game_zl);  // ZL up for the game
     l.out = 2;
     CHECK(l.Step(true).game_zl);  // the lead-in again
+}
+
+TEST_CASE("form swap lock-on 0144: a swap in with ZL down and the game's live lock keeps the game's ZL (no new press)") {
+    Lead l;
+    l.z.Off(true);  // as Link: ZL down, the game locked on (LeadOff each read)
+    l.lock = true;
+    auto o = l.Step(true);  // the form's first read
+    CHECK(o.hold);
+    CHECK(o.game_zl);  // (before: ZL up for the game, its lock dropped)
+    CHECK(l.z.Passed());
+    CHECK(l.z.KeptLock());
+    l.id = 1;  // the hold that begins now is adopted
+    l.out = 1;
+    CHECK(l.Step(true).game_zl);
+    l.lock = false;  // the target dies: the game's own matter, ZL still the game's
+    CHECK(l.Step(true).game_zl);
+    o = l.Step(false);  // ZL up: off on the same read
+    CHECK_FALSE(o.game_zl);
+    CHECK_FALSE(l.z.KeptLock());
+}
+
+TEST_CASE("form swap lock-on 0144: a swap in without a lock, or on a fresh press, still leads in") {
+    {
+        Lead l;
+        l.z.Off(true);  // ZL down as Link but no lock (LockOnWait, nothing in reach)
+        CHECK_FALSE(l.Step(true).game_zl);
+        CHECK_FALSE(l.z.KeptLock());
+    }
+    {
+        Lead l;
+        l.z.Off(false);  // ZL up as Link; a lock read from the last frame is not this press's
+        l.lock = true;
+        CHECK_FALSE(l.Step(true).game_zl);
+        l.id = 1;
+        l.out = 2;
+        CHECK(l.Step(true).game_zl);  // the lead-in as before
+        CHECK_FALSE(l.z.KeptLock());
+    }
+}
+
+TEST_CASE("form swap lock-on 0144: a form-to-form swap with ZL held keeps the game's live lock, none: a new press") {
+    Lead l;
+    l.Step(true);
+    l.id = 1;
+    l.out = 2;
+    REQUIRE(l.Step(true).game_zl);  // passed: the game locks on
+    l.lock = true;
+    CHECK(l.Step(true).game_zl);
+    l.id = 2;  // the swap ended hold 1, hold 2 began
+    l.out = 1;
+    auto o = l.Step(true);
+    CHECK(o.hold);
+    CHECK(o.game_zl);  // kept (before: ZL up, the lock dropped)
+    CHECK(l.z.KeptLock());
+    // review-0144-kt: a second kept swap in a row is counted too (its own log line)
+    const std::uint32_t kept = l.z.KeptCount();
+    l.id = 4;
+    CHECK(l.Step(true).game_zl);
+    CHECK(l.z.KeptCount() == kept + 1);
+    l.lock = false;
+    l.id = 3;  // a later swap with no lock held: a new press for the new form (0143 P1)
+    CHECK_FALSE(l.Step(true).game_zl);
+    CHECK_FALSE(l.z.KeptLock());
+    l.out = 2;
+    CHECK(l.Step(true).game_zl);
+}
+
+TEST_CASE("form swap lock-on 0144: GameLockKept, a live lock not on our own body") {
+    using CoopFormAnchor::GameLockKept;
+    CHECK_FALSE(GameLockKept(std::nullopt, 0x10u, 0x20u));
+    CHECK(GameLockKept(0x30u, 0x10u, 0x20u));
+    CHECK_FALSE(GameLockKept(0x10u, 0x10u, 0x20u));  // our hidden Link
+    CHECK_FALSE(GameLockKept(0x20u, 0x10u, 0x20u));  // our own form
+    CHECK(GameLockKept(0x20u, 0x10u, std::nullopt));  // no form (as Link): only Link's id compared
+    CHECK(GameLockKept(0x30u, std::nullopt, std::nullopt));
 }
 
 TEST_CASE("form lock-on 0143 P1: ZlLead, under a menu or an event ZL goes straight through, no hold") {
@@ -1763,6 +1842,102 @@ TEST_CASE("form lock-on 0143 P1: the hold's line names the lead, the list, the g
         w.Step(true);
         w.Step(false);
         CHECK(w.Said("game lock: cursor unread navi none LockingOn unread") == 1);
+    }
+}
+
+TEST_CASE("form lock-on 0143 P3: NearPlayerAhead takes an enemy from the same list, the nearest of players and enemies") {
+    const std::array<float, 3> at{7.0f, 1.0f, -2.0f};
+    const auto rows = Facing(1.5707964f);  // (+x)
+    auto p = NearPlayerAhead(at, rows, 2.0f, {{0, {8.2f, 1.0f, -2.0f}, "Enemy_Stalchild"}});
+    REQUIRE(p);
+    CHECK(p->number == 0);
+    CHECK(p->name == "Enemy_Stalchild");
+    CHECK(p->ahead_m == doctest::Approx(1.2f));
+    // A player nearer than the enemy wins, and the other way round.
+    p = NearPlayerAhead(at, rows, 2.0f, {{0, {8.2f, 1.0f, -2.0f}, "Enemy_Stalchild"}, {2, {7.8f, 1.0f, -2.0f}, {}}});
+    REQUIRE(p);
+    CHECK(p->number == 2);
+    CHECK(p->name.empty());
+    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.6f, 1.0f, -2.0f}, {}}, {0, {7.5f, 1.0f, -2.0f}, "Enemy_Keese"}});
+    REQUIRE(p);
+    CHECK(p->name == "Enemy_Keese");
+    // Behind the form or past R (in front of Link already): none, as for a player.
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{0, {6.0f, 1.0f, -2.0f}, "Enemy_Stalchild"}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{0, {9.5f, 1.0f, -2.0f}, "Enemy_Stalchild"}}));
+}
+
+TEST_CASE("form lock-on 0143 P3: NearEnemiesDue, only on the press and the lead-in frames") {
+    Hold w;
+    CHECK_FALSE(w.a.NearEnemiesDue(false));
+    CHECK(w.a.NearEnemiesDue(true));  // (the press: no hold yet)
+    w.Step(true);
+    CHECK(w.a.NearEnemiesDue(true));  // (the lead-in: the game has no ZL yet)
+    CHECK_FALSE(w.a.NearEnemiesDue(false));
+    w.a.SetLeadPass(true, false);
+    w.Step(true);
+    CHECK_FALSE(w.a.NearEnemiesDue(true));  // (passed: no more walks this hold)
+    w.Step(false);
+    CHECK(w.a.NearEnemiesDue(true));  // (a new press)
+}
+
+TEST_CASE("form lock-on 0143 P3: an enemy up close ahead stands Link half-way to it for the hold, named in the line") {
+    Hold w;  // form at (7, 1, -2) facing +x, R 2.0
+    w.a.SetNearEnemies({{0, {8.4f, 1.0f, -2.0f}, "Enemy_Stalchild"}});
+    w.Step(true);  // the press: half-way (0.7 m), not R out
+    REQUIRE(w.a.NearNow());
+    CHECK(w.X() == doctest::Approx(7.7f));
+    w.Step(true);  // (not given again: the hold keeps the last list)
+    CHECK(w.X() == doctest::Approx(7.7f));
+    w.Step(true, true);  // the lock goes live: R out on the line to it, the line names the enemy offered
+    CHECK(w.X() == doctest::Approx(9.0f));
+    CHECK(w.Said("; enemy Enemy_Stalchild 1.40 m ahead (1.40 m away): Link half-way to it") == 1);
+    w.Step(false);
+    w.Step(true);  // a new hold: the old list is gone, R out along the facing
+    CHECK(w.X() == doctest::Approx(9.0f));
+    CHECK_FALSE(w.a.NearNow());
+}
+
+TEST_CASE("form lock-on 0143 P3: no form, no hold: enemies given change nothing") {
+    Hold w;
+    w.a.SetNearEnemies({{0, {8.4f, 1.0f, -2.0f}, "Enemy_Stalchild"}});
+    w.Step(false);  // ZL up: kLeadM, no pick
+    CHECK(w.X() == doctest::Approx(7.0f + addr::kLeadM));
+    CHECK_FALSE(w.a.NearNow());
+    w.Step(true);  // (the list was that Begin's only: none now)
+    CHECK(w.X() == doctest::Approx(9.0f));
+}
+
+TEST_CASE("form lock-on 0143 P2: the hold line reads Link's area sensors' no-hit on the frames he stood out") {
+    {
+        Hold w;  // one frame held, never out before a read: n/a
+        w.Step(true);
+        w.Step(false);
+        CHECK(w.Said("; area sensors n/a") == 1);
+    }
+    {
+        Hold w;  // the flag not landed: named
+        w.Step(true);
+        w.Step(true);
+        w.Step(false);
+        CHECK(w.Said("; area sensors no-hit 0/1 while out (not all set)") == 1);
+    }
+    {
+        Hold w;  // the flag set (body+0x70 bit 11): all set
+        w.g.Put<std::uint64_t>(kSensor + addr::kBodyFlags, addr::kBodyNoHitBit);
+        w.Step(true);
+        w.Step(true);
+        w.Step(false);
+        CHECK(w.Said("; area sensors no-hit 1/1 while out") == 1);
+        CHECK(w.Said("(not all set)") == 0);
+    }
+    {
+        Hold w;  // a sensor on another layer (kept hitting: the attention receiver's) is not an area sensor
+        w.g.Put<std::uint64_t>(kSensor + addr::kBodyLayerInfo, 0x30000);
+        w.g.Put<std::uint32_t>(0x30000 + addr::kBodyLayerInfoLayer, addr::kLayerPlayerAttack);
+        w.Step(true);
+        w.Step(true);
+        w.Step(false);
+        CHECK(w.Said("; area sensors n/a") == 1);
     }
 }
 
@@ -1917,4 +2092,468 @@ TEST_CASE("form anchor: hv-link-never-shown review: the possession's end never c
     CHECK(NoHits(end, 0).empty());  // the forms anchor's leave clears none of them
     CHECK(spirit.EntityNoHitCount() == 2);
     CHECK(spirit.Hidden());
+}
+
+// design-form-world-parity-0143 phase 3: pickups under a form (hidden Link's Tgt sensor open, attack layers masked).
+namespace {
+constexpr std::uint64_t kTgtMask = 0x1 | 0x4 | (1ull << 7) | (1ull << 8) | (1ull << 10) | (1ull << 16) | (1ull << 19);
+constexpr std::uint64_t kTgtWant = 0x1 | 0x4 | (1ull << 19);
+constexpr std::uint64_t kForAreaMask = (1ull << 12) | (1ull << 13) | (1ull << 21);  // (no attack layer)
+void LayTgt(Mem& g, std::uint64_t mask = kTgtMask) {
+    Lay(g);
+    g.Put<std::uint64_t>(kSensor + addr::kBodyLayerInfo, 0x30000);
+    g.Put<std::uint32_t>(0x30000 + addr::kBodyLayerInfoLayer, addr::kLayerPlayer);
+    g.Put<std::uint64_t>(kSensor + addr::kBodyMask, mask);
+}
+std::vector<CoopPuppet::Call> TgtFrame(Mem& g, Anchor& a, std::uint64_t form, bool open = true) {
+    a.SetTgtOpen(open);
+    return Frame(g, a, form, {1.0f, 2.0f, 3.0f});
+}
+std::vector<CoopPuppet::Call> CallsOn(const std::vector<CoopPuppet::Call>& calls, std::uint64_t function, std::uint64_t body) {
+    std::vector<CoopPuppet::Call> out;
+    for (const auto& c : calls) {
+        if (c.function == kMain + function && c.x[0] == body) out.push_back(c);
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("form world parity P3: IsTgtSensor, a Player-layer sensor whose mask has an attack layer") {
+    CHECK(IsTgtSensor(addr::kLayerPlayer, kTgtMask));
+    CHECK_FALSE(IsTgtSensor(addr::kLayerPlayer, kForAreaMask));  // Player_ForArea: areas only, stays no-hit
+    CHECK_FALSE(IsTgtSensor(std::nullopt, kTgtMask));            // unread layer: never
+    CHECK_FALSE(IsTgtSensor(addr::kLayerPlayerAttack, kTgtMask));
+    CHECK((kTgtWant & kSensorAttackBits) == 0);
+    CHECK((kTgtMask & ~kSensorAttackBits) == kTgtWant);
+}
+
+TEST_CASE("form world parity P3: TgtOpen asks, opens only after the read-back, gives the kept mask back") {
+    using St = TgtOpen::St;
+    TgtOpen t;
+    // Unsettled or attack-free bodies are never asked.
+    CHECK_FALSE(t.Step(EntityOff::Body{0xc0, kTgtMask, false}).set);
+    CHECK_FALSE(t.Step(EntityOff::Body{0xc0, kForAreaMask, true}).set);
+    CHECK(t.Step(std::nullopt).no_hit);
+    auto d = t.Step(EntityOff::Body{0xc0, kTgtMask, true});
+    REQUIRE(d.set);
+    CHECK(*d.set == EntityOff::Set{0xc0, kTgtWant});
+    CHECK(d.no_hit);  // (no-hit stays until the mask reads back)
+    CHECK(t.State() == St::asked);
+    d = t.Step(EntityOff::Body{0xc0, kTgtMask, false});  // pending: not yet
+    CHECK(d.no_hit);
+    CHECK_FALSE(d.set);
+    d = t.Step(EntityOff::Body{0xc0, kTgtWant, true});
+    CHECK_FALSE(d.no_hit);
+    CHECK(t.State() == St::open);
+    CHECK_FALSE(t.Step(EntityOff::Body{0xc0, kTgtWant, true}).no_hit);
+    // Leaving: the kept mask back to a body still at ours; then a new spell.
+    const auto back = t.Back(EntityOff::Body{0xc0, kTgtWant, true});
+    REQUIRE(back);
+    CHECK(*back == EntityOff::Set{0xc0, kTgtMask});
+    CHECK(t.State() == St::none);
+    CHECK(t.Body() == 0);
+    // A mask the game set itself in between is the game's.
+    t.Step(EntityOff::Body{0xc0, kTgtMask, true});
+    CHECK_FALSE(t.Back(EntityOff::Body{0xc0, 0x5, true}));
+}
+
+TEST_CASE("form world parity P3: TgtOpen fallbacks: no read-back, body gone, attack layer put back, outside loss") {
+    using St = TgtOpen::St;
+    {
+        TgtOpen t;
+        t.Step(EntityOff::Body{0xc0, kTgtMask, true});
+        for (int i = 0; i + 1 < addr::kReadBackFrames; ++i) CHECK(t.Step(EntityOff::Body{0xc0, kTgtMask, true}).no_hit);
+        CHECK(t.State() == St::asked);
+        CHECK(t.Step(EntityOff::Body{0xc0, kTgtMask, true}).no_hit);
+        CHECK(t.State() == St::failed);
+        // Sticks for the session: later spells never ask again.
+        CHECK_FALSE(t.Back(EntityOff::Body{0xc0, kTgtMask, true}));
+        CHECK(t.State() == St::failed);
+        CHECK_FALSE(t.Step(EntityOff::Body{0xc0, kTgtMask, true}).set);
+        t.Forget();  // (another Link or game)
+        CHECK(t.State() == St::none);
+    }
+    {
+        TgtOpen t;
+        t.Step(EntityOff::Body{0xc0, kTgtMask, true});
+        t.Step(EntityOff::Body{0xc0, kTgtWant, true});
+        REQUIRE(t.State() == St::open);
+        CHECK(t.Step(std::nullopt).no_hit);  // the body went
+        CHECK(t.State() == St::failed);
+    }
+    {
+        TgtOpen t;
+        t.Step(EntityOff::Body{0xc0, kTgtMask, true});
+        t.Step(EntityOff::Body{0xc0, kTgtWant, true});
+        for (int k = 1; k <= TgtOpen::kMaxReasks; ++k) {
+            const auto d = t.Step(EntityOff::Body{0xc0, kTgtMask, true});  // the game put the attack layers back
+            REQUIRE(d.set);
+            CHECK(d.no_hit);
+            CHECK(t.State() == St::asked);
+            CHECK_FALSE(t.Step(EntityOff::Body{0xc0, kTgtWant, true}).no_hit);
+        }
+        CHECK(t.Step(EntityOff::Body{0xc0, kTgtMask, true}).no_hit);
+        CHECK(t.State() == St::failed);
+    }
+    {
+        TgtOpen t;
+        CHECK_FALSE(t.Fail());  // (nothing open)
+        t.Step(EntityOff::Body{0xc0, kTgtMask, true});
+        CHECK_FALSE(t.Fail());  // (asked: still no-hit, nothing to close)
+        t.Step(EntityOff::Body{0xc0, kTgtWant, true});
+        CHECK(t.Fail());
+        CHECK(t.Step(EntityOff::Body{0xc0, kTgtWant, true}).no_hit);
+    }
+}
+
+TEST_CASE("form world parity P3: the Anchor masks Link's Tgt, takes its no-hit off after the read-back, gives back on leave") {
+    Mem g;
+    LayTgt(g);
+    std::vector<std::string> said;
+    Anchor a([&](const std::string& s) { said.push_back(s); });
+    auto calls = TgtFrame(g, a, kForm);
+    // Frame 1: no-hit on as before, and the mask without the attack layers.
+    REQUIRE(CallsOn(calls, addr::kNoHitSetter, kSensor).size() == 1);
+    CHECK(CallsOn(calls, addr::kNoHitSetter, kSensor)[0].x[1] == 1);
+    const auto masks = CallsOn(calls, addr::kLayerMaskSetter, kSensor);
+    REQUIRE(masks.size() == 1);
+    CHECK(masks[0].x[1] == kTgtWant);
+    CHECK(a.TgtState() == TgtOpen::St::asked);
+    CHECK(std::any_of(said.begin(), said.end(), [](const std::string& s) {
+        return s.find("Link's Tgt sensor (sensor body 1 of 1, layer Player") != std::string::npos &&
+               s.find("Object on") != std::string::npos;
+    }));
+    // The physics step applied it: frame 2 takes our no-hit off (our bit was all that held it).
+    g.Put<std::uint64_t>(kSensor + addr::kBodyMask, kTgtWant);
+    calls = TgtFrame(g, a, kForm);
+    REQUIRE(CallsOn(calls, addr::kNoHitSetter, kSensor).size() == 1);
+    CHECK(CallsOn(calls, addr::kNoHitSetter, kSensor)[0].x[1] == 0);
+    CHECK((g.Get<std::uint32_t>(kValue) & CoopEnemyForms::NoHit::kOurBit) == 0u);
+    CHECK(a.TgtState() == TgtOpen::St::open);
+    // Frame 3: nothing more on it.
+    calls = TgtFrame(g, a, kForm);
+    CHECK(CallsOn(calls, addr::kNoHitSetter, kSensor).empty());
+    CHECK(CallsOn(calls, addr::kLayerMaskSetter, kSensor).empty());
+    // Leaving: the kept mask back; no no-hit clear (none of ours on it).
+    calls = TgtFrame(g, a, 0, false);
+    CHECK(CallsOn(calls, addr::kNoHitSetter, kSensor).empty());
+    REQUIRE(CallsOn(calls, addr::kLayerMaskSetter, kSensor).size() == 1);
+    CHECK(CallsOn(calls, addr::kLayerMaskSetter, kSensor)[0].x[1] == kTgtMask);
+    CHECK(a.TgtState() == TgtOpen::St::none);
+}
+
+TEST_CASE("form world parity P3: not allowed (no SetTgtOpen, a possession) or a ForArea-only sensor: today's no-hit, no mask") {
+    for (const bool allowed : {false, true}) {
+        Mem g;
+        LayTgt(g, allowed ? kForAreaMask : kTgtMask);
+        Anchor a([](const std::string&) {});
+        for (int f = 0; f < 3; ++f) {
+            const auto calls = TgtFrame(g, a, kForm, allowed);
+            CHECK(CallsOn(calls, addr::kLayerMaskSetter, kSensor).empty());
+            CHECK(CallsOn(calls, addr::kNoHitSetter, kSensor).size() == (f == 0 ? 1u : 0u));
+        }
+        CHECK(a.TgtState() == TgtOpen::St::none);
+        CHECK((g.Get<std::uint32_t>(kValue) & CoopEnemyForms::NoHit::kOurBit) != 0u);
+    }
+}
+
+TEST_CASE("form world parity P3: a loss of hidden Link's own while open closes the Tgt for the session") {
+    Mem g;
+    LayTgt(g);
+    std::vector<std::string> said;
+    Anchor a([&](const std::string& s) { said.push_back(s); });
+    TgtFrame(g, a, kForm);
+    g.Put<std::uint64_t>(kSensor + addr::kBodyMask, kTgtWant);
+    TgtFrame(g, a, kForm);
+    REQUIRE(a.TgtState() == TgtOpen::St::open);
+    CHECK(a.TgtLoss(4));
+    CHECK_FALSE(a.TgtLoss(4));  // (once)
+    auto calls = TgtFrame(g, a, kForm);
+    REQUIRE(CallsOn(calls, addr::kNoHitSetter, kSensor).size() == 1);  // no-hit again at once
+    CHECK(CallsOn(calls, addr::kNoHitSetter, kSensor)[0].x[1] == 1);
+    CHECK(std::any_of(said.begin(), said.end(),
+                      [](const std::string& s) { return s.find("hidden Link lost 4 while his Tgt") != std::string::npos; }));
+    // Leave (mask given back), and the next form never opens it again.
+    calls = TgtFrame(g, a, 0, false);
+    CHECK(CallsOn(calls, addr::kLayerMaskSetter, kSensor).size() == 1);
+    g.Put<std::uint64_t>(kSensor + addr::kBodyMask, kTgtMask);
+    for (int f = 0; f < 3; ++f) CHECK(CallsOn(TgtFrame(g, a, kForm), addr::kLayerMaskSetter, kSensor).empty());
+    CHECK(a.TgtState() == TgtOpen::St::failed);
+}
+
+// design-form-world-parity-0143 phase 4: the form's hurt sensors (layer Player) no-hit while the caller asks.
+namespace {
+constexpr std::uint64_t kHurtKeyed = 0x25000, kHurtDirect = 0x25100, kSwing = 0x25200, kFormValue = 0x24200;
+void LayFormSensors(Mem& g) {
+    g.Put<std::uint64_t>(kForm + CoopBossNative::addr::kActorComponents, 0x20000);
+    g.Put<std::uint64_t>(0x20000 + addr::kComponentPhysics, 0x21000);
+    g.Put<std::uint64_t>(0x21000 + addr::kPhysicsBodies, 0x22000);
+    g.Put<std::int32_t>(0x22000 + addr::kSensorCount, 1);
+    g.Put<std::uint64_t>(0x22000 + addr::kSensorList, 0x23000);
+    g.Put<std::uint64_t>(0x23000, 0x23100);
+    g.Put<std::uint64_t>(0x23108, 0x23200);
+    g.Put<std::int32_t>(0x23210, 3);
+    g.Put<std::uint64_t>(0x23218, 0x23300);
+    const std::uint64_t bodies[3] = {kHurtKeyed, kHurtDirect, kSwing};
+    const std::uint32_t layers[3] = {addr::kLayerPlayer, addr::kLayerPlayer, addr::kLayerPlayerAttack};
+    for (int i = 0; i < 3; ++i) {
+        g.Put<std::uint64_t>(0x23300 + 0x18 * static_cast<std::uint64_t>(i) + 8, bodies[i]);
+        g.Put<std::uint64_t>(bodies[i] + addr::kBodyLayerInfo, 0x26000 + 0x10 * static_cast<std::uint64_t>(i));
+        g.Put<std::uint32_t>(0x26000 + 0x10 * static_cast<std::uint64_t>(i) + addr::kBodyLayerInfoLayer, layers[i]);
+    }
+    g.Put<std::uint64_t>(0x20000 + CoopBossNative::addr::kComponentNoHit, 0x24000);
+    g.Put<std::uint64_t>(0x24000 + CoopBossNative::addr::kNoHitKeys, 0x24100);
+    g.Put<std::uint64_t>(0x24000 + CoopBossNative::addr::kNoHitValues, kFormValue);
+    g.Put<std::int32_t>(0x24000 + CoopBossNative::addr::kNoHitSlots, 1);
+    g.Put<std::uint64_t>(0x24100, kHurtKeyed);
+}
+std::vector<CoopPuppet::Call> SpacingFrame(Mem& g, Anchor& a, std::uint64_t form, bool on) {
+    a.SetFormNoHit(on);
+    return Frame(g, a, form, {1.0f, 2.0f, 3.0f});
+}
+std::vector<std::uint64_t> NoHitFlags(const std::vector<CoopPuppet::Call>& calls, std::uint64_t body) {
+    std::vector<std::uint64_t> out;
+    for (const auto& c : calls) {
+        if (c.function == kMain + addr::kNoHitSetter && c.x[0] == body) out.push_back(c.x[1]);
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("form world parity P4: the form's hurt sensors no-hit while asked, off after, the swing sensor never") {
+    Mem g;
+    Lay(g);
+    LayFormSensors(g);
+    Anchor a([](const std::string&) {});
+    auto calls = SpacingFrame(g, a, kForm, false);
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());
+    CHECK(NoHitFlags(calls, kHurtDirect).empty());
+    CHECK(a.FormNoHitCount() == 0);
+    calls = SpacingFrame(g, a, kForm, true);
+    CHECK(NoHitFlags(calls, kHurtKeyed) == std::vector<std::uint64_t>{1});
+    CHECK(NoHitFlags(calls, kHurtDirect) == std::vector<std::uint64_t>{1});
+    CHECK(NoHitFlags(calls, kSwing).empty());
+    CHECK((g.Get<std::uint32_t>(kFormValue) & CoopEnemyForms::NoHit::kOurBit) != 0u);
+    CHECK(a.FormNoHitCount() == 2);
+    CHECK(a.FormGameBit() == std::optional<bool>(false));
+    calls = SpacingFrame(g, a, kForm, true);  // held: nothing asked again
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());
+    CHECK(NoHitFlags(calls, kHurtDirect).empty());
+    calls = SpacingFrame(g, a, kForm, false);
+    CHECK(NoHitFlags(calls, kHurtKeyed) == std::vector<std::uint64_t>{0});
+    CHECK(NoHitFlags(calls, kHurtDirect) == std::vector<std::uint64_t>{0});
+    CHECK(g.Get<std::uint32_t>(kFormValue) == 0u);
+    CHECK(a.FormNoHitCount() == 0);
+    calls = SpacingFrame(g, a, kForm, false);
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());
+    CHECK(NoHitFlags(calls, kHurtDirect).empty());
+}
+
+TEST_CASE("form world parity P4: the game's own no-hit on a hurt sensor is never cleared by ours, and is reported") {
+    Mem g;
+    Lay(g);
+    LayFormSensors(g);
+    g.Put<std::uint32_t>(kFormValue, 2u);  // (the Life's own bit 1 after a hit)
+    Anchor a([](const std::string&) {});
+    auto calls = SpacingFrame(g, a, kForm, true);
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());  // already no-hit: the value did not leave 0
+    CHECK(a.FormGameBit() == std::optional<bool>(true));
+    calls = SpacingFrame(g, a, kForm, false);
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());  // our bit off, the game's bit 1 still holds it
+    CHECK(g.Get<std::uint32_t>(kFormValue) == 2u);
+}
+
+TEST_CASE("form world parity P4: a failed clear keeps the body ours and clears it the next frame") {
+    Mem g;
+    Lay(g);
+    LayFormSensors(g);
+    Anchor a([](const std::string&) {});
+    SpacingFrame(g, a, kForm, true);
+    REQUIRE(a.FormNoHitCount() == 2);
+    g.fail_at = kFormValue;
+    auto calls = SpacingFrame(g, a, kForm, false);
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());
+    CHECK(a.FormNoHitCount() == 1);  // (the keyed body still ours; the direct one cleared)
+    g.fail_at = 0;
+    calls = SpacingFrame(g, a, kForm, false);
+    CHECK(NoHitFlags(calls, kHurtKeyed) == std::vector<std::uint64_t>{0});
+    CHECK(g.Get<std::uint32_t>(kFormValue) == 0u);
+    CHECK(a.FormNoHitCount() == 0);
+}
+
+TEST_CASE("form world parity P4: a new form (or none) forgets the old form's bodies, never a call on them") {
+    Mem g;
+    Lay(g);
+    LayFormSensors(g);
+    Anchor a([](const std::string&) {});
+    SpacingFrame(g, a, kForm, false);
+    SpacingFrame(g, a, kForm, true);
+    REQUIRE(a.FormNoHitCount() == 2);
+    auto calls = SpacingFrame(g, a, 0, false);  // the form ended (its actor goes with its bodies)
+    CHECK(NoHitFlags(calls, kHurtKeyed).empty());
+    CHECK(NoHitFlags(calls, kHurtDirect).empty());
+    CHECK(a.FormNoHitCount() == 0);
+    CHECK_FALSE(a.FormGameBit().has_value());
+    // Solo guard: no SetFormNoHit at all (no form caller asking) -> nothing on the form.
+    Anchor b([](const std::string&) {});
+    calls = Frame(g, b, kForm, {1.0f, 2.0f, 3.0f});
+    CHECK(NoHitFlags(calls, kHurtDirect).empty());
+}
+
+// fix-form-player-lockon-0144: the hold player, the lead-in waiting for the override, Link's rows in a hold.
+TEST_CASE("form player lock-on 0144: HoldPlayer, the first valid entry that is another player's drawn body") {
+    using CoopNaviPos::PickEntry;
+    const std::vector<CoopNaviState::Body> bodies{{2, 0x200}, {3, 0x300}};
+    const std::optional<std::uint32_t> link{0x100}, form{0x150};
+    CHECK(HoldPlayer({}, bodies, link, form) == 0);                              // empty list
+    CHECK(HoldPlayer({{true, 0x200}}, bodies, link, form) == 2);                 // valid entry: P2's body
+    CHECK(HoldPlayer({{false, 0x200}}, bodies, link, form) == 0);                // invalid entry
+    CHECK(HoldPlayer({{true, CoopNaviPos::kNoId}}, bodies, link, form) == 0);    // no actor id
+    CHECK(HoldPlayer({{true, 0x999}}, bodies, link, form) == 0);                 // an enemy
+    CHECK(HoldPlayer({{true, 0x300}, {true, 0x200}}, bodies, link, form) == 3);  // two players: entry order
+    CHECK(HoldPlayer({{false, 0x300}, {true, 0x200}}, bodies, link, form) == 2);
+    // never our own Link's id or our own form's id, even if a body list named them
+    const std::vector<CoopNaviState::Body> odd{{1, 0x100}, {1, 0x150}, {2, 0x200}};
+    CHECK(HoldPlayer({{true, 0x100}}, odd, link, form) == 0);
+    CHECK(HoldPlayer({{true, 0x150}}, odd, link, form) == 0);
+    CHECK(HoldPlayer({{true, 0x150}, {true, 0x200}}, odd, link, form) == 2);
+    CHECK(HoldPlayer({{true, 0x200}}, {}, link, form) == 0);  // solo / no session: no bodies
+}
+
+TEST_CASE("form player lock-on 0144: HoldShare publishes the hold player and the override's frames") {
+    HoldShare h;
+    CHECK(h.Get() == 0);
+    h.Publish(2);
+    CHECK(h.Get() == 2);
+    CHECK(h.OverrideFrames(2) == 0);
+    h.NoteOverride(2);
+    CHECK(h.OverrideFrames(2) == 1);
+    h.NoteOverride(2);
+    CHECK(h.OverrideFrames(2) == 2);
+    CHECK(h.OverrideFrames(3) == 0);
+    CHECK(h.OverrideFrames(0) == 0);
+    h.NoteOverride(3);  // another player: counted afresh
+    CHECK(h.OverrideFrames(2) == 0);
+    CHECK(h.OverrideFrames(3) == 1);
+    h.NoteOverride(0);
+    CHECK(h.OverrideFrames(3) == 0);
+    h.Publish(0);
+    CHECK(h.Get() == 0);
+}
+
+namespace {
+struct HoldLead {
+    ZlLead z;
+    int out = 0, override_frames = 0;
+    bool hold_player = false;
+    std::uint32_t id = 0;
+    std::uint64_t ms = 1000;
+    ZlLead::Out Step(bool zl) {
+        ms += 16;
+        ZlLead::In in;
+        in.zl = zl;
+        in.out_frames = out;
+        in.hold_id = id;
+        in.now_ms = ms;
+        in.hold_player = hold_player;
+        in.override_frames = override_frames;
+        return z.Step(in);
+    }
+};
+}  // namespace
+
+TEST_CASE("form player lock-on 0144: ZlLead with a hold player waits for the override, then passes") {
+    HoldLead l;
+    CHECK_FALSE(l.Step(true).game_zl);
+    l.id = 1;
+    l.out = 2;
+    l.hold_player = true;  // P2's body in Link's list: the override not stored yet
+    CHECK_FALSE(l.Step(true).game_zl);
+    CHECK_FALSE(l.Step(true).game_zl);
+    l.override_frames = 1;  // stored one frame
+    const auto o = l.Step(true);
+    CHECK(o.hold);
+    CHECK(o.game_zl);
+    CHECK_FALSE(l.z.ByMs());
+    CHECK(l.z.OverrideAtPass() == 1);
+    // no hold player: today's rule (2 out frames)
+    HoldLead n;
+    n.Step(true);
+    n.id = 1;
+    n.out = 2;
+    CHECK(n.Step(true).game_zl);
+    CHECK(n.z.OverrideAtPass() == 0);
+}
+
+TEST_CASE("form player lock-on 0144: ZlLead with a hold player never loses the press (150 ms cap), a tap too") {
+    HoldLead l;
+    l.Step(true);
+    l.id = 1;
+    l.out = 5;
+    l.hold_player = true;  // the override never comes
+    for (int i = 0; i < 9; ++i) CHECK_FALSE(l.Step(true).game_zl);  // up to 144 ms after the press
+    CHECK(l.Step(true).game_zl);                                     // 160 ms
+    CHECK(l.z.ByMs());
+    CHECK(l.z.OverrideAtPass() == 0);
+    // a tap shorter than the lead-in: the hold covers it, the pass comes once the override is stored
+    HoldLead t;
+    CHECK(t.Step(true).hold);
+    auto o = t.Step(false);
+    CHECK(o.hold);
+    CHECK_FALSE(o.game_zl);
+    t.id = 1;
+    t.out = 2;
+    t.hold_player = true;
+    CHECK_FALSE(t.Step(false).game_zl);
+    t.override_frames = 1;
+    o = t.Step(false);
+    CHECK(o.hold);
+    CHECK(o.game_zl);
+}
+
+TEST_CASE("form player lock-on 0144: RowsForYaw is ef::FacingDeg's inverse, HoldRows faces the target, else freezes") {
+    for (const float deg : {0.0f, 30.0f, 90.0f, 179.0f, 250.0f, 359.0f}) {
+        const auto back = CoopEnemyForms::FacingDeg(RowsForYaw(deg * 3.14159265f / 180.0f));
+        REQUIRE(back);
+        CHECK(*back == doctest::Approx(deg).epsilon(0.001));
+    }
+    const std::array<float, 3> at{10, 0, 10};
+    const std::array<float, 9> turning = RowsForYaw(1.0f), first = RowsForYaw(-2.0f);
+    // hold off: the form's rows as before
+    CHECK(HoldRows(false, at, turning, first, std::array<float, 3>{20, 0, 10}) == std::optional(turning));
+    // hold on with a target due +x: facing it (90 deg)
+    const auto to = HoldRows(true, at, turning, first, std::array<float, 3>{20, 5, 10});
+    REQUIRE(to);
+    CHECK(*CoopEnemyForms::FacingDeg(*to) == doctest::Approx(90.0f).epsilon(0.001));
+    // hold on, no target: the first frame's rows kept, whatever the form turns to
+    CHECK(HoldRows(true, at, turning, first, std::nullopt) == std::optional(first));
+    CHECK(HoldRows(true, at, RowsForYaw(2.5f), first, std::nullopt) == std::optional(first));
+    // a target on the form's own place is no direction; no first rows: the form's
+    CHECK(HoldRows(true, at, turning, first, at) == std::optional(first));
+    CHECK(HoldRows(true, at, turning, std::nullopt, std::nullopt) == std::optional(turning));
+    CHECK(ViewTurnDeg(0.1f, 0.5f) == doctest::Approx(22.918f).epsilon(0.001));
+    CHECK(ViewTurnDeg(3.1f, -3.1f) == doctest::Approx(4.738f).epsilon(0.01));  // across the wrap
+}
+
+TEST_CASE("form swap camera 0144: with no live lock the hold faces nobody and stands Link on a steady line") {
+    const std::array<float, 3> lock{1, 0, 9}, near{2, 0, 2}, face{-4, 0, 0};
+    // rows: the live lock's target only
+    CHECK(HoldFaceTarget(true, lock) == std::optional(lock));
+    CHECK(HoldFaceTarget(false, lock) == std::nullopt);
+    // place: live lock, else the one up close ahead, else the hold player, else none
+    CHECK(HoldPlaceTarget(true, lock, near, face) == std::optional(lock));
+    CHECK(HoldPlaceTarget(false, lock, near, face) == std::optional(near));
+    CHECK(HoldPlaceTarget(false, lock, std::nullopt, face) == std::optional(face));
+    CHECK(HoldPlaceTarget(false, lock, std::nullopt, std::nullopt) == std::nullopt);
+    // the place's rows: the hold's first frame's, whatever the form turns to
+    const std::optional<std::array<float, 9>> first = RowsForYaw(0.0f), turning = RowsForYaw(3.0f);
+    CHECK(HoldPlaceRows(first, turning) == first);
+    CHECK(HoldPlaceRows(std::nullopt, turning) == turning);
+    // the form turns half round with no target: Link's place does not move (the old rule swung him 2 x r across)
+    const std::array<float, 3> at{0, 0, 0};
+    const auto a = LockPlace(at, HoldPlaceRows(first, RowsForYaw(0.0f)), 2.25f, std::nullopt);
+    const auto b = LockPlace(at, HoldPlaceRows(first, RowsForYaw(3.14159265f)), 2.25f, std::nullopt);
+    CHECK(a == b);
+    // the form runs past the hold player: Link's rows stay the first ones (no live lock), so the view holds still
+    CHECK(HoldRows(true, at, turning, first, HoldFaceTarget(false, std::array<float, 3>{0, 0, -0.1f})) == first);
 }

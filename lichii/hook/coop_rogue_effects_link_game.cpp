@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The Link-side rows in the game (coop_rogue_effects_link_game.h).
+#include "coop_rogue_effects_link_game.h"
+
+#include "coop_rogue_combos.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <mutex>
+#include <set>
+#include <utility>
+
+#include "common/logging.h"
+#include "coop_boss_native.h"
+#include "coop_difficulty.h"
+#include "coop_life_gauge.h"
+#include "coop_link_sound.h"
+#include "coop_magic_record.h"
+#include "coop_puppet.h"
+#include "coop_puppet_sound.h"
+#include "coop_pvp_game.h"
+
+namespace CoopRogueEffectsLinkGame {
+namespace {
+
+namespace bn = CoopBossNative;
+namespace rl = CoopRogueEffectsLink;
+
+constexpr std::uint64_t kLifeValue = 0x1c10;  // the Life component's value entry, the life at its +8 (coop_objects.cpp)
+constexpr std::uint64_t kLifeMax = 0x1c18;    // its max entry, the max at its +8 (coop_objects.cpp kLifeMax)
+constexpr std::uint64_t kLinkXLink = 0x68;    // [actor + 0x270] + 0x68: the xlink holder (coop_link_sound.h)
+constexpr std::uint64_t kEffectUser = 0x70;   // ... + 0x70: its ELink user
+// Our own block (the game's malloc, once): the asset cell, the handles, the key's text.
+constexpr std::uint64_t kAssetAt = 0x00;
+constexpr std::uint64_t kHandlesAt = 0x08;    // kHandles handles of 8 bytes: 0 the ward's, the others a ring
+constexpr std::size_t kHandles = 8;
+constexpr std::uint64_t kTextAt = 0x50;
+constexpr std::size_t kTextMax = 63;
+constexpr std::size_t kBlockSize = 0x100;
+constexpr std::size_t kJobsMax = 16;          // looks waiting (more: the oldest go)
+constexpr std::uint64_t kSayEveryHits = 25;   // the Life step's counts said this often
+
+std::uint64_t SteadyMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+// The Life step's view (any thread).
+std::atomic<std::uint64_t> g_ward_until{0};   // steady ms; 0: no ward
+std::atomic<std::uint32_t> g_might{100};
+std::atomic<std::uint32_t> g_fortitude{100};
+std::atomic<std::uint64_t> g_link_actor{0};
+std::atomic<std::int32_t> g_link_carry{0};
+std::atomic<std::uint64_t> g_warded{0};       // hits a ward took
+std::atomic<std::uint64_t> g_fortified{0};    // enemy hits Fortitude cut
+std::atomic<std::uint64_t> g_mighty{0};       // our hits Might raised
+std::atomic<std::uint32_t> g_frost{100};       // P2c ice_arrow: our Link's own hits on a frozen enemy
+std::atomic<std::uint64_t> g_frosted{0};      // our hits on frozen enemies it raised
+std::atomic<bool> g_busy{false};
+std::atomic<std::int64_t> g_mp_most{-1};      // -1: not known
+// P2 combos: iron_hide's every nth (0: none) and its count of enemy hits, the looks still to start; embrace held for
+// the Life step, a killing blow it turned (the Step does the rest), our Link's life as last read (quarters).
+std::atomic<std::uint32_t> g_iron_every{0};
+std::atomic<std::uint64_t> g_iron_hits{0};
+std::atomic<std::uint32_t> g_iron_looks{0};
+std::atomic<bool> g_embrace_ready{false};
+std::atomic<bool> g_embraced{false};
+std::atomic<std::int32_t> g_life_now{0};
+
+struct Job {
+    enum class Kind : std::uint8_t { look, ward_on, ward_off };
+    Kind kind = Kind::look;
+    std::string key;
+};
+
+enum class Pending : std::uint8_t { none, malloc, search, emit, kill, nayru_start, nayru_stop };
+
+struct State {
+    std::mutex mutex;
+    rl::Loadout loadout;
+    std::uint64_t block = 0;
+    Pending pending = Pending::none;
+    std::deque<Job> jobs;
+    std::optional<Job> doing;
+    std::uint64_t user = 0;         // the effect user the job's key goes to
+    std::size_t ring = 1;           // the next look's handle (1..kHandles-1)
+    bool ward_look = false;         // our ward's look step is done (its key started, or not in the user)
+    bool ward_key = false;          // our ward's key is started on handle 0 (killed at its end)
+    bool nayru_on = false;          // our start ran on nayru_part
+    std::uint64_t nayru_part = 0;
+    std::uint64_t ward_until = 0;   // the loadout's, for the timer write
+    std::uint64_t link = 0;
+    std::uint64_t main = 0;
+    std::uint64_t now_ms = 0;
+    std::uint64_t magic_at = 0;     // our Link's magic record value (0: not found)
+    std::uint64_t magic_link = 0;   // ... found on this actor
+    std::set<std::string> missing;  // keys our user does not have (said once)
+    std::uint64_t said_warded = 0, said_fortified = 0, said_mighty = 0, said_frosted = 0;
+};
+
+State& TheState() {
+    static State s;
+    return s;
+}
+
+std::uint64_t Pointer(CoopPuppet::Guest& guest, std::uint64_t at) {
+    std::uint64_t v = 0;
+    return at != 0 && guest.Read(at, &v, sizeof v) ? v : 0;
+}
+
+std::uint64_t EffectUser(CoopPuppet::Guest& guest, std::uint64_t link) {
+    const std::uint64_t table = Pointer(guest, link != 0 ? link + bn::addr::kActorComponents : 0);
+    const std::uint64_t holder = Pointer(guest, table != 0 ? table + kLinkXLink : 0);
+    return Pointer(guest, holder != 0 ? holder + kEffectUser : 0);
+}
+
+// Our Link's two Life words (the addresses of now and the most).
+std::optional<std::pair<std::uint64_t, std::uint64_t>> LifeWords(CoopPuppet::Guest& guest, std::uint64_t link) {
+    const std::uint64_t table = Pointer(guest, link != 0 ? link + bn::addr::kActorComponents : 0);
+    const std::uint64_t life = Pointer(guest, table != 0 ? table + bn::addr::kComponentLife : 0);
+    const std::uint64_t value = Pointer(guest, life != 0 ? life + kLifeValue : 0);
+    const std::uint64_t max = Pointer(guest, life != 0 ? life + kLifeMax : 0);
+    if (value == 0 || max == 0) {
+        return std::nullopt;
+    }
+    return std::pair{value + 8, max + 8};
+}
+
+void PublishMods(const rl::Loadout& loadout) {
+    const rl::Mods m = loadout.mods();
+    g_might.store(m.might_pct, std::memory_order_release);
+    g_frost.store(m.frost_pct, std::memory_order_release);
+    g_fortitude.store(m.fortitude_pct, std::memory_order_release);
+    g_iron_every.store(m.iron_every, std::memory_order_release);
+    if (!m.embrace) {
+        g_embrace_ready.store(false, std::memory_order_release);
+    }
+    g_busy.store(loadout.Busy(), std::memory_order_release);
+}
+
+void Push(State& s, Job job) {
+    if (s.jobs.size() >= kJobsMax) {
+        s.jobs.pop_front();
+    }
+    s.jobs.push_back(std::move(job));
+}
+
+// (lock held) Our vitals now and the orders' writes.
+std::optional<rl::Vitals> ReadVitals(State& s, CoopPuppet::Guest& guest) {
+    const auto words = LifeWords(guest, s.link);
+    rl::Vitals v;
+    if (!words || !guest.Read(words->first, &v.life, sizeof v.life) || !guest.Read(words->second, &v.max, sizeof v.max)) {
+        return std::nullopt;
+    }
+    auto read = [&guest](std::uint64_t a, void* out, std::size_t n) { return guest.Read(a, out, n); };
+    if (s.magic_link != s.link || (s.magic_at != 0 && !CoopMagicRecord::StillThere(read, s.magic_at))) {
+        s.magic_at = CoopMagicRecord::Find(read, s.link).value_or(0);
+        s.magic_link = s.link;
+    }
+    std::int32_t mp = 0;
+    if (s.magic_at != 0 && guest.Read(s.magic_at, &mp, sizeof mp)) {
+        v.mp = mp;
+    }
+    if (const std::int64_t most = g_mp_most.load(std::memory_order_acquire); most >= 0) {
+        v.mp_max = static_cast<std::int32_t>(most);
+    }
+    return v;
+}
+
+void Write(State& s, CoopPuppet::Guest& guest, const rl::Orders& o) {
+    const auto words = LifeWords(guest, s.link);
+    bool life = false;
+    if (words && o.max) {
+        life = guest.Write(words->second, &*o.max, sizeof *o.max) || life;
+    }
+    if (words && o.life) {
+        life = guest.Write(words->first, &*o.life, sizeof *o.life) || life;
+    }
+    if (life) {
+        CoopLifeGauge::TheRefresher().Want(s.now_ms);
+    }
+    if (o.mp && s.magic_at != 0 && guest.Write(s.magic_at, &*o.mp, sizeof *o.mp)) {
+        CoopLifeGauge::TheRefresher().Want(s.now_ms, CoopLifeGauge::kMP);
+    }
+}
+
+void SayCounts(State& s) {
+    const auto say = [](std::uint64_t now, std::uint64_t& said, const char* what) {
+        if (now >= said + kSayEveryHits || (now != 0 && said == 0)) {
+            said = now;
+            LOG_INFO(Core, "coop: rogue: {} {}", what, now);
+        }
+    };
+    say(g_warded.load(std::memory_order_relaxed), s.said_warded, "nayrus_ward: hits taken by the ward so far");
+    say(g_fortified.load(std::memory_order_relaxed), s.said_fortified, "fortitude: enemy hits cut so far");
+    say(g_mighty.load(std::memory_order_relaxed), s.said_mighty, "might: our hits raised so far");
+    say(g_frosted.load(std::memory_order_relaxed), s.said_frosted, "ice_arrow: our hits on frozen enemies raised so far");
+}
+
+// (lock held) The next call of the job being done, or of the next job.
+std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
+    while (s.main != 0) {
+        if (!s.doing) {
+            if (s.jobs.empty()) {
+                return std::nullopt;
+            }
+            s.doing = std::move(s.jobs.front());
+            s.jobs.pop_front();
+        }
+        const Job& job = *s.doing;
+        CoopPuppet::Call c;
+        if (job.kind == Job::Kind::ward_off) {
+            if (s.nayru_on && s.nayru_part != 0 && s.nayru_part == CoopLinkSound::PlayerPart(guest, s.link)) {
+                s.nayru_on = false;
+                c.function = s.main + CoopLinkSound::addr::kNayruStop;
+                c.x[0] = s.nayru_part;
+                s.pending = Pending::nayru_stop;
+                return c;
+            }
+            s.nayru_on = false;
+            s.ward_look = false;
+            if (s.ward_key && s.block != 0) {
+                s.ward_key = false;
+                c.function = s.main + CoopPuppetSound::addr::kKill;
+                c.x[0] = s.block + kHandlesAt;
+                s.pending = Pending::kill;
+                return c;
+            }
+            s.ward_key = false;
+            s.doing.reset();
+            continue;
+        }
+        if (job.kind == Job::Kind::ward_on && s.ward_look) {
+            // Up again or longer: the look runs on, only the game's timer is set (below).
+            if (s.nayru_on) {
+                const float frames = static_cast<float>(s.ward_until > s.now_ms ? s.ward_until - s.now_ms : 0) *
+                                     CoopLinkSound::kNayruFramesPerSecond / 1000.0f;
+                guest.Write(s.nayru_part + CoopLinkSound::addr::kNayruTimer, &frames, sizeof frames);
+                s.doing.reset();
+                continue;
+            }
+            const std::uint64_t part = CoopLinkSound::PlayerPart(guest, s.link);
+            if (part == 0) {
+                s.doing.reset();
+                continue;
+            }
+            s.nayru_part = part;
+            c.function = s.main + CoopLinkSound::addr::kNayruStart;
+            c.x[0] = part;
+            s.pending = Pending::nayru_start;
+            return c;
+        }
+        // A key to start (a look, or the ward's own).
+        if (s.missing.count(job.key) != 0) {
+            if (job.kind == Job::Kind::ward_on) {
+                s.ward_look = true;  // (no look: the timer is still the game's own)
+                continue;
+            }
+            s.doing.reset();
+            continue;
+        }
+        const std::uint64_t user = EffectUser(guest, s.link);
+        const std::uint64_t resource = Pointer(guest, user != 0 ? user + CoopLinkSound::addr::kUserResource : 0);
+        const std::uint64_t accessor =
+            Pointer(guest, resource != 0 ? resource + CoopLinkSound::addr::kResourceAccessor : 0);
+        std::array<char, kTextMax + 1> text{};
+        std::copy_n(job.key.begin(), std::min(job.key.size(), kTextMax), text.begin());
+        const std::uint64_t zero = 0;
+        if (accessor == 0 || s.block == 0 || !guest.Write(s.block + kTextAt, text.data(), text.size()) ||
+            !guest.Write(s.block + kAssetAt, &zero, sizeof zero)) {
+            s.doing.reset();  // (no Link or no effect user now: this look is not shown)
+            continue;
+        }
+        s.user = user;
+        c.function = s.main + CoopLinkSound::addr::kSearchAsset;
+        c.x[0] = accessor;
+        c.x[1] = s.block + kAssetAt;
+        c.x[2] = s.block + kTextAt;
+        s.pending = Pending::search;
+        return c;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+Armed Arm(std::string_view id, int level) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    const Armed a = s.loadout.Arm(id, level);
+    PublishMods(s.loadout);
+    return a;
+}
+
+void Disarm() {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    s.loadout.Disarm();
+    PublishMods(s.loadout);
+}
+
+void Disarm(std::string_view id) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    s.loadout.Disarm(id);
+    PublishMods(s.loadout);
+}
+
+bool WardUp() {
+    const std::uint64_t until = g_ward_until.load(std::memory_order_acquire);
+    return until != 0 && SteadyMs() < until;
+}
+
+std::uint64_t WardedHits() {
+    return g_warded.load(std::memory_order_acquire);
+}
+
+void Wave() {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    s.loadout.Wave();
+}
+
+void Look(std::string_view key) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    Push(s, Job{Job::Kind::look, std::string(key)});
+    g_busy.store(true, std::memory_order_release);
+}
+
+std::string Show() {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    return s.loadout.Show();
+}
+
+bool Busy() {
+    return g_busy.load(std::memory_order_acquire);
+}
+
+rl::Mods Mods() {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    return s.loadout.mods();
+}
+
+void SetMagicMost(std::optional<std::int32_t> most) {
+    g_mp_most.store(most ? *most : -1, std::memory_order_release);
+}
+
+std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    s.main = here.main;
+    s.now_ms = here.now_ms;
+    s.pending = Pending::none;
+    if (here.link != s.link) {
+        // Another Link (made again, a load): our ward's look and timer went with the old one.
+        s.ward_look = false;
+        s.ward_key = false;
+        s.nayru_on = false;
+        s.nayru_part = 0;
+        s.link = here.link;
+    }
+    g_link_actor.store(here.link, std::memory_order_release);
+    if (here.rearm) {
+        s.loadout.Rearm(here.now_ms);
+    }
+    if (!s.loadout.Busy() && s.jobs.empty() && !s.doing) {
+        PublishMods(s.loadout);
+        return std::nullopt;
+    }
+    std::optional<rl::Vitals> vitals;
+    if (s.link != 0 && !here.hold.loading) {
+        vitals = ReadVitals(s, guest);
+    }
+    if (vitals) {
+        g_life_now.store(vitals->life, std::memory_order_release);  // (P2b embrace: the Life step's life)
+    }
+    if (g_embraced.exchange(false, std::memory_order_acq_rel)) {
+        s.loadout.Embraced();
+    }
+    const rl::Orders o = s.loadout.Step(here.now_ms, here.hold, vitals);
+    if (s.loadout.TakeEmbraceReady()) {
+        g_embrace_ready.store(true, std::memory_order_release);
+        LOG_INFO(Core, "coop: rogue: embrace: ready (once this wave)");
+    }
+    if (g_iron_looks.exchange(0, std::memory_order_acq_rel) != 0) {
+        Push(s, Job{Job::Kind::look, std::string(CoopRogueCombos::kIronKey)});  // (P2c iron_hide: one a frame)
+    }
+    for (const std::string& line : o.lines) {
+        LOG_INFO(Core, "coop: rogue: {}", line);
+    }
+    if (s.link != 0) {
+        Write(s, guest, o);
+    }
+    if (o.ward_up_ms) {
+        s.ward_until = here.now_ms + *o.ward_up_ms;
+        g_ward_until.store(s.ward_until, std::memory_order_release);
+        Push(s, Job{Job::Kind::ward_on, std::string(rl::kWardKey)});
+    }
+    if (o.ward_end) {
+        g_ward_until.store(0, std::memory_order_release);
+        LOG_INFO(Core, "coop: rogue: nayrus_ward: down");
+        Push(s, Job{Job::Kind::ward_off, {}});
+    }
+    for (const std::string_view key : o.keys) {
+        Push(s, Job{Job::Kind::look, std::string(key)});
+    }
+    SayCounts(s);
+    PublishMods(s.loadout);
+    g_busy.store(s.loadout.Busy() || !s.jobs.empty() || s.doing.has_value(), std::memory_order_release);
+    if (s.main == 0) {
+        return std::nullopt;
+    }
+    if (s.block == 0) {
+        if (s.jobs.empty() && !s.doing) {
+            return std::nullopt;  // nothing to show: no memory asked
+        }
+        CoopPuppet::Call c;
+        c.function = s.main + CoopPuppet::addr::kMalloc;
+        c.x[0] = kBlockSize;
+        s.pending = Pending::malloc;
+        return c;
+    }
+    return Work(s, guest);
+}
+
+std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t result) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    const Pending was = std::exchange(s.pending, Pending::none);
+    switch (was) {
+    case Pending::none:
+        return std::nullopt;  // (not our call)
+    case Pending::malloc: {
+        const std::array<std::uint8_t, kBlockSize> clean{};
+        s.block = result != 0 && guest.Write(result, clean.data(), clean.size()) ? result : 0;
+        if (s.block == 0) {
+            return std::nullopt;  // (no memory: next frame)
+        }
+        break;
+    }
+    case Pending::search: {
+        const std::uint64_t asset = (result & 1) != 0 ? Pointer(guest, s.block + kAssetAt) : 0;
+        if (!s.doing) {
+            break;
+        }
+        if (asset == 0) {
+            if (s.missing.insert(s.doing->key).second) {
+                LOG_INFO(Core, "coop: rogue: key {} is not in our Link's effect user: the effect works without its look",
+                         s.doing->key);
+            }
+            if (s.doing->kind == Job::Kind::ward_on) {
+                s.ward_look = true;  // (no look: the game's timer next)
+            } else {
+                s.doing.reset();
+            }
+            break;
+        }
+        const bool ward = s.doing->kind == Job::Kind::ward_on;
+        CoopPuppet::Call c;
+        c.function = s.main + CoopLinkSound::addr::kEmit;
+        c.x[0] = s.user;
+        c.x[1] = s.block + kAssetAt;
+        c.x[2] = s.block + kHandlesAt + 8 * (ward ? 0 : s.ring);
+        if (!ward) {
+            s.ring = s.ring + 1 >= kHandles ? 1 : s.ring + 1;
+        }
+        s.pending = Pending::emit;
+        return c;
+    }
+    case Pending::emit:
+        if (s.doing && s.doing->kind == Job::Kind::ward_on) {
+            s.ward_look = true;  // the timer next (Work)
+            s.ward_key = true;
+        } else {
+            s.doing.reset();
+        }
+        break;
+    case Pending::nayru_start: {
+        s.nayru_on = true;
+        // The game's start set its whole NayruLoveTime: our ward's time instead (its own update counts it down).
+        const float frames = static_cast<float>(s.ward_until > s.now_ms ? s.ward_until - s.now_ms : 0) *
+                             CoopLinkSound::kNayruFramesPerSecond / 1000.0f;
+        guest.Write(s.nayru_part + CoopLinkSound::addr::kNayruTimer, &frames, sizeof frames);
+        s.doing.reset();
+        break;
+    }
+    case Pending::nayru_stop:
+        break;  // (the key's kill next, Work)
+    case Pending::kill:
+        s.doing.reset();
+        break;
+    }
+    return Work(s, guest);
+}
+
+std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {
+    if (sum <= 0 || ours) {
+        return sum;  // (our own made actors' hits: P0a's rule)
+    }
+    if (const std::uint64_t until = g_ward_until.load(std::memory_order_acquire); until != 0 && SteadyMs() < until) {
+        g_warded.fetch_add(1, std::memory_order_relaxed);
+        return 0;  // Nayru's Ward takes every hit
+    }
+    const std::uint32_t pct = g_fortitude.load(std::memory_order_acquire);
+    const std::uint32_t iron = g_iron_every.load(std::memory_order_acquire);
+    const bool embrace = g_embrace_ready.load(std::memory_order_acquire);
+    if ((pct == 100 && iron == 0 && !embrace) || attacker == 0) {
+        return sum;  // (no attacker: not an enemy's hit)
+    }
+    if (CoopPvp::On()) {
+        const auto by = CoopDifficulty::TheKinds().Of(attacker);
+        if (!CoopDifficulty::HitsAsEnemy(by)) {
+            return sum;  // (PvP: another player's hit is not an enemy's)
+        }
+    }
+    std::int32_t took = sum;
+    if (pct != 100) {
+        std::int32_t carry = g_link_carry.load(std::memory_order_relaxed);
+        took = rl::Taken(sum, pct, carry);
+        g_link_carry.store(carry, std::memory_order_relaxed);
+        g_fortified.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (iron != 0 && CoopRogueCombos::IronDrops(g_iron_hits.fetch_add(1, std::memory_order_relaxed) + 1, iron)) {
+        g_iron_looks.fetch_add(1, std::memory_order_relaxed);
+        return 0;  // P2c iron_hide: every nth enemy hit dropped
+    }
+    if (embrace) {
+        const auto saved = CoopRogueCombos::Embrace(g_life_now.load(std::memory_order_acquire), took);
+        if (saved.saved && g_embrace_ready.exchange(false, std::memory_order_acq_rel)) {
+            g_embraced.store(true, std::memory_order_release);
+            return saved.took;  // P2b embrace: the killing blow leaves our Link at 3 hearts
+        }
+    }
+    return took;
+}
+
+std::int32_t OnOther(std::uint64_t life, std::int32_t sum, std::uint64_t attacker, bool ours, bool frozen) {
+    const std::uint32_t pct = g_might.load(std::memory_order_acquire);
+    const std::uint32_t frost = frozen ? g_frost.load(std::memory_order_acquire) : 100;
+    if (sum <= 0 || (pct == 100 && frost == 100) || attacker == 0) {
+        return sum;
+    }
+    const std::uint64_t link = g_link_actor.load(std::memory_order_acquire);
+    const bool mine = link != 0 && attacker == link;   // our Link's own hit (not a made actor's)
+    if (!ours && !mine) {
+        return sum;  // (not our hit: another player's is scaled in their own game)
+    }
+    if (CoopPvp::On()) {
+        const auto of = CoopDifficulty::TheKinds().Of(life);
+        if (of != CoopDifficulty::Kind::enemy_life && of != CoopDifficulty::Kind::folded_enemy_life &&
+            of != CoopDifficulty::Kind::boss_life && of != CoopDifficulty::Kind::rogue_enemy_life) {
+            return sum;  // (PvP: a hit on another player's body is not an enemy's)
+        }
+    }
+    std::int32_t out = sum;
+    if (pct != 100) {
+        g_mighty.fetch_add(1, std::memory_order_relaxed);
+        out = CoopRogueEffects::Scaled(out, pct);
+    }
+    if (frost != 100 && mine) {   // P2c ice_arrow: after Might, as Might comes after the row's own percent
+        g_frosted.fetch_add(1, std::memory_order_relaxed);
+        out = CoopRogueEffects::Scaled(out, frost);
+    }
+    return out;
+}
+
+}  // namespace CoopRogueEffectsLinkGame

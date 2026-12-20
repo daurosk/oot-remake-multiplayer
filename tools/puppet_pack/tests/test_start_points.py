@@ -13,6 +13,8 @@ from puppet_pack import start_points as sp  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 INC = os.path.join(REPO, "lichii", "hook", "coop_start_points.inc")
+ARRIVALS = os.path.join(REPO, "lichii", "hook", "coop_arrival_events.inc")
+ARRIVAL_ROW = re.compile(r'^    \{"([A-Za-z0-9_]+)", "([A-Za-z0-9_]+)", "([A-Za-z0-9_]+)"\},$')
 ROW = re.compile(r'^    \{"([A-Za-z0-9_]+)", "([A-Za-z0-9_]+)", (-?\d+\.\d\df), (-?\d+\.\d\df), (-?\d+\.\d\df), '
                  r'(true|false)\},$')
 
@@ -65,6 +67,55 @@ class CommittedTableTest(unittest.TestCase):
                 self.assertFalse(has, (scene, name))
             else:
                 self.assertTrue(has, (scene, name))
+
+
+def arrival_rows():
+    with open(ARRIVALS, encoding="utf-8") as f:
+        lines = [line.rstrip("\n") for line in f if not line.startswith("//")]
+    out = {}
+    for line in lines:
+        m = ARRIVAL_ROW.match(line)
+        assert m, line
+        out[(m.group(1), m.group(2))] = m.group(3)
+    return out
+
+
+class ArrivalTest(unittest.TestCase):
+    """fix-arrival-no-event-0144: /teleport asks the arrival event the game's own doors ask at a start."""
+
+    def test_a_start_with_one_door_event_gets_it_and_the_plain_one_is_not_listed(self):
+        doors = {("ZoraFountain_Child", "ZoraFountain_FromInsideJabuJabuBelly"): {"Dm_SY_BancChangeArrive_ZoraFountain_01"},
+                 ("KakarikoVillage_Child", "Kakariko_WellSide"): {"Dm_SY_BancChangeArrive"}}
+        self.assertEqual(sp.arrival_rows(doors), [
+            '    {"ZoraFountain_Child", "ZoraFountain_FromInsideJabuJabuBelly", "Dm_SY_BancChangeArrive_ZoraFountain_01"},\n'])
+
+    def test_doors_that_disagree_keep_the_plain_one_if_any_asks_it_else_the_first_by_name(self):
+        self.assertEqual(sp.arrival_of({"Dm_SY_BancChangeArrive_Kokiri", "Dm_SY_BancChangeArrive"}),
+                         "Dm_SY_BancChangeArrive")
+        self.assertEqual(sp.arrival_of({"B_Arrive", "A_Arrive"}), "A_Arrive")
+
+    def test_the_committed_table_has_both_rows_of_the_reports_and_the_old_hand_pairs(self):
+        table = arrival_rows()
+        self.assertGreater(len(table), 100)
+        self.assertNotIn("Dm_SY_BancChangeArrive", table.values())
+        # Rows 1150 and 1079 (2026-12-13): black for 8 s at these with the plain arrival.
+        self.assertEqual(table[("ZoraFountain_Child", "ZoraFountain_FromInsideJabuJabuBelly")],
+                         "Dm_SY_BancChangeArrive_ZoraFountain_01")
+        self.assertEqual(table[("GoronCity_Child", "GoronCity_LostWoodSide_after")],
+                         "Dm_SY_BancChangeArrive_GoronCity_02")
+        # The hand table it replaces (teleport-direct-0116, 33 pairs): the same events.
+        for key, event in {("KakarikoVillage_Child", "KakarikoVillage_Entrance"): "Dm_SY_BancChangeArrive_KakarikoVillage_01",
+                           ("Market_Child", "Market_Entrance"): "Dm_SY_BancChangeArrive_Market_02",
+                           ("InsideTheDekuTree", "Entrance"): "Dm_SY_BancChangeArrive_InsideTheDekuTree_01",
+                           ("ShadowTemple", "Entrance"): "ShadowTemple_Arrive",
+                           ("WaterTemple", "WaterTemple_FromLakeHylia"): "SageOfWater_Arrival_WaterTemple",
+                           ("InsideGanonCastle", "Entrance"): "Dm_SY_BancChangeArrive_InsideGanonCastle_01"}.items():
+            self.assertEqual(table[key], event, key)
+
+    def test_no_boss_stage_has_an_arrival_of_its_own(self):
+        # Their arrival is the plain one with the starter '' (issue 289): no door row may change that.
+        for (scene, _start) in arrival_rows():
+            self.assertFalse(scene.endswith("Stage"), scene)
 
 
 if __name__ == "__main__":

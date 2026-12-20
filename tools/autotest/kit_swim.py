@@ -19,10 +19,14 @@ seen not to change while she was ridden (#388 ride 'stuck' at the mount point), 
 stick ended took A as a spur, not a dismount.
 
 Steering her: NEXT102 saw her stand at one place for 78 frames of 8-frame pushes with a spur (A alone, the stick
-centred) between them. A horse turns on the spot before she walks, and a centred stick ends the turn. So on the horse
-the stick is held through the spur: `input` with the stick the camera view gives for the yaw (kit_move.move_stick,
-the bridge's own rule) and A in the same press, and pushes are RIDE_CHUNK frames. `steer` says which way the stick
-went in (`input`, or `move` when the state has no view). The dive button is not proven on the Longshot build: `dive` takes `button` (A by
+centred) between them. A horse turns on the spot before she walks, and a centred stick ends the turn. So the spur is
+A with the stick the camera view gives for the yaw (kit_move.move_stick, the bridge's own rule), and the push right
+after it is a `move` of RIDE_CHUNK frames: no frame with a centred stick between them. The push is never one stick
+held for the whole chunk: the stick means a direction from the camera, and on the horse the camera swings round behind
+her as she turns, so a held stick turns her on and on (a held side stick rides a circle: hs-epona-seen.B.txt). #401
+saw that: 1.5 m, then she turned away from the point (149.7, then 137.7, the point at 176) and stood turning through
+every later spur. `move` turns the yaw into the stick at each pad read with that frame's camera, so she turns to
+the point and keeps it. `steer` is `move`. The dive button is not proven on the Longshot build: `dive` takes `button` (A by
 default) and judges the dive by the height going down, not by the button."""
 import math
 
@@ -126,17 +130,12 @@ def _travel(client, x, z, key, tolerance, max_frames, chunk, spur=False, locate=
             if speed > 0.01:
                 n = max(2, min(n, int(dist / speed)))
         yaw = pc.yaw_to(pos, x, z) % 360
-        stick = km.move_stick(st.get("view"), yaw) if key == "riding" else None
         if spur or (key == "riding" and still > 0):   # (riding: a look with no progress is followed by a spur)
             out["spurs"] = out.get("spurs", 0) + 1
-            client.input(stick, ["A"], 2)   # (with the stick held: a centred stick stops her turning)
+            # (A with this frame's stick: a centred stick stops her turning; 2 frames, so its camera is still hers)
+            client.input(km.move_stick(st.get("view"), yaw), ["A"], 2)
             out["frames"] += 2
-        if stick is not None:   # (riding: the stick held as one press, the same as the spur's)
-            out["steer"] = "input"
-            client.input(stick, [], n)
-            out["frames"] += n
-            continue
-        if key == "riding":
+        if key == "riding":   # (never one held stick: the camera turns with her, #401; `move` re-aims each read)
             out["steer"] = "move"
         r = client.move(yaw, 1.0, n, check=False)
         why = km._refused(r)

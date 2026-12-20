@@ -1,6 +1,6 @@
 coop: v4 nav lock seats: the local co-op seats are held while co-op drives a menu run (hos_coop_seats_held)
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0049 (0050-0052 claimed on other branches). Apply with: git apply hookshot/patches-v4/0053-coop-v4-nav-lock-seats.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0049 (0050-0052 claimed on other branches). Apply with: git apply hookshot/patches-v4/0053-coop-v4-nav-lock-seats.patch
 
 build-nav-lock-seats-skip-title-0143 (design-nav-lock-seats-skip-title-0143; v3 patch 0091): while the co-op module drives a
 whole-game menu run for the player (the title's load after a join, the way back to the title), no local controller steers it.
@@ -65,10 +65,10 @@ index 4129e10c8..39629c15a 100644
  /* ---- the map state (v3 0018): for the module, found by name in the game (dllexport; Linux: the builder's
     --export-dynamic-symbol for these two names). game/crates/longshot-game input.rs fills them from game-core's menus.rs
 diff --git a/host/nn_hid.c b/host/nn_hid.c
-index dd211b8ed..75ae4ad7b 100644
+index d3a1acbb8..32793f089 100644
 --- a/host/nn_hid.c
 +++ b/host/nn_hid.c
-@@ -101,6 +101,7 @@ void hos_keyboard_note_dropped(void) {
+@@ -106,6 +106,7 @@ void hos_keyboard_note_dropped(void) {
  int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
  /* (the Insert menu takes the keyboard while it is open; co-op's chat box too while it types, patches-v4 0041) */
  int hos_coop_keys_taken(void);   /* (oot-remake-multiplayer, coop_bridge.c) */
@@ -76,7 +76,7 @@ index dd211b8ed..75ae4ad7b 100644
  static int key(int vk) {
      return !hos_input_held() && keyboard_counts(vk) && (GetAsyncKeyState(vk) & 0x8000) != 0 && !hos_coop_keys_taken();
  }
-@@ -1672,9 +1673,10 @@ static void npad_states(Ctx *c) {
+@@ -1877,9 +1878,10 @@ static void npad_states(Ctx *c) {
      int32_t stick[4] = {0};
      int connected = id == NPAD_NO1;
      /* (oot-remake-multiplayer's patch 0016, local co-op) Npad No.2 to No.4: the pad a player on this PC took
@@ -90,7 +90,7 @@ index dd211b8ed..75ae4ad7b 100644
      int local = 0;
      if (id >= 1 && id <= 3) {
          uint64_t raw = 0;
-@@ -1683,7 +1685,7 @@ static void npad_states(Ctx *c) {
+@@ -1888,7 +1890,7 @@ static void npad_states(Ctx *c) {
          static int bg_looked;
          static int local_after_menu[4];
          if (!bg_looked) bg_looked = 1, bg_env = getenv("HOS_INPUT_BACKGROUND");

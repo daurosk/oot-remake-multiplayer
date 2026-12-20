@@ -232,3 +232,18 @@ TEST_CASE("kill gate: the log line names the actor, the scene, the reason, the a
     CHECK(std::string(NameOf(Why::copy)) == "copy");
     CHECK(std::string(NameOf(Attacker::enemy_shot)) == "enemy_shot");
 }
+
+TEST_CASE("kill gate: a Trial of Courage run on: no count, after hall, before copy (design-rogue-hordes P1)") {
+    Facts f = On();
+    f.rogue = true;
+    CHECK(Decide(f).why == Why::rogue);
+    CHECK_FALSE(Decide(f).counted);
+    f.hall = true;
+    CHECK(Decide(f).why == Why::hall);
+    f.hall = false;
+    f.copy = f.credited = f.never_hit = true;
+    CHECK(Decide(f).why == Why::rogue);
+    f.switch_on = false;
+    CHECK(Decide(f).why == Why::off);
+    CHECK(std::string_view(NameOf(Why::rogue)) == "rogue");
+}

@@ -1,8 +1,12 @@
-# Longshot's own build tools for Build-Hookshot-Coop (scripts\hookshot-build.ps1): the windows-x64 lines of
+# Longshot's own build tools (the 0.13 kits' game build; now the pack tool's Python, scripts\puppet-pack.ps1, and CI's
+# tools\hookshot\host_compile_check.ps1): the windows-x64 lines of
 # tools.lock of this Longshot release (its Python, llvm-mingw, headers and prebuilt third-party
 # files). lock_sha256 is of that tools.lock (also in the release's SHA256SUMS); each tool is checked against
 # the SHA-256 the file lists. The source built is hookshot\PIN's commit.
+# repo= is Longshot's repo the release (and its tools.lock) is downloaded from: the same as the co-op repo's hookshot/PIN
+# (mirror_longshot.ps1 checks it); the kit carries no PIN since 0.15.0, so puppet-pack.ps1 reads it here.
 # Move release= (and lock_sha256=) when a newer release's tools are needed.
+repo=https://git.magicbean.dev/MagicBeanDev/Longshot
 release=v3.2.0
 lock_sha256=f32667a0be4adf267e0ab518a060364d0f96b1d155e85dd96e2e67f4f2e6a09c
 # Longshot's source: Forgejo's zip archive of hookshot\PIN's commit

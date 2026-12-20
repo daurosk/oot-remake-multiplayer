@@ -23,10 +23,10 @@ namespace {
 constexpr std::uint64_t kFrame = 16'667;
 const Vec3 kLink{0.0f, 0.0f, 0.0f};
 
-// A young (child) player's copy unless said otherwise: only those are ever lifted.
+// A player's copy whose age is known (child or adult: either is lifted) unless said otherwise.
 // `left`: the director left it to the game (LiftYield; round 6: only such a copy is asked for).
-CopyView Copy(std::uint8_t number, Vec3 drawn, std::optional<Vec3> game, bool young = true, bool left = true) {
-    return CopyView{number, drawn, game, young, left, std::nullopt};
+CopyView Copy(std::uint8_t number, Vec3 drawn, std::optional<Vec3> game, bool aged = true, bool left = true) {
+    return CopyView{number, drawn, game, aged, left, std::nullopt};
 }
 
 // A copy the game lifted onto our Link's hands: drawn on the floor beside us, raised 0.9 m by the game.
@@ -45,7 +45,7 @@ Local Here(std::uint8_t self = 2) {
     Local l;
     l.self = self;
     l.our_link = Vec3{10.0f, 0.0f, 10.0f};
-    l.young = true;
+    l.aged = true;
     return l;
 }
 
@@ -244,7 +244,7 @@ TEST_CASE("lift player: a game that cannot hold our Link refuses at once (row 43
         Victim v;  // the grown-up rule still answers first
         Local l = Here();
         l.can_hold = false;
-        l.young = false;
+        l.aged = false;
         CHECK(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::not_young);
     }
     {
@@ -267,6 +267,10 @@ TEST_CASE("lift player: the yes is per carrier: no real Player of it, its Lifter
     CHECK(CanHold(true, CarrierHere::ready, false, std::nullopt, false) == HoldBlock::none);  // not read: no check
     CHECK(CanHold(false, CarrierHere::ready, false, true, false) == HoldBlock::native_off);   // row 438
     CHECK(CanHold(true, CarrierHere::none, false, true, false) == HoldBlock::no_carrier);
+    // fix-carry-refused-custom-models-0144: the carrier's real Player failed here: said, not 'no real Player'
+    CHECK(CanHold(true, CarrierHere::none, false, true, false, true) == HoldBlock::carrier_failed);
+    CHECK(CanHold(true, CarrierHere::ready, false, true, false, true) == HoldBlock::none);  // back again: it holds
+    CHECK(std::string(CoopLiftPlayer::HoldBlockText(HoldBlock::carrier_failed)).find("failed") != std::string::npos);
     CHECK(CanHold(true, CarrierHere::none, true, true, false) == HoldBlock::bodies_held);    // velvet
     CHECK(CanHold(true, CarrierHere::no_lifter, false, true, false) == HoldBlock::carrier_no_lifter);
     CHECK(CanHold(true, CarrierHere::ready, false, false, false) == HoldBlock::no_liftable);  // husky
@@ -471,25 +475,50 @@ TEST_CASE("lift player: input off holds only while the lift's frame renews it") 
     CHECK(InputOffFresh(2'000'000, 1'000'000));  // a stamp from a later read: still fresh
 }
 
-// Owner rule (2026-11-19): only a YOUNG Link is lifted, carried as Ruto; any lifter age.
+// Owner rule (2026-12-14, build-carry-any-age-0144; young-only before): every age lifts every age, carried as Ruto.
+// Only a copy whose player's age is not known yet is never asked for.
 
-TEST_CASE("lift player: an adult's copy (or one whose age is not known) is never asked for, and logs nothing") {
+TEST_CASE("lift player: a copy whose age is not known is never asked for, and logs nothing") {
     Lifter lifter = Lifting();
     std::uint64_t now = 0;
     for (int i = 0; i < 10; ++i) {
-        const CopyView adult = Copy(2, {0.5f, 0.0f, 0.0f}, Vec3{0.3f, 0.9f, 0.0f}, false);
-        const auto out = lifter.Frame(kLink, {adult}, now += kFrame);
+        const CopyView unknown = Copy(2, {0.5f, 0.0f, 0.0f}, Vec3{0.3f, 0.9f, 0.0f}, false);
+        const auto out = lifter.Frame(kLink, {unknown}, now += kFrame);
         CHECK_FALSE(out.ask);
         CHECK_FALSE(out.place);
         CHECK(out.rose_alone == 0);  // no probe line either: nothing happens at all
     }
     CHECK(lifter.Held() == 0);
-    // Not our own lift either: still no line for an adult.
+    // Not our own lift either: still no line for an age not known.
     Lifter idle;
     CHECK(idle.Frame(kLink, {Copy(2, {0.5f, 0, 0}, Vec3{0.3f, 0.9f, 0.0f}, false)}, kFrame).rose_alone == 0);
-    // The same player young again (the age is re-read every frame): asked as usual.
+    // The same player's age known again (re-read every frame): asked as usual.
     lifter.Frame(kLink, {Lifted()}, now += kFrame);
     CHECK(lifter.Frame(kLink, {Lifted()}, now += kFrame).ask);
+}
+
+TEST_CASE("lift player: every age pair lifts (owner 2026-12-14): the rules hold no age kind, only whether it is known") {
+    // LiftableCopy: the pack's young and adult puppet copies are both left to the game's lift; their no-lift twins
+    // and the real Player stand-ins never.
+    CHECK(LiftableCopy("CoopPuppet_Child_Red"));
+    CHECK(LiftableCopy("CoopPuppet_Adult_Red"));
+    CHECK(LiftableCopy("CoopPuppet_Adult_Pvp"));
+    CHECK_FALSE(LiftableCopy("CoopPuppet_Adult_Red_NoLift"));
+    CHECK_FALSE(LiftableCopy("CoopPuppet_Child_NoLift_Pvp"));
+    CHECK_FALSE(LiftableCopy("CoopNative_Adult"));
+    CHECK_FALSE(LiftableCopy("Player_Adult"));
+    // An adult player's copy (its age known) is asked for exactly as a young one's.
+    Lifter lifter = Lifting();
+    std::uint64_t now = 0;
+    const CopyView adult = Copy(2, {0.5f, 0.0f, 0.0f}, Vec3{0.3f, 0.9f, 0.0f}, true);
+    lifter.Frame(kLink, {adult}, now += kFrame);
+    CHECK(lifter.Frame(kLink, {adult}, now += kFrame).ask);
+    // An adult lifted game (its age read) says yes.
+    Victim v;
+    Local grown_up = Here(2);
+    grown_up.aged = true;
+    CHECK(v.Ask(proto::LiftAsk{1, 2, 0}, grown_up, Vec3{10.5f, 0.0f, 10.0f}, 0).refusal == proto::LiftRefusal::none);
+    CHECK(v.Carried());
 }
 
 TEST_CASE("lift player: an adult lifter lifts a young Link (the lifter's age is never a reason)") {
@@ -516,13 +545,13 @@ TEST_CASE("lift player: the copy grows up while asked or carried: the lift ends 
     REQUIRE(lifter.Frame(kLink, {Lifted()}, now += kFrame).ask);
     lifter.Frame(kLink, {Copy(2, {0.5f, 0, 0}, Vec3{0.3f, 0.9f, 0.0f}, false)}, now += kFrame);
     CHECK(lifter.Held() == 0);
-    // Carried, then adult: one landed place where we last had it, then let go.
+    // Carried, then its age not known: one landed place where we last had it, then let go.
     Lifter carry = Lifting();
     carry.Frame(kLink, {Lifted()}, now += kFrame);
     REQUIRE(carry.Frame(kLink, {Lifted()}, now += kFrame).ask);
     carry.Answer(proto::LiftAnswer{2, 1, proto::LiftRefusal::none, 0}, now);
     REQUIRE(carry.Frame(kLink, {Lifted()}, now += kFrame).place);
-    // Row 402: not young for kLostUs running (one frame's word is not enough).
+    // Row 402: age not known for kLostUs running (one frame's word is not enough).
     const std::uint64_t grown = now + kFrame;
     for (now = grown; now - grown < kLostUs; now += kFrame) {
         CHECK_FALSE(carry.Frame(kLink, {Copy(2, {0.5f, 0, 0}, Vec3{0.3f, 0.9f, 0.0f}, false)}, now).place);
@@ -532,7 +561,7 @@ TEST_CASE("lift player: the copy grows up while asked or carried: the lift ends 
     CHECK(out.place->phase == proto::LiftPhase::landed);
     CHECK(out.place->position == Vec3{0.3f, 0.9f, 0.0f});
     CHECK(carry.Held() == 0);
-    // Flying when it grows up: the same.
+    // Flying when its age stops being known: the same.
     Lifter fly = Lifting();
     fly.Frame(kLink, {Lifted()}, now += kFrame);
     fly.Frame(kLink, {Lifted()}, now += kFrame);
@@ -550,25 +579,25 @@ TEST_CASE("lift player: the copy grows up while asked or carried: the lift ends 
     CHECK(fly.Held() == 0);
 }
 
-TEST_CASE("lift player: the lifted game refuses when its own Link is adult or its age not read (not_young)") {
+TEST_CASE("lift player: the lifted game refuses only while its own age is not read (not_young)") {
     Victim v;
     Local adult = Here(2);
-    adult.young = false;
+    adult.aged = false;
     const auto a = v.Ask(proto::LiftAsk{1, 2, 0}, adult, Vec3{10.5f, 0.0f, 10.0f}, 0);
     CHECK(a.refusal == proto::LiftRefusal::not_young);
     CHECK(a.lifter == 1);
     CHECK_FALSE(v.Carried());
     CHECK_FALSE(v.Frame(adult, kFrame).input_off);  // nothing taken: input stays ours
-    // Age changed while the ask was on its way (asked as child, adult when it lands): the answer is the game's now.
+    // Age not read when the ask lands: the answer is the game's now.
     Victim w;
     Local grown = Here(2);
-    grown.young = false;
+    grown.aged = false;
     CHECK(w.Ask(proto::LiftAsk{1, 2, 0}, grown, Vec3{10.5f, 0.0f, 10.0f}, 0).refusal == proto::LiftRefusal::not_young);
-    // Young: yes.
+    // Age read (child or adult alike: Local has no age kind at all): yes.
     CHECK(w.Ask(proto::LiftAsk{1, 2, 0}, Here(2), Vec3{10.5f, 0.0f, 10.0f}, 0).refusal == proto::LiftRefusal::none);
 }
 
-TEST_CASE("lift player: grown up while lifted, the lifted game frees itself (not_young) and its Link is its own") {
+TEST_CASE("lift player: age not read while lifted, the lifted game frees itself (not_young) and its Link is its own") {
     Victim v;
     std::uint64_t now = 0;
     REQUIRE(v.Ask(proto::LiftAsk{1, 2, 0}, Here(2), Vec3{10.5f, 0.0f, 10.0f}, now).refusal == proto::LiftRefusal::none);
@@ -576,7 +605,7 @@ TEST_CASE("lift player: grown up while lifted, the lifted game frees itself (not
     CHECK(v.Frame(Here(2), now).input_off);
     CHECK(v.Carried());
     Local grown = Here(2);
-    grown.young = false;
+    grown.aged = false;
     const auto step = v.Frame(grown, now += kFrame);
     REQUIRE(step.freed);
     CHECK(step.freed->refusal == proto::LiftRefusal::not_young);
@@ -783,7 +812,7 @@ TEST_CASE("lift player: our Link's lift from its action verbs (the game's Action
     CHECK(LiftableCopy("CoopPuppet_Child_Red_Carry_Pvp"));  // rc17o's P66
     CHECK(LiftableCopy("CoopPuppet_Child_Blue"));
     CHECK_FALSE(LiftableCopy("CoopPuppet_Child_Red_NoLift_Pvp"));
-    CHECK_FALSE(LiftableCopy("CoopPuppet_Adult_Red"));
+    CHECK(LiftableCopy("CoopPuppet_Adult_Red"));  // build-carry-any-age-0144: every age is lifted
     CHECK_FALSE(LiftableCopy("Player"));
 }
 
@@ -1084,7 +1113,7 @@ TEST_CASE("lift player: round 8, only the slot drawing a player's liftable copy 
     CHECK_FALSE(LiftKeyed(2, true, "CoopNative_Child_Pvp"));        // a real Player (run by the game)
     CHECK_FALSE(LiftKeyed(2, true, "CoopPuppet_Child_Green"));      // native: never, whatever its actor
     CHECK_FALSE(LiftKeyed(0x42, false, "CoopPuppet_Child_Green_NoLift_Pvp"));
-    CHECK_FALSE(LiftKeyed(2, false, "CoopPuppet_Adult_Green"));
+    CHECK(LiftKeyed(2, false, "CoopPuppet_Adult_Green"));           // an adult's copy too (every age lifts)
     CHECK_FALSE(LiftKeyed(0, false, "CoopPuppet_Child_Green"));     // our own Link
 
     const Vec3 floor{1.0f, 0.0f, 0.0f};
@@ -1115,9 +1144,9 @@ TEST_CASE("lift player: round 8, every skip of a copy our Link's lift is on is s
     };
     Lifter l;
     l.SetOurLift(OurLift::carrying);
-    SUBCASE("not young by its presence") {
+    SUBCASE("its age not known by its presence") {
         CopyView c = Copy(2, floor, hands, false);
-        CHECK(Said(l, c).find("young") != std::string::npos);
+        CHECK(Said(l, c).find("age not known") != std::string::npos);
         CHECK(Said(l, c).empty());  // once
     }
     SUBCASE("the game's place not read, not moved, out of reach") {
@@ -1201,9 +1230,9 @@ TEST_CASE("lift-model: the lifted game echoes the lift and takes only its places
     const Vec3 close_by{10.5f, 0.0f, 10.0f};
     Victim v;
     // A refusal names the asked lift too.
-    Local adult = Here();
-    adult.young = false;
-    CHECK(v.Ask(proto::LiftAsk{1, 2, 4}, adult, close_by, 0) ==
+    Local unread = Here();
+    unread.aged = false;
+    CHECK(v.Ask(proto::LiftAsk{1, 2, 4}, unread, close_by, 0) ==
           proto::LiftAnswer{proto::kPlayerSelf, 1, proto::LiftRefusal::not_young, 4});
     std::uint64_t now = kFrame;
     REQUIRE(v.Ask(proto::LiftAsk{1, 2, 5}, Here(), close_by, now) ==
@@ -1313,7 +1342,7 @@ TEST_CASE("player lift: a third game's watcher starts on a held place and ends o
     CHECK(w.HolderOf(2) == 1);
     w.Place(proto::LiftPlace{1, 2, P::landed, {0, 0, 0}, 4, {}, {}}, self, kFrame);
     CHECK(w.HolderOf(2) == 0);
-    // An answer that ends it (struggled free, a drop, a revive, not young): only that lift's.
+    // An answer that ends it (struggled free, a drop, a revive, age not read): only that lift's.
     w.Place(proto::LiftPlace{1, 2, P::held, {1, 2, 3}, 5, {}, {}}, self, 0);
     w.Answer(proto::LiftAnswer{2, 1, proto::LiftRefusal::none, 5});
     w.Answer(proto::LiftAnswer{2, 1, proto::LiftRefusal::freed, 4});
@@ -1410,6 +1439,101 @@ TEST_CASE("lift-model-b step 2: the link gate takes a donor only when its record
     CHECK(third_hold::kLinkGeneration == 0x1ffffffffull);  // main+0x8954a0's one store at +0x10
 }
 
+TEST_CASE("fix-carry-gate-line-0145: a failed link gate names what failed") {
+    LinkGate g;
+    g.actor = 0x1000;
+    CHECK(g.Why() == "the link gate failed: the link vtables not read");
+    g.vtables = true;
+    CHECK(g.Why() == "the link gate failed: its record not read");
+    g.read = true;
+    g.record_generation = 6;
+    g.actor_generation = 7;
+    CHECK(g.Why() == "the link gate failed: its record names no actor");
+    g.record_actor = 0x2000;
+    CHECK(g.Why() == "the link gate failed: its record names another actor 0x2000");
+    g.record_actor = 0x1000;
+    CHECK_FALSE(g.Ok());
+    CHECK(g.Why() == "the link gate failed: its record has generation 6, the actor 7");
+    g.record_generation = g.actor_generation = 0xffffffffu;
+    CHECK(g.Why() == "the link gate failed: the actor has no generation (gone)");
+    g.record_generation = g.actor_generation = 7;
+    CHECK(g.Ok());
+    CHECK(g.Why().empty());
+    g.actor = 0;
+    CHECK(g.Why() == "the link gate failed: no actor");
+}
+
+TEST_CASE("fix-carry-gate-line-0145: a carry not held is said only when it lasts, once, and once when it is over") {
+    using S = FallbackWatch::Say;
+    FallbackWatch w;
+    std::uint64_t frame = 100;
+    auto run = [&](int frames, std::uint64_t key, HoldState state) {  // the says of these frames, in order
+        std::vector<S> said;
+        for (int i = 0; i < frames; ++i) {
+            ++frame;
+            // The director asks a slot again after each call of the same frame: it counts once.
+            for (int ask = 0; ask < 3; ++ask) {
+                if (const S s = w.Frame(frame, key, state); s != S::nothing) said.push_back(s);
+            }
+        }
+        return said;
+    };
+    SUBCASE("a donor going is no failure, however long") {
+        CHECK(ThirdHoldState(true, true, true, false) == HoldState::waiting);
+        CHECK(ThirdHoldState(true, true, true, true) == HoldState::waiting);
+        CHECK(run(10 * kFallbackFrames, 3, ThirdHoldState(true, true, true, false)).empty());
+        // Nor the old one let go before the new one is taken.
+        CHECK(ThirdHoldState(false, false, true, false) == HoldState::waiting);
+    }
+    SUBCASE("one bad frame, or many apart, is not said") {
+        for (int i = 0; i < 2 * kFallbackFrames; ++i) {
+            CHECK(run(1, 3, ThirdHoldState(true, false, true, false)).empty());
+            CHECK(run(1, 3, ThirdHoldState(true, false, true, true)).empty());
+        }
+        CHECK(run(kFallbackFrames - 1, 3, HoldState::failing).empty());
+        CHECK(run(1, 3, HoldState::ok).empty());  // (and nothing to say over)
+    }
+    SUBCASE("a lasting failure: one line, one more when it is over, then silent for this carry") {
+        CHECK(ThirdHoldState(true, false, false, true) == HoldState::failing);
+        CHECK(run(kFallbackFrames - 1, 3, HoldState::failing).empty());
+        CHECK(run(1, 3, HoldState::failing) == std::vector<S>{S::failed});
+        CHECK(w.Frames() == kFallbackFrames);
+        CHECK(run(kFallbackFrames, 3, HoldState::failing).empty());
+        CHECK(run(1, 3, HoldState::waiting).empty());  // going: not over yet
+        CHECK(run(5, 3, HoldState::ok) == std::vector<S>{S::recovered});
+        CHECK(w.Frames() == 2 * kFallbackFrames);
+        CHECK(run(3 * kFallbackFrames, 3, HoldState::failing).empty());
+        CHECK(run(5, 3, HoldState::ok).empty());
+        // Another carry, or the same player again after this one ended: said again.
+        CHECK(run(kFallbackFrames, 4, HoldState::failing) == std::vector<S>{S::failed});
+        CHECK(run(1, 0, HoldState::failing).empty());
+        CHECK(run(kFallbackFrames, 4, HoldState::failing) == std::vector<S>{S::failed});
+    }
+    SUBCASE("our own Link: said before the Victim frees it, at 30 frames a second too") {
+        CHECK(static_cast<std::uint64_t>(kOurFallbackFrames) * 33'334 < kNoHoldUs);
+    }
+}
+
+TEST_CASE("fix-carry-gate-line-0145: the director says every hold and ride fallback through the watch") {
+    std::ifstream f(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "lichii" / "hook" / "coop_puppet.cpp",
+                    std::ios::binary);
+    REQUIRE(f);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string src = ss.str();
+    CHECK(src.find("\"the link gate failed\"") == std::string::npos);  // never without its reason
+    for (const char* call : {"ThirdHoldCall", "SeatRideCall", "GrabRideCall", "HorseRideCall", "ObjectHoldCall"}) {
+        CAPTURE(call);
+        const auto at = src.find(std::string("std::optional<Call> Director::") + call + "(");
+        REQUIRE(at != std::string::npos);
+        const std::string body = src.substr(at, src.find("\n}\n", at) - at);
+        CHECK(body.find("_watch.Frame(") != std::string::npos);
+        CHECK(body.find("link.Why()") != std::string::npos);
+    }
+    const auto third = src.find("std::optional<Call> Director::ThirdHoldCall(");
+    CHECK(src.find("ThirdHoldState(now == carried, going, lifter_read, gate)", third) != std::string::npos);
+}
+
 TEST_CASE("lift-model-b step 2 (review-c123-35): a held donor stays left to the game while its carrier gets no call, and is freed on every end") {
     using D = ThirdHold::Do;
     // A small director: the carrier slot (live real Player carrying P2) and the game's Lifter. The carrier is judged
@@ -1460,7 +1584,9 @@ TEST_CASE("lift-model-b (review-c123-35 nit): a carrier that goes idle without a
     // A carrier mid-carry: bound cell, carries P2, its Lifter held P2's donor when last read, the gate line said.
     ThirdHold h;
     std::uint8_t carried = 2;
-    bool gate_said = true;
+    FallbackWatch gate_watch;
+    for (int f = 1; f <= kFallbackFrames; ++f) gate_watch.Frame(static_cast<std::uint64_t>(f), 2, HoldState::failing);
+    REQUIRE(gate_watch.Frames() == kFallbackFrames);
     bool last_held = true;
     bool going = true;  // (a donor's flag; the same slot rule)
     CHECK(h.Frame(true, false, false) == D::bind);
@@ -1469,9 +1595,9 @@ TEST_CASE("lift-model-b (review-c123-35 nit): a carrier that goes idle without a
     // Before the fix the slot kept all of it: re-made live, it said it held P2 before its new Lifter was read,
     // and its first try was a lift on a cell never bound for the new carry.
     CHECK(CarrierHolds(true, carried, 2, last_held, h.GaveUp()));
-    ForgetThirdCarry(h, carried, gate_said, last_held, going);  // the slot loop, for any slot not live
+    ForgetThirdCarry(h, carried, gate_watch, last_held, going);  // the slot loop, for any slot not live
     CHECK(carried == 0);
-    CHECK_FALSE(gate_said);
+    CHECK(gate_watch.Frames() == 0);
     CHECK_FALSE(last_held);
     CHECK_FALSE(going);
     CHECK_FALSE(h.Bound());
@@ -1487,7 +1613,8 @@ TEST_CASE("lift-model-b (review-c123-35 nit): a carrier that goes idle without a
     for (int i = 0; i <= release::kTries; ++i) spent.Frame(false, true, false);
     REQUIRE(spent.GaveUp());
     std::uint8_t c2 = 3;
-    bool g2 = false, l2 = true, o2 = false;
+    FallbackWatch g2;
+    bool l2 = true, o2 = false;
     ForgetThirdCarry(spent, c2, g2, l2, o2);
     CHECK_FALSE(spent.GaveUp());
     CHECK(spent.Frame(false, true, false) == D::let_go);
@@ -1894,7 +2021,7 @@ TEST_CASE("lift-throw-0131-2: every end of a thrown flight (time, an event, down
         if (end == 0) now += kThrownMaxUs;
         if (end == 1) local.event = true;
         if (end == 2) local.down = true;
-        if (end == 3) local.young = false;
+        if (end == 3) local.aged = false;
         const auto s = v.Frame(local, now += kFrame);
         CHECK_FALSE(s.flying);
         CHECK_FALSE(s.input_off);
@@ -2345,7 +2472,7 @@ TEST_CASE("row 402: while our verbs carry, the place does not end the carry, the
     REQUIRE(out.place);
     CHECK(out.place->phase == proto::LiftPhase::held);
     const CopyView glitch_young = Copy(2, {0.8f, 0.0f, 0.0f}, Vec3{0.0f, 1.25f, 0.0f}, false);
-    CHECK_FALSE(l.Frame(kLink, {glitch_young}, now += kFrame).place);  // one frame not young: waits
+    CHECK_FALSE(l.Frame(kLink, {glitch_young}, now += kFrame).place);  // one frame age not known: waits
     CHECK(l.Now() == Lifter::State::holding);
     out = l.Frame(kLink, {Copy(2, {0.8f, 0.0f, 0.0f}, Vec3{0.0f, 1.25f, 0.0f})}, now += kFrame);
     REQUIRE(out.place);
@@ -2371,7 +2498,7 @@ TEST_CASE("row 406 rc8c (fails on 60fb2f97e, B 29930): a throw that finds our he
     Local here;
     here.self = 2;
     here.our_link = Vec3{1.0f, 0.0f, 3.0f};  // stood on the floor (y 0) when lifted
-    here.young = true;
+    here.aged = true;
     Victim v;
     REQUIRE(v.Ask(proto::LiftAsk{1, 2, 4}, here, Vec3{1.5f, 2.0f, 3.0f}, now).refusal == proto::LiftRefusal::none);
     v.Place(proto::LiftPlace{1, 2, proto::LiftPhase::held, {1, 2, 3}, 4, {}, {}}, now);
@@ -2493,8 +2620,12 @@ TEST_CASE("carry-fable S2: our real Link rides the seat on the carrier's copy (t
     CHECK(seat::kComponentRider == 0x3a8);
     CHECK(seat::kComponentRidable == 0x3a0);
     CHECK(seat::kModeRide == 1);
-    CHECK(seat::kModeOff == 3);
+    // fix-epona-seat-p3-drop-0144 (rca-epona-seat-p3-drop-0144): the ride call (mode 1) puts the ridden actor's link at
+    // rider+0x20 (record +0x28, generation +0x30) and sets the state [rider+0x38] to 1; nothing writes +0x188/+0x190.
+    CHECK(seat::kRiderRecord == 0x28);
+    CHECK(seat::kRiderGeneration == 0x30);
     CHECK(seat::kRiderState == 0x38);
+    CHECK(seat::kRideWaitFrames == 3);
     // P0: the Rider's state is read and given to the rules, and a copy's delete waits for the unbind
     CHECK(fn.find("slot.seat_ride.Frame(want, riding_host, riding_any, rider_state == 0)") != std::string::npos);
     CHECK(src.find("if (going && slot.seat_ride.HoldsDelete()) return std::nullopt;") != std::string::npos);
@@ -2521,7 +2652,7 @@ TEST_CASE("carry-fable S2: our real Link rides the seat on the carrier's copy (t
           std::string::npos);
 }
 
-TEST_CASE("carry-fable S2: the seat ride's steps: bind, ONE ride call, pending, held, get off, unbind") {
+TEST_CASE("carry-fable S2: the seat ride's steps: bind, ONE ride call, held, get off, unbind") {
     using D = SeatRide::Do;
     SeatRide r;
     CHECK(r.Frame(false, false, false) == D::nothing);  // no carry: nothing, ever
@@ -2531,12 +2662,12 @@ TEST_CASE("carry-fable S2: the seat ride's steps: bind, ONE ride call, pending, 
     CHECK(r.Bound());
     CHECK(r.Frame(true, false, false) == D::ride);
     CHECK(r.RideTries() == 1);
-    // P0: the call is taken (rider state 1) and the mount lands frames later: no second call meanwhile.
-    for (int i = 0; i < 40; ++i) CHECK(r.Frame(true, false, false, false) == D::nothing);
-    CHECK(r.RideTries() == 1);
-    CHECK(r.WaitFrames() == 40);
+    // fix-epona-seat-p3-drop-0144: the game seats in the call (state 1, the link at rider+0x20 naming the host): the
+    // next frame rides the host, mounted; no second call.
     CHECK_FALSE(r.Mounted());
     CHECK(r.Frame(true, true, true, false) == D::nothing);
+    CHECK(r.RideTries() == 1);
+    CHECK(r.WaitFrames() == 0);
     CHECK(r.Mounted());  // this frame only
     for (int i = 0; i < 600; ++i) CHECK(r.Frame(true, true, true, false) == D::nothing);  // held: no call of ours
     CHECK_FALSE(r.Mounted());
@@ -2592,6 +2723,42 @@ TEST_CASE("carry-fable S2 (P0 crash): never a second ride call while pending, ne
     for (int i = 0; i < seat::kEndWaitFrames; ++i) CHECK(n.Frame(false, false, false, false) == D::nothing);
     CHECK(n.Bound());
     CHECK_FALSE(n.HoldsDelete());
+}
+
+// fix-epona-seat-p3-drop-0144: the game seats in the call (state 1 + the link at rider+0x20 the same frame), so there is
+// no pending state: riding the host the next frame is the mount; state 1 without the host is another ride (no call of
+// ours ever while the state is 1, said once); a taken call whose host is not ridden is given up after kRideWaitFrames.
+TEST_CASE("epona-seat-p3-drop: never a ride call while the Rider rides (state 1), said once, no 120-frame pending wait") {
+    using D = SeatRide::Do;
+    SeatRide r;
+    CHECK(r.Frame(true, false, false) == D::bind);
+    int said = 0;
+    for (int i = 0; i < 20; ++i) {
+        const D d = r.Frame(true, false, true, false);  // rides another actor (a Like Like, its own horse)
+        CHECK(d != D::ride);
+        if (d == D::ride_gave_up) ++said;
+    }
+    CHECK(said == 1);
+    CHECK(r.RideTries() == 0);
+    // The ride call seats in the call: the next frame the Rider rides the host = mounted.
+    SeatRide m;
+    CHECK(m.Frame(true, false, false) == D::bind);
+    CHECK(m.Frame(true, false, false) == D::ride);
+    CHECK(m.Frame(true, true, true, false) == D::nothing);
+    CHECK(m.Mounted());
+    CHECK(m.RideTries() == 1);
+    // A taken call (state 1) whose link does not name the host: given up within kRideWaitFrames + 1, no second call.
+    SeatRide w;
+    CHECK(w.Frame(true, false, false) == D::bind);
+    CHECK(w.Frame(true, false, false) == D::ride);
+    int gave_up = 0;
+    for (int i = 0; i <= 3; ++i) {
+        const D d = w.Frame(true, false, true, false);
+        CHECK(d != D::ride);
+        if (d == D::ride_gave_up) ++gave_up;
+    }
+    CHECK(gave_up == 1);
+    CHECK(w.RideTries() == 1);
 }
 
 TEST_CASE("carry-fable S2: a refused ride (the Rider idle again) is called again, kRideTries times, then given up once") {
@@ -4272,6 +4439,37 @@ TEST_CASE("row 461: our Link in another player's hands does not take its own Pre
     CHECK(src.rfind("HOS_COOP_WRAP_ACTION_VERB", k) == src.rfind("HOS_COOP_WRAP_ACTION_VERB", a));
     CHECK(src.find("!CoopFormCopiesGame::IsCopy(x[0]) && CoopNativeGuard::CopyOfBsa(x[0]) == 0)) {") < k);
     CHECK(puppet.find("CoopNativeGuard::SetBsa(slot.number, bsa, local_bsa)") != std::string::npos);
+    // fix-epona-seat-ride-command-0144: a seated copy's own Fall / SlippingDown / Slide, in the same CopyOfBsa block,
+    // after the judged verbs, read only while seated.
+    const auto s = src.find("seat_ask && CoopNativeGuard::CopySeatedSkipsVerb(copy, seat_ask->verb)");
+    REQUIRE(s != std::string::npos);
+    CHECK(s > k);
+    CHECK(s < c);
+    CHECK(src.rfind("if (const std::uint8_t copy = CoopNativeGuard::CopyOfBsa(x[0])) {", s) ==
+          src.rfind("if (const std::uint8_t copy = CoopNativeGuard::CopyOfBsa(x[0])) {", k));
+    CHECK(src.find("CoopNativeGuard::Seated(copy) ? CoopBossNative::ActionFromRequest(r)", k) < s);
+}
+
+TEST_CASE("ride-command: the seated bit is cleared at the ride's give-up and the slot's reset (source)") {
+    const std::string src = SourceOf("coop_puppet.cpp");
+    const auto mounted = src.find("CoopNativeGuard::SetSeated(slot.number, true);");
+    REQUIRE(mounted != std::string::npos);
+    CHECK(mounted - src.rfind("if (slot.horse_ride.Mounted()) {", mounted) < 600);
+    const auto horse = src.find("std::optional<Call> Director::HorseRideCall(");
+    REQUIRE(horse != std::string::npos);
+    const auto gave = src.find("case CoopLiftPlayer::SeatRide::Do::ride_gave_up:", horse);
+    REQUIRE(gave != std::string::npos);
+    CHECK(src.find("CoopNativeGuard::SetSeated(slot.number, false);", gave) < src.find("off_gave_up:", gave));
+    const auto unbind = src.find("case CoopLiftPlayer::SeatRide::Do::unbind: {", horse);
+    REQUIRE(unbind != std::string::npos);
+    CHECK(src.find("CoopNativeGuard::SetSeated(slot.number, false);", unbind) < gave);
+    // The waiting copy's gravity 1 on the ground beside its horse copy, only while it waits (never with the seat off).
+    CHECK(src.find("const bool horse_ground = slot.native_parked && !slot.horse_ride.Bound() && HorseSeatWaits(slot);\n"
+                   "    const float want = NativeGravityScale(slot.native_parked, slot.native_air, horse_ground);") !=
+          std::string::npos);
+    const auto reset = src.find("if (slot.horse_mounted) CoopNativeGuard::SetSeated(slot.number, false);");
+    REQUIRE(reset != std::string::npos);
+    CHECK(src.find("slot.horse_ride.Reset();", reset) - reset < 120);
 }
 
 
@@ -4346,6 +4544,24 @@ TEST_CASE("carry-free P1: the pad site lets buttons and camera stick through hel
     // thrown (throw-fable-2): buttons only; input off without held free: nothing
     CHECK(PadWhileOff(false, true, false, false) == HeldPad{false, true, true});
     CHECK(PadWhileOff(false, false, false, false) == HeldPad{true, true, true});
+}
+
+TEST_CASE("fix-quickswitch-camera-0144: the R item choice zeroes only the camera stick at our Link's pad site") {
+    using CoopLiftPlayer::HeldPad;
+    using CoopLiftPlayer::PadSiteOff;
+    constexpr HeldPad none{false, false, false};
+    constexpr HeldPad all{true, true, true};
+    // input on, no item choice: nothing zeroed (as before the fix)
+    CHECK(PadSiteOff(false, all, false) == none);
+    // input on, the item choice in front (solo, co-op idle, a session: the world runs under it): the camera stick only;
+    // the buttons and the move stick stay the player's
+    CHECK(PadSiteOff(false, all, true) == HeldPad{false, false, true});
+    // input off (a menu over a running world, held, thrown): PadWhileOff's answer, the camera stick added under the
+    // item choice
+    CHECK(PadSiteOff(true, all, false) == all);
+    CHECK(PadSiteOff(true, HeldPad{false, true, false}, false) == HeldPad{false, true, false});
+    CHECK(PadSiteOff(true, HeldPad{false, true, false}, true) == HeldPad{false, true, true});
+    CHECK(PadSiteOff(true, HeldPad{false, false, false}, true) == HeldPad{false, false, true});
 }
 
 TEST_CASE("carry-free P1: struggle by the move stick only while held free, none while the aim fallback aims (B1)") {
@@ -4514,16 +4730,10 @@ TEST_CASE("lift player: interactions-smooth P3: KnownRefusal refuses on known va
     const std::uint64_t now = 10'000'000;
     KnownOfCopy unknown;  // a join: nothing known yet
     CHECK(KnownRefusal(unknown, now) == proto::LiftRefusal::none);
-    KnownOfCopy child;
-    child.young = true;
+    KnownOfCopy child;  // (no age in it: every known age is lifted, owner 2026-12-14)
     child.status = 0;
     child.distance = 1.0f;
     CHECK(KnownRefusal(child, now) == proto::LiftRefusal::none);
-    SUBCASE("an adult by presence") {
-        KnownOfCopy k = child;
-        k.young = false;
-        CHECK(KnownRefusal(k, now) == proto::LiftRefusal::not_young);
-    }
     SUBCASE("a not_sharing answer counts kKnownNotSharingUs, then the next lift asks again") {
         KnownOfCopy k = child;
         k.not_sharing_us = now - 1'000'000;
@@ -4711,4 +4921,77 @@ TEST_CASE("design-carry-free-actions P3: thrown mid-action (aiming): the game's 
         CHECK_FALSE(s.input_off);
         CHECK(now - out >= kThrownNoFallUs);
     }
+}
+
+
+// fix-carry-npc-horizontal-0144: the held body's tilt probe (CoopLiftPlayer::held_probe).
+TEST_CASE("lift player: held probe reads a body's tilt from its rows and its quaternion") {
+    namespace hp = CoopLiftPlayer::held_probe;
+    const std::array<float, 9> upright{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    // Pitched 90 degrees about x: its up axis (column 1) lies along z.
+    const std::array<float, 9> lying{1, 0, 0, 0, 0, -1, 0, 1, 0};
+    REQUIRE(hp::TiltOfRows(upright).has_value());
+    CHECK(*hp::TiltOfRows(upright) < 0.5f);
+    CHECK(*hp::TiltOfRows(lying) == doctest::Approx(90.0f).epsilon(0.01));
+    CHECK(std::string(hp::TiltWord(hp::TiltOfRows(upright))) == "upright");
+    CHECK(std::string(hp::TiltWord(hp::TiltOfRows(lying))) == "lying (its matrix is tipped)");
+    CHECK(std::string(hp::TiltWord(std::nullopt)) == "tilt not read");
+    CHECK_FALSE(hp::TiltOfRows(std::array<float, 9>{}).has_value());
+    // Quaternions: none, a yaw only (still upright), and 90 degrees about x (lying).
+    CHECK(*hp::TiltOfQuat({0, 0, 0, 1}) < 0.5f);
+    const float s = std::sqrt(0.5f);
+    CHECK(*hp::TiltOfQuat({0, s, 0, s}) < 0.5f);
+    CHECK(*hp::TiltOfQuat({s, 0, 0, s}) == doctest::Approx(90.0f).epsilon(0.01));
+    CHECK(*hp::TiltOfQuat({0, 0, s, s}) == doctest::Approx(90.0f).epsilon(0.01));
+}
+
+TEST_CASE("lift player: held probe says the hold's start, its changes (at most one a quarter second) and its end") {
+    namespace hp = CoopLiftPlayer::held_probe;
+    hp::Watch w;
+    using S = hp::Watch::Say;
+    CHECK(w.Frame(false, std::nullopt, "", 0) == S::nothing);
+    CHECK(w.Frame(true, 2.0f, "Wait", 100) == S::start);
+    CHECK(w.Frame(true, 3.0f, "Wait", 116) == S::nothing);   // same word, same command
+    CHECK(w.Frame(true, 88.0f, "Wait", 200) == S::nothing);  // changed, but within kGapMs of the last line
+    CHECK(w.Frame(true, 88.0f, "Wait", 400) == S::change);
+    CHECK(w.Frame(true, 88.0f, "Wait", 900) == S::nothing);
+    CHECK(w.Frame(true, 88.0f, "Fall", 1200) == S::change);
+    CHECK(w.Frame(false, std::nullopt, "", 1300) == S::end);
+    CHECK(w.Frame(false, std::nullopt, "", 1316) == S::nothing);
+    CHECK(w.Frame(true, 1.0f, "Wait", 1400) == S::start);    // the next hold starts anew
+}
+
+// fix-carry-npc-horizontal-0144-2: a carried character copy takes no AS variables (as no bones); a Link copy never does.
+TEST_CASE("lift player: a character copy's AS variables are not written while it is carried") {
+    namespace hp = CoopLiftPlayer::held_probe;
+    CHECK(hp::CopyTakesAsVars(true, false));        // a character copy on its feet: its player's walk/run variables
+    CHECK_FALSE(hp::CopyTakesAsVars(true, true));   // carried: its player's InAir 1 would pick the air variants
+    CHECK_FALSE(hp::CopyTakesAsVars(false, false)); // a Link copy: never (its pose copy)
+    CHECK_FALSE(hp::CopyTakesAsVars(false, true));
+}
+
+TEST_CASE("lift player: a character carrier's arms first, then the bind (fix-carry-npc-horizontal-0144-3)") {
+    namespace th = CoopLiftPlayer::third_hold;
+    namespace oh = CoopLiftPlayer::object_hold;
+    CHECK(th::CarrierArmsFirst(true));         // a Character Select carrier: no bones come, the AS is its only arms
+    CHECK_FALSE(th::CarrierArmsFirst(false));  // a Link carrier: as before (its player's poses come)
+    // wanted, not held, ready, a character, arms not ready, nothing bound: the bind waits
+    CHECK(th::ArmsWait(true, false, false, true, false, false));
+    CHECK_FALSE(th::ArmsWait(true, false, false, true, true, false));   // arms show + variables kept (or timed out)
+    CHECK_FALSE(th::ArmsWait(true, true, false, true, false, false));   // already held
+    CHECK_FALSE(th::ArmsWait(true, false, true, true, false, false));   // busy waits on its own (parked, settling)
+    CHECK_FALSE(th::ArmsWait(true, false, false, false, false, false)); // a Link carrier never waits
+    CHECK_FALSE(th::ArmsWait(false, false, false, true, false, false)); // no carry
+    CHECK_FALSE(th::ArmsWait(true, false, false, true, false, true));   // a bound cell goes on to its lift
+    // the wait ends: arms + variables, or kArmsFirstFrames (lifted anyway, said once)
+    CHECK(oh::ArmsReady(false, false, oh::kArmsFirstFrames));
+    // A wait keeps the ThirdHold from binding (no try spent), and it binds the frame the wait ends.
+    ThirdHold h;
+    CHECK(h.Frame(true, false, false, true) == ThirdHold::Do::nothing);
+    CHECK(h.Frame(true, false, false, false) == ThirdHold::Do::bind);
+    // The wiring (coop_puppet.cpp): the player hold waits on it, and CarrierPoseCall asks the arms while arming.
+    const std::string src = SourceOf("coop_puppet.cpp");
+    CHECK(src.find("slot.third_hold.Frame(want, held, other, busy || arms_wait)") != std::string::npos);
+    CHECK(src.find("(slot.third_carried != 0 && slot.third_arming)") != std::string::npos);
+    CHECK(src.find("th::CarrierArmsFirst(OwnSkeleton(slot.actor_name) ||") != std::string::npos);
 }

@@ -202,6 +202,23 @@ def room_turn(actions):
     return f"toggles {', '.join(toggled)} (the room turns again in a game that joins)" if toggled else ""
 
 
+NPC_AI_WAIT = "AISchedule"  # Event*AISchedule* nodes: a step of the NPC's own AI schedule
+
+
+def npc_ai_wait(actions):
+    """Why a game asked for the entry from outside never ends it, or "": it waits (IsWaitEnd) for a step of an NPC's
+    own AI schedule (Event*AISchedule*: Ruto's warp to her anchor after the meeting, Impa's, the Goron child's at
+    Dodongo's Cavern). Only the game whose NPC started the event has her AI at that step; in a game that joined it
+    the NPC's AI is elsewhere (Ruto: 'Act_Sulk_Wait'), so the node never ends, after the cutscene's own fade-out:
+    a black screen the game's skip cannot pass (fix-ruto-cutscene-black-0144). Its result comes by the shared flags,
+    quest step and the NPC's own place (the starter's game owns her)."""
+    for actor, action, params in actions:
+        if (isinstance(actor, str) and actor.startswith(("Npc_", "Animal_")) and NPC_AI_WAIT in action
+                and params.get("IsWaitEnd")):
+            return f"waits for {actor}'s own AI ({action}): only the game whose NPC started it gets past it"
+    return ""
+
+
 def classify(name, s, gimmicks, actions=()):
     """(class, reason) of a named setting `s` of a story flow (module docstring); `actions` are those
     its entry runs (evfl.actions_of, through its transitions too: a game asked for it plays those as well)."""
@@ -220,7 +237,8 @@ def classify(name, s, gimmicks, actions=()):
     if room:
         return "room", "turns the room's own state: " + room
     if (name.startswith("Dm_") and s.flow.startswith("Dm_")) or carries(name, s.flow):
-        return "story", ""
+        npc = npc_ai_wait(actions)
+        return ("npc", npc) if npc else ("story", "")
     return "never", "no story name in it: a room or object event"
 
 

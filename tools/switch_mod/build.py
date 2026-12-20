@@ -28,17 +28,22 @@ import elf2nso  # noqa: E402
 import lift_check  # noqa: E402
 
 NET = REPO / "switch" / "net"
-PROTOCOL_HPP = REPO / "coop" / "protocol" / "include" / "coop" / "protocol" / "messages.hpp"
+# kProtocolVersion lives in messages/session.hpp since the header split (bs-11); commits before it had it in messages.hpp.
+PROTOCOL_HPP = REPO / "coop" / "protocol" / "include" / "coop" / "protocol" / "messages" / "session.hpp"
+PROTOCOL_HPP_OLD = REPO / "coop" / "protocol" / "include" / "coop" / "protocol" / "messages.hpp"
 
 
 def protocol_version(sha: str | None = None) -> int:
-    """kProtocolVersion from messages.hpp: this checkout, or the file at commit <sha> (git show),
+    """kProtocolVersion from messages/session.hpp: this checkout, or the file at commit <sha> (git show),
     so a run builds the module for the protocol of the game build it plays with, never a typed number."""
     import re
     if sha:
-        rel = PROTOCOL_HPP.relative_to(REPO).as_posix()
-        r = subprocess.run(["git", "-C", str(REPO), "show", f"{sha}:{rel}"], capture_output=True, text=True,
-                           encoding="utf-8")
+        for hpp in (PROTOCOL_HPP, PROTOCOL_HPP_OLD):
+            rel = hpp.relative_to(REPO).as_posix()
+            r = subprocess.run(["git", "-C", str(REPO), "show", f"{sha}:{rel}"], capture_output=True, text=True,
+                               encoding="utf-8")
+            if r.returncode == 0 and re.search(r"kProtocolVersion\s*=", r.stdout):
+                break
         if r.returncode != 0:
             sys.exit(f"build: --protocol-from {sha}: git show failed: {r.stderr.strip()}")
         text = r.stdout
@@ -46,7 +51,7 @@ def protocol_version(sha: str | None = None) -> int:
         text = PROTOCOL_HPP.read_text(encoding="utf-8")
     m = re.search(r"kProtocolVersion\s*=\s*(\d+)", text)
     if not m:
-        sys.exit("build: kProtocolVersion not found in messages.hpp")
+        sys.exit("build: kProtocolVersion not found in messages/session.hpp")
     return int(m.group(1))
 
 
@@ -72,7 +77,7 @@ def write_join_config(out: Path, join: str, password: str, name: str, protocol: 
         f"#define COOP_JOIN_PORT {int(port)}",
         f"#define COOP_JOIN_PASSWORD {c_string(password)}",
         f"#define COOP_JOIN_NAME {c_string(name)}",
-        f"#define COOP_PROTOCOL_VERSION {protocol}  // coop/protocol messages.hpp kProtocolVersion",
+        f"#define COOP_PROTOCOL_VERSION {protocol}  // coop/protocol messages/session.hpp kProtocolVersion",
     ]
     (out / "coop_join_config.h").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -127,7 +132,7 @@ def main() -> int:
     ap.add_argument("--password", default="exefs-crossplay-test", help="the server's join password")
     ap.add_argument("--name", default="emulator", help="nickname, 1 to 15 characters")
     ap.add_argument("--protocol-from", metavar="SHA",
-                    help="take kProtocolVersion from messages.hpp at this commit (the game build played with); "
+                    help="take kProtocolVersion from messages/session.hpp (messages.hpp before bs-11) at this commit (the game build played with); "
                          "the handshake the module speaks must not differ between the two")
     a = ap.parse_args()
     clang = find_tool("clang", a.llvm)

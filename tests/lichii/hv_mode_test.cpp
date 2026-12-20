@@ -1,31 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// CoopHvMode: the host's Heroes vs Villains settings, in force at once while it hosts, the host's for a guest.
+// CoopHvMode: the host's Heroes vs Villains settings, the host's for a guest; design-hv-setup-menu-0144: "on" stages the
+// mode, it is in force only once the server says the host's Start went through (HV_SETUP, started).
 #include <doctest/doctest.h>
 
 #include "coop_hv_mode.h"
 #include "coop_race_mode.h"
 
-TEST_CASE("heroes villains mode: off outside a session, the host's choice at once, guests follow the host") {
+TEST_CASE("heroes villains mode: off outside a session, staged until started, guests follow the host") {
     namespace m = CoopHvMode;
     namespace proto = coop::protocol;
+    const auto started = [](std::uint32_t n) { m::OnSetup(proto::HvSetup{proto::HvStage::started, n, 0, {}, {}}); };
     proto::HvSettings mine;
     mine.on = true;
     mine.villains = 3;
     m::SetChoice(mine);
     CHECK_FALSE(m::InForce().on);  // no session
+    started(1);  // (outside a session: not taken)
+    CHECK(m::Stage() == proto::HvStage::off);
     m::OnWelcomed(true);
+    CHECK(m::Wanted() == mine);  // staged: what the host sends
+    proto::HvSettings in_force = mine;
+    in_force.on = false;
+    CHECK(m::InForce() == in_force);  // the values, the mode not in force
+    CHECK(proto::hv_settings_of(m::AsSettings()) == mine);  // the wish goes to the server: on
+    started(1);
+    CHECK(m::Stage() == proto::HvStage::started);
+    CHECK(m::SetupNumber() == 1);
     CHECK(m::InForce() == mine);
     mine.rounds = true;
     m::SetChoice(mine);  // a change while hosting counts at once
     CHECK(m::InForce().rounds);
-    CHECK(proto::hv_settings_of(m::AsSettings()) == mine);
+    m::OnSetup(proto::HvSetup{proto::HvStage::staged, 1, 0, {}, {}});  // the host's Stop
+    CHECK_FALSE(m::InForce().on);
+    CHECK(m::Wanted().on);
     m::OnLeft();
+    CHECK(m::Stage() == proto::HvStage::off);
     m::OnWelcomed(false);  // a guest, not told yet: off
     CHECK_FALSE(m::InForce().on);
     proto::HvSettings host;
     host.on = true;
     host.friendly_fire = true;
     m::OnHostSettings(proto::hv_setting_entries(host));
+    CHECK(m::Wanted() == host);
+    CHECK_FALSE(m::InForce().on);
+    started(4);
+    CHECK(m::InForce() == host);
+    // A rejoin (CoopModShare: disconnected -> OnLeft, reconnected -> OnWelcomed): the admit's HV_SETUP and the host's
+    // MOD_SETTINGS come again and are taken, so the mode runs for the rejoiner as for the rest.
+    m::OnLeft();
+    CHECK_FALSE(m::InForce().on);
+    m::OnWelcomed(false);
+    started(4);
+    m::OnHostSettings(proto::hv_setting_entries(host));
+    CHECK(m::Stage() == proto::HvStage::started);
     CHECK(m::InForce() == host);
     m::OnHosting();  // the host left: we keep what the session had until we change it
     CHECK(m::InForce() == host);
@@ -40,7 +67,9 @@ TEST_CASE("heroes villains mode: off outside a session, the host's choice at onc
     CoopRaceMode::OnWelcomed(true);
     m::SetChoice(mine);
     m::OnWelcomed(true);
+    started(5);
     CHECK_FALSE(m::InForce().on);
+    CHECK_FALSE(m::Wanted().on);
     CoopRaceMode::OnWelcomed(false);  // (the other tests see no race)
     CoopRaceMode::SetChoice(false);
     m::OnLeft();

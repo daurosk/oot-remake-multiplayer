@@ -1,12 +1,12 @@
 coop: v4 P1 bridge: frame hook + AI hold sites, module start at the first frame hook, present hook
 
-Base: Longshot v4.1.0 + patches-v4 0001-0001. Apply with: git apply hookshot/patches-v4/0002-coop-v4-frame-sites.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0001. Apply with: git apply hookshot/patches-v4/0002-coop-v4-frame-sites.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index ea7f5617b..b91428158 100644
+index a9de7575f..9ca4daf81 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -312,3 +312,6 @@ save.listClose	system/save-slots
+@@ -380,3 +380,6 @@ save.listClose	system/save-slots
  save.fileSlot	system/save-slots
  save.fileSlotOther	system/save-slots
  save.fileSlotThird	system/save-slots
@@ -14,10 +14,10 @@ index ea7f5617b..b91428158 100644
 +coop.frame	core
 +coop.aiHold	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 6f16aa898..1a883b548 100644
+index dfc1761bd..f0ce45bca 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -109,6 +109,10 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -118,6 +118,10 @@ pub fn callbacks() -> Vec<EngineCallback> {
          rust("font.glyphRender", on_font_glyph_render),
          EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
          EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },
@@ -29,10 +29,10 @@ index 6f16aa898..1a883b548 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 5810901c1..a74331d28 100644
+index 6cbf897ac..8b5654427 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -125,6 +125,12 @@ unsafe extern "C" {
+@@ -143,6 +143,12 @@ unsafe extern "C" {
      pub fn hos_zstd_stream(c: *mut Ctx) -> c_int;
      /// host/hos_zstd.c: `zstd.frames`' whole-buffer decode.
      pub fn hos_zstd_frames(c: *mut Ctx) -> c_int;
@@ -45,11 +45,20 @@ index 5810901c1..a74331d28 100644
  
      // ---- waits, virtual cores and the scheduling trace (host/hos_thread.c, host/hos_chain.c: hos.h) ----
      /// 1 when this system has a wait on a word (WaitOnAddress); 0: [`hos_wait_on`] returns at once.
+@@ -947,4 +953,8 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn game_rebind_control(_: c_int, _: c_int, _: c_int, _: c_int, _: u64, _: *mut u64) -> c_int { 0 }
+     pub unsafe extern "C" fn game_binding_is_default(_: c_int) -> c_int { 0 }
+     pub unsafe extern "C" fn game_binding_reset(_: c_int) {}
++    // co-op (patches-v4 0002): its host functions
++    pub unsafe extern "C" fn hos_coop_site_frame_rare(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_frame(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_hold(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index 79867d704..451899f91 100644
+index c28c485a4..d0e31a16d 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -31,6 +31,12 @@ site_fns! {
+@@ -22,6 +22,12 @@ site_fns! {
      zstd_stream => hos_zstd_stream;
      /// `zstd.frames`: the whole-buffer decode (host/hos_zstd.c).
      zstd_frames => hos_zstd_frames;
@@ -63,14 +72,13 @@ index 79867d704..451899f91 100644
      /// else the call made (host/nvn_native.c).
      present_event_poll => hos_site_present_event_poll;
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 8b271cb2f..b0f74ac6f 100644
+index 20e293ee0..abf0cdb84 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -3977,3 +3977,46 @@ builds.e0f3ccfa = { fn = "f_80bc7880" }
+@@ -4824,3 +4824,45 @@ builds.e0f3ccfa = { fn = "f_80b4a5f0" }
  [[location]]
- name = "saves.request"            # (an autosave asked of the save manager: (manager, reason, 0))
- builds.e0f3ccfa = { fn = "f_80bc7730" }
-+
+ name = "map.floorTab" # A floor tab of the pause map chosen or not (tab, chosen, animated)
+ builds.e0f3ccfa = { fn = "f_80b49190" }
 +# Co-op (oot-remake-multiplayer, GPL-3.0; host/coop_bridge.c): the module's frame hook and AI hold, as its v3 nx2/coop_hooks.py
 +# placed them. moduleCalc_ (f_80706be0, ModuleSystem::moduleCalc_) calls the frame function (main+0x3b4e300) from two places,
 +# each right after `mov x0, x20`; the hook runs after that mov, before the call, on the game's calc thread (this frame's
@@ -373,11 +381,11 @@ index 88924ad53..d8d402f74 100644
 +    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2) coop_frame(NULL, HOS_COOP_SITE_PRESENT);
  }
 diff --git a/host/game_host.h b/host/game_host.h
-index 69465dd17..876473334 100644
+index 6716db43c..5ce8064e6 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -194,6 +194,10 @@ uint64_t hos_rt_pool_size(uint64_t game);
- /* ---- the host's C site callbacks (a site's `Handler::C`): 1 when it made the call or took the branch, 0 not */
+@@ -215,6 +215,10 @@ int hos_gyro_aim_activity(Ctx *c);
+ int hos_gyro_aim_take_camera_turn(void);
  /* host/hos_zstd.c: `zstd.stream`'s decode on the host's libzstd (x0 its result when it did the call). */
  int hos_zstd_stream(Ctx *c);
 +/* (co-op, oot-remake-multiplayer: host/coop_bridge.c) the sites coop.frameRare, coop.frame and coop.aiHold; each answers 0 */
@@ -507,10 +515,10 @@ index 000000000..1b621e182
 +
 +#endif
 diff --git a/host/nvn_native.c b/host/nvn_native.c
-index 971bae81f..22aa67750 100644
+index 02b786d85..16433bc15 100644
 --- a/host/nvn_native.c
 +++ b/host/nvn_native.c
-@@ -3259,6 +3259,8 @@ NV(nvnQueuePresentTexture) {
+@@ -4082,6 +4082,8 @@ NV(nvnQueuePresentTexture) {
      extern volatile LONG64 hos_present_count;   /* display.c */
      InterlockedIncrement64(&hos_present_count);
      hos_vi_native_presented(phases);

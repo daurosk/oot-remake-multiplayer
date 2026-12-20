@@ -1,26 +1,26 @@
 coop: v4 puppet guard (v3 0002): coop.puppetHair jump sites + the null page
 
-Base: Longshot v4.1.0 + patches-v4 0001-0003. Apply with: git apply hookshot/patches-v4/0004-coop-v4-puppet-guard.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0003. Apply with: git apply hookshot/patches-v4/0004-coop-v4-puppet-guard.patch
 
 Since patches-v4 0057 (row 1113) the null page is no longer only for games with co-op puppets: 0035's draw job guard
 starts it at the game's start, Solo too (a null READ gives 0 and one log line instead of a close; a write still faults).
 The site below then finds it started. host/coop_null_page.c's head comment says so after 0057.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index b91428158..8fbd96347 100644
+index 9ca4daf81..44ca61310 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -315,3 +315,5 @@ save.fileSlotThird	system/save-slots
+@@ -383,3 +383,5 @@ save.fileSlotThird	system/save-slots
  coop.frameRare	core
  coop.frame	core
  coop.aiHold	core
 +coop.puppetHair	core
 +coop.puppetHairPart	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 1a883b548..74e96b123 100644
+index f0ce45bca..4be8048d3 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -113,6 +113,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -122,6 +122,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.frameRare", handler: Handler::C(host_sys::sites::coop_frame_rare()) },
          EngineCallback { site: "coop.frame", handler: Handler::C(host_sys::sites::coop_frame()) },
          EngineCallback { site: "coop.aiHold", handler: Handler::C(host_sys::sites::coop_hold()) },
@@ -30,10 +30,10 @@ index 1a883b548..74e96b123 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index a74331d28..dd67abf96 100644
+index 8b5654427..cc6d4774f 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -131,6 +131,10 @@ unsafe extern "C" {
+@@ -149,6 +149,10 @@ unsafe extern "C" {
      pub fn hos_coop_site_frame(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.aiHold`, the co-op module's AI hold (x0 the component's calc bits); 0.
      pub fn hos_coop_site_hold(c: *mut Ctx) -> c_int;
@@ -44,11 +44,19 @@ index a74331d28..dd67abf96 100644
  
      // ---- waits, virtual cores and the scheduling trace (host/hos_thread.c, host/hos_chain.c: hos.h) ----
      /// 1 when this system has a wait on a word (WaitOnAddress); 0: [`hos_wait_on`] returns at once.
+@@ -957,4 +961,7 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_frame_rare(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_frame(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_hold(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0004): its host functions
++    pub unsafe extern "C" fn hos_coop_site_puppet_hair(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_puppet_hair_part(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index 451899f91..f94e9bdb8 100644
+index d0e31a16d..6c9ab18d8 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -37,6 +37,10 @@ site_fns! {
+@@ -28,6 +28,10 @@ site_fns! {
      coop_frame => hos_coop_site_frame;
      /// `coop.aiHold`: the co-op module's AI hold (host/coop_bridge.c).
      coop_hold => hos_coop_site_hold;
@@ -60,10 +68,10 @@ index 451899f91..f94e9bdb8 100644
      /// else the call made (host/nvn_native.c).
      present_event_poll => hos_site_present_event_poll;
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index b0f74ac6f..e00d2f671 100644
+index abf0cdb84..2422ec54a 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4020,3 +4020,36 @@ signature = "d63f0100 79418aa8"   # (blr x8; ldrh w8, [x21, #0xc4])
+@@ -4866,3 +4866,36 @@ signature = "d63f0100 79418aa8"   # (blr x8; ldrh w8, [x21, #0xc4])
  offset = 0x2fc
  at = "after"
  builds.e0f3ccfa = { fn = "f_80389b00" }
@@ -214,10 +222,10 @@ index 000000000..1af3d2315
 +}
 +#endif
 diff --git a/host/game_host.h b/host/game_host.h
-index 876473334..cbfaa9f58 100644
+index 5ce8064e6..176f1a980 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -198,6 +198,8 @@ int hos_zstd_stream(Ctx *c);
+@@ -219,6 +219,8 @@ int hos_zstd_stream(Ctx *c);
  int hos_coop_site_frame_rare(Ctx *c);
  int hos_coop_site_frame(Ctx *c);
  int hos_coop_site_hold(Ctx *c);

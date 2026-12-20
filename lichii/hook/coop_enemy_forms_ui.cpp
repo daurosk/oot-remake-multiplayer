@@ -242,14 +242,21 @@ std::array<int, kSwapSlots> SwapWindow(std::size_t count, std::size_t cursor) {
     return out;
 }
 
+std::string_view LinkPicture(bool child, std::optional<std::string_view> armor) {
+    if (child) return "Obj_Armor_Child_Normal";
+    if (armor && armor->starts_with("Armor_Adult_Goron")) return "Armor_Adult_Goron";
+    if (armor && armor->starts_with("Armor_Adult_Zora")) return "Armor_Adult_Zora";
+    return "Armor_Adult_Normal";
+}
+
 SwapView MakeSwapView(const std::vector<Entry>& entries, std::size_t cursor,
                       const std::function<std::string(std::string_view)>& word, const FormNames& names,
-                      std::string_view game_code) {
+                      std::string_view game_code, std::string_view link_picture) {
     SwapView v;
     v.cursor = cursor;
     for (const Entry& e : entries) {
         v.names.push_back(SlotName(e, word, names, game_code));
-        v.actors.emplace_back(e.actor);
+        v.actors.emplace_back(e.actor.empty() ? link_picture : e.actor);
     }
     v.slots = SwapWindow(entries.size(), cursor);
     return v;

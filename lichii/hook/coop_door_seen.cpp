@@ -11,14 +11,42 @@ namespace CoopDoorSeen {
 namespace {
 
 // Read from the romfs (reports/design-door-open-seen-0142-appendix.md): each actor's ActorParam ASRef, and the
-// commands of AS/Door.root.asb and AS/DoorKokiri.root.asb (the same 13 names in both).
+// commands of AS/Door.root.asb and AS/DoorKokiri.root.asb (the same 13 names in both), and of AS/DoorDungeon and
+// AS/DoorDungeonBig (Push_L/_R, Close_L/_R: a subset). Only names the appendix gives whole.
 struct Kind {
     std::string_view actor;
     std::string_view as;
 };
-constexpr std::array<Kind, 2> kKinds{{
+constexpr std::array<Kind, 29> kKinds{{
     {"Obj_Kokiri_Door_A_01", "Door"},        // both ages, 1 each; its own event root plays Push_R_ByPlayer
     {"Obj_Kokiri_Door_A_03", "DoorKokiri"},  // the adult village's houses (5), Door.root AI
+    {"Obj_Kakariko_Door_A_01", "Door"},      // Door.root (4)
+    {"Obj_Kakariko_Door_A_02", "Door"},      // (6)
+    {"Obj_Kakariko_Door_A_03", "Door"},      // RestrictedDoor_Single_InOutSeparateCondition.root (2)
+    {"Obj_Kakariko_Door_A_04", "Door"},
+    {"Obj_Kakariko_Door_A_05", "Door"},
+    {"Obj_Kakariko_Door_A_06", "Door"},
+    {"Obj_Kakariko_Door_A_07", "Door"},      // Door.root (3)
+    {"Obj_Kakariko_Door_A_08", "Door"},      // (2)
+    {"Obj_Door_A_02", "Door"},               // Market, Door.root
+    {"Obj_Door_NPCHouseA", "Door"},          // Market, Door.root (appendix row "NPCHouseA/B, PodsRoom"; names from
+    {"Obj_Door_NPCHouseB", "Door"},          // the game's own actor list in owner-logs-20261121-143725)
+    {"Obj_Door_PodsRoom", "Door"},
+    {"Obj_Door_ShopAnything", "Door"},       // Obj_Door_Shop* (7): RestrictedDoor_Single_InOutSeparateCondition.root;
+    {"Obj_Door_ShopBombChu", "Door"},        // six names known (same log + the romfs string pool); the 7th is not
+    {"Obj_Door_ShopBombBoring", "Door"},     // listed until its whole name is read
+    {"Obj_Door_ShopHitTarget", "Door"},
+    {"Obj_Door_ShopMask", "Door"},
+    {"Obj_Door_ShopMedicine", "Door"},
+    {"Obj_LakeHrl_Door_A_01", "Door"},       // Door.root (2)
+    {"Obj_LakeHrl_Door_B_01", "Door"},       // restricted (2)
+    {"Obj_LonLon_Door_A_01", "Door"},        // restricted (2)
+    {"Obj_LonLon_Door_A_03", "Door"},        // Door.root (2)
+    {"Obj_Graveyard_Door_A_01", "Door"},     // RestrictedDoor_Single.root (2)
+    {"Obj_ForestTemple_Door_A_01", "DoorDungeon"},     // Obj_DungeonDoor.root (13)
+    {"Obj_ShadowTemple_Door_A_01", "DoorDungeon"},     // (10)
+    {"Obj_FireTemple_Door_A_01", "DoorDungeonBig"},    // (15)
+    {"Obj_HrlCity_Shop_Door_A_01", "DoorDungeon"},     // the Market shops (6)
 }};
 constexpr std::array<std::string_view, 13> kCommands{
     "Close_L", "Close_L_ByNpc", "Close_L_ByPlayer", "Close_R", "Close_R_ByNpc", "Close_R_ByPlayer", "Push_L",
@@ -90,6 +118,7 @@ void DoorSeen::Reset() {
     pending_.clear();
     last_.clear();
     sent_open_.clear();
+    left_.clear();
     echo_.clear();
     watch_.clear();
     plays_.clear();
@@ -110,16 +139,28 @@ void DoorSeen::Take(const Pending& p, const Door& door, std::uint64_t now_us, Ou
     play.placement = door.placement;
     play.command = std::string(command);
     play.since_us = now_us;
+    play.heard_us = now_us;
     if (IsOpening(command)) {
+        if (here != plays_.end() && IsOpening(here->command)) {
+            here->heard_us = now_us;  // the opener's door is still open: its state, sent again (kResendUs)
+            return;
+        }
+        if (const auto left = left_.find(door.placement); left != left_.end()) {
+            left->second = now_us;  // left to the door here until the opener's door rests: quiet
+            return;
+        }
         if (!AtRest(door.command)) {
             // Our own Link's opening (or the door's own AI): never fought.
             Note(out, who + ": '" + std::string(command) + "' not played, this door plays '" + door.command +
                           "' here (not at rest)");
+            left_[door.placement] = now_us;
             return;
         }
         play.only_over = std::string(kRest) + "|Close_";
     } else {
+        const bool was_left = left_.erase(door.placement) != 0;
         if (here == plays_.end() || !IsOpening(here->command)) {
+            if (was_left) return;  // a door left to itself here: the opener's rest ends that, nothing to play
             Note(out, who + ": '" + std::string(command) + "' dropped, no opening of theirs is shown here");
             return;
         }
@@ -163,7 +204,8 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
         }
     }
 
-    // 2. The plays we keep: done once shown (a shutting), given up when they never show, shut when no shutting came.
+    // 2. The plays we keep: done once shown (a shutting), given up when they never show, opened again when the door
+    // shuts itself while the opener's stays open, shut when the opener's word lapsed.
     for (auto it = plays_.begin(); it != plays_.end();) {
         const Door* d = loaded(it->placement);
         const std::string what = (d ? d->name + " " : std::string()) + Hex(it->placement) + ": '" + it->command + "'";
@@ -172,9 +214,24 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
             continue;
         }
         const bool shows = d->command == it->command;
+        const bool live = now_us < it->heard_us + kOwnerLiveUs;  // the opener's door is open (its last word)
         if (!shows && it->shown) {
+            if (IsOpening(it->command) && live && AtRest(d->command) && it->reopens < kMaxReopens) {
+                // The door shut itself here (its own AI: nobody went through here) while the opener's stays open:
+                // the opener's state wins, its opening is played again from its start.
+                ++it->reopens;
+                it->only_over = std::string(kRest) + "|Close_";
+                it->since_us = now_us;
+                it->shown = false;
+                echo_[it->placement] = {it->command, now_us};
+                Note(out, what + ": the door shut itself here ('" + d->command + "') while the opener's stays open: " +
+                              "opened again (" + std::to_string(it->reopens) + ")");
+                ++it;
+                continue;
+            }
             // The door's own AI chose another command over ours: never fought.
             Note(out, what + ": the door's own '" + d->command + "' took over: left to the door");
+            if (IsOpening(it->command) && live) left_[it->placement] = it->heard_us;
             it = plays_.erase(it);
             continue;
         }
@@ -189,14 +246,15 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
             it = plays_.erase(it);
             continue;
         }
-        if (shows && now_us >= it->since_us + kShutAfterUs) {
-            // Fallback (design phase 1): the opener's shutting never came; the door's own shutting ends it here.
+        if (shows && IsOpening(it->command) && !live) {
+            // The opener's open state lapsed (no word for kOwnerLiveUs: it left, or its door never rests and is no
+            // longer sent) and its shutting never came: the door's own shutting ends it here.
             Play shut = *it;
             shut.command = ShuttingOf(it->command);
             shut.only_over = it->command;
             shut.since_us = now_us;
             shut.shown = false;
-            Note(out, what + ": no shutting came in " + Seconds(kShutAfterUs) + ", '" + shut.command +
+            Note(out, what + ": no word from the opener in " + Seconds(kOwnerLiveUs) + ", '" + shut.command +
                           "' played here");
             echo_[it->placement] = {shut.command, now_us};
             watch_[it->placement] = {shut.command, d->command, now_us + kWatchUs, now_us};
@@ -206,6 +264,7 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
         }
         if (!shows && now_us >= it->since_us + kTakeUs) {
             Note(out, what + " did not take here (it plays '" + d->command + "'): left to the door");
+            if (IsOpening(it->command) && live) left_[it->placement] = it->heard_us;
             it = plays_.erase(it);
             continue;
         }
@@ -238,7 +297,7 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
         const std::string& was = before->second;
         const auto opened = sent_open_.find(placement);
         const bool opening = IsOpening(d.command) && AtRest(was);
-        const bool shutting = IsShutting(d.command) && opened != sent_open_.end() && opened->second == was;
+        const bool shutting = IsShutting(d.command) && opened != sent_open_.end() && opened->second.command == was;
         if (!opening && !shutting) continue;
         const std::string what = d.name + " " + Hex(placement) + " '" + d.command + "'";
         const auto echo = echo_.find(placement);
@@ -264,7 +323,7 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
             if (!nearest) continue;  // not our Link's opening
         }
         if (others.empty()) {
-            if (opening) sent_open_[placement] = d.command;  // its shutting is ours to send if a player comes
+            if (opening) sent_open_[placement] = Opened{d.command, now_us, now_us, false};  // sent if a player comes
             else sent_open_.erase(placement);
             continue;  // nobody else in our scene: nothing sent
         }
@@ -278,13 +337,55 @@ void DoorSeen::Tick(std::uint64_t now_us, const std::vector<Door>& doors,
         out.send.push_back(m);
         sends_.push_back(now_us);
         ++sent_;
-        if (opening) sent_open_[placement] = d.command;
+        if (opening) sent_open_[placement] = Opened{d.command, now_us, now_us, false};
         else sent_open_.erase(placement);
         Note(out, what + ": sent");
     }
     last_ = std::move(last);
+
+    // 5. Owner state (build-sync-world-0144 P1): our open doors' opening again every kResendUs, so the others hold the
+    // door open as long as ours is (and a player who comes in the meantime sees it open); a door back at rest with no
+    // shutting command sends its shutting; one that never comes back to rest is no longer sent.
     for (auto it = sent_open_.begin(); it != sent_open_.end();) {
-        it = by_place.contains(it->first) ? std::next(it) : sent_open_.erase(it);
+        const auto door = by_place.find(it->first);
+        if (door == by_place.end()) {
+            it = sent_open_.erase(it);  // unloaded: nothing of ours to hold
+            continue;
+        }
+        const Door& d = *door->second;
+        Opened& o = it->second;
+        const std::string what = d.name + " " + Hex(it->first) + " '" + o.command + "'";
+        if (AtRest(d.command) && !IsShutting(d.command)) {
+            if (!others.empty() && !o.quiet) {
+                coop::protocol::DoorPlay m;
+                m.placement = it->first;
+                m.command = CommandHash(ShuttingOf(o.command));
+                out.send.push_back(m);
+                ++sent_;
+                Note(out, what + ": back at rest with no shutting: '" + ShuttingOf(o.command) + "' sent");
+            }
+            it = sent_open_.erase(it);
+            continue;
+        }
+        if (d.command != o.command || o.quiet || others.empty() || now_us < o.sent_us + kResendUs) {
+            ++it;  // going on to its shutting (step 4 sends it), no longer sent, nobody here, or not due
+            continue;
+        }
+        if (now_us >= o.since_us + kNeverRestUs) {
+            o.quiet = true;
+            Note(out, what + ": not back at rest in " + Seconds(kNeverRestUs) + ": no longer sent");
+            ++it;
+            continue;
+        }
+        coop::protocol::DoorPlay m;
+        m.placement = it->first;
+        m.command = CommandHash(o.command);
+        out.send.push_back(m);
+        o.sent_us = now_us;
+        ++it;
+    }
+    for (auto it = left_.begin(); it != left_.end();) {
+        it = now_us >= it->second + kOwnerLiveUs ? left_.erase(it) : std::next(it);  // the opener's word lapsed
     }
     for (auto it = echo_.begin(); it != echo_.end();) {
         it = now_us >= it->second.second + kEchoUs ? echo_.erase(it) : std::next(it);

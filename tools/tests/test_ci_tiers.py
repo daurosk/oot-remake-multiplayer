@@ -12,7 +12,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WF = os.path.join(ROOT, ".github", "workflows")
 LONG_LEGS = {"linux (gcc)", "linux (asan)", "linux (tsan)", "python-tools (ubuntu-latest, 3.10)",
-             "python-tools (windows-latest, 3.10)", "python-tools (windows-latest, 3.12)"}
+             "python-tools (windows-latest, 3.10)", "python-tools (windows-latest, 3.12)",
+             "longshot-crates"}
 
 TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|(&&|\|\||==|!=|!|\(|\)|,)|([A-Za-z_][A-Za-z0-9_.\-]*))")
 
@@ -193,7 +194,7 @@ class Tiers(unittest.TestCase):
         full = self.legs(ctx("push", "refs/heads/dev", {"tier": "full", "sha": "", "full_run": False}, "Build full"))
         manual = self.legs(ctx("workflow_dispatch", "refs/heads/dev", {"base": "auto", "full_run": False}))
         self.assertEqual(fast | full, manual)
-        self.assertEqual(len(manual), 14)        # scope + 13 build/test jobs
+        self.assertEqual(len(manual), 15)        # scope + 14 build/test jobs
         # main and integrate-* pushes keep every leg (no tier)
         for ref in ("refs/heads/main", "refs/heads/integrate-0141"):
             self.assertEqual(self.legs(ctx("push", ref, {})), manual, ref)

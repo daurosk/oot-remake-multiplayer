@@ -26,8 +26,12 @@ Runs already queued keep their runner: cancel and re-run them. Keep it `off` whe
 **Memory and disk guard.** The games always win, in two halves:
 - Before a job starts, its hook waits while a test-lane game or offline-queue job runs (a lane lock
   `oot-remake-multiplayer\laneN.lock`, or a first `LANE1:`/`LANE2:` line of `coord-multiplayer\TEST-TURN` that
-  is not free/none: queue jobs, manual holders and owner-playing lines alike) or Windows' free commit is below
-  75 GB, at most 5 h, then fails the job ("memory guard: waited ..."). It refuses at once when C: has less than
+  is not free/none: queue jobs, manual holders and owner-playing lines alike) or Windows' free commit minus the
+  most the VM can still grow (its MemFree; the `.wslconfig` cap bounds it however many jobs start) is below a
+  10 GB reserve, at most 5 h, then fails the job ("memory guard: waited ..."). Until fix-ci-runner-hook-wait-0144
+  it waited for a fixed 75 GB free commit, which held all 6 runners 22-68 min at 8 % CPU when other programs, not
+  games, used the commit. Undo: `touch /opt/squadala-ci/guard-fixed-75` as root in `squadala-ci` brings the old
+  rule back (tests: `tools/ci-runner/wsl/job_started_test.sh`). It refuses at once when C: has less than
   60 GB free ("disk guard"). After every job a second hook empties the job's workspace.
   Do not drop the lane wait: on 2026-11-27 jobs run while a lane game ran (VM at 12 of 32 CPUs, 20 GB) dropped
   both games to 0.1-0.4 fps within 10 s (downed-move-53d40ab3-2 SETUP-FAIL, Build 46083381220).
@@ -62,6 +66,22 @@ is not changed. How `squadala-ci` is locked down:
   writes the value to `/run/squadala-ci/` as it starts).
 - Each runner folder `/opt/squadala-ci/runner-N` is root-owned; `squadala-ci` writes only `_work` and
   `_diag`. Shared: ccache `/var/cache/squadala-ccache` (20 GB cap) and the tool cache.
+- Git mirror (CI LOCAL, bs-10): `/var/cache/squadala-git/repo.git`, owned by `squadala-ci`. Every `scope`,
+  `python-tools` and `linux` job on these runners first runs `/opt/squadala-ci/bin/squadala-checkout`
+  (`squadala-checkout.sh`): it fetches only what is new into the mirror (one runner at a time, 3 tries, a stalled
+  link stops after 60 s) and checks the commit out into the workspace from it, borrowing the mirror's objects
+  (full history, `origin/*` branches, tags: what `fetch-depth: 0` gave). Before, each job fetched from GitHub at
+  ~100 KB/s: 7-12 min, and asan of Build full 49166510734 died after 10 min (curl 92). When the script fails
+  (no mirror: exit 3; GitHub down and the commit not in the mirror) the job's next step is `actions/checkout` from
+  GitHub as before. A runner with no `squadala-checkout`, or one that differs from the commit's
+  `squadala-checkout.sh`, gets a job warning naming `mirror-seed.ps1` (12-14: bs-10 reached dev before anyone ran
+  it, so every linux job printed exit 127 and fetched from GitHub). Run `mirror-seed.ps1` whenever a merge changes
+  `squadala-checkout.sh` or `git-mirror.sh`: the runners only get them from it (or `install-wsl.ps1`). Undo: `gh api -X POST repos/daurosk/oot-remake-multiplayer/actions/variables -f
+  name=COOP_GIT_MIRROR -f value=off` (no script runs; delete it or set `on` to undo the undo). The mirror is
+  never garbage-collected (workspaces borrow its objects). Fill or refresh it, safe while jobs run (no distro
+  restart): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci-runner\wsl\mirror-seed.ps1`: it
+  installs the two scripts, seeds an empty mirror from a bundle of this clone's `origin/*` and tags (seconds, not
+  a whole-repo fetch), then fetches the rest from GitHub. `install-wsl.ps1` runs it after `setup.sh`.
 - Left as is: the distro reaches the network (it must, for GitHub) and the Windows host's NAT address,
   so only services bound to 127.0.0.1 on Windows are out of its reach (our listeners bind 127.0.0.1).
 

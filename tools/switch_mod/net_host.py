@@ -15,8 +15,12 @@ and coop_test (exit 0) heard from the server the whole time.
 The first run has host options set (HOST_OPTIONS): the module skips what it does not read and stays in.
 Then again with the module first (the session's host): coop_test must be let in, which the seed gate
 (protocol 19) does only once the module sent its MOD_LIST.
-Last, a module one protocol behind (the server newer): refused wrong_protocol_version, no crash.
-The protocol is always kProtocolVersion read from messages.hpp, so a bump that changes HELLO, WELCOME or the
+Then a module one protocol behind (the server newer): refused wrong_protocol_version, no crash.
+Player ids (protocol 27, design-perma-ban-0144): the module reads HOST_ID and sends no PLAYER_ID, so the host takes it
+as an older game (docs/protocol.md "Player ids"). The first run's host has its id and no ban: welcomed (host id seen).
+A dedicated server that keeps a ban: refused wrong_coop_version, no crash. A listen host that keeps a ban: the module is
+held and the host asked ("their game cannot prove who they are"), no crash.
+The protocol is always kProtocolVersion read from messages/session.hpp, so a bump that changes HELLO, WELCOME or the
 MOD_LIST without switch/net following fails here (ctest exefs_join_current_protocol, tests/CMakeLists.txt).
 """
 from __future__ import annotations
@@ -37,27 +41,57 @@ sys.path.insert(0, str(HERE))
 import deps  # noqa: E402
 from build import find_tool  # noqa: E402
 
-PROTOCOL_HPP = REPO / "coop" / "protocol" / "include" / "coop" / "protocol" / "messages.hpp"
+# kProtocolVersion and RefuseReason live in messages/session.hpp since the header split (bs-11).
+PROTOCOL = REPO / "coop" / "protocol"
+PROTOCOL_HPP = PROTOCOL / "include" / "coop" / "protocol" / "messages" / "session.hpp"
 
 
 def protocol_version() -> int:
     m = re.search(r"kProtocolVersion\s*=\s*(\d+)", PROTOCOL_HPP.read_text(encoding="utf-8"))
     if not m:
-        sys.exit("net_host: kProtocolVersion not found in messages.hpp")
+        sys.exit("net_host: kProtocolVersion not found in messages/session.hpp")
     return int(m.group(1))
 
 
 def refuse_reason(name: str) -> int:
-    """RefuseReason::<name>'s number in messages.hpp (the module names reasons by the same table)."""
+    """RefuseReason::<name>'s number in messages/session.hpp (the module names reasons by the same table)."""
     m = re.search(rf"\b{name}\s*=\s*(\d+)", PROTOCOL_HPP.read_text(encoding="utf-8"))
     if not m:
-        sys.exit(f"net_host: RefuseReason::{name} not found in messages.hpp")
+        sys.exit(f"net_host: RefuseReason::{name} not found in messages/session.hpp")
     return int(m.group(1))
 
 
 # Host options a session may have set (server/options.cpp): the server sends the joiner what they put in force after
 # WELCOME; the module reads none of them and must skip each one whole and stay in.
 HOST_OPTIONS = ["--pvp", "on", "--party-wait", "on", "--dbno", "on", "--difficulty", "custom:150,200,125"]
+
+
+def public_password(room: str) -> str:
+    """public_join_password(room) (coop/protocol/src/join_password.cpp): kPublicPasswordTag, then the room in lower case."""
+    hpp = PROTOCOL / "include" / "coop" / "protocol" / "join_password.hpp"
+    m = re.search(r'kPublicPasswordTag\s*=\s*"([^"]*)"', hpp.read_text(encoding="utf-8"))
+    if not m:
+        sys.exit("net_host: kPublicPasswordTag not found in join_password.hpp")
+    return m.group(1) + room.lower()
+
+
+def bans_dir(out: Path, name: str, ban: bool) -> Path:
+    """A fresh folder for coop_server --bans-file (server/host_service.cpp open_kept_bans): the host's id
+    (coop-host-key.txt) is made there; with ban, the old bans file holds one raw key, read once into the kept list as
+    an earlier ban ("ban list: 1 kept"). Returns the bans file's path."""
+    d = out / name
+    d.mkdir(parents=True, exist_ok=True)
+    for f in d.iterdir():
+        f.unlink()
+    bans = d / "bans.txt"
+    bans.write_text(("k:" + "5a" * 16 + "\n") if ban else "", encoding="utf-8")
+    return bans
+
+
+def server_lines(text: str, *words: str) -> None:
+    for line in text.splitlines():
+        if any(w in line.lower() for w in words):
+            print(line)
 
 
 def freestanding_flags(d: dict[str, Path]) -> list[str]:
@@ -120,10 +154,10 @@ def build(clang: str, out: Path, d: dict[str, Path]) -> Path:
         objs.append(str(obj))
     exe = out / ("net_host_harness" + (".exe" if os.name == "nt" else ""))
     clangxx = host_cxx(clang, out)
-    cmd = [clangxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(HERE / "net_host_harness.cpp"), *objs,
-           "-o", str(exe)]
+    cmd = [clangxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(HERE / "net_host_harness.cpp"),
+           "-I", str(PROTOCOL / "include"), str(PROTOCOL / "src" / "os_random.cpp"), *objs, "-o", str(exe)]
     if os.name == "nt":
-        cmd += ["-lws2_32", "-D_CRT_SECURE_NO_WARNINGS"]
+        cmd += ["-lws2_32", "-lbcrypt", "-D_CRT_SECURE_NO_WARNINGS"]
     r = subprocess.run(cmd)
     if r.returncode:
         sys.exit("net_host: link failed")
@@ -139,11 +173,12 @@ def free_udp_port() -> int:
 
 
 def end_to_end(exe: Path, server: str, client: str, out: Path, module_first: bool = False,
-               host_options: list[str] | None = None) -> int:
+               host_options: list[str] | None = None, bans_file: Path | None = None) -> int:
     """module_first: the module joins first, so it is the session's host, and coop_test joins it 3 s later. With
     the seed gate (protocol 19) the server checks coop_test against the module's empty MOD_LIST; without that list
     coop_test would wait 30 s and be refused world_not_ready, so the module would see nobody join in its 15 s.
-    host_options: coop_server flags of a session with host options set (HOST_OPTIONS)."""
+    host_options: coop_server flags of a session with host options set (HOST_OPTIONS).
+    bans_file: the host keeps its id and an (empty) ban list there: the module must see HOST_ID and still be let in."""
     port = free_udp_port()
     pw = "exefs-crossplay-test"
     proto = protocol_version()
@@ -151,7 +186,9 @@ def end_to_end(exe: Path, server: str, client: str, out: Path, module_first: boo
     logs = {k: open(out / f"e2e{tag}-{k}.log", "w", encoding="utf-8")
             for k in ("server", "coop_test", "freestanding")}
     srv = subprocess.Popen([server, "--port", str(port), "--bind", "127.0.0.1", "--password", pw,
-                            "--run-for-ms", "40000", *(host_options or [])], stdout=logs["server"], stderr=subprocess.STDOUT)
+                            "--run-for-ms", "40000", *(host_options or []),
+                            *(["--bans-file", str(bans_file)] if bans_file else [])],
+                           stdout=logs["server"], stderr=subprocess.STDOUT)
     time.sleep(1.0)
     ct_args = [client, "--connect", f"127.0.0.1:{port}", "--password", pw, "--clients", "1",
                "--seconds", "25", "--name", "longshot"]
@@ -180,6 +217,12 @@ def end_to_end(exe: Path, server: str, client: str, out: Path, module_first: boo
     ok = fs.returncode == 0 and ct_rc == 0
     if host_options and ok and not re.search(r"skipped [1-9]", text["freestanding"]):
         print(f"e2e{tag}: the module skipped no message although the host set {' '.join(host_options)}")
+        ok = False
+    if ok and "host id seen" not in text["freestanding"]:
+        print(f"e2e{tag}: the module saw no HOST_ID (every coop_server sends one since protocol 27)")
+        ok = False
+    if bans_file and ok and "ban list: 0 kept" not in text["server"]:
+        print(f"e2e{tag}: the server did not say 'ban list: 0 kept'")
         ok = False
     print(f"e2e{tag}: {'PASS' if ok else 'FAIL'} (freestanding exit {fs.returncode}, coop_test exit {ct_rc}, protocol {proto})")
     return 0 if ok else 1
@@ -214,6 +257,76 @@ def old_module_refused(exe: Path, server: str, out: Path) -> int:
     return 0 if ok else 1
 
 
+def dedicated_with_ban(exe: Path, server: str, out: Path) -> int:
+    """A dedicated server (coop_server --public --dedicated) that keeps a ban: the module, an older game to it (no
+    PLAYER_ID), is refused wrong_coop_version at the ban gate (server/session.cpp ban_gate), said by the module with the
+    server's reason, no crash. The relay it names is never there: the module joins the server's own port."""
+    port, relay_port = free_udp_port(), free_udp_port()
+    room = "exefs-ban-test"
+    proto = protocol_version()
+    want = refuse_reason("wrong_coop_version")
+    bans = bans_dir(out, "bans-dedicated", ban=True)
+    log_path = out / "e2e-dedicated-ban-server.log"
+    with open(log_path, "w", encoding="utf-8") as slog:
+        srv = subprocess.Popen([server, "--port", str(port), "--bind", "127.0.0.1", "--relay-via", f"127.0.0.1:{relay_port}",
+                                "--relay-room", room, "--public", "--dedicated", "--bans-file", str(bans),
+                                "--run-for-ms", "20000"],
+                               stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT)
+        time.sleep(1.0)
+        fs = subprocess.run([str(exe), "join", "127.0.0.1", str(port), public_password(room), "emulator", str(proto),
+                             "10", "0"], capture_output=True, text=True, timeout=60)
+        srv.terminate()
+        srv.wait(timeout=20)
+    server_text = log_path.read_text(encoding="utf-8", errors="replace")
+    print("--- freestanding client (dedicated server keeping a ban) ---\n" + fs.stdout)
+    print("--- server (ban / refused lines) ---")
+    server_lines(server_text, "ban list", "refus", "older game")
+    ok = (fs.returncode == 1 and f"REFUSED reason {want} wrong_coop_version" in fs.stdout and "host id seen" in fs.stdout
+          and "ban list: 1 kept" in server_text and "an older game cannot prove who it is" in server_text)
+    print(f"e2e-dedicated-ban: {'PASS' if ok else 'FAIL'} (freestanding exit {fs.returncode}, want reason {want})")
+    return 0 if ok else 1
+
+
+def listen_host_with_ban(exe: Path, server: str, client: str, out: Path) -> int:
+    """A listen host (a player hosts: coop_test --player-id, in first: with a ban kept, only a game proven on the
+    server's own PC comes in first, "the host is not in yet") that keeps a ban and asks about new players (the default):
+    the module, an older game (never known), is held and the host asked "their game cannot prove who they are (an
+    older version)". The module waits in proof_sent (not refused, not failed) until its own time ends; no crash."""
+    port = free_udp_port()
+    pw = "exefs-crossplay-test"
+    proto = protocol_version()
+    bans = bans_dir(out, "bans-listen", ban=True)
+    logs = {k: open(out / f"e2e-listen-ban-{k}.log", "w", encoding="utf-8") for k in ("server", "coop_test")}
+    srv = subprocess.Popen([server, "--port", str(port), "--bind", "127.0.0.1", "--password", pw,
+                            "--bans-file", str(bans), "--run-for-ms", "25000"],
+                           stdout=logs["server"], stderr=subprocess.STDOUT)
+    time.sleep(1.0)
+    ct = subprocess.Popen([client, "--connect", f"127.0.0.1:{port}", "--password", pw, "--clients", "1",
+                           "--seconds", "14", "--name", "longshot", "--player-id"],
+                          stdout=logs["coop_test"], stderr=subprocess.STDOUT)
+    time.sleep(3.0)
+    fs = subprocess.run([str(exe), "join", "127.0.0.1", str(port), pw, "emulator", str(proto), "8", "0"],
+                        capture_output=True, text=True, timeout=60)
+    ct_rc = ct.wait(timeout=60)
+    srv.terminate()
+    srv.wait(timeout=20)
+    for f in logs.values():
+        f.close()
+    server_text = (out / "e2e-listen-ban-server.log").read_text(encoding="utf-8", errors="replace")
+    print("--- freestanding client (listen host keeping a ban) ---\n" + fs.stdout)
+    print("--- server (ban / held lines) ---")
+    server_lines(server_text, "ban list", "held", "refus", "asks")
+    if "PC id: 0 parts" in server_text:
+        # (a machine with no MachineGuid / machine-id: no game can be the host's own, so nobody comes in first)
+        print("e2e-listen-ban: SKIP (this machine has no PC id: no host's own game to come in first)")
+        return 0
+    ok = (fs.returncode == 1 and "join: state proof_sent" in fs.stdout and "host id seen" in fs.stdout
+          and "FAIL" not in fs.stdout and ct_rc == 0 and "ban list: 1 kept" in server_text
+          and "emulator is held for the host: their game cannot prove who they are (an older version)" in server_text)
+    print(f"e2e-listen-ban: {'PASS' if ok else 'FAIL'} (freestanding exit {fs.returncode}, coop_test exit {ct_rc})")
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--llvm")
@@ -223,14 +336,27 @@ def main() -> int:
     a = ap.parse_args()
     d = deps.fetch_all()
     out = Path(a.out)
+    t0 = time.monotonic()
     exe = build(find_tool("clang", a.llvm), out, d)
+    print(f"net_host: built in {time.monotonic() - t0:.1f} s", flush=True)
     r = subprocess.run([str(exe), "selftest"])
     if r.returncode:
         return 1
     if a.server and a.client:
-        return (end_to_end(exe, a.server, a.client, out, host_options=HOST_OPTIONS)
-                or end_to_end(exe, a.server, a.client, out, module_first=True)
-                or old_module_refused(exe, a.server, out))
+        # (each case timed: a ctest TIMEOUT under load then says which one was slow)
+        cases = [("host-with-identity-no-ban", lambda: end_to_end(exe, a.server, a.client, out, host_options=HOST_OPTIONS,
+                                                                    bans_file=bans_dir(out, "bans-none", ban=False))),
+                 ("module-first", lambda: end_to_end(exe, a.server, a.client, out, module_first=True)),
+                 ("old-module", lambda: old_module_refused(exe, a.server, out)),
+                 ("dedicated-with-ban", lambda: dedicated_with_ban(exe, a.server, out)),
+                 ("listen-host-with-ban", lambda: listen_host_with_ban(exe, a.server, a.client, out))]
+        for name, case in cases:
+            t0 = time.monotonic()
+            rc = case()
+            print(f"net_host: case {name}: {'PASS' if rc == 0 else 'FAIL'} in {time.monotonic() - t0:.1f} s", flush=True)
+            if rc:
+                return rc
+        return 0
     return 0
 
 

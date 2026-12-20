@@ -13,15 +13,23 @@ COOP_PYTOOLS_MAX_JOBS); a step that runs pytest with '-n auto' uses pytest-xdist
 most max(2, jobs) workers (with an explicit -j too). Exit 1 when any step failed.
 --changed picks the whole list when a changed path matches a 'full' glob or matches no area at all.
 Writes the seconds of each step to --times (default: build/pytools-times.json) so 'cost' can be refreshed.
+Result cache (row bs-2, design-build-seconds-0144 3.2): a python step runs with tools/dev/pytrace on PYTHONPATH, which
+records every file its python processes read; a PASS is stored under the command, its env, the python install and those
+files' contents (--cache-dir, default <repo>/../pytools-cache, shared by every worktree). A later run whose inputs are all
+unchanged prints "CACHED" instead of running it. Never stored: FAIL/TIMEOUT, a step that starts anything but a traced
+python, a network step, a step with "cache": false, an input that changed while the step ran.
+Off with --no-cache or COOP_PYTOOLS_NO_CACHE=1, and on CI (CI / GITHUB_ACTIONS set); gate.ps1 -Tier release runs uncached.
 Standard library only."""
 import argparse
 import concurrent.futures as cf
 import glob
+import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,6 +38,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIST = os.path.join(ROOT, "tools", "dev", "pytools.json")
+TRACER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pytrace")
 
 
 def load(path=LIST):
@@ -194,6 +203,11 @@ def run_step(step, timeout):
     why = skip_reason(step)
     if why:
         return step, "SKIP", 0.0, why
+    if CACHE is not None:
+        t = time.monotonic()
+        hit = CACHE.lookup(step)
+        if hit is not None:
+            return step, "CACHED", time.monotonic() - t, "PASS stored %s (ran %.1f s)" % (hit.get("at", "?"), hit.get("secs", 0))
     if step.get("lock"):   # steps that share a folder they write and read (never side by side)
         with LOCKS.setdefault(step["lock"], threading.Lock()):
             return run_unlocked(step, timeout)
@@ -208,6 +222,8 @@ def run_unlocked(step, timeout):
     env.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", str(max(2, (os.cpu_count() or 4) // 2)))   # '-n auto' steps
     # 'python' on PATH is this interpreter, as setup-python makes it in CI (the .ps1 steps call plain 'python')
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+    trace = CACHE.start(step, env) if CACHE is not None else None
+    start_ns = time.time_ns()
     t = time.monotonic()
     # Output to a file, not a pipe: a process the step leaves behind keeps a pipe open and subprocess.run waits for it
     # forever (after a timeout too, on Windows); a timeout kills the step's whole tree (rc-kit-0141-2, code_tree.py).
@@ -227,9 +243,281 @@ def run_unlocked(step, timeout):
                 pass
         f.seek(0)
         out = f.read().decode("utf-8", "replace")
+    secs = time.monotonic() - t
+    if trace is not None:
+        CACHE.finish(step, trace, rc == 0, start_ns, secs)
     if rc is None:
-        return step, "TIMEOUT", time.monotonic() - t, out
-    return step, ("PASS" if rc == 0 else "FAIL(%d)" % rc), time.monotonic() - t, out
+        return step, "TIMEOUT", secs, out
+    return step, ("PASS" if rc == 0 else "FAIL(%d)" % rc), secs, out
+
+
+# ---------- result cache by read files (row bs-2, design-build-seconds-0144 3.2) ----------
+CACHE = None          # a ResultCache while main() runs with the cache on
+CACHE_VERSION = 1
+KEEP_ENTRIES = 8      # input sets kept per step (other branches' versions of the same step)
+KEY_ENV_PREFIXES = ("COOP_", "OOT_", "LICHII_", "BT_", "KIT_", "LOG_", "HOS_", "LONGSHOT_", "SQUADALA_", "HOOKSHOT_",
+                    "KOKIRI_", "PYTHON", "GITHUB_")
+NOT_KEY_ENV = {"COOP_XDIST_MAX", "COOP_PYTOOLS_MAX_JOBS", "COOP_PYTOOLS_NO_CACHE", "COOP_PYTOOLS_CACHE",
+               "COOP_PYTRACE_DIR", "COOP_GATE_SLOTS", "COOP_GATE_SLOT_DIR", "PYTEST_XDIST_AUTO_NUM_WORKERS"}
+# read by python/pytest by a look only (no open, so the tracer cannot see them): always inputs
+CONFIG_FILES = ("conftest.py", "pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini", "sitecustomize.py")
+# names left out of a listed folder: python and pytest make them, so a fresh worktree still matches a used one
+LISTING_NOISE = {"__pycache__", ".pytest_cache"}
+
+
+def cache_off_reason(no_cache, env):
+    """Why the cache is off for this run, or None when it is on."""
+    if no_cache:
+        return "--no-cache"
+    if (env.get("COOP_PYTOOLS_NO_CACHE") or "0").strip() not in ("", "0"):
+        return "COOP_PYTOOLS_NO_CACHE"
+    if env.get("CI") or env.get("GITHUB_ACTIONS"):
+        return "CI (always runs every selected step)"
+    if not hasattr(sys, "addaudithook"):
+        return "python %d.%d has no audit hooks" % sys.version_info[:2]
+    return None
+
+
+def default_cache_dir(env):
+    return env.get("COOP_PYTOOLS_CACHE") or os.path.join(os.path.dirname(ROOT), "pytools-cache")
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def _under(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+class ResultCache:
+    """PASS results keyed by (command, env, python) and checked against the files the step read when it passed."""
+
+    def __init__(self, folder, env=None):
+        self.folder = folder
+        self.env = dict(os.environ if env is None else env)
+        self.root = os.path.normcase(os.path.abspath(ROOT))
+        self.memo = {}
+        self.lock = threading.Lock()
+        self.stats = {"cached": 0, "saved": 0.0, "stored": 0, "why": {}}
+        self.base = self.fingerprint()
+        tmp = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
+        # paths the key covers (the python install) or that hold nothing lasting (temp); the cache folder last
+        self.skip = sorted({os.path.normcase(os.path.abspath(p)) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix)}
+                           | {tmp}) + [os.path.normcase(os.path.abspath(folder))]
+
+    # ----- the key -----
+    def fingerprint(self):
+        try:
+            from importlib import metadata
+            dists = sorted("%s==%s" % (str(d.metadata["Name"] or "?").lower(), d.version) for d in metadata.distributions())
+        except Exception:   # an unreadable install: the key still names the python
+            dists = ["?"]
+        own = []
+        for p in (os.path.abspath(__file__), os.path.join(TRACER, "sitecustomize.py")):
+            with open(p, "rb") as f:
+                own.append(_sha(f.read()))
+        return [CACHE_VERSION, sys.version, os.path.normcase(sys.executable), this_os(), own, dists]
+
+    def key_env(self, step):
+        env = {k: v for k, v in self.env.items()
+               if k.upper() not in NOT_KEY_ENV and (k.upper() == "CI" or k.upper().startswith(KEY_ENV_PREFIXES))}
+        return sorted(env.items()) + [("step:" + k, v) for k, v in sorted(step.get("env", {}).items())]
+
+    def key(self, step):
+        cmd = list(step["run"]) if step.get("xdist") else ["python"] + argv_of(step)[1:]
+        return _sha(json.dumps([self.base, cmd, self.key_env(step), step.get("os")], sort_keys=True).encode("utf-8"))
+
+    def why_not(self, step):
+        """Why a step is never cached, or None."""
+        if step.get("cache") is False:
+            return 'pytools.json "cache": false'
+        if step.get("network"):
+            return "network step"
+        if not step["run"] or step["run"][0] != "python":
+            return "not a python step"
+        return None
+
+    def entry_file(self, step):
+        return os.path.join(self.folder, "steps", self.key(step) + ".json")
+
+    # ----- what an input is now -----
+    def digest(self, name):
+        """f:<repo path> content, a:<path> size+mtime, d:<repo dir>/e:<dir> names in it; '-' missing."""
+        kind, path = name[0], name[2:]
+        full = os.path.join(ROOT, path) if kind in "fd" else path
+        try:
+            st = os.stat(full)
+        except OSError:
+            return "-"
+        if kind in "de":
+            if not stat.S_ISDIR(st.st_mode):
+                return "file"
+            try:
+                names = sorted(n for n in os.listdir(full) if n not in LISTING_NOISE)
+                return _sha("\n".join(names).encode("utf-8", "surrogateescape"))
+            except OSError:
+                return "unreadable"
+        if stat.S_ISDIR(st.st_mode):
+            return "dir"
+        if kind == "a":
+            return "s:%d:%d" % (st.st_size, st.st_mtime_ns)
+        memo = (full, st.st_size, st.st_mtime_ns)
+        got = self.memo.get(memo)
+        if got is None:
+            h = hashlib.sha256()
+            try:
+                with open(full, "rb") as f:
+                    for block in iter(lambda: f.read(1 << 20), b""):
+                        h.update(block)
+            except OSError:
+                return "unreadable"
+            got = self.memo[memo] = h.hexdigest()[:32]
+        return got
+
+    def name_of(self, path, listing=False):
+        """The input name of an absolute path, or None for one the key already covers (python, temp, cache)."""
+        p = os.path.normcase(os.path.abspath(path))
+        if os.sep + "__pycache__" + os.sep in p + os.sep or _under(p, self.skip[-1]):
+            return None
+        if _under(p, self.root):
+            rel = os.path.relpath(p, self.root).replace(os.sep, "/")
+            if rel == "." and not listing:
+                return None
+            return ("d:" if listing else "f:") + rel
+        if any(_under(p, s) for s in self.skip):
+            return None
+        return ("e:" if listing else "a:") + p
+
+    def fixed_inputs(self, step):
+        """Files a step depends on that a trace may miss: its own files and pytest/python config by look-up only."""
+        out = {self.name_of(os.path.join(ROOT, c)) for c in CONFIG_FILES}
+        for a in argv_of(step)[1:]:
+            p = os.path.abspath(os.path.join(ROOT, a))
+            if a.startswith("-") or not os.path.isfile(p):
+                continue
+            out.add(self.name_of(p))
+            d = os.path.dirname(p)
+            while _under(os.path.normcase(d), self.root) and os.path.normcase(d) != self.root:
+                out.add(self.name_of(os.path.join(d, "conftest.py")))
+                d = os.path.dirname(d)
+        out.discard(None)
+        return out
+
+    # ----- lookup -----
+    def lookup(self, step):
+        if self.why_not(step):
+            return None
+        try:
+            with open(self.entry_file(step), encoding="utf-8") as f:
+                entries = json.load(f)["entries"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        for e in entries:
+            try:
+                if all(self.digest(n) == d for n, d in e["inputs"].items()):
+                    with self.lock:
+                        self.stats["cached"] += 1
+                        self.stats["saved"] += float(e.get("secs", 0))
+                    return e
+            except (KeyError, TypeError, AttributeError):
+                continue
+        return None
+
+    # ----- one traced run -----
+    def start(self, step, env):
+        """Set env up to trace this step; the trace folder, or None for a step that is never cached."""
+        why = self.why_not(step)
+        if why:
+            self.note(why)
+            return None
+        folder = tempfile.mkdtemp(prefix="pytrace-")
+        env["COOP_PYTRACE_DIR"] = folder
+        env["PYTHONPATH"] = TRACER + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        return folder
+
+    def note(self, why):
+        with self.lock:
+            self.stats["why"][why] = self.stats["why"].get(why, 0) + 1
+
+    def finish(self, step, folder, passed, start_ns, secs):
+        try:
+            why = self.store(step, folder, start_ns, secs) if passed else "did not pass"
+        except Exception as e:   # a cache that cannot write never fails the step
+            why = "cache error %s: %s" % (type(e).__name__, e)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if why:
+            self.note(why)
+        else:
+            with self.lock:
+                self.stats["stored"] += 1
+
+    def read_trace(self, folder):
+        reads, writes, dirs, blind, n = set(), set(), set(), [], 0
+        for name in sorted(os.listdir(folder)):
+            n += 1
+            with open(os.path.join(folder, name), encoding="utf-8", errors="surrogateescape") as f:
+                for line in f:
+                    kind, _, path = line.rstrip("\n").partition("\t")
+                    if kind == "R":
+                        reads.add(path)
+                    elif kind == "W":
+                        writes.add(os.path.normcase(os.path.abspath(path)))
+                    elif kind == "D":
+                        dirs.add(path)
+                    elif kind == "U":
+                        blind.append(path)
+        return n, reads, writes, dirs, blind
+
+    def store(self, step, folder, start_ns, secs):
+        """Store a PASS; returns why it was not stored, or None."""
+        n, reads, writes, dirs, blind = self.read_trace(folder)
+        if not n:
+            return "no trace (the step's python did not load tools/dev/pytrace)"
+        if blind:
+            return "untraced " + sorted(blind)[0]
+        names = self.fixed_inputs(step)
+        for p in reads:
+            if os.path.normcase(os.path.abspath(p)) not in writes:
+                names.add(self.name_of(p))
+        for p in dirs:
+            names.add(self.name_of(p, listing=True))
+        names.discard(None)
+        inputs = {}
+        for name in sorted(names):
+            full = os.path.join(ROOT, name[2:]) if name[0] in "fd" else name[2:]
+            try:
+                # a file written while the step ran (by another step or by hand): the step may have seen the old one.
+                # Folders are compared by their names only (a new __pycache__ moves a folder's time, not its names).
+                if name[0] in "fa" and os.stat(full).st_mtime_ns > start_ns:
+                    return "an input changed while it ran (%s)" % name[2:]
+            except OSError:
+                pass
+            inputs[name] = self.digest(name)
+        entry = {"inputs": inputs, "secs": round(secs, 1), "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "run": " ".join(step["run"])}
+        path = self.entry_file(step)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with self.lock:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    old = [e for e in json.load(f)["entries"] if e.get("inputs") != inputs]
+            except (OSError, ValueError, KeyError, TypeError):
+                old = []
+            tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"run": " ".join(step["run"]), "entries": [entry] + old[:KEEP_ENTRIES - 1]}, f)
+            os.replace(tmp, path)
+        return None
+
+    def summary(self):
+        s = self.stats
+        out = ["pytools: cache %s: %d cached PASS (%.0f s of runs saved), %d stored, %d ran uncached"
+               % (self.folder, s["cached"], s["saved"], s["stored"], sum(s["why"].values()))]
+        for why, k in sorted(s["why"].items(), key=lambda x: (-x[1], x[0])):
+            out.append("pytools:   uncached %3d  %s" % (k, why))
+        return out
 
 
 def write_costs(seconds, path=LIST):
@@ -279,6 +567,9 @@ def main(argv=None):
     ap.add_argument("--skip", metavar="REGEX", help="leave out steps whose command matches REGEX")
     ap.add_argument("--no-network", action="store_true", help="skip steps marked network (they download)")
     ap.add_argument("--times", default=os.path.join(ROOT, "build", "pytools-times.json"))
+    ap.add_argument("--no-cache", action="store_true",
+                    help="run every selected step, read and store no cached PASS (also COOP_PYTOOLS_NO_CACHE=1)")
+    ap.add_argument("--cache-dir", help="where PASS results are kept (default COOP_PYTOOLS_CACHE or <repo>/../pytools-cache)")
     ap.add_argument("--write-costs", action="store_true",
                     help="after a full run, store each step's measured seconds as its 'cost' in pytools.json")
     a = ap.parse_args(argv)
@@ -313,6 +604,10 @@ def main(argv=None):
         why = "--jobs"
     limit_workers(a.jobs, os.environ, os.cpu_count())   # --jobs alone does not bound the tree: its xdist workers would
     print("pytools: -j %d (%s)" % (a.jobs, why), flush=True)
+    global CACHE
+    off = cache_off_reason(a.no_cache, os.environ)
+    CACHE = None if off else ResultCache(a.cache_dir or default_cache_dir(os.environ))
+    print("pytools: cache %s" % ("off (%s)" % off if off else "on: " + CACHE.folder), flush=True)
     t0, results = time.monotonic(), []
     order = sorted(steps, key=lambda s: -float(s.get("cost", 1)))   # longest first: the wall time is the longest step
     with cf.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
@@ -321,7 +616,7 @@ def main(argv=None):
             results.append((step, status, secs, out))
             print("%-9s %6.1fs  %s" % (status, secs, " ".join(step["run"])), flush=True)
     wall = time.monotonic() - t0
-    bad = [r for r in results if r[1] not in ("PASS", "SKIP")]
+    bad = [r for r in results if r[1] not in ("PASS", "SKIP", "CACHED")]
     for step, status, secs, out in bad:
         print("\n===== %s: %s\n%s" % (status, " ".join(step["run"]), out[-6000:]))
     try:
@@ -334,6 +629,10 @@ def main(argv=None):
     if a.write_costs:
         write_costs({" ".join(s["run"]): t for s, st, t, _ in results if st == "PASS"})
     skipped = sum(1 for r in results if r[1] == "SKIP")
+    if CACHE is not None:
+        for line in CACHE.summary():
+            print(line)
+        CACHE = None
     print("pytools: %d passed, %d failed, %d skipped in %.1f s wall (%.1f s of step time, -j %d: %s)"
           % (len(results) - len(bad) - skipped, len(bad), skipped, wall, sum(r[2] for r in results), a.jobs, why))
     return 1 if bad else 0

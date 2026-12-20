@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <tuple>
 
 namespace CoopEnemyForms {
@@ -93,10 +94,16 @@ bool StickArmed(const ArmWorld& w) {
     if (!CoopPadClaims::OpenerArmed(true, w.reviving)) {
         return false;  // design-form-buttons-0143 R3: the revive hold counts: the press is the game's as it comes
     }
+    if (w.event || w.menu) {
+        // fix-form-leave-under-menu-0144: under a menu or an event no forms input acts, a form on too (the hold back
+        // to Link would end the form from the + / - menu): the press is the game's as it comes, and a hold still under
+        // way when the menu closes is no new one (StickButton: began unarmed, never a toggle until let go).
+        return false;
+    }
     if (w.form_on) {
         return true;
     }
-    if (!w.switch_on || !w.form_in_pack || !w.killed || !w.in_play || w.event || w.menu) {
+    if (!w.switch_on || !w.form_in_pack || !w.killed || !w.in_play) {
         return false;
     }
     if (w.downed) {
@@ -428,18 +435,24 @@ std::pair<std::optional<float>, Driver::AimBy> Driver::AimFor(const Pad& pad) {
             return {std::atan2(dx, dz), AimBy::lock};
         }
     }
-    if (!pad.no_input && pad.stick > kStickDeadZone && pad.stick_yaw && std::isfinite(*pad.stick_yaw)) {
-        return {*pad.stick_yaw, AimBy::stick};
-    }
-    // Row 4 (PR 389): no lock-on and no stick: the nearest other player in reach (Pad::foe_at), as a lock.
-    if (pad.foe_at) {
+    // Row 4 (PR 389): the nearest other player in reach (Pad::foe_at), as a lock.
+    const auto at_foe = [&pad]() -> std::optional<float> {
+        if (!pad.foe_at) return std::nullopt;
         const auto& from = pad.body_at ? *pad.body_at : pad.link_at;
         const float dx = (*pad.foe_at)[0] - from[0];
         const float dz = (*pad.foe_at)[2] - from[2];
-        if (std::isfinite(dx) && std::isfinite(dz) && std::hypot(dx, dz) > 1e-3f) {
-            return {std::atan2(dx, dz), AimBy::foe};
-        }
+        if (std::isfinite(dx) && std::isfinite(dz) && std::hypot(dx, dz) > 1e-3f) return std::atan2(dx, dz);
+        return std::nullopt;
+    };
+    // fix-form-player-lockon-0144: with ZL held (no live lock) the player in reach goes before the stick.
+    if (pad.zl) {
+        if (const auto yaw = at_foe()) return {*yaw, AimBy::foe};
     }
+    if (!pad.no_input && pad.stick > kStickDeadZone && pad.stick_yaw && std::isfinite(*pad.stick_yaw)) {
+        return {*pad.stick_yaw, AimBy::stick};
+    }
+    // No lock-on and no stick: the nearest player in reach.
+    if (const auto yaw = at_foe()) return {*yaw, AimBy::foe};
     if (pad.body_facing_yaw && std::isfinite(*pad.body_facing_yaw)) {
         return {*pad.body_facing_yaw, AimBy::facing};
     }
@@ -574,6 +587,8 @@ bool Driver::VariantSwitch(std::int32_t verb, std::string_view variant) const {
 
 std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optional<Slot> slot) {
     step_frame_ = frame;
+    slot_now_ = slot ? slot->verb : 0;  // (fix-torch-slug-glide-stuck-0144 F1: Play::over at the answer)
+    left_reaction_.reset();
     drive_ = {};  // (owner8 form control P1: every return before the locomotion / rest branch is "busy": no call)
     carry_asked_ = false;
     if (!retry_) {
@@ -611,7 +626,10 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
     }
     // design-forms-pvp-hit P2: a PvP hit on our form: its small-hit reaction cuts what plays (as a hit enemy's does),
     // with no place, for kHitFrames; not under the ground (sunk) and never again once the game refused it.
-    if (pad.hit && !sunk_ && !hit_refused_) {
+    // fix-torch-slug-glide-stuck-0144 F3: the victim guarded our form's swing: its Repelled, the same way (own refusal).
+    const bool hit_ask = pad.hit && !hit_refused_;
+    const bool repel_ask = !hit_ask && pad.repel && !repel_refused_;
+    if ((hit_ask || repel_ask) && !sunk_) {
         if (playing_) {
             ended_ = Ended{playing_->verb,      playing_->variant,    frame - playing_->from, playing_->seen,
                            EndBy::hit,          playing_->command,    playing_->last_frame,   !playing_->read,
@@ -626,7 +644,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         aim_yaw_.reset();
         aim_by_ = AimBy::none;
         Move m;
-        m.verb = verb::kInterruptSmallHit;
+        m.verb = hit_ask ? verb::kInterruptSmallHit : verb::kInterruptRepelled;
         m.start_over = last_ability_ == m.verb;
         asked_ = m;
         asked_frames_ = kHitFrames;
@@ -661,6 +679,22 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
             now.seen = true;
         }
         const std::uint64_t frames = frame - now.from;
+        // fix-torch-slug-glide-stuck-0144 F1: the game put a reaction in the slot over the move (a Repelled, a real
+        // enemy's hit, a freeze): the move is over, never asked again over it (the carry-on below re-asked it every
+        // frame: 112 over 146 over 112, 42 times). Our own reaction (its verb is the slot's) and Land / Fall (a jump
+        // move meets them by design: not Slot::reaction) play on; a reaction already there at the ask counts only once
+        // the move's own verb was seen. A press is kept as today.
+        if (slot && slot->reaction && slot->verb != now.verb && (now.seen || slot->verb != now.over)) {
+            ended_ = Ended{now.verb,    now.variant,       frames,            now.seen,       EndBy::world,
+                           now.command, now.last_frame,    !now.read,         now.done_last,  now.first_not_done,
+                           now.clips,   now.asks,          now.carry_refused, HeldBound(now), now.stepped};
+            playing_.reset();
+            loco_ = 0;  // (the want is asked again once the reaction is left)
+            if (press) {
+                kept_ = Kept{*press, frame, dir};
+            }
+            return std::nullopt;
+        }
         const auto by = AnimEnd(now, pad, frames);
         if (now.change) {
             clip_change_ = std::move(now.change);
@@ -687,16 +721,23 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         ended_ = Ended{now.verb,    now.variant,       frames,           now.seen,           *by,
                        now.command, now.last_frame,    !now.read,        now.done_last,      now.first_not_done,
                        now.clips,   now.asks,          now.carry_refused, HeldBound(now),    now.stepped};
+        end_verb_ = now.verb;  // (fix-form-drift-rest-0144 r2: the stop goes out while the slot still holds it)
         playing_.reset();
         loco_ = 0;  // (the want is asked again now, whatever was asked before the ability)
     }
     // A move the game plays on the form (a hit, Fall, Land) plays whole: nothing asked (no Wait either) until it leaves.
     // (An InterruptDrown its kind cannot play never reaches the slot: CoopEnemyFormsGame::LeftToGame.)
+    // fix-torch-slug-glide-stuck-0144 F2: ... or until it finished (Pad::world_done; never InterruptDie): the form has
+    // no AI to ask a next move, so a finished reaction stayed in the slot for good (the body kept its last speed, the
+    // stick dead). It is left as after any ended move: the kept press, the stick's walk, Rest's Wait.
     if (slot && slot->world) {
-        if (press) {
-            kept_ = Kept{*press, frame, dir};
+        if (!pad.world_done || !slot->reaction || slot->verb == verb::kInterruptDie) {  // (Land / Fall: never left)
+            if (press) {
+                kept_ = Kept{*press, frame, dir};
+            }
+            return std::nullopt;
         }
-        return std::nullopt;
+        left_reaction_ = slot->verb;
     }
     Dir press_dir = dir;
     if (!press && after_) {
@@ -743,8 +784,16 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
     in.facing_yaw = pad.body_facing_yaw;
     in.turn_deg = k.turn_deg;
     in.hop_now = k.hop || k.head_off;
+    // fix-form-drift-rest-0144 r2 (review finding 2, the Dinolfos move-cut slide): the frame our runner ends a move
+    // (Playing() false from here) the slot still holds the move's verb, and the Wait asked now takes it only after this
+    // frame's read: no stop went out on that frame, so the move's lunge / root speed stayed on the mover. With the
+    // stick at rest the stop now goes out while the slot holds the ended move's verb too (never a world verb).
+    if (end_verb_ && (want_ != verb::kWait || !slot || slot->world || slot->verb != *end_verb_)) {
+        end_verb_.reset();
+    }
     in.rest_verb = slot && !slot->world &&
-                   (slot->verb == verb::kWait || slot->verb == k.walk || (k.run != 0 && slot->verb == k.run));
+                   (slot->verb == verb::kWait || slot->verb == k.walk || (k.run != 0 && slot->verb == k.run) ||
+                    end_verb_.has_value());
     drive_ = fd::Step(in);
     if (want_ != verb::kWait) {
         auto place = Lead(pad);
@@ -836,7 +885,8 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
         play.variant = asked_->variant;
         play.from = frame;
         play.frames = asked_frames_;
-        play.hit = v == verb::kInterruptSmallHit;  // (kHitFrames by its count)
+        play.hit = v == verb::kInterruptSmallHit || v == verb::kInterruptRepelled;  // (kHitFrames by its count)
+        play.over = slot_now_;
         play.carry = *asked_;  // design-forms-487 R1 (1): re-asked each frame while it plays
         play.asks = 1;
         playing_ = play;
@@ -856,6 +906,9 @@ void Driver::Refused(bool lasting) {
     }
     if (asked_ && asked_frames_ != 0 && asked_->verb == verb::kInterruptSmallHit) {
         hit_refused_ = true;  // design-forms-pvp-hit P2: the kind's action root lacks it
+    }
+    if (lasting && asked_ && asked_frames_ != 0 && asked_->verb == verb::kInterruptRepelled && !asked_button_) {
+        repel_refused_ = true;  // fix-torch-slug-glide-stuck-0144 F3: the kind's action root lacks it
     }
     if (lasting && asked_ && asked_frames_ != 0 && asked_button_ &&
         !(asked_button_ == Button::jump && kind_->Hides())) {
@@ -1176,8 +1229,8 @@ Again AgainFor(Leave l, bool possession, bool acts_again) {
     switch (l) {
     case Leave::scene: return Again::on_arrival;
     case Leave::form_gone:
-    case Leave::void_out:
-    case Leave::event: return Again::if_load;  // (NP1: which end a loading zone fires first; Phase 2: event after_event)
+    case Leave::void_out: return Again::if_load;  // (NP1: which end a loading zone fires first)
+    case Leave::event: return Again::after_event;  // (Phase 2; a zone's walk event: the load that follows = a scene)
     case Leave::do_action: return acts_again ? Again::after_act : Again::never;
     default: return Again::never;  // button, link_dead, form_dead, switch_off, not_made, no_driver
     }
@@ -1263,11 +1316,12 @@ Keep::Out Keep::Drop(std::string_view why, NoStart no_start) {
     return out;
 }
 
-Keep::Out Keep::Ended(Leave left, bool possession, std::size_t kind, bool reading, std::uint64_t now_ms) {
+Keep::Out Keep::Ended(Leave left, bool possession, std::size_t kind, bool reading, std::uint64_t now_ms,
+                      bool acts_again, std::uint32_t pressed) {
     const bool tried = state_ == State::started;
-    const Again again = AgainFor(left, possession, false);
-    if (again != Again::on_arrival && again != Again::if_load) {
-        // (Phase 1: only a load owes the kind again. A re-taken form that ends before it is live is one try.)
+    const Again again = AgainFor(left, possession, acts_again);
+    if (again == Again::never) {
+        // (A re-taken form that ends before it is live is one try.)
         if (tried) {
             return Drop("one try: the re-taken form ended before it was live");
         }
@@ -1279,12 +1333,19 @@ Keep::Out Keep::Ended(Leave left, bool possession, std::size_t kind, bool readin
     reason_ = left;
     since_ms_ = now_ms;
     last_reading_ms_ = now_ms;
+    act_busy_ms_ = now_ms;
+    pressed_ = pressed;
+    again_ = again;
     if (again == Again::if_load && reading) {
         state_ = State::pending;  // (owed only if no reading follows within kGoneLoadMs)
         return {};
     }
     state_ = State::owed;
-    hide_ = true;
+    // A load: the arrival (Link hidden). An event or Link's own act with a reading: Link plays it, never hidden; the
+    // same end with no reading already (the load in the same frame) is a scene change.
+    const bool load = again == Again::on_arrival || again == Again::if_load || !reading;
+    again_ = load ? Again::on_arrival : again;
+    hide_ = load;
     Out out;
     out.owed = true;
     return out;
@@ -1300,6 +1361,7 @@ Keep::Out Keep::Step(const StartWorld& w, const KeepSeen& seen, std::uint64_t no
     if (state_ == State::pending) {
         if (seen.in_game && !seen.reading) {
             state_ = State::owed;  // (a load followed the end: as a scene change)
+            again_ = Again::on_arrival;
             hide_ = true;
             last_reading_ms_ = now_ms;
             out.owed = true;
@@ -1336,6 +1398,13 @@ Keep::Out Keep::Step(const StartWorld& w, const KeepSeen& seen, std::uint64_t no
         return out;
     }
     // owed
+    if (!seen.reading && seen.in_game && again_ != Again::on_arrival) {
+        // A load while waiting out an event or Link's own act (a zone's walk, a door into a house): as a scene change.
+        again_ = Again::on_arrival;
+        hide_ = true;
+        found_ = false;
+        settle_ = 0;
+    }
     if (seen.reading) {
         last_reading_ms_ = now_ms;
     } else if (now_ms - last_reading_ms_ >= kLoadMostMs) {
@@ -1354,12 +1423,26 @@ Keep::Out Keep::Step(const StartWorld& w, const KeepSeen& seen, std::uint64_t no
     if (hide_ && found_ && now_ms - found_ms_ > kHideMostMs) {
         hide_ = false;  // (3 s at most after he was found: Link shown, the kind stays owed)
     }
-    if (v.verdict == KeepWait::wait) {
+    KeepVerdictOut verdict = v;
+    if (again_ == Again::after_act) {
+        if (v.no_start == NoStart::event || v.no_start == NoStart::menu) {
+            act_busy_ms_ = now_ms;  // (a talk's text, a door's own scene: the act runs on)
+        } else if (now_ms - act_busy_ms_ >= kActMostMs) {
+            return Drop("Link's own act did not end in 30 s");
+        }
+        // Phase 3 (NP3 guess): the act is over when Link is on the ground (LinkState 0) and his prompt is no longer
+        // the one A was pressed at; until then, a wait like an event's.
+        if (verdict.verdict == KeepWait::start && (seen.link_state != 0 || seen.do_action == pressed_)) {
+            verdict = KeepVerdictOut{KeepWait::wait, "Link's own act runs", false, NoStart::none};
+        }
+    }
+    const int settle_most = again_ == Again::on_arrival ? kArriveSettle : kEventSettle;
+    if (verdict.verdict == KeepWait::wait) {
         settle_ = 0;
-        if (!v.load) {
+        if (!verdict.load) {
             hide_ = false;  // (an event, a menu, ...: Link shown at once, the kind stays owed)
         }
-    } else if (++settle_ >= kArriveSettle) {
+    } else if (++settle_ >= settle_most) {
         out.start = true;
         state_ = State::started;
         since_ms_ = now_ms;
@@ -1454,6 +1537,55 @@ std::string PlaceMoveText(const PlaceMoveWorld& w, const PlaceMoveOut& o) {
                          : "; the form being made goes there at its first live frame";
     }
     return t;
+}
+
+// design-form-world-parity-0143 phase 1, N1: hearts, rupees, magic jars and the Gold Skulltula token (section 2 F2, F5).
+bool IsFormPickup(std::string_view actor) {
+    for (const std::string_view p : {std::string_view("Obj_Heart"), std::string_view("Obj_Rupee"),
+                                     std::string_view("Obj_MagicJar"), std::string_view("Item_Token_Gold")}) {
+        if (actor.substr(0, p.size()) == p) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> PickupWatch::Step(const std::vector<Seen>& seen, std::uint64_t frame) {
+    std::vector<std::string> lines;
+    const auto metres = [](float d) {
+        char text[32];
+        std::snprintf(text, sizeof text, "%.2f", static_cast<double>(d));
+        return std::string(text);
+    };
+    for (auto it = near_.begin(); it != near_.end();) {
+        const auto now = std::find_if(seen.begin(), seen.end(), [&](const Seen& s) { return s.actor == it->actor; });
+        if (now == seen.end()) {
+            if (lines_ < kLines) {
+                ++lines_;
+                lines.push_back("form pickup: " + it->name + " went at " + metres(it->d) + " m");
+            }
+            it = near_.erase(it);
+            continue;
+        }
+        it->d = now->d;
+        if (!(now->d <= kNearM)) {
+            it = near_.erase(it);  // (walked off: no line)
+            continue;
+        }
+        if (!it->said && frame - it->since >= kStillFrames) {
+            it->said = true;
+            if (lines_ < kLines) {
+                ++lines_;
+                lines.push_back("form pickup: " + it->name + " at " + metres(now->d) + " m for " +
+                                std::to_string(kStillFrames) + " frames, still there");
+            }
+        }
+        ++it;
+    }
+    for (const Seen& s : seen) {
+        if (s.d <= kNearM && std::none_of(near_.begin(), near_.end(), [&](const Near& n) { return n.actor == s.actor; })) {
+            near_.push_back(Near{s.actor, s.name, frame, s.d, false});
+        }
+    }
+    return lines;
 }
 
 }  // namespace CoopEnemyForms

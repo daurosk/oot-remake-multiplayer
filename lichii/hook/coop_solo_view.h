@@ -22,6 +22,9 @@ struct Reading {
     std::optional<std::string> scene;
     bool adult = false;
     bool event = false;  // our own event hides (coop/host/scene.hpp local_event_hides)
+    // rca-trial-start-warp-0144: our Link's actor exists. The place and scene outlive him (the GameUI copy, issue
+    // #341), so a reading with both may still have no Link (the first frames after a load).
+    bool link = false;
 };
 
 // What CurrentMapView hands out from a reading (CoopHook::MapView's own fields, no others).
@@ -30,6 +33,7 @@ struct View {
     std::array<float, 3> self{};
     bool adult = false;
     bool event = false;
+    bool link = false;
 };
 
 // The last reading and when. Any thread.
@@ -47,6 +51,7 @@ public:
         view_.self = *r.position;
         view_.adult = r.adult;
         view_.event = r.event;
+        view_.link = r.link;
     }
     // A session started: its frame is the one shown, and this one is old once the session ends.
     void Clear() {
@@ -63,6 +68,7 @@ public:
         out.self = view_.self;
         out.adult = view_.adult;
         out.event = view_.event;
+        out.link = view_.link;
         return true;
     }
 

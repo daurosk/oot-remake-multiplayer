@@ -62,6 +62,7 @@ class TablesTest(unittest.TestCase):
         self.assertEqual(ours["Class"], ct.CLASS)
         self.assertEqual(ours["BodyLayoutFile"], ct.SCREEN)
         self.assertNotIn("IsEnableControl", ours)   # (never reads the pad)
+        self.assertNotIn("LifetimeGroup", ours)     # (made by the module when a line is due: no Resident heap at boot)
         self.assertLess(ours["SortKey"], 3000)      # (the subtitle line, the banner and the talk window over ours)
         self.assertEqual([r["Name"] for r in out], sorted(r["Name"] for r in out))
         self.assertEqual(len(ct.add_row(out)), len(out))   # (once)

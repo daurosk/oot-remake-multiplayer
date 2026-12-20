@@ -57,18 +57,23 @@ std::vector<BossOrder> Plan(const BossOrders& owner, std::uint32_t delivered) {
         }
         return out;
     }
-    // A start or a gap: the newest of each type, in the owner's order.
+    // A start or a gap: the newest of each type, in the owner's order. P6b: of a Bongo hand's, its state order only
+    // (0x34260000: the StateId it stands in); a counter interrupt or a force interrupt end is a moment's event, not a
+    // state to take again later.
     const BossOrder* state = nullptr;
     const BossOrder* interval = nullptr;
+    const BossOrder* hand = nullptr;
     for (const BossOrder& o : owner.recent) {
         if (o.type == addr::kTypeState) {
             state = &o;
         } else if (o.type == addr::kTypeInterval) {
             interval = &o;
+        } else if (o.type == addr::kTypeHandOrder) {
+            hand = &o;
         }
     }
     for (const BossOrder& o : owner.recent) {
-        if (&o == state || &o == interval) {
+        if (&o == state || &o == interval || &o == hand) {
             out.push_back(o);
         }
     }
@@ -123,7 +128,11 @@ void Table::Publish(std::span<const Member> members) {
         Entry e = it != entries_.end() ? std::move(it->second) : Entry{};
         const bool seen = it != entries_.end();
         if (!seen) {
-            e.kind = m.name == kTileBoss ? Kind::tiles : Kind::orders;
+            e.kind = m.name == kTileBoss ? Kind::tiles : IsBongoHand(m.name) ? Kind::hand : Kind::orders;
+        }
+        if (seen && e.kind == Kind::hand &&
+            (e.member.role != m.role || e.member.part_role != m.part_role || e.member.owner != m.owner)) {
+            ForgetAnswers(e);  // P6b: whose answers go where is decided again (body's or hand's owner moved)
         }
         if (seen && e.kind == Kind::tiles && (e.member.role != m.role || e.member.owner != m.owner)) {
             TileHandOver(e, m);
@@ -176,6 +185,14 @@ bool Table::OnReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t typ
         }
         return false;
     }
+    if (e.kind == Kind::hand) {
+        ++counts_.unknown;  // (a Bongo hand takes its orders at wrap 60, never the sisters' handler)
+        return false;
+    }
+    return TakeOrder(e, node, type, payload);
+}
+
+bool Table::TakeOrder(Entry& e, std::uint64_t node, std::uint32_t type, const Payload& payload) {
     if (e.node != node) {
         e.node = node;
         Note(e.member.name + ": battle orders: its receive node " + Hex(node));
@@ -188,6 +205,9 @@ bool Table::OnReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t typ
             e.mine.recent.erase(e.mine.recent.begin());
         }
         ++counts_.owner_kept;
+        if (e.kind == Kind::orders) {
+            silent_from_ = frame_;  // (ManagerSilent: the sisters' manager goes on; its tries end only by an attack)
+        }
         NoteVerb(e, kKept);
         if (o.seq == 1) {
             Note(e.member.name + ": battle orders: our manager's first order (" + Hex(type) + ") is sent");
@@ -206,9 +226,88 @@ bool Table::OnReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t typ
     return true;
 }
 
+bool Table::OnHandReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t type,
+                          std::span<const std::uint8_t, addr::kHandOrderPayload> payload, bool own_call) {
+    if (!IsHandOrder(type)) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!on_ || own_call) {
+        return false;
+    }
+    const auto it = entries_.find(actor);
+    if (actor == 0 || it == entries_.end() || it->second.kind != Kind::hand) {
+        ++counts_.unknown;
+        return false;
+    }
+    Entry& e = it->second;
+    if (type == addr::kTypeHandOrder) {
+        // Our body's matrix in OUR game: what a copy puts in with the owner's StateId (never carried).
+        std::copy(payload.begin() + addr::kHandStateBytes, payload.end(), e.matrix.begin());
+        e.has_matrix = true;
+    }
+    Payload p{};  // the wire's: the StateId alone (the other two types read nothing of it)
+    std::copy_n(payload.begin(), addr::kHandStateBytes, p.begin());
+    return TakeOrder(e, node, type, p);
+}
+
+bool Table::OnBodyReceive(std::uint64_t node, std::uint64_t body, std::uint32_t sender, std::uint32_t type,
+                          bool own_call) {
+    if (!IsHandAnswer(type)) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!on_ || own_call) {
+        return false;
+    }
+    if (body != 0 && node != 0) {
+        body_nodes_[body] = node;
+    }
+    Entry* hand = nullptr;
+    for (auto& [actor, e] : entries_) {
+        if (e.kind == Kind::hand && e.actor_id != 0 && e.actor_id == sender && (body == 0 || e.member.root == body)) {
+            hand = &e;
+            break;
+        }
+    }
+    if (hand == nullptr) {
+        ++counts_.unknown;  // (a hand not seen yet, or its id not read yet: runs, as before)
+        return false;
+    }
+    Entry& e = *hand;
+    if (e.member.part_role == Role::owner) {
+        // Our hand's own answer: it runs (our body, owner or copy) and goes to the body's owner in its samples.
+        BossOrder o{e.answers.seq + 1, type, Payload{}};
+        e.answers.seq = o.seq;
+        e.answers.recent.push_back(o);
+        if (e.answers.recent.size() > coop::protocol::kMaxBossOrders) {
+            e.answers.recent.erase(e.answers.recent.begin());
+        }
+        ++counts_.answers_kept;
+        if (!std::exchange(e.noted_answers, true)) {
+            Note(e.member.name + ": hand answers: our hand's first answer (" + Hex(type) + ") is sent");
+        }
+        return false;
+    }
+    if (e.member.role == Role::owner && e.answers_came) {
+        // Our body's copy of another player's hand: its own AI's answer is not the fight's (the owner's come).
+        ++counts_.answers_skipped;
+        return true;
+    }
+    return false;
+}
+
 std::optional<BossOrders> Table::OwnerOrders(std::uint64_t actor) const {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
+    if (on_ && it != entries_.end() && it->second.kind == Kind::hand) {
+        // P6b: a hand's samples carry its answers (its orders go in its root's, component 32).
+        const Entry& e = it->second;
+        if (e.member.part_role != Role::owner || e.answers.seq == 0) {
+            return std::nullopt;
+        }
+        return e.answers;
+    }
     if (!on_ || it == entries_.end() || it->second.member.role != Role::owner || it->second.mine.seq == 0) {
         return std::nullopt;
     }
@@ -225,7 +324,7 @@ std::optional<coop::protocol::BossPartOrders> Table::RootOrders(std::uint64_t ro
     }
     coop::protocol::BossPartOrders out;
     for (const auto& [actor, e] : entries_) {
-        if (e.kind != Kind::orders || e.member.root != root || !e.member.part_index ||
+        if ((e.kind != Kind::orders && e.kind != Kind::hand) || e.member.root != root || !e.member.part_index ||
             e.member.role != Role::owner || e.mine.seq == 0) {
             continue;
         }
@@ -252,7 +351,7 @@ void Table::ReceiveRoot(std::uint64_t root, const coop::protocol::BossPartOrders
     }
     for (const coop::protocol::BossPartOrder& p : orders.parts) {
         for (auto& [actor, e] : entries_) {
-            if (e.kind == Kind::orders && e.member.root == root && e.member.part_index == p.to &&
+            if ((e.kind == Kind::orders || e.kind == Kind::hand) && e.member.root == root && e.member.part_index == p.to &&
                 e.member.role == Role::copy && !p.orders.recent.empty()) {
                 ReceiveEntry(e, p.orders);
                 break;  // (each `to` names one part: RootOrders sends the first of a name)
@@ -264,6 +363,14 @@ void Table::ReceiveRoot(std::uint64_t root, const coop::protocol::BossPartOrders
 void Table::Receive(std::uint64_t actor, const BossOrders& orders) {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
+    if (on_ && it != entries_.end() && it->second.kind == Kind::hand) {
+        // P6b: the hand owner's answers; ours to put in only when our game decides the body.
+        if (it->second.member.role == Role::owner && it->second.member.part_role == Role::copy &&
+            !orders.recent.empty()) {
+            ReceiveAnswers(it->second, orders);
+        }
+        return;
+    }
     if (!on_ || it == entries_.end() || it->second.member.role != Role::copy || orders.recent.empty()) {
         return;
     }
@@ -300,6 +407,37 @@ void Table::ReceiveEntry(Entry& e, const BossOrders& orders) {
     e.queued_up_to = plan.back().seq;
     while (e.queue.size() > kMaxQueued) {
         e.queue.pop_front();
+        ++counts_.dropped;
+    }
+}
+
+void Table::ForgetAnswers(Entry& e) {
+    e.answers_came = false;
+    e.answers_up_to = 0;
+    e.answer_queue.clear();
+    e.noted_answers = false;
+}
+
+void Table::ReceiveAnswers(Entry& e, const BossOrders& answers) {
+    if (answers.seq < e.answers_up_to) {
+        ForgetAnswers(e);  // another game's count (a hand-over the walk has not seen yet)
+    }
+    // Every answer newer than the last queued, in order (an answer is an event, not a state: none is skipped while
+    // the list reaches back; a gap the list no longer covers takes what it has).
+    bool any = false;
+    for (const BossOrder& o : answers.recent) {
+        if (o.seq > e.answers_up_to && IsHandAnswer(o.type)) {
+            e.answer_queue.push_back(o);
+            e.answers_up_to = o.seq;
+            any = true;
+        }
+    }
+    e.answers_up_to = std::max(e.answers_up_to, answers.seq);
+    if (any && !std::exchange(e.answers_came, true)) {
+        Note(e.member.name + ": hand answers: player's hand answers came: our copy hand's own are skipped");
+    }
+    while (e.answer_queue.size() > kMaxQueued) {
+        e.answer_queue.pop_front();
         ++counts_.dropped;
     }
 }
@@ -382,6 +520,15 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 ++counts_.delivered;
             }
             break;
+        case Pending::answer:
+            if (const auto it = entries_.find(pending_actor_); it != entries_.end() && !it->second.answer_queue.empty()) {
+                it->second.answer_queue.pop_front();
+                ++counts_.answers_delivered;
+                if (!std::exchange(it->second.noted_answers, true)) {
+                    Note(it->second.member.name + ": hand answers: the hand owner's first answer put into our body");
+                }
+            }
+            break;
         case Pending::none:
             break;
         }
@@ -434,6 +581,32 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             pending_tile_bit_ = bit;
             return c;
         }
+        if (e.kind == Kind::hand) {
+            // P6b: its actor id here (the body tells its hands apart by it), and the hand owner's answers.
+            if (std::uint32_t id = 0; guest.Read(actor + addr::kActorId, &id, sizeof id)) {
+                e.actor_id = id;
+            }
+            if (e.member.role == Role::owner && !e.answer_queue.empty() && e.actor_id != 0) {
+                const auto body = body_nodes_.find(e.member.root);
+                if (body != body_nodes_.end() && NodeIsOf(guest, body->second, e.member.root)) {
+                    if (block_ == 0) {
+                        return MallocCall(main_base);
+                    }
+                    // Sender: our own game's hand (the body matches it against its RightHand / LeftHand).
+                    if (!WriteBlock(guest, e.actor_id, e.answer_queue.front().type, std::span<const std::uint8_t>{})) {
+                        return std::nullopt;
+                    }
+                    CoopPuppet::Call c;
+                    c.function = main_base + addr::kBodyReceive;
+                    c.x[0] = body->second;
+                    c.x[1] = block_;
+                    c.copy_game = true;  // our own call: the body wrap lets it run
+                    pending_ = Pending::answer;
+                    pending_actor_ = actor;
+                    return c;
+                }
+            }
+        }
         const bool replay = e.member.role == Role::owner && !e.replay.empty();
         if (!replay && (e.member.role != Role::copy || e.queue.empty())) {
             continue;
@@ -454,15 +627,29 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             return MallocCall(main_base);
         }
         const BossOrder& o = from.front();
-        // The sender: the id our own manager's last order named (the handler keeps it), so the message reads as
-        // our manager's.
         std::uint32_t sender = 0xffffffffu;
-        (void)guest.Read(e.node + addr::kNodeLastSender, &sender, sizeof sender);
-        if (!WriteBlock(guest, sender, o.type, o.payload)) {
-            return std::nullopt;
+        if (e.kind == Kind::hand) {
+            // P6b: a hand's order from our body (its id the sender), the owner's StateId with OUR body's matrix.
+            if (o.type == addr::kTypeHandOrder && !e.has_matrix) {
+                continue;  // (our body has given no order yet: its matrix comes with its first)
+            }
+            (void)guest.Read(e.member.root + addr::kActorId, &sender, sizeof sender);
+            std::array<std::uint8_t, addr::kHandOrderPayload> bytes{};
+            std::copy_n(o.payload.begin(), addr::kHandStateBytes, bytes.begin());
+            std::copy(e.matrix.begin(), e.matrix.end(), bytes.begin() + addr::kHandStateBytes);
+            if (!WriteBlock(guest, sender, o.type, std::span<const std::uint8_t>(bytes))) {
+                return std::nullopt;
+            }
+        } else {
+            // The sender: the id our own manager's last order named (the handler keeps it), so the message reads
+            // as our manager's.
+            (void)guest.Read(e.node + addr::kNodeLastSender, &sender, sizeof sender);
+            if (!WriteBlock(guest, sender, o.type, o.payload)) {
+                return std::nullopt;
+            }
         }
         CoopPuppet::Call c;
-        c.function = main_base + addr::kReceive;
+        c.function = main_base + (e.kind == Kind::hand ? addr::kHandReceive : addr::kReceive);
         c.x[0] = e.node;
         c.x[1] = block_;
         c.copy_game = true;
@@ -487,6 +674,14 @@ std::optional<CoopPuppet::Call> Table::MallocCall(std::uint64_t main_base) {
 }
 
 bool Table::WriteBlock(CoopPuppet::Guest& guest, std::uint32_t sender, std::uint32_t type, const Payload& payload) {
+    return WriteBlock(guest, sender, type, std::span<const std::uint8_t>(payload));
+}
+
+bool Table::WriteBlock(CoopPuppet::Guest& guest, std::uint32_t sender, std::uint32_t type,
+                       std::span<const std::uint8_t> payload) {
+    if (payload.size() > addr::kBlockSize - addr::kBlockPayload) {
+        return false;
+    }
     std::array<std::uint8_t, addr::kBlockSize> block{};
     const std::uint64_t payload_at = block_ + addr::kBlockPayload;
     std::copy_n(reinterpret_cast<const std::uint8_t*>(&sender), sizeof sender, block.data() + addr::kMessageSender);
@@ -742,6 +937,7 @@ void Table::DropGame() {
     pending_replay_ = false;
     pending_tile_gen_ = 0;
     pending_tile_bit_ = 0;
+    body_nodes_.clear();
     NewSweep();
     noted_no_tile_entry_ = false;
 }
@@ -762,6 +958,69 @@ Counts Table::GetCounts() const {
 std::vector<std::string> Table::TakeNotes() {
     std::lock_guard lock(mutex_);
     return std::exchange(notes_, {});
+}
+
+std::optional<Table::Silence> Table::SistersLocked() const {
+    Silence s;
+    for (const auto& [actor, e] : entries_) {
+        if (e.kind != Kind::orders || e.member.role != Role::owner) continue;
+        if (e.member.name == "Enemy_DungeonBoss_Kotake") s.kotake = actor;
+        if (e.member.name == "Enemy_DungeonBoss_Koume") s.koume = actor;
+    }
+    return s.kotake != 0 && s.koume != 0 ? std::optional(s) : std::nullopt;
+}
+
+std::optional<Table::Silence> Table::OurSisters() const {
+    std::lock_guard lock(mutex_);
+    return SistersLocked();
+}
+
+std::optional<Table::Silence> Table::ManagerSilent(bool blocked, std::uint64_t attack_starts) {
+    std::lock_guard lock(mutex_);
+    std::optional<Silence> s = SistersLocked();
+    if (!s || attack_starts != 0) {
+        // build-twinrova-idle-2-0144 B: the tries are counted anew only by an attack start (or no sisters of ours),
+        // never by an order: on 12-17 the manager went on giving orders with no attack for 374 s. An attack start
+        // also counts the orders' silence anew (the fight goes on).
+        silent_tries_ = 0;
+        silent_from_ = frame_;
+        attack_from_ = frame_;
+    }
+    if (!s || blocked) {
+        silent_from_ = frame_;
+        attack_from_ = frame_;
+        return std::nullopt;
+    }
+    const std::uint64_t since_order = frame_ - silent_from_;
+    const std::uint64_t since_attack = frame_ - attack_from_;
+    if (silent_tries_ >= kMaxSilentTries || (since_order < kSilentFrames && since_attack < kNoAttackFrames)) {
+        return std::nullopt;
+    }
+    silent_from_ = frame_;
+    attack_from_ = frame_;
+    s->tries = ++silent_tries_;
+    s->no_attack = since_attack >= kNoAttackFrames;
+    s->since_order = since_order;
+    s->since_attack = since_attack;
+    return s;
+}
+
+std::size_t Table::ReplayNewest(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end() || it->second.kind != Kind::orders || it->second.member.role != Role::owner) {
+        return 0;
+    }
+    Entry& e = it->second;
+    std::size_t put = 0;
+    for (auto o = e.mine.recent.rbegin(); o != e.mine.recent.rend(); ++o) {  // (newest first: one of each type)
+        const auto same = [&o](const BossOrder& r) { return r.type == o->type; };
+        if (std::none_of(e.replay.begin(), e.replay.end(), same)) {
+            e.replay.push_front(BossOrder{0, o->type, o->payload});  // (oldest type first, as our manager gave them)
+            ++put;
+        }
+    }
+    return put;
 }
 
 Table& TheTable() {

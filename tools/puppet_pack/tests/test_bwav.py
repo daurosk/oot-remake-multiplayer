@@ -52,6 +52,19 @@ def snr_db(a, b):
 
 
 class Codec(unittest.TestCase):
+    def test_any_batch_and_a_pool_give_the_same_bytes(self):
+        # speed-pack-install-0144: a clip's encode is its own row, so neither its batch mates nor the process count
+        # change its bytes.
+        from concurrent.futures import ThreadPoolExecutor
+        rng = np.random.default_rng(7)
+        clips = [(rng.standard_normal(int(n)) * 3000).astype(np.int16) for n in rng.integers(10, 3000, 40)]
+        clips.append(sine(4800))
+        one = bwav.encode_adpcm(clips)
+        for batch in (1, 7, 1000):
+            self.assertEqual(bwav.encode_adpcm(clips, batch=batch), one)
+        with ThreadPoolExecutor(3) as pool:
+            self.assertEqual(bwav.encode_adpcm(clips, batch=5, pool=pool), one)
+
     def test_encode_then_decode_is_close(self):
         x = sine(4800)
         (coefs, data), = bwav.encode_adpcm([x])

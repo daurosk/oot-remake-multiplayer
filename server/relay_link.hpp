@@ -28,6 +28,19 @@ struct DirectAddress {
   bool operator==(const DirectAddress&) const = default;
 };
 
+// What the host's server makes of a guest's answer code passed by the relay (design-room-direct-way-0144):
+// taken (its address goes back, the punches started), wait (it does not know its own address yet: asked again each
+// service, at most kDirectWaitMs), or refused (the guest comes through the relay).
+struct DirectOutcome {
+  enum class Is : std::uint8_t { kTaken, kWait, kRefused };
+  Is is = Is::kRefused;
+  DirectAddress at{};
+};
+// Answer codes kept waiting for the host's own address: at most this many, each this long (the guest waits 6 s
+// for the reply, the relay 10 s); over either, the guest gets "no direct way" and comes through the relay.
+inline constexpr std::size_t kMaxDirectsWaiting = 8;
+inline constexpr std::uint64_t kDirectWaitMs = 5000;
+
 struct RelayLinkConfig {
   std::string relay_host;  // a name or an IPv4 address
   std::uint16_t relay_port = kDefaultRelayPort;
@@ -54,15 +67,17 @@ struct RelayLinkConfig {
   // (kRoomProof). Given the room name and the listing as sent.
   std::function<std::optional<RoomProof>(const std::string& room, const RoomEntry& listed)> proof;
   // Set (the host's server makes answer codes: its invite code): a guest's answer code the relay passed
-  // (kDirectAnswer). Returns this host's internet address when the code was made with the join password and its
-  // punches toward the guest started; nothing otherwise (the guest then comes through the relay). Unset: every
-  // answer code gets "no direct way" (a public game: nobody learns the host's address).
-  std::function<std::optional<DirectAddress>(const std::string& answer)> direct;
+  // (kDirectAnswer). Taken (with this host's internet address) when the code was made with the join password and its
+  // punches toward the guest started; wait while the host does not know its own address yet; refused otherwise (the
+  // guest then comes through the relay). waited_ms: since the code came; last: no more waiting (the time is up, or
+  // kMaxDirectsWaiting wait already), so wait counts as refused. Unset: every answer code gets "no direct way" (a
+  // public game: nobody learns the host's address).
+  std::function<DirectOutcome(const std::string& answer, std::uint64_t waited_ms, bool last)> direct;
   // Set: the listed room's tag (kRoomTag, row 281: its randomizer seed and settings name), sent with each listing
   // while it is not empty, and once empty when it was not (the relay forgets it). Printable ASCII, cut to
   // kMaxRoomTagBytes; anything else is not sent.
   std::function<std::string()> tag;
-  // The session token; std::random_device when empty.
+  // The session token; the OS's source (os_random.hpp) when empty.
   std::function<std::uint64_t()> random;
 };
 
@@ -161,17 +176,31 @@ class RelayLink {
   std::size_t flows() const { return flows_.size(); }
   // Datagrams of new guests not taken because max_flows guests were in (fix-net-silent-drops-0143).
   std::uint64_t flows_refused() const { return flows_refused_; }
+  // fix-public-kick-ban-0144: the relay's source tag (kGuestSource) of the guest whose flow sends to the server from
+  // this local port (the port the server sees for that guest at 127.0.0.1); none: no such flow, or the relay sent
+  // none (a relay before 0.15.0).
+  std::optional<GuestSource> source_of_port(std::uint16_t port) const;
 
  private:
+  struct WaitingDirect {  // an answer code the host's server said wait for (kDirectAnswer's ticket)
+    std::uint32_t ticket = 0;
+    std::string answer;
+    std::uint64_t since_ms = 0;
+  };
   struct Flow {
     ENetSocket socket = ENET_SOCKET_NULL;
     std::uint64_t last_ms = 0;
+    std::uint16_t port = 0;  // the local port it sends to the server from (0: unknown)
+    std::optional<GuestSource> source;
   };
 
   std::uint64_t now_ms() const;
   void send_relay(const Message& m);
   void handle(const Message& m, std::uint64_t now);
   void close_flow(std::uint16_t flow, bool tell_relay);
+  // Asks the host's server about a passed answer code; true when the reply went (taken or refused), false: wait.
+  bool answer_direct(std::uint32_t ticket, const std::string& answer, std::uint64_t since_ms, std::uint64_t now,
+                     bool last);
   void say(const std::string& text) const;
 
   RelayLinkConfig config_;
@@ -195,6 +224,7 @@ class RelayLink {
   std::string tag_sent_;  // the last kRoomTag sent (empty: none, or none any more)
   std::uint64_t last_list_ms_ = 0;  // the last kListRoom (0: send one at the next service)
   std::map<std::uint16_t, Flow> flows_;
+  std::vector<WaitingDirect> directs_waiting_;  // at most kMaxDirectsWaiting; dropped on BYE and when unregistered
 };
 
 }  // namespace coop::server::relay

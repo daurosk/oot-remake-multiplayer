@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "coop_horse_call.h"
 
@@ -254,4 +255,220 @@ TEST_CASE("horse call: U14 probe with no Epona in the live list: one note at the
     CHECK(notes[0].find("Epona's Song in HyruleField_Adult: OwnedHorseList is full") != std::string::npos);
     Settle(a, false, true);
     CHECK(a.TakeNotes().empty());  // once per area
+}
+
+// build-sync-epona-0144 P3: our own Epona gone from this area (she was on our actor list, now is not) is asked of the
+// game's horse manager again, a few metres behind our Link. Before: nothing asked her until the next area load.
+namespace {
+constexpr std::uint64_t kBuf = 0x6000000;
+LinkPlace LinkAt(float x, float y, float z) {
+    LinkPlace l;
+    l.position = {x, y, z};
+    return l;  // identity: facing +z (rows[2] 0, rows[8] 1)
+}
+void Lose(Asker& a, int frames, bool ready = true, std::optional<bool> out = false) {
+    for (int i = 0; i < frames; ++i) a.Watch(ready, out, LinkAt(10.0f, 5.0f, 20.0f));
+}
+}  // namespace
+
+TEST_CASE("sync-epona P3: our Epona gone from the area for 2 s is asked for behind Link, once for that loss") {
+    Asker a;
+    FakeGuest g = Game();
+    a.NewArea();
+    a.Watch(true, true, LinkAt(0, 0, 0));  // she is here
+    Lose(a, kRescueLostFrames - 1);
+    CHECK_FALSE(a.Rescuing());
+    CHECK_FALSE(a.Step(g, false, 0, kMain).has_value());
+    Lose(a, 1);
+    REQUIRE(a.Rescuing());
+    // A buffer for the place from the game's malloc, once.
+    auto c = a.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + kMalloc);
+    CHECK(c->x[0] == kPlaceBytes);
+    CHECK_FALSE(a.Step(g, true, kBuf, kMain).has_value());
+    // The manager, then its create at the place behind Link.
+    c = a.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + kOwnedHorseMgr);
+    c = a.Step(g, true, kMgr, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + kCreateFromSave);
+    CHECK(c->x[0] == kMgr);
+    CHECK(c->x[3] == kBuf);
+    CHECK(g.Get<float>(kBuf + 0) == doctest::Approx(10.0f));
+    CHECK(g.Get<float>(kBuf + 4) == doctest::Approx(5.0f));
+    CHECK(g.Get<float>(kBuf + 8) == doctest::Approx(20.0f - kRescueBehindM));
+    CHECK(g.Get<float>(kBuf + 12) == doctest::Approx(1.0f));  // her turn: Link's (rows)
+    CHECK(g.Get<float>(kBuf + 44) == doctest::Approx(1.0f));
+    CHECK_FALSE(a.Step(g, true, 0, kMain).has_value());
+    CHECK_FALSE(a.Rescuing());
+    CHECK(NoteHas(a, "our Epona was gone from this area: asked the game's horse manager for her 4 m behind Link"));
+    // Not again for the same loss: she must be on the list again first.
+    Lose(a, kRescueLostFrames * 2);
+    CHECK_FALSE(a.Rescuing());
+    a.Watch(true, true, LinkAt(0, 0, 0));
+    Lose(a, kRescueLostFrames);
+    CHECK(a.Rescuing());
+    c = a.Step(g, false, 0, kMain);  // the buffer is kept: straight to the manager
+    REQUIRE(c);
+    CHECK(c->function == kMain + kOwnedHorseMgr);
+}
+
+TEST_CASE("sync-epona P3: no rescue while the manager links her, in an event, unseen here, unwon, or past the limit") {
+    // The manager still links a horse (asleep or far): nothing asked, one note.
+    {
+        Asker a;
+        FakeGuest g = Game();
+        g.Put<std::uint64_t>(kMgr + kMgrHorse, 0x7700);
+        a.Watch(true, true, LinkAt(0, 0, 0));
+        Lose(a, kRescueLostFrames);
+        REQUIRE(a.Rescuing());
+        REQUIRE(a.Step(g, false, 0, kMain));
+        a.Step(g, true, kBuf, kMain);
+        REQUIRE(a.Step(g, false, 0, kMain));
+        CHECK_FALSE(a.Step(g, true, kMgr, kMain).has_value());
+        CHECK_FALSE(a.Rescuing());
+        CHECK(NoteHas(a, "still links her"));
+    }
+    // Not ready (an event, a menu, a child) resets the count; never seen in this area; Epona not won (none).
+    {
+        Asker a;
+        a.Watch(true, true, LinkAt(0, 0, 0));
+        Lose(a, kRescueLostFrames - 1);
+        Lose(a, 1, false);
+        Lose(a, kRescueLostFrames - 1);
+        CHECK_FALSE(a.Rescuing());
+        a.NewArea();  // a new area: she was not seen here
+        Lose(a, kRescueLostFrames * 2);
+        CHECK_FALSE(a.Rescuing());
+        a.Watch(true, true, LinkAt(0, 0, 0));
+        Lose(a, kRescueLostFrames * 2, true, std::nullopt);
+        CHECK_FALSE(a.Rescuing());
+    }
+    // At most kMaxRescues an area.
+    {
+        Asker a;
+        FakeGuest g = Game();
+        for (int i = 0; i < kMaxRescues + 1; ++i) {
+            a.Watch(true, true, LinkAt(0, 0, 0));
+            Lose(a, kRescueLostFrames);
+            if (i == kMaxRescues) {
+                CHECK_FALSE(a.Rescuing());
+                break;
+            }
+            REQUIRE(a.Rescuing());
+            for (int s = 0; s < 4 && a.Rescuing(); ++s) {
+                // A frame: the call, then each call its answer asks for (malloc -> buffer, manager -> create -> done).
+                for (auto c = a.Step(g, false, 0, kMain); c;) {
+                    const std::uint64_t result = c->function == kMain + kMalloc          ? kBuf
+                                                 : c->function == kMain + kOwnedHorseMgr ? kMgr
+                                                                                         : 0;
+                    c = a.Step(g, true, result, kMain);
+                }
+            }
+            CHECK_FALSE(a.Rescuing());
+        }
+    }
+}
+
+TEST_CASE("sync-epona P3: a rescue not asked yet is called off by a load/event or by her coming back (review-0144-o)") {
+    // Not ready (a load, event, menu or a child) after the 2 s: nothing created then.
+    {
+        Asker a;
+        FakeGuest g = Game();
+        a.Watch(true, true, LinkAt(0, 0, 0));
+        Lose(a, kRescueLostFrames);
+        REQUIRE(a.Rescuing());
+        Lose(a, 1, false);
+        CHECK_FALSE(a.Rescuing());
+        CHECK_FALSE(a.Step(g, false, 0, kMain).has_value());
+    }
+    // She is on the list again while the manager is being asked: its answer creates nothing.
+    {
+        Asker a;
+        FakeGuest g = Game();
+        a.Watch(true, true, LinkAt(0, 0, 0));
+        Lose(a, kRescueLostFrames);
+        REQUIRE(a.Step(g, false, 0, kMain));  // the buffer
+        a.Step(g, true, kBuf, kMain);
+        const auto c = a.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->function == kMain + kOwnedHorseMgr);
+        a.Watch(true, true, LinkAt(0, 0, 0));
+        CHECK_FALSE(a.Rescuing());
+        CHECK_FALSE(a.Step(g, true, kMgr, kMain).has_value());
+        CHECK_FALSE(a.Step(g, false, 0, kMain).has_value());
+    }
+}
+
+TEST_CASE("sync-epona P3: the rescue place is behind Link's facing, level with him") {
+    LinkPlace l;
+    l.position = {1.0f, 2.0f, 3.0f};
+    l.rotation = {0, 0, 1, 0, 1, 0, -1, 0, 0};  // facing +x (rows[2] 1, rows[8] 0)
+    const auto p = RescuePlace(l);
+    CHECK(p[0] == doctest::Approx(1.0f - kRescueBehindM));
+    CHECK(p[1] == doctest::Approx(2.0f));
+    CHECK(p[2] == doctest::Approx(3.0f));
+    l.rotation = {0, 0, 0, 0, 1, 0, 0, 0, 0};  // no forward: behind along +z
+    CHECK(RescuePlace(l)[2] == doctest::Approx(3.0f - kRescueBehindM));
+}
+
+TEST_CASE("sync-epona P3: the hook watches our Epona for the rescue each area (source check)") {
+    std::string path = std::string(COOP_TEST_SOURCE_DIR) + "/../lichii/hook/coop_hook.cpp";
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    REQUIRE(f != nullptr);
+    std::string s;
+    char buf[4096];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) s.append(buf, n);
+    std::fclose(f);
+    CHECK(s.find("asker.NewArea()") != std::string::npos);
+    CHECK(s.find("asker.Watch(true, epona_out, link)") != std::string::npos);
+    CHECK(s.find("CoopRide::OurEponaOut()") != std::string::npos);
+}
+
+// design-epona-native-seat-0144 P1, read guard (c): with another player's horse copy live, the manager is read every
+// kGuardEvery frames; a copy linked as owned (+0x70) or last ridden (+0xa0) is refused (deleted) with one note.
+TEST_CASE("native-seat P1: the read guard finds a copy the horse manager links, and reads nothing with no copy") {
+    Asker a;
+    FakeGuest g = Game();
+    constexpr std::uint64_t kCopy = 0x7700, kOurs = 0x8800;
+    // No copy: never a call.
+    for (int i = 0; i < kGuardEvery * 2; ++i) {
+        CHECK_FALSE(a.Step(g, false, 0, kMain).has_value());
+    }
+    a.SetCopies({kCopy});
+    g.Put<std::uint64_t>(kMgr + kMgrHorse, kOurs);
+    g.Put<std::uint64_t>(kMgr + kMgrLastRidden, kOurs);
+    int calls = 0;
+    for (int i = 0; i < kGuardEvery; ++i) {
+        if (auto c = a.Step(g, false, 0, kMain)) {
+            ++calls;
+            CHECK(c->function == kMain + kOwnedHorseMgr);
+            CHECK_FALSE(a.Step(g, true, kMgr, kMain).has_value());
+        }
+    }
+    CHECK(calls == 1);
+    CHECK(a.TakeRefused().empty());  // our own Epona linked: fine
+    g.Put<std::uint64_t>(kMgr + kMgrLastRidden, kCopy);
+    for (int i = 0; i < kGuardEvery; ++i) {
+        if (a.Step(g, false, 0, kMain)) {
+            a.Step(g, true, kMgr, kMain);
+        }
+    }
+    CHECK(a.TakeRefused() == std::vector<std::uint64_t>{kCopy});
+    CHECK(NoteHas(a, "links another player's horse copy 0x7700 as last ridden (+0xa0)"));
+    g.Put<std::uint64_t>(kMgr + kMgrLastRidden, 0);
+    g.Put<std::uint64_t>(kMgr + kMgrHorse, kCopy);
+    for (int i = 0; i < kGuardEvery; ++i) {
+        if (a.Step(g, false, 0, kMain)) {
+            a.Step(g, true, kMgr, kMain);
+        }
+    }
+    CHECK(a.TakeRefused() == std::vector<std::uint64_t>{kCopy});
+    CHECK(NoteHas(a, "as owned (+0x70, Epona's Song)"));
+    a.SetCopies({});
+    for (int i = 0; i < kGuardEvery * 2; ++i) {
+        CHECK_FALSE(a.Step(g, false, 0, kMain).has_value());
+    }
 }

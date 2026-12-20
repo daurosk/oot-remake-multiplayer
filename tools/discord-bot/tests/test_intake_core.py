@@ -134,6 +134,7 @@ class Zip(unittest.TestCase):
                "Session 3: module v0.14.0 (protocol 21)\r\n\r\n1x coop: lost\r\n")
         self.assertEqual(intake.report_version(new), "v0.14.0")
         self.assertEqual(intake.module_versions(new), ["v0.14.0"])
+        self.assertEqual(intake.module_versions("Session 1: module v0.14.3 (protocol 26)\nSession 2: module v0.14.2-524-g3c128043a (protocol 26)"), ["v0.14.3", "v0.14.2-524-g3c128043a"])
         self.assertEqual(intake.report_version(new.replace("module v0.14.0 (protocol 21)\r\nSession 2", "module v0.13.6 (protocol 20)\r\nSession 2", 1)), "v0.13.6+v0.14.0")
         self.assertEqual(intake.report_version("Squadala! problem report: 1\r\nKit at send: kit: Squadala-v0.14.1 (release v0.14.1)\r\n\r\nSession 1: module version not in the log\r\n"), "v0.14.1")
         lines, count = intake.problem_lines(REPORT)

@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <chrono>
 #include <initializer_list>
-#include <random>
+#include <span>
 #include <utility>
 
 #include "bind_host.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
+#include "coop/protocol/os_random.hpp"
 #include "local_net.hpp"
 #include "nat_net.hpp"
 
@@ -56,9 +57,25 @@ bool lan_probe_ok(std::string_view password) {
 
 JoinHelper::JoinHelper(JoinConfig config) : config_(std::move(config)) {
   peer_ = config_.host;
-  if (config_.host.ip == 0) {
-    nearby_.clear();  // (the host is not known yet: nothing to probe near it)
-  } else if (config_.nearby) {
+  room_ = config_.host.ip == 0;
+  fill_nearby();
+  key_ = punch_key(config_.password);
+  protocol::os_random(nonce_);
+  if (config_.nonce) nonce_ = *config_.nonce;
+  for (const Addr& server : config_.stun_servers) {
+    StunAsk ask;
+    ask.server = server;
+    protocol::os_random(ask.id);
+    stun_.push_back(ask);
+  }
+}
+
+// The one rule for where else the probes go, at the start and again when set_host gives the host's address.
+void JoinHelper::fill_nearby() {
+  nearby_.clear();
+  lan_ = false;
+  if (config_.host.ip == 0) return;  // (the host is not known yet: nothing to probe near it)
+  if (config_.nearby) {
     nearby_ = *config_.nearby;
   } else {
     // Everyone on the local network sees the broadcast probe, and its
@@ -68,17 +85,9 @@ JoinHelper::JoinHelper(JoinConfig config) : config_(std::move(config)) {
     nearby_ = nearby_targets(config_.host, lan_ ? local_networks() : std::vector<LocalNet>{}, lan_);
   }
   std::erase(nearby_, config_.host);
-  key_ = punch_key(config_.password);
-  std::random_device device;
-  for (auto& b : nonce_) b = static_cast<std::uint8_t>(device());
-  if (config_.nonce) nonce_ = *config_.nonce;
-  for (const Addr& server : config_.stun_servers) {
-    StunAsk ask;
-    ask.server = server;
-    for (auto& b : ask.id) b = static_cast<std::uint8_t>(device());
-    stun_.push_back(ask);
-  }
 }
+
+std::string JoinHelper::where(Addr a) const { return room_ ? std::string() : " " + show(a); }
 
 JoinHelper::~JoinHelper() { stop(); }
 
@@ -178,10 +187,31 @@ void JoinHelper::set_host(Addr host) {
   if (host.ip == 0 || host_known()) return;
   config_.host = host;
   peer_ = host;
+  fill_nearby();
+  if (!nearby_.empty() && public_socket_ != ENET_SOCKET_NULL) {
+    enet_socket_set_option(public_socket_, ENET_SOCKOPT_BROADCAST, 1);  // (the local network's probe)
+  }
   const std::uint64_t now = now_ms();
   next_probe_ = now;
   next_punch_ = now;
-  say("the host took the answer code: trying " + show(host) + " directly and through both routers");
+  say("the host took the answer code: trying the host" + where(host) + " directly" +
+      (nearby_.empty() ? std::string()
+       : lan_          ? std::string(", on this PC and on your local network")
+                       : std::string(", on this PC")) +
+      " and through both routers");
+}
+
+void JoinHelper::use_relay(Addr relay) {
+  peer_ = relay;
+  state_ = JoinState::kOpen;
+  direct_ = false;
+  on_relay_ = true;
+  heard_game_ = false;
+  unanswered_since_ = 0;
+}
+
+std::uint64_t JoinHelper::unanswered_ms() const {
+  return unanswered_since_ == 0 ? 0 : now_ms() - unanswered_since_;
 }
 
 void JoinHelper::send_public(Addr to, std::span<const std::uint8_t> bytes) {
@@ -215,7 +245,7 @@ void JoinHelper::open(bool direct, Addr peer) {
   peer_ = peer;
   if (direct && peer_ != config_.host) {
     say(std::string("the host's server answered from ") + (peer_.ip == kLoopback ? "this PC" : "your local network") +
-        " (" + show(peer_) + "), so the game goes there without the router. The game connects now; keep this "
+        (room_ ? std::string() : " (" + show(peer_) + ")") + ", so the game goes there without the router. The game connects now; keep this "
         "window open while you play.");
   } else if (direct) {
     say("the host's server answered directly (their router lets the game in). The game connects now; "
@@ -254,6 +284,7 @@ void JoinHelper::on_public(Addr from, std::span<const std::uint8_t> data) {
     ++stats_.dropped;
     return;
   }
+  if (from == peer_) unanswered_since_ = 0;  // (the far end is alive)
   if (looks_like_punch(data)) {
     const PunchRead read = read_punch(data, key_, unix_now());
     const bool ours = read.check == PunchCheck::kOk && read.punch.nonce == nonce_ &&
@@ -271,7 +302,7 @@ void JoinHelper::on_public(Addr from, std::span<const std::uint8_t> data) {
     } else if (read.punch.type == PunchType::kProbeAck) {
       if (std::find(lan_answers_.begin(), lan_answers_.end(), from) == lan_answers_.end()) {
         lan_answers_.push_back(from);
-        say("the host's server answered on your local network from " + show(from) +
+        say("the host's server answered on your local network" + (room_ ? std::string() : " from " + show(from)) +
             (lan_answers_.size() > 1 ? std::string(" (an address that answered earlier is used)")
                                      : std::string()));
         if (lan_answers_.size() == 1) lan_since_ = now_ms();
@@ -283,6 +314,7 @@ void JoinHelper::on_public(Addr from, std::span<const std::uint8_t> data) {
     ++stats_.dropped;
     return;
   }
+  heard_game_ = true;
   const ENetAddress to = to_enet(*game_);
   ENetBuffer buffer;
   buffer.data = const_cast<std::uint8_t*>(data.data());
@@ -303,6 +335,7 @@ void JoinHelper::on_game(Addr from, std::span<const std::uint8_t> data) {
   }
   send_public(peer_, data);
   ++stats_.to_host;
+  if (unanswered_since_ == 0) unanswered_since_ = now_ms();
 }
 
 void JoinHelper::tick(std::uint64_t now) {

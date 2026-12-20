@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("PUPPET_PACK_JOBS", "1")   # (one process unless a test asks for more: Jobs below)
 
 from puppet_pack import bwav, voice_map as vm, voices  # noqa: E402
 from test_bwav import amta, sine, template  # noqa: E402
@@ -434,6 +435,67 @@ class Refused(unittest.TestCase):
                 self.assertFalse(voices.vm.is_link_voice(v), (name, v))   # no non-Link character uses Link's clips
             if row["creature"]:
                 self.assertTrue(row["default"].startswith(("Enemy_", "Animal_", "NV_Cow")), name)
+
+
+
+class Jobs(unittest.TestCase):
+    """speed-pack-install-0144: the clips' encode runs in job processes; the bytes never depend on how many."""
+
+    CHARS = {0: "Link", 2: "Saria", 7: "Fado", 108: "Gibdo", 9: "Saria 2", 10: "Fado 2", 11: "Gibdo 2"}
+    TABLE = dict(TABLE, **{"Saria 2": {"chain": ["Enemy_ReDead", "Custom_Saria"], "default": "Hylia_Girl_Spry"},
+                           "Fado 2": {"chain": ["Custom_Saria", "Enemy_ReDead"], "default": "Hylia_Girl_Spry"},
+                           "Gibdo 2": {"chain": ["Kokiri_Girl_Spry"], "default": "Enemy_ReDead",
+                                       "creature": True}})
+
+    @classmethod
+    def setUpClass(cls):
+        cls.whole = voices.build(game(), cls.CHARS, cls.TABLE, log=lambda *_: None, jobs=1)
+
+    def make(self, files=None, **kw):
+        return voices.build(files or game(), self.CHARS, self.TABLE, log=lambda *_: None, **kw)
+
+    def assertSame(self, a, b):
+        self.assertEqual(a["files"], b["files"])
+        self.assertEqual(a["lists"], b["lists"])
+        self.assertEqual(a["clips"], b["clips"])
+
+    def test_three_processes_make_the_bytes_of_one(self):
+        self.assertSame(self.make(jobs=3), self.whole)
+
+    def test_groups_of_one_and_of_all_make_the_same_bytes(self):
+        for g in (1, 100):
+            with mock.patch.object(voices, "GROUP", g):
+                self.assertSame(self.make(jobs=1), self.whole)
+
+    def test_a_group_is_encoded_in_one_call(self):
+        files = game()
+        with mock.patch.object(voices, "GROUP", 100), \
+                mock.patch.object(bwav, "encode_adpcm", wraps=bwav.encode_adpcm) as enc:
+            self.make(files, jobs=1)
+        self.assertEqual(enc.call_count, 2)   # (one per age: every archive of the age in one group)
+
+    def test_a_pool_that_breaks_gives_one_line_and_the_same_bytes(self):
+        class Broken:
+            def map(self, *a):
+                raise OSError("no process")
+
+            def shutdown(self, **kw):
+                pass
+        lines = []
+        with mock.patch.object(voices, "_pool", lambda jobs, log: Broken()), mock.patch.object(voices, "BATCH", 1):
+            out = voices.build(game(), self.CHARS, self.TABLE, log=lines.append, jobs=4)
+        self.assertSame(out, self.whole)
+        self.assertEqual(sum("encoding in one process" in x for x in lines), 1)
+
+    def test_jobs_default(self):
+        with mock.patch.dict(os.environ, {"PUPPET_PACK_JOBS": ""}), mock.patch.object(os, "cpu_count", lambda: 16):
+            self.assertEqual(voices.jobs_default(), 8)
+        with mock.patch.dict(os.environ, {"PUPPET_PACK_JOBS": ""}), mock.patch.object(os, "cpu_count", lambda: 6):
+            self.assertEqual(voices.jobs_default(), 3)
+        with mock.patch.dict(os.environ, {"PUPPET_PACK_JOBS": ""}), mock.patch.object(os, "cpu_count", lambda: None):
+            self.assertEqual(voices.jobs_default(), 1)
+        with mock.patch.dict(os.environ, {"PUPPET_PACK_JOBS": "2"}):
+            self.assertEqual(voices.jobs_default(), 2)
 
 
 if __name__ == "__main__":

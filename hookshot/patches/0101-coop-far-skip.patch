@@ -1,0 +1,215 @@
+coop: far-skip ask: a held copy's pre-calc takes the game's own "not far" exits (Longshot 3.2 lane)
+
+Base: Longshot 79d192c65 + hookshot/patches 0001-0100. Apply with: git apply hookshot/patches/0101-coop-far-skip.patch
+
+oot-remake-multiplayer's design-enemy-copy-awake-0145 phase 2 (place of 2026-12-19 a): a copy of another player's enemy
+that its owner fights stands still in our game while present (state 4): the actor's own pre-calc main+0x2c1bbb0 reads
+the level-of-detail flags u16 [[actor+0x270]+0xb0]+0xc4 at two tests and adds a request for each that says "far"
+(0x248e9a85: the calc's short path, no Life step, no BSA update; 0x69eb5887: the BSA update gated). nx2/coop_far_skip.py
+puts Lifter.unless (patch 0023) on each test's load, main+0x2c1bc10 ldrh w9,[x20,#0xc4] and main+0x12bac8 ldrh
+w8,[x21,#0xc4] of main e0f3ccfa (words and build id checked): the C loads the flags as the game does, and only while
+the module holds a copy (host/coop_far_skip.c: one load of its held count, the export hos_coop_far_skip_words,
+host/hos_coop_far_skip.h) asks it (world event 10 / 11, a = the actor, b = a uint32 holding 0). 1 = held: the pre-calc
+goes on at that test's own "not far" exit (main+0x2c1bd14 / main+0x12c3e0, branch targets of the same function), w9 /
+w8 the flags as read. Nothing is written to the game; release = the module stops answering. Solo: one load per test.
+A game rebuild. patches-v4 0087 is the same on the Longshot v4 lane.
+
+diff --git a/host/coop_far_skip.c b/host/coop_far_skip.c
+new file mode 100644
+index 000000000..68ce0bf4b
+--- /dev/null
++++ b/host/coop_far_skip.c
+@@ -0,0 +1,57 @@
++/* Co-op (oot-remake-multiplayer, GPL-3.0; its reports/design-enemy-copy-awake-0145.md phase 2, patch 0101 = patches-v4
++   0087): the far-skip ask at the actor pre-calc's two tests of the game's level-of-detail flags (hos_coop_far_skip.h).
++
++   hos_coop_far_skip_any is the one test every pass makes (solo, nothing held: the module's held count reads 0, the
++   game's own instructions run); hos_coop_far_skip asks the module (world event 10 or 11) for one actor and answers 1
++   when the module holds it. The module's export hos_coop_far_skip_words is looked up once, after the module said it is
++   on (host/coop_world.c hos_coop_world_on, patch 0053); without the module or the export nothing is ever asked. */
++#if !defined(_WIN32) && !defined(_GNU_SOURCE)
++#define _GNU_SOURCE   /* (RTLD_DEFAULT) */
++#endif
++#include "hos_coop_far_skip.h"
++#include <stddef.h>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#else
++#include <dlfcn.h>
++#endif
++
++extern int hos_coop_world_on(void);   /* host/coop_world.c (patch 0053) */
++extern void hos_coop_world_event(uint32_t event, uint64_t a, uint64_t b);   /* host/coop_world.c (patch 0005) */
++
++static const uint32_t *words;   /* (atomic) the module's word, once looked up */
++static int looked;              /* (atomic) 1 once the lookup was made with the module on */
++
++static const uint32_t *find(void) {
++    if (__atomic_load_n(&looked, __ATOMIC_ACQUIRE)) return __atomic_load_n(&words, __ATOMIC_RELAXED);
++    if (!hos_coop_world_on()) return NULL;
++#ifdef _WIN32
++    HMODULE m = GetModuleHandleA("hookshot_coop.dll");
++    hos_coop_far_skip_words_fn f =
++        m ? (hos_coop_far_skip_words_fn)(void *)GetProcAddress(m, "hos_coop_far_skip_words") : NULL;
++#else
++    void *m = dlopen("hookshot_coop.so", RTLD_NOW | RTLD_NOLOAD);
++    hos_coop_far_skip_words_fn f = (hos_coop_far_skip_words_fn)(m ? dlsym(m, "hos_coop_far_skip_words")
++                                                                  : dlsym(RTLD_DEFAULT, "hos_coop_far_skip_words"));
++#endif
++    const uint32_t *w = f ? f() : NULL;   /* (NULL: a module without design-enemy-copy-awake phase 2) */
++    __atomic_store_n(&words, w, __ATOMIC_RELAXED);
++    __atomic_store_n(&looked, 1, __ATOMIC_RELEASE);
++    return w;
++}
++
++/* 1 while the module holds a copy (its held count is not 0). */
++int hos_coop_far_skip_any(void) {
++    const uint32_t *w = find();
++    return w && __atomic_load_n(&w[0], __ATOMIC_RELAXED) != 0;
++}
++
++/* 1: the module holds `actor`; the test at `site` (HOS_COOP_FAR_SKIP_*) takes the game's own "not far" exit. */
++int hos_coop_far_skip(uint64_t actor, uint32_t site) {
++    if (!actor || !hos_coop_far_skip_any()) return 0;
++    uint32_t refuse = 0;
++    /* 10 = HOS_COOP_WORLD_CALC_SKIP_ASK, 11 = HOS_COOP_WORLD_LEVEL_SKIP_ASK (the module's hos_coop_actors.h) */
++    hos_coop_world_event(site == HOS_COOP_FAR_SKIP_LEVEL ? 11u : 10u, actor, (uint64_t)(uintptr_t)&refuse);
++    return refuse != 0;
++}
+diff --git a/host/hos_coop_far_skip.h b/host/hos_coop_far_skip.h
+new file mode 100644
+index 000000000..bbf1ce230
+--- /dev/null
++++ b/host/hos_coop_far_skip.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The far-skip ask on Hookshot (oot-remake-multiplayer, reports/design-enemy-copy-awake-0145.md phase 2; our patch 0101,
++   patches-v4 0087).
++
++   A copy of another player's enemy that its owner fights can stand still in our game while it is present (actor state
++   4): the actor's own pre-calc main+0x2c1bbb0 (vtable main+0x4b25e18 +0x190) reads the game's level-of-detail flags,
++   u16 [[actor+0x270]+0xb0]+0xc4, at two tests and adds a request to the actor's request tree (+0x468; the OR at +0x464)
++   for each one that says "far":
++     site 1 (HOS_COOP_FAR_SKIP_CALC), main+0x2c1bc10  ldrh w9,[x20,#0xc4]; bics wzr,w10,w9; b.ne main+0x2c1bd14
++       (x19 the actor, x20 the component): flag bits 1 and 2 set -> request 0x248e9a85, mask 0x1 or 0x201 (the calc's
++       short path: no Life step, no BSA update); the exit main+0x2c1bd14 removes it when it is on.
++     site 2 (HOS_COOP_FAR_SKIP_LEVEL), main+0x12bac8  ldrh w8,[x21,#0xc4]; tbz w8,#4,main+0x12c3e0 (in main+0x12ba80,
++       called by the pre-calc at main+0x2c1c044; x20 the actor, x21 the component): flag bit 4 set -> request 0x69eb5887,
++       mask 0xe040 + flag bits (the BSA update gated by 0x40); the exit main+0x12c3e0 (w8 = the flags) leaves 0xe040 out.
++   The patch reads the module's held count first (hos_coop_far_skip_words()[0], a relaxed atomic load): 0, or no module,
++   -> the game's own instructions and nothing else. Not 0 -> world event HOS_COOP_WORLD_CALC_SKIP_ASK (site 1) or
++   HOS_COOP_WORLD_LEVEL_SKIP_ASK (site 2) (the module's hos_coop_actors.h: a = the actor, b = the address of a uint32
++   holding 0). The module sets it to 1 only for an actor it holds (lichii/hook/coop_copy_awake.h Table): the pre-calc
++   then goes on at that test's own "not far" exit, with the flags in w9 / w8 as the game's own load leaves them. Nothing
++   is written to the game: release = the module stops answering, and the next frame's tests add the requests again.
++   The word lives as long as the module (never unloaded). Hookshot's host/hos_coop_far_skip.h is the same file. Plain C. */
++#ifndef HOS_COOP_FAR_SKIP_H
++#define HOS_COOP_FAR_SKIP_H
++
++#include <stdint.h>
++
++#define HOS_COOP_FAR_SKIP_CALC 1u    /* site 1: the calc skip test (main+0x2c1bc10) */
++#define HOS_COOP_FAR_SKIP_LEVEL 2u   /* site 2: the level test (main+0x12bac8) */
++#define HOS_COOP_FAR_SKIP_WORDS 1    /* word 0: how many copies the module holds now (0: never asked) */
++
++typedef const uint32_t *(*hos_coop_far_skip_words_fn)(void);   /* the module's held count word */
++
++#endif
+diff --git a/nx2/coop_far_skip.py b/nx2/coop_far_skip.py
+new file mode 100644
+index 000000000..3e361d9e2
+--- /dev/null
++++ b/nx2/coop_far_skip.py
+@@ -0,0 +1,80 @@
++"""Co-op: the far-skip ask (oot-remake-multiplayer's patch 0101, reports/design-enemy-copy-awake-0145.md phase 2;
++host/hos_coop_far_skip.h, host/coop_far_skip.c).
++
++A copy of another player's enemy that its owner fights can stand still in our game while it is present (actor state
++4): the actor's own pre-calc main+0x2c1bbb0 (vtable main+0x4b25e18 +0x190) reads the game's level-of-detail flags,
++u16 [[actor+0x270]+0xb0]+0xc4, at two tests and adds a request to the actor's request tree for each that says "far":
++  site 1, main+0x2c1bc10 ldrh w9,[x20,#0xc4]; bics wzr,w10,w9; b.ne main+0x2c1bd14 (x19 the actor, x20 the component,
++    never 0 here): request 0x248e9a85, the calc's short path (no Life step, no BSA update);
++  site 2, main+0x12bac8 ldrh w8,[x21,#0xc4]; tbz w8,#4,main+0x12c3e0 (in main+0x12ba80, called by the pre-calc at
++    main+0x2c1c044; x20 the actor, x21 the component, never 0 here): request 0x69eb5887, the BSA update gated by 0x40.
++
++The guard (a64_lift.py Lifter.unless, patch 0023) is on each ldrh: the C loads the flags as the game does (w9 / w8),
++then, only while the module holds a copy (host/coop_far_skip.c: one load of its held count; solo: 0, nothing more),
++asks it (world event 10 / 11). 1 = the module holds this actor: the pre-calc goes on at that test's own "not far" exit
++(main+0x2c1bd14 / main+0x12c3e0, labels of the same function: the branch targets), with w9 / w8 the flags as read, as
++the game's own branch leaves them (the exits read no flags of the skipped bics: main+0x2c1bd14 ldrb, tbnz; main+0x12c3e0
++mov w19, wzr; tbnz w8, #0xc). Otherwise the test runs as shipped. Nothing is written to the game.
++
++The words and the build id are checked; another game version, or a site another patch guards, leaves that site out.
++Addresses: build e0f3ccfa (main+), read on reports/main.flat.
++"""
++
++MAIN = 0x80020000
++BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
++CALC = 1    # host/hos_coop_far_skip.h HOS_COOP_FAR_SKIP_CALC
++LEVEL = 2   # HOS_COOP_FAR_SKIP_LEVEL
++SITES = (
++    ("calc skip", 0x2c1bc10, 0x2c1bd14, 9, 20, 19, CALC,   # (name, site, exit, flags reg, component, actor, site no.)
++     ((0x2c1bbf0, 0xf9405914),   # ldr x20, [x8, #0xb0]: the LOD component
++      (0x2c1bbfc, 0xb40001f4),   # cbz x20, main+0x2c1bc38
++      (0x2c1bc04, 0x528000ca),   # mov w10, #6
++      (0x2c1bc10, 0x79418a89),   # ldrh w9, [x20, #0xc4]: the LOD flags (the guard)
++      (0x2c1bc14, 0x6a29015f),   # bics wzr, w10, w9: bits 1 and 2
++      (0x2c1bc18, 0x540007e1),   # b.ne main+0x2c1bd14: not far
++      (0x2c1bd14, 0x395a9a68))), # ldrb w8, [x19, #0x6a6]: the exit ("is on": the request removed)
++    ("level", 0x12bac8, 0x12c3e0, 8, 21, 20, LEVEL,
++     ((0x12bab8, 0xf9405915),    # ldr x21, [x8, #0xb0]: the LOD component
++      (0x12bac4, 0xb4004275),    # cbz x21, main+0x12c310
++      (0x12bac8, 0x79418aa8),    # ldrh w8, [x21, #0xc4]: the LOD flags (the guard)
++      (0x12bacc, 0x362048a8),    # tbz w8, #4, main+0x12c3e0: not far
++      (0x12c3e0, 0x2a1f03f3),    # mov w19, wzr: the exit (no 0xe040 base mask)
++      (0x12c3e4, 0x3767f5e8),    # tbnz w8, #0xc, main+0x12c2a0: reads the flags in w8
++      (0x2c1c044, 0x97543e8f))), # bl main+0x12ba80: the pre-calc's call
++)
++
++
++def text(exit_pc, reg, component, actor, site):
++    """(condition, C instead) for Lifter.unless at one site"""
++    return ("c->x[%d] != 0" % component,
++            "{ extern int hos_coop_far_skip(uint64_t actor, uint32_t site); "
++            "c->x[%d] = (uint64_t)*(uint16_t *)A64_PTR(c->x[%d] + 0xc4); "
++            "if (hos_coop_far_skip(c->x[%d], %du)) goto L_%08x; }"
++            % (reg, component, actor, site, MAIN + exit_pc))
++
++
++def _word(img, pc):
++    try:
++        return img.word(pc)
++    except Exception:
++        return None
++
++
++def install(lifter, img, build_id):
++    """The guards into lifter.unless; each left out when the build or one of its words differs. Returns how many."""
++    if build_id != BUILD_ID:
++        print("co-op far skip: build %s is not %s: left out" % (build_id or "?", BUILD_ID))
++        return 0
++    n = 0
++    for name, site, exit_pc, reg, component, actor, which, words in SITES:
++        bad = next((off for off, want in words if _word(img, MAIN + off) != want), None)
++        if bad is not None:
++            print("co-op far skip: %s: main+%#x is not the code it was made for: left out" % (name, bad))
++            continue
++        if MAIN + site in lifter.unless:
++            print("co-op far skip: %s: main+%#x has a guard already: left out" % (name, site))
++            continue
++        lifter.unless[MAIN + site] = text(exit_pc, reg, component, actor, which)
++        n += 1
++    print("co-op far skip: %d of %d far-skip asks (main+0x2c1bc10, main+0x12bac8)" % (n, len(SITES)))
++    return n
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index 80ed87294..0e6af332f 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -117,4 +117,6 @@ def install(lifter, img, build_id):
+     coop_horse_guard.install(lifter, img, build_id)
+     import coop_gauge_lift   # (patch 0074: the heart gauge takes an enemy form's life in instead of Link's)
+     coop_gauge_lift.install(lifter, img, build_id)
++    import coop_far_skip   # (patch 0101: a held copy's pre-calc takes the game's own "not far" exits)
++    coop_far_skip.install(lifter, img, build_id)
+     return len(FRAME_SITES) + 1

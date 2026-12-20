@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -10,6 +11,7 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -372,7 +374,7 @@ TEST_CASE("form copies: the pack's copies from its manifest, only kinds the hook
     CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopForm_Stalchild"}]})").empty());  // a P1 pack: no copy
     CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopForm_Stalchild"}, {"actor": "CoopFormCopy_Stalchild",
                          "copy_of": "CoopForm_Stalchild"}]})") == std::set<std::string>{"CoopFormCopy_Stalchild"});
-    CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormCopy_Octorok"}]})").empty());  // a kind the hook does not know
+    CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormCopy_Peahat"}]})").empty());  // a kind the hook does not know
 }
 
 TEST_CASE("form copies: the copy's bodies all go to layer mask 0, settled ones only, each once") {
@@ -778,7 +780,7 @@ TEST_CASE("form attack A3m: the copy's name: the Foe with PvP on and in the pack
     // The manifest lists the Foe beside the copy (phase A3p); only kinds the hook knows.
     CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormCopy_Stalchild"}, {"actor": "CoopFormFoe_Stalchild"}]})") ==
           std::set<std::string>{"CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild"});
-    CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormFoe_Octorok"}]})").empty());
+    CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormFoe_Peahat"}]})").empty());
 }
 
 TEST_CASE("form attack A3m: a PvP switch remakes the copy as a kind change does") {
@@ -1329,6 +1331,20 @@ TEST_CASE("form copies: hv-link-never-shown: a Villain's Link copy is hidden by 
     CHECK(HideLinkWithSides(c.HideLinkOf(), true, {3}) == std::set<std::uint8_t>{3});
 }
 
+// fix-torch-slug-glide-stuck-0144: one reaction entering the slot is one send, however long it stays there (the 42
+// FORM_MOVES of a ping-pong came from 42 game asks; the Driver no longer re-asks the move under it).
+TEST_CASE("form copy reactions: one Repelled in the slot is one send while it stays") {
+    Reactions r;
+    std::uint64_t asks = 0;
+    CHECK_FALSE(r.Step(112, false, asks));
+    asks = PackAsk(1, 146);
+    CHECK(r.Step(146, true, asks) == std::optional<std::int32_t>(146));
+    for (int f = 0; f < 120; ++f) {
+        CHECK_FALSE(r.Step(146, true, asks));
+    }
+    CHECK_FALSE(r.Step(40, false, asks));
+}
+
 // fix-form-copy-reactions-0143: the form's own reactions (the game asks them, never our pad) reach the copies.
 TEST_CASE("form copy reactions: a reaction in the sender's slot becomes one move, Land / Fall / rides never") {
     using CoopEnemyForms::verb::kInterruptDie;
@@ -1735,4 +1751,123 @@ TEST_CASE("form swap effect (watcher): quiet starts and quiet ends") {
     SwapFrame(f, 100, true);
     f.Forget(2);
     CHECK(SwapFrame(f, 200, false) == SwapEmit::none);
+}
+
+
+// fix-form-puppet-mirror-0144: a fresh move waits for the body shown (CoopShowDelay, at most 250 ms) since the frame it
+// was first seen; the previous move repeats meanwhile; order kept, one a frame. The caller's Move rule with the clock.
+namespace {
+struct HeldCopy {
+    Copies::AskClock clock;
+    std::uint32_t epoch = 1, done = 0;
+    std::optional<proto::FormMove> repeat;
+    bool fresh = false;
+    std::optional<Copies::Ask> Frame(const std::vector<proto::FormMove>& moves, std::uint64_t now, std::uint64_t wait) {
+        clock.See(epoch, done, moves, now);
+        auto ask = Copies::AskNow(true, moves, done);
+        if (ask && !clock.Due(ask->move.seq, now, wait)) ask.reset();
+        fresh = ask.has_value();
+        if (ask) {
+            repeat = Copies::RepeatOf(ask->move);
+            done = ask->move.seq;
+        } else {
+            ask = Copies::RepeatNow(true, repeat, std::nullopt, Place{0, 0, 0}, std::nullopt, false);
+        }
+        return ask;
+    }
+};
+}  // namespace
+
+TEST_CASE("form-puppet-mirror: a move is asked once the copy's body shows it, the previous one repeats until then") {
+    CHECK(Copies::AskWaitMs(60'000) == 60);
+    CHECK(Copies::AskWaitMs(400'000) == Copies::kAskWaitCapMs);  // capped at 250 ms
+    HeldCopy c;
+    const proto::FormMove wait{1, Act(40), ""}, swing{2, Act(7), ""}, swing2{3, Act(8), ""};
+    // The first move of a copy (start from the newest): waits the delay once.
+    auto a = c.Frame({wait}, 1000, 80);
+    CHECK_FALSE(a);
+    a = c.Frame({wait}, 1064, 80);
+    CHECK_FALSE(a);
+    a = c.Frame({wait}, 1080, 80);
+    REQUIRE(a);
+    CHECK(c.fresh);
+    CHECK(a->move.seq == 1);
+    CHECK(c.clock.WaitedMs(1, 1080) == 80);  // (the ask line's "after 80 ms"; forgotten at the next See)
+    // Two swings in one frame: the first waits 80 ms, the Wait repeats meanwhile; the second goes the frame after.
+    std::uint64_t now = 2000;
+    for (; now < 2080; now += 16) {
+        a = c.Frame({wait, swing, swing2}, now, 80);
+        REQUIRE(a);
+        CHECK_FALSE(c.fresh);
+        CHECK(a->move.action.verb == 40);  // the previous move's repeat
+    }
+    a = c.Frame({wait, swing, swing2}, now, 80);
+    REQUIRE(a);
+    CHECK(c.fresh);
+    CHECK(a->move.seq == 2);
+    now += 16;
+    a = c.Frame({wait, swing, swing2}, now, 80);
+    REQUIRE(a);
+    CHECK(c.fresh);
+    CHECK(a->move.seq == 3);  // stamped with seq 2: not a second delay
+    // The cap: a 1 s delay holds a move 250 ms, no more.
+    const proto::FormMove walk{4, Act(1), ""};
+    a = c.Frame({swing2, walk}, 5000, 1000);
+    CHECK_FALSE(c.fresh);
+    a = c.Frame({swing2, walk}, 5249, 1000);
+    CHECK_FALSE(c.fresh);
+    a = c.Frame({swing2, walk}, 5250, 1000);
+    CHECK(c.fresh);
+    CHECK(a->move.seq == 4);
+}
+
+TEST_CASE("form-puppet-mirror: a reaction waits the same, a new epoch or a copy made again waits once from the newest") {
+    const std::int32_t die = CoopEnemyForms::verb::kInterruptDie;
+    REQUIRE(SentReaction(die));
+    HeldCopy c;
+    c.Frame({proto::FormMove{1, Act(40), ""}}, 1000, 60);
+    REQUIRE(c.Frame({proto::FormMove{1, Act(40), ""}}, 1060, 60));
+    const std::vector<proto::FormMove> hit{proto::FormMove{1, Act(40), ""}, proto::FormMove{2, Act(die), ""}};
+    c.Frame(hit, 2000, 60);
+    CHECK_FALSE(c.fresh);
+    auto a = c.Frame(hit, 2060, 60);
+    REQUIRE(a);
+    CHECK(c.fresh);
+    CHECK(a->move.action.verb == die);
+    // A new epoch: its seqs start again; its newest waits the delay (no stamp of the old epoch counts).
+    c.epoch = 2;
+    c.done = 0;
+    c.Frame({proto::FormMove{2, Act(7), ""}}, 3000, 60);
+    CHECK_FALSE(c.fresh);
+    c.Frame({proto::FormMove{2, Act(7), ""}}, 3060, 60);
+    CHECK(c.fresh);
+    // The copy made again (the game: done back to 0, its clock new): waits once.
+    c.clock = {};
+    c.done = 0;
+    c.Frame({proto::FormMove{5, Act(8), ""}}, 4000, 60);
+    CHECK_FALSE(c.fresh);
+    c.Frame({proto::FormMove{5, Act(8), ""}}, 4060, 60);
+    CHECK(c.fresh);
+}
+
+TEST_CASE("form copies: asks counted from 4 threads at once lose no count (design-thread-audit-part2 F1)") {
+    std::atomic<std::uint64_t> word{0};
+    constexpr int kThreads = 4;
+    constexpr int kAsks = 10000;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&word, t] {
+            for (int i = 0; i < kAsks; ++i) CountAsk(word, 100 + t);
+        });
+    }
+    for (auto& th : threads) th.join();
+    const std::uint64_t w = word.load();
+    CHECK((w >> 32) == std::uint64_t{kThreads} * kAsks);
+    const auto newest = static_cast<std::int32_t>(static_cast<std::uint32_t>(w));
+    CHECK(newest >= 100);
+    CHECK(newest < 100 + kThreads);
+    // One ask: count 1, that verb (as PackAsk).
+    std::atomic<std::uint64_t> one{0};
+    CountAsk(one, 37);
+    CHECK(one.load() == PackAsk(1, 37));
 }

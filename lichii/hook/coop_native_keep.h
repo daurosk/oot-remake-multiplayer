@@ -160,6 +160,107 @@ inline bool InAir(bool was, bool air_command, bool holding, float dy, float vy) 
 // frame of that carry, in the air or not (an object's holder keeps the ground keep above: it walks by its stick).
 inline bool WholePut(bool air, bool player_carry) { return air || player_carry; }
 
+// fix-native-player-far-fallback-0144 (4 v0.14.3 installs, P1..P5: "P<n>'s real Player does not follow its player's
+// input: every copy is the plain puppet until the next session", in sessions with a connection loss, an arrival
+// watch, a PLAYER_INPUT not sent): a put-back is proof that the real Player does not follow its player's input only
+// when that input and their place both came on time. With no input coming the Queue (coop_player_input.h) hands it
+// the last stick again every frame, so it runs on while their place stands still (or its stick stands still while
+// their place moves on): a put-back every kFarWaitMs, the 5 in a row of ~3 s, from the network alone. A put there at
+// once (the first frame, or past kFarNowM: their place jumped, a warp or a void-out) is no stray of the body either.
+// Each of those is put back on their place all the same; it does not count.
+inline constexpr std::uint64_t kFreshMs = 500;  // their newest sample / input frames older than this: late
+enum class Count { counts, jump, samples_late, input_late, no_input };
+// k: a snap of Step; sample_age_ms: how old their newest place sample is (unset: not known, a local or test
+// target: not held against it); input_age_ms: since their last input frames came (unset: none came yet).
+inline Count PutCounts(const Keep& k, std::optional<std::uint64_t> sample_age_ms,
+                       std::optional<std::uint64_t> input_age_ms) {
+    if (k.wait != Wait::put || k.gap > kFarNowM) return Count::jump;
+    if (!input_age_ms) return Count::no_input;
+    if (*input_age_ms > kFreshMs) return Count::input_late;
+    if (sample_age_ms && *sample_age_ms > kFreshMs) return Count::samples_late;
+    return Count::counts;
+}
+inline const char* CountText(Count c) {
+    switch (c) {
+    case Count::counts: return "counted";
+    case Count::jump: return "their place jumped (a warp, a first frame)";
+    case Count::samples_late: return "their place samples came late";
+    case Count::input_late: return "their input came late";
+    case Count::no_input: return "no input of theirs came yet";
+    }
+    return "";
+}
+
+// FACING WHILE STANDING (design-native-copies-default-0144, facing phase). The real Player turns only by its own
+// stick: a player who stops and turns on the spot (a tap of the stick, a Z-turn ended, a talk) leaves their stick at
+// rest, so their copy stood on facing the way it last walked. While their command is a standing one (StandCommand:
+// the Player's own Wait commands, never Move/Turn/Brake: there the stick decides) and their newest sample is fresh,
+// its yaw is turned toward theirs past a dead band, at most kFaceMaxDps, written with the place by the same
+// place+facing write the holder path uses (Director::Pose). Our starting values, not the game's: the keep proof
+// line's "turned" count tunes them.
+inline constexpr float kFaceDeadDeg = 5.0f;
+inline constexpr float kFaceMaxDps = 360.0f;
+inline constexpr float kPi = 3.14159265358979f;
+
+// The Player's own standing commands (Planner::kNativeMoveCommands' Wait*; the idle animations "Wait_..." are
+// their look donor's, never a shown real Player's).
+inline bool StandCommand(std::string_view name) {
+    return name == "Wait" || name == "WaitAgainst" || name == "WaitUnbalanced" || name == "WaitUnsteady";
+}
+
+using Rows = std::array<float, 9>;  // an actor's rotation, rows of 3 (CoopPuppet::Mat3)
+// Yaw (radians) of rows: the actor faces column 2 (coop_lift_player.h FlatFacingOfRows), atan2(x, z). Nothing when it
+// faces straight up or down or is not finite.
+inline std::optional<float> YawOf(const Rows& m) {
+    const float len = std::hypot(m[2], m[8]);
+    if (!std::isfinite(len) || len < 1e-3f) return std::nullopt;
+    return std::atan2(m[2], m[8]);
+}
+// `a` - `b` wrapped to (-pi, pi].
+inline float YawDiff(float a, float b) {
+    float d = std::fmod(a - b, 2.0f * kPi);
+    if (d > kPi) d -= 2.0f * kPi;
+    if (d <= -kPi) d += 2.0f * kPi;
+    return d;
+}
+// `m` turned about the up axis by `by` radians (a world turn: its tilt, if any, stays).
+inline Rows TurnedBy(const Rows& m, float by) {
+    const float c = std::cos(by), s = std::sin(by);
+    Rows r = m;
+    for (int col = 0; col < 3; ++col) {
+        const float x = m[col], z = m[6 + col];
+        r[col] = c * x + s * z;
+        r[6 + col] = -s * x + c * z;
+    }
+    return r;
+}
+
+struct Face {
+    bool turn = false;
+    Rows to{};          // the rows to write (turn)
+    float off_deg = 0.0f;  // how far off their facing it was (turn)
+};
+// `at`: the real Player's rows now; `want`: their facing's rows; `dt_ms` since the last keep frame (0: none);
+// `standing`: StandCommand of their command; `fresh`: their newest sample is no older than kFreshMs.
+inline Face FaceStep(const Rows& at, const Rows& want, double dt_ms, bool standing, bool fresh) {
+    Face f;
+    if (!standing || !fresh || !(dt_ms > 0.0)) return f;
+    for (float v : at) {
+        if (!std::isfinite(v)) return f;
+    }
+    const auto a = YawOf(at), w = YawOf(want);
+    if (!a || !w) return f;
+    const float off = YawDiff(*w, *a);
+    const float off_deg = std::fabs(off) * 180.0f / kPi;
+    if (off_deg <= kFaceDeadDeg) return f;
+    const float max = kFaceMaxDps * kPi / 180.0f * static_cast<float>(std::min(dt_ms, kMaxStepMs)) / 1000.0f;
+    const float by = std::clamp(off, -max, max);
+    f.turn = true;
+    f.off_deg = off_deg;
+    f.to = TurnedBy(at, by);
+    return f;
+}
+
 // The proof line: every kReportMs while anything was done, how often and how far it was off.
 class Meter {
 public:
@@ -174,6 +275,11 @@ public:
     void Carry(float gap) {
         ++carry_;
         if (std::isfinite(gap)) carry_max_ = std::max(carry_max_, gap);
+    }
+    // FACING WHILE STANDING: a frame its yaw was turned toward their facing (FaceStep); `off_deg` how far off.
+    void Faced(float off_deg) {
+        ++faced_;
+        if (std::isfinite(off_deg)) face_max_ = std::max(face_max_, off_deg);
     }
     std::optional<std::string> Step(const Keep& k, std::uint64_t now_ms) {
         if (start_ms_ == 0 || now_ms < start_ms_) start_ms_ = now_ms;
@@ -190,7 +296,8 @@ public:
         if (k.wait == Wait::put) ++wait_put_;
         if (now_ms - start_ms_ < kReportMs) return std::nullopt;
         std::optional<std::string> line;
-        if (nudged_ != 0 || snapped_ != 0 || waited_ != 0 || closed_ != 0 || air_ != 0 || carry_ != 0) {
+        if (nudged_ != 0 || snapped_ != 0 || waited_ != 0 || closed_ != 0 || air_ != 0 || carry_ != 0 ||
+            faced_ != 0) {
             char buf[400];
             std::snprintf(buf, sizeof(buf),
                           "real Player kept on their place: %d of %d frames nudged (ground gap max %.2f m), "
@@ -204,6 +311,12 @@ public:
                               "; %d of %d frames put on their place and facing while its Lifter holds a player "
                               "(it was off by max %.2f m)",
                               carry_, frames_, carry_max_);
+                *line += buf;
+            }
+            if (faced_ != 0) {
+                std::snprintf(buf, sizeof(buf),
+                              "; %d of %d frames turned toward their facing while standing (off by max %.0f deg)",
+                              faced_, frames_, static_cast<double>(face_max_));
                 *line += buf;
             }
         }
@@ -227,6 +340,8 @@ private:
     float air_max_ = 0.0f;
     int carry_ = 0;
     float carry_max_ = 0.0f;
+    int faced_ = 0;
+    float face_max_ = 0.0f;
 };
 
 }  // namespace CoopNativeKeep

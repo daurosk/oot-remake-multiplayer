@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "coop/net/lanes.hpp"
+
 namespace coop::net {
 
 // One message type's count.
@@ -55,6 +57,7 @@ struct Traffic {
   std::vector<KindTraffic> received;  // by type number, refused ones too (they came)
   std::uint64_t refused = 0;  // received and dropped (rejected_count())
   std::uint64_t skipped = 0;  // unreliable messages not queued over a backlog (LinkInfo::unreliable_skipped)
+  std::vector<LaneTraffic> lanes;  // by lane (lanes.hpp): bytes each way, skipped over the send cap, lost
 };
 
 // The rest of the line, read by the hook layer.

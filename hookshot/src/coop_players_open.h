@@ -31,8 +31,8 @@ struct Seen {
 enum class Step {
     kWait,          // nothing to press now
     kPressMinus,    // hold Minus at this read (the - menu opens on the game's own Minus)
-    kTapL,          // L at this read only
-    kTapR,          // R at this read only
+    kTapL,          // L, held for kTapMs
+    kTapR,          // R, held for kTapMs
     kShowPlayers,   // our Multiplayer tab is up: show its Players view (once), then done
     kDone,
     kNoTabs,        // the - menu is open but has no tabs of ours: stop (the drawn list is F6's then)
@@ -44,6 +44,10 @@ inline constexpr std::uint64_t kPressMs = 100;      // Minus held this long (the
 inline constexpr std::uint64_t kOpenWaitMs = 1200;  // the - menu's strip up within this after a press, else press again
 inline constexpr int kMostPresses = 2;
 inline constexpr std::uint64_t kTapGapMs = 400;     // between taps (the strip's slide)
+// A tap of L or R is held this long, as Minus (kPressMs): the game reads its pad several times a frame and its Map
+// step may take a later read than our page did, so an R at one read only was lost about half the time (F1 went back
+// to the Map). Our page acts on the press edge only, so the hold is one step of ours.
+inline constexpr std::uint64_t kTapMs = 100;
 inline constexpr int kMostTaps = 8;
 inline constexpr std::uint64_t kMostMs = 8000;
 
@@ -67,6 +71,8 @@ private:
     bool opened_late_ = false;
     int presses_ = 0, taps_ = 0;
     std::uint64_t started_ms_ = 0, press_ms_ = 0, next_ms_ = 0;
+    Step tap_ = Step::kWait;          // the tap held now (kTapL or kTapR), until tap_until_ms_
+    std::uint64_t tap_until_ms_ = 0;
 };
 
 }  // namespace CoopPlayersOpen

@@ -30,6 +30,7 @@
 
 #include "common/logging.h"
 #include "coop/host/game_items.hpp"
+#include "coop_boss.h"         // LinkRotation (state: our Link's facing)
 #include "coop_boss_native.h"  // ActionVerbAt (state: our Link's verb)
 #include "coop_camera.h"
 #include "coop_dbno_body.h"    // TheCrawl().OurBsa
@@ -394,7 +395,12 @@ std::string StateMembers(bool full_world = false, std::optional<Value> status = 
         }
         out += RoomMember(status ? &*status : nullptr, scene, rooms);
     }
-    out += LinkMembers(status ? &*status : nullptr);
+    {
+        // fix-tooling-facing-0144: Link's own facing (his actor's rotation), not Longshot's map value (see LinkMembers).
+        std::optional<double> facing;
+        if (const auto rows = CoopBoss::LinkRotation(*g_system, CoopRuntime::MainBase())) facing = FacingDegOfRows(*rows);
+        out += LinkMembers(status ? &*status : nullptr, facing);
+    }
     {
         auto& store = CoopWorldSnapshot::TheStore();
         out += BodyMember(store.Enabled() ? store.Get() : std::nullopt, WorldListNow());
@@ -862,7 +868,15 @@ std::string Handle(const Request& r) {
         }
         const bool shown = CoopPause::TabShown();
         const std::string head = "\"key\":" + Quote(r.key) + ",\"vk\":" + std::to_string(r.vk);
-        if (CoopHookshot::BridgeKey(r.vk)) return ok(head + ",\"taken\":true");
+        const bool taken = CoopHookshot::BridgeKey(r.vk);
+        if (r.typed != 0) {
+            // tooling-live-kit-reach-0145: a sign key's character after its press, as the window hands it (a real
+            // '.' or ':' press is WM_KEYDOWN then WM_CHAR; BridgeKey sends only a letter's, a digit's or Space's)
+            const std::size_t chars = CoopHookshot::BridgeChars(std::string(1, r.typed));
+            return ok(head + ",\"taken\":" + (taken || chars != 0 ? "true" : "false") + ",\"text\":" +
+                      Quote(std::string(1, r.typed)) + ",\"chars_taken\":" + std::to_string(chars));
+        }
+        if (taken) return ok(head + ",\"taken\":true");
         if (r.vk == 0x70 && shown) {
             CoopPause::WantClose();
             return ok(head + ",\"taken\":false,\"longshot\":\"close\"");
@@ -873,6 +887,16 @@ std::string Handle(const Request& r) {
 }
 
 // ---- the socket ----
+
+// tooling-live-kit-reach-0145 (ingame-proofs-0144-18: a driver held both games ~3 min and the Trial's wave clock ran
+// on, unseen): a hold of a second or more says so once it ends, so a log read later shows the gap was the bridge's.
+void SayHoldEnd() {
+    if (const auto span = g_gate->TakeHoldEnd(); span && span->seconds >= 1.0) {
+        LOG_INFO(Core, "coop: playtest: bridge hold {:.0f} s ({} frames stepped in it): the game stood still, "
+                       "wall-clock timers ran on",
+                 span->seconds, span->frames);
+    }
+}
 
 void Serve(SocketHandle client) {
     std::string buffer;
@@ -909,6 +933,7 @@ void Serve(SocketHandle client) {
             const auto req = ParseRequest(line, error);
             const std::string reply =
                 req ? Handle(*req) : ErrorReply(Value{}, g_gate->Frame(), g_gate->Held(), "bad_request", error);
+            SayHoldEnd();
             if (!SendAll(client, reply + "\n")) return;
         }
         if (buffer.size() > kMaxLine) {
@@ -928,6 +953,7 @@ void Run() {
             if (const std::string note = g_gate->TakeEndNote(); !note.empty()) {
                 LOG_WARNING(Core, "coop: playtest: the hold ended by itself ({}): the game runs again", note);
             }
+            SayHoldEnd();
             continue;
         }
         const SocketHandle client = accept(g_listener, nullptr, nullptr);
@@ -939,6 +965,7 @@ void Run() {
         const bool was = g_gate->Holding();
         g_gate->Resume();
         LOG_INFO(Core, "coop: playtest: the client left{}", was ? ": the game runs again" : "");
+        SayHoldEnd();
     }
 }
 

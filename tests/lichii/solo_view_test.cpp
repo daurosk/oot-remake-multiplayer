@@ -60,6 +60,23 @@ TEST_CASE("solo view: our own event stays live (the event picture)") {
     CHECK(v.event);
 }
 
+TEST_CASE("solo view: the place and scene with no Link's actor yet (the first frames of a load): link false") {
+    // rca-trial-start-warp-0144: the GameUI copy outlives Link (issue #341), so a reading has a place before he stands.
+    Store store;
+    const auto t0 = Clock::time_point{} + std::chrono::hours(1);
+    View v;
+    Reading r = AdultInField();
+    r.link = false;
+    store.Publish(r, t0);
+    REQUIRE(store.Get(v, t0));
+    CHECK(v.scene == "HyruleField");
+    CHECK_FALSE(v.link);
+    r.link = true;
+    store.Publish(r, t0);
+    REQUIRE(store.Get(v, t0));
+    CHECK(v.link);
+}
+
 TEST_CASE("solo view: no Link (title, load) or an old reading is nothing") {
     Store store;
     const auto t0 = Clock::time_point{} + std::chrono::hours(1);

@@ -39,7 +39,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/world.hpp"
 #include "coop_puppet.h"
 
 namespace CoopScrubs {
@@ -87,6 +87,28 @@ struct Seen {
     std::uint32_t id = 0;     // its transceiver id, read in the walk
     std::string animation;    // AS slot 0, empty if not read
     coop::protocol::Vec3 position{};
+    // design-deku-scrubs-231-0144: a brother another game runs (the group's owner, `owner`): what it shows is its
+    // owner's, and its owner's game sends its hits. `own_hit`: our game's own new hit on it lately (our Link's: then
+    // its own reaction here is ours, and sent).
+    bool copy = false;
+    bool own_hit = false;
+    std::uint8_t owner = 0;
+};
+
+// design-deku-scrubs-231-0144: whether our Link is in the brothers' fight, from the game's own Bool
+// DekuScrubBrothers_IsBattle (0x9a33dfe0, GameDataList: a plain Bool, not saved; its room graph sets it from our Link
+// in the fight areas). Ready at once when it is true; unready only once it was false kHoldUs on end (an area edge does
+// not flap the group's owner); unreadable (nullopt): ready, as before this build.
+class Ready {
+public:
+    static constexpr std::uint32_t kBattleHash = 0x9a33dfe0;  // flag_hash("DekuScrubBrothers_IsBattle")
+    static constexpr std::uint64_t kHoldUs = 2'000'000;
+    bool Update(std::optional<bool> battle, std::uint64_t now_us);
+    bool ready() const { return ready_; }
+
+private:
+    bool ready_ = true;
+    std::uint64_t false_since_ = 0;
 };
 
 class Puzzle {
@@ -103,6 +125,9 @@ public:
     // The walk's addresses are trusted for the cave this long.
     static constexpr std::uint64_t kFreshUs = 1'500'000;
     static constexpr int kMaxAnimLines = 200;
+    // design-deku-scrubs-231-0144: a copy's hit animation counts as our hit (sent) only with our own new hit on it
+    // this long before (Seen::own_hit).
+    static constexpr std::uint64_t kOwnHitUs = 1'000'000;
 
     explicit Puzzle(std::set<std::string> hit_animations = DefaultHitAnimations())
         : hit_animations_(std::move(hit_animations)) {}
@@ -149,6 +174,14 @@ public:
     std::vector<std::string> TakeNotes();
     void Reset();
 
+    // design-deku-scrubs-231-0144 phase 2: a brother whose owner's game shows it stunned ('Paralysis*') that our
+    // manager was never given this try (we joined late, or its WORLD_HIT was dropped while we settled): given through
+    // the same send, lowest DefeatedOrder first, once per try. A WORLD_HIT for a brother given this try is dropped
+    // (no double give). A try ends when none of its manager's brothers is stunned (kEchoUs after the last give).
+    static bool IsStunned(std::string_view anim) { return anim.find("Paralysis") != std::string_view::npos; }
+    void CatchUp(const std::vector<Seen>& seen, std::uint64_t now_us, Out& out);
+    std::size_t Given() const { return given_.size(); }
+
     std::uint64_t Block() const { return block_; }
     std::size_t Pending() const { return pending_.size(); }
 
@@ -173,6 +206,7 @@ private:
     std::map<std::uint64_t, std::uint64_t> echo_until_;  // by brother hash
     std::set<std::uint64_t> solved_;                     // managers solved here (issue 144)
     std::set<std::uint64_t> solve_due_;                  // ... whose solve flags are not set yet (issue 243)
+    std::map<std::uint64_t, std::uint64_t> given_;       // brother hash -> when its hit reached our manager this try
     bool solve_waited_ = false;                          // the wait was logged
     bool in_event_ = false;                              // our Link's event + tail (issue 144)
     std::uint64_t last_event_us_ = 0;

@@ -10,6 +10,7 @@ $scripts = Join-Path (Split-Path -Parent $PSScriptRoot) 'kit\scripts'
 . (Join-Path $scripts 'kit-paths.ps1')   # (Get-KitCrashPendingDir; problem-send.ps1 loads it itself when run)
 . (Join-Path $scripts 'problem-report.ps1')
 . (Join-Path $scripts 'problem-send.ps1')
+$script:ProblemEventReader = { param([hashtable]$Filter) @() }   # (this PC's own System log is never read here: the gap test's stand-ins)
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
 $failed = 0
@@ -139,6 +140,20 @@ Check ($cr -match 'C:\\Users\\<user>\\Games' -and $cr -match 'PC: <pc>') 'the cr
 Check ($cr -notmatch '192\.168' -and $cr -match '<lan-1>') 'the crash record: addresses masked'
 Check ($cr -match 'longshot\.exe\+0x1234') 'the crash record: the crash itself kept'
 Check ($cr -notmatch 'Mido|Darunia' -and $cr -match 'last peer <name>') 'the crash record: players'' names masked (from the logs and its own name line)'
+Check ($cr -match "The game folder's exefs_switch.txt: none") 'the crash record: no switch table in the game folder, said (fix-crash-record-fatal-text-0144)'
+# fix-crash-record-fatal-text-0144: the game folder's exefs_switch.txt beside a crash record: its header and switch lines
+# only (masked), both layouts (bug-reports in the game folder, or under diagnostics)
+$swFile = Join-Path $game 'exefs_switch.txt'
+[System.IO.File]::WriteAllText($swFile, "# exefs_switch.txt 2 2 4`nswitch`t0`tOoT Character Select`nswitch`t1`tC:\Users\Testuser\mods\cheat menu`nwrite`t3c462f0`t00`tgame`nwrite`t3c462f0`t1f`t0`nswitch`t9`tlate`n")
+$sw = Get-ProblemExefsSwitchText $crash (New-MaskState) 'Testuser' 'TESTPC-01' $null
+Check ($sw -match '2 switch\(es\)' -and $sw -match '# exefs_switch\.txt 2 2 4' -and $sw -match 'switch 0 OoT Character Select' -and $sw -match 'switch 1 C:\\Users\\<user>\\mods') 'the switch table: its header and switch lines, masked'
+Check ($sw -notmatch 'write|3c462f0|Testuser|switch 9') 'the switch table: no write line, nothing after the first'
+Remove-Item -LiteralPath $swFile
+$swGame = Join-Path $tmp 'sw-organized'
+$swPend = Join-Path $swGame 'diagnostics\bug-reports\pending'
+New-Item -ItemType Directory -Path $swPend -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $swGame 'exefs_switch.txt'), "# exefs_switch.txt 2 1 2`nswitch`t0`tOoT Character Select`nwrite`t10`t00`tgame`n")
+Check ((Get-ProblemExefsSwitchText (Join-Path $swPend 'crash-20261121T180000Z.txt') (New-MaskState) 'Testuser' 'TESTPC-01' $null) -match '1 switch\(es\)') 'the switch table: the organized layout (diagnostics) finds the game folder'
 Check (@(Get-ChildItem (Join-Path $kit 'logs') -Filter 'coop-report-*.zip').Count -eq 1) 'the local coop-report zip is made as before'
 Check ((Test-ProblemSendZip $zip 'Testuser' 'TESTPC-01') -eq '') 'the queued zip passes the gate'
 
@@ -157,7 +172,7 @@ New-Item -ItemType Directory -Path $ctmp | Out-Null
 $cOld = Join-Path $ctmp 'crash-20261119T180000Z.txt'; [System.IO.File]::WriteAllText($cOld, "version: 3.0.0`r`nwhen: 2026-11-19T18:00:00Z`r`nException`r`n")
 $cNew = Join-Path $ctmp 'crash-20261210T180000Z.txt'; [System.IO.File]::WriteAllText($cNew, "version: 3.2.0`r`nException`r`n")
 $cPlain = Join-Path $ctmp 'crash-20261120T180000Z.txt'; [System.IO.File]::WriteAllText($cPlain, "Exception`r`n")
-$inst = [datetime]::SpecifyKind([datetime]'2026-12-10 00:00:00', 'Utc')
+$inst = [datetime]::SpecifyKind([datetime]'2026-12-10 00:00:00', [DateTimeKind]::Utc)
 $kv = 'kit: Squadala 0.14.1 (Longshot 3.2.0)'
 Check (-not (Test-ProblemCrashCurrent (Get-Item $cOld) $kv $inst)) 'a crash record of an older version, made before the install: not sent'
 Check (Test-ProblemCrashCurrent (Get-Item $cNew) $kv $inst) 'a record of the installed version: sent'
@@ -350,7 +365,20 @@ $noTitleLog = New-Log 'longshot_log.7.txt' '77777777777777777777777777777777' @(
     '[hos Presentation Thread] warning: coop: stuck load: a scene load (the game''s Sequence_IsLoadingBanc) has run 120 s and not ended')
 $nt = Get-ProblemStuckLines @($noTitleLog)
 Check (@($nt.Fs).Count -eq 0 -and $nt.Note -eq 'no load start found after the title') 'no menu-gone line: no boot lines, said so'
-Remove-Item -LiteralPath $bootLog, $noTitleLog -Force -ErrorAction SilentlyContinue
+# fix-stuck-load-title-subscreen-0144: the load starts at the title screen's going (after an Options page's menu-gone
+# line), and the periodic coop: lines are not among the last 30
+$pageLog = New-Log 'longshot_log.8.txt' '88888888888888888888888888888888' @(
+    '[hos sead::MainThread] coop: native ui: the title''s menu is gone: screens handed out once the game''s HUD screen has run',
+    '[hos ARes Loading 1] fs: OpenFile(content:/Tex/Options_Page_Alb.bntx): not found: neither the game nor any mod has it (1 such opens so far)',
+    '[hos sead::MainThread] coop: title: the title screen is gone (a file''s load starts, or the game ends; the focus was last on button 0)',
+    '[hos coop] coop: mem: commit_free=5000 ours=1 actors=2 notes=3',
+    '[hos coop] coop: memory: screen heap 12 MB',
+    '[hos ARes Loading 1] fs: OpenFile(content:/Tex/Picked_Alb.bntx): not found: neither the game nor any mod has it (2 such opens so far)',
+    '[hos Presentation Thread] warning: coop: stuck load: a scene load (the game''s Sequence_IsLoadingBanc) has run 120 s and not ended')
+$pl = Get-ProblemStuckLines @($pageLog)
+Check (@($pl.Fs).Count -eq 1 -and $pl.Fs[0] -match 'Picked_Alb') 'title page: the load starts where the title screen went'
+Check (@($pl.Coop).Count -eq 2 -and $pl.Coop[1] -match 'title screen is gone') 'title page: periodic coop: lines left out'
+Remove-Item -LiteralPath $bootLog, $noTitleLog, $pageLog -Force -ErrorAction SilentlyContinue
 
 # tooling-devlost-context-0141: a 'device lost' crash record goes with the last 60 log lines of its run before it and the GPU lines, masked
 # (fix-igpu-wmma-network-stub-0143: 60 lines; the GPU path's start lines, the last allowance and memory lines among the GPU lines)
@@ -379,6 +407,62 @@ Check ($d1 -match 'allowance \(3\.1 of' -and $d1 -notmatch 'allowance \(2\.5 of'
 Check ($d1 -match 'C:\\Users\\<user>\\game' -and $d1 -notmatch 'Testuser' -and $d1 -notmatch '192\.168\.7\.8') 'masked (names, addresses)'
 Check ($d2 -notmatch 'frame line' -and $d2 -notmatch 'GPU / driver') 'another reason gets none'
 Check ((Test-ProblemSendZip $dlZip 'Testuser' 'TESTPC-01') -eq '') 'the device-lost zip passes the gate'
+
+# fix-devlost-writeback-gap-0144 (rows 957, 1152): the memory side's last lines among the GPU lines, and the System log's display
+# events of the 10 minutes before the record's 'when:' (4101 and nvlddmkm: time, id and source only), through a stand-in reader
+$gapLines = @('[hos Presentation Thread] vulkan: GPU: NVIDIA Test 3070, driver 999.2, VRAM 2.0 of 8.0 GB',
+        '[hos Presentation Thread] vk: sparse mirrors: unbound 600+ submissions 1 (10 MB)', '[hos Presentation Thread] vk: imports: 3 (old)',
+        '[hos Presentation Thread] vk: drawn parts: 1 (old)') +
+    @(1..70 | ForEach-Object { "[hos host] gap line $_" }) +
+    @('[hos Presentation Thread] vk: sparse mirrors: unbound 600+ submissions 45 (1040 MB)', '[hos Presentation Thread] vk: imports: 52, 19 retired given back (524 MB)',
+      '[hos Presentation Thread] vk: write-backs left out (600 submits): 12', '[hos Presentation Thread] vk: drawn parts: 4 (8 MB)',
+      '[hos Presentation Thread] error: VK_ERROR_DEVICE_LOST (VkResult -4)', '[hos Presentation Thread] vk: device lost: reading the checkpoints',
+      '[hos Presentation Thread] vk: device lost: memory: sparse binds signalled 548, done 547; recording 70123, GPU done 70121; dead blocks 45, frees waiting 3; blocks grown at the last submission 12 (recording 70123); last write-back: pool 0x2c0000000, 8101 KB, diff, drawn parts yes',
+      '[hos Presentation Thread] vk: device lost: 2 checkpoints (9000 markers set)')
+$gapLog = New-Log 'longshot_log.8.txt' '88888888888888888888888888888888' $gapLines
+$script:evAsked = @()
+$script:ProblemEventReader = { param([hashtable]$Filter)
+    $script:evAsked += ,$Filter
+    $mk = { param($t, $id, $src) [pscustomobject]@{ TimeCreated = ([datetime]::SpecifyKind([datetime]$t, [DateTimeKind]::Utc)).ToLocalTime(); Id = $id; ProviderName = $src } }
+    if ($Filter.Id -eq 4101) { @((& $mk '2026-12-12T09:58:30' 4101 'Display'), (& $mk '2026-12-12T09:58:30' 4101 'Display')) }
+    elseif ($Filter.ProviderName -eq 'nvlddmkm') { @((& $mk '2026-12-12T09:58:29' 153 'nvlddmkm')) }
+}
+[System.IO.File]::WriteAllText((Join-Path $pend 'crash-20261212T100100Z.txt'), "when: 2026-12-12T10:00:00Z`r`nreason: device lost`r`nrun_id: 88888888888888888888888888888888`r`n")
+$gl = Get-ProblemDevLostLines (Join-Path $pend 'crash-20261212T100100Z.txt') @($gapLog)
+$gj = @($gl.Gpu) -join "`n"
+Check ($gj -match 'unbound 600\+ submissions 45 ' -and $gj -notmatch 'submissions 1 \(' -and $gj -match 'imports: 52' -and $gj -notmatch 'imports: 3 ' -and
+       $gj -match 'write-backs left out \(600' -and $gj -match 'drawn parts: 4 ' -and $gj -notmatch 'drawn parts: 1 ' -and $gj -match 'device lost: memory: sparse binds signalled 548') 'gap: the last sparse mirrors, imports, write-backs left out, drawn parts and memory lines among the GPU lines'
+Check (@($gl.Tail).Count -eq 61 -and $gl.Tail[-1] -match 'checkpoints \(9000') 'gap: 60 lines before the last device-lost line'
+Check (@($gl.Events).Count -eq 2 -and $gl.Events[0] -eq '20261212T095829Z event 153 nvlddmkm' -and $gl.Events[1] -eq '20261212T095830Z event 4101 Display') 'gap: the display events, once each, in time order, time id and source only'
+Check (@($script:evAsked).Count -eq 2 -and @($script:evAsked | Where-Object { $_.LogName -eq 'System' -and
+        ([datetime]$_.EndTime).ToUniversalTime() -eq [datetime]::new(2026, 12, 12, 10, 0, 0, [DateTimeKind]::Utc) -and
+        ([datetime]$_.StartTime).ToUniversalTime() -eq [datetime]::new(2026, 12, 12, 9, 50, 0, [DateTimeKind]::Utc) }).Count -eq 2) 'gap: the System log, the 10 minutes before the record''s when'
+# fix-devlost-late-value-free-0144 (rows 1716 1618 1542, patches-v4 0085): the device-lost report's second memory line (late
+# recordings) is the last memory line among the GPU lines; the first (sparse binds) stays in the tail. Record and log removed after
+$lateLog = New-Log 'longshot_log.9.txt' '99999999999999999999999999999999' (@('[hos Presentation Thread] vulkan: GPU: AMD Radeon Test 5600, driver 1.2.3, VRAM 5.0 of 6.0 GB') +
+    @(1..10 | ForEach-Object { "[hos host] late line $_" }) +
+    @('[hos Presentation Thread] error: VK_ERROR_DEVICE_LOST (VkResult -4)',
+      '[hos Presentation Thread] vk: device lost: memory: sparse binds signalled 548, done 547; recording 70123, GPU done 70121; dead blocks 45, frees waiting 3; blocks grown at the last submission 12 (recording 70123); last write-back: none',
+      '[hos Presentation Thread] vk: device lost: memory: late recordings 3 (last at recording 70120, value 70118 under signal 70119); frees held by the fence 41 (compaction passes 1, images 38, arenas 2), last at recording 70120; compaction: run 4, last pass ended at recording 70121, 5 blocks (160 MB) given back, GPU done 70119; video memory 4710 MB used, driver allowance 4710 MB (taken as 4239), 812 MB free in blocks',
+      '[hos Presentation Thread] vk: device lost: 2 checkpoints (9000 markers set)'))
+$lateRec = Join-Path $pend 'crash-20261212T110100Z.txt'
+[System.IO.File]::WriteAllText($lateRec, "when: 2026-12-12T11:00:00Z`r`nreason: device lost`r`nrun_id: 99999999999999999999999999999999`r`n")
+$ll = Get-ProblemDevLostLines $lateRec @($lateLog)
+$lj = @($ll.Gpu) -join "`n"; $lt = @($ll.Tail) -join "`n"
+Check ($lj -match 'device lost: memory: late recordings 3 \(last at recording 70120, value 70118 under signal 70119\)' -and $lj -match '5 blocks \(160 MB\) given back' -and
+       $lt -match 'memory: sparse binds signalled 548' -and $lt -match 'memory: late recordings 3 ' -and $ll.Tail[-1] -match 'checkpoints \(9000') 'late: the late recordings line among the GPU lines, both memory lines in the tail'
+Remove-Item -LiteralPath $lateRec, $lateLog -Force
+# build-devlost-fault-map-0144 (patches-v4 0086): the renderer's fault map start line is among the GPU lines (its first)
+Check ($script:DevLostGpuFirst -contains 'vk: fault map:') 'fault map: its start line among the device-lost GPU lines'
+$script:ProblemEventReader = { param([hashtable]$Filter) throw 'no such source' }
+Check (@((Get-ProblemDevLostLines (Join-Path $pend 'crash-20261212T100100Z.txt') @($gapLog)).Events).Count -eq 0) 'gap: no events readable: none, no error'
+$script:ProblemEventReader = { param([hashtable]$Filter) if ($Filter.Id -eq 4101) { [pscustomobject]@{ TimeCreated = [datetime]::new(2026, 12, 12, 9, 59, 0, [DateTimeKind]::Utc).ToLocalTime(); Id = 4101; ProviderName = 'Display' } } }
+$gZip = Add-ProblemSendReport $kit 'kit: x' @($gapLog) @($game) 'Testuser' 'TESTPC-01'
+$gf = if ($gZip) { Read-ZipText $gZip } else { @{} }
+$g1 = "$(@($gf.Keys | Where-Object { $_ -like 'crash-record-*' } | ForEach-Object { $gf[$_] }) -join "`n")"
+Check ($g1 -match 'Windows display events \(4101, nvlddmkm\) in the 10 minutes before it: 1' -and $g1 -match '20261212T095900Z event 4101 Display') 'gap: the events go in the crash record'
+Check ($gZip -and (Test-ProblemSendZip $gZip 'Testuser' 'TESTPC-01') -eq '') 'gap: its zip passes the gate'
+$script:ProblemEventReader = { param([hashtable]$Filter) @() }
 
 # tooling-devlost-send-0141: an unclean-*.txt record with 'log_tail_device_lost: yes' is sent like a crash record (once); any other is not
 [System.IO.File]::WriteAllText((Join-Path $pend 'unclean-20261122T120000Z.txt'), "reason: ended without a clean exit`r`nrun_id: 66666666666666666666666666666666`r`nlog_tail_device_lost: yes`r`n")
@@ -565,6 +649,44 @@ $seen2 = New-Log 'longshot_log.5.txt' '55555555555555555555555555555555' @('[hos
 [System.IO.File]::WriteAllText((Join-Path $game 'bug-reports\pending\crash-20261121T190500Z-1234-2.txt'), "Exception`r`n")
 $f9 = Read-ZipText (Add-ProblemSendReport $kit9 'kit: x' @($seen2) @($game) 'Testuser' 'TESTPC-01')
 Check ($f9['crash-record-1.txt'] -and $f9['problem-report.txt'] -match 'seen 1x \[hos host\] coop: seen: p3 shown') 'seen lines go with a new crash record'
+
+# tooling-problem-filter-28-0144 (row 1385): a failed OOTRR seed goes with the last 40 lines of OOTRR's own output, masked
+$ob = Join-Path $game 'mods\oot-remake-randomizer'
+New-Item -ItemType Directory -Path $ob -Force | Out-Null
+$obLines = @(1..50 | ForEach-Object { "ootrr line $_" }) + @('error: C:\Users\Testuser\ootrr\settings.json is damaged', 'fetching from 203.0.113.9:443 failed', '')
+[System.IO.File]::WriteAllText((Join-Path $ob 'last-build.txt'), ($obLines -join "`r`n"), (New-Object System.Text.UnicodeEncoding $false, $true))   # (UTF-16 with a BOM, as PowerShell's *> writes it)
+$seedLog = New-Log 'longshot_log.28.txt' '28282828282828282828282828282828' @("[hos host] coop: mods: randomizer: OOTRR could not make the seed (exit 1): OOTRR's output is in $ob\last-build.txt")
+$seedZip = Add-ProblemSendReport $kit 'kit: x' @($seedLog) @($game) 'Testuser' 'TESTPC-01'
+$sp = if ($seedZip) { "$((Read-ZipText $seedZip)['problem-report.txt'])" } else { '' }
+Check ($sp -match "OOTRR's output \(last-build\.txt\): its last 40 of 52 line\(s\):") 'filter-28: a failed seed goes with the last 40 lines of OOTRR''s output'
+Check ($sp -match 'ootrr line 50' -and $sp -match 'ootrr line 13\r?\n' -and $sp -notmatch 'ootrr line 12\r?\n') 'filter-28: only its last lines'
+Check ($sp -match 'C:\\Users\\<user>\\ootrr' -and $sp -notmatch 'Testuser' -and $sp -notmatch '203\.0\.113' -and $sp -match 'fetching from <public-1>:443') 'filter-28: masked as the rest'Check ($seedZip -and (Test-ProblemSendZip $seedZip 'Testuser' 'TESTPC-01') -eq '') 'filter-28: the zip passes the gate'
+$seedLog2 = New-Log 'longshot_log.29.txt' '29292929292929292929292929292929' @("[hos host] coop: mods: randomizer: OOTRR could not make the seed (exit 2): see last-build.txt in the game's mods folder, oot-remake-randomizer (the chat has its full path)")
+$seedZip2 = Add-ProblemSendReport $kit 'kit: x' @($seedLog2) @($game) 'Testuser' 'TESTPC-01'
+Check ($seedZip2 -and "$((Read-ZipText $seedZip2)['problem-report.txt'])" -match "OOTRR's output \(last-build\.txt\)") 'filter-28: the short line (no path) finds it in the game''s mods folder'
+$plainLog = New-Log 'longshot_log.30.txt' '30303030303030303030303030303030' @('[hos host] coop: mods: randomizer: the game reads it, failed: 30')
+$plainZip = Add-ProblemSendReport $kit 'kit: x' @($plainLog) @($game) 'Testuser' 'TESTPC-01'
+Check ($plainZip -and "$((Read-ZipText $plainZip)['problem-report.txt'])" -notmatch 'OOTRR''s output') 'filter-28: no seed line, no OOTRR output'
+
+# tooling-boot-crash-mods-context-0144: a boot crash brings the Mods list and the run's size table lines; a play crash not
+$bg = Join-Path $tmp 'bootgame'
+New-Item -ItemType Directory -Path (Join-Path $bg 'bug-reports\pending'), (Join-Path $bg 'mods\bigskin\romfs\Model'), (Join-Path $bg 'mods\gfx\romfs\System\GameGraphics'), (Join-Path $bg 'mods\_hidden') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $bg 'mods\bigskin\romfs\Model\Player_Adult.bfres.zs'), 'x')
+[System.IO.File]::WriteAllText((Join-Path $bg 'mods\gfx\romfs\System\GameGraphics\a.byml'), 'x')
+[System.IO.File]::WriteAllText((Join-Path $bg 'mods\coop-mods.list'), "coop-mods 1`noff gfx`n")
+$bootLog = New-Log 'longshot_log.40.txt' '40404040404040404040404040404040' @('[hos host] coop: merge: Size tables: the game reads the puppet pack''s for C:\Users\Testuser\x', '[hos host] CRASH: hos_fatal')
+foreach ($case in @(@{ Up = 28; Name = 'crash-20261217T091621Z.txt' }, @{ Up = 900; Name = 'crash-20261217T101621Z.txt' })) {
+    [System.IO.File]::WriteAllText((Join-Path $bg "bug-reports\pending\$($case.Name)"), "Longshot crash record 1`r`nrun_id: 40404040404040404040404040404040`r`nuptime_s: $($case.Up)`r`nreason: hos_fatal`r`nthread: sead::MainThread`r`nguest_backtrace: 0x80001000`r`n")
+    $bz = Add-ProblemSendReport $kit 'kit: x' @($bootLog) @($bg) 'Testuser' 'TESTPC-01'
+    $bt = if ($bz) { "$((Read-ZipText $bz)['problem-report.txt'])" } else { '' }
+    if ($case.Up -lt 60) {
+        Check ($bt -match 'Mods at the start .*: 2\r' -and $bt -match 'bigskin: on, serves Model/Player_\*' -and $bt -match 'gfx: off, serves System/GameGraphics') 'boot crash: the Mods list with what each serves'
+        Check ($bt -match 'Size tables lines of the crashed run: 1' -and $bt -match 'C:\\Users\\<user>' -and $bt -notmatch 'Testuser') 'boot crash: the size table lines, masked'
+        Check ($bz -and (Test-ProblemSendZip $bz 'Testuser' 'TESTPC-01') -eq '') 'boot crash: the zip passes the gate'
+    } else {
+        Check ($bz -and $bt -notmatch 'Mods at the start') 'a play crash adds no Mods list'
+    }
+}
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 

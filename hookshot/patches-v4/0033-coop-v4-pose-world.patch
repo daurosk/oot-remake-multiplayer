@@ -1,6 +1,6 @@
 coop: v4 pose at the world build (v3 0082): coop.poseWorld1..5 entry sites beside actors.pose*, wrap 12, mask bit 12
 
-Base: Longshot v4.1.0 + patches-v4 0001-0031 (0032 touches other files). Apply with: git apply hookshot/patches-v4/0033-coop-v4-pose-world.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0031 (0032 touches other files). Apply with: git apply hookshot/patches-v4/0033-coop-v4-pose-world.patch
 
 design-anim-sync-p4-r3 (oot-remake-multiplayer lichii/hook/coop_pose.h ApplyAtWorldBuild): the five variants of nn::g3d's
 skeleton world calc (f_81500ff0, f_81500720, f_81500960, f_81500a80, f_81500d00 = main+0x14e0ff0/0720/0960/0a80/0d00,
@@ -17,10 +17,10 @@ site is untried.
 Signatures as actors.pose*'s (each unique in build e0f3ccfa). The answer is always 0. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 29160d0d7..64dd74528 100644
+index cfce6d4e0..762a19d16 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -417,3 +417,8 @@ coop.title.step	core
+@@ -485,3 +485,8 @@ coop.title.step	core
  coop.title.gone	core
  coop.areaOwnLink	core
  coop.wrap.bossTile	core
@@ -30,10 +30,10 @@ index 29160d0d7..64dd74528 100644
 +coop.poseWorld4	core
 +coop.poseWorld5	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index f691ea3c5..52b4e34e8 100644
+index 2c7052250..9ae0ae81f 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -163,6 +163,11 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -172,6 +172,11 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.posePlay", handler: Handler::C(host_sys::sites::pose_play()) },
          EngineCallback { site: "coop.posePlay2", handler: Handler::C(host_sys::sites::pose_play2()) },
          EngineCallback { site: "coop.poseSlot", handler: Handler::C(host_sys::sites::pose_slot()) },
@@ -46,10 +46,10 @@ index f691ea3c5..52b4e34e8 100644
          EngineCallback { site: "coop.actor.createRequest", handler: Handler::C(host_sys::sites::create_request()) },
          EngineCallback { site: "coop.actor.deleteRequest", handler: Handler::C(host_sys::sites::delete_request()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index a4198b31d..595653dd0 100644
+index 0254eac67..f35e22773 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -171,6 +171,16 @@ unsafe extern "C" {
+@@ -189,6 +189,16 @@ unsafe extern "C" {
      pub fn hos_coop_site_pose_play2(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.poseSlot`, the co-op module's pose play (wrap 40); 1 returns with x0 as the module set it.
      pub fn hos_coop_site_pose_slot(c: *mut Ctx) -> c_int;
@@ -66,11 +66,22 @@ index a4198b31d..595653dd0 100644
      /// host/coop_bridge.c: camera zero's gameplay view (`camera.view`), the game's eye and target (metres, y up), to
      /// the co-op module's camera (hos_coop_view.h); 1 when it replaced them.
      pub fn hos_coop_view_hook(eye: *mut f64, target: *mut f64) -> c_int;
+@@ -1171,4 +1181,10 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_zs_write_shared(_: *mut c_char, _: usize, _: *const u8, _: usize) -> c_int { 0 }
+     // co-op (patches-v4 0030): its host functions
+     pub unsafe extern "C" fn hos_coop_site_area_own_link(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0033): its host functions
++    pub unsafe extern "C" fn hos_coop_site_pose_world1(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pose_world2(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pose_world3(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pose_world4(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pose_world5(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index 16a5774d6..88f7260e8 100644
+index 0414fa685..58fb60aab 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -71,6 +71,16 @@ site_fns! {
+@@ -62,6 +62,16 @@ site_fns! {
      pose_play2 => hos_coop_site_pose_play2;
      /// `coop.poseSlot`: a downed Link held lying stays lying (host/coop_bridge.c).
      pose_slot => hos_coop_site_pose_slot;
@@ -88,10 +99,10 @@ index 16a5774d6..88f7260e8 100644
      counter_start => hos_coop_site_counter_start;
      /// `coop.actor.createRequest`: co-op world sync (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 0e663e820..7c8e4c31d 100644
+index fa1df72a2..6b88ad281 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5330,3 +5330,71 @@ thread = "worker"
+@@ -6176,3 +6176,71 @@ thread = "worker"
  signature_offset = 0x10
  signature = "b9400428 52800029 72aaf9c9 6b09011f"   # (ldr w8, [x1, #4]; mov w9, #1; movk w9, #0x57ce, lsl #16; cmp w8, w9)
  builds.e0f3ccfa = { fn = "f_82738ee0" }
@@ -209,10 +220,10 @@ index 01d2bb6a7..f270c6df5 100644
  static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
  static hos_coop_wrap_fn wrap;
 diff --git a/host/game_host.h b/host/game_host.h
-index 079760147..8650af569 100644
+index 96f5afbee..e761ab1d4 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -228,6 +228,11 @@ int hos_coop_site_bow_guard(Ctx *c);
+@@ -249,6 +249,11 @@ int hos_coop_site_bow_guard(Ctx *c);
  int hos_coop_site_pose_play(Ctx *c);
  int hos_coop_site_pose_play2(Ctx *c);
  int hos_coop_site_pose_slot(Ctx *c);

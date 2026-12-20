@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Wed, 16 Dec 2026 06:00:00 +0000
+Subject: [PATCH] Co-op boss hands wrap: Bongo Bongo's hand and body message
+ handlers to the module
+
+Two more wrapped game functions in patch 0005's table
+(nx2/coop_world_wraps.py WRAPS; their ids in host/hos_coop_boss_hands.h), for
+oot-remake-multiplayer's design-boss-part-targets P6b:
+- 60: main+0x264ecb0, the message handler of a hand's AI node
+  ExecuteBongoBongoHnadUtility (vtable main+0x4983c30 slot 39), where a hand
+  takes the body's orders (0x34260000, 0x34260003, 0x34260004).
+- 61: main+0x2650550, the message handler of the body's AI node
+  ExecuteBongoBongoUtility (vtable main+0x4984048 slot 39), where the body
+  takes its hands' answers (0x34260001, 0x34260002, 0x34260005).
+The body's owner's game decides the orders and each hand's owner's game its
+answers; the module skips the other games' own (phase 0 answers 1) and puts the
+deciding game's in through the same functions. Nothing else changes: the wrap
+machinery, the checks (build id, first words) and the hello's bits are 0005's.
+---
+ host/hos_coop_boss_hands.h | 27 +++++++++++++++++++++++++++
+ nx2/coop_world_wraps.py    |  6 ++++++
+ 2 files changed, 33 insertions(+)
+ create mode 100644 host/hos_coop_boss_hands.h
+
+diff --git a/host/hos_coop_boss_hands.h b/host/hos_coop_boss_hands.h
+new file mode 100644
+index 000000000..0ff444fff
+--- /dev/null
++++ b/host/hos_coop_boss_hands.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Bongo Bongo's hands, on Hookshot (oot-remake-multiplayer, lichii/hook/coop_boss_orders.h, design-boss-part-targets P6b;
++   docs/dungeons-boss.md "Bongo Bongo's messages").
++
++   Two wrapped game functions more in the one wrap table (patch 0005's nx2/coop_world_wraps.py WRAPS; the ids are in
++   the one wrap space of hos_coop_world.h). Patch 0099 adds their rows and this file (Hookshot's host/hos_coop_boss_hands.h
++   is the same file). The module's hos_coop_wrap gets them; Hookshot announces them in HOS_COOP_WORLD_HELLO's bits. Rows:
++     (60, 0x264ecb0, (0xd503237f, 0xd10243ff, 0xa9067bfd, 0xa90757f6)),  # pacibsp; sub sp, sp, #0x90; stp x29, x30, [sp, #0x60]; stp x22, x21, [sp, #0x70]
++     (61, 0x2650550, (0xd503237f, 0xd102c3ff, 0xa9077bfd, 0xf90043f7)),  # pacibsp; sub sp, sp, #0xb0; stp x29, x30, [sp, #0x70]; str x23, [sp, #0x80]
++   Phase 0 may return 1 (skip); the module then sets x0 to 1 (the message taken). Plain C. */
++#ifndef HOS_COOP_BOSS_HANDS_H
++#define HOS_COOP_BOSS_HANDS_H
++
++/* main+0x264ecb0, the message handler of a hand's AI node ExecuteBongoBongoHnadUtility (vtable main+0x4983c30, slot 39):
++   Bongo Bongo's RightHand and LeftHand take the body's orders here. x0 the node, x1 the message: +0 the sender's actor
++   id, +4 the type, +0x10 the payload. 0x34260000 order {s32 StateId, the body's matrix (0x30)} is written into the
++   hand's ActionState and ParentMtx keys, 0x34260003 sets IsInterruptAttack, 0x34260004 IsForceInterruptEnd. Returns
++   whether its order receiver took the message. */
++#define HOS_COOP_WRAP_BOSS_HAND 60u
++
++/* main+0x2650550, the message handler of the body's AI node ExecuteBongoBongoUtility (vtable main+0x4984048, slot 39):
++   the body takes its hands' answers here, telling the hands apart by the sender's actor id (its ActorHolder's RightHand
++   and LeftHand). 0x34260001 action end (ActionEnd), 0x34260002 ready (PreparationRight / Left), 0x34260005 clap ready
++   (PreparationClapRight / Left). x0 the node, x1 the message, as above. */
++#define HOS_COOP_WRAP_BOSS_BODY 61u
++
++#endif
+diff --git a/nx2/coop_world_wraps.py b/nx2/coop_world_wraps.py
+index c36fbf7c0..463b98624 100644
+--- a/nx2/coop_world_wraps.py
++++ b/nx2/coop_world_wraps.py
+@@ -165,6 +165,12 @@ WRAPS = (
+     # the target's link. The function always runs; at phase 1 the module answers the carried state of the player whose
+     # copy is the target (the shield that charged and fired is theirs, in their game)
+     (13, 0x3062350, (0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3)),  # pacibsp; sub sp, sp, #0x40; stp x29, x30, [sp, #0x20]; str x19, [sp, #0x30]
++    # HOS_COOP_WRAP_BOSS_HAND / _BODY (patch 0099, design-boss-part-targets P6b): Bongo Bongo's hand handler (the body's
++    # orders: 0x34260000/3/4) and body handler (the hands' answers: 0x34260001/2/5). x0 the AI node, x1 the message. The
++    # body's owner decides the orders, each hand's owner its answers; the other games skip their own and the module puts
++    # the deciding game's in through these same functions (phase 0 answers 1: the message taken)
++    (60, 0x264ecb0, (0xd503237f, 0xd10243ff, 0xa9067bfd, 0xa90757f6)),  # pacibsp; sub sp, sp, #0x90; stp x29, x30, [sp, #0x60]; stp x22, x21, [sp, #0x70]
++    (61, 0x2650550, (0xd503237f, 0xd102c3ff, 0xa9077bfd, 0xf90043f7)),  # pacibsp; sub sp, sp, #0xb0; stp x29, x30, [sp, #0x70]; str x23, [sp, #0x80]
+ )
+ 
+ 
+-- 
+2.56.0.windows.4
+

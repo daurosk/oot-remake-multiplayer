@@ -10,6 +10,7 @@
 
 #include <doctest/doctest.h>
 
+#include "coop_dbno.h"   // (the revive's B, pad::revive)
 #include "coop_local_game.h"
 #include "coop_local_input.h"
 #include "coop_local_net.h"
@@ -735,4 +736,85 @@ TEST_CASE("local game: solo never writes the pad proof line") {
     CoopLocalGame::Game game(w.Deps());
     for (int i = 0; i < 3; i++) game.See(InPlay());
     for (const auto& line : w.log) CHECK(line.find("seen: local") == std::string::npos);
+}
+
+TEST_CASE("local game: a seat downed in a run gets input off with its controller there, and its pad back once up") {
+    // design-trial-seats-0145 S1: wrap 18 answers "off" while the seat's Seat is not up.
+    World w;
+    static constexpr std::uint64_t main = 0x80000000;
+    auto deps = w.Deps();
+    deps.main_base = [] { return main; };
+    CoopLocalGame::Game game(std::move(deps));
+    game.See(InPlay());
+    REQUIRE(game.Add(1, SeatOn(1)));
+    w.Live(17, 0x9000);
+    game.See(InPlay());
+    w.memory.Node(0x100000, 0x9000);   // the extra player's node
+    w.memory.Node(0x200000, 0x8000);   // the first Link's
+    const std::uint64_t manager = 0x300000;
+    w.memory.words[main + CoopLocalInput::addr::kControllerManager] = manager;
+    w.memory.words[manager + 0x110] = 0x310000;   // controller 1 is there
+    const auto off = [&](std::uint64_t node) {
+        std::uint64_t x[32] = {};
+        x[19] = node;
+        const int taken = game.Wrap(CoopPlayerInput::kWrapInputOff, 0, x);
+        x[0] = 0;
+        game.Wrap(CoopPlayerInput::kWrapInputOff, 1, x);
+        return std::make_pair(taken, x[0]);
+    };
+    CHECK(off(0x100000) == std::make_pair(0, std::uint64_t{0}));   // up: its pad
+    game.SetStill(1, true);
+    CHECK(off(0x100000) == std::make_pair(1, std::uint64_t{1}));   // downed: off
+    CHECK(off(0x200000) == std::make_pair(0, std::uint64_t{0}));   // the first Link: never
+    game.SetStill(1, false);
+    CHECK(off(0x100000) == std::make_pair(0, std::uint64_t{0}));
+}
+
+TEST_CASE("local game: a seat's held word gives the revive's B (and A), read from its own controller") {
+    // design-trial-seats-0145 S2: no pad hook; the game's controller k, its held word +0x114.
+    CHECK(CoopLocalGame::NpadOfHeld(0) == 0);
+    CHECK(CoopLocalGame::NpadOfHeld(CoopLocalGame::kHeldB) == CoopDbno::pad::revive);
+    CHECK(CoopLocalGame::NpadOfHeld(CoopLocalGame::kHeldA) == CoopDbno::pad::a);
+    CHECK(CoopLocalGame::NpadOfHeld(0xfffffffcu) == 0);   // (no other button is named)
+    World w;
+    static constexpr std::uint64_t main = 0x80000000;
+    auto deps = w.Deps();
+    deps.main_base = [] { return main; };
+    deps.read = [&w](std::uint64_t a, void* out, std::size_t n) {   // (the held word is 4 bytes)
+        std::uint64_t word = 0;
+        if (n != 4) return w.memory.Read(a, out, n);
+        if (!w.memory.Read(a, &word, 8)) return false;
+        std::memcpy(out, &word, 4);
+        return true;
+    };
+    CoopLocalGame::Game game(std::move(deps));
+    const std::uint64_t manager = 0x300000, controller = 0x310000;
+    w.memory.words[main + CoopLocalInput::addr::kControllerManager] = manager;
+    CHECK(game.HeldButtons(1) == 0);   // (no controller 1)
+    w.memory.words[manager + 0x110] = controller;
+    w.memory.words[controller + CoopPlayerInput::addr::kPadHeld] = CoopLocalGame::kHeldB;
+    CHECK(game.HeldButtons(1) == CoopDbno::pad::revive);
+    CHECK(game.HeldButtons(2) == 0);   // (another seat's controller: not there)
+    CHECK(game.HeldButtons(0) == 0);   // (player 1's pad is the pad hook's)
+}
+
+TEST_CASE("local net: a seat's reading shares the game's menu and whether the world runs under it (fix-puppet-menu-stuck-0144)") {
+    coop::host::PlayerReading own;
+    own.scene = "spot00";
+    own.in_menu = true;
+    own.menu_world_runs = true;   // the host's "World never pauses": the menu is up, the world runs
+    own.world_still = false;
+    coop::host::PlayerReading seat;
+    seat.in_menu = false;
+    CoopLocalNet::ShareGameState(seat, own);
+    CHECK(seat.scene == own.scene);
+    CHECK(seat.in_menu == std::optional<bool>(true));
+    CHECK(seat.menu_world_runs);
+    // So the seat's PLAYER_STATUS has no away bit, as the first Link's has none.
+    namespace st = coop::protocol::status;
+    const std::uint8_t bits = coop::host::status_bits(0, seat, false);
+    CHECK((bits & st::away) == 0);
+    own.world_still = true;
+    CoopLocalNet::ShareGameState(seat, own);
+    CHECK(seat.world_still);
 }

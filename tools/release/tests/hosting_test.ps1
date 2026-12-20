@@ -239,6 +239,17 @@ $a = Read-KitServerAccess $opt
 Check ($a.ApproveJoins) 'approve_joins = on is read (issue 261)'
 $h = Get-ServerHostingArgs @{ Upnp = $false; Relay = ''; RelayKey = ''; ApproveJoins = $true } 'secret' ''
 Check (($h.Args -join ' ') -eq '--approve-joins' -and ($h.Notes -join ' ') -match '/allow or /deny') 'approve_joins: the server asks the host, and the window says how to answer'
+# A public game holds each joiner for the host's answer unless public_approve_joins = off (fix-public-join-guard-0144).
+[System.IO.File]::WriteAllText($opt, "public_game = on`r`n")
+$a = Read-KitServerAccess $opt
+Check ($a.PublicGame -and $a.PublicApproveJoins) 'public game: approve joins on without a line'
+$h = Get-ServerHostingArgs $a 'secret' ''
+Check (($h.Args -notcontains '--open-joins') -and ($h.Notes -join ' ') -match '/allow or /deny') 'public game: the server holds joiners and the window says how to answer'
+[System.IO.File]::WriteAllText($opt, "public_game = on`r`npublic_approve_joins = off`r`n")
+$a = Read-KitServerAccess $opt
+Check (-not $a.PublicApproveJoins) 'public_approve_joins = off is read'
+$h = Get-ServerHostingArgs $a 'secret' ''
+Check ($h.Args -contains '--open-joins') 'public_approve_joins = off: --open-joins'
 Remove-Item -Recurse -Force $optDir
 
 # Invite codes: the server's vectors (tests/server/nat_test.cpp) read back here.

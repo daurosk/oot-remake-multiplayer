@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
 #include "coop_enemy_forms_game.h"
 #include "coop_hv_spirit.h"
 

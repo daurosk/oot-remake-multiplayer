@@ -19,8 +19,12 @@
 #include "coop_hud.h"
 #include "coop_i18n.h"
 #include "coop_lobby_game.h"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/modes.hpp"
 #include "coop_menu_tint.h"
+#include "coop_mod_share.h"
+#include "coop_mods_runtime.h"
 #include "coop_native_ui.h"
 #include "coop_pause_files.h"
 #include "coop_race_mode.h"
@@ -132,17 +136,39 @@ Lobby Read(int max_players) {
             l.waiting = CoopTitleMenu::RefusedLine(seen.refused);   // the full reason: the chat and the log
         } else if (starting) {
             st.answer[sizeof st.answer - 1] = '\0';
-            const Waiting w = WaitingText(st.state, st.answer, seen.held, now - (seen.held ? held_since : since));
+            // (fix-local-coop-join-wait-0144: this game's own seed work holds the join: HELLO waits for its hashes)
+            SeedWork work;
+            work.hashing = !CoopModShare::HelloSeeds().has_value();
+            if (work.hashing) {
+                if (const CoopRando::Rando* r = CoopModsRuntime::Rando(); r != nullptr && r->Generating()) work.making = r->Status();
+            }
+            const Waiting w =
+                WaitingText(st.state, st.answer, seen.held, now - (seen.held ? held_since : since), work);
             l.waiting = w.line;
             l.waiting_next = w.next;
         }
         return l;
     }
-    l.hosting = seen.host != 0 && seen.host == seen.self;
+    // (design-official-game-host-rows-0145: a server with no hosting game: nobody hosts, the guest's page; an admin
+    // keeps its rows by the Banned players page's rules + admin)
+    l.hosting = seen.host != 0 && seen.host == seen.self && !seen.no_host;
+    l.public_game = CoopHook::InPublicGame();   // (fix-public-automod-0144: the Vote to kick row)
     l.race = CoopRaceMode::InForce();   // row 415: the session's mode, as the welcome or our Host set it
     l.max_players = l.hosting ? max_players : 0;
     if (l.hosting) {
         l.asking = CoopLobby::Asking();   // (the Let in page: the oldest first, as the chat's /allow takes them)
+    }
+    // design-perma-ban-0144 Phase 3: the Banned players page, as the server sent it (only ever to the host's game on
+    // the hosting PC, or an admin id's: a guest's stays empty).
+    {
+        const CoopLobby::BansSeen b = CoopLobby::Bans();
+        l.bans.received = b.received;
+        l.bans.rules = (b.flags & proto::lobby_bans::rules) != 0;
+        l.bans.admin = (b.flags & proto::lobby_bans::admin) != 0;
+        l.bans.total = b.total;
+        l.bans.first = b.first;
+        l.bans.rows = b.rows;
+        l.bans.serial = b.serial;
     }
     l.chat = ChatMsgs(seen);
     // (P3: the Chat page's To row; the FLAG RULE: LICHII_COOP_CHAT_LOG off = 0.14.2's page, no To row)
@@ -231,6 +257,10 @@ void Carry(std::optional<Request> r) {
         break;
     }
     case Request::Kind::kSeen: CoopChatHistory::Saw(r->ms); break;
+    case Request::Kind::kBans:   // (Phase 3: a window of the list, Unban or Let in anyway; the server checks it is ours)
+        LOG_INFO(Core, "coop: lobby tab: banned players: {} {}", static_cast<int>(r->ban.op), r->ban.number);
+        CoopLobby::AskBans(r->ban);
+        break;
     case Request::Kind::kMultiplayer:   // (L8: the - menu's tab jumps; the window shows the tab's note instead)
         if (g_native_call) g_to_multiplayer = true;
         LOG_INFO(Core, "coop: lobby tab: Host or join a game{}", g_native_call ? ": the Multiplayer tab" : "");

@@ -222,6 +222,47 @@ def rename(data, old, new, at_least=1, at_most=None):
     return data.replace(a, b)
 
 
+def rename_names(data, old, new, at_least=1):
+    """`old` as a NAME in a model (bfres) renamed to `new` (same length). One NUL-ended copy: renamed as rename().
+    More (fix-tunic-names-count-0144, rows 1438/1466: a mod's Player_Adult held 'Angin_Tile_A_Alb' twice, and the
+    one-copy rule left that player's own tunic colour unchanged): the copies that are string-table entries (a u16
+    length equal to the name's, the name, NUL: the bfres and BNTX _STR layout) are every place the model names that
+    texture, so each gets the new name; a copy without its length is the tail of a longer name and stays. Several
+    copies and none an entry: TunicError (the model is not one this can read)."""
+    if len(old) != len(new):
+        raise TunicError("the new name must be as long as the old one")
+    a = old.encode() + b"\0"
+    n = data.count(a)
+    if n <= 1:
+        return rename(data, old, new, at_least=at_least)
+    length = struct.pack("<H", len(old))
+    at, entries = -1, []
+    while (at := data.find(a, at + 1)) >= 0:
+        if at >= 2 and data[at - 2:at] == length:
+            entries.append(at)
+    if not entries:
+        raise TunicError(f"'{old}' is named {n} times, {len(entries)} of them as string-table entries")
+    # (review-0144-al: an entry inside a BNTX the model carries is that texture's own name, a key of the BNTX's
+    # dictionary (_DIC, see _dict_bit): renamed, its lookup can miss. Such a model ships its own tunic texture: kept)
+    if any(_in_bntx(data, at) for at in entries):
+        raise TunicError(f"the model carries its own '{old}' texture")
+    out = bytearray(data)
+    b = new.encode()
+    for at in entries:
+        out[at:at + len(b)] = b
+    return bytes(out)
+
+
+def _in_bntx(data, at):
+    """True when offset `at` lies inside a BNTX file embedded in `data` (its NX header: "BNTX", the file size at +0x1c)."""
+    start = data.rfind(b"BNTX\0\0\0\0", 0, at)
+    while start >= 0:
+        if start + 0x20 <= len(data) and at < start + struct.unpack_from("<I", data, start + 0x1c)[0]:
+            return True
+        start = data.rfind(b"BNTX\0\0\0\0", 0, start)
+    return False
+
+
 def _dict_bit(name):
     """The bit a one-entry BNTX dictionary (_DIC) keeps for its name: the first set bit counting from
     the name's last byte (bit 0 of the last byte first), where it differs from the empty root."""
@@ -266,9 +307,9 @@ def model_for(model, color, dark=True, letter=None):
     """A copy of a player model (bfres) that names the colour's tile instead of the green one,
     and the colour's dark tile instead of the green dark one if it names it (the child model;
     `dark`: the dark tiles are made, else the dark name stays the game's)."""
-    out = rename(model, TILE, tile_name(color, letter), at_least=1, at_most=1)
+    out = rename_names(model, TILE, tile_name(color, letter), at_least=1)
     if dark:
-        out = rename(out, DARK, dark_name(color, letter), at_least=0, at_most=1)
+        out = rename_names(out, DARK, dark_name(color, letter), at_least=0)
     return out
 
 

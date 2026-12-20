@@ -33,6 +33,14 @@ BLOCKED_EXTENSIONS = {
 }
 BLOCKED_NAMES = {"prod.keys", "title.keys", "main.npdm"}
 BLOCKED_DIRS = {"romfs", "exefs", "nand", "keys"}
+# Valve's Steamworks SDK files (owner 2026-12-17): the release kits carry Steam's library, taken from the maintainer's SDK
+# copy OUTSIDE the repo (tools/release/steam_sdk.ps1); the repo never holds one.
+STEAM_SDK_NAMES = {
+    "steam_api.dll", "steam_api64.dll", "libsteam_api.so", "libsteam_api.dylib",
+    "steam_api.lib", "steam_api64.lib", "sdkencryptedappticket.dll", "sdkencryptedappticket64.dll",
+    "libsdkencryptedappticket.so",
+}
+STEAM_SDK_DIRS = {"redistributable_bin"}
 MAX_BYTES = 2 * 1024 * 1024
 
 RELEASE_NAME = re.compile(r"\btest[0-9]+(?:\.[0-9]+)?\b|\bv?0\.1\.0-test", re.IGNORECASE)
@@ -95,6 +103,8 @@ def problem(root, path):
         return "is inside a game content folder"
     if name in BLOCKED_NAMES:
         return "is a key or game file"
+    if name in STEAM_SDK_NAMES or any(part.lower() in STEAM_SDK_DIRS for part in parts[:-1]):
+        return "is a Steamworks SDK file (Valve's: kits take it from the maintainer's SDK folder, never the repo)"
     if os.path.splitext(name)[1] in BLOCKED_EXTENSIONS:
         return "has a game file extension"
     full = os.path.join(root, path)

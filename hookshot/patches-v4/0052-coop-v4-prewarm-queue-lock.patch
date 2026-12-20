@@ -1,6 +1,6 @@
 coop: v4 movie upscale prewarm (and FSR 4's preparation) submit under the queue's lock, on a fence of their own
 
-Base: Longshot v4.1.0 + patches-v4 0001-0049. Apply with: git apply hookshot/patches-v4/0052-coop-v4-prewarm-queue-lock.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0049. Apply with: git apply hookshot/patches-v4/0052-coop-v4-prewarm-queue-lock.patch
 
 Longshot 4.1.0's movie upscale dispatch prewarm (vk_draw.cpp movie_upscale_prewarm_dispatch, upstream #2913) submitted its one
 8x8 dispatch on dev.queue and vkQueueWaitIdle'd it without dev.present_mu, the lock every other submit and present on that
@@ -8,6 +8,8 @@ queue takes ("one queue: submits and presents take turns"). It runs in pcache_in
 start-up screen is presented on the same queue by other threads: an unlocked submit + wait-idle beside another thread's
 submit or present breaks Vulkan's external synchronization of the queue, and NVIDIA players' games closed in the first
 minute ("device lost", "0 checkpoints (0 markers set)") right after "vk: movie upscale ... prewarmed" (0.14.0-0.14.2).
+Longshot 4.2.0 (#3355) takes dev.present_mu + queue_flush_locked around the prewarm's submit itself, but still waits with
+vkQueueWaitIdle inside the lock and logs no step. This patch (reduced on 4.2.0, same number) keeps what upstream lacks:
 Now: a fence of its own; the submit inside { lock_guard(dev.present_mu); queue_flush_locked(); vkQueueSubmit2(.., fence) }
 as vk_texture.cpp's read-back does; the wait on the fence outside the lock, 5 s. A failed step is logged with its VkResult
 ("vk: movie upscale dispatch prewarmed: no (<step>: VkResult <n>)"); a lost device goes to device_lost() with a text that
@@ -16,10 +18,10 @@ vk_fsr4.cpp prepare_frame (AMD FSR 4's preparation, opt-in) had the same unlocke
 wait unbounded as before. The other dev.queue users already hold present_mu or run at device creation before any thread.
 
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index 46c48cd45..a9fef93a7 100644
+index 4ee0f335c..e5565df1d 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -1606,6 +1606,10 @@ static bool movie_upscale_prewarm() {
+@@ -2472,6 +2472,10 @@ static bool movie_upscale_prewarm() {
  
  // One tiny dispatch of the movie upscale shader at startup: the first real dispatch otherwise
  // pays the driver's shader compile (213.9 ms in the v3.2.0 log) while the movie clock runs.
@@ -30,7 +32,7 @@ index 46c48cd45..a9fef93a7 100644
  static void movie_upscale_prewarm_dispatch() {
      if (!movie_upscale_made) return;
      const VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
-@@ -1625,42 +1629,50 @@ static void movie_upscale_prewarm_dispatch() {
+@@ -2491,42 +2495,50 @@ static void movie_upscale_prewarm_dispatch() {
      VkImageView view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
      VkCommandPool pool = VK_NULL_HANDLE;
      VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -89,7 +91,7 @@ index 46c48cd45..a9fef93a7 100644
              if (ok) {
                  VkImageMemoryBarrier2 ib[2]{};
                  for (int i = 0; i < 2; i++) {
-@@ -1688,26 +1700,47 @@ static void movie_upscale_prewarm_dispatch() {
+@@ -2554,30 +2566,47 @@ static void movie_upscale_prewarm_dispatch() {
                  vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, movie_upscale_layout, 0, 2, w);
                  vkCmdPushConstants(cmd, movie_upscale_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, size);
                  vkCmdDispatch(cmd, 1, 1, 1);
@@ -107,6 +109,10 @@ index 46c48cd45..a9fef93a7 100644
              VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
              si.commandBufferInfoCount = 1;
              si.pCommandBufferInfos = &csi;
+-            // (one queue: the start-up screen's thread presents on it meanwhile (present_image), so the submit and the wait
+-            // take its lock, as the other submits do)
+-            std::lock_guard qk(dev.present_mu);
+-            queue_flush_locked();
 -            if (vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) ok = false;
 -            else if (vkQueueWaitIdle(dev.queue) != VK_SUCCESS) ok = false;
 +            VkResult sent;
@@ -142,10 +148,10 @@ index 46c48cd45..a9fef93a7 100644
  
  
 diff --git a/gpu/vk/vk_fsr4.cpp b/gpu/vk/vk_fsr4.cpp
-index 5b57831a6..f5e35ed79 100644
+index 91b6589ef..456b1ae0b 100644
 --- a/gpu/vk/vk_fsr4.cpp
 +++ b/gpu/vk/vk_fsr4.cpp
-@@ -1645,9 +1645,25 @@ bool prepare_frame(uint32_t ow, uint32_t oh) {
+@@ -1646,9 +1646,25 @@ bool prepare_frame(uint32_t ow, uint32_t oh) {
      cb.commandBuffer = cmd;
      VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
      si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cb;

@@ -38,6 +38,13 @@ inline constexpr int kSdlWaitMs = 60000;
 // SDL's thread's turn (hos_coop_key / hos_coop_char / hos_coop_mouse, with an OnSdlThread alive): the copies kept for
 // it (CopyLater) are put on SDL's clipboard now. Nothing elsewhere. Takes no co-op lock.
 void SdlTurn();
+// The same turn from hos_coop_keys_taken, when the caller is the process's main thread: Longshot's window loop
+// (Linux: main() -> hos_display_loop, the game on a thread of its own) asks hos_coop_keys_taken once each loop turn,
+// after its events, at most 4 ms apart (patches-v4 0041, host/posix/display_sdl.c), so a kept copy gets SDL's clipboard
+// within a frame without a key: the Multiplayer tab is in Longshot's menu, which gets every key and the mouse, and a pad
+// player gives the window no event the module sees (auto-642ed57c: the code never copied, through no way). Cheap when no
+// copy is kept (one atomic read); other threads never turn.
+void MainThreadTurn();
 // The tools' paste (as Paste, without SDL's clipboard: that one is read now with PasteNow), off the calling thread.
 std::uint64_t PasteLater();
 // SDL's clipboard when this is SDL's thread (OnSdlThread) and it has text (trimmed as Paste); else nothing, at once.

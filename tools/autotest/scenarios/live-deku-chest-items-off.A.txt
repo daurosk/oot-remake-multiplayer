@@ -1,0 +1,29 @@
+# live-deku-chest-items-off A (boot for live.py start; tooling-live-kit-reach-0145, rc proof item 7 "items off"): the save
+# into the Deku Tree's entrance room, past the title, A at the map chest's front facing it (Obj_TBox_A_02 key64
+# 0x771092ae2f3b7100 at 6.51 108.40 7.25; front 5.45 108.9 6.15: read from the game for #195, scenarios/chest-other.*;
+# tools/autotest/kit_chest.py CHEST is the one copy the test reads). Items off in both games (LICHII_COOP_ITEMS=0).
+# Then: live.py do A "<kit_chest.py open-script>", and kit_chest.py check --session S (PASS: A opened it, B's stays closed).
+#! noload
+#! start coop: test warp done
+#! switches LICHII_COOP_ITEMS=0,LICHII_COOP_DEBUG_FLAGS=1,LICHII_COOP_DEBUG_OBJECTS=1,LICHII_COOP_CHEATS=1
+#! timeout 600
+mark start
+warp InsideTheDekuTree Entrance
+wait 1200
+mark title
+press A
+wait 180
+press A
+wait 180
+press A
+wait 300
+press A
+loadsave 5400   # smoke-b-in-load: the save load checked (A every 2 s until this game's own load line, else SETUP-FAIL)
+wait 2400
+mark a-landed
+place 5.45 108.9 6.15
+wait 240
+toward 6.51 7.25 10       # face the chest
+mark a-at-chest
+# smoke-pause-b-0130: the host's title presses wait for B's own save load (live-kakariko-child.A.txt, the same line).
+#! after title B 7200 coop: save: the game (starts loading a save|loaded a save)

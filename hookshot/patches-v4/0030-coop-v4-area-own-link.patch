@@ -1,6 +1,6 @@
 coop: v4 the map, room and save areas see only our Link (row 521 seat case; design-fix-seat-area phase 1)
 
-Base: Longshot v4.1.0 + patches-v4 0001-0029. Apply with: git apply hookshot/patches-v4/0030-coop-v4-area-own-link.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0029. Apply with: git apply hookshot/patches-v4/0030-coop-v4-area-own-link.patch
 
 A local co-op seat's Link is a real Player_<Age>; the game's player-only areas ask the AINB query
 QueryPhysicsIsAnyHitSensorCheckLayer (f_808507c0, main+0x8307c0) "does ANY body on layer Player touch me", so a seat
@@ -13,19 +13,19 @@ AreaCanCallPierre and every other body run as shipped. host/coop_native_guard.c:
 like hos_coop_seat_link). Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index c09724880..e1d6f980e 100644
+index 4afc0c0db..d031ed2b7 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -415,3 +415,4 @@ coop.screens.fadeKeep	core
+@@ -483,3 +483,4 @@ coop.screens.fadeKeep	core
  coop.title.setup	core
  coop.title.step	core
  coop.title.gone	core
 +coop.areaOwnLink	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index ef3c70509..f691ea3c5 100644
+index b340b7dfc..2c7052250 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -183,6 +183,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -192,6 +192,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.title.setup", handler: Handler::C(host_sys::sites::coop_title_setup()) },
          EngineCallback { site: "coop.title.step", handler: Handler::C(host_sys::sites::coop_title_step()) },
          EngineCallback { site: "coop.title.gone", handler: Handler::C(host_sys::sites::coop_title_gone()) },
@@ -35,10 +35,10 @@ index ef3c70509..f691ea3c5 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index e676f86b1..a4198b31d 100644
+index 59c9df1a1..0254eac67 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -260,6 +260,8 @@ unsafe extern "C" {
+@@ -278,6 +278,8 @@ unsafe extern "C" {
      pub fn hos_coop_site_null_x8_x8_50(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.padSticks`, the Player's pad read handed to the co-op module (pad site 21); 0.
      pub fn hos_coop_site_pad_sticks(c: *mut Ctx) -> c_int;
@@ -47,11 +47,18 @@ index e676f86b1..a4198b31d 100644
  
      // ---- waits, virtual cores and the scheduling trace (host/hos_thread.c, host/hos_chain.c: hos.h) ----
      /// 1 when this system has a wait on a word (WaitOnAddress); 0: [`hos_wait_on`] returns at once.
+@@ -1167,4 +1169,6 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_camera_wake() {}
+     // co-op (patches-v4 0026): its host functions
+     pub unsafe extern "C" fn hos_zs_write_shared(_: *mut c_char, _: usize, _: *const u8, _: usize) -> c_int { 0 }
++    // co-op (patches-v4 0030): its host functions
++    pub unsafe extern "C" fn hos_coop_site_area_own_link(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index c8a6d2cfd..16a5774d6 100644
+index 7392965c2..0414fa685 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -151,6 +151,8 @@ site_fns! {
+@@ -142,6 +142,8 @@ site_fns! {
      null_x8_x8_50 => hos_coop_site_null_x8_x8_50;
      /// `coop.padSticks`: the Player's pad read, to the co-op module (host/coop_bridge.c).
      coop_pad_sticks => hos_coop_site_pad_sticks;
@@ -61,10 +68,10 @@ index c8a6d2cfd..16a5774d6 100644
      /// else the call made (host/nvn_native.c).
      present_event_poll => hos_site_present_event_poll;
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index c9054dabb..de4e6b0f0 100644
+index 01115a96b..e78f36794 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5297,3 +5297,22 @@ signature = "aa0003f3 9759f0c7"   # (mov x19, x0; bl #0x80aa2ad0)
+@@ -6143,3 +6143,22 @@ signature = "aa0003f3 9759f0c7"   # (mov x19, x0; bl #0x80aa2ad0)
  offset = 0x10
  at = "after"
  builds.e0f3ccfa = { fn = "f_834267a0" }
@@ -193,10 +200,10 @@ index 6a11f0f1b..c1309c7d5 100644
 +    return 0;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index 9d323f378..079760147 100644
+index 0dbe4d0a2..96f5afbee 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -266,6 +266,7 @@ int hos_coop_site_null_x8_x0_18(Ctx *c);
+@@ -287,6 +287,7 @@ int hos_coop_site_null_x8_x0_18(Ctx *c);
  int hos_coop_site_null_x8_x8_1c8(Ctx *c);
  int hos_coop_site_null_x8_x8_20(Ctx *c);
  int hos_coop_site_null_x8_x8_50(Ctx *c);

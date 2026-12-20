@@ -5,6 +5,10 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <set>
 #include <filesystem>
 #include <optional>
 #include <fstream>
@@ -18,6 +22,10 @@
 #include "coop_text_fit.h"
 #include "coop_rando.h"
 #include "coop_forms_switch.h"
+#include "coop_mods_rando_editor.h"
+#include "coop_rando_schema.h"
+#include "coop_rando_tool.h"
+#include "coop_test_paths.hpp"
 
 namespace fs = std::filesystem;
 using CoopModsTab::Input;
@@ -1265,4 +1273,566 @@ TEST_CASE("mods tab (fix-rc-mods-tab-0141): restart and co-op notices never beco
         tab.Press(Input::kUp);
         CHECK(tab.view().selected == static_cast<int>(i));
     }
+}
+
+// design-rando-settings-menu-0143 phases 2-4: the Customize settings pages, on the real dump of the pinned OOTRR v0.9.1
+// (tests/data/ootrr-schema-0.9.1.json) with a fake tool that answers at once (OOTRR's own answer takes 0.03-0.05 s).
+namespace {
+using CoopRandoSchema::Json;
+using CoopRandoSchema::Values;
+
+std::shared_ptr<const CoopRandoSchema::Schema> RealSchema() {
+    static const std::shared_ptr<const CoopRandoSchema::Schema> schema = [] {
+        std::ifstream in(std::string(COOP_TEST_SOURCE_DIR) + "/data/ootrr-schema-0.9.1.json", std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string why;
+        std::optional<CoopRandoSchema::Schema> s = CoopRandoSchema::Parse(text, &why);
+        REQUIRE_MESSAGE(s.has_value(), why);
+        return std::make_shared<const CoopRandoSchema::Schema>(std::move(*s));
+    }();
+    return schema;
+}
+
+Json Text(const char* t) { return Json::Of(std::string(t)); }
+
+// The label a setting's row has (its view's, else its own) and the label of the page it is on.
+std::string LabelOf(const std::string& id) {
+    for (const auto& p : RealSchema()->menu) {
+        for (const auto& sec : p.sections) {
+            for (const auto& it : sec.items) {
+                if (it.id == id && it.view && !it.view->label.empty()) return it.view->label;
+            }
+        }
+    }
+    return RealSchema()->Find(id)->label;
+}
+std::string PageOf(const std::string& id) {
+    for (const auto& p : RealSchema()->menu) {
+        for (const auto& sec : p.sections) {
+            for (const auto& it : sec.items) {
+                if (it.id == id) return p.label;
+            }
+            for (const auto& x : sec.ids) {
+                if (x == id) return p.label;
+            }
+        }
+    }
+    return {};
+}
+
+struct FakeTool {
+    std::map<std::string, Values> strings;  // decode: a string's values
+    std::vector<Values> encoded;
+    std::string answer = "OOTRR1-NEWSTRING";  // what encode makes
+    std::string refuse;                       // encode's 422 words ("" none)
+    std::vector<std::string> locations;
+    std::optional<CoopRandoTool::Tool::Result> waiting;
+    int decodes = 0;
+    CoopModsTab::RandoTool Tool() {
+        CoopModsTab::RandoTool t;
+        t.schema = [] { return RealSchema(); };
+        t.problem = [] { return std::string(); };
+        t.decode = [this](std::string s, std::uint64_t g) {
+            ++decodes;
+            CoopRandoTool::Settings out;
+            if (const auto at = strings.find(s); at != strings.end()) {
+                out.ok = true;
+                out.settings = at->second;
+            } else {
+                out.error = "settings string has a bad length or stray bits";
+            }
+            waiting = CoopRandoTool::Tool::Result{CoopRandoTool::Tool::Kind::kDecode, g, out};
+        };
+        t.encode = [this](Values v, std::uint64_t g) {
+            encoded.push_back(v);
+            CoopRandoTool::Settings out;
+            out.ok = refuse.empty();
+            out.string = refuse.empty() ? answer : std::string();
+            out.error = refuse;
+            waiting = CoopRandoTool::Tool::Result{CoopRandoTool::Tool::Kind::kEncode, g, out};
+        };
+        t.take = [this](std::uint64_t g) -> std::optional<CoopRandoTool::Tool::Result> {
+            if (!waiting) return std::nullopt;
+            std::optional<CoopRandoTool::Tool::Result> out;
+            if (waiting->generation == g) out = std::move(waiting);
+            waiting.reset();
+            return out;
+        };
+        t.locations = [this](const Values&) { return locations; };
+        return t;
+    }
+};
+
+struct Editor {
+    Mods m;
+    FakeTool f;
+    std::unique_ptr<Tab> tab;
+    std::vector<std::pair<std::string, std::string>> sets;  // the randomizer's Sets: key, value
+    explicit Editor(const std::string& manifest = CoopRando::ManifestText()) {
+        Put(m.root / CoopRando::kFolder / "mod.json", manifest);
+        m.loader->Refresh();
+        m.loader->OnSetting([this](const std::string& id, const std::string& key, const std::string& value) {
+            if (id == CoopRando::kId) sets.emplace_back(key, value);
+        });
+        f.strings[CoopRando::OwnPresetString("open")] = {{"open_forest", Text("open")}, {"open_kakariko", Text("open")}};
+        f.strings[CoopRando::OwnPresetString("open_fast")] = {{"open_forest", Text("open")}, {"gerudo_fortress", Text("fast")}};
+        f.strings[CoopRando::OwnPresetString("full_open")] = {{"open_forest", Text("open")}, {"shuffle_cows", Json::Of(true)}};
+        Tab::Sources s;
+        s.loader = m.loader.get();
+        s.rando_tool = f.Tool();
+        tab = std::make_unique<Tab>(std::move(s));
+        tab->Show();
+        OpenPage(*tab, "OoT Remake Randomizer");
+    }
+    void Settle() {
+        for (int i = 0; i < 30; ++i) tab->Poll();
+    }
+    CoopPauseMenu::View View() { return tab->view(); }
+    std::string Picked() {
+        const auto v = View();
+        return v.selected < 0 ? std::string() : v.rows[static_cast<std::size_t>(v.selected)].name;
+    }
+    // The row named so the cursor can stop on (a section's heading may have a setting's or page's name: "Debug").
+    static int Named(const CoopPauseMenu::View& v, const std::string& name) {
+        for (std::size_t i = 0; i < v.rows.size(); ++i) {
+            if (v.rows[i].name == name && v.rows[i].kind != RowKind::kHeading && v.rows[i].kind != RowKind::kNote) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+    std::string Value(const std::string& row) {
+        const auto v = View();
+        const int at = Named(v, row);
+        REQUIRE_MESSAGE(at >= 0, row);
+        return v.rows[static_cast<std::size_t>(at)].value;
+    }
+    void Pick(const std::string& row) {
+        const int at = Named(View(), row);
+        REQUIRE_MESSAGE(at >= 0, row);
+        tab->Select(static_cast<std::size_t>(at));
+        REQUIRE(Picked() == row);
+    }
+    void Press(Input in) {
+        tab->Press(in);
+        Settle();
+    }
+    void Open() {
+        Pick("Customize settings");
+        Press(Input::kDecide);
+        REQUIRE(View().title == "Customize settings");
+    }
+    void ToSetting(const std::string& id) {
+        Pick(PageOf(id));
+        Press(Input::kDecide);
+        REQUIRE(View().title == PageOf(id));
+        Pick(LabelOf(id));
+    }
+    void ToTop() {
+        for (int i = 0; i < 4 && View().title != "Customize settings"; ++i) Press(Input::kBack);
+        REQUIRE(View().title == "Customize settings");
+    }
+};
+}  // namespace
+
+TEST_CASE("rando settings editor: the Customize settings row, every page opens, every row and help fits") {
+    Editor e;
+    CHECK(e.Value("Customize settings") == "Default");
+    e.Open();
+    const auto schema = RealSchema();
+    for (const auto& p : schema->menu) {
+        CAPTURE(p.label);
+        e.Pick(p.label);
+        CHECK(e.View().help.find("settings") != std::string::npos);  // (the website's page line)
+        e.Press(Input::kDecide);
+        const auto v = e.View();
+        CHECK(v.title == p.label);
+        for (std::size_t i = 0; i < v.rows.size(); ++i) {
+            const auto& r = v.rows[i];
+            CAPTURE(r.name);
+            CHECK(CoopTextFit::Fit(r.name, CoopModsTab::kNoteLetters) == r.name);
+            if (r.kind == RowKind::kNote || r.kind == RowKind::kHeading) continue;
+            CHECK(r.own_name);   // (OOTRR's words, English in every language: Q2)
+            e.tab->Select(i);
+            CHECK(CoopModsTab::HelpPages(e.View().help).size() <= 1);   // (one page of the help box: nothing cut)
+        }
+        e.Press(Input::kBack);
+        CHECK(e.View().title == "Customize settings");
+        CHECK(e.Picked() == p.label);   // (back on the page's row)
+    }
+    // Open and leave without a change: nothing written, no question.
+    e.Press(Input::kBack);
+    CHECK(e.View().title == "OoT Remake Randomizer");
+    CHECK(e.Picked() == "Customize settings");
+    CHECK(e.sets.empty());
+    CHECK(e.f.encoded.empty());
+}
+
+TEST_CASE("rando settings editor: a page's warning, stubs and greyed settings are notes the cursor skips") {
+    Editor e;
+    e.Open();
+    e.Pick("Experimental");
+    e.Press(Input::kDecide);
+    auto v = e.View();
+    REQUIRE_FALSE(v.rows.empty());
+    CHECK(v.rows[0].kind == RowKind::kNote);
+    CHECK(v.rows[0].name.find("These settings have known") == 0);
+    e.Press(Input::kBack);
+    e.Pick(PageOf("logic_rules"));
+    e.Press(Input::kDecide);
+    v = e.View();
+    const int stub = RowNamed(v, "Blue Fire Arrows: not supported yet");
+    REQUIRE(stub >= 0);
+    CHECK(v.rows[static_cast<std::size_t>(stub)].kind == RowKind::kNote);
+    e.tab->Select(static_cast<std::size_t>(stub));
+    CHECK(e.View().selected != stub);
+    // An unsupported setting at its default is a note too (No Logic: Off)
+    bool logic = false;
+    for (const auto& r : v.rows) logic = logic || (r.kind == RowKind::kNote && r.name.rfind(LabelOf("logic_rules") + ":", 0) == 0);
+    CHECK(logic);
+}
+
+TEST_CASE("rando settings editor: Left / Right change a value, A never does, live options and needs only") {
+    Editor e;
+    e.Open();
+    // A number: one step, shown as the website shows it; A changes nothing
+    e.ToSetting("enemy_health");
+    CHECK(e.Value(LabelOf("enemy_health")) == "1x");
+    e.Press(Input::kRight);
+    CHECK(e.Value(LabelOf("enemy_health")) == "1.25x");
+    e.Press(Input::kDecide);
+    CHECK(e.Value(LabelOf("enemy_health")) == "1.25x");
+    e.Press(Input::kLeft);
+    e.Press(Input::kLeft);
+    CHECK(e.Value(LabelOf("enemy_health")) == "0.75x");
+    e.ToTop();
+    // A view: the options the website can build, skipping the ones not live ("Closed as child")
+    e.ToSetting("zora_fountain");
+    CHECK(e.Value(LabelOf("zora_fountain")) == "Closed");
+    e.Press(Input::kRight);
+    CHECK(e.Value(LabelOf("zora_fountain")) == "Open");
+    e.Press(Input::kRight);
+    CHECK(e.Value(LabelOf("zora_fountain")) == "Open");
+    e.Press(Input::kDecide);   // (A: no change; its help is cut here, so A opens its About pages: B back)
+    if (e.View().title == LabelOf("zora_fountain")) e.Press(Input::kBack);
+    CHECK(e.View().title == PageOf("zora_fountain"));
+    CHECK(e.Value(LabelOf("zora_fountain")) == "Open");
+    e.ToTop();
+    // "needs": Kokiri Forest Closed needs Skip Zelda Meeting off; Skip Zelda Meeting is greyed until the forest is Open
+    const std::string forest = LabelOf("open_forest");
+    e.ToSetting("open_forest");
+    CHECK(e.Value(forest) == "Closed");
+    e.Press(Input::kLeft);
+    CHECK(e.Value(forest) == "Open");
+    e.ToTop();
+    e.ToSetting("skip_child_zelda");
+    e.Press(Input::kRight);   // (on)
+    CHECK(e.View().rows[static_cast<std::size_t>(e.View().selected)].on);
+    e.ToTop();
+    e.ToSetting("open_forest");
+    e.Press(Input::kRight);
+    CHECK(e.Value(forest) == "Open");   // (Closed needs Skip Zelda Meeting off: skipped)
+    CHECK(e.sets.empty());   // (nothing written while editing)
+}
+
+TEST_CASE("rando settings editor: a long help shows 'A: more' and A opens its About pages") {
+    Editor e;
+    e.Open();
+    e.ToSetting("shuffle_ganon_bosskey");
+    const std::string label = LabelOf("shuffle_ganon_bosskey");
+    const std::string value = e.Value(label);
+    CHECK(e.View().help.rfind("A: more.", 0) == 0);
+    e.Press(Input::kDecide);
+    auto v = e.View();
+    CHECK(v.title == label);
+    REQUIRE(v.rows.size() == 1);
+    CHECK(v.rows[0].name == "About");
+    CHECK(v.rows[0].value.rfind("1/", 0) == 0);
+    CHECK(v.rows[0].value != "1/1");
+    const std::string first = v.help;
+    e.Press(Input::kRight);
+    CHECK(e.View().rows[0].value.rfind("2/", 0) == 0);
+    CHECK(e.View().help != first);
+    e.Press(Input::kBack);
+    CHECK(e.View().title == PageOf("shuffle_ganon_bosskey"));
+    CHECK(e.Picked() == label);
+    CHECK(e.Value(label) == value);   // (A opened the help; the value is as it was)
+}
+
+TEST_CASE("rando settings editor: Apply writes OOTRR's string in one Set and closes") {
+    Editor e;
+    e.Open();
+    e.ToSetting("enemy_health");
+    e.Press(Input::kRight);
+    e.ToTop();
+    CHECK(e.Value(PageOf("enemy_health")) == "1 changed");
+    CHECK(e.Value("Apply") == "1 changed");
+    e.Pick("Apply");
+    e.Press(Input::kDecide);
+    REQUIRE(e.f.encoded.size() == 1);
+    CHECK(e.f.encoded[0].size() == 1);   // (only what differs from the defaults)
+    CHECK(e.f.encoded[0].at("enemy_health").number == 125);
+    REQUIRE(e.sets.size() == 1);
+    CHECK(e.sets[0] == std::make_pair(std::string("settings"), std::string("OOTRR1-NEWSTRING")));
+    CHECK(e.View().title == "OoT Remake Randomizer");
+    CHECK(e.Picked() == "Customize settings");
+    CHECK(e.View().gold.rfind("Applied", 0) == 0);
+}
+
+TEST_CASE("rando settings editor: Apply of a draft equal to a buildable preset writes the preset, not a string") {
+    Editor e;
+    e.Open();
+    e.Pick("Start from preset");
+    for (int i = 0; i < 12 && e.Value("Start from preset") != "Keysanity"; ++i) e.Press(Input::kRight);
+    REQUIRE(e.Value("Start from preset") == "Keysanity");
+    e.Press(Input::kDecide);
+    CHECK(e.Value("Apply") == "Keysanity");
+    e.Pick("Apply");
+    e.Press(Input::kDecide);
+    CHECK(e.f.encoded.empty());
+    REQUIRE(e.sets.size() == 1);
+    CHECK(e.sets[0] == std::make_pair(std::string("preset"), std::string("keysanity")));
+}
+
+TEST_CASE("rando settings editor: Start from preset skips the presets this OOTRR cannot build and names them") {
+    Editor e(CoopRando::ManifestText({"default", "keysanity", "open"}));
+    e.Open();
+    e.Pick("Start from preset");
+    CHECK(e.View().help.find("Easy") != std::string::npos);
+    std::set<std::string> seen;
+    for (int i = 0; i < 12; ++i) {
+        seen.insert(e.Value("Start from preset"));
+        e.Press(Input::kRight);
+    }
+    for (int i = 0; i < 12; ++i) {
+        seen.insert(e.Value("Start from preset"));
+        e.Press(Input::kLeft);
+    }
+    CHECK(seen.count("Easy") == 0);
+    CHECK(seen.count("Keysanity") == 1);
+    CHECK(seen.size() == 3);   // Default, Keysanity and the kit's Open areas
+}
+
+TEST_CASE("rando settings editor: a pasted string opens as its values, Apply unchanged writes nothing") {
+    Editor e;
+    const std::string pasted = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ";
+    e.f.strings[pasted] = {{"open_forest", Text("open")}, {"enemy_health", Json::Of(125.0)}};
+    REQUIRE(e.m.loader->Set(CoopRando::kFolder, "settings", pasted));
+    e.sets.clear();
+    CHECK(e.Value("Settings") == "Custom");
+    e.Open();
+    CHECK(e.Value(PageOf("enemy_health")) == "1 changed");
+    CHECK(e.Value("Apply") == "2 changed");
+    e.Pick("Apply");
+    e.Press(Input::kDecide);
+    CHECK(e.f.encoded.empty());   // (equal values: never re-encoded, design 4.4 rule 2 + 3)
+    CHECK(e.sets.empty());
+    CHECK(e.View().title == "OoT Remake Randomizer");
+    // Reset all to Default, Apply: the Default preset (stored already), the string cleared: one change
+    e.Open();
+    e.Pick("Reset all to Default");
+    e.Press(Input::kDecide);
+    e.Pick("Apply");
+    e.Press(Input::kDecide);
+    CHECK(e.f.encoded.empty());
+    REQUIRE(e.sets.size() == 1);
+    CHECK(e.sets[0] == std::make_pair(std::string("settings"), std::string()));
+}
+
+TEST_CASE("rando settings editor: on Custom the Settings row can go back to the saved preset (r3 R2-1, F5)") {
+    Editor e;
+    const std::string pasted = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ";
+    e.f.strings[pasted] = {{"open_forest", Text("open")}};
+    REQUIRE(e.m.loader->Set(CoopRando::kFolder, "settings", pasted));
+    e.sets.clear();
+    e.Pick("Settings");
+    CHECK(e.Value("Settings") == "Custom");
+    e.Press(Input::kRight);   // (the first press shows the saved preset)
+    CHECK(e.Value("Settings") != "Custom");
+    CHECK(e.View().help == "Press again to confirm");
+    e.Press(Input::kDecide);
+    REQUIRE(e.sets.size() == 1);   // (the preset Set is the one it has: only the string is cleared)
+    CHECK(e.sets[0] == std::make_pair(std::string("settings"), std::string()));
+    // Another preset over a string: the preset FIRST, then the string cleared
+    REQUIRE(e.m.loader->Set(CoopRando::kFolder, "settings", pasted));
+    e.sets.clear();
+    e.Pick("Settings");
+    e.Press(Input::kRight);
+    e.Press(Input::kRight);
+    e.Press(Input::kDecide);
+    REQUIRE(e.sets.size() == 2);
+    CHECK(e.sets[0].first == "preset");
+    CHECK(e.sets[1] == std::make_pair(std::string("settings"), std::string()));
+}
+
+TEST_CASE("rando settings editor: B with a change asks first, OOTRR's refusal and a too long string are said") {
+    Editor e;
+    e.Open();
+    e.ToSetting("enemy_health");
+    e.Press(Input::kRight);
+    e.ToTop();
+    e.Press(Input::kBack);
+    auto v = e.View();
+    REQUIRE(v.rows.size() == 4);
+    CHECK(v.rows[0].name == "Apply your changes?");
+    CHECK(e.Picked() == "Stay");
+    e.Press(Input::kBack);   // (B on the question: stay)
+    CHECK(e.View().title == "Customize settings");
+    CHECK(e.Value(PageOf("enemy_health")) == "1 changed");
+    // OOTRR refuses: its words, nothing written, the editor stays
+    e.f.refuse = "setting enemy_health: 9999 is outside 50..=500";
+    e.Pick("Apply");
+    e.Press(Input::kDecide);
+    CHECK(e.View().gold == e.f.refuse);
+    CHECK(e.View().title == "Customize settings");
+    CHECK(e.sets.empty());
+    // A string past the cap: said before anything is written
+    e.f.refuse.clear();
+    e.f.answer = "OOTRR1-" + std::string(CoopRando::kSettingsMax, 'Q');
+    e.Pick("Apply");
+    e.Press(Input::kDecide);
+    CHECK(e.View().gold.find("at most " + std::to_string(CoopRando::kSettingsMax)) != std::string::npos);
+    CHECK(e.sets.empty());
+    // Drop the changes: closed, nothing written
+    e.Press(Input::kBack);
+    e.Pick("Drop the changes");
+    e.Press(Input::kDecide);
+    CHECK(e.View().title == "OoT Remake Randomizer");
+    CHECK(e.sets.empty());
+}
+
+TEST_CASE("rando settings editor: a guest sees the host's settings, read only (phase 3)") {
+    Editor e;
+    const std::string host = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ";
+    e.f.strings[host] = {{"enemy_health", Json::Of(125.0)}};
+    e.m.loader->SetHostValues(std::vector<CoopMods::SharedValue>{
+        {CoopRando::kId, "on", "1"}, {CoopRando::kId, "seed", "HOSTSEED"}, {CoopRando::kId, "preset", "default"},
+        {CoopRando::kId, "settings", host}});
+    e.sets.clear();
+    e.Open();
+    CHECK(RowNamed(e.View(), "Apply") < 0);
+    e.ToSetting("enemy_health");
+    CHECK(e.Value(LabelOf("enemy_health")) == "1.25x");
+    e.Press(Input::kRight);
+    CHECK(e.Value(LabelOf("enemy_health")) == "1.25x");
+    CHECK(e.View().gold == "The host sets this");
+    e.ToTop();
+    e.Press(Input::kBack);   // (no question: nothing can change)
+    CHECK(e.View().title == "OoT Remake Randomizer");
+    CHECK(e.f.encoded.empty());
+}
+
+TEST_CASE("rando settings editor: a multi setting is a page of its choices (phase 3)") {
+    Editor e;
+    e.Open();
+    e.ToSetting("starting_items");
+    const std::string label = LabelOf("starting_items");
+    CHECK(e.Value(label) == "0 picked");
+    e.Press(Input::kDecide);
+    auto v = e.View();
+    CHECK(v.title == label);
+    REQUIRE(v.selected >= 0);
+    CHECK(v.rows[static_cast<std::size_t>(v.selected)].kind == RowKind::kToggle);
+    e.Press(Input::kRight);
+    CHECK(e.View().rows[static_cast<std::size_t>(e.View().selected)].on);
+    e.Press(Input::kBack);
+    CHECK(e.Picked() == label);
+    CHECK(e.Value(label) == "1 picked");
+}
+
+TEST_CASE("rando settings editor: Excluded locations - search shows 60, add and remove (phase 4)") {
+    Editor e;
+    for (int i = 0; i < 1484; ++i) e.f.locations.push_back((i % 2 ? "Deku Tree Spot " : "Hyrule Spot ") + std::to_string(i));
+    e.Open();
+    e.ToSetting("disabled_locations");
+    const std::string label = LabelOf("disabled_locations");
+    CHECK(e.Value(label) == "0 excluded");
+    e.Press(Input::kDecide);
+    CHECK(e.Picked() == "Search");
+    e.Press(Input::kDecide);
+    CHECK(e.tab->typing());
+    for (char c : std::string("deku")) e.tab->Char(static_cast<std::uint32_t>(c));
+    e.Press(Input::kDecide);
+    CHECK_FALSE(e.tab->typing());
+    auto v = e.View();
+    std::size_t adds = 0;
+    for (const auto& r : v.rows) adds += r.value == "Add";
+    CHECK(adds == 60);
+    e.Press(Input::kDown);
+    const std::string first = e.Picked();
+    CHECK(first.rfind("Deku Tree Spot", 0) == 0);
+    e.Press(Input::kDecide);
+    CHECK(RowNamed(e.View(), "Excluded: 1 of 500") >= 0);
+    e.Pick(first);
+    CHECK(e.Value(first) == "Remove");
+    e.Press(Input::kDecide);
+    CHECK(RowNamed(e.View(), "Excluded: 0 of 500") >= 0);
+    e.Press(Input::kBack);
+    CHECK(e.Value(label) == "0 excluded");
+}
+
+TEST_CASE("rando settings editor: no OOTRR - the pages say why, the rest of the page works as before") {
+    Mods m;
+    Put(m.root / CoopRando::kFolder / "mod.json", CoopRando::ManifestText());
+    m.loader->Refresh();
+    Tab::Sources s;
+    s.loader = m.loader.get();
+    FakeTool f;
+    s.rando_tool = f.Tool();
+    s.rando_tool.schema = [] { return std::shared_ptr<const CoopRandoSchema::Schema>(); };
+    s.rando_tool.problem = [] { return std::string("no OOTRR program"); };
+    Tab tab(std::move(s));
+    tab.Show();
+    OpenPage(tab, "OoT Remake Randomizer");
+    tab.Select(static_cast<std::size_t>(RowNamed(tab.view(), "Customize settings")));
+    tab.Press(Input::kDecide);
+    const auto v = tab.view();
+    REQUIRE_FALSE(v.rows.empty());
+    CHECK(v.rows[0].name.find("Needs the kit's OOTRR") == 0);
+    tab.Press(Input::kBack);
+    CHECK(tab.view().title == "OoT Remake Randomizer");
+}
+
+// design-rando-settings-menu-0143 phase 5: Copy settings string: the string in use as it is (never re-encoded), a
+// changed draft's from OOTRR; nothing written either way; a guest can copy the host's.
+TEST_CASE("rando settings editor: Copy settings string copies the string in use or the draft's, writes nothing (phase 5)") {
+    Editor e;
+    const std::string pasted = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ";
+    e.f.strings[pasted] = {{"enemy_health", Json::Of(125.0)}};
+    REQUIRE(e.m.loader->Set(CoopRando::kFolder, "settings", pasted));
+    e.sets.clear();
+    e.Open();
+    e.Pick("Copy settings string");
+    e.Press(Input::kDecide);
+    std::optional<std::string> copied = e.tab->TakeCopyRequest();
+    REQUIRE(copied.has_value());
+    CHECK(*copied == pasted);
+    CHECK(e.f.encoded.empty());
+    CHECK_FALSE(e.tab->TakeCopyRequest().has_value());   // (taken once)
+    e.ToSetting("enemy_health");
+    e.Press(Input::kRight);
+    e.ToTop();
+    e.Pick("Copy settings string");
+    e.Press(Input::kDecide);
+    copied = e.tab->TakeCopyRequest();
+    REQUIRE(copied.has_value());
+    CHECK(*copied == e.f.answer);
+    CHECK(e.f.encoded.size() == 1);
+    CHECK(e.sets.empty());
+    e.tab->Copied(true);
+    CHECK(e.View().gold.rfind("Copied the settings string", 0) == 0);
+    CHECK(e.View().title == "Customize settings");   // (the draft stays: Apply is still to come)
+}
+
+// design-rando-settings-menu-0143 phase 5 (Q4): the Host page's Randomizer settings row puts the tab on the
+// randomizer's page; Back goes to the list.
+TEST_CASE("mods tab: OpenMod puts the tab on a mod's page, Back to the list (the Host page's shortcut)") {
+    Editor e;
+    e.Open();
+    e.tab->OpenMod(CoopRando::kId);   // (a draft open: dropped)
+    CHECK(e.View().title == "OoT Remake Randomizer");
+    e.Press(Input::kBack);
+    CHECK(e.View().title != "OoT Remake Randomizer");
+    e.tab->OpenMod(CoopRando::kId);
+    CHECK(e.View().title == "OoT Remake Randomizer");
 }

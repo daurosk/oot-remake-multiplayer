@@ -86,6 +86,11 @@ if(NOT TARGET monocypher)
   include(cmake/monocypher.cmake)
 endif()
 
+# The voice chat's echo cancel (cmake/speexdsp.cmake).
+if(NOT TARGET speexdsp_aec)
+  include(cmake/speexdsp.cmake)
+endif()
+
 add_subdirectory(coop)
 if(COOP_BUILD_HOOKSHOT)
   add_subdirectory(hookshot)
@@ -100,4 +105,8 @@ if(COOP_BUILD_TESTS)
   enable_testing()
   include(cmake/doctest.cmake)
   add_subdirectory(tests)
+endif()
+# squadala-steam-link (MIT, its own program; steam_link/README.md): after the tests, so its own tests find doctest.
+if(COOP_BUILD_PROGRAMS)
+  add_subdirectory(steam_link)
 endif()

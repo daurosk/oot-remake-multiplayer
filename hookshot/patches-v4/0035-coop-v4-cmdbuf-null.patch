@@ -1,6 +1,6 @@
 coop: v4 command buffer calls with no command buffer answered (row 502; v3 0077's cause on v4)
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0034. Apply with: git apply hookshot/patches-v4/0035-coop-v4-cmdbuf-null.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0034. Apply with: git apply hookshot/patches-v4/0035-coop-v4-cmdbuf-null.patch
 
 Row 502 (a crash as a player puts on the Goron or Zora Tunic in co-op): the game's pass draw job f_8007b520
 (main+0x5b520, dump/main.plain) takes a slot of the renderer's slot table T ([renderer+0x798]); an index past the table
@@ -22,10 +22,10 @@ still share slot 0's fields that frame, so one pass can be missing for one frame
 the exe.
 
 diff --git a/host/nvn_native.c b/host/nvn_native.c
-index cf28a67ca..b83007e48 100644
+index a5ba7b08a..0396f539b 100644
 --- a/host/nvn_native.c
 +++ b/host/nvn_native.c
-@@ -3922,6 +3922,63 @@ static void unimplemented(Ctx *c, void *name) {
+@@ -4748,6 +4748,63 @@ static void unimplemented(Ctx *c, void *name) {
      ReleaseSRWLockExclusive(&lock);
      RET(strstr((const char *)name, "Initialize") ? 1 : 0);
  }
@@ -48,7 +48,7 @@ index cf28a67ca..b83007e48 100644
 +        uint8_t two[16];
 +        put_hdr(two, NOP_BEGIN, 8);
 +        put_hdr(two + 8, NOP_END, 8);
-+        h = (uint64_t)(uintptr_t)flatten(two, sizeof two);
++        h = (uint64_t)(uintptr_t)flatten(two, sizeof two, NULL, 0);   /* (binds no program: no serials) */
 +        AcquireSRWLockExclusive(&copy_lock);
 +        live_handle_add(h);
 +        ReleaseSRWLockExclusive(&copy_lock);
@@ -89,7 +89,7 @@ index cf28a67ca..b83007e48 100644
  static int cmp_impl(const void *a, const void *b) { return strcmp(((const nvn_impl *)a)->name, ((const nvn_impl *)b)->name); }
  uint64_t nvn_native_proc(const char *name) {
      static nvn_impl *sorted;
-@@ -3941,7 +3998,10 @@ uint64_t nvn_native_proc(const char *name) {
+@@ -4767,7 +4824,10 @@ uint64_t nvn_native_proc(const char *name) {
      uint64_t a;
      if (f) {
          const size_t i = (size_t)(f - sorted);

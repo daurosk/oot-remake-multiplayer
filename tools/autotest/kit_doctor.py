@@ -132,6 +132,21 @@ def check_copies(r, a, b):
         r.ok("game copies", "A and B are two folders")
 
 
+def check_packs(r, a, b):
+    """tooling-live-kit-reach-0145: both homes must have the same puppet pack (kit_pack.py); a pair on two packs reads
+    every look and form proof wrong (ingame-proofs-0144-18: B 'no Pa_FormSlot_04..06 (an older pack?)')."""
+    if not (a and b and os.path.isdir(a) and os.path.isdir(b)):
+        return
+    import kit_pack
+    why = kit_pack.problem(a, b)
+    if why:
+        r.fail("puppet packs", why + " (live.py start SETUP-FAILs on this)")
+    elif kit_pack.manifest_path(a):
+        r.ok("puppet packs", "A and B have the same pack (%s)" % kit_pack.identity(a).get("tool_sha256", "")[:12])
+    else:
+        r.warn("puppet packs", "neither home has a puppet pack (coop_puppet.json): the puppets will be off")
+
+
 def check_ports(r, players, lane, running, is_listening=listening):
     """Bridge ports. Before a run they must be free; while a run is on, each must answer."""
     for p in players:
@@ -330,6 +345,7 @@ def main(argv=None):
         check_game(r, "A", ga, hint)
         check_game(r, "B", gb, hint)
         check_copies(r, ga, gb)
+        check_packs(r, ga, gb)
     else:
         r.warn("games", "no --lane and no --game-a/--game-b: the game folders were not looked at")
     check_ports(r, pc.PLAYERS[:a.players], a.lane, a.running)

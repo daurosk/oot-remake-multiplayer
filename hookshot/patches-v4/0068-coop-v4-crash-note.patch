@@ -1,0 +1,214 @@
+coop: v4 crash note: the co-op module's boss brain table in the crash record (hos_crash_note, coop_note lines)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0065 (0066/0067 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0068-coop-v4-crash-note.patch
+
+tooling-crash-record-boss-brains-0144 (reports/rca-crash-null-node-800e9a54-0144.md, row 1313; rows 1281/1296, 523): a crash in
+a brain root whose BSA sits in a brain verb it has no case for names neither the actor nor the verb; the problem report
+keeps only the last 30 coop: lines. The record now carries the module's own note, written before the crash:
+- host/hos_crash_record.h/.c: the block's room between its head (2560 bytes) and the host stack's copy (4096) holds the
+  note (HOS_CRASH_NOTE_AT 2560, HOS_CRASH_NOTE_CAP 1536); its length is note_bytes, the first word of the spare (576).
+  hos_crash_note(text, bytes) copies the text in on a normal thread (note_bytes 0 meanwhile). Nothing new on the
+  failing thread; the block's size and every other offset unchanged (an older builder reads no note: spare is 0).
+- host/coop_bridge.c: host_sym row "hos_crash_note" (the module finds it by name; an older game: no row, no note).
+- builder/crates/build-core/src/crash_block.rs: NOTE_AT/NOTE_CAP, Head::note_bytes (cut to the room), Head::note (its
+  lines, printable ASCII). builder/crates/crash/src/record.rs: each line a coop_note label (label(): a path, an
+  identity, an address of 3+ dots or a ':' outside a C++ name is 'redacted'), before record_complete. Tests in both.
+Rebuilds the game and the builder.
+
+diff --git a/builder/crates/build-core/src/crash_block.rs b/builder/crates/build-core/src/crash_block.rs
+index 934f02fe2..11c0f059a 100644
+--- a/builder/crates/build-core/src/crash_block.rs
++++ b/builder/crates/build-core/src/crash_block.rs
+@@ -34,6 +34,10 @@ pub const GUEST_CAP: usize = 8192;
+ pub const EXCEPTION_AT: usize = 1024;
+ /// Where Windows' `CONTEXT` is copied.
+ pub const CONTEXT_AT: usize = 1280;
++/// (coop-crash-note) Where the co-op module's note is (host/hos_crash_record.h `hos_crash_note`), and its most.
++pub const NOTE_AT: usize = 2560;
++/// See [`NOTE_AT`].
++pub const NOTE_CAP: usize = 1536;
+ /// How much of a stack the builder reads from outside, at most.
+ pub const READ_CAP: usize = 256 << 10;
+ 
+@@ -91,6 +95,8 @@ pub struct Head {
+     pub stack_bytes: usize,
+     /// See [`Head::stack_bytes`].
+     pub guest_stack_bytes: usize,
++    /// (coop-crash-note) How much of the note at [`NOTE_AT`] is whole.
++    pub note_bytes: usize,
+ }
+ 
+ fn u32_at(b: &[u8], at: usize) -> u32 {
+@@ -141,8 +147,22 @@ impl Head {
+             thread: text_at(b, 520, 48),
+             stack_bytes: (u32_at(b, 568) as usize).min(STACK_CAP),
+             guest_stack_bytes: (u32_at(b, 572) as usize).min(GUEST_CAP),
++            note_bytes: (u32_at(b, 576) as usize).min(NOTE_CAP),
+         }
+     }
++
++    /// (coop-crash-note) The co-op module's note in `b` (this head's block), its lines: none empty, each without its
++    /// end of line, any byte outside printable ASCII a `?`.
++    #[must_use]
++    pub fn note(&self, b: &[u8]) -> Vec<String> {
++        let Some(text) = b.get(NOTE_AT..NOTE_AT + self.note_bytes) else {
++            return Vec::new();
++        };
++        text.split(|&c| c == b'\n')
++            .map(|l| l.iter().map(|&c| if (32..127).contains(&c) { c as char } else { '?' }).collect::<String>())
++            .filter(|l| !l.trim().is_empty())
++            .collect()
++    }
+ }
+ 
+ /// A mapping of the game's (Linux `/proc/<pid>/maps`' line; Windows a module, its offset 0).
+@@ -856,6 +876,26 @@ mod tests {
+         assert_eq!(h.stack_bytes, STACK_CAP, "a count past the copy's room is cut to it");
+     }
+ 
++    #[test]
++    fn the_coop_note_is_read_whole_and_only_as_far_as_its_count() {
++        let note = b"bosses n=1\nEnemy_Guay copy=2 brain=0 wanted=18\n\n\x01x";
++        let b = block_of(|b| {
++            b[NOTE_AT..NOTE_AT + note.len()].copy_from_slice(note);
++            b[576..580].copy_from_slice(&((note.len() - 3) as u32).to_le_bytes());
++        });
++        let h = Head::parse(&b);
++        assert_eq!(h.note(&b), ["bosses n=1", "Enemy_Guay copy=2 brain=0 wanted=18"]);
++        let all = block_of(|b| {
++            b[NOTE_AT..NOTE_AT + note.len()].copy_from_slice(note);
++            b[576..580].copy_from_slice(&(note.len() as u32).to_le_bytes());
++        });
++        assert_eq!(Head::parse(&all).note(&all).last().map(String::as_str), Some("?x"), "a control byte is a ?");
++        let past = block_of(|b| b[576..580].copy_from_slice(&u32::MAX.to_le_bytes()));
++        assert_eq!(Head::parse(&past).note_bytes, NOTE_CAP, "a count past the note's room is cut to it");
++        assert!(Head::parse(&block_of(|_| {})).note(&block_of(|_| {})).is_empty(), "an old game's block: no note");
++        assert!(NOTE_AT + NOTE_CAP <= STACK_AT);
++    }
++
+     #[test]
+     fn maps_lines_parse_and_what_was_read_is_found() {
+         let m = parse_maps(
+diff --git a/builder/crates/crash/src/record.rs b/builder/crates/crash/src/record.rs
+index 1524d224c..79bf197f7 100644
+--- a/builder/crates/crash/src/record.rs
++++ b/builder/crates/crash/src/record.rs
+@@ -276,6 +276,10 @@ pub fn crash(seen: &Seen, run: &RunFacts, who: &Who, host: &str) -> String {
+             _ => "off".into(),
+         },
+     );
++    // (coop-crash-note) the co-op module's note, each line a label (row 1313: its boss brain table)
++    for line in h.note(&seen.block) {
++        o.put("coop_note", label(&line, who, host, 240));
++    }
+     o.put("record_complete", "yes");
+     o.0.join("\n") + "\n"
+ }
+@@ -539,4 +543,22 @@ mod tests {
+         let never = unclean(&Head::default(), &RunFacts::default(), 0, &[], false, &who(), "");
+         assert!(never.contains("version: unknown") && never.contains("the game ended before it was set up"));
+     }
++
++    /// (coop-crash-note) the module's note: each line a coop_note label, before record_complete; a private one redacted
++    #[test]
++    fn the_coop_note_is_printed_as_labels() {
++        let mut s = canned();
++        let note = b"bosses n=1 zero_fixes=0\nEnemy_Guay copy=2 bsa=0x105ef23b38 brain=0 wanted=18\n/home/private-user/x";
++        s.block[build_core::crash_block::NOTE_AT..build_core::crash_block::NOTE_AT + note.len()].copy_from_slice(note);
++        s.block[576..580].copy_from_slice(&(note.len() as u32).to_le_bytes());
++        let text = crash(&s, &RunFacts::default(), &who(), "private-host");
++        assert!(
++            text.contains(
++                "coop_note: bosses n=1 zero_fixes=0\ncoop_note: Enemy_Guay copy=2 bsa=0x105ef23b38 brain=0 wanted=18\n\
++                 coop_note: redacted\nrecord_complete: yes\n"
++            ),
++            "{text}"
++        );
++        assert!(!crash(&canned(), &RunFacts::default(), &who(), "").contains("coop_note"), "no note: no line");
++    }
+ }
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index feb8a6689..05be7e77b 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -21,6 +21,7 @@
+ #include "hos_coop_turn_rules.h"
+ #include "hos_coop_texture.h"     /* (patch-v4 0024: the host texture rows of host_sym) */
+ #include "hos_coop_binding.h"     /* (patch-v4 0054: the controls, a host_sym row) */
++#include "hos_crash_record.h"     /* (patch-v4 0068: hos_crash_note, a host_sym row) */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -276,6 +277,8 @@ static const struct { const char *name; void *fn; } host_syms[] = {
+     {"hos_coop_scene_guard_hits", (void *)hos_coop_scene_guard_hits},
+     /* (patch-v4 0054) the controls for the Forms button help (hos_coop_binding above) */
+     {"hos_coop_binding", (void *)hos_coop_binding},
++    /* (patch-v4 0068, coop-crash-note) the module's note for a next crash record: its boss brain table (row 1313) */
++    {"hos_crash_note", (void *)hos_crash_note},
+ };
+ /* (patch-v4 0024, design-longshot4-p4 2.5) The renderer (longshot_vk, a library of its own) reads a texture's storage
+    through host/coop_texture.c's overlay, found by name in the executable (gpu/vk/vk_texture.cpp coop_texture::fns). On
+diff --git a/host/hos_crash_record.c b/host/hos_crash_record.c
+index eca09d800..a38301f67 100644
+--- a/host/hos_crash_record.c
++++ b/host/hos_crash_record.c
+@@ -33,6 +33,8 @@ _Static_assert(offsetof(HosCrashBlock, ended) == 8 && offsetof(HosCrashBlock, cl
+                offsetof(HosCrashBlock, exception_record) == 1024 && offsetof(HosCrashBlock, context) == 1280,
+                "build_core::crash_block reads the block at these offsets");
+ _Static_assert(HOS_CRASH_GUEST_AT + HOS_CRASH_GUEST_CAP <= HOS_CRASH_BLOCK_SIZE, "the copies fit");
++_Static_assert(offsetof(HosCrashBlock, note_bytes) == 576 && HOS_CRASH_NOTE_AT == sizeof(HosCrashBlock) &&
++               HOS_CRASH_NOTE_AT + HOS_CRASH_NOTE_CAP <= HOS_CRASH_STACK_AT, "(coop-crash-note) the note fits");
+ 
+ static HosCrashBlock *block;
+ #ifdef _WIN32
+@@ -88,6 +90,17 @@ void hos_crash_quit_asked(void) {
+     if (b) __atomic_store_n(&b->quit, 1, __ATOMIC_RELEASE);
+ }
+ 
++void hos_crash_note(const char *text, uint32_t bytes) {
++    HosCrashBlock *b = __atomic_load_n(&block, __ATOMIC_ACQUIRE);
++    if (!b) return;
++    if (!text) bytes = 0;
++    if (bytes > HOS_CRASH_NOTE_CAP) bytes = HOS_CRASH_NOTE_CAP;
++    __atomic_store_n(&b->note_bytes, 0, __ATOMIC_SEQ_CST);   /* (no note while it changes) */
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    if (bytes) memcpy((char *)b + HOS_CRASH_NOTE_AT, text, bytes);
++    __atomic_store_n(&b->note_bytes, bytes, __ATOMIC_RELEASE);
++}
++
+ /* size bytes at from into the block at offset at: the bytes that could be read (0 for none). A bad address is the
+    system's error here, never a fault in the handler. Linux: a pwrite from the memory into the block's own file, no system
+    call the seccomp filter refuses; Windows: ReadProcessMemory of this process */
+diff --git a/host/hos_crash_record.h b/host/hos_crash_record.h
+index 850c9ba98..76233a369 100644
+--- a/host/hos_crash_record.h
++++ b/host/hos_crash_record.h
+@@ -21,6 +21,8 @@ enum {
+     HOS_CRASH_BLOCK_SIZE = 28672,
+     HOS_CRASH_STACK_AT = 4096, HOS_CRASH_STACK_CAP = 16384,   /* the host stack's copy, from sp up */
+     HOS_CRASH_GUEST_AT = 20480, HOS_CRASH_GUEST_CAP = 8192,    /* the guest stack's copy, from x31 up */
++    /* (coop-crash-note) the co-op module's note, text lines (hos_crash_note): the room between the head and the stack */
++    HOS_CRASH_NOTE_AT = 2560, HOS_CRASH_NOTE_CAP = 1536,
+ };
+ /* The block's layout, the same on both systems (x86-64, little-endian; the offsets are held by the static asserts in
+    hos_crash_record.c and read at the same numbers by build_core::crash_block) */
+@@ -46,7 +48,8 @@ typedef struct HosCrashBlock {
+     char thread[48];               /*  520: the thread's name */
+     uint32_t stack_bytes;          /*  568: how much of the host stack is copied at HOS_CRASH_STACK_AT */
+     uint32_t guest_stack_bytes;    /*  572: and of the guest stack at HOS_CRASH_GUEST_AT */
+-    uint8_t spare[448];            /*  576 */
++    uint32_t note_bytes;           /*  576: (coop-crash-note) how much of the note at HOS_CRASH_NOTE_AT is whole */
++    uint8_t spare[444];            /*  580 */
+     uint8_t exception_record[256]; /* 1024: Windows: the EXCEPTION_RECORD (152 bytes) */
+     uint8_t context[1280];         /* 1280: Windows: the CONTEXT (1232 bytes, 16-aligned) */
+ } HosCrashBlock;
+@@ -87,3 +90,9 @@ void hos_crash_quit_asked(void);
+ int hos_crash_record_write(const HosCrashContext *context);
+ /* mkw_glue.c: adapt a normal fatal call, including hos_fatal and renderer FATAL */
+ void hos_crash_record_fatal(const uint64_t *guest_registers, int reason);
++/* (coop-crash-note) The co-op module's note for a next crash record (host/coop_bridge.c host_sym "hos_crash_note"):
++   text lines ('\n' between), at most HOS_CRASH_NOTE_CAP bytes kept, put into the block whole each call (bytes 0: none).
++   Called on a normal thread, never in a crash: note_bytes is 0 while the text changes, so the builder reads the old
++   note, none, or the new one; on Windows (the game runs on while the builder reads) a note changed in that moment can be
++   cut. The builder prints each line as coop_note (builder/crates/crash/src/record.rs). With no block: nothing. */
++void hos_crash_note(const char *text, uint32_t bytes);

@@ -19,9 +19,43 @@ function Write-File([string]$Path, [string]$Text) {
 # The lists make_kit_hookshot.ps1 lays the kit out from (its own lines, so this test follows them).
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $release 'make_kit_hookshot.ps1'), [ref]$null, [ref]$null)
 foreach ($a in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $false)) {
-    if ($a.Left.Extent.Text -in '$KitTop', '$KitTools', '$KitHomeTop', '$KitHomeName') { Invoke-Expression $a.Extent.Text }
+    if ($a.Left.Extent.Text -in '$KitTop', '$KitTools', '$KitHomeTop', '$KitHomeName', '$KitScripts') { Invoke-Expression $a.Extent.Text }
 }
 Check ($KitTop.Count -eq 3 -and $KitTools.Count -ge 9 -and $KitHomeName -eq 'Squadala files') "make_kit_hookshot.ps1: the top 3, Tools ($($KitTools.Count)) and home lists found"
+
+# Every 'hookshot\<file>' / 'scripts\<file>' a kit script names is in the kit make_kit_hookshot.ps1 makes, or in the
+# list below with its reason (fix-kit-pin-missing-no-pack-0144: the 0.13 build's removal took hookshot\PIN out of the kit
+# and the pack's Python, which read it, went silently missing).
+$mkText = [System.IO.File]::ReadAllText((Join-Path $release 'make_kit_hookshot.ps1'))
+$shipped = @{}
+foreach ($f in $KitScripts) { $shipped["scripts\$f"] = 1 }
+foreach ($m in [regex]::Matches($mkText, 'Join-Path \$hsKit ''([^'']+)''')) { $shipped["hookshot\$($m.Groups[1].Value)"] = 1 }
+foreach ($m in [regex]::Matches($mkText, 'Join-Path \$kit ''(scripts\\[^''$]+)''')) { $shipped[$m.Groups[1].Value] = 1 }
+foreach ($m in [regex]::Matches($mkText, 'foreach \(\$f in (''[^)]+'')\) \{ Copy-Item [^\n]*\(Join-Path \$kit "scripts\\\$f"\)')) {
+    foreach ($n in [regex]::Matches($m.Groups[1].Value, "'([^']+)'")) { $shipped["scripts\$($n.Groups[1].Value)"] = 1 }
+}
+if ($mkText -match 'Copy-Item -LiteralPath \$HookshotDll -Destination \$hsKit') { $shipped['hookshot\hookshot_coop.dll'] = 1 }
+Check ($shipped.Count -ge 40 -and $shipped['hookshot\TOOLS.txt'] -and $shipped['scripts\start.ps1'] -and $shipped['scripts\squadala.ico']) "make_kit_hookshot.ps1: the kit's hookshot\ and scripts\ files found ($($shipped.Count))"
+$notInKit = @{   # path -> why a kit script may name it although the kit has none
+    'hookshot\game' = 'the 0.13 game folder (made on the PC; read only when there)'; 'hookshot\game-folder.txt' = 'written by the 0.13 build'
+    'hookshot\bin' = 'the 0.13 game''s bin (made on the PC)'; 'hookshot\work' = 'the 0.13 build''s work folder'
+    'hookshot\tools' = 'the 0.13 build''s tools (an old kit''s, skipped or used when there)'; 'hookshot\tools.new' = 'the 0.13 build''s tools, half moved'
+    'hookshot\tools\python\python.exe' = 'an old kit''s Python, used when there (puppet-pack.ps1 then downloads one)'
+    'hookshot\PIN' = 'an old kit''s pin: update.ps1 tells 0.13 kits by it; puppet-pack.ps1 only after TOOLS.txt repo='
+    'hookshot\patches' = 'an old kit''s patches (update.ps1: a 0.13 kit''s game change)'; 'scripts\hookshot-build.ps1' = 'an old kit''s build (update.ps1 repair of a 0.13 kit)'
+    'hookshot\downloads' = 'made by the start'; 'hookshot\logs' = 'made by the start'; 'hookshot\logs\start-log.txt' = 'written by the start'
+    'hookshot\local-players.txt' = 'written by local co-op'; 'hookshot\local-players-pressed.txt' = 'written by local co-op'
+    'hookshot\character-select-answer.txt' = 'the player''s answer, written by the start'; 'hookshot\pack-variants' = 'an old kit''s packs (removed)'
+    'hookshot\game-files.txt' = 'written by the start'; 'hookshot\last-mode.txt' = 'written by play.ps1'; 'hookshot\voice-cache' = 'an old kit''s voice cache (moved to Squadala home)'
+}
+$reads = @{}
+foreach ($sf in Get-ChildItem -LiteralPath $src -Recurse -File -Include '*.ps1', '*.cmd', '*.bat' | Where-Object { $_.FullName -notmatch '\\linux-longshot\\' }) {
+    foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($sf.FullName), '[''"]((hookshot|scripts)\\[^''"$`\s*]+)[''"]')) {
+        $p = $m.Groups[1].Value.TrimEnd('\')
+        if (-not $shipped[$p] -and -not $notInKit[$p] -and -not ($p -like 'hookshot\mods\*')) { $reads["$p ($($sf.Name))"] = 1 }
+    }
+}
+Check ($reads.Count -eq 0) "every hookshot\ / scripts\ file a kit script names is in the made kit or listed with its reason [missing: $(@($reads.Keys | Sort-Object) -join ', ')]"
 
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ('kcl-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
 $top = Join-Path $root 'with spaces\Squadala-v0.14.0'
@@ -33,7 +67,7 @@ function New-CleanKit([string]$Top) {
     foreach ($f in $KitTools) { Copy-KitText (Join-Path $src "Tools\$f") (Join-Path $Top "Tools\$f") 27510 }
     foreach ($f in $KitHomeTop) { Copy-KitText (Join-Path $src $f) (Join-Path $h $f) 27510 }
     Write-File (Join-Path $Top 'Tools\Update.bat') "@echo off`r`n>>""%~dp0..\$KitHomeName\calls.txt"" echo Update.bat %*`r`n"
-    foreach ($s in 'start', 'character-select', 'check-hosting', 'hookshot-build', 'uninstall', 'collect-logs', 'puppet-pack', 'start-server') {
+    foreach ($s in 'start', 'character-select', 'check-hosting', 'upscaler', 'uninstall', 'collect-logs', 'puppet-pack', 'start-server') {
         Write-File (Join-Path $h "scripts\$s.ps1") ("Add-Content -LiteralPath (Join-Path (Split-Path -Parent `$PSScriptRoot) 'calls.txt') -Value ('$s.ps1 ' + (`$args -join ' '))`r`n")
     }
     Write-File (Join-Path $h 'scripts\console-mode.ps1') "function Disable-KitQuickEdit { `$true }`r`n"

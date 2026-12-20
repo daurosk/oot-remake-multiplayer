@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <tuple>
 #include <limits>
 #include <map>
 #include <string>
@@ -581,6 +583,10 @@ TEST_CASE("native boss: a copy's phase that differs for long is put back to the 
     REQUIRE(c);
     CHECK(c->x[1] == 4);
     CHECK(t.Totals().drift_fixes == 1);
+    // rca-lizalfos-end-died-verb-drift-0144: the watch's put-back count of this copy.
+    REQUIRE(t.CopyBrainVerbs().size() == 1);
+    CHECK(t.CopyBrainVerbs()[0].put_backs == 1);
+    CHECK(t.CopyBrainVerbs()[0].owner == 4);
     // Back to the owner's: no more.
     g.Write(kBsa + addr::kBsaBrainVerb, &owner, 4);
     for (int i = 0; i < 2 * Table::kDriftSteps; ++i) {
@@ -599,6 +605,8 @@ TEST_CASE("native boss: a copy's phase that differs for long is put back to the 
         t.Step(g, true, 0, kMain);
     }
     CHECK(t.Totals().drift_fixes > Table::kMaxDriftFixes);
+    REQUIRE(t.CopyBrainVerbs().size() == 1);
+    CHECK(t.CopyBrainVerbs()[0].put_backs == t.Totals().drift_fixes);  // every put-back counted, none reset
 }
 
 TEST_CASE("native boss: a new owner sends the phase its own game's boss is in, not one it had not made") {
@@ -775,6 +783,12 @@ TEST_CASE("native boss: whether our own hit took life (row 138)") {
     CHECK_FALSE(OwnHitTookLife(18, 20));        // raised meanwhile (its owner's life)
     CHECK_FALSE(OwnHitTookLife(std::nullopt, 18));  // not read the walk before: unknown, its own reaction as before
     CHECK_FALSE(OwnHitTookLife(20, std::nullopt));
+    // fix-copy-asleep-hit-doubled-0144: a fall its Life step explains by a kept change it took (the owner's) is
+    // no hit of ours taking life: NoteOwnDamage is not called for it, no copy hit goes to the owner.
+    CHECK_FALSE(OwnHitTookLife(2, 1, 1));
+    CHECK_FALSE(OwnHitTookLife(3, 1, 2));
+    CHECK(OwnHitTookLife(3, 1, 1));  // a real own hit beside it: ours
+    CHECK(OwnHitTookLife(20, 18, 0));
 }
 
 TEST_CASE("native boss: our own hit that took life leaves the reaction to the owner (row 138 (2)(7), #238)") {
@@ -1075,7 +1089,7 @@ TEST_CASE("native boss: a death list for another boss, or none, leaves a copy a 
     CHECK(t.OnBrainVerb(kBsa, 9, false, false));
 }
 
-// The enemies' brain path (fable-g4-enemies, LICHII_COOP_ENEMY_BRAIN): a plain enemy as Boss::plain.
+// The enemies' brain path (fable-g4-enemies; always on since enemy-sync phase 7): a plain enemy as Boss::plain.
 namespace {
 
 Boss Baba(Role role) {
@@ -1115,6 +1129,37 @@ TEST_CASE("native boss: a plain enemy copy skips its own brain, takes the owner'
     b.Receive(kActor, BossBsa{5, 4, std::nullopt, {}});
     CHECK(b.OnBrainVerb(kBsa, 2, false, false));
     CHECK(b.TakeOwnWants().empty());
+}
+
+TEST_CASE("native boss: fix-gohma-start-0144: a boss copy's own other brain verb is told as a find, the owner's not") {
+    Table b;
+    b.SetOn(true, true);
+    b.Publish({Gohma(Role::copy)});
+    CHECK_FALSE(b.OnBrainVerb(kBsa, 2, false, false));  // no owner's state yet: runs, nothing told
+    CHECK(b.TakeOwnFinds().empty());
+    b.Receive(kActor, BossBsa{5, 4, std::nullopt, {}});
+    CHECK(b.OnBrainVerb(kBsa, 4, false, false));  // the owner's phase (her ceiling wait): skipped, no find
+    CHECK(b.TakeOwnFinds().empty());
+    CHECK(b.OnBrainVerb(kBsa, 2, false, false));  // its own other phase (our Link looked up): skipped and told
+    CHECK(b.OnBrainVerb(kBsa, 2, false, false));  // (told once)
+    const auto finds = b.TakeOwnFinds();
+    REQUIRE(finds.size() == 1);
+    CHECK(finds[0] == kActor);
+    CHECK(b.TakeOwnFinds().empty());
+    CHECK(b.TakeOwnWants().empty());  // the plain enemies' wants stay theirs
+    // A plain enemy's other phase is a want, never a find.
+    Table p;
+    p.SetOn(true, true);
+    p.Publish({Baba(Role::copy)});
+    p.Receive(kActor, BossBsa{5, 4, std::nullopt, {}});
+    CHECK(p.OnBrainVerb(kBsa, 2, false, false));
+    CHECK(p.TakeOwnFinds().empty());
+    // Our own boss: its verbs are sent, nothing told.
+    Table o;
+    o.SetOn(true, true);
+    o.Publish({Gohma(Role::owner)});
+    CHECK_FALSE(o.OnBrainVerb(kBsa, 2, false, false));
+    CHECK(o.TakeOwnFinds().empty());
 }
 
 TEST_CASE("native boss: the owner's brain verbs a copy is given are counted, also the ones it was in already") {
@@ -1810,6 +1855,12 @@ TEST_CASE("fix-boss-stall-waits-0143: an order group's member waiting on another
     CHECK(OrderGroupOf("Enemy_DungeonBoss_Dodongo").empty());
     CHECK(OrderGroupOf("Enemy_DungeonBoss_Dodongo_SpawnBabyDodongo").empty());
     FakeGuest g;
+    for (std::uint64_t n = 0; n < 3; ++n) {
+        // rca-brain-root-null-c9a58-0144: each member in a brain verb (LandBattle), as in the game: a re-choice sets it
+        // again, never 0.
+        const std::int32_t battle = 12;
+        g.Write(kBsa + n * 0x1000 + addr::kBsaBrainVerb, &battle, sizeof battle);
+    }
     SUBCASE("row 1008: the left hand's drum wait in its attack verb (112) while the right hand is stunned") {
         Table t;
         t.SetOn(true, true);
@@ -2837,6 +2888,75 @@ TEST_CASE("native boss: boss turns: handed to us between moves, its own brain go
     }
 }
 
+TEST_CASE("native boss: fix-enemy-frozen-until-hit-0144: a plain copy whose own brain asked another phase is never resumed") {
+    // Owner rc-0144-3 (Trial of Courage): a Moblin and an Iron Knuckle made ours "between moves" kept 'Wait' / 'Sit'
+    // until a hit. As copies their own brains had asked another phase (their wake for our Link, skipped and told);
+    // going on left each brain in a phase its body never entered. Its AI chooses again (the row 149 call) instead.
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto wait = ActionFromRequest(GameRequest(40, 0));
+    REQUIRE(wait);
+    wait->flags = 0;
+    const auto copy_waiting = [&](Table& t, bool asked_other_phase) {
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({Baba(Role::copy)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));  // its own AI asks the same move
+        t.Receive(kActor, BossBsa{3, 6, wait, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        if (asked_other_phase) {
+            CHECK(t.OnBrainVerb(kBsa, 9, false, false));  // its wake for our Link: skipped and told
+            CHECK(t.TakeOwnWants().size() == 1);
+        }
+    };
+    {
+        Table t;
+        copy_waiting(t, true);
+        Boss ours = Baba(Role::owner);
+        ours.attacking = false;
+        t.Publish({ours});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);  // (before the fix: nothing asked, its brain stayed in the skipped phase)
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(c->x[0] == kBsa);
+        CHECK(c->x[1] == 6u);
+        CHECK(t.Totals().made_ours_brain_elsewhere == 1);
+        bool said = false;
+        for (const std::string& note : t.TakeNotes()) {
+            said = said || note.find("its own brain asked phase 9 as a copy") != std::string::npos;
+        }
+        CHECK(said);
+    }
+    {
+        // Its brain asked the owner's phase again since: it is where its body is, it goes on (resume, as before).
+        Table t;
+        copy_waiting(t, true);
+        CHECK(t.OnBrainVerb(kBsa, 6, false, false));
+        Boss ours = Baba(Role::owner);
+        ours.attacking = false;
+        t.Publish({ours});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        CHECK(t.Totals().made_ours_brain_elsewhere == 0);
+    }
+    {
+        // No other phase asked (the near rule handed it over): it goes on, as before.
+        Table t;
+        copy_waiting(t, false);
+        Boss ours = Baba(Role::owner);
+        ours.attacking = false;
+        t.Publish({ours});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        CHECK(t.Totals().made_ours_brain_elsewhere == 0);
+    }
+    CHECK(PlainBrainElsewhere(true, 9, 6));
+    CHECK_FALSE(PlainBrainElsewhere(true, 6, 6));
+    CHECK_FALSE(PlainBrainElsewhere(true, std::nullopt, 6));
+    CHECK_FALSE(PlainBrainElsewhere(false, 9, 6));  // a boss: never judged here
+}
+
 TEST_CASE("native boss: row 361: resumed between moves only when its own AI's LAST ask is the owner's move") {
     // Row 361 (3-player Phantom Ganon hovering in his phase-2 Fly, no light ball, no turn on): a copy's own asks of
     // other moves are skipped and answered as taken. Its AI had asked Fly once (learnt), then his spear (116) or ball
@@ -3015,6 +3135,52 @@ TEST_CASE("native boss: row 325: made ours mid-move that is no attack: its AI ch
     }
 }
 
+TEST_CASE("build-twinrova-sisters-idle-0144: a sister made ours mid-move, no attack: her lock is cleared before her AI chooses") {
+    // The old owner's circling move had set her lock flag; it does not run here, so nothing cleared it and her battle
+    // manager gave no order any more. The flag's clear is asked once, and her brain verb waits for it.
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto turn = ActionFromRequest(GameRequest(104, 0));
+    REQUIRE(turn);
+    turn->flags = 0;
+    for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_Koume", "Enemy_DungeonBoss_Twinrova",
+                             "Enemy_DungeonBoss_PhantomGanon"}) {
+        CAPTURE(name);
+        const bool sister = IsTwinrovaSister(name);
+        const auto boss = [&](Role role) {
+            Boss b = Phantom(role);
+            b.name = name;
+            b.animation = "Wait";
+            b.attacking = false;
+            return b;
+        };
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(1, kNode), true, false));
+        t.Receive(kActor, BossBsa{3, 6, turn, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.TakeLockClears().empty());  // a copy: nothing
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeLockClears() == (sister ? std::vector<std::uint64_t>{kActor} : std::vector<std::uint64_t>{}));
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeLockClears().empty());  // once
+        int frames = 0;
+        std::optional<CoopPuppet::Call> c;
+        while (!c && frames < 10) {
+            ++frames;
+            c = t.Step(g, false, 0, kMain);
+        }
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(frames == (sister ? static_cast<int>(Table::kUnlockWaitSteps) : 1));  // any other boss: at once, as before
+    }
+}
+
 TEST_CASE("native boss: row 361: King Dodongo made ours mid-roll rolls on: nothing chosen again or started over") {
     // Row 361 (meeshmouse, 3 players): his owner loaded (a lava void-out), left or was handed past mid-roll; the new
     // owner's AI chose again from mid-arena (row 325's re-choice) and its roll went across the lava pit, where no wall
@@ -3099,6 +3265,81 @@ TEST_CASE("native boss: row 361: King Dodongo made ours mid-roll rolls on: nothi
         (void)t.Step(g, true, 0, kMain);
         CHECK(t.Totals().mid_roll_rechosen == (own_roll ? 0u : 1u));  // (once)
       }
+    }
+}
+
+TEST_CASE("native boss: fix-kd-down-stall-0144: made ours in its old owner's stun, its AI chooses again") {
+    // Rows 1114 1116 1138 1139: King Dodongo 'Down' (brain 12, action 117) 25 s at one life, until the stall check's
+    // re-choice. His 'Down' is his owner's own interrupt (the bomb: interruptweakpointhit, its chance time counter);
+    // a game made his owner there never ran it. Before: the old owner's attack (put in, its node known) started over
+    // under the stun (row 178's plan), or went on: nothing ended the 'Down'. Now its AI chooses again at once.
+    using CoopBossNative::MadeOurs;
+    for (const bool turns : {false, true}) {
+        for (const bool own_same : {false, true}) {
+            CHECK(PlanMadeOurs(turns, true, true, own_same, true, false, false, false, true) == MadeOurs::rechoose);
+            CHECK(PlanMadeOurs(turns, false, true, own_same, true, false, false, false, true) == MadeOurs::rechoose);
+            CHECK(PlanMadeOurs(turns, false, true, own_same, true, true, false, false, true) == MadeOurs::rechoose);
+        }
+    }
+    CHECK(PlanMadeOurs(true, true, true, false, true, false, false, true, true) == MadeOurs::roll_on);  // (a roll)
+    CHECK(PlanMadeOurs(true, true, true, false, true) == MadeOurs::restart_move);  // no stun: row 178 as before
+
+    FakeGuest g;
+    const std::int32_t brain = 12;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto move = ActionFromRequest(GameRequest(117, 0));
+    REQUIRE(move);
+    move->flags = 1;  // (Attack)
+    for (const char* stun : {"Down", "Stun_L_Ed"}) {
+        CAPTURE(std::string(stun));
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        Boss copy{kActor, kBsa, Role::copy, "Enemy_DungeonBoss_Dodongo", 2};
+        copy.animation = stun;
+        copy.life = 19;
+        t.Publish({copy});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(117, kNode), true, false));
+        t.Receive(kActor, BossBsa{3, 12, move, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        (void)t.TakeNotes();
+        Boss ours = copy;
+        ours.role = Role::owner;
+        ours.attacking = true;
+        t.Publish({ours});
+        g.bytes.erase(kBlock + addr::kReqVerb);
+        const auto call = t.Step(g, false, kBlock, kMain);
+        REQUIRE(call);
+        CHECK(call->function == kMain + addr::kSetBrainVerb);  // chosen again, not the old attack started over
+        CHECK(call->x[0] == kBsa);
+        CHECK_FALSE(g.bytes.contains(kBlock + addr::kReqVerb));
+        CHECK(t.Totals().made_ours_mid_stun == 1);
+        const auto notes = t.TakeNotes();
+        CHECK(std::any_of(notes.begin(), notes.end(), [&](const std::string& n) {
+            return n.find(std::string("made ours in its old owner's stun ('") + stun) != std::string::npos;
+        }));
+    }
+    // Not a stun: the old owner's attack starts over as before (row 178).
+    {
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        Boss copy{kActor, kBsa, Role::copy, "Enemy_DungeonBoss_Dodongo", 2};
+        copy.animation = "Attack";
+        copy.life = 19;
+        t.Publish({copy});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(117, kNode), true, false));
+        t.Receive(kActor, BossBsa{3, 12, move, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        Boss ours = copy;
+        ours.role = Role::owner;
+        ours.attacking = true;
+        t.Publish({ours});
+        CHECK(t.Totals().made_ours_mid_stun == 0);
     }
 }
 
@@ -5005,6 +5246,75 @@ TEST_CASE("native boss: B3: the owner records its AI's repeats of a move once, n
     CHECK(t.OwnerState(kActor)->seq == seq + 3);
 }
 
+TEST_CASE("native boss: fix-boss-change-window-0144: an owner's moves in two slots at once are recorded once each") {
+    // Ganon (row 1465): its main and sub moves (action verbs 41 134 0 0 0) asked every frame, alternately. Each slot's
+    // repeat is no change: the owner's seq rises by the two moves only, and a copy taking its samples joins the stream
+    // (no resync) and plays them in order.
+    const auto in_slot = [](std::int32_t verb, std::int32_t slot) {
+        Request r = PlainAsk(verb, kNode);
+        std::memcpy(r.data() + addr::kReqSlot, &slot, 4);
+        return r;
+    };
+    Table owner;
+    owner.SetOn(true, true);
+    owner.Publish({Gohma(Role::owner)});
+    Table copy;
+    copy.SetOn(true, true);
+    copy.Publish({Gohma(Role::copy)});
+    std::uint32_t first = 0;
+    std::vector<std::uint32_t> sent;
+    for (int sample = 0; sample < 20; ++sample) {
+        // A real change every 4th sample (the sub move goes from 134 to 135 and back), else the same two moves.
+        const std::int32_t sub = 134 + (sample / 4) % 2;
+        for (int frame = 0; frame < 5; ++frame) {  // ~5 frames a sample: 10 asks
+            CHECK_FALSE(owner.OnActionVerb(kBsa, in_slot(41, 0), sample == 0 && frame == 0, false));
+            CHECK_FALSE(owner.OnActionVerb(kBsa, in_slot(sub, 1), frame == 0 && sample % 4 == 0, false));
+        }
+        const auto s = owner.OwnerState(kActor);
+        REQUIRE(s);
+        if (sample == 0) {
+            first = s->seq;
+        }
+        sent.push_back(s->seq);
+        copy.Receive(kActor, *s);
+    }
+    // 2 moves at the start, then one change per 4 samples (4 more), never one per ask.
+    CHECK(sent.back() == first + 4);
+    CHECK(owner.Totals().owner_repeats == 200 - 6);
+    CHECK(copy.Totals().resyncs == 0);
+}
+
+TEST_CASE("native boss: fix-boss-change-window-0144: a slot's repeat after another slot's ask is no change") {
+    const auto in_slot = [](std::int32_t verb, std::int32_t slot) {
+        Request r = PlainAsk(verb, kNode);
+        std::memcpy(r.data() + addr::kReqSlot, &slot, 4);
+        return r;
+    };
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Gohma(Role::owner)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(41, 0), true, false));
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(134, 1), true, false));
+    const std::uint32_t seq = t.OwnerState(kActor)->seq;
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(41, 0), false, false));
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(134, 1), false, false));
+    CHECK(t.OwnerState(kActor)->seq == seq);
+    // Another move in slot 0, a start-over, or the old move back in slot 0: changes.
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(42, 0), false, false));
+    CHECK(t.OwnerState(kActor)->seq == seq + 1);
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(41, 0), false, false));
+    CHECK(t.OwnerState(kActor)->seq == seq + 2);
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(134, 1), false, false));  // slot 1 still asks its move: no change
+    CHECK(t.OwnerState(kActor)->seq == seq + 2);
+    // Made a copy and ours again: our first ask in each slot is a change again.
+    t.Publish({Gohma(Role::copy)});
+    t.Publish({Gohma(Role::owner)});
+    const std::uint32_t again = t.OwnerState(kActor) ? t.OwnerState(kActor)->seq : 0;
+    CHECK_FALSE(t.OnActionVerb(kBsa, in_slot(134, 1), false, false));
+    REQUIRE(t.OwnerState(kActor));
+    CHECK(t.OwnerState(kActor)->seq == again + 1);
+}
+
 TEST_CASE("native boss: B3: an owner's repeats still count as its AI acting (row 149's stall check)") {
     Table t;
     t.SetOn(true, true);
@@ -5387,16 +5697,13 @@ TEST_CASE("native boss: enemy-sync phase 2, no state now in our event or with th
     {
         Table t;
         t.SetOn(true, true);
-        t.SetHeldFromFirst(false);  // LICHII_COOP_COPY_BODY=0: as before
+        t.SetHeldFromFirst(false);  // the old order (no kill switch since enemy-sync phase 7; the table keeps the flag)
         CHECK_FALSE(t.HeldFromFirstOn());
         t.Publish({Gohma(Role::owner)});
         CHECK_FALSE(t.Step(g, false, 0, kMain));
         CHECK_FALSE(t.OwnerState(kActor));
         CHECK(t.Totals().owner_state_now == 0);
     }
-    CHECK(CopyBodySwitch(""));
-    CHECK(CopyBodySwitch("1"));
-    CHECK_FALSE(CopyBodySwitch("0"));
 }
 
 TEST_CASE("native boss: enemy-sync phase 2, a copy is held at the owner's state now, then makes its changes in order") {
@@ -5577,6 +5884,31 @@ TEST_CASE("native boss: row 523 no zero put for an owner's verb 0, a dying copy 
         }
         CHECK(t.Totals().zero_fixes == 0);
     }
+}
+
+TEST_CASE("native boss: rca-brain-root-null-c9a58 a set of ours with no node (verb 0 or below) is refused") {
+    Table t;
+    FakeGuest g;
+    HeldCopy523(t, g);
+    // A re-made owner entry (a reconnect) whose state and change say 0: never put (the root would walk a null node).
+    t.Receive(kActor, BossBsa{4, 0, std::nullopt, {BossChange{4, BossBrain{0, true}}}});
+    for (int i = 0; i < 3; ++i) {
+        CHECK(Frame523(t, g).empty());
+    }
+    CHECK(t.Totals().brain_refused >= 1);
+    auto notes = t.TakeNotes();
+    CHECK(NotesWith523(notes, "brain verb 0 set refused: no node") == 1);
+    // Another refused one: said once per entry.
+    t.Receive(kActor, BossBsa{5, -1, std::nullopt, {BossChange{5, BossBrain{-1, true}}}});
+    CHECK(Frame523(t, g).empty());
+    CHECK(NotesWith523(t.TakeNotes(), "set refused") == 0);
+    // The owner's next real verb: put as before.
+    t.Receive(kActor, BossBsa{6, 12, std::nullopt, {BossChange{6, BossBrain{12, true}}}});
+    CHECK(Frame523(t, g) == std::vector<std::uint64_t>{12});
+    CHECK(addr::BrainVerbSettable(1));
+    CHECK(addr::BrainVerbSettable(62));
+    CHECK_FALSE(addr::BrainVerbSettable(0));
+    CHECK_FALSE(addr::BrainVerbSettable(-1));
 }
 
 TEST_CASE("native boss: row 523 a copy's verb that is not the owner's is said once per verb") {
@@ -6441,6 +6773,78 @@ TEST_CASE("native boss: fix-enemy-move-same-verb: its AI asks the owner's variat
     CHECK(NotTakenNotes(t) == 0);
 }
 
+// fix-enemy-heal-hold-verb40-0144 (row 1218, v0.14.3): row 822's shape, but its game does not update the copy: slot 0's
+// record keeps kRecordTookRequest past kHealHoldSteps. The heal waits (no try, no give-up), says it once per kind, and
+// asks the owner's 233 the moment the copy updates (the bit cleared).
+namespace {
+constexpr std::uint64_t kRecord = 0x5000000;
+void RecordTook(FakeGuest& g, bool took) {
+    const std::uint64_t record = kRecord;
+    g.Write(kBsa + addr::kBsaActionRecords, &record, sizeof record);
+    const std::uint8_t flags = took ? 0x0b : 0x09;  // (bit 0 a move, bit 3 as the accept path sets it)
+    g.Write(kRecord + addr::kRecordFlags, &flags, sizeof flags);
+}
+}  // namespace
+
+TEST_CASE("native boss: fix-enemy-heal-hold-verb40: no update holds verb 40 past kHealHoldSteps: waits, asks once it updates") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    Row822(t, g);
+    RecordTook(g, true);
+    const std::uint64_t actor = kActor;
+    g.Write(kBsa + addr::kBsaActor, &actor, sizeof actor);
+    const std::uint32_t mask = 0x80;  // (a gate request on the copy's actor)
+    g.Write(kActor + addr::kActorRequestMask, &mask, sizeof mask);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);  // no try, no give-up
+    CHECK(t.Totals().heal_given_up == 0);
+    CHECK(t.Totals().heal_update_held == 1);
+    int said = 0;
+    for (const std::string& n : t.TakeNotes()) {
+        CHECK(n.find("asked again 3 times") == std::string::npos);
+        if (n.find("verb 233) waits for its game to update it: its slot (verb 40)") != std::string::npos) {
+            ++said;
+            CHECK(n.find("(its update: gated (requests ") != std::string::npos);
+        }
+    }
+    CHECK(said == 1);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);
+    CHECK(t.TakeNotes().empty());  // (said once per kind)
+    RecordTook(g, false);  // the copy updated
+    REQUIRE(FramesToAsk(t, g, 2) > 0);  // asked at once
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 233);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().heal_hold_ended == 1);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);  // taken: never asked again
+    CHECK(t.Totals().heal_given_up == 0);
+}
+
+TEST_CASE("native boss: fix-enemy-heal-hold-verb40: a free slot record (updated, took nothing) is asked, not waited for") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    Row822(t, g);
+    RecordTook(g, false);
+    REQUIRE(FramesToAsk(t, g, Table::kHealSteps + 5) > 0);  // the next try is made
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 233);
+    CHECK(t.Totals().heal_held == 0);
+    CHECK(t.Totals().heal_update_held == 0);
+}
+
+TEST_CASE("native boss: fix-enemy-heal-hold-verb40: a new session (Reset) says the update wait again") {
+    Table t;
+    t.SetOn(true, true);
+    for (int session = 0; session < 2; ++session) {
+        FakeGuest g;
+        Row822(t, g);
+        RecordTook(g, true);
+        CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);
+        CHECK(t.Totals().heal_update_held == 1);  // (counts_ start over with the session)
+        t.Reset();
+        t.SetOn(true, true);
+    }
+}
+
 TEST_CASE("native boss: fix-enemy-move-same-verb: a same-verb hold past kHealHoldSteps is said with the variation") {
     Table t;
     t.SetOn(true, true);
@@ -6604,4 +7008,2243 @@ TEST_CASE("native boss: design-150: other mid-bosses unchanged, the switch off =
     CHECK_FALSE(Has(off.CopiesRunningOwn(), kActor));
     CHECK_FALSE(Has(off.CopiesLeavingPlace(), kActor));
     CHECK(off.Totals().mirror_own_steps == 0);
+}
+
+// fix-enemy-group-glitch-0144 (owner play 2026-12-14, 5 players: "fighting enemies in a large group makes the enemies
+// glitch out"): an event in our game held every entry once one of them was held (BossEventHolds): any event, another
+// player's door replayed here too, gave every copy of a big fight its own AI for the event and kAfterEventSteps after
+// it, then eased it back to its owner's place, and every owner stopped sending. Per actor now.
+
+namespace {
+
+constexpr std::size_t kGroup = 12;
+
+std::vector<Boss> BigFight(Role role) {
+    std::vector<Boss> out;
+    for (std::size_t i = 0; i < kGroup; ++i) {
+        Boss b{kActor + 0x1000 * i, kBsa + 0x1000 * i, role, i % 2 == 0 ? "Enemy_Dekubaba" : "Enemy_Skulltula",
+               static_cast<std::uint8_t>(2 + i % 4)};
+        b.plain = true;
+        out.push_back(b);
+    }
+    return out;
+}
+
+void Frames(Table& t, FakeGuest& g, int n, bool event, const std::function<bool(std::uint64_t)>& keeps) {
+    for (int i = 0; i < n; ++i) {
+        t.SetEvent(event, keeps);
+        if (t.Step(g, false, 0, kMain)) t.Step(g, true, 0, kMain);
+    }
+}
+
+} // namespace
+
+TEST_CASE("native boss: fix-enemy-group-glitch-0144: 12 copies of a big fight stay on their owners' changes in an event that leaves them running") {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish(BigFight(Role::copy));
+    for (std::size_t i = 0; i < kGroup; ++i) {
+        t.Receive(kActor + 0x1000 * i, BossBsa{3, 4, std::nullopt, {}});
+    }
+    FakeGuest g;
+    Frames(t, g, 3, false, {});
+    // Another player's door opens here: the game runs every enemy on (its gate refused their pause) but the one the
+    // event's camera looks at (its cast).
+    const std::uint64_t cast = kActor + 0x1000 * 5;
+    const auto keeps = [=](std::uint64_t a) { return a != cast; };  // ([=]: clang -Wunused-lambda-capture on [cast])
+    Frames(t, g, 30, true, keeps);
+    const auto own = t.CopiesRunningOwn();
+    REQUIRE(own.size() == 1);
+    CHECK(own[0] == cast);
+    CHECK(t.CopiesLeavingPlace().size() == 1);
+    CHECK(t.Totals().event_left_running == kGroup - 1);
+    // The others' own AI is still skipped (their owners' changes run), the cast's runs.
+    for (std::size_t i = 0; i < kGroup; ++i) {
+        const bool skipped = t.OnBrainVerb(kBsa + 0x1000 * i, 9, true, false);
+        CHECK(skipped == (kActor + 0x1000 * i != cast));
+    }
+    // Its end: only the cast runs its own a moment longer; none of the others is eased back.
+    Frames(t, g, 1, false, keeps);
+    const auto after = t.CopiesRunningOwn();
+    REQUIRE(after.size() == 1);
+    CHECK(after[0] == cast);
+    Frames(t, g, static_cast<int>(Table::kAfterEventSteps) + 1, false, keeps);
+    CHECK(t.CopiesRunningOwn().empty());
+    CHECK(t.Totals().event_left_running == kGroup - 1);  // (once per entry and event)
+}
+
+TEST_CASE("native boss: fix-enemy-group-glitch-0144: an event that holds every enemy still gives each its own time, after the settle") {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish(BigFight(Role::copy));
+    for (std::size_t i = 0; i < kGroup; ++i) {
+        t.Receive(kActor + 0x1000 * i, BossBsa{3, 4, std::nullopt, {}});
+    }
+    FakeGuest g;
+    Frames(t, g, 3, false, {});
+    const auto none = [](std::uint64_t) { return false; };  // the option off: the game pauses them all
+    Frames(t, g, 1, true, none);
+    CHECK(t.CopiesRunningOwn().empty());  // (kEventSettleSteps: a refusal named a frame late keeps it on its owner's)
+    Frames(t, g, static_cast<int>(Table::kEventSettleSteps), true, none);
+    CHECK(t.CopiesRunningOwn().size() == kGroup);
+    CHECK(t.Totals().event_left_running == 0);
+    // A refusal that came late: that one goes back to its owner's changes while the event runs.
+    const auto late = [](std::uint64_t a) { return a == kActor; };
+    Frames(t, g, 1, true, late);
+    CHECK(t.CopiesRunningOwn().size() == kGroup - 1);
+    CHECK(t.Totals().event_left_running == 1);
+    Frames(t, g, 1, false, late);
+    CHECK(t.CopiesRunningOwn().size() == kGroup - 1);  // (the held ones' moment after the event)
+}
+
+TEST_CASE("native boss: fix-enemy-group-glitch-0144: owners of a big fight go on sending in an event that leaves their enemies running") {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish(BigFight(Role::owner));
+    FakeGuest g;
+    const std::uint64_t cast = kActor + 0x1000 * 3;
+    const auto keeps = [=](std::uint64_t a) { return a != cast; };  // ([=]: clang -Wunused-lambda-capture on [cast])
+    Frames(t, g, 3, true, keeps);
+    for (std::size_t i = 0; i < kGroup; ++i) {
+        CHECK_FALSE(t.OnBrainVerb(kBsa + 0x1000 * i, 7, true, false));
+    }
+    for (std::size_t i = 0; i < kGroup; ++i) {
+        const auto s = t.OwnerState(kActor + 0x1000 * i);
+        if (kActor + 0x1000 * i == cast) {
+            CHECK_FALSE(s);  // its event's verb, not the fight's (sent when the event is over)
+        } else {
+            REQUIRE(s);
+            CHECK(s->brain_verb == 7);
+        }
+    }
+}
+
+TEST_CASE("native boss: fix-enemy-group-glitch-0144: SetEvent without a test holds every entry at once, as before") {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish(BigFight(Role::copy));
+    t.SetEvent(true);
+    CHECK(t.CopiesRunningOwn().size() == kGroup);
+    // A copy first seen during the event is held as well.
+    Boss late{kActor + 0x100000, kBsa + 0x100000, Role::copy, "Enemy_Dekubaba", 2};
+    late.plain = true;
+    auto group = BigFight(Role::copy);
+    group.push_back(late);
+    t.Publish(group);
+    CHECK(t.CopiesRunningOwn().size() == kGroup + 1);
+}
+
+// build-sync-enemies-0144 P1: a plain enemy made ours gets the same start as a boss's (its AI ran none of its body as a
+// copy), and a short stall watch after the hand-over.
+namespace {
+
+Boss PlainOwnerIn(std::string animation, std::int32_t life) {
+    Boss b = Baba(Role::owner);
+    b.animation = std::move(animation);
+    b.life = life;
+    return b;
+}
+
+std::optional<CoopPuppet::Call> HoldPlain(Table& t, FakeGuest& g, std::uint64_t steps, std::string animation = "Attack") {
+    for (std::uint64_t i = 0; i < steps; ++i) {
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(5, kNode), false, false));
+        t.Publish({PlainOwnerIn(animation, 4)});
+        if (auto c = t.Step(g, false, 0, kMain)) {
+            return c;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("build-sync-enemies-0144 P1: a plain enemy copy made ours chooses again, as a boss does") {
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Baba(Role::copy)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    while (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));  // (the owner's first state put in)
+    }
+    t.Publish({PlainOwnerIn("Attack", 4)});
+    const auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kSetBrainVerb);
+    CHECK(c->x[0] == kBsa);
+    CHECK(c->x[1] == 4);
+    CHECK(c->x[2] == 1);
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    CHECK(t.Totals().owner_rechosen == 1);
+}
+
+TEST_CASE("build-sync-enemies-0144 P1: a plain enemy stuck in one move soon after it was made ours chooses again, once") {
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Baba(Role::copy)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    while (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    t.Publish({PlainOwnerIn("Attack", 4)});
+    REQUIRE(t.Step(g, false, 0, kMain));  // (the hand-over's own re-choice)
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    CHECK_FALSE(HoldPlain(t, g, Table::kPlainStallSteps - 2));
+    const auto c = HoldPlain(t, g, 4);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kSetBrainVerb);
+    CHECK(t.Totals().owner_stalls == 1);
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    // Once per held move: still stuck, it is left (the server's rules hand it on).
+    CHECK_FALSE(HoldPlain(t, g, Table::kPlainStallSteps * 2));
+    CHECK(t.Totals().owner_stalls == 1);
+}
+
+TEST_CASE("build-sync-enemies-0144 P1: a plain enemy ours from the start, or long after its hand-over, is never judged") {
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({PlainOwnerIn("Attack", 4)});
+    CHECK_FALSE(HoldPlain(t, g, Table::kStallSteps + 10));
+    CHECK(t.Totals().owner_stalls == 0);
+    // Made ours, then kept moving past the watch: a move held after it is its own AI's, not judged.
+    Table u;
+    u.SetOn(true, true);
+    u.Publish({Baba(Role::copy)});
+    u.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    while (u.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(u.Step(g, true, 0, kMain));
+    }
+    u.Publish({PlainOwnerIn("Attack", 4)});
+    REQUIRE(u.Step(g, false, 0, kMain));
+    CHECK_FALSE(u.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(u.Step(g, true, 0, kMain));
+    for (std::uint64_t i = 0; i < Table::kPlainWatchSteps; i += 60) {
+        CHECK_FALSE(HoldPlain(u, g, 60, i % 120 == 0 ? "Walk" : "Attack"));
+    }
+    CHECK_FALSE(HoldPlain(u, g, Table::kPlainStallSteps * 2));
+    CHECK(u.Totals().owner_stalls == 0);
+}
+
+TEST_CASE("native boss: the crash note names each entry, the copies first, its lines whole within the cap") {
+    // tooling-crash-record-boss-brains-0144 (row 1313): the record's coop_note lines
+    Table t;
+    CHECK(t.CrashNote(1536).empty());  // no entry: no note
+    t.SetOn(true, true);
+    Boss guay{kActor + 0x100, kBsa + 0x100, Role::owner, "Enemy_Guay", 1};
+    t.Publish({guay, Gohma(Role::copy)});
+    t.Receive(kActor, BossBsa{5, 18, std::nullopt, {}});
+    CHECK(t.OnBrainVerb(kBsa, 2, false, false));  // its own set: skipped
+    const std::string note = t.CrashNote(1536);
+    const std::string copy_line = "Enemy_DungeonBoss_Gohma copy=2 bsa=0x2000000 actor=0x1000000 brain=? wanted=18 "
+                                  "starts=0 skipped=1 zero=0 drift_fixes=0\n";
+    const std::string owner_line = "Enemy_Guay ours bsa=0x2000100 actor=0x1000100 brain=? wanted=- starts=0 skipped=0 "
+                                   "zero=0 drift_fixes=0\n";
+    CHECK(note == "bosses n=2 step=0 zero_fixes=0\n" + copy_line + owner_line);
+    CHECK(note.find(':') == std::string::npos);
+    CHECK(note.find('/') == std::string::npos);
+    // A cap with room for the head and one line: the copy's line, then how many were left out.
+    const std::string cut = t.CrashNote(std::string("bosses n=2 step=0 zero_fixes=0\n").size() + copy_line.size() + 16);
+    CHECK(cut == "bosses n=2 step=0 zero_fixes=0\n" + copy_line + "+1 more\n");
+    CHECK(t.CrashNote(10).empty());  // not even the head: none
+}
+
+// design-150-darklink-mirror-0141 phase 2 (build-boss-rooms-0144): an unfit Link's own Dark Link.
+TEST_CASE("native boss: design-150 phase 2: our Link unfit: the copy is held idle, the log answers 'copy attacks?'") {
+    CHECK(CoopBossMirror::UnfitGateSwitch(""));
+    CHECK_FALSE(CoopBossMirror::UnfitGateSwitch("0"));
+    Table t;
+    t.SetOn(true, true);
+    Boss b = DarkLink(Role::copy);
+    b.attacking = false;
+    t.Publish({b});
+    (void)t.TakeNotes();
+    CHECK(t.CopiesGatedIdle().empty());  // fit: his own AI, nothing held
+    t.SetOurUnfit("downed");
+    t.Publish({b});
+    CHECK(Has(t.CopiesGatedIdle(), kActor));
+    CHECK(Said(t, "dark link mirror: our Link unfit (downed): gated idle"));
+    b.attacking = true;  // his AI still swings at our downed Link: the guess holds
+    t.Publish({b});
+    t.Publish({b});
+    std::vector<std::string> notes = t.TakeNotes();
+    CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
+              return n == "dark link mirror: our Link unfit (downed): copy attacks? yes";
+          }) == 1);  // once per unfit spell
+    t.SetOurUnfit("");
+    t.Publish({b});
+    CHECK(t.CopiesGatedIdle().empty());
+    notes = t.TakeNotes();
+    CHECK(std::find(notes.begin(), notes.end(), "dark link mirror: our Link fit again: own AI") != notes.end());
+    CHECK(std::none_of(notes.begin(), notes.end(), [](const std::string& n) { return n.find("attacks? no") != std::string::npos; }));
+    // Nothing of the owner's is put in meanwhile (still a mirror copy, its own place and keys).
+    CHECK(Has(t.CopiesRunningOwn(), kActor));
+}
+
+TEST_CASE("native boss: design-150 phase 2: no attack while unfit says 'no', the switch off only logs, owner never held") {
+    Table t;
+    t.SetOn(true, true);
+    Boss b = DarkLink(Role::copy);
+    b.attacking = false;
+    t.SetOurUnfit("form");
+    t.Publish({b});
+    CHECK(Has(t.CopiesGatedIdle(), kActor));
+    t.SetOurUnfit("");
+    t.Publish({b});
+    CHECK(Said(t, "dark link mirror: our Link unfit (form): copy attacks? no"));
+
+    Table off;
+    off.SetOn(true, true);
+    off.SetUnfitGate(false);
+    off.SetOurUnfit("downed");
+    b.attacking = true;
+    off.Publish({b});
+    CHECK(off.CopiesGatedIdle().empty());
+    CHECK(Said(off, "dark link mirror: our Link unfit (downed): copy attacks? yes"));
+
+    Table own;
+    own.SetOn(true, true);
+    own.SetOurUnfit("downed");
+    own.Publish({DarkLink(Role::copy)});
+    CHECK(Has(own.CopiesGatedIdle(), kActor));
+    own.Publish({DarkLink(Role::owner)});  // made ours: never left held
+    CHECK(own.CopiesGatedIdle().empty());
+
+    Table mirror_off;
+    mirror_off.SetOn(true, true);
+    mirror_off.SetMirror(false);
+    mirror_off.SetOurUnfit("downed");
+    mirror_off.Publish({DarkLink(Role::copy)});
+    CHECK(mirror_off.CopiesGatedIdle().empty());  // =0: today's code (the owner's mirror), nothing held
+
+    Table liz;
+    liz.SetOn(true, true);
+    liz.SetOurUnfit("downed");
+    liz.Publish({Boss{kActor, kBsa, Role::copy, "Enemy_MiddleBoss_Lizalfos", 2, 0}});
+    CHECK(liz.CopiesGatedIdle().empty());  // other mid-bosses unchanged
+}
+
+// build-rush-end-p1-0144 (design-rush-no-end-0144 P1): a downed partner's Dark Link whose death is on plays it.
+TEST_CASE("native boss: rush end P1: our Link downed: a copy whose death is on is never held idle") {
+    // (a) its owner died: let out of the hold, said once
+    Table a;
+    a.SetOn(true, true);
+    a.SetOurUnfit("downed");
+    Boss b = DarkLink(Role::copy);
+    a.Publish({b});
+    REQUIRE(Has(a.CopiesGatedIdle(), kActor));
+    (void)a.TakeNotes();
+    b.owner_dead = true;
+    a.Publish({b});
+    CHECK(a.CopiesGatedIdle().empty());
+    CHECK(Said(a, "Enemy_MiddleBoss_DarkLink: its death is on: not held"));
+    a.Publish({b});
+    CHECK(a.CopiesGatedIdle().empty());
+    CHECK(a.MirrorBoss().here);
+    CHECK(a.MirrorBoss().dead);
+    // (b) its life read 0 here (the owner's own body, or a copy's released life)
+    Table z;
+    z.SetOn(true, true);
+    z.SetOurUnfit("form");
+    Boss c = DarkLink(Role::copy);
+    c.life = 3;
+    z.Publish({c});
+    REQUIRE(Has(z.CopiesGatedIdle(), kActor));
+    c.life = 0;
+    z.Publish({c});
+    CHECK(z.CopiesGatedIdle().empty());
+    // (c) alive: still held, and not dead for the rush end
+    Table l;
+    l.SetOn(true, true);
+    l.SetOurUnfit("downed");
+    Boss d = DarkLink(Role::copy);
+    d.life = 1;
+    l.Publish({d});
+    l.Publish({d});
+    CHECK(Has(l.CopiesGatedIdle(), kActor));
+    CHECK(l.MirrorBoss().here);
+    CHECK_FALSE(l.MirrorBoss().dead);
+    l.Publish({});
+    CHECK_FALSE(l.MirrorBoss().here);
+}
+
+namespace {
+
+Boss KdOwnerAt(std::string animation, float x, std::int32_t life = 19) {
+    Boss b{kActor, kBsa, Role::owner, "Enemy_DungeonBoss_Dodongo", 1};
+    b.animation = std::move(animation);
+    b.life = life;
+    b.position = coop::protocol::Vec3{x, 0.0f, 0.0f};
+    return b;
+}
+
+// A King Dodongo copy made ours, its hand-over's own re-choice taken: the take-over watch's start.
+void KdMadeOurs(Table& t, FakeGuest& g) {
+    t.SetOn(true, true);
+    Boss copy{kActor, kBsa, Role::copy, "Enemy_DungeonBoss_Dodongo", 2};
+    copy.animation = "Walk";
+    copy.life = 19;
+    copy.position = coop::protocol::Vec3{0.0f, 0.0f, 0.0f};
+    t.Publish({copy});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    while (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    t.Publish({KdOwnerAt("Walk", 0.0f)});
+    if (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.OnBrainVerb(kBsa, 4, true, true));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+}
+
+// Frames of our boss in one state; the first call Step gives back.
+std::optional<CoopPuppet::Call> KdFor(Table& t, FakeGuest& g, std::uint64_t steps, const char* animation,
+                                      float x0, float dx = 0.0f, std::int32_t life = 19) {
+    for (std::uint64_t i = 0; i < steps; ++i) {
+        t.Publish({KdOwnerAt(animation, x0 + dx * static_cast<float>(i), life)});
+        if (auto c = t.Step(g, false, 0, kMain)) {
+            return c;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("design-boss-owner-model-0144 P1c: a boss made ours held still in one move chooses again, logged") {
+    CHECK(TakeoverWatchSwitch(""));
+    CHECK(TakeoverWatchSwitch("1"));
+    CHECK_FALSE(TakeoverWatchSwitch("0"));
+    CHECK_FALSE(TakeoverWatchSwitch("off"));
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    CHECK(t.TakeoverWatchOn());
+    KdMadeOurs(t, g);
+    (void)t.TakeNotes();
+    // King Dodongo walking into a wall: 'Walk', the same place, no hit.
+    CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps - 1, "Walk", 3.0f));
+    const auto c = KdFor(t, g, 3, "Walk", 3.0f);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kSetBrainVerb);
+    CHECK(c->x[0] == kBsa);
+    CHECK(t.Totals().takeover_stuck == 1);
+    const auto notes = t.TakeNotes();
+    CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& n) {
+        return n.find("take-over stuck: restarted") != std::string::npos;
+    }));
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    // Still stuck: once more, then left (row 149's check and the server's rules are next).
+    REQUIRE(KdFor(t, g, Table::kTakeoverStillSteps + 2, "Walk", 3.0f));
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps * 2, "Walk", 3.0f));
+    CHECK(t.Totals().takeover_stuck == 2);
+}
+
+TEST_CASE("design-boss-owner-model-0144 P1c: moving, hit, stunned, past the watch or switched off: never judged") {
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    {
+        Table t;  // a walk that goes somewhere
+        KdMadeOurs(t, g);
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps * 2, "Walk", 0.0f, 0.05f));
+        CHECK(t.Totals().takeover_stuck == 0);
+    }
+    {
+        Table t;  // his own stun: 'Down' is 180 frames of his chance time
+        KdMadeOurs(t, g);
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps * 2, "Down", 1.0f));
+        CHECK(t.Totals().takeover_stuck == 0);
+    }
+    {
+        Table t;  // a hit takes life: its fight goes on, counted anew
+        KdMadeOurs(t, g);
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps - 10, "Walk", 1.0f, 0.0f, 19));
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps - 10, "Walk", 1.0f, 0.0f, 17));
+        CHECK(t.Totals().takeover_stuck == 0);
+    }
+    {
+        Table t;  // still only after the watch's 10 s: the idle watch's 20 s, not 180 frames
+        KdMadeOurs(t, g);
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverWatchSteps, "Walk", 0.0f, 0.05f));
+        CHECK_FALSE(KdFor(t, g, Table::kIdleStillSteps - 5, "Walk", 1.0f));
+        CHECK(t.Totals().takeover_stuck == 0);
+        CHECK(t.Totals().idle_stuck == 0);
+    }
+    {
+        Table t;  // the fallback key
+        t.SetTakeoverWatch(false);
+        KdMadeOurs(t, g);
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps * 2, "Walk", 3.0f));
+        CHECK(t.Totals().takeover_stuck == 0);
+    }
+    {
+        Table t;  // ours from the start: no take-over to watch, only the idle watch's 20 s
+        t.SetOn(true, true);
+        CHECK_FALSE(KdFor(t, g, Table::kTakeoverStillSteps * 2, "Walk", 3.0f));
+        CHECK(t.Totals().takeover_stuck == 0);
+    }
+}
+
+namespace {
+
+Boss KotakeAt(Role role, std::string animation, bool attacking, float x = 8.0f) {
+    Boss b{kActor, kBsa, role, "Enemy_DungeonBoss_Kotake", static_cast<std::uint8_t>(role == Role::owner ? 1 : 2)};
+    b.animation = std::move(animation);
+    b.life = 12;
+    b.attacking = attacking;
+    b.own_attack = attacking;
+    b.position = coop::protocol::Vec3{x, 147.0f, -137.0f};
+    return b;
+}
+
+// Kotake made ours in `animation` (her copy's move), its hand-over's own calls taken: the take-over watch's start.
+void KotakeMadeOurs(Table& t, FakeGuest& g, const char* animation, bool attacking) {
+    t.SetOn(true, true);
+    t.Publish({KotakeAt(Role::copy, animation, attacking)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    while (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    // Her hand-over's own re-choice (a sister's lock cleared first: kUnlockWaitSteps), taken while she drifts.
+    for (std::uint64_t i = 0; i <= Table::kUnlockWaitSteps + 2; ++i) {
+        t.Publish({KotakeAt(Role::owner, animation, attacking, 8.0f + static_cast<float>(i))});
+        if (t.Step(g, false, 0, kMain)) {
+            (void)t.OnBrainVerb(kBsa, 4, true, true);
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+        }
+    }
+    (void)t.TakeNotes();
+}
+
+// Frames of Kotake as ours in one state, still; true when a call came (a re-choice).
+bool KotakeFor(Table& t, FakeGuest& g, std::uint64_t steps, const char* animation, bool attacking) {
+    for (std::uint64_t i = 0; i < steps; ++i) {
+        t.Publish({KotakeAt(Role::owner, animation, attacking)});
+        if (t.Step(g, false, 0, kMain)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("fix-twinrova-watch-cuts-beam-0144: a beam her own AI starts after the take-over is never cut as stuck") {
+    // ip18 (keep-ip18-twinrova-ask B:13904-14241): Kotake made ours between moves ('Stop', verb 104, no attack), her
+    // own AI asked verb 121 4 s later ("attack starts"), and the take-over watch cut her 'BeamAttack_Loop' as stuck
+    // 180 frames later, 277 frames into a beam that runs 296-325 frames natively (14 owner-side beams, same logs).
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    KotakeMadeOurs(t, g, "Stop", false);
+    CHECK_FALSE(KotakeFor(t, g, 51, "Stop", false));  // (her verb-104 wait, moving in place: still, short)
+    t.Publish({KotakeAt(Role::owner, "BeamAttack_Charge_Loop", true)});
+    const auto notes = t.TakeNotes();
+    CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& n) {
+        return n.find("Enemy_DungeonBoss_Kotake: its own AI started an attack as ours ") != std::string::npos &&
+               n.find("('BeamAttack_Charge_Loop'): alive, the take-over watch ends") != std::string::npos;
+    }));
+    CHECK_FALSE(t.Step(g, false, 0, kMain));
+    CHECK_FALSE(KotakeFor(t, g, 60, "BeamAttack_Charge_Loop", true));
+    // Her whole native beam's loop held still with no hit (here longer than any native one): never cut.
+    CHECK_FALSE(KotakeFor(t, g, Table::kTakeoverStillSteps * 2, "BeamAttack_Loop", true));
+    CHECK(t.Totals().takeover_stuck == 0);
+    CHECK(t.Totals().idle_stuck == 0);
+    // The idle watch still stands behind it: still 20 s in one attack with no hit (an AI that lost its fight).
+    CHECK(KotakeFor(t, g, Table::kIdleStillSteps, "BeamAttack_Loop", true));
+    CHECK(t.Totals().idle_stuck == 1);
+}
+
+TEST_CASE("fix-twinrova-watch-cuts-beam-0144: the move she was taken over in, held still, is still freed") {
+    // run 18 B:14477 (rca-twinrova-first-takeover-0144): her beam taken over in 'BeamAttack_Charge_Loop', her asks
+    // since verb 104 (no attack) x182, her body never left it: 'take-over stuck: restarted ... (1 of 2)'.
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    for (const bool asks_attack : {false, true}) {
+        CAPTURE(asks_attack);
+        Table t;
+        KotakeMadeOurs(t, g, "BeamAttack_Charge_Loop", true);
+        // (attacking on from the copy: no attack of hers starts as ours, the copied state is judged)
+        CHECK_FALSE(KotakeFor(t, g, Table::kTakeoverStillSteps - 2, "BeamAttack_Charge_Loop", asks_attack));
+        CHECK(KotakeFor(t, g, 4, "BeamAttack_Charge_Loop", asks_attack));
+        CHECK(t.Totals().takeover_stuck == 1);
+        const auto notes = t.TakeNotes();
+        CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& n) {
+            return n.find("Enemy_DungeonBoss_Kotake: take-over stuck: restarted ('BeamAttack_Charge_Loop'") !=
+                   std::string::npos;
+        }));
+    }
+}
+
+namespace {
+
+// fix-twinrova-hostquit-koume-hangs-0144: the first call that is no sister's after-attack put (each put answered
+// taken), with the frames stepped and the puts made before it; nothing in 10 frames: no call.
+struct AfterPuts {
+    int frames = 0;
+    int puts = 0;
+    std::optional<CoopPuppet::Call> call;
+};
+AfterPuts FirstCallAfterPuts(Table& t, FakeGuest& g) {
+    AfterPuts r;
+    while (r.frames < 10) {
+        ++r.frames;
+        r.call = t.Step(g, false, 0, kMain);
+        if (!r.call) {
+            continue;
+        }
+        std::int32_t verb = 0;
+        g.Read(kBlock + addr::kReqVerb, &verb, 4);
+        if (r.call->function == kMain + addr::kRequestActionVerb && verb == Table::kSisterAfterAttackVerb) {
+            ++r.puts;
+            CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+            g.bytes.erase(kBlock + addr::kReqVerb);
+            r.call.reset();
+            continue;
+        }
+        break;
+    }
+    return r;
+}
+
+// build-twinrova-midbeam-0144: a sister (Koume by default) as the ip20 A excerpt shows her.
+Boss SisterAt(Role role, const char* animation, bool attacking, float x, const char* name = "Enemy_DungeonBoss_Koume",
+              std::uint64_t actor = kActor, std::uint64_t bsa = kBsa) {
+    Boss b{actor, bsa, role, name, static_cast<std::uint8_t>(role == Role::owner ? 1 : 2)};
+    b.animation = animation;
+    b.life = 12;
+    b.attacking = attacking;
+    b.own_attack = attacking;
+    b.position = coop::protocol::Vec3{x, 147.0f, -166.0f};
+    return b;
+}
+
+struct MidBeamSister {
+    const char* name;
+    std::uint64_t actor;
+    std::uint64_t bsa;
+};
+
+// Her copy in 'BeamAttack_Loop', verb 121 put in (its own node known), attacking on: the mid-attack plan's start.
+void SistersMidBeamCopies(Table& t, FakeGuest& g, const std::vector<MidBeamSister>& sisters) {
+    auto beam = ActionFromRequest(GameRequest(121, 0));
+    REQUIRE(beam);
+    beam->flags = 0;
+    t.SetOn(true, true);
+    t.SetTurns(true);
+    std::vector<Boss> copies;
+    for (const auto& s : sisters) {
+        copies.push_back(SisterAt(Role::copy, "BeamAttack_Loop", true, 15.0f, s.name, s.actor, s.bsa));
+    }
+    t.Publish(copies);
+    for (const auto& s : sisters) {
+        const std::int32_t brain = 6;
+        g.Write(s.bsa + addr::kBsaBrainVerb, &brain, 4);
+        CHECK_FALSE(t.OnActionVerb(s.bsa, GameRequest(121, kNode), true, false));
+        t.Receive(s.actor, BossBsa{3, 6, beam, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        if (t.Step(g, true, kBlock, kMain)) {  // (the block: made for the first one, written again for the next)
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+        }
+        g.bytes.erase(kBlock + addr::kReqVerb);
+    }
+    (void)t.TakeNotes();
+}
+
+// One frame of ours: published, its call made and answered. What the frame gave.
+struct MidBeamFrame {
+    std::vector<std::uint64_t> clears;
+    std::vector<std::uint64_t> calls;  // (the BSA each call was made for)
+    std::vector<std::uint64_t> functions;
+    std::vector<std::string> notes;
+};
+MidBeamFrame MidBeamStep(Table& t, FakeGuest& g, const std::vector<Boss>& bosses) {
+    MidBeamFrame f;
+    t.Publish(bosses);
+    f.clears = t.TakeLockClears();
+    // (each answer may give the next entry's call: both sisters' in one frame)
+    for (auto c = t.Step(g, false, 0, kMain); c;) {
+        f.calls.push_back(c->x[0]);
+        f.functions.push_back(c->function);
+        const bool brain = c->function == kMain + addr::kSetBrainVerb;  // (row 178's start-over: its action request)
+        c = t.Step(g, true, brain ? 0 : addr::kActionTaken, kMain);
+        REQUIRE(f.calls.size() < 4);
+    }
+    f.notes = t.TakeNotes();
+    return f;
+}
+
+bool HasNote(const std::vector<std::string>& notes, const std::string& part) {
+    return std::any_of(notes.begin(), notes.end(), [&](const std::string& n) { return n.find(part) != std::string::npos; });
+}
+
+// Koume made ours mid-beam (the take-over frame: still attacking, as A:409), then her re-choice answered.
+void KoumeMadeOursMidBeam(Table& t, FakeGuest& g) {
+    SistersMidBeamCopies(t, g, {{"Enemy_DungeonBoss_Koume", kActor, kBsa}});
+    const auto f = MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", true, 15.0f)});
+    CHECK(HasNote(f.notes, "Enemy_DungeonBoss_Koume: made ours mid-attack (verb 121)"));
+    CHECK(f.clears == std::vector<std::uint64_t>{kActor});
+}
+
+}  // namespace
+
+TEST_CASE("build-twinrova-midbeam-0144: a sister made ours mid-beam, flying under the copied loop, is freed (ip20 A)") {
+    // ip20 A:408-1163: Koume made ours mid-attack (verb 121), her attack ends the next frame (A:416), her AI chooses
+    // again (A:422) and asks verb 4 (Fly) for 46 s under 'BeamAttack_Loop', lock back at 1: only the 45-s net freed her.
+    FakeGuest g;
+    Table t;
+    KoumeMadeOursMidBeam(t, g);
+    float x = 15.0f;
+    int frame = 0;
+    std::vector<int> stuck_at, call_at, clear_at, put_at;
+    std::vector<std::string> stuck_notes;
+    std::uint64_t last_stuck = 0;
+    for (; frame < 2700; ++frame) {
+        x += 0.05f;  // (her Fly move carries her)
+        const auto f = MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x)});
+        for (const std::uint64_t fn : f.functions) {
+            if (fn == kMain + addr::kSetBrainVerb) {
+                call_at.push_back(frame);
+            } else {
+                CHECK(fn == kMain + addr::kRequestActionVerb);  // (fix-twinrova-hostquit-koume-hangs-0144: verb 40 first)
+                put_at.push_back(frame);
+            }
+        }
+        if (!f.clears.empty()) {
+            CHECK(f.clears == std::vector<std::uint64_t>{kActor});
+            clear_at.push_back(frame);
+        }
+        if (t.Totals().takeover_stuck != last_stuck) {
+            last_stuck = t.Totals().takeover_stuck;
+            stuck_at.push_back(frame);
+            for (const auto& n : f.notes) stuck_notes.push_back(n);
+        }
+    }
+    CAPTURE(stuck_at);
+    CAPTURE(call_at);
+    // Her take-over's own re-choice waits kUnlockWaitSteps for its lock clear (taken at the take-over).
+    // (fix-twinrova-hostquit-koume-hangs-0144: each re-choice after kAfterAttackSteps puts of verb 40; after the cap
+    // her start play and one more round: a 4th re-choice, a 3rd restart.)
+    REQUIRE(call_at.size() == 4);
+    CHECK(put_at.size() == 4 * Table::kAfterAttackSteps);
+    CHECK(call_at[0] < static_cast<int>(Table::kUnlockWaitSteps));
+    // kTakeoverStillSteps frames in the copied loop with no attack of hers, counted from her re-choice's answer.
+    REQUIRE(stuck_at.size() == 3);
+    CHECK(stuck_at[0] - call_at[0] == static_cast<int>(Table::kTakeoverStillSteps));
+    CHECK(clear_at == std::vector<int>{stuck_at[0], stuck_at[1], stuck_at[2]});
+    // (her brain verb waits for the clear and her after-attack puts: the stuck frame's own Step reads her own ask,
+    // then kAfterAttackSteps frames of puts)
+    CHECK(call_at[1] - stuck_at[0] == static_cast<int>(Table::kAfterAttackSteps) + 1);
+    CHECK(stuck_at[1] - call_at[1] == static_cast<int>(Table::kTakeoverStillSteps));
+    CHECK(call_at[2] - stuck_at[1] == static_cast<int>(Table::kAfterAttackSteps) + 1);
+    CHECK(t.Totals().takeover_stuck == 3);  // (the cap, a start play, one more round; then the sisters' 45-s net)
+    CHECK(t.Totals().takeover_start_plays == 2);
+    CHECK(t.Totals().idle_stuck == 0);
+    CHECK(HasNote(stuck_notes, "Enemy_DungeonBoss_Koume: take-over stuck: restarted ('BeamAttack_Loop' held 180 "
+                               "frames since it was made ours mid-attack, no attack of her own, "));
+    CHECK(HasNote(stuck_notes, "lock cleared, its after-attack verb 40 goes in first, its AI chooses again (1 of 2)"));
+    CHECK(HasNote(stuck_notes, "lock cleared, its after-attack verb 40 goes in first, its AI chooses again (2 of 2)"));
+}
+
+TEST_CASE("build-twinrova-midbeam-0144: her own beam in the copied loop is never cut, still or moving") {
+    for (const bool moving : {false, true}) {
+        for (const char* own : {"BeamAttack_Loop", "BeamAttack_Charge_Loop"}) {
+            CAPTURE(moving);
+            CAPTURE(own);
+            FakeGuest g;
+            Table t;
+            KoumeMadeOursMidBeam(t, g);
+            float x = 15.0f;
+            std::vector<std::string> notes;
+            for (int frame = 0; frame < 30 + 325 + 400; ++frame) {
+                x += moving ? 0.05f : 0.0f;
+                const bool beam = frame >= 30 && frame < 30 + 325;
+                const char* animation = beam ? own : "BeamAttack_Loop";
+                const auto f = MidBeamStep(t, g, {SisterAt(Role::owner, frame < 30 ? "BeamAttack_Loop" : animation,
+                                                           beam, x)});
+                notes.insert(notes.end(), f.notes.begin(), f.notes.end());
+            }
+            CHECK(t.Totals().takeover_stuck == 0);
+            CHECK(HasNote(notes, "Enemy_DungeonBoss_Koume: its own AI started an attack as ours 0 s after it was made "
+                                 "ours ('" + std::string(own) + "'): alive, the take-over watch ends"));
+        }
+    }
+}
+
+TEST_CASE("build-twinrova-midbeam-0144: her animation changes once: over for this take-over") {
+    FakeGuest g;
+    Table t;
+    KoumeMadeOursMidBeam(t, g);
+    float x = 15.0f;
+    for (int frame = 0; frame < 100 + 1 + 400; ++frame) {
+        x += 0.05f;
+        MidBeamStep(t, g, {SisterAt(Role::owner, frame == 100 ? "Fly_Start" : "BeamAttack_Loop", false, x)});
+    }
+    CHECK(t.Totals().takeover_stuck == 0);
+}
+
+TEST_CASE("build-twinrova-midbeam-0144: handed away and back mid-beam: counted anew, tries from 0") {
+    FakeGuest g;
+    Table t;
+    KoumeMadeOursMidBeam(t, g);
+    float x = 15.0f;
+    for (int frame = 0; frame < 120; ++frame) {
+        x += 0.05f;
+        MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x)});
+    }
+    CHECK(t.Totals().takeover_stuck == 0);
+    // Away to the other game (a copy again) and back, mid-attack again: the role change arms it anew.
+    t.Publish({SisterAt(Role::copy, "BeamAttack_Loop", true, x)});
+    (void)t.Step(g, false, 0, kMain);
+    auto beam = ActionFromRequest(GameRequest(121, 0));
+    REQUIRE(beam);
+    beam->flags = 0;
+    t.Receive(kActor, BossBsa{4, 6, beam, {}});
+    while (auto c = t.Step(g, false, 0, kMain)) {
+        (void)c;
+        CHECK_FALSE(t.Step(g, true, kBlock, kMain));
+    }
+    g.bytes.erase(kBlock + addr::kReqVerb);
+    (void)t.TakeNotes();
+    const auto back = MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", true, x)});
+    CHECK(HasNote(back.notes, "made ours mid-attack (verb 121)"));
+    int first = -1, answered = -1;
+    for (int frame = 0; frame < 2700 && first < 0; ++frame) {
+        x += 0.05f;
+        const auto f = MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x)});
+        if (answered < 0 && std::count(f.functions.begin(), f.functions.end(), kMain + addr::kSetBrainVerb) > 0) {
+            answered = frame;  // (her re-choice; fix-twinrova-hostquit-koume-hangs-0144: after her verb-40 puts)
+        }
+        if (t.Totals().takeover_stuck == 1) {
+            first = frame;
+            CHECK(HasNote(f.notes, "(1 of 2)"));
+        }
+    }
+    REQUIRE(answered >= 0);
+    CHECK(first - answered == static_cast<int>(Table::kTakeoverStillSteps));
+}
+
+TEST_CASE("build-twinrova-midbeam-0144: both sisters made ours mid-beam in one list: each freed on her own") {
+    constexpr std::uint64_t kActor2 = 0x1100000;
+    constexpr std::uint64_t kBsa2 = 0x2100000;
+    FakeGuest g;
+    Table t;
+    SistersMidBeamCopies(t, g, {{"Enemy_DungeonBoss_Koume", kActor, kBsa}, {"Enemy_DungeonBoss_Kotake", kActor2, kBsa2}});
+    const auto both = [&](bool attacking, float x) {
+        return std::vector<Boss>{SisterAt(Role::owner, "BeamAttack_Loop", attacking, x),
+                                 SisterAt(Role::owner, "BeamAttack_Loop", attacking, -x, "Enemy_DungeonBoss_Kotake",
+                                          kActor2, kBsa2)};
+    };
+    const auto f0 = MidBeamStep(t, g, both(true, 15.0f));
+    CHECK(f0.clears == std::vector<std::uint64_t>{kActor, kActor2});
+    std::vector<std::uint64_t> clears;
+    float x = 15.0f;
+    for (int frame = 0; frame < 300; ++frame) {
+        x += 0.05f;
+        const auto f = MidBeamStep(t, g, both(false, x));
+        clears.insert(clears.end(), f.clears.begin(), f.clears.end());
+    }
+    CHECK(t.Totals().takeover_stuck == 2);
+    std::sort(clears.begin(), clears.end());
+    CHECK(clears == std::vector<std::uint64_t>{kActor, kActor2});
+}
+
+TEST_CASE("build-twinrova-midbeam-0144: inside an event she waits, then 180 frames after it ends") {
+    FakeGuest g;
+    Table t;
+    KoumeMadeOursMidBeam(t, g);
+    float x = 15.0f;
+    for (int frame = 0; frame < 20; ++frame) {
+        x += 0.05f;
+        MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x)});
+    }
+    t.SetEvent(true);
+    for (int frame = 0; frame < 300; ++frame) {
+        x += 0.05f;
+        MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x)});
+    }
+    CHECK(t.Totals().takeover_stuck == 0);
+    t.SetEvent(false);
+    int fired = -1;
+    for (int frame = 0; frame < 400 && fired < 0; ++frame) {
+        x += 0.05f;
+        MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x)});
+        if (t.Totals().takeover_stuck == 1) {
+            fired = frame;
+        }
+    }
+    CAPTURE(fired);
+    CHECK(fired >= static_cast<int>(Table::kTakeoverStillSteps) - 2);
+    CHECK(fired <= static_cast<int>(Table::kTakeoverStillSteps) + 2);
+}
+
+TEST_CASE("build-twinrova-midbeam-0144: merged Twinrova, Phantom Ganon, Gohma keep row 178 and are never armed") {
+    for (const char* name : {"Enemy_DungeonBoss_Twinrova", "Enemy_DungeonBoss_PhantomGanon", "Enemy_DungeonBoss_Gohma"}) {
+        CAPTURE(name);
+        FakeGuest g;
+        Table t;
+        SistersMidBeamCopies(t, g, {{name, kActor, kBsa}});
+        float x = 15.0f;
+        std::vector<std::string> notes;
+        auto f = MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", true, x, name)});
+        notes = f.notes;
+        for (int frame = 0; frame < 600; ++frame) {
+            x += 0.05f;
+            f = MidBeamStep(t, g, {SisterAt(Role::owner, "BeamAttack_Loop", false, x, name)});
+            notes.insert(notes.end(), f.notes.begin(), f.notes.end());
+        }
+        CHECK(HasNote(notes, "starts over as ours (row 178)"));
+        CHECK(t.Totals().takeover_stuck == 0);
+        CHECK_FALSE(HasNote(notes, "take-over stuck"));
+        CHECK(t.Totals().after_attack_puts == 0);  // (fix-twinrova-hostquit-koume-hangs-0144: sisters only)
+        CHECK(t.TakeStartPlays().empty());
+    }
+}
+
+TEST_CASE("design-boss-owner-model-0144 P1c: a boss of ours idle 20 s in one place with no hit chooses again (Ganondorf)") {
+    // bubba000 12-15: Ganondorf in 'Wait' for ~3 min hitting nobody; only a ground pound under him woke his AI.
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    const auto dorf = [](float x, std::int32_t life = 30) {
+        Boss b{kActor, kBsa, Role::owner, "Enemy_DungeonBoss_Ganondorf", 1};
+        b.animation = "Wait";
+        b.life = life;
+        b.position = coop::protocol::Vec3{x, 2.0f, 0.0f};
+        b.own_attack = false;  // verb 103, attributes 0x0 (bubba000 12-15 host log)
+        return b;
+    };
+    const auto hold = [&](Table& t, std::uint64_t steps, float x, std::int32_t life = 30) {
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            t.Publish({dorf(x, life)});
+            if (auto c = t.Step(g, false, 0, kMain)) {
+                return std::optional<CoopPuppet::Call>(c);
+            }
+        }
+        return std::optional<CoopPuppet::Call>();
+    };
+    Table t;
+    t.SetOn(true, true);
+    CHECK_FALSE(hold(t, Table::kIdleStillSteps - 1, 0.0f));
+    (void)t.TakeNotes();
+    const auto c = hold(t, 3, 0.0f);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kSetBrainVerb);
+    CHECK(t.Totals().idle_stuck == 1);
+    const auto notes = t.TakeNotes();
+    CHECK(std::any_of(notes.begin(), notes.end(),
+                      [](const std::string& n) { return n.find("idle: restarted ('Wait'") != std::string::npos; }));
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    // Still idle: again every 20 s, up to 3 times in one still stretch; then left.
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(hold(t, Table::kIdleStillSteps + 2, 0.0f));
+        CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    CHECK_FALSE(hold(t, Table::kIdleStillSteps * 2, 0.0f));
+    CHECK(t.Totals().idle_stuck == 3);
+    // Moved: a new stretch, judged again.
+    CHECK_FALSE(hold(t, 2, 4.0f));
+    REQUIRE(hold(t, Table::kIdleStillSteps + 2, 4.0f));
+    CHECK(t.Totals().idle_stuck == 4);
+    // Off: never.
+    Table off;
+    off.SetOn(true, true);
+    off.SetTakeoverWatch(false);
+    CHECK_FALSE(hold(off, Table::kIdleStillSteps * 2, 0.0f));
+    CHECK(off.Totals().idle_stuck == 0);
+}
+
+TEST_CASE("design-boss-owner-model-0144 P1c: the idle watch never re-chooses a wait on the players (review-0144-bq)") {
+    // Barinade spinning while her jellyfish fight (any boss's no-attack phase: Phantom Ganon in his paintings,
+    // Volvagia burrowed, Dead Hand under the ground): one animation, one place, no hit, no Attack attribute.
+    CHECK(IdleWaitJudged("Enemy_DungeonBoss_Ganondorf"));
+    CHECK_FALSE(IdleWaitJudged("Enemy_DungeonBoss_Barinade"));
+    CHECK_FALSE(IdleWaitJudged("Enemy_DungeonBoss_PhantomGanon"));
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    const auto bari = [](std::optional<bool> own_attack) {
+        Boss b{kActor, kBsa, Role::owner, "Enemy_DungeonBoss_Barinade", 1};
+        b.animation = "Spin";
+        b.life = 24;
+        b.position = coop::protocol::Vec3{0.0f, 1.0f, 0.0f};
+        b.own_attack = own_attack;
+        return b;
+    };
+    const auto hold = [&](Table& t, std::uint64_t steps, std::optional<bool> own_attack) {
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            t.Publish({bari(own_attack)});
+            if (auto c = t.Step(g, false, 0, kMain)) {
+                return std::optional<CoopPuppet::Call>(c);
+            }
+        }
+        return std::optional<CoopPuppet::Call>();
+    };
+    {
+        Table t;  // a wait (no Attack attribute) or nothing read: never judged
+        t.SetOn(true, true);
+        CHECK_FALSE(hold(t, Table::kIdleStillSteps * 2, false));
+        CHECK_FALSE(hold(t, Table::kIdleStillSteps * 2, std::nullopt));
+        CHECK(t.Totals().idle_stuck == 0);
+    }
+    {
+        Table t;  // a fight move held as long: judged, as Ganondorf's wait
+        t.SetOn(true, true);
+        REQUIRE(hold(t, Table::kIdleStillSteps + 2, true));
+        CHECK(t.Totals().idle_stuck == 1);
+    }
+}
+
+
+namespace {
+
+// design-boss-softlocks-0144 P3: the throne room's White knuckle as Publish gets it from CoopObjects (plain, on the
+// brain path; throne_partner_dead from Sync::ThronePartnerDead: its Black dead, our Link near).
+Boss ThroneWhite(Role role, const char* animation, bool partner_dead) {
+    Boss b{kActor, kBsa, role, "Enemy_IronKnuckle_White", static_cast<std::uint8_t>(role == Role::owner ? 1 : 2)};
+    b.plain = true;
+    b.animation = animation;
+    b.life = 30;
+    b.position = coop::protocol::Vec3{-4.756f, 149.647f, -28.654f};
+    b.throne_partner_dead = partner_dead;
+    return b;
+}
+
+// Frames of it in one state: how many brain verb 12 sets (the stand-up) Step gave; every call is made.
+int ThroneStands(Table& t, FakeGuest& g, std::uint64_t frames, const Boss& b) {
+    int n = 0;
+    for (std::uint64_t i = 0; i < frames; ++i) {
+        t.Publish({b});
+        if (const auto c = t.Step(g, false, 0, kMain)) {
+            if (c->function == kMain + addr::kSetBrainVerb && c->x[0] == kBsa && c->x[1] == 12 && c->x[2] == 1) {
+                ++n;
+                CHECK_FALSE(t.OnBrainVerb(kBsa, 12, true, true));  // (our caller's call: kept, sent to the copies)
+            }
+            t.Step(g, true, 0, kMain);
+        }
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("design-boss-softlocks-0144 P3: our seated knuckle with its partner dead stands up (brain verb 12), logged") {
+    FakeGuest g;
+    const std::int32_t sit_verb = 3;
+    g.Write(kBsa + addr::kBsaBrainVerb, &sit_verb, 4);
+    Table t;
+    t.SetOn(true, true);
+    const Boss sits = ThroneWhite(Role::owner, "Sit", true);
+    CHECK(ThroneStands(t, g, Table::kThroneSitSteps - 1, sits) == 0);  // (2 s of Sit first)
+    auto notes = t.TakeNotes();
+    CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& n) {
+        return n.find("Enemy_IronKnuckle_White: sits after its partner's death: partner actor found 0, its life ?") !=
+               std::string::npos;
+    }));
+    CHECK(ThroneStands(t, g, 5, sits) == 1);
+    CHECK(t.Totals().throne_stood == 1);
+    notes = t.TakeNotes();
+    CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& n) {
+        return n.find("Enemy_IronKnuckle_White: its partner is dead and it still sits: stood up") != std::string::npos;
+    }));
+    // Still in Sit: again once per 5 s, at most 5 times.
+    CHECK(ThroneStands(t, g, Table::kThroneStandEverySteps - 10, sits) == 0);
+    CHECK(ThroneStands(t, g, 10, sits) == 1);
+    CHECK(ThroneStands(t, g, Table::kThroneStandEverySteps * 10, sits) == 3);
+    CHECK(t.Totals().throne_stood == Table::kMaxThroneStands);
+}
+
+TEST_CASE("design-boss-softlocks-0144 P3 (review): a stand-up call the frame could not make is asked again, not lost") {
+    FakeGuest g;
+    const std::int32_t sit_verb = 3;
+    g.Write(kBsa + addr::kBsaBrainVerb, &sit_verb, 4);
+    Table t;
+    t.SetOn(true, true);
+    const Boss sits = ThroneWhite(Role::owner, "Sit", true);
+    CHECK(ThroneStands(t, g, Table::kThroneSitSteps - 1, sits) == 0);
+    std::optional<CoopPuppet::Call> c;
+    for (int i = 0; i < 5 && !c; ++i) {
+        t.Publish({sits});
+        c = t.Step(g, false, 0, kMain);  // (due within these frames: asked)
+    }
+    REQUIRE(c);
+    CHECK(c->x[1] == 12);
+    t.Publish({sits});
+    const auto again = t.Step(g, false, 0, kMain);  // (last frame's call not made: asked again at once)
+    REQUIRE(again);
+    CHECK(again->function == kMain + addr::kSetBrainVerb);
+    CHECK(again->x[1] == 12);
+    t.Step(g, true, 0, kMain);
+    CHECK(ThroneStands(t, g, 30, sits) == 0);  // (made: no more until kThroneStandEverySteps)
+    CHECK(t.Totals().throne_stood == 1);
+    CHECK(t.Totals().owner_rechosen == 0);
+}
+
+TEST_CASE("design-boss-softlocks-0144 P3: partner alive, standing up, standing, a copy or event held: nothing") {
+    FakeGuest g;
+    const std::int32_t sit_verb = 3;
+    g.Write(kBsa + addr::kBsaBrainVerb, &sit_verb, 4);
+    {
+        Table t;  // its partner alive (or unloaded, or our Link elsewhere: the Sync sets nothing)
+        t.SetOn(true, true);
+        CHECK(ThroneStands(t, g, Table::kThroneSitSteps * 5, ThroneWhite(Role::owner, "Sit", false)) == 0);
+        CHECK(t.Totals().throne_stood == 0);
+    }
+    {
+        Table t;  // its own StandUp runs, then it fights: nothing asked
+        t.SetOn(true, true);
+        CHECK(ThroneStands(t, g, Table::kThroneSitSteps * 2, ThroneWhite(Role::owner, "StandUp", true)) == 0);
+        CHECK(ThroneStands(t, g, Table::kThroneSitSteps * 2, ThroneWhite(Role::owner, "Walk", true)) == 0);
+        CHECK(t.Totals().throne_stood == 0);
+    }
+    {
+        Table t;  // stood up once, then leaves Sit: never again
+        t.SetOn(true, true);
+        CHECK(ThroneStands(t, g, Table::kThroneSitSteps + 5, ThroneWhite(Role::owner, "Sit", true)) == 1);
+        CHECK(ThroneStands(t, g, 30, ThroneWhite(Role::owner, "StandUp", true)) == 0);
+        CHECK(ThroneStands(t, g, Table::kThroneStandEverySteps * 3, ThroneWhite(Role::owner, "Walk", true)) == 0);
+        CHECK(t.Totals().throne_stood == 1);
+    }
+    {
+        Table t;  // a copy: the owner's game stands it up (its verb comes to us); ours never asks
+        t.SetOn(true, true);
+        CHECK(ThroneStands(t, g, Table::kThroneSitSteps * 3, ThroneWhite(Role::copy, "Sit", true)) == 0);
+        CHECK(t.Totals().throne_stood == 0);
+    }
+}
+
+TEST_CASE("design-boss-softlocks-0144 P3: an owner change after the death: the NEW owner stands it up") {
+    // bubba000 12-15 / pisces 138347: the Black dead, the White handed over; its Sit starts again in the new owner's
+    // game with no partner to remember and waits for good.
+    FakeGuest g;
+    const std::int32_t sit_verb = 3;
+    g.Write(kBsa + addr::kBsaBrainVerb, &sit_verb, 4);
+    Table t;
+    t.SetOn(true, true);
+    CHECK(ThroneStands(t, g, Table::kThroneSitSteps * 3, ThroneWhite(Role::copy, "Sit", true)) == 0);
+    CHECK(ThroneStands(t, g, Table::kThroneSitSteps + 5, ThroneWhite(Role::owner, "Sit", true)) == 1);
+    CHECK(t.Totals().throne_stood == 1);
+}
+
+TEST_CASE("build-twinrova-idle-2-0144: a sister made ours by resume or by row 178's start-over: her lock is cleared too") {
+    // 12-17 (rca-twinrova-idle-2-0144 (1)): every sister take-over took the resume or the row-178 branch, which set no
+    // `rechoose`, so the clear (P1) ran in no try. Now every take-over of a sister mid-fight clears it, once.
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto turn = ActionFromRequest(GameRequest(104, 0));
+    REQUIRE(turn);
+    turn->flags = 0;
+    for (const bool resume : {true, false}) {
+        for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_Koume", "Enemy_DungeonBoss_Twinrova",
+                                 "Enemy_DungeonBoss_PhantomGanon"}) {
+            CAPTURE(resume);
+            CAPTURE(name);
+            const bool sister = IsTwinrovaSister(name);
+            const auto boss = [&](Role role) {
+                Boss b = Phantom(role);
+                b.name = name;
+                b.animation = "Wait";
+                b.attacking = !resume;  // (resume: between moves; row 178: mid-attack)
+                return b;
+            };
+            Table t;
+            t.SetOn(true, true);
+            t.SetTurns(true);
+            t.Publish({boss(Role::copy)});
+            // resume: its own AI asked the owner's move itself; row 178: another one, naming its node
+            CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(resume ? 104 : 1, kNode), true, false));
+            t.Receive(kActor, BossBsa{3, 6, turn, {}});
+            REQUIRE(t.Step(g, false, 0, kMain));
+            REQUIRE(t.Step(g, true, kBlock, kMain));
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+            (void)t.TakeNotes();
+            t.Publish({boss(Role::owner)});
+            std::string notes;
+            for (const auto& n : t.TakeNotes()) notes += n + " | ";
+            CAPTURE(notes);
+            // (resume: between moves; else row 178's start-over, or Twinrova whose own AI had left the move: goes on)
+            CHECK((notes.find(resume ? "made ours between moves" : "starts over as ours (row 178)") != std::string::npos ||
+                   (!resume && notes.find("its own AI already in verb") != std::string::npos) ||
+                   (!resume && sister && notes.find("made ours mid-attack (verb 104)") != std::string::npos)));
+            CHECK(t.TakeLockClears() == (sister ? std::vector<std::uint64_t>{kActor} : std::vector<std::uint64_t>{}));
+            t.Publish({boss(Role::owner)});
+            CHECK(t.TakeLockClears().empty());  // once
+        }
+    }
+}
+
+TEST_CASE("build-twinrova-idle-2-0144: a sister of ours counts her attack starts, a copy or another boss: none") {
+    for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_PhantomGanon"}) {
+        for (const Role role : {Role::owner, Role::copy}) {
+            CAPTURE(name);
+            const bool counts = IsTwinrovaSister(name) && role == Role::owner;
+            Table t;
+            t.SetOn(true, true);
+            Boss b = Phantom(role);
+            b.name = name;
+            b.animation = "Wait";
+            b.position = coop::protocol::Vec3{10.4f, -2.0f, 300.6f};
+            for (const std::optional<bool> a : {std::optional<bool>(false), std::optional<bool>(true),
+                                                std::optional<bool>(true), std::optional<bool>(),
+                                                std::optional<bool>(false), std::optional<bool>(true)}) {
+                b.attacking = a;
+                t.Publish({b});
+            }
+            CHECK(t.TakeSisterAttackStarts() == (counts ? 2u : 0u));
+            CHECK(t.TakeSisterAttackStarts() == 0u);
+            CHECK(t.OwnsFight(kActor) == (role == Role::owner));
+            CHECK(t.StateLine(kActor).find(std::string(role == Role::owner ? "ours" : "a copy") + ", brain ") == 0);
+            CHECK(t.StateLine(kActor).find("'Wait' at (10, -2, 301)") != std::string::npos);
+            CHECK(t.StateLine(0x9900000) == "not listed");
+        }
+    }
+}
+
+TEST_CASE("build-twinrova-sister-rechoose-0144: a sister made ours mid-attack chooses again, never row 178's start-over") {
+    // rca-twinrova-first-takeover-0144 fix 1: a sister's attack is her old owner's manager's order. Started over as
+    // ours (row 178) it was cut the next frame and left her in 'BeamAttack_Charge_Loop' (0 beams in 5 tries). Now she
+    // chooses again (her lock cleared first, in a session); merged Twinrova and every other boss keep row 178.
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto beam = ActionFromRequest(GameRequest(121, 0));
+    REQUIRE(beam);
+    beam->flags = 0;
+    for (const bool session_end : {false, true}) {
+        for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_Koume", "Enemy_DungeonBoss_Twinrova",
+                                 "Enemy_DungeonBoss_PhantomGanon", "Enemy_DungeonBoss_Gohma"}) {
+            CAPTURE(session_end);
+            CAPTURE(name);
+            const bool sister = IsTwinrovaSister(name);
+            const auto boss = [&](Role role) {
+                Boss b = Phantom(role);
+                b.name = name;
+                b.animation = "BeamAttack_Charge_Loop";
+                b.attacking = true;
+                return b;
+            };
+            Table t;
+            t.SetOn(true, true);
+            t.SetTurns(true);
+            t.Publish({boss(Role::copy)});
+            CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(121, kNode), true, false));  // (its own node known)
+            t.Receive(kActor, BossBsa{3, 6, beam, {}});
+            REQUIRE(t.Step(g, false, 0, kMain));
+            REQUIRE(t.Step(g, true, kBlock, kMain));
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+            (void)t.TakeNotes();
+            if (session_end) {
+                t.EndSession();
+                t.Publish({});
+            } else {
+                t.Publish({boss(Role::owner)});
+            }
+            std::string notes;
+            for (const auto& n : t.TakeNotes()) notes += n + " | ";
+            CAPTURE(notes);
+            CHECK((notes.find("starts over as ours (row 178)") != std::string::npos) == !sister);
+            CHECK((notes.find("made ours mid-attack (verb 121): her attack was her old manager's order, its after-attack "
+                              "verb 40 goes in first, then its AI chooses again") != std::string::npos) == sister);
+            CHECK(t.TakeLockClears() ==
+                  (sister && !session_end ? std::vector<std::uint64_t>{kActor} : std::vector<std::uint64_t>{}));
+            g.bytes.erase(kBlock + addr::kReqVerb);  // (the block is written again)
+            const auto [frames, puts, c] = FirstCallAfterPuts(t, g);
+            REQUIRE(c);
+            CHECK(c->function == kMain + (sister ? addr::kSetBrainVerb : addr::kRequestActionVerb));
+            CHECK(c->x[0] == kBsa);
+            // (her brain verb waits for the lock clear, as row 325's; fix-boss-takeover-edges-0145: at a session's end
+            // too, its clear then handed out by EndSession itself, so TakeLockClears is empty above;
+            // fix-twinrova-hostquit-koume-hangs-0144: and for her after-attack verb's kAfterAttackSteps puts)
+            CHECK(puts == (sister ? static_cast<int>(Table::kAfterAttackSteps) : 0));
+            CHECK(frames == (sister ? static_cast<int>(Table::kAfterAttackSteps) + 2 : 1));
+            CHECK_FALSE(t.Step(g, true, sister ? 0 : addr::kActionTaken, kMain));
+            CHECK(t.Totals().owner_rechosen == (sister ? 1u : 0u));
+            CHECK(t.Totals().owner_restarted == (sister ? 0u : 1u));
+            notes.clear();
+            for (const auto& n : t.TakeNotes()) notes += n + " | ";
+            CHECK((notes.find("her AI chose again (brain verb set again) in 'BeamAttack_Charge_Loop'") !=
+                   std::string::npos) == sister);
+            CHECK_FALSE(t.Step(g, false, 0, kMain));  // once
+        }
+    }
+}
+
+TEST_CASE("build-twinrova-sister-rechoose-0144: a boss made ours inside our own event: the note, no plan, no clear") {
+    // rca-twinrova-first-takeover-0144 fix 2: in our event its own AI ran it all along (OwnTime): nothing is taken
+    // over, now said in one line (both 12-17 first hand-overs landed in the new owner's intro).
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto beam = ActionFromRequest(GameRequest(121, 0));
+    REQUIRE(beam);
+    beam->flags = 0;
+    for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_PhantomGanon"}) {
+        CAPTURE(name);
+        const auto boss = [&](Role role) {
+            Boss b = Phantom(role);
+            b.name = name;
+            b.animation = "BeamAttack_Charge_Loop";
+            b.attacking = true;
+            return b;
+        };
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(121, kNode), true, false));
+        t.Receive(kActor, BossBsa{3, 6, beam, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        t.SetEvent(true);
+        (void)t.TakeNotes();
+        t.Publish({boss(Role::owner)});
+        std::string notes;
+        for (const auto& n : t.TakeNotes()) notes += n + " | ";
+        CAPTURE(notes);
+        CHECK(notes.find(std::string(name) +
+                         ": made ours inside our own event: our game's AI already runs it, nothing to take over") !=
+              std::string::npos);
+        CHECK(notes.find("row 178") == std::string::npos);
+        CHECK(notes.find("mid-attack") == std::string::npos);
+        CHECK(t.TakeLockClears().empty());
+        for (int i = 0; i < 10; ++i) {
+            if (auto c = t.Step(g, false, 0, kMain)) {
+                CHECK(c->function != kMain + addr::kSetBrainVerb);
+                CHECK(c->function != kMain + addr::kRequestActionVerb);
+                (void)t.Step(g, true, 0, kMain);
+            }
+        }
+        CHECK(t.Totals().owner_rechosen == 0u);
+        CHECK(t.Totals().owner_restarted == 0u);
+    }
+}
+
+
+// fix-boss-takeover-edges-0145 ------------------------------------------------------------------------------------
+
+namespace {
+
+// A sister copy (or another boss) in her old owner's beam, verb 121 put in with its node known, as the tests above.
+void SisterCopyMidBeam(Table& t, FakeGuest& g, const char* name, const std::function<Boss(Role)>& boss) {
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto beam = ActionFromRequest(GameRequest(121, 0));
+    REQUIRE(beam);
+    beam->flags = 0;
+    (void)name;
+    t.SetOn(true, true);
+    t.SetTurns(true);
+    t.Publish({boss(Role::copy)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(121, kNode), true, false));
+    t.Receive(kActor, BossBsa{3, 6, beam, {}});
+    REQUIRE(t.Step(g, false, 0, kMain));
+    REQUIRE(t.Step(g, true, kBlock, kMain));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    (void)t.TakeNotes();
+}
+
+// One frame of ours: the walk's list, then the caller's step (a call answered at once). The brain verb calls made.
+int OwnFrame(Table& t, FakeGuest& g, const Boss& b) {
+    t.Publish({b});
+    if (auto c = t.Step(g, false, 0, kMain)) {
+        const bool brain = c->function == kMain + addr::kSetBrainVerb;
+        (void)t.Step(g, true, 0, kMain);
+        return brain ? 1 : 0;
+    }
+    return 0;
+}
+
+} // namespace
+
+TEST_CASE("fix-boss-takeover-edges-0145: a sister copy mid-beam at the session's end: one lock clear, none left queued") {
+    for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_Koume", "Enemy_DungeonBoss_PhantomGanon"}) {
+        CAPTURE(name);
+        const bool sister = IsTwinrovaSister(name);
+        const auto boss = [&](Role role) {
+            Boss b = Phantom(role);
+            b.name = name;
+            b.animation = "BeamAttack_Charge_Loop";
+            b.attacking = true;
+            return b;
+        };
+        FakeGuest g;
+        Table t;
+        SisterCopyMidBeam(t, g, name, boss);
+        // Before: EndSession queued no clear and nothing ran TakeLockClears with no session: her flag stayed.
+        const std::vector<std::uint64_t> clears = t.EndSession();
+        t.Publish({});
+        CHECK(clears == (sister ? std::vector<std::uint64_t>{kActor} : std::vector<std::uint64_t>{}));
+        CHECK(t.TakeLockClears().empty());  // (delivered by the caller now: nothing left for the next session)
+        std::string notes;
+        for (const auto& n : t.TakeNotes()) notes += n + " | ";
+        CAPTURE(notes);
+        CHECK(notes.find("the session ended mid-fight") != std::string::npos);
+        // Her re-choice waits for the clear (kUnlockWaitSteps), then is made once.
+        g.bytes.erase(kBlock + addr::kReqVerb);
+        const auto [frames, puts, c] = FirstCallAfterPuts(t, g);
+        REQUIRE(c);
+        CHECK(puts == (sister ? static_cast<int>(Table::kAfterAttackSteps) : 0));  // (fix-twinrova-hostquit-koume-hangs-0144)
+        CHECK(frames == (sister ? static_cast<int>(Table::kAfterAttackSteps) + 2 : 1));
+        CHECK_FALSE(t.Step(g, true, sister ? 0 : addr::kActionTaken, kMain));
+        for (int i = 0; i < 5; ++i) CHECK_FALSE(t.Step(g, false, 0, kMain));
+        // The next session: a fresh take-over queues its own, nothing from before.
+        t.Publish({boss(Role::copy)});
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeLockClears() == (sister ? std::vector<std::uint64_t>{kActor} : std::vector<std::uint64_t>{}));
+        CHECK(t.TakeLockClears().empty());
+    }
+}
+
+TEST_CASE("fix-boss-takeover-edges-0145: made ours inside a short event of ours: planned once after it, lock cleared") {
+    for (const char* name : {"Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_PhantomGanon"}) {
+        for (const bool attack_after : {false, true}) {
+            CAPTURE(name);
+            CAPTURE(attack_after);
+            const bool sister = IsTwinrovaSister(name);
+            const auto boss = [&](Role role) {
+                Boss b = Phantom(role);
+                b.name = name;
+                b.animation = "BeamAttack_Charge_Loop";
+                b.attacking = true;
+                return b;
+            };
+            FakeGuest g;
+            Table t;
+        SisterCopyMidBeam(t, g, name, boss);
+            t.SetEvent(true);  // (a revive: run 18 B:15573-15919, 2.7-3.4 s)
+            t.Publish({boss(Role::owner)});
+            std::string notes;
+            for (const auto& n : t.TakeNotes()) notes += n + " | ";
+            CHECK(notes.find("made ours inside our own event") != std::string::npos);
+            CHECK(t.TakeLockClears().empty());
+            Boss after = boss(Role::owner);
+            after.animation = attack_after ? "BeamAttack_Charge_Loop" : "Fly_Loop";  // (its own AI's, in the event)
+            after.attacking = attack_after;
+            int brain_calls = 0;
+            for (int i = 0; i < 180; ++i) brain_calls += OwnFrame(t, g, after);
+            t.SetEvent(false);
+            int planned_at = -1;
+            int clears = 0;
+            for (int i = 0; i < static_cast<int>(Table::kAfterEventSteps) + 30; ++i) {
+                brain_calls += OwnFrame(t, g, after);
+                const auto now = t.TakeLockClears();
+                clears += static_cast<int>(now.size());
+                for (const auto& n : t.TakeNotes()) {
+                    if (n.find("made ours inside our short event (3 s), now over") != std::string::npos) {
+                        CHECK(planned_at == -1);  // once
+                        planned_at = i;
+                    }
+                }
+            }
+            CHECK(planned_at >= static_cast<int>(Table::kAfterEventSteps) - 1);
+            CHECK(planned_at <= static_cast<int>(Table::kAfterEventSteps) + 1);
+            CHECK(clears == (sister && !attack_after ? 1 : 0));
+            CHECK(brain_calls == (attack_after ? 0 : 1));  // (an attack its own AI runs is never cut)
+        }
+    }
+}
+
+TEST_CASE("fix-boss-takeover-edges-0145: made ours inside a long event of ours (an intro): the note only, no plan") {
+    const char* name = "Enemy_DungeonBoss_Kotake";
+    const auto boss = [&](Role role) {
+        Boss b = Phantom(role);
+        b.name = name;
+        b.animation = "BeamAttack_Charge_Loop";
+        b.attacking = true;
+        return b;
+    };
+    FakeGuest g;
+    Table t;
+        SisterCopyMidBeam(t, g, name, boss);
+    t.SetEvent(true);
+    t.Publish({boss(Role::owner)});
+    Boss after = boss(Role::owner);
+    after.animation = "Fly_Loop";
+    after.attacking = false;
+    int brain_calls = 0;
+    for (int i = 0; i < 77 * 60; ++i) brain_calls += OwnFrame(t, g, after);
+    t.SetEvent(false);
+    std::string notes;
+    (void)t.TakeNotes();
+    int clears = 0;
+    for (int i = 0; i < static_cast<int>(Table::kAfterEventSteps) + 30; ++i) {
+        brain_calls += OwnFrame(t, g, after);
+        clears += static_cast<int>(t.TakeLockClears().size());
+        for (const auto& n : t.TakeNotes()) notes += n + " | ";
+    }
+    CAPTURE(notes);
+    CHECK(notes.find("made ours inside our own event of 77 s: its own AI ran its fight there, no plan") !=
+          std::string::npos);
+    CHECK(notes.find("short event") == std::string::npos);
+    CHECK(clears == 0);
+    CHECK(brain_calls == 0);
+}
+
+TEST_CASE("fix-boss-takeover-edges-0145 (rca-enemy-watch-pairs 3.B): our King Dodongo walking is no stall, in place it is") {
+    for (const bool walks : {true, false}) {
+      for (const bool watch : {true, false}) {
+        CAPTURE(walks);
+        CAPTURE(watch);
+        Table t;
+        t.SetOn(true, true);
+        t.SetTakeoverWatch(watch);  // (on: in place the idle watch frees him first, at 20 s)
+        FakeGuest g;
+        const std::int32_t brain = 12;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+        const auto kd = [&](std::uint64_t i) {
+            Boss b = Dodongo(Role::owner, "Walk_Loop", 24);
+            b.own_attack = true;  // (his walk carries the Attack attribute)
+            b.position = coop::protocol::Vec3{walks ? 0.05f * static_cast<float>(i) : 0.0f, 0.0f, 3.0f};
+            return b;
+        };
+        t.Publish({kd(0)});
+        CHECK_FALSE(t.OnBrainVerb(kBsa, brain, false, false));
+        std::optional<CoopPuppet::Call> c;
+        for (std::uint64_t i = 1; i < Table::kStallSteps + 60 && !c; ++i) {
+            CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(117, kNode), false, false));
+            t.Publish({kd(i)});
+            c = t.Step(g, false, 0, kMain);
+        }
+        CHECK(c.has_value() == !walks);
+        CHECK(t.Totals().owner_stalls == (walks || watch ? 0u : 1u));
+        std::string notes;
+        for (const auto& n : t.TakeNotes()) notes += n + " | ";
+        CAPTURE(notes);
+        CHECK((notes.find("'Walk_Loop' (brain 12, action") != std::string::npos) == (!walks && !watch));
+        CHECK((notes.find("with no hit, moved 0.0 m: stuck") != std::string::npos) == (!walks && !watch));
+        CHECK((notes.find("idle: restarted") != std::string::npos) == (!walks && watch));
+      }
+    }
+}
+
+// build-enemy-copy-asleep-0145 (rca-enemy-watch-pairs-0145 plan A): a copy our game does not update (asleep, actor
+// state 6, ~25 m or more from our Link) answers every ask busy. It is asked nothing while it sleeps; on its wake the
+// owner's state now goes in once (never the moves the owner left meanwhile); the line is said once per kind.
+namespace {
+constexpr std::uint64_t kSleepPool = 0x6800000;
+Boss SleepyCopy(bool awake) {
+    Boss b = Gohma(Role::copy);
+    b.awake = awake;
+    b.actor_state = awake ? 4u : 6u;
+    b.apart = awake ? 12.0f : 41.0f;
+    return b;
+}
+struct Drove {
+    std::vector<std::int32_t> verbs;  // the action verbs asked
+    std::vector<std::string> plugs;   // their plug names ("": none)
+    int brains = 0;                   // brain verbs set
+    int calls = 0;
+};
+Drove Drive(Table& t, FakeGuest& g, std::uint64_t frames) {
+    Drove d;
+    for (std::uint64_t i = 0; i < frames; ++i) {
+        auto c = t.Step(g, false, 0, kMain);
+        for (int n = 0; c && n < 8; ++n) {
+            ++d.calls;
+            std::uint64_t result = 0;
+            if (c->function == kMain + addr::kMalloc) {
+                result = c->x[0] == addr::kPoolSize ? kSleepPool : kBlock;
+            } else if (c->function == kMain + addr::kRequestActionVerb) {
+                d.verbs.push_back(g.Get<std::int32_t>(kBlock + addr::kReqVerb));
+                d.plugs.push_back(g.Get<std::uint8_t>(kBlock + addr::kReqHasPlug) == 1
+                                      ? CString(g, g.Get<std::uint64_t>(kBlock + addr::kReqPlug))
+                                      : std::string{});
+                result = addr::kActionTaken;
+            } else if (c->function == kMain + addr::kSetBrainVerb) {
+                ++d.brains;
+            }
+            c = t.Step(g, true, result, kMain);
+        }
+    }
+    return d;
+}
+struct SleepNotes {
+    int asleep = 0;      // the asleep line
+    int not_taken = 0;   // the give-up line
+    int waits = 0;       // the update-wait line
+    std::string asleep_text;
+    int present = 0;     // build-enemy-copy-awake-p0c-0145: the present-but-not-updated line
+    std::string present_text;
+};
+SleepNotes ReadSleepNotes(Table& t) {
+    SleepNotes s;
+    for (const std::string& n : t.TakeNotes()) {
+        if (n.find(": asleep in our game (") != std::string::npos) {
+            ++s.asleep;
+            s.asleep_text = n;
+        }
+        s.not_taken += n.find("asked again 3 times, not taken") != std::string::npos ? 1 : 0;
+        s.waits += n.find("waits for its game to update it") != std::string::npos ? 1 : 0;
+        if (n.find(": present but not updated in our game (") != std::string::npos) {
+            ++s.present;
+            s.present_text = n;
+        }
+    }
+    return s;
+}
+// The copy, awake: its node learnt, brain 2, the owner's 233 (seq 2) put in and taken; then asleep in our game.
+void FallAsleep(Table& t, FakeGuest& g) {
+    PutIn(t, g, 233, addr::kActionTaken);
+    t.TakeNotes();
+    t.Publish({SleepyCopy(false)});
+}
+// Its owner moves on meanwhile: A 40 ('Jump'), B 41 ('Hop'), C 42 ('Wander'), each by plug.
+void OwnerMovesOn(Table& t, std::uint64_t frames_between, FakeGuest& g, Drove& d) {
+    std::vector<BossChange> recent;
+    BossVariants names;
+    const std::pair<std::int32_t, const char*> moves[] = {{40, "Jump"}, {41, "Hop"}, {42, "Wander"}};
+    std::uint32_t seq = 3;
+    for (const auto& [verb, name] : moves) {
+        BossAction a = *ActionFromRequest(GameRequest(verb, 0, false));
+        a.changed = true;
+        recent.push_back(BossChange{seq, a});
+        names.recent.push_back(BossVariant{seq, name});
+        t.Receive(kActor, BossBsa{seq, 2, a, recent}, names);
+        const Drove part = Drive(t, g, frames_between);
+        d.verbs.insert(d.verbs.end(), part.verbs.begin(), part.verbs.end());
+        d.plugs.insert(d.plugs.end(), part.plugs.begin(), part.plugs.end());
+        d.brains += part.brains;
+        d.calls += part.calls;
+        ++seq;
+    }
+}
+}  // namespace
+
+TEST_CASE("native boss: copy asleep: the owner's A, B, C are not asked while it sleeps") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    FallAsleep(t, g);
+    Drove d;
+    OwnerMovesOn(t, Table::kHealHoldSteps + 4 * Table::kHealSteps, g, d);
+    CHECK(d.calls == 0);  // no call at all: no ask, no heal, no brain put
+    CHECK(t.Totals().heal_asks == 0);
+    CHECK(t.Totals().heal_given_up == 0);
+    CHECK(t.Totals().asleep_skips >= 3);
+    const SleepNotes s = ReadSleepNotes(t);
+    CHECK(s.not_taken == 0);
+    CHECK(s.waits == 0);
+    CHECK(s.asleep == 1);
+    CAPTURE(s.asleep_text);
+    CHECK(s.asleep_text.find("Enemy_DungeonBoss_Gohma: asleep in our game (state 6, 41 m from our Link): its owner's "
+                             "moves wait, its move now is asked when it wakes") != std::string::npos);
+}
+
+TEST_CASE("native boss: copy asleep: the line says why the game sleeps it (build-enemy-copy-awake p0a)") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    PutIn(t, g, 233, addr::kActionTaken);
+    t.TakeNotes();
+    Boss b = SleepyCopy(false);
+    b.sleep.mask = 0x008;
+    b.sleep.range_bits = 0x308;
+    b.sleep.placement_flags = 0x40;
+    b.sleep.group_object = true;
+    t.Publish({b});
+    (void)Drive(t, g, 4);
+    const SleepNotes s = ReadSleepNotes(t);
+    CHECK(s.asleep == 1);
+    CAPTURE(s.asleep_text);
+    CHECK(s.asleep_text.find("Enemy_DungeonBoss_Gohma: asleep in our game (state 6, sleep mask 0x008 (reasons 3), "
+                             "range bits 0x308 (actor +0x4a8), placement flags 0x00000040 (+0x98), group object yes "
+                             "([+0x3d8]+0x80), 41 m from our Link): its owner's moves wait") != std::string::npos);
+    CHECK(s.present == 0);  // (build-enemy-copy-awake-p0c-0145: a copy in state 6 gets only this line)
+}
+
+// build-enemy-copy-awake-p0c-0145 (design-enemy-copy-awake-0145 phase 0c): a copy read PRESENT (state 4) whose slot
+// never takes the owner's move (tester ip26: Enemy_Skulltula 'CeilingWait', 6 give-ups) gets, with its give-up line, a
+// line of what our game reads of it, once per kind; a state not read (or an owner's entry) gets the give-up line only.
+namespace {
+SleepNotes GiveUpNotes(const Boss& b, Table::RequestsReader reader = nullptr) {
+    Table t;
+    t.SetOn(true, true);
+    t.SetRequestsReader(reader);  // (build-enemy-copy-awake-p2-0145)
+    FakeGuest g;
+    SlotVerb(g, 40);
+    PutIn(t, g, 233, addr::kActionSlotBusy);
+    t.Publish({b});
+    BusyPastRetries(t, g);
+    for (std::uint64_t i = 0; i < Table::kHealHoldSteps + 10 * Table::kHealSteps; ++i) {
+        if (t.Step(g, false, 0, kMain)) {
+            CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+        }
+    }
+    CHECK(t.Totals().heal_given_up == 1);
+    return ReadSleepNotes(t);
+}
+Boss PresentCopy() {
+    Boss b = Gohma(Role::copy);
+    b.awake = true;
+    b.actor_state = 4u;
+    b.apart = 14.2f;
+    b.animation = "CeilingWait";
+    b.sleep.word = 0x00010000;
+    b.sleep.mask = 0;
+    b.sleep.range_bits = 0x200;
+    b.sleep.placement_flags = 0x40;
+    b.sleep.group_object = false;
+    b.sleep.lod_flags = 0x0116;  // (p2: [[+0x270]+0xb0]+0xc4: bits 1, 2 and 4, the two "far" tests)
+    return b;
+}
+std::uint64_t g_requests_actor = 0;
+std::string FakeRequests(CoopPuppet::Guest&, std::uint64_t actor) {
+    g_requests_actor = actor;
+    return "248e9a85:00000201 69eb5887:0002e040";
+}
+}  // namespace
+
+TEST_CASE("native boss: build-enemy-copy-awake p0c: a present copy's give-up names what our game reads of it") {
+    const SleepNotes s = GiveUpNotes(PresentCopy());
+    CHECK(s.not_taken == 1);
+    CHECK(s.asleep == 0);
+    REQUIRE(s.present == 1);
+    CAPTURE(s.present_text);
+    CHECK(s.present_text ==
+          "Enemy_DungeonBoss_Gohma: present but not updated in our game (state 4, word +0x30 0x00010000, sleep mask "
+          "0x000 (no reason), range bits 0x200 (actor +0x4a8), placement flags 0x00000040 (+0x98), group object no "
+          "([+0x3d8]+0x80), LOD flags 0x0116 ([+0x270]+0xb0 +0xc4), 14 m from our Link, animation 'CeilingWait'): its "
+          "slot stays busy (said once per kind)");
+}
+
+// build-enemy-copy-awake-p2-0145: the present line reads the LOD flags from the component at table +0xb0 (ReadSleep)
+// and the actor's request tree through the walk's reader, once, when it is said (none set: no requests part).
+TEST_CASE("native boss: build-enemy-copy-awake p2: the present line names the LOD flags and the requests") {
+    g_requests_actor = 0;
+    const Boss b = PresentCopy();
+    const SleepNotes s = GiveUpNotes(b, &FakeRequests);
+    REQUIRE(s.present == 1);
+    CAPTURE(s.present_text);
+    CHECK(g_requests_actor == b.actor);
+    CHECK(s.present_text.find("LOD flags 0x0116 ([+0x270]+0xb0 +0xc4), requests 248e9a85:00000201 69eb5887:0002e040, "
+                              "14 m from our Link") != std::string::npos);
+    CHECK(s.present_text.find("BSA flags") == std::string::npos);
+}
+
+TEST_CASE("native boss: build-enemy-copy-awake p0c: a give-up with no state read gets no present line") {
+    Boss b = PresentCopy();
+    b.actor_state = std::nullopt;  // (awake as before: CopyAwake)
+    const SleepNotes s = GiveUpNotes(b);
+    CHECK(s.not_taken == 1);
+    CHECK(s.present == 0);
+}
+
+TEST_CASE("native boss: build-enemy-copy-awake p0c: the present line is said once per kind (a second give-up: none)") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    SlotVerb(g, 40);
+    PutIn(t, g, 233, addr::kActionSlotBusy);
+    t.Publish({PresentCopy()});
+    // Every call the table makes is answered: a block for its malloc, busy for its asks (verb 40 holds slot 0).
+    const auto drive = [&](std::uint64_t given_up) {
+        bool answered = false;
+        std::uint64_t result = 0;
+        for (std::uint64_t i = 0; i < 50 * (Table::kHealHoldSteps + 10 * Table::kHealSteps) &&
+                                  t.Totals().heal_given_up < given_up;
+             ++i) {
+            const auto c = t.Step(g, answered, result, kMain);
+            answered = c.has_value();
+            result = c && c->function == kMain + addr::kMalloc ? kBlock : addr::kActionSlotBusy;
+        }
+    };
+    drive(1);
+    REQUIRE(t.Totals().heal_given_up == 1);
+    // The owner's next change of the same copy, never taken either: a second give-up, no second present line.
+    const BossAction a = PlainAction(234, true);
+    t.Receive(kActor, BossBsa{3, 3, a, {BossChange{3, a}}});
+    drive(2);
+    REQUIRE(t.Totals().heal_given_up == 2);
+    const SleepNotes s = ReadSleepNotes(t);
+    CHECK(s.not_taken == 2);
+    CHECK(s.present == 1);
+}
+
+TEST_CASE("native boss: copy asleep: on its wake the owner's move now (C, 'Wander') is asked once, A and B never") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    FallAsleep(t, g);
+    Drove asleep;
+    OwnerMovesOn(t, 3, g, asleep);
+    REQUIRE(asleep.calls == 0);
+    t.Publish({SleepyCopy(true)});
+    const Drove d = Drive(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps);
+    REQUIRE(d.verbs.size() == 1);
+    CHECK(d.verbs[0] == 42);
+    CHECK(d.plugs[0] == "Wander");
+    CHECK(d.brains == 0);  // (its brain verb is the owner's already)
+    CHECK(t.Totals().wake_resyncs == 1);
+    CHECK(t.Totals().heal_asks == 0);
+    // Asleep again later: nothing asked, the line not said again (once per kind).
+    t.TakeNotes();
+    t.Publish({SleepyCopy(false)});
+    CHECK(Drive(t, g, 10).calls == 0);
+    CHECK(ReadSleepNotes(t).asleep == 0);
+}
+
+TEST_CASE("native boss: copy asleep: falls asleep in the middle of a heal: no give-up, no update-wait line") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    Row822(t, g);  // (the heal's first try made, answered busy; verb 40 holds slot 0)
+    t.Publish({SleepyCopy(false)});
+    CHECK(Drive(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps).calls == 0);
+    CHECK(t.Totals().heal_given_up == 0);
+    CHECK(t.Totals().heal_update_held == 0);
+    const SleepNotes s = ReadSleepNotes(t);
+    CHECK(s.not_taken == 0);
+    CHECK(s.waits == 0);
+    CHECK(s.asleep == 1);
+    // Its wake: the owner's 233 (seq 4) asked at once, as the owner's state now.
+    t.Publish({SleepyCopy(true)});
+    SlotVerb(g, 0);
+    const Drove d = Drive(t, g, 2);
+    REQUIRE(d.verbs.size() == 1);
+    CHECK(d.verbs[0] == 233);
+}
+
+TEST_CASE("native boss: copy asleep: a taken move is not asked again on wake, also when it flips at the range edge") {
+    // review-0144-hl: the owner's 233 was put in and taken before it slept and the owner is still in it: each wake
+    // resyncs once (its brain verb is the owner's already) and asks nothing (no restart of the running move).
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    FallAsleep(t, g);
+    int calls = 0;
+    for (int flip = 0; flip < 20; ++flip) {
+        t.Publish({SleepyCopy(flip % 2 == 1)});
+        calls += Drive(t, g, 3).calls;
+    }
+    t.Publish({SleepyCopy(true)});
+    calls += Drive(t, g, Table::kHealHoldSteps + 4 * Table::kHealSteps).calls;
+    CHECK(calls == 0);
+    CHECK(t.Totals().wake_resyncs == 10);
+    CHECK(t.Totals().heal_asks == 0);
+    CHECK(ReadSleepNotes(t).asleep == 1);
+}
+
+TEST_CASE("native boss: copy asleep: a Guay-shaped named run (verb 1 'Circle') is not counted as a same-verb hold") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    SlotVerb(g, 1);
+    t.Publish({Gohma(Role::copy)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, PlainAsk(12, kNode), true, false));  // its node
+    const std::int32_t brain = 2;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    BossAction a = *ActionFromRequest(GameRequest(1, 0, false));
+    a.changed = true;
+    t.Receive(kActor, BossBsa{2, 2, a, {BossChange{2, a}}}, BossVariants{{{2, "Circle"}}});
+    REQUIRE(t.Step(g, false, 0, kMain));  // the block
+    auto c = t.Step(g, true, kBlock, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kRequestActionVerb);
+    CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+    BusyPastRetries(t, g);
+    t.Publish({SleepyCopy(false)});
+    CHECK(Drive(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps).calls == 0);
+    CHECK(t.Totals().heal_held_same_verb == 0);
+    CHECK(t.Totals().heal_held == 0);
+    CHECK(t.Totals().heal_given_up == 0);
+    CHECK(ReadSleepNotes(t).not_taken == 0);
+}
+
+TEST_CASE("native boss: copy asleep: a new session (Reset) says the asleep line again") {
+    Table t;
+    t.SetOn(true, true);
+    for (int session = 0; session < 2; ++session) {
+        FakeGuest g;
+        FallAsleep(t, g);
+        CHECK(Drive(t, g, 10).calls == 0);
+        CHECK(ReadSleepNotes(t).asleep == 1);
+        t.Reset();
+        t.SetOn(true, true);
+    }
+}
+
+TEST_CASE("native boss: copy asleep: an owner entry read as asleep runs as today, solo has nothing") {
+    const auto run = [](bool awake) {
+        Table t;
+        t.SetOn(true, true);
+        FakeGuest g;
+        Boss b = Gohma(Role::owner);
+        b.awake = awake;  // (the feeder reads copies only; an owner's is never consulted)
+        b.actor_state = awake ? 4u : 6u;
+        b.apart = 41.0f;
+        t.Publish({b});
+        CHECK_FALSE(t.OnBrainVerb(kBsa, 3, false, false));
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(9, kNode), true, false));
+        const std::int32_t brain = 3;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+        const Drove d = Drive(t, g, 50);
+        const auto s = t.OwnerState(kActor);
+        REQUIRE(s);
+        std::string notes;
+        for (const std::string& n : t.TakeNotes()) {
+            notes += n + "|";
+        }
+        return std::tuple{s->seq, s->brain_verb, s->action ? s->action->verb : -1, d.calls, notes,
+                          t.Totals().asleep_skips, t.Totals().wake_resyncs};
+    };
+    const auto awake = run(true);
+    const auto asleep = run(false);
+    CHECK(awake == asleep);
+    CHECK(std::get<5>(asleep) == 0u);
+    CHECK(std::get<4>(asleep).find("asleep in our game") == std::string::npos);
+    CHECK(std::get<4>(awake).find("present but not updated") == std::string::npos);  // (p0c: an owner's: none)
+    Table solo;
+    solo.SetOn(true, true);
+    FakeGuest g;
+    solo.Publish({});
+    CHECK(Drive(solo, g, 50).calls == 0);
+    CHECK(solo.TakeNotes().empty());
+}
+
+
+// fix-twinrova-hostquit-koume-hangs-0144 (rca-twinrova-hostquit-koume-hangs-0144, logs keep-ip33-twinrova).
+namespace {
+
+struct HangFrame {
+    std::vector<std::uint64_t> functions;
+    std::vector<std::int32_t> put_verbs;  // (the verb each action request wrote)
+    std::vector<std::uint64_t> clears;
+    std::vector<std::pair<std::uint64_t, std::string>> plays;
+    std::vector<std::string> notes;
+};
+
+HangFrame HangStep(Table& t, FakeGuest& g, const Boss& b) {
+    HangFrame f;
+    t.Publish({b});
+    f.clears = t.TakeLockClears();
+    f.plays = t.TakeStartPlays();
+    for (auto c = t.Step(g, false, 0, kMain); c;) {
+        f.functions.push_back(c->function);
+        const bool brain = c->function == kMain + addr::kSetBrainVerb;
+        if (!brain) {
+            std::int32_t verb = 0;
+            g.Read(kBlock + addr::kReqVerb, &verb, 4);
+            f.put_verbs.push_back(verb);
+        }
+        c = t.Step(g, true, brain ? 0 : addr::kActionTaken, kMain);
+        REQUIRE(f.functions.size() < 4);
+    }
+    f.notes = t.TakeNotes();
+    return f;
+}
+
+// hostquit-game-out-B.txt:15795-15801: Koume's copy in 'BeamAttack_Charge_Loop', verb 121 put in, attacking on; made
+// ours, her attack ends, her own AI asks verb 4 (Fly, changed 1 by plug) in the take-over frame.
+HangFrame KoumeMadeOursFlying(Table& t, FakeGuest& g) {
+    SistersMidBeamCopies(t, g, {{"Enemy_DungeonBoss_Koume", kActor, kBsa}});
+    HangFrame f = HangStep(t, g, SisterAt(Role::owner, "BeamAttack_Charge_Loop", true, 15.0f));
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(4, kNode), true, false));
+    return f;
+}
+
+}  // namespace
+
+TEST_CASE("fix-twinrova-hostquit-koume-hangs-0144: made ours mid-beam, her own AI flying: verb 40 goes in first (B:15795)") {
+    FakeGuest g;
+    Table t;
+    const HangFrame takeover = KoumeMadeOursFlying(t, g);
+    CHECK(HasNote(takeover.notes, "Enemy_DungeonBoss_Koume: made ours mid-attack (verb 121): her attack was her old "
+                                  "manager's order, its after-attack verb 40 goes in first, then its AI chooses again"));
+    CHECK(takeover.functions.empty());
+    CHECK(takeover.clears == std::vector<std::uint64_t>{kActor});
+    // (frame, call): what each frame after the take-over called, the animation left copied (B:15813 on).
+    std::vector<std::pair<int, std::int32_t>> calls;  // (verb put in; -1: the brain call)
+    for (int frame = 1; frame < 12; ++frame) {
+        const HangFrame f = HangStep(t, g, SisterAt(Role::owner, "BeamAttack_Charge_Loop", false, 15.0f));
+        std::size_t put = 0;
+        for (const std::uint64_t fn : f.functions) {
+            calls.emplace_back(frame, fn == kMain + addr::kSetBrainVerb ? -1 : f.put_verbs.at(put++));
+        }
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(4, kNode), false, false));
+    }
+    CAPTURE(calls);
+    REQUIRE(calls.size() == 3);
+    // Her after-attack verb in two frames (kAfterAttackSteps), then her re-choice (her lock clear's wait is over).
+    CHECK(calls[0].second == Table::kSisterAfterAttackVerb);
+    CHECK(calls[1].second == Table::kSisterAfterAttackVerb);
+    CHECK(calls[1].first == calls[0].first + 1);
+    CHECK(calls[2].second == -1);
+    CHECK(calls[2].first == calls[1].first + 1);
+    CHECK(calls[2].first >= static_cast<int>(Table::kUnlockWaitSteps));
+    CHECK(t.Totals().after_attack_puts == 2);
+    CHECK(t.Totals().owner_restarted == 0);
+}
+
+TEST_CASE("fix-twinrova-hostquit-koume-hangs-0144: her animation leaves the copied move: the put ends, re-choice next") {
+    FakeGuest g;
+    Table t;
+    KoumeMadeOursFlying(t, g);
+    std::vector<std::pair<int, std::int32_t>> calls;
+    for (int frame = 1; frame < 8; ++frame) {
+        // ('Wait' after the first put, as B:17752: the game took verb 40)
+        const bool waited = !calls.empty();
+        const HangFrame f = HangStep(t, g, SisterAt(Role::owner, waited ? "Wait" : "BeamAttack_Charge_Loop", false, 15.0f));
+        std::size_t put = 0;
+        for (const std::uint64_t fn : f.functions) {
+            calls.emplace_back(frame, fn == kMain + addr::kSetBrainVerb ? -1 : f.put_verbs.at(put++));
+        }
+    }
+    CAPTURE(calls);
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0].second == Table::kSisterAfterAttackVerb);
+    CHECK(calls[1] == std::pair<int, std::int32_t>{calls[0].first + 1, -1});
+    CHECK(t.Totals().after_attack_puts == 1);
+}
+
+TEST_CASE("fix-twinrova-hostquit-koume-hangs-0144: the copied move never changes: verb 40 each round, then one start play") {
+    FakeGuest g;
+    Table t;
+    KoumeMadeOursFlying(t, g);
+    std::vector<int> brain_at, put_at, play_at;
+    std::vector<std::string> notes;
+    auto run = [&](int from, int to) {
+        for (int frame = from; frame < to; ++frame) {
+            const HangFrame f = HangStep(t, g, SisterAt(Role::owner, "BeamAttack_Charge_Loop", false, 15.0f + frame * 0.05f));
+            for (const std::uint64_t fn : f.functions) {
+                (fn == kMain + addr::kSetBrainVerb ? brain_at : put_at).push_back(frame);
+            }
+            for (const std::int32_t v : f.put_verbs) {
+                CHECK(v == Table::kSisterAfterAttackVerb);
+            }
+            for (const auto& p : f.plays) {
+                CHECK(p == std::pair<std::uint64_t, std::string>{kActor, "Fly_Start"});
+                play_at.push_back(frame);
+            }
+            notes.insert(notes.end(), f.notes.begin(), f.notes.end());
+            CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(4, kNode), false, false));
+        }
+    };
+    run(1, 600);
+    CAPTURE(brain_at);
+    CAPTURE(put_at);
+    CAPTURE(play_at);
+    // The take-over's re-choice and 2 restarts, each after its two verb-40 puts; then exactly one start play.
+    REQUIRE(brain_at.size() == 3);
+    REQUIRE(put_at.size() == 6);
+    for (std::size_t i = 0; i < brain_at.size(); ++i) {
+        CHECK(put_at[2 * i] + 1 == put_at[2 * i + 1]);
+        CHECK(put_at[2 * i + 1] + 1 == brain_at[i]);
+    }
+    CHECK(t.Totals().takeover_stuck == 2);
+    REQUIRE(play_at.size() == 1);
+    CHECK(play_at[0] - brain_at[2] == static_cast<int>(Table::kTakeoverStillSteps));
+    CHECK(t.Totals().takeover_start_plays == 1);
+    CHECK(HasNote(notes, "lock cleared, its after-attack verb 40 goes in first, its AI chooses again (2 of 2)"));
+    CHECK(HasNote(notes, "Enemy_DungeonBoss_Koume: take-over stuck: its copied move ended by its start play (after 2 re-choices)"));
+    // One more round: a re-choice (verb 40 first) and one more start play, then the watch ends with a line.
+    run(600, 1400);
+    CHECK(t.Totals().takeover_stuck == 3);
+    REQUIRE(brain_at.size() == 4);
+    CHECK(put_at.size() == 8);
+    REQUIRE(play_at.size() == 2);
+    CHECK(play_at[1] - brain_at[3] == static_cast<int>(Table::kTakeoverStillSteps));
+    CHECK(HasNote(notes, "Enemy_DungeonBoss_Koume: take-over stuck: 'BeamAttack_Charge_Loop' still held after 2 "
+                         "re-choices and 2 start plays: the take-over watch ends (the sisters' net is next)"));
+}
+
+TEST_CASE("fix-twinrova-hostquit-koume-hangs-0144: her own AI asks her beam at the take-over: nothing put, never cut (A:25254)") {
+    FakeGuest g;
+    Table t;
+    SistersMidBeamCopies(t, g, {{"Enemy_DungeonBoss_Koume", kActor, kBsa}});
+    HangFrame takeover = HangStep(t, g, SisterAt(Role::owner, "BeamAttack_Charge_Loop", true, 15.0f));
+    CHECK(takeover.functions.empty());
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(121, kNode), false, false));  // (A:25254: changed 0)
+    std::vector<std::string> notes;
+    std::size_t puts = 0;
+    std::size_t plays = 0;
+    for (int frame = 1; frame < 700; ++frame) {
+        // A:25260 'BeamAttack_Start' (ours), her own beam; then her Fly after her re-choice (A:25271).
+        const HangFrame f = HangStep(t, g, SisterAt(Role::owner, frame < 40 ? "BeamAttack_Start" : "Fly_Start", frame < 40, 15.0f + frame * 0.05f));
+        puts += f.put_verbs.size();
+        plays += f.plays.size();
+        notes.insert(notes.end(), f.notes.begin(), f.notes.end());
+    }
+    CHECK(puts == 0);
+    CHECK(plays == 0);
+    CHECK(HasNote(notes, "Enemy_DungeonBoss_Koume: her own AI asks her attack itself (verb 121): nothing put in first"));
+    CHECK_FALSE(HasNote(notes, "take-over stuck"));
+    CHECK(t.Totals().after_attack_puts == 0);
+    CHECK(t.Totals().takeover_start_plays == 0);
+}
+
+
+// fix-twinrova-takeover-wait-idle-0144 R3 (rca-twinrova-takeover-wait-idle-0144, keep-ip36-twinrova).
+namespace {
+
+// A:12573-12583: a sister's copy after her beam: the owner's after-attack verb 40 put in, 'Wait', no attack; her
+// copy's own AI asked `own` (a copy's: skipped).
+void SisterCopyAfterBeam(Table& t, FakeGuest& g, std::int32_t own, const char* name) {
+    auto after = ActionFromRequest(GameRequest(Table::kSisterAfterAttackVerb, 0));
+    REQUIRE(after);
+    after->flags = 0;
+    t.SetOn(true, true);
+    t.SetTurns(true);
+    t.Publish({SisterAt(Role::copy, "Wait", false, 15.0f, name)});
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    (void)t.OnActionVerb(kBsa, GameRequest(own, kNode), true, false);
+    t.Receive(kActor, BossBsa{3, 6, after, {}});
+    REQUIRE(t.Step(g, false, 0, kMain));
+    if (t.Step(g, true, kBlock, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    g.bytes.erase(kBlock + addr::kReqVerb);
+    (void)t.TakeNotes();
+}
+
+struct WaitRun {
+    std::vector<int> brain_at, put_at, play_at;
+    std::vector<std::string> notes;
+};
+
+// Frames [from, to) of her as ours in `anim` (`anim_after` from frame `change` on), her own AI asking `ask` each
+// frame (changed at `from` only; none when < 0).
+void WaitFrames(Table& t, FakeGuest& g, WaitRun& r, int from, int to, std::int32_t ask, const char* name,
+                const char* anim = "Wait", int change = 1 << 30, const char* anim_after = "Fly_Start") {
+    for (int frame = from; frame < to; ++frame) {
+        const HangFrame f = HangStep(t, g, SisterAt(Role::owner, frame >= change ? anim_after : anim, false, 15.0f, name));
+        std::size_t put = 0;
+        for (const std::uint64_t fn : f.functions) {
+            if (fn == kMain + addr::kSetBrainVerb) {
+                r.brain_at.push_back(frame);
+            } else {
+                CHECK(f.put_verbs.at(put++) == Table::kSisterAfterAttackVerb);
+                r.put_at.push_back(frame);
+            }
+        }
+        for (const auto& p : f.plays) {
+            CHECK(p.second == "Fly_Start");
+            r.play_at.push_back(frame);
+        }
+        r.notes.insert(r.notes.end(), f.notes.begin(), f.notes.end());
+        if (ask >= 0) {
+            (void)t.OnActionVerb(kBsa, GameRequest(ask, kNode), frame == from, false);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("fix-twinrova-takeover-wait-idle-0144 R3: made ours in 'Wait' after her beam, her AI flies, her body never moves") {
+    for (const std::int32_t copy_own : {Table::kSisterFlyVerb, Table::kSisterAfterAttackVerb}) {
+        for (const char* name : {"Enemy_DungeonBoss_Koume", "Enemy_DungeonBoss_Kotake"}) {
+            CAPTURE(copy_own);
+            CAPTURE(name);
+            FakeGuest g;
+            Table t;
+            SisterCopyAfterBeam(t, g, copy_own, name);
+            WaitRun r;
+            WaitFrames(t, g, r, 0, 600, Table::kSisterFlyVerb, name);
+            CAPTURE(r.brain_at);
+            CAPTURE(r.put_at);
+            CAPTURE(r.play_at);
+            CAPTURE(r.notes);
+            // Made ours (row 325 from A:12585; 'between moves' when her copy's own AI asked verb 40, B:12909).
+            CHECK((HasNote(r.notes, "made ours mid-move (verb 40, no attack)") ||
+                   HasNote(r.notes, "made ours between moves (verb 40, no attack)")));
+            // Two F1 rounds, each two verb-40 puts then the brain call, kTakeoverStillSteps after the last call;
+            // then F2's start play at the cap, as for a mid-attack take-over.
+            REQUIRE(r.put_at.size() == 4);
+            REQUIRE(r.brain_at.size() >= 2);
+            const std::size_t first = r.brain_at.size() - 2;  // (row 325's own re-choice before them, if any)
+            for (std::size_t i = 0; i < 2; ++i) {
+                CHECK(r.put_at[2 * i] + 1 == r.put_at[2 * i + 1]);
+                CHECK(r.put_at[2 * i + 1] + 1 == r.brain_at[first + i]);
+            }
+            CHECK(r.put_at[0] >= static_cast<int>(Table::kTakeoverStillSteps));
+            CHECK(HasNote(r.notes, std::string(name) + ": made ours 3 s ago and still in 'Wait' while its AI flies: "
+                                   "its after-attack verb 40 goes in first, its AI chooses again (1 of 2)"));
+            CHECK(HasNote(r.notes, "while its AI flies: its after-attack verb 40 goes in first, its AI chooses again (2 of 2)"));
+            REQUIRE(r.play_at.size() == 1);
+            CHECK(r.play_at[0] - r.brain_at.back() == static_cast<int>(Table::kTakeoverStillSteps));
+            CHECK(t.Totals().after_attack_puts == 4);
+            CHECK(t.Totals().takeover_start_plays == 1);
+        }
+    }
+}
+
+TEST_CASE("fix-twinrova-takeover-wait-idle-0144 R3: unchanged: she leaves 'Wait', no Fly ask, a non-sister, her own beam") {
+    const auto run = [](const char* name, std::int32_t ask, int change, const char* anim_after = "Fly_Start") {
+        FakeGuest g;
+        Table t;
+        SisterCopyAfterBeam(t, g, Table::kSisterFlyVerb, name);
+        WaitRun r;
+        WaitFrames(t, g, r, 0, 600, ask, name, "Wait", change, anim_after);
+        CAPTURE(r.notes);
+        CHECK_FALSE(HasNote(r.notes, "while its AI flies"));
+        return r;
+    };
+    // Her Fly starts within 180 frames: no round, no verb 40.
+    CHECK(run("Enemy_DungeonBoss_Koume", Table::kSisterFlyVerb, 170).put_at.empty());
+    // Her own AI never asks Fly (a wait of her cycle): no round.
+    CHECK(run("Enemy_DungeonBoss_Koume", 104, 1 << 30).put_at.empty());
+    // Her own AI asks her beam itself (the pass path, A:25254): nothing put in.
+    CHECK(run("Enemy_DungeonBoss_Koume", 121, 100, "BeamAttack_Start").put_at.empty());
+    // Not a sister: no watch, no verb 40 (row 325 as before).
+    CHECK(run("Enemy_DungeonBoss_Twinrova", Table::kSisterFlyVerb, 1 << 30).put_at.empty());
+}
+
+TEST_CASE("fix-twinrova-takeover-wait-idle-0144 R3: the sisters' net: her 'choose again' in that state is the F1 form") {
+    for (const bool stuck : {true, false}) {
+        CAPTURE(stuck);
+        FakeGuest g;
+        Table t;
+        SisterCopyAfterBeam(t, g, Table::kSisterFlyVerb, "Enemy_DungeonBoss_Koume");
+        WaitRun r;
+        WaitFrames(t, g, r, 0, 20, Table::kSisterFlyVerb, "Enemy_DungeonBoss_Koume", "Wait", stuck ? 1 << 30 : 10);
+        const std::size_t puts = r.put_at.size();
+        REQUIRE(t.ChooseAgain(kActor));
+        WaitFrames(t, g, r, 20, 30, Table::kSisterFlyVerb, "Enemy_DungeonBoss_Koume", stuck ? "Wait" : "Fly_Start");
+        CAPTURE(r.notes);
+        CHECK(r.put_at.size() - puts == (stuck ? 2u : 0u));
+        CHECK(HasNote(r.notes, "while its AI flies: its after-attack verb 40 goes in first, its AI chooses again (the "
+                               "sisters' net)") == stuck);
+    }
+}
+
+TEST_CASE("review-0144-jt R3: made ours while she flies (her Fly move's own animation, A:12330): no watch, no verb 40") {
+    for (const char* anim : {"Fly", "Fly_OneTime", "Move_Attack_Charge", "Fly_Start"}) {
+        for (const std::int32_t copy_own : {Table::kSisterFlyVerb, Table::kSisterAfterAttackVerb}) {
+            CAPTURE(anim);
+            CAPTURE(copy_own);
+            FakeGuest g;
+            Table t;
+            SisterCopyAfterBeam(t, g, copy_own, "Enemy_DungeonBoss_Kotake");
+            WaitRun r;
+            WaitFrames(t, g, r, 0, 900, Table::kSisterFlyVerb, "Enemy_DungeonBoss_Kotake", anim);
+            CAPTURE(r.notes);
+            CHECK(HasNote(r.notes, "made ours"));
+            CHECK_FALSE(HasNote(r.notes, "while its AI flies"));
+            CHECK(r.put_at.empty());
+            CHECK(r.play_at.empty());
+            CHECK(t.Totals().after_attack_puts == 0);
+            CHECK(t.Totals().takeover_start_plays == 0);
+        }
+    }
 }

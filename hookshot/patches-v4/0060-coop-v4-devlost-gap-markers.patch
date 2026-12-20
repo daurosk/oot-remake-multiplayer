@@ -1,0 +1,327 @@
+coop: v4 device-lost report names the work after the last write-back (markers for the gap, a memory line)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0058. Apply with: git apply hookshot/patches-v4/0060-coop-v4-devlost-gap-markers.patch
+
+Rows 957 and 1152 (reports/rca-devlost-nvidia-writeback-0144.md): 'device lost' in play on NVIDIA after 15-45 minutes,
+one game, both checkpoint stages on the last "write-back of pool" marker of a recording, the next marker ("mirror
+syncs' pass" of the next frame) never reached, and the main thread stopped 2 s before: the GPU hung in work that has
+no marker. That gap is the last pool's copies (mirror <-> import <-> shadow, late_snap_whole), the recording's end
+(its barrier, occ_copy_part), and the next submission's uploads: sparse_grow_all's bind and "sparse fill" copies and
+late_fix_emit's compute dispatch. This patch changes NO behaviour (no switch, no wait, no copy); with markers on
+(RX_VK_CHECKPOINTS, patch 0046) the next record names which:
+- new marker kinds through checkpoint_mark, named in vk_draw.cpp checkpoint_kind: B "write-backs done, pools" after
+  memory_end_submission's closing transfer barrier; F "sparse fill of pool" before sparse_grow_all's fill of each pool
+  (and the captured pages' copies after it); f "late pages' fix, count" before late_fix_emit's dispatch; E "recording
+  end, part" after the closing full barrier at each of memory_end_submission's five callers in vk_replay.cpp (before
+  occ_copy_part where there is one); k "mirror make fill of pool" before mirror_make's first fill ("mmake copy").
+- one line in checkpoints_report, before the stage lines (both the NV checkpoints and the AMD buffer markers):
+  "vk: device lost: memory: sparse binds signalled N, done M; recording R, GPU done D; dead blocks B, frees waiting
+  F; blocks grown at the last submission G (recording V); last write-back: pool P, K KB, whole|diff, drawn parts
+  yes|no" (gpu/vk/lost_memory.h, memory_lost_report). Plain relaxed atomics written as the work is recorded (pools_mu
+  held there: memory_end_submission, sparse_grow_all, the write-back loop; "done" is the binds' timeline as last read,
+  sparse_tl_done); the report only reads them, as the thread that lost the device may still hold pools_mu. "drawn
+  parts": the pool's runs held a part patch 0036 put back over a texture the GPU drew (gpu_buffer_bind, WriteBack.drawn).
+Tests: oot-remake-multiplayer tools/hookshot/tests/test_devlost_gap_markers_v4.py (the kinds' names, every site, the
+line's format compiled from this patch's header). Renderer only: rebuilds the exe, no game site.
+
+diff --git a/gpu/vk/lost_memory.h b/gpu/vk/lost_memory.h
+new file mode 100644
+index 000000000..5c1445e04
+--- /dev/null
++++ b/gpu/vk/lost_memory.h
+@@ -0,0 +1,36 @@
++// (Squadala, oot-remake-multiplayer rows 957 and 1152: 'device lost' in play on NVIDIA, the last marker "write-back of pool"
++// on both stages) The memory side as the device was lost, one line in the device-lost report (checkpoints_report): the
++// sparse mirrors' binds the queue was given against the ones it had done when last read, the recording made against the
++// GPU's progress, the blocks given back waiting for the GPU and the unbound memory waiting to be freed, the blocks the last
++// growth bound, and the last pool's write-back. Plain counters written as the work is recorded (pools_mu held there): the
++// report only reads them, as the thread that lost the device may still hold pools_mu. Header only: tested on its own
++// (oot-remake-multiplayer tools/hookshot/tests/test_devlost_gap_markers_v4.py)
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++
++struct LostMemory {
++    uint64_t binds_signalled = 0, binds_done = 0;   // (the binds' timeline: the latest value given, the latest read as done)
++    uint64_t rec = 0, gpu_done = 0;                 // (mem_rec_value, mem_completed)
++    uint64_t dead_blocks = 0, frees_waiting = 0;    // (dead_blocks, sparse_frees: their entries)
++    uint64_t grown = 0, grown_rec = 0;              // (blocks the last sparse_grow_all bound or took back, and its recording)
++    bool wb_any = false, wb_diff = false, wb_drawn = false;
++    uint64_t wb_pool = 0, wb_bytes = 0;             // (the last write-back's pool and the bytes of its runs)
++};
++
++/// The report's line (no newline); the count snprintf gives
++inline int lost_memory_line(char* s, size_t n, const LostMemory& m) {
++    char wb[128];
++    if (m.wb_any)
++        snprintf(wb, sizeof wb, "pool %#llx, %llu KB, %s, drawn parts %s", (unsigned long long)m.wb_pool,
++                 (unsigned long long)((m.wb_bytes + 1023) >> 10), m.wb_diff ? "diff" : "whole", m.wb_drawn ? "yes" : "no");
++    else
++        snprintf(wb, sizeof wb, "none");
++    return snprintf(s, n,
++                    "vk: device lost: memory: sparse binds signalled %llu, done %llu; recording %llu, GPU done %llu; dead blocks %llu, "
++                    "frees waiting %llu; blocks grown at the last submission %llu (recording %llu); last write-back: %s",
++                    (unsigned long long)m.binds_signalled, (unsigned long long)m.binds_done, (unsigned long long)m.rec,
++                    (unsigned long long)m.gpu_done, (unsigned long long)m.dead_blocks, (unsigned long long)m.frees_waiting,
++                    (unsigned long long)m.grown, (unsigned long long)m.grown_rec, wb);
++}
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index 25e03bfbf..687712631 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8741,6 +8741,9 @@ const char* checkpoint_kind(char c) {
+          : c == 'O' ? "rt micromaps' build, count" : c == 'M' ? "rt mesh capture, draw of program"
+          : c == 'X' ? "rt mesh capture, transform feedback draw" : c == 'A' ? "rt alpha bits, mesh draw"
+          : c == 'R' ? "rt pass"
++         // (Squadala, rows 957 and 1152: the work between the last "write-back of pool" and the next submission's markers)
++         : c == 'B' ? "write-backs done, pools" : c == 'F' ? "sparse fill of pool" : c == 'f' ? "late pages' fix, count"
++         : c == 'E' ? "recording end, part" : c == 'k' ? "mirror make fill of pool"
+          : "?";
+ }
+ // (the rt passes' names (kind R, rt_mark in vk_rt.h): string literals, each kept once, at the index its markers' key holds.
+@@ -8909,6 +8912,7 @@ void checkpoints_report() {
+     logf("vk: device lost: reading %s", dev.checkpoints ? "the checkpoints"
+                                         : marker_words ? "the buffer markers"
+                                                        : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
++    memory_lost_report();   // (Squadala: the memory side, before the stage lines)
+     struct FaultLast { ~FaultLast() { if ((!dev.checkpoints && !marker_words) || env_on("RX_VK_FAULT_INFO")) device_fault_report(); } } fault_last;
+     const auto watched = [] {
+         std::lock_guard lk(watch_mu);
+diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
+index 6f827952c..4a23b7067 100644
+--- a/gpu/vk/vk_internal.h
++++ b/gpu/vk/vk_internal.h
+@@ -591,6 +591,8 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part = 0);   // (part:
+ /// The game made a memory pool (gpu address, bytes): imported in the background, before it is used
+ /// RX_VK_CHECKPOINTS: the draws the GPU reached, logged once the device is lost (vk_draw.cpp)
+ void checkpoints_report();
++/// (Squadala) The device-lost report's memory line: sparse binds, recording against the GPU, the last write-back (vk_memory.cpp)
++void memory_lost_report();
+ /// (Squadala) false only with RX_VK_CHECKPOINTS=ext: the extension on, no markers (vk_draw.cpp)
+ bool checkpoint_markers();
+ /// The device is lost: that report once, then the process ends (vk_replay.cpp). why: the FATAL line, when it is not that the
+@@ -610,7 +612,8 @@ bool coop_network_stubbed(uint64_t key);
+ bool software_dot2_extension_wanted(VkDriverId driver, const VkPhysicalDeviceProperties& props);
+ /// A marker of another kind of GPU work (m: mirror sync, b: write-back, u: texture upload, g: GPU unswizzle; key: its
+ /// pool or texture; p, e, n, o: a temporal upscaler's input passes, evaluate, neural rendering and output pass, key the
+-/// network's program),
++/// network's program; Squadala's: B: a recording's write-backs done, key the pools; F: sparse fill, key its pool; f: the
++/// late pages' fix, key its count; E: a recording's end, key its part; k: a new mirror's first fill, key its pool),
+ /// RX_VK_CHECKPOINTS
+ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
+ /// A marker of a ray tracing pass, by its name (kind R: the report prints the name), RX_VK_CHECKPOINTS. `name` is a
+diff --git a/gpu/vk/vk_memory.cpp b/gpu/vk/vk_memory.cpp
+index 7c1e9a376..6009bc852 100644
+--- a/gpu/vk/vk_memory.cpp
++++ b/gpu/vk/vk_memory.cpp
+@@ -45,6 +45,7 @@
+ #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
+ #include "mirror_trim.h"
+ #include "span_segments.h"   // (longshot: SegMem's cuts, below with the admission)
++#include "lost_memory.h"   // (Squadala: the device-lost report's memory line)
+ #include "wb_learn.h"
+ #include "wb_cpu_words_fast.h"
+ #include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
+@@ -4730,6 +4731,7 @@ void late_fix_emit() {
+             const struct { uint64_t table; uint32_t count, pad; } pc{t->address, (uint32_t)late_fixes.size(), 0};
+             vkCmdPushConstants(up, late_fix_pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+             const uint32_t n = (uint32_t)late_fixes.size();
++            checkpoint_mark(up, n, 'f');   // (Squadala: its own marker, as the write-back diff's 'w')
+             vkCmdDispatch(up, std::min<uint32_t>(n, 65535u), (n + 65534u) / 65535u, 1);
+             for (auto& [pg, lp] : late_pages)
+                 if (!lp.fix_value) {
+@@ -5923,7 +5925,13 @@ std::vector<Pool*> mirror_wanted, mirror_synced;
+ struct WriteBack {
+     Pool* pool;
+     uint64_t lo, hi;   // offsets in the pool
++    bool drawn = false;   // (Squadala: a part over a texture the GPU drew, put back by gpu_buffer_bind: the device-lost line)
+ };
++// (Squadala) The device-lost report's memory line (lost_memory.h): written as the work is recorded, read by
++// memory_lost_report with no lock
++std::atomic<uint64_t> lost_binds_done{0}, lost_rec{0}, lost_gpu_done{0}, lost_dead_blocks{0}, lost_frees{0};
++std::atomic<uint64_t> lost_grown{0}, lost_grown_rec{0}, lost_wb_pool{0}, lost_wb_bytes{0};
++std::atomic<uint32_t> lost_wb_flags{0};   // (1: any, 2: diff, 4: drawn parts)
+ std::vector<WriteBack> writebacks;
+ 
+ // ---- (longshot) sparse mirrors (RX_VK_MIRROR_SPARSE, on by default, sparse_mirror.h): memory only in the blocks a game
+@@ -6058,6 +6066,7 @@ VkDeviceSize sparse_unbind_block = 0;
+ uint64_t sparse_tl_done() {
+     uint64_t v = 0;
+     if (sparse_tl) vkGetSemaphoreCounterValue(dev.device, sparse_tl, &v);
++    lost_binds_done.store(v, std::memory_order_relaxed);   // (Squadala: the device-lost line's "done", as last read)
+     return v;
+ }
+ /// One vkQueueBindSparse that signals the binds' next timeline value (dev.present_mu held; the timeline made at the first).
+@@ -7702,9 +7711,9 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+         // some large ones (wb_learn.h)
+         const uint64_t wlo = p->lo + off, whi = p->lo + std::min(off + size, p->hi - p->lo);
+         static thread_local std::vector<std::pair<uint64_t, uint64_t>> keep;
+-        if (!wb_leave_out(wlo, whi, keep)) writebacks.push_back({p, off, whi - p->lo});
++        if (!wb_leave_out(wlo, whi, keep)) writebacks.push_back({p, off, whi - p->lo, false});
+         else {
+-            for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo});
++            for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo, false});
+             if (!dev.index_uint8) p->u8_omitted(wlo, whi, keep);
+             // (oot-remake-multiplayer row 379, a picture flashing at the pause menu's opening) but never the part over a
+             // texture the GPU drew: that texture is uploaded again from guest memory once this submission is done
+@@ -7714,7 +7723,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+             for (const auto& [dlo, dhi] : drawn) {
+                 const uint64_t glo = std::max(wlo, guest + (dlo - gpu)), ghi = std::min(whi, guest + (dhi - gpu));
+                 if (glo >= ghi) continue;
+-                writebacks.push_back({p, glo - p->lo, ghi - p->lo});
++                writebacks.push_back({p, glo - p->lo, ghi - p->lo, true});
+                 st_wb_drawn.fetch_add(1, std::memory_order_relaxed);
+                 st_wb_drawn_bytes.fetch_add((int64_t)(ghi - glo), std::memory_order_relaxed);
+             }
+@@ -9428,6 +9437,7 @@ bool mirror_make(Pool& pool) {
+         }
+         {
+             GprofSpan gp(upload_command_buffer(), "mmake copy (a whole pool -> its new mirror)");
++            checkpoint_mark(upload_command_buffer(), p->lo, 'k');   // (Squadala: the new mirror's first fill, its own marker)
+             if (p->sparse) {   // (the blocks with memory)
+                 std::vector<VkBufferCopy> parts;
+                 const uint64_t b = sparse_block(*p);
+@@ -9640,6 +9650,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+     VkCommandBuffer up = upload_command_buffer();
+     full_barrier(up, "barrier (sparse fill: after the work before it wrote guest memory)");
+     bool filled = false;
++    uint64_t grown_n = 0;   // (Squadala: the device-lost line's blocks grown)
+     for (Got& g : gots) {
+         Pool& p = *g.p;
+         const uint64_t b = sparse_block(p), n = p.hi - p.lo;
+@@ -9668,6 +9679,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+             {
+                 GprofSpan gp(up, "sparse fill (guest memory -> a mirror's new blocks)");
+                 for (const VkBufferCopy& c : fill) gp.bytes += c.size;
++                checkpoint_mark(up, p.lo, 'F');   // (Squadala: this fill and the captured pages' copies after it, their own marker)
+                 note_in_place_read();
+                 vkCmdCopyBuffer(up, p.buffer, p.mirror, (uint32_t)fill.size(), fill.data());
+             }
+@@ -9689,6 +9701,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+             }
+         }
+         const VkDeviceAddress ma = buffer_address(p.mirror);
++        grown_n += g.blocks.size();
+         for (size_t i : g.blocks) sparse_table(p, ma, i, i + 1);
+         p.resident_bytes += g.blocks.size() * b;
+         mirror_bytes += g.blocks.size() * b;
+@@ -9697,6 +9710,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+     // (RX_VK_MSYNC_PASS: a mirror sync after this in the uploads reads and writes these bytes in the pass's dispatch, which
+     // the copies' barrier above does not order)
+     if (filled && msync_pass_on()) full_barrier(up, "barrier (sparse fill: before the mirror syncs' pass)");
++    lost_grown.store(grown_n, std::memory_order_relaxed), lost_grown_rec.store(mem_rec_value, std::memory_order_relaxed);
+     pools_gen.fetch_add(1, std::memory_order_relaxed);
+     update_bind_stamp_fast();
+ }
+@@ -10683,11 +10697,14 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
+         static thread_local std::vector<VkBufferCopy> fills, odd;
+         chunks.clear(), chunk_src.clear(), chunk_stamps.clear();
+         bool filled = false;
++        uint64_t wb_pools = 0;   // (Squadala: the pools written back, the key of the closing marker 'B')
+         for (size_t i = 0; i < writebacks.size();) {
+             Pool* p = writebacks[i].pool;
+             runs.clear();
++            bool drawn = false;
+             for (; i < writebacks.size() && writebacks[i].pool == p; i++) {
+                 const WriteBack& w = writebacks[i];
++                drawn |= w.drawn;
+                 if (!runs.empty() && w.lo <= runs.back().srcOffset + runs.back().size)
+                     runs.back().size = std::max(runs.back().size, w.hi - runs.back().srcOffset);
+                 else
+@@ -10750,6 +10767,7 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
+                 }
+             }
+             checkpoint_mark(cmd, p->lo, 'b');
++            wb_pools++;
+             uint64_t run_bytes = 0;
+             for (const VkBufferCopy& r : runs) run_bytes += r.size;
+             if (diff && !p->shadow && (run_bytes >= (256u << 10) || late_shadow_wanted(p->lo))) {   // (or one the late pages' fix wants)
+@@ -10757,7 +10775,10 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
+                 p->shadow_wanted = true;
+                 shadow_make(*p);
+             }
+-            if (diff && p->shadow && p->address && p->mirror) {
++            const bool as_diff = diff && p->shadow && p->address && p->mirror;
++            lost_wb_pool.store(p->lo, std::memory_order_relaxed), lost_wb_bytes.store(run_bytes, std::memory_order_relaxed);
++            lost_wb_flags.store(1u | (as_diff ? 2u : 0u) | (drawn ? 4u : 0u), std::memory_order_relaxed);
++            if (as_diff) {
+                 VkDeviceAddress mirror_address = 0;
+                 if (wb_fast_mode != wb_cpu_words_fast::kOff) {
+                     if (p->mirror == p->cached_mirror_buf && p->cached_mirror_address) {
+@@ -10933,8 +10954,11 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
+             }
+         }
+         transfer_barrier(cmd);
++        checkpoint_mark(cmd, wb_pools, 'B');   // (Squadala: all of this recording's write-backs done)
+         writebacks.clear();
+     }
++    lost_rec.store(mem_rec_value, std::memory_order_relaxed), lost_gpu_done.store(mem_completed, std::memory_order_relaxed);
++    lost_dead_blocks.store(dead_blocks.size(), std::memory_order_relaxed), lost_frees.store(sparse_frees.size(), std::memory_order_relaxed);
+     // (what this submission synced is current as of now: the GPU's own writes, stamped while it was recorded, are
+     // in the mirror and written back; CPU writes collected at the next submission get a newer generation)
+     for (Pool* p : mirror_synced) p->synced_gen = gen_now;
+@@ -11157,4 +11181,19 @@ void memory_import_refusal_report(double frames) {
+ #endif
+ }
+ bool memory_mirrors_on() { return mirror_on(); }
++// (Squadala) The device-lost report's memory line (lost_memory.h), from the counters the recording wrote: no lock, as the
++// thread that lost the device may still hold pools_mu (vk_draw.cpp checkpoints_report, before the stage lines)
++void memory_lost_report() {
++    LostMemory m;
++    m.binds_signalled = sparse_tl_value.load(std::memory_order_relaxed), m.binds_done = lost_binds_done.load(std::memory_order_relaxed);
++    m.rec = lost_rec.load(std::memory_order_relaxed), m.gpu_done = lost_gpu_done.load(std::memory_order_relaxed);
++    m.dead_blocks = lost_dead_blocks.load(std::memory_order_relaxed), m.frees_waiting = lost_frees.load(std::memory_order_relaxed);
++    m.grown = lost_grown.load(std::memory_order_relaxed), m.grown_rec = lost_grown_rec.load(std::memory_order_relaxed);
++    const uint32_t f = lost_wb_flags.load(std::memory_order_relaxed);
++    m.wb_any = f & 1, m.wb_diff = f & 2, m.wb_drawn = f & 4;
++    m.wb_pool = lost_wb_pool.load(std::memory_order_relaxed), m.wb_bytes = lost_wb_bytes.load(std::memory_order_relaxed);
++    char s[512];
++    lost_memory_line(s, sizeof s, m);
++    logf("%s", s);
++}
+ } // namespace mkwvk
+diff --git a/gpu/vk/vk_replay.cpp b/gpu/vk/vk_replay.cpp
+index d84216b0f..f35ff6eac 100644
+--- a/gpu/vk/vk_replay.cpp
++++ b/gpu/vk/vk_replay.cpp
+@@ -3741,6 +3741,7 @@ void split_part(VkCommandBuffer& cmd) {
+     if (part_flush) flush_ub_updates(cmd);
+     memory_end_submission(cmd, rec_cur->part);
+     full_barrier(cmd, "barrier (recording end)");
++    checkpoint_mark(cmd, rec_cur->part, 'E');   // (Squadala: the recording's end, its own marker: rows 957, 1152)
+     occ_copy_part(cmd);
+     submit_recording(*rec_cur, false);
+     if (part_flush) ub_first_of_recording = ub_updates.size();
+@@ -3844,6 +3845,7 @@ VkCommandBuffer admission_handoff(size_t ub_end = SIZE_MAX) {
+     flush_ub_updates(cmd, upto);
+     memory_end_submission(cmd, old.part);
+     full_barrier(cmd, "barrier (recording end)");
++    checkpoint_mark(cmd, old.part, 'E');   // (Squadala: the recording's end, its own marker)
+     host_handoff_barrier(cmd, true);
+     submit_recording(old, false);
+     recording_wait(old);
+@@ -3966,6 +3968,7 @@ void bench_replay(const CapturedSubmit& submit, Texture* hash_tex = nullptr) {
+     if (memory_tail_open() && !memory_tail_end()) r.in_order = true;
+     memory_end_submission(r.cmd, r.part);
+     full_barrier(r.cmd);
++    checkpoint_mark(r.cmd, r.part, 'E');   // (Squadala: the recording's end, its own marker)
+     bench_hash_tex = hash_tex;   // (PerfInstr B1: the window texture after the frame, copied after the recording's end timestamp)
+     submit_recording(r, false);
+     rec_close();
+@@ -4552,6 +4555,7 @@ void finish_recording(uint64_t value) {
+     if (memory_tail_open() && !memory_tail_end()) r.in_order = true;
+     memory_end_submission(r.cmd, r.part);
+     full_barrier(r.cmd, "barrier (recording end)");
++    checkpoint_mark(r.cmd, r.part, 'E');   // (Squadala: the recording's end, its own marker)
+     occ_copy_part(r.cmd);
+     const uint64_t oldest = oldest_unfinished();
+     const uint64_t at = oldest == UINT64_MAX ? done_max : std::min(done_max, oldest - 1);
+@@ -7985,6 +7989,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation
+         if (src && headset::on()) headset::present(r.cmd, {src, sw, sh, 1, crop}, value);
+         memory_end_submission(r.cmd, r.part);
+         full_barrier(r.cmd);
++        checkpoint_mark(r.cmd, r.part, 'E');   // (Squadala: the recording's end, its own marker)
+         submit_recording(r);   // (nothing is stopped at a present: drain)
+         if (shot_ui_lock.owns_lock()) shot_ui_lock.unlock();
+         if (pushed.load() < value) pushed = value;

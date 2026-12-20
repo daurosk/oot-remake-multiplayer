@@ -19,7 +19,7 @@
 
 #include "coop/net/client.hpp"
 #include "coop/net/enet_path.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/flags.hpp"
 #include "enet_server.hpp"
 
 namespace {
@@ -61,6 +61,8 @@ struct SimClock {
     return [this] { return ms * 1000u; };
   }
   int since(std::uint64_t t) const { return static_cast<int>(ms - t); }
+  // ENet's own clock now: what ENet's time-outs (ClientConfig::timeout_ms) are judged on.
+  std::uint64_t enet_ms() const { return ms + enet_ahead; }
 };
 
 coop::server::ServerOptions server_options(const SimClock& clock) {
@@ -476,13 +478,17 @@ TEST_CASE("small path: plain loss and short outages on a line that carries full 
   Joiner joiner(server.port(), 1400, "Zelda", clock);
   // 5% of datagrams lost either way, and every 4 s nothing at all for 0.75 s
   // (a Wi-Fi stall), while big FLAG_STATEs and FLAG_SETs go both ways.
+  // The stall is timed on ENet's clock, the one ENet's time-out judges it on. ENet's clock runs ahead of the stepped
+  // one by all the real time inside its calls (SimClock::enet_ahead); timed on the stepped clock, a slow runner (tsan
+  // Debug: several ms a call, four calls a 1 ms round) made each 0.75 s stall many seconds long for ENet, and ENet
+  // timed the joiner out (Build full 50084487023, tsan: other_drops 1).
   std::mt19937 random(143);
   std::bernoulli_distribution loss(0.05);
-  const auto begin = clock.ms;
+  const auto begin = clock.enet_ms();
   bool lossy = true;  // from the joiner's first packet on
   joiner.path.lose = [&](std::size_t) {
     if (!lossy) return false;
-    const int t = clock.since(begin) % 4000;
+    const auto t = (clock.enet_ms() - begin) % 4000;
     return t >= 3250 || loss(random);
   };
 
@@ -512,6 +518,9 @@ TEST_CASE("small path: plain loss and short outages on a line that carries full 
         ++joiner.small_path_drops;
       } else {
         ++joiner.other_drops;
+        joiner.other_why += "[drop reason=" + std::to_string(static_cast<int>(e->drop_reason)) +
+                            " at=" + std::to_string(clock.ms) + " enet=" + std::to_string(clock.enet_ms()) +
+                            " quiet=" + std::to_string(e->link.quiet_ms) + " lost=" + std::to_string(joiner.path.lost) + "] ";
       }
     }
   };
@@ -549,6 +558,9 @@ TEST_CASE("small path: plain loss and short outages on a line that carries full 
   lossy = false;
   run_until(3000, [] { return false; });
 
+  CAPTURE(joiner.other_why);
+  CAPTURE(host_why);
+  CAPTURE(clock.enet_ahead);  // (how far ENet's clock ran ahead of the stepped one)
   CHECK(joiner.path.lost > 100);  // the line really lost packets
   CHECK(joiner.small_path_drops == 0);
   CHECK(server.small_path_drops() == 0);

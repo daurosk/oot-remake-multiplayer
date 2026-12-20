@@ -1,6 +1,6 @@
 coop: v4 pads, local co-op and split screen shapes (v3 0015 0016 0050 0047; design-longshot4-p4 G3, 2.3)
 
-Base: Longshot v4.1.0 + patches-v4 0001-0025 (+0027). Apply with: git apply hookshot/patches-v4/0029-coop-v4-pads-split.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0025 (+0027). Apply with: git apply hookshot/patches-v4/0029-coop-v4-pads-split.patch
 v4.1.0 port: Longshot #3481/#3501 (mouse_captured read atomically, ui_owns), #3459 (mouse_carried) and #3341 (HosSdlPadDiag): our checks kept beside them.
 
 Pads (v3 0015): host/pad_sdl.c pad_pick/keyboard_mode/pad_rank: which controllers are this game's (two games on
@@ -19,12 +19,13 @@ a number; hos_main.c HOS_ASPECT) and hos_output_size_valid_split (1:2 to 5:4, at
 nn_applet.c only for a run's output_res (LONGSHOT_SET) with HOS_ASPECT; the widescreen mod's wide.rs
 wide_clamp_split and Picture::for_screen(.., split) (the 16:9 band still None), split = HOS_ASPECT set
 (sysmods.rs game_wide_picture). Tests: picture.rs/wide.rs rows, settings_now.rs run output_res 960x1080.
+v4.2.0 port: #4031 moved the picture's sizes into game/crates/wide-size (whole-number shapes; HOS_ASPECT read by Ratio::parse, "8:9" a shape): the split shapes are Ratio::clamp_split and picture_split there (within_shapes from 1:2), Picture::for_screen(.., headset, split); hos_aspect_parse and wide.rs wide_clamp_split are gone. pad_sdl.c's per-pad state on the new poll (vib_now, pad_used, HOS_PAD_TRIGGER_PRESSED); nn_hid.c: keyboard mode 2 after upstream's touchpad buttons.
 
 diff --git a/game/crates/longshot-game/src/settings_now.rs b/game/crates/longshot-game/src/settings_now.rs
-index 585c7ea8c..b61b26315 100644
+index 143c2d74c..76c5add63 100644
 --- a/game/crates/longshot-game/src/settings_now.rs
 +++ b/game/crates/longshot-game/src/settings_now.rs
-@@ -2194,6 +2194,23 @@ fog_sky_scattering_percent = 150
+@@ -2735,6 +2735,23 @@ fog_sky_scattering_percent = 150
          assert!(has_line(&d, "output_res=3840x2160"));
      }
  
@@ -49,83 +50,191 @@ index 585c7ea8c..b61b26315 100644
      fn the_dlss5_preset_keeps_the_custom_set_and_leaves_the_quality_preset_alone() {
          let d = doc("quality_preset=3\n", &[]);
 diff --git a/game/crates/longshot-game/src/sysmods.rs b/game/crates/longshot-game/src/sysmods.rs
-index 7f8e9c17c..c0d86b217 100644
+index ba2bf78ce..b752dd5fb 100644
 --- a/game/crates/longshot-game/src/sysmods.rs
 +++ b/game/crates/longshot-game/src/sysmods.rs
-@@ -137,7 +137,9 @@ pub unsafe extern "C" fn game_wide_picture(
-     let max_switch = host_sys::paths::switch("HOS_WIDE_MAX_PX");
-     let max_px = sysmod_widescreen::wide::wide_max_px(max_switch.as_deref());
-     let max_set = sysmod_widescreen::wide::wide_max_set(max_switch.as_deref());
--    let picture = Picture::for_screen(want, (output_w, output_h), max_px, max_set);
+@@ -171,7 +171,9 @@ pub unsafe extern "C" fn game_wide_picture(
+             wide_size::MOST_PX
+         ));
+     }
+-    let picture = Picture::for_screen(want, (output_w, output_h), max_px, max_switch.is_some(), headset != 0);
 +    // (co-op, patch-v4 0029: a run with HOS_ASPECT, the local co-op kit's, takes a split screen window's shapes, to 1:2)
 +    let split = host_sys::paths::switch("HOS_ASPECT").is_some();
-+    let picture = Picture::for_screen(want, (output_w, output_h), max_px, max_set, split);
++    let picture = Picture::for_screen(want, (output_w, output_h), max_px, max_switch.is_some(), headset != 0, split);
      sysmod_widescreen::set_picture(picture);
      let Some(p) = picture else {
          // (the shape asked for, as the picture took it: an output of a shape of its own over want)
+diff --git a/game/crates/wide-size/src/lib.rs b/game/crates/wide-size/src/lib.rs
+index 656ed9fa8..e15e8356c 100644
+--- a/game/crates/wide-size/src/lib.rs
++++ b/game/crates/wide-size/src/lib.rs
+@@ -48,6 +48,9 @@ impl Ratio {
+     /// 3:4, the narrowest the picture takes for a headset (the VR Headset row on as the run starts): an eye is about
+     /// square, most a little taller than wide, which no screen's picture is; 3:4 leaves room below the narrowest eyes.
+     pub const HEADSET_NARROWEST: Ratio = Ratio { num: 3, den: 4 };
++    /// (co-op, oot-remake-multiplayer patch-v4 0029 from v3 0047) 1:2, the narrowest a split screen game's window takes
++    /// (a run with `HOS_ASPECT`, the local co-op kit's: a half of a 16:9 screen is about 8:9): [`Ratio::clamp_split`].
++    pub const SPLIT_NARROWEST: Ratio = Ratio { num: 1, den: 2 };
+ 
+     /// `num` over `den` in lowest terms; [`Ratio::NONE`] when either is 0.
+     #[must_use]
+@@ -146,6 +149,22 @@ impl Ratio {
+         }
+     }
+ 
++    /// (co-op, oot-remake-multiplayer patch-v4 0029 from v3 0047's hos_wide_clamp_split) The shape of a split screen
++    /// game's window: 1:2 ([`Ratio::SPLIT_NARROWEST`]) to 48:9, so a half of a 16:9 screen (about 8:9) keeps its own
++    /// shape. Every other picture keeps [`Ratio::clamp_for`]'s.
++    #[must_use]
++    pub fn clamp_split(self) -> Ratio {
++        if !self.is_known() {
++            Ratio::NONE
++        } else if self.cmp_frac(1, 2) == Ordering::Less {
++            Ratio::SPLIT_NARROWEST
++        } else if self.cmp_frac(5, 4) == Ordering::Less {
++            self
++        } else {
++            self.clamp()
++        }
++    }
++
+     /// Whether `size`'s shape is within `percent` % of this one, either way.
+     #[must_use]
+     pub fn near(self, size: Size, percent: u64) -> bool {
+@@ -380,7 +399,14 @@ pub fn wide_size(out_h: u32, r: Ratio, max_px: u64) -> Size {
+ /// went past it (5:4 at 1800 high, 2250, is 2248, narrower than 5:4; 48:9 at 1000 high, 5333, is 5336).
+ fn within_shapes(w: u32, h: u32, r: Ratio) -> u32 {
+     let h = u64::from(h);
+-    let lo = if r.cmp_frac(5, 4) == Ordering::Less { Ratio::HEADSET_NARROWEST } else { Ratio::NARROWEST };
++    // (co-op, patch-v4 0029: a split screen window's shape under 3:4 from 1:2, Ratio::clamp_split's; only it is narrower)
++    let lo = if r.cmp_frac(3, 4) == Ordering::Less {
++        Ratio::SPLIT_NARROWEST
++    } else if r.cmp_frac(5, 4) == Ordering::Less {
++        Ratio::HEADSET_NARROWEST
++    } else {
++        Ratio::NARROWEST
++    };
+     let (ln, ld) = (u64::from(lo.num), u64::from(lo.den));
+     let least = u32::try_from((h * ln).div_ceil(ld * 8) * 8).unwrap_or(!7);
+     let most = u32::try_from(h * 48 / (9 * 8) * 8).unwrap_or(!7);
+@@ -413,6 +439,16 @@ pub fn picture(want: Ratio, output: Size, max_px: u64, max_set: bool, headset: b
+     want.shaped_for(headset).then(|| wide_picture(output, want.clamp_for(headset), max_px, max_set))
+ }
+ 
++/// (co-op, oot-remake-multiplayer patch-v4 0029 from v3 0047) [`picture`] for a split screen game's window (a run with
++/// `HOS_ASPECT`, the local co-op kit's): any shape more than 1 % off 16:9, narrower ones square or taller too, at
++/// [`Ratio::clamp_split`]'s shape (1:2 to 48:9). The options file's output_res=, the Insert menu's lists and the
++/// monitor's shape keep [`picture`]'s, so nothing changes for a game started alone.
++#[must_use]
++pub fn picture_split(want: Ratio, output: Size, max_px: u64, max_set: bool) -> Option<Size> {
++    let want = if own_shape(output) { Ratio::of(output) } else { want };
++    want.shaped_for(true).then(|| wide_picture(output, want.clamp_split(), max_px, max_set))
++}
++
+ /// The scene the game's upscaler takes in for a picture of `out`: 3/4 of it, as shipped (1920 x 1080 of 2560 x 1440),
+ /// the width a whole multiple of 8, the nearest.
+ #[must_use]
+diff --git a/game/crates/wide-size/src/tests.rs b/game/crates/wide-size/src/tests.rs
+index 13398f1a5..f894058eb 100644
+--- a/game/crates/wide-size/src/tests.rs
++++ b/game/crates/wide-size/src/tests.rs
+@@ -268,3 +268,40 @@ fn only_a_headsets_picture_is_narrower_than_5_4() {
+     assert_eq!(picture(Ratio::new(9, 10), (2560, 1440), WIDE_MAX_PX, false, true), Some((1296, 1440)));
+     assert_eq!(picture(Ratio::new(9, 10), (2560, 1440), WIDE_MAX_PX, false, false), None, "a screen: the game's own");
+ }
++
++#[test]
++fn a_split_screen_window_keeps_its_narrow_shape() {
++    // (co-op, oot-remake-multiplayer patch-v4 0029 from v3 0047: 1:2 to 48:9 for a run with HOS_ASPECT, the local co-op
++    // kit's; every other picture as before)
++    assert_eq!(Ratio::new(2, 5).clamp_split(), Ratio::SPLIT_NARROWEST, "1:2 at the narrowest");
++    assert_eq!(Ratio::new(8, 9).clamp_split(), Ratio::new(8, 9));
++    assert_eq!(Ratio::new(6, 1).clamp_split(), Ratio::SURROUND);
++    assert_eq!(Ratio::NONE.clamp_split(), Ratio::NONE);
++    assert_eq!(wide_size(1080, Ratio::new(8, 9), WIDE_MAX_PX), (960, 1080), "a shape under 1: the width from the height");
++    assert_eq!(wide_size(1280, Ratio::SPLIT_NARROWEST, WIDE_MAX_PX), (640, 1280));
++    assert_eq!(picture_split(Ratio::new(8, 9), (960, 1080), WIDE_MAX_PX, false), Some((960, 1080)));
++    assert_eq!(picture_split(Ratio::NONE, (640, 1280), WIDE_MAX_PX, false), Some((640, 1280)), "the output's own shape");
++    assert_eq!(picture_split(Ratio::new(2, 5), (2560, 1440), WIDE_MAX_PX, false), Some((720, 1440)), "2:5 is 1:2");
++    assert_eq!(picture_split(Ratio::GAME, (2560, 1440), WIDE_MAX_PX, false), None, "16:9: the game's own");
++    assert_eq!(picture(Ratio::new(8, 9), (2560, 1440), WIDE_MAX_PX, false, false), None, "not split: as before");
++    // (three and four players: the kit's 16:9 quarter is the game's own; its wider parts take picture's shapes)
++    let o = (2560, 1440);
++    assert_eq!(picture_split(Ratio::new(960, 540), o, WIDE_MAX_PX, false), None, "a 16:9 part: the game's own");
++    for r in [Ratio::new(944, 481), Ratio::new(960, 460)] {
++        assert_eq!(picture_split(r, o, WIDE_MAX_PX, false), picture(r, o, WIDE_MAX_PX, false, false), "{r:?}");
++    }
++}
++
++#[test]
++fn the_split_screen_kits_hos_aspect_is_read_as_a_shape() {
++    // (co-op, oot-remake-multiplayer patch-v4 0029: the local co-op kit sends HOS_ASPECT as the window's W:H)
++    assert_eq!(Ratio::parse("960:1080"), Some(Ratio::new(960, 1080)));
++    assert_eq!(Ratio::parse("1904:2048"), Some(Ratio::new(1904, 2048)));
++    assert_eq!(Ratio::parse("8/9"), Some(Ratio::new(8, 9)));
++    assert_eq!(Ratio::parse("0.8889"), Some(Ratio::new(8889, 10000)));
++    for text in ["960:1080", "1904:2048", "8/9", "0.8889"] {
++        assert!(Ratio::parse(text).is_some_and(Ratio::is_known), "{text}");
++    }
++    assert_eq!(Ratio::parse(""), None);
++    assert_eq!(Ratio::parse("0:9"), None);
++}
 diff --git a/game/mods/widescreen/src/picture.rs b/game/mods/widescreen/src/picture.rs
-index 89d98306c..9d55b7b61 100644
+index 61b8635e1..b0851d525 100644
 --- a/game/mods/widescreen/src/picture.rs
 +++ b/game/mods/widescreen/src/picture.rs
-@@ -9,7 +9,7 @@
- 
- use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
- 
--use crate::wide::{output_own_shape, size_words, wide_clamp, wide_picture};
-+use crate::wide::{output_own_shape, size_words, wide_clamp, wide_clamp_split, wide_picture};
- 
- /// 16:9, the game's shape.
- pub const SIXTEEN_NINE: f64 = 16.0 / 9.0;
-@@ -42,18 +42,22 @@ impl Picture {
-     /// The picture for a screen of ratio `want` (0: none known), at an Output resolution of `output` and at most
-     /// `max_px` pixels (`game-core`'s `wide_max_px`): `None` for 16:9 (within 1%), the game's own picture. An output of a
-     /// shape of its own (21:9, 16:10, 4:3, a 32:9 surround) asks for that shape, over `want`, and keeps its own size
--    /// when the game accepts it (7680 x 2160: [`wide_picture`]) unless `max_set`, an explicit `HOS_WIDE_MAX_PX`.
-+    /// when the game accepts it (7680 x 2160: [`wide_picture`]) unless `max_set`, an explicit `HOS_WIDE_MAX_PX`. `split`
-+    /// (co-op, patch-v4 0029: a run with `HOS_ASPECT`, the local co-op kit's): shapes down to 1:2 ([`wide_clamp_split`]),
-+    /// a split screen window's; otherwise 5:4 at the narrowest, as before.
+@@ -53,12 +53,24 @@ impl Picture {
+     /// `HOS_WIDE_MAX_PX`. A screen narrower than 16:9 too, 16:10 to 5:4: the picture keeps the game's height and is
+     /// narrower (taller at the smallest outputs, 640 wide at least: 640 x 512 from 640 x 360 at 5:4), the cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the
+     /// screen. For a `headset` (the VR Headset row, as the run started) the picture may be narrower than 5:4, down to
+-    /// 3:4, square or taller too: an eye's shape (`wide_size::Ratio::clamp_for`). The sizes are `wide_size`'s, exact:
+-    /// the menu's Output resolution says the same.
++    /// 3:4, square or taller too: an eye's shape (`wide_size::Ratio::clamp_for`). `split` (co-op, patch-v4 0029: a
++    /// run with `HOS_ASPECT`, the local co-op kit's): shapes down to 1:2 (`wide_size::picture_split`), a split screen
++    /// window's. The sizes are `wide_size`'s, exact: the menu's Output resolution says the same.
      #[must_use]
-     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "casts of positive sizes")]
--    pub fn for_screen(want: f64, output: (u32, u32), max_px: f64, max_set: bool) -> Option<Picture> {
-+    pub fn for_screen(want: f64, output: (u32, u32), max_px: f64, max_set: bool, split: bool) -> Option<Picture> {
-         let (output_w, output_h) = output;
-         let want = if output_own_shape(output_w, output_h) { f64::from(output_w) / f64::from(output_h) } else { want };
-         // (a screen narrower than 16:9 too, 16:10 to 5:4: the picture keeps the game's height and is narrower, the
-         // cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the screen)
--        if !(want > SIXTEEN_NINE * 1.01 || (want > 1.0 && want < SIXTEEN_NINE * 0.99)) {
-+        let narrowest = if split { 0.0 } else { 1.0 };
-+        if !(want > SIXTEEN_NINE * 1.01 || (want > narrowest && want < SIXTEEN_NINE * 0.99)) {
-             return None;
-         }
--        let (ow, oh) = wide_picture(output_w, output_h, wide_clamp(want), max_px, max_set);
-+        let r = if split { wide_clamp_split(want) } else { wide_clamp(want) };
-+        let (ow, oh) = wide_picture(output_w, output_h, r, max_px, max_set);
-         let scene = ((f64::from(ow) * 0.75 / 8.0 + 0.5) as u32 * 8, oh * 3 / 4);
+     #[allow(clippy::cast_possible_truncation, reason = "a picture's ratio and shares for the cameras: floats")]
+-    pub fn for_screen(want: Ratio, output: (u32, u32), max_px: u64, max_set: bool, headset: bool) -> Option<Picture> {
+-        let (ow, oh) = wide_size::picture(want, output, max_px, max_set, headset)?;
++    pub fn for_screen(
++        want: Ratio,
++        output: (u32, u32),
++        max_px: u64,
++        max_set: bool,
++        headset: bool,
++        split: bool,
++    ) -> Option<Picture> {
++        let (ow, oh) = if split {
++            wide_size::picture_split(want, output, max_px, max_set)?
++        } else {
++            wide_size::picture(want, output, max_px, max_set, headset)?
++        };
+         let scene = wide_size::scene((ow, oh));
          let shape = f64::from(ow) / f64::from(oh);
          let squeeze = (SIXTEEN_NINE / shape).min(1.0) as f32;
-@@ -153,13 +157,13 @@ mod tests {
+@@ -213,13 +225,13 @@ mod tests {
  
      #[test]
      fn a_16_9_screen_has_the_games_picture() {
--        assert_eq!(Picture::for_screen(16.0 / 9.0, (2560, 1440), WIDE_MAX_PX, false), None);
--        assert_eq!(Picture::for_screen(0.0, (2560, 1440), WIDE_MAX_PX, false), None, "no screen known");
-+        assert_eq!(Picture::for_screen(16.0 / 9.0, (2560, 1440), WIDE_MAX_PX, false, false), None);
-+        assert_eq!(Picture::for_screen(0.0, (2560, 1440), WIDE_MAX_PX, false, false), None, "no screen known");
+-        assert_eq!(Picture::for_screen(Ratio::GAME, (2560, 1440), WIDE_MAX_PX, false, false), None);
+-        assert_eq!(Picture::for_screen(Ratio::NONE, (2560, 1440), WIDE_MAX_PX, false, false), None, "no screen known");
++        assert_eq!(Picture::for_screen(Ratio::GAME, (2560, 1440), WIDE_MAX_PX, false, false, false), None);
++        assert_eq!(Picture::for_screen(Ratio::NONE, (2560, 1440), WIDE_MAX_PX, false, false, false), None, "no screen known");
      }
  
      #[test]
      fn an_ultrawide_screen_keeps_the_height() {
--        let p = Picture::for_screen(21.0 / 9.0, (2560, 1440), WIDE_MAX_PX, false).unwrap();
-+        let p = Picture::for_screen(21.0 / 9.0, (2560, 1440), WIDE_MAX_PX, false, false).unwrap();
+-        let p = Picture::for_screen(Ratio::new(21, 9), (2560, 1440), WIDE_MAX_PX, false, false).unwrap();
++        let p = Picture::for_screen(Ratio::new(21, 9), (2560, 1440), WIDE_MAX_PX, false, false, false).unwrap();
          assert_eq!(p.out, (3360, 1440));
          assert_eq!(p.scene, (2520, 1080));
          assert!((p.ratio - 3360.0 / 1440.0).abs() < 1e-6);
-@@ -173,15 +177,31 @@ mod tests {
+@@ -233,15 +245,31 @@ mod tests {
  
      #[test]
      fn a_narrower_screen_uses_the_whole_width() {
--        let p = Picture::for_screen(4.0 / 3.0, (2560, 1440), WIDE_MAX_PX, false).unwrap();
-+        let p = Picture::for_screen(4.0 / 3.0, (2560, 1440), WIDE_MAX_PX, false, false).unwrap();
+-        let p = Picture::for_screen(Ratio::new(4, 3), (2560, 1440), WIDE_MAX_PX, false, false).unwrap();
++        let p = Picture::for_screen(Ratio::new(4, 3), (2560, 1440), WIDE_MAX_PX, false, false, false).unwrap();
          assert_eq!(p.out, (1920, 1440));
          assert_eq!(p.scene, (1440, 1080));
          assert_eq!((p.squeeze, p.margin), (1.0, 0.0));
@@ -134,90 +243,73 @@ index 89d98306c..9d55b7b61 100644
 +    #[test]
 +    fn a_split_screen_window_keeps_its_narrow_shape() {
 +        // (co-op, patch-v4 0029: a run with HOS_ASPECT, the local co-op kit's: a half of a 16:9 screen, 8:9, and 1:2)
-+        let p = Picture::for_screen(8.0 / 9.0, (960, 1080), WIDE_MAX_PX, false, true).unwrap();
++        let p = Picture::for_screen(Ratio::new(8, 9), (960, 1080), WIDE_MAX_PX, false, false, true).unwrap();
 +        assert_eq!((p.out, p.scene), ((960, 1080), (720, 810)), "8:9 at its own output");
 +        assert_eq!((p.squeeze, p.margin), (1.0, 0.0), "the HUD at the whole width");
-+        let p = Picture::for_screen(0.5, (640, 1280), WIDE_MAX_PX, false, true).unwrap();
++        let p = Picture::for_screen(Ratio::new(1, 2), (640, 1280), WIDE_MAX_PX, false, false, true).unwrap();
 +        assert_eq!(p.out, (640, 1280), "1:2");
-+        let p = Picture::for_screen(0.4, (2560, 1440), WIDE_MAX_PX, false, true).unwrap();
-+        assert_eq!(p.out, (720, 1440), "0.4 clamps to 1:2");
++        let p = Picture::for_screen(Ratio::new(2, 5), (2560, 1440), WIDE_MAX_PX, false, false, true).unwrap();
++        assert_eq!(p.out, (720, 1440), "2:5 clamps to 1:2");
 +        // (not split: as before, 8:9 is the game's own picture, and under 5:4 stays 5:4)
-+        assert_eq!(Picture::for_screen(8.0 / 9.0, (960, 1080), WIDE_MAX_PX, false, false), None);
-+        assert_eq!(Picture::for_screen(8.0 / 9.0, (2560, 1440), WIDE_MAX_PX, false, false), None);
-+        assert_eq!(Picture::for_screen(1.1, (2560, 1440), WIDE_MAX_PX, false, false).unwrap().out, (1800, 1440));
++        assert_eq!(Picture::for_screen(Ratio::new(8, 9), (960, 1080), WIDE_MAX_PX, false, false, false), None);
++        assert_eq!(Picture::for_screen(Ratio::new(8, 9), (2560, 1440), WIDE_MAX_PX, false, false, false), None);
++        assert_eq!(Picture::for_screen(Ratio::new(11, 10), (2560, 1440), WIDE_MAX_PX, false, false, false).unwrap().out, (1800, 1440));
 +    }
 +
      #[test]
      fn an_output_of_its_own_shape_asks_for_it() {
--        let p = Picture::for_screen(16.0 / 9.0, (2560, 1600), WIDE_MAX_PX, false).unwrap();
-+        let p = Picture::for_screen(16.0 / 9.0, (2560, 1600), WIDE_MAX_PX, false, false).unwrap();
+-        let p = Picture::for_screen(Ratio::GAME, (2560, 1600), WIDE_MAX_PX, false, false).unwrap();
++        let p = Picture::for_screen(Ratio::GAME, (2560, 1600), WIDE_MAX_PX, false, false, false).unwrap();
          assert_eq!(p.out, (2560, 1600), "16:10 at the output's height");
          assert_eq!(p.scene, (1920, 1200));
      }
-@@ -235,7 +255,7 @@ mod tests {
+@@ -295,7 +323,7 @@ mod tests {
              ("5.333333", 2160, "7680x1440 5760x1080 5.3333 0.3333 0.3333"),
          ];
          for (want, height, expect) in cases {
--            let got = shape(Picture::for_screen(screen(want), (height * 16 / 9, height), WIDE_MAX_PX, false));
-+            let got = shape(Picture::for_screen(screen(want), (height * 16 / 9, height), WIDE_MAX_PX, false, false));
+-            let got = shape(Picture::for_screen(text(want), (height * 16 / 9, height), WIDE_MAX_PX, false, false));
++            let got = shape(Picture::for_screen(text(want), (height * 16 / 9, height), WIDE_MAX_PX, false, false, false));
              assert_eq!(got, expect, "ratio {want} at {height}");
          }
          // (an output of a 48:9 shape of its own: a surround, whatever the screen says)
-@@ -246,7 +266,7 @@ mod tests {
+@@ -306,7 +334,7 @@ mod tests {
              (7680, 2160, "7680x2160 5760x1620 3.5556 0.5000 0.2500"),
          ];
          for (width, height, expect) in surrounds {
--            let got = shape(Picture::for_screen(screen("1.7778"), (width, height), WIDE_MAX_PX, false));
-+            let got = shape(Picture::for_screen(screen("1.7778"), (width, height), WIDE_MAX_PX, false, false));
+-            let got = shape(Picture::for_screen(text("1.7778"), (width, height), WIDE_MAX_PX, false, false));
++            let got = shape(Picture::for_screen(text("1.7778"), (width, height), WIDE_MAX_PX, false, false, false));
              assert_eq!(got, expect, "explicit surround {width}x{height}");
          }
          // (HOS_WIDE_MAX_PX at 3840 x 2160's pixels, the cap before: 21:9 at the 4K output below native, and 48:9 at
-@@ -259,7 +279,7 @@ mod tests {
+@@ -319,7 +347,7 @@ mod tests {
              ("1.7778", (7680, 1440), "6528x1224 4896x918 5.3333 0.3333 0.3333"),
          ];
          for (want, output, expect) in capped {
--            let got = shape(Picture::for_screen(screen(want), output, old_cap, true));
-+            let got = shape(Picture::for_screen(screen(want), output, old_cap, true, false));
+-            let got = shape(Picture::for_screen(text(want), output, old_cap, true, false));
++            let got = shape(Picture::for_screen(text(want), output, old_cap, true, false, false));
              assert_eq!(got, expect, "HOS_WIDE_MAX_PX=8294400, ratio {want} at {output:?}");
          }
      }
-diff --git a/game/mods/widescreen/src/wide.rs b/game/mods/widescreen/src/wide.rs
-index 38c3c5fcf..43ae768f2 100644
---- a/game/mods/widescreen/src/wide.rs
-+++ b/game/mods/widescreen/src/wide.rs
-@@ -80,6 +80,20 @@ pub fn wide_clamp(want: f64) -> f64 {
-     }
- }
- 
-+/// (co-op, patch-v4 0029 from v3 0047's hos_wide_clamp_split) The ratio of a split screen game's window (a run with
-+/// `HOS_ASPECT`: the local co-op kit's): 1:2 to 48:9, so a half of a 16:9 screen (about 8:9) keeps its own shape. Every
-+/// other picture keeps [`wide_clamp`]'s 5:4 at the narrowest.
-+#[must_use]
-+pub fn wide_clamp_split(want: f64) -> f64 {
-+    if want < 0.5 {
-+        0.5
-+    } else if want < 5.0 / 4.0 {
-+        want
-+    } else {
-+        wide_clamp(want)
-+    }
-+}
-+
- /// The most pixels a widescreen picture takes by default: 5120 x 2160's (a 21:9 screen at the 4K output; 7680 x 1440,
- /// 48:9 at 1440, has as many). The game's render targets come from a pool scaled with the picture's pixels: 915 MB for
- /// that, from the game's 305 MB for 2560 x 1440. (It was 3840 x 2160's: a 32:9 screen at the 4K output made a picture
-@@ -1083,6 +1097,11 @@ mod tests {
-         assert!(!output_own_shape(2560, 1440));
-         assert_eq!(wide_clamp(5.3333), 48.0 / 9.0);
-         assert_eq!(wide_clamp(1.0), 1.25);
-+        assert_eq!(wide_clamp_split(0.4), 0.5, "co-op split: 1:2 at the narrowest");
-+        assert_eq!(wide_clamp_split(8.0 / 9.0), 8.0 / 9.0);
-+        assert_eq!(wide_clamp_split(6.0), 48.0 / 9.0);
-+        assert_eq!(wide_size(1080, 8.0 / 9.0, WIDE_MAX_PX), (960, 1080), "a ratio under 1: the width from the height");
-+        assert_eq!(wide_size(1280, 0.5, WIDE_MAX_PX), (640, 1280));
-         assert_eq!(wide_max_px(Some("8294400")), 8_294_400.0);
-         assert_eq!(wide_max_px(Some("12")), WIDE_MAX_PX, "too small");
-         assert_eq!(wide_max_px(None), WIDE_MAX_PX);
+@@ -336,7 +364,7 @@ mod tests {
+             // (a 1.1 screen: 5:4 for a screen, its own shape for a headset)
+             ("1.1", "1800x1440 1352x1080 1.2500 1.0000 0.0000", "1584x1440 1192x1080 1.1000 1.0000 0.0000"),
+         ] {
+-            let at = |headset| shape(Picture::for_screen(text(want), (2560, 1440), WIDE_MAX_PX, false, headset));
++            let at = |headset| shape(Picture::for_screen(text(want), (2560, 1440), WIDE_MAX_PX, false, headset, false));
+             assert_eq!(at(false), flat, "a screen of {want}");
+             assert_eq!(at(true), headset, "a headset of {want}");
+         }
+@@ -345,8 +373,8 @@ mod tests {
+             for height in [1080, 1440, 2160] {
+                 let output = (height * 16 / 9, height);
+                 assert_eq!(
+-                    Picture::for_screen(text(want), output, WIDE_MAX_PX, false, true),
+-                    Picture::for_screen(text(want), output, WIDE_MAX_PX, false, false),
++                    Picture::for_screen(text(want), output, WIDE_MAX_PX, false, true, false),
++                    Picture::for_screen(text(want), output, WIDE_MAX_PX, false, false, false),
+                     "ratio {want} at {height}"
+                 );
+             }
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index 2058a3254..c9990a81c 100644
 --- a/host/coop_bridge.c
@@ -249,10 +341,10 @@ index 2058a3254..c9990a81c 100644
  /* (patch-v4 0024, design-longshot4-p4 2.5) The renderer (longshot_vk, a library of its own) reads a texture's storage
     through host/coop_texture.c's overlay, found by name in the executable (gpu/vk/vk_texture.cpp coop_texture::fns). On
 diff --git a/host/display.c b/host/display.c
-index b3195a4ea..d8ec16e17 100644
+index d8a1abd32..39c93151a 100644
 --- a/host/display.c
 +++ b/host/display.c
-@@ -55,6 +55,7 @@ int hos_window_minimized(void) {
+@@ -57,6 +57,7 @@ int hos_window_minimized(void) {
  /* mouse capture: raw motion accumulated here, taken by nn_hid.c */
  static volatile LONG mouse_dx, mouse_dy;
  static LONG mouse_captured;
@@ -260,7 +352,7 @@ index b3195a4ea..d8ec16e17 100644
  static int cursor_hidden;
  
  /* (nn_hid.c, the item carousel) captured at this moment, the motion left where it is */
-@@ -903,6 +904,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -910,6 +911,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
              if (fullscreen) set_fullscreen(w,1); /* selection/hotplug changes, on the window thread */
          }
          pointer_update(w, 0, 0);
@@ -269,7 +361,7 @@ index b3195a4ea..d8ec16e17 100644
          /* (longshot) a controller is not input to Windows: playing with one, the display would go off at the power
             plan's timeout. While the game's window is in front and not minimized, the display's idle timer is reset every
             30 s (ES_DISPLAY_REQUIRED without ES_CONTINUOUS: nothing is held when the game is left or closed).
-@@ -953,7 +956,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -960,7 +963,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
          if (ui_owns(w, lp, &due)) menu_press(w, lp, HOS_MOUSE_LEFT);
          else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_LEFT);
          else if (due) menu_press(w, lp, HOS_MOUSE_LEFT);   /* (the UI's answer to its last click not in yet) */
@@ -278,24 +370,11 @@ index b3195a4ea..d8ec16e17 100644
          return 0;
      }
      case WM_KEYDOWN: {
-diff --git a/host/hos_main.c b/host/hos_main.c
-index 3e821da8b..c11849b8e 100644
---- a/host/hos_main.c
-+++ b/host/hos_main.c
-@@ -872,7 +872,7 @@ static int game_main(int argc, char **argv) {
-            than 16:9 the HUD, menus and movies keep the middle 16:9; narrower they fill the picture's width. Until now the one 16:9
-            constant in the game's data was changed and the 16:9 picture stretched to the window. */
-         const char *e = getenv("HOS_ASPECT");
--        float want = e ? (float)atof(e) : 0.0f;
-+        float want = e ? (float)hos_aspect_parse(e) : 0.0f;   /* (co-op patch 0047: 8:9 or 0.8889, host/hos_wide_size.h) */
-         if (!e) {
-             void hos_monitor_prepare(void);
-             int hos_monitor_screen_size(int *,int *);
 diff --git a/host/hos_sdl.c b/host/hos_sdl.c
-index 1a573a897..1262b4218 100644
+index d8c2c8165..1b8eff7c4 100644
 --- a/host/hos_sdl.c
 +++ b/host/hos_sdl.c
-@@ -1604,6 +1604,20 @@ const char *hos_sdl_pad_path(void *pad) {
+@@ -1657,6 +1657,20 @@ const char *hos_sdl_pad_path(void *pad) {
      const char *p = path_of && pad ? ((const char *(*)(void *))path_of)(pad) : NULL;
      return p ? p : "";
  }
@@ -317,10 +396,10 @@ index 1a573a897..1262b4218 100644
  int hos_sdl_pad_hid_can(void *pad) { PAD_REMOTE(pad != NULL); return hos_sdl_hid_can() && *hos_sdl_pad_path(pad); }
  void *hos_sdl_pad_hid_open(void *pad) { PAD_REMOTE(pad); return hos_sdl_hid_open(hos_sdl_pad_path(pad)); }
 diff --git a/host/hos_sdl.h b/host/hos_sdl.h
-index 6b4284351..61d18338e 100644
+index 6ba509424..fa63f0d1e 100644
 --- a/host/hos_sdl.h
 +++ b/host/hos_sdl.h
-@@ -179,6 +179,7 @@ int hos_sdl_pad_battery(void *pad);   /* the percent while it runs on its batter
+@@ -188,6 +188,7 @@ int hos_sdl_pad_battery(void *pad);   /* the percent while it runs on its batter
  int hos_sdl_pad_touch(void *pad);     /* the first finger across its touchpad, 0 to 1000, else -1 */
  int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms);
  const char *hos_sdl_pad_path(void *pad);
@@ -329,25 +408,17 @@ index 6b4284351..61d18338e 100644
  /* (a pad's HID device for vibration's reports: whether it can be written, and a handle to it; with the builder's pads
     the handle is the pad's own, its reports written by the builder) */
 diff --git a/host/hos_wide_size.h b/host/hos_wide_size.h
-index 0ebce547a..7d4755c4b 100644
+index 689f34f03..a98c956dc 100644
 --- a/host/hos_wide_size.h
 +++ b/host/hos_wide_size.h
-@@ -8,6 +8,7 @@
- 
- #include <math.h>
- #include <stdint.h>
-+#include <stdio.h>
- #include <stdlib.h>
- 
- /* The host and the menu accept the same custom output shapes and pixel budget. The budget is 7680 x 2160's
-@@ -49,6 +50,31 @@ static inline double hos_wide_clamp(double want) {
-     return want >= surround - 0.0001 ? surround : want < 5.0 / 4.0 ? 5.0 / 4.0 : want;
+@@ -91,6 +91,19 @@ static inline int hos_wide_start_shape(const char *aspect, int ultrawide, int sw
+     return hos_wide_start_shape_of(aspect != 0, n, d, ultrawide, sw, sh, w, h);
  }
  
 +/* (co-op, patch-v4 0029 from v3 0047) Split screen on one PC: one game per player, each window in its part of the screen
 +   (a half of a 16:9 screen is about 8:9, a quarter about 16:9). A half is narrower than the 5:4 the screens' shapes stop
-+   at, and only a run of the local co-op kit asks for it: HOS_ASPECT (the widescreen mod's picture, wide.rs
-+   wide_clamp_split, 1:2 at the narrowest) and a run's output_res of that shape (LONGSHOT_SET, nn_applet.c). The options
++   at, and only a run of the local co-op kit asks for it: HOS_ASPECT (the widescreen mod's picture, game/crates/
++   wide-size Ratio::clamp_split, 1:2 at the narrowest) and a run's output_res of that shape (LONGSHOT_SET, nn_applet.c). The options
 +   file's output_res=, the Insert menu's lists and the monitor's shape keep 5:4 to 48:9, so nothing changes for a game
 +   started alone. */
 +
@@ -357,23 +428,11 @@ index 0ebce547a..7d4755c4b 100644
 +    return w >= 320 && h >= 360 && (uint64_t)w * h <= 7680ULL * 2160 && (uint64_t)w * 2 >= h && (uint64_t)w * 4 < (uint64_t)h * 5;
 +}
 +
-+/* HOS_ASPECT's ratio: a number (2.3889) or a shape, "<w>:<h>", "<w>x<h>" or "<w>/<h>" (8:9, 1920x2100). atof alone read
-+   "8:9" as 8 and "5:4" as 5: both a 48:9 strip in the window. 0 for none or nothing readable. */
-+static inline double hos_aspect_parse(const char *text) {
-+    if (!text || !*text) return 0.0;
-+    double a = 0.0, b = 0.0;
-+    char sep = 0;
-+    if (sscanf(text, "%lf%c%lf", &a, &sep, &b) == 3 && (sep == ':' || sep == 'x' || sep == 'X' || sep == '/'))
-+        return a > 0.0 && b > 0.0 ? a / b : 0.0;
-+    a = atof(text);
-+    return a > 0.0 ? a : 0.0;
-+}
-+
- /* The most pixels a widescreen picture takes: 5120 x 2160's (a 21:9 screen at the 4K output, native; 7680 x 1440, 48:9 at
-    1440, has as many). The game's render targets come from a pool scaled with the picture's pixels (host/nn_applet.c
-    hos_rt_pool_size): 915 MB for that, from the game's 305 MB for 2560 x 1440. It was 3840 x 2160's: a 32:9 screen at the 4K
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/host/nn_applet.c b/host/nn_applet.c
-index 50f2ee89d..3faa5692f 100644
+index 5bfce83ee..1621cb43c 100644
 --- a/host/nn_applet.c
 +++ b/host/nn_applet.c
 @@ -177,15 +177,18 @@ static int handheld(void) {
@@ -422,10 +481,10 @@ index 50f2ee89d..3faa5692f 100644
             hos_output_default; the menu's first start saves the same. A 2048 x 1152 screen: the game's own reduced size, as
             hos_output_parse reads what the menu saves for it. The window's thread made the window before the game's thread
 diff --git a/host/nn_hid.c b/host/nn_hid.c
-index 6377eee98..f27edf1a4 100644
+index 022b84c21..8893460fb 100644
 --- a/host/nn_hid.c
 +++ b/host/nn_hid.c
-@@ -741,6 +741,22 @@ static uint64_t bound_pad_buttons(uint64_t raw) {
+@@ -739,6 +739,22 @@ static uint64_t bound_pad_buttons(uint64_t raw) {
      return buttons;
  }
  
@@ -448,7 +507,7 @@ index 6377eee98..f27edf1a4 100644
  static volatile LONG pad_raw_now;   /* the gamepads' inputs at the last read, 1 << HOS_PAD_* */
  static uint64_t pad_after_menu;     /* (the pads' inputs the Insert menu had, 1 << HOS_PAD_*: each waits until let go) */
  static uint64_t pad_raw_game;       /* (pads_read: the last read's inputs without the menu's Back+Start chord) */
-@@ -834,6 +850,8 @@ static int xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
+@@ -836,6 +852,8 @@ static int xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
          {XINPUT_GAMEPAD_DPAD_UP, HOS_PAD_UP}, {XINPUT_GAMEPAD_DPAD_RIGHT, HOS_PAD_RIGHT},
          {XINPUT_GAMEPAD_DPAD_DOWN, HOS_PAD_DOWN}};
      for (int p = 0; p < XUSER_MAX_COUNT && xinput_get; p++) {
@@ -457,7 +516,7 @@ index 6377eee98..f27edf1a4 100644
          if (now < retry[p]) continue;
          XINPUT_STATE xs;
          if (xinput_get((DWORD)p, &xs) != ERROR_SUCCESS) {
-@@ -1396,6 +1414,22 @@ static void aim_invert(uint64_t buttons, int32_t stick[4]) {
+@@ -1587,6 +1605,22 @@ static void aim_invert(uint64_t buttons, int32_t stick[4]) {
     Controls tab's Walk mode on Toggle), to the Walk speed row's share of the way. Only the movement keys: the camera keys,
     the mouse, the controllers and scripted input keep their tilt. The host reads the key (readable 0 while the keys are
     not the game's: the menu open, the window behind another one) and hands it over; the mod decides */
@@ -478,9 +537,9 @@ index 6377eee98..f27edf1a4 100644
 +}
 +
  /* *taps: the host's own presses (hos_hid_tap), apart from the rest */
- static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
-     *buttons = *taps = 0;
-@@ -1465,7 +1499,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
+ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int *reorder) {
+     static int pause_chord_held;
+@@ -1655,7 +1689,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int
          static const char *env;
          static int looked;
          if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
@@ -490,7 +549,7 @@ index 6377eee98..f27edf1a4 100644
              uint64_t pb = 0;
              int32_t ps[4] = {0};
              pads_read(&pb, ps, NULL);
-@@ -1477,6 +1512,10 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
+@@ -1669,6 +1704,10 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int
          memset(mouse_counts, 0, sizeof mouse_counts);   /* (behind: a held press stops counting; the click that brings the window back is nobody's) */
          memset(mouse_armed, 0, sizeof mouse_armed);
          mouse_carried = 0;
@@ -501,10 +560,10 @@ index 6377eee98..f27edf1a4 100644
          game_walk_read(0, 0);   /* (behind: a toggled walk is kept) */
          goto done;
      }
-@@ -1509,6 +1548,13 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
-             ps[3] > 12000 || ps[3] < -12000)
+@@ -1713,6 +1752,13 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int
              player_used();
      }
+     *buttons |= pads_touch_buttons();   /* (longshot) the touchpad's Map and Pause, from the pads' reading just above */
 +    if (hos_input_keyboard_mode() == 2) {   /* (patch 0015) no keyboard or mouse in this game (display.c lets the mouse
 +                                               go): the camera is the game's and its pad's, its own follow included */
 +        memset(mouse_counts, 0, sizeof mouse_counts);   /* (as behind: no click of the mouse is this game's) */
@@ -515,7 +574,7 @@ index 6377eee98..f27edf1a4 100644
      for (int i = 0; i < HOS_SW_N; i++)
          if (bound_down(i, 0)) *buttons |= 1ULL << i, down |= 1ULL << i;
      /* (a button or a key counts as the player's input when it goes down, not at every read while it stays down: held, as
-@@ -1622,6 +1668,27 @@ static void npad_states(Ctx *c) {
+@@ -1827,6 +1873,27 @@ static void npad_states(Ctx *c) {
      uint64_t buttons = 0, taps = 0;
      int32_t stick[4] = {0};
      int connected = id == NPAD_NO1;
@@ -543,7 +602,7 @@ index 6377eee98..f27edf1a4 100644
      {
          static int64_t last_read;
          static uint32_t seen_ids[16];
-@@ -1637,7 +1704,8 @@ static void npad_states(Ctx *c) {
+@@ -1842,7 +1909,8 @@ static void npad_states(Ctx *c) {
          for (int i = 0; i < nseen; i++) known |= seen_ids[i] == id;
          if (!known && nseen < 16) {
              seen_ids[nseen++] = id;
@@ -553,35 +612,26 @@ index 6377eee98..f27edf1a4 100644
                      (unsigned long long)c->x[30]);
          }
      }
-@@ -1745,7 +1813,8 @@ static void npad_states(Ctx *c) {
+@@ -1987,7 +2055,8 @@ static void npad_states(Ctx *c) {
         stick pushed forward, bit 17, held one and A pressed while running forward did not roll. They work out the
         sticks' directions from the axes themselves) */
      /* (what the game is given: recorded here, or the recording's; HOS_INPUT_RECORD / HOS_INPUT_PLAY) */
 -    uint64_t word = played ? 0 : oc_pad_word(buttons);   /* (while the game waits for a note button, the five are the controls: oc_notes) */
 +    /* (while the game waits for a note button, the five are the controls: oc_notes; player 1's only: patch 0016) */
 +    uint64_t word = played ? 0 : connected ? oc_pad_word(buttons) : buttons;
+     const int reorder = played ? given.reorder : chord;
      if (played) {   /* (the frame's pad, with the cheats' inputs as it had them) */
-         word = given.bits;
-         memcpy(stick, given.stick, sizeof given.stick);
-@@ -1758,7 +1827,7 @@ static void npad_states(Ctx *c) {
-         hos_input_movie_end(&pad);   /* (recording: the frame's pad) */
-     }
-     if (connected) oc_track(word);   /* (the note buttons of the try, for the songs: game-core's ocarina) */
--    game_menu_input(word);
-+    if (connected) game_menu_input(word);   /* (patch 0016: player 1's reads only; a local player's presses are not his menus') */
-     if (connected) __atomic_store_n(&hos_hid_given, word, __ATOMIC_RELAXED);   /* (read as an AtomicU64: host-sys's buttons_given) */
-     int64_t s = ++sampling;
-     for (int i = 0; i < count; i++) {
-@@ -1767,7 +1836,7 @@ static void npad_states(Ctx *c) {
+         word = hos_pad_menu_played(given.bits, given.stick);
+@@ -2034,7 +2103,7 @@ static void npad_states(Ctx *c) {
          G64(e) = (uint64_t)(s - i);
          G64(e + 8) = word;
          memcpy(GP(e + 16), stick, 16);
 -        G32(e + 32) = connected ? ATTR_CONNECTED : 0;
 +        G32(e + 32) = connected || local ? ATTR_CONNECTED : 0;
      }
-     if (connected) input_snapshot_active = 0;
-     RET(count);
-@@ -1778,14 +1847,27 @@ HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj) { npad_states(c); }
+     if (connected) {
+         input_snapshot_active = 0;
+@@ -2048,14 +2117,27 @@ HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj) { npad_states(c); }
  HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyLeftStateEiRKj) { npad_states(c); }
  HLE(_ZN2nn3hid13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj) { npad_states(c); }
  /* GetNpadStyleSet(unsigned int const&) -> BitFlagSet<32, NpadStyleTag> */
@@ -611,7 +661,7 @@ index 6377eee98..f27edf1a4 100644
  HLE(_ZN2nn3hid24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE) {}
  HLE(_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE) {}
  
-@@ -2047,3 +2129,25 @@ HLE(_ZN2nn3hid20GetTouchScreenStatesILm16EEEiPNS0_16TouchScreenStateIXT_EEEi) {
+@@ -2320,3 +2402,25 @@ HLE(_ZN2nn3hid20GetTouchScreenStatesILm16EEEiPNS0_16TouchScreenStateIXT_EEEi) {
      G64(ARG(0)) = (uint64_t)InterlockedIncrement64(&sampling);
      RET(1);
  }
@@ -770,18 +820,18 @@ index 000000000..f417282e5
 +
 +#endif
 diff --git a/host/pad_sdl.c b/host/pad_sdl.c
-index 17893672e..916b3a766 100644
+index 5fdac03dd..c1b8103f1 100644
 --- a/host/pad_sdl.c
 +++ b/host/pad_sdl.c
-@@ -34,6 +34,7 @@
- #include "hos_motion.h"
+@@ -37,6 +37,7 @@
  #include "hid_imu.h"
+ #include "gyro_aim.h"
  #include "steam_pads.h"
 +#include "pad_numbers.h"   /* (oot-remake-multiplayer's patch 0050) */
  #include "sandbox.h"
  #include "../game/game.h"   /* (game_builder_pads_remote: the pads are the builder's when it serves them, builder_link/pads.rs) */
  #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
-@@ -110,6 +111,22 @@ static int state_count;
+@@ -123,6 +124,22 @@ static int state_count;
  static int64_t state_sample_ns, motion_sample_ns;
  static int state_deck_builtin;   /* (longshot) the Deck's built-in controls gave gameplay input in that poll */
  static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
@@ -802,9 +852,9 @@ index 17893672e..916b3a766 100644
 +    return taken;
 +}
  static int state_type, state_sdl;   /* and its SDL type (the loaded SDL's numbers, 0 unknown), and that SDL (3, 2; 0 none) */
- /* the last poll is old (a builder's exchange stalled): as for the buttons, what it read counts no longer */
- static int sample_stale(void) {
-@@ -324,6 +341,59 @@ static int hd_poll(int i, const uint8_t side[3][4], long long now) {
+ static int state_switch2_pro;   /* the controller used last is a Switch 2 Pro Controller */
+ static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibration HLE */
+@@ -484,6 +501,59 @@ static int motion_calibration_complete(const char *src_name) {
      return 1;
  }
  
@@ -864,7 +914,7 @@ index 17893672e..916b3a766 100644
  /* (motion) the sensors on while Motion controls is on (motion_controls, on without the game's settings), off otherwise; the pad with
     them that was used last read into the filter. count: the pads open */
  static void motion_poll(int64_t now, int count) {
-@@ -359,7 +429,8 @@ static void motion_poll(int64_t now, int count) {
+@@ -527,7 +597,8 @@ static void motion_poll(int64_t now, int count) {
                  pads[i].motion_retry_ns = now + 2000000000LL;
              }
          }
@@ -874,7 +924,7 @@ index 17893672e..916b3a766 100644
      }
      /* (longshot) the builder's HID reader runs while Motion controls is on, beside a pad SDL reads the sensors of
         (Windows' SDL opens a Steam Controller itself, its gyro its own, beside Steam's stand-in pads), and whichever had
-@@ -371,8 +442,8 @@ static void motion_poll(int64_t now, int count) {
+@@ -539,8 +610,8 @@ static void motion_poll(int64_t now, int count) {
             (28de:11ff) is another controller than the Deck's own (build_core::hid_imu) */
          int stand = -1;
          for (int i = 0; i < MAX_PADS; i++)
@@ -885,7 +935,7 @@ index 17893672e..916b3a766 100644
                  stand = i;
          static int said_stand = -1;   /* (the log: which stand-in is the one used last, when that changes) */
          static uint32_t said_serial;
-@@ -388,8 +459,14 @@ static void motion_poll(int64_t now, int count) {
+@@ -556,8 +627,14 @@ static void motion_poll(int64_t now, int count) {
      uint32_t hid_serial = 0;
      int64_t hid_input_ns = 0;
      uint32_t hid_device = 0, hid_pad = 0;
@@ -900,8 +950,8 @@ index 17893672e..916b3a766 100644
 +    const int hid_ok = hid_got && hid_ours;
      /* (the reader's controller over SDL's pad only when its own input is the newer, and never when it is a pad SDL reads
         the sensors of: the builder names the pad on its node, host/hid_imu.h) */
-     int hid_sdl = 0;
-@@ -840,6 +917,101 @@ static int trigger_pull(int i, int t, int a, int64_t now) {
+     const int hid_pad_index = hid_sdl_pad_index(hid_pad);
+@@ -1118,6 +1195,101 @@ static int trigger_pull(int i, int t, int a, int64_t now) {
  }
  
  /* one poll: controllers plugged in or gone (each second), then every open one's buttons, sticks and rumble */
@@ -1003,16 +1053,16 @@ index 17893672e..916b3a766 100644
  static void pads_poll(void) {
      static int64_t next_scan = 0;
      if (vib_force < 0) vib_force = vibration_force(getenv("HOS_RUMBLE_BACKEND"));
-@@ -858,6 +1030,8 @@ static void pads_poll(void) {
-                     pads[i].rumble_lo = pads[i].rumble_hi = 0;
-                     pads[i].rumble_ns = 0;
+@@ -1138,6 +1310,8 @@ static void pads_poll(void) {
                      pads[i].motion = pads[i].motion_on = pads[i].motion_enabled = 0;
+                     pads[i].motion_retry_ns = pads[i].motion_on_ns = pads[i].motion_rearm_ns = 0;
+                     pads[i].motion_live = 0;
 +                    pad_rank[i] = 0;   /* (patch 0015: its number is free for the next pad, or for it again) */
 +                    pad_number_drop(i);   /* (patch 0050: and in this PC's table) */
                  }
              int32_t ids[32];
              int opens[32];
-@@ -915,6 +1089,30 @@ static void pads_poll(void) {
+@@ -1199,6 +1373,30 @@ static void pads_poll(void) {
                      pads[slot].wireless, pads[slot].virtual_pad, hos_sdl_pad_type(gc), pads[slot].vib_kind,
                      hos_sdl_pad_battery(gc), pads[slot].motion, pads[slot].steam != 0,
                  });
@@ -1043,16 +1093,16 @@ index 17893672e..916b3a766 100644
              }
              {   /* (longshot) the controller speaker follows the DualSense that is open (host/pad_speaker.c) */
                  void *dualsense = NULL;
-@@ -941,6 +1139,8 @@ static void pads_poll(void) {
+@@ -1225,6 +1423,8 @@ static void pads_poll(void) {
          uint64_t b = 0;
          int32_t s[4] = {0};
          int count = 0;
 +        uint64_t raw_now[MAX_PADS] = {0};   /* (patch 0016) each pad's own buttons and sticks this poll */
 +        int32_t stick_now[MAX_PADS][4] = {{0}};
-         /* (longshot) the Controls page's Vibration (Auto, Basic, Off) and Vibration strength (percent of the game's, every
-            backend's: host/vibration.h). An options file's Rumble strength of 0 is Off */
-         int strength = HOS_SETTING(rumble_strength, 100);
-@@ -1007,6 +1207,15 @@ static void pads_poll(void) {
+         const VibNow vn = vib_now(now);
+         int strength = vn.strength, mode = vn.mode;
+         const int testing = vn.testing, modding = vn.modding;
+@@ -1297,6 +1497,15 @@ static void pads_poll(void) {
          for (int i = 0; i < MAX_PADS; i++) {
              void *gc = pads[i].gc;
              if (!gc) continue;
@@ -1068,7 +1118,7 @@ index 17893672e..916b3a766 100644
              /* (longshot) a real Valve pad beside its Steam stand-in: its motion is read (motion_poll), its buttons and
                 sticks come through the stand-in as the player's Steam layout maps them, so they are not merged twice,
                 and its rumble goes through Steam too. Its own presses still mark it the pad used last, for motion */
-@@ -1038,17 +1247,17 @@ static void pads_poll(void) {
+@@ -1328,17 +1537,17 @@ static void pads_poll(void) {
              /* The paddle buttons follow MISC1 in SDL, and the triggers in HOS_PAD_*. */
              for (int k = BTN_RPADDLE1; k <= BTN_LPADDLE2; k++)
                  if (hos_sdl_pad_button(gc, k)) sig |= 1ULL << (HOS_PAD_RPADDLE1 + k - BTN_RPADDLE1);
@@ -1084,12 +1134,12 @@ index 17893672e..916b3a766 100644
              int pull[2];   /* (each trigger's axis, 0 until it counts: HD Haptics' triggers below too) */
              for (int t = 0; t < 2; t++) {
                  pull[t] = trigger_pull(i, t, hos_sdl_pad_axis(gc, AX_LT + t), now);
--                if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
-+                if (pull[t] > 8000) pb |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
+-                if (HOS_PAD_TRIGGER_PRESSED(pull[t])) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
++                if (HOS_PAD_TRIGGER_PRESSED(pull[t])) pb |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
              }
              const int inv_x = HOS_SETTING(invert_camera_x, 0);
              const int inv_y = HOS_SETTING(invert_camera_y, 0);
-@@ -1082,12 +1291,23 @@ static void pads_poll(void) {
+@@ -1373,8 +1582,19 @@ static void pads_poll(void) {
                 toggling the setting admits a held phantom axis, which stays admitted after the setting is restored. */
              if (inv_x) v[2] = -v[2];
              if (inv_y) v[3] = -v[3];
@@ -1102,10 +1152,6 @@ index 17893672e..916b3a766 100644
 +                for (int k = 0; k < 4; k++)
 +                    if ((v[k] < 0 ? -v[k] : v[k]) > (s[k] < 0 ? -s[k] : s[k])) s[k] = v[k];
 +            }
-             {   /* (motion: the pad last used; a stick counts by which way it is pushed, not by how far) */
-                 for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 0 ? 1 : v[k] < 0 ? 2 : 0) << (32 + 2 * k);
-                 if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
-             }
 +            if (taken) {   /* (patch 0016) the game's vibration is player 1's: a taken pad is still (its touchpad, light
 +                              and HD Haptics too: player 1's) */
 +                if (pads[i].rumble_lo || pads[i].rumble_hi) hos_sdl_pad_rumble(gc, 0, 0, 0);
@@ -1115,7 +1161,7 @@ index 17893672e..916b3a766 100644
              /* (longshot) what plays its vibration: chosen again each poll (host/vibration.h), then played */
              if (pull[1] * 1000 / 32767 > pulled) pulled = pull[1] * 1000 / 32767;
              lights_poll(i, lights, have_rgb ? rgb : NULL, now);
-@@ -1176,6 +1396,13 @@ static void pads_poll(void) {
+@@ -1464,6 +1684,13 @@ static void pads_poll(void) {
                  state_sdl = sdl;
                  break;
              }
@@ -1129,8 +1175,8 @@ index 17893672e..916b3a766 100644
          ReleaseSRWLockExclusive(&state_lock);
  }
  
-@@ -1266,6 +1493,59 @@ void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl) {
-     ReleaseSRWLockShared(&state_lock);
+@@ -1620,6 +1847,59 @@ int hos_sdl_pad_used_is_switch2_pro(void) {
+     return is_pro;
  }
  
 +/* (oot-remake-multiplayer's patch 0016, local co-op) The pads one by one, for nn_hid.c and the co-op module (whose
@@ -1189,7 +1235,7 @@ index 17893672e..916b3a766 100644
  /* Vibration from the game (0..1 amplitudes of the low and high bands), for the pads that rumble. */
  void hos_sdl_rumble(float low, float high) {
      if (low < 0) low = 0;
-@@ -1312,3 +1592,27 @@ void hos_sdl_vibration_shutdown(void) {
+@@ -1667,3 +1947,27 @@ void hos_sdl_vibration_shutdown(void) {
      hid_poll(0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
      ReleaseSRWLockExclusive(&pad_poll_lock);
  }

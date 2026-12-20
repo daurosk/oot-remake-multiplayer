@@ -42,7 +42,13 @@ Totals Counters::Now() const {
     return t;
 }
 
-std::string Line(const Totals& t, std::uint64_t callers, bool callers_full) {
+Refused Counters::RefusedNow() const {
+    Refused r{};
+    for (std::size_t i = 0; i < kFeels; ++i) r[i] = refused_[i].load(std::memory_order_relaxed);
+    return r;
+}
+
+std::string Line(const Totals& t, std::uint64_t callers, bool callers_full, const Refused& refused) {
     std::string s = "copy ctx: feel (totals):";
     for (std::size_t r = 0; r < kFeels; ++r) {
         s += r == 0 ? " " : "; ";
@@ -52,6 +58,13 @@ std::string Line(const Totals& t, std::uint64_t callers, bool callers_full) {
     }
     s += "; callers " + std::to_string(callers);
     if (callers_full) s += " (caller list full)";
+    bool any = false;
+    for (std::uint64_t n : refused) any = any || n != 0;
+    if (any) {
+        s += "; refused";
+        for (std::size_t r = 0; r < kFeels; ++r)
+            s += std::string(" ") + std::string(kRows[r].name) + " " + std::to_string(refused[r]);
+    }
     return s;
 }
 

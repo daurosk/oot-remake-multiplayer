@@ -1120,6 +1120,105 @@ TEST_CASE("boss-copy-sync: the copy plan puts back only s32 and bool keys that d
     CHECK(differ.empty());
 }
 
+// fix-gohma-walls-0144: Queen Gohma's copy stayed in its ceiling state (2) the whole fight while its owner's went to
+// climb (1) and ground (0): her brain alone changes it, and a copy's brain is skipped.
+TEST_CASE("fix-gohma-walls-0144: only Gohma's copy follows its owner's CCT move state, by the copy plan's frames") {
+    CHECK(CoopMoveState::CopyFollowsOwner("Enemy_DungeonBoss_Gohma"));
+    CHECK_FALSE(CoopMoveState::CopyFollowsOwner("Enemy_DungeonBoss_Gohma_Egg"));
+    CHECK_FALSE(CoopMoveState::CopyFollowsOwner(kKing));
+    CHECK_FALSE(CoopMoveState::CopyFollowsOwner("Enemy_DungeonBoss_PhantomGanon"));
+    const std::vector<Key> keys = KeysOf("Enemy_DungeonBoss_Gohma");
+    const BrainValue m1{kCctMoveKey.id, 1};
+    std::map<std::uint32_t, std::uint64_t> differ;
+    const BrainState theirs = State({m1});
+    const BrainState ours = State({{kCctMoveKey.id, 2}});
+    CHECK(CopyPlan(keys, theirs, ours, differ, 10, true).empty());
+    CHECK(CopyPlan(keys, theirs, ours, differ, 10 + kCopyBackFrames - 1, true).empty());
+    CHECK(CopyPlan(keys, theirs, ours, differ, 10 + kCopyBackFrames, true) == std::vector<BrainValue>{m1});
+    // Not followed: never (the old rule), and never a state the game has no slot for.
+    differ.clear();
+    CHECK(CopyPlan(keys, theirs, ours, differ, 10, false).empty());
+    CHECK(CopyPlan(keys, theirs, ours, differ, 10 + kCopyBackFrames, false).empty());
+    CHECK(differ.empty());
+    CHECK(CopyPlan(keys, State({{kCctMoveKey.id, 3}}), ours, differ, 10, true).empty());
+    CHECK(CopyPlan(keys, State({{kCctMoveKey.id, 3}}), ours, differ, 10 + kCopyBackFrames, true).empty());
+    CHECK(CopyPlan(keys, State({{kCctMoveKey.id, 2}}), ours, differ, 10 + kCopyBackFrames, true).empty());
+}
+
+TEST_CASE("fix-gohma-walls-0144: Gohma's copy is put in her owner's surface state through the game's own change") {
+    constexpr char kGohma[] = "Enemy_DungeonBoss_Gohma";
+    constexpr std::uint64_t kQueen = 0x6000000;
+    constexpr std::uint64_t kQueenCct = 0x7000000;
+    const auto run = [](Table& t, FakeGuest& g, int frames) {
+        std::size_t calls = 0;
+        for (int i = 0; i < frames; ++i) {
+            calls += Frame(t, g).size();
+        }
+        return calls;
+    };
+    {
+        // The copy's body sat on the ceiling state (2); its owner climbs (1), then walks the ground (0).
+        Table t;
+        FakeGuest g;
+        g.Cct(kQueen, kQueenCct, 2);
+        Publish(t, Theirs(kQueen, kGohma));
+        t.Receive(kQueen, State({{kCctMoveKey.id, 1}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
+        CHECK(g.MoveState(kQueenCct) == 1);
+        CHECK(t.GetCounts().moves == 1);
+        CHECK(t.GetCounts().copy_back == 1);
+        t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
+        CHECK(g.MoveState(kQueenCct) == 0);
+        CHECK(t.GetCounts().moves == 2);
+        // In step: nothing more asked.
+        CHECK(run(t, g, 20) == 0);
+        // Made ours mid-climb: her body is in her old owner's state already, nothing to put in.
+        Publish(t, Ours(kQueen, kGohma));
+        (void)run(t, g, 2);
+        CHECK(g.MoveState(kQueenCct) == 0);
+        CHECK(t.GetCounts().moves == 2);
+    }
+    {
+        // While the copy runs its own (our event, its death): its own state stays.
+        Table t;
+        FakeGuest g;
+        g.Cct(kQueen, kQueenCct, 2);
+        Member own = Theirs(kQueen, kGohma);
+        own.runs_own = true;
+        Publish(t, own);
+        t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
+        CHECK(run(t, g, static_cast<int>(kCopyBackFrames) + 4) <= 1);  // (at most the block's malloc)
+        CHECK(g.MoveState(kQueenCct) == 2);
+    }
+    {
+        // Another boss's copy (no such row): its move state is left to its own actions, as before.
+        Table t;
+        FakeGuest g;
+        g.Cct(kQueen, kQueenCct, 2);
+        Publish(t, Theirs(kQueen, kKoume));
+        t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 4);
+        CHECK(g.MoveState(kQueenCct) == 2);
+        CHECK(t.GetCounts().moves == 0);
+    }
+    {
+        // The game refuses the change: asked once, again only when the owner's state changes.
+        Table t;
+        FakeGuest g;
+        g.move_refused = true;
+        g.Cct(kQueen, kQueenCct, 2);
+        Publish(t, Theirs(kQueen, kGohma));
+        t.Receive(kQueen, State({{kCctMoveKey.id, 1}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
+        CHECK(t.GetCounts().copy_refused == 1);
+        CHECK(run(t, g, 20) == 0);
+        t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
+        CHECK(t.GetCounts().copy_refused == 2);
+    }
+}
+
 TEST_CASE("boss-copy-sync: a copy's own blackboard write is put back to its owner's value through the game's setters") {
     Table t;
     FakeGuest g;
@@ -1921,4 +2020,134 @@ TEST_CASE("design-boss-part-targets 6a: Bongo Bongo's two-hand order is out whil
     REQUIRE(reads.size() == 1);
     CHECK(reads[0].id == end);
     CHECK(ReadKeysOf("Enemy_DungeonBoss_Morpha").empty());
+}
+
+TEST_CASE("brain state: a fight line names its boss's owner, from an owner's line and a copy's alike") {
+    using CoopBrainState::FightLineOwner;
+    CHECK(FightLineOwner("Enemy_DungeonBoss_PhantomGanon copy p3: rows X=1; watch -; back -") == 3);
+    CHECK(FightLineOwner("Enemy_DungeonBoss_Ganondorf owner p1: rows -") == 1);
+    CHECK(FightLineOwner("Enemy_DungeonBoss_Ganondorf copy p12: rows -") == 12);
+    CHECK(FightLineOwner("Enemy_DungeonBoss_Ganondorf copy p: rows -") == 0);
+    CHECK(FightLineOwner("Enemy_DungeonBoss_Ganondorf copy p3 rows") == 0);
+    CHECK(FightLineOwner("owner changes 9") == 0);
+}
+
+TEST_CASE("fix-twinrova-merge-0144: ForceMerge sets a sister's own DungeonBossKotake_IsDamagedDie once, no key: nothing") {
+    constexpr std::uint64_t kKotake = 0x1100000, kKoume = 0x1200000, kBoardK = 0x2100000;
+    constexpr char kMergeKey[] = "DungeonBossKotake_IsDamagedDie";
+    FakeGuest g;
+    g.Blackboard(kKotake, kBoardK, {}, {{"IsRequestEvent", 0}, {kMergeKey, 0}});
+    Table t;
+    t.Publish(std::vector<Member>{{kKotake, Role::owner, 1, "Enemy_DungeonBoss_Kotake", false},
+                                  {kKoume, Role::copy, 2, "Enemy_DungeonBoss_Koume", false}});
+    Frame(t, g);
+    t.TakeNotes();
+    CHECK(MergeKeysOf("Enemy_DungeonBoss_Twinrova").empty());
+    CHECK(t.ForceMerge("Enemy_DungeonBoss_Twinrova") == 0);
+    CHECK(t.ForceMerge("Enemy_DungeonBoss_Kotake") == kKotake);
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets == std::vector<std::string>{kMergeKey});
+    CHECK(g.Bool(kBoardK, 1));
+    CHECK_FALSE(g.Bool(kBoardK, 0));  // her ask flag is her own AI's
+    // Koume's brain not there (gone, or loading): nothing set, one note, no call.
+    g.sets.clear();
+    CHECK(t.ForceMerge("Enemy_DungeonBoss_Koume") == kKoume);
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets.empty());
+    int said = 0;
+    for (const auto& n : t.TakeNotes()) said += n.find("IsDamagedDie not found: not set") != std::string::npos;
+    CHECK(said == 1);
+}
+
+TEST_CASE("build-twinrova-sisters-idle-0144: ClearLock sets a sister's own lock flag false by name, no key: nothing") {
+    constexpr std::uint64_t kKotake = 0x1100000, kKoume = 0x1200000, kBoardK = 0x2100000;
+    constexpr char kLockKey[] = "DungeonBossKotake_IsStateChangeLockedByAnime";
+    FakeGuest g;
+    g.Blackboard(kKotake, kBoardK, {}, {{"IsRequestEvent", 1}, {kLockKey, 1}});
+    Table t;
+    t.Publish(std::vector<Member>{{kKotake, Role::owner, 1, "Enemy_DungeonBoss_Kotake", false},
+                                  {kKoume, Role::owner, 1, "Enemy_DungeonBoss_Koume", false}});
+    Frame(t, g);
+    CHECK(LockKeysOf("Enemy_DungeonBoss_Twinrova").empty());
+    CHECK(t.LockRead(kKotake) == std::optional<bool>(true));
+    CHECK_FALSE(t.LockRead(kKoume));  // her brain not there
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets.empty());  // never by itself
+    CHECK_FALSE(t.ClearLock(0x9900000));
+    CHECK(t.ClearLock(kKotake));
+    // A frame whose call was not made: asked again.
+    REQUIRE(t.Step(g, false, 0, kMain));
+    CHECK(g.Bool(kBoardK, 1));
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets == std::vector<std::string>{kLockKey});
+    CHECK_FALSE(g.Bool(kBoardK, 1));
+    CHECK(g.Bool(kBoardK, 0));  // every other flag is her own AI's
+    CHECK(t.LockRead(kKotake) == std::optional<bool>(false));
+    // Already false: no call. No brain (gone, or loading): no call, one note.
+    g.sets.clear();
+    t.TakeNotes();
+    CHECK(t.ClearLock(kKotake));
+    CHECK(t.ClearLock(kKoume));
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets.empty());
+    int not_found = 0, nothing = 0;
+    for (const auto& n : t.TakeNotes()) {
+        not_found += n.find("IsStateChangeLockedByAnime not found") != std::string::npos;
+        nothing += n.find("nothing to clear") != std::string::npos;
+    }
+    CHECK(not_found == 1);
+    CHECK(nothing == 1);
+}
+
+TEST_CASE("build-twinrova-idle-2-0144: SisterStateRead names a sister's four state bools and her lock, not found: ?") {
+    constexpr std::uint64_t kKotake = 0x1100000, kKoume = 0x1200000, kBoardK = 0x2100000;
+    FakeGuest g;
+    g.Blackboard(kKotake, kBoardK, {},
+                 {{"DungeonBossKotake_IsMainMove", 1}, {"DungeonBossKotake_IsPreMainMove", 0},
+                  {"DungeonBossKotake_IsStartAttackAnime", 1}, {"DungeonBossKotake_IsStateChangeLockedByAnime", 1}});
+    Table t;
+    t.Publish(std::vector<Member>{{kKotake, Role::owner, 1, "Enemy_DungeonBoss_Kotake", false},
+                                  {kKoume, Role::owner, 1, "Enemy_DungeonBoss_Koume", false}});
+    Frame(t, g);
+    CHECK(SisterStateKeysOf("Enemy_DungeonBoss_Twinrova").empty());
+    CHECK(SisterStateKeysOf("Enemy_DungeonBoss_Koume").size() == 4);
+    CHECK(t.SisterStateRead(kKotake) == "main=1 pre=0 interval=? start-anime=1 lock=1");
+    CHECK(t.SisterStateRead(kKoume) == "main=? pre=? interval=? start-anime=? lock=?");  // her brain not there
+    CHECK(t.SisterStateRead(0x9900000) == "not listed");
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets.empty());  // read only
+}
+
+
+TEST_CASE("fix-boss-takeover-edges-0145: a lock clear asked as the session ends is made once, then the entry goes") {
+    constexpr std::uint64_t kKotake = 0x1100000, kBoardK = 0x2100000;
+    constexpr char kLockKey[] = "DungeonBossKotake_IsStateChangeLockedByAnime";
+    FakeGuest g;
+    g.Blackboard(kKotake, kBoardK, {}, {{"IsRequestEvent", 1}, {kLockKey, 1}});
+    Table t;
+    const std::vector<Member> copy{{kKotake, Role::copy, 2, "Enemy_DungeonBoss_Kotake", false}};
+    t.Publish(copy);
+    Frame(t, g);
+    CHECK(t.LockRead(kKotake) == std::optional<bool>(true));
+    // The session's end: her clear asked, then nothing listed (Publish({})). Before: the entry dropped, no write.
+    CHECK(t.ClearLock(kKotake));
+    t.Publish({});
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets == std::vector<std::string>{kLockKey});
+    CHECK_FALSE(g.Bool(kBoardK, 1));
+    CHECK_FALSE(t.LockRead(kKotake));  // (made: forgotten)
+    // Her flag set again by her own move: nothing of ours writes it any more.
+    g.sets.clear();
+    g.SetBool(kBoardK, 1, true);
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets.empty());
+    // Not made before the next session lists her: a fresh entry there, no clear carried in.
+    CHECK(t.ClearLock(kKotake) == false);
+    t.Publish(copy);
+    CHECK(t.ClearLock(kKotake));
+    t.Publish({});
+    t.Publish(copy);  // (the next session's first listing, no frame between)
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets.empty());
+    CHECK(t.LockRead(kKotake) == std::optional<bool>(true));
 }

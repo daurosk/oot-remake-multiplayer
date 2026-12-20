@@ -3,3 +3,5 @@ tools/puppet_pack/charsel/data/*.cdelta binary
 tools/puppet_pack/charsel/data/*.ips binary
 # The exact request bytes OOTRR's serve --stdio reads (CRLF line ends): never converted (design-rando-settings-menu-0143).
 tests/data/ootrr-encode-request.txt -text
+# Mods the kit carries as their authors made them (Legacy Glitches by Layz): never converted.
+tools/release/kit/hookshot/mods/*/code/* -text

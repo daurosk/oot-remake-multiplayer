@@ -137,6 +137,8 @@ class PuppetCloth(unittest.TestCase):
         linux = re.findall(r"(--[a-z0-9-]+(?:=[a-z0-9]+)?)", line.split('--mod-dir "$mod"', 1)[1].split("2>&1")[0])
         self.assertIn("--voice-cache", linux)   # row 490: the kits keep the voices; a lane's pack has no cache
         linux.remove("--voice-cache")
+        self.assertIn("--parts-store", linux)   # the kits keep the pack's parts (speed-pack-install-0144); a lane has none
+        linux.remove("--parts-store")
         self.assertEqual(win, linux)
         self.assertEqual(win, list(lanes.PACK_TOOL_ARGS))
         for flags in (win, linux):

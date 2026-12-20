@@ -273,6 +273,12 @@ private:
                     it = copies_.erase(it);
                     continue;
                 }
+                if (!bn::addr::BrainVerbSettable(c.old_verb)) {
+                    // rca-brain-root-null-c9a58-0144: its brain not started yet (verb 0): no verb to give back at the
+                    // show (a set of 0 walks its root into a node the game never built). Hidden once it has one.
+                    ++it;
+                    continue;
+                }
                 c.hidden = true;
                 return Verb(c.bsa, hv::kHiddenBrainVerb, main, it->first);
             }
@@ -373,7 +379,8 @@ private:
         std::uint64_t table = 0;
         if (!guest.Read(t.actor + kActorComponents, &table, sizeof table) || table == 0 ||
             !guest.Read(table + kComponentBsa, &t.bsa, sizeof t.bsa) || t.bsa == 0 ||
-            !guest.Read(t.bsa + kBsaBrainVerb, &t.old_verb, sizeof t.old_verb)) {
+            !guest.Read(t.bsa + kBsaBrainVerb, &t.old_verb, sizeof t.old_verb) ||
+            !bn::addr::BrainVerbSettable(t.old_verb)) {  // rca-brain-root-null-c9a58-0144: Resume puts it back
             quiet_until_ms_ = now + kAfterMs;
             return std::nullopt;
         }

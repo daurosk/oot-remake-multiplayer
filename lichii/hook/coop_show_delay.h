@@ -15,7 +15,7 @@
 #include <cstdint>
 
 #include "coop/presence/show_delay.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
 
 namespace CoopShowDelay {
 

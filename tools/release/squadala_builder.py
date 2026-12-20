@@ -15,8 +15,12 @@ the stock release's bytes. A player who has the stock program gets only a zstd d
     python -I tools/release/squadala_builder.py delta --base B --full F --out D [--zstd ZSTD]
     python -I tools/release/squadala_builder.py apply --base B --delta D --sha256 HEX --out O [--zstd ZSTD]
     python -I tools/release/squadala_builder.py manifest --pin hookshot/PIN-v4 --version V --platform P --full F
-                                                     --deltas DIR --release-url URL --out JSON
+                                                     --deltas DIR --release-url URL --out JSON [--extra-bases TXT]
+    python -I tools/release/squadala_builder.py prior --repo OWNER/NAME --platform P --last N --not-version V --out DIR
     python -I tools/release/squadala_builder.py release-action --assets JSON [--list JSON]
+    python -I tools/release/squadala_builder.py train-of --list JSON
+    python -I tools/release/squadala_builder.py relist --list JSON --files DIR --pin hookshot/PIN-v4 --train HEX
+                                                   --version V --release-url URL --out DIR
     python -I tools/release/squadala_builder.py zstd-pin --pin hookshot/PIN-v4 [--platform windows-x64]
     python -I tools/release/squadala_builder.py shaders --from STOCK_TREE --to CHECKOUT
 
@@ -38,8 +42,21 @@ the stock release's bytes. A player who has the stock program gets only a zstd d
   the kit's own zstd (CI's check that the kit decodes what CI encoded).
 - `manifest`: squadala-builders.json, the kit's one list of what it may download: per platform the full file's
   name, size and SHA-256 and, per base SHA-256 (PIN-v4's bases=), the delta's. A platform already in --out is kept.
+  --extra-bases: `prior`'s lines; their deltas are listed the same way, base `squadala-<version>` (row bs-14).
+- `prior` (row bs-14, design-build-seconds-0144 3.12): the full programs of the last N published Squadala releases
+  (tags vX.Y.Z, not drafts or prereleases, highest first, never --not-version), each from its own squadala-builders.json
+  and checked by its SHA-256, into --out; DIR/prior.txt and stdout get one `<platform> squadala-<version> <sha256>
+  <file>` a line. Best effort: a release it cannot read is skipped with a warning and the exit status stays 0, so a
+  player whose program has no delta simply gets today's (the stock delta or the whole file).
 - `release-action`: what the tag's run may do with its release (never replace a file of it): prints `upload` (no builder
   file there) or `keep` (the whole set its own squadala-builders.json names, sizes and SHA-256 equal); else exit 1.
+- `train-of`: the patch train a list was built from ("train": SHA-256 of the program's inputs + the build recipe, the
+  workflow's scope job), or an empty line for a list made before row bs-6.
+- `relist`: the reuse of a set built before from the same train (row bs-6, design-build-seconds-0144 3.6): every file the
+  merged --list names is checked in --files (size + SHA-256), copied to --out/<platform>/ under this --version's names
+  with a one-platform list each (as the build job leaves them). The bytes stay the ones built and tested before, so a
+  player whose program has that SHA-256 updates co-op files only. A list of another train or PIN-v4, or a file that is
+  not the listed one, fails (the workflow then builds).
 - `zstd-pin`: PIN-v4's zstd line for a platform as `<url> <sha256> <path in zip>`.
 - `shaders`: the base release's compiled shaders (gen/shaders/ and every `out` its STAMP names, from the stock pack
   unpacked) into the checkout, which tracks none of them (build-driver sources.rs generated_shaders): patches-v4 change
@@ -77,6 +94,11 @@ DELTA_ENCODE = ["-19", "--long=31", "-q", "-f"]
 DELTA_DECODE = ["-d", "--long=31", "-q", "-f"]
 
 PLATFORMS = ("windows-x64", "linux-x64")
+# (bs-14) Our own releases: their list and files are on GitHub, builders-<version> (or the v-tag release up to 0.14.0).
+GITHUB_RELEASES_API = "https://api.github.com/repos/%s/releases?per_page=100"
+GITHUB_FILES = "https://github.com/%s/releases/download/"
+RELEASE_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+PRIOR_TAG = re.compile(r"squadala-[0-9A-Za-z._-]+")
 FORGE_FILES = ("https://git-cdn.magicbean.dev/MagicBeanDev/Longshot/releases/download/",
                "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/")
 
@@ -399,6 +421,24 @@ def delta_name(version, platform, base_tag):
     return "squadala-builder-%s-%s-from-%s.zst" % (version, platform, base_tag)
 
 
+def extra_bases(path, platform):
+    """`prior`'s lines (platform, squadala-<version>, sha256, file) for one platform; [] without a file."""
+    out = []
+    if not path:
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f.read().splitlines():
+            if not line.strip():
+                continue
+            parts = line.split()
+            if (len(parts) != 4 or parts[0] not in PLATFORMS or not PRIOR_TAG.fullmatch(parts[1])
+                    or not re.fullmatch(r"[0-9a-f]{64}", parts[2]) or "/" in parts[3] or "\\" in parts[3]):
+                raise Fail("%s: %r is not '<platform> squadala-<version> <sha256> <file>'" % (path, line))
+            if parts[0] == platform:
+                out.append(tuple(parts))
+    return out
+
+
 def cmd_manifest(a):
     pin = read_pin(a.pin)
     full = {"name": os.path.basename(a.full), "size": os.path.getsize(a.full), "sha256": sha256_file(a.full)}
@@ -412,6 +452,16 @@ def cmd_manifest(a):
             continue
         deltas[sha] = {"base": tag, "name": os.path.basename(path), "size": os.path.getsize(path),
                        "sha256": sha256_file(path)}
+    # (bs-14) deltas from our own last releases' programs: a player who has one downloads only what changed
+    for platform, tag, sha, _ in extra_bases(a.extra_bases, a.platform):
+        path = os.path.join(a.deltas, delta_name(a.version, platform, tag))
+        if sha == full["sha256"] or sha in deltas:
+            continue
+        if not os.path.isfile(path):
+            print("::notice::no delta from %s (%s): players with it get the stock delta or the full file" % (tag, path))
+            continue
+        deltas[sha] = {"base": tag, "name": os.path.basename(path), "size": os.path.getsize(path),
+                       "sha256": sha256_file(path)}
     m = {}
     if os.path.isfile(a.out):
         with open(a.out, encoding="utf-8") as f:
@@ -421,6 +471,11 @@ def cmd_manifest(a):
     m.update({"v": 1, "version": a.version, "url": a.release_url.rstrip("/") + "/",
               "longshot": {"tag": pin.get("tag", ""), "commit": pin.get("commit", "")},
               "decode": DELTA_DECODE[:2]})
+    if a.train:
+        # (row bs-6: the workflow's train key; a later run of the same train reuses this set, relist)
+        if not re.fullmatch(r"[0-9a-f]{64}", a.train):
+            raise Fail("--train is no SHA-256 (the workflow's scope job, outputs.train): %r" % a.train)
+        m["train"] = a.train
     if a.squadala_ui:
         # (tools/squadala_ui_mod.py --stamp of the mod copied into this build's tree: the kit checks it, owner5b 5a)
         if not re.fullmatch(r"[0-9a-f]{64}", a.squadala_ui):
@@ -466,6 +521,156 @@ def cmd_release_action(a):
         with open(a.list, encoding="utf-8") as f:
             listed = json.load(f)
     print(release_action(assets, listed))
+
+
+def train_of(listed):
+    t = listed.get("train", "") if isinstance(listed, dict) else ""
+    return t if isinstance(t, str) and re.fullmatch(r"[0-9a-f]{64}", t) else ""
+
+
+def cmd_train_of(a):
+    with open(a.list, encoding="utf-8") as f:
+        print(train_of(json.load(f)))
+
+
+FILE_NAME = re.compile(r"squadala-builder-[A-Za-z0-9._-]+")
+
+
+def relist(listed, files, out, version, release_url, train, pin):
+    """The set of an earlier run of the same train under this version's names (cmd_relist). Returns the platforms."""
+    if not re.fullmatch(r"[0-9a-f]{64}", train or ""):
+        raise Fail("--train is no SHA-256: %r" % train)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", version or ""):
+        raise Fail("version %r is not [A-Za-z0-9._-]" % version)
+    if listed.get("v") != 1 or train_of(listed) != train:
+        raise Fail("the list is of train %r, not %s" % (listed.get("train"), train))
+    want_ls = {"tag": pin.get("tag", ""), "commit": pin.get("commit", "")}
+    if listed.get("longshot") != want_ls:
+        raise Fail("the list is made from Longshot %r, PIN-v4 names %r" % (listed.get("longshot"), want_ls))
+    if listed.get("decode") != DELTA_DECODE[:2]:
+        raise Fail("the list's decode %r is not %r" % (listed.get("decode"), DELTA_DECODE[:2]))
+    plats = listed.get("platforms") or {}
+    if sorted(plats) != sorted(PLATFORMS):
+        raise Fail("the list has platforms %s, not %s" % (sorted(plats), sorted(PLATFORMS)))
+    plan = []
+    for platform in PLATFORMS:
+        p = plats[platform]
+        entries = [(p["full"], full_name(version, platform))]
+        for sha, d in sorted((p.get("deltas") or {}).items()):
+            if not re.fullmatch(r"[0-9a-f]{64}", sha) or not re.fullmatch(r"[A-Za-z0-9._+-]+", d.get("base", "")):
+                raise Fail("odd delta entry %r in the list" % d)
+            entries.append((d, delta_name(version, platform, d["base"])))
+        for f, new in entries:
+            name = f.get("name", "")
+            if not FILE_NAME.fullmatch(name):
+                raise Fail("odd file name %r in the list" % name)
+            path = os.path.join(files, name)
+            if not os.path.isfile(path):
+                raise Fail("%s is listed but not in %s" % (name, files))
+            if os.path.getsize(path) != f.get("size") or sha256_file(path) != f.get("sha256"):
+                raise Fail("%s is not the listed file (size or SHA-256)" % name)
+        plan.append((platform, p, entries))
+    if os.path.exists(out) and os.listdir(out):
+        raise Fail("%s is not empty" % out)
+    for platform, p, entries in plan:
+        d = os.path.join(out, platform)
+        os.makedirs(d, exist_ok=True)
+        renamed = {}
+        for f, new in entries:
+            src, dst = os.path.join(files, f["name"]), os.path.join(d, new)
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copyfile(src, dst)
+            renamed[id(f)] = dict(f, name=new)
+        m = {"v": 1, "version": version, "url": release_url.rstrip("/") + "/", "longshot": listed["longshot"],
+             "decode": listed["decode"], "train": train,
+             "built_as": listed.get("built_as") or listed.get("version", ""),
+             "platforms": {platform: dict(p, full=renamed[id(p["full"])],
+                                          deltas={s: renamed[id(x)] for s, x in (p.get("deltas") or {}).items()})}}
+        if listed.get("squadala_ui"):
+            m["squadala_ui"] = listed["squadala_ui"]
+        with open(os.path.join(d, "squadala-builders.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(m, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+    return [x[0] for x in plan]
+
+
+def cmd_relist(a):
+    with open(a.list, encoding="utf-8") as f:
+        listed = json.load(f)
+    plats = relist(listed, a.files, a.out, a.version, a.release_url, a.train, read_pin(a.pin))
+    print("relist: the set built as %s (train %s) is now %s's: %s" % (
+        listed.get("built_as") or listed.get("version"), a.train[:12], a.version, ", ".join(plats)))
+def fetch_json(url, token=""):
+    req = urllib.request.Request(url, headers={"User-Agent": "squadala-builder-ci", "Accept": "application/json"})
+    if token:
+        # (never sent on to a redirect's host)
+        req.add_unredirected_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read(16 << 20).decode("utf-8"))
+
+
+def published(releases, not_version, last):
+    """The versions of the last `last` published releases: vX.Y.Z, no draft or prerelease, highest first."""
+    seen = {}
+    for r in releases:
+        m = RELEASE_TAG.fullmatch(str(r.get("tag_name", "")))
+        if not m or r.get("draft") or r.get("prerelease"):
+            continue
+        v = r["tag_name"][1:]
+        if v != not_version:
+            seen[v] = tuple(int(x) for x in m.groups())
+    return sorted(seen, key=seen.get, reverse=True)[:max(0, last)]
+
+
+def prior_full(repo, version, platform):
+    """(url, name, sha256) of release `version`'s full program for `platform`, from its own squadala-builders.json."""
+    files = GITHUB_FILES % repo
+    m, last = None, "no list"
+    for rel in ("builders-" + version, "v" + version):
+        try:
+            m = fetch_json(files + rel + "/squadala-builders.json")
+        except (OSError, ValueError) as e:
+            last = "%s: %s" % (rel, e)
+            m = None
+            continue
+        break
+    if m is None:
+        raise Fail("no squadala-builders.json (%s)" % last)
+    if m.get("version") != version:
+        raise Fail("its squadala-builders.json is for %r" % m.get("version"))
+    full = ((m.get("platforms") or {}).get(platform) or {}).get("full") or {}
+    url, name, sha = str(m.get("url", "")), str(full.get("name", "")), str(full.get("sha256", "")).lower()
+    if not url.startswith(files) or name != full_name(version, platform) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise Fail("its squadala-builders.json has no %s program this run takes" % platform)
+    return url.rstrip("/") + "/", name, sha
+
+
+def cmd_prior(a):
+    os.makedirs(a.out, exist_ok=True)
+    token = os.environ.get("GH_TOKEN", "")
+    lines = []
+    try:
+        versions = published(fetch_json(GITHUB_RELEASES_API % a.repo, token), a.not_version, a.last)
+    except (OSError, ValueError) as e:
+        print("::warning::prior: the release list could not be read (%s): no deltas from earlier Squadala programs" % e,
+              file=sys.stderr)
+        versions = []
+    for v in versions:
+        try:
+            url, name, sha = prior_full(a.repo, v, a.platform)
+            out = os.path.join(a.out, name)
+            if not (os.path.isfile(out) and sha256_file(out) == sha):
+                download([url + name], out, sha)
+        except (Fail, OSError) as e:
+            print("::warning::prior: Squadala %s (%s) skipped: %s" % (v, a.platform, e), file=sys.stderr)
+            continue
+        lines.append("%s squadala-%s %s %s" % (a.platform, v, sha, name))
+    with open(os.path.join(a.out, "prior.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(l + "\n" for l in lines))
+    for l in lines:
+        print(l)
 
 
 def cmd_zstd_pin(a):
@@ -545,7 +750,28 @@ def main(argv=None):
     c.add_argument("--release-url", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--squadala-ui", default="", help="tools/squadala_ui_mod.py --stamp of the tree's game/mods/squadala")
+    c.add_argument("--train", default="", help="the workflow's train key (row bs-6): what a later run reuses the set by")
+    c.add_argument("--extra-bases", default="", help="prior's lines: deltas from earlier Squadala programs (bs-14)")
     c.set_defaults(fn=cmd_manifest)
+    c = s.add_parser("train-of")
+    c.add_argument("--list", required=True)
+    c.set_defaults(fn=cmd_train_of)
+    c = s.add_parser("relist")
+    c.add_argument("--list", required=True)
+    c.add_argument("--files", required=True)
+    c.add_argument("--pin", required=True)
+    c.add_argument("--train", required=True)
+    c.add_argument("--version", required=True)
+    c.add_argument("--release-url", required=True)
+    c.add_argument("--out", required=True)
+    c.set_defaults(fn=cmd_relist)
+    c = s.add_parser("prior")
+    c.add_argument("--repo", required=True)
+    c.add_argument("--platform", choices=PLATFORMS, required=True)
+    c.add_argument("--last", type=int, default=2)
+    c.add_argument("--not-version", default="")
+    c.add_argument("--out", required=True)
+    c.set_defaults(fn=cmd_prior)
     c = s.add_parser("release-action")
     c.add_argument("--assets", required=True)
     c.add_argument("--list")

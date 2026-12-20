@@ -42,10 +42,11 @@
 #include "common/logging.h"
 #include "coop_hook.h"
 #include "coop_hookshot.h"
+#include "coop_objects.h"   // fix-title-stuck-session-world-0144: MadeLately (the answered-no-title line)
 #include "coop_menu_tint.h"
 #include "coop_puppet.h"
 #include "coop/protocol/join_password.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 #include "coop_lan.h"
 #include "coop_map_page.h"
 #include "coop_native_ui.h"   // ScreenLive: the strip calls into the pages' screen only while it is live
@@ -89,7 +90,6 @@ std::mutex g_mutex;   // everything below: screen updates on several of the game
 Probe g_probe;
 Page g_page;
 std::atomic<int> g_mouse{-2};       // Page::MousePage, for the mouse (it asks often, from any thread)
-bool g_act_clicked = false;                    // (Act's row came from a click; Act's thread only)
 // The Players view's page, and the player whose view shows (their number; the views kPlayer, kPlayerHost).
 std::atomic<int> g_players_page{0}, g_player{0};
 // The Players / Chat view's chat list (row 282, design-menu-ux 3.3): the place read (CoopChatHistory::Place: rows back
@@ -113,8 +113,6 @@ std::atomic<int> g_detail_page{0};   // row 223: the details list's page (0 sess
 std::atomic<int> g_menu_tab{0};
 std::atomic<bool> g_menu_list{false};
 std::atomic<int> g_menu_top{0};
-std::array<std::atomic<int>, kMenuMost + 1> g_menu_line_row{};
-std::array<std::atomic<bool>, kMenuMost + 1> g_menu_line_pick{};
 // The page co-op's menu shows for this view (CoopPause::OpenNative; -1 none): FollowMenu's, on the pad's thread.
 std::atomic<int> g_menu_open{-1};
 // design-menu-ux G3a: the - menu's Multiplayer tab draws co-op's menu's tree (kTabTree, TreeRows; the menu's row under
@@ -173,10 +171,6 @@ std::uint64_t g_mods_left_ms = 0;   // (pad thread) the mouse's left button last
 CoopMenuNav::Repeat g_menu_keys_repeat;   // co-op's menu's typing keys on the + page: held directions (coop_menu_nav.h)
 std::atomic<bool> g_menu_host_rules{false};   // (Host settings: the page opens at its host rows, FollowMenu)
 std::atomic<bool> g_menu_focus_reset{false};   // (the view came: the game's cursor's row then is no choice)
-int g_menu_focus_seen = -2;                     // the game's cursor's row as last followed. g_mutex
-std::uint64_t g_menu_click_ms = 0;   // the left button last down on the list or Link (Longshot's A for it: not one)
-bool g_model_dragging = false;       // the left button went down on Link (Customize Link): its moves turn him
-float g_model_drag_x = 0.0f;
 // The pad's and the mouse's last state for the cells (OnPad, g_mutex).
 float g_cells_mouse_x = 0, g_cells_mouse_y = 0;
 // native-tabs P5 (A10): the mouse's last place over the typing keys and when it was read (KbMouseMoved). g_mutex.
@@ -197,7 +191,6 @@ int g_cells_press = -1;
 std::atomic<bool> g_show_password{false};   // the host's Session view shows the join password (A on its row)
 std::mutex g_says_mutex;
 std::string g_says;
-std::uint64_t g_says_seen = 0;
 static_assert(kMuteVoice == CoopLobby::kVoice && kMuteChat == CoopLobby::kChat);
 // Panes found, per opening of a screen (Page::Track's number; a menu reopened at the same address is looked up again,
 // so no pane of a freed layout is used). *_ok: both looked up for that opening and parts; the page is usable only then.
@@ -385,7 +378,6 @@ LiveSlot g_live[kLiveSlots];
 CoopTextFit::FontScale g_row_scale;
 const CoopI18n::Lang* g_row_scale_lang = nullptr;
 bool g_row_scale_said = false;
-std::uint64_t g_live_gen = 0, g_live_ms = 0;
 
 // The slot's placeholder, looked up again for each opening of the pages (the reference the game makes for it now): a
 // message file loaded again (another language, the archive reloaded) is found where it is now, never written through
@@ -450,20 +442,6 @@ thread_local const char* g_live_why = "";   // (why LiveTextIn last returned fal
 bool FitPut(void* ctx, std::uint64_t layout, const std::string& path, LiveSlot& l, const std::string& words,
             const std::function<bool(const std::string&)>& put, const std::string& tail = "",
             const std::string& brief = "");   // (below: after TextPaneAt)
-bool LiveText(void* ctx, std::uint64_t layout, std::uint64_t gen, const std::string& path, int slot,
-              const std::string& utf8, const std::string& tail = "", const std::string& brief = "") {
-    if (slot < 0 || slot >= kLiveSlots) return false;
-    LiveSlot& l = g_live[slot];
-    return FitPut(
-        ctx, layout, path, l, utf8,
-        [&](const std::string& shown) {
-            if (l.shown == shown) return true;
-            if (path.size() >= 0x40 || shown.size() >= kLivePlaceholder || !LiveLookup(ctx, slot, gen)) return false;
-            return LiveTextIn(ctx, layout, path, l, shown);
-        },
-        tail, brief);
-}
-
 // The text pane at `path` ("Part/Part/Pane") of `layout`, found as the game's pane-text call finds each pane it sets:
 // the game's path lookup (kPathFind: the last part's layout and the pane's name there), then the pane by that name
 // (kPaneByName). 0 when there is none (g_live_why says why). Uses the scratch memory: nothing of the caller's kept there.
@@ -957,37 +935,6 @@ const CoopLobby::PlayerSeen* ShownPlayer(const CoopLobby::Seen& seen) {
 
 // What the rows say now (co-op's host status and the Lobby's room, its players). No lock of ours held: they take
 // their own.
-// The session's chat and notices as the chat list's messages (design-menu-ux 3.3): "Saria: hi" split into the speaker
-// (in their colour: their number, as the banner's SpeakerColours) and the words, our own "you: hi" as "You", the time it
-// came (chat-box-340's clock) and when (steady ms: the seen mark's clock, CoopChatHistory::Saw).
-std::vector<CoopChatHistory::Msg> ChatMsgs(const CoopLobby::Seen& seen) {
-    std::vector<CoopChatHistory::Msg> out;
-    const std::uint64_t now = NowMs();
-    const auto number_of = [&](std::string_view who) -> int {
-        for (const CoopLobby::PlayerSeen& p : seen.players) {
-            if (p.name == who || (who == "you" && p.self) || who == "P" + std::to_string(p.number)) return p.number;
-        }
-        return 0;
-    };
-    for (const CoopHook::ChatLine& l : CoopHook::ChatHistory()) {
-        CoopChatHistory::Msg m;
-        m.time = CoopChatHistory::Stamp(l.age_ms);
-        m.came_ms = now >= l.age_ms ? now - l.age_ms : 0;
-        m.notice = l.notice;
-        if (l.notice) {
-            m.text = CoopI18n::Tr(l.text);
-        } else {
-            const CoopNativeUi::Said said = CoopNativeUi::SplitSpeaker(l.text);
-            m.self = said.speaker == "you";
-            m.speaker = m.self ? CoopI18n::Tr("You") : said.speaker;
-            m.text = said.text;
-            m.tint = CoopMenuTint::Player(number_of(said.speaker));
-        }
-        out.push_back(std::move(m));
-    }
-    return out;
-}
-
 SessionView ViewNow() {
     HosCoopStatus st{};
     st.size = sizeof st;
@@ -1019,7 +966,10 @@ SessionView ViewNow() {
         v.tally_ok = CoopHookshot::KeyItemTallyNow(v.tally);
         v.detail_page = g_detail_page.load();
     }
-    if (const std::string& title = CoopWindowBrand::TitleOf(CoopRuntime::GameDir()); title != CoopWindowBrand::kTitle) {
+    // (the folder named first: TitleOf returns its own static title, but gcc 13 -Wdangling-reference cannot tell that
+    // from a reference into the temporary path)
+    const std::filesystem::path game_dir = CoopRuntime::GameDir();
+    if (const std::string& title = CoopWindowBrand::TitleOf(game_dir); title != CoopWindowBrand::kTitle) {
         v.version = title;   // the kit's release (0.11.6), as the title bar
     }
     const CoopLobby::Seen seen = CoopLobby::Now();
@@ -1077,19 +1027,6 @@ SessionView ViewNow() {
 // The rows' live texts while our page shows: at most every 250 ms (asked before co-op's status and the Lobby are read,
 // so they are not copied every frame), at once for a new opening of the pages; a pane only when its words changed.
 std::atomic<bool> g_live_poke{false};   // a field changed: the rows are due at their next update
-
-bool LiveDue(std::uint64_t gen) {
-    std::lock_guard lock(g_live_mutex);
-    const std::uint64_t now = NowMs();
-    if (gen != g_live_gen) {
-        g_live_gen = gen;
-        for (LiveSlot& l : g_live) l.shown.clear();   // (a new opening: its panes show the pack's words again)
-    } else if (now - g_live_ms < 250 && !g_live_poke.exchange(false)) {
-        return false;
-    }
-    g_live_ms = now;
-    return true;
-}
 
 // (the - page's list panes, Pa_List_00..07: kListRows, and the eighth, Pa_List_07: kMenuMost a page)
 constexpr int kLinePanes = kMenuMost + 1;
@@ -1160,16 +1097,6 @@ const char* SetFrame(void* ctx, FocusFrame& f, bool on, bool again) {
     return why;
 }
 
-// The frame left to the game again: W_Select_00 and N_Cursor_00 shown or not as the page's give-back says
-// (CoopPauseTab::GivenBackShown: the one the game's cursor is on now), the animation at its first frame if ours had it
-// at its last.
-void GiveFrameBack(void* ctx, FocusFrame& f, bool select_shown, bool cursor_shown) {
-    if (f.select != 0) SetVisible(ctx, f.select, select_shown);
-    if (f.cursor != 0) SetVisible(ctx, f.cursor, cursor_shown);
-    if (f.anim != 0 && f.set == 1) StopAnimAt(ctx, f.anim, false);
-    f.set = -1;
-}
-
 // Whether the layout showed every found frame's W_Select_00 (or N_Cursor_00) at the opening (GivenBackShown's all_own).
 template <std::size_t N>
 bool AllOwn(const std::array<FocusFrame, N>& frames, bool cursor) {
@@ -1185,17 +1112,15 @@ bool AllOwn(const std::array<FocusFrame, N>& frames, bool cursor) {
 std::atomic<std::uint64_t> g_key_end_ms{0};   // when the PC's Enter or Esc last ended the page's typing
 bool g_typing_seen = false;          // (the page typed at the last pad read; when typing last ended. g_mutex)
 std::uint64_t g_typing_end_ms = 0;
-// Back to the title (ToTitle): 0 none; 1 the pause menu to System and its cursor to Title Screen; 2 Title Screen
-// pressed, the question awaited; 3 the question answered. With when it began, the last tap, and the pages as last seen.
-std::atomic<int> g_to_title{0};
-// Its times are the game's clock (CoopGameClock: it runs only while the game runs its frames, so a held or stalled game
-// does not use the waits up); `held` the time an event held it (the menu cannot open then), `look` its last pad read.
-std::atomic<std::uint64_t> g_to_title_ms{0}, g_to_title_phase_ms{0}, g_to_title_held_ms{0}, g_to_title_look_ms{0};
-std::atomic<bool> g_to_title_holding{false};
+// Back to the title (ToTitle): its phase (0 none; 1 the pause menu to System and its cursor to Title Screen; 2 Title
+// Screen pressed, the question awaited; 3 the question answered), its times and steps: the rules in ToTitleDrive
+// (coop_pause_tab.h). Its times are the game's clock (CoopGameClock: it runs only while the game runs its frames, so a
+// held or stalled game does not use the waits up).
+ToTitleDrive g_drive;
 std::uint64_t g_tap = 0, g_tap_until = 0, g_tap_next = 0;   // (a button held for a tap, then let go; g_mutex)
-std::atomic<int> g_tap_downs{0};   // (the steps toward Title Screen so far)
 // The last time the screen update saw System's question (UISystemWindowScreen) up (NowMs; rows 860 890's gate, OnPad).
 std::atomic<std::uint64_t> g_system_window_ms{0};
+std::atomic<int> g_question_focus{0};   // fix-title-stuck-black-0144: the question's focused button (1 yes, 2 other, 0 not read)
 std::atomic<std::uint64_t> g_pages_seen_ms{0};
 std::atomic<std::uint64_t> g_pages_seen_game_ms{0};   // (the same, on the game's clock: ToTitle)
 std::atomic<std::uint64_t> g_pages_seen_present{0};   // (the same, at which present: CoopFresh::Presents, PagesUpFrom)
@@ -2292,7 +2217,7 @@ void LookMinusPage(void* ctx, std::uint64_t layout, std::uint64_t gen) {
     if (g_minus_deco != 0) SetVisible(ctx, g_minus_deco, false), g_minus_deco_vis = {};   // (the foot line: shown with FOOT)
     // (row 339b, 2b: the Players rows' hearts; the heart inside each is stored hidden in the game's layout: shown here
     // once, the part itself hidden until a row names a player)
-    int hearts = 0;
+    int hearts = 0, stored_visible = 0;
     g_minus_hearts_want = {}, g_minus_hearts_lit = {};
     for (int i = 0; i < CoopPauseTab::kHeartRows; ++i) {
         char name[24];
@@ -2307,22 +2232,26 @@ void LookMinusPage(void* ctx, std::uint64_t layout, std::uint64_t gen) {
             h = 0;   // (not the heart this was made for: none, as an older pack)
             continue;
         }
-        // (row 434: the node and whole heart an older pack stores hidden, made visible only while the part is hidden,
-        // so they are first drawn after a calc; the part itself is put out by its own alpha, never hidden)
+        // (row 434: the node and whole heart are stored hidden in the game's own heart layout (its file select uses it
+        // too), so they are made visible here; the part itself is put out by its own alpha, never hidden. A part stored
+        // visible at alpha 0 (the pack since design-heart-ring-434 P2) is calculated every frame, but inner panes shown
+        // now were skipped by the last calc: the heart is lit only after a present went by (state 2, as a primed one),
+        // so they are never drawn uncalculated)
         const bool part_up = (Read<std::uint32_t>(h + 0xa8) & 1u) != 0;
+        bool inner_shown = false;
         for (const std::uint64_t in : {node, whole}) {
             if ((Read<std::uint32_t>(in + 0xa8) & 1u) != 0) continue;
-            if (part_up) LOG_INFO(Core, "coop: pause tab: {} has a hidden inner pane under a visible part (shown now)", name);
-            SetVisible(ctx, in, true);
+            SetVisible(ctx, in, true), inner_shown = true;
         }
         HeartLit& lit = g_minus_hearts_lit[static_cast<std::size_t>(i)];
-        lit.vis = part_up ? 1 : 0;
+        lit.vis = !part_up ? 0 : inner_shown ? 2 : 1;
+        lit.primed = CoopFresh::Presents();
         CallAlpha(ctx, h, 0.0f), lit.alpha = 0.0f;
-        ++hearts;
+        ++hearts, stored_visible += part_up ? 1 : 0;
     }
     if (hearts != CoopPauseTab::kHeartRows) g_minus_hearts.fill(0);   // (all or none: never a heart on some rows only)
-    LOG_INFO(Core, "coop: pause tab: the - menu's page: the Players rows' hearts {}",
-             hearts == CoopPauseTab::kHeartRows ? "found" : "not in the pack (or not whole)");
+    LOG_INFO(Core, "coop: pause tab: the - menu's page: the Players rows' hearts {} ({} stored visible at alpha 0)",
+             hearts == CoopPauseTab::kHeartRows ? "found" : "not in the pack (or not whole)", stored_visible);
     // (row 339b: the page's title, the game's item-name heading; its caption under the name is not ours: hidden for
     // good, so the heading's alignment stacks the name and its underline alone. Hidden until its words are set)
     g_minus_title = PaneIn(ctx, part, "Pa_CoopTitle_00"), g_minus_title_text.clear(), g_minus_title_vis = {};
@@ -3201,6 +3130,7 @@ bool OpenLongshotMenu() {
     return CoopLongshotMenu::Open(show, &CoopPause::WantLongshotMenu);
 }
 
+#ifdef _WIN32   // (ReadCursor / ReadClientCursor read the left button on Windows only)
 // (a test run's, LICHII_COOP_TEST_STATE=1 only: the left button as the file mouse.now in the game's folder says it,
 // "1" down, "0" up, when the PC's own state does not show a test's injected clicks; read at most every 15 ms)
 bool TestLeftButton(bool held) {
@@ -3223,6 +3153,7 @@ bool TestLeftButton(bool held) {
     }
     return said.load() < 0 ? held : said.load() == 1;
 }
+#endif
 
 // The cursor over the game's picture, in the layout's units, with the game's window in front (false otherwise), and
 // the left button.
@@ -3628,12 +3559,23 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
             g_pages_seen_ms = NowMs(), g_pages_seen_state = f.state, g_pages_seen_page = f.page;
             g_pages_seen_game_ms = CoopGameClock::NowMs();
             g_pages_seen_present = CoopFresh::Presents();
+            CoopPauseWorld::PagesSeen(f.state, f.page);   // (fix-title-stuck-session-world-0144: the same read, given once)
         }
         // (back to the title: the question "Return to the title screen?" open, its first button, Title Screen, chosen
         // as the player's A on it would)
-        if (f.kind == Kind::kBlocker && vtable - base == kSystemWindowVtable) g_system_window_ms = NowMs();
-        if (f.kind == Kind::kBlocker && vtable - base == kSystemWindowVtable && f.state == 2 && g_to_title.load() == 2 &&
-            !CoopSceneFlow::Underway() && ctx != nullptr && CanCall()) {   // (rows 860 890: not in a map change)
+        if (f.kind == Kind::kBlocker && vtable - base == kSystemWindowVtable) {
+            g_system_window_ms = NowMs();
+            CoopPauseWorld::QuestionSeen();   // (fix-title-stuck-session-world-0144: the same read, given once)
+            // fix-title-stuck-black-0144 item 1: the question's focused button now (the pad's A answers it): its yes
+            // (Pa_Button_00, Title Screen) or the other one; 0: not read (no single focused button)
+            const auto read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
+            const std::uint64_t focused = CoopModScreens::FocusedButton(read, screen);
+            g_question_focus = focused == 0 ? 0 : CoopModScreens::ButtonName(read, focused) == "Pa_Button_00" ? 1 : 2;
+        }
+        // (fix-title-stuck-session-world-0144: nor before the world's hold is in force under the question, 1 s at most)
+        if (f.kind == Kind::kBlocker && vtable - base == kSystemWindowVtable && f.state == 2 && g_drive.Phase() == 2 &&
+            !CoopSceneFlow::Underway() && !CoopPauseWorld::TitleHoldPending() && ctx != nullptr &&
+            CanCall()) {   // (rows 860 890: not in a map change)
             const auto read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
             std::string names;
             std::uint64_t yes = 0;
@@ -3642,12 +3584,15 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
                 names += (names.empty() ? "" : ", ") + name;
                 if (name == "Pa_Button_00") yes = b;
             }
+            // fix-title-stuck-root-0144 item 7: the phase 0 line at the drive's answer
+            if (CoopPauseWorld::TitleHoldOn()) LOG_INFO(Core, "{}", CoopPauseWorld::TitleAnswerLine(g_drive.Phase()));
             std::uint64_t took = 0;
             const bool called = yes != 0 && Call(ctx, CoopModScreens::kButtonDecide, yes, 0, 0, 0, 0, &took);
             LOG_INFO(Core, "coop: pause tab: back to the title: the question's buttons {}: Title Screen (Pa_Button_00) "
                            "chosen{}",
                      names, called && (took & 1) != 0 ? "" : " (it did not take it)");
-            g_to_title = 3, g_to_title_phase_ms = CoopGameClock::NowMs();
+            g_drive.Answered(CoopGameClock::NowMs(), called && (took & 1) != 0);
+            if (called && (took & 1) != 0) CoopPauseWorld::AnswerSeen(CoopPauseWorld::Answer::kYes);   // (item 1)
         }
         std::vector<std::string> lines;
         Page::Do d;
@@ -3754,81 +3699,90 @@ static bool NavStep(CoopNavLock::Run r, bool on, std::uint64_t player) {
 }
 
 // One pad read of the way back to the title (ToTitle): the buttons the game gets (the player's wait), or kNoStep when
-// it is over. g_mutex.
+// it is over. g_mutex. The rules are ToTitleDrive's; here the game is read, the taps held and the lines logged.
 constexpr std::uint64_t kNoStep = ~0ull;
-// (Title Screen seen twice before its A: the focus read while the cursor steps is not yet where it lands.)
-constexpr std::uint64_t kToTitleSteadyMs = 150;
-std::uint64_t g_to_title_on04_ms = 0;
 // Every time here is the game's clock (CoopGameClock), so the waits count the game's frames, not the wall's.
-std::uint64_t ToTitleStep(int phase) {
-    const std::uint64_t now = CoopGameClock::NowMs();
-    const std::uint64_t look = g_to_title_look_ms.exchange(now);
+std::uint64_t ToTitleStep() {
+    const int phase = g_drive.Phase();
+    ToTitleDrive::In in;
+    in.now = CoopGameClock::NowMs();
+    const std::uint64_t now = in.now;
     // (a stamp the game's thread took after `now` was read is seen, not 2^64 ms old)
     const std::uint64_t pages_at = g_pages_seen_game_ms.load();
-    const bool seen = pages_at >= now || now - pages_at < 400, open = seen && g_pages_seen_state.load() == 2;
+    in.seen = pages_at >= now || now - pages_at < 400, in.open = in.seen && g_pages_seen_state.load() == 2;
     // An event in our game (a talk, a cutscene, the save's arrival) with the pause menu shut: the menu cannot open
     // until it ends, so the wait is held (a long event does not use it up) and the player's buttons reach the game (a
     // talk waits for them). With the menu up (seen) nothing is held: then it is not the event that keeps it.
     // Rows 860 890 (coop_scene_flow.h): nor while a map change is underway (the game's scene load, or an event's map
     // change waiting for its load), menu up or not: the question's Title Screen answered then had the game delete the
     // map in the middle of the load. Held the same way (no tap, the wait not counted) until it has run.
-    const bool map_change = phase != 3 && CoopSceneFlow::ToTitleWaits(CoopSceneFlow::Underway());
-    const bool hold = (phase == 1 && !seen && EventNow()) || map_change;
+    in.map_change = phase != 3 && CoopSceneFlow::ToTitleWaits(CoopSceneFlow::Underway());
+    in.hold_pending = phase == 2 && CoopPauseWorld::TitleHoldPending();   // (fix-title-stuck-session-world-0144)
+    in.event = phase == 1 && !in.seen && EventNow();
+    in.underway = CoopSceneFlow::Underway();
+    in.title = CoopTitle::Up() || CoopSave::TitleScreen();
+    in.tap_held = now < g_tap_until, in.tap_wait = now < g_tap_next;
+    in.on_system = g_pages_seen_page.load() == kSystemPage;
+    in.on_title_button = phase == 1 && in.open && in.on_system && !in.tap_held && !in.tap_wait &&
+                         FocusedShownName() == "Pa_Button_04";
+    const ToTitleDrive::Out out = g_drive.Step(in);
     static int hold_logged = 0;
-    if (hold != g_to_title_holding.exchange(hold) && hold_logged < 40) {
+    if (out.hold_changed && hold_logged < 40) {
         ++hold_logged;
         LOG_INFO(Core, "coop: pause tab: back to the title: {}",
-                 !hold       ? "on: the event or the map change ended"
-                 : map_change ? "held: a map change is underway (the game's scene load or an event's map change)"
-                              : "held: an event runs (the pause menu opens after it)");
+                 !out.hold       ? "on: the event or the map change ended"
+                 : in.map_change ? "held: a map change is underway (the game's scene load or an event's map change)"
+                 : in.hold_pending ? "held: System's question waits for the world held and quiet (at most 8 s)"
+                                   : "held: an event runs (the pause menu opens after it)");
     }
-    if (hold) {
-        if (now > look) g_to_title_held_ms += now - look;
-        // (Title Screen pressed and held: the question's 3 s is not used up by the hold either)
-        if (phase == 2 && now > look) g_to_title_phase_ms += now - look;
-        g_tap = 0, g_tap_until = 0, g_tap_next = 0;
-        return kNoStep;   // (g_to_title kept: the player's pad this read)
+    switch (out.line) {
+    case ToTitleDrive::Line::none: break;
+    case ToTitleDrive::Line::given_up:
+        LOG_INFO(Core, "coop: pause tab: back to the title: given up (the menu did not get there)");
+        break;
+    case ToTitleDrive::Line::title_up:
+        LOG_INFO(Core, "coop: pause tab: back to the title: the title is up: the way there is over");
+        break;
+    case ToTitleDrive::Line::a_on_title: LOG_INFO(Core, "coop: pause tab: back to the title: A on System's Title Screen"); break;
+    case ToTitleDrive::Line::cursor_never:
+        LOG_INFO(Core, "coop: pause tab: back to the title: the cursor never reached Title Screen (on {})", FocusedShownName());
+        break;
+    case ToTitleDrive::Line::answered_no_title: {
+        LOG_INFO(Core, "coop: pause tab: back to the title: answered: the title did not come");
+        // fix-trial-title-answered-stuck-0144 phase 0: the game's state at that moment, so the next case names its cause
+        AnsweredNoTitleState st;
+        const CoopSceneFlow::Flow flow = CoopSceneFlow::FlowNow();
+        st.loading = flow.loading, st.event_load_waits = flow.event_load_waits;
+        st.event = EventNow();
+        st.pages_ago_ms = pages_at == 0 ? -1 : static_cast<std::int64_t>(pages_at >= now ? 0 : now - pages_at);
+        st.pages_state = g_pages_seen_state.load(), st.page = g_pages_seen_page.load();
+        st.menu = CoopPauseWorld::MenuName(CoopPauseWorld::RunsKind());
+        st.world_runs = CoopPauseWorld::WorldRuns();
+        CoopHook::MapView v;
+        if (CoopHook::CurrentMapView(v) && v.link) {
+            st.link = true, st.scene = v.scene, st.x = v.self[0], st.y = v.self[1], st.z = v.self[2];
+        }
+        st.made_5s = CoopObjects::MadeLately(5000);
+        st.title_hold = CoopPauseWorld::TitleHoldOn(), st.title_taken = CoopPauseWorld::TitleHoldTaken();
+        LOG_INFO(Core, "{}", AnsweredNoTitleLine(st));
+        break;
     }
-    if (CoopGameClock::Counted(g_to_title_ms.load(), g_to_title_held_ms.load(), now) > kToTitleMs ||
-        (phase == 3 && now - g_to_title_phase_ms.load() > 3000)) {
-        if (phase != 3) LOG_INFO(Core, "coop: pause tab: back to the title: given up (the menu did not get there)");
-        g_to_title = 0, g_tap = 0;
-        return kNoStep;
     }
-    if (phase != 3 && CoopTitle::Up()) {   // (the title already: nothing to go back from, no + tapped over it)
-        LOG_INFO(Core, "coop: pause tab: back to the title: the title is up already");
-        g_to_title = 0, g_tap = 0;
-        return kNoStep;
-    }
-    if (now < g_tap_until) return g_tap;   // (a tap held)
-    g_tap = 0;
-    if (phase == 3 || now < g_tap_next) return 0;   // (let go between taps; answered: the game's own way to the title)
     const auto tap = [&](std::uint64_t b, std::uint64_t hold_ms, std::uint64_t gap) {
         g_tap = b, g_tap_until = now + hold_ms, g_tap_next = now + hold_ms + gap;
         return b;
     };
-    if (phase == 2) {   // (Title Screen pressed: the question comes; none after 3 s, again from the start)
-        if (now - g_to_title_phase_ms.load() > 3000) g_to_title = 1, g_tap_downs = 0;
-        return 0;
+    switch (out.tap) {
+    case ToTitleDrive::Tap::over: g_tap = 0; return kNoStep;
+    case ToTitleDrive::Tap::hold: g_tap = 0, g_tap_until = 0, g_tap_next = 0; return kNoStep;   // (the player's pad)
+    case ToTitleDrive::Tap::keep: return g_tap;   // (a tap held)
+    case ToTitleDrive::Tap::none: g_tap = 0; return 0;
+    case ToTitleDrive::Tap::plus: g_tap = 0; return tap(kPadPlus, 80, 1500);
+    case ToTitleDrive::Tap::right: g_tap = 0; return tap(kPadR, 80, 500);
+    case ToTitleDrive::Tap::a: g_tap = 0; return tap(kPadA, 80, 300);
+    case ToTitleDrive::Tap::down: g_tap = 0; return tap(kPadDown, 80, 250);
     }
-    if (!seen) return tap(kPadPlus, 80, 1500);   // (the pause menu, shut: opened)
-    if (!open) return 0;                          // (opening or closing: its own pace)
-    if (g_pages_seen_page.load() != kSystemPage) return tap(kPadR, 80, 500);   // (on to System)
-    if (FocusedShownName() != "Pa_Button_04") g_to_title_on04_ms = 0;
-    else if (g_to_title_on04_ms == 0) g_to_title_on04_ms = now;
-    if (g_to_title_on04_ms != 0 && now - g_to_title_on04_ms < kToTitleSteadyMs) return 0;   // (seen again first)
-    if (g_to_title_on04_ms != 0) {   // (System's Title Screen)
-        g_to_title_on04_ms = 0;
-        LOG_INFO(Core, "coop: pause tab: back to the title: A on System's Title Screen");
-        g_to_title = 2, g_to_title_phase_ms = now;
-        return tap(kPadA, 80, 300);
-    }
-    if (++g_tap_downs > 12) {
-        LOG_INFO(Core, "coop: pause tab: back to the title: the cursor never reached Title Screen (on {})", FocusedShownName());
-        g_to_title = 0;
-        return kNoStep;
-    }
-    return tap(kPadDown, 80, 250);
+    return kNoStep;
 }
 
 // The left stick's directions for our pages (CoopMenuNav::StickDirs: one at a time, held past its line until let go),
@@ -3882,26 +3836,59 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
         // can be waiting under it; the player's A on System's buttons (Title Screen, Load, ...) or on its question is
         // kept from the game until that load has run (it deleted the map in the middle of the load). Solo: WorldRuns is
         // false, nothing is kept.
-        if ((in & kPadA) != 0 && CoopSceneFlow::Underway() && CoopPauseWorld::WorldRuns()) {
+        // fix-title-stuck-session-world-0144: and in a session with the option in force, A on System's question waits
+        // until the world's hold under it is in force (hold_pending; solo: never).
+        // fix-title-stuck-root-0144 item 3: A on System's buttons too (the latch begins at the page), until every key the
+        // menu let go is held again and no actor was made in the last 1 s (at most 8 s).
+        const bool world_runs = CoopPauseWorld::WorldRuns(), underway = CoopSceneFlow::Underway();
+        const bool hold_pending = (in & kPadA) != 0 && CoopPauseWorld::TitleHoldPending();
+        if ((in & kPadA) != 0 && ((underway && world_runs) || hold_pending)) {
             const std::uint64_t now = NowMs();
             const bool system = g_pages_seen_page.load() == kSystemPage &&
                                 PagesUpFrom(g_pages_seen_ms.load(), now, g_pages_seen_present.load(), CoopFresh::Presents());
             const bool question = now - g_system_window_ms.load() < 400;
-            if (CoopSceneFlow::KeepMenuPick(true, true, system || question)) {
+            if (CoopSceneFlow::KeepMenuPick(world_runs, underway, system || question, hold_pending, system || question)) {
                 in &= ~kPadA;
-                static std::atomic<int> said{0};
-                if (said.fetch_add(1) == 0 || said.load() % 600 == 0) {
+                static std::atomic<int> said{0}, said_hold{0};
+                if (!(world_runs && underway)) {
+                    if (said_hold.fetch_add(1) % 600 == 0) {
+                        LOG_INFO(Core, "coop: scene flow: A on System's question kept from the game: hold_pending (the "
+                                       "world is not yet held and quiet; at most 8 s)");
+                    }
+                } else if (said.fetch_add(1) == 0 || said.load() % 600 == 0) {
                     LOG_INFO(Core, "coop: scene flow: A on {} kept from the game: a map change is underway under the "
                                    "running world (it goes through once the load has run)",
                              question ? "System's question" : "System's page");
                 }
             }
         }
+        // fix-title-stuck-black-0144 item 1: the pad's answer as given to the game (a press of A or B, after the keep
+        // above), while System's question is up: A on its yes button / the other one / not read; B: No
+        {
+            static std::atomic<std::uint64_t> given_before{0};
+            const std::uint64_t given = in & (kPadA | kPadB);
+            const std::uint64_t pressed = given & ~given_before.exchange(given);
+            if (pressed != 0 && g_drive.Phase() == 0 && NowMs() - g_system_window_ms.load() < 400) {
+                const int focus = g_question_focus.load();
+                CoopPauseWorld::AnswerSeen((pressed & kPadA) == 0 ? CoopPauseWorld::Answer::kNo
+                                           : focus == 1           ? CoopPauseWorld::Answer::kYes
+                                           : focus == 2           ? CoopPauseWorld::Answer::kNo
+                                                                  : CoopPauseWorld::Answer::kUnread,
+                                           (pressed & kPadA) != 0);
+            }
+        }
+        // fix-title-stuck-root-0144 item 7: the pad's answer to System's question (its A given to the game), once a question
+        if ((in & kPadA) != 0 && g_drive.Phase() == 0 && CoopPauseWorld::TitleHoldOn() &&
+            NowMs() - g_system_window_ms.load() < 400) {
+            static std::atomic<std::uint64_t> said_q{0};
+            const std::uint64_t q = CoopPauseWorld::QuestionStartUs();
+            if (q != 0 && said_q.exchange(q) != q) LOG_INFO(Core, "{}", CoopPauseWorld::TitleAnswerLine(0));
+        }
         {
             std::uint64_t steps = kNoStep;
-            if (const int phase = g_to_title.load(); phase != 0) {
+            if (g_drive.Phase() != 0) {
                 std::lock_guard lock(g_mutex);
-                steps = ToTitleStep(phase);
+                steps = ToTitleStep();
             }
             // (CoopNavLock: held while it presses; its event-held wait (kNoStep) gives the player the pad: a talk
             // waits for their A)
@@ -4283,7 +4270,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
             g_live_poke = true;
         }
         if (!new_password.empty()) {   // (the host's new join password, typed on the keyboard: never in the log)
-            const bool taken = CoopHookshot::HostMenu().SetPassword(new_password.c_str()) != 0;
+            const bool taken = CoopPause::SetJoinPassword(new_password);
             LOG_INFO(Core, "coop: pause tab: a new join password typed: {}", taken ? "handed to the host" : "not taken (see why)");
             if (taken) g_show_password = true;
             g_live_poke = true;
@@ -4410,6 +4397,14 @@ void CensusFromMenuState() noexcept {
 bool CharacterCustomizeOpen() noexcept { return g_snail_driven.load(); }
 
 int StripState() noexcept { return g_strip_state.load(); }
+
+// (the pause world's trip wait for a yes with no drive is the drive's own answered wait)
+static_assert(CoopPauseWorld::kTripMaxUs == kAnsweredMaxMs * 1000);
+
+std::int64_t StripAgoMs() noexcept {
+    const std::uint64_t seen = g_strip_seen_ms.load(), now = NowMs();
+    return seen == 0 ? -1 : seen >= now ? 0 : static_cast<std::int64_t>(now - seen);
+}
 
 bool GameMenuUp() noexcept {
     return MenuUpFrom(g_strip_state.load(), g_strip_seen_ms.load(), NowMs(), g_strip_seen_present.load(),
@@ -4588,21 +4583,30 @@ bool KeysTaken() noexcept {
 }
 
 void ToTitle() noexcept {
-    if (g_to_title.load() != 0) return;
-    const std::uint64_t now = CoopGameClock::NowMs();
-    g_to_title_ms = now, g_to_title_phase_ms = now, g_to_title_held_ms = 0, g_to_title_look_ms = now;
-    g_to_title_holding = false;
-    g_tap_downs = 0;
-    g_to_title = 1;
+    if (!g_drive.Ask(CoopGameClock::NowMs())) return;
     LOG_INFO(Core, "coop: pause tab: back to the title: a join with a file loaded (the host's save is loaded there)");
 }
 
 bool GoingToTitle() noexcept {
-    return g_to_title.load() != 0;
+    return g_drive.Phase() != 0;
 }
 
 int ToTitlePhase() noexcept {
-    return g_to_title.load();
+    return g_drive.Phase();
+}
+
+ToTitleEnd LastToTitleEnd() noexcept {
+    return g_drive.End();
+}
+
+void CancelToTitle(const char* why) noexcept {
+    try {
+        std::lock_guard lock(g_mutex);
+        if (!g_drive.Cancel()) return;
+        g_tap = 0, g_tap_until = 0, g_tap_next = 0;
+        LOG_INFO(Core, "coop: pause tab: back to the title: dropped ({})", why);
+    } catch (...) {
+    }
 }
 
 std::string TestState() {
@@ -4636,7 +4640,7 @@ std::string TestState() {
                        menu ? 1 : 0, menu ? g_pages_seen_state.load() : -1, menu ? g_pages_seen_page.load() : -1,
                        0 /* shown: native-tabs P5c, no + page */, 0 /* which */, 0 /* view: G3b, the main one only */, g_page.Typing(), -1 /* cell: G3b, no game browser */,
                        -1 /* set_row: P5c, no Settings page */, 0 /* set_category */, menu ? FocusedShownName() : std::string("-"),
-                       g_to_title.load(), !g_menu_typing_lines.empty() || g_page.Typing() >= 0 ? 1 : 0, 0 /* online: G3b, no game browser */,
+                       g_drive.Phase(), !g_menu_typing_lines.empty() || g_page.Typing() >= 0 ? 1 : 0, 0 /* online: G3b, no game browser */,
                        g_test_pouch.load()) + pads + mpart;
 }
 

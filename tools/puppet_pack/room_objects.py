@@ -51,7 +51,8 @@ from . import byml, zs  # noqa: E402
 from .eye_switches import SWITCH, _int, _place, _prefix, load_guard, read_graph, switch_events  # noqa: E402
 
 PARTS = ("ElevatorLift", "_Elevator_", "MoveFloor", "RotateFloor", "RotateBlade", "MoveSpike",
-         "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown")
+         "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown",
+         "FloatFloor_HookShot")
 NOT_DRIVING = {"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp"}
 RIDER_PLUG = "RideOnPlayer"
 

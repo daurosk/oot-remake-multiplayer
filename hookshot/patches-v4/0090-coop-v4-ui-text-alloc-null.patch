@@ -1,0 +1,279 @@
+coop: v4 ui2d text guard: a layout allocation the text set-up gets back empty skips that item (Key Items crash)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0089. Apply with: git apply hookshot/patches-v4/0090-coop-v4-ui-text-alloc-null.patch
+
+oot-remake-multiplayer fix-keyitems-ui-alloc-null-0144 (owner crash 2026-12-20 00:16 UTC, rc-0144-4; reports/rca-owner-crash-rc0144-4-0016):
+the - menu's Key Items page (ImportantMenu_00) crashed in ModuleSystemWorker2 at guest 0x20, f_8152f8c0's memset(0+8, 0,
+0x150). Its caller, the ui2d text set-up f_81514300 (Layout::SetText -> f_80c3de80 -> f_81546800 -> f_81514300), asks the
+layout's allocate callback (trampoline f_81549520 -> [ctx+0x18], object [ctx+0x20]) for the text set's item table (+0x70)
+and for each item's work buffer on its first set-up (+0x3f8) and never tests the answer; a full screen heap answers 0.
+- coop.uiText.itemNull (jump before +0x3fc): 0 -> +0x174, the loop's next item. That item's f_8152a440 is not run: its
+  +0x17c bit 1 stays clear, the state the game's own teardown f_8152a350 leaves every item in (it clears the bit, and skips
+  an item without it; f_8152a440 is the only other reader of the bit in the text code), and [set+0x80][i] stays 0, so the
+  next SetText asks again (the game's own "made once" test at +0x3d8). That one text is not drawn until then.
+- coop.uiText.tableNull (jump before +0x74): 0 -> +0x410, the epilogue: no item set up, [set+0x80] stays 0 (asked again at
+  the next SetText, +0x348); nothing of the set is written before +0x74.
+- coop.uiText.itemAsk (before +0x3f4): keeps x1, the size +0x3f8 asks, for the log line.
+One log line per text set (again after 2 s; at most 32 a run): 'coop: ui text: ...: the layout's allocation of N B came
+back empty (allocate fn, its object, heap "<name>" size, free; text set, item i of n) ...'. Reads only; solo and co-op
+alike; the game's own path runs as shipped when the answer is not 0. Each signature is three words, unique in build
+e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 945f16b..bfd6294 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -430,6 +430,9 @@ coop.null.at4b85e4	core
+ coop.null.at4b85e8	core
+ coop.null.at4b85ec	core
+ coop.heapNull	core
++coop.uiText.itemAsk	core
++coop.uiText.itemNull	core
++coop.uiText.tableNull	core
+ coop.bowGuard	core
+ coop.posePlay	core
+ coop.posePlay2	core
+diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
+index d71a012..ca0a8bf 100644
+--- a/game/crates/game-core/src/engine.rs
++++ b/game/crates/game-core/src/engine.rs
+@@ -207,6 +207,9 @@ pub fn callbacks() -> Vec<EngineCallback> {
+         EngineCallback { site: "coop.null.at4b85e8", handler: Handler::C(host_sys::sites::null_x8_x8_20()) },
+         EngineCallback { site: "coop.null.at4b85ec", handler: Handler::C(host_sys::sites::null_x8_x8_1c8()) },
+         EngineCallback { site: "coop.heapNull", handler: Handler::C(host_sys::sites::heap_null()) },
++        EngineCallback { site: "coop.uiText.itemAsk", handler: Handler::C(host_sys::sites::ui_text_item_ask()) },
++        EngineCallback { site: "coop.uiText.itemNull", handler: Handler::C(host_sys::sites::ui_text_item_null()) },
++        EngineCallback { site: "coop.uiText.tableNull", handler: Handler::C(host_sys::sites::ui_text_table_null()) },
+         EngineCallback { site: "coop.bowGuard", handler: Handler::C(host_sys::sites::bow_guard()) },
+         EngineCallback { site: "coop.posePlay", handler: Handler::C(host_sys::sites::pose_play()) },
+         EngineCallback { site: "coop.posePlay2", handler: Handler::C(host_sys::sites::pose_play2()) },
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index cfb389c..73d5a86 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -223,6 +223,12 @@ unsafe extern "C" {
+     pub fn hos_coop_site_pad_off_sticks(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
+     pub fn hos_coop_site_heap_null(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.uiText.itemAsk` (patches-v4 0090, the ui2d text guard).
++    pub fn hos_coop_site_ui_text_item_ask(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.uiText.itemNull` (patches-v4 0090, the ui2d text guard).
++    pub fn hos_coop_site_ui_text_item_null(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.uiText.tableNull` (patches-v4 0090, the ui2d text guard).
++    pub fn hos_coop_site_ui_text_table_null(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.bowGuard`, 1 (the bow's own exit) when the bow's wearer has no Player component.
+     pub fn hos_coop_site_bow_guard(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.posePlay`, the co-op module's pose play (wrap 32); 1 returns with x0 as the module set it.
+@@ -1175,6 +1181,9 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_pad_sticks(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0009): its host functions
+     pub unsafe extern "C" fn hos_coop_site_heap_null(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_ui_text_item_ask(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_ui_text_item_null(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_ui_text_table_null(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_b8_x0_23(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2c(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2e(_: *mut Ctx) -> c_int { 0 }
+diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
+index f870b60..4830627 100644
+--- a/game/crates/host-sys/src/sites.rs
++++ b/game/crates/host-sys/src/sites.rs
+@@ -90,6 +90,12 @@ site_fns! {
+     coop_pad_off_sticks => hos_coop_site_pad_off_sticks;
+     /// A co-op guard (host/coop_bridge.c).
+     heap_null => hos_coop_site_heap_null;
++    /// `coop.uiText.itemAsk`: the ui2d text guard (host/coop_bridge.c, patches-v4 0090).
++    ui_text_item_ask => hos_coop_site_ui_text_item_ask;
++    /// `coop.uiText.itemNull`: the ui2d text guard (host/coop_bridge.c, patches-v4 0090).
++    ui_text_item_null => hos_coop_site_ui_text_item_null;
++    /// `coop.uiText.tableNull`: the ui2d text guard (host/coop_bridge.c, patches-v4 0090).
++    ui_text_table_null => hos_coop_site_ui_text_table_null;
+     /// `coop.bowGuard`: a co-op puppet's bow or slingshot takes the bow's own exit (host/coop_bridge.c).
+     bow_guard => hos_coop_site_bow_guard;
+     /// `coop.posePlay`: a downed Link held lying stays lying (host/coop_bridge.c).
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 94ebb22..ad342f6 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -5460,6 +5460,52 @@ to = 0x254
+ at = "jump"
+ builds.e0f3ccfa = { fn = "f_809e0a80" }
+ 
++# Co-op ui2d text guard (oot-remake-multiplayer patches-v4 0090, fix-keyitems-ui-alloc-null-0144; host/coop_bridge.c):
++# the text set-up f_81514300 never tests the layout allocate callback's answer (the trampoline f_81549520). A full
++# screen heap answered 0 on the - menu's Key Items page and f_8152f8c0 wrote through it (owner crash 2026-12-20). On 0:
++# the item is skipped (its set-up not run, as after the game's own teardown) or, for the item table, the set-up returns;
++# the next SetText asks again. Each signature is unique in build e0f3ccfa's main.
++[[site]]
++name = "coop.uiText.itemAsk"
++engine = "hos_coop_site_ui_text_item_ask"
++doc = "The text set-up f_81514300 before +0x3f4 (x1 = the size the item's work buffer asks at +0x3f8): kept for coop.uiText.itemNull's log line"
++shape = "data"
++thread = "worker"
++args = ["x1:u64:size"]
++signature = "528000e6 2a1f03e5 9400d38a"   # (mov w6, #7; mov w5, wzr; bl f_81549520)
++signature_offset = 0x3f0
++offset = 0x3f4
++at = "before"
++builds.e0f3ccfa = { fn = "f_81514300" }
++
++[[site]]
++name = "coop.uiText.itemNull"
++engine = "hos_coop_site_ui_text_item_null"
++doc = "The item's work buffer f_81549520 returned (x0) is about to be stored at [[x20+0x80]+8*x23] and passed to f_8152a440; 0 (heap full) skips that item: on at +0x174, the loop's next item"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:buffer"]
++signature = "9400d38a f9404288 f8377900"   # (bl f_81549520; ldr x8, [x20, #0x80]; str x0, [x8, x23, lsl #3])
++signature_offset = 0x3f8
++offset = 0x3fc
++to = 0x174
++at = "jump"
++builds.e0f3ccfa = { fn = "f_81514300" }
++
++[[site]]
++name = "coop.uiText.tableNull"
++engine = "hos_coop_site_ui_text_table_null"
++doc = "The item table f_81549520 returned (x0) is about to be memset and stored at [x20+0x80]; 0 (heap full) takes the function's epilogue at +0x410, no item set up"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:table"]
++signature = "9400d46c aa0003f8 2a1f03e1"   # (bl f_81549520; mov x24, x0; mov w1, wzr)
++signature_offset = 0x70
++offset = 0x74
++to = 0x410
++at = "jump"
++builds.e0f3ccfa = { fn = "f_81514300" }
++
+ 
+ # Co-op bow guard (oot-remake-multiplayer patch 0038): the bow's component update f_82deee60 (BowRef; Weapon_Range_Bow,
+ # Weapon_Range_SlingShot and their MiniGame_HitTarget copies) reads its wearer's Player component +0x7d8 unchecked; a co-op
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 776c30b..175a166 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1002,6 +1002,110 @@ int hos_coop_site_heap_null(Ctx *c) {
+     return 1;
+ }
+ 
++/* coop.uiText.* (patches-v4 0090, oot-remake-multiplayer fix-keyitems-ui-alloc-null-0144; owner crash 2026-12-20 on the
++   - menu's Key Items page, ImportantMenu_00): the ui2d text set-up f_81514300 (Layout::SetText -> f_80c3de80 ->
++   f_81546800 -> here) asks the layout's allocate callback (the trampoline f_81549520 to [ctx+0x18], its object
++   [ctx+0x20]) twice and never tests the answer: +0x70 for the text set's item table ([set+0x80], 8 bytes an item) and
++   +0x3f8 for one item's work buffer ([set+0x80][i], made on the item's first set-up). With the screen heap full the
++   answer is 0 and f_8152a440 -> f_8152f8c0 memsets 0x150 bytes at 0+8 (guest 0x20): the crash.
++   - coop.uiText.itemNull (jump before +0x3fc's `ldr x8, [x20, #0x80]`): 0 -> +0x174 (`add x23, x23, #1`, the loop's
++     next item). That item's f_8152a440 is not run: its +0x17c bit 1 stays clear, the state the game's own teardown
++     f_8152a350 leaves every item in (it clears that bit, and skips an item without it), and [set+0x80][i] stays 0, so
++     the next SetText asks again (the game's own "made once" test at +0x3d8). Its text is not drawn this time.
++   - coop.uiText.tableNull (jump before +0x74's `mov x24, x0`): 0 -> +0x410, the function's epilogue: no item is set up
++     and [set+0x80] stays 0 (the next SetText asks again, +0x348). Nothing else of the set is written before +0x74.
++   - coop.uiText.itemAsk (before +0x3f4): keeps the size +0x3f8 asks (x1) for the log line (this thread's).
++   One line per text set (again after 2 s), at most 32 a run: the size, the allocator and, when its object (or one of
++   its first four words) is one of the game's heap classes (coop_ui_heap.h: Frame / Tracked / List vtables), that heap's
++   name, size and free bytes. Reads only; solo and co-op alike. */
++static _Thread_local uint64_t coop_ui_text_ask;
++static volatile long coop_ui_text_lines;
++static uint64_t coop_ui_text_last_set;
++static int64_t coop_ui_text_last_ns;
++
++#define COOP_UI_VT_FRAME (0x80020000ull + 0x4bf7400ull)
++#define COOP_UI_VT_TRACKED (0x80020000ull + 0x4bf7c08ull)
++#define COOP_UI_VT_LIST (0x80020000ull + 0x4bfacb8ull)
++/* A guest word, 0 when it is not wholly in mapped guest memory (hos_mem_mapped): the log path reads only. */
++static uint64_t coop_ui_u64(uint64_t a) {
++    return a >= COOP_NULL_BELOW && hos_mem_mapped(a, 8) ? *(uint64_t *)A64_PTR(a) : 0;
++}
++static int coop_ui_ptr(uint64_t a) { return a >= COOP_NULL_BELOW && a < 0x10000000000ull && !(a & 7); }
++
++/* The heap behind the allocator's object: the object itself or one of its first four words, by vtable. 0: none. */
++static uint64_t coop_ui_heap_of(uint64_t obj) {
++    if (!coop_ui_ptr(obj)) return 0;
++    for (int i = 0; i < 5; i++) {
++        const uint64_t h = i ? coop_ui_u64(obj + 8 * (uint64_t)(i - 1)) : obj;
++        if (!coop_ui_ptr(h)) continue;
++        const uint64_t vt = coop_ui_u64(h);
++        if (vt == COOP_UI_VT_FRAME || vt == COOP_UI_VT_TRACKED || vt == COOP_UI_VT_LIST) return h;
++    }
++    return 0;
++}
++
++/* `heap "<name>" <size> B, free <free> B` (free by class, as coop_ui_heap.cpp reads it; "free ?" when not read). */
++static void coop_ui_heap_text(uint64_t h, char *out, size_t n) {
++    if (!h) { snprintf(out, n, "no heap of the game's classes"); return; }
++    char name[48] = "?";
++    const uint64_t np = coop_ui_u64(h + 0x20);
++    if (np >= COOP_NULL_BELOW) {   /* (each byte read only when mapped) */
++        const char *s = (const char *)A64_PTR(np);
++        size_t i = 0;
++        for (; i + 1 < sizeof name && hos_mem_mapped(np + i, 1) && s[i] >= 0x20 && s[i] < 0x7f; i++) name[i] = s[i];
++        name[i ? i : 1] = 0;
++    }
++    const uint64_t vt = coop_ui_u64(h), size = coop_ui_u64(h + 0x30);
++    long long free = -1;
++    if (vt == COOP_UI_VT_FRAME) {
++        const uint64_t head = coop_ui_u64(h + 0xb0), tail = coop_ui_u64(h + 0xb8);
++        if (tail >= head && tail - head <= size) free = (long long)(tail - head);
++    } else if (vt == COOP_UI_VT_TRACKED) {
++        const uint64_t f = coop_ui_u64(h + 0xc0);
++        if (f <= size) free = (long long)f;
++    } else {   /* (List: the used blocks at +0xb0, first [+0xb8], node [n-8] size, [n+8] next; bounded) */
++        uint64_t used = 0, node = coop_ui_u64(h + 0xb8);
++        int k = 0;
++        for (; k < 4096 && node != h + 0xb0 && coop_ui_ptr(node); k++) used += coop_ui_u64(node - 8), node = coop_ui_u64(node + 8);
++        if (node == h + 0xb0 && used <= size) free = (long long)(size - used);
++    }
++    if (free >= 0) snprintf(out, n, "heap %#llx \"%s\" %llu B, free %lld B", (unsigned long long)h, name, (unsigned long long)size, free);
++    else snprintf(out, n, "heap %#llx \"%s\" %llu B, free ?", (unsigned long long)h, name, (unsigned long long)size);
++}
++
++static void coop_ui_text_say(Ctx *c, const char *what, uint64_t size, uint64_t item) {
++    const uint64_t set = c->x[20], ctx = c->x[19];
++    const int64_t now = hos_now_ns();
++    if (set == __atomic_load_n(&coop_ui_text_last_set, __ATOMIC_RELAXED) &&
++        now - __atomic_load_n(&coop_ui_text_last_ns, __ATOMIC_RELAXED) < 2000000000ll)
++        return;
++    __atomic_store_n(&coop_ui_text_last_set, set, __ATOMIC_RELAXED);
++    __atomic_store_n(&coop_ui_text_last_ns, now, __ATOMIC_RELAXED);
++    if (__atomic_fetch_add(&coop_ui_text_lines, 1, __ATOMIC_RELAXED) >= 32) return;
++    const uint64_t fn = coop_ui_ptr(ctx) ? coop_ui_u64(ctx + 0x18) : 0, obj = coop_ui_ptr(ctx) ? coop_ui_u64(ctx + 0x20) : 0;
++    char heap[160];
++    coop_ui_heap_text(coop_ui_heap_of(obj), heap, sizeof heap);
++    hos_log("coop: ui text: %s: the layout's allocation of %llu B came back empty (allocate fn %#llx, its object %#llx, "
++            "%s; text set %#llx, item %llu of %llu): left unset this time, asked again at the next text set (patch 0090)",
++            what, (unsigned long long)size, (unsigned long long)fn, (unsigned long long)obj, heap,
++            (unsigned long long)set, (unsigned long long)item, (unsigned long long)(uint32_t)c->x[22]);
++}
++
++int hos_coop_site_ui_text_item_ask(Ctx *c) {
++    coop_ui_text_ask = c->x[1];
++    return 0;
++}
++int hos_coop_site_ui_text_item_null(Ctx *c) {
++    if (c->x[0] != 0) return 0;
++    coop_ui_text_say(c, "a text item's work buffer", coop_ui_text_ask, c->x[23]);
++    return 1;
++}
++int hos_coop_site_ui_text_table_null(Ctx *c) {
++    if (c->x[0] != 0) return 0;
++    coop_ui_text_say(c, "the text set's item table", c->x[23], 0);   /* (x23 = items * 8, x22 = items) */
++    return 1;
++}
++
+ /* coop.bowGuard (v3 patch 0038): before f_82deee60's Player component call (x0 = the bow's wearer, not 0): the wearer's
+    Player component as main+0x82acc0 reads it ([[x0+0x270]+0x358]); none (a co-op puppet) -> the bow's own exit, as for a
+    wearer with no bow request, instead of the aiming branch on a 0 read through null. Link runs as shipped. */
+diff --git a/host/game_host.h b/host/game_host.h
+index 301bc2b..07465ca 100644
+--- a/host/game_host.h
++++ b/host/game_host.h
+@@ -263,6 +263,9 @@ int hos_coop_site_pad_sticks(Ctx *c);
+ int hos_coop_site_pad_off_buttons(Ctx *c);
+ int hos_coop_site_pad_off_sticks(Ctx *c);
+ int hos_coop_site_heap_null(Ctx *c);
++int hos_coop_site_ui_text_item_ask(Ctx *c);
++int hos_coop_site_ui_text_item_null(Ctx *c);
++int hos_coop_site_ui_text_table_null(Ctx *c);
+ int hos_coop_site_bow_guard(Ctx *c);
+ int hos_coop_site_pose_play(Ctx *c);
+ int hos_coop_site_pose_play2(Ctx *c);

@@ -1,11 +1,12 @@
 """Tests for hookshot/patches-v4 0029 (design-longshot4-p4 G3, from v3 0047): a local co-op window's own shape on Longshot v4.
 
-The patch adds two helpers to host/hos_wide_size.h: hos_aspect_parse (HOS_ASPECT as a shape "960:1080", "1920x2100",
-"8/9", or a number; atof read "8:9" as 8) and hos_output_size_valid_split (a split screen game's run output_res: 1:2
-to 5:4, at least 320 x 360, at most 7680 x 2160's pixels; the shapes hos_output_size_valid takes stay taken). The test
-takes them out of the patch and compiles them with hos_output_size_valid as v4.1.0 has it (host/hos_wide_size.h:17,
-Longshot 73526462e; unchanged since v4.0.0 b518d140c). The picture itself (the widescreen mod's wide_clamp_split and Picture::for_screen's split) and
-the run output_res's line (settings_now.rs) are tested by the patch's own Rust tests, in the squadala-builder job.
+On Longshot v4.2.0 (#4031) the picture's sizes are game/crates/wide-size's whole-number shapes and HOS_ASPECT is read by
+Ratio::parse (W:H, W/H or a number; the kit sends the window's W:H). The patch keeps a split screen window's shapes
+there (Ratio::clamp_split, picture_split, within_shapes from 1:2) with its own Rust tests in wide-size's tests.rs, run
+in the squadala-builder job; this test checks they are in the patch, and compiles the one C helper the patch still adds
+to host/hos_wide_size.h, hos_output_size_valid_split (a split screen game's run output_res: 1:2 to 5:4, at least
+320 x 360, at most 7680 x 2160's pixels; the shapes hos_output_size_valid takes stay taken), with hos_output_size_valid
+as Longshot has it (5:4 to 48:9, at least 640 x 360).
 
     python tools/hookshot/tests/test_split_shapes_v4.py
 """
@@ -34,15 +35,19 @@ def added_lines(text, path):
     return "\n".join(line[1:] for line in part.split("\n") if line.startswith("+") and not line.startswith("+++"))
 
 
+def sysmods_path(text):
+    """the widescreen mod's sysmods.rs, as the patch names it"""
+    return re.search(r"diff --git a/(\S*sysmods\.rs) ", text).group(1)
+
+
 def helpers(text):
-    """hos_output_size_valid_split and hos_aspect_parse, as the patch adds them"""
+    """hos_output_size_valid_split, as the patch adds it"""
     added = added_lines(text, "host/hos_wide_size.h")
-    start = added.index("static inline int hos_output_size_valid_split")
-    m = re.search(r"static inline double hos_aspect_parse\(.*?\n}\n", added[start:], re.S)
-    return added[start:start + m.end()]
+    m = re.search(r"static inline int hos_output_size_valid_split\(.*?\n}\n", added, re.S)
+    return m.group(0)
 
 
-# (v4.1.0's own, host/hos_wide_size.h:17 at Longshot 73526462e, as v4.0.0's)
+# (Longshot's own rule, host/hos_wide_size.h's hos_output_size_valid, as v4.0.0 to v4.2.0 have it)
 BASE = r"""
 #include <stdint.h>
 #include <stdio.h>
@@ -54,19 +59,9 @@ static inline int hos_output_size_valid(uint32_t w, uint32_t h) {
 """
 
 HARNESS = r"""
-#include <math.h>
 #include <stdio.h>
-static int near(double a, double b) { return fabs(a - b) < 0.0001; }
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s\n", #c); return 1; } } while (0)
 int main(void) {
-    CHECK(near(hos_aspect_parse("8:9"), 8.0 / 9.0));
-    CHECK(near(hos_aspect_parse("960:1080"), 960.0 / 1080.0));   /* (the kit's: the window's client w:h) */
-    CHECK(near(hos_aspect_parse("1920x2100"), 1920.0 / 2100.0));
-    CHECK(near(hos_aspect_parse("8/9"), 8.0 / 9.0));
-    CHECK(near(hos_aspect_parse("0.8889"), 0.8889));
-    CHECK(near(hos_aspect_parse("2.3889"), 2.3889));
-    CHECK(hos_aspect_parse("") == 0.0 && hos_aspect_parse(NULL) == 0.0 && hos_aspect_parse("x") == 0.0);
-    CHECK(hos_aspect_parse("0:9") == 0.0);
     CHECK(hos_output_size_valid_split(960, 1080));    /* (a half of 1920x1080) */
     CHECK(hos_output_size_valid_split(640, 1280));    /* (1:2) */
     CHECK(hos_output_size_valid_split(320, 360));
@@ -92,11 +87,52 @@ def compiler():   # (as test_pad_numbers.py's)
 class SplitShapesV4(unittest.TestCase):
     def test_patch_has_the_split_rules(self):
         text = patch_text()
+        lib = added_lines(text, "game/crates/wide-size/src/lib.rs")
+        # (the 1:2 floor: the shape, its clamp, the picture and within_shapes' narrowest bound)
+        self.assertIn("pub const SPLIT_NARROWEST: Ratio = Ratio { num: 1, den: 2 };", lib)
+        self.assertIn("pub fn clamp_split(self) -> Ratio {", lib)
+        self.assertIn("pub fn picture_split(want: Ratio, output: Size, max_px: u64, max_set: bool) -> Option<Size> {", lib)
+        self.assertIn("want.shaped_for(true).then(|| wide_picture(output, want.clamp_split(), max_px, max_set))", lib)
+        self.assertIn("a split screen window's shape under 3:4 from 1:2", lib)
+        self.assertIn("let lo = if r.cmp_frac(3, 4) == Ordering::Less {\n        Ratio::SPLIT_NARROWEST", lib)
+        # (not split as before; the split only for a run with HOS_ASPECT, the kit's, and its output_res)
+        self.assertIn('host_sys::paths::switch("HOS_ASPECT").is_some()', added_lines(text, sysmods_path(text)))
         self.assertIn('hos_options_run_set("output_res") && getenv("HOS_ASPECT") != NULL', text)
-        self.assertIn("(float)hos_aspect_parse(e)", text)
-        self.assertIn("pub fn wide_clamp_split", text)
-        self.assertIn('host_sys::paths::switch("HOS_ASPECT").is_some()', text)
         self.assertNotIn('getenv("HOS_OUTPUT_RES")', text)   # (GONE on v4: LONGSHOT_SET's output_res)
+        # (Longshot 4.2.0 parses HOS_ASPECT itself: nothing of ours is left)
+        added = "\n".join(l for l in text.split("\n") if l.startswith("+"))
+        for gone in ("hos_aspect_parse", "fn wide_clamp_split", "1920x2100"):
+            self.assertFalse(gone in added, gone)
+
+    def test_patch_has_the_rust_cases(self):
+        """wide-size's tests.rs, as the patch adds it (run by cargo in the squadala-builder job)"""
+        tests = added_lines(patch_text(), "game/crates/wide-size/src/tests.rs")
+        for case in (
+            # (1:2 floor)
+            "assert_eq!(Ratio::new(2, 5).clamp_split(), Ratio::SPLIT_NARROWEST",
+            "assert_eq!(picture_split(Ratio::new(2, 5), (2560, 1440), WIDE_MAX_PX, false), Some((720, 1440))",
+            # (two players: a half of 16:9)
+            "assert_eq!(Ratio::new(8, 9).clamp_split(), Ratio::new(8, 9));",
+            "assert_eq!(picture_split(Ratio::new(8, 9), (960, 1080), WIDE_MAX_PX, false), Some((960, 1080)));",
+            "assert_eq!(wide_size(1080, Ratio::new(8, 9), WIDE_MAX_PX), (960, 1080)",
+            # (three and four players)
+            "assert_eq!(picture_split(Ratio::new(960, 540), o, WIDE_MAX_PX, false), None",
+            "for r in [Ratio::new(944, 481), Ratio::new(960, 460)] {",
+            "assert_eq!(picture_split(r, o, WIDE_MAX_PX, false), picture(r, o, WIDE_MAX_PX, false, false)",
+            # (clamp)
+            "assert_eq!(Ratio::new(6, 1).clamp_split(), Ratio::SURROUND);",
+            "assert_eq!(Ratio::NONE.clamp_split(), Ratio::NONE);",
+            # (not split: as before)
+            "assert_eq!(picture(Ratio::new(8, 9), (2560, 1440), WIDE_MAX_PX, false, false), None",
+            # (the kit's HOS_ASPECT, parsed by Longshot)
+            'assert_eq!(Ratio::parse("960:1080"), Some(Ratio::new(960, 1080)));',
+            'assert_eq!(Ratio::parse("1904:2048"), Some(Ratio::new(1904, 2048)));',
+            'assert_eq!(Ratio::parse("8/9"), Some(Ratio::new(8, 9)));',
+            'assert_eq!(Ratio::parse("0.8889"), Some(Ratio::new(8889, 10000)));',
+            'assert_eq!(Ratio::parse(""), None);',
+            'assert_eq!(Ratio::parse("0:9"), None);',
+        ):
+            self.assertIn(case, tests)
 
     def test_harness(self):
         cc = compiler()

@@ -273,11 +273,19 @@ public static class FakeLongshot {
     }
 }
 '@
+    # (fix-kit-test-standin-hang-0144: a stand-in whose program is renamed or written over while Windows and the .NET
+    # runtime still load it (Build 50059031366) must fail and end, not wait at a box nobody closes on a CI machine: the
+    # critical-error box (a bad or missing image while loading) and the open-file box are off for every process this test
+    # starts, which inherit them (checked: a child reads 0x8001). The fault box (2) is not inherited; the stand-in catches
+    # its own exceptions (Main above).)
+    Add-Type -Namespace SquadalaTest -Name ErrorMode -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
+    [void][SquadalaTest.ErrorMode]::SetErrorMode(0x8003)
     New-Item -ItemType Directory -Force -Path (Join-Path $kit 'longshot4'), (Join-Path $kit 'hookshot'), (Join-Path $kit 'scripts') | Out-Null
     Copy-Item -LiteralPath $fakeExe -Destination (Join-Path $kit 'longshot4\Longshot.exe')
     Write-File (Join-Path $kit 'longshot4\squadala-program.json') "{`"made_for`":`"v4.0.0`",`"bases`":[`"$($baseSha.ToUpperInvariant())`"]}"
     Write-File (Join-Path $kit 'hookshot\hookshot_coop.dll') 'module'
     Write-File (Join-Path $kit 'hookshot\msvcp140.dll') 'runtime'
+    Write-File (Join-Path $kit 'hookshot\steam_api64.dll') 'valve'   # (Steam's library, release kits: beside the Steam link in the module home)
     Copy-Item -LiteralPath (Join-Path $release 'kit\coop.ini.template') -Destination (Join-Path $kit 'scripts\coop.ini.template')
     Write-File (Join-Path $kit 'coop-options.ini') '# options'
     $source = Get-SquadalaProgramSource $kit
@@ -306,6 +314,7 @@ public static class FakeLongshot {
     Check ((Get-SquadalaSha256 (Join-Path $vdir 'Longshot.exe')) -eq (Get-SquadalaSha256 $fakeExe)) 'start: our program in <home>\longshot-4.0.0\'
     $sqd = Join-Path $vdir 'squadala'
     Check ((Test-Path (Join-Path $sqd 'hookshot_coop.dll')) -and (Test-Path (Join-Path $sqd 'msvcp140.dll')) -and (Test-Path (Join-Path $sqd 'coop.ini')) -and (Test-Path (Join-Path $sqd 'coop-options.ini'))) 'start: module, its DLLs, coop.ini, coop-options.ini in <version>\squadala\'
+    Check ((Read-Text (Join-Path $sqd 'steam_api64.dll')) -eq 'valve') 'start: the kit''s steam_api64.dll in <version>\squadala\ (the Steam link''s find_dll looks there first)'
     Check ((Read-Text (Join-Path $sqd 'coop-kit.txt')).Trim() -eq $kit) 'start: coop-kit.txt names the kit'
     $b = (Read-Text (Join-Path $vdir 'build.txt')) -split "`n"
     $prof = Join-Path $env:SQUADALA_HOME 'profile'
@@ -534,6 +543,23 @@ public static class FakeLongshot {
     Check ($said -match "stored game file is wrong" -and $said -notmatch 'not at .* any more') "stored longshot.exe: said as wrong, not as moved [$said]"
 
     # --- 15. Phase I4: update, keep the old program until built, fast check, repair, 0.13 saves, hs-cache, uninstall ---
+    # (kit-test-intermittent-0144: every start plays a stand-in game it does not wait for; one still running holds the
+    # program it runs from. Waited out by its process, not a sleep; one that never ends fails here, by name)
+    function Wait-SquadalaStandIns([string]$What, [int]$Seconds = 60) {
+        $full = [System.IO.Path]::GetFullPath($env:SQUADALA_HOME).TrimEnd('\') + '\'
+        $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+        while ($true) {
+            $ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $null; try { $p = $_.Path } catch { }; $p -and $p.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) })
+            if (-not $ps.Count) { return }
+            if ([DateTime]::UtcNow -gt $until) {
+                # (what holds it: its start time, its threads' waits, a fault-report process beside it)
+                $why = ($ps | ForEach-Object { $q = $_; $t = @($q.Threads | ForEach-Object { "$($_.ThreadState)/$($_.WaitReason)" } | Group-Object | ForEach-Object { "$($_.Count)x $($_.Name)" }) -join ' '; "$($q.Id) $($q.Path) started $($q.StartTime.ToUniversalTime().ToString('HH:mm:ss.fff')) threads [$t]" }) -join ', '
+                $wer = @(Get-Process -Name WerFault, WerFaultSecure -ErrorAction SilentlyContinue).Count
+                Check $false "${What}: the stand-in game ended ($why still runs; fault-report processes: $wer)"; return
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
     $env:SQUADALA_LOCALAPPDATA = $lad
     $env:SQUADALA_HOME = Join-Path $root 'home3\Squadala'
     $script:shaCalls = 0
@@ -579,6 +605,9 @@ public static class FakeLongshot {
     [System.IO.File]::WriteAllBytes((Join-Path $kit3 'longshot4\Longshot.exe'), $bytes)
     $src3 = Get-SquadalaProgramSource $kit3
     $oldSha = Get-SquadalaSha256 (Join-Path $v3 'Longshot.exe')
+    # (the program is swapped under no stand-in still starting: the module-only start's game ends first. A game still
+    # ending while .previous is removed is the race below, forced on its own)
+    Wait-SquadalaStandIns 'I4: before the program update'
     $env:FAKE_BUILD_EXIT = '121'
     Check ((Invoke-SquadalaV4Start $kit3 $src3) -eq 1) 'I4: program update, build fails: exit 1'
     Check ((Get-SquadalaSha256 (Join-Path $v3 'Longshot.exe.previous')) -eq $oldSha -and (Get-SquadalaSha256 (Join-Path $v3 'Longshot.exe')) -eq (Get-SquadalaSha256 $src3.Exe)) 'I4: program update: the old program kept as Longshot.exe.previous until built'
@@ -593,7 +622,32 @@ public static class FakeLongshot {
     Check ($script:shaCalls -eq 3) "I4: changed program of the same size: kit, installed and copy hashed once each ($script:shaCalls)"
     Check ((Get-SquadalaSha256 (Join-Path $v3 'Longshot.exe.previous')) -eq $oldSha -and (Get-SquadalaSha256 (Join-Path $v3 'Longshot.exe')) -eq (Get-SquadalaSha256 $src4.Exe)) 'I4: second update before a good build: the first .previous (last built with) kept'
     $env:FAKE_BUILD_EXIT = ''
+    Wait-SquadalaStandIns 'I4: before the good build'   # (the module-only start's game ran from what is now .previous)
     Check ((Invoke-SquadalaV4Start $kit3 $src3) -eq 0 -and -not (Test-Path (Join-Path $v3 'Longshot.exe.previous'))) 'I4: program update: built, the old program removed'
+    # (the race itself, kit-test-intermittent-0144: a game of the old program still ending holds .previous when the build
+    # is done; the kit waits for it, with a limit, never one try and silence)
+    $race = Join-Path $root 'race-previous'
+    New-Item -ItemType Directory -Force -Path $race | Out-Null
+    $rp = Join-Path $race 'Longshot.exe.previous'; $held = Join-Path $race 'held.txt'
+    $hold = { param([int]$Ms)
+        Remove-Item -LiteralPath $held -ErrorAction SilentlyContinue
+        Write-File $rp 'old program'
+        $cmd = "`$f = [System.IO.File]::Open('$rp', 'Open', 'Read', 'None'); Set-Content -LiteralPath '$held' 'held'; Start-Sleep -Milliseconds $Ms; `$f.Close()"
+        $hp = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', $cmd) -WindowStyle Hidden -PassThru
+        $u = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $held) -and [DateTime]::UtcNow -lt $u) { Start-Sleep -Milliseconds 50 }
+        return $hp }
+    $hp = & $hold 1500
+    $t0 = [DateTime]::UtcNow
+    $gone = Complete-SquadalaProgram $race
+    Check ((Test-Path -LiteralPath $held) -and $gone -and -not (Test-Path -LiteralPath $rp) -and ([DateTime]::UtcNow - $t0).TotalMilliseconds -ge 500) 'I4 race: .previous held a moment after the build (a game still ending): waited for, then removed'
+    $hp.WaitForExit()
+    $hp = & $hold 6000
+    $said = @(Complete-SquadalaProgram $race 1 6>&1)
+    Check (("$($said[-1])" -eq 'False') -and (Test-Path -LiteralPath $rp) -and ($said | Where-Object { "$_" -match 'still in use.*removed at the next start' })) 'I4 race: still held after the limit: kept and said, not a silent leftover'
+    $hp.WaitForExit()
+    Check ((Complete-SquadalaProgram $race) -and -not (Test-Path -LiteralPath $rp)) 'I4 race: removed at the next good build'
+    Wait-SquadalaStandIns 'I4: after the good build'
     # (repair: the program written again, then verify --profile --repair)
     Remove-Item -LiteralPath (Join-Path $v3 'verify.txt') -ErrorAction SilentlyContinue
     Check ((Invoke-SquadalaV4Start $kit3 $src3 -Repair) -eq 0) 'I4: -Repair: exit 0'
@@ -611,8 +665,7 @@ public static class FakeLongshot {
     Write-File (Join-Path $env:SQUADALA_HOME 'profileB\saves\save\b.bin') 'b'
     Write-File (Join-Path $env:SQUADALA_HOME 'profileB\settings\settings.toml') 's'
     $lbefore = Get-TreeState (Join-Path $lad 'Longshot')
-    $until = [DateTime]::UtcNow.AddSeconds(15)
-    while ((Get-SquadalaRunning $env:SQUADALA_HOME) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 200 }   # (the fake game ends)
+    Wait-SquadalaStandIns 'I4: before uninstall keep'
     $say = @(Invoke-SquadalaUninstall $env:SQUADALA_HOME 'keep' $env:OOT_COOP_DESKTOP)
     $left = @(Get-ChildItem -LiteralPath $env:SQUADALA_HOME -Recurse -Directory | ForEach-Object { $_.FullName.Substring($env:SQUADALA_HOME.Length + 1) } | Where-Object { $_ -notlike 'profile*\saves\*' })
     Check ((($left | Sort-Object) -join ',') -eq 'profile,profile\saves,profileB,profileB\saves') "I4: uninstall keep: only the profiles' saves left ($($left -join ','))"
@@ -621,8 +674,7 @@ public static class FakeLongshot {
     Check (($say -join ' ') -match 'saves are kept') 'I4: uninstall keep: said where the saves are'
     $script:askedLongshot = 0
     Check ((Invoke-SquadalaV4Start $kit3 $src3) -eq 0 -and (Read-Text (Join-Path $p3 "saves\save\$acct\slot_00")) -eq 'v3 slot 0' -and $script:SquadalaSavesFrom -eq 'kept') 'I4: a reinstall uses the kept saves'
-    $until = [DateTime]::UtcNow.AddSeconds(15)
-    while ((Get-SquadalaRunning $env:SQUADALA_HOME) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 200 }
+    Wait-SquadalaStandIns 'I4: before uninstall delete'
     [void](Invoke-SquadalaUninstall $env:SQUADALA_HOME 'delete' $env:OOT_COOP_DESKTOP)
     Check (-not (Test-Path $env:SQUADALA_HOME)) 'I4: uninstall delete: the Squadala folder is gone'
     Check ((@(Invoke-SquadalaUninstall $env:SQUADALA_HOME 'keep' '') -join ' ') -match 'not installed') 'I4: uninstall with nothing installed says so'
@@ -759,6 +811,65 @@ public static class FakeLongshot {
     $cl = @((Read-Text $calls) -split "`n" | Where-Object { $_ } | ForEach-Object { ((($_ -replace '^\d+:', '') -split '\|') | Where-Object { $_ -in 'installed', 'allow', 'build', 'play' }) -join '' })
     Check ($r.Code -eq '0' -and (($cl | Where-Object { $_ }) -join ',') -eq 'installed,allow,build,play') "code (g): the start accepts before its build [$($cl -join ',')]"
     Remove-Item -LiteralPath $csKit -Recurse -Force -ErrorAction SilentlyContinue
+    # (h) build-legacy-glitches-0144 (owner 0.15.0): the mods the kit carries whole (hookshot\mods\<folder>; Legacy Glitches
+    # by Layz, one ExeFS patch). Put into the profile stamped, never switched on (a manifest row: Longshot enters it off),
+    # its code accepted only while it is the kit's, so Longshot builds it in behind its switch (on/off: a restart).
+    $repoMods = Join-Path $PSScriptRoot '..\kit\hookshot\mods'
+    $lg = Join-Path $repoMods 'legacy-glitches'
+    $toml = Read-Text (Join-Path $lg 'mod.toml')
+    Check ($toml -match '(?m)^id = "layz/legacy-glitches"\r?$' -and $toml -match '(?m)^name = "Legacy Glitches"\r?$' -and $toml -match '(?m)^author = "Layz"\r?$' -and $toml -match '(?m)^version = "1\.0\.0"\r?$' -and $toml -match '(?m)^permissions = \["exefs"\]\r?$' -and $toml -match '(?m)^multiplayer = "local"\r?$') 'legacy (h): mod.toml: Legacy Glitches by Layz 1.0.0, exefs, each player''s choice'
+    $lgJson = Read-Text (Join-Path $lg 'mod.json') | ConvertFrom-Json
+    Check ($lgJson.id -eq 'legacy-glitches' -and $lgJson.name -eq 'Legacy Glitches' -and $lgJson.author -eq 'Layz' -and $lgJson.version -eq '1.0.0' -and $lgJson.coop -eq 'own' -and $null -eq $lgJson.code) 'legacy (h): mod.json: co-op compares it as each player''s own (coop: own), no co-op code'
+    $lgPch = Join-Path $lg 'code\legacy_native_hss.pchtxt'   # (the repo's place for it: no exefs folder in the repo; make_kit_hookshot.ps1 puts it in exefs)
+    Check ((Get-FileHash -LiteralPath $lgPch -Algorithm SHA256).Hash.ToLowerInvariant() -eq '33fded835f4ff0f442dfa2005914950abab65ae95bd0614a1154c07b72973a06') 'legacy (h): its patch is Layz''s file byte for byte'
+    $pch = Get-KitPchtxt $lgPch
+    Check ($pch.Build -eq $KitMainBuild -and @($pch.Ranges).Count -eq 1 -and $pch.Ranges[0][0] -eq 0x9d6c88 -and $pch.Ranges[0][1] -eq 0x9d6c8c) 'legacy (h): for the kit''s main, writes main+0x9d6b88 only (4 bytes; file +0x100)'
+    $hKit = Join-Path $root 'h-kit'
+    New-Item -ItemType Directory -Force -Path (Join-Path $hKit 'hookshot') | Out-Null
+    Copy-Item -LiteralPath $repoMods -Destination (Join-Path $hKit 'hookshot\mods') -Recurse -Force
+    Rename-Item -LiteralPath (Join-Path $hKit 'hookshot\mods\legacy-glitches\code') -NewName 'exefs'   # (as make_kit_hookshot.ps1 does)
+    $mkText = Read-Text (Join-Path $PSScriptRoot '..\make_kit_hookshot.ps1')
+    Check ($mkText -match 'Rename-Item -LiteralPath \$code -NewName ''exefs''') 'legacy (h): the kit maker puts the repo''s code folder in as exefs'
+    Check ((@(Get-SquadalaBundledMods $hKit) -join ',') -eq 'legacy-glitches' -and @(Get-SquadalaBundledMods (Join-Path $root 'no-such-kit')).Count -eq 0) 'legacy (h): the kit''s bundled mods listed (none without)'
+    Set-P1Profile ''
+    $pjBefore = Read-Text (Join-Path $p4 'profile.json')
+    $lgP = Join-Path $p4 'mods\legacy-glitches'
+    Remove-Item -LiteralPath $lgP -Recurse -Force -ErrorAction SilentlyContinue
+    $said = @(Install-SquadalaBundledMods $hKit $p4 6>&1)
+    $saidT = ($said | ForEach-Object { "$_" }) -join "`n"
+    Check ("$($said[-1])" -eq 'legacy-glitches' -and (Test-Path -LiteralPath (Join-Path $lgP 'exefs\legacy_native_hss.pchtxt')) -and (Read-KitFirstLine (Join-Path $lgP 'coop-bundled.txt')) -eq (Get-SquadalaBundledStamp (Join-Path $hKit 'hookshot\mods\legacy-glitches')) -and $saidT -match 'Legacy Glitches: added in the Mods tab \(off until you switch it on there\)') "legacy (h): put into the profile, stamped, said [$saidT]"
+    Check ((Read-Text (Join-Path $p4 'profile.json')) -ceq $pjBefore -and (Get-KitModTomlId (Join-Path $p4 'mods') 'legacy-glitches') -eq 'layz/legacy-glitches' -and $null -eq (Get-SquadalaModEntry $p4 'legacy-glitches') -and -not (Test-Path -LiteralPath (Join-Path $p4 'mods\_legacy-glitches.new'))) 'legacy (h): left OFF: profile.json untouched, a manifest row (Longshot enters it off), no work folder left'
+    $liText = Read-Text (Join-Path $scripts 'longshot-install.ps1')
+    Check (-not ($liText -match '(?m)^\s*\[void\]\(Enable-SquadalaMods [^\r\n]*bundled') -and @([regex]::Matches($liText, 'Approve-SquadalaKitModCode \$exe \$profileDir \$cache \(@\(\$kitMods\) \+ \$bundledMods\)')).Count -eq 2) 'legacy (h): the start never switches a bundled mod on, and accepts its code at both builds'
+    $stampT = (Get-Item -LiteralPath (Join-Path $lgP 'coop-bundled.txt')).LastWriteTimeUtc
+    $said = @(Install-SquadalaBundledMods $hKit $p4 6>&1)
+    Check ($said.Count -eq 1 -and "$($said[0])" -eq 'legacy-glitches' -and (Get-Item -LiteralPath (Join-Path $lgP 'coop-bundled.txt')).LastWriteTimeUtc -eq $stampT) 'legacy (h): the same kit again: nothing written, nothing said'
+    $kh = @(Get-SquadalaKitCodeHashes $hKit 'legacy-glitches')
+    Check ($kh.Count -eq 1 -and $kh[0] -eq '33fded835f4ff0f442dfa2005914950abab65ae95bd0614a1154c07b72973a06' -and @(Get-SquadalaForeignCode $lgP $kh).Count -eq 0 -and $null -eq (Get-SquadalaBundledCodeHashes $hKit 'coop-puppet')) 'legacy (h): the installed copy''s code is the kit''s own'
+    $lgRows = '[{"id": "layz/legacy-glitches", "kind": "manifest", "enabled": false, "trust": {"accepted": false, "asks": true}, "sha256": "ef56"}]'
+    $env:FAKE_INSTALLED = $lgRows
+    Remove-Item -LiteralPath $calls -Force -ErrorAction SilentlyContinue
+    $said = @(Approve-SquadalaKitModCode $exeP $p4 'c' @('legacy-glitches') $hKit 6>&1)
+    $cl = @((Read-Text $calls) -split "`n" | Where-Object { $_ })
+    Check ("$($said[-1])" -eq '1' -and $cl.Count -eq 2 -and $cl[1] -eq "10:mod|--profile|$p4|--output|json|allow|layz/legacy-glitches|--yes|--sha256|ef56" -and $null -eq (Get-SquadalaModEntry $p4 'legacy-glitches')) "legacy (h): its code accepted while it stays off (built in behind its switch) [$($cl -join ' / ')]"
+    # (the player changes the installed patch: kept, and the kit no longer accepts that code)
+    Add-Content -LiteralPath (Join-Path $lgP 'exefs\legacy_native_hss.pchtxt') -Value '// mine'
+    $said = @(Install-SquadalaBundledMods $hKit $p4 6>&1)
+    Remove-Item -LiteralPath $calls -Force -ErrorAction SilentlyContinue
+    $saidA = @(Approve-SquadalaKitModCode $exeP $p4 'c' @('legacy-glitches') $hKit 6>&1)
+    Check ($said.Count -eq 1 -and (Read-Text (Join-Path $lgP 'exefs\legacy_native_hss.pchtxt')) -match '// mine' -and "$($saidA[-1])" -eq '0' -and -not ((Read-Text $calls) -match '\|allow\|') -and ((($saidA | ForEach-Object { "$_" }) -join "`n") -match 'did not put there \(legacy_native_hss\.pchtxt\)')) 'legacy (h): a patch the player changed: kept, not accepted by the kit, said'
+    # (a newer kit's copy: put in again over the old stamped one)
+    Add-Content -LiteralPath (Join-Path $hKit 'hookshot\mods\legacy-glitches\README.txt') -Value 'v2'
+    $said = @(Install-SquadalaBundledMods $hKit $p4 6>&1)
+    Check ("$($said[-1])" -eq 'legacy-glitches' -and ((($said | ForEach-Object { "$_" }) -join "`n") -match 'Legacy Glitches: updated') -and @(Get-SquadalaForeignCode $lgP $kh).Count -eq 0 -and (Read-Text (Join-Path $lgP 'README.txt')) -match 'v2') 'legacy (h): a newer kit''s copy replaces the old one'
+    # (a copy put in by hand, no stamp: the player's own, left alone and not accepted by the kit)
+    Remove-Item -LiteralPath $lgP -Recurse -Force
+    Write-File (Join-Path $lgP 'mod.toml') 'id = "me/mine"'
+    $said = @(Install-SquadalaBundledMods $hKit $p4 6>&1)
+    Check ($said.Count -eq 0 -and (Read-Text (Join-Path $lgP 'mod.toml')) -eq 'id = "me/mine"') 'legacy (h): a copy of the player''s own (no stamp): left alone'
+    $env:FAKE_INSTALLED = ''
+    Remove-Item -LiteralPath $lgP -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $calls -Force -ErrorAction SilentlyContinue
     # --- 17. design-v4-kit-mods P3: the randomizer on Longshot 4 (OOTRR into <home>\tools\ootrr, seeds in profile\mods) ---
     # (a stand-in ootrr.exe, compiled here: 'shuffle 1 1' ends with 0 as OOTRR's does; zipped as a release with its SHA-256)
     $oSrc = Join-Path $root 'fake-ootrr'
@@ -885,10 +996,12 @@ public static class FakeLongshot {
 {"v": 1, "version": "0.14.0-test", "url": "https://example.invalid/release/", "longshot": {"tag": "v4.0.0", "commit": "b518d140c"},
  "decode": ["-d", "--long=31"], "platforms": {"windows-x64": {"program": "Longshot.exe",
  "full": {"name": "squadala-builder-windows-x64.exe", "size": $fullSize, "sha256": "$fullSha"},
- "deltas": {"$baseSha": {"base": "v4.0.0", "name": "squadala-builder-from-v4.0.0.zst", "size": 10, "sha256": "$('e' * 64)"}}}}}
+ "deltas": {"$baseSha": {"base": "v4.0.0", "name": "squadala-builder-from-v4.0.0.zst", "size": 10, "sha256": "$('e' * 64)"},
+   "$('f' * 64)": {"base": "squadala-0.13.9", "name": "squadala-builder-from-squadala-0.13.9.zst", "size": 10, "sha256": "$('e' * 64)"}}}}}
 "@)
     $bsrc = Get-SquadalaProgramSource $bkit
     Check ($bsrc -and $bsrc.Manifest -and -not $bsrc.Exe -and $bsrc.MadeFor -eq 'v4.0.0' -and $bsrc.Bases -contains $baseSha) 'list only: a Longshot 4 kit (made_for = the list''s tag, bases = its deltas''), not the 0.13 start'
+    Check (-not ($bsrc.Bases -contains ('f' * 64))) 'bs-14: a delta from an earlier Squadala program names no Longshot release (not a base)'
     # (the downloader: the served folder, or offline; Install-SquadalaBuilder wrapped to see what it is given, then run
     # without the base: the delta itself is longshot_delta_test.ps1's, with a real zstd)
     $realDownload = ${function:Get-KitDownload}
@@ -1000,12 +1113,20 @@ try {
         Check ($env:SQUADALA_PACK_WHY -match 'none made this start') "pack why: no pack and nothing said -> the plain why [$env:SQUADALA_PACK_WHY]"
         Write-File (Join-Path $prof 'mods\coop-puppet\coop_puppet.json') '{}'
         Set-SquadalaPackWhyEnv $prof
-        Check ($null -eq $env:SQUADALA_PACK_WHY) 'pack why: a pack in place -> none'
+        Check ($null -eq $env:SQUADALA_PACK_WHY -and $null -eq $env:SQUADALA_PACK_KEPT_WHY) 'pack why: a pack in place, nothing said -> none'
+        # fix-pack-stale-why-0144: a pack kept in place by a failed make (row 1586/1591) -> the kept why, said by the old-pack lines
+        $script:SquadalaPackWhy = 'the make failed: it crashed (an access violation, 0xC0000005)'
+        Set-SquadalaPackWhyEnv $prof
+        Check ($null -eq $env:SQUADALA_PACK_WHY -and $env:SQUADALA_PACK_KEPT_WHY -match '0xC0000005') "pack why: a failed make over a pack in place -> kept why [$env:SQUADALA_PACK_KEPT_WHY]"
+        Remove-Item -LiteralPath (Join-Path $prof 'mods\coop-puppet\coop_puppet.json') -Force
+        Set-SquadalaPackWhyEnv $prof
+        Check ($null -eq $env:SQUADALA_PACK_KEPT_WHY -and $env:SQUADALA_PACK_WHY -match '0xC0000005') 'pack why: the same with no pack -> the no-pack why, no kept why'
+        Write-File (Join-Path $prof 'mods\coop-puppet\coop_puppet.json') '{}'
         Remove-Item -LiteralPath (Join-Path $prof 'mods\coop-puppet') -Recurse -Force
         Write-File (Join-Path $packRoot 'make.err') ("Traceback (most recent call last):{0}FileNotFoundError: no romfs{0}{0}" -f [char]10)
         Check ((Get-SquadalaPackLastError (Join-Path $packRoot 'make.err')) -eq '; it said: FileNotFoundError: no romfs') 'pack why: a failed make names the tool''s last line'
         Check ((Get-SquadalaPackLastError (Join-Path $packRoot 'none.err')) -eq '') 'pack why: no make.err -> nothing added'
-    } finally { if ($null -eq $wasWhy) { Remove-Item -LiteralPath 'Env:SQUADALA_PACK_WHY' -ErrorAction SilentlyContinue } else { $env:SQUADALA_PACK_WHY = $wasWhy }; $script:SquadalaPackWhy = '' }
+    } finally { if ($null -eq $wasWhy) { Remove-Item -LiteralPath 'Env:SQUADALA_PACK_WHY' -ErrorAction SilentlyContinue } else { $env:SQUADALA_PACK_WHY = $wasWhy }; Remove-Item -LiteralPath 'Env:SQUADALA_PACK_KEPT_WHY' -ErrorAction SilentlyContinue; $script:SquadalaPackWhy = '' }
 
     # A make with a fake pack tool (needs a Python on this PC; the kit's own is Longshot's, puppet-pack.ps1 Get-SquadalaPackPython).
     $py = Get-Command python.exe -ErrorAction SilentlyContinue
@@ -1019,7 +1140,22 @@ try {
         Write-File (Join-Path $pkit 'tools\puppet_pack\build.py') @'
 import json, os, sys, time
 a = sys.argv
-mod = a[a.index("--mod-dir") + 1]; vc = a[a.index("--voice-cache") + 1]
+mod = a[a.index("--mod-dir") + 1]
+if "--plan" in a:   # (design-pack-parts-0144 phase 4: the tool's plan for the pack in place)
+    print(os.environ.get("FAKE_PACK_PLAN", '{"answer": "wait", "why": "none"}'))
+    sys.exit(0)
+for flag, fd in (("--out", 1), ("--err", 2)):
+    if flag in a:
+        f = os.open(a[a.index(flag) + 1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        os.dup2(f, fd)
+        sys.stdout = open(1, "w", buffering=1, closefd=False); sys.stderr = open(2, "w", buffering=1, closefd=False)
+lock = None
+if "--lock" in a:   # (as parts.MakeLock: a byte at 1 MiB held while it runs, then ready / failed)
+    import msvcrt
+    lock = os.fdopen(os.open(a[a.index("--lock") + 1], os.O_RDWR | os.O_CREAT | os.O_BINARY), "r+b", buffering=0)
+    lock.seek(1 << 20); msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    lock.seek(0); lock.truncate(0); lock.write(f"{os.getpid()}\n{mod}\n".encode())
+vc = a[a.index("--voice-cache") + 1]
 part = os.path.join(vc, ".partial-test", "done.txt")
 os.makedirs(os.path.dirname(part), exist_ok=True)
 done = int(open(part).read()) if os.path.isfile(part) else 0
@@ -1027,10 +1163,17 @@ if done:
     print(f"voices: {done} of 3 kept from the start that was stopped")
 print(f"voices: {done} of 3 done (0 min, about 9 min left)")
 open(part, "w").write(str(done + 1))
+if os.environ.get("FAKE_PACK_FATAL"):
+    sys.stderr.write('Fatal Python error: Aborted\n\nCurrent thread 0x00001234 (most recent call first):\n  File "C:\\k\\tools\\puppet_pack\\bfres.py", line 120 in read\n  File "C:\\k\\build.py", line 9 in <module>\n')
+    sys.stderr.flush()
 time.sleep(int(os.environ.get("FAKE_PACK_SLEEP", "0")))
 os.makedirs(mod, exist_ok=True)
-json.dump({"made": done + 1}, open(os.path.join(mod, "coop_puppet.json"), "w"))
-sys.exit(int(os.environ.get("FAKE_PACK_EXIT", "0")))
+code = int(os.environ.get("FAKE_PACK_EXIT", "0"))
+if code == 0:
+    json.dump({"made": done + 1}, open(os.path.join(mod, "coop_puppet.json"), "w"))
+if lock:
+    lock.seek(0); lock.truncate(0); lock.write(f"{'ready' if code == 0 else 'failed'}\n{mod}\n".encode())
+sys.exit(code)
 '@
         $game = Join-Path $packRoot 'game.nup'
         Write-File $game $fakeNup
@@ -1069,6 +1212,21 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
         $env:FAKE_PACK_SLEEP = '0'; $env:FAKE_PACK_EXIT = '3'
         $out = @(& { $mm = Start-SquadalaPackMake $pkit $sqh $prof $game -Force; $script:i6ok = Wait-SquadalaPackMake $mm } 6>&1 | ForEach-Object { "$_" })
         Check (-not $script:i6ok -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"made": 2}' -and -not (Test-Path -LiteralPath $pp.New) -and ($out -match 'could not be made \(code 3')) "i6 failed make: the pack before stays, the half one gone [$($out -join ' / ')]"
+        # 2b. fix-pack-make-crash-0144: a make that crashed (0xC0000409, row 1289): named as a crash in the window and the why
+        # line, with the Python's fatal line and newest frame (-X faulthandler); its own last lines kept for the problem
+        # report. (the fake's voice count put back: the cases below count its runs)
+        $partFile = Join-Path $pp.VoiceCache '.partial-test\done.txt'
+        $partWas = Read-Text $partFile
+        $env:FAKE_PACK_EXIT = '-1073740791'; $env:FAKE_PACK_FATAL = '1'
+        $failFile = Get-SquadalaPackFailFile $pkit
+        Remove-Item -LiteralPath $failFile -Force -ErrorAction SilentlyContinue
+        $out = @(& { $mm = Start-SquadalaPackMake $pkit $sqh $prof $game -Force; $script:i6ok = Wait-SquadalaPackMake $mm } 6>&1 | ForEach-Object { "$_" })
+        $why = $script:SquadalaPackWhy
+        Remove-Item -LiteralPath 'Env:FAKE_PACK_FATAL' -ErrorAction SilentlyContinue
+        [System.IO.File]::WriteAllText($partFile, $partWas)
+        Check (-not $script:i6ok -and ($out -match 'could not be made \(it crashed: 0xC0000409, fail-fast') -and $why -like 'the make failed: it crashed (0xC0000409, fail-fast*; it said: Fatal Python error: Aborted @ bfres.py:120 in read') "i6 crashed make: named a crash, with the fatal line and its newest frame [$why]"
+        Check ((Read-Text $failFile) -match '(?s)^why: the make failed: it crashed \(0xC0000409.*make\.err \(last \d+ lines\):.*Fatal Python error: Aborted.*bfres\.py", line 120.*make\.out \(last \d+ lines\):.*voices:') 'i6 crashed make: its own last lines kept in logs\pack-make-failed.txt (why, make.err, make.out)'
+        Check ((Get-SquadalaPackCrashWords 3) -eq '' -and (Get-SquadalaPackCrashWords 1) -eq '' -and (Get-SquadalaPackCrashWords -1073741819) -like '0xC0000005, access violation*' -and (Get-SquadalaPackCrashWords 3221225725) -like '0xC00000FD, stack overflow*') 'crash words: a tool''s own exit is no crash; NTSTATUS codes named (Int32 or UInt32)'
         # 3. Made while a game runs (another window's, it holds the pack's files): the new pack waits whole, the next start
         # puts it in.
         $env:FAKE_PACK_EXIT = '0'
@@ -1090,22 +1248,49 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
         Check ($line -match 'could not be put in place yet' -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"made": 2}' -and (Read-Text (Join-Path $pp.New 'coop_puppet.json')) -eq '{"made": 4}' -and (Read-Text $pp.Note) -match '^ready' -and -not (Test-Path -LiteralPath (Join-Path $prof 'mods\_coop-puppet.old'))) "i6 round 2: a held file -> the pack in place whole, the ready one kept [$line]"
         $line = Stop-SquadalaPackLeftover $pp $pkit
         Check ($line -match 'in place now' -and -not (Test-Path -LiteralPath (Join-Path $prof 'mods\_coop-puppet.old')) -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"made": 4}' -and -not (Test-Path -LiteralPath $pp.New) -and -not (Test-Path -LiteralPath $pp.Note)) "i6 game running: the next start puts the waiting pack in [$line]"
-        # (c) A game running and a pack kept for these characters: no restore (it moves the pack in place), no make for it.
-        $realKept = ${function:Get-KitPuppetPackKept}; $realRestore = ${function:Restore-KitPuppetPack}
-        $script:i6restored = $false
-        function Get-KitPuppetPackKept { return 'kept-for-these' }
-        function Restore-KitPuppetPack { $script:i6restored = $true; return 'x' }
-        function Test-SquadalaGameRunning { return $true }
+        # (c) design-pack-parts-0144 phase 5: no whole pack is kept or put back any more (pack-variants removed); the old
+        # kept packs are removed at the next start, and a pack switched in leaves nothing in variants.
+        New-Item -ItemType Directory -Force -Path (Join-Path $pp.Variants 'abc\coop-puppet') | Out-Null
+        Write-File (Join-Path $pp.Variants 'abc\key.txt') 'tool=x'
         Write-File (Join-Path $pp.Mod 'coop_puppet.json') '{"old": 2}'   # (stale: Test-KitPuppetPackStale)
-        try { $out = @(& { $script:i6m4 = Start-SquadalaPackMake $pkit $sqh $prof $game } 6>&1 | ForEach-Object { "$_" }) }
-        finally { ${function:Test-SquadalaGameRunning} = $realGame; ${function:Get-KitPuppetPackKept} = $realKept; ${function:Restore-KitPuppetPack} = $realRestore }
-        Check ($null -eq $script:i6m4 -and -not $script:i6restored -and ($out -match 'goes back in at the next start') -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"old": 2}' -and -not (Test-Path -LiteralPath $pp.New) -and -not (Test-Path -LiteralPath $pp.Note)) "i6 round 2: a game running -> no restore of the kept pack, no make [$($out -join ' / ')]"
+        $realGame = ${function:Test-SquadalaGameRunning}
+        function Test-SquadalaGameRunning { return $true }
+        try { $out = @(& { $script:i6m4 = Start-SquadalaPackMake $pkit $sqh $prof '' } 6>&1 | ForEach-Object { "$_" }) }
+        finally { ${function:Test-SquadalaGameRunning} = $realGame }
+        Check (-not (Test-Path -LiteralPath $pp.Variants) -and ($out -match 'kept from before \(pack\\variants\) are removed') -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"old": 2}') "p5 variants: the kept whole packs removed, the pack in place untouched [$($out -join ' / ')]"
         # (d) A make that ends with no game but a held file in the pack in place: the new pack is kept "ready", not lost.
         $hold = [System.IO.File]::Open((Join-Path $pp.Mod 'coop_puppet.json'), 'Open', 'Read', 'Read')
         try { $out = @(& { $mm = Start-SquadalaPackMake $pkit $sqh $prof $game -Force; $script:i6ok = Wait-SquadalaPackMake $mm } 6>&1 | ForEach-Object { "$_" }) } finally { $hold.Dispose() }
         Check (-not $script:i6ok -and ($out -match 'could not be put in place yet.*pack from before') -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"old": 2}' -and (Test-Path -LiteralPath (Join-Path $pp.New 'coop_puppet.json')) -and (Read-Text $pp.Note) -match '^ready') "i6 round 2: made, held file -> kept ready for the next start [$($out -join ' / ')]"
         $line = Stop-SquadalaPackLeftover $pp $pkit
         Check ($line -match 'in place now' -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -match '^\{"made"' -and -not (Test-Path -LiteralPath $pp.New)) "i6 round 2: the next start puts it in [$line]"
+        Check (-not (Test-Path -LiteralPath $pp.Variants)) 'p5 variants: a pack switched in keeps no whole pack aside'
+        # design-pack-parts-0144 phase 4: REFRESH. The tool's plan says the pack in place can be played: the make runs in a
+        # process of its own (it holds make.txt), the start goes on with the pack in place, a start while it runs makes none
+        # over it, and the next start after it puts the new one in. WAIT (another format): made beside the build as before.
+        $pFor = { param($s) $u = [DateTime]::UtcNow.AddSeconds(40); while (-not (& $s) -and [DateTime]::UtcNow -lt $u) { Start-Sleep -Milliseconds 200 } }
+        Write-File (Join-Path $pp.Mod 'coop_puppet.json') '{"old": 3}'   # (stale: made without sounds)
+        $env:FAKE_PACK_PLAN = '{"answer": "refresh", "make": 2, "of": 9, "seconds": 150}'; $env:FAKE_PACK_SLEEP = '6'; $env:FAKE_PACK_EXIT = '0'
+        $out = @(& { $script:p4m = Start-SquadalaPackMake $pkit $sqh $prof $game } 6>&1 | ForEach-Object { "$_" })
+        Check ($null -eq $script:p4m -and ($out -match '2 of 9 parts are being made again beside the game \(about 3 min\)') -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"old": 3}') "p4 refresh: no wait, the pack in place untouched [$($out -join ' / ')]"
+        & $pFor { Test-SquadalaPackMakeHeld $pp }
+        Check (Test-SquadalaPackMakeHeld $pp) 'p4 refresh: the make holds make.txt while it runs'
+        $out = @(& { $script:p4m = Start-SquadalaPackMake $pkit $sqh $prof $game } 6>&1 | ForEach-Object { "$_" })
+        Check ($null -eq $script:p4m -and ($out -match 'still being made beside the game') -and (Test-SquadalaPackMakeHeld $pp)) "p4 refresh: a start while it runs makes none over it, never stops it [$($out -join ' / ')]"
+        & $pFor { (Test-SquadalaPackReady $pp) -and -not (Test-SquadalaPackMakeHeld $pp) }
+        Check ((Test-SquadalaPackReady $pp) -and -not (Test-SquadalaPackMakeHeld $pp) -and (Read-Text $pp.Out) -match 'voices:') 'p4 refresh: the make ends "ready", its lines in make.out'
+        $line = Stop-SquadalaPackLeftover $pp $pkit
+        Check ($line -match 'in place now' -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -match '^\{"made"' -and -not (Test-Path -LiteralPath $pp.New)) "p4 refresh: the next start puts it in before the build [$line]"
+        Write-File (Join-Path $pp.Mod 'coop_puppet.json') '{"old": 4}'
+        $env:FAKE_PACK_EXIT = '3'; $env:FAKE_PACK_SLEEP = '0'
+        [void](& { Start-SquadalaPackMake $pkit $sqh $prof $game } 6>&1)
+        & $pFor { "$(Get-Content -LiteralPath $pp.Note -TotalCount 1 -ErrorAction SilentlyContinue)".Trim() -eq 'failed' -and -not (Test-SquadalaPackMakeHeld $pp) }
+        $line = Stop-SquadalaPackLeftover $pp $pkit
+        Check ($line -match 'could not be made' -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"old": 4}' -and -not (Test-Path -LiteralPath $pp.Note)) "p4 refresh failed: the pack in place stays, the next start says so [$line]"
+        $env:FAKE_PACK_EXIT = '0'; $env:FAKE_PACK_PLAN = '{"answer": "wait", "why": "format"}'
+        $out = @(& { $mm = Start-SquadalaPackMake $pkit $sqh $prof $game; $script:i6ok = Wait-SquadalaPackMake $mm } 6>&1 | ForEach-Object { "$_" })
+        Check ($script:i6ok -and ($out -match 'Making the puppet pack beside the game build') -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -match '^\{"made"') "p4 wait (another format): made beside the build and waited for [$($out -join ' / ')]"
+        Remove-Item -LiteralPath 'Env:FAKE_PACK_PLAN' -ErrorAction SilentlyContinue
         # fix-merge-pack-gone-0143 (row 1098): a game's start merge holds merge_tables.py merge_lock from its first read of
         # the pack to its last; the kit's swaps take the same lock. (a) The same lock file as the Python's (FNV-1a 64 of the
         # lower-case path; merge_tables.fnv64_bytes(os.path.normcase(r'C:\X\Mods')) = 1279afeda87c5535).
@@ -1166,10 +1351,18 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
 
     # CHANGES 2: the pack's Python downloaded into a python\ that is there without python.exe (a half delete, an
     # antivirus quarantine) replaces that folder, not lands inside it; a failed unpack leaves no python.new.
+    # The kit's hookshot\ text files as make_kit_hookshot.ps1 stages them (its own Copy-Text lines, from the repo's
+    # kit\hookshot): no stand-in PIN (fix-kit-pin-missing-no-pack-0144: the 0.15.0 kit has none, and the Python's download
+    # took Longshot's repo from PIN alone, so every player without a Python got no pack).
     $dkit = Join-Path $packRoot 'dkit'
     $dsq = Join-Path $packRoot 'dhome'
-    Write-File (Join-Path $dkit 'hookshot\TOOLS.txt') "release=tools-test`nlock_sha256=$('a' * 64)`n"
-    Write-File (Join-Path $dkit 'hookshot\PIN') "repo=https://example.invalid/longshot`n"
+    $mkHs = @([regex]::Matches((Read-Text (Join-Path $PSScriptRoot '..\make_kit_hookshot.ps1')), 'Copy-Text \(Join-Path \$src ''hookshot\\([^'']+)''\) \(Join-Path \$hsKit ''([^'']+)''\)'))
+    foreach ($m in $mkHs) { Write-File (Join-Path $dkit "hookshot\$($m.Groups[2].Value)") (Read-Text (Join-Path $release "kit\hookshot\$($m.Groups[1].Value)")) }
+    $kitHs = @(Get-ChildItem -LiteralPath (Join-Path $dkit 'hookshot') -File | ForEach-Object Name)
+    Check (($kitHs -contains 'TOOLS.txt') -and ($kitHs -notcontains 'PIN')) "pin-missing: the made kit's hookshot\ has TOOLS.txt and no PIN [$($kitHs -join ', ')]"
+    $lsRepo = (Read-SquadalaPackKeys (Join-Path $release '..\..\hookshot\PIN')).repo
+    $lsRel = (Read-SquadalaPackKeys (Join-Path $dkit 'hookshot\TOOLS.txt')).release
+    $script:i6urls = @()
     $zsrc = Join-Path $packRoot 'zsrc'
     Write-File (Join-Path $zsrc 'python.exe') 'fake python'
     $goodZip = Join-Path $packRoot 'good.zip'
@@ -1179,6 +1372,7 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
     $script:i6zip = $goodZip
     $realDl = ${function:Get-KitDownload}
     function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) {
+        $script:i6urls += @($Urls)
         if ($Out -like '*.lock') { Write-File $Out "tool python 3.12 windows-x64 $('b' * 64) x x - https://example.invalid/python.zip`n" }
         else { Copy-Item -LiteralPath $script:i6zip -Destination $Out -Force }
         return ''
@@ -1188,12 +1382,25 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
         Write-File (Join-Path $dsq 'python\Lib\left.txt') 'left from a half delete'
         $got = Get-SquadalaPackPython $dkit $dsq 6>$null
         Check ($got -eq (Join-Path $dsq 'python\python.exe') -and (Test-Path -LiteralPath $got) -and -not (Test-Path -LiteralPath (Join-Path $dsq 'python\python.new')) -and -not (Test-Path -LiteralPath (Join-Path $dsq 'python.new')) -and -not (Test-Path -LiteralPath (Join-Path $dsq 'python.old')) -and -not (Test-Path -LiteralPath (Join-Path $dsq 'python\Lib\left.txt'))) "i6 python: a python\ without python.exe is replaced, not entered [$got]"
+        Check ($lsRepo -match '^https://' -and @($script:i6urls)[0] -eq "$lsRepo/releases/download/$lsRel/tools.lock") "pin-missing: the made kit (no PIN) downloads tools.lock from hookshot/PIN's repo [$(@($script:i6urls)[0])]"
         Remove-Item -LiteralPath (Join-Path $dsq 'python\python.exe') -Force
         $script:i6zip = $badZip
         $ErrorActionPreference = 'Continue'
         $got = Get-SquadalaPackPython $dkit $dsq 6>$null 2>$null
         $ErrorActionPreference = 'Stop'
         Check ($got -eq '' -and -not (Test-Path -LiteralPath (Join-Path $dsq 'python.new')) -and (Test-Path -LiteralPath (Join-Path $dsq 'python'))) "i6 python: a failed unpack leaves no python.new and the folder there as it was [$got]"
+        # A kit updated in place from before TOOLS.txt had repo= (its PIN still there): PIN's repo. Neither: '' and SAID.
+        $script:i6zip = $goodZip
+        $okit = Join-Path $packRoot 'okit'
+        Write-File (Join-Path $okit 'hookshot\TOOLS.txt') "release=tools-test`nlock_sha256=$('a' * 64)`n"
+        Write-File (Join-Path $okit 'hookshot\PIN') "repo=https://example.invalid/longshot`n"
+        $script:i6urls = @()
+        $got = Get-SquadalaPackPython $okit (Join-Path $packRoot 'ohome') 6>$null
+        Check ($got -and @($script:i6urls)[0] -eq 'https://example.invalid/longshot/releases/download/tools-test/tools.lock') "pin-missing: TOOLS.txt without repo= falls back on the kit's PIN [$(@($script:i6urls)[0])]"
+        Remove-Item -LiteralPath (Join-Path $okit 'hookshot\PIN') -Force
+        $script:i6urls = @()
+        $said = @(& { Get-SquadalaPackPython $okit (Join-Path $packRoot 'nhome') } 6>&1 | ForEach-Object { "$_" })
+        Check (@($script:i6urls).Count -eq 0 -and $said[-1] -eq '' -and ($said -join '|') -match 'TOOLS\.txt has no repo=') "pin-missing: no repo= and no PIN -> '' and the line says why [$($said -join '|')]"
     } finally { ${function:Get-KitDownload} = $realDl }
 
     # Move-KitFolder never moves into a folder that is there (Move-Item would nest it; the copy fallback's clean-up
@@ -1823,6 +2030,44 @@ try {
     if ($hadSqLad) { $env:SQUADALA_LOCALAPPDATA = $hadSqLad } else { Remove-Item Env:\SQUADALA_LOCALAPPDATA -ErrorAction SilentlyContinue }
     $script:SquadalaTestFree = $null
     Remove-Item -LiteralPath $hp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# build-devlost-fault-map-0144 (patches-v4 0086): a v4 start sets RX_VK_FAULT_MAP=1 only when one of the newest 5 crash records of
+# the game folder (pending or sent) says the GPU device was lost; a value of the player's own is kept; nothing set otherwise
+$fm = Join-Path ([System.IO.Path]::GetTempPath()) ("sq-faultmap-" + [guid]::NewGuid().ToString('N'))
+$hadFm = [Environment]::GetEnvironmentVariable('RX_VK_FAULT_MAP')
+try {
+    $fmGame = Join-Path $fm 'game'
+    $fmPend = Join-Path $fmGame 'diagnostics\bug-reports\pending'
+    New-Item -ItemType Directory -Force -Path $fmPend | Out-Null
+    function New-FmRecord([string]$Name, [string]$Reason, [string]$Extra = '', [string]$Dir = $fmPend) {
+        Write-File (Join-Path $Dir $Name) "when: 2026-12-18T10:00:00Z`r`nreason: $Reason`r`nrun_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`r`n$Extra"
+    }
+    Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue
+    Check (-not (Set-SquadalaFaultMap @($fmGame)) -and $null -eq $env:RX_VK_FAULT_MAP) 'fault map: no record: nothing set'
+    New-FmRecord 'crash-20261218T100000Z.txt' 'exception'
+    New-FmRecord 'unclean-20261218T110000Z.txt' 'ended without a clean exit' "log_tail_device_lost: no`r`n"
+    New-FmRecord 'crash-20261218T120000Z.txt' 'exception' "note: device lost`r`n"
+    Check (-not (Set-SquadalaFaultMap @($fmGame)) -and $null -eq $env:RX_VK_FAULT_MAP) 'fault map: other reasons: nothing set'
+    New-FmRecord 'crash-20261218T130000Z.txt' 'device lost'
+    Check ((Set-SquadalaFaultMap @($fmGame)) -and $env:RX_VK_FAULT_MAP -eq '1') 'fault map: a device-lost record: RX_VK_FAULT_MAP=1'
+    $env:RX_VK_FAULT_MAP = '0'
+    Check (-not (Set-SquadalaFaultMap @($fmGame)) -and $env:RX_VK_FAULT_MAP -eq '0') 'fault map: the player''s own value is kept'
+    Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue
+    foreach ($h in 14..18) { New-FmRecord "crash-20261218T$($h)0000Z.txt" 'exception' }
+    Check (-not (Set-SquadalaFaultMap @($fmGame)) -and $null -eq $env:RX_VK_FAULT_MAP) 'fault map: only the newest 5 records count'
+    New-FmRecord 'unclean-20261218T190000Z.txt' 'ended without a clean exit' "log_tail_device_lost: yes`r`n"
+    Check ((Test-SquadalaDevLostRecent @($fmGame)) -eq $true) 'fault map: an unclean record whose log ended in a lost device counts'
+    Remove-Item -LiteralPath (Join-Path $fmPend 'unclean-20261218T190000Z.txt') -Force
+    New-FmRecord 'crash-20261218T200000Z.txt' 'device lost' '' (Join-Path $fmGame 'diagnostics\bug-reports\sent')
+    Check ((Test-SquadalaDevLostRecent @($fmGame)) -eq $true) 'fault map: a sent record counts too'
+    Check ((Test-SquadalaDevLostRecent @('', (Join-Path $fm 'none'))) -eq $false) 'fault map: no game folder: no'
+    $inst = Get-Content -LiteralPath (Join-Path $scripts 'longshot-install.ps1') -Raw
+    $at = $inst.IndexOf('Set-SquadalaFaultMap @(')
+    Check ($at -gt 0 -and $at -gt $inst.IndexOf('$env:OOT_COOP_KIT = $Kit') -and $at -lt $inst.IndexOf('Invoke-SquadalaCharacterSelect $Kit')) 'fault map: set in the v4 start, before the game is built and started'
+} finally {
+    if ($null -ne $hadFm) { $env:RX_VK_FAULT_MAP = $hadFm } else { Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $fm -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failed) { Write-Host "$failed failed"; exit 1 }

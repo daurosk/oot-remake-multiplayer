@@ -1,0 +1,1256 @@
+coop: v4 PR 8: named hooks for built-in Rust mods (game.frame, game.present, actor.*, world.time_set, event.*, save.*, sound.emit)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0069. Apply with: git apply hookshot/patches-v4/0070-coop-v4-hook-api-8.patch
+
+design-longshot-hook-api r15, section 8 row 8 (built by build-hook-api-prs-0144-2). The upstream PR 8 as one patch on our v4
+tree: stable names over the core's sites, so a built-in Rust mod hears and changes the game by a hook's name and its
+arguments' names, never a register, an address or a site of this build's.
+- game-sites src/named.rs: the table (18 hooks, each a form observe / filter / answer / wrap, a thread rule, named
+  arguments by kind and by source, and its sources: core sites, a wrap row's id, or the present), layout_hash() (FNV-1a 64
+  over every name, form, thread and argument: it changes when a signature does), listen / unlisten / listening, and the
+  dispatch: a site hook's listeners run as one engine handler around the site's core (observe after it, read-only; filter
+  before it, writable; answer before it, the first non-zero answer is the site's and the core does not run, a clash with
+  an engine owner reported once); a wrap's at its phase 0 (writable, non-zero skips the body) and 1 (read-only); the
+  present's every present. A hook with no listener costs nothing: the engine handler is put on with the first listener
+  and taken off with the last (chain::add_engine_handler, the engine's own, so outcome sites take it as they take
+  install_engine), and the wraps and the present test one byte (hos_named_wrap_on[64], hos_named_present_on).
+- host/coop_bridge.c: coop_wrapped tells the named hook phase 0 after the module's (only when the module did not take the
+  call) and phase 1 after the module's; hos_coop_present calls hos_named_present while its byte is set.
+- api services/native_hooks.rs: ModApi::hook(name, priority, listener) with the tier a handler on the game's own site
+  needs (hooks.observe for an observe hook, hooks.change for the others), hook_remove, hook_layout; the undo journal takes
+  a listener off when its mod stops.
+- Tests (cargo test -p game-sites --features fake named, -p api native_hooks): each hook fires once a source in a
+  scripted scene and costs nothing once its last listener is gone; a filter changes what the game reads and an observer
+  cannot; arguments by source and sign; the first answer wins; a wrap skips only at phase 0; unknown / full / not placed
+  refused; the layout hash changes with an argument's kind or a form, not with a doc; a built-in mod's tier and its stop.
+No co-op behaviour changes: the module's own sites and wraps run as before, and nothing listens until a built-in mod does.
+
+diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
+index 82db08c7a..0f5b1cc75 100644
+--- a/game/crates/api/src/services/mod.rs
++++ b/game/crates/api/src/services/mod.rs
+@@ -75,6 +75,7 @@ pub mod menu_input;
+ pub mod models;
+ pub mod mods_host;
+ pub mod native;
++pub mod native_hooks;
+ pub mod native_reads;
+ pub mod nav;
+ pub mod net;
+diff --git a/game/crates/api/src/services/native_hooks.rs b/game/crates/api/src/services/native_hooks.rs
+new file mode 100644
+index 000000000..67996a9d9
+--- /dev/null
++++ b/game/crates/api/src/services/native_hooks.rs
+@@ -0,0 +1,127 @@
++//! Named hooks for a built-in Rust mod (design-longshot-hook-api PR 8): [`ModApi::hook`] listens to one of
++//! game-sites' named hooks ([`game_sites::named::HOOKS`]: `game.frame`, `game.present`, `actor.*`, `world.time_set`,
++//! `event.*`, `save.*`, `sound.emit`) by its name, with the tier a mod's handler on the game's own site needs
++//! (docs/dev/reference/hooks.md#permissions): `hooks.observe` to hear an observe hook, `hooks.change` for a filter, an
++//! answer or a wrap (whose phase 0 may skip the function). The listener reads and sets the hook's arguments by their
++//! names, never a register or an address of this game build's; it runs on the thread that reached the hook, so it is
++//! reentrant and calls no script. Taken off by the undo journal when the mod stops.
++
++use game_sites::named::{self, Form, HookId, ListenError, ListenHandle};
++
++use crate::bindings::Permission;
++use crate::error::{ApiError, ApiResult, ErrorClass};
++
++use super::ModApi;
++
++pub use game_sites::named::{Hit, HitError, HitPhase, Listener};
++
++/// A listener a built-in mod put on a named hook ([`ModApi::hook`]).
++#[derive(Debug)]
++#[must_use = "dropping it leaves the listener on until the mod stops; keep it to take it off sooner"]
++pub struct NamedHandler {
++    handle: ListenHandle,
++    key: crate::journal::LiveKey,
++}
++
++impl ModApi<'_> {
++    /// `listener` on the named hook `name` at `priority` (lower runs first): `hooks.observe` for an
++    /// observe hook, `hooks.change` for the others. Not available: a name no hook has, or a hook this game build does
++    /// not place.
++    pub fn hook(&mut self, name: &str, priority: i32, listener: Listener) -> ApiResult<NamedHandler> {
++        let id = HookId::by_name(name).ok_or_else(|| ApiError::not_available(&format!("the named hook {name}")))?;
++        self.require(if id.hook().form == Form::Observe { Permission::HooksObserve } else { Permission::HooksChange })?;
++        let handle = named::listen(name, priority, self.id.as_str(), listener).map_err(|e| match e {
++            ListenError::Unknown(_) | ListenError::NotPlaced(_) => ApiError::not_available(&e.to_string()),
++            ListenError::Full(_) | ListenError::Site(..) => ApiError::new(ErrorClass::Host, e.to_string()),
++        })?;
++        let key = self.services.live_add(self.main, self.id, format!("listener on {name}"), move |_, _| {
++            named::unlisten(handle);
++        });
++        Ok(NamedHandler { handle, key })
++    }
++
++    /// A listener [`Self::hook`] put on, taken off before the mod stops (its journal entry ended).
++    pub fn hook_remove(&mut self, handler: NamedHandler) {
++        named::unlisten(handler.handle);
++        self.services.live_end(handler.key);
++    }
++
++    /// This Longshot's hook layout: one number over every named hook's name, form, thread and arguments. A mod built
++    /// against another refuses to run, or turns off what changed (design PR 3's `hook_layout`).
++    #[must_use]
++    pub fn hook_layout(&self) -> u64 {
++        named::layout_hash()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++
++    use game_sites::MainThread;
++
++    use crate::call::ModId;
++    use crate::manifest::{Reader, parse};
++    use crate::perms::Grants;
++    use crate::services::Services;
++    use crate::disk::MemDisk;
++
++    use super::*;
++
++    #[test]
++    fn a_built_in_mod_hears_a_named_hook_by_its_tier_and_loses_it_when_it_stops() {
++        host_sys::fake::reset();
++        host_sys::fake::set_build("1.0.0", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
++        let main = MainThread::for_tests();
++        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
++        let id = ModId::new("system/hooks-test");
++        let m = Arc::new(
++            parse(
++                b"{\"id\":\"system/hooks-test\",\"name\":\"H\",\"version\":\"1.0.0\",\"permissions\":[\"hooks.observe\"]}",
++                Reader::System,
++            )
++            .unwrap(),
++        );
++        let grants = Grants::from_names(["hooks.observe"]);
++        s.mod_starting(&main, &id, &m, &grants, true);
++        let told = Arc::new(AtomicUsize::new(0));
++        {
++            let mut cx = s.cx(&main, &id, grants.clone());
++            let t = Arc::clone(&told);
++            let l: Listener = Arc::new(move |hit: &mut Hit<'_, '_>| {
++                assert_eq!(hit.hook(), "world.time_set");
++                t.fetch_add(1, Ordering::Relaxed);
++                None
++            });
++            assert_eq!(
++                cx.api.hook("world.time_set", 0, Arc::clone(&l)).err().map(|e| e.class),
++                Some(ErrorClass::Permission),
++                "a wrap may skip the function: hooks.change"
++            );
++            let _kept = cx.api.hook("game.frame", 0, Arc::new(|_: &mut Hit<'_, '_>| None)).unwrap();
++            assert!(cx.api.hook("game.nothing", 0, Arc::clone(&l)).is_err());
++            assert_eq!(cx.api.hook_layout(), named::layout_hash());
++        }
++        assert_eq!(named::listening("game.frame"), 1);
++        let grants = Grants::from_names(["hooks.change"]);
++        {
++            let mut cx = s.cx(&main, &id, grants);
++            let t = Arc::clone(&told);
++            let h = cx
++                .api
++                .hook("world.time_set", 0, Arc::new(move |_: &mut Hit<'_, '_>| {
++                    t.fetch_add(1, Ordering::Relaxed);
++                    None
++                }))
++                .unwrap();
++            let mut c = host_sys::Ctx::zeroed();
++            assert_eq!(named::wrap_hit(2, 0, &mut c), 0);
++            assert_eq!(told.load(Ordering::Relaxed), 1);
++            cx.api.hook_remove(h);
++        }
++        assert_eq!(named::listening("world.time_set"), 0);
++        s.mod_stopped(&main, &id);
++        assert_eq!(named::listening("game.frame"), 0, "the journal took the kept one off");
++    }
++}
+diff --git a/game/crates/game-sites/src/chain.rs b/game/crates/game-sites/src/chain.rs
+index 8bd4d0d60..6a9044f5c 100644
+--- a/game/crates/game-sites/src/chain.rs
++++ b/game/crates/game-sites/src/chain.rs
+@@ -506,6 +506,17 @@ pub fn add(site: SiteId, priority: i32, handler: Handler) -> Result<HandlerHandl
+     if SITES[site.0].outcome {
+         return Err(SiteError::Outcome(site.name()));
+     }
++    add_inner(site, priority, handler)
++}
++
++/// Adds the engine's own handler around a site's core: the named hooks' ([`crate::named`]), which run the built-in
++/// mods' listeners at the engine's place, by the hook's form. The engine's, so an outcome site takes it too (as it
++/// takes [`install_engine`]); a mod's handler goes through [`add`]. Refused past [`HANDLERS`].
++pub(crate) fn add_engine_handler(site: SiteId, priority: i32, handler: Handler) -> Result<HandlerHandle, SiteError> {
++    add_inner(site, priority, handler)
++}
++
++fn add_inner(site: SiteId, priority: i32, handler: Handler) -> Result<HandlerHandle, SiteError> {
+     let mut g = registry();
+     let reg = g.as_mut().expect("made by registry()");
+     if reg.sites[site.0].handlers.len() >= HANDLERS {
+@@ -604,6 +615,12 @@ pub fn answerer(site: SiteId) -> Option<String> {
+     registry().as_ref().and_then(|r| r.sites[site.0].answerer.clone())
+ }
+ 
++/// Whether the site has any handler around its core now (the engine's named hooks' among them).
++#[must_use]
++pub fn has_handlers(site: SiteId) -> bool {
++    registry().as_ref().is_some_and(|r| !r.sites[site.0].handlers.is_empty())
++}
++
+ /// Whether the site's owner now is the engine's own.
+ #[must_use]
+ pub fn owner_is_engine(site: SiteId) -> bool {
+diff --git a/game/crates/game-sites/src/lib.rs b/game/crates/game-sites/src/lib.rs
+index d9bfd0fc0..25403fde0 100644
+--- a/game/crates/game-sites/src/lib.rs
++++ b/game/crates/game-sites/src/lib.rs
+@@ -37,6 +37,7 @@ pub mod cost;
+ mod ffi;
+ pub mod lane;
+ pub mod modsite;
++pub mod named;
+ pub mod phase;
+ pub mod program;
+ pub mod retire;
+diff --git a/game/crates/game-sites/src/named.rs b/game/crates/game-sites/src/named.rs
+new file mode 100644
+index 000000000..bef01ad7b
+--- /dev/null
++++ b/game/crates/game-sites/src/named.rs
+@@ -0,0 +1,993 @@
++//! Named hooks (design-longshot-hook-api PR 8): stable names over the game's own sites, for built-in Rust mods.
++//!
++//! A named hook is a public name (`game.frame`, `actor.life_step`, `sound.emit`) with one form, one thread rule and a list
++//! of named arguments, over one or more of the core's sites (or a `wrap` row's host wrapper, or the present). A mod
++//! listens by the name ([`listen`]) and reads (or, for a filter, an answer or a wrap's phase 0, writes) the arguments by
++//! their names ([`Hit::arg`], [`Hit::set`]): never a register, an address or a site of this build's. The table
++//! below is the only place that knows where each argument is (game build e0f3ccfa, the sites' rows' own docs), so a new
++//! build brings its own table and every listener keeps working.
++//!
++//! Forms (docs/dev/reference/hooks.md "Forms"):
++//!
++//! - **observe**: the listeners run after the site's core (the engine's own callback), and read only;
++//! - **filter**: the listeners run before the core, in priority order, each seeing the arguments as the one before left
++//!   them; what they set is what the core and the game read;
++//! - **answer**: as a filter, and the first listener that answers non-zero decides the site's answer: the core does not
++//!   run for that hit (a clash with an engine owner is reported once, as the chain's clashes are);
++//! - **wrap**: around the whole function (a `wrap` row): phase 0 before the body (writable; a non-zero answer skips the
++//!   body, the listener setting what the function would have returned), phase 1 after it (read-only, the result in x0).
++//!
++//! The listeners run on the thread that reached the site (`Thread::Any`: any of the game's threads, beside the game;
++//! not measured, design section 2), so a listener is reentrant and makes no call into a script. A hook with no
++//! listener costs nothing: its sites keep the plain owner they had (the engine's handler is put on with the first
++//! listener and taken off with the last), and its wraps and the present test one byte.
++//!
++//! [`layout_hash`] is one number over every hook's name, form, thread and arguments (names, kinds, which sources):
++//! a mod built against one layout can refuse another (PR 3's `hook_layout`); it changes when a signature does.
++
++use core::ffi::c_int;
++use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
++
++use guest::GuestCtx;
++use host_sys::Ctx;
++
++use crate::SiteId;
++use crate::chain::{self, Handler, HandlerHandle, SiteCx};
++
++/// How a named hook takes part in the game's code.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Form {
++    /// Heard after the site's core; read-only.
++    Observe,
++    /// Before the core; the arguments may be set.
++    Filter,
++    /// Before the core; the first non-zero answer is the site's, and the core does not run.
++    Answer,
++    /// Around a whole function: phase 0 before (writable; non-zero skips the body), phase 1 after (read-only).
++    Wrap,
++}
++
++/// Where a named hook's listeners run.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Thread {
++    /// The game's ordered flow (declared serial in the site table).
++    Serial,
++    /// Any of the game's threads (the table's "worker": not measured).
++    Any,
++    /// The present thread, every present (loads and the pause included).
++    Present,
++}
++
++/// What an argument is.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Kind {
++    /// A guest address (an x register).
++    Ptr,
++    /// An unsigned 32-bit value (a w register).
++    U32,
++    /// A signed 32-bit value (a w register), read sign-extended.
++    I32,
++    /// 0 or 1 (a w register).
++    Bool,
++    /// Which of the hook's sources fired (its index in [`NamedHook::sources`]); read-only.
++    Source,
++}
++
++/// Where a named hook is heard.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Source {
++    /// A site of the core's table, by its name.
++    Site(&'static str),
++    /// A `wrap` row's host wrapper, by its id (host/coop_bridge.c `coop_wrapped`).
++    Wrap(u32),
++    /// Every present (host/coop_bridge.c `hos_coop_present`).
++    Present,
++}
++
++/// One named argument: its name, kind and register, and which of the hook's sources carry it (a bit each).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Arg {
++    /// Its name.
++    pub name: &'static str,
++    /// What it is.
++    pub kind: Kind,
++    /// Its register number (x or w by the kind); unused for [`Kind::Source`].
++    pub reg: u8,
++    /// The sources that carry it, a bit each ([`ALL`]: every one).
++    pub from: u8,
++}
++
++/// Every source of a hook.
++pub const ALL: u8 = 0xff;
++
++const fn a(name: &'static str, kind: Kind, reg: u8) -> Arg {
++    Arg { name, kind, reg, from: ALL }
++}
++
++const fn at(name: &'static str, kind: Kind, reg: u8, from: u8) -> Arg {
++    Arg { name, kind, reg, from }
++}
++
++/// One named hook.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct NamedHook {
++    /// Its public name.
++    pub name: &'static str,
++    /// Its form.
++    pub form: Form,
++    /// Where its listeners run.
++    pub thread: Thread,
++    /// Its arguments.
++    pub args: &'static [Arg],
++    /// Where it is heard.
++    pub sources: &'static [Source],
++    /// What it is, and what an answer means.
++    pub doc: &'static str,
++}
++
++use Form::{Answer, Filter, Observe, Wrap};
++use Kind::{Bool, I32, Ptr, Source as Src, U32};
++use Source::{Present, Site, Wrap as W};
++use Thread::{Any, Present as PresentThread, Serial};
++
++/// The named hooks, PR 8's (design-longshot-hook-api section 3.2; the registers from each source row's doc in
++/// game/sites/sites.toml and hookshot's hos_coop_world.h, build e0f3ccfa).
++pub static HOOKS: &[NamedHook] = &[
++    NamedHook {
++        name: "game.frame",
++        form: Observe,
++        thread: Serial,
++        args: &[a("phase", Src, 0)],
++        sources: &[Site("coop.frameRare"), Site("coop.frame")],
++        doc: "moduleCalc_'s frame function is about to run, after the actors: phase 0 its rare call, 1 its every-frame call",
++    },
++    NamedHook {
++        name: "game.present",
++        form: Observe,
++        thread: PresentThread,
++        args: &[],
++        sources: &[Present],
++        doc: "every present (nvnQueuePresentTexture), loads and the pause included: keep a connection alive",
++    },
++    NamedHook {
++        name: "actor.ai_calc",
++        form: Filter,
++        thread: Any,
++        args: &[a("component", Ptr, 21), a("bits", U32, 0)],
++        sources: &[Site("coop.aiHold")],
++        doc: "a BSA component's calc bits were answered; a filter may change them (0: hold its AI this frame)",
++    },
++    NamedHook {
++        name: "actor.create_request",
++        form: Answer,
++        thread: Any,
++        args: &[a("request", Ptr, 1), a("caller", Ptr, 30)],
++        sources: &[Site("coop.actor.createRequest")],
++        doc: "requestCreateActorAsync after its prologue; answer 1: refused (the game's own 'no creates now' way out)",
++    },
++    NamedHook {
++        name: "actor.delete_request",
++        form: Observe,
++        thread: Any,
++        args: &[a("actor", Ptr, 19), a("asker", Ptr, 20)],
++        sources: &[Site("coop.actor.deleteRequest")],
++        doc: "an actor's delete request was accepted",
++    },
++    NamedHook {
++        name: "actor.life_step",
++        form: Filter,
++        thread: Any,
++        args: &[a("life", Ptr, 19), at("damage", I32, 9, 0b01), at("stops", U32, 10, 0b10)],
++        sources: &[Site("coop.actor.lifeStep"), Site("coop.actor.lifeStops")],
++        doc: "the Life component's step: source 0 this frame's damage (may be changed), source 1 how many life stops (0: none)",
++    },
++    NamedHook {
++        name: "actor.life_zero",
++        form: Answer,
++        thread: Any,
++        args: &[a("arg", Ptr, 0)],
++        sources: &[Site("coop.actor.lifeRevive")],
++        doc: "life at 0, before the revive check; answer 1 with arg set to 0: the death is final (no revive check)",
++    },
++    NamedHook {
++        name: "actor.shoot",
++        form: Observe,
++        thread: Any,
++        args: &[a("shot", Ptr, 0), a("shooter", Ptr, 1)],
++        sources: &[Site("coop.actor.shootFrom")],
++        doc: "the game's shoot code (the shot record and the shooter record)",
++    },
++    NamedHook {
++        name: "actor.anim_play",
++        form: Answer,
++        thread: Any,
++        args: &[a("target", Ptr, 0), a("source", Src, 0)],
++        sources: &[Site("coop.posePlay"), Site("coop.posePlay2"), Site("coop.poseSlot")],
++        doc: "an AS play (sources 0, 1: target the request {+0 actor, +8 name, +0x10 slot}; 2: target the controller); \
++              answer 1 with target set to 1: 'played', the game's play does not run",
++    },
++    NamedHook {
++        name: "actor.brain_verb",
++        form: Wrap,
++        thread: Any,
++        args: &[a("bsa", Ptr, 0), a("verb", U32, 1), a("force", U32, 2), a("node", Ptr, 3)],
++        sources: &[W(4)],
++        doc: "a BSA component's brain verb is set",
++    },
++    NamedHook {
++        name: "actor.action_verb",
++        form: Wrap,
++        thread: Any,
++        args: &[a("bsa", Ptr, 0), a("request", Ptr, 1), a("changed", Bool, 2)],
++        sources: &[W(5)],
++        doc: "a BSA component is asked for an action verb (phase 1: x0 0 when taken)",
++    },
++    NamedHook {
++        name: "world.time_set",
++        form: Wrap,
++        thread: Any,
++        args: &[a("time", Ptr, 0), a("seconds", U32, 1), a("mode", U32, 2), a("days", I32, 3)],
++        sources: &[W(2)],
++        doc: "the game sets its clock (seconds since midnight; days or -1): every time change goes through it",
++    },
++    NamedHook {
++        name: "event.request",
++        form: Wrap,
++        thread: Any,
++        args: &[a("manager", Ptr, 0), a("request", Ptr, 1)],
++        sources: &[W(3)],
++        doc: "the event manager is asked for an event (the name is the char* at request +0x1a90; phase 1: x0 not 0 when taken)",
++    },
++    NamedHook {
++        name: "event.pause_actor",
++        form: Wrap,
++        thread: Any,
++        args: &[a("actor", Ptr, 0), a("kind", U32, 1), a("quick", Src, 0)],
++        sources: &[W(43), W(44)],
++        doc: "an event pauses an actor (source 1: its quick form); answer 1 with actor set to 0 at phase 0: not paused",
++    },
++    NamedHook {
++        name: "save.load_start",
++        form: Wrap,
++        thread: Any,
++        args: &[a("node", Ptr, 0), a("temporary", Src, 0)],
++        sources: &[W(7), W(8)],
++        doc: "a sequence node starts a save load (source 1: the temporary save's)",
++    },
++    NamedHook {
++        name: "save.loaded",
++        form: Wrap,
++        thread: Any,
++        args: &[a("node", Ptr, 0)],
++        sources: &[W(6)],
++        doc: "a save was loaded (the title, the System menu's Load, Game Over's Try Again)",
++    },
++    NamedHook {
++        name: "save.game_over_save",
++        form: Wrap,
++        thread: Any,
++        args: &[a("node", Ptr, 0)],
++        sources: &[W(9)],
++        doc: "Game Over's last save (Try Again or Quit Game follows)",
++    },
++    NamedHook {
++        name: "sound.emit",
++        form: Wrap,
++        thread: Any,
++        args: &[a("user", Ptr, 0), a("asset", Ptr, 1)],
++        sources: &[W(24)],
++        doc: "xlink2's searchAndEmit: a named sound or effect started on a user",
++    },
++];
++
++/// Wrap ids a hook may name (the C's flag array's size).
++pub const WRAP_IDS: usize = 64;
++
++/// Per wrap id: 1 while a named hook over it has a listener (the C tests it before calling [`hos_named_wrap`]).
++#[unsafe(no_mangle)]
++pub static hos_named_wrap_on: [AtomicU8; WRAP_IDS] = [const { AtomicU8::new(0) }; WRAP_IDS];
++
++/// 1 while `game.present` has a listener (the C tests it before calling [`hos_named_present`]).
++#[unsafe(no_mangle)]
++pub static hos_named_present_on: AtomicU8 = AtomicU8::new(0);
++
++/// The layout's text: a line a hook, its name, form, thread, arguments and sources. What [`layout_hash`] hashes.
++#[must_use]
++pub fn layout_text(hooks: &[NamedHook]) -> String {
++    use std::fmt::Write as _;
++    let mut s = String::new();
++    for h in hooks {
++        let _ = write!(s, "{} {:?} {:?}", h.name, h.form, h.thread);
++        for g in h.args {
++            let _ = write!(s, " {}:{:?}:{}:{:#x}", g.name, g.kind, g.reg, g.from);
++        }
++        for src in h.sources {
++            match src {
++                Site(n) => {
++                    let _ = write!(s, " @{n}");
++                }
++                W(id) => {
++                    let _ = write!(s, " @wrap{id}");
++                }
++                Present => s.push_str(" @present"),
++            }
++        }
++        s.push('\n');
++    }
++    s
++}
++
++/// FNV-1a 64 of a layout's text.
++#[must_use]
++pub fn hash_of(hooks: &[NamedHook]) -> u64 {
++    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
++    for b in layout_text(hooks).bytes() {
++        h ^= u64::from(b);
++        h = h.wrapping_mul(0x0100_0000_01b3);
++    }
++    h
++}
++
++/// The hook layout of this Longshot: one number over every named hook's signature ([`HOOKS`]).
++#[must_use]
++pub fn layout_hash() -> u64 {
++    static HASH: OnceLock<u64> = OnceLock::new();
++    *HASH.get_or_init(|| hash_of(HOOKS))
++}
++
++/// A named hook, by its index in [`HOOKS`].
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub struct HookId(usize);
++
++impl HookId {
++    /// The hook of that name.
++    #[must_use]
++    pub fn by_name(name: &str) -> Option<Self> {
++        HOOKS.iter().position(|h| h.name == name).map(HookId)
++    }
++
++    /// Its row.
++    #[must_use]
++    pub fn hook(self) -> &'static NamedHook {
++        &HOOKS[self.0]
++    }
++
++    /// Whether this game build has it: every site source placed by the build's tables (a wrap's row too), or a
++    /// present. A hook a build does not have is refused by [`listen`].
++    #[must_use]
++    pub fn placed(self) -> bool {
++        HOOKS[self.0].sources.iter().all(|s| match s {
++            Site(n) => SiteId::by_name(n).is_some() && crate::placed(n),
++            W(id) => wrap_row(*id).is_some_and(crate::placed),
++            Present => true,
++        })
++    }
++
++    /// How many times it was reached (a wrap counts its phase 0), with a listener or not.
++    #[must_use]
++    pub fn hits(self) -> u64 {
++        HITS[self.0].load(Ordering::Relaxed)
++    }
++}
++
++/// The `wrap` row of a wrap id (its name in the site table), for [`HookId::placed`].
++fn wrap_row(id: u32) -> Option<&'static str> {
++    Some(match id {
++        2 => "coop.wrap.timeSet",
++        3 => "coop.wrap.eventRequest",
++        4 => "coop.wrap.brainVerb",
++        5 => "coop.wrap.actionVerb",
++        6 => "coop.wrap.saveLoaded",
++        7 => "coop.wrap.saveLoadStart",
++        8 => "coop.wrap.tempLoadStart",
++        9 => "coop.wrap.gameOverSave",
++        24 => "coop.wrap.soundEmit",
++        43 => "coop.wrap.eventPause",
++        44 => "coop.wrap.eventPauseQuick",
++        _ => return None,
++    })
++}
++
++const HOOK_MAX: usize = 32;
++static HITS: [AtomicU64; HOOK_MAX] = [const { AtomicU64::new(0) }; HOOK_MAX];
++
++/// Which phase of a hit a listener is told.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum HitPhase {
++    /// A site's hit (observe, filter, answer) or a present.
++    At,
++    /// A wrap's phase 0, before the function.
++    Before,
++    /// A wrap's phase 1, after it (x0 its result).
++    After,
++}
++
++/// Why [`Hit::set` refused.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
++pub enum HitError {
++    /// The hook (or this phase of it) is read-only.
++    #[error("the hook {0} is read-only here")]
++    ReadOnly(&'static str),
++    /// The hook has no such argument at this source.
++    #[error("the hook {0} has no such argument here")]
++    NoArg(&'static str),
++}
++
++/// One hit of a named hook, as a listener is told it.
++pub struct Hit<'h, 'g> {
++    hook: usize,
++    source: usize,
++    phase: HitPhase,
++    guest: Option<&'h mut GuestCtx<'g>>,
++    writable: bool,
++}
++
++impl Hit<'_, '_> {
++    /// The hook's name.
++    #[must_use]
++    pub fn hook(&self) -> &'static str {
++        HOOKS[self.hook].name
++    }
++
++    /// Which of the hook's sources fired (an index in its `sources`).
++    #[must_use]
++    pub fn source(&self) -> usize {
++        self.source
++    }
++
++    /// The phase.
++    #[must_use]
++    pub fn phase(&self) -> HitPhase {
++        self.phase
++    }
++
++    fn find(&self, name: &str) -> Option<&'static Arg> {
++        let bit = 1u8.checked_shl(self.source as u32).unwrap_or(0);
++        HOOKS[self.hook].args.iter().find(|g| g.name == name && g.from & bit != 0)
++    }
++
++    /// An argument by its name (a `Ptr` as the address, a `U32`/`Bool` zero-extended, an `I32`
++    /// sign-extended); `None` when the hook has none of that name at this source, or nothing to read (the present).
++    #[must_use]
++    pub fn arg(&self, name: &str) -> Option<u64> {
++        let g = self.find(name)?;
++        if g.kind == Src {
++            return Some(self.source as u64);
++        }
++        let guest = self.guest.as_deref()?;
++        let r = usize::from(g.reg);
++        Some(match g.kind {
++            Ptr => guest.x(r),
++            U32 | Bool => u64::from(guest.w(r)),
++            I32 => i64::from(guest.w(r).cast_signed()).cast_unsigned(),
++            Src => unreachable!("read above"),
++        })
++    }
++
++    /// Sets an argument by its name: what the core and the game read next. A filter's, an answer's and a wrap's
++    /// phase 0; refused elsewhere, and for a `Source`.
++    pub fn set(&mut self, name: &str, value: u64) -> Result<(), HitError> {
++        let hook = HOOKS[self.hook].name;
++        let g = self.find(name).ok_or(HitError::NoArg(hook))?;
++        if !self.writable || g.kind == Src {
++            return Err(HitError::ReadOnly(hook));
++        }
++        let guest = self.guest.as_deref_mut().ok_or(HitError::NoArg(hook))?;
++        let r = usize::from(g.reg);
++        match g.kind {
++            Ptr => guest.set_x(r, value),
++            U32 | I32 => guest.set_w(r, value as u32),
++            Bool => guest.set_w(r, u32::from(value != 0)),
++            Src => unreachable!("refused above"),
++        }
++        Ok(())
++    }
++}
++
++/// A listener: told each hit; its answer (`Some`, non-zero) is read only by an answer hook and a wrap's phase 0.
++pub type Listener = Arc<dyn Fn(&mut Hit<'_, '_>) -> Option<i32> + Send + Sync>;
++
++/// A listener on a named hook, by its handle.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub struct ListenHandle(u64);
++
++/// Why [`listen`] refused.
++#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
++pub enum ListenError {
++    /// No named hook of that name.
++    #[error("there is no named hook {0:?}")]
++    Unknown(String),
++    /// This game build does not have it.
++    #[error("this game build has no named hook {0}")]
++    NotPlaced(&'static str),
++    /// It has as many listeners as it takes.
++    #[error("the named hook {0} takes no more listeners")]
++    Full(&'static str),
++    /// A site under it refused the engine's handler.
++    #[error("the named hook {0}: {1}")]
++    Site(&'static str, String),
++}
++
++/// Listeners one hook takes at most.
++pub const LISTENERS: usize = 16;
++
++struct Entry {
++    handle: u64,
++    priority: i32,
++    owner: Arc<str>,
++    f: Listener,
++}
++
++#[derive(Default)]
++struct Reg {
++    next: u64,
++    lists: Vec<Vec<Entry>>,
++    engine: Vec<Vec<HandlerHandle>>,
++}
++
++static REG: Mutex<Option<Reg>> = Mutex::new(None);
++
++fn reg() -> MutexGuard<'static, Option<Reg>> {
++    let mut g = REG.lock().unwrap_or_else(PoisonError::into_inner);
++    if g.is_none() {
++        *g = Some(Reg {
++            next: 0,
++            lists: (0..HOOKS.len()).map(|_| Vec::new()).collect(),
++            engine: (0..HOOKS.len()).map(|_| Vec::new()).collect(),
++        });
++    }
++    g
++}
++
++type Published = Arc<[(Arc<str>, Listener)]>;
++
++fn published() -> &'static [RwLock<Published>] {
++    static P: OnceLock<Box<[RwLock<Published>]>> = OnceLock::new();
++    P.get_or_init(|| (0..HOOKS.len()).map(|_| RwLock::new(Arc::from(Vec::new()))).collect())
++}
++
++fn listeners(hook: usize) -> Published {
++    Arc::clone(&published()[hook].read().unwrap_or_else(PoisonError::into_inner))
++}
++
++fn publish(reg: &Reg, hook: usize) {
++    let mut v: Vec<&Entry> = reg.lists[hook].iter().collect();
++    // (lower priority first; equals in the order they came)
++    v.sort_by_key(|e| (e.priority, e.handle));
++    let list: Published = v.iter().map(|e| (Arc::clone(&e.owner), Arc::clone(&e.f))).collect();
++    *published()[hook].write().unwrap_or_else(PoisonError::into_inner) = list;
++}
++
++/// Puts a listener on a named hook at `priority` (lower first), `owner` naming it (a mod's id). The first
++/// listener of a hook puts the engine's handler on its sites (or turns its wraps or the present on).
++pub fn listen(name: &str, priority: i32, owner: &str, f: Listener) -> Result<ListenHandle, ListenError> {
++    let id = HookId::by_name(name).ok_or_else(|| ListenError::Unknown(name.to_owned()))?;
++    let hook = HOOKS[id.0];
++    if !id.placed() {
++        return Err(ListenError::NotPlaced(hook.name));
++    }
++    let mut g = reg();
++    let r = g.as_mut().expect("made by reg()");
++    if r.lists[id.0].len() >= LISTENERS {
++        return Err(ListenError::Full(hook.name));
++    }
++    if r.lists[id.0].is_empty() {
++        turn_on(r, id.0)?;
++    }
++    r.next += 1;
++    let handle = r.next;
++    r.lists[id.0].push(Entry { handle, priority, owner: Arc::from(owner), f });
++    publish(r, id.0);
++    Ok(ListenHandle(handle))
++}
++
++/// Takes a listener off: `true` when there was one. The last one gone takes the engine's handler off the hook's sites. A
++/// hit already running may still call it (the list it loaded); the chain lets its handler go after the grace period.
++pub fn unlisten(handle: ListenHandle) -> bool {
++    let mut g = reg();
++    let r = g.as_mut().expect("made by reg()");
++    let Some(i) = r.lists.iter().position(|l| l.iter().any(|e| e.handle == handle.0)) else { return false };
++    r.lists[i].retain(|e| e.handle != handle.0);
++    publish(r, i);
++    if r.lists[i].is_empty() {
++        turn_off(r, i);
++    }
++    true
++}
++
++/// How many listeners a hook has now.
++#[must_use]
++pub fn listening(name: &str) -> usize {
++    HookId::by_name(name).map_or(0, |id| reg().as_ref().map_or(0, |r| r.lists[id.0].len()))
++}
++
++fn turn_on(r: &mut Reg, hook: usize) -> Result<(), ListenError> {
++    let h = &HOOKS[hook];
++    let mut added = Vec::new();
++    for s in h.sources {
++        match s {
++            Site(n) => {
++                let Some(site) = SiteId::by_name(n) else { continue };
++                match chain::add_engine_handler(site, i32::MIN, Handler::Fn(site_hit)) {
++                    Ok(handle) => added.push(handle),
++                    Err(e) => {
++                        for a in added {
++                            chain::remove(a);
++                        }
++                        return Err(ListenError::Site(h.name, e.to_string()));
++                    }
++                }
++            }
++            W(id) => {
++                if let Some(f) = hos_named_wrap_on.get(*id as usize) {
++                    f.store(1, Ordering::Release);
++                }
++            }
++            Present => hos_named_present_on.store(1, Ordering::Release),
++        }
++    }
++    r.engine[hook] = added;
++    Ok(())
++}
++
++fn turn_off(r: &mut Reg, hook: usize) {
++    for handle in std::mem::take(&mut r.engine[hook]) {
++        chain::remove(handle);
++    }
++    for s in HOOKS[hook].sources {
++        match s {
++            Site(_) => {}
++            W(id) => {
++                if let Some(f) = hos_named_wrap_on.get(*id as usize) {
++                    f.store(0, Ordering::Release);
++                }
++            }
++            Present => hos_named_present_on.store(0, Ordering::Release),
++        }
++    }
++}
++
++/// Each site's hook and source (by the site's index), made once.
++fn site_map() -> &'static [Option<(usize, usize)>] {
++    static MAP: OnceLock<Box<[Option<(usize, usize)>]>> = OnceLock::new();
++    MAP.get_or_init(|| {
++        let mut m = vec![None; crate::SITE_COUNT];
++        for (hi, h) in HOOKS.iter().enumerate() {
++            for (si, s) in h.sources.iter().enumerate() {
++                if let Site(n) = s
++                    && let Some(site) = SiteId::by_name(n)
++                {
++                    m[site.index()] = Some((hi, si));
++                }
++            }
++        }
++        m.into_boxed_slice()
++    })
++}
++
++/// A wrap id's hook and source.
++fn wrap_map(id: u32) -> Option<(usize, usize)> {
++    HOOKS.iter().enumerate().find_map(|(hi, h)| {
++        h.sources.iter().position(|s| *s == W(id)).map(|si| (hi, si))
++    })
++}
++
++fn writable(form: Form, phase: HitPhase) -> bool {
++    match form {
++        Observe => false,
++        Filter | Answer => true,
++        Wrap => phase == HitPhase::Before,
++    }
++}
++
++/// The engine's handler on a named hook's site: its listeners, by the hook's form, around the site's core.
++fn site_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
++    let site = cx.site();
++    let Some(&Some((hook, source))) = site_map().get(site.index()) else { return cx.next() };
++    HITS[hook].fetch_add(1, Ordering::Relaxed);
++    let form = HOOKS[hook].form;
++    let list = listeners(hook);
++    if form == Observe {
++        let r = cx.next();
++        let mut hit = Hit { hook, source, phase: HitPhase::At, guest: Some(cx.guest()), writable: false };
++        for (_, f) in list.iter() {
++            let _ = f(&mut hit);
++        }
++        return r;
++    }
++    let mut answered = None;
++    {
++        let mut hit = Hit { hook, source, phase: HitPhase::At, guest: Some(cx.guest()), writable: true };
++        for (owner, f) in list.iter() {
++            let a = f(&mut hit);
++            if form == Answer
++                && let Some(a) = a.filter(|a| *a != 0)
++            {
++                answered = Some((a, Arc::clone(owner)));
++                break;
++            }
++        }
++    }
++    if let Some((a, owner)) = answered {
++        if chain::owner_is_engine(site) {
++            chain::report_clash(site, &owner, "engine");
++        }
++        return a;
++    }
++    cx.next()
++}
++
++/// A wrap's hit, phase 0 (before the body: 1 skips it) or 1 (after). What [`hos_named_wrap`] runs, and a fake game's.
++pub fn wrap_hit(id: u32, phase: c_int, c: &mut Ctx) -> c_int {
++    let Some((hook, source)) = wrap_map(id) else { return 0 };
++    if phase == 0 {
++        HITS[hook].fetch_add(1, Ordering::Relaxed);
++    }
++    let list = listeners(hook);
++    if list.is_empty() {
++        return 0;
++    }
++    let phase = if phase == 0 { HitPhase::Before } else { HitPhase::After };
++    let mut guest = GuestCtx::new(c);
++    let mut hit = Hit { hook, source, phase, guest: Some(&mut guest), writable: writable(Wrap, phase) };
++    let mut skip = 0;
++    for (_, f) in list.iter() {
++        let a = f(&mut hit);
++        if phase == HitPhase::Before && a.is_some_and(|a| a != 0) {
++            skip = 1;
++            break;
++        }
++    }
++    skip
++}
++
++/// A present's hit: `game.present`'s listeners.
++pub fn present_hit() {
++    let Some(hook) = HookId::by_name("game.present") else { return };
++    HITS[hook.0].fetch_add(1, Ordering::Relaxed);
++    let list = listeners(hook.0);
++    let mut hit = Hit { hook: hook.0, source: 0, phase: HitPhase::At, guest: None, writable: false };
++    for (_, f) in list.iter() {
++        let _ = f(&mut hit);
++    }
++}
++
++/// `hos_named_wrap`: a wrap's named hook, called by host/coop_bridge.c's wrapper around its function while
++/// `hos_named_wrap_on[id]` is set: phase 0 before the body (1: skip it), phase 1 after.
++///
++/// # Safety
++///
++/// `c` must be the wrapper's own context, valid for the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn hos_named_wrap(id: u32, phase: c_int, c: *mut Ctx) -> c_int {
++    // SAFETY: the caller's contract.
++    let Some(c) = (unsafe { c.as_mut() }) else { return 0 };
++    wrap_hit(id, phase, c)
++}
++
++/// `hos_named_present`: every present while `hos_named_present_on` is set (host/coop_bridge.c).
++#[unsafe(no_mangle)]
++pub extern "C" fn hos_named_present() {
++    present_hit();
++}
++
++#[cfg(all(test, feature = "fake"))]
++mod tests {
++    use super::*;
++
++    fn ctx() -> Ctx {
++        Ctx::zeroed()
++    }
++
++    #[test]
++    fn every_hook_is_one_name_with_sources_and_its_args_name_real_sources() {
++        assert!(HOOKS.len() <= HOOK_MAX);
++        for (i, h) in HOOKS.iter().enumerate() {
++            assert!(!h.sources.is_empty(), "{}", h.name);
++            assert_eq!(HookId::by_name(h.name), Some(HookId(i)), "one row a name: {}", h.name);
++            let all = if h.sources.len() >= 8 { ALL } else { (1u8 << h.sources.len()) - 1 };
++            for g in h.args {
++                assert!(g.from & all != 0, "{}.{} comes from no source", h.name, g.name);
++            }
++            for s in h.sources {
++                match s {
++                    Site(n) => assert!(SiteId::by_name(n).is_some(), "{}: no site {n}", h.name),
++                    W(id) => {
++                        assert!((*id as usize) < WRAP_IDS);
++                        assert!(wrap_row(*id).is_some_and(|n| SiteId::by_name(n).is_some() || !crate::placed(n)));
++                    }
++                    Present => assert_eq!(h.thread, PresentThread),
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn the_layout_hash_changes_when_a_signature_does() {
++        let base = hash_of(HOOKS);
++        assert_eq!(base, layout_hash());
++        assert_eq!(base, hash_of(HOOKS), "stable");
++        let mut v: Vec<NamedHook> = HOOKS.to_vec();
++        static WIDER: [Arg; 2] = [Arg { name: "component", kind: Ptr, reg: 21, from: ALL }, Arg { name: "bits", kind: Ptr, reg: 0, from: ALL }];
++        let i = v.iter().position(|h| h.name == "actor.ai_calc").unwrap();
++        v[i].args = &WIDER;
++        assert_ne!(hash_of(&v), base, "an argument's kind");
++        let mut v: Vec<NamedHook> = HOOKS.to_vec();
++        v[i].form = Observe;
++        assert_ne!(hash_of(&v), base, "a form");
++        let mut v: Vec<NamedHook> = HOOKS.to_vec();
++        v[i].doc = "another text";
++        assert_eq!(hash_of(&v), base, "a doc is not a signature");
++    }
++    fn game_build() {
++        host_sys::fake::set_build("1.0.0", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
++    }
++
++    /// Hits every source of every hook once, as a scene would: sites through the fake game's hook, wraps at both
++    /// phases, the present.
++    fn scene(c: &mut Ctx) {
++        for h in HOOKS {
++            for s in h.sources {
++                match s {
++                    Site(n) => {
++                        let _ = chain::fake_hit(SiteId::by_name(n).unwrap(), c);
++                    }
++                    W(id) => {
++                        let _ = wrap_hit(*id, 0, c);
++                        let _ = wrap_hit(*id, 1, c);
++                    }
++                    Present => present_hit(),
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn each_hook_fires_once_a_source_in_a_scripted_scene_and_costs_nothing_once_gone() {
++        let _t = crate::turn();
++        game_build();
++        let told: Arc<Mutex<Vec<(String, usize, HitPhase)>>> = Arc::default();
++        let mut handles = Vec::new();
++        for h in HOOKS {
++            let t = Arc::clone(&told);
++            let l: Listener = Arc::new(move |hit: &mut Hit<'_, '_>| {
++                t.lock().unwrap().push((hit.hook().to_owned(), hit.source(), hit.phase()));
++                None
++            });
++            handles.push(listen(h.name, 0, "test", l).unwrap_or_else(|e| panic!("{}: {e}", h.name)));
++        }
++        let mut c = ctx();
++        scene(&mut c);
++        let got = std::mem::take(&mut *told.lock().unwrap());
++        for h in HOOKS {
++            for (si, s) in h.sources.iter().enumerate() {
++                let n = got.iter().filter(|(name, src, _)| name == h.name && *src == si).count();
++                let want = if matches!(s, W(_)) { 2 } else { 1 };
++                assert_eq!(n, want, "{} source {si}", h.name);
++            }
++        }
++        for h in handles {
++            assert!(unlisten(h));
++        }
++        scene(&mut c);
++        assert!(told.lock().unwrap().is_empty(), "no listener left");
++        for h in HOOKS {
++            for s in h.sources {
++                match s {
++                    Site(n) => assert!(!chain::has_handlers(SiteId::by_name(n).unwrap()), "{n}: the engine's handler is off"),
++                    W(id) => assert_eq!(hos_named_wrap_on[*id as usize].load(Ordering::Relaxed), 0),
++                    Present => assert_eq!(hos_named_present_on.load(Ordering::Relaxed), 0),
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn a_filter_changes_what_the_game_reads_and_an_observer_cannot() {
++        let _t = crate::turn();
++        game_build();
++        let f = listen("actor.ai_calc", 0, "test", Arc::new(|hit: &mut Hit<'_, '_>| {
++            assert_eq!(hit.arg("component"), Some(0x1234));
++            assert_eq!(hit.arg("bits"), Some(7));
++            hit.set("bits", 0).unwrap();
++            assert_eq!(hit.set("nothing", 0), Err(HitError::NoArg("actor.ai_calc")));
++            None
++        }))
++        .unwrap();
++        let mut c = ctx();
++        c.x[21] = 0x1234;
++        c.x[0] = 7;
++        assert_eq!(chain::fake_hit(SiteId::by_name("coop.aiHold").unwrap(), &mut c), 0);
++        assert_eq!(c.x[0], 0, "the filter's bits");
++        unlisten(f);
++        let o = listen("actor.shoot", 0, "test", Arc::new(|hit: &mut Hit<'_, '_>| {
++            assert_eq!(hit.set("shot", 0), Err(HitError::ReadOnly("actor.shoot")));
++            None
++        }))
++        .unwrap();
++        c.x[0] = 9;
++        chain::fake_hit(SiteId::by_name("coop.actor.shootFrom").unwrap(), &mut c);
++        assert_eq!(c.x[0], 9);
++        unlisten(o);
++    }
++
++    #[test]
++    fn args_by_source_signed_and_the_first_answer_wins() {
++        let _t = crate::turn();
++        game_build();
++        let seen: Arc<Mutex<Vec<(usize, Option<u64>, Option<u64>)>>> = Arc::default();
++        let s2 = Arc::clone(&seen);
++        let l = listen("actor.life_step", 0, "test", Arc::new(move |hit: &mut Hit<'_, '_>| {
++            s2.lock().unwrap().push((hit.source(), hit.arg("damage"), hit.arg("stops")));
++            None
++        }))
++        .unwrap();
++        let mut c = ctx();
++        c.x[9] = u64::from((-3i32).cast_unsigned());
++        c.x[10] = 2;
++        chain::fake_hit(SiteId::by_name("coop.actor.lifeStep").unwrap(), &mut c);
++        chain::fake_hit(SiteId::by_name("coop.actor.lifeStops").unwrap(), &mut c);
++        assert_eq!(*seen.lock().unwrap(), vec![(0, Some((-3i64).cast_unsigned()), None), (1, None, Some(2))]);
++        unlisten(l);
++        let site = SiteId::by_name("coop.actor.createRequest").unwrap();
++        assert_eq!(chain::fake_hit(site, &mut c), 0, "no listener: the game's own way");
++        let second = Arc::new(AtomicU64::new(0));
++        let s = Arc::clone(&second);
++        let a = listen("actor.create_request", 0, "first", Arc::new(|_: &mut Hit<'_, '_>| Some(1))).unwrap();
++        let b = listen("actor.create_request", 1, "second", Arc::new(move |_: &mut Hit<'_, '_>| {
++            s.fetch_add(1, Ordering::Relaxed);
++            Some(0)
++        }))
++        .unwrap();
++        assert_eq!(chain::fake_hit(site, &mut c), 1, "refused");
++        assert_eq!(second.load(Ordering::Relaxed), 0, "the first answer ends the hit");
++        unlisten(a);
++        assert_eq!(chain::fake_hit(site, &mut c), 0, "a 0 answer keeps the game's way");
++        assert_eq!(second.load(Ordering::Relaxed), 1);
++        unlisten(b);
++    }
++
++    #[test]
++    fn a_wrap_skips_its_body_at_phase_0_only_and_reads_at_phase_1() {
++        let _t = crate::turn();
++        game_build();
++        let l = listen("event.pause_actor", 0, "test", Arc::new(|hit: &mut Hit<'_, '_>| match hit.phase() {
++            HitPhase::Before => {
++                hit.set("actor", 0).unwrap();
++                Some(1)
++            }
++            _ => {
++                assert_eq!(hit.set("actor", 1), Err(HitError::ReadOnly("event.pause_actor")));
++                assert_eq!(hit.arg("quick"), Some(hit.source() as u64));
++                Some(1)
++            }
++        }))
++        .unwrap();
++        let mut c = ctx();
++        c.x[0] = 0x99;
++        assert_eq!(wrap_hit(43, 0, &mut c), 1);
++        assert_eq!(c.x[0], 0);
++        assert_eq!(wrap_hit(44, 1, &mut c), 0, "phase 1 answers nothing");
++        assert_eq!(wrap_hit(1, 0, &mut c), 0, "a wrap no hook names");
++        unlisten(l);
++        assert_eq!(wrap_hit(43, 0, &mut c), 0);
++    }
++
++    #[test]
++    fn unknown_and_full_hooks_are_refused() {
++        let _t = crate::turn();
++        game_build();
++        assert_eq!(listen("game.nothing", 0, "t", Arc::new(|_: &mut Hit<'_, '_>| None)).unwrap_err(), ListenError::Unknown("game.nothing".into()));
++        let v: Vec<_> = (0..LISTENERS).map(|_| listen("sound.emit", 0, "t", Arc::new(|_: &mut Hit<'_, '_>| None)).unwrap()).collect();
++        assert_eq!(listen("sound.emit", 0, "t", Arc::new(|_: &mut Hit<'_, '_>| None)).unwrap_err(), ListenError::Full("sound.emit"));
++        assert_eq!(listening("sound.emit"), LISTENERS);
++        for h in v {
++            unlisten(h);
++        }
++        assert_eq!(listening("sound.emit"), 0);
++        host_sys::fake::set_build("1.0.0", "0000000000000000000000000000000000000000");
++        assert_eq!(listen("sound.emit", 0, "t", Arc::new(|_: &mut Hit<'_, '_>| None)).unwrap_err(), ListenError::NotPlaced("sound.emit"));
++        game_build();
++    }
++}
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 40b74ca27..98a6d6500 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -667,8 +667,16 @@ int hos_coop_site_hold(Ctx *c) {
+     return 0;
+ }
+ 
++/* Named hooks (patches-v4 0070, design-longshot-hook-api PR 8): game-sites' named.rs. game.present's listeners and the
++   wraps' named hooks run while their byte is set (a listener on), whether the module is on or not. */
++extern volatile unsigned char hos_named_present_on;
++extern volatile unsigned char hos_named_wrap_on[64];
++void hos_named_present(void);
++int hos_named_wrap(uint32_t id, int phase, Ctx *c);
++
+ /* nvn_native.c nvnQueuePresentTexture: every present, once the module is on. */
+ void hos_coop_present(void) {
++    if (hos_named_present_on) hos_named_present();
+     if (enter()) {
+         coop_frame(NULL, HOS_COOP_SITE_PRESENT);
+         leave();
+@@ -1038,11 +1046,16 @@ static void coop_wrapped(uint32_t id, Ctx *c, coop_body_fn body) {
+         skip = hos_coop_wrap(id, 0, c) != 0;
+         leave();
+     }
++    /* (the named hook's phase 0 after the module's, and only when the module did not take the call already: a listener's
++       writes would undo the result the module set; either skips the body; both are told phase 1) */
++    const int named = id < 64u && hos_named_wrap_on[id];
++    if (named && !skip) skip = hos_named_wrap(id, 0, c) != 0;
+     if (!skip && body) body(c);
+     if (enter()) {
+         (void)hos_coop_wrap(id, 1, c);
+         leave();
+     }
++    if (named) (void)hos_named_wrap(id, 1, c);
+ }
+ #define COOP_WRAPPER(id) \
+     void hos_coop_wrap_##id(Ctx *c, coop_body_fn body); \

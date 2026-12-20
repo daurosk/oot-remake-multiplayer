@@ -99,6 +99,7 @@ class NoRawConsoleChildren(unittest.TestCase):
         ("autotest/hs_steps.py", "game"),
         ("autotest/live.py", "watchdog"),
         ("autotest/placement.py", "launch"),
+        ("hookshot/host_compile_check_v4.py", "standalone"),   # (the builder runs it alone with -I: flags by hand)
     }
 
     def test_only_the_known_raw_calls_remain(self):

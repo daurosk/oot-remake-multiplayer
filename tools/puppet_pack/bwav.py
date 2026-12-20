@@ -158,14 +158,18 @@ def fit_coefs(x, rounds=12):
     return [int(round(v * 2048)) for pair in pairs for v in pair]
 
 
-def encode_adpcm(clips, batch=64):
+def encode_adpcm(clips, batch=64, pool=None):
     """[(16 coefficients, data bytes)] for a list of int16 clips (DSP ADPCM). Clips of like length are encoded
-    side by side, `batch` at a time (each batch runs to its longest clip)."""
+    side by side, `batch` at a time (each batch runs to its longest clip). pool: an Executor whose map() runs the
+    batches in other processes (speed-pack-install-0144); each clip's result is its own row, so the bytes are the
+    same for any batch size and any pool."""
     order = sorted(range(len(clips)), key=lambda i: len(clips[i]))
     out = [None] * len(clips)
-    for b in range(0, len(order), batch):
-        part = order[b:b + batch]
-        for i, r in zip(part, _encode([clips[i] for i in part])):
+    parts = [order[b:b + batch] for b in range(0, len(order), batch)]
+    jobs = [[clips[i] for i in part] for part in parts]
+    done = pool.map(_encode, jobs) if pool is not None and len(jobs) > 1 else map(_encode, jobs)
+    for part, got in zip(parts, done):
+        for i, r in zip(part, got):
             out[i] = r
     return out
 

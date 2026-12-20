@@ -94,6 +94,10 @@ class GameFlags {
   static bool set_float(WritableGameMemory& memory, std::uint32_t hash, float value);
   static bool set_enum(WritableGameMemory& memory, std::uint32_t hash, std::uint32_t value);
   static bool set_key64(WritableGameMemory& memory, std::uint64_t key, bool value);
+  // Row 1180: whether the game's 64-bit key list holds `key` (FlagStore::Known: not_yet while the list is not in),
+  // and how many records the list has (nothing while it is not in), for the log's 'why'.
+  static FlagStore::Known key64_known(GameMemory& memory, std::uint64_t key);
+  static std::optional<std::uint32_t> key64_records(GameMemory& memory);
   // A String64 (at most 63 bytes of printable ASCII), as the game's push
   // f_710376b9b0 queues it: the applier then writes the live text and the
   // saved copy, so it lasts through loads and saves (issue 57: the equipped
@@ -173,6 +177,9 @@ class GameFlagStore final : public FlagStore {
   bool write(const protocol::FlagEntry& entry) override;
   // The queue this flag's writes go to has half its slots taken or more.
   bool busy(FlagKey key) override;
+  // Row 1180: a 64-bit key the game's sorted key list (M + 0xc58 count, M + 0xc60 records) has not (no), the list
+  // not in (not_yet), else yes. Named flags: yes.
+  Known known(FlagKey key) override;
 
  private:
   WritableGameMemory& memory_;

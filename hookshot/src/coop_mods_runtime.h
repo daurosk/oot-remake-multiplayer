@@ -16,6 +16,10 @@
 #include "hos_coop_api.h"
 #include "hos_coop_draw.h"
 
+namespace CoopRandoTool {
+class Tool;
+}
+
 namespace CoopModsRuntime {
 
 // Once, when the module stays loaded (hos_coop_start answers 1): reads the mods folder (HOS_MODS, else "mods" beside
@@ -30,6 +34,9 @@ CoopRando::Rando* Rando();  // the built-in randomizer: its status line for the 
 // The randomizer's settings in words (design-rando-settings-menu-0143 phase 1): what a settings string holds, as the
 // installed OOTRR reads it (CoopRandoTool::Tool::SummaryOf); "" until known or without OOTRR. Cheap: every frame.
 std::string RandoSettingsSummary(const std::string& settings_string);
+// The installed OOTRR's settings tool (design-rando-settings-menu-0143 phase 2: the Customize settings pages); null
+// before Start.
+CoopRandoTool::Tool* RandoTool();
 // Row 280 (coop_part_fallback.h): the line of each mod the running game uses whose part the kit made with files left
 // out (the game's own used), for the banner and the Mods tab. Read once, at the first call after Start (the kit
 // writes it before the game starts); empty before Start.
@@ -43,6 +50,9 @@ std::vector<std::string> PartFallbackLines();
 // (and `problem`) when a setting or a switch could not be written.
 bool AdoptSeed(const std::string& seed, const std::string& preset, const std::string& settings, std::string* problem);
 bool SeedsOff(std::string* problem);
+// The OOTRR-* folders on now (CoopRando::IsOotrrFolder: OOTRR's own output put in by hand, no seed co-op counts), for
+// the seed gate's question (fix-seed-builds-old-one-0144). Not with the menu's lock held: the loader's rows are copied.
+std::vector<std::string> HandSeedsOn();
 // How AdoptSeed's seed stands: still building (`status` the randomizer's line), ready (its folder `folder` built and
 // switched on for the next start), or failed (`status` says why: its build's own failure line or what the randomizer's
 // settings plan instead, CoopRando::Rando::For; never a line left from an earlier step).
@@ -76,10 +86,10 @@ void Screen(void* ctx, std::uint64_t screen);
 void NotePad(std::uint64_t buttons);
 std::uint64_t HeldButtons();
 // (mod API v5, coop_mod_labels.h) The code mods' labels (CoopModPlugins::Host::Labels; empty while no host runs),
-// and dropping them (a scene change, the title; phase 2: an actor gone). Any thread.
+// and dropping them (a scene change, the title; API v6: an actor gone, only that very label: `serial`). Any thread.
 CoopModPlugins::LabelSnapshot Labels();
 void DropLabels(const std::string& why);
-void DropLabel(std::size_t mod, std::uint32_t slot, const std::string& why);
+void DropLabel(std::size_t mod, std::uint32_t slot, const std::string& why, std::uint64_t serial = 0);
 
 // (mod API v2) Whether a save screen's file select runs now: a code mod whose mod.json says "file_select": true and
 // that asked for the game's menu screens (the title's own menu then has one Start row, CoopTitleMenu::MenuFor). Any

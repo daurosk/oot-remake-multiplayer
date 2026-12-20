@@ -23,6 +23,22 @@ bool Took(Kind kind, std::uint64_t x0) {
     return kind == Kind::prepare ? static_cast<std::int32_t>(x0) >= 0 : (x0 & 0xff) != 0;
 }
 
+// A prepare's name (a C string); nothing: not read, or longer than a body may hold.
+std::optional<std::string> ReadName(const Reader& read, std::uint64_t at) {
+    std::string name;
+    for (std::size_t i = 0; at != 0 && i < kNameRoom; ++i) {
+        char c = 0;
+        if (!read(at + i, &c, 1)) {
+            return std::nullopt;
+        }
+        if (c == 0) {
+            return name;
+        }
+        name.push_back(c);
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 void Table::SetOn(bool on) {
@@ -36,6 +52,32 @@ void Table::SetOn(bool on) {
 bool Table::On() const {
     std::lock_guard lock(mutex_);
     return on_;
+}
+
+void Table::SetBodies(bool on) {
+    std::lock_guard lock(mutex_);
+    bodies_on_ = on;
+}
+
+const Body* Table::BodyOf(const Entry& e, const Shot& shot) const {
+    const auto b = e.bodies.find(shot.seq);
+    return bodies_on_ && b != e.bodies.end() && b->second.kind == shot.kind ? &b->second : nullptr;
+}
+
+std::uint64_t Table::NameAt(CoopPuppet::Guest& guest, std::uint64_t main_base, const std::string& name) {
+    if (name.empty()) {
+        return main_base + addr::kEmptyName;
+    }
+    const auto known = std::find(names_.begin(), names_.end(), name);
+    const std::uint64_t at = block_ + kNamesAt + static_cast<std::uint64_t>(known - names_.begin()) * kNameRoom;
+    if (known != names_.end()) {
+        return at;
+    }
+    if (names_.size() >= kMaxNames || !guest.Write(at, name.c_str(), name.size() + 1)) {
+        return 0;
+    }
+    names_.push_back(name);
+    return at;
 }
 
 void Table::Note(std::string text) {
@@ -221,6 +263,8 @@ void Table::Publish(std::span<const Member> members, std::uint64_t now_ms) {
             }
             e.mine = {};
             e.mine_at.clear();
+            e.mine_bodies.clear();
+            e.bodies.clear();  // (the old owner's count)
             for (const Shot& p : resend) {
                 Add(e.mine, Kind::prepare, p.key, p.asked, p.index, p.tail.data(), kPrepareTailSize);
                 e.mine_at.push_back(now_ms);
@@ -261,6 +305,7 @@ void Table::EndSession() {
         Note(e.member.name + ": shots: the session ended: " + std::to_string(e.queue.size()) +
              " record(s) prepared for the old owner go back, our own AI's kept");
         e.parked.clear();
+        e.bodies.clear();
         e.leftover = true;
         left.emplace(actor, std::move(e));
     }
@@ -268,7 +313,7 @@ void Table::EndSession() {
 }
 
 Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint64_t x1, std::uint64_t x2,
-                     bool module_call, Seen* seen, const Writer& write) {
+                     bool module_call, Seen* seen, const Writer& write, std::uint64_t main_base) {
     *seen = {};
     std::lock_guard lock(mutex_);
     std::uint64_t actor = 0;
@@ -302,6 +347,19 @@ Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint6
             k.block.at = x1;
             k.block.bytes.resize(prepare ? addr::kPrepareSize : addr::kShootSize);
             if (read(x1, k.block.bytes.data(), k.block.bytes.size())) {
+                if (e.member.role == Role::owner && bodies_on_) {
+                    std::optional<std::string> name = std::string{};
+                    if (prepare) {
+                        std::uint64_t name_at = 0;
+                        std::memcpy(&name_at, k.block.bytes.data() + addr::kPrepareName, sizeof name_at);
+                        name = ReadName(read, name_at);
+                    }
+                    if (name) {
+                        s.body = ReadBody(kind, k.block.bytes, x1, *name, main_base, &s.no_body);
+                    } else {
+                        s.no_body = "its name was not read";
+                    }
+                }
                 const bool first = !e.templates.contains({kind, s.key});
                 e.templates[{kind, s.key}] = std::move(k);
                 if (first) {
@@ -417,6 +475,17 @@ Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint6
             const std::int32_t index = *local;
             if (write(x1 + addr::kShootKey, &f.shot.key, 4) && write(x1 + addr::kShootIndex, &index, 4) &&
                 write(x1 + addr::kShootTail, f.shot.tail.data(), kShootTailSize)) {
+                // design-ganon-copy-shots-0144: the owner's other plain words too (the shot's vector), not the key and
+                // record above, when this node's block is of the same class.
+                std::uint64_t vtable = 0;
+                constexpr std::size_t kHead = addr::kShootKey - addr::kShootPlain;
+                constexpr std::size_t kRest = addr::kShootIndex + 4 - addr::kShootPlain;
+                if (const Body* b = BodyOf(e, f.shot);
+                    b != nullptr && b->plain.size() > kRest && read(x1, &vtable, sizeof vtable) &&
+                    ShootClass(vtable, main_base) == b->cls) {
+                    s.carry_body = write(x1 + addr::kShootPlain, b->plain.data(), kHead) &&
+                                   write(x1 + addr::kShootPlain + kRest, b->plain.data() + kRest, b->plain.size() - kRest);
+                }
                 s.carry = true;
                 s.owner = f.shot;
                 s.local = index;
@@ -473,6 +542,7 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
         const RecordKey record{seen.owner.key, seen.owner.asked};
         if (Took(Kind::shoot, x0)) {
             ++counts_.made;
+            counts_.body_carried += seen.carry_body ? 1 : 0;
             if (++counts_.own_carried == 1) {
                 Note(e.member.name + ": shots: our own AI's shoot carried the owner's (key " + Hex(seen.owner.key) +
                      ", owner seq " + std::to_string(seen.owner.seq) + ")");
@@ -542,6 +612,17 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
     while (e.mine_at.size() > e.mine.recent.size()) {
         e.mine_at.pop_front();
     }
+    if (seen.body) {
+        Body body = *seen.body;
+        body.seq = e.mine.seq;
+        e.mine_bodies.emplace_back(now_ms, std::move(body));
+        while (e.mine_bodies.size() > kMaxShots) {
+            e.mine_bodies.pop_front();
+        }
+    } else if (!seen.no_body.empty() && no_body_said_.insert({seen.kind, seen.key}).second) {
+        Note(e.member.name + ": shots: our " + Name(seen.kind) + " of key " + Hex(seen.key) +
+             " is sent with no body (" + seen.no_body + "): a copy needs its own AI's block for it");
+    }
     ++counts_.owner_kept;
     if (e.mine.seq == 1) {
         Note(e.member.name + ": shots: our first (" + Name(seen.kind) + ", key " + Hex(seen.key) + ") is sent");
@@ -565,6 +646,39 @@ std::optional<Shots> Table::OwnerShots(std::uint64_t actor, std::uint64_t now_ms
     return out;
 }
 
+std::optional<Bodies> Table::OwnerBodies(std::uint64_t actor, std::uint64_t now_ms) const {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (!on_ || !bodies_on_ || it == entries_.end() || it->second.member.role != Role::owner) {
+        return std::nullopt;
+    }
+    std::vector<Body> young;
+    for (const auto& [at, body] : it->second.mine_bodies) {
+        if (now_ms - at <= kBodyMs) {
+            young.push_back(body);
+        }
+    }
+    if (young.empty()) {
+        return std::nullopt;
+    }
+    return FitBodies(young);
+}
+
+void Table::ReceiveBodies(std::uint64_t actor, const Bodies& bodies) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (!on_ || !bodies_on_ || it == entries_.end() || it->second.member.role != Role::copy) {
+        return;
+    }
+    std::map<std::uint32_t, Body>& have = it->second.bodies;
+    for (const Body& b : bodies.recent) {
+        have.insert_or_assign(b.seq, b);
+    }
+    while (have.size() > 2 * kMaxQueued) {
+        have.erase(have.begin());
+    }
+}
+
 void Table::Receive(std::uint64_t actor, const Shots& shots) {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
@@ -573,6 +687,9 @@ void Table::Receive(std::uint64_t actor, const Shots& shots) {
     }
     Entry& e = it->second;
     const bool was_started = e.started;
+    if (shots.seq < e.planned) {
+        e.bodies.clear();  // (the owner counts from its start again: another shot's bodies)
+    }
     Planned plan = Plan(shots, e.planned, e.started);
     if (plan.restarted && was_started) {
         ++counts_.restarts;
@@ -657,6 +774,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     ++counts_.put_back;
                 } else {
                     ++(took ? counts_.made : counts_.refused);
+                    if (took && t.by_body && ++counts_.body_made == 1) {
+                        Note(e.member.name + ": shots: the owner's " + Name(t.shot.kind) + " of key " +
+                             Hex(t.shot.key) + " (owner seq " + std::to_string(t.shot.seq) +
+                             ") made from the owner's body");
+                    }
                     const RecordKey record{t.shot.key, t.shot.kind == Kind::prepare ? t.shot.index : t.shot.asked};
                     if (t.shot.kind == Kind::prepare) {
                         if (took && t.shot.index >= 0) {
@@ -769,8 +891,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 if (kind == Kind::shoot) {
                     t.local = *local;
                 }
+                const Body* const body = BodyOf(e, t.shot);  // the owner's: no block of our own AI's needed
                 const auto kept = e.templates.find({kind, t.shot.key});
-                if (kept == e.templates.end() || kept->second.shooter != shooter) {
+                if (body == nullptr && (kept == e.templates.end() || kept->second.shooter != shooter)) {
                     if (t.since_ms == 0) {
                         t.since_ms = now_ms;
                     }
@@ -812,9 +935,25 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     return m;
                 }
                 const std::uint64_t at = block_ + (kind == Kind::prepare ? 0 : addr::kPrepareSize);
-                std::vector<std::uint8_t> bytes = Rebased(kept->second.block, at);
-                const bool patched = kind == Kind::prepare ? PatchPrepare(bytes, t.shot)
-                                                           : PatchShoot(bytes, t.shot, *local);
+                std::vector<std::uint8_t> bytes;
+                bool patched = false;
+                if (body != nullptr) {
+                    const std::uint64_t name_at = kind == Kind::prepare ? NameAt(guest, main_base, body->name) : 0;
+                    if (kind == Kind::prepare && name_at == 0 && !std::exchange(names_full_, true)) {
+                        Note(e.member.name + ": shots: no room for the name " + body->name + " of key " +
+                             Hex(t.shot.key) + ": the owner's seq " + std::to_string(t.shot.seq) + " is not made");
+                    }
+                    if (kind == Kind::shoot) {
+                        bytes = BuildShoot(t.shot, *body, at, main_base, *local);
+                    } else if (name_at != 0) {
+                        bytes = BuildPrepare(t.shot, *body, at, name_at);
+                    }
+                    patched = !bytes.empty();
+                } else {
+                    bytes = Rebased(kept->second.block, at);
+                    patched = kind == Kind::prepare ? PatchPrepare(bytes, t.shot) : PatchShoot(bytes, t.shot, *local);
+                }
+                t.by_body = body != nullptr;
                 if (!patched || !guest.Write(at, bytes.data(), bytes.size())) {
                     ++counts_.dropped;
                     e.queue.pop_front();
@@ -834,6 +973,8 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
 
 void Table::DropGame() {
     entries_.clear();
+    names_.clear();  // (with the block: the old one stays as it is, its names unchanged)
+    names_full_ = false;
     block_ = 0;
     allocating_ = false;
     malloc_failed_ = false;

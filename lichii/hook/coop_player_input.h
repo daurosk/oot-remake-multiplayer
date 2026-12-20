@@ -307,12 +307,25 @@ public:
         for (; i < actors.size() && i < kMaxStill; ++i) still_[i].store(actors[i], std::memory_order_relaxed);
         for (; i < kMaxStill; ++i) still_[i].store(0, std::memory_order_relaxed);
     }
+    // design-native-copies-uses-0144 U1: the ONE place a copy may get a button (CoopNativeInput::ConfirmGate, set by
+    // the glue while LICHII_COOP_LIVE_USES is on): given a player number and the frame its queue gives, the words that
+    // player's own game confirmed. Unset (the default, the switch off): no button, as before. Any thread.
+    using GiveFn = Frame (*)(std::uint8_t number, const Frame& raw);
+    void SetGive(GiveFn give) { give_.store(give, std::memory_order_release); }
     // That player's frames, from the network thread. The only way into a copy's queue, so MovementOnly here is
-    // the last guard (B #187): whatever a caller passes, no button and no camera stick ever reaches a copy.
+    // the last guard (B #187): whatever a caller passes, no button and no camera stick ever reaches a copy. With a
+    // GiveFn set (U1) the words wait in the queue, and every read of them passes it (CopyButtons); never the camera
+    // stick.
     void Receive(std::uint8_t number, const std::vector<Frame>& frames, float turn_radians = 0.0f) {
         if (number < 1 || number > kMaxPlayers) return;
+        const bool words = give_.load(std::memory_order_acquire) != nullptr;
         for (Frame f : frames) {
-            f = MovementOnly(f);
+            if (words) {
+                f.sticks[2] = 0.0f;
+                f.sticks[3] = 0.0f;
+            } else {
+                f = MovementOnly(f);
+            }
             if (turn_radians != 0.0f) TurnMoveStick(f, turn_radians);
             queues_[number].Push(f);
         }
@@ -375,12 +388,12 @@ public:
             if (id == kWrapInputOff) {
                 x[0] = 0;  // the local game's menu or event does not stop another player's Link
             } else if (id == kWrapButtons) {
-                const Frame f = q.Next();
+                const Frame f = CopyButtons(static_cast<std::uint8_t>(remote), q.Next());
                 guest.write(x[0] + addr::kOutPressed, &f.pressed, 2);
                 guest.write(x[0] + addr::kOutHeld, &f.held, 2);
                 guest.write(x[0] + addr::kOutReleased, &f.released, 1);
             } else {
-                const Frame f = q.Current();
+                const Frame f = MovementOnly(q.Current());
                 guest.write(x[0] + addr::kOutSticks, f.sticks.data(), 16);
             }
             return 1;
@@ -497,7 +510,7 @@ public:
         }
         if (who == Who::remote) {
             Queue& q = queues_[static_cast<std::size_t>(remote)];
-            f = MovementOnly(id == kPadButtons ? q.Next() : q.Current());
+            f = id == kPadButtons ? CopyButtons(static_cast<std::uint8_t>(remote), q.Next()) : MovementOnly(q.Current());
         } else if (who == Who::local_pad) {
             const std::uint64_t c = controller ? controller(pad) : 0;
             std::uint32_t words[2] = {0, 0}, held = 0;
@@ -514,7 +527,8 @@ public:
             }
         }
         if (id == kPadButtons) {
-            x[10] = 0, x[9] = 0, x[8] = 0;  // MovementOnly: never a button
+            // MovementOnly: never a button, but what the gate gave a remote copy (U1, CopyButtons; 0 otherwise).
+            x[10] = f.pressed, x[9] = f.held, x[8] = f.released;
         } else {
             SetSReg(v, 0, f.sticks[0]);
             SetSReg(v, 1, f.sticks[1]);
@@ -600,6 +614,14 @@ public:
     }
 
 private:
+    // U1: the buttons a copy's read gets of `raw` (its queue's frame): the GiveFn's (ConfirmGate), else none.
+    Frame CopyButtons(std::uint8_t number, const Frame& raw) const {
+        const GiveFn give = give_.load(std::memory_order_acquire);
+        Frame f = give != nullptr ? give(number, raw) : MovementOnly(raw);
+        f.sticks[2] = 0.0f;
+        f.sticks[3] = 0.0f;
+        return f;
+    }
     // Wrap 19, getController(manager x0, index w1, asker's hash w2) at main+0x3b25e00 (rows 368/369). It has 19
     // callers; only the two reads above (16, 17) are a copy's own wrapped reads, and those skip the controller for a
     // copy. The other 17 (main+0x17bd74, 0x268d104, 0x27d2030, 0x28823e4, ... 0x3bb9aa0; most are AI node updates
@@ -729,6 +751,7 @@ private:
     }
     std::atomic<std::uint64_t> ours_actor_{0};
     std::atomic<PadOfFn> local_pad_of_{nullptr};
+    std::atomic<GiveFn> give_{nullptr};  // U1 (SetGive)
     std::array<std::atomic<std::uint64_t>, 4> pad_calls_{};
     std::array<std::atomic<std::uint64_t>, 4> copy_sites_{};
     std::atomic<std::uint64_t> ours_seen_{0};

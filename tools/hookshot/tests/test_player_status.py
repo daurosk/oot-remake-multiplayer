@@ -1,15 +1,15 @@
-"""Tests for hookshot/patches 0085 (nx2/coop_player_status.py) and patches-v4 0040 (coop.status.* sites, the root of
-fix-owner6-nayru-4): another player's Player never writes (or takes) our GameData PlayerStatus. At 11 movk words that make
-a PlayerStatus member hash right before its accessor call (NayruTime 0xd59b0d24, 0x56390f26, 0xf1b4a5cc, the request
-0x53ce72f8, 0x239a10a3), a Player whose actor ([part + 0x18]) is another player's (named Coop..., or a listed copy or
-seat Link: patch 0078's test) gets hash 0, which every accessor does nothing for; our Link gets the movk as shipped.
+"""Tests for patches-v4 0040 (coop.status.* sites, the root of fix-owner6-nayru-4): another player's Player never writes
+(or takes) our GameData PlayerStatus. At 11 movk words that make a PlayerStatus member hash right before its accessor call
+(NayruTime 0xd59b0d24, 0x56390f26, 0xf1b4a5cc, the request 0x53ce72f8, 0x239a10a3), a Player whose actor ([part + 0x18]) is
+another player's (named Coop..., or a listed copy or seat Link) gets hash 0, which every accessor does nothing for; our
+Link gets the movk as shipped.
 
-The test takes the new files out of the patches and runs them alone (no Longshot source, no game): the v3 install rules
-with a made-up image and lifter, the checked words decoded (each site is the movk of its member's high half into its
-register, the bl after it reaches its accessor, the hash-0 paths return), the v4 sites against the v3 sites (the same
-place, the same words, each wired: site_owners, engine.rs, ffi.rs, sites.rs, game_host.h), and, where a C compiler is
-found, both trees' C in a small harness: our Link -> the full hash in its register (the other one untouched), a Coop...
-actor / a listed copy / a listed seat -> 0, "Coo" / no name / a null part / a null actor -> as shipped.
+Reads hookshot/patches-v4 only (no v3 folder, no Longshot source, no game): the checked words of the game (pinned here,
+build e0f3ccfa) decoded (each site is the movk of its member's high half into its register, the bl after it reaches its
+accessor, the hash-0 paths return), the v4 sites' places and words against them (each wired: site_owners, engine.rs,
+ffi.rs, sites.rs, game_host.h), and, where a C compiler is found, the bridge's handlers in a small harness: our Link ->
+the full hash in its register (the other one untouched), a Coop... actor / a listed copy / a listed seat -> 0, "Coo" / no
+name / a null part / a null actor -> as shipped.
 
     python tools/hookshot/tests/test_player_status.py
 """
@@ -18,13 +18,11 @@ import re
 import shutil
 import subprocess
 import tempfile
-import types
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-PATCHES = os.path.join(REPO, "hookshot", "patches")
 PATCHES_V4 = os.path.join(REPO, "hookshot", "patches-v4")
-FILE = "nx2/coop_player_status.py"
+MAIN = 0x80020000
 
 
 def patch_text(folder, prefix):
@@ -50,28 +48,40 @@ def added(text, path):
                      if line.startswith("+") and not line.startswith("+++"))
 
 
-def load():
-    pname, text = patch_text(PATCHES, "0085-")
-    mod = types.ModuleType("coop_player_status")
-    exec(compile(new_file(text, FILE), pname, "exec"), mod.__dict__)
-    return mod
-
-
-class Img:
-    def __init__(self, words):
-        self.words = dict(words)
-
-    def word(self, pc):
-        return self.words[pc]
-
-
-class Lifter:
-    def __init__(self):
-        self.unless = {}
-
-
-def image_of(g):
-    return Img({g.MAIN + off: w for off, w in g.WORDS})
+SITES = (   # (name, the movk's main offset, the member hash, the hash register, the part register, the member)
+    ("S1", 0x2E767F8, 0xD59B0D24, 2, 19, "NayruTime(0xd59b0d24)"), ("S2", 0x2E78008, 0xD59B0D24, 2, 19, "NayruTime(0xd59b0d24)"),
+    ("S3", 0x2E780B8, 0xD59B0D24, 2, 19, "NayruTime(0xd59b0d24)"), ("S4", 0x2E72038, 0xD59B0D24, 3, 20, "NayruTime(0xd59b0d24)"),
+    ("S5", 0x6083B0, 0x56390F26, 3, 19, "0x56390f26"), ("S6", 0x60855C, 0xF1B4A5CC, 2, 19, "0xf1b4a5cc"),
+    ("S7", 0x608754, 0xF1B4A5CC, 2, 19, "0xf1b4a5cc"), ("S8", 0x2E739E0, 0x53CE72F8, 3, 19, "0x53ce72f8"),
+    ("S9", 0x2E76A04, 0x53CE72F8, 3, 19, "0x53ce72f8"), ("S10", 0x2E72298, 0xF1B4A5CC, 2, 20, "0xf1b4a5cc"),
+    ("S11", 0x2E6FA40, 0x239A10A3, 3, 19, "0x239a10a3"))
+WORDS = {   # the game's words (main offset -> word) the sites and their accessors stand on
+    0x179f90: 0x340006e3, 0x17a080: 0x14d72610, 0x44c5f0: 0x34000942,
+    0x44c72c: 0x14cbf809, 0x607f90: 0x340007c3, 0x60809c: 0x14c50591,
+    0x6080f0: 0xaa0003f3, 0x6083ac: 0xaa1403e0, 0x6083b0: 0x72aac723,
+    0x6083b4: 0x94000197, 0x608558: 0xaa1403e0, 0x60855c: 0x72be3682,
+    0x608560: 0x97f9101c, 0x608750: 0xaa1403e0, 0x608754: 0x72be3682,
+    0x60876c: 0x97f90f99, 0x608a30: 0x34000943, 0x608b70: 0x14c4f0e4,
+    0x2e6f8b4: 0xaa0003f3, 0x2e6fa3c: 0xf940c108, 0x2e6fa40: 0x72a47343,
+    0x2e6fa50: 0x975e63f0, 0x2e7098c: 0xaa0003f4, 0x2e71f90: 0xb81fc3bf,
+    0x2e72034: 0x910103e2, 0x2e72038: 0x72bab363, 0x2e7203c: 0x975e57cd,
+    0x2e72294: 0x910103e1, 0x2e72298: 0x72be3682, 0x2e7229c: 0x975768cd,
+    0x2e73194: 0xaa0003f3, 0x2e739d8: 0x390053ff, 0x2e739dc: 0xaa1603e0,
+    0x2e739e0: 0x72aa79c3, 0x2e739e4: 0x974c1963, 0x2e739e8: 0x36000060,
+    0x2e767f4: 0x910063e1, 0x2e767f8: 0x72bab362, 0x2e767fc: 0x97575775,
+    0x2e76a00: 0x2a1f03e1, 0x2e76a04: 0x72aa79c3, 0x2e76a08: 0x975e4802,
+    0x2e77fac: 0xaa0003f3, 0x2e78004: 0x1e270101, 0x2e78008: 0x72bab362,
+    0x2e78010: 0x97575170, 0x2e78070: 0xaa0003f3, 0x2e780b4: 0xaa1403e0,
+    0x2e780b8: 0x72bab362, 0x2e780bc: 0x97575145, 0x37438c8: 0x2a1f03e8,
+    0x37438cc: 0x340003a3, 0x3743940: 0x2a0803e0, 0x3743b38: 0x2a1f03e8,
+    0x3743b3c: 0x340003a3, 0x3743bb0: 0x2a0803e0, 0x3744f08: 0x2a1f03e8,
+    0x3744f0c: 0x340003e3, 0x3744f88: 0x2a0803e0, 0x3745198: 0x2a1f03e8,
+    0x374519c: 0x340003e3, 0x3745218: 0x2a0803e0, 0x37496e8: 0x2a1f03e8,
+    0x37496ec: 0x340003a3, 0x3749760: 0x2a0803e0, 0x37499b8: 0x2a1f03e8,
+    0x37499bc: 0x340003a3, 0x3749a30: 0x2a0803e0, 0x374a758: 0x2a1f03e8,
+    0x374a75c: 0x34000422, 0x374a7e0: 0x2a0803e0, 0x374a7e4: 0xd65f03c0,
+    0x374a9c8: 0x2a1f03e8, 0x374a9cc: 0x34000422, 0x374aa50: 0x2a0803e0,
+}
 
 
 def branch_target(pc, w, bits=26):
@@ -109,83 +119,20 @@ V4 = {"coop.status.tickNayru": ("S1", 0x2e73160), "coop.status.startNayru": ("S2
       "coop.status.partFlag": ("S11", 0x2e6f890)}
 
 
-class InstallTest(unittest.TestCase):
-    def setUp(self):
-        self.g = load()
-
-    def sites(self):
-        return sorted(self.g.MAIN + s[1] for s in self.g.SITES)
-
-    def test_all_go_in(self):
-        lifter = Lifter()
-        self.assertEqual(self.g.install(lifter, image_of(self.g), self.g.BUILD_ID), 11)
-        self.assertEqual(sorted(lifter.unless), self.sites())
-        for name, site, hash_, h, p, member in self.g.SITES:
-            cond, instead = lifter.unless[self.g.MAIN + site]
-            self.assertEqual(cond, "c->x[%d] >= 0x100000ULL" % p, name)
-            self.assertIn("A64_PTR(c->x[%d] + 0x18)" % p, instead, name)
-            self.assertIn("c->x[%d] = 0;" % h, instead, name)
-            self.assertIn("0x%08xu" % (hash_ & 0xffff0000), instead, name)   # else: the movk as shipped
-            self.assertIn("PlayerStatus.%s " % member, instead, name)
-            self.assertNotIn("goto", instead)
-            self.assertNotIn("c->x[21]", instead, name)   # (x21 is reloaded in the Player update: never the actor here)
-
-    def test_same_build_and_test_as_0078(self):
-        _, text = patch_text(PATCHES, "0078-")
-        pos = types.ModuleType("coop_player_pos")
-        exec(compile(new_file(text, "nx2/coop_player_pos.py"), "0078", "exec"), pos.__dict__)
-        self.assertEqual((self.g.BUILD_ID, self.g.MAIN, self.g.NULL_BELOW), (pos.BUILD_ID, pos.MAIN, pos.NULL_BELOW))
-        _, ours = self.g.text(*self.g.SITES[0][2:])
-        _, theirs = pos.text()
-        for part in ("+ 0x260)", "+ 0x270)", "coop_s[3] == 'p'", "hos_coop_native_copy(coop_t) || hos_coop_seat_link(coop_t)"):
-            self.assertIn(part, ours)
-            self.assertIn(part, theirs)
-
-    def test_no_site_of_0078_or_0080(self):
-        taken = {0x608220, 0x60827c, 0x6082c4}
-        self.assertFalse(taken & {s[1] for s in self.g.SITES})
-
-    def test_other_build_left_out(self):
-        lifter = Lifter()
-        self.assertEqual(self.g.install(lifter, image_of(self.g), "0" * 40), 0)
-        self.assertEqual(self.g.install(lifter, image_of(self.g), None), 0)
-        self.assertEqual(lifter.unless, {})
-
-    def test_a_differing_or_unreadable_word_leaves_all_out(self):
-        for off, _ in self.g.WORDS:
-            img = image_of(self.g)
-            img.words[self.g.MAIN + off] ^= 1
-            lifter = Lifter()
-            self.assertEqual(self.g.install(lifter, img, self.g.BUILD_ID), 0, hex(off))
-            self.assertEqual(lifter.unless, {})
-            del img.words[self.g.MAIN + off]
-            self.assertEqual(self.g.install(Lifter(), img, self.g.BUILD_ID), 0, hex(off))
-
-    def test_a_guarded_site_is_left_out_alone(self):
-        for pc in self.sites():
-            lifter = Lifter()
-            lifter.unless[pc] = ("x", "y")
-            self.assertEqual(self.g.install(lifter, image_of(self.g), self.g.BUILD_ID), 10)
-            self.assertEqual(lifter.unless[pc], ("x", "y"))
-            self.assertEqual(len(lifter.unless), 11)
-
-
 class WordsTest(unittest.TestCase):
     def setUp(self):
-        self.g = load()
-        self.w = dict(self.g.WORDS)
+        self.w = WORDS
 
     def test_eleven_sites_with_their_words(self):
-        self.assertEqual([s[0] for s in self.g.SITES], ["S%d" % i for i in range(1, 12)])
-        self.assertEqual(len(self.w), len(self.g.WORDS))   # (no offset twice)
-        for name, site, hash_, h, p, _ in self.g.SITES:
+        self.assertEqual([s[0] for s in SITES], ["S%d" % i for i in range(1, 12)])
+        for name, site, hash_, h, p, _ in SITES:
             self.assertIn(h, (2, 3), name)
             self.assertIn(p, (19, 20), name)
             self.assertEqual(self.w[site], movk_lsl16(h, hash_ >> 16), name)
             self.assertIn(site - 4, self.w, name)
 
     def test_each_bl_reaches_its_accessor_with_nothing_on_the_hash_between(self):
-        for name, site, hash_, h, p, _ in self.g.SITES:
+        for name, site, hash_, h, p, _ in SITES:
             bl, acc = CALLS[name]
             self.assertEqual(self.w[bl] >> 26, 0x25, name)
             self.assertEqual(branch_target(bl, self.w[bl]), acc, name)
@@ -225,18 +172,6 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(branch_target(0x2e739e8, w[0x2e739e8] >> 5, 14), 0x2e739f4)
 
 
-class HooksTest(unittest.TestCase):
-    def test_coop_hooks_installs_it_after_0080(self):
-        _, text = patch_text(PATCHES, "0085-")
-        self.assertIn("     coop_player_slot.install(lifter, img, build_id)\n+    import coop_player_status", text)
-        self.assertIn("+    coop_player_status.install(lifter, img, build_id)", text)
-
-    def test_only_nx2_files(self):
-        _, text = patch_text(PATCHES, "0085-")
-        files = [line.split(" b/")[-1] for line in text.splitlines() if line.startswith("diff --git ")]
-        self.assertEqual(files, ["nx2/coop_hooks.py", FILE])
-
-
 def v4_sites():
     _, text = patch_text(PATCHES_V4, "0040-")
     toml = added(text, "game/sites/sites.toml")
@@ -251,17 +186,16 @@ def v4_sites():
 
 class V4Test(unittest.TestCase):
     def setUp(self):
-        self.g = load()
         self.text, self.sites = v4_sites()
-        self.by = {s[0]: s for s in self.g.SITES}
-        self.w = dict(self.g.WORDS)
+        self.by = {s[0]: s for s in SITES}
+        self.w = WORDS
 
-    def test_the_same_places_and_words_as_v3(self):
+    def test_the_places_and_words(self):
         self.assertEqual(sorted(self.sites), sorted(V4))
         for name, s in self.sites.items():
             v3, fn = V4[name]
             _, site, hash_, h, p, _ = self.by[v3]
-            self.assertEqual(s["fn"], self.g.MAIN + fn, name)
+            self.assertEqual(s["fn"], MAIN + fn, name)
             off, soff = int(s["offset"], 16), int(s["signature_offset"], 16)
             self.assertEqual(fn + off, site, name)
             self.assertEqual((s["shape"], s["at"], s["thread"]), ("data", "replace", "worker"), name)
@@ -270,7 +204,7 @@ class V4Test(unittest.TestCase):
             self.assertEqual(soff % 4, 0, name)
             at = (off - soff) // 4
             self.assertEqual(sig[at], movk_lsl16(h, hash_ >> 16), name)       # the site's own word
-            self.assertEqual(sig[at - 1], self.w[site - 4], name)             # the word before: v3 checks it too
+            self.assertEqual(sig[at - 1], self.w[site - 4], name)             # the word before
             for i, word in enumerate(sig):
                 pc = fn + soff + 4 * i
                 if pc in self.w:
@@ -398,39 +332,27 @@ def compile_run(src_text, prefix):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def tables(g):
+def tables():
     return ("#define NSITES %d\nstatic const int HREG[] = {%s};\nstatic const int PART[] = {%s};\n"
             "static const unsigned LOW[] = {%s};\n" % (
-                len(g.SITES), ", ".join(str(s[3]) for s in g.SITES), ", ".join(str(s[4]) for s in g.SITES),
-                ", ".join("0x%xu" % (s[2] & 0xffff) for s in g.SITES)))
+                len(SITES), ", ".join(str(s[3]) for s in SITES), ", ".join(str(s[4]) for s in SITES),
+                ", ".join("0x%xu" % (s[2] & 0xffff) for s in SITES)))
 
 
 @unittest.skipUnless(find_cc(), "no C compiler")
 class GuardCTest(unittest.TestCase):
-    def check(self, out, g):
+    def check(self, out):
         lines = [line.split() for line in out if line.strip()]
-        self.assertEqual(len(lines), len(g.SITES) + 1)
-        for (name, _, hash_, _, _, _), got in zip(g.SITES, lines):
+        self.assertEqual(len(lines), len(SITES) + 1)
+        for (name, _, hash_, _, _, _), got in zip(SITES, lines):
             full, zero, other = "%x" % hash_, "0", "5a5a5a5a5a5a"
             ship = "%s/%s" % (full, other)
             skip = "%s/%s" % (zero, other)
             # ours, listed copy, seat, Coop... name, "Coo", no name, null part, null actor
             self.assertEqual(got, [ship, skip, skip, skip, ship, ship, ship, ship], name)
-        self.assertEqual(lines[-1], [str(min(3, 4) * len(g.SITES))])   # each site logged 3 times here (at most 4)
-
-    def test_v3_texts(self):
-        g = load()
-        fns = []
-        for i, (name, site, hash_, h, p, member) in enumerate(g.SITES):
-            cond, instead = g.text(hash_, h, p, member)
-            fns.append("static void run%d(Ctx *c) { if (%s) { %s } else { c->x[%d] = (uint64_t)(((uint32_t)c->x[%d] "
-                       "& 0xffffu) | 0x%08xu); } }\n" % (i, cond, instead, h, h, hash_ & 0xffff0000))
-        run = "static void RUN(int s, Ctx *c) { switch (s) { %s } }\n" % " ".join(
-            "case %d: run%d(c); break;" % (i, i) for i in range(len(g.SITES)))
-        self.check(compile_run(HARNESS_HEAD + tables(g) + "".join(fns) + run + HARNESS_MAIN, "player_status_"), g)
+        self.assertEqual(lines[-1], [str(min(3, 4) * len(SITES))])   # each site logged 3 times here (at most 4)
 
     def test_v4_handlers(self):
-        g = load()
         _, sites = v4_sites()
         by_v3 = {V4[n][0]: s["engine"] for n, s in sites.items()}
         _, t16 = patch_text(PATCHES_V4, "0016-")
@@ -442,10 +364,10 @@ class GuardCTest(unittest.TestCase):
         _, t40 = patch_text(PATCHES_V4, "0040-")
         ours = added(t40, "host/coop_bridge.c")
         run = "static void RUN(int s, Ctx *c) { switch (s) { %s } }\n" % " ".join(
-            "case %d: %s(c); break;" % (i, by_v3[s[0]]) for i, s in enumerate(g.SITES))
-        src = (HARNESS_HEAD + "int hos_coop_seat_link(uint64_t table);\n" + other + ours + "\n" + tables(g)
+            "case %d: %s(c); break;" % (i, by_v3[s[0]]) for i, s in enumerate(SITES))
+        src = (HARNESS_HEAD + "int hos_coop_seat_link(uint64_t table);\n" + other + ours + "\n" + tables()
                + "".join("int %s(Ctx *c);\n" % e for e in by_v3.values()) + run + HARNESS_MAIN)
-        self.check(compile_run(src, "player_status_v4_"), g)
+        self.check(compile_run(src, "player_status_v4_"))
 
 
 if __name__ == "__main__":

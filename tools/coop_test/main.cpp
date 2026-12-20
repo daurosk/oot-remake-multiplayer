@@ -142,6 +142,7 @@ int run_clients(const Options& options, coop::server::EnetServer* server) {
     config.port = options.connect_host ? options.connect_port : server->port();
     config.nickname = options.name + std::to_string(i + 1);
     config.password = options.password;
+    config.player_id = options.player_id;
     probes.push_back(std::make_unique<Probe>(config));
     if (!probes.back()->start()) {
       std::fprintf(stderr, "coop_test: client %d could not start ENet\n", i + 1);

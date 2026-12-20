@@ -444,8 +444,11 @@ elif ((dlss)) && [[ ! -f $dlss_note ]]; then
     kit_tty || fail 'NVIDIA DLSS needs NVIDIA'"'"'s license accepted: run bash scripts/build.sh --dlss from a terminal.'
     say ''
     warn "NVIDIA DLSS (NVIDIA RTX graphics cards): the build downloads NVIDIA's DLSS SDK, under NVIDIA's own license:"
-    # (the link as the pinned Longshot's scripts/ngx_sdk.py names it, so a pin that moves NVIDIA's commit moves it too)
-    ngx_commit=$(sed -n 's/^COMMIT *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$SRC/scripts/ngx_sdk.py" 2>/dev/null | head -n 1 || true)
+    # (the link at the commit the pinned Longshot fetches NVIDIA's SDK from, so a pin that moves it moves the link too:
+    # scripts/fetch.py's DLSS_COMMIT since Longshot v3.2.0, which removed scripts/ngx_sdk.py; its COMMIT before that.
+    # As kit-paths.ps1's Get-KitVendorCommit.)
+    ngx_commit=$(sed -n 's/^DLSS_COMMIT *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$SRC/scripts/fetch.py" 2>/dev/null | head -n 1 || true)
+    [[ -n $ngx_commit ]] || ngx_commit=$(sed -n 's/^COMMIT *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$SRC/scripts/ngx_sdk.py" 2>/dev/null | head -n 1 || true)
     say "  https://github.com/NVIDIA/DLSS/blob/${ngx_commit:-main}/LICENSE.txt (the build prints NVIDIA's notice too)."
     say "  The game folder then holds NVIDIA's files: never share it, and never post builds made with them."
     read -r -p "  Accept NVIDIA's license and build with DLSS? (y/n) " answer || answer=''
@@ -693,6 +696,10 @@ fi
 step 'Co-op into the game'
 [[ -f $LS/hookshot_coop.so ]] || fail 'data/longshot/hookshot_coop.so is missing: unzip the kit again.'
 cp -f "$LS/hookshot_coop.so" "$GAME/hookshot_coop.so"
+if [[ -f $LS/squadala-steam-link ]]; then   # (the Steam link beside the module: design-steam-relay-0144)
+    install -m 755 "$LS/squadala-steam-link" "$GAME/squadala-steam-link"
+    cp -f "$LS/steam_appid.txt" "$GAME/steam_appid.txt"
+fi
 say "  hookshot_coop.so -> $GAME"
 # The randomizer, OOTRR (data/longshot/OOTRR.txt: its release and SHA-256), into data/game/tools/ootrr where the
 # module finds it with no setting; it reads the game's own files beside it (data/game/romfs) and never changes
@@ -858,7 +865,7 @@ elif [[ -n $pack_from && -e $pack_from ]]; then
             say "  numpy could not be installed in Longshot's builder Python: Character Select's characters stay silent"
     fi
     [[ -n ${OOT_COOP_PACK_FRESH-} ]] || pack_save   # (kept: switching Character Select back puts it back in seconds)
-    if "$PY" -I -B -u "$DATA/tools/puppet_pack/build.py" --romfs "$pack_from" --mod-dir "$mod" --title-rows --pause-tab --puppet-body=auto --puppet-liftable=auto --puppet-pvp=auto --enemy-forms --puppet-carry --voice-cache "$DATA/voice-cache" 2>&1 | sed 's/^/    /'; then
+    if "$PY" -I -B -u "$DATA/tools/puppet_pack/build.py" --romfs "$pack_from" --mod-dir "$mod" --title-rows --pause-tab --puppet-body=auto --puppet-liftable=auto --puppet-pvp=auto --enemy-forms --puppet-carry --voice-cache "$DATA/voice-cache" --parts-store "$DATA/pack-parts" 2>&1 | sed 's/^/    /'; then
         printf '%s' "$pack_stamp" >"$mod/.coop-stamp"
         rm -f "$pack_asked"
     else

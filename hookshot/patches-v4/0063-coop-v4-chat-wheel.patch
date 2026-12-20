@@ -1,0 +1,124 @@
+coop: v4 chat wheel (fix-chat-scroll-0144, OWNER rc-0143-3 "chat scrolling doesn't work"): the window offers the mouse wheel to the module's open chat box
+
+Base: Longshot v4.2.0 + patches-v4 0001-0062. Apply with: git apply hookshot/patches-v4/0063-coop-v4-chat-wheel.patch
+(0060 is another worker's; this patch touches none of its lines that 0001-0059 leave.)
+
+The open chat box (T) has the game's scroll bar, but on v4 nothing called the module's hos_coop_mouse: 0002 declared its
+type and 0041 gave the box its keys only, so the wheel over the chat never reached it (display.c WM_MOUSEWHEEL gave it to
+Longshot's UI, the game's menu, or dropped it). host/coop_bridge.c looks the optional export up at the module's start and
+calls it inside enter()/leave() (a stopping module is never called). host/display.c (Windows) WM_MOUSEWHEEL and
+host/posix/display_sdl.c (Linux) offer the wheel to the module first while it has the keyboard (hos_coop_keys_taken) and
+Longshot's own UI does not own the point (never while the Insert menu is open), one event per whole notch
+(HOS_COOP_MOUSE_WHEEL_UP / _DOWN, the point over the client size); taken: nothing more. Else the wheel as before (the item
+wheel, the menus, the Insert menu). Moves and clicks are not forwarded.
+
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 8c1a2e076..ac6034b04 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -63,6 +63,9 @@ static hos_coop_turn_fn coop_turn;   /* (optional, patch-v4 0024: the player cam
+ static hos_coop_key_fn coop_key;
+ static hos_coop_char_fn coop_char;
+ static hos_coop_keys_taken_fn coop_keys_taken;
++/* (oot-remake-multiplayer, patches-v4 0063) the module's mouse: optional export, stored before state 2 and read only between
++   an enter() that returned 1 and its leave() (the wheel over the open chat box) */
++static hos_coop_mouse_fn coop_mouse;
+ static char game_dir[COOP_PATH_MAX];      /* (UTF-8) the module's home, <version>/squadala (api.game_dir: coop.ini, the kit's files) */
+ static char module_path[COOP_PATH_MAX];   /* (UTF-8, for the log) */
+ static char coop_ini[COOP_PATH_MAX];      /* (UTF-8, patch-v4 0028) the coop.ini this game reads: hos_coop_ini.h's pick */
+@@ -493,6 +496,11 @@ static void start(void) {
+         hos_log("coop: module exports key=%d char=%d keys_taken=%d", coop_key != NULL, coop_char != NULL,
+                 coop_keys_taken != NULL);
+     }
++    {   /* (patches-v4 0063) the mouse: display.c (Windows) and posix/display_sdl.c offer the wheel to the module while it
++           has the keyboard and Longshot's own UI does not own the point */
++        coop_mouse = (hos_coop_mouse_fn)coop_sym(coop_module, "hos_coop_mouse");
++        hos_log("coop: module exports mouse=%d", coop_mouse != NULL);
++    }
+     hos_log("coop: module started (%s)", module_path);
+     __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
+ }
+@@ -520,6 +528,16 @@ int hos_coop_keys_taken(void) {
+     return r != 0;
+ }
+ 
++/* (patches-v4 0063) the window's thread: a mouse event (hos_coop_api.h HOS_COOP_MOUSE_*; fx, fy: the point over the window's
++   client size, 0..1) for the module first; 1 = taken, the host does nothing more with it. 0 while the module is not started
++   (or stopping) or has no such export. */
++int hos_coop_mouse(float fx, float fy, int event) {
++    if (!enter()) return 0;
++    const int r = coop_mouse ? coop_mouse(fx, fy, event) : 0;
++    leave();
++    return r != 0;
++}
++
+ /* camera.view (game/crates/game-core/src/debug.rs free_view, patches-v4 0018; v3 patch 0019's hos_oot_free_view): camera
+    zero's gameplay view each time the game builds it, before a mod's camera and the free camera. The module may frame it
+    (hos_coop_view.h: the Multiplayer tab's Customize page around your own Link, a downed player spectating, a form's
+diff --git a/host/display.c b/host/display.c
+index c54fdaf78..50e5c3f62 100644
+--- a/host/display.c
++++ b/host/display.c
+@@ -960,6 +960,26 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+         POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};   /* (the screen's point the wheel turned at, not the cursor's now) */
+         const int known = ScreenToClient(w, &at);
+         const int ui = menu_open || (known && ui_owns_at(w, at, NULL));
++        {   /* (oot-remake-multiplayer, patches-v4 0063) co-op's open chat box first (coop_bridge.c): while the module has
++               the keyboard and Longshot's UI does not own the point, one event per whole notch; taken: nothing more */
++            extern int hos_coop_mouse(float fx, float fy, int event);
++            extern int hos_coop_keys_taken(void);
++            static int coop_wheel_rest;   /* (1/120 notches not offered yet: a fine wheel's small turns) */
++            RECT rc;
++            if (!ui && known && hos_coop_keys_taken() && GetClientRect(w, &rc) && rc.right > 0 && rc.bottom > 0) {
++                const float fx = (float)at.x / (float)rc.right, fy = (float)at.y / (float)rc.bottom;
++                int offered = 0, taken = 0;
++                coop_wheel_rest += GET_WHEEL_DELTA_WPARAM(wp);
++                for (; coop_wheel_rest >= WHEEL_DELTA; coop_wheel_rest -= WHEEL_DELTA, offered = 1)
++                    taken |= hos_coop_mouse(fx, fy, 2 /* HOS_COOP_MOUSE_WHEEL_UP */);
++                for (; coop_wheel_rest <= -WHEEL_DELTA; coop_wheel_rest += WHEEL_DELTA, offered = 1)
++                    taken |= hos_coop_mouse(fx, fy, 3 /* HOS_COOP_MOUSE_WHEEL_DOWN */);
++                if (taken) return 0;
++                if (offered) coop_wheel_rest = 0;   /* (not the module's: the wheel as before) */
++            } else {
++                coop_wheel_rest = 0;
++            }
++        }
+         if ((ui || game_menu_open) && known) pointer_publish_to(w, at, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);   /* (hidden or not) */
+         else if (ui || game_menu_open) pointer_update_to(w, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);
+         else if ((LONG64)hos_now_ns() - InterlockedCompareExchange64(&play_wheel_ns, 0, 0) < 200000000LL)
+diff --git a/host/posix/display_sdl.c b/host/posix/display_sdl.c
+index dfc68a8d7..354eada49 100644
+--- a/host/posix/display_sdl.c
++++ b/host/posix/display_sdl.c
+@@ -168,6 +168,23 @@ int hos_mouse_pointer(MkwVkPointer *out) {
+     ReleaseSRWLockExclusive(&ui_hits_lock);
+     return active;
+ }
++/* (oot-remake-multiplayer, patches-v4 0063) the wheel Longshot's UI does not own, at the window's point (x, y), turned by
++   `wheel` 1/120 notches: offered to co-op's module (coop_bridge.c) while it has the keyboard (its open chat box), one event
++   per whole notch; else nothing (the wheel there was nobody's before either) */
++static void coop_wheel(float x, float y, int wheel) {
++    extern int hos_coop_mouse(float fx, float fy, int event);
++    extern int hos_coop_keys_taken(void);
++    static int rest;   /* (1/120 notches not offered yet) */
++    int ww = 0, wh = 0;
++    hos_sdl_window_size(window, &ww, &wh);
++    if (ww <= 0 || wh <= 0 || !hos_coop_keys_taken()) {
++        rest = 0;
++        return;
++    }
++    rest += wheel;
++    for (; rest >= 120; rest -= 120) hos_coop_mouse(x / (float)ww, y / (float)wh, 2 /* HOS_COOP_MOUSE_WHEEL_UP */);
++    for (; rest <= -120; rest += 120) hos_coop_mouse(x / (float)ww, y / (float)wh, 3 /* HOS_COOP_MOUSE_WHEEL_DOWN */);
++}
+ /* the UI owns a press or the wheel at the window's point (x, y) (SDL's window coordinates): the Insert menu is open, or it is
+    over one of its windows with the mouse free; `due`, when asked: a left click there that misses is still its, its answer
+    to a press it was given to come (as on Windows, host/display.c's ui_hit). One snapshot of both */
+@@ -1531,6 +1548,7 @@ void hos_display_loop(void) {
+                     game_menu_take();
+                     if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
+                     if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
++                    else coop_wheel(ptr_ev_x, ptr_ev_y, (int)(e.wheel * 120));   /* (patches-v4 0063: co-op's chat box) */
+                     break;
+                 case HOS_SDL_EV_MOUSE_MOTION: {
+                     /* (a screen opened or closed since, told first: a motion made while the pointer was free is never

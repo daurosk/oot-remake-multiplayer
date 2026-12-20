@@ -1,5 +1,7 @@
 """Tests for coop_chat.py: co-op's chat log CoopChat_00 (design-chat-global-private-0143 phase 1), the talk window's
-layout with N_Pos_00 hidden and 19 hidden part copies under RootPane, on the banner's class.
+smallest layout with one part (PlayerStatus3D_00) with N_Pos_00 hidden and 19 hidden part copies under RootPane, on the
+banner's class; never the talk window's layout again (fix-crash-screen-alloc-null-0144: its hidden dialog cost 1.3 MB of
+the screens' heap at boot).
 
 LAYOUT RULE (layout-insert-every-strip): the real-files tests make the member from the game's own romfs and put it,
 as the kit's start merge does (merge_members: the pack's members the winner lacks go into the winner's archive), into
@@ -24,7 +26,14 @@ TALK = [("RootPane", -1), ("N_Pos_00", 0), ("N_InOut_00", 1), ("N_Message_00", 2
         ("Pa_ABtn_00", 9), ("N_Btn_00", 2), ("Pa_Btn_00", 11)]
 TALK_PARTS = {"Pa_ABtn_00": ("PaABtn_00", []), "Pa_Btn_00": ("PaMessageBtn_00", [])}
 LANGS = ("EUfr", "USen")
-PART_FILES = ("PaABtn_00", "PaMessageBtn_00") + cc.part_layouts()
+# Shaped as BASE (PlayerStatus3D_00): N_Pos_00 over its one part, the dive gauge.
+BASE = [("RootPane", -1), ("N_Pos_00", 0), ("Pa_DiveGauge_00", 1)]
+BASE_PARTS = {"Pa_DiveGauge_00": ("PaDiveGauge_00", [])}
+PART_FILES = ("PaABtn_00", "PaMessageBtn_00", "PaDiveGauge_00") + cc.part_layouts()
+
+
+def base(name=cc.BASE, tree=BASE, parts=BASE_PARTS):
+    return cm.rename(make_layout(tree, parts), name)
 
 
 def talk(name=cc.SOURCE, tree=TALK, parts=TALK_PARTS):
@@ -43,12 +52,12 @@ def rows():
 
 class LayoutTest(unittest.TestCase):
     def test_layout(self):
-        d = cc.make_layout(talk())
+        d = cc.make_layout(base())
         self.assertEqual(cm.layout_name(d), cc.SCREEN)
         panes = [p.name for p in ui_pack.read_layout(d)[0]]
-        self.assertEqual(panes, [n for n, _ in TALK] + cc.names())   # the copies last, in order (the backing first)
+        self.assertEqual(panes, [n for n, _ in BASE] + cc.names())   # the copies last, in order (the backing first)
         self.assertEqual(len(cc.names()), 19)
-        self.assertFalse(ct.shown(d, "N_Pos_00"))                    # the whole dialog hidden
+        self.assertFalse(ct.shown(d, "N_Pos_00"))                    # the dive gauge hidden
         for n in cc.names():
             self.assertFalse(ct.shown(d, n), n)                      # every copy stored hidden
         got = dict(ui_pack.part_layouts(d))
@@ -58,10 +67,21 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual(got[cc.name(i)], cc.LABEL)
             self.assertEqual(got[cc.text(i)], cc.LABEL)
         self.assertEqual(got[cc.typing()], cc.LABEL)
-        self.assertEqual(got["Pa_ABtn_00"], "PaABtn_00")             # the source part as it was
+        self.assertEqual(got["Pa_DiveGauge_00"], "PaDiveGauge_00")   # the source part as it was
+
+    def test_no_talk_window_copy(self):   # (fix-crash-screen-alloc-null-0144: no hidden dialog built at boot)
+        d = cc.make_layout(base())
+        panes = {p.name for p in ui_pack.read_layout(d)[0]}
+        self.assertEqual(panes, set(cc.BASE_PANES) | set(cc.names()))
+        for n, _ in TALK[1:]:
+            if n != "N_Pos_00":
+                self.assertNotIn(n, panes)
+        self.assertNotIn("PaABtn_00", dict(ui_pack.part_layouts(d)).values())
+        with self.assertRaises(cc.CoopChatError):   # (the talk window's layout is refused)
+            cc.make_layout(talk())
 
     def test_copies_under_root(self):
-        d = cc.make_layout(talk())
+        d = cc.make_layout(base())
         panes = ui_pack.read_layout(d)[0]
         import struct
         parent = {p.name: struct.unpack_from("<I", d, p.record + 0x28)[0] for p in panes}
@@ -71,12 +91,14 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(root_end, len(panes))                       # RootPane's subtree reaches the last pane
 
     def test_refused(self):
-        with self.assertRaises(cc.CoopChatError):   # (no A prompt part to copy)
-            cc.make_layout(talk(tree=TALK[:10], parts={}))
+        with self.assertRaises(cc.CoopChatError):   # (no part to copy)
+            cc.make_layout(base(tree=BASE[:2], parts={}))
         with self.assertRaises(cc.CoopChatError):   # (another layout)
-            cc.make_layout(talk(name="SimpleInfo_00"))
+            cc.make_layout(base(name="SimpleInfo_00"))
+        with self.assertRaises(cc.CoopChatError):   # (a grown copy of the base: more than its three panes)
+            cc.make_layout(base(tree=BASE + [("N_More_00", 0)]))
         with self.assertRaises(cc.CoopChatError):   # (ours there already)
-            cc.make_layout(cc.make_layout(talk()))
+            cc.make_layout(cc.make_layout(base()))
 
 
 class TablesTest(unittest.TestCase):
@@ -108,7 +130,7 @@ class TablesTest(unittest.TestCase):
 
 class BuildTest(unittest.TestCase):
     def romfs(self, root, layout=None, parts=PART_FILES):
-        members = {cc.SOURCE + ".buil": layout or talk()}
+        members = {cc.SOURCE + ".buil": talk(), cc.BASE + ".buil": layout or base()}
         members.update({p + ".buil": part_file(p) for p in parts})
         files = {
             cc.COMMON_ARCHIVE: sarc.write(members, data_align=16),
@@ -169,10 +191,11 @@ class BuildTest(unittest.TestCase):
         self.assertIn(cc.SCREEN + ".buil", dict(sarc.read_entries(written[cc.COMMON_ARCHIVE])))
 
     def test_all_or_nothing(self):
-        written, err = self.run_build(parts=("PaABtn_00", "PaMessageBtn_00", cc.LABEL), talk_first=False)
+        written, err = self.run_build(parts=("PaABtn_00", "PaMessageBtn_00", "PaDiveGauge_00", cc.LABEL),
+                                      talk_first=False)
         self.assertIsInstance(err, cc.CoopChatError)   # (no backing or scroll layout in the archive)
         self.assertEqual(written, {})
-        written, err = self.run_build(layout=talk(tree=TALK[:10], parts={}), talk_first=False)
+        written, err = self.run_build(layout=base(tree=BASE[:2], parts={}), talk_first=False)
         self.assertIsInstance(err, cc.CoopChatError)
         self.assertEqual(written, {})
 
@@ -227,6 +250,11 @@ class GameFilesTest(unittest.TestCase):
         panes = [p.name for p in ui_pack.read_layout(lay)[0]]
         self.assertEqual(panes[-19:], cc.names())
         self.assertFalse(ct.shown(lay, "N_Pos_00"))
+        # The budget (fix-crash-screen-alloc-null-0144): ours is BASE + the 19 parts, no talk window: the layout a
+        # small part of the talk window's (0.14.3's was larger than it), and none of its panes.
+        talk_lay = dict(self.common)[cc.SOURCE + ".buil"]
+        self.assertLess(len(lay), len(talk_lay) // 2)
+        self.assertEqual(set(panes), set(cc.BASE_PANES) | set(cc.names()))
         out = byml.loads(self.files[cc.SCREENS])
         keys = {r["Name"]: r.get("SortKey") for r in out}
         for r in out:   # every screen that reads the pad, the talk windows, the banner and the subtitle over ours

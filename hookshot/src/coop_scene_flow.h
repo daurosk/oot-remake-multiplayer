@@ -38,7 +38,13 @@ constexpr bool EventWaitCounts(bool waits, std::int64_t waited_ms) { return wait
 constexpr bool ToTitleWaits(bool underway) { return underway; }
 // (B) the player's A on System's buttons (Title Screen, Load, ...) or on System's question is kept from the game while the
 // world runs under the menu and a map change is underway.
-constexpr bool KeepMenuPick(bool world_runs, bool underway, bool on_pick) { return world_runs && underway && on_pick; }
+// Second reason (fix-title-stuck-session-world-0144): `hold_pending` (CoopPauseWorld::TitleHoldPending: System's question
+// up in a session with the option in force, the world's hold not yet seen in force, at most 1 s a question): the A on
+// the question (`on_question`) waits, so the answer never reaches a running world. fix-title-stuck-root-0144: the module
+// passes System's buttons too as `on_question` (the latch begins at the page), and the wait is held-and-quiet, 8 s at most.
+constexpr bool KeepMenuPick(bool world_runs, bool underway, bool on_pick, bool hold_pending = false, bool on_question = false) {
+    return (world_runs && underway && on_pick) || (hold_pending && on_question);
+}
 // The twin of CoopPauseWorld::RefuseMapChangeUnderMenu: our drive has pressed Title Screen (phase 2: the question
 // comes; 3: answered), so no map change event is started under the way to the title.
 inline bool RefuseMapChangeToTitle(std::string_view event_name, int to_title_phase) {
@@ -70,6 +76,8 @@ inline std::string GuardLine(const Report& r) {
 // The frame site (coop_hookshot.cpp), each frame: the flow read off the game's flags.
 void SetFlow(Flow f) noexcept;
 bool Underway() noexcept;
+// The flow as last set (SetFlow), raw (the event wait's cap not applied), for log lines. Any thread.
+Flow FlowNow() noexcept;
 // The game patch's count (the host function hos_coop_scene_guard_hits; 0 on a game without patch 0090 / patches-v4 0051).
 int GuardHits() noexcept;
 // After SetFlow: one line (GuardLine) the first time the count is above 0 in this run, with the to-title drive's phase

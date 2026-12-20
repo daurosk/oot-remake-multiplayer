@@ -1,6 +1,6 @@
 coop: v4 Longshot Settings opens the Insert menu (v3 0037): game_insert_menu_show through the bridge's host_sym
 
-Base: Longshot v4.1.0 + patches-v4 0001-0044. Apply with: git apply hookshot/patches-v4/0045-coop-v4-longshot-menu.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0044. Apply with: git apply hookshot/patches-v4/0045-coop-v4-longshot-menu.patch
 
 The pause menu's System page has the co-op button Longshot Settings (oot-remake-multiplayer hookshot/src
 coop_pause_tab_module.cpp OpenLongshotMenu). On v3 it opens Longshot's own menu through hos_coop_menu_wanted's
@@ -12,10 +12,10 @@ game_insert_menu_show, and hands it to the module in HosCoopApi.host_sym's table
 any thread; the open is made at the menu's next begin (the next present).
 
 diff --git a/game/crates/longshot-game/src/menu_input.rs b/game/crates/longshot-game/src/menu_input.rs
-index 6cb659117..8cb6a826b 100644
+index aa8370290..366821a8b 100644
 --- a/game/crates/longshot-game/src/menu_input.rs
 +++ b/game/crates/longshot-game/src/menu_input.rs
-@@ -15,6 +15,13 @@ pub extern "C" fn game_insert_menu_open() -> c_int {
+@@ -20,6 +20,13 @@ pub extern "C" fn game_insert_menu_open() -> c_int {
      c_int::from(menu::is_open())
  }
  
@@ -30,10 +30,10 @@ index 6cb659117..8cb6a826b 100644
  const BEGIN_FRONT: u32 = 1;
  const BEGIN_OFFSCREEN: u32 = 2;
 diff --git a/game/game.h b/game/game.h
-index 0fabff912..6871aee69 100644
+index e4891b4b9..6b8b45064 100644
 --- a/game/game.h
 +++ b/game/game.h
-@@ -1206,6 +1206,9 @@ void game_settings_changed(char *out, size_t cap);
+@@ -1255,6 +1255,9 @@ void game_settings_changed(char *out, size_t cap);
  // Whether the Insert menu is open, 1 or 0. Any thread.
  int game_insert_menu_open(void);
  
@@ -44,10 +44,10 @@ index 0fabff912..6871aee69 100644
  // (`flags`: `MKW_UI_BEGIN_*`). `MKW_UI_SHELL_*`; `reserved`: eight words, a bit a virtual-key code that is the game's
  // this present.
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
-index 4a94d173b..aa2dc5485 100644
+index 3dcf4a195..d69d7b870 100644
 --- a/host/coop_bridge.c
 +++ b/host/coop_bridge.c
-@@ -230,6 +230,9 @@ static const struct { const char *name; void *fn; } host_syms[] = {
+@@ -244,6 +244,9 @@ static const struct { const char *name; void *fn; } host_syms[] = {
      {"hos_coop_pad_info", (void *)hos_coop_pad_info},                 /* (patch-v4 0029: host/nn_hid.c) */
      {"hos_coop_pad_read", (void *)hos_coop_pad_read},
      {"hos_coop_pad_take", (void *)hos_coop_pad_take},

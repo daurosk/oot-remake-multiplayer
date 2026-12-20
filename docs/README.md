@@ -25,6 +25,7 @@ One line per page: what it answers and when to read it. Read this page, then onl
 | [crossplay.md](crossplay.md) | Players on different clients (Longshot kit, Hookshot, emulator, other launchers) in one game | You change what must stay the same across builds |
 | [official-game.md](official-game.md) | The always-on public game and how it is deployed | You touch the public list or the relay deployment |
 | [voice.md](voice.md) | Proximity voice chat: what it hears, ranges, off by default | You change voice |
+| [trial-of-courage.md](trial-of-courage.md) | Trial of Courage, the wave mode: how to start a run, what happens, how to turn it off | A Trial of Courage report; you change the mode |
 
 ## World, objects, flags, items
 

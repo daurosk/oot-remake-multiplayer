@@ -5,9 +5,10 @@
 #include "coop_lan.h"
 #include "coop_version_names.h"
 
+#include <set>
 #include <string>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 
 using namespace CoopLan;
 
@@ -155,7 +156,10 @@ TEST_CASE("lan: the id goes through the datagram, and a new one is 16 hex digits
     g.id = NewId();
     CHECK(g.id.size() == kIdLength);
     CHECK(g.id.find_first_not_of("0123456789abcdef") == std::string::npos);
-    CHECK(NewId() != NewId());
+    std::set<std::string> ids;
+    for (int i = 0; i < 1000; ++i) ids.insert(NewId());
+    CHECK(ids.size() == 1000);
+    CHECK(ids.count(std::string(kIdLength, '0')) == 0);
     auto back = Decode(Encode(g));
     REQUIRE(back);
     CHECK(back->id == g.id);

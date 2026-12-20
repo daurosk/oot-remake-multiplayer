@@ -38,8 +38,13 @@ enum class Page { kMain, kHost, kJoin, kLocal, kSettings, kCommands, kCustomize,
                   kGameModes,   // (kFind: the Join page's Find a game)
                   // design-native-tabs-redesign P2 (pages <= 7 rows): Join a game > Type an address (Address, Port,
                   // Password, Join), and a found-games list's List options (Search, Show, Sort, Refresh). Off the
-                  // title, kFind is the list of one kind (Games near you or Public games: find_online_).
-                  kAddress, kFindOptions };
+                  // title, kFind is the list of one kind (Friends, Games near you or Public games: section_).
+                  kAddress, kFindOptions,
+                  // design-rogue-core P1b: Game rules > Game modes > Trial of Courage (Arena, Start run / End run)
+                  kTrial,
+                  // design-hv-setup-menu-0144: Heroes vs Villains' setup page (from Game modes and the title's Host a
+                  // game) and its More rules (the values' pages)
+                  kHvSetup, kHvRules };
 
 // The chat's commands, as the Commands page lists them (docs/setup.md "Chat
 // commands"): what is typed, and what it does. A new command adds its line here.
@@ -59,7 +64,8 @@ inline constexpr const char* kCommandsHelp = "The chat's commands, and the key t
 // The word the play-test bridge's `menu` state member shows for a page (docs/playtest.md): "main", "host", "join",
 // "local", "settings", "commands", "customize", "find", and G2b's "your-game", "invite", "connection", "rules",
 // "question", "set-you", "set-voice", "set-controls", "set-map", "set-hosting", "set-game", "who-can-join",
-// "down-but-not-out", "shared-items", "difficulty", "game-modes", P2's "address", "find-options", and "custom-difficulty"
+// "down-but-not-out", "shared-items", "difficulty", "game-modes", P2's "address", "find-options", "custom-difficulty",
+// design-hv-setup-menu-0144's "hv-setup" and "hv-rules", and design-rogue-core P1b's "trial"
 // (words with '-': the test parsers take [\w-]+).
 const char* PageWord(Page page);
 // The key that opens the chat box, in words, from LICHII_COOP_CHAT_KEY ("T"
@@ -92,7 +98,10 @@ constexpr int kDifficultyRows = 4;   // the Level row: Easy, Normal, Hard, Custo
 // Right (or A) turn, round (row 264, coop_list_pages.h: every game list pages; none runs on under the menu's scroll).
 // The title's own Join list pages on its buttons instead (CoopTitleNative::LookFor). Five: with List options and the
 // Page row the page is the sheet's 7 rows (fix-menu-nits-pages-0141 M12; 8 made 10, the last 3 under the card).
-inline constexpr int kFindPerPage = 5;
+inline constexpr int kFindPerPage = 5;   // (4 under the Section row: FindPerPage)
+// design-lobby-sections-0144: the list the Find page shows; one value. The title's Browse games also has All (its
+// default: the friends' games first, then this network's and the relay's).
+enum class Section { kAll, kFriends, kNear, kPublic };
 int DifficultyIndex(const coop::protocol::DifficultyChoice& choice);
 coop::protocol::DifficultyChoice DifficultyAt(const coop::protocol::DifficultyChoice& now, int index);
 // The session's difficulty as CoopDifficulty::Get says it (its State, field for field).
@@ -119,14 +128,15 @@ struct Request {
     // controller / keyboard (CoopInput::CycleController / CycleKeyboard),
     // applied and saved by the module, which then hands the new rows back
     // (SetInputRows). kLookParts: look() is the look chosen on the Customize
-    // page (coop_look_menu.h); worn when the menu closes. kSetPassword: `text` is the host's new join password
-    // (CoopHostMenu::Menu::SetPassword; never logged). kAllow / kDeny: the oldest player asking to join let in or
+    // page (coop_look_menu.h); worn when the menu closes. kSetPassword: `text` is the host's new join password, "" for
+    // a random one (CoopPause::SetJoinPassword; never logged). kAllow / kDeny: the oldest player asking to join let in or
     // turned away (the chat's /allow, /deny); `text` is their name. kRefreshFound: the Find page's list asked again.
     enum class Kind { kHost, kJoin, kLeave, kSave, kLook, kPaste, kCopyInvite, kPasteAnswer, kCopyAnswer, kCopyLan,
                       kController, kKeyboard, kLookParts, kCopyVpn,
                       kNgPlus,     // (Navi) kNgPlus: `text` is the New Game+ level chosen (coop_ngplus.h)
                       kSaveSet,    // (Navi) kSaveSet: `text` "multiplayer" or "solo" (CoopSave::ChooseSaveSet)
                       kSetPassword, kAllow, kDeny, kRefreshFound,
+                      kCopyHvSetup,    // the Heroes vs Villains setup's "hv setup:" line onto the clipboard (CopyLine)
                       // kChat: `text` is a chat command line ("/pvp on", "/dbno time 60"), sent as the chat box sends
                       // it (CoopHook::SendChat), so a host row and the command are one path and the chat line says
                       // what changed; the server takes it from the host only.
@@ -144,7 +154,20 @@ struct Request {
                       kOpenLobby,   // (G2b) Your game's Players row: the module shows the Lobby tab; text "let-in":
                                     // the "NAME asks to join" row, the Lobby's Let in page (Let in / Refuse)
                       kResync,      // (G2b) a guest's Resync from host
-                      kUnstuck };   // design-unstuck-row-0143: Your game's Unstuck (the module sends "/unstuck")
+                      kUnstuck,     // design-unstuck-row-0143: Your game's Unstuck (the module sends "/unstuck")
+                      // design-rogue-core P1b: Game modes > Trial of Courage's Start run / End run (CoopRogueModule)
+                      kTrialStart, kTrialEnd,
+                      kTrialAgain,   // design-rogue-core P1c: the result's Again (its Back is kTrialEnd)
+                      // design-trial-guest-page-0145 P2, a guest: Leave run (the result's Back too) / Rejoin run
+                      kTrialLeave, kTrialRejoin,
+                      // design-rando-settings-menu-0143 phase 5 (Q4): the Host page's Randomizer settings: the module
+                      // puts the Mods tab on the randomizer's page and says where it is
+                      kOpenRando,
+                      kCopySteam,     // design-steam-relay-0144 phase 2: the host's Steam code (and password) copied
+                      // design-custom-models-0145 phase 2: kModel: `text` the custom model to wear from the next start
+                      // ("" Link): the module writes it to the kit's coop-model.txt. kRestart: Longshot's own Restart
+                      // (CoopPause::WantRestart), as the Mods tab's.
+                      kModel, kRestart };
     Kind kind = Kind::kHost;
     std::string text;
 };
@@ -163,6 +186,9 @@ struct Session {
     State state = State::kOff;
     bool hosting = false;      // what was tried last: Host (else Join); tells a failed Host from a failed Join
     bool public_game = false;  // hosting: the game was started as a public game (HosCoopHostOptions::public_game)
+    // hosting: the game was started as Steam friends only (HosCoopHostOptions::friends_only, design-lobby-sections-0144
+    // phase 2): the Steam code and the password are the way in; no invite code, network address or answer code rows
+    bool friends_only = false;
     bool by_launcher = false;  // co-op came with the game's start (Host.bat, Join.bat, coop.ini): not stopped here
     // kJoined: why Resync from host is held off now ("" it can be pressed: CoopSave::ResyncHeld). The page's state is
     // the join's; this is the save's own answer (row 620: a host migration, a reconnect, a fixed save folder, race mode).
@@ -174,10 +200,19 @@ struct Session {
     // made it the session's host (fix-host-migration-page-0141). The server is another game's or a coop_server: no code,
     // password, port or player cap of its own (RoleOf: Role::kHostNow).
     bool host_now = false;
+    // kJoined: the server has no hosting game (design-official-game-host-rows-0145, CoopLobby seen.no_host): host_now
+    // is false for every game, and the words say nobody hosts ("This public game has no host.", "The server sets this").
+    bool no_host = false;
     int players = 0;           // in the session, this one included (0: not known)
     std::string code;          // the invite code (hosting), or the answer code (kWaitHost)
     bool code_done = false;    // hosting: the code's making ended (an empty `code` then: none could be made)
     bool no_code = false;      // hosting: this session makes no invite code at all (local co-op: this PC's games only)
+    // design-steam-relay-0144 phase 2: the Steam link program sits next to the module and steam = on (Join a game's
+    // Steam friends row); hosting: its Steam code ("" none yet) and HosCoopStatus::steam_state (0 off, 1 starting,
+    // 2 ready, 3 failed). The Code row keeps the other code (room, join code or invite code) for friends without Steam.
+    bool steam_link = false;
+    std::string steam_code;
+    int steam_state = 0;
     std::vector<std::string> lines;   // what it is doing or what went wrong, in plain words
     std::string password;      // the host's join password while it hosts ("" none): shown on A, never logged
     std::vector<std::string> asking;  // who asks to join this host now, oldest first (CoopLobby::Asking)
@@ -191,7 +226,17 @@ struct Session {
     bool floor_switches = true;   // shared floor switches in this session (CoopSwitchStandMode::InForce)
     bool pickups_shared = false;  // the host's item pickup rule in this session (CoopPickupShare::Setting)
     bool pause_world = false;     // the world runs in menus in this session (CoopPauseWorldMode::InForce)
-    coop::protocol::HvSettings hv;   // Heroes vs Villains in this session (CoopHvMode::InForce)
+    coop::protocol::HvSettings hv;   // Heroes vs Villains in this session, on = staged or started (CoopHvMode::Wanted)
+    // design-hv-setup-menu-0144: the setup's stage, the server's last check (CoopHvSetupGame::Now), this player's number
+    // and whether a Start waits for its answer.
+    coop::protocol::HvStage hv_stage = coop::protocol::HvStage::off;
+    std::optional<coop::protocol::HvPreflight> hv_preflight;
+    std::uint8_t self_number = 0;
+    bool hv_starting = false;
+    // Phase 2, the Place row: bit i = coop::protocol::kHvPlaces[i] entered on this save (CoopHvPlaceGame::Entered;
+    // nothing: no save in play), and each place's name as the game says it (empty: the table's).
+    std::optional<std::uint16_t> hv_entered;
+    std::array<std::string, coop::protocol::kHvPlaces.size()> hv_place_names;
     coop::protocol::HvSide side = coop::protocol::HvSide::hero;   // this player's side (the server's SIDE_STATE)
     struct SidePlayer {
         std::uint8_t number = 0;
@@ -199,11 +244,32 @@ struct Session {
         coop::protocol::HvSide side = coop::protocol::HvSide::hero;
         bool operator==(const SidePlayer&) const = default;
     };
-    std::vector<SidePlayer> sides;   // hosting with Sides: Host assigns: everyone, for the host's rows
+    std::vector<SidePlayer> sides;   // Heroes vs Villains staged or started: everyone, for the setup page's rows
     bool round_running = false;                                     // a Heroes vs Villains round runs
     bool dbno = true;
     int dbno_bleed_s = 45, dbno_revive_tenths = 50, dbno_revive_life = 12;
     bool dbno_boss = true;   // design-dbno-boss-revive-grow-0142: revives take longer in boss fights (boss_grow != 0)
+    // Trial of Courage (design-rogue-core 3, P1b): the run as the module sees it (CoopRogueModule::MenuTrial).
+    struct Trial {
+        bool offered = true;          // false: an emulator kit (no save-folder switch): "Not on this version."
+        int state = 0;                // CoopRogue::RunState (0 idle, 1 gather, 2 countdown, 3 waves, 4 over, 5 result,
+                                      // 6 leaving)
+        int wave = 0;
+        std::uint32_t elapsed_ms = 0;
+        std::string arena;            // the run's arena (idle: the one Start uses)
+        std::string problem;          // why Start cannot be pressed now (StartProblem; "" it can)
+        std::string result;           // P1c, at the result: "Wave 5   3:07   14 kills"
+        bool record = false;          // and it is a new record
+        bool shown = true;            // false: LICHII_COOP_TRIAL=0, no Trial of Courage row/page (build-unhide-trial-0144)
+        bool own = false;             // rca-trial-stale-run-rejoin-0144: our game owns the run (End run row for any role)
+        // design-trial-guest-page-0145 P2 (a guest): the host's run we are OUT of (its state and wave; 0: none), and
+        // our trip at a step that cannot be left (Leave run fixed for those seconds)
+        int host_state = 0;
+        int host_wave = 0;
+        bool trip_busy = false;
+        bool operator==(const Trial&) const = default;
+    };
+    Trial trial;
 
     bool operator==(const Session&) const = default;
 };
@@ -255,6 +321,11 @@ struct SeedOffer {
     // help in place of `help` when set. On the title the plain row and `help`, as every page's title rows.
     std::string value;
     std::string menu_help;
+    // design-rando-settings-menu-0143 phase 3, off the title only (no layout insert on its native page): a View settings
+    // row on the question, its value the host's settings in words (CoopSeedGate::Offer::summary), A listing every
+    // setting the host changed (`settings_lines`, each a note); B back to the question. Empty: no such row.
+    std::string settings;
+    std::vector<std::string> settings_lines;
     bool operator==(const SeedOffer&) const = default;
 };
 
@@ -370,6 +441,9 @@ public:
     // design-longshot4-ui 0028: Longshot's Skip title screen is on (CoopLongshotSettings::kSkipTitleKey): the title's
     // Host and Join are passed by at the start, so the Settings page says where they are (kSkipTitleNotes).
     void SetSkipTitle(bool on);
+    // design-rando-settings-menu-0143 phase 5 (Q4): the Host page (off the title, before hosting) has a Randomizer
+    // settings row (the module: the Mods tab has the randomizer). Off: no such row (the tests that do not ask for it).
+    void SetRandoShortcut(bool on) { rando_shortcut_ = on; }
     // Player 2 to 9 of this PC's local co-op (CoopLocalStart::LocalSeat): game 1 has voice, this game's is off for the
     // run (coop_voice.cpp ForLocalSeat), so the Voice page shows it off as a value to read with kGame1HasVoice.
     void SetLocalSeat(bool on) { local_seat_ = on; }
@@ -399,6 +473,12 @@ public:
     // rows (coop_snail_custom.h), is the one home of Link's look (the owner, 0.11.9: "one home per thing"). The Customize
     // page keeps Your name and says where the colours are; the main page's Customize Link row says it too.
     void SetSnailHome(bool on) { snail_home_ = on; }
+    // design-custom-models-0145 phase 2: the custom models the puppet pack has (the kit's LICHII_COOP_MODELS) and the one
+    // worn since this start (LICHII_COOP_SKIN; "" Link). With one or more: the main page's Model row (Left and Right:
+    // Link, then each; saved at once, worn from the next start) with a Restart row while the choice is not the one
+    // worn, and Settings > You's "Show others' custom models". None: neither (the game as without them).
+    void SetModels(std::vector<std::string> ids, std::string worn);
+    const std::string& ModelChosen() const { return model_; }
     bool SnailHome() const { return snail_home_; }
     static constexpr const char* kSnailHomeNote = "Link's colours are on the Characters tab: press L, pick Link, then Customize.";
     // (fix-menu-help-fit-0141-2: two note lines on the page, each within a list line; after every row's help they ran
@@ -420,13 +500,20 @@ public:
         bool is_public = false;    // a public game (CoopRoomList::Room::is_public): joined at once, no password
         bool online = false;       // the title's list (both kinds): a relay room (else a game on this network)
         std::string why{};         // one that cannot be joined: why, and what to do (CoopPauseTab::ListWhy)
+        bool steam = false;        // a Steam friend's game: `join` is its Steam code (design-steam-relay-0144 phase 2)
+        std::string steam_room{};  // a friend's public game over Steam (is_public): its room, whose public password joins it
         bool operator==(const Found&) const = default;
     };
     void SetFound(std::vector<Found> games, std::string state);
     // A private game picked on a public list (Browse games, the Lobby tab): the Join page with `room` typed and its
     // Password row chosen, saying the game needs the host's password. Nothing is tried.
     void PrefillJoin(const std::string& room);
-    bool find_online() const { return find_online_; }
+    Section section() const { return section_; }
+    bool find_online() const { return section_ == Section::kPublic; }
+    // The Find page lists the Steam friends hosting a co-op game (Join a game > Friends; the module asks the Steam link
+    // only while this list shows: nothing of Steam starts otherwise). design-lobby-sections-0144: its Section row flips
+    // between Friends, Public games and Games near you.
+    bool find_steam() const { return section_ == Section::kFriends; }
     // The title's own pages (CoopPause::OpenNative; docs/hookshot.md "The title menu"): Join opens straight on the
     // list of games, this network's and the relay's public ones in one (the module hands both, Found::online), with
     // "Enter a code or address" after the games and no filter rows; that row's page (the Join page) has Paste a code,
@@ -474,16 +561,18 @@ private:
         kStartHost, kHostPort, kCopyInvite, kPasteAnswer, kCopyAnswer, kCopyLan, kCopyVpn, kLeave,
         kRejoin, kCode, kClearCode, kJoinIp, kJoinPort, kJoinPassword, kJoinNow, kRelay, kRoom,
         kName, kLook, kPlayers, kVoice, kMic, kVoiceMode, kChatKey, kController, kKeyboard, kMapPlayers, kMapNames,
+        kNameTags,   // (player-markers-toggle-0144)
+        kModel, kModelRestart, kOthersModels,   // (design-custom-models-0145 phase 2)
         kSameNetwork, kGameKind,
         kOpenCustomize, kNgPlus, kSaveSet,
         kOpenFind, kFindList, kFindSearch, kFindGame, kFindFilter, kFindSort, kFindRefresh, kFindPage,
-        kShowPassword, kNewPassword, kLetIn, kRefuse, kListRoom, kAutoRejoin, kDamageTaken, kOriginal,
-        kApproveJoins, kGoldSkulltulas, kRace, kFloorSwitches, kPickups, kPauseWorld, kPvp, kPartyWait, kDbno, kDbnoTime, kDbnoHold, kDbnoHearts, kDbnoBoss,
+        kShowPassword, kNewPassword, kLetIn, kRefuse, kListRoom, kAutoRejoin, kComeBack, kDamageTaken, kEnemyHearts, kOriginal,
+        kApproveJoins, kAskNewPlayers, kGoldSkulltulas, kRace, kFloorSwitches, kPickups, kPauseWorld, kPvp, kPartyWait, kDbno, kDbnoTime, kDbnoHold, kDbnoHearts, kDbnoBoss,
         kDifficulty, kDifficultyScale, kDifficultyLife, kDifficultyDamage, kDifficultyCount,
         kDifficultyBossLife, kDifficultyBossDamage, kDifficultyNow, kOpenCustomDifficulty,
         kCharAges, kCharChild, kCharAdult,
         kLocalGames, kLocalStart, kLocalLayout, kLocalFit,
-        kSeedYes, kSeedNo, kSeedOk,
+        kSeedYes, kSeedNo, kSeedOk, kSeedView, kOpenRando,
         kOpenYourGame, kOpenInvite, kOpenConnection, kOpenRules,
         kOpenSetYou, kOpenSetVoice, kOpenSetControls, kOpenSetMap, kOpenSetHosting, kOpenSetGame,
         kYes, kNo, kPasteJoin, kOpenLobby, kResync, kUnstuck,
@@ -494,7 +583,14 @@ private:
         kHvMalice, kHvMaliceStart, kHvMaliceTime, kHvMaliceLoss, kHvMaliceHit,
         kHvSides, kHvAssign1, kHvAssign2, kHvAssign3, kHvAssign4, kHvAssign5,  // (the host's player rows, in order)
         // design-native-tabs-redesign P2: Join's rows to its lists and its address page; a list's List options
-        kOpenNear, kOpenPublic, kOpenAddress, kOpenFindOptions
+        kOpenNear, kOpenPublic, kOpenSteam, kCopySteam, kOpenAddress, kOpenFindOptions,
+        // design-hv-setup-menu-0144: the setup page, its pages, Start / Test alone / Stop (the module's /hv), More rules
+        kOpenHvSetup, kHvSetupPage, kHvStart, kHvTestAlone, kHvStop, kOpenHvRules,
+        kHvPlace,  // (Phase 2: the setup's Place row)
+        kHvCopy,   // (Phase 3: the checklist's Copy setup)
+        // design-rogue-core P1b: Game modes' Trial of Courage row and its page's rows
+        kOpenTrial, kTrialArena, kTrialStart, kTrialEnd, kTrialInfo, kTrialAgain, kTrialBack,
+        kTrialLeave, kTrialRejoin   // design-trial-guest-page-0145 P2: a guest's rows
     };
     struct Line;   // a row, what it does and its help
     std::vector<Line> Lines() const;
@@ -510,14 +606,36 @@ private:
     // The Host page's Code row's value, on the title and the - page alike: the code (ShownCode), "Starting..." until
     // there is one, "None" when none could be made (the page's help says why).
     std::string CodeValue() const;
+    void SteamCodeLine(std::vector<Line>& out) const;   // the host's Steam code row (none when the link is off)
+    std::string SectionName() const;   // the Find page's Section row: the list it shows (design-lobby-sections-0144)
+    bool SectionRow() const;           // the Find page has it (only with the Steam link)
+    int FindPerPage() const;           // games a page: kFindPerPage, one less under the Section row (7 rows at most)
     void HostRuleLines(std::vector<Line>& out, bool guest) const;
-    int HvPages() const;         // Game modes' pages while Heroes vs Villains is on
+    // The Approve joins rows' value: a public game's own (public_approve_joins, on unless turned off), else approve_joins.
+    bool ApproveJoinsChoice() const { return options_.public_game ? options_.public_approve_joins : options_.approve_joins; }
+    int HvPages() const;         // More rules' pages
+    int HvSetupPages() const;    // the setup page's pages: the setup, the players (5 a page), the checklist
+    std::string HvNameOf(std::uint8_t number) const;
+    std::string HvFirstFail(bool test_alone) const;   // Start's grey reason, "" none
+    void HvSetupLines(std::vector<Line>& out, bool guest) const;
+    // Phase 2: a place's name ("" the whole world), and why the host's Start waits for the place ("" it does not).
+    std::string HvPlaceName(const std::string& scene) const;
+    std::string HvPlaceHeld(const std::string& scene) const;
     bool RaceBlocksHv() const;   // Race mode on (chosen, or this session's)
-    void HvLines(std::vector<Line>& out, bool guest, const Line* race) const;   // the Game modes page
+    void HvLines(std::vector<Line>& out, bool guest) const;   // More rules
+    bool TrialOn() const { return session_.trial.state != 0; }   // a Trial of Courage run is on (design-rogue-core 4.6)
+    Line TrialRow() const;                                        // Game modes' Trial of Courage row
+    void TrialLines(std::vector<Line>& out) const;                // its page
     void FoundLines(std::vector<Line>& out) const;   // the games found, a page of them (Games near you, Public games)
     void JoinFormLines(std::vector<Line>& out, bool off) const;   // Type an address's rows
     void YourGameLines(std::vector<Line>& out, bool host) const;
     void WhoCanJoinLines(std::vector<Line>& out) const;   // (hosting: Your game > Who can join)
+    // Who can join (design-lobby-sections-0144 phase 2): kKindPrivate (friends with the code), kKindSteam (Steam friends
+    // only: only with session_.steam_link), kKindPublic. NextKind: the next host's choice; HostedKind: the session's.
+    enum GameKind { kKindPrivate = 0, kKindSteam = 1, kKindPublic = 2 };
+    GameKind NextKind() const;
+    GameKind HostedKind() const;
+    const char* KindHelp(GameKind kind) const;
     const char* QuestionTitle() const;
     void Ask(Act act);   // a question page (No, stay / Yes) before `act` (kLeave, kLocalStart)
     // Local co-op's Start / Place now asks first (P2: a question page, no "Press again"): this game restarts (row 446)
@@ -561,6 +679,7 @@ private:
     Act question_act_ = Act::kNone;   // the question page asks before this (kLeave)
     Page question_from_ = Page::kMain;   // and No goes back here
     Page rules_from_ = Page::kHost;   // Game rules was opened from here (Host a game or Your game)
+    Page trial_from_ = Page::kGameModes;   // Trial of Courage was opened from here (Game modes, the title's first page or Host page)
     bool paste_join_ = false;   // Paste code and join: the paste that comes joins at once
     bool show_password_ = false;   // the Host page shows the join password (A on its row; hidden on another page)
     std::string new_password_;     // Change join password, while typed (handed to the host on Enter, then cleared)
@@ -577,10 +696,12 @@ private:
     std::string password_before_;  // join_password_ as it was when its typing began
     std::string rejoin_host_, rejoin_code_;
     std::optional<SeedOffer> seed_offer_;   // SetSeedOffer
+    bool seed_view_ = false;                 // its View settings list shows (off the title)
     void SeedOfferLines(std::vector<Line>& out) const;
     std::string controller_row_, keyboard_row_;
     std::optional<std::vector<std::string>> microphones_;
     bool skip_title_ = false;   // SetSkipTitle
+    bool rando_shortcut_ = false;   // SetRandoShortcut
     bool local_seat_ = false;   // SetLocalSeat
     std::string voice_words_, voice_note_;   // SetVoiceStatus
     int ngplus_level_ = 0, ngplus_unlocked_ = 0, ngplus_hearts_ = 0;   // (Navi) New Game+ (SetNgPlus)
@@ -603,13 +724,18 @@ private:
     bool DifficultyEditable() const;
     bool character_ = false;  // SetCharacter
     bool snail_home_ = false;  // SetSnailHome
+    std::vector<std::string> models_;   // SetModels
+    std::string model_, model_worn_;    // the choice, and the one worn since this start ("" Link)
+    bool model_restart_armed_ = false;  // the Restart row pressed once (a second press restarts)
     bool title_ = false;      // SetTitle
     std::string picked_;      // the title: the game picked on the list that asks for a password ("": none)
     std::string picked_host_; // (its host, so a long name gives way on the page's note: TitleGameName)
-    bool find_online_ = true;                 // the Find a game page lists the relay's rooms (else this network's)
+    Section section_ = Section::kPublic;       // the Find page's list (design-lobby-sections-0144; the title: All)
     std::string find_search_, search_before_; // its search, as typed
     int find_filter_ = 0, find_sort_ = 0;      // its filter and order (CoopBrowse)
-    int hv_page_ = 0;                          // Game modes' page of rows (from 0) while Heroes vs Villains is on
+    int hv_page_ = 0;                          // More rules' page of rows (from 0)
+    int hv_setup_page_ = 0;                    // the setup page's page (from 0)
+    Page hv_setup_from_ = Page::kGameModes;    // where the setup page was opened (B goes back there)
     int find_page_ = 0;                        // its page of games (kFindPerPage a page; FindPage keeps it in range)
     std::vector<Found> found_;                // what it lists now (SetFound), the search kept
     std::string found_state_;                 // why it lists none ("" looking)

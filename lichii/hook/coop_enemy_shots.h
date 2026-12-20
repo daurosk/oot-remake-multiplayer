@@ -25,7 +25,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
 
 namespace CoopEnemyShots {
 
@@ -103,5 +103,29 @@ bool StopOn();
 // shots are not deleted (to compare in a test).
 bool On();
 bool HideOn();
+
+// fix-dmt-rocks-0144 (issue 84): Death Mountain Trail's rolling rocks. Its spawners (RollingRockSpawnActor_
+// DeathMountainTrail, _Large) make an Obj_RollingRock_A_02 or _A_03 every SpawnTime 7.5 s, timed from when that game
+// loaded the trail, and each rock rolls by its own physics around that game's own Link (SafetySpawnDist,
+// InFrontPlayerAngle): no timer word was found to line up (design-looping-movers P0 line 4), and two games' rocks can
+// never roll alike. So they go the enemy shots' way with one maker for the whole trail: the rock owner, the lowest
+// player number on the trail by fresh samples (the objects sync's SceneDecider, our own included). The owner's game
+// makes its rocks and sends them (OBJECT_SPAWN, samples, OBJECT_REMOVE); any other game's own spawner is held (its
+// rock refused at the create request on Hookshot, StopAtCreate; deleted by the walk on the emulator) and shows the
+// owner's rocks, made by the copy director and flown on the owner's path. A rock spawn from a player who is not our
+// rock owner is not shown (two games that both thought they owned it for a moment keep their own).
+// Placed rolling rocks (a placement hash) are never these: the world sync's movables (CoopWorld::IsRoller).
+bool IsTrailRock(std::string_view name);
+// DeathMountainTrail_Adult / _Child.
+bool IsRockScene(std::string_view scene);
+// The objects sync, after each walk: our player number and the rock owner (0: not on the trail, or not known).
+void NoteRockOwner(std::uint8_t self, std::uint8_t owner, std::uint64_t now_us);
+// The noted rock owner, 0 when none or older than kFreshUs (server time, as Shooters).
+std::uint8_t RockOwner(std::uint64_t now_us);
+// Our own new rock: send (we own the trail's rocks), hide (another player does), keep (no owner known: each game
+// its own, as before).
+Verdict DecideRock(std::uint8_t self, std::uint8_t owner);
+// LICHII_COOP_TRAIL_ROCKS=0: each game its own rocks again (as before 0.15.0).
+bool RocksOn();
 
 } // namespace CoopEnemyShots

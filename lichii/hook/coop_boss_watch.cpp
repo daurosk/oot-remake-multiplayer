@@ -45,15 +45,19 @@ std::string Watch::EndLine(const Tally& t, const char* why) {
     return "boss watch: " + t.actor + " end " + why + ": drifts anim=" + std::to_string(t.counts[0]) +
            " verb=" + std::to_string(t.counts[1]) + " life=" + std::to_string(t.counts[2]) +
            " parts=" + std::to_string(t.counts[3]) + " worst=" + (t.worst ? KindName(*t.worst) : "none") + " " +
-           Ms(t.worst_us) + " ms" + ScenesText(t);
+           Ms(t.worst_us) + " ms" + t.worst_values + ScenesText(t);
 }
 
 // bsc-scenes-ledger: our game's scenes of the tally's fight (nothing when its fight is not known).
 std::string Watch::ScenesText(const Tally& t) {
     if (!t.fight) return "";
     const auto yes = [](bool v) { return v ? "yes" : "no"; };
-    return std::string(" intro=") + yes(t.scenes.intro) + " outro=" + yes(t.scenes.outro) + " beaten=" +
-           yes(t.scenes.beaten);
+    const char* intro = t.scenes.intro ? "yes" : t.scenes.late ? "late" : "no";
+    return std::string(" intro=") + intro + " outro=" + yes(t.scenes.outro) + " beaten=" + yes(t.scenes.beaten);
+}
+
+bool IsFightBoss(std::string_view actor) {
+    return actor.starts_with("Enemy_DungeonBoss_");
 }
 
 std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::span<const Read> reads,
@@ -61,6 +65,15 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
     now_us = last_us_ = std::max(now_us, last_us_);
     std::vector<std::string> lines;
     std::set<std::uint64_t> seen;
+    // rca-lizalfos-end-died-verb-drift-0144: another copy of the same actor name in this walk (a pair: the Lizalfos)
+    // and its owner's verb, for a verb drift's values: ours = the partner's owner verb means the copy followed the
+    // other half of the pair.
+    const auto partner_owner_verb = [&reads](const Read& r) -> std::optional<std::int32_t> {
+        for (const Read& o : reads) {
+            if (o.key != r.key && o.copy && !o.dead && o.actor == r.actor && o.verb_owner) return o.verb_owner;
+        }
+        return std::nullopt;
+    };
     const auto known = [&scenes](const std::optional<std::uint8_t>& fight) {
         return fight && *fight < scenes.size();
     };
@@ -81,8 +94,10 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
             it = tallies_.emplace(r.key, std::move(t)).first;
         }
         Tally& t = it->second;
-        if (!t.fight) {
+        t.gone_at = 0;  // in our walk (again)
+        if (!t.fight && r.fight && IsFightBoss(t.actor)) {
             t.fight = r.fight;
+            t.death_before = known(t.fight) && scenes[*t.fight].death_begun;
         }
         if (r.dead) {
             if (known(t.fight)) {
@@ -118,6 +133,7 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
             }
             if (run.since == 0) {
                 run.since = now_us;
+                run.put_backs_at = r.verb_put_backs.value_or(0);
                 continue;
             }
             const std::uint64_t long_us = now_us - run.since;
@@ -127,13 +143,21 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
             if (long_us > t.worst_us) {
                 t.worst_us = long_us;
                 t.worst = static_cast<Kind>(k);
+                t.worst_values = " (ours=" + shown[k].first + " owner=" + shown[k].second;
+                if (static_cast<Kind>(k) == Kind::verb) {
+                    if (const auto p = partner_owner_verb(r)) t.worst_values += " partner owner=" + std::to_string(*p);
+                    if (r.verb_put_backs) {
+                        t.worst_values += " put back " + std::to_string(*r.verb_put_backs - std::min(*r.verb_put_backs, run.put_backs_at));
+                    }
+                }
+                t.worst_values += ")";
             }
             if (run.counted) {
                 continue;
             }
             run.counted = true;
             ++t.counts[k];
-            if (t.said_at[k] == 0 || now_us - t.said_at[k] >= kSayEveryUs) {
+            if (drift_lines_ && (t.said_at[k] == 0 || now_us - t.said_at[k] >= kSayEveryUs)) {
                 t.said_at[k] = now_us;
                 lines.push_back("boss watch: " + t.actor + " drift " + KindName(static_cast<Kind>(k)) +
                                 " ours=" + shown[k].first + " owner=" + shown[k].second + " " + Ms(long_us) + " ms");
@@ -146,6 +170,11 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
             t.scenes.intro = t.scenes.intro || s.intro;
             t.scenes.outro = t.scenes.outro || s.outro;
             t.scenes.beaten = t.scenes.beaten || s.beaten;
+            t.scenes.late = t.scenes.late || s.late;
+            // Gone from our walk alive, and its fight's death began here since the tally began: that was its death.
+            if (t.died_at == 0 && t.gone_at != 0 && s.death_begun && !t.death_before) {
+                t.died_at = t.gone_at;
+            }
         }
     }
     for (auto it = tallies_.begin(); it != tallies_.end();) {
@@ -163,7 +192,15 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
             ++it;
             continue;
         }
-        lines.push_back(EndLine(it->second, "left"));  // gone from our walk alive: a scene change, a reload
+        Tally& g = it->second;
+        if (known(g.fight) && !g.death_before) {
+            if (g.gone_at == 0) g.gone_at = std::max<std::uint64_t>(now_us, 1);
+            if (now_us - g.gone_at < kGoneWaitUs) {
+                ++it;  // its death may be starting: waits (above: a death's line once it began)
+                continue;
+            }
+        }
+        lines.push_back(EndLine(g, "left"));  // gone from our walk alive: a scene change, a reload
         it = tallies_.erase(it);
     }
     return lines;

@@ -5,9 +5,10 @@
 // Only where the game has the Player's input wraps (Hookshot, patch 0017: SetWrapsPresent); never in the
 // emulator. With LICHII_COOP_NATIVE_PLAYER on and the wraps there, each connected game sends its Link's input
 // (PLAYER_INPUT) and gives each other player's real Player its own; the puppet planner makes a real Player only
-// for a player Allowed() says yes to. The first failure in a session (Fail: a create that never came, a missing
-// component, the game taking the copy for its player, the copy reading our pad, no setter for it) gives every
-// player their plain puppet for the rest of that session, logged once.
+// for a player Allowed() says yes to. A failure (Fail: a create that never came, a missing component, the game taking
+// the copy for its player, the copy reading our pad, no setter for it) gives THAT player their plain puppet until our
+// next zone load, up to CoopPuppet::kNativeStrikes failures of theirs a session (CoopPuppet::NativeFailed); the other
+// players keep their real Players (fix-carry-refused-custom-models-0144).
 #pragma once
 
 #include <cstdint>

@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 #include "coop_chat_history.h"
 #include "coop_pause_menu.h"
 #include "hos_coop_menu.h"
@@ -54,6 +54,8 @@ struct Lobby {
     // ANSWER CODE line when there is one.
     std::string waiting_next;
     bool hosting = false;               // we are the session's host
+    // fix-public-automod-0144: a public game (CoopHook::InPublicGame): a player's page has "Vote to kick".
+    bool public_game = false;
     int max_players = 0;                // 0: not known
     std::vector<Player> players;        // by number
     // Row 415: the session is in race mode (CoopRaceMode::InForce): each player plays their own world (a ghost mode).
@@ -67,6 +69,20 @@ struct Lobby {
     // design-chat-global-private-0143 P3: who may get a private line (CoopHook::WhisperTargets: by number, our own
     // game's seats left out). The Chat page's "To" row shows while there is one.
     std::vector<std::uint8_t> whisper_targets;
+    // design-perma-ban-0144 Phase 3: the Banned players page (CoopLobby::Bans, the server's LOBBY_BANS): names, days
+    // and why, never an id. The server sends it only to the host's game on the hosting PC and, on the official game, to
+    // an admin id's game: a guest never has the page.
+    struct Bans {
+        bool received = false;              // the server sent the list on this connection
+        bool rules = false;                 // ... and it is ours to change
+        bool admin = false;                 // ... by an admin id (the official game), not as the host
+        int total = 0;                      // entries (bans and let-ins)
+        int first = 0;                      // the first entry row's index
+        std::vector<coop::protocol::LobbyBanRow> rows;   // entries from first, then today's turned-away players
+        std::uint32_t serial = 0;           // a fresh answer
+        bool operator==(const Bans&) const = default;
+    };
+    Bans bans;
 };
 
 struct Request {
@@ -80,9 +96,11 @@ struct Request {
         kDeny,        // ... turned away, as /deny
         kSeen,        // the Chat page was left: its lines up to `ms` (steady clock) were seen (CoopChatHistory::Saw)
         kMultiplayer, // native-tabs P3 (L8): not in a game, "Host or join a game": the Multiplayer tab
+        kBans,        // design-perma-ban-0144 Phase 3: `ban` to the server (a window of the list, Unban, Let in anyway)
     };
     Kind kind = Kind::kServer;
     coop::protocol::LobbyAction action{};
+    coop::protocol::LobbyBanEdit ban{};
     std::uint8_t player = 0;
     std::uint8_t what = 0;
     bool on = false;
@@ -93,7 +111,9 @@ struct Request {
 // design-menu-ux 3.1 / 3.3: the Lobby tab's pages. The top page's buttons (Players (n) / Chat / Let in (n), the host's,
 // only while somebody asks), each opening its page; a player's page from Players; a question (Kick / Ban) from a
 // player's page. B (kBack) is one step back from every depth; on the top page nothing takes it (the menu closes).
-enum class Page : std::uint8_t { kTop, kPlayers, kPlayer, kQuestion, kChat, kLetIn };
+// design-perma-ban-0144 Phase 3: Banned players (the list, paged), one entry's page (Unban), Turned away (today's, Let in
+// anyway) and their question (asks first).
+enum class Page : std::uint8_t { kTop, kPlayers, kPlayer, kQuestion, kChat, kLetIn, kBans, kBan, kTurned, kBanQuestion };
 
 class Tab {
 public:
@@ -140,7 +160,8 @@ public:
 private:
     enum class Act : std::uint8_t {
         kNone, kOpenPlayers, kOpenChat, kOpenLetIn, kPlayer, kPlayersPage, kTeleport, kOwnVoice, kOwnChat, kHostVoice,
-        kHostChat, kKick, kBan, kNo, kYes, kSay, kQuick, kAllow, kDeny, kToMultiplayer, kTo
+        kHostChat, kKick, kBan, kNo, kYes, kSay, kQuick, kAllow, kDeny, kToMultiplayer, kTo, kVoteKick,
+        kOpenBans, kOpenTurned, kBanRow, kBansPage, kTurnedRow, kUnban, kBanYes
     };
     struct Line;
     std::vector<Line> Lines() const;
@@ -163,6 +184,18 @@ private:
     // The "To" row a step on (dir +1 / -1): Everyone, then each of whisper_targets, round.
     void StepTo(int dir);
     int NewCount() const;
+    // Phase 3: whether the top page has Banned players (ours, or the host's before the server said: it asks on open);
+    // whether this game rules the room (the host, or an admin id: the player page's Kick and Ban); the list's pages; the
+    // entry rows of the page shown (nullptr: not in the window the server sent yet); today's turned-away rows; the row
+    // the entry page or the question is about (nullptr: gone); the ask for the page shown.
+    bool ShowBans() const;
+    bool Rules() const;
+    int BansPages() const;
+    int BansPage() const;
+    std::vector<const coop::protocol::LobbyBanRow*> BanRows(bool& loaded) const;
+    std::vector<const coop::protocol::LobbyBanRow*> TurnedRows() const;
+    const coop::protocol::LobbyBanRow* BanShown() const;
+    void AskBansPage();
 
     Lobby lobby_;
     Page page_ = Page::kTop;
@@ -170,6 +203,12 @@ private:
     Act asked_ = Act::kNone;        // the question's: kKick or kBan
     std::size_t selected_ = 0;
     int players_page_ = 0;          // Players: the page shown (kPlayersPerPage a page)
+    int bans_page_ = 0;             // Banned players: the page shown (kBansPerPage a page)
+    // The entry page's or the question's row: its kind (ban, let_in, turned_away), number and name (a list changed
+    // meanwhile closes the page: never a stale number).
+    coop::protocol::BanRowKind ban_kind_ = coop::protocol::BanRowKind::ban;
+    std::uint16_t ban_number_ = 0;
+    std::string ban_name_;
     int quick_ = 0;                 // Quick message: the one picked (kQuickMessages)
     std::uint8_t to_ = 0;           // To: 0 everyone, else the player a private line goes to (P3)
     bool typing_ = false;           // Say something is typed into
@@ -184,8 +223,19 @@ private:
 
 // Players a page (design-menu-ux 3.1: more than 7 the list pages, "< 1 of 2 >", as co-op's menu does).
 inline constexpr int kPlayersPerPage = 7;
+// Phase 3: Banned players a page (as Players), and the day a row shows ("2026-12-17"; "" not known).
+inline constexpr int kBansPerPage = 7;
+inline constexpr std::size_t kBanNameLetters = 20;   // a list row's name (a list's name holds up to 32: the page has it whole)
+std::string DayText(std::int32_t day);
+// A turned-away row's why, in words: "same PC as Max" ("same PC" without the name).
+std::string WhyWords(const coop::protocol::LobbyBanRow& row);
+
 // The chat's text rows: full width (design-menu-ux 3.3, CoopTextFit letters), as the native list's (kListLineChars).
 inline constexpr std::size_t kChatChars = 46;
+// A note or heading row of the tab: MenuLines (coop_pause_tab.cpp) cuts it with FitTo(kListLineChars) letters (width and
+// bytes, CoopTextFit::Fit; "Nobody is banned. Ban a player from their p..." in 0.15.0's rc). A longer sentence is
+// more note rows, each a whole part (lobby_tab_test checks every page's rows in every language against it).
+inline constexpr std::size_t kNoteRowLetters = 46;
 // The Quick message row's choices, in English (the request says them through the table).
 inline constexpr int kQuickMessages = 4;
 const char* QuickMessage(int i);
@@ -236,8 +286,18 @@ struct Waiting {
     bool operator==(const Waiting&) const = default;
 };
 inline constexpr std::uint64_t kNoAnswerMs = 10000;   // joining this long with no session: the host has not answered
+// fix-local-coop-join-wait-0144 (Wolf: local co-op's player 2 "just sits there on joining host's game"): this game's own
+// part of the join. Seed gate (docs/seed-gate.md): HELLO names this game's randomizer seed, so the join is not sent
+// until its mods are hashed (`hashing`: CoopModShare::HelloSeeds() still nullopt), and the randomizer may make a seed
+// meanwhile (`making`: Rando::Status() while it Generating(), e.g. "seed X ... is made again ... (about a minute)").
+// While `hashing`, the wait is ours, not the host's: the page says so with a clock (never "the host's game has not
+// answered" after kNoAnswerMs), and names the seed being made.
+struct SeedWork {
+    bool hashing = false;
+    std::string making;
+};
 // `held`: our join waits for the host's answer (approve_joins); `waited_ms` is then how long it has waited (the clock).
-Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64_t waited_ms);
+Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64_t waited_ms, const SeedWork& seed = {});
 
 // design-host-approval-unanswered P2: the host's held banner line while players ask to join (`asking` oldest first,
 // CoopLobby::Asking): "NAME asks to join. Open the menu (-) to answer.", "NAME and 2 more ask to join. ..."; `short_form`

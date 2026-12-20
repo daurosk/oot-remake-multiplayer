@@ -782,6 +782,19 @@ TEST_CASE("squadala ui: the module's restart goes through the kit only in a kit 
     std::filesystem::remove_all(kit, ec);
 }
 
+// fix-exit-thirdparty-dll-crash-0144 (row 1563): the seed gate's close is the host's clean close when it gave one, in a
+// kit game or not; without one the module ends the process itself (CoopUiRestart::EndNow).
+TEST_CASE("squadala ui: the module's close asks the host's close with exit code 0, once each") {
+    CoopUiRestart::SetQuit(nullptr);
+    g_quit_code = -1;
+    CHECK_FALSE(CoopUiRestart::Close());
+    CHECK(g_quit_code == -1);
+    CoopUiRestart::SetQuit(&FakeQuit);
+    CHECK(CoopUiRestart::Close());
+    CHECK(g_quit_code == 0);
+    CoopUiRestart::SetQuit(nullptr);
+}
+
 // design-menu-ux G6: the v4 window's `page` carries each row's tint, the page's `end` and the players' colours; a page
 // with no extra is the page it always was (no new field), so a v3 export and the old goldens are unchanged.
 TEST_CASE("squadala ui G6: rows carry tint, the page end and tint_rgb, no extra: no new field") {

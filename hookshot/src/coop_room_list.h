@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "coop/protocol/official_mark.hpp"
+#include "coop/protocol/difficulty.hpp"
 
 namespace CoopRoomList {
 

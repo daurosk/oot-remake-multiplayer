@@ -3,8 +3,11 @@
 // guest memory.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "coop_boss_shooter_table.h"
@@ -1071,4 +1074,336 @@ TEST_CASE("row 1005: a copy made ours before the owner's list came keeps its own
     // Handed on after: what our own AI holds waits as an orphan for the new owner's prepare (boss-3p G3).
     t.Publish(Part(Role::copy, 4), 300);
     CHECK(t.GetCounts().orphan_kept == 1);
+}
+
+// design-ganon-copy-shots-0144: the owner sends what differs in a shot's params, the copy builds them itself.
+namespace {
+
+constexpr std::uint32_t kGround = 0x0bc1f107;       // Ganon_Bullet_ShockSquirt
+constexpr std::uint32_t kWave = 0x3aee7206;         // DungeonBossGanon_Bullet_ShockWave
+constexpr std::uint64_t kNameText = 0x2100000;      // a node's bone name (main's own text in the game)
+constexpr std::uint64_t kTableA = 0x4981588;        // main+ (read from main: the two shoot classes' vtables)
+constexpr std::uint64_t kTableB = 0x49df468;
+constexpr std::uint64_t kPlace = kParams + 0x8000;  // another place for a node's block
+
+// The overwrite list as the game's nodes set it up (main+0x284fca4 to 0x284ffdc), written out by hand.
+void NodeList(FakeGuest& g, std::uint64_t list) {
+    g.Put<std::uint32_t>(list, 0x20);
+    g.Put<std::uint64_t>(list + 8, list + 0x18);
+    g.Put<std::uint32_t>(list + 0x10, 0);
+    for (std::uint64_t i = 0; i < 32; ++i) {
+        const std::uint64_t entry = list + 0x18 + i * 0xc8;
+        g.Put<std::uint64_t>(entry + 8, entry + 0x14);
+        g.Put<std::uint32_t>(entry + 0x10, 0x80);
+    }
+}
+
+template <typename T>
+void NodeValue(FakeGuest& g, std::uint64_t list, std::uint32_t type, const char* name, T value) {
+    const auto n = g.Get<std::uint32_t>(list + 0x10);
+    const std::uint64_t entry = list + 0x18 + n * 0xc8;
+    g.Put<std::uint32_t>(entry, type);
+    g.Write(entry + 0x14, name, std::strlen(name) + 1);
+    g.Put<T>(entry + 0x98, value);
+    g.Put<std::uint32_t>(list + 0x10, n + 1);
+}
+
+void Clear(FakeGuest& g, std::uint64_t at) { g.bytes.erase(g.bytes.lower_bound(at), g.bytes.lower_bound(at + 0x2000)); }
+
+void NodePrepare(FakeGuest& g, std::uint64_t at, std::uint32_t key, std::uint64_t name, float x) {
+    Clear(g, at);
+    g.Put<std::uint32_t>(at, key);
+    g.Put<std::uint64_t>(at + 8, name);
+    g.Put<std::int32_t>(at + 0x14, -1);
+    NodeList(g, at + 0x18);
+    NodeValue<std::int32_t>(g, at + 0x18, 2, "AttackSignFrame", 12);
+    NodeValue<std::array<float, 3>>(g, at + 0x18, 5, "CenterPos", {1.0f, 2.0f, 3.0f});
+    g.Put<float>(at + 0x1930, x);
+    g.Put<std::uint32_t>(at + 0x1960, 0x7fc00000u);
+    g.Put<std::uint8_t>(at + 0x1970, 1);
+}
+
+// way: the shot's vector the game takes when the shoot starts (+0x1964).
+void NodeShoot(FakeGuest& g, std::uint64_t at, std::uint64_t table, std::uint32_t key, std::int32_t index, float way) {
+    Clear(g, at);
+    g.Put<std::uint64_t>(at, kMain + table);
+    NodeList(g, at + 8);
+    NodeValue<std::uint8_t>(g, at + 8, 4, "LightBall_IsStrong", 1);
+    g.Put<std::uint32_t>(at + 0x1920, 0x12);
+    g.Put<std::uint32_t>(at + 0x1928, key);
+    g.Put<std::int32_t>(at + 0x192c, index);
+    g.Put<float>(at + 0x1934, 1.0f);
+    g.Put<std::uint8_t>(at + 0x1939, 0x1b);
+    g.Put<std::uint32_t>(at + 0x193c, 0x7fc00000u);
+    g.Put<float>(at + 0x1964, way);
+    if (table == kTableB) {
+        g.Put<float>(at + 0x1994, way + 1.0f);
+    }
+}
+
+Answer Own(Table& t, FakeGuest& g, Kind kind, std::uint64_t answer, std::uint64_t now_ms) {
+    Seen seen;
+    const Writer write = [&g](std::uint64_t a, const void* in, std::size_t n) { return g.Write(a, in, n); };
+    const Answer a = t.OnCall(ReaderOf(g), kind, kShooter, kParams, 0, false, &seen, write, kMain);
+    if (!a.skip) {
+        t.OnDone(seen, answer, now_ms);
+    }
+    return a;
+}
+
+// An owner's game and a copy's.
+struct Two {
+    Table owner;
+    Table copy;
+    FakeGuest og;
+    FakeGuest cg;
+    Two() {
+        for (Table* t : {&owner, &copy}) {
+            t->SetOn(true);
+        }
+        og.Boss(kBoss, kShooter);
+        cg.Boss(kBoss, kShooter);
+        og.Write(kNameText, "Wrist_R", 8);
+        owner.Publish(Part(Role::owner, 1));
+        copy.Publish(Part(Role::copy));
+        copy.Receive(kBoss, *owner.OwnerShots(kBoss, 0));
+    }
+    void Calls(std::uint64_t now) { copy.Receive(kBoss, *owner.OwnerShots(kBoss, now)); }
+    void Bodies(std::uint64_t now) {
+        if (const auto b = owner.OwnerBodies(kBoss, now)) {
+            copy.ReceiveBodies(kBoss, *b);
+        }
+    }
+    // The copy's next game call, our block given when asked for.
+    std::optional<CoopPuppet::Call> Next(std::uint64_t now) {
+        auto c = copy.Step(cg, false, 0, kMain, now);
+        if (c && c->function == kMain + addr::kMalloc) {
+            CHECK(c->x[0] == 0x1978 + 0x1998 + 16 * 64);
+            c = copy.Step(cg, true, kBlock, kMain, now);
+        }
+        return c;
+    }
+};
+
+bool Noted(Table& t, const char* text) {
+    for (const std::string& n : t.TakeNotes()) {
+        if (n.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("boss shooter table: ganon-copy-shots: a copy whose own AI never shot makes the owner's shots from their bodies") {
+    Two two;
+    NodePrepare(two.og, kParams, kWave, kNameText, 7.0f);
+    CHECK_FALSE(Own(two.owner, two.og, Kind::prepare, 2, 1000).skip);
+    NodeShoot(two.og, kParams, kTableB, kWave, 2, 0.5f);
+    CHECK_FALSE(Own(two.owner, two.og, Kind::shoot, 1, 1100).skip);
+    two.Calls(1100);
+    two.Bodies(1100);
+    auto c = two.Next(1100);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kPrepare);
+    CHECK(c->x[0] == kShooter);
+    CHECK(c->x[1] == kBlock);
+    // The very bytes a node would have built there, but its name in our own area.
+    const std::uint64_t name = two.cg.Get<std::uint64_t>(kBlock + 8);
+    CHECK(name == kBlock + 0x1978 + 0x1998);
+    char text[8]{};
+    two.cg.Read(name, text, 8);
+    CHECK(std::string(text) == "Wrist_R");
+    FakeGuest hand;
+    NodePrepare(hand, kBlock, kWave, name, 7.0f);
+    std::vector<std::uint8_t> want(0x1978);
+    std::vector<std::uint8_t> got(0x1978);
+    hand.Read(kBlock, want.data(), want.size());
+    two.cg.Read(kBlock, got.data(), got.size());
+    CHECK(got == want);
+    // Our record 5 for the owner's 2, then its shoot.
+    c = two.copy.Step(two.cg, true, 5, kMain, 1110);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kShoot);
+    CHECK(c->x[1] == kBlock + 0x1978);
+    NodeShoot(hand, kBlock + 0x1978, kTableB, kWave, 5, 0.5f);
+    want.resize(0x1998);
+    got.resize(0x1998);
+    hand.Read(kBlock + 0x1978, want.data(), want.size());
+    two.cg.Read(kBlock + 0x1978, got.data(), got.size());
+    CHECK(got == want);
+    CHECK_FALSE(two.copy.Step(two.cg, true, 1, kMain, 1120));
+    const Counts n = two.copy.GetCounts();
+    CHECK(n.made == 2);
+    CHECK(n.body_made == 2);
+    CHECK(n.no_template == 0);
+    CHECK(n.not_prepared == 0);
+    CHECK(Noted(two.copy, "made from the owner's body"));
+    // The same list again: each once.
+    two.Calls(1150);
+    two.Bodies(1150);
+    CHECK_FALSE(two.Next(1150));
+}
+
+TEST_CASE("boss shooter table: ganon-copy-shots: a copy with a block of its own shoots the owner's way") {
+    Two two;
+    NodePrepare(two.cg, kParams, kGround, 0, 1.0f);
+    CHECK(Own(two.copy, two.cg, Kind::prepare, 0, 900).skip);
+    NodeShoot(two.cg, kParams, kTableA, kGround, 0, -9.0f);
+    CHECK(Own(two.copy, two.cg, Kind::shoot, 0, 900).skip);  // (our AI's own blocks kept: its own last vector)
+    NodePrepare(two.og, kParams, kGround, kMain + 0x3ee4f8c, 7.0f);
+    Own(two.owner, two.og, Kind::prepare, 2, 1000);
+    NodeShoot(two.og, kParams, kTableA, kGround, 2, 0.25f);
+    Own(two.owner, two.og, Kind::shoot, 1, 1000);
+    two.Calls(1000);
+    two.Bodies(1000);
+    auto c = two.Next(1000);
+    REQUIRE(c);
+    CHECK(two.cg.Get<std::uint64_t>(kBlock + 8) == kMain + 0x3ee4f8c);  // "": main's own
+    c = two.copy.Step(two.cg, true, 4, kMain, 1000);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kShoot);
+    CHECK(two.cg.Get<float>(kBlock + 0x1978 + 0x1964) == 0.25f);
+    CHECK(two.cg.Get<std::int32_t>(kBlock + 0x1978 + 0x192c) == 4);
+    CHECK_FALSE(two.copy.Step(two.cg, true, 1, kMain, 1000));
+}
+
+TEST_CASE("boss shooter table: ganon-copy-shots: a shoot our own AI carries goes the owner's way when its class is the same") {
+    for (const std::uint64_t table : {kTableA, kTableB}) {
+        CAPTURE(table);
+        Two two;
+        NodePrepare(two.og, kParams, kGround, 0x2100007, 7.0f);  // (the text's end: "")
+        Own(two.owner, two.og, Kind::prepare, 2, 1000);
+        two.Calls(1000);
+        two.Bodies(1000);
+        REQUIRE(two.Next(1000));
+        CHECK_FALSE(two.copy.Step(two.cg, true, 4, kMain, 1000));
+        NodeShoot(two.og, kParams, kTableA, kGround, 2, 0.25f);
+        Own(two.owner, two.og, Kind::shoot, 1, 1010);
+        two.Calls(1010);
+        two.Bodies(1010);
+        NodeShoot(two.cg, kParams, table, kGround, -1, -9.0f);  // our own AI's node comes first
+        CHECK_FALSE(Own(two.copy, two.cg, Kind::shoot, 1, 1010).skip);
+        CHECK(two.cg.Get<float>(kParams + 0x1964) == (table == kTableA ? 0.25f : -9.0f));  // another class: not written
+        CHECK(two.cg.Get<std::int32_t>(kParams + 0x192c) == 4);                             // our record
+        CHECK(two.cg.Get<std::uint32_t>(kParams + 0x1928) == kGround);
+        CHECK(two.cg.Get<std::uint64_t>(kParams) == kMain + table);
+        if (table == kTableB) {
+            CHECK(two.cg.Get<float>(kParams + 0x1994) == -8.0f);
+        }
+        CHECK(two.copy.GetCounts().own_carried == 1);
+        CHECK(two.copy.GetCounts().body_carried == (table == kTableA ? 1 : 0));
+    }
+}
+
+TEST_CASE("boss shooter table: ganon-copy-shots: a body that comes after its call is used, one that never comes is today's path") {
+    Two two;
+    NodePrepare(two.og, kParams, kGround, kNameText, 7.0f);
+    Own(two.owner, two.og, Kind::prepare, 2, 1000);
+    two.Calls(1000);
+    CHECK_FALSE(two.Next(1000));  // waits
+    two.Bodies(1100);
+    two.Calls(1100);
+    const auto c = two.Next(1100);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kPrepare);
+    CHECK_FALSE(two.copy.Step(two.cg, true, 4, kMain, 1100));
+    CHECK(two.copy.GetCounts().made == 1);
+    // Never: kWaitMs, then no template.
+    Own(two.owner, two.og, Kind::prepare, 3, 2000);
+    two.Calls(2000);
+    CHECK_FALSE(two.owner.OwnerBodies(kBoss, 2000 + Table::kBodyMs + 1));  // sent no longer
+    CHECK_FALSE(two.Next(2000));
+    CHECK_FALSE(two.Next(2000 + Table::kWaitMs));
+    CHECK(two.copy.GetCounts().no_template == 1);
+    CHECK(Noted(two.copy, "no prepare block of key"));
+    // A new owner's count: the old owner's body of the same seq is not used for its shot.
+    two.Bodies(2000);
+    two.copy.Publish(Part(Role::copy, 3));
+    two.copy.Receive(kBoss, List(2, {PrepareShot(1, kOther, 0), PrepareShot(2, kOther, 1)}));
+    const auto back = two.Next(5000);  // the old owner's record goes back first
+    REQUIRE(back);
+    CHECK(back->function == kMain + addr::kSleep);
+    CHECK_FALSE(two.copy.Step(two.cg, true, 1, kMain, 5000));
+}
+
+TEST_CASE("boss shooter table: ganon-copy-shots: what is not exactly the layout we know has no body, noted once") {
+    Two two;
+    const auto sent = [&two] { return two.owner.OwnerBodies(kBoss, 1000).has_value(); };
+    NodeShoot(two.og, kParams, 0x4b49508, kGround, 2, 0.5f);  // the third class
+    Own(two.owner, two.og, Kind::shoot, 1, 1000);
+    CHECK_FALSE(sent());
+    CHECK(two.owner.OwnerShots(kBoss, 1000)->seq == 1);  // the call itself is sent as before
+    CHECK(Noted(two.owner, "its class main+0x4b49508 is not one we know"));
+    Own(two.owner, two.og, Kind::shoot, 1, 1000);
+    CHECK_FALSE(Noted(two.owner, "no body"));
+    // 13 values; a list that is not the block's own; another type; a name that is not read or too long; a NaN value.
+    const auto prepare = [&two](std::uint32_t key, auto&& change) {
+        NodePrepare(two.og, kParams, key, kNameText, 7.0f);
+        change();
+        Own(two.owner, two.og, Kind::prepare, 2, 1000);
+    };
+    prepare(1, [&two] {
+        for (int i = 0; i < 11; ++i) {
+            NodeValue<std::int32_t>(two.og, kParams + 0x18, 2, "More", i);
+        }
+    });
+    CHECK_FALSE(sent());
+    prepare(2, [&two] { two.og.Put<std::uint64_t>(kParams + 0x20, kPlace); });
+    CHECK_FALSE(sent());
+    prepare(3, [&two] { two.og.Put<std::uint32_t>(kParams + 0x30, 6); });
+    CHECK_FALSE(sent());
+    prepare(4, [&two] { two.og.Put<std::uint64_t>(kParams + 8, 0); });
+    CHECK_FALSE(sent());
+    prepare(5, [&two] {
+        const std::string longer(64, 'a');
+        two.og.Write(kPlace, longer.c_str(), longer.size() + 1);
+        two.og.Put<std::uint64_t>(kParams + 8, kPlace);
+    });
+    CHECK_FALSE(sent());
+    prepare(6, [&two] { NodeValue<std::uint32_t>(two.og, kParams + 0x18, 3, "Bad", 0x7fc00000u); });
+    CHECK_FALSE(sent());
+    CHECK(two.owner.GetCounts().owner_kept == 8);
+    prepare(7, [] {});
+    CHECK(sent());
+    // Switched off: neither sent nor used.
+    two.Calls(1000);
+    two.Bodies(1000);
+    two.owner.SetBodies(false);
+    CHECK_FALSE(sent());
+    two.copy.SetBodies(false);
+    CHECK_FALSE(two.Next(1000));
+}
+
+TEST_CASE("boss shooter table: ganon-copy-shots: the 17th name is not made (said once), known names still are") {
+    Two two;
+    std::uint64_t first = 0;
+    for (std::uint32_t i = 0; i < 18; ++i) {
+        CAPTURE(i);
+        const std::string name = "Bone_" + std::to_string(i);
+        two.og.Write(kNameText, name.c_str(), name.size() + 1);
+        NodePrepare(two.og, kParams, kGround, kNameText, 7.0f);
+        Own(two.owner, two.og, Kind::prepare, i, 1000 + i);
+        two.Calls(1000 + i);
+        two.Bodies(1000 + i);
+        const auto c = two.Next(1000 + i);
+        CHECK(c.has_value() == (i < 16));
+        if (c) {
+            if (i == 0) {
+                first = two.cg.Get<std::uint64_t>(kBlock + 8);
+            }
+            CHECK(two.cg.Get<std::uint64_t>(kBlock + 8) == first + i * 64);
+            CHECK_FALSE(two.copy.Step(two.cg, true, i, kMain, 1000 + i));
+        }
+    }
+    CHECK(two.copy.GetCounts().dropped == 2);
+    int said = 0;
+    for (const std::string& n : two.copy.TakeNotes()) {
+        said += n.find("no room for the name") != std::string::npos ? 1 : 0;
+    }
+    CHECK(said == 1);
+    char text[8]{};
+    two.cg.Read(first, text, 7);
+    CHECK(std::string(text) == "Bone_0");  // never changed
 }

@@ -190,3 +190,39 @@ TEST_CASE("navi override: design-form-attack B1: the game's own override is logg
     out = p.Frame(3, kNone);
     CHECK_FALSE(Has(out, "the field reads"));
 }
+
+TEST_CASE("navi override: design-form-attack B3: a Foe copy target gets no override, an earlier one of ours is put back") {
+    CHECK(OverridePlayer(2, false) == 2);
+    CHECK(OverridePlayer(2, true) == 0);
+    CHECK(OverridePlayer(0, true) == 0);
+    Override o;
+    auto out = o.Frame(OverridePlayer(2, true), kNone);  // ZL on P2's Foe copy: nothing stored, nothing said
+    CHECK_FALSE(out.store.has_value());
+    CHECK(out.log.empty());
+    CHECK_FALSE(o.Ours());
+    out = o.Frame(OverridePlayer(2, false), kNone);  // on P2's Link body: Enemy as before
+    CHECK(out.store == std::optional<std::uint32_t>{kEnemy});
+    out = o.Frame(OverridePlayer(2, true), kEnemy);  // P2 forms, the lock is handed to the Foe: our 3 goes back to 4
+    CHECK(out.store == std::optional<std::uint32_t>{kNone});
+    CHECK(Has(out, "coop: navi override: P2 off"));
+    CHECK_FALSE(o.Ours());
+    out = o.Frame(OverridePlayer(2, true), 7u);  // the game's own value is never touched
+    CHECK_FALSE(out.store.has_value());
+}
+
+TEST_CASE("navi override: design-form-attack B3: the Foe target line is said once per change") {
+    FoeTargetLog log;
+    CHECK_FALSE(log.Line(2, false, 0x1330, "Enemy_IronKnuckle", kNone).has_value());
+    CHECK_FALSE(log.Line(0, true, 0x1330, "Enemy_IronKnuckle", kNone).has_value());
+    const auto line = log.Line(2, true, 0x1330, "Enemy_IronKnuckle", kNone);
+    REQUIRE(line.has_value());
+    CHECK(*line == "coop: navi target: id 0x1330 = P2's foe copy (Enemy_IronKnuckle): no Enemy override, her type and "
+                   "hover are the enemy's own (override field 4)");
+    CHECK_FALSE(log.Line(2, true, 0x1330, "Enemy_IronKnuckle", kNone).has_value());
+    const auto other = log.Line(2, true, 0x1400, "", std::nullopt);  // a new Foe (another kind, remade): said again
+    REQUIRE(other.has_value());
+    CHECK(other->find("(kind unknown)") != std::string::npos);
+    CHECK(other->find("(override field unread)") != std::string::npos);
+    CHECK_FALSE(log.Line(2, false, 0x1400, "", kNone).has_value());  // back to Link: quiet, and said again next time
+    CHECK(log.Line(2, true, 0x1400, "", kNone).has_value());
+}

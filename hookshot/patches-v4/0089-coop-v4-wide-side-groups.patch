@@ -1,0 +1,136 @@
+coop: v4 widescreen side groups uncapped: every pane of a parent's side moves (party HUD rows on a non-16:9 picture)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0087. Apply with: git apply hookshot/patches-v4/0089-coop-v4-wide-side-groups.patch
+
+oot-remake-multiplayer's rca-party-hud-other-row-clipped-0144. The widescreen mod's planner (game/mods/widescreen/src/ui.rs
+Ui::visit) gathers a parent's children into a left and a right group and moves each group out (or in) together; the
+groups were arrays of 64 and a child past the 64th was silently left out, so it was never moved. Our pack adds 90 parts
+under PlayerStatus_00's N_ScaleL_00 (3 player slots of a name line, 20 hearts and a part heart, "+N", our own line and the
+enemy hearts' set), all at the left. The children are walked last-placed first, so the 64 moved were the enemy set, our
+own line, "+N", slots 3 and 2; the first other player's name and hearts (and the second's name and first 3 hearts) stayed
+where 16:9 puts them: on a 4:3 picture (HUD moved in 300 units) or 16:10 (192) the left edge cut them, on 21:9 (640 out)
+they stayed behind the hearts they belong under. A side's group is now marked on its children (Scratch::side_of) and
+walked again from the parent's sibling links: no list, no cap, the same order and moves as before for 64 or fewer. Test
+every_pane_of_a_side_moves_however_many_share_the_parent (90 parts, 4:3, 16:10, 21:9): 26 of 90 unmoved before, 0 after.
+Widescreen mod only. Rebuilds the game.
+
+diff --git a/game/mods/widescreen/src/panes.rs b/game/mods/widescreen/src/panes.rs
+index 13ed327d..8c532cb0 100644
+--- a/game/mods/widescreen/src/panes.rs
++++ b/game/mods/widescreen/src/panes.rs
+@@ -811,6 +811,45 @@ mod tests {
+         assert_eq!(mem.get(HEARTS).y, 950.0 + ey, "the hearts up to its top");
+     }
+ 
++    /// oot-remake-multiplayer's party HUD (patches-v4 0089): its pack adds 90 parts under PlayerStatus_00's
++    /// N_ScaleL_00, all at the left. A side's group held 64: the panes placed first (the first other player's name and
++    /// hearts) were never moved in on a narrower picture, so the left edge cut them; on a wider one they stayed behind.
++    #[test]
++    fn every_pane_of_a_side_moves_however_many_share_the_parent() {
++        const SCALE_L: u64 = 0x5_0000;
++        const MANY: u64 = 90;
++        let mut mem = hud();
++        mem.add(SCALE_L, HUD, ("PlayerStatus_00", "N_ScaleL_00"), [-1920.0, 1080.0, 10.0, 10.0]);
++        let at = |k: u64| -1800.0 + (k % 10) as f32 * 30.0;
++        for k in 0..MANY {
++            let name: &'static str = Box::leak(format!("Pa_CoopHeart_{}_{:02}", k / 20, k % 20).into_boxed_str());
++            mem.add(0x6_0000 + k * 0x10, HUD, ("PlayerStatus_00", name), [at(k), 900.0, 50.0, 50.0]);
++        }
++        let frame = |ui: &mut Ui, mem: &mut FakeMem| {
++            mem.set_x(SCALE_L, -1920.0);
++            for k in 0..MANY {
++                mem.set_x(0x6_0000 + k * 0x10, at(k));
++            }
++            ui.placed(mem, ROOT, 0, Scope::default());
++            ui.placed(mem, SCALE_L, ROOT, Scope::default());
++            for k in 0..MANY {
++                ui.placed(mem, 0x6_0000 + k * 0x10, SCALE_L, Scope::default());
++            }
++        };
++        for ratio in [4.0 / 3.0, 1.6, 21.0 / 9.0] {
++            let mut ui = Ui::new();
++            tick(&mut ui, &mem, ratio, 0);
++            frame(&mut ui, &mut mem);
++            tick(&mut ui, &mem, ratio, 0);
++            frame(&mut ui, &mut mem);
++            let ex = ui.shape().ex;
++            assert!(ex != 0.0);
++            assert_eq!(mem.get(SCALE_L).x, -1920.0, "N_ScaleL_00 is looked into, not moved");
++            let left = (0..MANY).filter(|&k| mem.get(0x6_0000 + k * 0x10).x != at(k) - ex).count();
++            assert_eq!(left, 0, "{left} of {MANY} panes not moved with their side at ratio {ratio}");
++        }
++    }
++
+     /// A present with a HUD area: `ratio` the picture's, the HUD layout Screen's edges, Ultrawide menus Centred.
+     fn tick_in(ui: &mut Ui, mem: &FakeMem, ratio: f32, hud_area: HudArea) -> crate::ui::TickOut {
+         let inp = TickIn {
+diff --git a/game/mods/widescreen/src/ui.rs b/game/mods/widescreen/src/ui.rs
+index 7755b6a2..e3ec79cc 100644
+--- a/game/mods/widescreen/src/ui.rs
++++ b/game/mods/widescreen/src/ui.rs
+@@ -318,6 +318,8 @@ struct Scratch {
+     ext_ydone: Vec<bool>,
+     rest_done: Vec<bool>,
+     as_menu_new: Vec<bool>,
++    /// The side group a child joined in its parent's visit (0 none, 1 left, 2 right): every one, however many.
++    side_of: Vec<u8>,
+     /// How far the HUD's own panes moved to its area's sides reach in from the canvas's edges, across and up.
+     reach: [f32; 2],
+ }
+@@ -331,6 +333,7 @@ impl Scratch {
+         fill(&mut self.first_child, n, NONE);
+         fill(&mut self.next_sibling, n, NONE);
+         fill(&mut self.parent_of, n, NONE);
++        fill(&mut self.side_of, n, 0);
+         for v in [
+             &mut self.space_new,
+             &mut self.scissor_move,
+@@ -849,7 +852,8 @@ impl Ui {
+             return;
+         }
+         let e = CANVAS_HALF;
+-        let mut group = [[0usize; 64]; 2];
++        // (a side's group is marked on its children, not listed: a list of 64 left the panes past it unmoved, as the
++        // 90 parts a co-op pack adds under PlayerStatus_00's N_ScaleL_00)
+         let mut glen = [0usize; 2];
+         let mut glo = [f32::INFINITY; 2];
+         let mut ghi = [f32::NEG_INFINITY; 2];
+@@ -858,6 +862,7 @@ impl Ui {
+         while next != NONE {
+             let c = next;
+             next = self.s.next_sibling[c];
++            self.s.side_of[c] = 0;
+             let n = self.nodes[c];
+             if n.live_map_anchor() {
+                 continue;
+@@ -953,11 +958,10 @@ impl Ui {
+                 self.visit(c, depth + 1);
+                 continue;
+             }
+-            let s = usize::from(lo + hi >= 0.0);
+-            if glen[s] < 64 {
+-                group[s][glen[s]] = c;
+-                glen[s] += 1;
+-            }
++            let right = lo + hi >= 0.0;
++            let s = usize::from(right);
++            self.s.side_of[c] = 1 + u8::from(right);
++            glen[s] += 1;
+             glo[s] = glo[s].min(lo);
+             ghi[s] = ghi[s].max(hi);
+         }
+@@ -967,7 +971,13 @@ impl Ui {
+             }
+             let outer = if s == 1 { ghi[s] } else { -glo[s] };
+             let out = outer >= e - EDGE_NEAR || (glo[s] + ghi[s]).abs() * 0.5 >= SIDE;
+-            for &k in &group[s][..glen[s]] {
++            let mut next = self.s.first_child[p];
++            while next != NONE {
++                let k = next;
++                next = self.s.next_sibling[k];
++                if usize::from(self.s.side_of[k]) != 1 + s {
++                    continue;
++                }
+                 if out {
+                     self.push(k, if s == 1 { 1.0 } else { -1.0 });
+                 } else {

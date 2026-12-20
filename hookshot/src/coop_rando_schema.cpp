@@ -99,6 +99,8 @@ Item ParseItem(const Json& j) {
         view.label = TextOr(*v, "label");
         view.tip = TextOr(*v, "tip");
         view.kind = TextOr(*v, "kind");
+        view.min = v->Number("min");
+        view.max = v->Number("max");
         if (const Json* o = v->Get("opts"); o != nullptr && o->kind == Kind::Array) {
             for (const Json& x : o->array) {
                 view.opts.push_back({TextOr(x, "label"), TextOr(x, "ours"), TextOr(x, "needs"), x.Bool("live").value_or(true)});

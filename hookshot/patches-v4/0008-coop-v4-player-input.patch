@@ -1,12 +1,12 @@
 coop: v4 player input (v3 0017): coop.pad* after sites in the Player's pad read f_80594ab0, wrap mask bits 16-19
 
-Base: Longshot v4.1.0 + patches-v4 0001-0007. Apply with: git apply hookshot/patches-v4/0008-coop-v4-player-input.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0007. Apply with: git apply hookshot/patches-v4/0008-coop-v4-player-input.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index c6323e27e..d6a7fd401 100644
+index 7e3e8ebd2..7d085fc71 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -325,3 +325,7 @@ coop.native.stepSwitchPlayer	core
+@@ -393,3 +393,7 @@ coop.native.stepSwitchPlayer	core
  coop.playerPos	core
  coop.playerDir	core
  coop.playerSlot	core
@@ -15,10 +15,10 @@ index c6323e27e..d6a7fd401 100644
 +coop.padOffSticks	core
 +coop.padSticks	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 48836d349..c829e00d0 100644
+index f4a131cdb..9406c4c91 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -123,6 +123,10 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -132,6 +132,10 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.playerPos", handler: Handler::C(host_sys::sites::coop_player_pos()) },
          EngineCallback { site: "coop.playerDir", handler: Handler::C(host_sys::sites::coop_player_dir()) },
          EngineCallback { site: "coop.playerSlot", handler: Handler::C(host_sys::sites::coop_player_slot()) },
@@ -30,10 +30,10 @@ index 48836d349..c829e00d0 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 45d372e71..9d8f0fb44 100644
+index dcf4b6282..7cdd79dcd 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -145,6 +145,14 @@ unsafe extern "C" {
+@@ -163,6 +163,14 @@ unsafe extern "C" {
      pub fn hos_coop_site_player_dir(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.playerSlot`, the system list for the saved place (0 for another player's Player).
      pub fn hos_coop_site_player_slot(c: *mut Ctx) -> c_int;
@@ -48,11 +48,21 @@ index 45d372e71..9d8f0fb44 100644
  
      // ---- waits, virtual cores and the scheduling trace (host/hos_thread.c, host/hos_chain.c: hos.h) ----
      /// 1 when this system has a wait on a word (WaitOnAddress); 0: [`hos_wait_on`] returns at once.
+@@ -981,4 +989,9 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_player_pos(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_player_dir(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_player_slot(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0008): its host functions
++    pub unsafe extern "C" fn hos_coop_site_pad_off_buttons(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pad_buttons(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pad_off_sticks(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pad_sticks(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index 3a010e759..3e960f17e 100644
+index 572d906c3..d9254b4d3 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -51,6 +51,14 @@ site_fns! {
+@@ -42,6 +42,14 @@ site_fns! {
      coop_player_dir => hos_coop_site_player_dir;
      /// `coop.playerSlot`: only our Link writes the saved place (host/coop_bridge.c).
      coop_player_slot => hos_coop_site_player_slot;
@@ -68,10 +78,10 @@ index 3a010e759..3e960f17e 100644
      /// else the call made (host/nvn_native.c).
      present_event_poll => hos_site_present_event_poll;
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 40a5e6c2b..0fa5807b5 100644
+index af4856e1c..ac463819f 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4167,3 +4167,55 @@ signature_offset = 0x204
+@@ -5013,3 +5013,55 @@ signature_offset = 0x204
  offset = 0x204
  at = "replace"
  builds.e0f3ccfa = { fn = "f_806280c0" }
@@ -168,10 +178,10 @@ index 4cba0d94e..8f6cb0d61 100644
  static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
  static hos_coop_wrap_fn wrap;
 diff --git a/host/game_host.h b/host/game_host.h
-index d3ea5aae1..3aa2f6cf1 100644
+index 509412211..1f50ccaf5 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -205,6 +205,10 @@ int hos_coop_site_native_x9(Ctx *c);
+@@ -226,6 +226,10 @@ int hos_coop_site_native_x9(Ctx *c);
  int hos_coop_site_player_pos(Ctx *c);    /* (coop.playerPos/Dir/Slot: only our Link writes the one-player slots) */
  int hos_coop_site_player_dir(Ctx *c);
  int hos_coop_site_player_slot(Ctx *c);

@@ -1,0 +1,11 @@
+@nsobid-E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348
+@flag offset_shift 0x100
+
+// Legacy Glitches - Native HSS, v0.2.0
+// Re-created from the supplied hookshot-storage patch (patch #4).
+// Original instruction verified against the user's 1.1.1 main.bin:
+// 0x009D6B88: 48 06 00 B5 (CBNZ X8, 0x009D6C50) -> NOP.
+// No script, no position or velocity writes; game behavior not yet tested.
+@enabled
+009D6B88 1F2003D5
+@stop

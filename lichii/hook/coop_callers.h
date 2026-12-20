@@ -65,6 +65,9 @@ private:
 // HoldOne for the call. A hold_one byte that cannot be read: not made, nothing (the frame ends there, as a failed call).
 std::optional<std::uint64_t> Invoke(CoopPuppet::Guest& guest, const CoopPuppet::Call& call,
                                     const std::function<std::optional<std::uint64_t>(const CoopPuppet::Call&)>& raw);
+// fix-crash-own-call-note-0144: the order of the caller whose call is being made (the one the last Next asked; 0: the
+// puppet director). The calc thread, between Next and the next Next (inside RunFrame's invoke).
+int CurrentOrder();
 // Tests only: the callers added so far are dropped, and who is asked first is
 // `first` (the puppet director by default; a test sets a stand-in).
 void ResetForTest(Caller first = {});

@@ -81,6 +81,20 @@ std::optional<Message> Seats::Wrap(int seat, const Message& own) const {
     return coop::protocol::local_envelope(static_cast<std::uint8_t>(seat), own);
 }
 
+void ShareGameState(coop::host::PlayerReading& seat, const coop::host::PlayerReading& own) {
+    seat.scene = own.scene;
+    seat.age = own.age;
+    seat.event_running = own.event_running;
+    seat.event_whose = own.event_whose;  // G1: the seat's game is ours; whose its event is
+    seat.link_bound = own.link_bound;
+    seat.in_menu = own.in_menu;  // the one screen's menus: the game stops for every seat (sampler.hpp)
+    // fix-puppet-menu-stuck-0144: and whether the world runs under that menu (row 299) or stands still with none
+    // named. Not copied, a seat under a menu the world runs through went out as in_menu + paused (away): unseen in
+    // the other games, their enemies blind to it, while the seat played on.
+    seat.menu_world_runs = own.menu_world_runs;
+    seat.world_still = own.world_still;
+}
+
 std::vector<Message> Sampling::Frame(coop::host::GameMemory& memory, std::uint64_t actor,
                                      const std::optional<coop::host::PlayerReading>& own,
                                      std::optional<std::uint32_t> color, std::uint64_t server_now_us) {
@@ -91,12 +105,7 @@ std::vector<Message> Sampling::Frame(coop::host::GameMemory& memory, std::uint64
         reading = reader.read();
     }
     if (reading) {
-        reading->scene = own->scene;
-        reading->age = own->age;
-        reading->event_running = own->event_running;
-        reading->event_whose = own->event_whose;  // G1: the seat's game is ours; whose its event is
-        reading->link_bound = own->link_bound;
-        reading->in_menu = own->in_menu;  // the one screen's menus: the game stops for every seat (sampler.hpp)
+        ShareGameState(*reading, *own);
         if (reading->equipment && color) reading->equipment->color = color;
     }
     std::vector<Message> out;
@@ -132,6 +141,14 @@ std::vector<std::uint8_t> SeatNumbers() {
         if (const auto number = TheSeats().Number(k)) out.push_back(*number);
     }
     return out;
+}
+
+std::optional<std::uint8_t> SeatNumber(int seat) {
+    return TheSeats().Number(seat);
+}
+
+std::optional<Message> Wrap(int seat, const Message& own) {
+    return TheSeats().Wrap(seat, own);
 }
 
 void Online(coop::host::GameMemory& memory, const std::optional<coop::host::PlayerReading>& own, bool connected,

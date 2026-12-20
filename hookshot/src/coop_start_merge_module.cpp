@@ -11,6 +11,7 @@
 #include <system_error>
 #include <vector>
 
+#include "coop_match_host.h"
 #include "coop_original.h"
 #include "coop_profile_mods.h"
 #include "coop_start_merge.h"
@@ -157,6 +158,19 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
         // The module's own switches of last run (a randomizer seed on or off) that no window could make: now, before
         // the game reads the list. (Original game on: kept for the first start with it off.)
         if (!original) {
+            // Match host (design-mods-match-host-0144): a start that joins no game by itself gets the player's own
+            // switches back (asked into coop-switch.txt, made just below). coop.ini as the bridge picks it: the
+            // profile's own first, else the module home's (CoopPauseFiles::CoopIni).
+            std::string coop_ini;
+            for (const fs::path& t : {SavedHome(profile) / "coop.ini", home / "coop.ini"}) {
+                if (!Exists(t)) continue;
+                std::ifstream in(t, std::ios::binary);
+                std::ostringstream s;
+                s << in.rdbuf();
+                coop_ini = s.str();
+                break;
+            }
+            for (auto& l : CoopMatchHost::BootRestore(profile, SavedHome(profile), coop_ini, options)) Say(std::move(l));
             for (auto& l : BootSwitches(profile, confined, *io)) Say(std::move(l));
         }
     }

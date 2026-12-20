@@ -1,12 +1,12 @@
 coop: v4 world sync part 2 (v3 0003 0007 0029 0074 0060 0062 0063 0079): 16 after/jump/replace sites for the lift's C hooks
 
-Base: Longshot v4.1.0 + patches-v4 0001-0014. Apply with: git apply hookshot/patches-v4/0015-coop-v4-world-hooks.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0014. Apply with: git apply hookshot/patches-v4/0015-coop-v4-world-hooks.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 5ecc2f36f..6d841ff65 100644
+index c32c8dcad..bc5362344 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -394,3 +394,19 @@ coop.wrap.eventPauseQuick	core
+@@ -462,3 +462,19 @@ coop.wrap.eventPauseQuick	core
  coop.wrap.eventVeto	core
  coop.wrap.killCount	core
  coop.wrap.naviPos	core
@@ -27,10 +27,10 @@ index 5ecc2f36f..6d841ff65 100644
 +coop.guide.remove	core
 +coop.screens.fadeKeep	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 8d949d6ce..957b61fc0 100644
+index 53cc85690..db25aef4d 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -161,6 +161,22 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -170,6 +170,22 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.posePlay", handler: Handler::C(host_sys::sites::pose_play()) },
          EngineCallback { site: "coop.posePlay2", handler: Handler::C(host_sys::sites::pose_play2()) },
          EngineCallback { site: "coop.poseSlot", handler: Handler::C(host_sys::sites::pose_slot()) },
@@ -54,10 +54,10 @@ index 8d949d6ce..957b61fc0 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index feac23efb..9774b5a22 100644
+index 04d61cd49..7a10bab11 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -161,6 +161,36 @@ unsafe extern "C" {
+@@ -179,6 +179,36 @@ unsafe extern "C" {
      pub fn hos_coop_site_pose_play2(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.poseSlot`, the co-op module's pose play (wrap 40); 1 returns with x0 as the module set it.
      pub fn hos_coop_site_pose_slot(c: *mut Ctx) -> c_int;
@@ -94,11 +94,32 @@ index feac23efb..9774b5a22 100644
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
      pub fn hos_coop_site_null_b8_x0_23(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
+@@ -1075,4 +1105,20 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_pose_play(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_pose_play2(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_pose_slot(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0015): its host functions
++    pub unsafe extern "C" fn hos_coop_site_counter_start(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_create_request(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_delete_request(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_life_step(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_life_stops(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_life_revive(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_shoot_from(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_push_start(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_gauge_intake(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_gauge_refresh(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_prompt_copy_skip(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_prompt_lift(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_guide_choice(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_guide_remove(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_fade_keep(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index c204c8399..8e1dd12fb 100644
+index 02d5d8a59..c4f56c63e 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -67,6 +67,36 @@ site_fns! {
+@@ -58,6 +58,36 @@ site_fns! {
      pose_play2 => hos_coop_site_pose_play2;
      /// `coop.poseSlot`: a downed Link held lying stays lying (host/coop_bridge.c).
      pose_slot => hos_coop_site_pose_slot;
@@ -136,10 +157,10 @@ index c204c8399..8e1dd12fb 100644
      null_b8_x0_23 => hos_coop_site_null_b8_x0_23;
      /// A co-op guard (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 988ac0a44..5fe19ce7d 100644
+index 4ef506b9d..b63a30ad7 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5020,3 +5020,204 @@ thread = "worker"
+@@ -5866,3 +5866,204 @@ thread = "worker"
  signature_offset = 0x24
  signature = "a90b4ff4 910203fd f00240a8"
  builds.e0f3ccfa = { fn = "f_80487340" }
@@ -596,10 +617,10 @@ index 000000000..5b78af68e
 +    return w ? __atomic_load_n(w, __ATOMIC_RELAXED) : HOS_COOP_LIFT_PROMPT_NONE;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index 7bc9db9bf..6767489c5 100644
+index 1ee506127..6a1d56ea9 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -214,6 +214,21 @@ int hos_coop_site_bow_guard(Ctx *c);
+@@ -235,6 +235,21 @@ int hos_coop_site_bow_guard(Ctx *c);
  int hos_coop_site_pose_play(Ctx *c);
  int hos_coop_site_pose_play2(Ctx *c);
  int hos_coop_site_pose_slot(Ctx *c);

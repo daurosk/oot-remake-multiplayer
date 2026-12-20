@@ -1,6 +1,6 @@
 coop: v4 settings (v3 0032): the bridge hands the module the game settings as the control bridge lists them
 
-Base: Longshot v4.1.0 + patches-v4 0001-0015 (does not touch the lines 0016-0018 change). Apply with: git apply hookshot/patches-v4/0019-coop-v4-settings.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0015 (does not touch the lines 0016-0018 change). Apply with: git apply hookshot/patches-v4/0019-coop-v4-settings.patch
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index 8ecf91d7c..c38a974fc 100644

@@ -486,17 +486,16 @@ bool PackPresent(const std::filesystem::path& game_dir) {
     return std::filesystem::is_regular_file(PackDir(game_dir) / "coop_puppet.json", ec);
 }
 
-std::string PackMissingLine(const std::filesystem::path& game_dir) {
-    if (PackPresent(game_dir)) {
-        return {};
-    }
-    const std::filesystem::path pack = PackDir(game_dir);
-    const bool v4 = !ProfileFromEnv().empty();
+bool PackWaiting(const std::filesystem::path& game_dir) {
     std::error_code ec;
-    const bool folder = std::filesystem::is_directory(pack, ec);
-    const bool waiting = std::filesystem::is_regular_file(pack.parent_path() / "_coop-puppet.new" / "coop_puppet.json", ec);
+    return std::filesystem::is_regular_file(PackDir(game_dir).parent_path() / "_coop-puppet.new" / "coop_puppet.json", ec);
+}
+
+namespace {
+// The kit's why from the variable 'name': one line, at most 240 characters (then "..."), or "".
+std::string EnvWhy(const char* name) {
     std::string why;
-    if (const char* w = std::getenv(kPackWhyEnv); w != nullptr) {
+    if (const char* w = std::getenv(name); w != nullptr) {
         why = w;
     }
     for (char& c : why) {
@@ -506,6 +505,26 @@ std::string PackMissingLine(const std::filesystem::path& game_dir) {
         why.resize(240);
         why += "...";
     }
+    return why;
+}
+}  // namespace
+
+std::string PackKeptWhy() {
+    const std::string why = EnvWhy(kPackKeptWhyEnv);
+    return why.empty() ? std::string("the kit's start said nothing of the pack (started without the kit's launcher, or by an older kit?)")
+                       : "the kit's start said: " + why;
+}
+
+std::string PackMissingLine(const std::filesystem::path& game_dir) {
+    if (PackPresent(game_dir)) {
+        return {};
+    }
+    const std::filesystem::path pack = PackDir(game_dir);
+    const bool v4 = !ProfileFromEnv().empty();
+    std::error_code ec;
+    const bool folder = std::filesystem::is_directory(pack, ec);
+    const bool waiting = PackWaiting(game_dir);
+    const std::string why = EnvWhy(kPackWhyEnv);
     std::string line = "coop: look: no puppet pack at ";
     line += v4 ? "<profile>/mods/coop-puppet (Longshot 4)" : "<game>/mods/contents/0400486024DEC000/coop-puppet (Longshot 3)";
     line += folder ? ": the folder is there without its coop_puppet.json (a make cut off or a pack half put in)"

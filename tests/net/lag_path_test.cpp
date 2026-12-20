@@ -26,7 +26,9 @@
 
 #include "coop/net/client.hpp"
 #include "coop/presence/presence.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/flags.hpp"
 #include "enet_server.hpp"
 
 namespace {

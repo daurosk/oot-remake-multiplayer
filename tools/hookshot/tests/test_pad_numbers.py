@@ -1,8 +1,8 @@
-"""Tests for hookshot/patches 0050 (host/pad_numbers.h): one pad numbering shared by the games on one PC.
+"""Tests for patches-v4 0029 (host/pad_numbers.h): one pad numbering shared by the games on one PC.
 
 Player report (0.12.0, local co-op): both controllers plugged in, only one detected. Each game numbered its pads
 itself, in the order it opened them; a game started after the pads were plugged in opens them in SDL's list order, so
-game 1's pad 1 and game 2's pad 2 could be the same controller. The test takes host/pad_numbers.h out of the patch and,
+game 1's pad 1 and game 2's pad 2 could be the same controller. The test takes host/pad_numbers.h out of the patch (hookshot/patches-v4) and,
 where a C compiler is found, runs it in a small harness: two games opening the same two pads in opposite orders get
 the same numbers; a pad that goes and comes back keeps its number; a new pad takes the lowest free one; a crashed
 game's pads are let go; a number this game gave alone is never given twice.
@@ -17,21 +17,18 @@ import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-PATCHES = os.path.join(REPO, "hookshot", "patches")
 HEADER = "host/pad_numbers.h"
-
-
 PATCHES_V4 = os.path.join(REPO, "hookshot", "patches-v4")
 
 
-def patch_text(folder=PATCHES, prefix="0050-"):
+def patch_text(folder=PATCHES_V4, prefix="0029-"):
     name = next(n for n in sorted(os.listdir(folder)) if n.startswith(prefix))
     with open(os.path.join(folder, name), encoding="utf-8") as f:
         return name, f.read()
 
 
 def v4_patch_text():
-    """patches-v4 0029 (design-longshot4-p4 G3): v3 0015 0016 0050 0047 re-based on Longshot v4"""
+    """patches-v4 0029 (design-longshot4-p4 G3): the pad numbering, local pads and split shapes on Longshot v4"""
     return patch_text(PATCHES_V4, "0029-")
 
 
@@ -124,17 +121,9 @@ def compiler():
 
 class PadNumbers(unittest.TestCase):
     def test_header_in_patch(self):
-        _, text = patch_text()
-        header = new_file(text, HEADER)
-        self.assertIn("hos_pad_numbers_take", header)
-        self.assertIn("pad_number_take(slot)", text)   # (pad_sdl.c numbers each pad through it)
-        self.assertIn("pad_number_drop(i)", text)      # (and lets it go when the pad goes)
-
-    def test_v4_header_is_v3s(self):
-        # (patch-v4 0029 carries pad_numbers.h as it is: one table layout for every game on the PC)
-        _, v3 = patch_text()
+        # (the patch carries pad_numbers.h: one table layout for every game on the PC)
         _, v4 = v4_patch_text()
-        self.assertEqual(new_file(v4, HEADER), new_file(v3, HEADER))
+        self.assertIn("hos_pad_numbers_take", new_file(v4, HEADER))
         self.assertIn("pad_number_take(slot)", v4)
         self.assertIn("pad_number_drop(i)", v4)
         # (the module's functions are host_sym rows on v4, not exe exports: design-longshot4-p4 R1)
@@ -145,9 +134,6 @@ class PadNumbers(unittest.TestCase):
         self.assertNotIn("dllexport", "\n".join(l for l in v4.split("\n") if l.startswith("+")))
 
     def test_harness(self):
-        self._harness(patch_text()[1])
-
-    def test_harness_v4(self):
         self._harness(v4_patch_text()[1])
 
     def _harness(self, text):

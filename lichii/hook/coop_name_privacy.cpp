@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_name_privacy.h"
+#include "coop/protocol/os_random.hpp"
 
 #include <array>
 #include <mutex>
-#include <random>
 #include <utility>
 
 namespace CoopNamePrivacy {
@@ -52,8 +52,7 @@ std::string RandomName(std::uint32_t r) {
 }
 
 std::string NewName() {
-    std::random_device rd;
-    return RandomName(rd());
+    return RandomName(coop::protocol::os_random_u32());
 }
 
 Source Matches(std::string_view name, std::string_view user, std::string_view pc) {

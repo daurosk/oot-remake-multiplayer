@@ -1,6 +1,6 @@
 coop: v4 close waits for calls in the module (in-flight count) before its stop
 
-Base: Longshot v4.1.0 + patches-v4 0001-0009. Apply with: git apply hookshot/patches-v4/0010-coop-v4-close-wait.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0009. Apply with: git apply hookshot/patches-v4/0010-coop-v4-close-wait.patch
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index a66eed1c3..fdebd8d72 100644

@@ -258,8 +258,9 @@ std::string MoreText(std::size_t hidden);
 std::size_t BlocksThatFit(float top, const std::vector<int>& hearts, std::size_t slots, const ParentFrame& frame = {});
 
 // design-enemy-health-display phase 1 (reports/design-enemy-health-display.md): our Z-target's hearts (the probe's read,
-// coop_enemy_hp.h) as one more block of the SAME heart parts, at the top middle of the picture. It takes the LAST pack
-// slot when the players' blocks leave it free (none free: not shown; phase 3 gives it its own panes). Its hearts sit in
+// coop_enemy_hp.h) as one more block of the SAME heart parts, at the top middle of the picture. Phase 3: in the pack's
+// own set for it (party_hud.py foe_names, Pa_CoopFoe*), beside any number of players; an older pack without that set
+// shows no foe (the borrowed last player slot of phase 1 is gone). Its hearts sit in
 // two rows of 10 at kScale, their first row level with the game's own (kFoeRowY), centred on the picture through
 // N_ScaleL_00's frame (row 326: 16:9, wider, 8:9 halves) and never left of kFoeClearX (the game's own row of 10 on a
 // narrow picture). Its only line is "x<per>" when a quarter counts per > 1 points, centred over the hearts.
@@ -286,7 +287,7 @@ public:
               std::vector<std::string>* log = nullptr, std::uint64_t now_ms = 0, const std::string& own = {},
               const Foe* foe = nullptr);
     bool native() const { return native_; }
-    // design-enemy-health-display phase 1: the last Step showed `foe` (false: none given, no HUD, or no free pack slot).
+    // design-enemy-health-display: the last Step showed `foe` (false: none given, no HUD, or a pack without Pa_CoopFoe*).
     bool foe_shown() const { return foe_shown_; }
     // tag-hud-0130: what the shown lines and hearts cover after the last Step, on the canvas (centre 0, y up, 3840 x
     // 2160; N_ScaleL_00's frame applied): from the picture's left edge to the widest line or heart row, from our own
@@ -372,8 +373,13 @@ private:
                   std::vector<std::string>* log, std::optional<float> centre = std::nullopt);
     int ShowHearts(Game& game, int s, const std::vector<int>& quarters, const std::string& who, float top, float dx,
                    float alpha, bool defence, std::uint64_t now_ms, std::vector<std::string>* log);
-    void StepFoe(Game& game, int s, const Foe& foe, std::uint64_t now_ms);
+    // design-enemy-health-display phase 3: the enemy hearts' own set (hearts_/gauges_/glows_ [kSlots], labels_ after
+    // our own line), looked for once a layout at the first foe; shown, and hidden again when no foe comes.
+    bool FindFoe(Game& game, std::vector<std::string>* log);
+    void HideFoe(Game& game);
+    void StepFoe(Game& game, const Foe& foe, std::uint64_t now_ms);
     bool foe_shown_ = false;
+    bool foe_looked_ = false, foe_found_ = false, foe_lit_ = false;
     std::uint64_t TextPane(Game& game, std::uint64_t layout, const std::string& path, std::string& why);
     std::uint64_t PathPane(Game& game, std::uint64_t layout, const std::string& path, std::string& why);
     // Row 434 watch: the game's own heart parts under Pa_HeartGauge_00 on this layout (Pa_NoGauge_00..19, Pa_Gauge_00/01,
@@ -395,8 +401,8 @@ private:
     std::uint64_t layout_ = 0;     // the layout the panes below were found on (the HUD made again: found again)
     bool native_ = false;
     std::uint64_t block_ = 0;      // guest memory of ours: a name's scratch, then the lines' texts
-    std::array<std::array<Pane, kHearts>, kSlots> hearts_{};
-    std::array<Pane, kSlots> gauges_{};
+    std::array<std::array<Pane, kHearts>, kSlots + 1> hearts_{};   // (the last: the enemy hearts', FindFoe)
+    std::array<Pane, kSlots + 1> gauges_{};
     struct Glow {
         std::string who;          // whose life it was (another player in the slot: no glow for the move)
         int life = -1;            // their last life in quarters, -1 none
@@ -406,12 +412,12 @@ private:
         std::uint64_t hold_until = 0, eased_at = 0;
         std::string said;         // the part heart's last log line (one per change)
     };
-    std::array<Glow, kSlots> glows_{};
-    std::array<Label, kSlots + 2> labels_{};   // then "+N", then our own line
+    std::array<Glow, kSlots + 1> glows_{};
+    std::array<Label, kSlots + 3> labels_{};   // then "+N", then our own line, then the enemy hearts' "xN"
     // Row 411: each line's text slots (kLabelTexts a line, used in turn: a text box keeps the pointer, so a line is
     // never rewritten under the box showing it or that showed it a moment ago); kept over Find (a layout found again
     // may still be drawn), with the clock they go by.
-    std::array<CoopTextSlots::Rotation<kLabelTexts>, kSlots + 2> label_texts_{};
+    std::array<CoopTextSlots::Rotation<kLabelTexts>, kSlots + 3> label_texts_{};
     std::uint64_t steps_ = 0, now_ms_ = 0;
 
     // A run-time gauge (a slot past the pack's, or every slot without a pack): made the first time a player needs it,

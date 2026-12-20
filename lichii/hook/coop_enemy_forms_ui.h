@@ -147,13 +147,19 @@ std::array<int, kSwapSlots> SwapWindow(std::size_t count, std::size_t cursor);
 struct SwapView {
     std::size_t cursor = 0;
     std::vector<std::string> names;    // SlotName of every entry, Link first
-    std::vector<std::string> actors;   // each entry's form actor ("" Link): the slot's picture's key (P-ICONS)
+    std::vector<std::string> actors;   // each entry's picture: its form actor (P-ICONS), Link's LinkPicture
     std::array<int, kSwapSlots> slots{};   // SwapWindow(names.size(), cursor)
     bool operator==(const SwapView&) const = default;
 };
+// build-forms-link-slot-picture-0145 (design-trial-pictures-0145 job C): Link's slot's picture, the game's own icon
+// of what he wears: a child Obj_Armor_Child_Normal; an adult his worn tunic's icon (Armor_Adult_Normal / _Goron /
+// _Zora, the tunic's actor name), Armor_Adult_Normal when the worn name is none or not one of the three. The game's
+// icon as it is (it does not follow the mod's tunic colours).
+std::string_view LinkPicture(bool child, std::optional<std::string_view> armor);
+// `link_picture`: the picture of Link's entry (the one with no form actor; LinkPicture); empty: none.
 SwapView MakeSwapView(const std::vector<Entry>& entries, std::size_t cursor,
                       const std::function<std::string(std::string_view)>& word, const FormNames& names,
-                      std::string_view game_code);
+                      std::string_view game_code, std::string_view link_picture = {});
 
 // The entry the player is now (`enemy` empty or not in the strip: Link, 0).
 std::size_t IndexOf(const std::vector<Entry>& entries, std::string_view enemy);

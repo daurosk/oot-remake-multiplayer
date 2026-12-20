@@ -1,12 +1,12 @@
 coop: v4 lift Link (v3 0065): player_update finds Link by his Life/Player component, slot 100's offset only last
 
-Base: Longshot v4.1.0 + patches-v4 0001-0012. Apply with: git apply hookshot/patches-v4/0013-coop-v4-lift-link.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0012. Apply with: git apply hookshot/patches-v4/0013-coop-v4-lift-link.patch
 
 diff --git a/game/crates/game-core/src/debug.rs b/game/crates/game-core/src/debug.rs
-index d476c2b65..0fb239704 100644
+index 6e37e6138..6a9d4af3b 100644
 --- a/game/crates/game-core/src/debug.rs
 +++ b/game/crates/game-core/src/debug.rs
-@@ -422,6 +422,37 @@ fn set_hold(f: impl FnOnce(&mut FlightHold)) {
+@@ -522,6 +522,37 @@ fn set_hold(f: impl FnOnce(&mut FlightHold)) {
      });
  }
  
@@ -44,7 +44,7 @@ index d476c2b65..0fb239704 100644
  /// Link's update (player.update, `hos_game_lift_player`): `actor` is the one the movement update runs for. Only Link's
  /// (GameActor's vtable, his movement pointing back at him, his player record) goes on: the services are told he was
  /// seen, the opening skip lets go when no event plays, the high-fps fix and the actor spawner have their turn, then
-@@ -433,11 +464,7 @@ pub fn player_update(g: &mut GuestCtx<'_>, actor: u64) {
+@@ -533,11 +564,7 @@ pub fn player_update(g: &mut GuestCtx<'_>, actor: u64) {
          return;
      }
      let components = layout::ACTOR_COMPONENTS.read(actor).unwrap_or(0);

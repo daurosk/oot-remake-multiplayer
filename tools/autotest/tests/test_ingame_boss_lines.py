@@ -62,7 +62,7 @@ class BossLinesTest(unittest.TestCase):
     def test_her_stuck_and_owner_lines_reach_test_boss_stuck(self):
         """test_boss_stuck kept only lines with 'coop: boss: <boss>', so its stuck lines could never be seen."""
         native = source("coop_boss_native.cpp")
-        for text in ('": ours held \'" + b.animation + "\' (brain "', '" s with no hit: stuck, its AI chooses again ("',
+        for text in ('": ours held \'" + b.animation + "\' (brain "', '" s with no hit" +', '": stuck, its AI chooses again ("',
                      'Note(b.name + ": fell " + std::to_string(static_cast<int>(below)) +',
                      '" m below its fight start (row 178): put back at its fight start, its AI chooses again");',
                      'Note(b.name + ": its AI did not run its body as a copy: it chooses again");',

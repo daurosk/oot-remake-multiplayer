@@ -92,7 +92,10 @@ struct Label {
     std::uint32_t slot = 0;       // 0 .. COOP_MOD_LABEL_SLOTS - 1
     std::string text;             // as the mod gave it (at most COOP_MOD_LABEL_MAX_BYTES; cleaned where it is shown)
     std::uint32_t rgb = 0xFFFFFF;
-    std::array<float, 3> at{};    // the world point under the text's bottom centre
+    std::array<float, 3> at{};    // the world point under the text's bottom centre (an actor label: set each step)
+    std::uint64_t actor = 0;      // (API v6) label_set_actor: the actor it follows, 0 for a fixed point
+    float height = 0.0f;          // (API v6) the text's height above the actor's place
+    std::uint64_t serial = 0;     // a new number on each label_set / label_set_actor (a slot set again is a new label)
 };
 // (API v5) A label taken away since the last Host::Labels, and why ("cleared", "mod off", "scene change", ...).
 struct LabelGone {
@@ -157,8 +160,9 @@ public:
     LabelSnapshot Labels();
     // (API v5) Every label of every mod dropped (a scene change, the title), with why.
     void DropLabels(const std::string& why);
-    // (API v5) One label dropped (phase 2: its actor is gone).
-    void DropLabel(std::size_t mod, std::uint32_t slot, const std::string& why);
+    // (API v5) One label dropped (API v6: its actor is gone). serial != 0: only while the slot still holds that label
+    // (the mod did not set it again in between).
+    void DropLabel(std::size_t mod, std::uint32_t slot, const std::string& why, std::uint64_t serial = 0);
 
     struct Slot;  // one loaded mod (coop_mod_plugins.cpp)
 

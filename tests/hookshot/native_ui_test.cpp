@@ -430,6 +430,24 @@ TEST_CASE("native ui: the feed shows each line once, in banner pages, game-paced
     CHECK(f.Next(5'000'000)->speaker == first->speaker);
 }
 
+TEST_CASE("native ui: pages true only while down go once our Link is up, every other page stays in order") {
+    ui::ChatFeed f;
+    f.Update({}, 1000);
+    ui::ChatIn down{"You are down. A teammate can revive you, and this goes on for more than one page of the banner, "
+                    "as it may in another language, so that a later page of it waits too", true, 0, 0};
+    down.while_down = true;
+    f.Update({{"Ruto joined", true, 0, 0}, down, {"Saria revived you", true, 0, 0}}, 2000);
+    REQUIRE(f.waiting() > 3);
+    const std::size_t pages = f.waiting() - 2;
+    CHECK(f.DropWhileDown() == pages);
+    CHECK(f.DropWhileDown() == 0);
+    CHECK(f.Next(2000)->text == "Ruto joined");
+    CHECK(f.Next(9000)->text == "Saria revived you");
+    CHECK(f.waiting() == 0);
+    f.Update({down}, 2050);   // (the hook still serves it: seen, never queued again)
+    CHECK(f.waiting() == 0);
+}
+
 TEST_CASE("native ui: the typed line: the end that fits the banner line, a caret, (not sent)") {
     const auto t = ui::TypingLine("you", "hello", false);
     CHECK(t.speaker == "you");
@@ -1536,6 +1554,14 @@ TEST_CASE("native ui: host-approval-unanswered P2: the held banner's order is do
     CHECK(PickHeld(false, false, true) == HeldSource::kStrip);   // (answered: the strip comes back)
     CHECK(PickHeld(true, false, false) == HeldSource::kDbno);
     CHECK(PickHeld(false, true, false) == HeldSource::kKnock);
+}
+
+TEST_CASE("native ui: fix-form-swap-screen-0144: the strip's line is on the banner only without the swap screen") {
+    using CoopNativeUi::StripOnBanner;
+    CHECK_FALSE(StripOnBanner(false, false));   // (closed)
+    CHECK_FALSE(StripOnBanner(false, true));
+    CHECK(StripOnBanner(true, false));          // (an older pack, or the screen's open failed: the banner line)
+    CHECK_FALSE(StripOnBanner(true, true));     // (the screen names the slot at the bottom: nothing at the top)
 }
 
 TEST_CASE("native ui: host-approval-unanswered P2: a knock is held, let go a few seconds each half minute, held again") {

@@ -1,5 +1,5 @@
 # Tests for NVIDIA DLSS.bat / AMD FSR 4.bat / Intel XeSS.bat on a Longshot 4 kit (design-v4-dlss phase P1;
-# tools/release/kit/scripts/upscalers-v4.ps1 and hookshot-build.ps1's v4 branch), on a fake Squadala home and a fake builder
+# tools/release/kit/scripts/upscalers-v4.ps1 and upscaler.ps1, the Tools .bat files' entry), on a fake Squadala home and a fake builder
 # that records its arguments and writes profile.json as Longshot 4's builder does (play.rs: --upscaler replaces the list,
 # --accept-licenses adds a vendor at its pin).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\tests\kit_v4_upscalers_test.ps1
@@ -283,26 +283,26 @@ try {
     Check ($ev.Count -eq 1 -and $ev[0].Name -eq 'dlss' -and $ev[0].Code -eq 'upscaler_left_out' -and $ev[0].Line.Contains('download https://github.com/NVIDIA/DLSS/archive/abc.zip on any device') -and $ev[0].Line.Contains('"C:\sq\Longshot.exe" runtimes import <that zip>') -and $ev[0].Line -notmatch 'NoDlss') "v4.1 left out: the zip and runtimes import named, no -NoDlss [$($ev[0].Line)]"
     Write-Text $buildLog 'info: built'
 
-    # --- hookshot-build.ps1: the v4 branch (a fake v4 kit), before the 0.13 path; -DlssSdk refused on v4
+    # --- upscaler.ps1 (the Tools .bat files' entry): a fake v4 kit; -DlssSdk refused; a kit without the program stops
     $kit = Join-Path $tmp 'kit'
     Copy-Item -LiteralPath $scripts -Destination (Join-Path $kit 'scripts') -Recurse
     Write-Text (Join-Path $kit 'longshot4\Longshot.exe') ''
     Write-Text (Join-Path $kit 'longshot4\squadala-program.json') '{"made_for":"v4.0.0","bases":[]}'
     $env:SQUADALA_HOME = Join-Path $tmp 'NoSquadala'
-    $hb = Join-Path $kit 'scripts\hookshot-build.ps1'
+    $hb = Join-Path $kit 'scripts\upscaler.ps1'
     $o = (& powershell -NoProfile -ExecutionPolicy Bypass -File $hb -Dlss 2>&1 | Out-String); $code = $LASTEXITCODE
-    Check ($code -eq 1 -and $o -match 'Start Squadala\.bat" once first') "hookshot-build -Dlss on a v4 kit: the v4 path ($code)"
+    Check ($code -eq 1 -and $o -match 'Start Squadala\.bat" once first') "upscaler.ps1 -Dlss on a v4 kit: the v4 path ($code)"
     $o = (& powershell -NoProfile -ExecutionPolicy Bypass -File $hb -Dlss -DlssSdk C:\sdk 2>&1 | Out-String); $code = $LASTEXITCODE
     Check ($code -eq 1 -and $o -match 'not used on Longshot 4') '-DlssSdk on a v4 kit: refused'
-    $hbText = [System.IO.File]::ReadAllText((Join-Path $scripts 'hookshot-build.ps1'))
-    $iBranch = $hbText.IndexOf('Set-SquadalaUpscaler $kit')
-    Check ($iBranch -gt 0 -and $iBranch -lt $hbText.IndexOf('$dlssNote = Join-Path $hs ''dlss.txt''') -and $hbText -match 'if \(\$v4Source\)') 'hookshot-build: the v4 branch runs only for a kit with a v4 program, before the 0.13 path'
-    Check ($hbText -match 'if \(-not \$Repair -and \(\$upscalerSwitches') '-Repair is not caught by the v4 branch'
+    Remove-Item -LiteralPath (Join-Path $kit 'longshot4') -Recurse -Force
+    $o = (& powershell -NoProfile -ExecutionPolicy Bypass -File $hb -Dlss 2>&1 | Out-String); $code = $LASTEXITCODE
+    Check ($code -eq 1 -and $o -match 'no Squadala Longshot 4 program') "upscaler.ps1 on a kit without the program: the plain stop ($code)"
+    Check (-not (Test-Path -LiteralPath (Join-Path $scripts 'hookshot-build.ps1'))) 'no hookshot-build.ps1 (the 0.13 build, design-longshot4-install I6)'
     $mk = [System.IO.File]::ReadAllText((Join-Path $repo 'tools\release\make_kit_hookshot.ps1'))
-    Check ($mk -match "'upscalers-v4\.ps1'") 'make_kit_hookshot lists upscalers-v4.ps1'
+    Check ($mk -match "'upscalers-v4\.ps1'" -and $mk -match "'upscaler\.ps1'") 'make_kit_hookshot lists upscalers-v4.ps1 and upscaler.ps1'
     foreach ($b in 'NVIDIA DLSS.bat', 'AMD FSR 4.bat', 'Intel XeSS.bat') {
         $t = [System.IO.File]::ReadAllText((Join-Path $repo "tools\release\kit\Tools\$b"))
-        Check ($t -match 'Longshot 4 kits') "$b says the v4 way"
+        Check ($t -match 'Longshot 4 kits' -and $t -match 'scripts\\upscaler\.ps1' -and $t -notmatch 'hookshot-build') "$b says the v4 way and runs upscaler.ps1"
     }
 } finally {
     $env:SQUADALA_HOME = $hadHome

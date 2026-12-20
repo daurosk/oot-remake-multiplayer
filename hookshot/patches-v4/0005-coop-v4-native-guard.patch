@@ -1,12 +1,12 @@
 coop: v4 native guard (v3 0053): coop.native.* replace sites + coop_native_guard.c, coop_world.c
 
-Base: Longshot v4.1.0 + patches-v4 0001-0004. Apply with: git apply hookshot/patches-v4/0005-coop-v4-native-guard.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0004. Apply with: git apply hookshot/patches-v4/0005-coop-v4-native-guard.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 8fbd96347..14d8f681a 100644
+index 44ca61310..113fa85d1 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -317,3 +317,8 @@ coop.frame	core
+@@ -385,3 +385,8 @@ coop.frame	core
  coop.aiHold	core
  coop.puppetHair	core
  coop.puppetHairPart	core
@@ -16,10 +16,10 @@ index 8fbd96347..14d8f681a 100644
 +coop.native.potRollingPlayer	core
 +coop.native.stepSwitchPlayer	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 74e96b123..2bddfb017 100644
+index 4be8048d3..25024ed2a 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -115,6 +115,11 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -124,6 +124,11 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.aiHold", handler: Handler::C(host_sys::sites::coop_hold()) },
          EngineCallback { site: "coop.puppetHair", handler: Handler::C(host_sys::sites::coop_puppet_hair()) },
          EngineCallback { site: "coop.puppetHairPart", handler: Handler::C(host_sys::sites::coop_puppet_hair_part()) },
@@ -32,10 +32,10 @@ index 74e96b123..2bddfb017 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index dd67abf96..baa746eed 100644
+index cc6d4774f..d1146b7fe 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -135,6 +135,10 @@ unsafe extern "C" {
+@@ -153,6 +153,10 @@ unsafe extern "C" {
      pub fn hos_coop_site_puppet_hair(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.puppetHairPart`, 1 when that component's +0x20 is 0.
      pub fn hos_coop_site_puppet_hair_part(c: *mut Ctx) -> c_int;
@@ -46,11 +46,19 @@ index dd67abf96..baa746eed 100644
  
      // ---- waits, virtual cores and the scheduling trace (host/hos_thread.c, host/hos_chain.c: hos.h) ----
      /// 1 when this system has a wait on a word (WaitOnAddress); 0: [`hos_wait_on`] returns at once.
+@@ -964,4 +968,7 @@ pub(crate) mod stub {
+     // co-op (patches-v4 0004): its host functions
+     pub unsafe extern "C" fn hos_coop_site_puppet_hair(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_puppet_hair_part(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0005): its host functions
++    pub unsafe extern "C" fn hos_coop_site_native_x8(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_native_x9(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index f94e9bdb8..3d5b2d276 100644
+index 6c9ab18d8..c2c5b26da 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -41,6 +41,10 @@ site_fns! {
+@@ -32,6 +32,10 @@ site_fns! {
      coop_puppet_hair => hos_coop_site_puppet_hair;
      /// `coop.puppetHairPart`: that component's missing +0x20 skips them too (host/coop_bridge.c).
      coop_puppet_hair_part => hos_coop_site_puppet_hair_part;
@@ -62,10 +70,10 @@ index f94e9bdb8..3d5b2d276 100644
      /// else the call made (host/nvn_native.c).
      present_event_poll => hos_site_present_event_poll;
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index e00d2f671..49391b42c 100644
+index 2422ec54a..833918b5e 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4053,3 +4053,73 @@ offset = 0x104
+@@ -4899,3 +4899,73 @@ offset = 0x104
  to = 0x178
  at = "jump"
  builds.e0f3ccfa = { fn = "f_804d8240" }
@@ -335,10 +343,10 @@ index 000000000..4cba0d94e
 +    return p ? p(id, phase, c->x, c) : 0;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index cbfaa9f58..c7b8eae20 100644
+index 176f1a980..b11268e4c 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -200,6 +200,8 @@ int hos_coop_site_frame(Ctx *c);
+@@ -221,6 +221,8 @@ int hos_coop_site_frame(Ctx *c);
  int hos_coop_site_hold(Ctx *c);
  int hos_coop_site_puppet_hair(Ctx *c);        /* (coop.puppetHair, coop.puppetHairPart: 1 jumps past the hair marks) */
  int hos_coop_site_puppet_hair_part(Ctx *c);

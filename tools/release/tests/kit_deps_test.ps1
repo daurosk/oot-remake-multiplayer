@@ -20,6 +20,10 @@ try {
     New-File (Join-Path $b1 '_deps\fmt-src\LICENSE') 'fmt licence'
     New-File (Join-Path $b1 '_deps\enet-src\LICENSE') 'enet licence'
     Check ((Find-KitDepLicense @($b1) 'fmt') -eq (Join-Path $b1 '_deps\fmt-src\LICENSE')) 'fmt in _deps/fmt-src'
+    # SpeexDSP's licence is COPYING: found with the filter only
+    New-File (Join-Path $b1 '_deps\speexdsp-src\COPYING') 'speexdsp licence'
+    Check ($null -eq (Find-KitDepLicense @($b1) 'speexdsp')) 'speexdsp: no LICENSE*'
+    Check ((Find-KitDepLicense @($b1) 'speexdsp' 'COPYING*') -eq (Join-Path $b1 '_deps\speexdsp-src\COPYING')) 'speexdsp COPYING with the filter'
     Check ((Find-KitDepLicense @($b1) 'enet') -eq (Join-Path $b1 '_deps\enet-src\LICENSE')) 'enet in _deps/enet-src'
 
     # 2. An offline configure: sources given from outside (FETCHCONTENT_SOURCE_DIR_*, forward slashes as CMake writes them),

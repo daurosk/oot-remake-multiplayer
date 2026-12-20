@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "coop_native_keep.h"
@@ -151,6 +152,28 @@ TEST_CASE("native keep: patience: a body that does not follow is put back once e
     CHECK(r.snaps >= 4);
     CHECK(r.snaps <= 5);
     CHECK(r.closed == 0);
+}
+
+// fix-native-player-far-fallback-0144: only a put-back after the wait, with their input and place on time, counts.
+TEST_CASE("native keep: far fallback: what a put-back counts as") {
+    const Keep put = Step({0, 0, 0}, {3.0f, 0, 0}, 33.0, kFar, kFarWaitMs);
+    REQUIRE(put.kind == Kind::snap);
+    REQUIRE(put.wait == Wait::put);
+    CHECK(PutCounts(put, 80, 30) == Count::counts);
+    CHECK(PutCounts(put, std::nullopt, 30) == Count::counts);           // (no sample age known: a local target)
+    CHECK(PutCounts(put, 80, std::nullopt) == Count::no_input);        // no input of theirs came yet
+    CHECK(PutCounts(put, 80, kFreshMs + 1) == Count::input_late);     // a connection gap: their last stick repeated
+    CHECK(PutCounts(put, 3000, 30) == Count::samples_late);            // their place stood still, late
+    CHECK(PutCounts(put, kFreshMs, kFreshMs) == Count::counts);
+    const Keep first = Step({0, 0, 0}, {3.0f, 0, 0}, 0.0, kFar, 0.0);  // the first frame: put there, no wait
+    REQUIRE(first.kind == Kind::snap);
+    CHECK(PutCounts(first, 80, 30) == Count::jump);
+    const Keep warp = Step({0, 0, 0}, {kFarNowM + 4.0f, 0, 0}, 33.0, kFar, 0.0);  // their place jumped
+    REQUIRE(warp.kind == Kind::snap);
+    CHECK(PutCounts(warp, 80, 30) == Count::jump);
+    const Keep warp_mid = Step({0, 0, 0}, {kFarNowM + 4.0f, 0, 0}, 33.0, kFar, 200.0);  // ... during a wait
+    CHECK(PutCounts(warp_mid, 80, 30) == Count::jump);
+    CHECK(std::string(CountText(Count::input_late)).find("late") != std::string::npos);
 }
 
 TEST_CASE("native keep: a nudge moves on the ground plane only, toward the place, never past the dead band") {
@@ -357,4 +380,72 @@ TEST_CASE("native keep: PLAYER CARRY: its holder is put on its player's whole pl
     const auto plain = m.Step(Keep{}, 1000 + 2 * Meter::kReportMs);
     REQUIRE(plain);
     CHECK(plain->find("Lifter holds a player") == std::string::npos);
+}
+
+// design-native-copies-default-0144 facing phase: a standing copy turns toward their facing, never while moving.
+namespace {
+Rows YawRows(float yaw) {
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    return Rows{c, 0, s, 0, 1, 0, -s, 0, c};
+}
+float Deg(float r) { return r * 180.0f / kPi; }
+}  // namespace
+
+TEST_CASE("native keep: FACING: yaw of rows and turned rows agree (column 2 faces)") {
+    for (float y : {0.0f, 0.5f, -2.0f, 3.0f}) {
+        const auto got = YawOf(YawRows(y));
+        REQUIRE(got);
+        CHECK(*got == doctest::Approx(y).epsilon(1e-4));
+        const auto t = YawOf(TurnedBy(YawRows(y), 0.25f));
+        REQUIRE(t);
+        CHECK(YawDiff(*t, y) == doctest::Approx(0.25f).epsilon(1e-4));
+    }
+    CHECK(YawDiff(3.0f, -3.0f) == doctest::Approx(6.0f - 2.0f * kPi).epsilon(1e-4));  // the short way round
+    CHECK_FALSE(YawOf(Rows{1, 0, 0, 0, 0, 1, 0, -1, 0}));  // facing straight up
+}
+
+TEST_CASE("native keep: FACING: standing and fresh it turns toward theirs at most 360 deg/s") {
+    CHECK(StandCommand("Wait"));
+    CHECK(StandCommand("WaitAgainst"));
+    CHECK_FALSE(StandCommand("Move"));
+    CHECK_FALSE(StandCommand("Turn"));
+    CHECK_FALSE(StandCommand("Wait_Bored"));
+    const Face f = FaceStep(YawRows(0.0f), YawRows(kPi / 2), 1000.0 / 60.0, true, true);
+    REQUIRE(f.turn);
+    CHECK(f.off_deg == doctest::Approx(90.0f).epsilon(1e-3));
+    CHECK(Deg(*YawOf(f.to)) == doctest::Approx(6.0f).epsilon(1e-3));  // 360 deg/s x 16.7 ms
+    // The other way round, and a hitch counts as at most kMaxStepMs.
+    const Face g = FaceStep(YawRows(0.0f), YawRows(-kPi / 2), 500.0, true, true);
+    REQUIRE(g.turn);
+    CHECK(Deg(*YawOf(g.to)) == doctest::Approx(-18.0f).epsilon(1e-3));
+    // Close: the last step lands on theirs, no overshoot.
+    const Face h = FaceStep(YawRows(0.0f), YawRows(0.1f), 50.0, true, true);
+    REQUIRE(h.turn);
+    CHECK(*YawOf(h.to) == doctest::Approx(0.1f).epsilon(1e-4));
+}
+
+TEST_CASE("native keep: FACING: never while moving, stale, inside the dead band or on the first frame") {
+    const Rows at = YawRows(0.0f), want = YawRows(1.0f);
+    CHECK_FALSE(FaceStep(at, want, 16.7, false, true).turn);  // Move: the stick decides
+    CHECK_FALSE(FaceStep(at, want, 16.7, true, false).turn);  // their sample is late
+    CHECK_FALSE(FaceStep(at, want, 0.0, true, true).turn);    // no dt
+    CHECK_FALSE(FaceStep(at, YawRows((kFaceDeadDeg - 0.5f) * kPi / 180.0f), 16.7, true, true).turn);
+    Rows bad = at;
+    bad[0] = std::nanf("");
+    CHECK_FALSE(FaceStep(bad, want, 16.7, true, true).turn);
+}
+
+TEST_CASE("native keep: FACING: the meter counts the turned frames") {
+    Meter m;
+    CHECK_FALSE(m.Step(Keep{}, 1000));
+    m.Faced(40.0f);
+    m.Faced(12.0f);
+    const auto line = m.Step(Keep{}, 1000 + Meter::kReportMs);
+    REQUIRE(line);
+    CHECK(line->find("2 of 2 frames turned toward their facing while standing (off by max 40 deg)") !=
+          std::string::npos);
+    m.Air(0.8f);
+    const auto plain = m.Step(Keep{}, 1000 + 2 * Meter::kReportMs);
+    REQUIRE(plain);
+    CHECK(plain->find("turned toward their facing") == std::string::npos);
 }

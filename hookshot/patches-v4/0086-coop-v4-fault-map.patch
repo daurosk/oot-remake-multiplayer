@@ -1,0 +1,595 @@
+coop: v4 names the address a lost device faulted on, with RX_VK_FAULT_MAP=1 (the kit's after a device-lost crash record)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0085. Apply with: git apply hookshot/patches-v4/0086-coop-v4-fault-map.patch
+
+Rows 1716 and 1618 (one install, RX 5600 XT) and 1542 (W5700): 'device lost', the GPU's fault 'read invalid at 0x42d2ce000',
+and no record says what lay at that address. reports/rca-devlost-one-game-0144.md, Diagnostic P2 (build-devlost-fault-map-0144):
+- gpu/vk/fault_map.h (new, header only): a table of the GPU address ranges bound (live, by base) and a ring of the last 256
+  unbound, each with its object type, the give-back site the thread was in (fault_map::Scope, a thread-local tag), and for an
+  unbind the newest recording's value and the time. One mutex of its own, held for a map insert or erase; the report reads
+  it with try_lock. line() writes one of four forms after 'vk: device fault: map: <address>': 'in live <type> <tag> +off of
+  <size> bytes' | 'in a range unbound N ms / M recordings ago by <tag>' | 'B bytes past the end of live <type> <tag>' (up to
+  1 MB) | 'in no known range'.
+- vk_main.cpp, RX_VK_FAULT_MAP=1 only: VK_EXT_debug_utils on the instance (before the layer retry's count) and
+  VK_EXT_device_address_binding_report on the device with its feature in the chain, when offered; once the device is made,
+  a messenger for the address-binding messages alone (its callback: the table's bind or unbind, nothing else). One start
+  line: 'vk: fault map: on (...)' or 'vk: fault map: not offered by this driver (<the extension, its feature, or the
+  messenger's VkResult>)'; the game goes on either way. Unset: no new extension, chain link or call; the instance and the
+  device are made as before.
+- vk_draw.cpp device_fault_report: after the driver's address lines, with the map on, a count line and one map line per
+  address.
+- The give-back sites carry their tag: compaction (compact_step), target pool (pool_destroy), BC scratch, staging arenas,
+  the dead list's textures, the reaper's queue (a Dead and a Reaped keep the tag they were handed over in), mirrors and
+  dead imports (reap_mirrors, sparse_reap), shadows (shadows_reap), imports (imports_give_back, retired, dead), capture
+  arena. texture_begin_recording stores the recording value (one relaxed store, with the map on only).
+Cost: one callback per bind and unbind (allocation time); nothing per draw or frame; the tags are a thread-local pointer.
+NOT verified: which drivers offer VK_EXT_device_address_binding_report (AMD's Windows driver included); the start line says.
+Tests: oot-remake-multiplayer tools/hookshot/tests/test_devlost_fault_map_v4.py. Renderer only: rebuilds the exe, no game site.
+On Longshot 4.2.0: the map lines go in 42f7fa63's device_fault_report (after the address lines, VK_INCOMPLETE too);
+4.2's new give-back sites carry a tag too: pool_put's cap free (target pool), cap_free_trim (capture arena), bg_drain and
+admit_apply's dropped imports (imports), mirrors_trim's failed parts (mirrors).
+
+diff --git a/gpu/vk/fault_map.h b/gpu/vk/fault_map.h
+new file mode 100644
+index 000000000..e92742011
+--- /dev/null
++++ b/gpu/vk/fault_map.h
+@@ -0,0 +1,188 @@
++// (Squadala, oot-remake-multiplayer rows 1716, 1618 and 1542: 'device lost', the GPU's fault 'read invalid' at an address no
++// record could place; reports/rca-devlost-one-game-0144.md, Diagnostic P2) The fault-address map, with RX_VK_FAULT_MAP=1 only
++// (the kit sets it for the starts after a crash record whose reason is 'device lost'): VK_EXT_device_address_binding_report
++// tells a debug-utils messenger of every GPU address range bound and unbound (vk_main.cpp fault_map_start). The table keeps the
++// live ranges and a ring of the last 256 unbound, each with the give-back site the freeing thread was in (Scope, set by our
++// free sites: compaction, target pool, shadows, mirrors, imports, BC scratch, staging arenas, the reaper's queue), the
++// recording value and the time. device_fault_report (vk_draw.cpp) names each faulting address by one of four forms:
++//   in live <type> <tag> +off of <size> bytes | in a range unbound N ms / M recordings ago by <tag> |
++//   B bytes past the end of live <type> <tag> | in no known range
++// Locks: one mutex of the table's own, held for a map insert or erase in the callback (never pools_mu or VMA's); the report
++// takes it with try_lock (the thread that lost the device may be inside a bind): held, the line says so. Cost: one callback
++// per bind and unbind (allocation time), nothing per draw or frame. Header only: tested on its own.
++#pragma once
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <map>
++#include <mutex>
++
++namespace fault_map {
++
++/// on: the messenger was made (vk_main.cpp fault_map_start); off, nothing reads or writes the table
++inline std::atomic<bool> on{false};
++/// the newest recording's value (texture_begin_recording, with the map on: one relaxed store a recording)
++inline std::atomic<uint64_t> recording{0};
++
++/// The give-back site the calling thread is in (nullptr: none named). Scope sets it for a block and puts the one before back
++inline thread_local const char* tl_tag = nullptr;
++inline const char* tag() { return tl_tag; }
++struct Scope {
++    const char* prev;
++    explicit Scope(const char* t) : prev(tl_tag) { tl_tag = t; }
++    ~Scope() { tl_tag = prev; }
++    Scope(const Scope&) = delete;
++    Scope& operator=(const Scope&) = delete;
++};
++
++inline int64_t now_ms() {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++struct Range {
++    uint64_t base = 0, size = 0;
++    const char* type = "object";
++    const char* tag = nullptr;   // (the site that bound it)
++};
++struct Unbound {
++    Range r;
++    const char* by = nullptr;   // (the site that unbound it)
++    uint64_t value = 0;         // (the newest recording's value then)
++    int64_t ms = 0;
++};
++constexpr uint32_t kRing = 256;
++constexpr uint64_t kPastEnd = 1ull << 20;   // (up to 1 MB past a live range's end is named as past its end)
++constexpr size_t kLive = size_t(1) << 18;   // (the live ranges kept at most, ~20 MB: a driver whose unbinds miss their binds stops there)
++
++enum class Hit { none, live, unbound, past_end, busy };
++struct Found {
++    Hit hit = Hit::none;
++    Range r;                     // (live, past_end: the live range; unbound: the range unbound)
++    uint64_t off = 0;            // (live: into it; past_end: bytes past its end; unbound: into it)
++    const char* by = nullptr;    // (unbound: the site that unbound it)
++    int64_t ago_ms = 0;          // (unbound)
++    uint64_t ago_recs = 0;       // (unbound)
++    bool also_unbound = false;   // (live: the address was also in a range unbound since it was bound again)
++    Unbound u;                   // (also_unbound's)
++};
++
++inline bool contains(const Range& r, uint64_t a) { return a >= r.base && a - r.base < r.size; }
++
++class Table {
++public:
++    void bind(uint64_t base, uint64_t size, const char* type, const char* tag) {
++        std::lock_guard lk(mu_);
++        binds_++;
++        if (live_.size() >= kLive) {   // (the table full: counted, not kept)
++            full_++;
++            return;
++        }
++        live_.emplace(base, Range{base, size, type, tag});
++    }
++    /// the live range of that base and size leaves the table (a rebinding at the same base: the oldest one); the ring keeps it
++    void unbind(uint64_t base, uint64_t size, const char* type, const char* by, uint64_t value, int64_t ms) {
++        std::lock_guard lk(mu_);
++        Range r{base, size, type, nullptr};
++        const auto [a, b] = live_.equal_range(base);
++        for (auto it = a; it != b; ++it)
++            if (it->second.size == size) {
++                r = it->second;
++                live_.erase(it);
++                break;
++            }
++        ring_[unbinds_ % kRing] = Unbound{r, by, value, ms};
++        unbinds_++;
++    }
++    /// What addr lay in: the smallest live range holding it, else the newest unbound one, else a live range it is just past
++    Found find(uint64_t addr, uint64_t value_now, int64_t ms_now) {
++        std::unique_lock lk(mu_, std::try_to_lock);
++        Found f;
++        if (!lk.owns_lock()) {
++            f.hit = Hit::busy;
++            return f;
++        }
++        const Range* live = nullptr;
++        const Range* below = nullptr;   // (the live range ending nearest under addr)
++        for (auto it = live_.begin(); it != live_.end() && it->first <= addr; ++it) {
++            const Range& r = it->second;
++            if (contains(r, addr)) {
++                if (!live || r.size < live->size) live = &r;
++            } else if (r.base + r.size <= addr && (!below || r.base + r.size > below->base + below->size)) {
++                below = &r;
++            }
++        }
++        const Unbound* gone = nullptr;
++        const uint64_t kept = unbinds_ < kRing ? unbinds_ : kRing;
++        for (uint64_t i = 0; i < kept && !gone; i++) {   // (newest first)
++            const Unbound& u = ring_[(unbinds_ - 1 - i) % kRing];
++            if (contains(u.r, addr)) gone = &u;
++        }
++        if (live) {
++            f.hit = Hit::live, f.r = *live, f.off = addr - live->base;
++            if (gone) f.also_unbound = true, f.u = *gone;
++            return f;
++        }
++        if (gone) {
++            f.hit = Hit::unbound, f.r = gone->r, f.off = addr - gone->r.base, f.by = gone->by;
++            f.ago_ms = ms_now - gone->ms;
++            f.ago_recs = value_now >= gone->value ? value_now - gone->value : 0;
++            return f;
++        }
++        if (below && addr - (below->base + below->size) < kPastEnd) {
++            f.hit = Hit::past_end, f.r = *below, f.off = addr - (below->base + below->size);
++            return f;
++        }
++        return f;
++    }
++    /// (the counts, for the report's first line; try_lock as find)
++    bool counts(size_t* live, uint64_t* binds, uint64_t* unbinds, uint64_t* full) {
++        std::unique_lock lk(mu_, std::try_to_lock);
++        if (!lk.owns_lock()) return false;
++        *live = live_.size(), *binds = binds_, *unbinds = unbinds_, *full = full_;
++        return true;
++    }
++
++private:
++    std::mutex mu_;
++    std::multimap<uint64_t, Range> live_;
++    Unbound ring_[kRing];
++    uint64_t binds_ = 0, unbinds_ = 0, full_ = 0;
++};
++
++inline Table& table() {
++    static Table t;
++    return t;
++}
++
++inline const char* named(const char* tag) { return tag ? tag : "an untagged site"; }   // (who unbound)
++inline const char* site(const char* tag) { return tag ? tag : "(untagged)"; }          // (who bound)
++
++/// The report's line for one faulting address (starts "vk: device fault: map:", which the crash record's tail takes)
++inline int line(char* s, size_t n, uint64_t addr, const Found& f) {
++    const unsigned long long a = (unsigned long long)addr;
++    switch (f.hit) {
++    case Hit::live: {
++        const int k = snprintf(s, n, "vk: device fault: map: %#llx in live %s %s +%#llx of %llu bytes (at %#llx)", a, f.r.type,
++                               site(f.r.tag), (unsigned long long)f.off, (unsigned long long)f.r.size,
++                               (unsigned long long)f.r.base);
++        if (!f.also_unbound || k < 0 || (size_t)k >= n) return k;
++        return k + snprintf(s + k, n - k, "; also in a range unbound before, by %s", named(f.u.by));
++    }
++    case Hit::unbound:
++        return snprintf(s, n, "vk: device fault: map: %#llx in a range unbound %lld ms / %llu recordings ago by %s (%s %s +%#llx of %llu bytes at %#llx)",
++                        a, (long long)f.ago_ms, (unsigned long long)f.ago_recs, named(f.by), f.r.type, site(f.r.tag),
++                        (unsigned long long)f.off, (unsigned long long)f.r.size, (unsigned long long)f.r.base);
++    case Hit::past_end:
++        return snprintf(s, n, "vk: device fault: map: %#llx %llu bytes past the end of live %s %s (%llu bytes at %#llx)", a,
++                        (unsigned long long)f.off, f.r.type, site(f.r.tag), (unsigned long long)f.r.size,
++                        (unsigned long long)f.r.base);
++    case Hit::busy:
++        return snprintf(s, n, "vk: device fault: map: %#llx not read (the table was held by a bind at the loss)", a);
++    case Hit::none:
++    default:
++        return snprintf(s, n, "vk: device fault: map: %#llx in no known range", a);
++    }
++}
++
++}  // namespace fault_map
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index b43697489..ec8f27d01 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -171,6 +171,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
+ #include "vk_draw_quirks.h"   // (the draw-side driver workarounds, vk_draw_quirks.cpp)
+ #include "vk_draw_mesh_batch.h"   // (MeshBatch's switch and tally, vk_draw_mesh_batch.cpp)
+ #include "vk_draw_resolver.h"   // (the operation's resolver: draw_demands and the rest, vk_draw_resolver.cpp)
++#include "fault_map.h"   // (Squadala: the fault-address map, RX_VK_FAULT_MAP=1 only)
+ #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+ 
+ namespace mkwvk {
+@@ -8829,6 +8830,23 @@ void device_fault_report() {
+     for (const auto& a : addrs)
+         logf("vk:   %s at %#llx (precision %#llx)", (unsigned)a.addressType < 7 ? kinds[a.addressType] : "?",
+              (unsigned long long)a.reportedAddress, (unsigned long long)a.addressPrecision);
++    // (Squadala, rows 1716 1618 1542: with RX_VK_FAULT_MAP=1, what each address lay in: fault_map.h. The table is read with
++    // try_lock: the thread that lost the device may be inside a bind)
++    if (fault_map::on.load(std::memory_order_relaxed)) {
++        size_t live = 0;
++        uint64_t binds = 0, unbinds = 0, full = 0;
++        if (fault_map::table().counts(&live, &binds, &unbinds, &full))
++            logf("vk: device fault: map: %zu ranges live, %llu bound and %llu unbound so far (the last %u kept; %llu bound past a full table)",
++                 live, (unsigned long long)binds, (unsigned long long)unbinds, fault_map::kRing, (unsigned long long)full);
++        const uint64_t value = fault_map::recording.load(std::memory_order_relaxed);
++        const int64_t ms = fault_map::now_ms();
++        for (const auto& a : addrs) {
++            if (a.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT) continue;
++            char s[512];
++            fault_map::line(s, sizeof s, a.reportedAddress, fault_map::table().find(a.reportedAddress, value, ms));
++            logf("%s", s);
++        }
++    }
+     for (const auto& v : vendor)
+         logf("vk:   vendor: %.*s (code %#llx, data %#llx)", (int)sizeof v.description, v.description,
+              (unsigned long long)v.vendorFaultCode, (unsigned long long)v.vendorFaultData);
+diff --git a/gpu/vk/vk_main.cpp b/gpu/vk/vk_main.cpp
+index d2d062009..e26d893ab 100644
+--- a/gpu/vk/vk_main.cpp
++++ b/gpu/vk/vk_main.cpp
+@@ -47,6 +47,7 @@
+ #include "vk_xess.h"
+ #include "vk_headset.h"
+ #include "vk_reflex.h"
++#include "fault_map.h"   // (Squadala: the fault-address map, RX_VK_FAULT_MAP=1 only)
+ #include "vk_antilag.h"
+ #include "vk_gpu_clock.h"
+ #include "pcie_link.h"   // (pcie_link_probe: the link measured once the device is made)
+@@ -374,6 +375,64 @@ static const char* darwin_required_feature(const VkPhysicalDeviceVulkan12Feature
+ }
+ #endif
+ 
++// ---- (Squadala, build-devlost-fault-map-0144; reports/rca-devlost-one-game-0144.md Diagnostic P2) The fault-address map:
++// with RX_VK_FAULT_MAP=1 only (the kit's, after a crash record whose reason is 'device lost'), VK_EXT_debug_utils on the
++// instance and VK_EXT_device_address_binding_report on the device, when offered, and a messenger for the address-binding
++// messages alone. Its callback records each range bound and unbound in fault_map.h's table (one small mutex of its own); a
++// device fault names its address from there (vk_draw.cpp device_fault_report). Unset: none of this runs, the instance and the
++// device are made as before. One start line either way the switch is on: 'vk: fault map: on' or 'not offered by this driver'
++namespace {
++bool fault_map_instance = false;   // (VK_EXT_debug_utils asked for: RX_VK_FAULT_MAP=1 and offered)
++const char* fault_map_object(VkObjectType t) {
++    return t == VK_OBJECT_TYPE_BUFFER ? "buffer" : t == VK_OBJECT_TYPE_IMAGE ? "image"
++         : t == VK_OBJECT_TYPE_DEVICE_MEMORY ? "memory" : t == VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR ? "acceleration structure"
++         : "object";
++}
++VKAPI_ATTR VkBool32 VKAPI_CALL fault_map_message(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT type,
++                                                 const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
++    if (!(type & VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT) || !data) return VK_FALSE;
++    for (auto* p = (const VkBaseInStructure*)data->pNext; p; p = p->pNext) {
++        if (p->sType != VK_STRUCTURE_TYPE_DEVICE_ADDRESS_BINDING_CALLBACK_DATA_EXT) continue;
++        const auto* b = (const VkDeviceAddressBindingCallbackDataEXT*)p;
++        const char* what = (b->flags & VK_DEVICE_ADDRESS_BINDING_INTERNAL_OBJECT_BIT_EXT) ? "driver object"
++                           : data->objectCount && data->pObjects ? fault_map_object(data->pObjects[0].objectType) : "object";
++        if (b->bindingType == VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT)
++            fault_map::table().bind(b->baseAddress, b->size, what, fault_map::tag());
++        else
++            fault_map::table().unbind(b->baseAddress, b->size, what, fault_map::tag(),
++                                      fault_map::recording.load(std::memory_order_relaxed), fault_map::now_ms());
++    }
++    return VK_FALSE;
++}
++/// (create_device, the device made, RX_VK_FAULT_MAP=1 only) the messenger, or the line saying what this driver lacks
++void fault_map_start(bool device_ext, VkBool32 feature) {
++    if (fault_map::on.load(std::memory_order_relaxed)) return;   // (a device made again: the one messenger goes on serving)
++    const char* lacks = !fault_map_instance ? VK_EXT_DEBUG_UTILS_EXTENSION_NAME
++                        : !device_ext ? VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME
++                        : !feature  ? VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME "'s reportAddressBinding"
++                                    : nullptr;
++    if (lacks) {
++        logf("vk: fault map: not offered by this driver (%s)", lacks);
++        return;
++    }
++    const auto create = (PFN_vkCreateDebugUtilsMessengerEXT)vkx::instance_proc_addr()(dev.instance, "vkCreateDebugUtilsMessengerEXT");
++    VkDebugUtilsMessengerCreateInfoEXT ci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
++    ci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
++                         VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
++    ci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT;   // (the address-binding messages alone)
++    ci.pfnUserCallback = fault_map_message;
++    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;   // (lives as long as the process, as the instance)
++    const VkResult r = create ? create(dev.instance, &ci, nullptr, &messenger) : VK_ERROR_EXTENSION_NOT_PRESENT;
++    if (r != VK_SUCCESS) {
++        logf("vk: fault map: not offered by this driver (vkCreateDebugUtilsMessengerEXT: VkResult %d)", (int)r);
++        return;
++    }
++    fault_map::on.store(true, std::memory_order_relaxed);
++    logf("vk: fault map: on (the GPU address ranges bound and the last %u unbound, named at a device fault; RX_VK_FAULT_MAP)",
++         fault_map::kRing);
++}
++}  // namespace
++
+ bool create_instance() {
+     uint32_t version = VK_API_VERSION_1_0;
+     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&version);
+@@ -469,6 +528,10 @@ bool create_instance() {
+         if (has_extension(all, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
+             ext_list.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME), fse_instance = true;
+ #endif
++        // (Squadala, rows 1716 1618 1542: RX_VK_FAULT_MAP=1 only, which the kit sets after a lost device: the fault-address
++        // map's messenger, fault_map.h. Unset, the list is as before)
++        if (env_on("RX_VK_FAULT_MAP") && has_extension(all, VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
++            ext_list.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME), fault_map_instance = true;
+         without_layer = ext_list.size();
+         if (dlssg_layer) dlssg_layer_instance_extensions(ext_list, all);
+     }
+@@ -712,6 +775,8 @@ bool create_device() {
+     if (has_extension(exts, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME))
+         logf("vk: NVIDIA draw markers: %s", dev.checkpoints ? (checkpoint_markers() ? "on (RX_VK_CHECKPOINTS=0: off)" : "extension only (ext)") : "off (RX_VK_CHECKPOINTS=0)");
+     optional(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, dev.device_fault);
++    bool fault_map_ext = false;   // (Squadala: RX_VK_FAULT_MAP=1 only, fault_map_instance is false without it)
++    if (fault_map_instance) optional(VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME, fault_map_ext);
+     optional(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, dev.coop_matrix);
+     // (longshot) f16 pair dot products into f32 (v_dot2_f32_f16 on RADV): the software multiplies' Dot2 form, vk_coopmat.cpp
+     // choose_software_form. Asked for only where that form can be tried, by its own rules (software_dot2_extension_wanted:
+@@ -852,6 +917,8 @@ bool create_device() {
+     if (dev.graphics_pipeline_library) *tail = &gpl, tail = &gpl.pNext;
+     VkPhysicalDeviceFaultFeaturesEXT fault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+     if (dev.device_fault) *tail = &fault, tail = &fault.pNext;
++    VkPhysicalDeviceAddressBindingReportFeaturesEXT binding_report{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
++    if (fault_map_ext) *tail = &binding_report, tail = &binding_report.pNext;   // (Squadala: RX_VK_FAULT_MAP=1 only)
+     VkPhysicalDeviceImage2DViewOf3DFeaturesEXT v2d3d{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT};
+     if (dev.view_2d_of_3d) *tail = &v2d3d, tail = &v2d3d.pNext;
+     VkPhysicalDeviceMemoryPriorityFeaturesEXT mem_priority{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
+@@ -1381,6 +1448,7 @@ bool create_device() {
+         logf("vk: vkCreateDevice failed");
+         return false;
+     }
++    if (env_on("RX_VK_FAULT_MAP")) fault_map_start(fault_map_ext, binding_report.reportAddressBinding);   // (Squadala)
+     // (longshot) Frame generation's row asks for a restart where the replay's queue's level follows it (above): the device
+     // keeps the level it was made with, and frame generation keeps the kind it started with until then (framegen_hold).
+     // With no room left in the menu for the row, each change runs at once, as without the level
+diff --git a/gpu/vk/vk_memory.cpp b/gpu/vk/vk_memory.cpp
+index d61f7400b..0e4b5a4d5 100644
+--- a/gpu/vk/vk_memory.cpp
++++ b/gpu/vk/vk_memory.cpp
+@@ -47,6 +47,7 @@
+ #include "span_segments.h"   // (longshot: SegMem's cuts, below with the admission)
+ #include "lost_memory.h"   // (Squadala: the device-lost report's memory line)
+ #include "free_fence.h"   // (Squadala: and its late-value line)
++#include "fault_map.h"    // (Squadala: the fault map's give-back sites, fault_map::Scope)
+ #include "wb_learn.h"
+ #include "wb_cpu_words_fast.h"
+ #include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
+@@ -2182,6 +2183,7 @@ bool cap_trim_async_on() {
+     return on;
+ }
+ void cap_free_trim(uint64_t keep_bytes) {
++    const fault_map::Scope site("capture arena");   // (Squadala: the fault map's tag, 4.2's capture trim)
+     const bool async = cap_trim_async_on() && cap_free_async_on() && !cap_shutting_down.load();
+     for (;;) {
+         FreeBuf victims[16];
+@@ -5311,6 +5313,7 @@ void bg_main() {
+ 
+ /// The imports the thread made, into the table (pools_mu held); one already there makes the new one redundant
+ void bg_drain() {
++    const fault_map::Scope site("imports");   // (Squadala: the fault map's tag: imports made ahead and dropped, 4.2's)
+     std::vector<std::pair<uint64_t, Pool>> ready;
+     {
+         std::lock_guard lk(bg_mu);
+@@ -7780,6 +7783,7 @@ std::deque<DeadMirror> dead_mirrors;
+ uint64_t st_retired_imports_freed = 0, st_retired_import_bytes_freed = 0;
+ uint64_t dead_import_bytes = 0;   // (queued in dead_imports: still in the heap's use until the GPU is past them)
+ void reap_mirrors() {   // (pools_mu held)
++    const fault_map::Scope site("mirrors");   // (Squadala: the fault map's tag)
+     while (!dead_mirrors.empty() && dead_mirrors.front().value <= mem_completed) {
+         if (env_on("RX_VK_LOG_ADDR")) {
+             VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+@@ -7790,6 +7794,7 @@ void reap_mirrors() {   // (pools_mu held)
+         destroy_buffer(dead_mirrors.front().buffer, dead_mirrors.front().alloc);
+         dead_mirrors.pop_front();
+     }
++    const fault_map::Scope imports_site("dead imports");   // (Squadala: the fault map's tag)
+     while (!dead_imports.empty() && dead_imports.front().value <= mem_completed) {
+         destroy_import(dead_imports.front());   // (one release: its buffer, then its memory; its view's backing last)
+         st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
+@@ -7949,6 +7954,7 @@ void memory_account_sample(uint64_t known[2]) {
+ // back where they wait (pools_mu)
+ static bool import_heap_pressed = false;
+ void retired_imports_give_back() {   // (pools_mu held)
++    const fault_map::Scope site("retired imports");   // (Squadala: the fault map's tag)
+     using retired_give_back::Mode;
+     const Mode mode = retired_mode();
+     // (longshot) The wait (Windows AMD and Intel, retired_mode): a retired pool's import is given back once the GPU is
+@@ -8188,6 +8194,7 @@ uint64_t st_dead_import_bytes = 0;
+ /// (pools_mu held)
+ bool imports_pressed() { return import_heap_pressed || linux_pressure_shortfall() != 0; }
+ void imports_dead_give_back() {   // (pools_mu held)
++    const fault_map::Scope site("dead imports");   // (Squadala: the fault map's tag)
+     static const bool on = env_on_or("RX_VK_DEAD_IMPORTS", 1);
+     static uint64_t calls = 0;
+     const retired_give_back::Mode mode = retired_mode();
+@@ -8224,6 +8231,7 @@ void imports_dead_give_back() {   // (pools_mu held)
+              (unsigned long long)(st_dead_import_bytes >> 20));
+ }
+ void imports_give_back() {   // (pools_mu held)
++    const fault_map::Scope site("imports");   // (Squadala: the fault map's tag)
+     while (!evicted_pools.empty() && evicted_pools.front().mapped().retired_value <= mem_completed) {
+         Pool& p = evicted_pools.front().mapped();
+         evicted_import_bytes -= std::min(evicted_import_bytes, p.hi - p.lo);
+@@ -8843,6 +8851,7 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
+             if (rest.size() != a.rest.size() && failures++ < 16)
+                 logf("vk: pool %#llx+%#llx: the bytes it would retire past it not imported again: not made", (unsigned long long)a.ask_lo,
+                      (unsigned long long)(a.ask_hi - a.ask_lo));
++            const fault_map::Scope site("imports");   // (Squadala: the fault map's tag, 4.2's admission)
+             for (Pool& m : rest) destroy_import(m);
+             keeps(a, true);
+             continue;
+@@ -9117,6 +9126,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts
+     for (const mirror_trim::Range& r : pick_parts) {   // (all of them first: one that fails leaves everything as it was)
+         Pool np;
+         if (!import_pool(r.lo, r.hi, np)) {
++            const fault_map::Scope site("mirrors");   // (Squadala: the fault map's tag, 4.2's mirror trim)
+             for (Pool& m : made) destroy_import(m);
+             pick->dead_since = mirror_epoch;   // (not again for a while)
+             return false;
+@@ -9773,6 +9783,7 @@ void sparse_release() {
+ /// Released blocks the GPU is past: unbound from their mirror (if it is still alive and the block got no new memory since)
+ /// and their memory freed. pools_mu held
+ void sparse_reap() {
++    const fault_map::Scope site("mirrors");   // (Squadala: the fault map's tag: sparse mirrors' buffers and blocks)
+     std::map<VkBuffer, std::vector<VkSparseMemoryBind>> unbind;
+     std::vector<VmaAllocation> frees;
+     while (!dead_blocks.empty() && dead_blocks.front().value <= mem_completed) {
+@@ -9912,6 +9923,7 @@ void shadow_free(Pool& p) {   // (pools_mu held: destroyed once the submissions
+     p.shadow_blocks.clear(), p.shadow_sparse = false, p.shadow_held = 0;
+ }
+ void shadows_reap() {
++    const fault_map::Scope site("shadows");   // (Squadala: the fault map's tag)
+     while (!dead_shadows.empty() && dead_shadows.front().value <= mem_completed) {
+         DeadShadow& d = dead_shadows.front();
+         if (d.sparse) {
+diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
+index 13667eca2..7a36f9afe 100644
+--- a/gpu/vk/vk_texture.cpp
++++ b/gpu/vk/vk_texture.cpp
+@@ -60,6 +60,7 @@
+ #include "texture_tiles.h"
+ #include "vk_paths.h"
+ #include "free_fence.h"   // (Squadala: the late-value free fence and its device-lost line)
++#include "fault_map.h"    // (Squadala: the fault-address map's give-back sites, fault_map::Scope)
+ 
+ #include <span>
+ 
+@@ -334,6 +335,7 @@ struct Dead {
+     std::unordered_map<uint64_t, VkImageView> view_map;
+     uint64_t bytes = 0;
+     uint64_t ring = rec::ring_mark();     // (every packet that names it was written before: rec::RetiredCompleted)
++    const char* site = fault_map::tag();   // (Squadala: the give-back site it was handed over in, for the fault map)
+ };
+ std::deque<Dead> dead;
+ 
+@@ -560,6 +562,7 @@ bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::uno
+     return true;
+ }
+ void pool_destroy(Pooled& p) {
++    const fault_map::Scope site("target pool");   // (Squadala: the fault map's tag, carried to the reaper)
+     std::vector<VkImageView> views;
+     for (auto& kv : p.views)
+         if (kv.second) views.push_back(kv.second);
+@@ -574,6 +577,7 @@ void pool_put(Dead& d) {
+     const uint64_t cap = target_pool::pressure_cap(pool_cap(), pool_pressure, pool_linux_cap, pool_floor_bytes(), pool_emergency);
+     const bool pressed = pool_emergency || pool_pressure > 0 || pool_linux_cap;
+     if (!cap || (pressed && d.bytes > cap)) {
++        const fault_map::Scope site("target pool");   // (Squadala: the fault map's tag, 4.2's pool cap)
+         std::vector<VkImageView> views;
+         for (auto& kv : d.view_map)
+             if (kv.second) views.push_back(kv.second);
+@@ -1544,6 +1548,7 @@ bool bc_scratch_layout(VkCommandBuffer cmd, bool resized = false) {
+ }
+ /// (every present: the scratch unused for bc_idle_seconds seconds goes with the images the GPU is done with)
+ void bc_scratch_idle() {
++    const fault_map::Scope site("BC scratch");   // (Squadala: the fault map's tag, carried by the dead list)
+     if (!bc_have.load(std::memory_order_relaxed) || !bc_idle_s()) return;
+     std::lock_guard lk(bc_mu);
+     if (!bc_have || std::chrono::steady_clock::now() - bc_used_at < std::chrono::seconds(bc_idle_s())) return;
+@@ -5462,6 +5467,7 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
+     rec_value = value;
+     // (Squadala, rows 1716 1618 1542: a recording replayed late, its value done already: what it reads goes after the next signal)
+     rec_fence = free_fence(value, vk_retirement_value());
++    if (fault_map::on.load(std::memory_order_relaxed)) fault_map::recording.store(value, std::memory_order_relaxed);   // (Squadala)
+     if (rec_fence != value && new_value) late_free_late(up_rec_id, value, rec_fence - 1);
+     up_used = false;
+     up_astc_texels = 0;
+@@ -8235,6 +8241,7 @@ struct Compact {
+ const Texture* present_source = nullptr;   // (what the present shows this frame: do_present holds its image and view)
+ void compact_step(uint64_t completed) {
+     if (!compact_on()) return;
++    const fault_map::Scope site("compaction");   // (Squadala: the fault map's tag: its old images, the blocks its pass ends free)
+     if (compact.in_pass) {
+         if (compact.value > completed) return;   // (the GPU has not run the copies yet)
+         {
+@@ -8963,6 +8970,7 @@ void texture_frame(uint64_t completed) {
+         submit_refused = true;
+         linux_entered_pressure = true;   // (every idle arena below)
+         pool_emergency = true;
++        const fault_map::Scope site("staging arenas");   // (Squadala: the fault map's tag; the reaper's own keep theirs)
+         const uint64_t freed = reap_now(UINT64_MAX, true) + reap_now(UINT64_MAX, false);
+         static int told;
+         if (told++ < 16)
+@@ -8994,6 +9002,7 @@ void texture_frame(uint64_t completed) {
+         const uint64_t keep_now = keep;
+ #endif
+         uint64_t kept = 0;
++        const fault_map::Scope site("staging arenas");   // (Squadala: the fault map's tag)
+         const int arena_mode = tex_btree_fast_cur_mode();
+         const auto arena_now = (arena_mode != 0 && !arenas.empty()) ? std::chrono::steady_clock::now()
+                                                                     : std::chrono::steady_clock::time_point{};
+@@ -9108,6 +9117,7 @@ void texture_frame(uint64_t completed) {
+         }
+         // (longshot: on the reaper's thread, vk_vma.cpp; a vmaDestroyImage is a millisecond and more on NVIDIA's Windows
+         // driver, and a turn of the camera let go of many in one present)
++        const fault_map::Scope site(it->site ? it->site : "textures");   // (Squadala: the fault map's tag, to the reaper)
+         destroy_image_later(it->image, it->allocation, std::move(it->views), it->buffer, it->buffer_alloc, std::move(it->memory), it->ring);
+         it = dead.erase(it);
+     }
+diff --git a/gpu/vk/vk_vma.cpp b/gpu/vk/vk_vma.cpp
+index 67ebeb847..7c488ee79 100644
+--- a/gpu/vk/vk_vma.cpp
++++ b/gpu/vk/vk_vma.cpp
+@@ -25,6 +25,7 @@
+ #endif
+ #include "vram_compact.h"
+ #include "free_fence.h"   // (Squadala: the device-lost report's late-value line reads the last look)
++#include "fault_map.h"    // (Squadala: the fault map's tag, carried by the reaper's queue)
+ #include "vram_size_class.h"
+ #include "memory_priority.h"
+ #include "target_pool.h"
+@@ -464,6 +465,7 @@ struct Reaped {
+     // with VMA, and the sparse chunks' sizes are not known here: 0, so the arbiter goes on asking the other pools)
+     uint64_t returns[2]{};
+     uint64_t ring = UINT64_MAX;   // (write-position rec::ring_mark at retirement/hand-over: RetiredCompleted)
++    const char* site = fault_map::tag();   // (Squadala: the give-back site it was handed over in, for the fault map)
+     /// Something of it in that ledger: its image, its buffer, or (VRAM) a sparse texture's chunks
+     bool in(int l) const { return (image_bytes && ledger == l) || (buffer_bytes && buffer_ledger == l) || (l == 0 && !memory.empty()); }
+ };
+@@ -474,6 +476,7 @@ uint64_t reap_peak_bytes = 0, reap_peak_count = 0, reaped_n = 0, reaped_bytes =
+ uint64_t reap_held() { return reap_image_bytes[0] + reap_image_bytes[1] + reap_buffer_bytes[0] + reap_buffer_bytes[1]; }
+ void reap(Reaped& r) {   // (destroy_image and destroy_buffer: their counts, mem_account.h, go down with them)
+     rec::RetiredCompleted retired(r.ring);
++    const fault_map::Scope site(r.site ? r.site : "the reaper's queue");   // (Squadala: the fault map's tag)
+     for (VkImageView v : r.views) vkDestroyImageView(dev.device, v, nullptr);
+     if (r.image) destroy_image(r.image, r.allocation);
+     if (r.buffer) destroy_buffer(r.buffer, r.buffer_alloc);
+@@ -894,6 +897,7 @@ void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks) {
+ /// given back is not made again: the captures past what is left take spares or buffers of their own, as before. The bytes given
+ /// back
+ uint64_t cap_arena_give_back() {
++    const fault_map::Scope site("capture arena");   // (Squadala: the fault map's tag)
+     if (!cap_arena_ready.load(std::memory_order_acquire)) return 0;
+     std::lock_guard lk(cap_arena_mu);
+     uint64_t freed = 0;

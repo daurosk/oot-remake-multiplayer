@@ -31,13 +31,15 @@
      session (players, my_number). A mod that uses them says "api": 4.
    - Version 5: text over the world (docs/mods.md "Text over the world"): label_set and label_clear put a short text
      on one of the game's own balloons, as another player's name tag looks, over a point of the world. A mod that uses
-     them says "api": 5. */
+     them says "api": 5.
+   - Version 6: label_set_actor: a label that follows one of the game's actors and goes when the actor does. A mod
+     that uses it says "api": 6. */
 #ifndef COOP_MOD_API_H
 #define COOP_MOD_API_H
 #include <stddef.h>
 #include <stdint.h>
 
-#define COOP_MOD_API_VERSION 5u
+#define COOP_MOD_API_VERSION 6u
 
 #ifdef _WIN32
 #define COOP_MOD_EXPORT __declspec(dllexport)
@@ -234,6 +236,18 @@ typedef struct CoopModApi {
                      float z);
     /* Takes label `slot` away: 1 when there was one. */
     int (*label_clear)(const struct CoopModApi *self, uint32_t slot);
+
+    /* ---- Version 6: read `version` >= 6 (or `size`) before using this. Any thread. ---- */
+
+    /* Sets label `slot` as label_set does, but over an actor: `actor` is the actor's address (as the game's live actor
+       list gives it, see label_set's docs), and the text's bottom centre sits `height` world units above the actor's
+       place (actor + 0x31c), following it each frame. The label is dropped ("hidden (actor gone)" in the log, then gone:
+       set it again for another actor) when the actor leaves the game's live actor list, is no longer present, or its
+       address holds another actor (the game's own actor id at actor + 0x18 changed). The call itself reads nothing:
+       the runtime checks the actor at its next frame. 1 when kept, 0 when refused (as label_set, and an actor of 0, a
+       height that is not finite). */
+    int (*label_set_actor)(const struct CoopModApi *self, uint32_t slot, const char *text, uint32_t rgb, uint64_t actor,
+                           float height);
 } CoopModApi;
 
 /* The mod's exports. coop_mod_start: once, when the co-op module starts, before any callback; return 1 to stay on,

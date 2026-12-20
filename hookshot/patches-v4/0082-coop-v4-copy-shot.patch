@@ -1,0 +1,175 @@
+coop: v4 copy shot: the Player's shoot node to the copy context, refused in a copy's update (coop.copyCtx.shoot, wrap 62)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0081. Apply with: git apply hookshot/patches-v4/0082-coop-v4-copy-shot.patch
+
+build-native-copies-uses-0144-u3 (design-native-copies-uses-0144 U3, read-native-copies-uses-0144 N-U2): a native copy
+given their bow, slingshot or hookshot press plays the game's own aim and fire, and its shoot node would wake a real
+arrow, seed or hook tip here (a second result beside the owner's stand-in). The shot is only RESERVED by
+OneShotShooterRequestCreateShootableActors (main+0x293ff50 -> main+0x374d20) and made later outside the copy's update,
+so the wrap is on the node that fires it, which runs in the copy's own AINB update (copy context note open):
+- 62 coop.copyCtx.shoot main+0x29408a0 (OneShotShooterShoot's work, x0 the node, void).
+host/coop_world.c sends it to 0077's filter hos_coop_copy_ctx_wrap (host/coop_native_guard.c), which calls the module
+only while a copy context note is open and takes its answer: 1 = the module refused and wrote the node's own done
+state (+0x18 = 0x80000000 | low 30 bits, what the function's end writes on every path); the function is skipped,
+phase 1 still comes. The module refuses only inside a COPY's update with LICHII_COOP_COPY_CTX_REFUSE on (default);
+our Link, a local seat's Link and every enemy with no copy note pass unchanged. host/hos_coop_copy_shot.h is the
+module's file. Bit 62 in hos_coop_wrap_mask: a game without this patch has no bit 62, and the module then keeps the
+bow, slingshot and hookshot families on their donor (one log line). The signature is three words, unique in build
+e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 862646760..a83d41c64 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -472,6 +472,7 @@ coop.copyCtx.setFlagW1	core
+ coop.feel.rumble	core
+ coop.feel.shake	core
+ coop.feel.notice	core
++coop.copyCtx.shoot	core
+ coop.itemRead	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 93df29740..26b06e002 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6222,6 +6222,22 @@ signature_offset = 0x1c
+ signature = "a9044ff4 910043fd f9400528"   # (three words, unique in build e0f3ccfa)
+ builds.e0f3ccfa = { fn = "f_8019b6e0" }
+ 
++# Co-op copy shot (oot-remake-multiplayer patches-v4 0082; design-native-copies-uses-0144 U3): the Player's shoot node
++# (OneShotShooterShoot's work) runs inside hos_coop_wrap_62 (host/coop_bridge.c). host/coop_world.c sends it to 0077's
++# filter (host/coop_native_guard.c hos_coop_copy_ctx_wrap): the module only while a copy context note is open; 1 =
++# refused in a copy's update (the module wrote the node's own done state), the function not run.
++
++[[site]]
++name = "coop.copyCtx.shoot"
++doc = "patches-v4 0082, wrap 62 (main+0x29408a0): HOS_COOP_WRAP_COPY_SHOOT: OneShotShooterShoot's work (x0 the node; void; wakes the reserved arrow, seed or hook tip). Refused inside a copy's update: phase 0 writes the node's done state (+0x18 = 0x80000000 | low 30 bits, as its own end) and answers 1, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_62"
++shape = "event"
++thread = "worker"
++signature_offset = 0x1c
++signature = "d12643ff f9401808 910023f7"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_829608a0" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index f2013227f..6b9bf10ae 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1093,6 +1093,8 @@ COOP_WRAPPER(49) COOP_WRAPPER(50) COOP_WRAPPER(51) COOP_WRAPPER(52)
+ COOP_WRAPPER(53) COOP_WRAPPER(54) COOP_WRAPPER(55)
+ /* coop.itemRead (patches-v4 0079 = v3 0098): the save's selected item read. */
+ COOP_WRAPPER(59)
++/* coop.copyCtx.shoot (patches-v4 0082): the Player's shoot node, refused in a copy's update. */
++COOP_WRAPPER(62)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_native_guard.c b/host/coop_native_guard.c
+index 95c1c2261..4fb630eab 100644
+--- a/host/coop_native_guard.c
++++ b/host/coop_native_guard.c
+@@ -16,6 +16,7 @@
+ #include "hos_coop_seat_bodies.h"  /* (patches-v4 0030) */
+ #include "hos_coop_copy_ctx.h"     /* (patches-v4 0077 = v3 0089) */
+ #include "hos_coop_copy_feel.h"    /* (patches-v4 0078 = v3 0096: the feel requests' ids) */
++#include "hos_coop_copy_shot.h"    /* (patches-v4 0082: the shoot node's id) */
+ #include "hos.h"                   /* (patches-v4 0077: Ctx, A64_PTR) */
+ #include <stddef.h>
+ #ifdef _WIN32
+@@ -170,7 +171,9 @@ static const HosCoopCopyCtx *find_copy_ctx(void) {
+    the module giving the setter hash 0). x[31] is the guest SP of the call, the same at phase 0 and phase 1.
+    (patches-v4 0078 = v3 0096) A feel request (HOS_COOP_WRAP_FEEL_*) the module refused: its write answers 1 after
+    putting the function's own "nothing" answer in x0 (x1), and the game's function is skipped (phase 1 still comes);
+-   a save setter's answer is never taken. */
++   a save setter's answer is never taken.
++   (patches-v4 0082) The shoot node (HOS_COOP_WRAP_COPY_SHOOT) the module refused: its write answers 1 after writing
++   the node's own done state, and the game's function is skipped (phase 1 still comes). */
+ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
+     const HosCoopCopyCtx *m = find_copy_ctx();
+     if (!m || !__atomic_load_n(&m->on, __ATOMIC_RELAXED)) return 0;
+@@ -187,6 +190,7 @@ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
+     if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) {
+         const int r = m->write(id, c->x, c);
+         if (id >= HOS_COOP_WRAP_FEEL_FIRST && id <= HOS_COOP_WRAP_FEEL_LAST) return r == 1;   /* (patches-v4 0078) */
++        if (id == HOS_COOP_WRAP_COPY_SHOOT) return r == 1;                                    /* (patches-v4 0082) */
+     }
+     return 0;
+ }
+diff --git a/host/coop_world.c b/host/coop_world.c
+index 9dedbc9ea..5ec9095ec 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -17,6 +17,7 @@
+ #include "hos_coop_world.h"
+ #include "hos_coop_copy_ctx.h"   /* (patches-v4 0077 = v3 0089) */
+ #include "hos_coop_copy_feel.h"   /* (patches-v4 0078 = v3 0092 + 0096) */
++#include "hos_coop_copy_shot.h"   /* (patches-v4 0082) */
+ #include "hos_coop_item_read.h"   /* (patches-v4 0079 = v3 0098) */
+ #include <stddef.h>
+ #ifdef _WIN32
+@@ -42,14 +43,15 @@
+    Bits 60-61 = patches-v4 0076 (v3 0099): coop.wrap.bossHand, bossBody, Bongo Bongo's hand and body message handlers.
+    Bits 49-52 = patches-v4 0077 (v3 0089): coop.copyCtx.*, the actor update pair and the save setters (the copy context).
+    Bits 53-55 = patches-v4 0078 (v3 0092 + 0096): coop.feel.*, the rumble, camera shake and HUD notice requests.
+-   Bit 59 = patches-v4 0079 (v3 0098): coop.itemRead, the save's selected item read. */
++   Bit 59 = patches-v4 0079 (v3 0098): coop.itemRead, the save's selected item read.
++   Bit 62 = patches-v4 0082: coop.copyCtx.shoot, the Player's shoot node (a copy's shot refused). */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+                                     (1ull << 39) | COOP_BITS(41, 47) | (1ull << 11) | (1ull << 12) |
+                                     (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58) |
+                                     COOP_BITS(60, 61) | COOP_BITS(49, 52) |
+-                                    COOP_BITS(53, 55) | (1ull << 59);
++                                    COOP_BITS(53, 55) | (1ull << 59) | (1ull << 62);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;
+@@ -93,6 +95,8 @@ int hos_coop_wrap(uint32_t id, int phase, Ctx *A64_NOESC c) {
+     if (id >= HOS_COOP_WRAP_COPY_UPDATE && id <= HOS_COOP_WRAP_SAVE_SET_W1) return hos_coop_copy_ctx_wrap(id, phase, c);
+     /* (patches-v4 0078) the feel requests: the same filter (the module only while a note is open), its refusal taken */
+     if (id >= HOS_COOP_WRAP_FEEL_FIRST && id <= HOS_COOP_WRAP_FEEL_LAST) return hos_coop_copy_ctx_wrap(id, phase, c);
++    /* (patches-v4 0082) the shoot node: the same filter, its refusal taken */
++    if (id == HOS_COOP_WRAP_COPY_SHOOT) return hos_coop_copy_ctx_wrap(id, phase, c);
+     /* (patches-v4 0079) the saved selected item read: the module only while a copy context note is open */
+     if (id == HOS_COOP_WRAP_ITEM_READ && !hos_coop_item_read_open()) return 0;
+     if (!find()) return 0;
+diff --git a/host/hos_coop_copy_shot.h b/host/hos_coop_copy_shot.h
+new file mode 100644
+index 000000000..2167b7e87
+--- /dev/null
++++ b/host/hos_coop_copy_shot.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The copy context's shot on Hookshot (oot-remake-multiplayer, design-native-copies-uses-0144 U3; patches-v4 0082).
++
++   A native copy (another player's real Player in our game) given their bow, slingshot or hookshot press plays the
++   game's own aim and fire. What leaves its hand is data (AssginableItemParam / HookshotParam .ShootableActor:
++   NormalArrow, Item_DekuSeed, Shootable_Hook): the AINB node OneShotShooterRequestCreateShootableActors (work
++   main+0x293ff50) only RESERVES the shot (main+0x374d20 raises a count; the actor is made later, outside the copy's
++   update), and OneShotShooterShoot WAKES the prepared one in the copy's own AINB update (read-native-copies-uses-0144
++   N-U2). That shoot node's work is one more game function in the one wrap table (host/coop_bridge.c
++   hos_coop_wrap_62); host/coop_world.c sends it to 0077's filter hos_coop_copy_ctx_wrap (host/coop_native_guard.c),
++   which calls the module's write only while a copy context note is open: our own Link, an enemy and everyone else
++   with no note open pass as shipped for a load or two.
++
++   Read on main e0f3ccfa:
++   - 62 shoot node work main+0x29408a0 (x0 the node; void). Its own end (main+0x2940dbc..dc8) marks the node done:
++     its state word +0x18 = 0x80000000 | (word & 0x3fffffff), on every path. Refused inside a COPY's note (the module's
++     write answers 1): the module writes that same done state and the function is skipped (phase 1 still comes): the
++     copy's AINB goes on as after a shot, nothing is woken, the owner's stand-in stays the only shot.
++   Plain C; Hookshot's host/hos_coop_copy_shot.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_COPY_SHOT_H
++#define HOS_COOP_COPY_SHOT_H
++
++#define HOS_COOP_WRAP_COPY_SHOOT 62u            /* main+0x29408a0: OneShotShooterShoot's work (x0 the node) */
++#define HOS_COOP_COPY_SHOOT_STATE 0x18u         /* the node's state word */
++#define HOS_COOP_COPY_SHOOT_DONE 0x80000000u    /* its top bits when done (the function's own end) */
++#define HOS_COOP_COPY_SHOOT_KEEP 0x3fffffffu    /* the bits the end keeps */
++
++#endif

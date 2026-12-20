@@ -72,6 +72,19 @@ try {
     Check (($r -join ',') -eq 'aaaaaaaaaaaaaaaa,cccccccccccccccc,bbbbbbbbbbbbbbbb') "a claim stays, the others take the next free pad: $($r -join ',')"
     $r = Resolve-KitLocalPads 3 @('keyboard', '', '3') $null
     Check (($r -join ',') -eq 'keyboard,1,3') "no list (claim by order): keyboard, the lowest free number, a saved number: $($r -join ',')"
+    # --- The setup window's controller list (Get-KitLocalPadItems; rc-0144-4: a saved controller not listed is kept) ---
+    $it = Get-KitLocalPadItems 2 @($pa, $pb) '2'
+    Check ($it.Values[$it.Index] -eq 'bbbbbbbbbbbbbbbb' -and $it.Values -notcontains 'keyboard') "setup list: a saved number is that listed pad's key; keyboard is player 1's only ($($it.Values[$it.Index]))"
+    $it = Get-KitLocalPadItems 2 @() '1'
+    Check ($it.Values[$it.Index] -eq '1' -and $it.Items[$it.Index] -match 'not plugged in') "setup list (rc-0144-4): saved controller 1 with no controller listed stays chosen, so Start saves it again ($($it.Items[$it.Index]))"
+    $it = Get-KitLocalPadItems 2 @($pa) 'cccccccccccccccc'
+    Check ($it.Values[$it.Index] -eq 'cccccccccccccccc') 'setup list: a saved key not plugged in stays chosen'
+    $it = Get-KitLocalPadItems 1 @($pa) 'keyboard'
+    Check ($it.Values[$it.Index] -eq 'keyboard' -and $it.Values.Count -eq 3) 'setup list: player 1 keyboard; nothing added'
+    $it = Get-KitLocalPadItems 2 $null '3'
+    Check ($it.Values[$it.Index] -eq '3' -and $it.Values.Count -eq 5) 'setup list: no list: controller 1-4 by number'
+    $it = Get-KitLocalPadItems 2 @($pa) ''
+    Check ($it.Index -eq 0 -and $it.Values.Count -eq 2) 'setup list: nothing saved: Press A or B'
 
     # --- A start: saved in coop-options.ini, claimed in the table, written for each game ---
     $script:KitLocalPadsFake = @($pa, $pb)
@@ -101,8 +114,6 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $vd 'SDL3.dll'), '')
     $d2 = Get-KitLocalV4PadDir ([pscustomobject]@{ Version = $vd; GameDir = $gd })
     Check ($d1 -eq $gd -and $d2 -eq $vd) "Longshot 4: the SDL3 beside the builder first, else the game folder's"
-    $v3src = (Get-Command Start-KitLocalCoop).Definition
-    Check ($v3src -match 'KitLocalClosed = @\(1\)\s+Unlock-KitLocalPads \$Kit 0[^\r\n]*\s+return @\(\)') 'v3 start, game 1 lost: Unlock before the early return'
     Unlock-KitLocalPads $kit 0
     Check ($null -eq $script:KitLocalPadHeld -and [KitPads]::HeldByOthers($fake, [Convert]::ToUInt64('bbbbbbbbbbbbbbbb', 16), 1) -eq 0) 'Unlock 0 s: the launcher leaves the table at once (its claim gone)'
     $inst = Join-Path $root 'p2'

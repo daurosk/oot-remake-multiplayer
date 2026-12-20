@@ -330,9 +330,13 @@ public:
     // floor-phase: a driver looked at for the log only (its stepping words are listed), never sent or written,
     // until a run shows which word is its clock: the Water Temple's float floors (Obj_WaterTemple_FloatFloor*).
     static bool WatchOnly(std::string_view name);
-    // floor-place (PR #404, fixed on top): a floor that its own AI runs back and forth on a straight track from its
-    // room's load, with no GroundControl controller: the Fire Temple's Obj_FireTemple_MoveFloor_A_01 and _A_02 (four
-    // and two placed, CoopRoomObjects). Geno's capture (PR #404, 2026-12-11, both games): its c+0x60+0x1d8 is the
+    // floor-place (PR #404, fixed on top), since design-looping-movers-phase-0143 P3 the spikes only: a mover that its
+    // own AI runs back and forth on a straight track from its room's load, with no GroundControl controller and no wait
+    // at its ends: Obj_MoveSpike_* (ExecuteRailMove on a 2-point rail, 5 m/s, every scene). The Fire Temple's floors
+    // left this path in P3: their waits are lined up by CounterSync since P1 (two systems never run on one floor).
+    // P0 line 3 found no ExecuteRailMove node in any log ("no ExecuteRailMove node found (3 tries)"), so the spike's
+    // place is shared, as the Fire floors' was (guess, logged once a spike: "spikes guess"; its put held / its place
+    // does not hold lines confirm or overturn it; switch LICHII_COOP_SPIKES=0: spikes per game). Geno's capture (PR #404, 2026-12-11, both games): its c+0x60+0x1d8 is the
     // floor's place on its axis (x 19.3 at load, 33.2 ten seconds on), not a phase, and no cycle word is set (+0x1a8
     // reads 0); two games that load the room at the same moment keep it within 0.5 m. So the games differ only by when
     // each loaded the room, and what is shared is the floor's place: the owner sends its actor place on the moving
@@ -344,6 +348,8 @@ public:
     // on it; once in step (within kFloorApartM) nothing more is written. A write the game does not keep (the floor is
     // back on its old run one look later) counts as not held: kMaxNoHold in a row and that floor is left alone.
     static bool FreeRunFloor(std::string_view scene, std::string_view name);
+    // P3 switch (LICHII_COOP_SPIKES, on unless 0): off, a spike is a plain driver again (its words watched, as before).
+    void SetSpikes(bool on) { spikes_ = on; }
     static constexpr std::uint64_t kActorPlace = 0x31c;        // the actor's place, 3 x f32
     static constexpr float kFloorApartM = 0.5f;                // in step within this
     static constexpr float kFloorMinSpeed = 0.2f;              // m/s; slower: it stands (an end's wait, a pause menu)
@@ -474,6 +480,7 @@ private:
     std::map<std::uint64_t, State> states_;                          // by hash
     std::size_t writes_ = 0;
     std::set<std::uint64_t> told_own_logic_;  // room-objects: logged once a scene
+    bool spikes_ = true;                       // P3: LICHII_COOP_SPIKES
 };
 
 }  // namespace CoopPlatforms

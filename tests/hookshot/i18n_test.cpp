@@ -411,8 +411,7 @@ TEST_CASE("coop i18n: the chat's refusal line says its reason too") {
     CHECK(CoopI18n::Tr(hans, "refused: server full") == "被拒绝：房间满了");
     CHECK(CoopI18n::Tr(hans, "refused: wrong join password: ask the host for it, then start Join.bat again and type it") ==
           "被拒绝：加入密码不对：向房主要密码，然后重新启动 Join.bat 输入");
-    CHECK(CoopI18n::Tr(hant, "refused: the host banned you from this game: you cannot join it again until the host stops hosting") ==
-          "被拒絕：房主在這個房間封禁了你：房主停止建立房間後，你才能再加入");
+    CHECK(CoopI18n::Tr(hant, "refused: the host banned you from this game") == "被拒絕：房主在這個房間封禁了你");
     // A reason no table has: the line's start still reads in the language.
     CHECK(CoopI18n::Tr(hans, "refused: something new") == "被拒绝：something new");
 }
@@ -709,6 +708,10 @@ const char* const kEnOnlyP2[] = {
     "The games hosted on your home network.",
     "The public games on your relay: anyone can join them.",
     "A room name, or the host's IP address or PC name, with its port and the join password.",
+    // design-join-load-place-0142 phase 3 (no new zh lines)
+    "Come back where I left",
+    ("When you join a friend's game again, you go back to where you were in it (within a day), not where the host's "
+     "save starts. Off: where the host's save starts."),
 };
 bool EnOnlyP2(const std::string& s) {
     return std::find(std::begin(kEnOnlyP2), std::end(kEnOnlyP2), s) != std::end(kEnOnlyP2);

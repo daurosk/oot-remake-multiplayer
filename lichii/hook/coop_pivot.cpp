@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 
 namespace CoopPivot {
@@ -138,12 +139,8 @@ std::uint64_t StringsOf(const ReadFn& read, std::uint64_t file) {
 
 std::vector<AiGraph> AiGraphsOf(const ReadFn& read, std::uint64_t actor) {
     std::vector<AiGraph> out;
-    const auto table = Get<std::uint64_t>(read, actor + ai::kActorComponents);
-    const auto comp = table ? Get<std::uint64_t>(read, *table + ai::kComponentAi) : std::nullopt;
-    const auto runners = comp ? Get<std::uint64_t>(read, *comp + ai::kAiRunners) : std::nullopt;
-    const auto count = runners ? Get<std::uint32_t>(read, *runners) : std::nullopt;
-    const auto entries = runners ? Get<std::uint64_t>(read, *runners + ai::kRunnersEntries) : std::nullopt;
-    if (actor == 0 || !count || !entries || *entries == 0) {
+    const auto table = actor != 0 ? Get<std::uint64_t>(read, actor + ai::kActorComponents) : std::nullopt;
+    if (!table || *table == 0) {
         return out;
     }
     std::vector<std::uint64_t> graphs;
@@ -152,13 +149,26 @@ std::vector<AiGraph> AiGraphsOf(const ReadFn& read, std::uint64_t actor) {
             graphs.push_back(g);
         }
     };
-    for (std::uint32_t k = 0; k < *count && k < ai::kMaxRunners; ++k) {
-        const auto entry = Get<std::uint64_t>(read, *entries + 8ull * k);
-        const auto runner = entry && *entry != 0 ? Get<std::uint64_t>(read, *entry + ai::kEntryRunner) : std::nullopt;
-        const auto state_at = runner && *runner != 0 ? Get<std::uint64_t>(read, *runner + ai::kRunnerState) : std::nullopt;
-        const auto state = state_at && *state_at != 0 ? Get<std::uint64_t>(read, *state_at) : std::nullopt;
-        if (state) {
-            add(GraphOfState(read, *state));
+    // Both AI components the actor's update runs (coop_pivot.h ai): an object's (the floor's), then the BSA's.
+    for (const auto& [slot, list] : {std::pair{ai::kComponentObjAi, ai::kObjAiRunners},
+                                    std::pair{ai::kComponentAi, ai::kAiRunners}}) {
+        const auto comp = Get<std::uint64_t>(read, *table + slot);
+        const auto runners = comp && *comp != 0 ? Get<std::uint64_t>(read, *comp + list) : std::nullopt;
+        const auto count = runners && *runners != 0 ? Get<std::uint32_t>(read, *runners) : std::nullopt;
+        const auto entries = runners && *runners != 0 ? Get<std::uint64_t>(read, *runners + ai::kRunnersEntries)
+                                                      : std::nullopt;
+        if (!count || !entries || *entries == 0) {
+            continue;
+        }
+        for (std::uint32_t k = 0; k < *count && k < ai::kMaxRunners; ++k) {
+            const auto entry = Get<std::uint64_t>(read, *entries + 8ull * k);
+            const auto runner = entry && *entry != 0 ? Get<std::uint64_t>(read, *entry + ai::kEntryRunner) : std::nullopt;
+            const auto state_at =
+                runner && *runner != 0 ? Get<std::uint64_t>(read, *runner + ai::kRunnerState) : std::nullopt;
+            const auto state = state_at && *state_at != 0 ? Get<std::uint64_t>(read, *state_at) : std::nullopt;
+            if (state) {
+                add(GraphOfState(read, *state));
+            }
         }
     }
     // Each graph's module calls, breadth first: a node whose +0x28 is a state whose graph names that node its caller.

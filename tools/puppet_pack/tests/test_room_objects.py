@@ -27,6 +27,10 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertTrue(ro.is_driver("Obj_ForestTemple_Elevator_A_01"))
         self.assertFalse(ro.is_driver("Npc_ElevatorLift_A_01"))
         self.assertFalse(ro.is_driver("Obj_MovableBox_A_01"))
+        # design-looping-movers-phase-0143 phase 2: the hookshot float floor gets its placement; the plain float
+        # floors (they float on the water level) stay out of the table.
+        self.assertTrue(ro.is_driver("Obj_WaterTemple_FloatFloor_HookShot_A_02"))
+        self.assertFalse(ro.is_driver("Obj_WaterTemple_FloatFloor_A_01"))
 
     def test_wired_inputs_leave_out_constants_and_resets(self):
         n = node(IsOn=4, Logic_Create=2, RespawnTrigger=3, ForceWarp=5, IisForceWarp=6, Move=-1)

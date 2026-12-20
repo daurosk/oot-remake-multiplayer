@@ -1,14 +1,19 @@
 // The join password's hash, proof and messages (protocol 9).
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <ostream>
+#include <set>
 #include <string>
+#include <span>
 #include <string_view>
 #include <vector>
 
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
+#include "coop/protocol/os_random.hpp"
 
 using namespace coop::protocol;
 
@@ -71,6 +76,54 @@ TEST_CASE("join password: nonces are fresh") {
   const JoinNonce b = random_nonce();
   CHECK(a != b);
   CHECK(a != JoinNonce{});
+}
+
+TEST_CASE("os random: fills every byte asked for and no other, and the numbers do not repeat") {
+  for (const std::size_t size : {0u, 1u, 3u, 8u, 33u, 300u}) {
+    std::vector<std::uint8_t> seen(size);  // each byte's bits over 16 fills: one never written stays 0
+    for (int i = 0; i < 16; ++i) {
+      std::vector<std::uint8_t> out(size + 2);
+      os_random(std::span(out).subspan(1, size));
+      CHECK(out.front() == 0);
+      CHECK(out.back() == 0);
+      for (std::size_t k = 0; k < size; ++k) seen[k] = static_cast<std::uint8_t>(seen[k] | out[k + 1]);
+    }
+    CHECK(std::count(seen.begin(), seen.end(), std::uint8_t{0}) == 0);
+  }
+  std::set<std::uint64_t> numbers;
+  for (int i = 0; i < 1000; ++i) numbers.insert(os_random_u64());
+  CHECK(numbers.size() == 1000);
+  int zeros = 0;
+  for (int i = 0; i < 100000; ++i) zeros += os_random_u32() == 0 ? 1 : 0;
+  CHECK(zeros <= 2);  // (about 1 in 43,000 runs gives even one)
+}
+
+TEST_CASE("os random: zero_draw finds a whole zero 32-bit draw, nothing else") {
+  std::vector<std::uint8_t> key(16, 0x11);
+  CHECK_FALSE(zero_draw(key));
+  key[4] = key[5] = key[6] = 0;
+  CHECK_FALSE(zero_draw(key));  // three zero bytes: not a draw
+  key[7] = 0;
+  CHECK(zero_draw(key));
+  key.assign(16, 0x11);
+  key[1] = key[2] = key[3] = key[4] = 0;  // four zero bytes across a boundary: not a draw
+  CHECK_FALSE(zero_draw(key));
+  key[12] = key[13] = key[14] = key[15] = 0;
+  CHECK(zero_draw(key));
+  CHECK(zero_draw_hex("0000000012345678abcdef01aabbccdd"));
+  CHECK(zero_draw_hex("12345678abcdef01aabbccdd00000000"));
+  CHECK_FALSE(zero_draw_hex(std::string_view("1234567800000000").substr(1)));          // 15 digits: not ours
+  CHECK_FALSE(zero_draw_hex("12345678abcdef01aabbccdd0000000x"));
+  CHECK_FALSE(zero_draw_hex("1000000012345678abcdef01aabbccdd"));
+  CHECK_FALSE(zero_draw_hex(""));
+  // A true random 4-word value: about 4 * 2^-32 (2^-30). 10^6 os_random keys: none.
+  int hits = 0;
+  for (int i = 0; i < 1000000; ++i) {
+    std::array<std::uint8_t, 16> k{};
+    os_random(k);
+    hits += zero_draw(k) ? 1 : 0;
+  }
+  CHECK(hits == 0);
 }
 
 TEST_CASE("join password: JOIN_CHALLENGE and JOIN_PROOF on the wire") {

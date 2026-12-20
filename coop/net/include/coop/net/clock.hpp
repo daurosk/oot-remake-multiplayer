@@ -52,6 +52,29 @@ class ClockEstimator {
   ClockSample latest_{};
 };
 
+// Server time read again and again from one estimate (Client::server_now_us): never earlier than the read before.
+// The estimator's offset moves whenever its best sample leaves the window or a better one comes, by up to half a
+// round trip either way; a read after a drop was before the read before it, and every unsigned (now - then) of two
+// reads wrapped to ~1.8e19 us (fix-event-wait-log-underflow-0144: "still in its event after 18446744073710 s", and
+// each "now - then >= period" check fired at once). After a drop the time is held until the clock catches up (at
+// most the drop). reset() when a new estimate starts (a WELCOME: maybe another server's clock).
+// A drop over kMaxHoldUs is not a better sample but a wrong first one (review-0144-kq: a join the host approved, or
+// one held for the seed check, stamps WELCOME at the let-in, so the HELLO/WELCOME sample is half the wait ahead and
+// the first PONG lowers the offset by seconds): the time steps back once instead of standing still that long
+// (puppets, sample stamps and timers would all freeze). Same bound as the sampler's own floor (kFrameAgeMaxUs).
+class MonotonicTime {
+ public:
+  static constexpr std::uint64_t kMaxHoldUs = 250'000;
+  std::uint64_t read(std::uint64_t time_us) {
+    if (time_us > last_ || last_ - time_us > kMaxHoldUs) last_ = time_us;
+    return last_;
+  }
+  void reset() { last_ = 0; }
+
+ private:
+  std::uint64_t last_ = 0;
+};
+
 // Client time to server time and back, with the offset from the estimator.
 // Saturates at 0 and at the u64 maximum instead of wrapping.
 std::uint64_t apply_offset(std::uint64_t time_us, std::int64_t offset_us);

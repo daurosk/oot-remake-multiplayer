@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "coop/protocol/messages/flags.hpp"
 #include "coop_scrubs.h"
 
 namespace {
@@ -393,4 +394,109 @@ TEST_CASE("scrubs: issue 243, the last right hit sets the game's own solve flags
     CHECK(Puzzle::SolveFlags(0xb6df77f3871bf915ULL).empty());
     CHECK(Puzzle::SolveFlags(0xdb89f80f885aa368ULL).empty());
     CHECK(Puzzle::SolveFlags(kManager).size() == 2);
+}
+
+
+// design-deku-scrubs-231-0144: our Link in the brothers' fight, from the game's DekuScrubBrothers_IsBattle.
+TEST_CASE("scrubs: Ready: at once when the Bool is true, unready after 2 s false, unreadable = ready") {
+    CHECK(coop::protocol::flag_hash("DekuScrubBrothers_IsBattle") == CoopScrubs::Ready::kBattleHash);
+    CoopScrubs::Ready r;
+    CHECK(r.Update(true, 1'000'000));
+    CHECK(r.Update(false, 2'000'000));  // an area edge: not yet
+    CHECK(r.Update(false, 3'999'999));
+    CHECK_FALSE(r.Update(false, 4'000'000));
+    CHECK_FALSE(r.ready());
+    CHECK(r.Update(true, 4'100'000));  // back in: at once
+    CHECK(r.Update(false, 4'200'000));
+    CHECK(r.Update(true, 5'000'000));   // the edge flapped: the 2 s start again
+    CHECK(r.Update(false, 6'000'000));
+    CHECK(r.Update(false, 7'999'999));
+    CHECK_FALSE(r.Update(false, 8'000'000));
+    CHECK(r.Update(std::nullopt, 8'100'000));  // unreadable: ready, as before this build
+}
+
+namespace {
+std::vector<Seen> Copies(std::vector<Seen> room, std::uint8_t owner = 1) {
+    for (Seen& s : room) {
+        if (CoopScrubs::FindBrother(s.hash) != nullptr) {
+            s.copy = true;
+            s.owner = owner;
+        }
+    }
+    return room;
+}
+constexpr std::uint64_t kSettled = Puzzle::kSettleUs + 1'000'000;
+} // namespace
+
+TEST_CASE("scrubs: a copy's stun is its owner's (not sent), our own hit on a copy is ours (sent)") {
+    Puzzle p;
+    Puzzle::Out out;
+    p.Look(kScene, Copies(Room()), std::nullopt, 0, out);
+    out = {};
+    p.Look(kScene, Copies(Room("Paralysis_Start")), std::nullopt, kSettled, out);
+    CHECK(out.send.empty());  // its owner's game sends it (and P1's hit reached our manager as a WORLD_HIT)
+    out = {};
+    auto ours = Copies(Room("Paralysis_Start", "Paralysis_Start"));
+    ours[1].own_hit = true;  // our Link's hit on Three: its own reaction here
+    p.Look(kScene, ours, std::nullopt, kSettled + 100'000, out);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].hash == kThree);
+    // Not a copy (ours, or no co-op owner): as before, our game's own stun is sent.
+    Puzzle own;
+    out = {};
+    own.Look(kScene, Room(), std::nullopt, 0, out);
+    out = {};
+    own.Look(kScene, Room("Paralysis_Start"), std::nullopt, kSettled, out);
+    CHECK(out.send.size() == 1);
+}
+
+// design-deku-scrubs-231-0144 phase 2: a late joiner's manager is given the hits its owner's game shows stunned.
+TEST_CASE("scrubs: catch-up after 0, 1 and 2 hits, lowest order first, once per try") {
+    for (int hits = 0; hits <= 2; ++hits) {
+        CAPTURE(hits);
+        Puzzle p;
+        Mem m = Game();
+        Puzzle::Out out;
+        p.Look(kScene, Copies(Room()), std::nullopt, 0, out);
+        // Joined after the hits: Three (order 2) and Two (order 1) stunned, listed Three first.
+        const std::string two = hits >= 1 ? "Paralysis_Wait" : "Wait";
+        const std::string three = hits >= 2 ? "Paralysis_Wait" : "Wait";
+        out = {};
+        p.Look(kScene, Copies(Room(two, three)), std::nullopt, 100'000, out);  // settling: nothing yet
+        CHECK(Frame(p, m, 100'000).empty());
+        out = {};
+        p.Look(kScene, Copies(Room(two, three)), std::nullopt, kSettled, out);
+        CHECK(out.send.empty());
+        const auto sends = Frame(p, m, kSettled);
+        REQUIRE(sends.size() == static_cast<std::size_t>(hits));
+        if (hits >= 1) CHECK(sends[0].x[0] == kTwoAt + addr::kTransceiver);
+        if (hits >= 2) CHECK(sends[1].x[0] == kThreeAt + addr::kTransceiver);
+        // Once per try: the next walk, and a late WORLD_HIT for the same brother, give nothing again.
+        out = {};
+        p.Look(kScene, Copies(Room(two, three)), std::nullopt, kSettled + 100'000, out);
+        if (hits >= 1) CHECK(p.Receive(HitOn(kTwo), kSettled + 100'000));
+        CHECK(Frame(p, m, kSettled + 100'000).empty());
+    }
+}
+
+TEST_CASE("scrubs: a WORLD_HIT first, then its owner's stun shown: given once, a reset clears the try") {
+    Puzzle p;
+    Mem m = Game();
+    Puzzle::Out out;
+    p.Look(kScene, Copies(Room()), std::nullopt, 1'000, out);  // (0 is "not seen yet")
+    p.Look(kScene, Copies(Room()), std::nullopt, kSettled, out);
+    CHECK(p.Receive(HitOn(kTwo), kSettled));
+    CHECK(Frame(p, m, kSettled).size() == 1);
+    out = {};
+    p.Look(kScene, Copies(Room("Paralysis_Start")), std::nullopt, kSettled + 200'000, out);  // the owner's stun
+    CHECK(out.send.empty());
+    CHECK(Frame(p, m, kSettled + 200'000).empty());
+    CHECK(p.Given() == 1);
+    // All three up again (the manager reset after a wrong order), past the echo time: a new try.
+    out = {};
+    p.Look(kScene, Copies(Room()), std::nullopt, kSettled + Puzzle::kEchoUs + 300'000, out);
+    CHECK(p.Given() == 0);
+    out = {};
+    p.Look(kScene, Copies(Room("Paralysis_Wait")), std::nullopt, kSettled + Puzzle::kEchoUs + 400'000, out);
+    CHECK(Frame(p, m, kSettled + Puzzle::kEchoUs + 400'000).size() == 1);
 }

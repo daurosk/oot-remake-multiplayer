@@ -118,6 +118,56 @@ TEST_CASE("title menu: settings read from and written to the two files") {
     CHECK(IniGet(o2, "pvp") == "on");   // (row 309: PvP is on by default)
 }
 
+TEST_CASE("title menu: a made join password is kept with its room name until either changes") {
+    Options o;
+    o.relay_room = "Forest-Gang";
+    const std::string room = PasswordRoom(o, false);
+    CHECK(room == "forest-gang");
+    // a file from before the two lines: nothing kept, so Host makes one; then the same name gets it again
+    const std::string old = "# mine\r\nrelay_room = Forest-Gang\r\nserver_password =\r\n";
+    CHECK(KeptPassword(old, room).empty());
+    std::string text = KeepPassword(old, room, "ABCDEFGHJKLMNPQRSTUV");
+    CHECK(text.rfind(old, 0) == 0);   // (the host's own lines as they were)
+    CHECK(KeptPassword(text, room) == "ABCDEFGHJKLMNPQRSTUV");
+    CHECK(KeptPassword(text, "FOREST-GANG") == "ABCDEFGHJKLMNPQRSTUV");   // (the relay's names have no case)
+    CHECK(Options::Read("", text).password.empty());   // (never read as the host's own)
+    // the menu's other rows saved: it stays
+    Options base = Options::Read("", text), changed = base;
+    changed.pvp = !base.pvp;
+    std::string coop;
+    changed.WriteChanges(base, coop, text);
+    CHECK(KeptPassword(text, room) == "ABCDEFGHJKLMNPQRSTUV");
+    // another room name: a new one, and the first room's is gone
+    CHECK(KeptPassword(text, "lake-house").empty());
+    text = KeepPassword(text, "lake-house", "WXYZ23456789ABCDEFGH");
+    CHECK(KeptPassword(text, "lake-house") == "WXYZ23456789ABCDEFGH");
+    CHECK(KeptPassword(text, room).empty());
+    // changed while hosting: the new one is the kept one
+    text = KeepPassword(text, "lake-house", "typed-by-host");
+    CHECK(KeptPassword(text, "lake-house") == "typed-by-host");
+    // none kept: the host's own password, a public game, Steam friends only, no room name, a bad one, no relay
+    CHECK(PasswordRoom(o, true).empty());
+    Options own = o;
+    own.password = "my-own-one";
+    CHECK(PasswordRoom(own, false).empty());
+    Options open = o;
+    open.public_game = true;
+    CHECK(PasswordRoom(open, false).empty());
+    CHECK(PasswordRoom(Options{}, false).empty());
+    Options bad = o;
+    bad.relay_room = "a b";
+    CHECK(PasswordRoom(bad, false).empty());
+    Options no_relay = o;
+    no_relay.relay.clear();
+    CHECK(PasswordRoom(no_relay, false).empty());
+    CHECK(KeptPassword(text, "").empty());
+    CHECK(KeepPassword(old, "", "ABCDEFGHJKLMNPQRSTUV") == old);
+    // a kept line edited by hand into one no host may use: not used (Host makes a new one), never kept either
+    CHECK(KeptPassword("kept_password = abc\nkept_password_room = forest-gang\n", room).empty());
+    CHECK(KeptPassword("kept_password = squadala-public-game:forest-gang\nkept_password_room = forest-gang\n", room).empty());
+    CHECK(KeepPassword(old, room, "abc") == old);
+}
+
 TEST_CASE("title menu: unknown values in the files read as the defaults") {
     const Options o = Options::Read("name = \r\n", "color = mauve\r\nLICHII_COOP_CHAT_KEY=k9\r\nserver_password = a b\r\n");
     CHECK(o.name == "Player");
@@ -652,6 +702,53 @@ TEST_CASE("title menu: players on the map are on unless turned off: off writes 0
     CHECK(Options::Read("", "LICHII_COOP_MAP=1\r\n").map_players);
 }
 
+TEST_CASE("title menu: name tags (player-markers-toggle-0144) are on unless turned off: off writes 0, on takes the line away") {
+    Options o;
+    CHECK(o.name_tags);
+    CHECK(Options::Read("", "").name_tags);
+    std::string c, opt;
+    o.name_tags = false;
+    o.Write(c, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_NAME_TAGS") == "0");
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_MAP").has_value());   // (the map rows are their own)
+    CHECK_FALSE(Options::Read("", opt).name_tags);
+    CHECK(Options::Read("", opt).map_players);
+    int seen = 0;
+    for (const auto& [k, v] : o.Environment()) {
+        if (k == "LICHII_COOP_NAME_TAGS") {
+            CHECK(v == "0");
+            ++seen;
+        }
+    }
+    CHECK(seen == 1);
+    CHECK(ViewKey("LICHII_COOP_NAME_TAGS"));   // (a game's own in local co-op, as the map's)
+    CHECK_FALSE(PlayerKey("LICHII_COOP_NAME_TAGS"));
+    o.name_tags = true;
+    o.Write(c, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_NAME_TAGS").has_value());
+    CHECK(Options::Read("", "LICHII_COOP_NAME_TAGS=off\r\n").name_tags == false);
+}
+
+TEST_CASE("title menu: enemy hearts are off unless turned on: on writes 1, off takes the line away") {
+    Options o;
+    CHECK_FALSE(o.enemy_hearts);   // (design-enemy-health-display question 1: off by default)
+    CHECK_FALSE(Options::Read("", "").enemy_hearts);
+    std::string c, opt;
+    o.enemy_hearts = true;
+    o.Write(c, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_ENEMY_HEARTS") == "1");
+    CHECK(Options::Read("", opt).enemy_hearts);
+    bool seen = false;
+    for (const auto& [k, v] : o.Environment()) {
+        if (k == "LICHII_COOP_ENEMY_HEARTS") seen = v == "1";
+    }
+    CHECK(seen);
+    o.enemy_hearts = false;
+    o.Write(c, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_ENEMY_HEARTS").has_value());
+    CHECK_FALSE(Options::Read("", "LICHII_COOP_ENEMY_HEARTS=0\r\n").enemy_hearts);
+}
+
 TEST_CASE("title menu: voice chat is off unless turned on: on writes open, ptt stays ptt, off writes off") {
     Options o;
     CHECK_FALSE(o.voice);       // off by default (row 401, owner 2026-12-02 "mic should stay off for default")
@@ -769,11 +866,11 @@ TEST_CASE("title menu: a join told to connect says joining until the session's w
     CHECK(ShownState(HOS_COOP_HOSTING, true, false) == HOS_COOP_HOSTING);
     CHECK(ShownState(HOS_COOP_JOINING, false, false) == HOS_COOP_JOINING);
     // Kit2 lanes (2026-12-11): a guest from the game's start (coop.ini) left the menu idle: its Your game page said
-    // "Connecting..." while it was in. The session took it in: joined. Its host keeps the menu's state.
-    CHECK(LauncherState(HOS_COOP_IDLE, true, false) == HOS_COOP_CONNECTED);
-    CHECK(LauncherState(HOS_COOP_IDLE, true, true) == HOS_COOP_IDLE);
-    CHECK(LauncherState(HOS_COOP_IDLE, false, false) == HOS_COOP_IDLE);
-    CHECK(LauncherState(HOS_COOP_HOSTING, true, false) == HOS_COOP_HOSTING);
+    // "Connecting..." while it was in. The session took it in: joined. Its host is joined too (fix-handover-host-page-0145:
+    // the server outside the game names it host; an idle state gave it "Connecting..." and no Game rules).
+    CHECK(LauncherState(HOS_COOP_IDLE, true) == HOS_COOP_CONNECTED);
+    CHECK(LauncherState(HOS_COOP_IDLE, false) == HOS_COOP_IDLE);
+    CHECK(LauncherState(HOS_COOP_HOSTING, true) == HOS_COOP_HOSTING);
     HostView h;
     h.state = HOS_COOP_CONNECTED;
     h.in_session = false;
@@ -785,7 +882,7 @@ TEST_CASE("title menu: a join told to connect says joining until the session's w
     CHECK(PlainStatus(h)[0] == "Your friend's game turned this one away: the session is full.");
     CHECK(PlainStatus(h)[1] == "Press Leave, then join again.");
     // One row: only the part before ':' (the full reason is in the chat and the log); a ban offers no join again.
-    h.refused = "the host banned you from this game: you cannot join it again until the host stops hosting";
+    h.refused = "the host banned you from this game";
     h.banned = true;
     CHECK(PlainStatus(h) ==
           std::vector<std::string>{"Your friend's game turned this one away: the host banned you from this game.",
@@ -1118,6 +1215,22 @@ TEST_CASE("title menu: approve_joins (the host's) is read from coop-options.ini,
     o.approve_joins = true;
     o.Write(coop, options);
     CHECK(IniGet(options, "approve_joins") == "on");
+}
+
+TEST_CASE("title menu: public_approve_joins (a public game's Approve joins) is on without a line, off is written") {
+    CHECK(Options::Read("", "").public_approve_joins);
+    CHECK(Options::Read("", "public_approve_joins = on\r\n").public_approve_joins);
+    CHECK_FALSE(Options::Read("", "public_approve_joins = off\r\n").public_approve_joins);
+    Options o;
+    std::string coop, options;
+    o.public_approve_joins = false;
+    o.Write(coop, options);
+    CHECK(IniGet(options, "public_approve_joins") == "off");
+    CHECK_FALSE(Options::Read("", options).public_approve_joins);
+    o.public_approve_joins = true;
+    o.Write(coop, options);
+    CHECK(Options::Read("", options).public_approve_joins);
+    CHECK_FALSE(IniGet(options, "public_approve_joins").has_value());
 }
 
 TEST_CASE("title menu: damage_taken is 100 unless coop-options.ini says one of the steps") {
@@ -1632,6 +1745,66 @@ TEST_CASE("title menu: a player's own settings over the shared kit's, and back i
     CHECK(IniGet(again, "color") == "blue");
 }
 
+TEST_CASE("title menu: design-local-coop-remember-0143 P3: view options are a game's own, else the kit's") {
+    // (a player: "have the games remember their individual squadala ... settings": games 2-4 keep their own HUD, map
+    // and chat-key choices in coop-player.ini; one that never changed one follows the kit's; game 1 has no such file)
+    for (const char* k : {"LICHII_COOP_HUD", "LICHII_COOP_CHAT_KEY", "LICHII_COOP_SHOW_PLAYERS", "LICHII_COOP_MAP",
+                          "LICHII_COOP_MAP_NAMES"}) {
+        CHECK(ViewKey(k));
+        CHECK_FALSE(PlayerKey(k));
+    }
+    CHECK_FALSE(ViewKey("LICHII_COOP_TUNICS"));   // (the kit's scripts read it too: shared)
+    CHECK_FALSE(ViewKey("LICHII_COOP_PAD"));
+    CHECK_FALSE(ViewKey("pvp"));
+
+    const std::string kit = "pvp = on\r\nLICHII_COOP_HUD=0\r\nLICHII_COOP_MAP=0\r\n";
+    // Merge: no line of the game's own = the kit's lines as they are.
+    CHECK(WithPlayerOptions(kit, "").find("LICHII_COOP_HUD=0\r\nLICHII_COOP_MAP=0\r\n") != std::string::npos);
+    // Merge: the game's own line wins.
+    const std::string own_before = "LICHII_COOP_PAD=2\r\nLICHII_COOP_HUD=1\r\n";
+    std::string merged = WithPlayerOptions(kit, own_before);
+    CHECK(IniGet(merged, "LICHII_COOP_HUD") == "1");
+    CHECK(IniGet(merged, "LICHII_COOP_MAP") == "0");
+    CHECK(IniGet(merged, "LICHII_COOP_PAD") == "2");
+
+    // Split: game 2 turns the map's players on (WriteChanges unsets the line: the default) and chat to F2.
+    merged = IniUnset(merged, "LICHII_COOP_MAP");
+    merged = IniSet(merged, "LICHII_COOP_CHAT_KEY", "F2", false);
+    std::string kit_out = kit, player_out = own_before;
+    SplitPlayerOptions(merged, kit_out, player_out);
+    CHECK(kit_out == kit);   // the other games are unchanged
+    CHECK(IniGet(player_out, "LICHII_COOP_MAP") == "1");        // (now another value than the kit's: its own, written as on)
+    CHECK(IniGet(player_out, "LICHII_COOP_CHAT_KEY") == "F2");
+    CHECK(IniGet(player_out, "LICHII_COOP_HUD") == "1");        // (it had it: stays its own)
+    CHECK(IniGet(player_out, "LICHII_COOP_PAD") == "2");
+    CHECK_FALSE(IniGet(player_out, "LICHII_COOP_MAP_NAMES").has_value());   // (never changed: follows the kit)
+    CHECK_FALSE(IniGet(player_out, "LICHII_COOP_SHOW_PLAYERS").has_value());
+    CHECK(player_out.find("LICHII_COOP_CHAT_KEY=F2\r\n") != std::string::npos);   // (the kit's KEY=value form)
+    // Read again: the same settings; a later kit change reaches only what the game never made its own.
+    const std::string kit_later = IniSet(IniSet(kit_out, "LICHII_COOP_MAP_NAMES", "0", false), "LICHII_COOP_HUD", "0", false);
+    const std::string again = WithPlayerOptions(kit_later, player_out);
+    CHECK(IniGet(again, "LICHII_COOP_MAP") == "1");
+    CHECK(IniGet(again, "LICHII_COOP_CHAT_KEY") == "F2");
+    CHECK(IniGet(again, "LICHII_COOP_HUD") == "1");
+    CHECK(IniGet(again, "LICHII_COOP_MAP_NAMES") == "0");
+
+    // Split with nothing changed and no own view lines: the kit's text byte for byte, no view line in coop-player.ini.
+    const std::string kit_crlf = "# kit\r\nLICHII_COOP_HUD=0\r\n# LICHII_COOP_MAP=0\r\nrace = on\r\n";
+    std::string k2 = kit_crlf, p2;
+    SplitPlayerOptions(WithPlayerOptions(kit_crlf, ""), k2, p2);
+    CHECK(k2 == kit_crlf);
+    for (const char* k : {"LICHII_COOP_HUD", "LICHII_COOP_CHAT_KEY", "LICHII_COOP_SHOW_PLAYERS", "LICHII_COOP_MAP",
+                          "LICHII_COOP_MAP_NAMES"}) {
+        CHECK_FALSE(IniGet(p2, k).has_value());
+    }
+    // Game 2 changes a shared rule: it reaches the kit; its view keys stay as they were.
+    std::string k3 = kit, p3 = "LICHII_COOP_HUD=1\r\n";
+    SplitPlayerOptions(IniSet(WithPlayerOptions(kit, p3), "pvp", "off", true), k3, p3);
+    CHECK(IniGet(k3, "pvp") == "off");
+    CHECK(IniGet(k3, "LICHII_COOP_HUD") == "0");
+    CHECK(IniGet(p3, "LICHII_COOP_HUD") == "1");
+}
+
 TEST_CASE("title menu: fix-local-controller-fov: a Longshot 4 game's coop-player.ini is its profile's, not the module home's") {
     // (owner 0.14.0 rc1, 2026-12-08: "my controller is controlling both instances". Game 2's log: "coop: controller
     // auto, keyboard focus" while profileB\squadala\coop-player.ini said LICHII_COOP_PAD=2, LICHII_COOP_KEYBOARD=off:
@@ -1680,4 +1853,51 @@ TEST_CASE("title menu: fix-local-same-world-2: a local co-op seat joins player 1
     const auto s = PlainStatus(v);
     REQUIRE(!s.empty());
     CHECK(s.front() == "Player 1's game on this PC could not be reached.");
+}
+
+TEST_CASE("title menu: hv_place (Heroes vs Villains setup Phase 2) is read and written, no line is the whole world") {
+    CHECK(Options::Read("", "").hv.place.empty());
+    CHECK(Options::Read("", "hv_place = FireTemple\r\n").hv.place == "FireTemple");
+    Options o;
+    std::string coop, options;
+    o.hv.place = "SpiritTemple";
+    o.Write(coop, options);
+    CHECK(IniGet(options, "hv_place") == "SpiritTemple");
+    CHECK(Options::Read("", options).hv.place == "SpiritTemple");
+    o.hv.place.clear();
+    o.Write(coop, options);
+    CHECK_FALSE(IniGet(options, "hv_place").has_value());
+}
+
+TEST_CASE("title menu: Come back where I left is on unless coop-options.ini says 0, and a hand-set start is kept") {
+    CHECK(Options::Read("", "").come_back);
+    CHECK_FALSE(Options::Read("", "LICHII_COOP_COME_BACK=0\r\n").come_back);
+    Options o = Options::Read("", "LICHII_COOP_COME_BACK=start\r\n");
+    CHECK(o.come_back);
+    CHECK(o.come_back_start);
+    std::string coop, opt = "LICHII_COOP_COME_BACK=start\r\n";
+    o.Write(coop, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_COME_BACK") == "start");
+    o.come_back = false;
+    o.Write(coop, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_COME_BACK") == "0");
+    bool seen = false;
+    for (const auto& [k, v] : o.Environment()) seen |= k == "LICHII_COOP_COME_BACK" && v == "0";
+    CHECK(seen);
+    o = Options::Read("", "");
+    o.Write(coop, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_COME_BACK").has_value());
+}
+
+TEST_CASE("title options: Show others' custom models, on unless 0 (design-custom-models-0145)") {
+    CoopTitleMenu::Options o = CoopTitleMenu::Options::Read("", "");
+    CHECK(o.others_models);
+    std::string coop, opt;
+    o.others_models = false;
+    o.Write(coop, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_OTHERS_MODELS") == "0");
+    CHECK_FALSE(CoopTitleMenu::Options::Read(coop, opt).others_models);
+    o.others_models = true;
+    o.Write(coop, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_OTHERS_MODELS").has_value());
 }

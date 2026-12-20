@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Tue, 15 Dec 2026 22:01:42 -0900
+Subject: [PATCH] Co-op copy feel refuse: a feel request the module refuses is
+ skipped with its own nothing answer
+
+oot-remake-multiplayer's design-copy-feel-guards-0142 phase 2: 0089's filter
+(host/coop_native_guard.c hos_coop_copy_ctx_wrap) takes the module's answer for
+the three feel requests of patch 0092 (rumble main+0xa44760, camera shake
+main+0x2b8d190, HUD notice main+0x4b4180): 1 skips the game's function (phase 1
+still comes); the module has put the function's own "nothing" answer in x0
+(x1): rumble x0:x1 0:0, camera shake w0 -1, HUD notice w0 0. The module refuses
+only a request made inside a copy's update, and only with its refuse switch on;
+a save setter's answer is never taken. No new wrap, no lift change.
+---
+ host/coop_native_guard.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/host/coop_native_guard.c b/host/coop_native_guard.c
+index 9fce277c3..5ffec9b75 100644
+--- a/host/coop_native_guard.c
++++ b/host/coop_native_guard.c
+@@ -14,6 +14,7 @@
+ #include "hos_coop_native_guard.h"
+ #include "hos_coop_seat_links.h"   /* (patch 0078) */
+ #include "hos_coop_copy_ctx.h"    /* (patch 0089) */
++#include "hos_coop_copy_feel.h"   /* (patch 0096: the feel requests' ids) */
+ #include "hos.h"                  /* (patch 0089: Ctx, A64_PTR) */
+ #include <stddef.h>
+ #ifdef _WIN32
+@@ -142,7 +143,10 @@ unsigned hos_coop_other_site(unsigned site, uint64_t actor, void *ctx) {
+ /* The copy context's wraps (host/coop_world.c hos_coop_wrap sends ids HOS_COOP_WRAP_COPY_UPDATE..SAVE_SET_W1 here,
+    nx2/coop_copy_ctx.py ROWS). The filter is here, in C: an actor update calls the module only for another player's
+    actor (and its return only while a note is open), a save setter only while a note is open somewhere; solo, with
+-   the context off or without the module, a wrap costs a load or two. Always 0: the game's function runs. */
++   the context off or without the module, a wrap costs a load or two. 0: the game's function runs. (patch 0096) A
++   feel request (HOS_COOP_WRAP_FEEL_*, patch 0092) the module refused: its write answers 1 after putting the
++   function's own "nothing" answer in x0 (x1), and the game's function is skipped (phase 1 still comes, x0 as set);
++   a save setter's answer is never taken (the module refuses those by giving the setter hash 0). */
+ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
+     const HosCoopCopyCtx *m = find_copy_ctx();
+     if (!m || !__atomic_load_n(&m->on, __ATOMIC_RELAXED)) return 0;
+@@ -156,6 +160,9 @@ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
+         }
+         return 0;
+     }
+-    if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) m->write(id, c->x, c);
++    if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) {
++        const int r = m->write(id, c->x, c);
++        if (id >= HOS_COOP_WRAP_FEEL_FIRST && id <= HOS_COOP_WRAP_FEEL_LAST) return r == 1;   /* (patch 0096) */
++    }
+     return 0;
+ }
+-- 
+2.56.0.windows.4
+

@@ -1,0 +1,127 @@
+coop: v4 device-lost report gives the stopped dispatch's grid and first-run fact, and the driver's memory budget
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0079. Apply with: git apply hookshot/patches-v4/0081-coop-v4-devlost-dispatch-grid.patch
+
+Rows 1553 and 1556 (one install, RTX 5060 Laptop GPU with 4 GB, driver 581.91, Windows, the PC nearly out of memory):
+'device lost' twice in play ~225 s in, both NV checkpoint stages (0x1 and 0x2000) on the first of a run of direct
+dispatches of one program (cc62764061c44f6a), after a compute chain with two INDIRECT dispatches that the GPU finished
+(their markers are behind the bottom-of-pipe one). The record cannot say what that dispatch was given: how many groups,
+whether its pipeline had just been made (the program's first dispatch this run), and how full the card was. This patch
+changes NO behaviour (no clamp, no wait, no barrier, no switch); with markers on (RX_VK_CHECKPOINTS, patch 0046):
+- vk_draw.cpp Checkpoint keeps a dispatch's grid and whether it was the program's first dispatch this run (Program::
+  dispatched, the flag dispatch() already exchanges), written by checkpoint_grid right after the dispatch's own 'c' marker
+  (push_constants) and its 'i' marker (indirect: the game's 3 words as the recording read them, s.grid; the GPU may read
+  others). The entry is checked by its sequence number (the ring may have gone round); other markers keep 0.
+- checkpoints_report (NV checkpoints) prints, after a stage line whose marker is a dispatch: "vk:     its grid XxYxZ
+  [(the game's words as recorded)][, OVER the device's limit]; the program's first dispatch this run: yes|no".
+- checkpoints_report prints once, after 0060's memory line, the driver's budget at the loss (VK_EXT_memory_budget asked
+  of the physical device anew, vram_usage_now / system_heap_usage): "vk: device lost: video memory used U MB of the
+  driver's budget B MB; system memory the GPU reaches: S MB of T MB".
+The AMD buffer markers' report (buffer_markers_report, patch 0080's lines) is not touched.
+Tests: oot-remake-multiplayer tools/hookshot/tests/test_devlost_dispatch_grid_v4.py. Renderer only: rebuilds the exe, no game site.
+On Longshot 4.2.0: dispatch notes a program's first dispatch only for an unsegmented variant (SegBind); a segmented
+variant's marker says first = no.
+
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index 6812f9e22..b43697489 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8691,8 +8691,11 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
+ 
+ // ---- RX_VK_CHECKPOINTS: a marker before each draw and dispatch (VK_NV_device_diagnostic_checkpoints); when the
+ // device is lost, the markers the GPU reached say which program it was running ----
+-struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; };
++// (Squadala, fix-devlost-nvidia-dispatch-0144: a dispatch's marker keeps its grid and whether it was the program's first
++// dispatch of the run, for the device-lost report; zero for every other marker: the aggregate inits below leave them so)
++struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; bool first = false; uint32_t grid[3] = {}; };
+ Checkpoint checkpoints[1 << 16];
++thread_local uint32_t checkpoint_last_seq = 0;   // (Squadala: the last marker checkpoint() set on this thread, checkpoint_grid)
+ std::atomic<uint32_t> checkpoint_n{0};
+ 
+ // (VK_AMD_buffer_marker, where the NV checkpoints are missing: marker i's sequence number goes to word 2i when the GPU
+@@ -8725,8 +8728,19 @@ void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
+     if (!checkpoints_on()) return;
+     const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
+     checkpoints[i] = {p.key, texture_frame_no(), seq, kind};
++    checkpoint_last_seq = seq;   // (Squadala: checkpoint_grid)
+     set_checkpoint(cmd, i, seq);
+ }
++/// (Squadala, fix-devlost-nvidia-dispatch-0144) The grid and first-dispatch fact of the marker this thread set last (the
++/// dispatch's own 'c' or 'i'): the device-lost report prints them for the marker the GPU stopped at. For an indirect
++/// dispatch the grid is the game's 3 words as the recording read them (memory_read_as_submitted), not what the GPU read
++void checkpoint_grid(const uint32_t grid[3], bool first) {
++    const uint32_t seq = checkpoint_last_seq;
++    if (!seq || !checkpoints_on()) return;
++    Checkpoint& k = checkpoints[(seq - 1) & 0xFFFF];
++    if (k.seq != seq) return;   // (the ring went round: another marker's entry now)
++    k.grid[0] = grid[0], k.grid[1] = grid[1], k.grid[2] = grid[2], k.first = first;
++}
+ const char* checkpoint_kind(char c) {
+     return c == 'd' ? "draw of program" : c == 'c' ? "dispatch of program" : c == 'i' ? "INDIRECT dispatch of program"
+          : c == 'm' ? "mirror sync of pool"
+@@ -8907,6 +8921,7 @@ void buffer_markers_report() {
+ } // namespace
+ 
+ void draw_records_log(uint64_t lo, uint64_t hi);
++bool system_heap_usage(uint64_t* used, uint64_t* budget);   // (vk_vma.cpp)
+ void checkpoints_report() {
+     static bool done;
+     if (done) return;
+@@ -8922,6 +8937,14 @@ void checkpoints_report() {
+                                         : marker_words ? "the buffer markers"
+                                                        : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
+     memory_lost_report();   // (Squadala: the memory side, before the stage lines)
++    {   // (Squadala, fix-devlost-nvidia-dispatch-0144: the driver's budget at the loss: a 4 GB card allowed its whole VRAM, rows
++        // 1553 and 1556; asked of the physical device, which a lost device still answers)
++        uint64_t vu = 0, vb = 0, su = 0, sb = 0;
++        const bool v = vram_usage_now(&vu, &vb), sh = system_heap_usage(&su, &sb);
++        logf("vk: device lost: video memory used %llu MB of the driver's budget %llu MB%s; system memory the GPU reaches: %llu MB of %llu MB%s",
++             (unsigned long long)(vu >> 20), (unsigned long long)(vb >> 20), v ? "" : " (no budget from the driver: ours only)",
++             (unsigned long long)(su >> 20), (unsigned long long)(sb >> 20), sh ? "" : " (unknown)");
++    }
+     struct FaultLast { ~FaultLast() { if ((!dev.checkpoints && !marker_words) || env_on("RX_VK_FAULT_INFO")) device_fault_report(); } } fault_last;
+     const auto watched = [] {
+         std::lock_guard lk(watch_mu);
+@@ -8946,6 +8969,13 @@ void checkpoints_report() {
+         const Checkpoint& k = checkpoints[i];
+         logf("vk:   stage %#x: marker %u (%s, frame %llu)", (unsigned)c.stage, k.seq, checkpoint_what(k.kind, k.prog).c_str(),
+              (unsigned long long)k.frame);
++        if ((k.kind == 'c' || k.kind == 'i') && (k.grid[0] | k.grid[1] | k.grid[2])) {   // (Squadala: checkpoint_grid)
++            const uint32_t* lim = dev.props.limits.maxComputeWorkGroupCount;
++            const bool over = k.grid[0] > lim[0] || k.grid[1] > lim[1] || k.grid[2] > lim[2];
++            logf("vk:     its grid %ux%ux%u%s%s; the program's first dispatch this run: %s", k.grid[0], k.grid[1], k.grid[2],
++                 k.kind == 'i' ? " (the game's words as recorded)" : "", over ? ", OVER the device's limit" : "",
++                 k.first ? "yes" : "no");
++        }
+         // (the ones before it, for context)
+         for (uint32_t b = 1; b <= 6; b++) {
+             const Checkpoint& o = checkpoints[(i - b) & 0xFFFF];
+@@ -21610,9 +21640,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+     const VkPipeline pipe = cpipe(p);   // (a segmented variant's compute pipeline was made above)
+     if (!pipe) SKIP_DISPATCH(p.key, "no compute pipeline (a network whose stand-in did not take it)");
+     dump_ssbos(cmd, p, "before");
++    bool first_dispatch = false;   // (Squadala: also checkpoint_grid's; a segmented variant is never counted, so never first)
+     if (p.seg.hash == 0) {   // (SegBind: a segmented variant is never noted, nor in the state list)
+         if (!p.dispatched.load(std::memory_order_relaxed)) compute_variant_note(p.key, p.variant);   // (which variant: this install's own)
+-        if (!p.dispatched.exchange(true, std::memory_order_relaxed)) compute_note(p.key), state_record_compute(p.key);
++        first_dispatch = !p.dispatched.exchange(true, std::memory_order_relaxed);
++        if (first_dispatch) compute_note(p.key), state_record_compute(p.key);
+     }
+     if (p.optimize_owed.load(std::memory_order_relaxed) && p.optimize_owed.exchange(false, std::memory_order_acq_rel)) {
+         Program* q = &p;
+@@ -21625,6 +21657,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+     if (!(draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
+     push_constants(cmd, p, nullptr);
+     if (perf_lines::lines()) [[unlikely]] perf_dispatched();
++    checkpoint_grid(s.grid, first_dispatch);   // (Squadala: the dispatch's marker, set in push_constants)
+     gprof_begin(cmd);
+     if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold
+         const auto scan = [&](const nvn_p_bind_buf& b, uint64_t most) {
+@@ -21687,6 +21720,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+                 grid_patch_at = UINT64_MAX;
+             }
+             checkpoint(cmd, p, 'i');   // (a device lost's report names it: a grid read from GPU memory)
++            checkpoint_grid(s.grid, first_dispatch);   // (Squadala)
+             if (dump_on() && dump_ssbo_wanted(p.key)) {   // (RX_VK_DUMP_SSBO: the grid as the GPU holds it, and where)
+                 char what[128];
+                 snprintf(what, sizeof what, "%03d prog %016llx indirect grid at %#llx", dump_seq(), (unsigned long long)p.key,

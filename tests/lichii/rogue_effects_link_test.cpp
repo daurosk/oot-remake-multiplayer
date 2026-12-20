@@ -1,0 +1,285 @@
+// Tests for the Trial of Courage Link-side rows (lichii/hook/coop_rogue_effects_link.cpp, design-rogue-arsenal phase
+// P1a): the table's P1a rows, the Loadout's timers, holds, ward, heals, wave gift, magic, Heart Vessel, the upgrades'
+// numbers, the carried percent, and the Runner's Tune by Haste and Bloom.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <optional>
+
+#include "coop_rogue_arsenal.h"
+#include "coop_rogue_effects.h"
+#include "coop_rogue_effects_link.h"
+
+namespace ra = CoopRogueArsenal;
+namespace re = CoopRogueEffects;
+namespace rl = CoopRogueEffectsLink;
+
+namespace {
+
+rl::Vitals V(std::int32_t life, std::int32_t max, std::optional<std::int32_t> mp = std::nullopt,
+             std::optional<std::int32_t> mp_max = std::nullopt) {
+    rl::Vitals v;
+    v.life = life;
+    v.max = max;
+    v.mp = mp;
+    v.mp_max = mp_max;
+    return v;
+}
+
+bool Has(const rl::Orders& o, std::string_view key) {
+    return std::find(o.keys.begin(), o.keys.end(), key) != o.keys.end();
+}
+
+}  // namespace
+
+TEST_CASE("rogue link: P1a's rows are in the one table, live, with appendix A2 / A3 numbers") {
+    for (const char* id : {"nayrus_ward", "fairys_favor", "great_fairys_gift", "might", "bloom", "haste", "heart_vessel",
+                           "magic_font", "fortitude"}) {
+        const ra::Row* r = ra::Find(id);
+        REQUIRE_MESSAGE(r != nullptr, id);
+        CHECK(r->live);
+        CHECK(r->block != ra::Block::make);
+        CHECK(ra::RowOk(*r));
+    }
+    CHECK(ra::Find("magnet")->trial);     // N5: P2c's guess, never offered
+    CHECK(ra::Find("swiftness")->trial);  // N5: P2c's guess, never offered
+    CHECK(ra::Find("nayrus_ward")->thing == "NayruLove");
+    CHECK(ra::Find("nayrus_ward")->kind == ra::Kind::ability);
+    CHECK(ra::Find("might")->kind == ra::Kind::upgrade);
+    // A key row names its key; a set_off on anything but a make row is refused.
+    ra::Row bad = *ra::Find("nayrus_ward");
+    bad.thing = {};
+    CHECK_FALSE(ra::RowOk(bad));
+    bad = *ra::Find("might");
+    bad.set_off = true;
+    CHECK_FALSE(ra::RowOk(bad));
+}
+
+TEST_CASE("rogue link: arming, levels and what the upgrades make of the numbers") {
+    rl::Loadout l;
+    CHECK_FALSE(l.On());
+    CHECK(l.Arm("nope", 1) == rl::Loadout::Armed::unknown);
+    CHECK(l.Arm("bomb_bloom", 1) == rl::Loadout::Armed::make);  // the Runner's
+    CHECK(l.mods().might_pct == 100);
+    CHECK(l.mods().MakePermille() == 1000);
+    REQUIRE(l.Arm("might", 9) == rl::Loadout::Armed::ok);  // clamped to 5
+    CHECK(l.Level("might") == 5);
+    CHECK(l.mods().might_pct == 200);
+    REQUIRE(l.Arm("might", 2) == rl::Loadout::Armed::ok);  // owned: the new level
+    CHECK(l.mods().might_pct == 130);
+    l.Arm("fortitude", 5);
+    l.Arm("haste", 2);
+    l.Arm("bloom", 5);
+    l.Arm("heart_vessel", 5);
+    l.Arm("magic_font", 3);
+    const rl::Mods m = l.mods();
+    CHECK(m.fortitude_pct == 55);
+    CHECK(m.haste_permille == 850);
+    CHECK(m.bloom_extra == 3);        // the balance sheet's bloom (appendix A5 kBloomAdd / kBloomTimer)
+    CHECK(m.bloom_permille == 850);
+    CHECK(m.MakePermille() == 722);  // 850 x 850 / 1000
+    CHECK(m.Cooldown(10000) == 8500);
+    CHECK(m.vessel_quarters == 24);
+    CHECK(m.font_pct == 3);
+    CHECK(m.font_every_ms == 2000);
+    CHECK(l.Show() == "might 2, fortitude 5, haste 2, bloom 5, heart_vessel 5, magic_font 3");
+    l.Disarm();
+    CHECK_FALSE(l.On());
+    CHECK(l.mods().might_pct == 100);
+}
+
+TEST_CASE("rogue link: Nayru's Ward is up its time every cooldown (Haste), ends on time even while held") {
+    rl::Loadout l;
+    REQUIRE(l.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    auto o = l.Step(1000, {}, V(12, 12));
+    REQUIRE(o.ward_up_ms);
+    CHECK(*o.ward_up_ms == 2000);
+    CHECK(l.WardOn());
+    CHECK(l.WardUntil() == 3000);
+    CHECK_FALSE(l.Step(2999, {}, V(12, 12)).ward_end);
+    re::Hold menu;
+    menu.menu = true;
+    o = l.Step(3000, menu, V(12, 12));
+    CHECK(o.ward_end);  // held: still down on time
+    CHECK_FALSE(l.WardOn());
+    CHECK_FALSE(l.Step(14999, {}, V(12, 12)).ward_up_ms);  // L1: every 14 s from the start
+    CHECK_FALSE(l.Step(15000, menu, V(12, 12)).ward_up_ms);  // due but held: kept ready
+    REQUIRE(l.Step(15100, {}, V(12, 12)).ward_up_ms);
+    // Zora's Haste L5: 0.65 x 14 s.
+    l.Arm("haste", 5);
+    CHECK_FALSE(l.Step(15100 + 9099, {}, V(12, 12)).ward_up_ms);
+    CHECK(l.Step(15100 + 9100, {}, V(12, 12)).ward_up_ms);
+    // A scene swap: the ward ends, the timer starts again at a full cooldown.
+    l.Rearm(30000);
+    o = l.Step(30000, {}, V(12, 12));
+    CHECK(o.ward_end);
+    CHECK_FALSE(o.ward_up_ms);
+    CHECK(l.Step(30000 + 9100, {}, V(12, 12)).ward_up_ms);
+    // The dev command's off: a ward up ends at the next step; nothing left to do then.
+    l.Disarm();
+    CHECK(l.Busy());
+    CHECK(l.Step(30000 + 9200, {}, V(12, 12)).ward_end);
+    CHECK_FALSE(l.Busy());
+}
+
+TEST_CASE("rogue link: Fairy's Favor mends its quarters, waits at full life, says Healing_HP_Full when it fills") {
+    rl::Loadout l;
+    l.Arm("fairys_favor", 3);  // 2 quarters every 10 s
+    auto o = l.Step(0, {}, V(12, 12));
+    CHECK_FALSE(o.life);  // full: waits, timer kept ready
+    o = l.Step(100, {}, V(8, 12));
+    REQUIRE(o.life);
+    CHECK(*o.life == 10);
+    CHECK(Has(o, rl::kHealKey));
+    CHECK_FALSE(l.Step(10099, {}, V(10, 12)).life);
+    o = l.Step(10100, {}, V(11, 12));
+    REQUIRE(o.life);
+    CHECK(*o.life == 12);  // never past the most
+    CHECK(Has(o, rl::kHealFullKey));
+    re::Hold down;
+    down.downed = true;
+    CHECK_FALSE(l.Step(30000, down, V(0, 12)).life);  // downed: no heal (no revive by a fairy's light)
+    CHECK_FALSE(l.Step(30000, {}, std::nullopt).life);  // no Life read: nothing
+}
+
+TEST_CASE("rogue link: Great Fairy's Gift at a wave: magic back, its looks, a short ward from level 3") {
+    rl::Loadout l;
+    l.Wave();
+    CHECK(l.Step(0, {}, V(12, 12)).keys.empty());  // not owned: the wave is gone
+    CHECK_FALSE(l.WavePending());
+    l.Arm("great_fairys_gift", 3);  // 60 %, ward 1 s
+    l.Wave();
+    re::Hold event;
+    event.event = true;
+    CHECK(l.Step(10, event, V(12, 12, 10, 100)).keys.empty());  // held: waits
+    CHECK(l.WavePending());
+    auto o = l.Step(20, {}, V(12, 12, 10, 100));
+    REQUIRE(o.mp);
+    CHECK(*o.mp == 70);
+    CHECK(Has(o, rl::kMagicFullKey));
+    CHECK(Has(o, rl::kGiftKey));
+    REQUIRE(o.ward_up_ms);
+    CHECK(*o.ward_up_ms == 1000);
+    l.Wave();
+    o = l.Step(30, {}, V(12, 12, 90, 100));
+    CHECK(*o.mp == 100);  // capped at the most
+    l.Wave();
+    o = l.Step(40, {}, V(12, 12));  // no magic known: the looks only
+    CHECK_FALSE(o.mp);
+    CHECK(Has(o, rl::kGiftKey));
+}
+
+// design-rogue-core-p2-rows-0145 phase C: in an enemy form vitals keep mending Link's life (the form's Mirror shows
+// it), a row on Link's own body (Nayru's Ward) rests with its timer kept, and no ward starts (one would take the form
+// death's lethal loss).
+TEST_CASE("rogue link phase C: in a form vitals fire, Nayru's Ward rests, no ward starts") {
+    re::Hold form;
+    form.in_form = true;
+    rl::Loadout l;
+    REQUIRE(l.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    REQUIRE(l.Arm("fairys_favor", 3) == rl::Loadout::Armed::ok);
+    auto o = l.Step(1000, form, V(8, 12));
+    CHECK_FALSE(o.ward_up_ms);   // the ward rests
+    REQUIRE(o.life);
+    CHECK(*o.life == 10);        // the heal fires
+    o = l.Step(1100, {}, V(10, 12));
+    CHECK(o.ward_up_ms);         // back as Link: the ward was kept ready
+    rl::Loadout g;
+    g.Arm("great_fairys_gift", 3);  // 60 %, ward 1 s
+    g.Wave();
+    o = g.Step(20, form, V(12, 12, 10, 100));
+    REQUIRE(o.mp);
+    CHECK(*o.mp == 70);          // the gift's magic in a form
+    CHECK_FALSE(o.ward_up_ms);   // its ward not
+    rl::Loadout h;
+    h.Arm("heart_vessel", 1);
+    o = h.Step(0, form, V(12, 12));
+    REQUIRE(o.max);
+    CHECK(*o.max > 12);          // a vessel picked while formed is Link's at once
+}
+
+TEST_CASE("rogue link: Magic Font gives its percent every 2 s, never past the most, nothing with no magic") {
+    rl::Loadout l;
+    l.Arm("magic_font", 5);  // 6 %
+    CHECK_FALSE(l.Step(0, {}, V(12, 12, 0, 50)).mp);  // counts from the pick
+    CHECK_FALSE(l.Step(1999, {}, V(12, 12, 0, 50)).mp);
+    auto o = l.Step(2000, {}, V(12, 12, 0, 50));
+    REQUIRE(o.mp);
+    CHECK(*o.mp == 3);  // 6 % of 50
+    l.Arm("magic_font", 1);  // 1 % of 50 is less than 1: at least 1
+    o = l.Step(4000, {}, V(12, 12, 3, 50));
+    CHECK(*o.mp == 4);
+    CHECK_FALSE(l.Step(6000, {}, V(12, 12, 50, 50)).mp);  // full
+    CHECK_FALSE(l.Step(8000, {}, V(12, 12, 0, 0)).mp);    // no magic (the run's kit: MPMax 0)
+}
+
+TEST_CASE("rogue link: Heart Vessel adds its hearts filled, follows the level, goes back on off, capped") {
+    rl::Loadout l;
+    l.Arm("heart_vessel", 1);
+    re::Hold menu;
+    menu.menu = true;
+    CHECK_FALSE(l.Step(0, menu, V(5, 12)).max);  // the pick screen: waits
+    auto o = l.Step(10, {}, V(5, 12));
+    REQUIRE(o.max);
+    CHECK(*o.max == 16);
+    CHECK(*o.life == 16);  // filled on the pick
+    CHECK_FALSE(l.Step(20, {}, V(16, 16)).max);  // once
+    l.Arm("heart_vessel", 3);  // +3 hearts in all: 2 more
+    o = l.Step(30, {}, V(10, 16));
+    CHECK(*o.max == 24);
+    CHECK(*o.life == 24);
+    l.Disarm();
+    o = l.Step(40, {}, V(20, 24));
+    CHECK(*o.max == 12);
+    CHECK(*o.life == 12);
+    CHECK_FALSE(l.Busy());
+    // Near the most: only what fits is added, and only that is taken back.
+    rl::Loadout k;
+    k.Arm("heart_vessel", 5);
+    o = k.Step(0, {}, V(70, 72));
+    CHECK(*o.max == rl::kMostQuarters);
+    k.Disarm();
+    o = k.Step(10, {}, V(80, 80));
+    CHECK(*o.max == 72);
+}
+
+TEST_CASE("rogue link: Taken carries the parts of a point (Fortitude on quarter-heart hits)") {
+    std::int32_t carry = 0;
+    int total = 0;
+    for (int i = 0; i < 100; ++i) {
+        total += rl::Taken(1, 55, carry);
+    }
+    CHECK(total == 55);
+    carry = 0;
+    CHECK(rl::Taken(8, 100, carry) == 8);
+    CHECK(rl::Taken(-4, 55, carry) == -4);  // a heal passes
+    CHECK(rl::Taken(0, 55, carry) == 0);
+    carry = 0;
+    CHECK(rl::Taken(10, 62, carry) == 6);
+    CHECK(carry == 20);
+    CHECK(rl::Taken(10, 0, carry) == 0);  // a ward's 0
+}
+
+TEST_CASE("rogue link: the Runner's make rows take Haste x Bloom (cooldown) and Bloom's count, under the cap") {
+    re::Runner r;
+    REQUIRE(r.Arm("bomb_bloom", 1) == re::Runner::Armed::ok);  // 5000 ms, 1 bomb
+    r.Tune(765, 2);
+    auto f = r.Step(0, {}, 0, 12);
+    REQUIRE(f);
+    CHECK(f->count == 3);
+    CHECK_FALSE(r.Step(3824, {}, 0, 12));
+    f = r.Step(3825, {}, 10, 12);
+    REQUIRE(f);
+    CHECK(f->count == 2);  // cut to the room under the cap
+    r.Tune(0, 0);          // (0: as 1000)
+    CHECK_FALSE(r.Step(3825 + 4999, {}, 0, 12));
+    CHECK(r.Step(3825 + 5000, {}, 0, 12));
+}
+
+TEST_CASE("rogue link: /rogue wave") {
+    const auto c = re::ParseCommand("/rogue wave");
+    REQUIRE(c);
+    CHECK(c->kind == re::Command::Kind::wave);
+    CHECK(re::ParseCommand("/rogue wave 2")->kind == re::Command::Kind::bad);
+    CHECK(re::Usage().find("nayrus_ward") != std::string::npos);
+}

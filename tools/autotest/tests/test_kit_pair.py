@@ -52,39 +52,11 @@ class Hook(unittest.TestCase):
         with self.assertRaises(kit_pair.Fail):
             kit_pair.add_hook("Write-Host 'some other start'\n")
 
-    def test_the_repo_play_has_the_same_hook(self):
-        # (kit_pair puts into an old kit what the kit's own play.ps1 does since 0.11.1)
-        t = read(PLAY).replace("\r\n", "\n")
-        for _, new in kit_pair.HOOK_EDITS:
-            for line in new.splitlines():
-                self.assertIn(line.strip(), t)
-
-
-def without_no_activate(text):
-    """The repo's play.ps1 as a kit of 0.11.1 has it: the hook, but the title-mode start is the plain Start-Process."""
-    t = text.replace("\r\n", "\n").replace(kit_pair.start_function(), "")
-    a = t.index("    if ($testKit) {   # (the autotest's kit mode")
-    b = t.index("    }\n", t.index("    } else {\n", a)) + len("    }\n")
-    return t[:a] + "    $game = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru\n" + t[b:]
-
-
 class NoActivate(unittest.TestCase):
     """kit_pair puts the no-activation test-mode start into EVERY kit, not only those without the hook."""
 
-    def test_a_kit_with_the_hook_gets_the_start_and_equals_the_repo_play(self):
-        repo = read(PLAY).replace("\r\n", "\n")
-        old = without_no_activate(repo)
-        self.assertNotIn("Start-KitTestGame", old)
-        self.assertIn("OOT_COOP_TEST_KIT", old)      # (a released 0.11.1+ kit: the hook is there)
-        self.assertEqual(kit_pair.add_hook(old), old)
-        fn = kit_pair.start_function()
-        patched = kit_pair.add_no_activate(old)
-        self.assertEqual(patched.count(fn), 1)
-        # (the same start as the kit's own since this change: only the function's place differs, here in the block)
-        self.assertEqual(patched.replace(fn, ""), repo.replace(fn, ""))
-
     def test_once_and_crlf_kept(self):
-        old = without_no_activate(read(PLAY)).replace("\n", "\r\n")
+        old = kit_pair.add_hook(OLD_PLAY)   # (a released 0.11.1+ kit: the hook there, the plain title-mode start)
         t = kit_pair.add_no_activate(old)
         self.assertIn("Start-KitTestGame $exe", t)
         self.assertNotIn("\n", t.replace("\r\n", ""))

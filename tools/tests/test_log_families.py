@@ -31,6 +31,8 @@ MODULE_FAMILIES = {
     '- Skipping "coop ai hold"': (True, MODULE + " (exefs loader, Lichii only)"),
     '- Skipping "coop counters"': (True, MODULE + " (exefs loader, Lichii only)"),
     '- Skipping "coop puppet"': (True, MODULE + " (exefs loader, Lichii only)"),
+    '- Applying "coop horse guard"': (True, MODULE + " (exefs loader, Lichii only)"),
+    '- Skipping "coop horse guard"': (True, MODULE + " (exefs loader, Lichii only)"),
 }
 HOST_FAMILIES = {
     "coop": (True, "the bridge's and the host menu's lines: server, names"),
@@ -49,6 +51,8 @@ HOST_FAMILIES = {
     "oe": (False, "output_res values"),
     "restart": (False, "the kit's start file path (Longshot's redaction masks the user's folder)"),
     "skip title": (False, "which title button was chosen"),
+    "CRASH": (False, "Longshot's crash lines: thread name, module+offset (patches-v4 0067: the abort/terminate line)"),
+    "crash test": (False, "HOS_CRASH_TEST's own words (patches-v4 0067: abort() now)"),
 }
 
 LEVELS = ("debug: ", "warning: ", "error: ", "critical: ")

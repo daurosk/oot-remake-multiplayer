@@ -1,12 +1,12 @@
 coop: v4 pose play (v3 0049 + 0057 + 0059): coop.posePlay/posePlay2/poseSlot entry sites (can_return), mask bits 32/38/40
 
-Base: Longshot v4.1.0 + patches-v4 0001-0011. Apply with: git apply hookshot/patches-v4/0012-coop-v4-pose-play.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0011. Apply with: git apply hookshot/patches-v4/0012-coop-v4-pose-play.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 5c57e6283..f00e840c5 100644
+index 9509be9cc..87bd1cfaa 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -360,3 +360,6 @@ coop.null.at4b85e8	core
+@@ -428,3 +428,6 @@ coop.null.at4b85e8	core
  coop.null.at4b85ec	core
  coop.heapNull	core
  coop.bowGuard	core
@@ -14,10 +14,10 @@ index 5c57e6283..f00e840c5 100644
 +coop.posePlay2	core
 +coop.poseSlot	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index daa913d20..8d949d6ce 100644
+index 0f9c87af5..53cc85690 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -158,6 +158,9 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -167,6 +167,9 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.null.at4b85ec", handler: Handler::C(host_sys::sites::null_x8_x8_1c8()) },
          EngineCallback { site: "coop.heapNull", handler: Handler::C(host_sys::sites::heap_null()) },
          EngineCallback { site: "coop.bowGuard", handler: Handler::C(host_sys::sites::bow_guard()) },
@@ -28,10 +28,10 @@ index daa913d20..8d949d6ce 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 022150f15..feac23efb 100644
+index 550c0988f..04d61cd49 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -155,6 +155,12 @@ unsafe extern "C" {
+@@ -173,6 +173,12 @@ unsafe extern "C" {
      pub fn hos_coop_site_heap_null(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.bowGuard`, 1 (the bow's own exit) when the bow's wearer has no Player component.
      pub fn hos_coop_site_bow_guard(c: *mut Ctx) -> c_int;
@@ -44,11 +44,20 @@ index 022150f15..feac23efb 100644
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
      pub fn hos_coop_site_null_b8_x0_23(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
+@@ -1065,4 +1071,8 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_null_x8_x8_50(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0011): its host functions
+     pub unsafe extern "C" fn hos_coop_site_bow_guard(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0012): its host functions
++    pub unsafe extern "C" fn hos_coop_site_pose_play(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pose_play2(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_pose_slot(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index e23db0aa0..c204c8399 100644
+index c8a1c7b58..02d5d8a59 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -61,6 +61,12 @@ site_fns! {
+@@ -52,6 +52,12 @@ site_fns! {
      heap_null => hos_coop_site_heap_null;
      /// `coop.bowGuard`: a co-op puppet's bow or slingshot takes the bow's own exit (host/coop_bridge.c).
      bow_guard => hos_coop_site_bow_guard;
@@ -62,10 +71,10 @@ index e23db0aa0..c204c8399 100644
      null_b8_x0_23 => hos_coop_site_null_b8_x0_23;
      /// A co-op guard (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 05cc9b373..b681f67d5 100644
+index 3b69e9c96..31c1eac0c 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4632,3 +4632,43 @@ offset = 0x94
+@@ -5478,3 +5478,43 @@ offset = 0x94
  to = 0xa4
  at = "jump"
  builds.e0f3ccfa = { fn = "f_82deee60" }
@@ -146,10 +155,10 @@ index 8f6cb0d61..f6236a540 100644
  static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
  static hos_coop_wrap_fn wrap;
 diff --git a/host/game_host.h b/host/game_host.h
-index 129edeac0..7bc9db9bf 100644
+index 0799b031e..1ee506127 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -211,6 +211,9 @@ int hos_coop_site_pad_off_buttons(Ctx *c);
+@@ -232,6 +232,9 @@ int hos_coop_site_pad_off_buttons(Ctx *c);
  int hos_coop_site_pad_off_sticks(Ctx *c);
  int hos_coop_site_heap_null(Ctx *c);
  int hos_coop_site_bow_guard(Ctx *c);

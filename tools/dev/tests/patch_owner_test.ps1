@@ -30,13 +30,13 @@ try {
     # --- fakes: dev-build (checkout + two outputs named by sha), log-line, gate ---
     $fakeBuild = Join-Path $fakes 'dev-build.ps1'
     Set-Content $fakeBuild @'
-param([string]$Worktree, [string]$BuildDir, [string]$Ref, [string]$Targets, [switch]$Quiet)
+param([string]$Worktree, [string]$BuildDir, [string]$Ref, [string]$Targets, [string]$Linker, [switch]$Quiet)
 if ($env:FAKE_BUILD_RC) { exit [int]$env:FAKE_BUILD_RC }
 & git -C $Worktree checkout -q --detach $Ref 2>$null
 New-Item -ItemType Directory -Force -Path (Join-Path $BuildDir 'hookshot'), (Join-Path $BuildDir 'server') | Out-Null
 Set-Content (Join-Path $BuildDir 'hookshot\hookshot_coop.dll') "dll $Ref"
 Set-Content (Join-Path $BuildDir 'server\coop_server.exe') "srv $Ref"
-Add-Content $env:FAKE_BUILD_ARGS "$Targets"
+Add-Content $env:FAKE_BUILD_ARGS "$Targets $Linker"
 exit 0
 '@
     $fakeLog = Join-Path $fakes 'log-line.ps1'
@@ -84,7 +84,7 @@ exit 0
     # --- 2. real patch: c1 -> c2 ---
     $o = Run @('-Ref', $c2)
     Check ($rc -eq 0) "patch exits 0 (rc $rc)"
-    Check ((Txt $env:FAKE_BUILD_ARGS) -eq 'hookshot_coop,coop_server') 'builds module + server only'
+    Check ((Txt $env:FAKE_BUILD_ARGS) -eq 'hookshot_coop,coop_server link') 'builds module + server only, with link.exe'
     $want = HashOf (Join-Path $build 'hookshot\hookshot_coop.dll')
     Check ((HashOf $dDll) -eq $want -and (HashOf $kDll) -eq $want -and (HashOf $kSrv) -eq (HashOf (Join-Path $build 'server\coop_server.exe'))) 'dll in home + kit, server in kit, hashes match the build'
     $bk = @(Get-ChildItem $bak -Directory)

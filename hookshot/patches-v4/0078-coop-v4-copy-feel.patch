@@ -1,0 +1,213 @@
+coop: v4 copy feel (v3 0092 + 0096): the rumble, camera shake and HUD notice requests to the copy context, refused in a copy's update (coop.feel.*, wraps 53-55)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0077. Apply with: git apply hookshot/patches-v4/0078-coop-v4-copy-feel.patch
+
+build-native-copies-default-0144-p2 (design-native-copies-default-0144 P2, design-copy-feel-guards-0142 on v4): the
+Player's code asks the one pad, camera and HUD of this game for rumble, a camera shake and a HUD notice with no "is this
+the viewer's Player" test, so another player's real Player landing or falling shook our screen. Three wrap sites
+(hos_coop_wrap_<id>, host/coop_bridge.c):
+- 53 coop.feel.rumble main+0xa44760 (x0:x1 0:0 back when refused: rumble off);
+- 54 coop.feel.shake main+0x2b8d190 (w0 -1: no shake);
+- 55 coop.feel.notice main+0x4b4180 (w0 0: nothing).
+host/coop_world.c sends them to 0077's filter hos_coop_copy_ctx_wrap (host/coop_native_guard.c), which calls the
+module only while a copy context note is open and takes its answer (v3 0096): 1 = the module refused and put the
+function's own "nothing" answer in x0 (x1); the function is skipped, phase 1 still comes. The module refuses only a
+request made inside a COPY's update with LICHII_COOP_COPY_CTX_REFUSE on (default on since this phase; =0 turns it off);
+our Link and a local seat's keep theirs. host/hos_coop_copy_feel.h is the module's file. Bits 53-55 in
+hos_coop_wrap_mask. Each signature is three words, unique in build e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 78e958d48..d417f5521 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -469,6 +469,9 @@ coop.copyCtx.setFlagQ3	core
+ coop.copyCtx.setFlagQ4	core
+ coop.copyCtx.setFlagQ5	core
+ coop.copyCtx.setFlagW1	core
++coop.feel.rumble	core
++coop.feel.shake	core
++coop.feel.notice	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+ coop.wrap.paneAlias	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 5a037a8f7..2b844a6f7 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6168,6 +6168,45 @@ signature_offset = 0x44
+ signature = "b941c00b b941b009 12004d6a"   # (three words, unique in build e0f3ccfa)
+ builds.e0f3ccfa = { fn = "f_80bc6f80" }
+ 
++# Co-op copy feel (oot-remake-multiplayer patches-v4 0078 = v3 patches 0092 + 0096, nx2/coop_copy_feel.py ROWS ids
++# 53-55; design-copy-feel-guards-0142, design-native-copies-default-0144 P2): the rumble, camera shake and HUD notice
++# requests, each run inside hos_coop_wrap_<id> (host/coop_bridge.c). host/coop_world.c sends them to 0077's filter
++# (host/coop_native_guard.c hos_coop_copy_ctx_wrap), which calls the module only while a copy context note is open and
++# takes its answer: 1 = refused (the module put the function's own "nothing" answer in x0/x1), the function not run.
++
++[[site]]
++name = "coop.feel.rumble"
++doc = "v3 0092/0096, wrap 53 (main+0xa44760): HOS_COOP_WRAP_FEEL_RUMBLE: the pad rumble preset request (x0 -> {flag, preset name, object, ...}; 85 callers, 8 in the Player's action step). Inside a copy's update the module may refuse it: phase 0 answers 1 with x0:x1 0:0 (the function's own rumble-off answer), else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_53"
++shape = "event"
++thread = "worker"
++signature_offset = 0x28
++signature = "5292d4b4 91002261 52800024"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_80a64760" }
++
++[[site]]
++name = "coop.feel.shake"
++doc = "v3 0092/0096, wrap 54 (main+0x2b8d190): HOS_COOP_WRAP_FEEL_SHAKE: the camera shake request (x0 the camera manager, x1 -> the shake; 4 callers). Refused inside a copy's update: phase 0 answers 1 with w0 -1 (no shake), else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_54"
++shape = "event"
++thread = "worker"
++signature_offset = 0x10
++signature = "a9034ff4 910043fd 7944a008"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_82bad190" }
++
++[[site]]
++name = "coop.feel.notice"
++doc = "v3 0092/0096, wrap 55 (main+0x4b4180): HOS_COOP_WRAP_FEEL_NOTICE: the HUD notice request (x0 -> the queue, w1 the notice, x2 a text; 36 callers, 8 in the action step). Refused inside a copy's update: phase 0 answers 1 with w0 0 (nothing), else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_55"
++shape = "event"
++thread = "worker"
++signature_offset = 0x2c
++signature = "aa0003f3 aa0103f6 528e4ce1"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_804d4180" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 656470ae4..9fc76b978 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1089,6 +1089,8 @@ COOP_WRAPPER(56) COOP_WRAPPER(57) COOP_WRAPPER(58)
+ COOP_WRAPPER(60) COOP_WRAPPER(61)
+ /* coop.copyCtx.* (patches-v4 0077 = v3 0089): the actor update pair (49) and the save setters (50-52). */
+ COOP_WRAPPER(49) COOP_WRAPPER(50) COOP_WRAPPER(51) COOP_WRAPPER(52)
++/* coop.feel.* (patches-v4 0078 = v3 0092 + 0096): the rumble, camera shake and HUD notice requests. */
++COOP_WRAPPER(53) COOP_WRAPPER(54) COOP_WRAPPER(55)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_native_guard.c b/host/coop_native_guard.c
+index b55e56caa..95c1c2261 100644
+--- a/host/coop_native_guard.c
++++ b/host/coop_native_guard.c
+@@ -15,6 +15,7 @@
+ #include "hos_coop_seat_links.h"   /* (patch 0078) */
+ #include "hos_coop_seat_bodies.h"  /* (patches-v4 0030) */
+ #include "hos_coop_copy_ctx.h"     /* (patches-v4 0077 = v3 0089) */
++#include "hos_coop_copy_feel.h"    /* (patches-v4 0078 = v3 0096: the feel requests' ids) */
+ #include "hos.h"                   /* (patches-v4 0077: Ctx, A64_PTR) */
+ #include <stddef.h>
+ #ifdef _WIN32
+@@ -166,7 +167,10 @@ static const HosCoopCopyCtx *find_copy_ctx(void) {
+    the coop.copyCtx.* sites). The filter is here, in C: an actor update calls the module only for another player's
+    actor (and its return only while a note is open), a save setter only while a note is open somewhere; solo, with the
+    context off or without the module, a wrap costs a load or two. 0: the game's function runs (a refused save write is
+-   the module giving the setter hash 0). x[31] is the guest SP of the call, the same at phase 0 and phase 1. */
++   the module giving the setter hash 0). x[31] is the guest SP of the call, the same at phase 0 and phase 1.
++   (patches-v4 0078 = v3 0096) A feel request (HOS_COOP_WRAP_FEEL_*) the module refused: its write answers 1 after
++   putting the function's own "nothing" answer in x0 (x1), and the game's function is skipped (phase 1 still comes);
++   a save setter's answer is never taken. */
+ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
+     const HosCoopCopyCtx *m = find_copy_ctx();
+     if (!m || !__atomic_load_n(&m->on, __ATOMIC_RELAXED)) return 0;
+@@ -180,6 +184,9 @@ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
+         }
+         return 0;
+     }
+-    if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) m->write(id, c->x, c);
++    if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) {
++        const int r = m->write(id, c->x, c);
++        if (id >= HOS_COOP_WRAP_FEEL_FIRST && id <= HOS_COOP_WRAP_FEEL_LAST) return r == 1;   /* (patches-v4 0078) */
++    }
+     return 0;
+ }
+diff --git a/host/coop_world.c b/host/coop_world.c
+index 5e779b522..ba542f6a5 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -16,6 +16,7 @@
+ #include "hos.h"
+ #include "hos_coop_world.h"
+ #include "hos_coop_copy_ctx.h"   /* (patches-v4 0077 = v3 0089) */
++#include "hos_coop_copy_feel.h"   /* (patches-v4 0078 = v3 0092 + 0096) */
+ #include <stddef.h>
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+@@ -38,13 +39,15 @@
+    Bit 48 = patches-v4 0042 (v3 0086): coop.wrap.naviPick, Navi's own pick of our Link's lock-on list.
+    Bits 56-58 = patches-v4 0069 (v3 0095): coop.wrap.horseLastRidden, horseCopyOwned, horseRegister, the horse guard.
+    Bits 60-61 = patches-v4 0076 (v3 0099): coop.wrap.bossHand, bossBody, Bongo Bongo's hand and body message handlers.
+-   Bits 49-52 = patches-v4 0077 (v3 0089): coop.copyCtx.*, the actor update pair and the save setters (the copy context). */
++   Bits 49-52 = patches-v4 0077 (v3 0089): coop.copyCtx.*, the actor update pair and the save setters (the copy context).
++   Bits 53-55 = patches-v4 0078 (v3 0092 + 0096): coop.feel.*, the rumble, camera shake and HUD notice requests. */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+                                     (1ull << 39) | COOP_BITS(41, 47) | (1ull << 11) | (1ull << 12) |
+                                     (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58) |
+-                                    COOP_BITS(60, 61) | COOP_BITS(49, 52);
++                                    COOP_BITS(60, 61) | COOP_BITS(49, 52) |
++                                    COOP_BITS(53, 55);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;
+@@ -85,6 +88,8 @@ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c);   /* (patches-v4 007
+ int hos_coop_wrap(uint32_t id, int phase, Ctx *A64_NOESC c) {
+     /* (patches-v4 0077) the copy context's wraps: filtered in C first, the module only for another player's update */
+     if (id >= HOS_COOP_WRAP_COPY_UPDATE && id <= HOS_COOP_WRAP_SAVE_SET_W1) return hos_coop_copy_ctx_wrap(id, phase, c);
++    /* (patches-v4 0078) the feel requests: the same filter (the module only while a note is open), its refusal taken */
++    if (id >= HOS_COOP_WRAP_FEEL_FIRST && id <= HOS_COOP_WRAP_FEEL_LAST) return hos_coop_copy_ctx_wrap(id, phase, c);
+     if (!find()) return 0;
+     hos_coop_wrap_fn p = __atomic_load_n(&wrap, __ATOMIC_RELAXED);
+     return p ? p(id, phase, c->x, c) : 0;
+diff --git a/host/hos_coop_copy_feel.h b/host/hos_coop_copy_feel.h
+new file mode 100644
+index 000000000..25daeeeb6
+--- /dev/null
++++ b/host/hos_coop_copy_feel.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The copy context's feel requests on Hookshot (oot-remake-multiplayer, reports/design-copy-feel-guards-0142.md phase 1:
++   count only; its patch 0092, after 0089's copy context).
++
++   The Player's code asks the ONE pad, camera and HUD of this game for rumble, a camera shake and a HUD notice with no
++   "is this the viewer's Player" test. Three more game functions go into the one wrap table (patch 0005's
++   nx2/coop_world_wraps.py install; rows in nx2/coop_copy_feel.py, ids in the one wrap space of hos_coop_world.h).
++   host/coop_world.c sends them to 0089's filter hos_coop_copy_ctx_wrap (host/coop_native_guard.c), which calls the
++   module's write (hos_coop_copy_ctx.h) at phase 0 only while a copy context note is open somewhere (the "open" word):
++   solo, or with no other player's actor in its update, a call costs a load or two. The module counts a request made
++   inside another player's update (by note kind) and logs each caller once. Phase 1: the answer is always 0, every
++   function runs as shipped.
++
++   Read on main e0f3ccfa (coord-multiplayer reports/build-copy-feel-guards-0142-p0.md; the "nothing" answer is the one
++   each function gives on its own early-out path, for phase 2):
++   - 53 rumble request main+0xa44760: x0 -> a request on the caller's stack {u8 0; +8 the preset's name ("Small",
++     "Middle", "PlayerLandWater", "PlayerGuard", "PlayerHitFallen", ...); +0x10 the caller's object; +0x18 f32 0, 1;
++     +0x20 0, -1}; returns a handle in x0:x1, 0:0 when rumble is off (main+0xa448f8). 85 callers, 8 in the Player's
++     action step main+0x4aaa80.
++   - 54 camera shake request main+0x2b8d190: x0 the camera manager, x1 -> the shake (amplitude f32 +0x10..+0x18, time
++     +0x2c, ...); returns w0, -1 for no shake (main+0x2b8d354). Callers: the effect asset executor main+0x1087d0, two
++     event nodes (main+0x28df640, main+0x294fc30) and main+0x3017e00; its neighbour main+0x2b8ea40 ("Camera_",
++     "OneTimeShake") rumbles the pad too.
++   - 55 HUD notice request main+0x4b4180: x0 -> a queue of 8 (refcount +4; byte +1 = on), w1 the notice (1..34), x2 a
++     text (64 bytes at most); the HUD singleton main+0x4c7e098 (patch 0060's prompt's); returns w0, 0 for nothing
++     (main+0x4b427c: the head's off test, before the pacibsp). 36 callers, 8 in the action step main+0x4adb08..b7c
++     (one per bit of a button mask, ids from the Player's +0x6a0.., text "").
++   Plain C; Hookshot's host/hos_coop_copy_feel.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_COPY_FEEL_H
++#define HOS_COOP_COPY_FEEL_H
++
++#define HOS_COOP_WRAP_FEEL_RUMBLE 53u   /* main+0xa44760: a rumble preset for the pad */
++#define HOS_COOP_WRAP_FEEL_SHAKE 54u    /* main+0x2b8d190: a camera shake */
++#define HOS_COOP_WRAP_FEEL_NOTICE 55u   /* main+0x4b4180: a HUD notice */
++#define HOS_COOP_WRAP_FEEL_FIRST HOS_COOP_WRAP_FEEL_RUMBLE
++#define HOS_COOP_WRAP_FEEL_LAST HOS_COOP_WRAP_FEEL_NOTICE
++
++#endif

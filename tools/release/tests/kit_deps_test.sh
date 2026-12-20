@@ -15,6 +15,11 @@ mk() { mkdir -p "$(dirname "$1")"; printf 'x' >"$1"; }
 mk "$root/b1/_deps/fmt-src/LICENSE"; mk "$root/b1/_deps/enet-src/LICENSE"
 check "$(kit_dep_license fmt "$root/b1")" "$root/b1/_deps/fmt-src/LICENSE" 'fmt in _deps/fmt-src'
 check "$(kit_dep_license enet "$root/b1")" "$root/b1/_deps/enet-src/LICENSE" 'enet in _deps/enet-src'
+# SpeexDSP's licence is COPYING (KIT_DEP_GLOB), not LICENSE*
+mk "$root/b1/_deps/speexdsp-src/COPYING"
+check "$(kit_dep_license speexdsp "$root/b1")" '' 'speexdsp: no LICENSE*'
+check "$(KIT_DEP_GLOB='COPYING*' kit_dep_license speexdsp "$root/b1")" "$root/b1/_deps/speexdsp-src/COPYING" 'speexdsp COPYING with KIT_DEP_GLOB'
+check "$(kit_dep_license fmt "$root/b1")" "$root/b1/_deps/fmt-src/LICENSE" 'KIT_DEP_GLOB is gone after the call'
 
 # 2. An offline configure: sources given from outside, no _deps (the case that failed)
 mk "$root/deps/fmt-src/LICENSE.rst"; mk "$root/deps/enet-src/LICENSE"

@@ -62,6 +62,8 @@ PART_SIZE = 0x48
 NO_PARENT = 0xFFFFFFFF
 _PANES = 0x18                 # the root's pane dictionary
 _PARTS = 0xb8                 # its part dictionary
+_ALPHAS = 0x1e0               # its pane alpha table ({u64 offset, u32 count, u32 stride 8}: offsets of 5 f32s)
+ALPHA_ENTRY = 20              # (5 f32s; the fifth the alpha)
 
 
 class UiPackError(ValueError):
@@ -103,6 +105,13 @@ class Copy(NamedTuple):
     # The copy's own z turn word (the pane's +0x18, f32 radians) as these 4 bytes' u32 in place of the source's: the
     # map icons' turn mark (map_icons.TURN_MARK_BITS), an exact word the co-op module looks for on the loaded pane.
     turn_bits: Optional[int] = None
+    # The copy's own alpha (0.0 to 1.0) in place of the source's: the pane's +0x24 indexes the layout's alpha table
+    # (root +0x1e0: {u64 offset, u32 count, u32 stride 8}, offsets of 5 f32s, the fifth the alpha; the other four kept
+    # from the source's entry), an entry with the same 20 bytes reused, else one added at the table's end. Row 434
+    # (design-heart-ring-434 P2): a part the co-op module lights by its own alpha alone is stored VISIBLE at alpha 0,
+    # so the game calculates it from the layout's first frame and a game without the module draws nothing. A copy given
+    # an alpha is stored visible (bit 0 set, whatever its source's) unless it is also hidden.
+    alpha: Optional[float] = None
 
 
 def _q(d, o):
@@ -153,6 +162,28 @@ def _root(d):
     if d[at:at + 3] != b"UIL":
         raise UiPackError("no UIL root at %#x" % at)
     return at + 8
+
+
+def alpha_table(layout):
+    """[the 20 bytes of each entry] of a Layout2 layout's pane alpha table (a pane's +0x24 indexes it; the entry's fifth
+    f32 is the alpha); [] when it has none."""
+    d = bytes(layout)
+    at, count, stride = struct.unpack_from("<QII", d, _root(d) + _ALPHAS)
+    if not at or not count:
+        return []
+    if stride != 8:
+        raise UiPackError("an alpha table of stride %d" % stride)
+    return [d[_q(d, at + 8 * i):_q(d, at + 8 * i) + ALPHA_ENTRY] for i in range(count)]
+
+
+def pane_alpha(layout, record):
+    """The own alpha a pane (its record's offset) is stored with: its alpha table entry's fifth f32."""
+    d = bytes(layout)
+    table = alpha_table(d)
+    i = _u32(d, record + 0x24)
+    if i >= len(table):
+        raise UiPackError("the pane at %#x names alpha %d of %d" % (record, i, len(table)))
+    return struct.unpack_from("<5f", table[i])[4]
 
 
 def _dict(d, at):
@@ -394,6 +425,25 @@ def _clone(d, panes, parts, copies, new_id, out_of_order):
                 raise UiPackError("%s has no parameter %s" % (c.source, p))
             _f32(v, "parameter %s of %s" % (p, c.name))
         params_of.append(list(zip(names, entries)))
+    # the copies' own alphas: an entry of the alpha table with the source's first four f32s and the alpha, reused when
+    # the table has it, else added after its last (no existing index moves)
+    table = alpha_table(d) if any(c.alpha is not None for c in copies) else []
+    added, alpha_at = [], []
+    for c in copies:
+        if c.alpha is None:
+            alpha_at.append(None)
+            continue
+        if isinstance(c.alpha, bool) or not isinstance(c.alpha, (int, float)) or not 0.0 <= c.alpha <= 1.0:
+            raise UiPackError("the alpha of %s is not a number from 0 to 1" % c.name)
+        a = _u32(d, panes[index[c.source]].record + 0x24)
+        if a >= len(table):
+            raise UiPackError("%s's alpha %d is not in the layout's alpha table (%d entries)" % (c.source, a, len(table)))
+        want = table[a][:16] + _f32(c.alpha, "the alpha of %s" % c.name)
+        have = table + added
+        if want not in have:
+            added.append(want)
+            have = table + added
+        alpha_at.append(have.index(want))
     ids = [new_id(c.name) for c in copies]
     known = {p.id for p in panes} | {p.id for p in parts}
     for c, i in zip(copies, ids):
@@ -434,6 +484,10 @@ def _clone(d, panes, parts, copies, new_id, out_of_order):
         struct.pack_into("<H", r, 0x42, p0 + i)
         if c.hidden:
             struct.pack_into("<I", r, 0x38, struct.unpack_from("<I", r, 0x38)[0] & ~1)   # (bit 0: shown at start)
+        if alpha_at[i] is not None:
+            struct.pack_into("<I", r, 0x24, alpha_at[i])
+            if not c.hidden:   # (a copy given its own alpha is stored visible, whatever its source's bit)
+                struct.pack_into("<I", r, 0x38, struct.unpack_from("<I", r, 0x38)[0] | 1)
         if c.scale is not None:
             r[0x10:0x14] = _f32(c.scale[0], "the scale of %s" % c.name)
             r[0x14:0x18] = _f32(c.scale[1], "the scale of %s" % c.name)
@@ -496,6 +550,12 @@ def _clone(d, panes, parts, copies, new_id, out_of_order):
     values = put(d[values:values + 8 * n] + _q8(part_recs))
     idarr = put(d[idarr:idarr + 8 * n] + _q8(ids))
     struct.pack_into("<QQQI", out, root + _PARTS, keys, values, idarr, n + len(copies))
+    # the alpha table, grown by the new entries (the old offsets array stays where it was, unused)
+    if added:
+        at, count, _ = struct.unpack_from("<QII", d, root + _ALPHAS)
+        news = [put(e + bytes(4)) for e in added]   # (20 bytes, padded to 8)
+        offs = put(d[at:at + 8 * count] + _q8(news))
+        struct.pack_into("<QII", out, root + _ALPHAS, offs, count + len(added), 8)
     while len(out) % 8:
         out.append(0)
     # the pool grows to the file's new end; the header's size too

@@ -96,6 +96,16 @@ public:
     virtual bool Write(std::uint64_t address, const void* in, std::size_t size) = 0;
     // x0..x4; nothing when there is no function there.
     virtual std::optional<std::uint64_t> Call(std::uint64_t function, const std::array<std::uint64_t, 5>& x) = 0;
+    // x0..x7, for the game's calls with more than five arguments (CoopNativeIcon::Make); nothing when not given.
+    virtual std::optional<std::uint64_t> CallWide(std::uint64_t function, const std::array<std::uint64_t, 8>& x) {
+        (void)function;
+        (void)x;
+        return std::nullopt;
+    }
+    // x0 and s0 (e.g. an animation stopped at a frame); nothing when this game makes no float calls (the default).
+    virtual std::optional<std::uint64_t> CallFloat(std::uint64_t /*function*/, std::uint64_t /*x0*/, float /*s0*/) {
+        return std::nullopt;
+    }
     virtual std::uint64_t Main() const = 0;
     std::uint64_t At(std::uint64_t main_offset) const { return Main() + main_offset; }
 };
@@ -169,6 +179,7 @@ struct ChatIn {            // CoopHook::ChatLine, without the hook (a notice alr
     // design-chat-global-private-0143 P3: a private line (CoopChat::Channel::whisper), and one we wrote ("you -> ...")
     bool whisper = false;
     bool mine = false;
+    bool while_down = false;   // CoopDbno::BannerUse::while_down: DropWhileDown takes it out
 };
 
 struct Shown {
@@ -179,6 +190,7 @@ struct Shown {
     float seconds = 0.0f;       // how long the banner shows it
     std::uint64_t came_ms = 0;  // when it came (ChatFeed)
     std::uint32_t colour = 0;   // the speaker's, 0xRRGGBB; 0: the game's own
+    bool while_down = false;    // ChatIn's
 };
 
 // The page as the banner's line: "speaker: text", or the text alone.
@@ -212,6 +224,10 @@ public:
     void Again(const std::vector<ChatIn>& lines, std::uint64_t now_ms);
     // A page Next gave that could not be shown yet: first again, and the banner not busy.
     void PutBack(Shown line);
+    // Our Link is up: the waiting pages of lines true only while he was down go. How many pages went.
+    std::size_t DropWhileDown() {
+        return std::erase_if(waiting_, [](const Shown& s) { return s.while_down; });
+    }
     bool Busy(std::uint64_t now_ms) const { return now_ms < busy_until_; }
     std::size_t waiting() const { return waiting_.size(); }
     // Others' chat lines dropped since the last call (too many waiting, or stale when their turn came): never shown,
@@ -334,6 +350,9 @@ std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset);
 // The same, whose layout also has the pane named by the game's string at main+`pane_name` (f_8078e2b0): two screens
 // of one class told apart by their layouts.
 std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset, std::uint64_t pane_name);
+// The same with the pane's name at a guest address of ours (a name the game's own code has no string of: a pane only
+// a pack layout of ours has; Trial of Courage's screens, coop_rogue_screens.h).
+std::uint64_t ScreenByVtableName(Game& game, std::uint64_t vtable_offset, std::uint64_t guest_name);
 // chat-box-340: the pack adds CoopTalk_00 (tools/puppet_pack/coop_talk.py), a second screen of the banner's class
 // UISimpleInfoScreen on the talk window's layout. The banner is the one whose layout has T_Text_00 (SimpleInfo_00's
 // text; the talk layout and its parts have none), the chat window the one whose layout has T_Message_00 (SimpleInfo_00
@@ -341,7 +360,7 @@ std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset, std::uint6
 std::uint64_t BannerScreen(Game& game);
 std::uint64_t TalkScreen(Game& game);   // 0: none (a pack without it: chat stays on the banner)
 // design-chat-global-private-0143 P1: the pack's CoopChat_00 (tools/puppet_pack/coop_chat.py) is one more screen of
-// the banner's class on the talk window's layout, so its layout has T_Message_00 too. It is told apart by a pane only
+// the banner's class (a 0.14.3 pack's on the talk window's layout, so with T_Message_00 too). It is told apart by a pane only
 // it has, kChatLogMark, whose name the module writes into guest memory (the game's strings have no name of ours) and
 // gives here once (SetChatLogMark, the texts' block, flag on or off). TalkScreen skips a screen whose layout has it;
 // ChatLogScreen is that screen (0: none, or no mark given yet). Each screen's answer is kept while its layout stays.
@@ -390,6 +409,10 @@ enum class HeldSource { kNone, kDbno, kKnock, kStrip };
 constexpr HeldSource PickHeld(bool dbno_wants, bool knock, bool strip) {
     return dbno_wants ? HeldSource::kDbno : knock ? HeldSource::kKnock : strip ? HeldSource::kStrip : HeldSource::kNone;
 }
+// fix-form-swap-screen-0144: the open forms strip's line is held on the banner (top of the screen) only when the native
+// swap screen (coop_form_swap_screen.h, which names the slot under the cursor at the bottom) cannot show: a pack
+// without CoopFormSwap_00, or its open failed. PickHeld's 'strip'.
+constexpr bool StripOnBanner(bool strip_open, bool screen_can_show) { return strip_open && !screen_can_show; }
 // A knock waits up to 10 min (the server's approve_wait_us): its line is held kKnockHoldMs, then the banner is let go
 // kKnockFreeMs so chat and notices that waited (dropped after 20 s, kStaleMs) still show; then held again. `since_ms`:
 // when the knock line was first wanted.

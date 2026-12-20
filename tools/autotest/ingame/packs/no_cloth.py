@@ -24,14 +24,14 @@ KIT_PATHS = os.path.join("release", "kit", "scripts", "kit-paths.ps1")   # under
 
 def kit_flags(tools):
     """The pack flags of the kit's own command, read from kit-paths.ps1 Get-KitPackArgs (the ONE source: the lane's pack
-    is made with it, lane-pack.ps1): its quoted '--' words other than --romfs / --mod-dir (their values are ours) and
-    --voice-cache (only added when the kit passes a cache folder; lanes pass none)."""
+    is made with it, lane-pack.ps1): its quoted '--' words other than --romfs / --mod-dir (their values are ours),
+    --voice-cache and --parts-store (only added when the kit passes those folders; lanes pass none)."""
     with open(os.path.join(tools, KIT_PATHS), encoding="utf-8-sig") as f:
         text = f.read()
     m = re.search(r"function Get-KitPackArgs\b[^{]*\{(.*?)\n\}", text, re.S)
     if not m:
         raise RuntimeError("no_cloth: no Get-KitPackArgs in %s" % KIT_PATHS)
-    flags = [w for w in re.findall(r"'(--[a-z0-9-]+(?:=[a-z0-9]+)?)'", m.group(1)) if w not in ("--romfs", "--mod-dir", "--voice-cache")]
+    flags = [w for w in re.findall(r"'(--[a-z0-9-]+(?:=[a-z0-9]+)?)'", m.group(1)) if w not in ("--romfs", "--mod-dir", "--voice-cache", "--parts-store")]
     if not flags:
         raise RuntimeError("no_cloth: Get-KitPackArgs has no pack flags (%s)" % m.group(1).strip()[:200])
     return flags

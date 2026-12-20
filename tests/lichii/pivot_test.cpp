@@ -246,12 +246,14 @@ void PutNode(FakeBoard& m, std::uint64_t node, std::uint64_t graph, std::uint64_
 // -> entry 0x3300 -> runner 0x3400 -> [+0x20] 0x3500 -> state 0x3600 listing node 0x4000 of the root graph 0x10000.
 // The root's node 0x4100 calls the Capstan module (its state 0x6000 lists node 0x6800 of graph 0x20000, whose
 // caller is 0x4100). Node 0x4200's +0x28 leads to a graph that names another caller: not a module of ours.
-FakeBoard MakeAiFloor() {
+// fix-pivot-no-ai-boards: the floor's AI is an object's ([table + 0x48], its list at +0x28), not a BSA
+// ([table + 0x188], its list at +0x1b0); `bsa` builds the BSA's instead.
+FakeBoard MakeAiFloor(bool bsa = false) {
     namespace a = CoopPivot::ai;
     FakeBoard m;
     m.Put64(0x1000 + a::kActorComponents, 0x2000);
-    m.Put64(0x2000 + a::kComponentAi, 0x3000);
-    m.Put64(0x3000 + a::kAiRunners, 0x3100);
+    m.Put64(0x2000 + (bsa ? a::kComponentAi : a::kComponentObjAi), 0x3000);
+    m.Put64(0x3000 + (bsa ? a::kAiRunners : a::kObjAiRunners), 0x3100);
     std::vector<std::uint8_t> runners(0x10);
     Poke<std::uint32_t>(runners, 0, 2);
     Poke<std::uint64_t>(runners, a::kRunnersEntries, 0x3200);
@@ -308,6 +310,28 @@ TEST_CASE("pivot: fix-pivot-dir-keys: the floor's AI graphs are its root and, th
     CHECK(CoopPivot::AiGraphsOf(read, 0).empty());
     CHECK(CoopPivot::AiGraphsOf(read, 0x9000).empty());
     CHECK(CoopPivot::GraphFiles({}) == "none");
+}
+
+TEST_CASE("pivot: fix-pivot-no-ai-boards: an object's AI component is walked, not only a BSA's") {
+    namespace a = CoopPivot::ai;
+    // Rows 1296/1304: the floor has no BSA, so walking [table + 0x188] alone found no graph ("(none)").
+    FakeBoard m = MakeAiFloor();
+    CHECK(CoopPivot::GraphFiles(CoopPivot::AiGraphsOf(m.Reader(), 0x1000)) ==
+          "Obj_ForestTemple_PivotedFloor_A_01.root, Capstan.module");
+    // A BSA with an empty list beside it changes nothing.
+    m.Put64(0x2000 + a::kComponentAi, 0x5000);
+    m.Put64(0x5000 + a::kAiRunners, 0x5100);
+    std::vector<std::uint8_t> none(0x10);
+    PutBytes(m, 0x5100, none);
+    REQUIRE(CoopPivot::FindAiKey(m.Reader(), 0x1000, CoopPivot::kDirKeys[1], true));
+    CHECK(CoopPivot::FindAiKey(m.Reader(), 0x1000, CoopPivot::kDirKeys[1], true)->board == 0x20800);
+    // An actor whose AI is its BSA (an enemy's) is still found the old way.
+    const FakeBoard e = MakeAiFloor(true);
+    CHECK(CoopPivot::AiGraphsOf(e.Reader(), 0x1000).size() == 2);
+    // No AI component at all: none, never a guess.
+    FakeBoard n = MakeAiFloor();
+    n.cells.erase(0x2000 + a::kComponentObjAi);
+    CHECK(CoopPivot::AiGraphsOf(n.Reader(), 0x1000).empty());
 }
 
 TEST_CASE("pivot: fix-pivot-dir-keys: the direction keys are found in the module's own board by their whole name") {

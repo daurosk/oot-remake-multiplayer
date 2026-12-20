@@ -33,7 +33,10 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
@@ -256,6 +259,10 @@ struct OwnFormPlace {
     std::uint32_t frame = 0;                                // Publish count (the log's "two answers in one frame")
     std::size_t placed_count = 0;                           // valid entries of placed
     std::array<OwnFormPlaced, kOwnFormPlaced> placed{};
+    // fix-navi-form-choppy-0144 ("target uneven", only once a burst of this form kind showed it, chop::Fixes): the
+    // form actor, whose own root (actor+0x31c) her call reads at the call instead of the placement's form root.
+    std::uint64_t actor = 0;
+    bool live_root = false;
 };
 
 // fix-navi-form-choppy-0141 (owner 0140-14: "Navi animation still choppy in forms"). Her slot root is the game's own
@@ -285,8 +292,11 @@ inline std::array<float, 3> FormRootFor(const OwnFormPlace& form, const std::arr
 }
 class OwnForm {
 public:
-    void Publish(std::uint32_t link_id, const std::array<float, 3>& root) {
+    void Publish(std::uint32_t link_id, const std::array<float, 3>& root, std::uint64_t actor = 0,
+                 bool live_root = false) {
         for (std::size_t i = 0; i < 3; ++i) at_[i].store(root[i], std::memory_order_relaxed);
+        actor_.store(actor, std::memory_order_relaxed);
+        live_root_.store(live_root && actor != 0, std::memory_order_relaxed);
         id_.store(link_id, std::memory_order_relaxed);
         frame_.fetch_add(1, std::memory_order_relaxed);
         valid_.store(link_id != kNoId && Finite(root), std::memory_order_release);
@@ -314,6 +324,8 @@ public:
         OwnFormPlace p;
         p.link_id = id_.load(std::memory_order_relaxed);
         p.frame = frame_.load(std::memory_order_relaxed);
+        p.actor = actor_.load(std::memory_order_relaxed);
+        p.live_root = live_root_.load(std::memory_order_relaxed);
         for (std::size_t i = 0; i < 3; ++i) p.root[i] = at_[i].load(std::memory_order_relaxed);
         const std::uint32_t epoch = epoch_.load(std::memory_order_acquire);
         for (const Cell& c : cells_) {
@@ -341,6 +353,8 @@ private:
     std::array<std::atomic<float>, 3> at_{};
     std::atomic<std::uint32_t> id_{kNoId};
     std::atomic<std::uint32_t> frame_{0};
+    std::atomic<std::uint64_t> actor_{0};
+    std::atomic<bool> live_root_{false};
     std::atomic<bool> valid_{false};
     std::array<Cell, kOwnFormPlaced> cells_{};
     std::size_t next_ = 0;  // the writer's own
@@ -380,7 +394,13 @@ bool EnterOwnForm(Read&& read, Write&& write, std::uint64_t slot, const std::opt
         if (!read(slot + kSlotPoints[i], was[i].data(), sizeof was[i])) return false;
     }
     bool matched = false;
-    const auto put = PointsFor(FormRootFor(*form, was[0], &matched), was);  // fix-navi-form-choppy-0141
+    // fix-navi-form-choppy-0144: once a burst of this kind showed her target uneven, the form actor's own root read
+    // now (her call's own clock); FormRootFor (fix-navi-form-choppy-0141) when that is off or the read fails.
+    std::array<float, 3> live{};
+    const bool live_read = form->live_root && form->actor != 0 &&
+                           read(form->actor + addr::kActorPosition, live.data(), sizeof live) && Finite(live);
+    const auto put = PointsFor(live_read ? live : FormRootFor(*form, was[0], &matched), was);
+    matched = matched || live_read;
     for (std::size_t i = 0; i < kSlotPoints.size(); ++i) {
         if (!write(slot + kSlotPoints[i], put[i].data(), sizeof put[i])) {
             for (std::size_t j = 0; j < i; ++j) write(slot + kSlotPoints[j], was[j].data(), sizeof was[j]);
@@ -420,7 +440,16 @@ public:
             mixed_.fetch_add(1, std::memory_order_relaxed);
         }
         if (placed) placed_.fetch_add(1, std::memory_order_relaxed);
+        noted_.store(true, std::memory_order_relaxed);
         calls_.fetch_add(1, std::memory_order_release);
+    }
+    // fix-navi-form-choppy-0144 (the burst probe): the last put of any call, without taking the counts; nothing
+    // before the first call.
+    std::optional<std::array<float, 3>> LastPut() const {
+        if (!noted_.load(std::memory_order_acquire)) return std::nullopt;
+        std::array<float, 3> p{};
+        for (std::size_t i = 0; i < 3; ++i) p[i] = put_[i].load(std::memory_order_relaxed);
+        return p;
     }
     struct FollowSnapshot {
         std::uint32_t calls = 0;
@@ -449,6 +478,7 @@ private:
     std::atomic<std::uint32_t> mixed_{0};
     std::atomic<std::uint32_t> last_frame_{0};
     std::atomic<std::uint32_t> mixed_frame_{0};
+    std::atomic<bool> noted_{false};
 };
 inline FollowSeen& TheFollowSeen() {
     static FollowSeen seen;
@@ -788,5 +818,286 @@ private:
     std::size_t form_count_ = 0;
     std::uint32_t form_first_ = kNoId, form_picked_ = kNoId;
 };
+
+// fix-navi-form-choppy-0144 (owner rc-0143-3: "Navi following forms is still choppy"; reports/rca-navi-form-choppy-0144.md).
+// The wrap answers only the slot's three points; her wait place still reads the Navi manager's copy of our HIDDEN Link
+// (0.35 m ahead of the form, teleported every frame): S1 its mode (manager+0x1080, or +0xa48 = the player's state when
+// +0x1080 reads 15; main+0x4685fc), S2 its facing (manager+0x1074 / +0x107c, or the player's forward column +0x89c /
+// +0x8b4 when +0x1074 reads NaN 0x7fc00000; main+0x468648), S3 her own mover. A 30-frame sample cannot tell which, so:
+// a burst of kFrames frames in a row from the first frame the form runs over kStartMps names the cause (Judge), and
+// a fix is applied only for a cause a burst of that form kind showed (Fixes), with the game's own override words.
+namespace chop {
+inline constexpr std::size_t kFrames = 90;
+inline constexpr std::size_t kLineFrames = 10;   // frames per compact line
+inline constexpr float kStartMps = 2.0f;
+inline constexpr int kPerForm = 2;
+inline constexpr int kPerSession = 6;
+inline constexpr std::uint32_t kModeNone = 15;            // manager+0x1080: none (then +0xa48)
+inline constexpr std::uint32_t kFacingNone = 0x7fc00000u;  // manager+0x1074: none (then +0x89c / +0x8b4)
+inline constexpr float kJumpDeg = 20.0f;   // a facing change over this in one frame is a jump
+inline constexpr float kMovingM = 0.01f;   // a form step over this is a moving frame
+inline constexpr float kNoStep = 0.25f;    // her target stepped under this share of the form's step
+inline constexpr float kDouble = 1.75f;    // ... or over this share
+inline constexpr float kJerkM = 0.03f;     // her step changed by more than this (or half the form's step) in a frame
+inline constexpr int kModeCause = 2;       // (one change is the form starting to run)
+inline constexpr int kFacingCause = 2;
+inline constexpr int kTargetCause = 3;
+inline constexpr int kStepCause = 3;
+inline constexpr float kRestMps = 0.3f;    // the form stands still: her mode then is the one S1 holds
+
+// One frame of the burst (all read on the forms caller's frame).
+struct Sample {
+    std::optional<std::array<float, 3>> navi;  // her root (nothing: not found)
+    std::array<float, 3> form{};
+    std::array<float, 3> link{};
+    std::optional<std::array<float, 3>> put;   // the wrap's last own-form put (nothing: no call yet)
+    bool manager = false;                      // the manager words below were read
+    std::uint32_t player_mode = 0;             // +0xa48
+    std::uint32_t mode = kModeNone;            // +0x1080
+    std::uint32_t facing_x = kFacingNone;      // +0x1074 (bits)
+    float facing_z = 0;                        // +0x107c
+    float player_x = 0;                        // +0x89c
+    float player_z = 0;                        // +0x8b4
+};
+
+inline float Bits(std::uint32_t w) {
+    float f;
+    std::memcpy(&f, &w, sizeof f);
+    return f;
+}
+inline std::uint32_t Word(float f) {
+    std::uint32_t w;
+    std::memcpy(&w, &f, sizeof w);
+    return w;
+}
+// The mode her wait place uses (main+0x4685fc-468608).
+inline std::uint32_t Mode(const Sample& s) { return s.mode == kModeNone ? s.player_mode : s.mode; }
+// The facing her wait place is turned by (main+0x468648-46867c), as a yaw atan2(x, z) in degrees.
+inline std::optional<float> FacingDeg(const Sample& s) {
+    if (!s.manager) return std::nullopt;
+    const bool none = s.facing_x == kFacingNone;
+    const float x = none ? s.player_x : Bits(s.facing_x), z = none ? s.player_z : s.facing_z;
+    if (!std::isfinite(x) || !std::isfinite(z) || (x == 0.0f && z == 0.0f)) return std::nullopt;
+    return std::atan2(x, z) * 57.29578f;
+}
+inline float Flat(const std::array<float, 3>& a, const std::array<float, 3>& b) {
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+struct Verdict {
+    int mode_changed = 0;
+    int facing_jumped = 0;
+    int no_step = 0;
+    int doubled = 0;
+    int step_uneven = 0;  // her step jerked while her target stepped evenly (two frames)
+    bool S1() const { return mode_changed >= kModeCause; }
+    bool S2() const { return facing_jumped >= kFacingCause; }
+    bool Target() const { return no_step + doubled >= kTargetCause; }
+    bool S3() const { return step_uneven >= kStepCause && !S1() && !S2() && !Target(); }
+    bool Smooth() const { return !S1() && !S2() && !Target() && !S3(); }
+    std::string Line(const std::string& kind) const {
+        std::string causes;
+        if (S1()) causes += " S1 (mode)";
+        if (S2()) causes += " S2 (facing)";
+        if (Target()) causes += " target";
+        if (S3()) causes += " S3 (her own step)";
+        return "navi chop: " + kind + ": mode changed " + std::to_string(mode_changed) + " | facing jumped " +
+               std::to_string(facing_jumped) + " (over 20 deg a frame) | target uneven (" + std::to_string(no_step) +
+               " no step, " + std::to_string(doubled) + " double) | her step uneven with a smooth target " +
+               std::to_string(step_uneven) + " ->" + (causes.empty() ? std::string(" smooth") : causes);
+    }
+};
+
+// Plain logic over the burst's frames (kFrames in the game; any count here).
+inline Verdict Judge(const std::vector<Sample>& s) {
+    Verdict v;
+    std::vector<bool> even(s.size(), false);  // her target stepped with the form (or the form stood) at frame i
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        const Sample& a = s[i - 1];
+        const Sample& b = s[i];
+        if (a.manager && b.manager && Mode(a) != Mode(b)) ++v.mode_changed;
+        const auto fa = FacingDeg(a), fb = FacingDeg(b);
+        if (fa && fb) {
+            float d = std::fabs(*fb - *fa);
+            if (d > 180.0f) d = 360.0f - d;
+            if (d > kJumpDeg) ++v.facing_jumped;
+        }
+        if (!a.put || !b.put) continue;
+        const float f = Flat(a.form, b.form), p = Flat(*a.put, *b.put);
+        if (f > kMovingM && p < kNoStep * f) {
+            ++v.no_step;
+        } else if (f > kMovingM && p > kDouble * f) {
+            ++v.doubled;
+        } else {
+            even[i] = true;
+        }
+        if (i < 2 || !even[i - 1] || !s[i - 2].navi || !a.navi || !b.navi) continue;
+        const std::array<float, 3>& n0 = *s[i - 2].navi;
+        const std::array<float, 3>& n1 = *a.navi;
+        const std::array<float, 3>& n2 = *b.navi;
+        const float jx = (n2[0] - n1[0]) - (n1[0] - n0[0]), jz = (n2[2] - n1[2]) - (n1[2] - n0[2]);
+        if (std::sqrt(jx * jx + jz * jz) > std::max(kJerkM, 0.5f * f)) ++v.step_uneven;
+    }
+    return v;
+}
+
+// The bursts: at most kPerForm a form and kPerSession a session, each kFrames frames in a row; one compact line per
+// kLineFrames frames and the verdict at the end.
+class Burst {
+public:
+    struct Out {
+        std::vector<std::string> lines;
+        std::optional<Verdict> verdict;
+    };
+    // A new form (or a swap): a burst in flight is dropped (its frames belong to the last form).
+    void NewForm() {
+        form_bursts_ = 0;
+        samples_.clear();
+    }
+    // This frame is to be sampled: a burst runs, or the form runs over kStartMps with bursts left.
+    bool Wants(float speed_mps) const {
+        if (!samples_.empty()) return true;
+        return std::isfinite(speed_mps) && speed_mps > kStartMps && form_bursts_ < kPerForm &&
+               session_bursts_ < kPerSession;
+    }
+    Out Add(const Sample& s, const std::string& kind) {
+        Out out;
+        if (samples_.empty()) {
+            ++form_bursts_;
+            ++session_bursts_;
+        }
+        samples_.push_back(s);
+        const std::size_t n = samples_.size();
+        if (n % kLineFrames == 0 || n == kFrames) out.lines.push_back(Frames(n - ((n - 1) % kLineFrames) - 1, n));
+        if (n >= kFrames) {
+            out.verdict = Judge(samples_);
+            out.lines.push_back(out.verdict->Line(kind));
+            samples_.clear();
+        }
+        return out;
+    }
+    bool Running() const { return !samples_.empty(); }
+    int SessionBursts() const { return session_bursts_; }
+
+private:
+    static std::string Xz(const std::array<float, 3>& v) {
+        char b[48];
+        std::snprintf(b, sizeof b, "%.2f %.2f", static_cast<double>(v[0]), static_cast<double>(v[2]));
+        return b;
+    }
+    std::string Frames(std::size_t from, std::size_t to) const {
+        std::string line = "navi chop: burst " + std::to_string(session_bursts_) + " f " + std::to_string(from) + "-" +
+                           std::to_string(to - 1) + " (n navi, f form, l Link, p put; x z; m a48/1080; F yaw, o = "
+                           "+0x1074 set):";
+        for (std::size_t i = from; i < to; ++i) {
+            const Sample& s = samples_[i];
+            line += " [n " + (s.navi ? Xz(*s.navi) : std::string("?")) + " f " + Xz(s.form) + " l " + Xz(s.link) +
+                    " p " + (s.put ? Xz(*s.put) : std::string("?"));
+            if (s.manager) {
+                char b[48];
+                const auto yaw = FacingDeg(s);
+                std::snprintf(b, sizeof b, " m %u/%u F %.0f%s", s.player_mode, s.mode,
+                              static_cast<double>(yaw.value_or(0.0f)), !yaw ? "?" : s.facing_x != kFacingNone ? "o" : "");
+                line += b;
+            } else {
+                line += " m ?";
+            }
+            line += "]";
+        }
+        return line;
+    }
+    std::vector<Sample> samples_;
+    int form_bursts_ = 0;
+    int session_bursts_ = 0;
+};
+
+// What a form kind's bursts showed (kept for the session; a fix only for a cause seen).
+struct Fixes {
+    bool mode = false;      // S1: hold +0x1080 at rest_mode
+    bool facing = false;    // S2: the form's facing in +0x1074 / +0x107c
+    bool live_root = false; // target uneven: the form actor's own root at her call (EnterOwnForm)
+    std::optional<std::uint32_t> rest_mode;  // the mode she has with the form standing still (+0xa48 then)
+    // True when this verdict turned a fix on.
+    bool Take(const Verdict& v) {
+        const bool was_mode = mode, was_facing = facing, was_live = live_root;
+        mode = mode || v.S1();
+        facing = facing || v.S2();
+        live_root = live_root || v.Target();
+        return mode != was_mode || facing != was_facing || live_root != was_live;
+    }
+    // The form stands still and +0x1080 reads none: her mode then (+0xa48), when it is one the game's table knows.
+    void NoteRest(float speed_mps, const Sample& s) {
+        if (s.manager && std::isfinite(speed_mps) && speed_mps < kRestMps && s.mode == kModeNone &&
+            s.player_mode >= 1 && s.player_mode <= 14) {
+            rest_mode = s.player_mode;
+        }
+    }
+};
+
+// The form's flat facing (its rows' forward column x = rows[2], z = rows[8]), normalised, as the two words of
+// +0x1074 / +0x107c; nothing when unreadable or vertical.
+inline std::optional<std::array<std::uint32_t, 2>> FacingWords(const std::array<float, 9>& rows) {
+    const float x = rows[2], z = rows[8];
+    const float len = std::sqrt(x * x + z * z);
+    if (!std::isfinite(len) || len < 1e-4f) return std::nullopt;
+    return std::array<std::uint32_t, 2>{Word(x / len), Word(z / len)};
+}
+
+// One override held in the manager (S1: the mode word; S2: the facing pair), the way coop_navi_override.h holds
+// +0x1084: we take it only while it reads the game's own none (`free`), it is ours only while it still reads what we
+// stored, and letting go puts back what it read when we took it, only if it still reads ours. Anything else is the
+// game's (it writes +0x1074 itself, main+0x45cc54-45cc5c): hands off. At most one store a frame.
+template <std::size_t N>
+class Hold {
+public:
+    using Words = std::array<std::uint32_t, N>;
+    struct Out {
+        std::optional<Words> store;
+        bool taken = false;  // the store takes the field (log)
+        bool given = false;  // the store puts it back
+        bool lost = false;   // the field read another value: the game's now
+    };
+    // `want`: the value to hold this frame (nothing: let go). `field`: read this frame (nothing: unread, nothing done).
+    Out Frame(const std::optional<Words>& want, const std::optional<Words>& field, bool free) {
+        Out out;
+        if (!field) return out;
+        if (ours_ && *field != last_) {
+            ours_ = false;
+            out.lost = true;
+        }
+        if (!want) {
+            if (ours_) {
+                ours_ = false;
+                out.store = before_;
+                out.given = true;
+            }
+            return out;
+        }
+        if (!ours_) {
+            if (!free) return out;
+            before_ = *field;
+            last_ = *want;
+            ours_ = true;
+            out.store = *want;
+            out.taken = true;
+            return out;
+        }
+        if (*want != last_) {
+            last_ = *want;
+            out.store = *want;
+        }
+        return out;
+    }
+    void Refused() { ours_ = false; }  // the store failed: nothing of ours is there
+    void Forget() { ours_ = false; }   // the manager changed: the old field is not ours to touch
+    bool Ours() const { return ours_; }
+
+private:
+    bool ours_ = false;
+    Words before_{};
+    Words last_{};
+};
+
+}  // namespace chop
 
 }  // namespace CoopNaviPos

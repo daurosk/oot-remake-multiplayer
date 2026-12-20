@@ -97,7 +97,7 @@ void Note(std::string_view name, std::uint64_t hash) {
     if (hash == 0 || hash == ~std::uint64_t{0} || !IsPickup(name)) {
         return;
     }
-    if (CoopGoldMode::NotShared() && (name == "Enemy_Skulltula_Gold" || name == "Obj_Token_Gold")) {
+    if (CoopGoldMode::OwnSkulltulas() && (name == "Enemy_Skulltula_Gold" || name == "Obj_Token_Gold")) {
         return;  // row 63, Not shared: each game's Gold Skulltulas are its own
     }
     Noted& n = TheNoted();
@@ -290,6 +290,45 @@ std::string StartMergeSaid(std::string_view head, std::string_view needle) {
     const auto text = ReadBytes(PathOf(env));
     if (!text) return std::string("the start merge left no ") + env;
     return MergeSaidOf(*text, head, needle);
+}
+
+std::string MergedFileNow(const std::filesystem::path& mods_dir, std::string_view said, std::string_view rel) {
+    // The winner: the name before "'s <rel>" (or "'s Player_Child", the short verdict line) after "Actor packs: ".
+    const std::string_view leaf = rel.substr(rel.rfind('/') == std::string_view::npos ? 0 : rel.rfind('/') + 1);
+    const std::string_view actor = leaf.substr(0, leaf.find('.'));
+    std::size_t at = said.find("'s " + std::string(rel));
+    if (at == std::string_view::npos) at = said.find("'s " + std::string(actor));
+    if (at == std::string_view::npos) return {};
+    constexpr std::string_view kHead = "Actor packs: ";
+    const std::size_t head = said.rfind(kHead, at);
+    if (head == std::string_view::npos) return {};
+    std::string_view name = said.substr(head + kHead.size(), at - head - kHead.size());
+    constexpr std::string_view kReads = "the game reads ";
+    if (name.substr(0, kReads.size()) == kReads) name.remove_prefix(kReads.size());
+    if (name.empty() || name.find(';') != std::string_view::npos) return {};
+    const std::string who(name);
+    const auto stamp = ReadBytes(mods_dir / PathOf(who) / "_coop-archives" / PathOf(std::string(rel) + ".txt"));
+    if (!stamp) return who + "'s has no merge stamp";
+    std::string_view s = *stamp;
+    while (!s.empty()) {
+        const std::size_t nl = s.find('\n');
+        std::string_view line = s.substr(0, nl);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        s = nl == std::string_view::npos ? std::string_view{} : s.substr(nl + 1);
+        if (line.substr(0, 4) != "out ") continue;
+        // 'out <path> <length> <fnv>': the path may hold spaces (a mod's folder name), so from the end
+        const std::size_t f = line.rfind(' ');
+        const std::size_t l = f == std::string_view::npos ? f : line.rfind(' ', f - 1);
+        if (l == std::string_view::npos || l <= 4) break;
+        const std::string_view path = line.substr(4, l - 4), length = line.substr(l + 1, f - l - 1),
+                               fnv = line.substr(f + 1);
+        const auto now = ReadBytes(mods_dir / PathOf(path));
+        if (!now) return who + "'s is gone";
+        if (std::to_string(now->size()) == length && Fnv64Hex(*now) == fnv) return "served " + who + "'s as merged";
+        return who + "'s changed since the merge (" + std::to_string(now->size()) + " bytes, merged " +
+               std::string(length) + ")";
+    }
+    return who + "'s has no merge stamp";
 }
 
 std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note) {

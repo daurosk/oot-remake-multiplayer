@@ -50,7 +50,26 @@ class HeroesVillains {
   static constexpr std::uint64_t kAwayUs = 30'000'000;       // a Hero this long outside the round's area is out of it
   static constexpr double kShieldTakeM = 6.0;  // no take this near a shielded Hero, whatever the host's metres
 
+  // In force: the host wants it (staged) and its Start passed (started; design-hv-setup-menu-0144).
   bool on() const { return settings_.on; }
+  // The host wants the mode (heroes_villains on): sides are picked and the setup is checked, nothing else runs.
+  bool staged() const { return wanted_; }
+  protocol::HvStage stage() const {
+    return started_ ? protocol::HvStage::started : wanted_ ? protocol::HvStage::staged : protocol::HvStage::off;
+  }
+  std::uint32_t setup_number() const { return setup_number_; }
+  std::uint8_t setup_flags() const { return setup_flags_; }
+  // Phase 2: the place the running setup started in (a kHvPlaces scene; "" the whole world or not started), fixed at
+  // start() from the host's kept hv_place; a later hv_place counts at the next Start. kept_place: the host's hv_place now.
+  const std::string& place() const { return place_; }
+  const std::string& kept_place() const { return settings_.place; }
+  // The side a player is on while staged or started (side(): only while in force, else a Hero).
+  protocol::HvSide staged_side(std::uint8_t player) const;
+  // The host's Start (the Session checked the preflight): the mode is in force with the sides as staged, counts full.
+  // Nothing when not staged or already started.
+  HvResult start(std::uint8_t flags, std::uint64_t now_us);
+  // The host's Stop: staged again; possessions released, the round over, the sides kept.
+  HvResult stop(std::uint64_t now_us);
   const protocol::HvSettings& settings() const { return settings_; }
   protocol::HvSide side(std::uint8_t player) const;
   bool possessing(std::uint8_t player) const;
@@ -75,7 +94,8 @@ class HeroesVillains {
   // Pays for one raise; false: not enough.
   bool spend_malice(std::uint8_t player, std::uint64_t now_us);
 
-  // The host's MOD_SETTINGS. Off: every Villain a Hero, every possession released, the round over.
+  // The host's MOD_SETTINGS. Off: every Villain a Hero, every possession released, the round over. On: staged (everyone
+  // a Hero, the sides open); it is in force only after start().
   HvResult set_settings(const protocol::HvSettings& s, std::uint64_t now_us);
   HvResult join(std::uint8_t player, std::uint64_t now_us);  // a Hero; SIDE_STATE and ROUND_STATE to it
   HvResult leave(std::uint8_t player, std::uint64_t now_us);
@@ -97,7 +117,8 @@ class HeroesVillains {
   HvResult gone(std::uint8_t player, std::uint64_t now_us);
 
   // ROUND_STATE from a player: the host's start (1) or stop (0); false: dropped.
-  // `scene`: the host's, which a round with "area" is bound to.
+  // `scene`: the host's, which a round with "area" is bound to. A setup started in a place (place()): the round's
+  // area is that place, and it starts only while the host stands there.
   bool round_from(bool host, std::uint8_t phase, std::uint64_t now_us, HvResult& r, const std::string& scene = {});
   // The scene a player's game is in.
   void place(std::uint8_t player, const std::string& scene);
@@ -168,7 +189,12 @@ class HeroesVillains {
   std::size_t villain_cap() const;
   std::uint16_t cooldown_tenths(const Player& p, std::uint64_t now_us) const;
 
-  protocol::HvSettings settings_;
+  protocol::HvSettings settings_;  // on: in force (wanted_ and started_)
+  bool wanted_ = false;            // the host's heroes_villains
+  bool started_ = false;
+  std::uint32_t setup_number_ = 0;  // each accepted Start, from 1
+  std::uint8_t setup_flags_ = 0;
+  std::string place_;  // the started setup's place (place())
   protocol::HvSettings round_settings_;  // frozen at a round's start
   std::map<std::uint8_t, Player> players_;
   std::uint64_t order_ = 0;

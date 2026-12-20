@@ -11,7 +11,7 @@
 #include <utility>
 
 #include "common/logging.h"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/objects.hpp"
 #include "coop_colors.h"
 #include "coop_dbno_body.h"
 #include "coop_objects.h"

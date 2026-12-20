@@ -35,7 +35,7 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_puppet.h"
 #include "coop_caller_orders.h"
 #include "coop_navi_state.h"
@@ -123,13 +123,23 @@ public:
     static constexpr std::uint64_t kEveryMs = 33;
     static constexpr std::uint64_t kStillEveryMs = 150;
     static constexpr float kStillM = 0.01f;
+    // build-sync-net-lanes-0144 P3: the rate falls with the nearest other player in our place (EveryMs). Up to kNearM
+    // the rates above; up to kMidM at most every kMidEveryMs; up to kFarM every kStillEveryMs; past it, or with nobody
+    // here, every kFarEveryMs (under NaviSamples::kStaleMs, so a copy never falls back to its guess).
+    static constexpr float kNearM = 8.0f;
+    static constexpr float kMidM = 20.0f;
+    static constexpr float kFarM = 40.0f;
+    static constexpr std::uint64_t kMidEveryMs = 66;
+    static constexpr std::uint64_t kFarEveryMs = 400;
+    static std::uint64_t EveryMs(bool moved, std::optional<float> nearest_m);
 
     // `link_rotation` unset: identity. Our Link's place unread: nothing sent
     // (her place would be a guess). Returns the message to send now, if any.
+    // `nearest_m`: the nearest other player in our place, metres (none: nobody here); 0, the default: the full rate.
     std::optional<coop::protocol::NaviSample> Tick(const NaviSeen& navi,
                                                    const std::optional<Vec3>& link_position,
                                                    const std::optional<CoopPuppet::Quat>& link_rotation,
-                                                   std::uint64_t now_ms);
+                                                   std::uint64_t now_ms, std::optional<float> nearest_m = 0.0f);
     void Reset() { *this = NaviSender{}; }
 
 private:
@@ -138,6 +148,12 @@ private:
     coop::protocol::NaviSample last_{};
     Vec3 link_at_{};
 };
+
+// build-sync-net-lanes-0144 P3: the nearest other player's copy in our place (its target, number not 0) from our Link,
+// metres; none when nobody is here or our place is unread. Follower::Follow keeps it (SetNearestOther) for ShareNavi.
+std::optional<float> NearestOther(const std::vector<CoopPuppet::Target>& targets, const std::optional<Vec3>& local);
+void SetNearestOther(std::optional<float> metres);
+std::optional<float> NearestOtherM();
 
 // Theirs: the last NAVI_SAMPLE of each player. Receive and Forget on the
 // network thread, Fresh on the present thread.

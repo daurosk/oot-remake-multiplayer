@@ -68,6 +68,26 @@ the tool prints one `label<TAB>text` line per label, with control tags written a
 `{group.type:hex}`. The format is in the tool's docstring. On build 1.1.1 every message file is UTF-8 with only the
 `LBL1` and `TXT2` sections.
 
+## The game's music: its sound groups (design-local-coop-music-0144, phase 0)
+
+Static reading of main (callers.py, capstone, Ghidra) and of the romfs (no game run). The game plays sound through
+sound groups set in `romfs/Sound/Group/GroupSetting.Product.111.byml.zs` (its `GroupTree`): Root > Demo (DemoDefault,
+DemoBgmDefault, DemoActor, DemoVoice, PlayableDemoVoice), System, Fanfare (FanfareDefault), Bgm (BgmDefault,
+BgmEndReverb, BgmEnemyBattle), World (SystemInsideWorld, BgmInsideWorldFolder > BgmInsideWorld and BgmActorPlaying,
+PlayerFolder, ActorFolder with OcarinaPlaying, EnvFolder), Default. Its own manual ducker `D_BGMミュート` mutes Bgm,
+BgmInsideWorldFolder, Fanfare, Demo and Default. The music table `romfs/Sound/Bgm/bgm.Product.111.byml.zs` (112
+entries, `SLinkUserName` each) puts the item-get, heart, riddle and game-over jingles in its FanfareLayerSet (L_Fanfare),
+cutscene music and the song-learned jingles (`BGM_Dm_MelodyGet_*`) in DemoLayerSet, the field, area, battle and boss
+music in MainLayerSet. game::Bgm (vtable 0x84bf67c8, update f_83373400) hands no volume of its own to the mix: it sets
+the sound engine's global properties by hash (the table at [x8+0x130], values at +0x110, changed bits at +0x108).
+
+How a group gets its sound param, the one path: f_80cbc6f0 reads the setting (`GroupTree`, then `GroupParam` through
+the lambda object 0x84c3c958); its slot 0 f_80dc5ae0 (x2 the group's name) finds the group in the manager (crc32 table
+at +0x848/+0x840, else the list at +0x28/+0x20 by the group's vtable+0x18 name) and tail-calls f_805c2b90 (x19 the
+group; its one caller): UserParam at +0x16c, the `Default` param parsed by f_80d2c9d0 (its one caller) into group+0x90
+(Volume +0x0, Pitch +0x4, LFE +0x8; a pointer to a changed byte at +0x38, set when a value changes), GroupLimiter,
+Ducking, and SoundGroup's ReleaseTime at +0x1b0. A group's parent is at +0x48. patches-v4 0064 hooks that path.
+
 ## Tests
 
 `tools/game_scan/tests/test_game_scan.py` and `tools/puppet_pack/tests/test_msbt.py` build small made-up files in the

@@ -80,6 +80,15 @@ Settings SettingsFrom(const std::function<std::string(const char*)>& env,
         }
     }
     s.mic = MicName(env("LICHII_COOP_VOICE_MIC"));
+    if (const std::string aec = Lower(env("LICHII_COOP_VOICE_AEC")); !aec.empty()) {
+        if (aec == "on" || aec == "1" || aec == "yes" || aec == "true") {
+            s.echo_cancel = true;
+        } else if (aec == "off" || aec == "0" || aec == "no" || aec == "false") {
+            s.echo_cancel = false;
+        } else {
+            errors.push_back("LICHII_COOP_VOICE_AEC '" + aec + "' is not on or off");
+        }
+    }
     if (const std::string test = Lower(env("LICHII_COOP_VOICE_TEST")); !test.empty()) {
         if (test == "tone") {
             s.test = Test::tone;
@@ -262,7 +271,7 @@ bool PushToTalkHeld(const Settings& s, bool key_held, std::optional<std::uint64_
 std::string TurnedOnTip(const Settings& s) {
     switch (s.mode) {
     case coop::voice::Mode::open_mic:
-        return "Voice chat on: open mic (on speakers use headphones, or push to talk in Settings)";
+        return "Voice chat on: open mic (change to push to talk in Settings)";
     case coop::voice::Mode::push_to_talk:
         return "Voice chat on: hold " + KeyName(s.key) + (s.pad != 0 ? " or " + PadButtonName(s.pad) : std::string()) +
                " to talk (change to open mic in Settings)";
@@ -309,6 +318,7 @@ coop::voice::Settings EngineSettings(const Settings& s, bool camera_known) {
     e.spatial.range_m = std::clamp(s.range_m, 5.0f, 100.0f);
     e.spatial.fade_m = std::min(6.0f, e.spatial.range_m / 3.0f);
     e.spatial.pan = camera_known;
+    e.echo_cancel = s.echo_cancel;
     return e;
 }
 
@@ -389,6 +399,27 @@ std::string HeardLine(std::uint8_t player, bool heard, std::optional<float> dist
     return text;
 }
 
+std::string EchoLine(std::uint64_t heard, std::uint64_t sent, std::uint64_t opens) {
+    char text[112];
+    std::snprintf(text, sizeof text, "heard %llu frames, sent %llu of them (%llu opens)",
+                  static_cast<unsigned long long>(heard), static_cast<unsigned long long>(sent),
+                  static_cast<unsigned long long>(opens));
+    return text;
+}
+
+std::string EchoCancelLine(double cancel_db, std::uint64_t relocks, std::uint32_t us_max, double drift_ppm) {
+    char text[128];
+    std::snprintf(text, sizeof text, ", cancel %.1f dB avg, %llu relocks, %u us/frame max, drift %.0f ppm", cancel_db,
+                  static_cast<unsigned long long>(relocks), static_cast<unsigned>(us_max), drift_ppm);
+    return text;
+}
+
+std::string EchoLockLine(int delay_ms) { return "locked delay=" + std::to_string(delay_ms) + " ms"; }
+
+std::string EchoSearchLine(coop::voice::EchoBreak why) {
+    return std::string("searching (") + coop::voice::EchoBreakName(why) + ")";
+}
+
 } // namespace CoopVoice
 
 #ifdef LICHII_COOP
@@ -396,13 +427,14 @@ std::string HeardLine(std::uint8_t player, bool heard, std::optional<float> dist
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <span>
 #include <utility>
 
 #include "common/logging.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop/overlay/overlay.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop/voice/spatial.hpp"
 #include "coop_camera.h"
 #include "coop_enemy_forms.h"  // design-form-buttons-0143 R5b: the forms button and switch
@@ -441,6 +473,13 @@ bool g_start_failed = false;     // mic_start said no (since the last start that
 bool g_chosen_missing = false;   // the chosen microphone not listed when last looked
 std::atomic<int> g_game_mic{-1}; // SetGameMic
 std::uint32_t g_status_said = 0; // the statuses already noted in the chat (a bit each)
+// The echo count's summary when the microphone closes (design-voice-echo-cancel-0143 phase 0):
+// the counts as last said, and the lines this run (at most kEchoLines). The game thread only.
+coop::voice::Engine::Stats g_echo_said;
+int g_echo_lines = 0;
+coop::voice::Engine::Stats g_echo_events;   // the echo cancel's counts as last logged (LogEchoEvents)
+int g_echo_event_lines = 0;
+constexpr int kEchoLines = 20;
 
 std::uint64_t SteadyUs() {
     return static_cast<std::uint64_t>(
@@ -488,6 +527,47 @@ std::uint64_t Now() {
     return g_engine.load() != nullptr && g_backend.now_us ? g_backend.now_us() : 0;
 }
 
+// With the microphone's close: what the gate sent while the others' voices
+// played here, since the last summary (none when nothing was heard), and
+// what the echo cancel took off when it ran.
+void LogEchoSummary(coop::voice::Engine& e) {
+    const auto s = e.stats();
+    const std::uint64_t heard = s.echo_frames - g_echo_said.echo_frames;
+    const std::uint64_t sent = s.echo_sent - g_echo_said.echo_sent;
+    const std::uint64_t opens = s.echo_opens - g_echo_said.echo_opens;
+    const std::uint64_t cancelled = s.echo_cancel_frames - g_echo_said.echo_cancel_frames;
+    const double cancel_db = cancelled > 0 ? (s.echo_cancel_db_sum - g_echo_said.echo_cancel_db_sum) /
+                                                 static_cast<double>(cancelled)
+                                           : 0.0;
+    const std::uint64_t relocks = s.echo_drops - g_echo_said.echo_drops;
+    const bool ran = cancelled > 0 || s.echo_locks != g_echo_said.echo_locks;
+    g_echo_said = s;
+    if (heard == 0 || g_echo_lines >= kEchoLines) {
+        return;
+    }
+    ++g_echo_lines;
+    LOG_INFO(Core, "coop: voice: echo: {}{}", EchoLine(heard, sent, opens),
+             ran ? EchoCancelLine(cancel_db, relocks, s.echo_us_max, s.echo_drift_ppm) : std::string());
+}
+
+// The echo cancel's locks and falls back to searching, as they happen (the
+// game thread, after capture), at most kEchoLines a run.
+void LogEchoEvents(coop::voice::Engine& e) {
+    const auto s = e.stats();
+    if (s.echo_locks == g_echo_events.echo_locks && s.echo_drops == g_echo_events.echo_drops) {
+        return;
+    }
+    if (g_echo_event_lines < kEchoLines && s.echo_drops != g_echo_events.echo_drops) {
+        ++g_echo_event_lines;
+        LOG_INFO(Core, "coop: voice: echo: {}", EchoSearchLine(s.echo_last_drop));
+    }
+    if (g_echo_event_lines < kEchoLines && s.echo_locks != g_echo_events.echo_locks && s.echo_locked) {
+        ++g_echo_event_lines;
+        LOG_INFO(Core, "coop: voice: echo: {}", EchoLockLine(s.echo_delay_ms));
+    }
+    g_echo_events = s;
+}
+
 void LogTest(coop::voice::Engine& e, const std::array<std::optional<float>, kMaxSpeakers + 1>& distance,
              float range_m, const char* mode) {
     const std::uint64_t now = Now();
@@ -508,6 +588,14 @@ void LogTest(coop::voice::Engine& e, const std::array<std::optional<float>, kMax
         s.unplaced != g_test_log.counts.unplaced) {
         LOG_INFO(Core, "coop: voice: test: {}: sent {} received {} decoded {} concealed {} unplaced {}", mode,
                  s.sent, s.received, s.decoded, s.concealed, s.unplaced);
+    }
+    if (s.echo_frames != g_test_log.counts.echo_frames) {
+        LOG_INFO(Core, "coop: voice: test: echo: {}{}", EchoLine(s.echo_frames, s.echo_sent, s.echo_opens),
+                 s.echo_locks > 0 ? EchoCancelLine(s.echo_cancel_frames > 0 ? s.echo_cancel_db_sum /
+                                                                              static_cast<double>(s.echo_cancel_frames)
+                                                                        : 0.0,
+                                                   s.echo_drops, s.echo_us_max, s.echo_drift_ppm)
+                                  : std::string());
     }
     g_test_log.counts = s;
 }
@@ -558,6 +646,7 @@ namespace {
 void SetLocked(const Settings& settings) {
     Settings next = ForLocalSeat(settings, g_local_seat);   // (a local seat's settings rows write the kit's file only)
     next.test = g_settings.test;  // the test switch is the start's, never the menu's
+    next.echo_cancel = g_settings.echo_cancel;  // (as the echo cancel's: LICHII_COOP_VOICE_AEC)
     if (next == g_settings) {
         return;
     }
@@ -566,6 +655,9 @@ void SetLocked(const Settings& settings) {
     g_settings = next;
     if (mic_changed && g_backend.mic_choose) {
         g_backend.mic_choose(g_settings.mic);
+        if (auto* e = g_engine.load()) {
+            e->mic_restarted();   // (the echo cancel looks for the new microphone's delay)
+        }
         g_mic_checked = true;   // (chosen in the menu, which shows whether it is there)
         g_chosen_missing = false;   // (the row says "(not connected)" itself)
         g_start_failed = false, g_watch.silent = false;   // (another microphone: asked again at its opening)
@@ -806,6 +898,7 @@ void Frame(const std::optional<std::array<float, 3>>& our_feet,
             g_start_failed = !g_mic_on;
             if (g_mic_on) {
                 g_watch.open(Now());
+                e->mic_restarted();   // (a new stream: the echo cancel anchors and looks for the delay anew)
             }
             if (!g_mic_on && g_mic_said.exchange(1) == 0) {
                 LOG_WARNING(Core, "coop: voice: the microphone did not start; the others hear nothing");
@@ -825,6 +918,7 @@ void Frame(const std::optional<std::array<float, 3>>& our_feet,
             g_mic_on = false;
             g_mic_open.store(false);
             g_watch.close();
+            LogEchoSummary(*e);
         }
         if (g_mic_on) {
             std::array<std::int16_t, 4800> buffer{};
@@ -844,6 +938,7 @@ void Frame(const std::optional<std::array<float, 3>>& our_feet,
                 }
             }
         }
+        LogEchoEvents(*e);
         // (design-voice-linux probe) each change of our talking gate, the first kTalkLines of a run
         if (const bool talking = e->talking(); talking != g_talk_logged && g_talk_lines < kTalkLines) {
             g_talk_logged = talking;

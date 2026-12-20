@@ -19,7 +19,7 @@ foreach ($f in @(Get-ChildItem -LiteralPath $kit -File) + @(Get-ChildItem -Liter
         }
     }
 }
-if ($seen -lt 20) { throw "only $seen kit batch files with PowerShell found" }
+if ($seen -lt 15) { throw "only $seen kit batch files with PowerShell found" }   # (19 since the 0.13 build bats went, I6)
 if ($bad) { throw "start PowerShell without clearing PSModulePath: $($bad -join ', ')" }
 Write-Host "ok: $seen kit batch files clear PSModulePath before PowerShell"
 

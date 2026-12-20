@@ -766,7 +766,8 @@ void AgreeStartTunic() {
     } else if (missing.empty()) {
         LOG_WARNING(Core, "coop: look: no own tunic tile in the puppet pack's romfs/Tex (the kit's start puts it in: "
                           "Set-KitSelfTunic): your Link's tunic keeps the game's or a mod model's colours, the others "
-                          "see yours");
+                          "see yours; {}",
+                    CoopProfileMods::PackKeptWhy());
     }
     const std::string start = PackStartTunic(
         tile, [&](const std::string& c) { return ReadFile(pack / "coop_self" / (c + "." + own + "bntx.zs")); },
@@ -854,7 +855,8 @@ void StartModule() {
         if (CoopProfileMods::PackPresent(CoopRuntime::GameDir())) {   // (no pack: AgreeStartTunic said so)
             LOG_WARNING(Core, "coop: look: the puppet pack is older than this module (no own green tunic copies): "
                               "your Link's tunic colour is not changed in the game, so the Kokiri keep theirs (make "
-                              "the puppet pack again; the others see your colour all the same)");
+                              "the puppet pack again; the others see your colour all the same); {}",
+                        CoopProfileMods::PackKeptWhy());
         }
     }
     host.log = [](const std::string& line) { LOG_INFO(Core, "{}", line); };

@@ -5,6 +5,9 @@
 #include <utility>
 #include <variant>
 
+#include "coop/net/pc_id.hpp"
+#include "coop/protocol/os_random.hpp"
+
 namespace coop::test_tool {
 
 namespace proto = coop::protocol;
@@ -30,6 +33,12 @@ net::ClientConfig client_config(const ProbeConfig& config) {
   c.hello.game_version = "1.1.1";
   c.hello.nickname = config.nickname;
   c.join_password = config.password;
+  if (config.player_id) {
+    proto::IdSeed secret{};
+    proto::os_random(secret);
+    c.player_secret = secret;
+    c.pc_parts = [](const proto::IdPublicKey& host) { return net::this_pc().parts_for(host); };
+  }
   return c;
 }
 

@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -20,6 +19,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "coop/protocol/os_random.hpp"
 #include "coop_auto_press.h"
 #include "coop_game_clock.h"
 #include "coop_nav_lock.h"
@@ -32,6 +32,7 @@
 #include "coop_mods_runtime.h"
 #include "coop_pause.h"
 #include "coop_pause_files.h"
+#include "coop_pause_world.h"
 #include "coop_pause_tab.h"
 #include "coop_problem_ask.h"
 #include "coop_profile_mods.h"
@@ -150,6 +151,7 @@ std::atomic<bool> g_menu{false};   // this title has the menu's labels (the mark
 // the title's cursor to be put on the selected row at the next step, and while a field is typed into the key focused
 // and Letter's letter (CoopTitleNative::TypingLook).
 std::atomic<int> g_native_page{-1};
+std::atomic<bool> g_join_page_asked{false};   // AskJoinPage: OnPad opens co-op's Join page (the seed gate's offer)
 int g_native_top = 0;                 // (g_mutex)
 bool g_native_refocus = false;        // (g_mutex)
 int g_native_key = CoopTitleNative::kFirstKey;   // (g_mutex)
@@ -1492,7 +1494,9 @@ void RefreshSaveList(void* ctx) {
 
 // Link is in the game: this game's own row has a scene (CoopHook::PlayerList).
 bool InGame() {
-    if (TitleUp()) return false;   // (the title's own scene has a Link: not a file played)
+    // (the title's own scene has a Link: not a file played; a page of it, Options or a pick's confirmation, too:
+    // review-0144-n on fix-stuck-load-title-subscreen-0144)
+    if (TitleUp() || CoopSave::TitleScreen()) return false;
     for (const auto& row : CoopHook::PlayerList()) {
         if (row.self) {
             return row.scene.has_value() && !row.scene->empty();
@@ -1578,7 +1582,7 @@ bool WriteKitOptions(const std::string& text, std::string* failed) {
     }
     std::string kit_text = kit ? ReadText(*kit) : std::string();
     const std::string before = kit_text;
-    std::string own;
+    std::string own = ReadText(*player);   // (its view keys stay its own: SplitPlayerOptions)
     CoopTitleMenu::SplitPlayerOptions(text, kit_text, own);
     bool ok = WriteNamed(*player, own, failed);
     if (kit && kit_text != before) {
@@ -1651,13 +1655,23 @@ void ApplyKitOptions() {
 
 void OnTitle(void* ctx, std::uint64_t screen, int event) {
     if (event == HOS_COOP_TITLE_GONE) {
+        // fix-stuck-load-title-subscreen-0144: the screen is deleted when a file's load starts (CloseTitle.module's
+        // SeqExecuteCloseAndUnloadScreen Title_00, before ChangeBanc's new scene) or at the game's end; a page of the
+        // title (Options) only hides it. Once a title: the stuck-load watch counts a load only from here.
         std::uint64_t was = screen;
-        g_screen.compare_exchange_strong(was, 0);
+        if (g_screen.compare_exchange_strong(was, 0)) {
+            CoopSave::NoteTitleScreen(false);
+            LOG_INFO(Core, "coop: title: the title screen is gone (a file's load starts, or the game ends; the focus "
+                           "was last on button {})", CoopSave::TitleFocus());
+        }
         return;
     }
-    g_screen = screen;
+    if (g_screen.exchange(screen) != screen) CoopSave::NoteTitleScreen(true);
     if (event == HOS_COOP_TITLE_SETUP) {
         g_title_set_up = true;
+        // fix-title-stuck-black-0144 item 4: the trip to the title is over once its screen is made: the + menu's holds
+        // taken back at System's question and still ours are let go here, not at a menu update that may never come
+        CoopPauseWorld::TripOver(ctx);
         LogButtons(screen);
         const std::int32_t count = ButtonCount(screen);
         const std::uint64_t layout = Read64(screen + kTitleLayout);
@@ -1699,6 +1713,7 @@ void OnTitle(void* ctx, std::uint64_t screen, int event) {
         std::lock_guard lock(g_mutex);
         if (f != g_focus_logged) {
             g_focus_logged = f;
+            CoopSave::NoteTitleFocus(f);
             LOG_INFO(Core, "coop: title: the title's focus is on button {}", f);
         }
     }
@@ -2021,6 +2036,16 @@ static bool AutoLoadReady(bool test) {
 // OnPad's work; *nav: the host's save loads by itself (its presses run, or come for certain): the player's input held
 // (CoopNavLock, OnPad).
 static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool* nav) {
+    // review-0144-n: CoopSave::TitleScreen is cleared only by the screen's deleting destructor (HOS_COOP_TITLE_GONE).
+    // Should the screen ever go another way, the object is no UITitleScreen any more (TitleUp's own check): the flag
+    // goes too, or every OnTitle reader would take play for the title.
+    if (CoopSave::TitleScreen()) {
+        const std::uint64_t s = g_screen.load();
+        if (s == 0 || Read64(s) != Main(kTitleVtable)) {
+            CoopSave::NoteTitleScreen(false);
+            LOG_WARNING(Core, "coop: title: the title screen is gone without its destructor's call (screen {:#x})", s);
+        }
+    }
     {   // (first: a Join from co-op's page on the title's buttons waits for the host's save while that page stays open)
         std::lock_guard lock(g_mutex);
         WatchHostSave(TitleUp());
@@ -2173,6 +2198,13 @@ static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool
                 g_native_key = CoopTitleNative::kFirstKey, g_native_letter = 0;
                 open_native = true;
             };
+            // (fix-seed-builds-old-one-0144: the seed gate's offer came while no co-op page showed: the Join page
+            // opens on it, as the player's own Join would, B back to Multiplayer's rows)
+            if (g_join_page_asked.exchange(false) && !rows_wait && g_native_page.load() < 0 && !InGame()) {
+                g_sub = true;
+                page(CoopPauseMenu::Page::kJoin);
+                LOG_INFO(Core, "coop: title: the seed gate's offer: co-op's Join page opened on the title's buttons");
+            }
             // (a click's A just after the rows changed under the mouse (Multiplayer's rows, the title's again): the
             // click that changed them, not the row now there; kept from the game too)
             if ((down & kA) != 0 && ClickThrough()) {
@@ -2250,6 +2282,14 @@ std::string TestState() {
     return fmt::format("title={} sub={} native_page={} title_focus={} auto_load={} auto_press={}", up ? 1 : 0,
                        g_sub.load() ? 1 : 0, g_native_page.load(), up ? FocusedIndex(g_screen.load()) : -1,
                        g_auto_load_until.load() != 0 ? 1 : 0, g_auto_press_ms.load() != 0 ? 1 : 0);
+}
+
+void AskJoinPage() {
+    // (a page open already: it goes to Join, where SetSeedOffer put the menu; else OnPad opens it)
+    int open = g_native_page.load();
+    const int join = static_cast<int>(CoopPauseMenu::Page::kJoin);
+    if (open >= 0 && g_native_page.compare_exchange_strong(open, join)) return;
+    g_join_page_asked = true;
 }
 
 bool Up() {
@@ -2330,16 +2370,24 @@ std::string ClientId() {
         return id;
     }
     std::string coop = ReadText(CoopIni());
+    bool weak = false;
     if (const auto have = CoopTitleMenu::IniGet(coop, "client_id"); have && have->size() >= 16) {
-        id = *have;
-        return id;
+        // fix-weak-stored-keys-0144: an id the old faulty source made (a whole zero 8-digit draw) is made anew once.
+        weak = coop::protocol::kOldDrawsMayBeWeak && coop::protocol::zero_draw_hex(*have);
+        if (!weak) {
+            id = *have;
+            return id;
+        }
     }
-    std::random_device rd;
     for (int i = 0; i < 4; ++i) {
-        id += fmt::format("{:08x}", rd());
+        id += fmt::format("{:08x}", coop::protocol::os_random_u32());
     }
     coop = CoopTitleMenu::IniSet(coop, "client_id", id, true);
-    WriteText(CoopIni(), coop);
+    const bool written = WriteText(CoopIni(), coop);
+    if (weak) {
+        LOG_INFO(Core, "coop: client_id was made by a faulty random source: a new one {}",
+                 written ? "is in coop.ini" : "holds for this run only (coop.ini could not be written)");
+    }
     return id;
 }
 

@@ -57,6 +57,13 @@ void SetColor(std::optional<std::uint32_t> color);
 // off.
 void SetJoinPassword(const std::string& password);
 
+// Steam ways (design-direct-connection-0144): the running client's Steam member id (its helper's "ME"; 0: gone), the
+// host's member of the newest STEAM_PATH (nullopt: none came since the last call; 0: withdrawn), and the guest
+// helper's "OPEN" ports (0, 0: that way ended). Any thread; nothing (nullopt) with co-op off.
+void SetSteamHere(std::uint64_t member);
+std::optional<std::uint64_t> TakeSteamHost();
+void SetSteamWay(std::uint16_t game_port, std::uint16_t link_port);
+
 // The player saved a new nickname: the running client tells the session (PLAYER_NAME) and joins with it from now
 // on, however co-op was started. Any thread; nothing with co-op off (the next start reads coop.ini).
 void SetName(const std::string& name);
@@ -107,6 +114,18 @@ std::optional<Markers> CurrentMarkers();
 // what is drawn into that frame (the name tags on the game's balloons, the overlay's tags and edge arrows). The last
 // frame's markers as they are when the game gave no view. Any thread.
 std::optional<Markers> MarkersNow();
+// player-markers-toggle-0144 (Multiplayer > Settings > Map: "Name tags"; LICHII_COOP_NAME_TAGS=0 at start): off, the
+// two above hand out no other player's marker (no tag over a head, no edge arrow or dot), on this screen only; the
+// map's players are their own rows. Counts from the next frame. Any thread.
+void SetNameTags(bool on);
+bool NameTagsOn();
+// The markers as the Name tags switch leaves them: on, as they are (whatever Heroes vs Villains hid already stays
+// hidden); off, only our own debug marker (LICHII_COOP_DEBUG_CAMERA). It only ever takes markers away.
+inline void KeepShownTags(Markers& markers, bool tags_on) {
+    if (!tags_on) {
+        std::erase_if(markers.items, [](const Marker& m) { return !m.self; });
+    }
+}
 // (mod API v5: the mods' labels, hookshot coop_mod_labels.h) World points placed now by the camera of the frame the
 // game builds (CoopCamera::Now), with MarkersNow's math (coop::overlay::place): each {x, y, depth} in the pixels of
 // width x height (y down), or nothing when behind the camera or not finite. Nothing at all when there is no fresh
@@ -134,6 +153,9 @@ struct MapView {
     std::array<float, 3> self{};
     bool adult = false;  // our Link's age (the Customize page's camera, coop_look_view.h)
     bool event = false;
+    // rca-trial-start-warp-0144: our Link's actor exists (PlayerReading::link_actor). The place and scene come from the
+    // GameUI copy, which outlives Link (issue #341): after a load they are read 80-100 frames before Link stands.
+    bool link = false;
     std::vector<MapPlayer> others;
 };
 // Fills `out` (its vectors and strings keep their room: no allocation once
@@ -150,6 +172,9 @@ bool SendChat(const std::string& text);
 // says why (CoopChat::NotSentLine: not connected, still joining, reconnecting, co-op off, the line refused) and the
 // log names it. With no session the notice still shows (ChatLines). False when not sent.
 bool SendTypedChat(const std::string& text);
+// The module's own typed commands (coop_hookshot.cpp LocalCommands: /trial, /rogue pick, /rogue offer; each false without
+// its dev switch), tried first by SendTypedChat, so the chat box and the test act 'chat' run one chain. nullptr: none.
+void SetLocalCommands(bool (*commands)(const std::string& text));
 // A notice line in this game's chat only (nothing sent): the session's chat, or with no session the solo lines the chat
 // box shows (as SendTypedChat's "not sent" notice). Any thread.
 void LocalNotice(std::string line);
@@ -160,6 +185,9 @@ void LocalNotice(std::string line);
 bool SendWhisper(std::uint8_t number, const std::string& text);
 // Who may get a private line now, by number: every other player of the room but this game's seats. Any thread.
 std::vector<std::uint8_t> WhisperTargets();
+// fix-public-automod-0144: this game is in a public game (its join password is a public room's): the Lobby tab's
+// "Vote to kick" row. Any thread.
+bool InPublicGame();
 // The last player whose private line reached us (/r), 0 when none this session.
 std::uint8_t LastWhisperer();
 // The last chat lines and room notices (coop_chat.h), oldest first; text and

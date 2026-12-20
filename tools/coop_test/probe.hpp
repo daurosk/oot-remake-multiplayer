@@ -84,6 +84,7 @@ struct ProbeConfig {
   std::uint16_t port = protocol::kDefaultPort;
   std::string nickname;
   std::string password;  // the join password
+  bool player_id = false;  // Options::player_id: a fresh player secret and this PC's id parts (PLAYER_ID)
 };
 
 class Probe {

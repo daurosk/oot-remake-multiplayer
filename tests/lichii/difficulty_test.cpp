@@ -1440,3 +1440,86 @@ TEST_CASE("difficulty: the word the Life step reads keeps the boss values (issue
   // Her hits on our Link at the boss damage, 110%: 20 quarter hearts become 22.
   CHECK(kinds->Step(kLinkLife, 20, three, 0, attacker_of) == 22);
 }
+
+TEST_CASE("difficulty: a Trial of Courage enemy scales by its own percents, not the session's (design-rogue-hordes P1)") {
+  using CoopDifficulty::Kind;
+  static_assert(CoopDifficulty::RogueHpPct(CoopDifficulty::RoguePercents(190, 145)) == 190);
+  static_assert(CoopDifficulty::RogueDamagePct(CoopDifficulty::RoguePercents(190, 145)) == 145);
+  static_assert(CoopDifficulty::RogueHpPct(CoopDifficulty::RoguePercents(500, 400)) == 500);
+  // The rogue one at 200 / 150 against a plain one under a session's values at 200 / 150: the same steps, while
+  // the session's values in force for the rogue one say 100 / 100.
+  auto rogue = std::make_unique<CoopDifficulty::Kinds>();
+  auto plain = std::make_unique<CoopDifficulty::Kinds>();
+  constexpr std::uint64_t kLife = 0x40'0000'1000, kEnemy = 0x40'0000'2000, kLinkLife = 0x40'0000'3000;
+  CHECK(rogue->Mark(kLife, Kind::rogue_enemy_life, CoopDifficulty::RoguePercents(200, 150)));
+  CHECK(rogue->Mark(kEnemy, Kind::rogue_enemy, CoopDifficulty::RoguePercents(200, 150)));
+  CHECK(rogue->Mark(kLinkLife, Kind::our_link_life));
+  CHECK(plain->Mark(kLife, Kind::enemy_life));
+  CHECK(plain->Mark(kEnemy, Kind::enemy));
+  CHECK(plain->Mark(kLinkLife, Kind::our_link_life));
+  const Values normal = proto::auto_difficulty(1);  // alone: all 100
+  Values scaled = normal;
+  scaled.hp_pct = 200;
+  scaled.damage_pct = 150;
+  auto attacker_of = [&] { return kEnemy; };
+  for (const std::int32_t hit : {1, 2, 3, 8, 20}) {
+    CHECK(rogue->Step(kLife, hit, normal, 0, attacker_of) == plain->Step(kLife, hit, scaled, 0, attacker_of));
+    CHECK(rogue->Step(kLinkLife, hit, normal, 0, attacker_of) == plain->Step(kLinkLife, hit, scaled, 0, attacker_of));
+  }
+  // "Damage taken" still applies on top (each player's own).
+  CHECK(rogue->Step(kLinkLife, 40, normal, 0, attacker_of, 50) == 30);  // 40 x 1.5 x 0.5
+  rogue->Forget(kLife);
+  rogue->Forget(kEnemy);
+  CHECK(rogue->Of(kLife) == Kind::none);
+  CHECK(rogue->Of(kEnemy) == Kind::none);
+}
+
+TEST_CASE("difficulty: PctFor is the percent the Life step takes each life Kind at (enemy hearts P2)") {
+  using CoopDifficulty::Kind;
+  auto kinds = std::make_unique<CoopDifficulty::Kinds>();
+  constexpr std::uint64_t kEnemy = 0x20'0000'1000, kBoss = 0x20'0000'2000, kFolded = 0x20'0000'3000;
+  constexpr std::uint64_t kRogue = 0x20'0000'4000, kLink = 0x20'0000'5000, kActor = 0x20'0000'6000;
+  CHECK(kinds->Mark(kEnemy, Kind::enemy_life));
+  CHECK(kinds->Mark(kBoss, Kind::boss_life));
+  CHECK(kinds->Mark(kFolded, Kind::folded_enemy_life, 0));
+  CHECK(kinds->Mark(kRogue, Kind::rogue_enemy_life, CoopDifficulty::RoguePercents(450, 120)));
+  CHECK(kinds->Mark(kLink, Kind::our_link_life));
+  CHECK(kinds->Mark(kActor, Kind::enemy));
+  Values v{};
+  v.hp_pct = 200;
+  v.boss_hp_pct = 1600;
+  v.count_pct = 300;
+  CHECK(kinds->PctFor(kEnemy, v) == 200);
+  CHECK(kinds->PctFor(kBoss, v) == 1600);
+  CHECK(kinds->PctFor(kFolded, v) == CoopDifficulty::Folded(200, CoopDifficulty::FoldCount(0, 300)));
+  CHECK(kinds->PctFor(kRogue, v) == 450);
+  CHECK(kinds->PctFor(kLink, v) == 100);   // not an enemy's life
+  CHECK(kinds->PctFor(kActor, v) == 100);  // an actor, not a Life component
+  CHECK(kinds->PctFor(0x99, v) == 100);    // never marked (solo, no Kind)
+  // The same percent Step scales by: an enemy at 200% takes half of each hit.
+  auto none = [] { return std::uint64_t{0}; };
+  std::int32_t took = 0;
+  for (int i = 0; i < 10; ++i) took += kinds->Step(kEnemy, 4, v, 1000, none);
+  CHECK(took == 20);
+  // 1..16 players' auto scaling and every level up to 1600: PctFor follows Values as given.
+  for (std::uint16_t pct : {100, 150, 300, 800, 1600}) {
+    v.hp_pct = pct;
+    v.boss_hp_pct = pct;
+    CHECK(kinds->PctFor(kEnemy, v) == pct);
+    CHECK(kinds->PctFor(kBoss, v) == pct);
+  }
+}
+
+// build-unhide-trial-0144: one list of the attackers whose hit on Link is an enemy's. The pick screen's Shield
+// (coop_rogue_levels.cpp) had its own list without rogue_enemy, so a solo run's enemies still hurt Link under it.
+TEST_CASE("difficulty: HitsAsEnemy names every enemy kind, a run's enemies too, and no player or life kind") {
+    using K = CoopDifficulty::Kind;
+    CHECK(CoopDifficulty::HitsAsEnemy(K::enemy));
+    CHECK(CoopDifficulty::HitsAsEnemy(K::folded_enemy));
+    CHECK(CoopDifficulty::HitsAsEnemy(K::boss));
+    CHECK(CoopDifficulty::HitsAsEnemy(K::rogue_enemy));   // (the Shield's miss)
+    for (const K k : {K::none, K::our_link_life, K::enemy_life, K::folded_enemy_life, K::boss_life,
+                      K::rogue_enemy_life}) {
+        CHECK_FALSE(CoopDifficulty::HitsAsEnemy(k));
+    }
+}

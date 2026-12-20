@@ -29,6 +29,7 @@
 #include <utility>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <map>
 #include <vector>
@@ -40,6 +41,18 @@ namespace CoopRando {
 inline constexpr const char* kFolder = "oot-remake-randomizer";  // the switch and the settings
 inline constexpr const char* kId = "oot-remake-randomizer";
 inline constexpr const char* kSeedPrefix = "randomizer-";          // + the seed word: one built seed
+// OOTRR's own output folder (OOTRR-<seed word>), copied into mods by hand: no seed of co-op's (only kSeedPrefix folders
+// the Mods tab built are; the server never counts it), so the seed gate says so and its Yes switches it off
+// (fix-seed-builds-old-one-0144). Any case.
+inline bool IsOotrrFolder(std::string_view name) {
+    constexpr std::string_view kOotrr = "ootrr-";
+    if (name.size() <= kOotrr.size()) return false;
+    for (std::size_t i = 0; i < kOotrr.size(); ++i) {
+        const char c = name[i];
+        if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c) != kOotrr[i]) return false;
+    }
+    return true;
+}
 inline constexpr const char* kSeedFile = "coop-seed.txt";          // OOTRR writes it into a Hookshot mod
 inline constexpr const char* kPresetFile = "coop-rando.txt";       // we write the preset it was built with
 inline constexpr const char* kLogFile = "last-build.txt";          // in kFolder: OOTRR's output
@@ -49,13 +62,16 @@ inline constexpr const char* kHostOffFile = "host-switched-off.txt";
 // In kFolder: the host's hand-put seed folder a host's world switched ON in this guest's game (it had it off), switched
 // off again when it plays alone (Want::host_on, Plan::remember_on / forget).
 inline constexpr const char* kHostOnFile = "host-switched-on.txt";
+// fix-rando-old-seed-merge-0144 (rows 1240, 1260): in kFolder, the one seed folder the start merge may read
+// (Plan::merge_seed; merge_tables.py SEED_KEEP_FILE). Every other seed folder that is on is left out of the merge.
+inline constexpr const char* kMergeSeedFile = "merge-seed.txt";
 inline constexpr const char* kTablesFile = "coop-tables.txt";      // in a seed: the size tables it was built beside
 // In a seed, for the players to share (player report: no spoiler log to post): OOTRR's own spoiler log (`generate
 // --spoiler`, kept as <seed folder>.spoiler.txt beside the seed file in kFolder) and the seed's OOTRR1- settings string
 // (the seed file's "settings"). Every build writes both, host and guest alike (each builds the same seed).
 inline constexpr const char* kSpoilerFile = "spoiler.txt";
 inline constexpr const char* kSettingsFile = "settings.txt";
-inline constexpr const char* kPresets[] = {"default", "races", "easy", "open_world", "keysanity", "full_shuffle", "open", "open_fast", "full_open"};
+inline constexpr const char* kPresets[] = {"default", "races", "easy", "open_world", "keysanity", "full_shuffle", "open", "open_fast", "full_open", "dungeons_hard"};
 // The kit's own presets (rows 250/255): OOTRR's easy and open_world presets ask for settings its build cannot apply
 // (small keys removed, adult start, open bridge: "This build cannot apply these settings yet"), so these two are
 // OOTRR1- settings strings made of only the openness settings it does apply (forest, Kakariko, Zora, Door of Time,
@@ -72,10 +88,14 @@ inline constexpr const char* kPresets[] = {"default", "races", "easy", "open_wor
 // now always shuffle the adult trade items") and reads it as adult_trade_shuffle on, so the string is the one 0.9.0's
 // own encoder writes for it (a seed's "settings"): the same settings with adult_trade_shuffle in place of 53, nothing
 // else changed (settings-dump --decode of both). races (0.13.0) is OOTRR 0.9.0's own preset. tools/rando/
-// check_presets.py decodes every own string with the pinned OOTRR in CI (no warnings).
+// check_presets.py decodes every own string with the pinned OOTRR in CI (no warnings). dungeons_hard (row 498, owner
+// "Shuffled dungeons (hard)"): OOTRR 0.9.1's defaults + shuffle_entrances dungeons, pots / crates / rocks / grass all,
+// forest, Kakariko, Zora's Fountain and Door of Time open, enemy_health and enemy_damage 125 (escape moat is the
+// default); written by 0.9.1's own encoder (serve --stdio /api/settings/encode), generated and built once with it.
 inline const char* OwnPresetString(std::string_view name) {
     if (name == "open") return "OOTRR1-AMAQABABAADACAQHAEBA6AIACAAQCEQBAEPACAJGAEASOAIBGMAQCTABAFHACATJAEAG2AIDQ4AQCADGXY";
     if (name == "open_fast") return "OOTRR1-AMAQABABAADACAQHAEAQ6AIACAAQCEQBAEPACAJGAEASOAIBGMAQCTABAFHACATJAEAG2AIDQ4AQCAEDLQ";
+    if (name == "dungeons_hard") return "OOTRR1-AMAQABABAADACAQJAEBQUAIDEYAQCJYBAEZQCAKOAEBFKAIBKYAQGVYBANUQCADNAEBW4AX2AFXQF6QBQ4AQCAF6IE";
     if (name == "full_open") return "OOTRR1-AMAQABABAADACAQHAEBASAIDBIAQGDABAIHACBQPAEABAAIBCIAQCHQBAETACAJHAEASQAICFYAQCMYBAE2ACARWAEATQAIBHIAQKQIBAFBACAKDAEAUSAIBJIAQCSYBAFHACASTAEAVIAIBKYAQGVYBANOQCAK6AEAV6AIAMEAQG3IBAOVQCAIB266Q";
     return "";
 }
@@ -160,6 +180,9 @@ struct Plan {
     std::vector<std::string> remember;  // a guest: `off` goes into kHostOffFile, to come back on alone
     std::vector<std::string> remember_on;  // a guest: the host's hand-put seed switched on, into kHostOnFile
     bool forget = false;                // kHostOffFile and kHostOnFile are done with (removed)
+    // fix-rando-old-seed-merge-0144: the seed folder this game keeps (folder; a guest's host hand-put seed: Want::keep),
+    // "" none. Written to kMergeSeedFile: the start merge reads only that seed (two seeds' saved values: "room twice").
+    std::string merge_seed;
 };
 // What the game must do for `want`, given the seeds built and which mods are on now (Loader rows). `tables`: the
 // TablesStamp of the other mods' size tables now; a built seed with another one is refreshed (none: not compared),
@@ -234,7 +257,7 @@ bool SeedSilverRupees(std::string_view seed_file_text);
 bool SeedTradeShuffle(std::string_view seed_file_text);
 inline constexpr const char* kSilverRupeesLine =
     "Silver Rupee shuffle (shuffle_silver_rupees) is on in the Settings string, and this OOTRR cannot build it yet: "
-    "turn Silver Rupee shuffle off on OOTRR's page and paste the new string (or pick a preset)";
+    "turn Silver Rupee shuffle off in Customize settings (or on OOTRR's page and paste the new string), or pick a preset";
 // Row 331: whether a seed file (.ootrr, JSON) places a "Gold Skulltula Token" at a location that is not a Gold
 // Skulltula's (its "placements" name has no "GS " and does not end in " GS"): tokens shuffled into chests, pots and rewards (OOTRR
 // shuffle_skulltulas). Co-op's token guard then lets another one-time pickup pay for a token gain
@@ -514,6 +537,12 @@ public:
         // Row 288: whose Characters tab code this game holds (its exefs_patches.txt; coop_pause_tab.h
         // SnailCodeBuiltIn / CharselCodeBuiltIn). Asked once, at Start. Empty: none.
         std::function<CharactersCode()> characters_code;
+        // The move of a built seed from its stage into the mods folder, and the copy tried when it fails (tests: a
+        // move or copy that fails). Empty: fs::rename / fs::copy (recursive).
+        std::function<void(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec)>
+            rename;
+        std::function<void(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec)>
+            copy;
         // Longshot 4: Squadala home (two folders above the module home <version>\squadala), where the v4 start keeps
         // OOTRR (tools\ootrr) and its setup result. Empty: v3 (the game folder's tools\ootrr).
         std::filesystem::path squadala_home;
@@ -599,6 +628,10 @@ private:
     void Check();                         // settings -> Plan -> act (a setting's thread)
     std::string switch_said_;             // Switch: the last plan it acted on and said (under mutex_), said once
     void Switch(const Plan& plan);        // the list's switches for a plan that builds nothing
+    void Remember(const Plan& plan);      // Switch's kHostOffFile / kHostOnFile part
+    void SwitchOthersOff(const Plan& plan);   // a build / refresh plan: the other seeds off before it (row 1260)
+    void SwitchOthersBack(const Plan& plan);  // ... and on again when it made no seed (fix-regress-hookshot-0144)
+    void NoteMergeSeed(const Plan& plan);     // kMergeSeedFile = plan.merge_seed (removed when empty)
     void Work(Plan plan, Want want);      // the worker: builds until the settings stop changing
     void Build(const Plan& plan, const Want& want);
     void Say(std::string line);

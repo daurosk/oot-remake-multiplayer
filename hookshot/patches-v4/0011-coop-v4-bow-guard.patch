@@ -1,21 +1,21 @@
 coop: v4 bow guard (v3 0038): coop.bowGuard jump in f_82deee60
 
-Base: Longshot v4.1.0 + patches-v4 0001-0010. Apply with: git apply hookshot/patches-v4/0011-coop-v4-bow-guard.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0010. Apply with: git apply hookshot/patches-v4/0011-coop-v4-bow-guard.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index f6ec8c156..5c57e6283 100644
+index bbaefee63..9509be9cc 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -359,3 +359,4 @@ coop.null.at4b85e4	core
+@@ -427,3 +427,4 @@ coop.null.at4b85e4	core
  coop.null.at4b85e8	core
  coop.null.at4b85ec	core
  coop.heapNull	core
 +coop.bowGuard	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 342008e2c..daa913d20 100644
+index 2315005b5..0f9c87af5 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -157,6 +157,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -166,6 +166,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.null.at4b85e8", handler: Handler::C(host_sys::sites::null_x8_x8_20()) },
          EngineCallback { site: "coop.null.at4b85ec", handler: Handler::C(host_sys::sites::null_x8_x8_1c8()) },
          EngineCallback { site: "coop.heapNull", handler: Handler::C(host_sys::sites::heap_null()) },
@@ -24,10 +24,10 @@ index 342008e2c..daa913d20 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 629c08148..022150f15 100644
+index fdab2d91d..550c0988f 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -153,6 +153,8 @@ unsafe extern "C" {
+@@ -171,6 +171,8 @@ unsafe extern "C" {
      pub fn hos_coop_site_pad_off_sticks(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
      pub fn hos_coop_site_heap_null(c: *mut Ctx) -> c_int;
@@ -36,11 +36,18 @@ index 629c08148..022150f15 100644
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
      pub fn hos_coop_site_null_b8_x0_23(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: a co-op guard site (patches 0023/0076); 0, or 1 for the jump.
+@@ -1061,4 +1063,6 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_null_x8_x8_1c8(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_x8_x8_20(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_x8_x8_50(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0011): its host functions
++    pub unsafe extern "C" fn hos_coop_site_bow_guard(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index f23530f70..e23db0aa0 100644
+index ab74d7f96..c8a1c7b58 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -59,6 +59,8 @@ site_fns! {
+@@ -50,6 +50,8 @@ site_fns! {
      coop_pad_off_sticks => hos_coop_site_pad_off_sticks;
      /// A co-op guard (host/coop_bridge.c).
      heap_null => hos_coop_site_heap_null;
@@ -50,10 +57,10 @@ index f23530f70..e23db0aa0 100644
      null_b8_x0_23 => hos_coop_site_null_b8_x0_23;
      /// A co-op guard (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index ffcbf0ef1..05cc9b373 100644
+index 8d876e973..3b69e9c96 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4614,3 +4614,21 @@ to = 0x254
+@@ -5460,3 +5460,21 @@ to = 0x254
  at = "jump"
  builds.e0f3ccfa = { fn = "f_809e0a80" }
  
@@ -99,10 +106,10 @@ index fdebd8d72..7eb3f3ffc 100644
 +    return 1;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index 2f63c4ab4..129edeac0 100644
+index 9fdb169bf..0799b031e 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -210,6 +210,7 @@ int hos_coop_site_pad_sticks(Ctx *c);
+@@ -231,6 +231,7 @@ int hos_coop_site_pad_sticks(Ctx *c);
  int hos_coop_site_pad_off_buttons(Ctx *c);
  int hos_coop_site_pad_off_sticks(Ctx *c);
  int hos_coop_site_heap_null(Ctx *c);

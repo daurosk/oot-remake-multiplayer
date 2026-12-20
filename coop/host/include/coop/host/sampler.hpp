@@ -16,7 +16,7 @@
 
 #include "coop/host/outgoing.hpp"
 #include "coop/host/player_reader.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 
 namespace coop::host {
 
@@ -211,6 +211,12 @@ class Sampler {
   const std::optional<protocol::Equipment>& last_equipment() const { return equipment_sent_; }
   std::uint32_t next_sequence() const { return sequence_; }
 
+  // fix-puppet-menu-stuck-0144: PLAYER_STATUS goes on every change AND again this often while in a session, unchanged.
+  // It was a one-shot: a change the others missed (a message refused while they did not know us yet, a presence
+  // cleared by their reconnect) kept us "in a menu" (away) on their games until our next change, so their enemies
+  // never saw us and stood until hit. Now the state the others hold is at most this old. Two bytes a second.
+  static constexpr std::uint64_t kStatusRefreshUs = 1'000'000;
+
  private:
   bool should_send(const PlayerReading& reading, std::uint64_t now) const;
   std::optional<Vec3> velocity(const PlayerReading& reading, std::uint64_t now) const;
@@ -222,6 +228,7 @@ class Sampler {
   std::uint32_t sequence_ = 0;
   std::uint8_t flags_ = 0;
   bool status_sent_ = false;
+  std::uint64_t status_at_us_ = 0;   // fix-puppet-menu-stuck-0144: when PLAYER_STATUS last went (kStatusRefreshUs)
   bool title_stay_ = false;          // issue #341: frame()'s title stay (kept over reset(): the game's, not the link's)
   std::optional<PlayerReading> previous_;   // last frame's reading
   std::uint64_t previous_time_us_ = 0;

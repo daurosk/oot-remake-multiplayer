@@ -62,6 +62,15 @@ Decision Decide(const HeartView& view) {
         return d;
     }
     if (!view.list) {
+        // fix-one-time-list-missing-0144: without the list nothing is counted (expected: the start's MaxLife); a save
+        // at or above it needs no raise, so no refusal (rows 1317-1356 refused saves with extra hearts). Only a raise
+        // needs the list.
+        if (!view.max_life) return d;  // wait
+        if (*view.max_life >= Expected(view.taken)) {
+            d.kind = Kind::ok;
+            d.reason = "no one-time list: no raise needed";
+            return d;
+        }
         d.kind = Kind::refused;
         // (fix-local-coop-profile-files-0141: the why, not a guess: row 543's game WAS started from the kit)
         d.reason = "no one-time list with heart lines (" +
@@ -102,7 +111,7 @@ std::string LogLine(const HeartView& view, const Decision& decision) {
                       ") -> ";
     switch (decision.kind) {
     case Kind::raise: return out + "raised to " + std::to_string(decision.to);
-    case Kind::ok: return out + "ok";
+    case Kind::ok: return out + "ok" + (decision.reason.empty() ? std::string() : " (" + decision.reason + ")");
     case Kind::refused: return out + "refused: " + decision.reason;
     case Kind::wait: break;
     }

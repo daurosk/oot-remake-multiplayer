@@ -2,25 +2,8 @@
 
 #include <algorithm>
 #include <bit>
-#include <cerrno>
-#include <exception>
 
-// The OS's cryptographic random source, called directly (std::random_device
-// is not promised to be one).
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <bcrypt.h>
-#elif defined(__APPLE__)
-#include <cstdlib>
-#else
-#include <sys/random.h>
-#endif
+#include "coop/protocol/os_random.hpp"
 
 namespace coop::protocol {
 namespace {
@@ -162,24 +145,7 @@ bool same_proof(const JoinProofBytes& a, const JoinProofBytes& b) {
 
 JoinNonce random_nonce() {
   JoinNonce nonce{};
-#if defined(_WIN32)
-  if (BCryptGenRandom(nullptr, nonce.data(), static_cast<ULONG>(nonce.size()),
-                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-    std::terminate();  // no random source: a guessable key is worse than stopping
-  }
-#elif defined(__APPLE__)
-  arc4random_buf(nonce.data(), nonce.size());
-#else
-  std::size_t got = 0;
-  while (got < nonce.size()) {
-    const ssize_t n = getrandom(nonce.data() + got, nonce.size() - got, 0);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      std::terminate();  // no random source: a guessable key is worse than stopping
-    }
-    got += static_cast<std::size_t>(n);
-  }
-#endif
+  os_random(nonce);
   return nonce;
 }
 

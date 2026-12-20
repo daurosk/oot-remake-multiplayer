@@ -1,0 +1,164 @@
+coop: v4 Longshot start mode memory: the program files read ahead, an old waits marker re-judged (fix-longshot-start-mode-memory-0144)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0065. Apply with: git apply hookshot/patches-v4/0066-coop-v4-start-mode-memory.patch
+
+reports/rca-memory-27gb-0144-2.md: PCs whose longshot_load_start.txt was written by first-use waits load every listed
+program before the title (start) and keep ~33k programs and ~41-44k pipelines for the session: 17.2-17.4 GB of private
+memory at the title (5.0-5.4 GB at create) and 28-31 GB in play on 32 GB PCs. On the measured PC the waits came from its
+caches on a hard drive: loads at create read longshot_programs.bin by position (own_handle + fread at a record's place),
+a seek each (14,051 loads, median 0.97 ms, worst 217 ms, 21 s of waits in one session).
+- gpu/vk/vk_programs.cpp programs_read_ahead / read_ahead_file: once, when the loads at create calls start (programs_index,
+  with the load workers), longshot_programs.bin and longshot_pipelines.bin are read start to end on a thread below normal
+  priority and thrown away, so the system's file cache holds them and no load seeks. Nothing is kept in the process (the
+  pages are the file cache's, not private memory). One log line: "vk: programs: longshot_programs.bin (N MB) and
+  longshot_pipelines.bin (M MB) read ahead in T ms ...".
+- gpu/vk/load_default.h: marker_write's text now begins "With the program files read ahead,"; a marker with the old first
+  words ("First uses of shader programs") is Marker::kWaitsUnread and marker_counts does not follow it on any RAM, so the
+  start loads at create calls and keeps only what create keeps (its warm pass builds the noted pipelines into the pipeline
+  cache and lets them go, precompile_warm). A session that still waits over the limits with the files read ahead writes
+  the new text, Marker::kWaits, followed as before: start stays for a PC whose waits are its GPU's (the RX 580 case).
+  A marker by hand (any other text) is kWaits, as before. programs_load_decide logs the old marker left aside.
+- Tests: tests/load_default_test.cpp (kinds and marker_counts of the old/new text, choose = no marker's choice),
+  tests/test_load_marker_small_ram.py (programs_load_decide with the old marker on 16/32 GB and unknown RAM: create, the
+  same mode as no marker; RX_VK_LOAD=start still wins; a new waits marker followed; read_ahead_file reads a whole 2.5 MB
+  file and -1 for none), tests/test_saveload_warm_cache.py (stand-in for programs_read_ahead).
+On Longshot 4.2.0: marker_counts gained the RAM budget and the start's measured cost (#3826 #4103 #3870);
+kWaitsUnread is left aside before them. tests/load_default_test.cpp and tests/test_load_marker_small_ram.py are gone upstream
+(their hunks dropped, rule T); gpu/vk/tests/pipeline/saveload_warm_cache.cpp stubs programs_read_ahead.
+
+diff --git a/gpu/vk/load_default.h b/gpu/vk/load_default.h
+index bc5f866bf..c20cc77a2 100644
+--- a/gpu/vk/load_default.h
++++ b/gpu/vk/load_default.h
+@@ -94,7 +94,13 @@ inline bool marker_there(const std::string& path) {
+ /// Which session left the marker: one whose first uses waited too long for their loads (marker_write), or one whose loads
+ /// found over kNotInCacheMost listed pipelines in no cache (marker_write_lacked). Told by the text's first words; a marker of
+ /// any other text (written by hand, or by a build before both existed) is taken as the waits', as every marker was before
+-enum class Marker { kNone, kWaits, kLacked };
++/// (co-op patch v4 0066) kWaitsUnread: a waits marker written before the program files were read ahead (marker_write's old
++/// first words, "First uses of shader programs"). Those sessions read longshot_programs.bin by position at every load, and
++/// on a hard drive the seeks were the waits: a 32 GB PC whose caches are on one (E:) waited 21 s for 14,051 loads at create
++/// (median 0.97 ms, worst 217 ms) and was taken to start, which then held 17.4 GB of private memory at the title (5.1 GB at
++/// create) and 28-31 GB in play. Not followed: a start re-judges it with the files read ahead (programs_read_ahead), and a
++/// session that still waits writes kWaits, which is followed as before (the RX 580 whose waits are its GPU's, not its disk's)
++enum class Marker { kNone, kWaits, kLacked, kWaitsUnread };
+ inline Marker marker_kind(const std::string& path) {
+     FILE* f = std::fopen(path.c_str(), "rb");
+     if (!f) return Marker::kNone;
+@@ -102,7 +108,10 @@ inline Marker marker_kind(const std::string& path) {
+     const size_t n = std::fread(head, 1, sizeof head - 1, f);
+     std::fclose(f);
+     static const char lacked[] = "In one session ";   // (marker_write_lacked's first words)
+-    return n >= sizeof lacked - 1 && !std::memcmp(head, lacked, sizeof lacked - 1) ? Marker::kLacked : Marker::kWaits;
++    static const char unread[] = "First uses of shader programs";   // (marker_write's first words before the read-ahead)
++    if (n >= sizeof lacked - 1 && !std::memcmp(head, lacked, sizeof lacked - 1)) return Marker::kLacked;
++    if (n >= sizeof unread - 1 && !std::memcmp(head, unread, sizeof unread - 1)) return Marker::kWaitsUnread;
++    return Marker::kWaits;
+ }
+ 
+ /// What start cost this install (longshot_load_start_cost.txt, next to the marker; start_cost_read): kCostNone, never measured;
+@@ -124,7 +133,7 @@ constexpr uint32_t kCostNone = 0, kCostDied = UINT32_MAX;
+ /// before the RAM's rule, and its start is not braked (programs_load_decide). ram_mb: the PC's RAM (0: not known, and the
+ /// marker is followed as before)
+ inline bool marker_counts(Marker m, uint32_t ram_mb, uint32_t cost_mb = kCostNone, bool windows = false) {
+-    if (m == Marker::kNone) return false;
++    if (m == Marker::kNone || m == Marker::kWaitsUnread) return false;   // (kWaitsUnread: re-judged with the files read ahead)
+     if (m == Marker::kWaits && (windows || cost_mb == kCostNone)) return true;
+     return mkwvk::ram_budget::plan(ram_mb, 0, true, cost_mb == kCostDied ? kCostNone : cost_mb).start;
+ }
+@@ -172,7 +181,8 @@ inline bool start_cost_restore(const std::string& path, uint32_t cost) {
+ inline bool marker_write(const std::string& path, double worst_ms, double total_ms) {
+     FILE* f = std::fopen(path.c_str(), "wb");
+     if (!f) return false;
+-    const bool ok = std::fprintf(f, "First uses of shader programs waited for their loads for %.0f ms in one session (the longest "
++    // (the first words tell marker_kind it was written with the program files read ahead: Marker::kWaits)
++    const bool ok = std::fprintf(f, "With the program files read ahead, first uses of shader programs waited for their loads for %.0f ms in one session (the longest "
+                                     "%.0f ms), or in two sessions running, so programs are loaded before the title again. Delete this file, or prepare the "
+                                     "shaders again, to have them loaded when the game makes them.\n", total_ms, worst_ms) > 0;
+     return std::fclose(f) == 0 && ok;
+diff --git a/gpu/vk/tests/pipeline/saveload_warm_cache.cpp b/gpu/vk/tests/pipeline/saveload_warm_cache.cpp
+index 7c5d74a3a..51ff7250e 100644
+--- a/gpu/vk/tests/pipeline/saveload_warm_cache.cpp
++++ b/gpu/vk/tests/pipeline/saveload_warm_cache.cpp
+@@ -367,6 +367,7 @@ struct PipeSource {
+         return build_graphics(p, note.s, {}, 3, -1, &cold);
+     }
+ };
++static inline void programs_read_ahead() {}   // (co-op patch v4 0066: the program files read ahead, on a thread of its own)
+ static inline PipeSource pipeline_source() { return {}; }
+ static inline double ms_between(Clock::time_point a, Clock::time_point b) {
+     return std::chrono::duration<double, std::milli>(b - a).count();
+diff --git a/gpu/vk/vk_programs.cpp b/gpu/vk/vk_programs.cpp
+index 0414acf66..52470b6c5 100644
+--- a/gpu/vk/vk_programs.cpp
++++ b/gpu/vk/vk_programs.cpp
+@@ -482,7 +482,12 @@ void programs_load_decide(bool native_mesh) {
+     const bool marker = fits && !pressure_skip;
+     if (pressure_skip && kind != load_default::Marker::kNone)
+         logf("vk: automatic preload skipped for this launch after temporary RAM pressure; the saved startup cost is unchanged");
+-    if (kind != load_default::Marker::kNone && !marker && !pressure_skip && !asked && !preparing) {
++    if (kind == load_default::Marker::kWaitsUnread && !asked && !preparing)
++        logf("vk: longshot_load_start.txt (first uses waited, in a session that read the program files from the disk at each "
++             "load) not followed: loads at create calls now read longshot_programs.bin and longshot_pipelines.bin ahead, into "
++             "the system's file cache; a session that still waits over %.0f ms writes it again (program_load Start: before the "
++             "title all the same)", load_default::kNowMs);
++    else if (kind != load_default::Marker::kNone && !marker && !pressure_skip && !asked && !preparing) {
+         const std::string why = cost_mb == load_default::kCostDied
+                                     ? std::string("a start before the title began here and did not reach the title")
+                                     : std::to_string(ram_mb) + " MB of RAM has no room for every listed program before the title (" +
+@@ -609,6 +614,47 @@ void programs_start_closed() {
+ }
+ bool programs_load_at_create() { return load_mode.load(std::memory_order_acquire) == 1; }
+ namespace {
++/// (co-op patch v4 0066) path read from start to end and thrown away, so that the system's file cache holds it: the loads at
++/// create calls read it by position (own_handle, fread at a record's place), which on a hard drive is a seek per load. The
++/// bytes read, -1 when it does not open
++int64_t read_ahead_file(const std::string& path) {
++    if (path.empty()) return -1;
++    FILE* f = std::fopen(path.c_str(), "rb");
++    if (!f) return -1;
++    constexpr size_t kChunk = 1 << 20;
++    const std::unique_ptr<char[]> buf(new (std::nothrow) char[kChunk]);
++    int64_t total = 0;
++    if (buf)
++        for (size_t n; (n = std::fread(buf.get(), 1, kChunk, f)) > 0;) total += (int64_t)n;
++    std::fclose(f);
++    return buf ? total : -1;
++}
++/// (co-op patch v4 0066) Once, where programs are loaded at their create calls: longshot_programs.bin (~150 MB) and the notes
++/// read ahead on a thread of their own, below normal, so that a load meets no seek (load_default.h Marker::kWaitsUnread).
++/// Nothing is kept in the process: the pages are the system's file cache, not private memory
++void programs_read_ahead() {
++    const std::string programs = program_cache_path(), notes = pipe_notes_file();
++    try {
++        const NewNothrow nothrow;
++        std::thread([programs, notes] {
++#ifdef _WIN32
++            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
++#else
++            (void)setpriority(PRIO_PROCESS, 0, 5);
++#endif
++            const auto t0 = Clock::now();
++            const int64_t a = read_ahead_file(programs), b = read_ahead_file(notes);
++            logf("vk: programs: longshot_programs.bin (%.0f MB) and longshot_pipelines.bin (%.0f MB) read ahead in %.0f ms: the "
++                 "loads at create calls read them from the system's file cache, not the disk%s",
++                 a > 0 ? a / 1048576.0 : 0.0, b > 0 ? b / 1048576.0 : 0.0, ms_between(t0, Clock::now()),
++                 a < 0 ? " (longshot_programs.bin did not open)" : "");
++        }).detach();
++    } catch (const std::exception& e) {
++        logf("vk: programs: the program files are not read ahead: %s", e.what());
++    }
++}
++}   // namespace
++namespace {
+ // Keep the sample and its timestamp in one atomic so a first use can read them together under shader_mu.
+ // Only values below the reserve affect the decision. Zero encodes either room or an unavailable reading.
+ constexpr uint64_t kLoadRamMbMask = 0xffff;
+@@ -722,6 +768,7 @@ void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_
+             workers_started = true;
+             const int n = workers_cap(true);
+             for (int i = 0; i < n; i++) thread_stack::thread(load_worker, i).detach();
++            programs_read_ahead();   // (co-op patch v4 0066: before the first load reads them)
+         }
+     }
+     logf("vk: programs: load at create: %zu notes of %zu programs indexed, %zu type signatures, %zu compute programs listed, in "

@@ -484,6 +484,24 @@ class LiveLifecycle(unittest.TestCase):
         self.assertEqual(s["offsets"], {"A": 7, "B": 0})
         self.assertEqual(s["planned"], {})
 
+    def test_relaunch_closes_the_dead_games_crash_dialog_first(self):
+        # tooling-live-kit-reach-0145 (ingame-proofs-0144-17: 'Longshot closed unexpectedly' blocked the next start)
+        live.quit_one(self.args(player="B", kill=True), alive=self.alive, killer=self.live.discard,
+                      sleep=lambda s: None)
+        asked = []
+
+        def closer(pids):
+            asked.append(list(pids))
+            return {"closed": [901], "left": []}
+        out = live.relaunch(self.args(player="B", boot=None, no_load=False, restore=False), alive=self.alive,
+                            runner=lambda argv: 0, closer=closer)
+        self.assertEqual(asked, [[22]])   # (B's old pid only: A's game and its watcher are never touched)
+        self.assertEqual(out["crash_dialog"], {"closed": [901], "left": []})
+        self.assertNotIn("B", live.load(self.d).get("dead_pids") or {})   # (handled: never closed again)
+        out = live.relaunch(self.args(player="B", boot=None, no_load=False, restore=False), alive=lambda p: False,
+                            runner=lambda argv: 0, closer=lambda pids: {"closed": [], "left": []})
+        self.assertNotIn("crash_dialog", out)
+
     def test_relaunch_answers_a_held_old_log_as_its_error(self):
         # downed-move-53d40ab3-2: os.replace WinError 32 on game-out-B.txt was a traceback ('no JSON answer'); now the
         # rotate's reason is relaunch's JSON error, nothing is started and B stays planned down (review-tests-153-3: a
@@ -684,7 +702,8 @@ class LiveWatchdog(unittest.TestCase):
         out = live.close(self.d, s, alive=lambda p: p in (12, 13) and p not in kills,
                          quit=lambda s, x: quits.append(x), killer=kills.append,
                          release=lambda n, o, g=None: released.append((n, o)) or True, clock=c, sleep=c.sleep)
-        self.assertEqual(quits, ["A", "B"])
+        self.assertEqual(quits, ["B"])   # (A's pid 11 is not alive: never asked by name)
+        self.assertEqual(out["A"], "was not running")
         self.assertEqual(kills, [12, 13])   # B did not quit; the server always goes
         self.assertEqual(released, [(1, live.lock_owner(self.d))])
         self.assertEqual(out["B"], "quit asked, killed")
@@ -725,11 +744,12 @@ class LiveWatchdog(unittest.TestCase):
 
     def test_close_without_a_lane_releases_nothing(self):
         s = write_session(self.d)
+        self.pids({"A": 11})   # (a live pid: a game that is down is never asked at all)
         released = []
 
         def unreachable(s, x):
             raise OSError("no pipe")
-        out = live.close(self.d, s, alive=lambda p: False, quit=unreachable, killer=lambda p: None,
+        out = live.close(self.d, s, alive=lambda p: p == 11, quit=unreachable, killer=lambda p: None,
                          release=lambda n, o, g=None: released.append(n), wait=0)
         self.assertEqual(released, [])
         self.assertIn("not reached", out["A"])
@@ -1246,6 +1266,96 @@ class TalkTest(unittest.TestCase):
         self.assertIn("reply", props)
         self.assertIn("since", props)
         self.assertIn("since", names["get_text"]["inputSchema"]["properties"])
+
+
+class QuitOnlyALiveGame(unittest.TestCase):
+    """fix-v420-relaunch-boot-stuck-0144: a session's close asked 'quit' at the bridge NAME of a game that was already
+    down; the open retried 15 s and, on Longshot 4.2.0 (the builder listens at the name from its start), landed in the
+    game a relaunch had just started there. Quits go only to a live pid, with a short connect; tester commands are
+    refused while the session closes or still boots."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pids(self, games, server=None):
+        with open(os.path.join(self.d, "pids.json"), "w", encoding="utf-8") as f:
+            json.dump({"games": games, "server": server}, f)
+
+    def close(self, games, live_pids):
+        s = write_session(self.d, runner=dict(RUNNER))
+        self.pids(games)
+        quits = []
+        c = FakeClock(0.0)
+        out = live.close(self.d, s, alive=lambda p: p in live_pids, quit=lambda s, x: quits.append(x),
+                         killer=lambda p: None, clock=c, sleep=c.sleep, wait=1)
+        return quits, out
+
+    def test_close_never_quits_a_game_without_a_pid(self):
+        quits, out = self.close({"A": None, "B": 12}, {12})
+        self.assertEqual(quits, ["B"])
+        self.assertEqual(out["A"], "was not running")
+        self.assertTrue(out["B"].startswith("quit asked"))
+
+    def test_close_never_quits_a_dead_pid(self):
+        quits, out = self.close({"A": 11, "B": 12}, set())
+        self.assertEqual(quits, [])
+        self.assertEqual((out["A"], out["B"]), ("was not running", "was not running"))
+
+    def test_quit_game_connects_briefly(self):
+        seen = []
+
+        class B:
+            def request(self, *a, **kw):
+                pass
+
+            def close(self):
+                pass
+        orig = hookshot.Bridge.connect
+        try:
+            hookshot.Bridge.connect = classmethod(lambda cls, path, timeout=10.0: seen.append((path, timeout)) or B())
+            live.quit_game({"games": {"A": {"pipe": "p-A"}}}, "A")
+            live.bridge({"games": {"A": {"pipe": "p-A"}}}, "A")
+        finally:
+            hookshot.Bridge.connect = orig
+        self.assertEqual(seen[0][0], "p-A")
+        self.assertLessEqual(seen[0][1], 2)
+        self.assertEqual(seen[1][1], 15)   # (the other callers keep their wait)
+
+    def test_a_closing_session_refuses_tester_commands(self):
+        write_session(self.d, runner=dict(RUNNER), planned={})
+        self.pids({"A": None, "B": 22})
+        open(live.stop_file(self.d), "w").close()
+        with open(live.watchdog_file(self.d), "w", encoding="utf-8") as f:
+            json.dump({"pid": 1, "lock": "none", "ended": None}, f)
+        started, asked = [], []
+        a = argparse.Namespace(session=self.d, player="A", kill=False, boot=None, no_load=False, restore=False, env=[])
+        for call in (lambda: live.relaunch(a, alive=lambda p: False, runner=lambda argv: started.append(argv) or 0,
+                                           rotate=lambda log: None, closer=lambda pids: {}),
+                     lambda: live.quit_one(a, alive=lambda p: True, quit=lambda s, x: asked.append(x),
+                                           killer=lambda p: None)):
+            with self.assertRaises(SystemExit) as e:
+                call()
+            self.assertIn("the session is closing (stop asked): start a new one", str(e.exception))
+        self.assertEqual((started, asked), ([], []))
+
+    def test_quit_and_relaunch_wait_for_the_boot(self):
+        write_session(self.d, runner=dict(RUNNER), planned={}, booted=False)
+        self.pids({"A": 11, "B": None})
+        started, asked = [], []
+        a = argparse.Namespace(session=self.d, player="A", kill=False, boot=None, no_load=False, restore=False, env=[])
+        out = live.quit_one(a, alive=lambda p: True, quit=lambda s, x: asked.append(x), killer=asked.append)
+        self.assertEqual(out, {"error": live.STILL_BOOTING})
+        a.player = "B"
+        out = live.relaunch(a, alive=lambda p: False, runner=lambda argv: started.append(argv) or 0,
+                            rotate=lambda log: None, closer=lambda pids: {})
+        self.assertEqual(out, {"error": live.STILL_BOOTING})
+        self.assertEqual((started, asked), ([], []))
+        self.assertEqual(live.load(self.d)["planned"], {})
+        self.assertIn("still booting", live.STILL_BOOTING)
 
 
 if __name__ == "__main__":

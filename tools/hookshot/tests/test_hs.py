@@ -1,5 +1,6 @@
 """Tests for tools/hookshot/hs.py: the cache key, the cache, the split locks, compile-all's plan. No build, no game."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -635,37 +636,50 @@ class CodeModsTest(Fixture):
         self.assertFalse(hs.has_code_patches(os.path.join(self.tmp, "D", "mods")))
         self.assertFalse(hs.has_code_patches(os.path.join(self.tmp, "none")))
 
-    def test_line_asks_the_kit_only_with_code_patches(self):
+    def real_line(self, pair, list_hash="none"):
+        """The line code_mods_line makes for mods(pair): its one patch's path and SHA-256."""
+        return "\nexefs=OoT Character Select/exefs/E0F3.ips:%s;list=%s" % (hashlib.sha256(b"PATCH").hexdigest(), list_hash)
+
+    def test_line_is_made_here_by_the_old_kit_rule(self):
+        # fix-regress-hookshot-0144: the 0.13 kit's Get-KitExefsStampLine was deleted (I6); hs.py read it through
+        # PowerShell and failed ("could not be read") for any pair with code patches. The same line, made here.
         run = self.Run()
         self.assertEqual(hs.code_mods_line(os.path.join(self.tmp, "none"), self.repo, run), "")
-        self.assertEqual(run.calls, [])
-        self.assertEqual(hs.code_mods_line(self.mods("A"), self.repo, run), self.LINE)
-        self.assertIn("Get-KitExefsStampLine -Game '' -Mods", run.calls[0][-1])
-        with self.assertRaises(hs.Fail):
-            hs.code_mods_line(self.mods("B"), self.repo, self.Run(out="", code=1))
+        self.assertEqual(hs.code_mods_line(self.mods("A"), self.repo, run), self.real_line("A"))
+        self.assertEqual(run.calls, [])   # (no PowerShell)
+        # (a mod kept aside, a patch deeper than exefs' own folder, or another file: not in the line)
+        write(os.path.join(self.tmp, "A", "mods", "_Old", "exefs", "x.ips"), "OLD")
+        write(os.path.join(self.tmp, "A", "mods", "OoT Character Select", "exefs", "readme.txt"), "x")
+        self.assertEqual(hs.code_mods_line(os.path.join(self.tmp, "A", "mods"), self.repo), self.real_line("A"))
+        # Two mods' patches: sorted letters without case first.
+        write(os.path.join(self.tmp, "A", "mods", "b mod", "exefs", "B.pchtxt"), "P2")
+        two = hs.code_mods_line(os.path.join(self.tmp, "A", "mods"), self.repo)
+        self.assertTrue(two.startswith("\nexefs=b mod/exefs/B.pchtxt:%s,OoT Character Select/" %
+                                       hashlib.sha256(b"P2").hexdigest()), two)
+
+    def test_line_names_the_mods_tab_rows_of_code_mods(self):
+        mods = self.mods("L")
+        lst = os.path.join(mods, "coop-mods.list")
+        write(lst, "coop-mods 1\non Other\non OoT Character Select\n")   # (all on: no change)
+        self.assertEqual(hs.code_mods_line(mods, self.repo), self.real_line("L"))
+        write(lst, "\ufeffcoop-mods 1\r\noff OoT Character Select\r\non oot character select\r\n")   # (first row only)
+        self.assertEqual(hs.code_mods_line(mods, self.repo),
+                         self.real_line("L", hashlib.sha256(b"off oot character select").hexdigest()))
+        write(lst, "coop-mods 1\ndefault off\non Other\n")   # (not named, default off: off)
+        self.assertEqual(hs.code_mods_line(mods, self.repo),
+                         self.real_line("L", hashlib.sha256(b"off oot character select").hexdigest()))
+        write(lst, "coop-mods 2\noff OoT Character Select\n")
+        self.assertEqual(hs.code_mods_line(mods, self.repo), self.real_line("L"))
 
     def test_pairs_must_share_their_code_patches(self):
         a, b = os.path.join(self.tmp, "A"), os.path.join(self.tmp, "B")
         self.mods("A"), self.mods("B")
-        line, mods = hs.pairs_code_mods([a, b], self.repo, self.Run())
-        self.assertEqual((line, mods), (self.LINE, os.path.join(a, "mods")))
-        self.assertEqual(hs.pairs_code_mods([os.path.join(self.tmp, "X"), os.path.join(self.tmp, "Y")], self.repo,
-                                            self.Run()), ("", None))
+        line, mods = hs.pairs_code_mods([a, b], self.repo)
+        self.assertEqual((line, mods), (self.real_line("A"), os.path.join(a, "mods")))
+        self.assertEqual(hs.pairs_code_mods([os.path.join(self.tmp, "X"), os.path.join(self.tmp, "Y")], self.repo),
+                         ("", None))
         with self.assertRaises(hs.Fail):   # (one game for both: B without Character Select's code cannot share A's)
-            hs.pairs_code_mods([a, os.path.join(self.tmp, "Y")], self.repo, self.Run())
-
-    def test_charsel_native_patch_synced_into_the_pairs_packs_first(self):
-        # (co-op's own Characters tab: kit-paths.ps1 Sync-KitCharselNativePatch per pair pack, one call; no packs: none)
-        a, b = os.path.join(self.tmp, "A"), os.path.join(self.tmp, "B")
-        run = self.Run()
-        self.assertEqual(hs.sync_charsel_native([a, b], self.repo, run), {})
-        self.assertEqual(run.calls, [])
-        os.makedirs(os.path.join(a, hs.PACK_DIR)), os.makedirs(os.path.join(b, hs.PACK_DIR))
-        run = self.Run(out="r=in\r\nr=\r\n")
-        self.assertEqual(hs.sync_charsel_native([a, b], self.repo, run), {a: "in", b: ""})
-        self.assertEqual(run.calls[0][-1].count("Sync-KitCharselNativePatch"), 2)
-        with self.assertRaises(hs.Fail):   # (one answer missing: the kit's function is not there)
-            hs.sync_charsel_native([a, b], self.repo, self.Run(out="r=in\r\n"))
+            hs.pairs_code_mods([a, os.path.join(self.tmp, "Y")], self.repo)
 
     def test_key_and_restore_with_code_patches(self):
         st = hs.stamp(self.repo) + self.LINE
@@ -684,8 +698,8 @@ class CodeModsTest(Fixture):
         self.mods("built")                                                            # Character Select put in after
         why = hs.code_mods_mismatch(g, self.repo, self.Run())
         self.assertIn("game: none", why)
-        self.assertIn("mods: exefs=CS/exefs/E0.ips:aa;list=none", why)
-        write(os.path.join(g, "coop-built-from.txt"), hs.stamp(self.repo) + self.LINE + "\r\n")   # built with it
+        self.assertIn("mods: " + self.real_line("built").strip(), why)
+        write(os.path.join(g, "coop-built-from.txt"), hs.stamp(self.repo) + self.real_line("built") + "\r\n")   # built with it
         self.assertIsNone(hs.code_mods_mismatch(g, self.repo, self.Run()))
         self.assertIsNone(hs.code_mods_mismatch(os.path.join(self.tmp, "no-game"), self.repo, self.Run()))
 

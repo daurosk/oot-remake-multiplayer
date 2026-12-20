@@ -38,6 +38,7 @@ struct JoinStatus {
     uint32_t pings_answered = 0;
     bool mod_list_sent = false;  // the empty MOD_LIST after WELCOME (seed gate: this module plays the base game)
     uint32_t others_skipped = 0; // sealed messages this proof does not read (game traffic, host options), skipped whole
+    bool host_id_seen = false;   // a HOST_ID (527) came before JOIN_CHALLENGE: read and noted, no PLAYER_ID sent back
 };
 
 // The bytes of HELLO for this config and client key share (type, length, body).

@@ -4,11 +4,15 @@
 
 #include "coop_teleport.h"
 
+#include "coop/protocol/scene_place.hpp"
+#include "coop/protocol/scene_world.hpp"
+
 #include <cmath>
 #include <utility>
 
 #include "coop_boss.h"
 #include "coop_dungeon.h"
+#include "coop_kill_gate.h"
 #include "coop_rooms.h"
 
 namespace CoopTeleport {
@@ -248,45 +252,16 @@ std::string RefusedLine(std::string_view name, JoinRefuseReason reason) {
 }
 
 std::string ArrivalEvent(std::string_view scene, std::string_view start) {
-    // {scene, start, arrival}: the entrances whose own arrival event is not the plain one (the game's entrances, as
-    // Longshot's teleport destinations took them; host/hos_main.c oot_destinations).
+    // fix-arrival-no-event-0144: the arrival event the game's own doors ask at that start (their entrance actor's
+    // NextEventName), written from the game's scene files (coop_arrival_events.inc, tools/puppet_pack/start_points.py).
+    // The hand table of 33 pairs before it left the plain arrival at the rest: at a start whose doors ask their own
+    // (ZoraFountain_FromInsideJabuJabuBelly, GoronCity_LostWoodSide_after) it never began and the picture stayed black
+    // until the arrival watch asked again with no starter. A start no door arrives at keeps the plain one.
     struct Arrival {
         std::string_view scene, start, event;
     };
     static constexpr Arrival kArrivals[] = {
-        {"KakarikoVillage_Child", "KakarikoVillage_Entrance", "Dm_SY_BancChangeArrive_KakarikoVillage_01"},
-        {"KakarikoVillage_Adult", "KakarikoVillage_Entrance", "Dm_SY_BancChangeArrive_KakarikoVillage_01"},
-        {"Market_Child", "Market_Entrance", "Dm_SY_BancChangeArrive_Market_02"},
-        {"Market_Adult", "Market_Entrance", "Dm_SY_BancChangeArrive_Market_02"},
-        {"HyruleCastle", "HyruleCastle_Entrance", "Dm_SY_BancChangeArrive_HyruleCastle_01"},
-        {"GanonCastle", "GanonCastleEntrance", "Dm_SY_BancChangeArrive_GanonCastle_01"},
-        {"LostWood_Child", "LostWood_FrontOfSacredForestMeadow", "Dm_SY_BancChangeArrive_LostWood"},
-        {"LostWood_Adult", "LostWood_FrontOfSacredForestMeadow", "Dm_SY_BancChangeArrive_LostWood"},
-        {"SacredForestMeadow_Child", "OutsideOfForestTemple", "Dm_SY_BancChangeArrive_SacredForestMeadow_01"},
-        {"SacredForestMeadow_Adult", "OutsideOfForestTemple", "Dm_SY_BancChangeArrive_SacredForestMeadow_01"},
-        {"HyruleField_Child", "LakeHylia_FromGerudoValley", "Dm_SY_BancChangeArrive_LakeHylia_02"},
-        {"HyruleField_Adult", "LakeHylia_FromGerudoValley", "Dm_SY_BancChangeArrive_LakeHylia_02"},
-        {"Graveyard_Child", "GraveYard_KakarikoSide", "Dm_SY_BancChangeArrive_Graveyard_01"},
-        {"Graveyard_Adult", "GraveYard_KakarikoSide", "Dm_SY_BancChangeArrive_Graveyard_01"},
-        {"DeathMountainTrail_Child", "MountainTrail_KakarikoSide", "Dm_SY_BancChangeArrive_DeathMountainTrail_01"},
-        {"DeathMountainTrail_Adult", "MountainTrail_KakarikoSide", "Dm_SY_BancChangeArrive_DeathMountainTrail_01"},
-        {"DeathMountainCrater_Child", "Crater_GoronCitySide", "DeathMountainCrater_Arrive"},
-        {"DeathMountainCrater_Adult", "Crater_GoronCitySide", "DeathMountainCrater_Arrive"},
-        {"GoronCity_Child", "GoronCity_MountainTrailSide", "Dm_SY_BancChangeArrive_GoronCity_01"},
-        {"GoronCity_Adult", "GoronCity_MountainTrailSide", "Dm_SY_BancChangeArrive_GoronCity_01"},
-        {"GerudoValley_Child", "GerudoValley_Entrance", "FromHyruleField_ArriveGerudoValley"},
-        {"GerudoValley_Adult", "GerudoValley_Entrance", "FromHyruleField_ArriveGerudoValley"},
-        {"GerudoFortress_Adult", "GerudoFortress_FromHountedWasteland", "Dm_SY_BancChangeArrive_GerudoFortress_02"},
-        {"HountedWasteland_Child", "HountedWasteland_FromGerudoFortress", "FromGerudoFortress_ArriveWateland"},
-        {"HountedWasteland_Adult", "HountedWasteland_FromGerudoFortress", "FromGerudoFortress_ArriveWateland"},
-        {"DesertColossus_Child", "DesertColossus_FromHountedWasteland", "Dm_SY_BancChangeArrive_DesertColossus_01"},
-        {"DesertColossus_Adult", "DesertColossus_FromHountedWasteland", "Dm_SY_BancChangeArrive_DesertColossus_01"},
-        {"InsideTheDekuTree", "Entrance", "Dm_SY_BancChangeArrive_InsideTheDekuTree_01"},
-        {"WaterTemple", "WaterTemple_FromLakeHylia", "SageOfWater_Arrival_WaterTemple"},
-        {"ShadowTemple", "Entrance", "ShadowTemple_Arrive"},
-        {"IceCavern", "IceCavern_FromZoraFountain", "SageOfWater_Arrival_IceCavern"},
-        {"GerudoTrainingGround", "GerudoTrainingGround_FromGerudoFortress", "FromGerudoFortress_ArriveTrainingGround"},
-        {"InsideGanonCastle", "Entrance", "Dm_SY_BancChangeArrive_InsideGanonCastle_01"},
+#include "coop_arrival_events.inc"
     };
     for (const auto& a : kArrivals) {
         if (a.scene == scene && a.start == start) {
@@ -346,6 +321,10 @@ bool ArrivalStarter::Tick(const std::optional<std::string>& reserved_banc,
         return true;
     }
     return false;
+}
+
+bool LentGearScene(std::string_view scene) {
+    return CoopKillGate::IsHall(scene) && scene != "EnemyMuseum";
 }
 
 bool IsKnownScene(std::string_view scene) {
@@ -518,8 +497,10 @@ std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local) {
     return r;
 }
 
-Trip::Actions Trip::Start(std::uint8_t number, std::string name, const Local& local, std::uint64_t now_us) {
+Trip::Actions Trip::Start(std::uint8_t number, std::string name, const Local& local, std::uint64_t now_us,
+                          bool same_scene_only) {
     Actions a;
+    same_only_ = same_scene_only;
     if (requested_) {
         a.cancel_scene = true;  // the old one's scene change is no longer wanted
         a.restore_start = !loaded_;
@@ -570,6 +551,27 @@ Trip::Actions Trip::Accepted(std::uint8_t number, const coop::protocol::JoinTarg
     phase_ = Phase::idle;
     if (!local.scene || !local.position || local.event || local.fighting) {
         a.lines.push_back("teleport: stopped: your game got busy (a load, a cutscene or a fight)");
+        return a;
+    }
+    // rca-trial-bystander-0144 fix 5.1: a Link in the other world ("~" + scene: a Trial of Courage run seen from the
+    // story, or the story seen from a run) is in no place this game can load.
+    if (coop::protocol::other_world(target.scene)) {
+        a.lines.push_back("teleport: " + name_ + " is in another world (a Trial of Courage run, or ours is): not moved there");
+        return a;
+    }
+    if (same_only_ && !same) {
+        // design-unstuck-row-0143 phase 2: the fall loop's Beside never loads; the asker falls back to its own target
+        a.lines.push_back("teleport: " + name_ + " is in " + target.scene + " now: not moved there");
+        return a;
+    }
+    // design-darklink-black-after-win-0144: never between a rematch stage and another scene (the gear swap is the
+    // statue's; same stage to same stage stays a place move, no load). Covers /teleport and the respawn beside a partner.
+    if (!same && LentGearScene(*local.scene)) {
+        a.lines.push_back("teleport: not out of a boss rematch: win or leave it first");
+        return a;
+    }
+    if (!same && LentGearScene(target.scene)) {
+        a.lines.push_back("teleport: " + name_ + " is in a boss rematch: start it yourself from the Dream World");
         return a;
     }
     const auto theirs = AgeOfScene(target.scene);
@@ -821,6 +823,83 @@ bool LoadReserved(const Local& local) {
            (!local.scene || *local.reserved_banc != *local.scene);
 }
 
+// rca-trial-start-warp-0144 (coop_teleport.h).
+void MapAsk::Want(std::string scene, std::string start, bool retry, std::uint64_t now_us) {
+    phase_ = Phase::held;
+    scene_ = std::move(scene);
+    start_ = std::move(start);
+    why_.clear();
+    retry_ = retry;
+    asks_ = 0;
+    busy_left_ = kBusyFrames;
+    since_us_ = now_us;
+    last_us_ = now_us;
+}
+
+void MapAsk::Drop() {
+    if (active()) phase_ = Phase::none;
+}
+
+void MapAsk::Fail(std::string why) {
+    phase_ = Phase::failed;
+    why_ = std::move(why);
+}
+
+void MapAsk::Asked(std::uint64_t now_us) {
+    if (phase_ != Phase::held) return;
+    phase_ = Phase::asked;
+    ++asks_;
+    last_us_ = now_us;
+}
+
+MapAsk::Act MapAsk::Tick(const Local& local, bool game, std::uint64_t now_us) {
+    if (active() && asks_ > 0 && (!game || !local.link || local.loading_banc)) {
+        // Link stood when we asked: gone or loading since, the game left that scene (our load, its reservation missed
+        // between two reads, or the player's own way out). Never asked again into what comes after it.
+        phase_ = Phase::taken;
+        return Act::none;
+    }
+    if (phase_ == Phase::held) {
+        // No game, no Link or a load: held, nothing used up but the time (a run file's load, a scene's arrival).
+        if (!game || !local.link || local.loading_banc) {
+            if (now_us - since_us_ >= kHoldUs) {
+                Fail(std::string("no free frame in ") + std::to_string(kHoldUs / 1'000'000) + " s (" +
+                     (!game ? "no game" : !local.link ? "our Link's actor is missing" : "a load runs") + ")");
+                return Act::failed;
+            }
+            return Act::none;
+        }
+        if (local.event || local.menu || LoadReserved(local)) {
+            if (--busy_left_ <= 0) {
+                Fail(std::string("no free frame for 5 s (") +
+                     (local.event ? "an event runs" : local.menu ? "a game menu is in front" : "a scene load is reserved") +
+                     ")");
+                return Act::failed;
+            }
+            return Act::none;
+        }
+        return Act::ask;
+    }
+    if (phase_ != Phase::asked) return Act::none;
+    if (local.loading_banc || (local.reserved_banc && *local.reserved_banc == scene_)) {
+        phase_ = Phase::taken;
+        return Act::none;
+    }
+    if (local.event) {
+        last_us_ = now_us;   // (our event runs, or the game's: its end starts the wait)
+        return Act::none;
+    }
+    if (now_us - last_us_ < kAgainUs) return Act::none;
+    if (asks_ >= kMaxAsks) {
+        Fail("not taken after " + std::to_string(asks_) + " asks");
+        return Act::failed;
+    }
+    phase_ = Phase::held;
+    busy_left_ = kBusyFrames;
+    since_us_ = now_us;
+    return Act::again;
+}
+
 MoveCheck CheckMove(const CoopRooms::Table& rooms, std::string_view scene, const Vec& from, const Vec& to) {
     if (!CoopDungeon::IsDungeonScene(scene)) {
         return MoveCheck::ok;
@@ -863,6 +942,21 @@ bool DownVerb(std::optional<std::int32_t> verb) {
 
 } // namespace
 
+bool UnstuckVerbFree(const UnstuckIn& in) {
+    if (CoopBoss::MovableVerb(in.main_verb)) {
+        return true;
+    }
+    if (!in.swim_fall) {
+        return false;
+    }
+    const std::int32_t verb = *in.main_verb;  // (MovableVerb is true for an unread verb)
+    if (verb == 84 || verb == 18) {
+        return true;  // Swim, WaterDive
+    }
+    return verb == 33 && in.verb_since_us != 0 && in.now_us >= in.verb_since_us &&
+           in.now_us - in.verb_since_us >= kUnstuckLongFallUs;  // a Fall held 3 s
+}
+
 std::variant<UnstuckPlan, UnstuckNo> PlanUnstuck(const UnstuckIn& in) {
     const Local& l = in.local;
     if (!l.scene || !l.position || l.loading_banc || LoadReserved(l)) {
@@ -891,7 +985,7 @@ std::variant<UnstuckPlan, UnstuckNo> PlanUnstuck(const UnstuckIn& in) {
     if (in.last_move_us != 0 && in.now_us >= in.last_move_us && in.now_us - in.last_move_us < kUnstuckCooldownUs) {
         return UnstuckNo::cooldown;
     }
-    if (!CoopBoss::MovableVerb(in.main_verb)) {
+    if (!UnstuckVerbFree(in)) {
         return UnstuckNo::not_ground;
     }
     UnstuckPlan plan;
@@ -997,6 +1091,10 @@ std::optional<int> FallLoop::Add(std::optional<std::int32_t> main_verb, const st
         scene_ = *scene;
         times_.clear();
         in_fall_ = false;
+        due_us_ = 0;
+    }
+    if (due_us_ != 0 && now_us - due_us_ >= kWindowUs) {
+        due_us_ = 0;  // held off for a whole window: given up (the edges in the window still count)
     }
     const bool falling = main_verb && *main_verb == kPreAbyss;
     const bool edge = falling && !in_fall_;
@@ -1011,7 +1109,177 @@ std::optional<int> FallLoop::Add(std::optional<std::int32_t> main_verb, const st
         return std::nullopt;
     }
     times_.push_back(now_us);
+    if (static_cast<int>(times_.size()) >= kFalls && due_us_ == 0) {
+        due_us_ = now_us;
+    }
     return static_cast<int>(times_.size());
+}
+
+std::optional<FallOther> NearestPartner(const Local& local, std::span<const FallOther> others, std::uint8_t self) {
+    if (!local.scene || !local.position) {
+        return std::nullopt;
+    }
+    std::optional<FallOther> best;
+    float best_d = 0.0f;
+    for (const auto& o : others) {
+        if (o.number == 0 || o.number == self || !o.scene || !o.place ||
+            !coop::protocol::same_place(*o.scene, *local.scene)) {
+            continue;
+        }
+        const float dx = o.place->x - local.position->x;
+        const float dy = o.place->y - local.position->y;
+        const float dz = o.place->z - local.position->z;
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (!best || d < best_d) {
+            best = o;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+bool FallHeld(const UnstuckIn& in) {
+    if (!CoopBoss::MovableVerb(in.main_verb)) {
+        return true;  // the fall loop waits for a ground verb (the game's own respawn ended); phase 3 is the row's only
+    }
+    UnstuckIn free = in;
+    free.last_move_us = 0;  // the fall loop ignores the cooldown
+    const auto plan = PlanUnstuck(free);
+    const auto* no = std::get_if<UnstuckNo>(&plan);
+    if (no == nullptr) {
+        return false;
+    }
+    switch (*no) {
+    case UnstuckNo::loading:
+    case UnstuckNo::event:
+    case UnstuckNo::round:
+    case UnstuckNo::pvp_hit:
+    case UnstuckNo::down:
+    case UnstuckNo::carried:
+    case UnstuckNo::carrying:
+    case UnstuckNo::not_ground:
+        return true;
+    case UnstuckNo::cooldown:
+    case UnstuckNo::boss_fight:
+    case UnstuckNo::no_entrance:
+        return false;  // a target refusal: the partner may still be asked, the target says it
+    }
+    return true;
+}
+
+std::string FallDoneLine(const UnstuckPlan& plan) {
+    if (plan.kind == UnstuckPlan::Kind::fight_arrival) {
+        return "unstuck: you kept falling: at your spot in the boss room";
+    }
+    return "unstuck: you kept falling: at the entrance";
+}
+
+FallRescue::Step FallRescue::Tick(bool due, bool held, const std::optional<FallOther>& partner,
+                                  std::optional<bool> moved, std::uint64_t now_us) {
+    Step s;
+    if (asking_) {
+        if (moved) {
+            asking_ = false;
+            s.kind = *moved ? Kind::beside : Kind::to_target;
+            if (*moved) s.partner = asked_;
+            return s;
+        }
+        if (now_us - asked_us_ >= kAnswerUs) {
+            asking_ = false;
+            s.kind = Kind::to_target;  // no answer in time (or another asker took the result slot)
+        }
+        return s;
+    }
+    if (!due || held) {
+        return s;
+    }
+    if (partner) {
+        asking_ = true;
+        asked_us_ = now_us;
+        asked_ = *partner;
+        s.kind = Kind::ask;
+        s.partner = partner;
+        return s;
+    }
+    s.kind = Kind::to_target;
+    return s;
+}
+
+std::optional<std::string> DungeonEntranceStart(std::string_view scene) {
+    for (const auto& p : kStartPoints) {
+        if (p.scene == scene && !p.name.ends_with("_Backdoor")) {
+            return std::string(p.name);
+        }
+    }
+    return std::nullopt;
+}
+
+std::variant<ComeBackPlan, ComeBackNo> PlanComeBack(const ComeBackIn& in) {
+    if (!in.on) {
+        return ComeBackNo::off;
+    }
+    if (in.written_ms <= 0 || in.written_ms > in.now_ms + kComeBackClockSlackMs ||
+        in.now_ms - in.written_ms > kComeBackMaxAgeMs) {
+        return ComeBackNo::old;
+    }
+    const auto scene_age = AgeOfScene(in.scene);
+    if (in.local.age && ((in.age && *in.age != *in.local.age) || (scene_age && *scene_age != *in.local.age))) {
+        return ComeBackNo::other_age;
+    }
+    if (LentGearScene(in.scene)) {
+        return ComeBackNo::boss_stage;  // design-darklink-black-after-win-0144: only the statue enters a rematch stage
+    }
+    if (!IsKnownScene(in.scene)) {
+        return ComeBackNo::no_start;
+    }
+    ComeBackPlan p;
+    p.scene = in.scene;
+    p.dungeon = CoopDungeon::IsDungeonScene(in.scene);
+    std::optional<std::string> start;
+    if (p.dungeon) {
+        start = DungeonEntranceStart(in.scene);  // the dungeon's entrance (guess: its first start, never a back door)
+    } else if (StartPlace(in.scene, in.start)) {
+        start = in.start;
+    } else {
+        start = NearestStart(in.scene, in.at);
+    }
+    if (!start) {
+        return ComeBackNo::no_start;
+    }
+    if (!ArrivalHasStarter(in.scene, *start)) {
+        return ComeBackNo::boss_stage;
+    }
+    p.start = *start;
+    if (!p.dungeon && in.place_move) {
+        p.place = in.at;
+    }
+    if (in.local.scene && *in.local.scene == in.scene) {
+        if (!p.place) {
+            return ComeBackNo::here;
+        }
+        if (in.local.position) {
+            const float dx = in.local.position->x - p.place->x, dy = in.local.position->y - p.place->y,
+                        dz = in.local.position->z - p.place->z;
+            if (std::sqrt(dx * dx + dy * dy + dz * dz) < kComeBackNear) {
+                return ComeBackNo::here;
+            }
+        }
+        return p;
+    }
+    p.map_change = true;
+    return p;
+}
+
+std::string_view ComeBackReason(ComeBackNo no) {
+    switch (no) {
+    case ComeBackNo::off: return "Come back where I left is off";
+    case ComeBackNo::old: return "the place kept is over a day old";
+    case ComeBackNo::other_age: return "the place kept is for the other age";
+    case ComeBackNo::no_start: return "no start point known in that scene";
+    case ComeBackNo::boss_stage: return "a boss stage";
+    case ComeBackNo::here: return "already there";
+    }
+    return "?";
 }
 
 } // namespace CoopTeleport

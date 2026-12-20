@@ -1,6 +1,6 @@
 coop: v4 boot call before the mods list is read (start merge, Original game) and shared cache writes (v3 0073 re-based)
 
-Base: Longshot v4.1.0 + patches-v4 0001-0025 (incl. 0017, 0022, 0024). Apply with: git apply hookshot/patches-v4/0026-coop-v4-start-merge-cache.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0025 (incl. 0017, 0022, 0024). Apply with: git apply hookshot/patches-v4/0026-coop-v4-start-merge-cache.patch
 v4.1.0 port: Longshot #3450 hos_zs_keep (prompts' tables not written again when unchanged) is the shared write's keep: hos_zs_keep_shared; tests/test_zs_write_same.py follows.
 
 For oot-remake-multiplayer (reports/design-longshot4-p4.md 2.9, G7, P-B and P-C).
@@ -22,12 +22,13 @@ For oot-remake-multiplayer (reports/design-longshot4-p4.md 2.9, G7, P-B and P-C)
   counts as written when the move or the zs write fails, and the sweep keeps a ".new" younger than 60 s (Rom::age_secs).
 - Tests: content (layers: a held merged table is served from this game's copy; merge: the sweep keeps a fresh ".new",
   a same-named made file counts as written); ours: tools/hookshot/zs_shared_test.py (host/zs.c compiled as is).
+v4.2.0 port: tests/test_zs_write_same.py is gone (#3754): host/tests/fs zs_keep.c, zs_keep.cpp and cuts.toml [zs_c] test hos_zs_keep_shared (another process's stopped .new is no damage).
 
 diff --git a/game/crates/content/src/layers.rs b/game/crates/content/src/layers.rs
-index 0aff5e999..1c5a66140 100644
+index ce325f9c9..715a574c2 100644
 --- a/game/crates/content/src/layers.rs
 +++ b/game/crates/content/src/layers.rs
-@@ -388,8 +388,10 @@ impl Builder<'_> {
+@@ -488,8 +488,10 @@ impl Builder<'_> {
          let mut served = false;
          if let Some(bytes) = &fit.table {
              let path = restbl::merged_path(cache_dir);
@@ -40,7 +41,7 @@ index 0aff5e999..1c5a66140 100644
                  served = true;
              } else {
                  host_sys::log::info(&format!(
-@@ -980,6 +982,27 @@ mod tests {
+@@ -1252,6 +1254,27 @@ mod tests {
          assert!(host_sys::fake::log_lines().iter().any(|(_, l)| l.contains("served from modcache")));
      }
  
@@ -69,10 +70,10 @@ index 0aff5e999..1c5a66140 100644
      fn a_rebuild_that_fits_drops_the_merged_table() {
          use crate::restbl::tests::{FakeSizes, GAME_TABLE, table};
 diff --git a/game/crates/content/src/merge.rs b/game/crates/content/src/merge.rs
-index 9fe9a641a..8f31ffe0a 100644
+index eb83bbc5c..38c14d513 100644
 --- a/game/crates/content/src/merge.rs
 +++ b/game/crates/content/src/merge.rs
-@@ -125,6 +125,11 @@ pub trait Rom {
+@@ -158,6 +158,11 @@ pub trait Rom {
      fn remove(&self, _path: &Path) -> bool {
          false
      }
@@ -84,7 +85,7 @@ index 9fe9a641a..8f31ffe0a 100644
  }
  
  /// A file of a host folder, as [`Rom::host_files`] lists it.
-@@ -234,18 +239,26 @@ impl Rom for HostRom {
+@@ -281,18 +286,26 @@ impl Rom for HostRom {
          {
              return false;
          }
@@ -114,7 +115,7 @@ index 9fe9a641a..8f31ffe0a 100644
      fn host_files(&self, dir: &Path) -> Vec<HostFile> {
          let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
          rd.filter_map(Result::ok)
-@@ -1682,6 +1695,9 @@ fn walk_packs(rom: &dyn Rom, rel: &str, depth: usize, out: &mut Vec<(String, u64
+@@ -1992,6 +2005,9 @@ fn walk_packs(rom: &dyn Rom, rel: &str, depth: usize, out: &mut Vec<(String, u64
  /// `modcache/files/` at most, beyond what this start uses: about 1 GiB.
  pub const FILES_MAX: u64 = 1 << 30;
  
@@ -124,7 +125,7 @@ index 9fe9a641a..8f31ffe0a 100644
  /// The sweep of `modcache/files/` (the C's `modcache_trim`), at the end of a start: half-written files (`.new`) and
  /// records whose file is gone are removed; then, while the folder holds more than `cap` bytes, the files this start
  /// does not use (`used`, [`Merged::used`]), oldest first, each with its record. A file this start serves is never
-@@ -1698,8 +1714,11 @@ pub fn sweep(rom: &dyn Rom, cache_dir: &Path, used: &BTreeSet<PathBuf>, cap: u64
+@@ -2008,8 +2024,11 @@ pub fn sweep(rom: &dyn Rom, cache_dir: &Path, used: &BTreeSet<PathBuf>, cap: u64
              continue;
          }
          if f.name.ends_with(".new") {
@@ -138,16 +139,16 @@ index 9fe9a641a..8f31ffe0a 100644
              continue;
          }
          if let Some(file) = f.name.strip_suffix(".txt")
-@@ -1925,6 +1944,8 @@ mod tests {
-         /// The largest file [`Rom::host`] reads whole as it is on disk (not decoded), as [`HostRom`]'s is
-         /// [`PART_MAX`]; `None` no limit.
+@@ -2248,6 +2267,8 @@ mod tests {
          whole_max: Cell<Option<usize>>,
+         /// [`Rom::game_build`]'s answer.
+         build: String,
 +        /// [`Rom::age_secs`] of a host file, in seconds; none: unknown.
 +        ages: RefCell<BTreeMap<PathBuf, u64>>,
      }
  
      impl MemRom {
-@@ -2050,6 +2071,9 @@ mod tests {
+@@ -2385,6 +2406,9 @@ mod tests {
          fn remove(&self, path: &Path) -> bool {
              self.host.borrow_mut().remove(path).is_some()
          }
@@ -157,7 +158,7 @@ index 9fe9a641a..8f31ffe0a 100644
      }
  
      fn byml(pairs: &[(&str, Node)]) -> Vec<u8> {
-@@ -2887,6 +2911,44 @@ mod tests {
+@@ -3674,6 +3698,44 @@ mod tests {
          assert_eq!(sweep(&rom, Path::new("/g/modcache"), &BTreeSet::new(), 700), 0);
      }
  
@@ -203,10 +204,10 @@ index 9fe9a641a..8f31ffe0a 100644
      fn a_bad_patch_is_counted_and_nothing_is_read_without_parts() {
          let rom = rebalance_game();
 diff --git a/game/crates/content/src/restbl.rs b/game/crates/content/src/restbl.rs
-index acbbc2c60..0d72c7ef0 100644
+index 20186bb0d..becaf7016 100644
 --- a/game/crates/content/src/restbl.rs
 +++ b/game/crates/content/src/restbl.rs
-@@ -567,6 +567,10 @@ pub trait SizeHost {
+@@ -555,6 +555,10 @@ pub trait SizeHost {
      fn prompts_font_entry(&self, entry: u32) -> u32;
      /// `data` written as a zstd frame at `path`, whole or not at all: whether written.
      fn write_zs(&self, path: &Path, data: &[u8]) -> bool;
@@ -217,7 +218,7 @@ index acbbc2c60..0d72c7ef0 100644
  }
  
  /// The host's side of the fit, through `host-sys`.
-@@ -614,6 +618,13 @@ impl SizeHost for HostSizes {
+@@ -604,6 +608,13 @@ impl SizeHost for HostSizes {
          }
          host_sys::files::zs_write(path, data)
      }
@@ -232,7 +233,7 @@ index acbbc2c60..0d72c7ef0 100644
  
  /// What the fit made of the layers' files.
 diff --git a/game/crates/content/src/restbl/tests.rs b/game/crates/content/src/restbl/tests.rs
-index a0e0a4e21..eb8d0eb7c 100644
+index 7a025d94a..fd34f3150 100644
 --- a/game/crates/content/src/restbl/tests.rs
 +++ b/game/crates/content/src/restbl/tests.rs
 @@ -47,6 +47,9 @@ pub(crate) struct FakeSizes {
@@ -264,10 +265,10 @@ index a0e0a4e21..eb8d0eb7c 100644
  
  pub(crate) const GAME_TABLE: &str = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index dcce4ecf2..e676f86b1 100644
+index f1295b8b5..59c9df1a1 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -327,6 +327,10 @@ unsafe extern "C" {
+@@ -357,6 +357,10 @@ unsafe extern "C" {
      pub fn hos_zs_content_size(path: *const c_char) -> u64;
      /// host/zs.c: `n` bytes written as a zstd frame of raw blocks beside `path`, then moved over it: 1, or 0.
      pub fn hos_zs_write(path: *const c_char, data: *const u8, n: usize) -> c_int;
@@ -278,12 +279,19 @@ index dcce4ecf2..e676f86b1 100644
      /// host/nn_fs.c: the save folder's host path into `out`, held until `hos_fs_save_end`: 1, or 0 before the game
      /// mounted it.
      pub fn hos_fs_save_root(out: *mut c_char, cap: usize) -> c_int;
+@@ -1161,4 +1165,6 @@ pub(crate) mod stub {
+     // co-op (patches-v4 0024): its host functions
+     pub unsafe extern "C" fn hos_coop_camera_turn(_: u64) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_camera_wake() {}
++    // co-op (patches-v4 0026): its host functions
++    pub unsafe extern "C" fn hos_zs_write_shared(_: *mut c_char, _: usize, _: *const u8, _: usize) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/files.rs b/game/crates/host-sys/src/files.rs
-index 6a37e09c0..53df56ede 100644
+index 70ba7317d..f1e58d57f 100644
 --- a/game/crates/host-sys/src/files.rs
 +++ b/game/crates/host-sys/src/files.rs
-@@ -64,6 +64,38 @@ pub fn zs_write(path: &Path, data: &[u8]) -> bool {
-     }
+@@ -38,6 +38,38 @@ pub fn zs_write(path: &Path, data: &[u8]) -> bool {
+     unsafe { crate::host::hos_zs_write(p.as_ptr(), data.as_ptr(), data.len()) != 0 }
  }
  
 +/// [`zs_write`] for a file the game then serves (patches-v4 0026): two games on one cache folder may write it at once,
@@ -318,7 +326,7 @@ index 6a37e09c0..53df56ede 100644
 +    }
 +}
 +
- /// The save folder's host path (`/` separators), `None` before the game mounted it.
+ /// The save folder's host path (`/` separators), `None` before the game mounted it. Acquires the shared save lock.
  #[must_use]
  pub fn save_root() -> Option<String> {
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
@@ -374,10 +382,10 @@ index 3fcd6cba7..d186181d0 100644
          hos_log("coop: %s lacks an export: co-op off", path);
          goto off;
 diff --git a/host/game_host.h b/host/game_host.h
-index 5b3e54b2a..9d323f378 100644
+index 7c04da9de..0dbe4d0a2 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -335,6 +335,10 @@ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);
+@@ -368,6 +368,10 @@ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);
  uint64_t hos_zs_content_size(const char *path);
  /* host/zs.c: `n` bytes written as a zstd frame of raw blocks beside `path`, then moved over it: 1, or 0. */
  int hos_zs_write(const char *path, const uint8_t *data, size_t n);
@@ -389,7 +397,7 @@ index 5b3e54b2a..9d323f378 100644
     mounted it. */
  int hos_fs_save_root(char *out, size_t cap);
 diff --git a/host/prompts.c b/host/prompts.c
-index cf60fd1d0..243c60e73 100644
+index 11a1cd926..c83438fbd 100644
 --- a/host/prompts.c
 +++ b/host/prompts.c
 @@ -51,7 +51,8 @@
@@ -399,10 +407,10 @@ index cf60fd1d0..243c60e73 100644
 -int hos_zs_keep(const char *path, const uint8_t *data, size_t n);   /* zs.c: hos_zs_write, nothing written when the file holds that */
 +int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 +int hos_zs_keep_shared(char *path, size_t cap, const uint8_t *data, size_t n);   /* zs.c: the cache may be another game's too (patches-v4 0026); nothing written when the file holds that (v4.1's hos_zs_keep) */
- int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);   /* pad_sdl.c */
+ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses);   /* pad_sdl.c */
  void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl);
  
-@@ -221,7 +222,7 @@ static int own_sizes(const char *key, char *out, size_t cap) {
+@@ -225,7 +226,7 @@ static int own_sizes(const char *key, char *out, size_t cap) {
                  uint8_t *w = restbl_raise(t, font_key, need) ? restbl_write(t, &wn) : NULL;
                  const int have = made_dir(made, sizeof made);
                  snprintf(path, sizeof path, "%srsizetable.zs", made);
@@ -411,7 +419,7 @@ index cf60fd1d0..243c60e73 100644
                  why = "cache/prompts/rsizetable.zs could not be written";
                  free(w);
              }
-@@ -272,7 +273,7 @@ static int sizes(const char *key, const char *mod, char *out, size_t cap) {
+@@ -276,7 +277,7 @@ static int sizes(const char *key, const char *mod, char *out, size_t cap) {
              char made[MAX_PATH];
              const int have = made_dir(made, sizeof made);
              snprintf(path, sizeof path, "%srsizetable.mod.zs", made);
@@ -420,7 +428,7 @@ index cf60fd1d0..243c60e73 100644
              if (r == 2)
                  hos_log("prompts: %s: the button prompts' sizes merged into the mod's resource size table (%d entries raised or added)",
                          mod, raised);
-@@ -964,7 +965,7 @@ static int build(char *out, size_t cap) {
+@@ -1102,7 +1103,7 @@ static int build(char *out, size_t cap) {
      char made[MAX_PATH];
      const int have = made_dir(made, sizeof made);
      snprintf(out, cap, "%sExternal.bfotf.zs", made);
@@ -430,7 +438,7 @@ index cf60fd1d0..243c60e73 100644
          part_served(PART_FONT, face, bind);
          if (n >= 8 + 64) game_prompts_font_served((uint32_t)n, head);   /* (font.glyphRender looks for it from now on) */
 diff --git a/host/prompts_cache.c b/host/prompts_cache.c
-index 2844e4c4b..3ba07de5d 100644
+index 9b9d458d8..6f290b7a8 100644
 --- a/host/prompts_cache.c
 +++ b/host/prompts_cache.c
 @@ -29,8 +29,8 @@ int hos_prompts_write_patched(const char *rel, const void *base, const char *out
@@ -444,8 +452,102 @@ index 2844e4c4b..3ba07de5d 100644
          ok = game_prompts_patch(rel, base, runs, nruns, tmp);
          if (!ok) hos_log("prompts: %s did not stream as the build kept it: the game's own", rel);
          ok = ok && (GetFileAttributesA(keypath) == INVALID_FILE_ATTRIBUTES || DeleteFileA(keypath)) &&
+diff --git a/host/tests/fs/cuts.toml b/host/tests/fs/cuts.toml
+index 7acc67968..80bf4150a 100644
+--- a/host/tests/fs/cuts.toml
++++ b/host/tests/fs/cuts.toml
+@@ -32,11 +32,12 @@ block = "static int guest_path_ok(const char *rest) {"
+ # (zs_write_same: host/zs.c from after its hos.h #if, the check's declarations instead)
+ [zs_c]
+ source = "host/zs.c"
+-parts = [{between = ['#include "romfs.h"', "int hos_zs_keep(const char *path"]}, {block = "int hos_zs_keep(const char *path, const uint8_t *data, size_t n) {"}]
++# (oot-remake-multiplayer's patch-v4 0026: v4.1's hos_zs_keep is hos_zs_keep_shared, the shared cache write's keep)
++parts = [{between = ['#include "romfs.h"', "int hos_zs_keep_shared(char *path"]}, {block = "int hos_zs_keep_shared(char *path, size_t cap, const uint8_t *data, size_t n) {"}]
+ 
+ [[zs_c.mutant]]
+ name = "the same data written again"
+-replace = [["int hos_zs_keep(const char *path, const uint8_t *data, size_t n) { return zs_write(path, data, n, 1); }", "int hos_zs_keep(const char *path, const uint8_t *data, size_t n) { return zs_write(path, data, n, 0); }"]]
++replace = [["int hos_zs_keep_shared(char *path, size_t cap, const uint8_t *data, size_t n) { return zs_write_shared(path, cap, data, n, 1); }", "int hos_zs_keep_shared(char *path, size_t cap, const uint8_t *data, size_t n) { return zs_write_shared(path, cap, data, n, 0); }"]]
+ 
+ # (left-3: save_commit, the close's tail that waits for a Commit)
+ [fs_close_finish]
+diff --git a/host/tests/fs/zs_keep.c b/host/tests/fs/zs_keep.c
+index b05553f8a..d52e526c1 100644
+--- a/host/tests/fs/zs_keep.c
++++ b/host/tests/fs/zs_keep.c
+@@ -1,4 +1,4 @@
+-/* host/zs.c as it is, beside a hos.h of the check's (the cut drops its include): hos_zs_keep, hos_zs_write, hos_zs_decode. */
++/* host/zs.c as it is, beside a hos.h of the check's (the cut drops its include): hos_zs_keep_shared, hos_zs_write, hos_zs_decode. */
+ #include <stdint.h>
+ #include <stddef.h>
+ void hos_log(const char *fmt, ...);
+@@ -7,3 +7,11 @@ const char *hos_romfs_dir;
+ struct HosRomfsIndex;
+ struct HosRomfsIndex *hos_romfs_index;
+ #include "cut/zs_c.inc"
++/* (oot-remake-multiplayer's patch-v4 0026: v4.1's hos_zs_keep is hos_zs_keep_shared, the shared cache write's keep; 2,
++   another game's file served instead, has no case here) */
++int hos_zs_keep(const char *path, const uint8_t *data, size_t n);
++int hos_zs_keep(const char *path, const uint8_t *data, size_t n) {
++    char p[4096 + 32];
++    snprintf(p, sizeof p, "%s", path);
++    return hos_zs_keep_shared(p, sizeof p, data, n) == 1;
++}
+diff --git a/host/tests/fs/zs_keep.cpp b/host/tests/fs/zs_keep.cpp
+index e3c005c9e..8d311e71f 100644
+--- a/host/tests/fs/zs_keep.cpp
++++ b/host/tests/fs/zs_keep.cpp
+@@ -1,5 +1,6 @@
+ // host/zs.c hos_zs_keep writes a file only when it does not already hold those bytes (the prompts' tables, the same at each
+-// start: 1.8 MB and two disk flushes a start); a damaged file, a stopped write's .new, a FIFO are written; hos_zs_write always.
++// start: 1.8 MB and two disk flushes a start); a damaged file, a FIFO are written, another process's stopped .new is no
++// damage (patch-v4 0026: hos_zs_keep is hos_zs_keep_shared over the per-process stand-in, zs_keep.c); hos_zs_write always.
+ #include "check.h"
+ #include <cstring>
+ #include <filesystem>
+@@ -18,6 +19,17 @@ TEST_CASE("hos_zs_keep writes only what changed") {
+     TempDir tmp;
+     const std::string out = tmp / "External.bfotf.zs";
+     const auto old = fs::file_time_type::clock::now() - std::chrono::hours(24 * 365 * 20);
++    // (oot-remake-multiplayer's patch-v4 0026: the stand-in is "<file>.<pid>.new"; none of this process's is left behind)
++    const std::string name = fs::path(out).filename().string();
++    const std::string stopped = out + ".1.new";   // (another process's write stopped before its rename)
++    auto stand_ins = [&] {
++        int k = 0;
++        for (const auto& e : fs::directory_iterator(fs::path(out).parent_path())) {
++            const std::string s = e.path().filename().string();
++            if (s.rfind(name + ".", 0) == 0 && s.size() > 4 && s.compare(s.size() - 4, 4, ".new") == 0 && e.path() != fs::path(stopped)) k++;
++        }
++        return k;
++    };
+     auto write = [&](unsigned seed, size_t n, bool always = false) {
+         std::vector<uint8_t> d(n + 1);
+         for (size_t i = 0; i < n; i++) d[i] = (uint8_t)(i * seed + (i >> 9));
+@@ -27,7 +39,7 @@ TEST_CASE("hos_zs_keep writes only what changed") {
+         uint8_t* back = hos_zs_decode((const uint8_t*)z.data(), z.size(), &dn, n + 16);
+         CHECK((back && dn == n && !memcmp(back, d.data(), n)));   // (the file decodes to the data)
+         free(back);
+-        CHECK(!fs::exists(out + ".new"));
++        CHECK(stand_ins() == 0);
+     };
+     auto aged = [&] { fs::last_write_time(out, old); };
+     auto rewritten = [&] { return fs::last_write_time(out) != old; };
+@@ -53,9 +65,11 @@ TEST_CASE("hos_zs_keep writes only what changed") {
+         aged(), write(11, 262144);
+         CHECK(read_file(out) == good);
+     }
+-    write_file(out + ".new", "stopped", 7);   // (a write stopped before its rename)
++    // (patch-v4 0026: another process's stopped write does not make the file wrong: the same data is left as it is)
++    write_file(stopped, "stopped", 7);
+     aged(), write(11, 262144);
+-    CHECK(rewritten());
++    CHECK(!rewritten());
++    fs::remove(stopped);
+ #ifndef _WIN32
+     fs::remove(out);   // (a FIFO at the file: written over, not opened and waited on)
+     REQUIRE(mkfifo(out.c_str(), 0600) == 0);
 diff --git a/host/zs.c b/host/zs.c
-index 4baee1cf1..73d8a4f6b 100644
+index ed8de6a23..493a7ed01 100644
 --- a/host/zs.c
 +++ b/host/zs.c
 @@ -373,21 +373,10 @@ static int zs_same(const char *path, const uint8_t *data, size_t n) {
@@ -554,78 +656,3 @@ index 4baee1cf1..73d8a4f6b 100644
 +   replaces: those files may be another game's too). The other writers (content's merged size table, the mod cache's
 +   archives) count and date what they write: theirs is always written */
 +int hos_zs_keep_shared(char *path, size_t cap, const uint8_t *data, size_t n) { return zs_write_shared(path, cap, data, n, 1); }
-diff --git a/tests/test_zs_write_same.py b/tests/test_zs_write_same.py
-index ae6794343..1c9c197f5 100644
---- a/tests/test_zs_write_same.py
-+++ b/tests/test_zs_write_same.py
-@@ -1,11 +1,15 @@
--"""host/zs.c hos_zs_keep writes a file only when it does not hold those bytes already; hos_zs_write always writes.
-+"""host/zs.c hos_zs_keep_shared writes a file only when it does not hold those bytes already; hos_zs_write always writes.
-+
-+(oot-remake-multiplayer patches-v4 0026: v4.1's hos_zs_keep is hos_zs_keep_shared, the shared cache write's keep: the
-+stand-in is "<file>.<pid>.new", so one a stopped write left beside the file does not make the file wrong, and the same data
-+is left as it is then too.)
- 
- The button prompts' font and size tables (host/prompts.c: build, own_sizes, sizes) are made again at each start and come
- out the same: each was written beside its file, flushed to the disk and renamed over it at every start, 1.8 MB with two
- disk flushes. Checked here: a first write makes the file (it decodes to the data); the same data again leaves the file
- as it was (its time unchanged, no .new beside it); other data, the same data at another size, or a file damaged since (a
- byte of its data, a block's header, a byte after its last block), is written again, to its exact bytes; the same data
--with a .new beside it (a write stopped before its rename) is written, which takes the .new; on POSIX, a FIFO at the file
-+with a .new beside it (a write stopped before its rename) is left as it is (above); on POSIX, a FIFO at the file
- is written over, not opened and waited on. hos_zs_write, the writer of content's merged size table and of the mod
- cache's archives, which count and date what they write, writes the same data again.
- 
-@@ -47,7 +51,12 @@ struct HosRomfsIndex;
- struct HosRomfsIndex *hos_romfs_index;
- void hos_log(const char *fmt, ...) { (void)fmt; }
- int hos_zs_write(const char *path, const uint8_t *data, size_t n);
--int hos_zs_keep(const char *path, const uint8_t *data, size_t n);
-+int hos_zs_keep_shared(char *path, size_t cap, const uint8_t *data, size_t n);
-+static int hos_zs_keep(const char *path, const uint8_t *data, size_t n) {
-+    char p[4096 + 32];
-+    snprintf(p, sizeof p, "%s", path);
-+    return hos_zs_keep_shared(p, sizeof p, data, n) == 1;   /* (2: another game's file, none here) */
-+}
- uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
- /* main PATH SEED N [write]: N bytes of SEED's pattern written to PATH by hos_zs_keep (hos_zs_write with write), then
-    read back and decoded */
-@@ -108,7 +117,7 @@ def main():
-             run = subprocess.run([str(exe), rel, str(seed), str(n), *how], cwd=tmp, capture_output=True, text=True, timeout=timeout)
-             if run.returncode:
-                 raise SystemExit("FAIL: seed %d, %d bytes: %s" % (seed, n, run.stderr.strip()))
--            if Path(str(out) + ".new").exists():
-+            if list(out.parent.glob(out.name + ".*new")):
-                 raise SystemExit("FAIL: a .new left beside the file")
- 
-         def rewritten():
-@@ -150,11 +159,16 @@ def main():
-             write(11, 262_144)
-             if out.read_bytes() != good:
-                 failed.append(what + ": not written again")
--        Path(str(out) + ".new").write_bytes(b"stopped")   # (a write stopped before its rename: write() wants it gone)
-+        stopped = Path(str(out) + ".1.new")   # (another process's write stopped before its rename: the file is still whole)
-+        stopped.write_bytes(b"stopped")
-         aged()
--        write(11, 262_144)
--        if not rewritten():
--            failed.append("the same data with a .new beside it was not written")
-+        try:
-+            write(11, 262_144)
-+        except SystemExit:
-+            pass   # (write() sees the stopped one, which is not this write's)
-+        stopped.unlink()
-+        if rewritten():
-+            failed.append("the same data with another write's .new beside it was written again")
-         if hasattr(os, "mkfifo"):   # (POSIX: a FIFO at the file is written over, not opened and waited on)
-             out.unlink()
-             os.mkfifo(out)
-@@ -179,7 +193,7 @@ def main():
-     if failed:
-         print("FAIL: " + "; ".join(failed))
-         return 1
--    print("hos_zs_keep, hos_zs_write: each write written or left as it should")
-+    print("hos_zs_keep_shared, hos_zs_write: each write written or left as it should")
-     return 0
- 
- 

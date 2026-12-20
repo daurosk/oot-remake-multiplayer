@@ -3,8 +3,8 @@
   "name": "Label mod",
   "version": "1.0.0",
   "author": "OoT co-op",
-  "description": "Text over the world: F9 puts a label where Link stands, F10 takes it away.",
+  "description": "Text over the world: F9 puts a label where Link stands, F11 one that follows the nearest creature, F10 takes them away.",
   "coop": "own",
-  "api": 5,
+  "api": 6,
   "code": "label_mod.dll"
 }

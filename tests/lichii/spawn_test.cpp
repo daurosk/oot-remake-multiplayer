@@ -17,6 +17,7 @@
 #include "coop_link_sound.h"  // row 343: NoteOurCastField
 #include "coop_frame_clock.h"
 #include "coop_spawn.h"
+#include "coop_ride.h"
 
 namespace proto = coop::protocol;
 using CoopSpawn::Act;
@@ -177,6 +178,71 @@ TEST_CASE("spawn: a bomb gone within a second did not explode") {
     CHECK(removes[0].reason == proto::RemoveReason::gone);
 }
 
+TEST_CASE("spawn: Trial of Courage P1b: the Runner's bomb is sent as an effect and removed as exploded however young") {
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    const std::map<std::uint64_t, std::uint64_t> none;
+    std::uint64_t now = 1'000'000;
+    sync.Tick(kScene, 1, now, {}, none, send, copies);
+    // The director's live list: our Runner's bomb (kRogueKeyBit) beside another copy.
+    const std::map<std::uint64_t, std::uint64_t> live{{CoopSpawn::Director::kRogueKeyBit | 1, 0x6000}, {7, 0x7000}};
+    const auto runner = CoopSpawn::Director::RogueAddresses(live);
+    CHECK(runner == std::set<std::uint64_t>{0x6000});
+    sync.SetRunnerMade(runner);
+    sync.Tick(kScene, 1, now, {Made(0x6000, 3.0f), Made(0x6100, 5.0f)}, none, send, copies);
+    const auto spawns = Of<proto::ObjectSpawn>(send);
+    REQUIRE(spawns.size() == 2);
+    const auto& effect = spawns[0].state.position->at(0) == 3.0f ? spawns[0] : spawns[1];
+    const auto& thrown = spawns[0].state.position->at(0) == 3.0f ? spawns[1] : spawns[0];
+    CHECK((effect.flags & proto::object_spawn::effect) != 0);
+    CHECK((thrown.flags & proto::object_spawn::effect) == 0);
+    const auto back = Wire(effect, 1);  // the bit goes over the wire
+    REQUIRE(std::holds_alternative<proto::ObjectSpawn>(back));
+    CHECK((std::get<proto::ObjectSpawn>(back).flags & proto::object_spawn::effect) != 0);
+    send.clear();
+    // Both gone within 66 ms: the thrown one did not explode (kExplodeMinUs), the Runner's did.
+    sync.Tick(kScene, 1, now + 33 * kMs, {}, none, send, copies);
+    sync.Tick(kScene, 1, now + 66 * kMs, {}, none, send, copies);
+    const auto removes = Of<proto::ObjectRemove>(send);
+    REQUIRE(removes.size() == 2);
+    for (const auto& r : removes) {
+        CHECK(r.reason == (r.id == effect.id ? proto::RemoveReason::exploded : proto::RemoveReason::gone));
+    }
+}
+
+TEST_CASE("spawn: Trial of Courage P1b: a copy of another player's effect actor is listed for the Life step (N4)") {
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    std::map<std::uint64_t, std::uint64_t> live;
+    std::uint64_t now = 5'000'000;
+    sync.Tick(kScene, 2, now, {}, live, send, copies);
+    for (const bool effect : {true, false}) {
+        proto::ObjectSpawn spawn;
+        spawn.id = {proto::ObjectKind::made, 1, effect ? 77u : 78u};
+        spawn.actor = "Item_Bomb";
+        spawn.flags = proto::object_spawn::projectile | (effect ? proto::object_spawn::effect : 0);
+        spawn.state.time = {4'990'000, 0};
+        spawn.state.position = proto::Vec3{effect ? 10.0f : 20.0f, 1.0f, 2.0f};
+        spawn.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+        sync.Receive(Wire(spawn, 1));
+    }
+    now += 33 * kMs;
+    sync.Tick(kScene, 2, now, {}, live, send, copies);
+    REQUIRE(copies.size() == 2);
+    CHECK(copies[0].actor == "Item_Bomb");  // the game's own bomb (its blast here is in Blasts: no damage event)
+    CHECK(sync.EffectCopyAddresses().empty());  // (not made yet)
+    for (const auto& c : copies) {
+        live[c.key] = c.position[0] == doctest::Approx(10.0f) ? 0x9000 : 0x9100;
+    }
+    copies.clear();
+    now += 33 * kMs;
+    sync.Tick(kScene, 2, now, {Made(0x9000, 10.0f), Made(0x9100, 20.0f)}, live, send, copies);
+    CHECK(Of<proto::ObjectSpawn>(send).empty());  // copies are never sent back
+    CHECK(sync.EffectCopyAddresses() == std::set<std::uint64_t>{0x9000});
+}
+
 TEST_CASE("spawn: a seed is removed as gone, and other actors are not shared") {
     CHECK(CoopSpawn::IsShared("Shootable_DekuSeed"));
     CHECK_FALSE(CoopSpawn::IsShared("Enemy_Stalchild"));
@@ -224,11 +290,39 @@ TEST_CASE("spawn: a seed's flight is summed up when it goes (issue 158)") {
     CHECK(f.top_speed == doctest::Approx(1.0f / 0.033f).epsilon(0.01));
     CHECK(f.lived_us == 6 * 33 * kMs);
     CHECK(f.reason == proto::RemoveReason::hit);
+    CHECK(f.last_at[0] == doctest::Approx(2.0f));  // fix-pvp-copy-drop-line-0144: its last place
+    CHECK_FALSE(f.over_feet.has_value());          // no Link read: no height over its feet
     REQUIRE(Of<proto::ObjectRemove>(send).size() == 1);
     CHECK(Of<proto::ObjectRemove>(send)[0].id == f.id);
     // Told once.
     sync.Tick(kScene, 1, now + 33 * kMs, {}, none, send, copies);
     CHECK(sync.Flights().empty());
+}
+
+TEST_CASE("spawn: a gone flight says its last place and its height over our Link's feet (fix-pvp-copy-drop-line-0144)") {
+    // An arrow at y 1 (Made) that came to rest on a floor 0.6 m under it, our Link standing at y 0.4: +0.6 m.
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    const std::map<std::uint64_t, std::uint64_t> none;
+    sync.SetLink(proto::Vec3{0.0f, 0.4f, 0.0f});
+    std::uint64_t now = 1'000'000;
+    sync.Tick(kScene, 1, now, {}, none, send, copies);
+    for (float x : {0.0f, 3.0f, 5.5f}) {
+        now += 33 * kMs;
+        sync.Tick(kScene, 1, now, {Made(0x7200, x, "NormalArrow")}, none, send, copies);
+    }
+    for (int i = 0; i < 2; ++i) {
+        now += 33 * kMs;
+        sync.Tick(kScene, 1, now, {}, none, send, copies);
+    }
+    REQUIRE(sync.Flights().size() == 1);
+    const auto& f = sync.Flights()[0];
+    CHECK(f.last_at[0] == doctest::Approx(5.5f));
+    CHECK(f.last_at[1] == doctest::Approx(1.0f));
+    CHECK(f.last_at[2] == doctest::Approx(2.0f));
+    REQUIRE(f.over_feet.has_value());
+    CHECK(*f.over_feet == doctest::Approx(0.6f));
 }
 
 TEST_CASE("spawn: a boomerang's flight keeps where it turned, its hit for a boss copy (row 164 follow-up)") {
@@ -718,6 +812,97 @@ TEST_CASE("spawn: row 479: a form list emptied deletes its live body, with base 
         REQUIRE(c);
         CHECK(c->function == base + (zero ? addr::kMalloc : addr::kCreate));
     }
+}
+
+TEST_CASE("spawn: enemy copies never take the shot lane: a shot is made with 16 of them live (fix-longshot-water-unmade-0144)") {
+    // A v0.14.3 Water Temple session: every Longshot of another player was "drawn 0 ms" (never made) while the
+    // shared enemies' and drops' copies held every slot ("16 busy: 0 being made, 16 live" in other v0.14.3 logs).
+    namespace addr = CoopPuppet::addr;
+    using D = CoopSpawn::Director;
+    constexpr std::uint64_t base = 0x8000000;
+    constexpr std::uint64_t block = 0x30000000;
+    constexpr std::uint64_t request = 0x50000000;
+    FakeGuest guest;
+    guest.Map(base + addr::kActorManagerPtr, 8);
+    guest.Map(base + addr::kGotCreateDefault, 8);
+    guest.Set(base + addr::kActorManagerPtr, std::uint64_t{0x20000000});
+    guest.Map(block, D::kSlots * D::kSlotSize);
+    guest.Map(request, 0x10);
+
+    std::vector<std::string> said;
+    D d([&](const std::string& s) { said.push_back(s); });
+    std::vector<Copy> enemies;
+    for (std::uint64_t i = 1; i <= D::kSlots; ++i) {  // more than their share
+        Copy e;
+        e.key = (1ULL << 63) | i;
+        e.actor = "Enemy_Tektite_Blue";
+        e.place = false;
+        enemies.push_back(e);
+    }
+    d.SetEnemies(base, enemies);
+
+    std::uint64_t now_ms = 0;
+    std::uint64_t actor = 0x40000000;
+    std::uint64_t next_request = request;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> asked;  // (handle, request) the game fills next frame
+    std::vector<std::string> created;
+    // One game frame: the requests asked last frame are ready; every call the director makes is answered.
+    const auto frame = [&] {
+        now_ms += 33;
+        for (const auto& [handle, req] : asked) {
+            guest.Set(handle, req);
+            guest.Set(req, std::uint32_t{addr::kRequestReady});
+        }
+        asked.clear();
+        auto c = d.Step(guest, false, 0, now_ms);
+        for (int n = 0; c && n < 16; ++n) {
+            std::uint64_t result = 0;
+            if (c->function == base + addr::kMalloc) {
+                result = block;
+            } else if (c->function == base + addr::kCreate) {
+                char name[0x40]{};
+                REQUIRE(guest.Read(guest.Get<std::uint64_t>(c->x[1]), name, sizeof name - 1));
+                created.push_back(name);
+                next_request += 0x100;
+                guest.Map(next_request, 0x10);
+                asked.emplace_back(c->x[3], next_request);
+            } else if (c->function == base + addr::kTakeCreated) {
+                actor += 0x1000;
+                guest.Map(actor, 0x600);
+                guest.Set(actor, std::uint64_t{0xabc});
+                guest.Set(actor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+                result = actor;
+            }
+            c = d.Step(guest, true, result, now_ms);
+        }
+    };
+    const auto count = [&](const std::string& name) { return std::count(created.begin(), created.end(), name); };
+
+    for (int i = 0; i < 150; ++i) frame();  // 5 s: the long wait is said once
+    CHECK(count("Enemy_Tektite_Blue") == int(D::kSlots - D::kShotSlots));  // the long-lived kinds keep their 16
+    CHECK(d.Live().size() == D::kSlots - D::kShotSlots);
+    CHECK(std::any_of(said.begin(), said.end(), [](const std::string& s) {
+        return s.find("copies wait for a free slot") != std::string::npos &&
+               s.find(std::to_string(D::kShotSlots) + " kept for shots") != std::string::npos;
+    }));
+
+    // Another player's Longshot now: made at once in a kept slot (before the fix it waited for ever: drawn 0 ms).
+    Copy shot;
+    shot.key = 7;
+    shot.actor = "Shootable_HookLong";
+    shot.position = {1.0f, 2.0f, 3.0f};
+    d.SetInput(base, {shot});
+    for (int i = 0; i < 3; ++i) frame();
+    CHECK(count("Shootable_HookLong") == 1);
+    CHECK(d.Live().count(7) == 1);
+    // ... and the enemies still never take the rest of the lane.
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(count("Enemy_Tektite_Blue") == int(D::kSlots - D::kShotSlots));
+    CHECK(D::ShotLane(7));
+    CHECK_FALSE(D::ShotLane((1ULL << 63) | 1));
+    CHECK_FALSE(D::ShotLane((1ULL << 62) | 1));  // drops
+    CHECK_FALSE(D::ShotLane(D::kRogueKeyBit | 1));
+    CHECK_FALSE(D::ShotLane((1ULL << 63) | (1ULL << 56) | 1));  // rogue enemies
 }
 
 TEST_CASE("spawn: a rolled enemy copy that went by itself is made again, at most remakes times") {
@@ -2205,6 +2390,88 @@ TEST_CASE("spawn: a ridden horse copy is only ever its stand-in") {
     }
 }
 
+// design-epona-p4-fail-0144 P1 (fault 2): through the real Director. It makes one actor per key and never twice: the
+// key of a horse copy deleted as the watcher left is spent. Rides gives her a new key when she is shown again, so a
+// watcher who comes back while the rider never stopped riding gets her made again.
+TEST_CASE("spawn: a ridden horse shown, gone and shown again is made twice (epona-p4-fail P1)") {
+    using R = StandInRig;
+    namespace addr = CoopPuppet::addr;
+    StandInRig rig;
+    CoopSpawn::Director d;
+    d.SetStandIns({"CoopRide_Epona"});
+    CoopRide::Rides rides;
+    proto::PlayerRide on;
+    on.player_number = 2;
+    on.flags = proto::kRideRiding;
+    on.horse = "Animal_Epona_Adult";
+    on.offset = {0.0f, -1.1f, 0.0f};
+    CoopPuppet::Remote rider;
+    rider.number = 2;
+    rider.scene = "HyruleField";
+    rider.position = {1.0f, 2.0f, 3.0f};
+    rider.rotation = CoopPuppet::Quat{0.0f, 0.0f, 0.0f, 1.0f};
+    rider.adult = true;
+    rider.anim = CoopPuppet::Anim{"HorseMove", 0.0f, 1.0f};
+    std::uint64_t now_us = 1'000'000;
+    std::uint64_t ms = 0;
+    int creates = 0;
+    bool malloced = false;
+    bool taking = false;
+    // Frames of the Director: the slots' malloc, a create (its request made ready at once), its take, deletes.
+    auto frames = [&](const std::vector<Copy>& copies) {
+        d.SetRides(R::base, copies);
+        for (int i = 0; i < 12; ++i) {
+            ms += 16;
+            auto c = d.Step(rig.guest, false, 0, ms);
+            if (!c) {
+                continue;
+            }
+            if (c->function == R::base + addr::kCreate) {
+                ++creates;
+                const std::uint64_t handle = c->x[3];
+                d.Step(rig.guest, true, 0, ms);
+                rig.guest.Set(handle, R::request);
+                rig.guest.Set(R::request, std::uint32_t{addr::kRequestReady});
+                taking = true;
+            } else if (!malloced) {
+                malloced = true;
+                d.Step(rig.guest, true, R::block, ms);
+            } else if (taking) {
+                taking = false;
+                d.Step(rig.guest, true, R::actor, ms);
+            } else {
+                d.Step(rig.guest, true, 0, ms);
+            }
+        }
+    };
+    const std::optional<std::string> field = std::string("HyruleField");
+    auto plan = [&](const std::optional<std::string>& scene) {
+        now_us += 33'000;
+        rides.Receive(on, now_us);
+        return rides.Plan(scene, false, {rider}, 1u << 2, now_us + 5'000);
+    };
+    const auto shown = plan(field);
+    REQUIRE(shown.size() == 1);
+    frames(shown);
+    CHECK(creates == 1);
+    CHECK(d.Live().count(shown[0].key) == 1);
+    // We go to Kakariko: the copy is deleted; the rider's PLAYER_RIDE never stops.
+    const auto away = plan(std::string("KakarikoVillage"));
+    CHECK(away.empty());
+    frames(away);
+    CHECK(d.Live().count(shown[0].key) == 0);
+    // The cause: the same key again is never made again.
+    frames(shown);
+    CHECK(creates == 1);
+    frames({});
+    // Back in the field: Rides gives a new key, and the Director makes her again.
+    const auto again = plan(field);
+    REQUIRE(again.size() == 1);
+    CHECK(again[0].key != shown[0].key);
+    frames(again);
+    CHECK(creates == 2);
+}
+
 // Native puppets phase 2 (coop_bomb_share.h, LICHII_COOP_BOMB_SHARE=1): a
 // bomb changes hands through the spawn sync.
 namespace {
@@ -3399,6 +3666,40 @@ TEST_CASE("spawn: no create is asked while our Link is not in the world, it is o
     CHECK(handle != 0);
 }
 
+TEST_CASE("spawn: LinkToTell: a frame with no walk tells 0 with no scene, nothing in a session, the noted Link alone") {
+    using CoopSpawn::LinkToTell;
+    CHECK(LinkToTell(false, false, std::nullopt) == std::optional<std::uint64_t>{0});
+    CHECK(LinkToTell(false, true, 0x7000000) == std::optional<std::uint64_t>{0});
+    CHECK(LinkToTell(false, false, 0x7000000) == std::optional<std::uint64_t>{0});
+    CHECK_FALSE(LinkToTell(true, true, 0x7000000).has_value());
+    CHECK_FALSE(LinkToTell(true, true, std::nullopt).has_value());
+    CHECK(LinkToTell(true, false, 0x7000000) == std::optional<std::uint64_t>{0x7000000});
+    CHECK(LinkToTell(true, false, std::nullopt) == std::optional<std::uint64_t>{0});  // stale walk: still shut
+}
+
+TEST_CASE("spawn: a 0 told at the last load is forgotten once nobody tells: creates are asked (rca-trial-no-enemies-0144)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0);  // a solo Trial run's last load, or a session's last frame with no scene
+    CHECK_FALSE(r.Frames(0, 2000));
+    r.d.ForgetOurLink();  // back in the story, no run: LocalFrameOff's NoTeller
+    std::uint64_t handle = 0;
+    CHECK(r.Frames(2016, 2100, &handle));
+    CHECK(handle != 0);
+}
+
+TEST_CASE("spawn: creates due with our Link out of the world for 3 s are said once (rca-trial-no-enemies-0144)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0);
+    CHECK_FALSE(r.Frames(0, 2900));
+    CHECK_FALSE(r.Said("our Link is not in the world"));
+    CHECK_FALSE(r.Frames(2916, 10000));
+    CHECK(std::count_if(r.said.begin(), r.said.end(), [](const std::string& s) {
+              return s.find("copies wait: our Link is not in the world") != std::string::npos;
+          }) == 1);
+    r.d.SetOurLink(0x7000000);
+    CHECK(r.Frames(10016, 10100));
+}
+
 TEST_CASE("spawn: a create asked before a load is not given up over the load, made after it (row 622)") {
     namespace addr = CoopPuppet::addr;
     GiveUpRig r;
@@ -3714,4 +4015,76 @@ TEST_CASE("spawn: fix-hv-spirit-415-0141, a wanted copy not asked yet (our Link 
     r.Want(false);  // no longer wanted: nothing
     r.Frames(2116, 2200);
     CHECK(r.d.CreateState(7) != CoopSpawn::Director::Making::queued);
+}
+
+TEST_CASE("spawn: build-trial-spots-0144: a re-used address deleted again within 2 s is deleted (fix 5)") {
+    namespace addr = CoopPuppet::addr;
+    constexpr std::uint64_t base = 0x8000000;
+    constexpr std::uint64_t manager = 0x20000000;
+    constexpr std::uint64_t block = 0x30000000;
+    constexpr std::uint64_t actor = 0x40000000;
+    constexpr std::uint64_t request = 0x50000000;
+    FakeGuest guest;
+    guest.Map(base + addr::kActorManagerPtr, 8);
+    guest.Map(base + addr::kGotCreateDefault, 8);
+    guest.Set(base + addr::kActorManagerPtr, manager);
+    guest.Set(base + addr::kGotCreateDefault, std::uint64_t{0x1234});
+    guest.Map(block, CoopSpawn::Director::kSlots * CoopSpawn::Director::kSlotSize);
+    guest.Map(actor, 0x600);
+    guest.Map(request, 0x10);
+    guest.Set(actor, std::uint64_t{0xabc});            // vtable
+    guest.Set(actor + 0x538 + 0x10, actor);           // on the list
+    guest.Set(actor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+
+    std::vector<std::string> said;
+    CoopSpawn::Director d([&](const std::string& s) { said.push_back(s); });
+    d.SetInput(base, {});
+    // The first one at this address is deleted (a trialkill or a recycle).
+    d.SetDoomed({{actor, 0xabc}});
+    auto c = d.Step(guest, false, 0, 100);
+    REQUIRE(c);
+    CHECK(c->function == base + addr::kRequestDelete);
+    CHECK_FALSE(d.Step(guest, true, 0, 100));
+    CHECK(d.Deleted() == 1);
+
+    // The game re-uses the address for our next make; its maker takes it (release).
+    Copy copy;
+    copy.key = 1;
+    copy.actor = "Enemy_BabyDodongo";
+    copy.position = {1.0f, 2.0f, 3.0f};
+    d.SetInput(base, {copy});
+    c = d.Step(guest, false, 0, 200);
+    REQUIRE(c);
+    REQUIRE(c->function == base + addr::kMalloc);
+    c = d.Step(guest, true, block, 200);
+    REQUIRE(c);
+    REQUIRE(c->function == base + addr::kCreate);
+    const std::uint64_t handle = c->x[3];
+    CHECK_FALSE(d.Step(guest, true, 0, 200));
+    guest.Set(handle, request);
+    guest.Set(request, std::uint32_t{addr::kRequestReady});
+    c = d.Step(guest, false, 0, 216);
+    REQUIRE(c);
+    REQUIRE(c->function == base + addr::kTakeCreated);
+    CHECK_FALSE(d.Step(guest, true, actor, 216));
+    copy.act = Act::release;
+    d.SetInput(base, {copy});
+    CHECK_FALSE(d.Step(guest, false, 0, 233));
+    CHECK(d.Live().empty());
+
+    // Killed 0.5 s after the first delete: the new actor's delete goes out (it was dropped as the old one's).
+    d.SetDoomed({{actor, 0xabc}});
+    c = d.Step(guest, false, 0, 600);
+    REQUIRE(c);
+    CHECK(c->function == base + addr::kRequestDelete);
+    CHECK(c->x[0] == actor);
+    CHECK_FALSE(d.Step(guest, true, 0, 600));
+    CHECK(d.Deleted() == 2);
+
+    // A third delete of the same actor 0.1 s later (no create between): dropped, and said.
+    d.SetDoomed({{actor, 0xabc}});
+    CHECK_FALSE(d.Step(guest, false, 0, 700));
+    CHECK(d.Deleted() == 2);
+    CHECK(std::any_of(said.begin(), said.end(),
+                      [](const std::string& s) { return s.find(": delete dropped (deleted ") != std::string::npos; }));
 }

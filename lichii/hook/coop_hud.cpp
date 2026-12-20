@@ -20,7 +20,7 @@
 #include "common/logging.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_every.h"
 #include "coop_hud_hearts.h"
 #include "coop_hud_places.h"

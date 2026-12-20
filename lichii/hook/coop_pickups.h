@@ -35,6 +35,29 @@ std::vector<std::uint64_t> Since(std::size_t from);
 // Forgets every key (a new game process), the one-time list too.
 void Reset();
 
+// Row 1180 (fix-pickup-key-write-loop-0144): which of the noted keys `keys` (Since) to share as flags now. A placed
+// pickup is shared only when our own game's 64-bit key list holds its key (`in_list`: true, false, or nothing while
+// the list is not in): a key the list lacks can never be set in any game's flags (its take goes by the drops
+// channel, coop_objects_sync "taken"), and shared it was written into every other game each frame, refused each time.
+// Stops at the first key whose answer is nothing (the next frame asks again from there). `taken`: how many of
+// `keys` were decided (add to the Since index).
+struct ShareSplit {
+    std::vector<std::uint64_t> share;
+    std::vector<std::uint64_t> not_listed;  // not in our list: not shared (said once each)
+    std::size_t taken = 0;
+};
+template <typename InList>
+ShareSplit SplitByList(const std::vector<std::uint64_t>& keys, InList&& in_list) {
+    ShareSplit out;
+    for (const std::uint64_t key : keys) {
+        const std::optional<bool> in = in_list(key);
+        if (!in) break;
+        ++out.taken;
+        (*in ? out.share : out.not_listed).push_back(key);
+    }
+    return out;
+}
+
 // Row 219 (#84): the one-time placements of the game as it is served, listed by the kit's start
 // (tools/puppet_pack/merge_tables.py one_time_keys) in <mods>/kOneTimeFile. Learning them from the walk alone
 // missed every placement no game had loaded since its start: one taken before a save + reload never loads again,
@@ -100,6 +123,15 @@ std::string MergeSaidOf(std::string_view text, std::string_view head, std::strin
 // The same of the out file; "the start merge left no out file" when the variable is set and the file cannot be read,
 // "" when the variable is unset (Lichii, a v3 game).
 std::string StartMergeSaid(std::string_view head, std::string_view needle = {});
+
+// fix-lift-rando-seed-pack-0144 (rows 1149 1150, v0.14.2: 'our Link has no Liftable' while the start merge said the
+// winner's Player_Child had the pack's members already): whether the file the merge names as the winner of `rel` is
+// still the one it wrote. `said`: the merge's words (MergeSaidOf, before the hook shortens them); `mods_dir`: the
+// folder the merge's paths are under (CoopPackDir::ModsDir). Reads <mod>/_coop-archives/<rel>.txt (merge_tables.py
+// MEMBERS_KEEP stamp, its 'out <path> <length> <FNV-1a 64>' line) and the file it names. "" when the words name no
+// winner; else 'served <mod>'s as merged' / '<mod>'s changed since the merge (<now> bytes, merged <then>)' /
+// '<mod>'s has no merge stamp' / '<mod>'s is gone'.
+std::string MergedFileNow(const std::filesystem::path& mods_dir, std::string_view said, std::string_view rel);
 
 // Any thread: the list the walk's removal and the world sync go by (SetOneTime at a session's start).
 void SetOneTime(const OneTime& list);

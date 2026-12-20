@@ -4,6 +4,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "coop/host/flags.hpp"
@@ -35,6 +38,8 @@ constexpr std::uint32_t kStoryInt = 0x5eed0b02;
 // The fake story save's values, by type: Bool (0), Int (2), UInt (20).
 struct Story {
     std::map<std::uint32_t, std::uint32_t> bools, ints, uints;
+    std::map<std::uint32_t, std::string> strings;               // String64 (16): 64 bytes in the pool
+    std::map<std::uint32_t, std::array<float, 3>> vec3s;        // Vector3 (10): 12 bytes in the pool
 };
 
 Story FullStory() {
@@ -81,6 +86,10 @@ Bytes FakeSave(const Story& s) {
         for (std::size_t i = 0; i < 4; ++i) d.push_back(static_cast<std::uint8_t>(x >> (8 * i)));
     };
     put(0, 0x01020304);
+    // the pool: 16 bytes, then each Vector3 (12 bytes), then each String64 (64 bytes)
+    const std::size_t records = s.bools.size() + s.ints.size() + s.uints.size() + s.strings.size() + s.vec3s.size();
+    const std::size_t pool = 0x20 + 8 * (0x20 + records + 1);
+    std::size_t next = pool + 16;
     for (std::uint32_t type = 0; type < 0x20; ++type) {
         add(0), add(type);
         const std::map<std::uint32_t, std::uint32_t>* m = type == 0 ? &s.bools : type == 2 ? &s.ints
@@ -88,10 +97,23 @@ Bytes FakeSave(const Story& s) {
         if (m != nullptr) {
             for (const auto& [h, v] : *m) add(h), add(v);
         }
+        if (type == 16) {
+            for (const auto& [h, v] : s.strings) add(h), add(static_cast<std::uint32_t>(next)), next += 64;
+        }
+        if (type == 10) {
+            for (const auto& [h, v] : s.vec3s) add(h), add(static_cast<std::uint32_t>(next)), next += 12;
+        }
     }
     add(0), add(0x20);
+    REQUIRE(d.size() == pool);
     put(8, static_cast<std::uint32_t>(d.size()));
     for (int i = 0; i < 16; ++i) d.push_back(static_cast<std::uint8_t>(0xa0 + i));   // the pool
+    for (const auto& [h, v] : s.vec3s) {   // (in table order: Vector3 is type 10, String64 type 16)
+        for (const float f : v) add(std::bit_cast<std::uint32_t>(f));
+    }
+    for (const auto& [h, v] : s.strings) {
+        for (std::size_t i = 0; i < 64; ++i) d.push_back(i < v.size() ? static_cast<std::uint8_t>(v[i]) : 0);
+    }
     return d;
 }
 
@@ -359,4 +381,142 @@ TEST_CASE("rogue kit: a full fake trip leaves the own folder byte for byte as it
     CHECK(save::write_trial_save(trial, *run, save::coop_dir_of(own)) == save::WriteResult::not_coop);
     CHECK(save::write_trial_save(trial, save::SaveSlot{}, own) == save::WriteResult::not_coop);
     CHECK(Tree(own) == before);
+}
+
+// design-rogue-core-p2-rows-0145 phase D (one load): the run file says where it loads.
+namespace {
+
+// A story save that stands in Hyrule Field (read-trial-p2-proofs-0145 N1: the kit slot's place, both twins = SavePos),
+// with a story String64 and Vector3 beside the place that the kit never touches.
+constexpr std::uint32_t kStoryText = 0x5eed0b03;
+constexpr std::uint32_t kStoryVec = 0x5eed0b04;
+Story PlacedStory() {
+    Story s = FullStory();
+    s.strings[CoopRogue::kSaveBanc] = "HyruleField_Adult";
+    s.strings[kStoryText] = "HyruleField";
+    s.vec3s[CoopRogue::kSavePos] = {53.269f, 151.775f, 121.706f};
+    for (const std::uint32_t twin : CoopRogue::kSavePosTwins) s.vec3s[twin] = {53.269f, 151.775f, 121.706f};
+    s.vec3s[kStoryVec] = {1.0f, 2.0f, 3.0f};
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("rogue kit: phase D: the hashes are the saved place's names") {
+    CHECK(H("Sequence_CurrentBanc") == CoopRogue::kSaveBanc);
+    CHECK(H("PlayerStatus.SavePos") == CoopRogue::kSavePos);
+}
+
+TEST_CASE("rogue kit: phase D: the place of each arena row by age") {
+    using P = CoopRogue::Place;
+    // sealed rooms: the scene's own start point (coop_start_points.inc), the same both ages
+    for (const Age age : {Age::child, Age::adult}) {
+        CHECK(CoopRogue::ArenaPlace(0, age) == P{"BarinadeStage", {42.41f, 102.01f, -98.14f}});
+        CHECK(CoopRogue::ArenaPlace(1, age) == P{"GanondorfStage", {0.01f, 171.05f, -11.31f}});
+        CHECK(CoopRogue::ArenaPlace(2, age) == P{"StalfosWeakStage", {-0.01f, 105.50f, -51.54f}});
+        CHECK(CoopRogue::ArenaPlace(200, age) == CoopRogue::ArenaPlace(0, age));   // (an unknown id: the first row)
+    }
+    // Hyrule Field: the age's field scene at the row's land point
+    CHECK(CoopRogue::ArenaPlace(3, Age::child) == P{"HyruleField_Child", {93.304f, 148.669f, 85.942f}});
+    CHECK(CoopRogue::ArenaPlace(3, Age::adult) == P{"HyruleField_Adult", {93.304f, 148.669f, 85.942f}});
+}
+
+TEST_CASE("rogue kit: phase D: kit() writes the place, idempotent, story flags untouched") {
+    const Bytes story = FakeSave(PlacedStory());
+    REQUIRE(CoopRogue::ReadPlace(story) == CoopRogue::Place{"HyruleField_Adult", {53.269f, 151.775f, 121.706f}});
+    for (const std::uint8_t arena : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{3}}) {
+        for (const Age age : {Age::child, Age::adult}) {
+            const auto place = CoopRogue::ArenaPlace(arena, age);
+            REQUIRE(place);
+            int n = -1, n0 = -1;
+            const Bytes plain = CoopRogue::kit(story, age, CoopRogue::DefaultKit(), &n0);
+            const Bytes run = CoopRogue::kit(story, age, CoopRogue::DefaultKit(), &n, place);
+            CHECK(n == n0);   // ('written': the item values, as before)
+            CHECK(CoopRogue::ReadPlace(run) == place);
+            CHECK(CoopRogue::kit(run, age, CoopRogue::DefaultKit(), nullptr, place) == run);
+            // the place's bytes are the only difference from the kit without one: the banc's 64 bytes, SavePos, twins
+            Bytes back = run;
+            CHECK(CoopRogue::PutPlace(back, *CoopRogue::ReadPlace(story)) == 4);
+            CHECK(back == plain);
+            // story values beside it
+            CHECK(At(run, "PlayerStatus.CurrentRupee") == 0u);
+            CHECK(AtHash(run, kStoryBool, true) == 1u);
+            CHECK(AtHash(run, kStoryInt, false) == 77u);
+        }
+    }
+    // with no place the save's own place stays (a dev /trial kit, the trip of today)
+    const Bytes dev = CoopRogue::kit(story, Age::adult, CoopRogue::DefaultKit());
+    CHECK(CoopRogue::ReadPlace(dev) == CoopRogue::ReadPlace(story));
+}
+
+TEST_CASE("rogue kit: phase D: all or nothing, and a save with no place values is never changed by a place") {
+    // no place values at all (every older fake save): nothing written, the bytes as kit() without a place
+    const Bytes story = FakeSave(FullStory());
+    const auto place = CoopRogue::ArenaPlace(0, Age::adult);
+    REQUIRE(place);
+    CHECK_FALSE(CoopRogue::ReadPlace(story));
+    CHECK(CoopRogue::kit(story, Age::adult, CoopRogue::DefaultKit(), nullptr, place) ==
+          CoopRogue::kit(story, Age::adult, CoopRogue::DefaultKit()));
+    // a banc but no SavePos: nothing
+    Story half = FullStory();
+    half.strings[CoopRogue::kSaveBanc] = "HyruleField_Adult";
+    Bytes b = FakeSave(half);
+    const Bytes b0 = b;
+    CHECK(CoopRogue::PutPlace(b, *place) == 0);
+    CHECK(b == b0);
+    // no twins: banc + SavePos only
+    Story bare = FullStory();
+    bare.strings[CoopRogue::kSaveBanc] = "HyruleField_Adult";
+    bare.vec3s[CoopRogue::kSavePos] = {0.0f, 0.0f, 0.0f};
+    Bytes c = FakeSave(bare);
+    CHECK(CoopRogue::PutPlace(c, *place) == 2);
+    CHECK(CoopRogue::ReadPlace(c) == place);
+    // a banc the String64 cannot hold, or none: nothing
+    Bytes d = FakeSave(PlacedStory());
+    const Bytes d0 = d;
+    CHECK(CoopRogue::PutPlace(d, CoopRogue::Place{std::string(64, 'x'), {}}) == 0);
+    CHECK(CoopRogue::PutPlace(d, CoopRogue::Place{"", {}}) == 0);
+    CHECK(d == d0);
+    // not a save
+    Bytes junk(40, 7);
+    CHECK(CoopRogue::PutPlace(junk, *place) == 0);
+    CHECK_FALSE(CoopRogue::ReadPlace(junk));
+}
+
+TEST_CASE("build-trial-child-start-0144: the run file is the kit's age, wearing the age's sword and shield") {
+    // an adult story save (the owner's rc-0144-3 file): adult, the Master Sword and Hylian Shield worn
+    Story s = FullStory();
+    s.bools[H("Sequence_IsChildhood")] = 0;
+    s.strings[H("PlayerStatus.EquipWeapon")] = "Weapon_Sword_Master";
+    s.strings[H("PlayerStatus.EquipShield")] = "Weapon_Shield_Hylian";
+    s.strings[H("PlayerStatus.EquipArmor")] = "Armor_Adult_Normal";
+    const Bytes story = FakeSave(s);
+    // (the String64s sit in the pool: a name is there when its bytes are)
+    const auto has = [](const Bytes& p, std::string_view text) {
+        return std::search(p.begin(), p.end(), text.begin(), text.end()) != p.end();
+    };
+    const Bytes child = CoopRogue::kit(story, Age::child, CoopRogue::DefaultKit());
+    CHECK(At(child, "Sequence_IsChildhood", true) == 1u);
+    CHECK(At(child, "IsGet.Weapon_Sword_Kokiri", true) == 1u);
+    CHECK(At(child, "PouchData.Weapon_Sword_Master.StockNum") == 0u);
+    CHECK(has(child, "Weapon_Sword_Kokiri"));
+    CHECK(has(child, "Weapon_Shield_Deku"));
+    CHECK_FALSE(has(child, "Weapon_Sword_Master"));
+    CHECK_FALSE(has(child, "Weapon_Shield_Hylian"));
+    CHECK(has(child, "Armor_Adult_Normal"));   // (the armor: the game's own, not the kit's to name)
+    CHECK(CoopRogue::kit(child, Age::child, CoopRogue::DefaultKit()) == child);   // (idempotent)
+    const Bytes adult = CoopRogue::kit(story, Age::adult, CoopRogue::DefaultKit());
+    CHECK(At(adult, "Sequence_IsChildhood", true) == 0u);
+    CHECK(has(adult, "Weapon_Sword_Master"));
+    CHECK_FALSE(has(adult, "Weapon_Sword_Kokiri"));
+    CHECK(CoopRogue::WearOf(Age::child).weapon == "Weapon_Sword_Kokiri");
+    CHECK(CoopRogue::WearOf(Age::child).shield == "Weapon_Shield_Deku");
+    CHECK(CoopRogue::WearOf(Age::adult).weapon == "Weapon_Sword_Master");
+    CHECK(CoopRogue::WearOf(Age::adult).shield == "Weapon_Shield_Hylian");
+    // a save with none of them: nothing written, no harm
+    Bytes bare = FakeSave(Story{});
+    CHECK(CoopRogue::PutAge(bare, Age::child) == 0);
+    CHECK(bare == FakeSave(Story{}));
+    Bytes p = story;
+    CHECK(CoopRogue::PutAge(p, Age::child) == 3);
 }

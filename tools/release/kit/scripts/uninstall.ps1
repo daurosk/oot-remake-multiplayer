@@ -22,11 +22,13 @@ function Get-SquadalaRunning([string]$SqHome) {
 }
 
 # Removes Squadala from $SqHome. $Saves: 'keep' or 'delete'. $Desktop: where the shortcut is. Returns the lines said;
-# throws when a program still runs from it (nothing removed then).
-function Invoke-SquadalaUninstall([string]$SqHome, [string]$Saves, [string]$Desktop) {
+# throws when a program still runs from it after $WaitSeconds (a game closed a moment ago still ending; nothing removed).
+function Invoke-SquadalaUninstall([string]$SqHome, [string]$Saves, [string]$Desktop, [int]$WaitSeconds = 10) {
     $say = @()
     if (-not $SqHome -or -not (Test-Path -LiteralPath $SqHome -PathType Container)) { return @("Squadala is not installed on this PC (no $SqHome).") }
     $running = Get-SquadalaRunning $SqHome
+    $until = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+    while ($running -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 250; $running = Get-SquadalaRunning $SqHome }
     if ($running) { throw "Squadala is running ($running): close the game, then start Uninstall Squadala.bat again. Nothing was removed." }
     $keep = $Saves -ne 'delete'
     $kept = @()

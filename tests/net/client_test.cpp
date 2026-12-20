@@ -27,6 +27,8 @@
 #include "coop/net/enet_path.hpp"
 #include "coop/net/enet_waiting.hpp"
 #include "coop/protocol/codec.hpp"
+#include "coop/protocol/join_password.hpp"
+#include "coop/protocol/traffic_crypto.hpp"
 
 using namespace coop::net;
 namespace proto = coop::protocol;
@@ -389,7 +391,7 @@ TEST_CASE("client: handshake, ping, clock offset and messages") {
 
   // A relayed CHAT reaches the caller; a bad one is dropped and counted.
   server.send(proto::Chat{1, "hey"}, proto::kChannelSession);
-  server.send(proto::Chat{0, "no player"}, proto::kChannelSession);  // wrong sender
+  server.send(proto::Whisper{0, 2, "no player"}, proto::kChannelSession);  // wrong sender (a CHAT with 0: the server's line)
   server.send(proto::Chat{1, "wrong channel"}, proto::kChannelPlayerSamples);
   server.send(config_for(server).hello, proto::kChannelSession);  // client-only type
   server.send_bytes({0xff, 0xff, 0x00, 0x00}, proto::kChannelSession);  // unknown type
@@ -447,6 +449,29 @@ TEST_CASE("client: refusal is reported and not retried") {
   pump(client, server, [] { return false; }, 400);
   CHECK(server.connects == 1);
   CHECK(events.count(EventKind::connect_failed) == 0);
+}
+
+TEST_CASE("client: a refused send says why (not connected, its own check), a good one clears it") {
+  using coop::net::SendRefusal;
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  const proto::DungeonEvent good{proto::kPlayerSelf, "DodongoCavern", "DodongoCavern_Gimmick_SwitchShutter_Room19"};
+  // fix-event-start-not-kept-0144: before start() (and while joining) the send is refused as not connected.
+  CHECK(client.last_send_refusal() == SendRefusal::none);
+  CHECK_FALSE(client.send(proto::Message{good}));
+  CHECK(client.last_send_refusal() == SendRefusal::not_connected);
+  REQUIRE(client.start());
+  welcome_client(client, server, 1'000'000'000);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  REQUIRE(client.state() == State::connected);
+  // An empty scene can never be valid: our own check refuses it, with its error.
+  CHECK_FALSE(client.send(proto::Message{proto::DungeonEvent{proto::kPlayerSelf, "", "Platform"}}));
+  CHECK(client.last_send_refusal() == SendRefusal::check);
+  CHECK(client.last_check_error() == proto::Error::bad_value);
+  CHECK(client.send(proto::Message{good}));
+  CHECK(client.last_send_refusal() == SendRefusal::none);
+  CHECK(client.last_check_error() == proto::Error::none);
 }
 
 TEST_CASE("client: name taken is asked again, then welcomed (a crashed build's old self)") {
@@ -1076,7 +1101,9 @@ TEST_CASE("client: every refusal reason the protocol has is named") {
   CHECK(refuse_reason_text(proto::RefuseReason::wrong_world).find("randomizer seed") != std::string_view::npos);
   CHECK(refuse_reason_text(proto::RefuseReason::world_not_ready).find("checking its randomizer seed") !=
         std::string_view::npos);
-  CHECK(refuse_reason_text(static_cast<proto::RefuseReason>(13)) == "unknown reason");
+  CHECK(refuse_reason_text(proto::RefuseReason::mods_differ).starts_with("your mods differ from the host's"));
+  CHECK(refuse_reason_text(proto::RefuseReason::no_player_key).starts_with("public games need this game's player key"));
+  CHECK(refuse_reason_text(static_cast<proto::RefuseReason>(15)) == "unknown reason");
 }
 
 TEST_CASE("client: send_chat sends CHAT and refuses empty, long or bad text") {
@@ -1675,6 +1702,39 @@ TEST_CASE("client flags: count deltas go to the host's game, never into the tabl
     CHECK(client.pending_flags().empty());
     CHECK_FALSE(client.find_flag(7).has_value());
   }
+}
+
+TEST_CASE("client: a server with no hosting game (LOBBY_BANS no_host): HOST self keeps is_host, not hosts_rules") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_as(client, server, events, 1, {{2, "Saria"}});
+  CHECK(client.is_host());
+  CHECK(client.hosts_rules());
+  CHECK_FALSE(client.no_host());
+  server.send(proto::LobbyBans{proto::lobby_bans::no_host, 0, 0, {}}, proto::kChannelSession);
+  REQUIRE(pump(client, server, [&] {
+    events.drain(client);
+    return client.no_host();
+  }));
+  CHECK(client.is_host());   // (the session's save is still ours)
+  CHECK_FALSE(client.hosts_rules());
+  // The server drops us; a plain server (no bit) welcomes us back: the host's powers again.
+  server.drop();
+  REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  CHECK_FALSE(client.no_host());
+  welcome_as(client, server, events, 1, {{2, "Saria"}});
+  CHECK(client.is_host());
+  CHECK(client.hosts_rules());
+  // A plain server's page (the host's own list) never sets it.
+  server.send(proto::LobbyBans{proto::lobby_bans::rules, 0, 0, {}}, proto::kChannelSession);
+  server.send(proto::Chat{2, "after"}, proto::kChannelSession);
+  REQUIRE(pump(client, server, [&] {
+    events.drain(client);
+    return events.count(EventKind::chat) != 0;
+  }));
+  CHECK(client.hosts_rules());
 }
 
 TEST_CASE("client flags: our unanswered count delta survives our becoming host") {
@@ -3211,4 +3271,118 @@ TEST_CASE("type_name: the docs' names, a number with none is \"type N\"") {
   CHECK(proto::type_name(static_cast<std::uint16_t>(proto::MessageType::flag_digest_ask)) == "FLAG_DIGEST_ASK");
   CHECK(proto::type_name(0) == "type 0");
   CHECK(proto::type_name(65535) == "type 65535");
+}
+
+// rca-trial-bystander-0144 fix 5.1 + 5.3 (coop/protocol/scene_world.hpp): a game that plays its run file is in the
+// run's world. Its scenes go out as "T~" + name; the other world's come in as "~" + name (never a game scene, so
+// elsewhere for everything scene-scoped); a clock from a player in the other world is not taken.
+TEST_CASE("client: a run is its own world: scenes on the wire and the clock across worlds") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::PlayerJoined{3, "Mido"}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::player_joined));
+
+  const auto sample_in = [&](const char* scene) {
+    proto::PlayerSample s;
+    s.time = {client.now_us(), 1};
+    s.position = proto::Vec3{1.0f, 2.0f, 3.0f};
+    s.scene = scene;
+    return s;
+  };
+  const auto sent_scene = [&](const proto::PlayerSample& s) -> std::string {
+    const std::size_t from = server.received.size();
+    REQUIRE(client.send(s));
+    REQUIRE(pump(client, server, [&] { return server.find<proto::PlayerSample>(from).has_value(); }));
+    const auto& got = std::get<proto::PlayerSample>(server.received[*server.find<proto::PlayerSample>(from)].message);
+    REQUIRE(got.scene.has_value());
+    return *got.scene;
+  };
+  // Each message the client hands on, by type, from index `from` of the events.
+  const auto taken = [&](std::size_t from) {
+    pump(client, server, [] { return false; }, 150);
+    events.drain(client);
+    std::vector<proto::Message> out;
+    for (std::size_t i = from; i < events.all.size(); ++i) {
+      if (events.all[i].kind == EventKind::message) out.push_back(events.all[i].message);
+    }
+    return out;
+  };
+  events.drain(client);
+
+  // No run: every byte as before.
+  CHECK_FALSE(client.run_world());
+  CHECK(sent_scene(sample_in("HyruleField_Adult")) == "HyruleField_Adult");
+  {
+    const std::size_t from = events.all.size();
+    proto::PlayerSample story = sample_in("HyruleField_Adult");
+    story.player_number = 1;
+    proto::PlayerSample run = sample_in("T~HyruleField_Adult");
+    run.player_number = 3;
+    server.send(story, proto::channel_of(story));   // (sealed, as the session's traffic is)
+    server.send(run, proto::channel_of(run));
+    const proto::Message ask = proto::DropAsk{3, "T~HyruleField_Adult"};
+    server.send(ask, proto::channel_of(ask));
+    const proto::Message dusk = proto::TimeOfDay{3, 19 * 3600, proto::time_of_day::jump};   // the run's dusk
+    const proto::Message eight = proto::TimeOfDay{1, 8 * 3600, 0};
+    server.send(dusk, proto::channel_of(dusk));
+    server.send(eight, proto::channel_of(eight));
+    const auto got = taken(from);
+    std::vector<std::string> scenes;
+    int times = 0;
+    for (const auto& m : got) {
+      if (const auto* s = std::get_if<proto::PlayerSample>(&m); s && s->scene) scenes.push_back(*s->scene);
+      if (const auto* d = std::get_if<proto::DropAsk>(&m)) scenes.push_back(d->scene);
+      if (const auto* t = std::get_if<proto::TimeOfDay>(&m)) {
+        ++times;
+        CHECK(t->player_number == 1);
+      }
+    }
+    CHECK(std::count(scenes.begin(), scenes.end(), "HyruleField_Adult") == 1);    // P1's story: ours
+    CHECK(std::count(scenes.begin(), scenes.end(), "~HyruleField_Adult") == 2);   // P3's run: elsewhere
+    CHECK(times == 1);                                                             // the run's dusk is not ours
+    CHECK(client.other_world_time_dropped() == 1);
+  }
+
+  // Our run file is in: our scenes go out as the run's, the story's read as the other world.
+  client.set_run_world(true);
+  CHECK(sent_scene(sample_in("HyruleField_Adult")) == "T~HyruleField_Adult");
+  {
+    const std::size_t from = server.received.size();
+    REQUIRE(client.send(proto::DropAsk{0, "HyruleField_Adult"}));
+    REQUIRE(pump(client, server, [&] { return server.find<proto::DropAsk>(from).has_value(); }));
+    CHECK(std::get<proto::DropAsk>(server.received[*server.find<proto::DropAsk>(from)].message).scene ==
+          "T~HyruleField_Adult");
+  }
+  {
+    const std::size_t from = events.all.size();
+    proto::PlayerSample story = sample_in("HyruleField_Adult");
+    story.player_number = 1;
+    proto::PlayerSample run = sample_in("T~HyruleField_Adult");
+    run.player_number = 3;
+    server.send(story, proto::channel_of(story));   // (sealed, as the session's traffic is)
+    server.send(run, proto::channel_of(run));
+    const proto::Message song = proto::TimeOfDay{1, 6 * 3600, proto::time_of_day::jump};   // a Sun's Song
+    const proto::Message dusk = proto::TimeOfDay{3, 19 * 3600, 0};
+    server.send(song, proto::channel_of(song));
+    server.send(dusk, proto::channel_of(dusk));
+    const auto got = taken(from);
+    std::vector<std::string> scenes;
+    int times = 0;
+    for (const auto& m : got) {
+      if (const auto* s = std::get_if<proto::PlayerSample>(&m); s && s->scene) scenes.push_back(*s->scene);
+      if (const auto* t = std::get_if<proto::TimeOfDay>(&m)) {
+        ++times;
+        CHECK(t->player_number == 3);
+      }
+    }
+    CHECK(std::count(scenes.begin(), scenes.end(), "HyruleField_Adult") == 1);    // P3's run: ours now
+    CHECK(std::count(scenes.begin(), scenes.end(), "~HyruleField_Adult") == 1);   // P1's story: elsewhere
+    CHECK(times == 1);
+    CHECK(client.other_world_time_dropped() == 2);
+  }
+  client.stop();
 }

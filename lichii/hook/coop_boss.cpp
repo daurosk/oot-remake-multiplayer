@@ -5,11 +5,13 @@
 
 #include "coop_boss.h"
 #include "coop_dungeon.h"
+#include "coop_live_events.h"  // BossDoorOf (StillInside)
 
 #include <algorithm>
 #include <array>
 #include <iterator>
 #include <cmath>
+#include <cstdio>
 #include <utility>
 #include <variant>
 
@@ -107,6 +109,30 @@ std::string_view ShutInFlag(const Room& room) {
     return room.index == 0 ? std::string_view("InsideTheDekuTree_BossArea_ShutIn") : std::string_view();
 }
 
+std::optional<SceneBoss> BossOfScene(std::string_view scene) {
+    static constexpr std::array<std::string_view, 1> kGanondorf{"Enemy_DungeonBoss_Ganondorf"};
+    static constexpr std::array<std::string_view, 1> kGanonFirst{"Enemy_DungeonBoss_Ganon"};
+    static constexpr std::array<std::string_view, 1> kGanonSecond{"Enemy_DungeonBoss_Ganon_SecondHalfBattle"};
+    for (const Room& r : kRooms) {
+        if (r.scene == scene) {
+            return SceneBoss{r.index, Bodies(r), {}, AppearBodies(r), &r};
+        }
+    }
+    if (scene == "InsideGanonCastle") {
+        return SceneBoss{8, kGanondorf, {}, {}, nullptr};
+    }
+    if (scene == "FinalBattleField") {
+        return SceneBoss{9, kGanonFirst, kGanonSecond, {}, nullptr};
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string_view> AllBodies(const SceneBoss& boss) {
+    std::vector<std::string_view> out(boss.bodies.begin(), boss.bodies.end());
+    out.insert(out.end(), boss.later.begin(), boss.later.end());
+    return out;
+}
+
 const Room* RoomOfScene(std::string_view scene) {
     for (const Room& r : kRooms) {
         if (r.scene == scene) {
@@ -123,6 +149,35 @@ bool Inside(const Room& room, const Vec& p) {
     const float dx = p.x - room.centre_x;
     const float dz = p.z - room.centre_z;
     return dx * dx + dz * dz <= room.radius * room.radius && p.y >= room.y_low && p.y <= room.y_high;
+}
+
+bool StillInside(const Room& room, const Vec& p) {
+    if (Inside(room, p)) {
+        return true;
+    }
+    const CoopLiveEvents::BossDoor* door = CoopLiveEvents::BossDoorOf(room.index);
+    if (door == nullptr || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+        return false;
+    }
+    float fx = door->forward_x, fz = door->forward_z;
+    const float len = std::sqrt(fx * fx + fz * fz);
+    if (!std::isfinite(len) || len < 0.1f) {
+        return false;  // no plane to judge by: the circle, as before
+    }
+    fx /= len;
+    fz /= len;
+    // Into the room: a forward pointing away from the centre is turned round (King Dodongo's, as CoopBossDoor::StandFor).
+    if ((room.centre_x - door->x) * fx + (room.centre_z - door->z) * fz < 0.0f) {
+        fx = -fx;
+        fz = -fz;
+    }
+    const float dx = p.x - room.centre_x;
+    const float dz = p.z - room.centre_z;
+    const float r = room.radius + kAnteGrow;
+    if (dx * dx + dz * dz > r * r || p.y < room.y_low - kAnteHigh || p.y > room.y_high + kAnteHigh) {
+        return false;
+    }
+    return (p.x - door->x) * fx + (p.z - door->z) * fz >= -kDoorSlack;
 }
 
 const Room* RoomAt(std::string_view scene, const Vec& p) {
@@ -341,6 +396,7 @@ void Sync::Reset() {
     intro_told_ = false;
     skip_asked_ = false;
     event_ = false;
+    outside_said_ = false;
     last_now_ = 0;
     scene_.reset();
     defeated_.clear();
@@ -546,6 +602,20 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
 
     // In or out of a boss room.
     const Room* room = RoomAt(*local.scene, *local.position);
+    // build-boss-morpha-room-0144: a Link who was in leaves only through the boss door (StillInside), not by a
+    // corner of the room outside its circle (Morpha's square walkway: the false 'left' and pull to an island).
+    if (room == nullptr && here_ != nullptr && *local.scene == here_->scene && StillInside(*here_, *local.position)) {
+        room = here_;
+        if (!std::exchange(outside_said_, true)) {
+            char where[64];
+            std::snprintf(where, sizeof where, "%.1f %.1f %.1f", local.position->x - here_->centre_x,
+                          local.position->y, local.position->z - here_->centre_z);
+            out.log.push_back("boss: " + std::string(here_->scene) + ": our Link outside the circle (" + where +
+                              "), still past the door: in the room");
+        }
+    } else if (room != nullptr) {
+        outside_said_ = false;
+    }
     const bool shut_in = local.shut_in.value_or(false);
     if (room != here_) {
         // Put there by our own pull a moment ago: inside, not on the way.
@@ -555,6 +625,7 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
             out.log.push_back("left the boss room of " + std::string(here_->scene));
         }
         here_ = room;
+        outside_said_ = false;
         provisional_ = false;
         gone_unread_ = false;
         gone_settle_at_ = 0;
@@ -663,6 +734,8 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
                 // The boss read gone with no reading at life 0 is the Game Over taking the scene down, not its
                 // death (run 20261120-072018); one read at life 0 at the same time is its death all the same: below.
                 out.log.push_back("an event while our Link is dead: the Game Over, not the boss's death");
+            } else if (rose && local.stage_scene) {
+                out.log.push_back("an event in the fight is a stage change of the boss: the fight goes on");
             } else if (rose && !committed_ && local.boss_alive.value_or(true)) {
                 // The fight began here with no intro and nobody past the door
                 // (no event yet, or one that was not the intro): this event
@@ -694,6 +767,15 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
             }
             break;
         case Phase::outro:
+            if (provisional_ && local.stage_scene) {
+                // T1: the event that rose is the boss's stage change (seen a tick later than the rise): not its death.
+                provisional_ = false;
+                gone_unread_ = false;
+                gone_settle_at_ = 0;
+                phase_ = Phase::fight;
+                out.log.push_back("a stage change of the boss: the fight goes on");
+                break;
+            }
             if (provisional_ && gone_unread_) {
                 const bool gone = local.boss_alive.has_value() && !*local.boss_alive;
                 if (gone && local.boss_read_dead) {
@@ -771,9 +853,13 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
         if (shut_in && phase_ != Phase::done && !(phase_ == Phase::outro && !provisional_)) {
             Commit(out, "shut in");
         }
-        // A defeat heard from another game while we fight: stop the heartbeat.
+        // A defeat heard from another game while we fight: stop the heartbeat. Our fight here is over too, so we say
+        // so (BOSS_ROOM defeated, as EndFight): the server's ledger counts the end per game, and a game whose copy
+        // dies after its owner's (the usual order) heard the owner's defeat first and never said its own (reports
+        // 892/896/959: "missing beaten" from a game that ran the death). No death of ours is claimed (no beaten_here).
         if ((phase_ == Phase::waiting || phase_ == Phase::fight) && beaten(*here_)) {
             phase_ = Phase::done;
+            Say(out, *here_, proto::BossState::defeated);
             out.log.push_back("boss beaten in another game");
         }
     }
@@ -812,6 +898,13 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
     if (dungeon == nullptr || beaten(*dungeon) || !FightActive(*dungeon, now_us)) {
         ForgetPulls();
         unmade_said_ = false;
+        return out;
+    }
+    if (!pull_in_) {
+        if (!std::exchange(pull_off_said_, true)) {
+            out.log.push_back("another player is in the boss room of " + std::string(dungeon->scene) +
+                              ": not moving in (boss pull-in is off: LICHII_COOP_SYNC_BOSS_PULL=0)");
+        }
         return out;
     }
     if (!MayMoveIn(*dungeon, local.boss_made)) {

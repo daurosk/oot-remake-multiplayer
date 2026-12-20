@@ -157,4 +157,71 @@ World world_of(const ModList& host, const ModList& theirs) {
   return {};
 }
 
+std::vector<ModDiff> mod_diffs(const ModList& host, const ModList& mine) {
+  std::vector<ModDiff> out;
+  const auto find = [](const ModList& list, const std::string& id) -> const ModEntry* {
+    for (const auto& e : list.mods) {
+      if (e.id == id) return &e;
+    }
+    return nullptr;
+  };
+  int kit_other = 0;  // > 0: the host's kit is older (its hashes made an older way), < 0: ours is
+  for (const auto& h : host.mods) {
+    const ModEntry* m = find(mine, h.id);
+    if (m == nullptr) {
+      out.push_back({ModDiffKind::missing, &h, nullptr});
+    } else if (m->version != h.version) {
+      out.push_back({ModDiffKind::version, &h, m});
+    } else if (m->hash != h.hash && m->hash != ModHash{} && h.hash != ModHash{}) {
+      if (hash_way(m->hash) == hash_way(h.hash)) {
+        out.push_back({ModDiffKind::files, &h, m});
+      } else if (kit_other == 0) {
+        kit_other = hash_way(m->hash) > hash_way(h.hash) ? 1 : -1;
+      }
+    }
+  }
+  if (kit_other > 0) out.push_back({ModDiffKind::host_kit_older, nullptr, nullptr});
+  if (kit_other < 0) out.push_back({ModDiffKind::own_kit_older, nullptr, nullptr});
+  for (const auto& m : mine.mods) {
+    if (find(host, m.id) == nullptr) out.push_back({ModDiffKind::extra, nullptr, &m});
+  }
+  return out;
+}
+
+MatchPlan match_plan(const ModList& host, const std::vector<InstalledMod>& installed, const ModList* mine) {
+  MatchPlan plan;
+  const auto seed_gates = [](const std::string& id) { return is_seed_id(id) || id == kRandoModId; };
+  for (const ModEntry& h : host.mods) {
+    if (seed_gates(h.id)) continue;
+    const InstalledMod* here = nullptr;
+    for (const InstalledMod& m : installed) {
+      if (m.id == h.id) {
+        here = &m;
+        break;
+      }
+    }
+    if (here == nullptr) {
+      plan.missing.push_back(h);
+    } else if (here->version != h.version) {
+      plan.other_version.push_back(h);
+    } else if (!here->on) {
+      plan.on.push_back(h.id);
+    } else if (mine != nullptr) {
+      for (const ModEntry& m : mine->mods) {
+        if (m.id == h.id && m.hash != h.hash && m.hash != ModHash{} && h.hash != ModHash{} &&
+            hash_way(m.hash) == hash_way(h.hash)) {
+          plan.other_files.push_back(h);
+        }
+      }
+    }
+  }
+  for (const InstalledMod& m : installed) {
+    if (!m.on || seed_gates(m.id)) continue;
+    bool hosts = false;
+    for (const ModEntry& h : host.mods) hosts = hosts || h.id == m.id;
+    if (!hosts) plan.off.push_back(m.id);
+  }
+  return plan;
+}
+
 }  // namespace coop::protocol

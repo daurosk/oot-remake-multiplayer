@@ -53,6 +53,9 @@ struct PartView {
   double reach_m = 40.0;                // boss_turn_m: a rotation's target stands within it
   bool join = false;                    // 6a: the root's last sample says parts_join (a joined order is out)
   bool hold = false;                    // 6a: after a join, an own part of the root is still mid-attack
+  // design-boss-owner-model-0144 P1a (SessionConfig::boss_one_owner): one owner per part for the fight: no rotation and
+  // no even out; it moves on the first pick, an unfit owner, nobody fit and a joined attack only.
+  bool one_owner = false;
 };
 
 enum class Why { keep, first_pick, rotation, owner_unfit, even_out, nobody_fit, joined };
@@ -105,6 +108,7 @@ inline Pick pick_part_owner(const PartView& v) {
   }
   if (owner && owner->fit) {
     if (v.join || v.hold) return {owner->id, Why::keep};
+    if (v.one_owner) return {owner->id, Why::keep};
     if (owner->held >= 2 && best && best->held == 0) return {best->id, Why::even_out};
     const PartState& part = v.part;
     if (part.attack_edge && !part.dying && part.attack_ends >= v.rule.attack_ends_per_turn &&

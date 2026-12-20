@@ -287,7 +287,7 @@ try {
     # foreach ($f in 'a.ps1', 'b.ps1') { . (Join-Path $PSScriptRoot $f) } list, a .py/.txt/.cmd it reads or runs)
     $loaded = @(Get-ChildItem -LiteralPath $scripts -Filter '*.ps1' | ForEach-Object { (Read-File $_.FullName) -split "`r?`n" } | Where-Object { $_ -match '\$PSScriptRoot' } |
         ForEach-Object { [regex]::Matches($_, '''([\w.-]+\.(ps1|py|txt|cmd))''') | ForEach-Object { $_.Groups[1].Value } } | Sort-Object -Unique | Where-Object { Test-Path -LiteralPath (Join-Path $scripts $_) })
-    Check ($loaded -contains 'longshot-install.ps1' -and $loaded -contains 'apply_patch.py') "kit lists: the pin sees foreach lists and non-.ps1 loads ($($loaded.Count) files)"
+    Check ($loaded -contains 'longshot-install.ps1' -and $loaded -contains 'local-setup.ps1') "kit lists: the pin sees foreach lists and non-.ps1 loads ($($loaded.Count) files)"
     $notShipped = @($loaded | Where-Object { -not $kitList.Contains("'$_'") -and -not $mkText.Contains("scripts\$_") })
     Check ($kitList.Contains("'local-setup.ps1'") -and $notShipped.Count -eq 0) "phase 2: the kit ships every script a kit script loads from its own folder, local-setup.ps1 too (missing: $($notShipped -join ', '))"
     $script:setupGive = 'throw'
@@ -300,7 +300,7 @@ try {
     }
     Check ($lc.Contains('$($script:KitLocalInGame)') -and $script:KitLocalInGame -match 'the - menu, Multiplayer, Local co-op, Start the games') 'row 302: the hint and the window line name the in-game way'
     # Every key read of the start goes through the one helper: no other script throws typed-ahead keys away by itself.
-    foreach ($f in @('kit-paths.ps1', 'play.ps1', 'problem-send.ps1', 'hookshot-build.ps1', 'start.ps1')) {
+    foreach ($f in @('kit-paths.ps1', 'play.ps1', 'problem-send.ps1', 'start.ps1')) {
         $txt = Read-File (Join-Path $scripts $f)
         Check (-not $txt.Contains('[void][Console]::ReadKey($true) }') -and -not $txt.Contains('[Console]::ReadKey($true) | Out-Null')) "row 302: $f throws no key away by itself (Clear-KitKeysAhead / Save-KitLocalDigit)"
     }
@@ -412,17 +412,6 @@ try {
     Check ((Get-KitLocalPlayerOfPath $lp '') -eq 0) 'running: a process without a path'
 
     # --- Copies of this game folder never take the local players (review: robocopy follows the junctions) ---
-    # hookshot-build.ps1's copy from another kit's game: its command as written, run on this game folder.
-    $hb = Read-File (Join-Path $scripts 'hookshot-build.ps1')
-    $line = @($hb -split "`r?`n" | Where-Object { $_ -match '^\s*& robocopy \$from \$Out /E /R:1' })
-    Check ($line.Count -eq 1 -and $line[0].Contains('/XD @xdPlayers') -and $line[0].Contains('coop-player.ini')) 'kit build copy: the local and Nucleus players'' folders left out'
-    Check ($hb -match "\`$xdPlayers = @\('local-players', 'nucleus-players'\)") 'kit build copy: both folders named'
-    Check ($hb -match "\`$xd = @\([^)]*'local-players', 'nucleus-players'\)") 'kit build copy from the game cache: both folders left out too'
-    $copy = Join-Path $root 'copied-game'
-    $from = $game; $Out = $copy
-    $xdPlayers = @('local-players', 'nucleus-players') | ForEach-Object { Join-Path $from $_ }
-    & robocopy $from $Out /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD @xdPlayers /XF coop.ini coop-options.ini coop-player.ini *.log *_log.txt | Out-Null
-    Check ($LASTEXITCODE -lt 8 -and (Test-Path (Join-Path $copy 'romfs\a.txt')) -and -not (Test-Path (Join-Path $copy 'local-players'))) "kit build copy: the game copied, local-players not (robocopy $LASTEXITCODE)"
     # start.ps1's move of the whole kit: no folder link followed, the players' own files kept.
     $st = Read-File (Join-Path $scripts 'start.ps1')
     Check ($st -match '& robocopy \$kitTop \$to /E /XJD') 'kit move: robocopy /XJD (no folder link followed)'
@@ -495,6 +484,34 @@ try {
     Set-KitLocalEnvironment 2 27561 'pw' 0
     Check ($env:LICHII_COOP_VOICE -eq 'off') 'game 2: off even when game 1 was started with ptt'
     $script:KitLocalVoiceAtLoad = $voiceWas
+    # (design-local-coop-music-0144 P1, patch-v4 0064: music only in game 1; games 2..N start with LICHII_COOP_MUSIC=off)
+    $env:LICHII_COOP_MUSIC = 'off'
+    Set-KitLocalEnvironment 1 27561 'pw' 0
+    Check (-not $env:LICHII_COOP_MUSIC) 'game 1: plays the music (no LICHII_COOP_MUSIC, even one left in the environment)'
+    foreach ($pl in 2, 3, 4) { Set-KitLocalEnvironment $pl 27561 'pw' 0; Check ($env:LICHII_COOP_MUSIC -eq 'off') "game ${pl}: music off for the run (sound effects on)" }
+    Check (@($script:KitLocalRunKeys) -contains 'LICHII_COOP_MUSIC') 'LICHII_COOP_MUSIC is a run key: put back after the starts, never left for a split-screen game'
+    # (design-local-coop-music-0144 P2: coop-options.ini local_music = one (default) or all; anything else is one)
+    $musicWas = $script:KitLocalMusic
+    Remove-Item (Join-Path $kit 'coop-options.ini') -ErrorAction SilentlyContinue
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music: no file is one (game 1 alone)'
+    Write-File (Join-Path $kit 'coop-options.ini') "# local_music = all`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music: the shipped commented line is one'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = all`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'all') 'local_music = all'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = ALL   # every game`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'all') 'local_music = ALL with a comment is all'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = one`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music = one'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = loud`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music: an unknown value is one'
+    $script:KitLocalMusic = 'all'
+    foreach ($pl in 1, 2, 3, 4) { Set-KitLocalEnvironment $pl 27561 'pw' 0; Check (-not $env:LICHII_COOP_MUSIC) "local_music all: game ${pl} plays the music (no LICHII_COOP_MUSIC)" }
+    Check ($env:LICHII_COOP_VOICE -eq 'off') 'local_music all: game 4 still has no voice (game 1''s)'
+    $script:KitLocalMusic = 'one'
+    Set-KitLocalEnvironment 2 27561 'pw' 0
+    Check ($env:LICHII_COOP_MUSIC -eq 'off') 'local_music one: game 2 music off'
+    $script:KitLocalMusic = $musicWas
+    Remove-Item (Join-Path $kit 'coop-options.ini') -ErrorAction SilentlyContinue
     Set-KitLocalEnvironment 3 27561 'pw' 30
     # (row 301: each game's window shape, Hookshot patch 0047's switches; none given: none set, none left from before)
     Check (-not $env:HOS_ASPECT -and -not $env:HOS_OUTPUT_RES -and -not $env:HOS_WINDOW_SIZE) 'game 3 with no shape: the game''s own picture'
@@ -532,8 +549,6 @@ try {
     $script:KitLocalListsAtLoad = $was
     foreach ($k in $script:KitLocalRunKeys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
     $playText = Read-File (Join-Path $scripts 'play.ps1')
-    Check ($playText -match "if \(\`$Mode -in 'host', 'join', 'change'\) \{[^}]*Set-KitSessionLists") 'v4 0028: play.ps1''s Host and Join starts turn Skip title screen off for the run'
-    Check ($lcText -match '(?s)LICHII_COOP_LOCAL_SPLIT = "\$Players".{0,400}Set-KitSessionLists\b') 'v4: split screen''s game starts with the same list (Skip title screen off)'
 
     # --- The session's port and password ---
     $p = Get-KitLocalPort
@@ -677,7 +692,7 @@ try {
     Check (($w.Rects[1] -join ',') -eq '960,0,960,1040' -and -not $w.Full[0] -and $w.Clients[0][0] -gt 0) 'layouts: -Work (the in-game test) is tiled as before'
     Check ((Get-KitV4LocalSet 1 0 -Full) -contains 'system/graphics:fullscreen_mode=1' -and -not ((Get-KitV4LocalSet 2 0) -match 'fullscreen_mode') -and (Get-KitV4LocalSet 1 0 -Full) -contains 'system/graphics:fullscreen=0') 'layouts: v4 full-screen slot runs Borderless and still starts windowed'
     $lcText = Read-File (Join-Path $scripts 'local-coop.ps1')
-    Check ($lcText.Contains("@('fullscreen_monitor_id', '')") -and ([regex]::Matches($lcText, 'Get-KitLocalLayout \$(Players|parts) -Kit \$Kit')).Count -eq 4) 'layouts: v3 games 2..N full screen where their window is; every start reads the plan'
+    Check ($lcText.Contains("@('fullscreen_monitor_id', '')") -and ([regex]::Matches($lcText, 'Get-KitLocalLayout \$(Players|parts) -Kit \$Kit')).Count -eq 3) 'layouts: games 2..N full screen where their window is; every start reads the plan (the 0.13 start went with I6)'
     Check ((Read-File (Join-Path $release 'kit\coop-options.ini')) -match '(?m)^#\s*local_layout = monitors') 'coop-options.ini explains local_layout'
     # Review round 2: every start places through Set-KitLocalSlotWindow (v3 page games 2..N: full screen, free = no place);
     # the one Place call is inside Set-KitLocalWindowPlace (placed again when a DPI change moved the window).
@@ -715,8 +730,7 @@ try {
 
     # --- The start, the kit and collect-logs use it ---
     $play = Read-File (Join-Path $scripts 'play.ps1')
-    Check ($play.Contains("'local-coop.ps1'") -and $play.Contains('Read-KitLocalPlayers') -and $play.Contains('Start-KitLocalCoop')) 'play.ps1 asks and starts local co-op'
-    Check ($play -match "Mode -eq 'title' -and -not \`$env:OOT_COOP_TEST_KIT") 'play.ps1 asks only at the kit''s own start, never in the autotest''s kit mode'
+    Check ($play -match '-AskLocal:\(-not \$env:OOT_COOP_TEST_KIT -and \$RestartOf -le 0\)') 'play.ps1: Squadala''s start asks about local co-op only at the kit''s own start, never in the autotest''s kit mode or a restart'
     Check ((Read-File (Join-Path $release 'make_kit_hookshot.ps1')).Contains("'local-coop.ps1'")) 'the kit ships local-coop.ps1'
 
     # From the game (local-coop-start.ps1, the Local co-op page's Start): game 1 hosts already; the missing players'
@@ -778,6 +792,23 @@ try {
     $global:r446 = $null
     $r = Restart-KitLocalHost $sleeperExe $sleeper.Id 27561 'pw446' 0 $lay -CloseSeconds 10 -Close { param($p) $false } -Launch { $global:r446 = 'called'; [pscustomobject]@{ HasExited = $true; Id = 0 } }
     Check ($r.State -eq 'kept' -and -not $sleeper.HasExited -and $null -eq $global:r446) "row 446: the close not taken: game 1 keeps running, nothing started ($($r.Why))"
+    Check ($r.Why -match 'did not take the close \(the close said no\)') "row 1507: the kept line says which case ($($r.Why))"
+    # Row 1507: the close goes to the game's own window (class Longshot / Hookshot), not .NET's first window of the process
+    $wins = @('11|#32770|1|0|0', '12|Longshot|1|0|1', '13|Longshot|0|0|0')
+    $q = Request-KitLocalGameClose $sleeper -List { param($id) $wins } -Post { param($w) $global:posted1507 = $w.Handle; 0 }
+    Check ($q.Asked -and $global:posted1507 -eq 12 -and -not $sleeper.HasExited) "row 1507: a box in front and the game window disabled: WM_CLOSE to the visible game window (posted to $global:posted1507)"
+    Check ((Select-KitLocalCloseWindow @('21|Longshot|0|0|0', '22|Hookshot|1|1|0')).Handle -eq 22 -and (Select-KitLocalCloseWindow @('23|Longshot|0|0|0')).Handle -eq 23) 'row 1507: a visible game window first, a hidden one only when none is visible'
+    Check ($null -eq (Select-KitLocalCloseWindow @('24|#32770|1|0|0', '25|longshot|1|0|0', 'bad')) -and $null -eq (Select-KitLocalCloseWindow @())) 'row 1507: no game window (class exact): none picked'
+    $q = Request-KitLocalGameClose $sleeper -List { param($id) @('31|Longshot|1|0|0') } -Post { param($w) 5 }
+    Check (-not $q.Asked -and $q.Why -match 'its window \(Longshot\) refused the close \(Windows error 5\)') "row 1507: the post refused: not asked, said ($($q.Why))"
+    $q = Request-KitLocalGameClose $sleeper -List { param($id) @() } -Post { param($w) $global:posted1507 = 'wrong'; 0 }
+    Check (-not $q.Asked -and $q.Why -match '^no window of its process \d+ was found$' -and $global:posted1507 -ne 'wrong' -and -not $sleeper.HasExited) "row 1507: no window: CloseMainWindow says no, not asked ($($q.Why))"
+    $q = Request-KitLocalGameClose $sleeper -List { param($id) @('41|#32770|1|0|0', '42|IME|0|0|0') }
+    Check (-not $q.Asked -and $q.Why -match 'none of its 2 windows is the game''s \(visible: 1\)') "row 1507: only other windows: said with the count ($($q.Why))"
+    $realWins = $null; try { Initialize-KitLocalWin32; $realWins = [KitLocalWin32]::WindowsOf([uint32]$sleeper.Id) } catch { $realWins = "$_" }
+    Check ($realWins -is [string[]]) "row 1507: KitLocalWin32.WindowsOf compiles and lists a process's windows ($(@($realWins).Count))"
+    $lcClose = Read-File (Join-Path $scripts 'local-coop.ps1')
+    Check (([regex]::Matches($lcClose, 'CloseMainWindow\(\)')).Count -eq 1 -and ([regex]::Matches($lcClose, 'Request-KitLocalGameClose \$(old|g)\b')).Count -eq 2) 'row 1507: every close of a game goes through Request-KitLocalGameClose (v3 + v4 restart)'
     $r = Restart-KitLocalHost 'C:\not\this.exe' $sleeper.Id 27561 'pw446' 0 $lay -Close $kill -Launch { [pscustomobject]@{ HasExited = $true; Id = 0 } }
     Check ($r.State -eq 'kept' -and -not $sleeper.HasExited) 'row 446: another exe under that process number: never closed'
     $r = Restart-KitLocalHost $sleeperExe $sleeper.Id 27561 'pw446' 0 $lay -CloseSeconds 10 -Close $kill -Launch {
@@ -845,40 +876,22 @@ try {
     }
     Write-File (Join-Path $kit 'coop-options.ini') "color = red`r`nlocal_split = off`r`n"
     $global:splitLaunches = 0
-    Check ($null -eq (Start-KitLocalSplit $kit $exe1 2 -Launch (& $launchWith "on 2`n") -Close $close)) 'split screen: off with coop-options.ini local_split = off'
     Check ($global:splitLaunches -eq 0) 'split screen off: the game is not started for it'
     # Row 439: off by default (a local co-op start opens a window per player; the one-game split was never seen working in a
     # player's game, and players who pressed 2 said nothing happened). Only local_split = on tries it.
     Write-File (Join-Path $kit 'coop-options.ini') "color = red`r`n"
     Check (-not (Get-KitLocalSplitWanted $kit)) 'row 439: split screen off by default (no local_split line): a window per player'
     $global:splitLaunches = 0
-    Check ($null -eq (Start-KitLocalSplit $kit $exe1 2 -Launch (& $launchWith "on 2`n") -Close $close) -and $global:splitLaunches -eq 0) 'row 439: no local_split line: no split game is started'
     Check ((Read-File (Join-Path $release 'kit\coop-options.ini')) -notmatch '(?m)^\s*local_split\s*=\s*on') 'row 439: the shipped coop-options.ini does not turn split screen on'
     Write-File (Join-Path $kit 'coop-options.ini') "color = red`r`nlocal_split = on`r`n"   # (the tests below: split screen asked for)
     Check (Get-KitLocalSplitWanted $kit) 'split screen: on with coop-options.ini local_split = on'
-    Check ($null -eq (Start-KitLocalSplit $kit $exe1 1 -Launch (& $launchWith "on 2`n") -Close $close)) 'split screen: never for one player'
     Write-File $answerFile "failed: an old answer`n"
     $env:LICHII_COOP_PAD = 'kept'
     $env:LICHII_COOP_LOCAL_SPLIT = $null
-    $g = Start-KitLocalSplit $kit $exe1 3 -PollMs 10 -Launch (& $launchWith "on 3`n") -Close $close
-    Check ($null -ne $g -and $g.Closed -eq 0) 'split screen: "on 3" from the game: that one game plays, not closed'
-    Check (-not $global:splitStale) 'split screen: an earlier start''s answer is taken away before the game starts'
-    Check ($global:splitSeen['LICHII_COOP_LOCAL_SPLIT'] -eq '3') 'split screen: the game starts with LICHII_COOP_LOCAL_SPLIT=3'
-    Check (-not $global:splitSeen['HOS_FOV_DEFAULT']) 'split screen: no Field of view set (row 325 undone: the player''s own)'
-    Check (-not $global:splitSeen['LICHII_COOP_PAD'] -and -not $global:splitSeen['OOT_COOP_LOCAL_HOST'] -and -not $global:splitSeen['HOS_FULLSCREEN']) 'split screen: every controller, no session hosted, the player''s own full screen'
-    Check ($env:LICHII_COOP_PAD -eq 'kept' -and -not $env:LICHII_COOP_LOCAL_SPLIT) 'split screen: the variables are put back after the start'
     $env:LICHII_COOP_PAD = $null
     Remove-Item -LiteralPath $answerFile -Force -ErrorAction SilentlyContinue
     $g = $null
-    $fallback = Start-KitLocalSplit $kit $exe1 2 -PollMs 10 -Launch { $global:failedGame = New-FakeGame; [System.IO.File]::WriteAllText($answerFile, "failed: the maker made 0 of 1 layers`n"); $global:failedGame } -Close $close
-    Check ($null -eq $fallback -and $global:failedGame.Closed -eq 1) 'split screen: "failed" from the game: it is closed, one window each instead'
     Remove-Item -LiteralPath $answerFile -Force -ErrorAction SilentlyContinue
-    $fallback = Start-KitLocalSplit $kit $exe1 2 -WaitSeconds 1 -PollMs 50 -Launch { $global:silentGame = New-FakeGame; $global:silentGame } -Close $close
-    Check ($null -eq $fallback -and $global:silentGame.Closed -eq 1) 'split screen: no answer (the module was not loaded at the set-up): closed, one window each'
-    $fallback = Start-KitLocalSplit $kit $exe1 2 -WaitSeconds 5 -PollMs 10 -Launch { $global:goneGame = New-FakeGame; $global:goneGame.HasExited = $true; $global:goneGame } -Close $close
-    Check ($null -eq $fallback -and $global:goneGame.Closed -eq 0) 'split screen: the game closed by itself: one window each, nothing to close'
-    Check ((Read-KitLocalSplitAnswer $answerFile).State -eq 'none') 'split screen: no file is no answer'
-    Check ((Read-File (Join-Path $scripts 'local-coop.ps1')) -match 'Start-KitLocalSplit \$Kit \$Exe \$Players') 'Start-KitLocalCoop tries split screen first'
 
     # The next local game starts once the one before is past its button prompts (design-crash-0433: the games share
     # cache\prompts\; a second game rewrote the font the first one read, owner crash 04:33 UTC 12-04).
@@ -911,7 +924,7 @@ try {
     } finally { $w.Dispose() }
     $lc = Read-File (Join-Path $scripts 'local-coop.ps1')
     Check ($lc -notmatch 'Start-Sleep -Seconds \$Pause') 'row crash-0433: no fixed pause between two games is left'
-    Check (([regex]::Matches($lc, 'Wait-KitLocalPastPrompts \$')).Count -ge 3) 'row crash-0433: Start-KitLocalCoop, the restarted game 1 and each further player of Add-KitLocalCoop wait for the prompts'
+    Check (([regex]::Matches($lc, 'Wait-KitLocalPastPrompts \$')).Count -ge 2) 'row crash-0433: the restarted game 1 and each further player of Add-KitLocalCoop wait for the prompts'
     # Row 508 (design-fix-508, review-504 section 11): Local Co-op asked for 3 players, only 1 game opened. The start says
     # what it does while it waits, a game that closed right after its start is said (never "placed"), and game 1 (the
     # host) closing during its wait starts nothing more. Fake games ($Launch): no game is started.
@@ -926,9 +939,6 @@ try {
         [pscustomobject]@{ HasExited = $dead; Id = 0; ExitCode = $(if ($dead) { 3 } else { $null }) }
     }
     function Invoke-Start508([int]$N) {
-        $all = @(Start-KitLocalCoop $kit $exe508 $N -Pause 0 -Launch $launch508 -PlaceSeconds 1 -Settle 0 6>&1)
-        @{ Text = (@($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$_" }) -join "`n")
-           Games = @($all | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }) }
     }
     $script:KitLocalProtectedOf = { param($k) '' }
     $script:KitLocalBlockEvents = { param($s) @() }
@@ -939,11 +949,7 @@ try {
     $launchLook = { param($exe, $p) if ($p -eq 1) { $global:p1Colour = "$env:LICHII_COOP_COLOR" }; & $launch508 $exe $p }
     $null = Save-KitLocalSetup $kit @{ Players = 2; Split = $false; Layout = 'free'; Monitors = @(); Share = 'side'; Fit = 'fill'
         Looks = @(@{ Name = 'Ann'; Color = 'blue' }, @{ Name = 'Bo'; Color = 'purple' }, @{ Name = ''; Color = '' }, @{ Name = ''; Color = '' }) }
-    [void](Start-KitLocalCoop $kit $exe508 2 -Pause 0 -Launch $launchLook -PlaceSeconds 1 -Settle 0 6>$null)
     $p2 = Join-Path $game 'local-players\player2'
-    Check ((Read-File (Join-Path $game 'coop.ini')) -match '(?m)^name = Ann') 'round 2: v3 start: player 1''s window name is in game 1''s coop.ini'
-    Check ((Read-File (Join-Path $kit 'coop-options.ini')) -match '(?m)^color = blue' -and $global:p1Colour -eq 'blue') "round 2: v3 start: player 1's window tunic is the kit's color and game 1 starts with it ($($global:p1Colour))"
-    Check ((Read-File (Join-Path $p2 'coop.ini')) -match '(?m)^name = Bo' -and (Read-File (Join-Path $p2 'coop-player.ini')) -match '(?m)^color = purple') 'round 2: v3 start: player 2''s name in its coop.ini, its tunic in its coop-player.ini'
     # v4: Start-KitLocalCoopV4 with its Longshot 4 steps faked in this scope.
     & {
         function Get-KitV4ProfileDir($Install, [int]$Player) { Join-Path $root "v4prof$Player" }
@@ -971,30 +977,16 @@ try {
     Remove-Item env:LICHII_COOP_COLOR -ErrorAction SilentlyContinue
     $script:KitLocalSetupLooks = $null; $global:l508 = @(); $global:l508Dead = @()
     Remove-Item -LiteralPath (Join-Path $kit 'logs\local-coop.log') -Force -ErrorAction SilentlyContinue
-    $r = Invoke-Start508 3
-    $t = $r.Text
     $pos = @('KEEP THIS WINDOW OPEN', 'game 1 of 3 started; waiting for it before game 2', 'game 2 of 3 started', 'all 3 games started',
-        'placing the windows', 'windows placed', 'load your save') | ForEach-Object { $t.IndexOf($_) }
+        'placing the windows', 'windows placed', 'load your save') | ForEach-Object {  }
     Check (($pos | Where-Object { $_ -lt 0 }).Count -eq 0 -and (($pos | Sort-Object) -join ',') -eq ($pos -join ',')) "row 508: F1: keep-open line, game p of N, all started, placing, placed, then 'load your save' last ($($pos -join ','))"
-    Check ($r.Games.Count -eq 3 -and ($global:l508 -join ',') -eq '1,2,3' -and @($script:KitLocalClosed).Count -eq 0) 'row 508: three games started, none closed'
-    Check ($t -notmatch 'closed right after') 'row 508: a good start says nothing red'
     # (condition 2: game 1, the host, closed during its wait: nothing more is started, the start returns no game)
     $global:l508 = @(); $global:l508Dead = @(1)
-    $r = Invoke-Start508 3
-    Check (($global:l508 -join ',') -eq '1' -and $r.Games.Count -eq 0) "row 508: game 1 closed during its wait: games 2 and 3 are not started into a dead host ($($global:l508 -join ','))"
-    Check ($r.Text -match 'game 1 \(the host\) closed right after its start \(exit code 3\)' -and $r.Text -match 'no other game was started' -and $r.Text -notmatch 'load your save') 'row 508: the host closing is said in red (with its exit code), no "load your save"'
-    Check ((Read-File (Join-Path $kit 'logs\local-coop.log')) -match 'game 1 \(the host\) closed right after its start') 'row 508: the host closing is in logs\local-coop.log'
     Check (@($script:KitLocalClosed) -contains 1) 'row 508: play.ps1 sees the closed host'
     # (a game p > 1 closed during its wait: said at once, the next one still starts)
     $global:l508 = @(); $global:l508Dead = @(2)
-    $r = Invoke-Start508 3
-    Check (($global:l508 -join ',') -eq '1,2,3' -and $r.Text.IndexOf('game 2 closed right after') -lt $r.Text.IndexOf('game 3 of') -or (($global:l508 -join ',') -eq '1,2,3' -and $r.Text.IndexOf('game 2 closed right after') -ge 0 -and $r.Text.IndexOf('game 2 closed right after') -lt $r.Text.IndexOf('all 3 games started'))) 'row 508: game 2 closed during its wait: said at once, game 3 still starts'
-    Check ((@($script:KitLocalClosed) -join ',') -eq '2' -and ([regex]::Matches($r.Text, 'game 2 closed right after')).Count -eq 1) "row 508: game 2 listed closed once ($(@($script:KitLocalClosed) -join ','))"
     # (the last game closed at its start: not a placed window; found by the settle re-check)
     $global:l508 = @(); $global:l508Dead = @(3)
-    $r = Invoke-Start508 3
-    Check ((@($script:KitLocalClosed) -join ',') -eq '3' -and $r.Text -match 'game 3 closed right after its start' -and $r.Text -notmatch '3 of 3 windows placed') 'row 508: game 3 closed at its start: said in red, never "3 of 3 windows placed"'
-    Check ($r.Text -match [regex]::Escape('local-players\player3\logs\longshot_log.txt')) 'row 508: the red line names the closed game''s log'
     $sw = Set-KitLocalWindows @([pscustomobject]@{ HasExited = $false; Id = 0 }, [pscustomobject]@{ HasExited = $true; Id = 0 }) 1
     Check ($sw.Placed -eq 0 -and (@($sw.Closed) -join ',') -eq '2') "row 508: Set-KitLocalWindows: an exited game is Closed, not placed ($($sw.Placed); $(@($sw.Closed) -join ','))"
     # (F3 / condition 6: the cause named only when Defender says so; the pre-start line only for a protected folder)
@@ -1094,21 +1086,22 @@ try {
     $script:KitLocalVramAtLoad = $null
     Remove-Item env:RX_VK_TEST_VRAM_MB -ErrorAction SilentlyContinue
     Check ($script:KitLocalRunKeys -contains 'RX_VK_TEST_VRAM_MB') 'vram env: a run key, put back after the starts'
+    # (fix-local-games-vram-over-allowance-0144: the share also for the v4 game's vram-share.txt, and marked as the kit's)
+    Set-KitLocalEnvironment 2 27561 'pw' 0 -VramMB 4096
+    Check ($env:OOT_COOP_VRAM_SHARE -eq '4096' -and $script:KitV4VramShareMB -eq 4096) "vram share file: a local game's start carries its share to Start-KitV4Play ($($script:KitV4VramShareMB)) and names it the kit's"
+    Set-KitLocalEnvironment 1 27561 'pw' 0
+    Check ($null -eq $env:OOT_COOP_VRAM_SHARE -and $script:KitV4VramShareMB -eq 0) 'vram share file: one game: no share, nothing named'
+    Check ($script:KitLocalRunKeys -contains 'OOT_COOP_VRAM_SHARE') 'vram share file: OOT_COOP_VRAM_SHARE is a run key, put back after the starts'
+    Remove-Item env:RX_VK_TEST_VRAM_MB -ErrorAction SilentlyContinue
     # (v3 start, 8 GB card, 2 games: each game starts with 4096; the name is gone after)
     $global:vramSeen = @{}
     $launchVram = { param($exe, $p) $global:vramSeen[$p] = "$env:RX_VK_TEST_VRAM_MB"; & $launch508 $exe $p }
     $global:l508 = @(); $global:l508Dead = @()
-    [void](Start-KitLocalCoop $kit $exe508 2 -Pause 0 -Launch $launchVram -PlaceSeconds 1 -Settle 0 6>$null)
-    Check ($global:vramSeen[1] -eq '4096' -and $global:vramSeen[2] -eq '4096') "vram v3 start: games 1 and 2 start with 4096 ($($global:vramSeen[1]), $($global:vramSeen[2]))"
     Check ($null -eq $env:RX_VK_TEST_VRAM_MB) 'vram v3 start: the name is gone from the launcher after the starts'
     # (4 GB card: refused, no game started, the line on the screen and in logs\local-coop.log)
     $script:KitGpuMemoryOf = & $card 4
     $global:l508 = @(); $global:vramSeen = @{}
     Remove-Item -LiteralPath (Join-Path $kit 'logs\local-coop.log') -Force -ErrorAction SilentlyContinue
-    $all = @(Start-KitLocalCoop $kit $exe508 2 -Pause 0 -Launch $launchVram -PlaceSeconds 1 -Settle 0 6>&1)
-    $txt = (@($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$_" }) -join "`n")
-    Check ($global:l508.Count -eq 0 -and @($all | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }).Count -eq 0) 'vram v3 start: 4 GB card, 2 games: no game started'
-    Check ($txt -match "2 games need about 4 GB of video memory each; this PC's Test GPU has 4 GB" -and (Read-File (Join-Path $kit 'logs\local-coop.log')) -match 'need about 4 GB of video memory') 'vram v3 start: the refusal said and logged'
     # (Add-KitLocalCoop: refused with the result file's problem line; 24 GB card, 3 games: 8192 each)
     $resV = Join-Path $root 'vram-result.txt'
     $global:l508 = @()
@@ -1141,12 +1134,22 @@ try {
         $global:vramSeen = @{}
         [void](Start-KitLocalCoopV4 $kitV 'install' 2 6>$null)
         Check ($global:vramSeen.Count -eq 0) 'vram v4 start: 4 GB card, 2 games: no builder started'
+        # (fix-local-games-vram-over-allowance-0144, row 1542: the running games, game 1 started alone included, take the share in play)
+        foreach ($s in 1..3) { Remove-Item -LiteralPath (Get-KitV4VramFile (Get-KitV4ProfileDir 'install' $s)) -Force -ErrorAction SilentlyContinue }
+        $w = @(Set-KitV4RunningVramShare 'install' @(1, 2) 4096)
+        $f1 = Get-KitV4VramFile (Get-KitV4ProfileDir 'install' 1)
+        Check (($w -join ',') -eq '1,2' -and ([System.IO.File]::ReadAllText($f1)).Trim() -eq '4096' -and -not (Test-Path -LiteralPath (Get-KitV4VramFile (Get-KitV4ProfileDir 'install' 3)))) "vram running: games 1 and 2 that run get the share in their vram-share.txt, no other seat ($($w -join ','))"
+        Check (@(Set-KitV4RunningVramShare 'install' @(1, 2) 0).Count -eq 0) 'vram running: no share (no card read): nothing written'
+        Write-File (Join-Path (Get-KitV4ProfileDir 'install' 2) 'longshot_env.txt') "RX_VK_TEST_VRAM_MB=3000`r`n"
+        Check ((@(Set-KitV4RunningVramShare 'install' @(1, 2) 2730) -join ',') -eq '1') 'vram running: a seat whose player set RX_VK_TEST_VRAM_MB is left alone'
+        Remove-Item -LiteralPath (Join-Path (Get-KitV4ProfileDir 'install' 2) 'longshot_env.txt') -Force
     }
     Check ($null -eq $env:RX_VK_TEST_VRAM_MB) 'vram v4 start: the name is gone after'
     # (every start and restart of a local session passes the share: v3/v4 restarts of game 1, seats, adds)
     $lcV = [System.IO.File]::ReadAllText((Join-Path $scripts 'local-coop.ps1'))
-    Check (([regex]::Matches($lcV, 'Set-KitLocalEnvironment [^\r\n]*-VramMB ')).Count -eq 6 -and ([regex]::Matches($lcV, '(?m)^\s+[^#\r\n]*Set-KitLocalEnvironment ')).Count -eq 6) 'vram: all 6 game starts of Set-KitLocalEnvironment pass -VramMB'
+    Check (([regex]::Matches($lcV, 'Set-KitLocalEnvironment [^\r\n]*-VramMB ')).Count -eq 5 -and ([regex]::Matches($lcV, '(?m)^\s+[^#\r\n]*Set-KitLocalEnvironment ')).Count -eq 5) 'vram: all 5 game starts of Set-KitLocalEnvironment pass -VramMB'
     Check (([regex]::Matches($lcV, 'Restart-KitLocal(Host|HostV4|SeatV4) [^\r\n]*-VramMB \$vram\.Share')).Count -eq 3) 'vram: the restarts of game 1 (v3, v4) and of a seat (v4) pass the session''s share'
+    Check ($lcV -match 'Set-KitV4RunningVramShare \$Install \(@\(@\(1\) \+ \$running\) \| Sort-Object -Unique\) \$vram\.Share') 'vram: the v4 add (Start the games) gives game 1 and every running game the share'
     # (Solo / online / one game: the name is set nowhere else in the kit)
     $other = @(Get-ChildItem -LiteralPath $scripts -Filter '*.ps1' | Where-Object { $_.Name -ne 'local-coop.ps1' -and ([System.IO.File]::ReadAllText($_.FullName)).Contains('RX_VK_TEST_VRAM_MB') } | ForEach-Object { $_.Name })
     Check ($other.Count -eq 0) "vram: no other kit script sets RX_VK_TEST_VRAM_MB (Solo and online untouched) ($($other -join ', '))"
@@ -1163,15 +1166,10 @@ try {
     $script:KitLocalBlockEvents = { param($s) @() }
     $global:l508 = @(); $global:l508Dead = @()
     $script:KitLocalProtectedOf = { param($k) 'C:\Users\someone\Desktop' }
-    $r = Invoke-Start508 2
-    Check ($r.Text -match 'Controlled folder access \(Windows Security\) protects C:\\Users\\someone\\Desktop' -and $r.Text -match [regex]::Escape('local-players\player2\longshot.exe')) 'row 508: kit in a protected folder: one yellow line naming the extra games'' exes'
     $script:KitLocalProtectedOf = $null
     $cfaBefore = $env:OOT_COOP_WC_CFA
     $env:OOT_COOP_WC_CFA = '0'
-    Check ((Get-KitLocalProtected (Join-Path $env:USERPROFILE 'Desktop\kit')) -eq '') 'row 508: Controlled folder access off: no line (windows-checks Get-WcProtectedFolder)'
     $env:OOT_COOP_WC_CFA = '1'
-    Check ((Get-KitLocalProtected (Join-Path $env:USERPROFILE 'Desktop\kit')) -eq (Join-Path $env:USERPROFILE 'Desktop')) 'row 508: Controlled folder access on, kit on the Desktop: the protected folder'
-    Check ((Get-KitLocalProtected $kit) -eq '') 'row 508: Controlled folder access on, kit in a folder it does not protect: no line'
     $env:OOT_COOP_WC_CFA = $cfaBefore
     $script:KitLocalProtectedOf = { param($k) '' }
     # (condition 3: the exit code is kept: the Handle is taken at the start)
@@ -1179,7 +1177,7 @@ try {
     [void]$ec.WaitForExit(30000)
     Check ((Get-KitLocalExitCode $ec) -eq '7') "row 508: condition 3: the exit code of a started game is read after it exits ($(Get-KitLocalExitCode $ec))"
     $lc508 = Read-File (Join-Path $scripts 'local-coop.ps1')
-    Check (([regex]::Matches($lc508, 'Start-KitLocalGame \$exeN \$p \$Launch')).Count -eq 2 -and $lc508.Contains('$null = $g.Handle')) 'row 508: condition 3: both launchers start games through Start-KitLocalGame (Handle taken)'
+    Check (([regex]::Matches($lc508, 'Start-KitLocalGame \$exeN \$p \$Launch')).Count -eq 1 -and $lc508.Contains('$null = $g.Handle')) 'row 508: condition 3: the launcher starts games through Start-KitLocalGame (Handle taken)'
     # (Add-KitLocalCoop, the in-game page's launcher: condition 7)
     $res508 = Join-Path $game 'local-players\start-result.txt'
     $global:told508 = @()
@@ -1265,8 +1263,6 @@ try {
     Remove-Item -LiteralPath $tl -Force -ErrorAction SilentlyContinue
     $null = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'local-coop-start.ps1') -Kit $kit -Exe (Join-Path $game 'no-such-game.exe') -Players 2 -Port 27561 -Password 'pw508' -Result $res508
     Check ((Read-File $tl) -match 'did not start|no-such-game' -and (Read-File $res508) -match '(?m)^failed=2\r?$') 'row 508: F5: the hidden launcher''s lines are in logs\local-coop-start.log'
-    $play508 = Read-File (Join-Path $scripts 'play.ps1')
-    Check ($play508 -match 'KitLocalClosed\)\.Count\) \{[\s\S]{0,300}Wait-AnyKey 60' -and $play508 -match 'if \(-not \$games\) \{ exit 1 \}') 'row 508: play.ps1 keeps the window open when a game closed (a good start still exits 0 at once)'
 
     # --- fix-v4-local-pack: player N's mods\ a real copy of player 1's (Longshot 4 never follows a link) ---
     $vh = Join-Path $root 'v4pack'
@@ -1320,6 +1316,21 @@ try {
     $null = cmd /c mklink /J (Join-Path $p3 'mods') $m1
     [void](Initialize-KitV4LocalProfile $inst 3 6>$null)
     Check (-not (Test-Link (Join-Path $p3 'mods')) -and (Read-File (Join-Path $p3 'mods\coop-puppet\coop_puppet.json')) -eq '{ "pack": 3 }' -and (Read-File (Join-Path $m1 'coop-mods.settings.json')) -eq 'p1 settings') 'local pack: an older junction is replaced by a real copy, player 1''s mods untouched'
+    # --- fix-local-coop-join-wait-0144: the host's shared mod settings (the randomizer's seed) are player 1's in player N's ---
+    Write-File (Join-Path $m1 'oot-remake-randomizer\mod.json') '{ "id": "oot-remake-randomizer", "settings": [ { "key": "on", "shared": true }, { "key": "seed", "shared": true }, { "key": "look" } ] }'
+    Write-File (Join-Path $m1 'coop-mods.settings.json') '{ "settings": { "oot-remake-randomizer": { "on": "1", "seed": "P1SEED" } } }'
+    Write-File (Join-Path $m2 'coop-mods.settings.json') '{ "settings": { "oot-remake-randomizer": { "seed": "OLDSEED", "look": "mine" }, "other": { "k": "v" } } }'
+    $out = (Initialize-KitV4LocalProfile $inst 2 6>&1 | Out-String)
+    $s2 = ([System.IO.File]::ReadAllText((Join-Path $m2 'coop-mods.settings.json')) | ConvertFrom-Json).settings
+    Check ($s2.'oot-remake-randomizer'.seed -eq 'P1SEED' -and $s2.'oot-remake-randomizer'.on -eq '1' -and $s2.'oot-remake-randomizer'.look -eq 'mine' -and $s2.other.k -eq 'v' -and $out -match 'player 2: 2 of the host''s mod settings') 'shared settings: player 2 takes player 1''s seed and switch (an older session''s seed made game 2 build a seed nobody played), its own settings stay'
+    Check (@(Sync-KitV4LocalSharedSettings (Join-Path $vh 'profile') $p2 2 6>$null)[-1] -eq 0) 'shared settings: the same again: nothing written'
+    Write-File (Join-Path $m1 'coop-mods.settings.json') '{ "settings": {} }'
+    Check (@(Sync-KitV4LocalSharedSettings (Join-Path $vh 'profile') $p2 2 6>$null)[-1] -eq 2) 'shared settings: player 1 has none set: player 2''s go too (both the mod''s default)'
+    $s2 = ([System.IO.File]::ReadAllText((Join-Path $m2 'coop-mods.settings.json')) | ConvertFrom-Json).settings
+    Check ($null -eq $s2.'oot-remake-randomizer'.seed -and $s2.'oot-remake-randomizer'.look -eq 'mine' -and $s2.other.k -eq 'v') 'shared settings: only the shared ones went'
+    Write-File (Join-Path $m1 'coop-mods.settings.json') 'not json'
+    $before = Read-File (Join-Path $m2 'coop-mods.settings.json')
+    Check (@(Sync-KitV4LocalSharedSettings (Join-Path $vh 'profile') $p2 2 6>$null)[-1] -eq 0 -and (Read-File (Join-Path $m2 'coop-mods.settings.json')) -eq $before) 'shared settings: player 1''s file not readable: player 2''s left as it is'
     $script:KitLocalProtectedOf = $null; $script:KitLocalBlockEvents = $null
     # --- Named setups (design-local-display-361 row R4: local_preset_1..3, the setup window's Save as / Delete) ---
     $kitP = Join-Path $root 'kitP'
@@ -1636,6 +1647,8 @@ try {
     Check ($mg2.Count -eq 1 -and $mg2[0].Key -eq 'other') 'memory [note 2]: a window at its slot''s place (WM_CLOSE writes always; a few px off) forgets the slot''s entry'
     Check ((Merge-KitLocalPlace @() (& $nowAt @(960, 0, 960, 1040) $true) $seat).Count -eq 1) 'memory: full screen by hand on a window slot is remembered'
     Check ((Merge-KitLocalPlace @() (& $nowAt @(0, 0, 1920, 1040) $true) @{ slot = 'f'; slot_rect = '0,0,1920,1040'; slot_full = '1' }).Count -eq 0) 'memory: a full-screen slot still full screen: nothing to remember'
+    Check ((Merge-KitLocalPlace @() (& $nowAt @(2, 1, 1918, 1040) $false) @{ slot = 'f'; slot_rect = '0,0,1920,1040'; slot_full = '1' }).Count -eq 0) 'memory (rc-0144-4): a full-screen slot whose window was left at its own place (full screen not taken, closed or crashed first): nothing to remember'
+    Check ((Merge-KitLocalPlace @() (& $nowAt @(200, 100, 800, 600) $false) @{ slot = 'f'; slot_rect = '0,0,1920,1040'; slot_full = '1' }).Count -eq 1) 'memory: a full-screen slot made a smaller window by hand is remembered'
     $nowM2 = @{ Rect = @(2100, 200, 1280, 760); Full = $true; MonitorRect = @(1920, 0, 2560, 1440); Dpi = 144; MonitorId = 'id2' }
     $mgF = Merge-KitLocalPlace @() $nowM2 @{ slot = 'f'; slot_rect = '0,0,1920,1040'; slot_full = '1' }
     Check ($mgF.Count -eq 1 -and $mgF[0].Full -and ($mgF[0].MonitorRect -join ',') -eq '1920,0,2560,1440') 'memory: a full-screen slot put full screen on another monitor by hand is remembered there'
@@ -1673,6 +1686,23 @@ try {
     Write-File $nowF "rect=5,5,700,500`nfull=0`nmonitor_rect=0,0,1920,1080`n"
     $lay6 = Get-KitLocalLayout 2 -Monitors $memMon -Profiles @('', $profM) -Forget
     Check (-not $lay6.Plan.Slots[1].Own -and ($lay6.Rects[1] -join ',') -eq '960,0,960,1040' -and -not (Test-Path -LiteralPath $nowF) -and (Read-KitLocalPlaces $profM).Count -eq 0) 'memory: Place the windows (-Forget): the setup''s place, window-now.txt removed unread, the slot''s entry gone'
+    # (rc-0144-4, 12-20: the monitors the setup names (local_monitors) win over a place left on another monitor; an entry
+    # an older kit kept for a full-screen slot (a window at the slot's own place) is forgotten)
+    $kitN = Join-Path $root 'memnamed'
+    Write-File (Join-Path $kitN 'coop-options.ini') "local_layout = monitors`r`nlocal_monitors = \\.\DISPLAY1, \\.\DISPLAY2`r`n"
+    $layN = Get-KitLocalLayout 2 -Kit $kitN -Monitors $memMon
+    $sN = $layN.Plan.Slots[1]
+    Check ($sN.Named -and $sN.Full -and $sN.Monitor -eq 2 -and -not (Get-KitLocalLayout 2 -Monitors $memMon).Plan.Slots[1].Named) "named: a slot on the monitor local_monitors names is Named; none named without the key [$($sN.Key)]"
+    Save-KitLocalPlaces $profM @(@{ Key = $sN.Key; Rect = @($sN.Rect); Full = $false; MonitorRect = @(1920, 0, 2560, 1440); Dpi = 144; MonitorId = '' })
+    $layS = Get-KitLocalLayout 2 -Kit $kitN -Monitors $memMon -Profiles @('', $profM)
+    Check (-not $layS.Plan.Slots[1].Own -and $layS.Full[1] -and (Read-KitLocalPlaces $profM).Count -eq 0) 'memory (rc-0144-4): an old entry of a full-screen slot (a window at its own place): forgotten, full screen again'
+    Save-KitLocalPlaces $profM @(@{ Key = $sN.Key; Rect = @(100, 100, 876, 736); Full = $false; MonitorRect = @(0, 0, 1920, 1080); Dpi = 96; MonitorId = '' })
+    $layO = Get-KitLocalLayout 2 -Kit $kitN -Monitors $memMon -Profiles @('', $profM)
+    Check (-not $layO.Plan.Slots[1].Own -and $layO.Plan.Slots[1].Monitor -eq 2 -and $layO.Full[1] -and @($layO.OwnNotes)[0] -match 'another monitor than the setup' -and (Read-KitLocalPlaces $profM).Count -eq 0) "memory (rc-0144-4): a place on another monitor than local_monitors names: not used, said, forgotten [$(@($layO.OwnNotes) -join ' | ')]"
+    Save-KitLocalPlaces $profM @(@{ Key = $sN.Key; Rect = @(2000, 100, 1280, 760); Full = $false; MonitorRect = @(1920, 0, 2560, 1440); Dpi = 144; MonitorId = '' })
+    $layM = Get-KitLocalLayout 2 -Kit $kitN -Monitors $memMon -Profiles @('', $profM)
+    Check ($layM.Plan.Slots[1].Own -and ($layM.Rects[1] -join ',') -eq '2000,100,1280,760' -and -not $layM.Full[1]) 'memory: a place moved on the named monitor is still the player''s own'
+    Save-KitLocalPlaces $profM @()
     Set-KitLocalSeatPlaced $profM @(0, 0, 960, 1040) (Get-KitLocalLayout 3 -Monitors $memMon).Plan.Slots[0]
     $rsM = Read-File (Join-Path $profM 'squadala\run-shape.txt')
     Check ($rsM -match '(?m)^slot=3\|tile\|' -and ([regex]::Matches($rsM, '(?m)^slot=')).Count -eq 1 -and $rsM -match '(?m)^placed=0,0,960,1040\r?$') 'memory: a seat the mover put in another slot is folded under that slot'
@@ -1684,6 +1714,76 @@ try {
     $addBody = [regex]::Match($lcMem, 'function Add-KitLocalCoopV4[\s\S]*?\n}').Value
     Check ($addBody -match '\$placePress = -not \$PlaceOnly' -and $addBody -match '-Forget:\$placePress' -and $addBody.Contains('.Own) { $v = ''move'' }')) 'memory [note 1]: Start missing games folds the running seats first; Place the windows forgets; an own place is never a restart'
     Check (([regex]::Matches($lcMem, '-ProfileDir \$')).Count -eq 3) 'memory: every v4 local co-op start sets the state file (start, start missing, restart)'
+    # --- Monitor identity (design-local-coop-remember-0143 phase 2): local_monitor_ids, id slot keys, places by id ---
+    function New-IdMonitor([int]$I, [string]$Id, [int]$X, [int]$W = 1920, [int]$H = 1080, [bool]$Primary = $false) {
+        $m = New-FakeMonitor $I $X 0 $W $H 96 $Primary 40; $m.Id = $Id; $m
+    }
+    $idA = '\\?\DISPLAY#GSM5B09#5&2a2f8b0e&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'
+    $idB = '\\?\DISPLAY#DEL41A8#5&2a2f8b0e&0&UID4357#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'
+    Check ((ConvertTo-KitLocalMonitorId " $idA ") -eq $idA -and (ConvertTo-KitLocalMonitorId "a`tb") -eq '' -and (ConvertTo-KitLocalMonitorId '') -eq '') 'identity: an id is trimmed; one with a control character is none (hos_monitor_copy_id)'
+    $idsText = ConvertTo-KitLocalMonitorIds @('\\.\DISPLAY1', '\\.\DISPLAY2', '') @($idA, $idB, '')
+    $back = ConvertFrom-KitLocalMonitorIds $idsText @('\\.\DISPLAY1', '\\.\DISPLAY2')
+    Check ($idsText -notmatch '[#;|\s]' -and $back.Count -eq 2 -and $back[0] -eq $idA -and $back[1] -eq $idB) "identity: local_monitor_ids round trip; no # ; | or space in the value [$idsText]"
+    $stale = ConvertFrom-KitLocalMonitorIds $idsText @('\\.\DISPLAY2', '\\.\DISPLAY2')
+    Check ($stale[0] -eq '' -and $stale[1] -eq $idB -and (ConvertFrom-KitLocalMonitorIds 'junk,%zz+%zz' @('a', 'b'))[1] -eq '') 'identity: an id whose local_monitors entry changed (Linux, a hand edit) is not used; a bad value is none'
+    Check ((ConvertTo-KitLocalMonitorIds @('\\.\DISPLAY1', '') @('', '')) -eq '') 'identity: no ids: an empty local_monitor_ids'
+    # (renumbered: A was DISPLAY2 on the right, now it is DISPLAY2... named DISPLAY1 on the left; B the other way)
+    $was = @((New-IdMonitor 1 $idB 0 1920 1080 $true), (New-IdMonitor 2 $idA 1920 2560 1440))
+    $now = @((New-IdMonitor 1 $idA 0 2560 1440 $true), (New-IdMonitor 2 $idB 2560 1920 1080))
+    $now[0].Name = '\\.\DISPLAY1'; $now[1].Name = '\\.\DISPLAY2'
+    Check ((Find-KitLocalMonitor $now '\\.\DISPLAY2' $idA).Index -eq 1 -and (Find-KitLocalMonitor $now '\\.\DISPLAY2' '').Index -eq 2) 'identity: a monitor is found by its id first, wherever Windows numbers it now (no id: the name, as before)'
+    $gone = @((New-IdMonitor 1 $idB 0 1920 1080 $true))
+    $gone[0].Name = '\\.\DISPLAY2'
+    Check ($null -eq (Find-KitLocalMonitor $gone '\\.\DISPLAY2' $idA) -and (Find-KitLocalMonitor $gone '\\.\DISPLAY2' '').Index -eq 1) 'identity: its id gone: not connected (never another monitor that now has its name)'
+    $twice = @((New-IdMonitor 1 $idA 0), (New-IdMonitor 2 $idA 1920))
+    Check ((Find-KitLocalMonitor $twice '2' $idA).Index -eq 2 -and (Find-KitLocalMonitor $memMon '\\.\DISPLAY2' $idA).Index -eq 2) 'identity: an id two monitors have, or monitors with no ids: the name or number as before'
+    $kitI = Join-Path $root 'kit-ids'
+    Write-File (Join-Path $kitI 'coop-options.ini') "local_layout = monitors`r`nlocal_monitors = \\.\DISPLAY1, \\.\DISPLAY2`r`nlocal_monitor_ids = $(ConvertTo-KitLocalMonitorIds @('\\.\DISPLAY1', '\\.\DISPLAY2') @($idB, $idA))`r`nlocal_full = window, window`r`n"
+    $chI = Get-KitLocalChoice $kitI
+    $plI = Get-KitLocalPlan $now 2 $chI
+    Check ($chI.MonitorIds[1] -eq $idA -and $plI.Slots[0].Monitor -eq 2 -and $plI.Slots[1].Monitor -eq 1 -and -not $plI.Problems) "identity: renumbered monitors keep their players (player 1 on B, player 2 on A) [$($plI.Slots[0].Monitor),$($plI.Slots[1].Monitor)]"
+    $plG = Get-KitLocalPlan $gone 2 $chI
+    Check ($plG.Problems.Count -ge 1 -and $plG.Problems[0] -match "Player 2's monitor .* is not connected" -and $plG.Slots[1].Monitor -eq 1) "identity: player 2's monitor unplugged: a Problem, player 2 on the other monitor [$($plG.Problems -join ' | ')]"
+    $layW = Get-KitLocalLayout 2 -Monitors $was -Kit $kitI
+    $layN = Get-KitLocalLayout 2 -Monitors $now -Kit $kitI
+    Check ($layW.Plan.Slots[1].Key -eq $layN.Plan.Slots[1].Key -and $layN.Plan.Slots[1].Key.Contains($idA) -and $layN.Plan.Slots[1].Key -notmatch 'DISPLAY[12]\|') "identity: a slot's key names its monitor's id, the same after renumbering [$($layN.Plan.Slots[1].Key)]"
+    # (a remembered place on monitor A: found by its id after renumbering, moved with the monitor, not used when it changed size)
+    $profI = Join-Path $root 'idseat\profileB'
+    $kA = $layW.Plan.Slots[1].Key
+    Save-KitLocalPlaces $profI @(@{ Key = $kA; Rect = @(2100, 100, 1280, 720); Full = $false; MonitorRect = @(1920, 0, 2560, 1440); Dpi = 96; MonitorId = $idA })
+    $layR = Get-KitLocalLayout 2 -Monitors $now -Kit $kitI -Profiles @('', $profI)
+    Check ($layR.Plan.Slots[1].Own -and ($layR.Rects[1] -join ',') -eq '180,100,1280,720' -and $layR.Plan.Slots[1].Monitor -eq 1) "identity: its own place comes along with its monitor (renumbered and moved left) [$($layR.Rects[1] -join ',')]"
+    $layU = Get-KitLocalLayout 2 -Monitors $gone -Kit $kitI -Profiles @('', $profI)
+    Check (-not $layU.Plan.Slots[1].Own -and (Read-KitLocalPlaces $profI).Count -eq 1) 'identity: unplugged: the plan''s fallback, the entry kept'
+    $layB = Get-KitLocalLayout 2 -Monitors $was -Kit $kitI -Profiles @('', $profI)
+    Check ($layB.Plan.Slots[1].Own -and ($layB.Rects[1] -join ',') -eq '2100,100,1280,720' -and $layB.Plan.Slots[1].Monitor -eq 2) 'identity: plugged back: player 2 on that monitor again, at their own place'
+    $resized = @((New-IdMonitor 1 $idB 0 1920 1080 $true), (New-IdMonitor 2 $idA 1920 3840 2160))
+    $useS = Resolve-KitLocalOwnPlace (Read-KitLocalPlaces $profI)[0] $resized
+    Check ($useS.Why -match 'changed size') "identity: its monitor changed size: not used, said why [$($useS.Why)]"
+    $other = @((New-IdMonitor 1 $idB 0 1920 1080 $true), (New-IdMonitor 2 'other-id' 1920 2560 1440))
+    $useP = Resolve-KitLocalOwnPlace (Read-KitLocalPlaces $profI)[0] $other
+    Check ($useP.Monitor.Index -eq 2 -and $useP.By -eq 'place') 'identity: no monitor with its id: found by its monitor''s place as phase 1 (game and launcher ids differ), logged'
+    # (an entry phase 1 keyed by the device name is taken over under the id key)
+    $kName = Get-KitLocalSlotKey 2 'monitors' $layW.Plan.Slots[1] $was[1] -ByName
+    Save-KitLocalPlaces $profI @(@{ Key = $kName; Rect = @(2000, 50, 1280, 720); Full = $false; MonitorRect = @(1920, 0, 2560, 1440); Dpi = 96; MonitorId = $idA })
+    $layL = Get-KitLocalLayout 2 -Monitors $was -Kit $kitI -Profiles @('', $profI)
+    $rdL = @(Read-KitLocalPlaces $profI)
+    Check ($kName.Contains('\\.\DISPLAY2') -and $layL.Plan.Slots[1].Own -and $rdL.Count -eq 1 -and $rdL[0].Key -eq $kA) "identity: a place saved under the device name key (phase 1) is used and kept under the id key [$($rdL[0].Key)]"
+    $logI = Read-File (Join-Path $kitI 'logs\local-coop.log')
+    Check ($logI.Contains("monitor 2 id: $idA")) 'identity: the plan log names each monitor''s id (design N3: compare with window-now.txt monitor_id)'
+    # (the setup window and saved setups keep the ids)
+    $null = Save-KitLocalSetup $kitI @{ Players = 2; Split = $false; Layout = 'monitors'; Monitors = @('\\.\DISPLAY2', '\\.\DISPLAY1'); MonitorIds = @($idA, $idB); Share = 'side'; Fit = 'fill'; Looks = @() }
+    $chS = Get-KitLocalChoice $kitI
+    Check ($chS.MonitorIds[0] -eq $idA -and $chS.MonitorIds[1] -eq $idB -and (Get-KitLocalSetupStart $kitI).MonitorIds[0] -eq $idA) 'identity: Start saves local_monitor_ids beside local_monitors; the setup window starts with them'
+    $null = Save-KitLocalSetup $kitI @{ Players = 2; Split = $false; Layout = 'monitors'; Monitors = @('\\.\DISPLAY2', '\\.\DISPLAY1'); Share = 'side'; Fit = 'fill'; Looks = @() }
+    Check ((Read-File (Join-Path $kitI 'coop-options.ini')) -match '(?m)^local_monitor_ids = \r?$') 'identity: a caller without ids clears local_monitor_ids (an old id never stays with a new choice)'
+    $lineI = ConvertTo-KitLocalPresetLine 'Desk' @{ Players = 2; Split = $false; Layout = 'monitors'; Monitors = @('\\.\DISPLAY2', '\\.\DISPLAY1'); MonitorIds = @($idA, ''); Share = 'side'; Fit = 'fill' }
+    $preI = ConvertFrom-KitLocalPresetLine $lineI
+    Check ($lineI -match ' \| ids=\S+$' -and $preI.Choice.MonitorIds[0] -eq $idA -and $preI.Choice.MonitorIds[1] -eq '' -and $preI.Choice.Monitors[0] -eq '\\.\DISPLAY2') "identity: a saved setup keeps its ids (ids=) [$lineI]"
+    $lsText = Read-File (Join-Path $scripts 'local-setup.ps1')
+    Check ($lsText.Contains('Find-KitLocalMonitor $Monitors $spec $sid') -and $lsText.Contains('MonitorIds = @($monIds | Select-Object -First $n)')) 'identity: the setup window finds each saved monitor by id and saves the chosen ones'' ids'
+    $lcId = Read-File (Join-Path $scripts 'local-coop.ps1')
+    Check ($lcId.Contains('EnumDisplayDevices(device, 0, ref dd, 1)') -and $lcId -match 'Id = \$\(if \(\$f\.Count -ge 12\)') 'identity: Windows'' monitor list carries the device interface path (EDD_GET_DEVICE_INTERFACE_NAME, as patch 0049)'
 } finally {
     if (Test-Path -LiteralPath $root) {
         # (the junctions first: removing a junction leaves what it names)

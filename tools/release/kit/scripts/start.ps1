@@ -8,6 +8,9 @@ $ErrorActionPreference = 'Stop'
 # QuickEdit off first: a click in this window would pause the start (issue #68; console-mode.ps1, never fails).
 $consoleMode = Join-Path $PSScriptRoot 'console-mode.ps1'
 if (Test-Path -LiteralPath $consoleMode) { . $consoleMode; [void](Disable-KitQuickEdit) }
+# Squadala.exe's hidden console (console-mode.ps1 Show-KitConsole): whatever ends this start with an error shows it.
+function Show-KitStartConsole { if (Get-Command Show-KitConsole -ErrorAction SilentlyContinue) { [void](Show-KitConsole) } }
+trap { Show-KitStartConsole; break }
 . (Join-Path $PSScriptRoot 'start-checks.ps1')
 . (Join-Path $PSScriptRoot 'kit-paths.ps1')
 # Restart from the game's menu (rows 472 + 473, reports/design-restart-472.md): the game started this file and gave its
@@ -19,6 +22,7 @@ $kitTop = Get-KitTop $kit   # (the folder the player sees: Start Squadala.bat, T
 $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 function Stop-Start([string[]]$Lines) {
+    Show-KitStartConsole
     Write-Host ''
     foreach ($l in $Lines) { Write-Host $l -ForegroundColor Yellow }
     exit 1
@@ -82,6 +86,8 @@ elseif ($restartOf -gt 0) { $env:OOT_COOP_LOCAL_PRESSED = ''; $env:OOT_COOP_LOCA
 # 3. Files an antivirus or a broken unzip took.
 $missing = @(Get-KitMissingFiles $kit)
 if ($missing) { Stop-Start (Get-KitMissingFilesText $missing) }
+$launcherGone = Get-KitLauncherGone $kit
+if ($launcherGone) { Write-Host $launcherGone }
 $runtime = @(Get-KitMissingRuntime $kit)
 if ($runtime) {
     Stop-Start @("The Microsoft Visual C++ runtime is missing ($($runtime -join ', ')).",
@@ -171,5 +177,6 @@ if ($restartOf -gt 0) { $next += @('-RestartOf', "$restartOf") }
 [void](Suspend-KitStartLog)   # (play.ps1 writes the file itself from here: one writer at a time)
 & $ps @next
 $code = $LASTEXITCODE
+if ($code -ne 0) { Show-KitStartConsole }   # (play.ps1 stopped: its words are in the window)
 $lock.ReleaseMutex()
 exit $code

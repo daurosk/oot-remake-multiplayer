@@ -456,6 +456,7 @@ void ChatFeed::Queue(const ChatIn& line, std::uint64_t came) {
             shown.colour = line.notice ? 0 : line.colour;
             shown.seconds = talk_ ? TalkSeconds(Columns(shown.text)) : Seconds(Columns(BannerText(shown)));
             shown.came_ms = came;
+            shown.while_down = line.while_down;
             waiting_.push_back(std::move(shown));
         }
         // Too many waiting: the oldest line goes, all of it (never half a line).
@@ -701,6 +702,10 @@ std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset, std::uint6
         if (pane && *pane != 0) return screen;
     }
     return 0;
+}
+
+std::uint64_t ScreenByVtableName(Game& game, std::uint64_t vtable_offset, std::uint64_t guest_name) {
+    return guest_name == 0 ? 0 : FindScreen(game, vtable_offset, guest_name, 0);
 }
 
 std::uint64_t BannerScreen(Game& game) { return ScreenByVtable(game, addr::kInfoVtable, addr::kNameT_Text_00); }

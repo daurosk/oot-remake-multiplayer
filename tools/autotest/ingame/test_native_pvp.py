@@ -6,7 +6,7 @@ and answers PVP_RESULT (541).
 
 | Test | Checks | Kind |
 |---|---|---|
-| test_pvp_probe | the old pvp-probe scenario (scenarios/pvp-probe.A/B.txt) as a bridge test: per young kind (slash, spin, jump attack, Deku Stick) A's game logs the copy's hit record (U2) and its strike, B's game its outcome; a slash at B guarding (ZL) logs B's guard read (U5). Every value is written to <out>/pvp-probe.json for the kind table (U2/U7) | log + state + shots |
+| test_pvp_probe | the old pvp-probe scenario (scenarios/pvp-probe.A/B.txt) as a bridge test: per young kind (slash, spin, jump attack, Deku Stick) A's game logs the copy's hit record (U2) and its strike, B's game its outcome; a slash at B guarding (ZL) gives B's outcome guarded. Every value is written to <out>/pvp-probe.json for the kind table (U2/U7) | log + state + shots |
 
 The probe proves the chain A hit -> strike -> B outcome for the slash (FAIL without it) and collects the rest; a kind
 that left no line is named in the notes (the kind table is filled only from kinds that did).
@@ -19,7 +19,7 @@ Values and their sources:
   'hold ZL+ZR 8' stick, 180 frames between kinds); the button names from kit_fight.py (LOCK/SWORD/SHIELD: Longshot's
   own map, ZL locks on and, held without the sword, raises the shield).
 - the log lines: lichii/hook/coop_pvp_game.cpp:152 (mode), coop_pvp_native_game.cpp:232 (copies), :328 (strike),
-  :371 (U5), :383 (U5 bits), :398 (outcome), coop_objects.cpp:5436 (U2 record).
+  :398 (outcome), coop_objects.cpp:5436 (U2 record).
 """
 import json
 import os
@@ -58,9 +58,6 @@ RECORD = r"coop: pvp native: U2 record of our hit on P(\d+)'s copy \(id (0x[0-9a
 STRIKE = (r"coop: pvp native: strike (\d+) on P(\d+) \(source (\d+), our game counted (-?\d+)\) seen at \d+; "
           r"U7: our main AS (\S+), weapon (\d+)")                                  # coop_pvp_native_game.cpp:328
 OUTCOME = r"coop: pvp native: P(\d+)'s strike %s: outcome (\d+), take (-?\d+) \(attacker said (-?\d+)\), life (-?\d+)"
-U5 = r"coop: pvp native: U5: our Link's main AS at a strike: (\S+) \(guard (yes|no)\)"   # coop_pvp_native_game.cpp:371
-BITS = (r"coop: pvp native: U5 bits at P\d+'s strike %s: player \+0x32 (0x[0-9a-f]+) \(bit 4 (\d)\), "
-        r"EquipmentUser \+0x13a0 (0x[0-9a-f]+) \(bit 5 (\d)\), AS guard (yes|no)")   # coop_pvp_native_game.cpp:383
 OUTCOMES = ("taken", "guarded", "guard_broken", "invincible", "late", "out_of_reach", "kept_off")   # messages.hpp
 TOL = 0.80                              # ESTIMATED: a hit frame in an open field (grass moves); refs are owner-approved
 
@@ -131,22 +128,13 @@ def one_kind(pair, name, buttons, frames, b_buttons=()):
             o = re.search(OUTCOME % got["seq"], out)
             got.update(outcome=OUTCOMES[int(o.group(2))] if int(o.group(2)) < len(OUTCOMES) else o.group(2),
                        take=int(o.group(3)), said=int(o.group(4)), life_after=int(o.group(5)))
-        bits = pair.log["B"].find(BITS % got["seq"], pos["B"])
-        if bits:
-            m = re.search(BITS % got["seq"], bits)
-            got.update(b_part_byte=m.group(1), b_front_bit=int(m.group(2)), b_eu_word=m.group(3),
-                       b_eu_bit=int(m.group(4)), b_as_guard=m.group(5) == "yes")
-        u5 = pair.log["B"].find(U5, pos["B"])
-        if u5:
-            g = re.search(U5, u5)
-            got.update(b_as=g.group(1), b_guard_anim=g.group(2) == "yes")
     got["life_end"] = pair.state("B").get("life")
     pair.step_both(KIND_GAP)
     return got
 
 
 def probe(pair):
-    """The kinds in pvp-probe.A.txt's order, then a slash at B's raised shield (U5 / N4). Returns their facts."""
+    """The kinds in pvp-probe.A.txt's order, then a slash at B's raised shield (its outcome). Returns their facts."""
     facts = []
     for name, line, buttons, frames in KINDS:
         if line:
@@ -176,7 +164,7 @@ def put_back(pair):
 @pytest.mark.look
 @pytest.mark.needs_pack("native")
 @pytest.mark.needs_env("LICHII_COOP_PVP_NATIVE=1", "LICHII_COOP_DEBUG_OBJECTS=1", "LICHII_COOP_CHEATS=1")
-@pytest.mark.row("true PvP probe: A's weapons on B's _Pvp copy -> strike -> B's outcome (U2/U5/U7 values)")
+@pytest.mark.row("true PvP probe: A's weapons on B's _Pvp copy -> strike -> B's outcome (U2/U7 values)")
 def test_pvp_probe(pair):
     turned_on = False
     try:
@@ -194,8 +182,7 @@ def test_pvp_probe(pair):
         json.dump(facts, f, indent=1)
     for k in facts:
         pair.notes.append("%s: %s" % (k["kind"], ", ".join("%s=%s" % (a, k[a]) for a in (
-            "counted", "copy_hurt", "outcome", "take", "life_before", "life_end", "attacker_as", "b_as", "b_guard_anim",
-            "b_front_bit", "b_eu_bit")
+            "counted", "copy_hurt", "outcome", "take", "life_before", "life_end", "attacker_as")
             if a in k)))
     missing = [k["kind"] for k in facts if "outcome" not in k]
     if missing:

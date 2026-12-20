@@ -776,6 +776,30 @@ bool GameFlags::set_key64(WritableGameMemory& m, std::uint64_t key, bool value) 
                  true);
 }
 
+std::optional<std::uint32_t> GameFlags::key64_records(GameMemory& m) {
+  const auto mgr = manager(m);
+  if (!mgr) return std::nullopt;
+  const auto count = read_u32(m, *mgr + kKeyCount);
+  const auto records = read_ptr(m, *mgr + kKeyRecords);
+  if (!count || !records || *records == 0 || *count == 0 || *count > 0x7fffffff) return std::nullopt;
+  return *count;
+}
+
+FlagStore::Known GameFlags::key64_known(GameMemory& m, std::uint64_t key) {
+  // Row 1180: the list is the game's whole sorted one (11657 records, docs/flags.md); a key not in it while it is
+  // in is one the game never had, and set_key64 refuses it for ever.
+  if (!key64_records(m)) return FlagStore::Known::not_yet;
+  const auto mgr = manager(m);
+  if (!mgr) return FlagStore::Known::not_yet;
+  return find_key(m, *mgr, key) ? FlagStore::Known::yes : FlagStore::Known::no;
+}
+
+FlagStore::Known GameFlagStore::known(FlagKey key) {
+  if (key.kind != FlagKeyKind::key64) return Known::yes;
+  if (key.table != 0) return Known::no;  // the game has one table
+  return GameFlags::key64_known(memory_, key.key);
+}
+
 std::optional<protocol::FlagEntry> GameFlagStore::read(FlagKey key) {
   GameFlags flags(memory_);
   protocol::FlagEntry e{key, protocol::FlagKind::boolean, 0};

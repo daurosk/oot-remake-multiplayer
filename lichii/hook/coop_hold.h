@@ -2,7 +2,10 @@
 //
 // The AI hold (docs/objects.md, "Holding a copy's AI"): the second cave in
 // Ocarina's main and the table it reads. Only with
-// LICHII_COOP_OBJECTS_AI_HOLD; no emulator code here.
+// LICHII_COOP_OBJECTS_AI_HOLD; no emulator code here. Enemy copies are no
+// longer held (enemy-sync phase 7: the brain path); kept for
+// design-epona-native-seat-0144 (the copy horse's brain), which uses this
+// cave pattern.
 #pragma once
 
 #include <array>

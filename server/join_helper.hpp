@@ -74,8 +74,18 @@ class JoinHelper {
   // Waits up to wait_ms for a datagram, then does what is due.
   void service(std::uint32_t wait_ms);
   void stop();
-  // The host's address once known (JoinConfig::host was ip 0): probes and punches go there from now on.
+  // The host's address once known (JoinConfig::host was ip 0): probes and punches go there from now on, and to the
+  // nearby list made by the constructor's own rule (design-room-direct-way-0144 fault B: a host in the same house is
+  // reached on this PC or the local network when the router does not loop its own internet address back).
   void set_host(Addr host);
+  // design-room-direct-way-0144 fault C: the open way went silent. From now on the game's traffic goes to the relay at
+  // `relay` (the caller has asked it to let this PC in: lookup_on_relay); the game keeps its 127.0.0.1 port.
+  void use_relay(Addr relay);
+  bool on_relay() const { return on_relay_; }
+  // How long the game's datagrams toward the host have gone with nothing back from it (0: answered, or none sent).
+  std::uint64_t unanswered_ms() const;
+  // Game traffic came back from the host on the open way (the client is past its connect).
+  bool heard_game() const { return heard_game_; }
   bool host_known() const { return config_.host.ip != 0; }
 
   JoinState state() const { return state_; }
@@ -86,7 +96,7 @@ class JoinHelper {
   // Where the host's server is reached: the invite's address, or the
   // nearby one (this PC, the local network) that answered first.
   Addr peer() const { return peer_; }
-  bool nearby_peer() const { return peer_ != config_.host; }
+  bool nearby_peer() const { return !on_relay_ && peer_ != config_.host; }
   std::uint16_t game_port() const;
   std::uint16_t public_socket_port() const;
   const std::string& answer_code() const { return answer_; }
@@ -117,6 +127,9 @@ class JoinHelper {
   void on_game(Addr from, std::span<const std::uint8_t> data);
   void tick(std::uint64_t now);
   void open(bool direct, Addr peer);
+  void fill_nearby();
+  // " <address>" for a join by invite code; nothing for a room's join (its lines go to the game's log: no address).
+  std::string where(Addr a) const;
 
   JoinConfig config_;
   Addr peer_;
@@ -136,6 +149,10 @@ class JoinHelper {
   JoinState state_ = JoinState::kTrying;
   bool direct_ = false;
   bool helped_ = false;
+  bool room_ = false;               // started with no host address (a room's direct way)
+  bool on_relay_ = false;
+  bool heard_game_ = false;
+  std::uint64_t unanswered_since_ = 0;
   std::string answer_;
   std::uint64_t start_ = 0;
   std::uint64_t waiting_since_ = 0;

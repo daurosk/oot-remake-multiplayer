@@ -31,6 +31,9 @@ Check ((Compare-KitVersion 'v0.11.0' 'v0.10.1') -eq 1) 'v0.11.0 is newer than v0
 Check ((Compare-KitVersion 'v0.11.1' 'v0.11.0') -eq 1) 'a hotfix v0.11.1 is newer than v0.11.0'
 # 0.12.0, the release after 0.11.12: newer than every 0.11.x (two-digit hotfix parts too), older than a later 0.12.x.
 Check ((Compare-KitVersion 'v0.12.0' 'v0.11.12') -eq 1) 'v0.12.0 is newer than v0.11.12'
+Check ((Compare-KitVersion 'v0.15.0' 'v0.14.3') -eq 1) 'v0.15.0 is newer than v0.14.3 (a minor bump, the 0.15.0 update)'
+Check ((Compare-KitVersion 'v0.14.3' 'v0.15.0') -eq -1) 'v0.14.3 is older than v0.15.0'
+Check ((Compare-KitVersion 'v0.15.1' 'v0.15.0') -eq 1) 'v0.15.1 is newer than v0.15.0'
 Check ((Compare-KitVersion 'v0.11.12' 'v0.12.0') -eq -1) 'v0.11.12 is older than v0.12.0'
 Check ((Compare-KitVersion 'v0.12.0' 'v0.11.99') -eq 1) 'v0.12.0 is newer than any v0.11.x'
 Check ((Compare-KitVersion 'v0.12.0-test-1234abcd' 'v0.11.12') -eq 1) 'a v0.12.0 test kit is newer than v0.11.12'
@@ -386,7 +389,31 @@ try {
     $skit = Join-Path $tmp 'kit-sig-none'; New-OldKit $skit; Set-Verifier $skit 2 'Could not check the signature: no gh (test)'
     $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $skit -Yes -Api $good 2>&1
     Check ($LASTEXITCODE -eq 0 -and (Read-File "$skit\Host.bat") -eq 'new host' -and ($out -join ' ') -match 'Signature not checked: Could not check') 'cannot check the signature: updated on the SHA-256, and said'
+    # A kit folder with letters outside ANSI (a player's name): the verifier still runs, a failed check is still refused
+    # (the signature process's own script was read as ANSI and named no verifier; that ended 'good')
+    $skit = Join-Path $tmp ('kit-sig-' + [char]0x00E9 + [char]0x6F22); New-OldKit $skit; Set-Verifier $skit 1 'FAIL: no valid attestation (test)'
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $skit -Yes -Api $good 2>&1
+    Check ($LASTEXITCODE -ne 0 -and ($out -join ' ') -match 'signature does not check' -and (Read-File "$skit\Host.bat") -eq 'old host') 'a kit in a non-ANSI folder: a failed signature is still refused'
     Remove-Item Env:\OOT_COOP_VERIFY_NO_AUTH_CHECK
+    # gh's login is asked only after a failed check (row speed-updates-0144: 'gh auth status' is a request of its own, ~10 s):
+    # a good check never asks; a failed one with gh logged out is "not checked"; logged in, it is refused.
+    $fakeGh = Join-Path $tmp 'fake-gh'; New-Item -ItemType Directory -Force -Path $fakeGh | Out-Null
+    $oldPath = $env:PATH; $env:PATH = "$fakeGh;$env:PATH"
+    function Set-FakeGh([int]$Code) { Write-File "$fakeGh\gh.bat" ("@echo off`r`necho asked>>`"$fakeGh\asked.txt`"`r`nexit /b $Code`r`n"); Remove-Item -LiteralPath "$fakeGh\asked.txt" -ErrorAction SilentlyContinue }
+    try {
+        Set-FakeGh 1
+        $skit = Join-Path $tmp 'kit-sig-good-noauth'; New-OldKit $skit; Set-Verifier $skit 0 'OK (test)'
+        $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $skit -Yes -Api $good 2>&1
+        Check ($LASTEXITCODE -eq 0 -and ($out -join ' ') -match 'Signature checked' -and -not (Test-Path "$fakeGh\asked.txt")) 'a good signature: gh''s login never asked'
+        Set-FakeGh 1
+        $skit = Join-Path $tmp 'kit-sig-bad-loggedout'; New-OldKit $skit; Set-Verifier $skit 1 'FAIL: no valid attestation (test)'
+        $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $skit -Yes -Api $good 2>&1
+        Check ($LASTEXITCODE -eq 0 -and (Read-File "$skit\Host.bat") -eq 'new host' -and ($out -join ' ') -match 'not logged in' -and (Test-Path "$fakeGh\asked.txt")) 'a failed check with gh logged out: not checked, updated on the SHA-256, and said'
+        Set-FakeGh 0
+        $skit = Join-Path $tmp 'kit-sig-bad-loggedin'; New-OldKit $skit; Set-Verifier $skit 1 'FAIL: no valid attestation (test)'
+        $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $skit -Yes -Api $good 2>&1
+        Check ($LASTEXITCODE -ne 0 -and ($out -join ' ') -match 'signature does not check' -and (Read-File "$skit\Host.bat") -eq 'old host') 'a failed check with gh logged in: refused, nothing changed'
+    } finally { $env:PATH = $oldPath }
 
     # -Check says a new version is out, and says so when it cannot read the list.
     $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $kit -Check -Api $good 2>&1
@@ -1062,6 +1089,229 @@ try {
     Check (Test-Path (Join-Path $lbRoot 'logs\backup-not-a-kit-one')) 'backups: only folders directly in the kit or home'
 } finally {
     Remove-Item -LiteralPath $lbRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# design-launcher-exe-0144 N2: the launcher window (Squadala.exe at the top) left open while Tools\Update.bat runs. A running
+# exe cannot be written or deleted, only renamed: File.Replace renames the running image to "Squadala.exe~RF<hex>.TMP" and
+# writes the new one (or Move-KitRunningExeAside: Squadala.exe.old-<n>); the next start (update.ps1 -Tidy, as play.ps1 runs
+# it) deletes the old one once it no longer runs.
+$lxRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('oot-coop-launcher-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$lxRun = $null
+try {
+    function Write-LxFile([string]$Path, [string]$Text) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        [System.IO.File]::WriteAllText($Path, $Text)
+    }
+    function Read-LxFile([string]$Path) { if (Test-Path -LiteralPath $Path) { [System.IO.File]::ReadAllText($Path) } else { '<none>' } }
+    function New-LxKit([string]$Dir, [string]$Ver) {
+        Write-LxFile "$Dir\VERSION.txt" "kit: Squadala-$Ver (release $Ver)`r`nkind: hookshot`r`n"
+        Write-LxFile "$Dir\Start Squadala.bat" "start of $Ver"
+        Write-LxFile "$Dir\scripts\start.ps1" "start $Ver"
+        Write-LxFile "$Dir\hookshot\PIN" "runtime=Longshot`r`ncommit=$('c' * 40)`r`n"
+        Write-LxFile "$Dir\hookshot\TOOLS.txt" "release=v3.0.0-rc.5`r`nsource_commit=$('c' * 40)`r`n"
+        Write-LxFile "$Dir\hookshot\patches\0001-coop.patch" 'patch'
+        Write-LxFile "$Dir\hookshot\hookshot_coop.dll" "module $Ver"
+    }
+    function Write-LxManifest([string]$Dir) {
+        $files = @(Get-KitFiles $Dir)
+        Write-LxFile "$Dir\MANIFEST.txt" ("# Files`r`nMANIFEST.txt`r`n" + (($files | ForEach-Object { "$_`r`n" }) -join ''))
+    }
+    # A small exe that runs until it is stopped (the launcher window, as far as the file system sees it).
+    $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $sleeper = Join-Path $lxRoot 'sleeper.exe'
+    Write-LxFile "$lxRoot\sleeper.cs" 'class P { static void Main() { System.Threading.Thread.Sleep(180000); } }'
+    & $csc /nologo /target:winexe "/out:$sleeper" "$lxRoot\sleeper.cs" | Out-Null
+    $src = Join-Path $lxRoot 'src\Squadala-v0.15.0'
+    New-LxKit $src 'v0.15.0'
+    Write-LxFile "$src\Squadala.exe" 'new launcher'
+    Write-LxManifest $src
+    Copy-Item -LiteralPath $updater -Destination "$src\scripts\update.ps1" -Force
+    $z = Join-Path $lxRoot 'Squadala-v0.15.0-windows.zip'
+    & "$env:SystemRoot\System32\tar.exe" -a -c -f $z -C (Split-Path -Parent $src) 'Squadala-v0.15.0'
+    if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+    [System.IO.File]::WriteAllText("$z.sha256", "$((Get-FileHash -LiteralPath $z -Algorithm SHA256).Hash.ToLowerInvariant())  Squadala-v0.15.0-windows.zip`n")
+    $rel = @{ tag_name = 'v0.15.0'; draft = $false; html_url = 'local'; assets = @(
+        @{ name = 'Squadala-v0.15.0-windows.zip'; browser_download_url = $z; size = (Get-Item $z).Length },
+        @{ name = 'Squadala-v0.15.0-windows.zip.sha256'; browser_download_url = "$z.sha256"; size = 80 }) }
+    $lxList = Join-Path $lxRoot 'list.json'; [System.IO.File]::WriteAllText($lxList, (ConvertTo-Json -Depth 5 @($rel)))
+    $k = Join-Path $lxRoot 'kit'
+    New-LxKit $k 'v0.14.3'
+    Copy-Item -LiteralPath $sleeper -Destination "$k\Squadala.exe"
+    Write-LxManifest $k
+    Copy-Item -LiteralPath $updater -Destination "$k\scripts\update.ps1" -Force
+    $lxRun = Start-Process -FilePath "$k\Squadala.exe" -PassThru
+    Start-Sleep -Milliseconds 500
+    $locked = $false
+    try { [System.IO.File]::OpenWrite("$k\Squadala.exe").Dispose() } catch { $locked = $true }
+    Check ($locked -and -not $lxRun.HasExited) 'launcher N2: the running Squadala.exe cannot be written (the case under test)'
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $k -Yes -Api $lxList 2>&1
+    Check ($LASTEXITCODE -eq 0 -and (Get-KitVersion $k) -eq 'v0.15.0') "launcher N2: the update over a running Squadala.exe goes through [$(($out | Select-Object -Last 3) -join ' / ')]"
+    Check ((Read-LxFile "$k\Squadala.exe") -eq 'new launcher') 'launcher N2: Squadala.exe is the new one'
+    function Get-LxAside([string]$Dir) { @(Get-ChildItem -LiteralPath $Dir -File -Force | Where-Object { $_.Name -match '(?i)^Squadala\.exe(\.old-\d+|~RF[0-9a-f]+\.TMP)$' } | ForEach-Object Name) }
+    $aside = Get-LxAside $k
+    Check ($aside.Count -eq 1 -and -not $lxRun.HasExited) "launcher N2: the running one was renamed aside and still runs [$aside]"
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $k -Tidy 2>&1
+    Check ((Get-LxAside $k).Count -eq 1) 'launcher N2: -Tidy leaves an aside exe that still runs'
+    Stop-Process -Id $lxRun.Id -Force -ErrorAction SilentlyContinue; $lxRun.WaitForExit(10000) | Out-Null
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $k -Tidy 2>&1
+    Check ($LASTEXITCODE -eq 0 -and (Get-LxAside $k).Count -eq 0 -and (Read-LxFile "$k\Squadala.exe") -eq 'new launcher') "launcher N2: the next start's -Tidy deletes the aside exe [$(($out | Select-Object -Last 2) -join ' / ')]"
+    # An update (or Revert) to a kit WITHOUT Squadala.exe (0.14.3) while the launcher runs: Remove-Item of a running exe
+    # fails (access denied), so the whole update rolled back; Remove-KitGoneFile renames it aside instead.
+    $src5 = Join-Path $lxRoot 'src5\Squadala-v0.15.1'
+    New-LxKit $src5 'v0.15.1'
+    Write-LxManifest $src5
+    Copy-Item -LiteralPath $updater -Destination "$src5\scripts\update.ps1" -Force
+    $z5 = Join-Path $lxRoot 'Squadala-v0.15.1-windows.zip'
+    & "$env:SystemRoot\System32\tar.exe" -a -c -f $z5 -C (Split-Path -Parent $src5) 'Squadala-v0.15.1'
+    if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+    [System.IO.File]::WriteAllText("$z5.sha256", "$((Get-FileHash -LiteralPath $z5 -Algorithm SHA256).Hash.ToLowerInvariant())  Squadala-v0.15.1-windows.zip`n")
+    $rel5 = @{ tag_name = 'v0.15.1'; draft = $false; html_url = 'local'; assets = @(
+        @{ name = 'Squadala-v0.15.1-windows.zip'; browser_download_url = $z5; size = (Get-Item $z5).Length },
+        @{ name = 'Squadala-v0.15.1-windows.zip.sha256'; browser_download_url = "$z5.sha256"; size = 80 }) }
+    $lxList5 = Join-Path $lxRoot 'list5.json'; [System.IO.File]::WriteAllText($lxList5, (ConvertTo-Json -Depth 5 @($rel5)))
+    Copy-Item -LiteralPath $sleeper -Destination "$k\Squadala.exe" -Force
+    $lxRun = Start-Process -FilePath "$k\Squadala.exe" -PassThru; Start-Sleep -Milliseconds 500
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $k -Yes -Api $lxList5 2>&1
+    Check ($LASTEXITCODE -eq 0 -and (Get-KitVersion $k) -eq 'v0.15.1' -and -not (Test-Path -LiteralPath "$k\Squadala.exe") -and (Test-Path -LiteralPath "$k\Squadala.exe.old-1") -and -not $lxRun.HasExited) "launcher N2: an update to a kit without Squadala.exe while it runs goes through, the running one aside [$(($out | Select-Object -Last 3) -join ' / ')]"
+    Stop-Process -Id $lxRun.Id -Force -ErrorAction SilentlyContinue; $lxRun.WaitForExit(10000) | Out-Null
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $k -Tidy 2>&1
+    Check ((Get-LxAside $k).Count -eq 0) 'launcher N2: and the next -Tidy deletes it'
+    # Move-KitRunningExeAside (where File.Replace fails all the same): the running exe goes to .old-1, the new one in.
+    $m = Join-Path $lxRoot 'aside'; New-Item -ItemType Directory -Force -Path $m | Out-Null
+    Copy-Item -LiteralPath $sleeper -Destination "$m\Squadala.exe"; Write-LxFile "$m\Squadala.exe.new" 'new'
+    $lxRun = Start-Process -FilePath "$m\Squadala.exe" -PassThru; Start-Sleep -Milliseconds 500
+    Check ((Move-KitRunningExeAside "$m\Squadala.exe.new" "$m\Squadala.exe") -and (Read-LxFile "$m\Squadala.exe") -eq 'new' -and (Test-Path -LiteralPath "$m\Squadala.exe.old-1")) 'launcher N2: Move-KitRunningExeAside puts the running exe aside as .old-1'
+    Remove-KitOldExe $m
+    Check (Test-Path -LiteralPath "$m\Squadala.exe.old-1") 'launcher N2: Remove-KitOldExe keeps one that runs'
+    Stop-Process -Id $lxRun.Id -Force -ErrorAction SilentlyContinue; $lxRun.WaitForExit(10000) | Out-Null
+    Remove-KitOldExe $m
+    Check (-not (Test-Path -LiteralPath "$m\Squadala.exe.old-1") -and (Read-LxFile "$m\Squadala.exe") -eq 'new') 'launcher N2: and deletes it once it no longer runs'
+    # (a plain file in the way still goes through File.Replace: no aside copy for a file that is not running)
+    $p = Join-Path $lxRoot 'plain'; Write-LxFile "$p\a.exe" 'old'; Write-LxFile "$p\b.exe" 'new'
+    Copy-KitFileAside "$p\b.exe" "$p\a.exe"
+    Check ((Read-LxFile "$p\a.exe") -eq 'new' -and -not (Test-Path -LiteralPath "$p\a.exe.old-1")) 'launcher N2: an exe that is not running is replaced in place'
+} finally {
+    if ($lxRun -and -not $lxRun.HasExited) { Stop-Process -Id $lxRun.Id -Force -ErrorAction SilentlyContinue; $lxRun.WaitForExit(10000) | Out-Null }
+    Remove-Item -LiteralPath $lxRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# design-launcher-exe-0144 P2: this kit's shortcuts and Steam entries start "Squadala.exe --play" only once the exe ran on
+# this PC (Squadala files\launcher-ok.txt names it); Squadala.exe gone (Revert.bat to a kit without it, an antivirus)
+# sends them back to "Start Squadala.bat". Temp folders only (OOT_COOP_SHORTCUT_DIRS / OOT_COOP_STEAM_DIR).
+$p2Root = Join-Path ([System.IO.Path]::GetTempPath()) ('oot-coop-links-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    function Write-P2File([string]$Path, [string]$Text) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        [System.IO.File]::WriteAllText($Path, $Text)
+    }
+    $p2Sh = New-Object -ComObject WScript.Shell
+    function New-P2Link([string]$Path, [string]$Target, [string]$Arguments = '') {
+        $l = $p2Sh.CreateShortcut($Path); $l.TargetPath = $Target; $l.Arguments = $Arguments; $l.Save()
+    }
+    function Get-P2Link([string]$Path) { $l = $p2Sh.CreateShortcut($Path); return "$($l.TargetPath)|$($l.Arguments)|$($l.IconLocation)" }
+    $p2Latin = [System.Text.Encoding]::GetEncoding(28591)
+    # One Steam entry as Steam writes it: appid, AppName, Exe, StartDir, icon, ShortcutPath, LaunchOptions, IsHidden,
+    # tags; $NoOptions: an entry without LaunchOptions (an older Steam / another tool).
+    function Get-P2SteamEntry([int]$N, [string]$Exe, [string]$Options, [bool]$NoOptions) {
+        $s = { param([string]$Name, [string]$Value) [char]1 + $Name + [char]0 + $p2Latin.GetString([System.Text.Encoding]::UTF8.GetBytes($Value)) + [char]0 }
+        $e = [char]0 + "$N" + [char]0 + [char]2 + 'appid' + [char]0 + [char]0x9C + [char]0x08 + [char]0xFF + [char]0x80
+        $e += (& $s 'AppName' 'Squadala') + (& $s 'Exe' """$Exe""") + (& $s 'StartDir' """$(Split-Path -Parent $Exe)\""") + (& $s 'icon' '') + (& $s 'ShortcutPath' '')
+        if (-not $NoOptions) { $e += & $s 'LaunchOptions' $Options }
+        return $e + [char]2 + 'IsHidden' + [char]0 + [char]0 + [char]0 + [char]0 + [char]0 + [char]0 + 'tags' + [char]0 + [char]8 + [char]8
+    }
+    function Get-P2Steam([string]$File) { $p2Latin.GetString([System.IO.File]::ReadAllBytes($File)) }
+    function Get-P2Options([string]$Text, [string]$Exe) {
+        $i = $Text.IndexOf("Exe$([char]0)""$Exe""$([char]0)", [StringComparison]::OrdinalIgnoreCase)
+        if ($i -lt 0) { return '<no entry>' }
+        $o = $Text.IndexOf("LaunchOptions$([char]0)", $i)
+        if ($o -lt 0) { return '<none>' }
+        $o += 14
+        return $Text.Substring($o, $Text.IndexOf([char]0, $o) - $o)
+    }
+    $k = Join-Path $p2Root 'My kit'
+    $h = Join-Path $k 'Squadala files'
+    Write-P2File "$k\Start Squadala.bat" 'start'
+    Write-P2File "$k\Start Squadala Local Co-op.bat" 'local'
+    Write-P2File "$k\Squadala.exe" 'launcher'
+    Write-P2File "$h\VERSION.txt" "kit: Squadala-v0.15.0 (release v0.15.0)`r`n"
+    Write-P2File "$h\scripts\start.ps1" 'start'
+    Write-P2File "$h\MANIFEST.txt" "# Files`r`nStart Squadala.bat`r`nSquadala.exe`r`n"
+    $other = Join-Path $p2Root 'Other kit'
+    Write-P2File "$other\Start Squadala.bat" 'start'
+    $desk = Join-Path $p2Root 'desktop'; $menu = Join-Path $p2Root 'startmenu\Squadala'
+    New-Item -ItemType Directory -Force -Path $desk, $menu | Out-Null
+    $bat = "$k\Start Squadala.bat"; $exe = "$k\Squadala.exe"; $lbat = "$k\Start Squadala Local Co-op.bat"
+    New-P2Link "$desk\Play.lnk" $bat
+    New-P2Link "$menu\Repair.lnk" $bat '-Repair'
+    New-P2Link "$desk\Local.lnk" $lbat '3'
+    New-P2Link "$desk\Gone.lnk" "$k\Play-OoT-Coop.bat"
+    New-P2Link "$desk\Other.lnk" "$other\Start Squadala.bat"
+    $steam = Join-Path $p2Root 'steam'
+    $vdf = Join-Path $steam 'userdata\111\config\shortcuts.vdf'
+    $vdfText = [char]0 + 'shortcuts' + [char]0 + (Get-P2SteamEntry 0 $bat '-Repair' $false) + (Get-P2SteamEntry 1 "$other\Start Squadala.bat" '' $false) + [char]8 + [char]8
+    Write-P2File $vdf ''; [System.IO.File]::WriteAllBytes($vdf, $p2Latin.GetBytes($vdfText))
+    $vdf2 = Join-Path $steam 'userdata\222\config\shortcuts.vdf'
+    $vdf2Text = [char]0 + 'shortcuts' + [char]0 + (Get-P2SteamEntry 0 $bat '' $true) + [char]8 + [char]8
+    Write-P2File $vdf2 ''; [System.IO.File]::WriteAllBytes($vdf2, $p2Latin.GetBytes($vdf2Text))
+    $env:OOT_COOP_SHORTCUT_DIRS = "$desk;$(Split-Path -Parent $menu)"
+    $env:OOT_COOP_STEAM_DIR = $steam
+    try {
+        # No launcher-ok.txt: the exe never ran here (SmartScreen, Smart App Control, an antivirus): all stay on the .bat.
+        # (a shortcut to a gone launcher goes to the start file as before: Start Squadala.bat while the exe never ran)
+        $out = @(Update-KitStartLinks $k)
+        Check (-not (Test-KitLauncherOk $k) -and ($out -join ' ') -eq 'The shortcut "Gone" now starts "Start Squadala.bat".' -and (Get-P2Link "$desk\Gone.lnk") -like "$bat||*" -and
+            (Get-P2Link "$desk\Play.lnk") -like "$bat||*" -and (Get-P2Steam $vdf) -ceq $vdfText) "launcher P2: no launcher-ok.txt -> shortcuts and Steam stay on Start Squadala.bat [$out]"
+        Write-P2File "$h\launcher-ok.txt" "ran`r`npc: SOME-OTHER-PC`r`n"
+        $out = @(Update-KitStartLinks $k)
+        Check (-not (Test-KitLauncherOk $k) -and $out.Count -eq 0 -and (Get-P2Link "$desk\Play.lnk") -like "$bat||*") 'launcher P2: launcher-ok.txt of another PC (a copied kit folder) -> nothing moves'
+        New-P2Link "$desk\Gone.lnk" "$k\Play-OoT-Coop.bat"
+        Write-P2File "$h\launcher-ok.txt" "ran`r`npc: $(Get-KitPcId)`r`n"
+        Check ((Get-KitPcId) -match '^[0-9a-f]{16}$' -and (Get-KitPcId) -ne [Environment]::MachineName) 'launcher P2: Get-KitPcId is a 16-hex hash, not the PC name'
+        Check (Test-KitLauncherOk $k) 'launcher P2: launcher-ok.txt naming this PC + the exe -> Test-KitLauncherOk'
+        $out = @(Update-KitStartLinks $k)
+        $text = $out -join ' '
+        Check ((Get-P2Link "$desk\Play.lnk") -eq "$exe|--play|$exe,0") "launcher P2: the desktop shortcut starts Squadala.exe --play with its icon [$(Get-P2Link "$desk\Play.lnk")]"
+        Check ((Get-P2Link "$menu\Repair.lnk") -like "$exe|--play -Repair|*") "launcher P2: a Start menu shortcut keeps its arguments after --play [$(Get-P2Link "$menu\Repair.lnk")]"
+        Check ((Get-P2Link "$desk\Gone.lnk") -like "$exe|--play|*") 'launcher P2: a shortcut to a gone launcher (Play-OoT-Coop.bat) goes straight to Squadala.exe'
+        Check ((Get-P2Link "$desk\Local.lnk") -like "$lbat|3|*" -and (Get-P2Link "$desk\Other.lnk") -like "$other\Start Squadala.bat||*") 'launcher P2: the Local Co-op shortcut and another kit''s stay as they are'
+        $st = Get-P2Steam $vdf
+        Check ($st.Contains("Exe$([char]0)""$exe""") -and (Get-P2Options $st $exe) -eq '--play -Repair' -and $st.Contains("""$other\Start Squadala.bat""") -and
+            (Get-P2Options $st "$other\Start Squadala.bat") -eq '' -and $st.Contains("StartDir$([char]0)""$k\""") -and $st.Length -eq $vdfText.Length + ($exe.Length - $bat.Length) + 7 -and
+            $st.Contains([string][char]0x9C + [char]0x08 + [char]0xFF + [char]0x80) -and (Test-Path -LiteralPath "$vdf.before-squadala")) "launcher P2: the Steam entry starts ""Squadala.exe"" --play -Repair, another kit's and the binary bytes as they were"
+        $st2 = Get-P2Steam $vdf2
+        Check ($st2.Contains("Exe$([char]0)""$exe""$([char]0)$([char]1)LaunchOptions$([char]0)--play$([char]0)") -and $st2.EndsWith([string][char]8 + [char]8 + [char]8 + [char]8)) 'launcher P2: a Steam entry without LaunchOptions gets "--play" right after its Exe'
+        Check ($text -match 'shortcut "Play" now starts "Squadala\.exe"' -and $text -match 'Steam entry for this kit now starts "Squadala\.exe"') "launcher P2: says what moved [$text]"
+        $before = Get-P2Steam $vdf
+        $out = @(Update-KitStartLinks $k)
+        Check ($out.Count -eq 0 -and (Get-P2Steam $vdf) -ceq $before -and (Get-P2Link "$menu\Repair.lnk") -like "$exe|--play -Repair|*") "launcher P2: the next start moves nothing again [$out]"
+        # The launcher's own "Desktop shortcut" (Squadala.exe --play) and one the player made with --local 2.
+        New-P2Link "$desk\Mine local.lnk" $exe '--local 2'
+        # Revert.bat to a kit without Squadala.exe (its MANIFEST drops it, the updater removes it); launcher-ok.txt stays.
+        Remove-Item -LiteralPath $exe -Force
+        $out = @(Update-KitStartLinks $k)
+        $text = $out -join ' '
+        Check ((Get-P2Link "$desk\Play.lnk") -like "$bat||*" -and (Get-P2Link "$desk\Play.lnk") -notmatch 'Squadala\.exe') "launcher P2: Squadala.exe gone -> the desktop shortcut starts Start Squadala.bat again, no exe icon [$(Get-P2Link "$desk\Play.lnk")]"
+        Check ((Get-P2Link "$menu\Repair.lnk") -like "$bat|-Repair|*" -and (Get-P2Link "$desk\Gone.lnk") -like "$bat||*") 'launcher P2: back to the .bat with their own arguments, --play dropped'
+        Check ((Get-P2Link "$desk\Mine local.lnk") -like "$lbat|2|*") "launcher P2: a Squadala.exe --local 2 shortcut goes to Start Squadala Local Co-op.bat 2 [$(Get-P2Link "$desk\Mine local.lnk")]"
+        $st = Get-P2Steam $vdf
+        Check ($st.Contains("Exe$([char]0)""$bat""") -and -not $st.Contains('Squadala.exe') -and (Get-P2Options $st $bat) -eq '-Repair') "launcher P2: Steam back on Start Squadala.bat with -Repair [$(Get-P2Options $st $bat)]"
+        $st2 = Get-P2Steam $vdf2
+        Check ($st2.Contains("Exe$([char]0)""$bat""") -and (Get-P2Options $st2 $bat) -eq '') 'launcher P2: the Steam entry that had no LaunchOptions starts the .bat with none'
+        Check ($text -match 'now starts "Start Squadala\.bat"') "launcher P2: says they went back [$text]"
+        # Forward again (Update.bat): the exe is back and launcher-ok.txt was kept -> they follow it again.
+        Write-P2File $exe 'launcher'
+        $null = @(Update-KitStartLinks $k)
+        Check ((Get-P2Link "$desk\Play.lnk") -eq "$exe|--play|$exe,0" -and (Get-P2Options (Get-P2Steam $vdf) $exe) -eq '--play -Repair') 'launcher P2: forward again -> Squadala.exe again'
+        Check (Test-KitPlayerPath 'Squadala files\launcher-ok.txt') 'launcher P2: launcher-ok.txt is the player''s (never installed or removed by an update)'
+        # An antivirus took the exe, launcher-ok.txt still there: back to the .bat (it works).
+        Remove-Item -LiteralPath $exe -Force
+        $null = @(Update-KitStartLinks $k)
+        Check (-not (Test-KitLauncherOk $k) -and (Get-P2Link "$desk\Play.lnk") -like "$bat||*") 'launcher P2: exe taken by an antivirus -> back to the .bat'
+    } finally {
+        Remove-Item env:OOT_COOP_SHORTCUT_DIRS, env:OOT_COOP_STEAM_DIR -ErrorAction SilentlyContinue
+    }
+} finally {
+    Remove-Item -LiteralPath $p2Root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failed) { Write-Host "$failed failed"; exit 1 }

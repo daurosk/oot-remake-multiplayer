@@ -5,24 +5,36 @@ add_library(coop_protocol STATIC
   protocol/src/join_password.cpp
   protocol/src/mod_world.cpp
   protocol/src/official_mark.cpp
+  protocol/src/os_random.cpp
+  protocol/src/player_id.cpp
+  protocol/src/path_probe.cpp
   protocol/src/race.cpp
+  protocol/src/spawn_guard.cpp
   protocol/src/heroes_villains.cpp
   protocol/src/traffic_crypto.cpp
 )
 target_include_directories(coop_protocol PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/protocol/include")
 target_link_libraries(coop_protocol PRIVATE monocypher coop_warnings)
 if(WIN32)
-  target_link_libraries(coop_protocol PRIVATE bcrypt)  # BCryptGenRandom (join_password.cpp)
+  target_link_libraries(coop_protocol PRIVATE bcrypt)  # BCryptGenRandom (os_random.cpp)
 endif()
 
 # The client over ENet that the test tool, Lichii and the recomp use.
 add_library(coop_net STATIC
   net/src/clock.cpp
   net/src/client.cpp
+  net/src/pc_id.cpp
   net/src/traffic.cpp
+  net/src/lanes.cpp
+  net/src/peer_links.cpp
+  net/src/path_pair.cpp
+  net/src/sync_switches.cpp
 )
 target_include_directories(coop_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/net/include")
 target_link_libraries(coop_net PUBLIC coop_protocol PRIVATE enet coop_warnings)
+if(WIN32)
+  target_link_libraries(coop_net PRIVATE advapi32)   # RegGetValueW (pc_id.cpp: the MachineGuid)
+endif()
 
 # The co-op library: protocol and networking, filled in by later stage 0 steps.
 add_library(coop STATIC
@@ -66,6 +78,7 @@ add_library(coop_host STATIC
   host/src/game_items.cpp
   host/src/key_item_tally.cpp
   host/src/lent_keys.cpp
+  host/src/lent_pouch.cpp
   host/src/map_drop_log.cpp
   host/src/notify.cpp
   host/src/one_way_keeper.cpp
@@ -98,10 +111,11 @@ target_link_libraries(coop_overlay PUBLIC coop_presence PRIVATE coop_warnings)
 # no codec of its own (the game hands Opus in): Hookshot's module and the
 # tests both use it.
 add_library(coop_voice STATIC
+  voice/src/echo.cpp
   voice/src/engine.cpp
   voice/src/gate.cpp
   voice/src/jitter.cpp
   voice/src/spatial.cpp
 )
 target_include_directories(coop_voice PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/voice/include")
-target_link_libraries(coop_voice PUBLIC coop_protocol PRIVATE coop_warnings)
+target_link_libraries(coop_voice PUBLIC coop_protocol PRIVATE speexdsp_aec coop_warnings)

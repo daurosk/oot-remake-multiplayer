@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "coop_callers.h"
@@ -73,6 +74,22 @@ TEST_CASE("callers: one frame asks the first, then the others by order, with eac
     CHECK(called == std::vector<std::uint64_t>{0x100, 0x200, 0x200, 0x300});
     CHECK(log == std::vector<std::string>{"first start", "first got 257", "early start", "early got 513",
                                           "early got 514", "late start", "late got 769"});
+    CoopCallers::ResetForTest();
+}
+
+TEST_CASE("callers: CurrentOrder names the caller whose call is being made (fix-crash-own-call-note-0144)") {
+    std::vector<std::string> log;
+    CoopCallers::ResetForTest(Scripted{"first", 0x100, 1, 0, &log});
+    CoopCallers::Add(72, Scripted{"forms", 0x300, 1, 0, &log});
+    CoopCallers::Add(10, Scripted{"spawn", 0x200, 2, 0, &log});
+    NoGuest guest;
+    std::vector<std::pair<std::uint64_t, int>> seen;
+    CoopCallers::RunFrame(guest, 0, 256, [&](const CoopPuppet::Call& c) {
+        seen.emplace_back(c.function, CoopCallers::CurrentOrder());
+        return std::optional<std::uint64_t>(0);
+    });
+    const std::vector<std::pair<std::uint64_t, int>> want{{0x100, 0}, {0x200, 10}, {0x200, 10}, {0x300, 72}};
+    CHECK(seen == want);
     CoopCallers::ResetForTest();
 }
 

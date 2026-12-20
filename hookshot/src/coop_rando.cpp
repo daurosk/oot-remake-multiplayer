@@ -8,11 +8,13 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cwchar>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -118,10 +120,10 @@ std::string Quote(const std::string& arg) {
 // its line is left out here and the table's line for it is simply unused.
 std::string PresetNames(const std::string& value) {
     // (nullptr: no zh name; we add no new zh strings, the loader then shows the English one)
-    static constexpr const char* kValues[] = {"default", "races", "easy", "open_world", "keysanity", "full_shuffle", "open", "open_fast", "full_open"};
-    static constexpr const char* kNames[] = {"Default", "Races (pre-release ruleset)", "Easy", "Open world", "Keysanity", "Full shuffle", "Open areas", "Open areas, fast fortress", "Full shuffle (all open)"};
-    static constexpr const char* kNamesHans[] = {"默认", nullptr, "简单", "开放世界", "钥匙乱序", "完全乱序", "区域全开", "区域全开（速通要塞）", nullptr};
-    static constexpr const char* kNamesHant[] = {"預設", nullptr, "簡單", "開放世界", "鑰匙亂序", "完全亂序", "區域全開", "區域全開（速通要塞）", nullptr};
+    static constexpr const char* kValues[] = {"default", "races", "easy", "open_world", "keysanity", "full_shuffle", "open", "open_fast", "full_open", "dungeons_hard"};
+    static constexpr const char* kNames[] = {"Default", "Races (pre-release ruleset)", "Easy", "Open world", "Keysanity", "Full shuffle", "Open areas", "Open areas, fast fortress", "Full shuffle (all open)", "Shuffled dungeons (hard)"};
+    static constexpr const char* kNamesHans[] = {"默认", nullptr, "简单", "开放世界", "钥匙乱序", "完全乱序", "区域全开", "区域全开（速通要塞）", nullptr, nullptr};
+    static constexpr const char* kNamesHant[] = {"預設", nullptr, "簡單", "開放世界", "鑰匙亂序", "完全亂序", "區域全開", "區域全開（速通要塞）", nullptr, nullptr};
     static_assert(std::size(kValues) == std::size(kPresets) && std::size(kNames) == std::size(kValues) &&
                   std::size(kNamesHans) == std::size(kValues) && std::size(kNamesHant) == std::size(kValues));
     for (std::size_t i = 0; i < std::size(kValues); ++i) {
@@ -295,6 +297,7 @@ Plan Decide(const Want& want, const std::vector<Built>& built, const std::vector
         }
         if (want.guest || want.turned_off) {
             switch_off_all_but(want.guest ? want.keep : "");
+            if (want.guest) plan.merge_seed = want.keep;
             if (want.guest && !want.keep.empty()) {
                 // The host's hand-put seed, the same files here: it plays in the host's world (switched on when the
                 // player had it off; first row, so its size table wins as on the host's).
@@ -352,6 +355,17 @@ Plan Decide(const Want& want, const std::vector<Built>& built, const std::vector
     }
     const std::string preset = want.preset.empty() ? "default" : want.preset;
     plan.folder = FolderFor(want.seed, preset);
+    plan.merge_seed = plan.folder;
+    // fix-rando-old-seed-merge-0144 (row 1260: a preset changed, same seed word): every other seed folder goes off
+    // before the build / refresh too, not only once the new seed is built and current. Left on, the old preset's folder
+    // was in the merge beside the new one (both add the seed's saved values: "room twice", Character Select's and the
+    // seed's values missing), and the new folder, not in the list yet, is on at the next start.
+    switch_off_all_but(plan.folder);
+    if (want.guest) {
+        plan.remember = plan.off;  // the host's seed in its world; ours come back on alone
+    } else {
+        plan.forget = !want.restore.empty() || !want.host_on.empty();  // our switch picks the one seed now
+    }
     const auto have = std::find_if(built.begin(), built.end(), [&](const Built& b) {
         return CoopMods::NameSame(b.name, plan.folder) && b.seed == SeedWord(want.seed) &&
                (b.preset.empty() ? "default" : b.preset) == preset;
@@ -376,7 +390,6 @@ Plan Decide(const Want& want, const std::vector<Built>& built, const std::vector
             "seed " + SeedWord(want.seed) + " (" + SettingsName(preset) + ") gets its spoiler.txt and settings.txt";
         return plan;
     }
-    switch_off_all_but(plan.folder);
     // On, and the first row: its size table (which keeps the larger entry of every other mod) must win.
     // fix-rando-players-0142: the first of the rows that are on (a queued switch-on shows on), and the order only where
     // a move takes effect in this run (Want::can_move; Longshot 4 leaves it: the module and the kit's merge do not need
@@ -386,11 +399,6 @@ Plan Decide(const Want& want, const std::vector<Built>& built, const std::vector
     if (row == nullptr || !row->on ||
         (want.can_move && (first_on == rows.end() || !CoopMods::NameSame(first_on->name, plan.folder)))) {
         plan.on.push_back(plan.folder);
-    }
-    if (want.guest) {
-        plan.remember = plan.off;  // the host's seed in its world; ours come back on alone
-    } else {
-        plan.forget = !want.restore.empty() || !want.host_on.empty();  // our switch picks the one seed now
     }
     plan.what = plan.on.empty() && plan.off.empty() ? Plan::Do::nothing : Plan::Do::use;
     if (plan.what == Plan::Do::nothing && plan.forget) plan.what = Plan::Do::use;
@@ -2347,7 +2355,7 @@ std::optional<std::string> Rando::TablesFor(const Want& want) const {
     return CurrentTables();
 }
 
-void Rando::Switch(const Plan& plan) {
+void Rando::Remember(const Plan& plan) {
     const fs::path host_off = loader_.Root() / kFolder / kHostOffFile;
     if (!plan.remember.empty()) {
         std::string text = ReadFileText(host_off);
@@ -2370,6 +2378,62 @@ void Rando::Switch(const Plan& plan) {
         std::error_code ec;
         fs::remove(host_on, ec);
     }
+}
+
+// fix-rando-old-seed-merge-0144: a build / refresh plan's other seeds (Decide: every seed folder on but its own) go off
+// before the build, so neither OOTRR's staging nor the next start's merge reads two seeds. AskOn: the rows show it at
+// once (Longshot 4: made at the next start, before the start merge), so the Decide after the build plans no more off.
+void Rando::SwitchOthersOff(const Plan& plan) {
+    if (plan.off.empty()) return;
+    Remember(plan);
+    std::string failed;
+    for (const std::string& name : plan.off) {
+        std::string problem;
+        if (!loader_.AskOn(name, false, &problem)) failed += (failed.empty() ? "" : "; ") + name + ": " + problem;
+    }
+    if (hooks_.log) {
+        std::string names;
+        for (const std::string& n : plan.off) names += (names.empty() ? "" : ", ") + n;
+        hooks_.log("randomizer: " + plan.folder + " is made: the other seeds are switched off first (" + names + ")" +
+                   (failed.empty() ? std::string() : "; not switched: " + failed + " (the start merge leaves them out)"));
+    }
+}
+
+// fix-regress-hookshot-0144: a build that made no seed (OOTRR failed, a held file, no seed file, the game's close)
+// switches the seeds it switched off on again, so the seed played before plays on at the next start (as v0.14.3, which
+// switched them off only once the new seed was made). The merge still reads one seed: with the new folder missing,
+// merge_tables.py one_seed keeps the one that is on. A refresh keeps its seed whatever happens: the others stay off.
+void Rando::SwitchOthersBack(const Plan& plan) {
+    if (plan.what != Plan::Do::build || plan.off.empty()) return;
+    std::error_code ec;
+    if (fs::is_regular_file(loader_.Root() / CoopMods::FromUtf8(plan.folder) / kSeedFile, ec)) return;
+    std::string failed;
+    for (const std::string& name : plan.off) {
+        std::string problem;
+        if (!loader_.AskOn(name, true, &problem)) failed += (failed.empty() ? "" : "; ") + name + ": " + problem;
+    }
+    if (hooks_.log) {
+        std::string names;
+        for (const std::string& n : plan.off) names += (names.empty() ? "" : ", ") + n;
+        hooks_.log("randomizer: " + plan.folder + " was not made: the seeds switched off for it are on again (" + names +
+                   ")" + (failed.empty() ? std::string() : "; not switched: " + failed));
+    }
+}
+
+void Rando::NoteMergeSeed(const Plan& plan) {
+    const fs::path path = loader_.Root() / kFolder / kMergeSeedFile;
+    std::error_code ec;
+    if (plan.merge_seed.empty()) {
+        fs::remove(path, ec);
+        return;
+    }
+    if (!fs::is_directory(loader_.Root() / kFolder, ec)) return;  // (no control folder: nothing of ours to keep)
+    const std::string text = plan.merge_seed + "\n";
+    if (ReadFileText(path) != text) WriteText(path, text);
+}
+
+void Rando::Switch(const Plan& plan) {
+    Remember(plan);
     // AskOn, not the page's SetOn: on Longshot 4 a game the kit starts has no Squadala window to make the switch, so it
     // is made at the next start (Loader::AskOn); the rows show it at once, so the next Check plans nothing more.
     std::string failed, not_moved;
@@ -2528,6 +2592,7 @@ void Rando::Check() {
         return;
     }
     const Plan plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), TablesFor(want), CurrentInputs());
+    NoteMergeSeed(plan);   // (the next start's merge reads this seed only)
     if (plan.what != Plan::Do::build && plan.what != Plan::Do::refresh) {
         Switch(plan);
         SayHand(want, !plan.on.empty());  // (a seed switched on: Switch said the restart line)
@@ -2567,7 +2632,9 @@ void Rando::Work(Plan plan, Want want) {
                 const std::lock_guard lock(mutex_);
                 generating_ = true;
             }
+            SwitchOthersOff(plan);   // fix-rando-old-seed-merge-0144: before the build, not once it is current
             Build(plan, want);
+            SwitchOthersBack(plan);  // fix-regress-hookshot-0144: no seed made: the one played before plays on
             {
                 const std::lock_guard lock(mutex_);
                 generating_ = false;
@@ -2581,6 +2648,7 @@ void Rando::Work(Plan plan, Want want) {
         for (;;) {
             want = Wanted(nullptr);
             plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), TablesFor(want), CurrentInputs());
+            NoteMergeSeed(plan);
             const std::lock_guard lock(mutex_);
             if (stopped_) {
                 building_ = false;  // the game closes: the seed is made at the next start
@@ -2786,9 +2854,64 @@ void Rando::Build(const Plan& plan, const Want& want) {
     }
     const int built = hooks_.run(*ootrr, BuildArgs(seed_file, *game, stage, plan.folder), log);
     const fs::path made_at = stage / CoopMods::FromUtf8(plan.folder);
+    // A built seed into the mods folder (player row 1296: the move's error went unchecked, so a seed folder held
+    // by another program, or a move that cannot be done, read as "could not build the seed (exit 0)"). A target left
+    // from before (its remove above failed) goes first; a move a scanner holds for a moment is tried again; one that
+    // cannot be done (another volume) is a copy. "" when the seed is there, else why not (the held file named).
+    const auto MoveBuiltSeed = [&](const fs::path& from, const fs::path& to) -> std::string {
+        std::error_code why;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(300 * attempt));
+            std::error_code rec;
+            if (fs::exists(to, rec)) fs::remove_all(to, rec);
+            if (fs::exists(to, rec)) {
+                why = rec ? rec : std::make_error_code(std::errc::directory_not_empty);
+                continue;  // (still there: held)
+            }
+            why.clear();
+            if (hooks_.rename) {
+                hooks_.rename(from, to, why);
+            } else {
+                fs::rename(from, to, why);
+            }
+            if (!why) return {};
+        }
+        std::error_code rec;
+        if (fs::exists(to, rec)) {
+            // Something in it is open in another program: named, so the player knows what to close.
+            for (fs::recursive_directory_iterator f(to, rec), last; !rec && f != last; f.increment(rec)) {
+                std::error_code fec;
+                if (!f->is_regular_file(fec)) continue;
+                if (!fs::remove(f->path(), fec) && fec) {
+                    return CoopMods::ToUtf8(f->path()) + " is held open by another program (close it, then start "
+                           "the game again)";
+                }
+            }
+            return "its old folder could not be removed (" + why.message() + ")";
+        }
+        std::error_code cec;
+        if (hooks_.copy) {
+            hooks_.copy(from, to, cec);
+        } else {
+            fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, cec);
+        }
+        if (!cec && fs::is_regular_file(to / kSeedFile, rec)) {
+            if (hooks_.log) hooks_.log("randomizer: " + plan.folder + " copied in (its move failed: " + why.message() + ")");
+            return {};
+        }
+        return "the move failed (" + why.message() + ") and so did a copy (" +
+               (cec ? cec.message() : std::string("no ") + kSeedFile + " after it") + ")";
+    };
     bool table_changed = false;
     bool copied = true;
-    if (built == 0 && refresh) {
+    // OOTRR's exit 0 with no seed in its folder (its stage): not built, whatever its exit says (player row 1296).
+    // Said as that, not as "could not build (exit 0)", and a refresh keeps the seed's tables as they were.
+    std::error_code mec;
+    const bool made_seed = built == 0 && fs::is_regular_file(made_at / kSeedFile, mec);
+    std::string move_failed;  // why the built seed could not go into target (it named the held file when one is)
+    if (built == 0 && !made_seed) {
+        copied = false;
+    } else if (built == 0 && refresh) {
         // Only the new size table(s) over the seed's: its other files are the same seed's (and the game may be
         // reading them now); Longshot opens the table at its start, so this one plays after a restart.
         const fs::path from = made_at / "romfs" / "System" / "Resource";
@@ -2803,7 +2926,6 @@ void Rando::Build(const Plan& plan, const Want& want) {
             table_changed = true;
             changed.push_back(f->path().filename());
         }
-        if (!fs::is_regular_file(made_at / kSeedFile, fec)) copied = false;
         // The kit merged the pack's rows into this seed's actor tables and raised their sizes in the table just
         // replaced (merge_tables.py merge_rows, player report 144/145): their own copies go back, so the seed's files
         // agree again (the game is not left reading a merged table with too small a size); the kit's next start
@@ -2828,12 +2950,23 @@ void Rando::Build(const Plan& plan, const Want& want) {
             }
         }
     } else if (built == 0) {
-        fs::rename(made_at, target, ec);
+        move_failed = MoveBuiltSeed(made_at, target);
     }
     fs::remove_all(stage, ec);
     if (built == kStopped) {
         if (!refresh) fs::remove_all(target, ec);  // (a refresh keeps the seed as it was; the stage went above)
         return closed(refresh ? "refresh" : "build");
+    }
+    if (built == 0 && !made_seed) {
+        if (!refresh) fs::remove_all(target, ec);  // (a refresh keeps the seed as it was)
+        const std::string head = "OOTRR said it built the seed (exit 0) but wrote no " + std::string(kSeedFile) +
+                                 " into " + plan.folder;
+        return ootrr_failed(head, "OOTRR's build made no seed", read_log());
+    }
+    if (!move_failed.empty()) {
+        fs::remove_all(target, ec);  // (only a new seed moves: a refresh copies its tables above)
+        return fail("the built seed could not be moved into " + CoopMods::ToUtf8(target) + ": " + move_failed,
+                    "the built seed could not be moved into the mods folder");
     }
     if (refresh && built == 0 && !copied) {
         return fail("the seed's new size table could not be copied into " + CoopMods::ToUtf8(target),

@@ -7,11 +7,14 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <span>
+#include <sstream>
 #include <utility>
 
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/messages.hpp"
 #include "coop/protocol/mod_world.hpp"
+#include "coop/protocol/difficulty.hpp"
 #include "join_helper.hpp"
 #include "options.hpp"
 #include "nat_net.hpp"
@@ -99,31 +102,153 @@ std::string HostService::memory_line() const {
   return host_memory_line(server_->session().sizes(), server_->queues());
 }
 
-std::vector<std::string> read_ban_file(const std::string& path) {
-  std::vector<std::string> out;
+std::vector<protocol::PlayerKey> read_old_ban_keys(const std::string& path) {
+  std::vector<protocol::PlayerKey> out;
   if (path.empty()) return out;
   std::ifstream in(std::filesystem::path(std::u8string(path.begin(), path.end())));
   std::string line;
-  while (std::getline(in, line) && out.size() < 4096) {
+  while (std::getline(in, line) && out.size() < kMaxBanLines) {
     while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-    const bool ok = line.size() > 2 && line.size() <= 2 + 64 && line.rfind("k:", 0) == 0 &&
-                    line.find_first_not_of("0123456789abcdef", 2) == std::string::npos;
-    if (ok) out.push_back(line);
+    if (line.size() != 2 + 32 || line.rfind("k:", 0) != 0 ||
+        line.find_first_not_of("0123456789abcdef", 2) != std::string::npos) {
+      continue;
+    }
+    protocol::PlayerKey key{};
+    for (std::size_t i = 0; i < key.size(); ++i) {
+      key[i] = static_cast<std::uint8_t>(std::stoi(line.substr(2 + 2 * i, 2), nullptr, 16));
+    }
+    if (std::find(out.begin(), out.end(), key) == out.end()) out.push_back(key);
   }
-  std::sort(out.begin(), out.end());
-  out.erase(std::unique(out.begin(), out.end()), out.end());
   return out;
 }
 
-void write_ban_file(const std::string& path, const std::vector<std::string>& bans) {
-  std::ofstream out(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary | std::ios::trunc);
-  out << "# Players this host banned (their player key). They stay banned in every game you host.\n"
-         "# Delete a line (or this file) to let that player in again.\n";
-  for (const std::string& id : bans) out << id << "\n";
+std::int32_t today_utc() {
+  using namespace std::chrono;
+  return static_cast<std::int32_t>(duration_cast<hours>(system_clock::now().time_since_epoch()).count() / 24);
+}
+
+KeptBans open_kept_bans(const std::string& old_bans_file, std::int32_t today) {
+  KeptBans out;
+  if (old_bans_file.empty()) {
+    out.identity = HostIdentity::fresh();
+    out.list = std::make_shared<BanList>();
+    out.known = std::make_shared<KnownPlayers>(KnownPlayers::fresh(today));
+    out.known_written = out.known->version();
+    return out;
+  }
+  const std::filesystem::path old_file(std::u8string(old_bans_file.begin(), old_bans_file.end()));
+  const std::filesystem::path dir = old_file.parent_path();
+  const auto utf8 = [](const std::filesystem::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+  };
+  std::string key_note;
+  out.identity = HostIdentity::load_or_make(utf8(dir / "coop-host-key.txt"), key_note);
+  out.list_path = utf8(dir / "coop-banlist.txt");
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(dir / "coop-banlist.txt", ec)) {
+    std::ifstream in(dir / "coop-banlist.txt", std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    out.list = std::make_shared<BanList>(BanList::parse(text.str()));
+    out.written = out.list->version();
+  } else {
+    out.list = std::make_shared<BanList>(BanList::parse(
+        "# The players this host banned (design-perma-ban-0144). Each ban keeps every id seen of that player, hashed\n"
+        "# for this host only, so a new name, key or copy of the kit does not get them back in. Delete a line to undo\n"
+        "# it; /bans and /unban N do the same.\n"));
+    std::size_t taken = 0;
+    for (const protocol::PlayerKey& key : read_old_ban_keys(old_bans_file)) {   // (read once; the old file stays)
+      if (out.list->add_old_ban(protocol::id_hex(protocol::old_key_hk(out.identity->public_key(), key)), today) != 0) {
+        ++taken;
+      }
+    }
+    if (taken != 0) out.note = std::to_string(taken) + " earlier ban(s) taken into the ban list";
+  }
+  if (!key_note.empty()) out.note += (out.note.empty() ? "" : "; ") + key_note;
+  if (out.list->expire(today)) out.written = 0;
+  // Phase 2: the players this host knows. None yet (the first hosting after the update): a fresh one "since" today.
+  out.known_path = utf8(dir / "coop-known.txt");
+  if (std::filesystem::is_regular_file(dir / "coop-known.txt", ec)) {
+    // (at most kMaxKnownFileBytes is read: a huge or damaged file cannot fill the memory; kMaxKnownLines fit well in it)
+    std::ifstream in(dir / "coop-known.txt", std::ios::binary);
+    std::string text(kMaxKnownFileBytes, '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<std::size_t>(std::max<std::streamsize>(in.gcount(), 0)));
+    out.known = std::make_shared<KnownPlayers>(KnownPlayers::parse(text));
+    out.known_written = out.known->version();
+  } else {
+    out.known = std::make_shared<KnownPlayers>(KnownPlayers::fresh(today));   // (written at the first save)
+  }
+  return out;
+}
+
+void save_kept_bans(KeptBans& bans) {
+  save_known_players(bans);
+  if (bans.list_path.empty() || !bans.list || bans.list->version() == bans.written ||
+      bans.list->version() == bans.failed) {
+    return;   // (no change, or this version could not be written: not again every tick)
+  }
+  const std::filesystem::path path(std::u8string(bans.list_path.begin(), bans.list_path.end()));
+  const std::filesystem::path temp = path.string() + ".new";
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << bans.list->text();
+    if (!out.good()) {
+      bans.failed = bans.list->version();
+      return;
+    }
+  }
+  std::error_code ec;
+  std::filesystem::rename(temp, path, ec);
+  if (!ec) {
+    bans.written = bans.list->version();
+  } else {
+    bans.failed = bans.list->version();
+    std::filesystem::remove(temp, ec);
+  }
+}
+
+void save_known_players(KeptBans& bans) {
+  if (bans.known_path.empty() || !bans.known || bans.known->version() == bans.known_written ||
+      bans.known->version() == bans.known_failed) {
+    return;   // (no change, or this version could not be written: not again every tick)
+  }
+  const std::filesystem::path path(std::u8string(bans.known_path.begin(), bans.known_path.end()));
+  const std::filesystem::path temp = path.string() + ".new";
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << bans.known->text();
+    if (!out.good()) {
+      bans.known_failed = bans.known->version();
+      return;
+    }
+  }
+  std::error_code ec;
+  std::filesystem::rename(temp, path, ec);
+  if (!ec) {
+    bans.known_written = bans.known->version();
+  } else {
+    bans.known_failed = bans.known->version();
+    std::filesystem::remove(temp, ec);
+  }
 }
 
 void HostService::set_ngplus(std::uint8_t level) {
   if (server_) server_->session().set_ngplus(level);
+}
+
+void HostService::set_steam_member(std::uint16_t port, std::uint64_t member) {
+  if (server_) server_->session().set_steam_member(port, member);
+}
+
+void HostService::set_steam_host(std::uint64_t member) {
+  if (server_) server_->session().set_steam_host(member);
+}
+
+std::vector<Session::SteamOrder> HostService::take_steam_orders() {
+  if (!server_) return {};
+  return server_->session().take_steam_orders();
 }
 
 bool HostService::set_join_password(const std::string& password, std::string& error) {
@@ -143,7 +268,7 @@ bool HostService::set_join_password(const std::string& password, std::string& er
     error = "that join password is kept for public games; choose another one";
     return false;
   }
-  if (const char* why = password_problem(password)) {
+  if (const char* why = host_password_problem(password)) {
     error = std::string("the join password is ") + why;
     return false;
   }
@@ -185,10 +310,22 @@ bool HostService::start(std::string& error) {
     config_.upnp = false;
     config_.invite = false;
     config_.session.same_network_open = false;
+    config_.session.public_game = true;  // (keyless joins refused, kicks held: fix-public-kick-ban-0144)
+    // design-mods-match-host-0144: a public game lets in only players whose mods match the host's after their grace.
+    config_.session.mods_gate = true;
     config_.bind = 0x7F000001u;
+    if (!config_.session.dedicated && !config_.public_open_joins) config_.session.approve_joins = true;
+    // (a stranger's game adds one split-screen seat at most, so it cannot fill the room: SessionConfig::max_guest_seats)
+    config_.session.max_guest_seats = HostServiceConfig::kPublicGuestSeats;
   } else if (protocol::is_public_join_password(config_.session.join_password)) {
     return fail("that join password is kept for public games; choose another one", HostProblem::kNoPassword);
   }
+  // The same network without the password only while the game is reachable from this network alone (audit B4): a
+  // router forward, an invite code or a relay brings players from the internet, and a tunnel, a VPN or a router that
+  // rewrites a forwarded port's source hands them in from a private address, where the same-network key is public.
+  const bool online = config_.upnp || config_.invite || !config_.relay_via.empty();
+  const bool same_network_closed = config_.session.same_network_open && online;
+  if (same_network_closed) config_.session.same_network_open = false;
   if (config_.session.join_password.empty()) {
     return fail("a join password is needed: every session has one, and it also encrypts the traffic",
                 HostProblem::kNoPassword);
@@ -237,12 +374,9 @@ bool HostService::start(std::string& error) {
   if (config_.session.approve_joins) say("each new player waits until the host lets them in (/allow or /deny)");
   if (config_.session.same_network_open) {
     say("players from a private address (this network) join without the join password");
-    // Open online too: a port forward, a tunnel or a VPN on this network brings
-    // players from the internet in from a private address, without the password.
-    if (config_.upnp || config_.invite || !config_.relay_via.empty()) {
-      say("this game is also open online: a tunnel, a VPN or a forwarded port on this network can let others in "
-          "without the password; choose Password on this network: Needed unless you trust this network");
-    }
+  } else if (same_network_closed) {
+    say("players on this network need the join password too: this game is also open online, and a tunnel, a VPN or "
+        "a forwarded port on this network can let others in without the password");
   }
   if (!config_.session.allowed.empty()) {
     say("only the " + std::to_string(config_.session.allowed.size()) +
@@ -337,10 +471,23 @@ bool HostService::start(std::string& error) {
       // invite code (a public game has none: nobody learns this PC's address), and only a code made with the join
       // password gets the address back (add_answer checks its signature; then the punches start).
       if (config_.invite) {
-        c.direct = [this](const std::string& answer) -> std::optional<relay::DirectAddress> {
-          if (!rendezvous_ || !invite_where_ || stopped_) return std::nullopt;
-          if (add_answer(answer) != nat::CodeError::kOk) return std::nullopt;
-          return relay::DirectAddress{invite_where_->ip, invite_where_->port};
+        // design-room-direct-way-0144: the room shows before the STUN round ends (up to 3 s); an ask in that time
+        // waits for this PC's address (the link asks again each round, at most 5 s) instead of being refused.
+        c.direct = [this](const std::string& answer, std::uint64_t waited_ms, bool last) -> relay::DirectOutcome {
+          using Is = relay::DirectOutcome::Is;
+          if (!rendezvous_ || stopped_) return {};
+          if (!invite_shown_ && !last) return {Is::kWait, {}};
+          if (!invite_where_) {
+            say("direct way: no, no internet address here");
+            return {};
+          }
+          const nat::CodeError e = rendezvous_->add_answer(answer, now_ms(), nat::HostRendezvous::From::kRoom);
+          if (e != nat::CodeError::kOk) {
+            say("direct way: no, " + nat::explain_direct(e));
+            return {};
+          }
+          say("direct way: guest let through, after " + std::to_string(waited_ms) + " ms");
+          return {Is::kTaken, relay::DirectAddress{invite_where_->ip, invite_where_->port}};
         };
       }
       const std::string relay_text = config_.relay_via;
@@ -363,6 +510,10 @@ bool HostService::start(std::string& error) {
         set_message("relay: " + why, HostProblem::kRelay);
         link_.reset();
       } else {
+        // fix-public-kick-ban-0144: each relayed guest's source tag, by the local port its flow sends from.
+        server_->session().set_relay_source([this](std::uint16_t port) -> std::optional<relay::GuestSource> {
+          return link_ ? link_->source_of_port(port) : std::nullopt;
+        });
         say("relay: asking " + config_.relay_via + " for a join code" +
             (config_.relay_room.empty() ? std::string() : " and room \"" + config_.relay_room + "\"") +
             (c.listing ? std::string(", listed on its room list") : std::string()));
@@ -527,7 +678,16 @@ void HostService::stop() {
       count(stats.half_open_limited) + ", not allowed " + count(stats.not_allowed));
   say("enemies with no owner given one " + count(stats.ownerless_taken) + ", kills reset at a respawn " +
       count(stats.dead_reset) + ", announces kept through the owner hold " + count(stats.spawn_held));
+  say("spawns refused (fix-spawn-grief-0144): actor not allowed " + count(stats.spawn_refused_actor) +
+      ", too many alive " + count(stats.spawn_refused_many) + ", too fast " + count(stats.spawn_refused_fast) +
+      ", far from its Link " + count(stats.spawn_refused_far) +
+      "; drops refused " + count(stats.drop_refused) + ", room event floods " + count(stats.room_event_flood) +
+      ", boss deaths not kept " + count(stats.boss_death_unkept) + ", world changes refused " +
+      count(stats.world_change_refused) + ", placed announces refused " + count(stats.placed_announce_refused));
   say("host save loads " + count(stats.host_resets) + ", over the rate " + count(stats.rate_limited) + " dropped, " + count(stats.rate_deferred) + " waited");
+  // design-reset-fence-seq-0144: timed out above 0 means a guest's FLAG_LOAD was lost (read the order on that path).
+  say("save load fence: refused " + count(stats.reset_fenced) + ", acks " + count(stats.load_acks) + ", acks refused " +
+      count(stats.load_ack_refused) + ", timed out " + count(stats.reset_fence_timed_out));
   // fix-scene-relay-order-0143: switches, gimmicks and platforms from a scene their sender had left, and the ones sent
   // again to a player who came into their scene just after.
   say("scene relays late dropped " + count(stats.scene_relay_late) + ", sent again to players coming in " +

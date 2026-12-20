@@ -66,8 +66,6 @@ class NativePvp(unittest.TestCase):
             self.assertIn("outcome", k, k)
             self.assertEqual(len(k["record"]), 38, k)
         self.assertEqual([k["outcome"] for k in facts], ["kept_off"] * 4 + ["guarded"])
-        self.assertTrue(facts[-1]["b_guard_anim"], facts[-1])
-        self.assertEqual([k["b_front_bit"] for k in facts], [0] * 4 + [1])
         self.assertEqual(len({k["seq"] for k in facts}), 5, facts)   # one strike per press
 
     def test_no_strike_fails(self):

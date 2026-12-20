@@ -25,6 +25,7 @@
 #include <variant>
 
 #include "coop/presence/show_delay.hpp"
+#include "coop/protocol/spawn_guard.hpp"  // fix-spawn-grief-0144
 
 namespace {
 // Row 392: a copy's velocity is the slope of the path it is shown on, over this much of it.
@@ -164,7 +165,8 @@ bool Fused(std::string_view name) {
 } // namespace
 
 bool IsShared(std::string_view name) {
-    return Find(name) != nullptr || (CoopEnemyShots::On() && CoopEnemyShots::IsEnemyShot(name));
+    return Find(name) != nullptr || (CoopEnemyShots::On() && CoopEnemyShots::IsEnemyShot(name)) ||
+           (CoopEnemyShots::On() && CoopEnemyShots::RocksOn() && CoopEnemyShots::IsTrailRock(name));  // fix-dmt-rocks-0144
 }
 bool Explodes(std::string_view name) {
     const Kind* k = Find(name);
@@ -314,6 +316,22 @@ void Sync::Apply(std::uint64_t now_us) {
                 copies_.count(s->id) != 0 || !s->state.position || !Finite(*s->state.position)) {
                 continue;
             }
+            // fix-dmt-rocks-0144: a trail rock is shown only from our rock owner (another player, not us).
+            if (CoopEnemyShots::IsTrailRock(s->actor) &&
+                (rock_owner_ == 0 || s->id.maker != rock_owner_ || s->id.maker == rock_self_)) {
+                continue;
+            }
+            // fix-spawn-grief-0144 (coop/protocol/spawn_guard.hpp): at most a maker's live count of shots (an old or
+            // modified server lets a flood through); its live ones here are its copies not removed.
+            {
+                namespace guard = coop::protocol::spawn_guard;
+                const std::size_t live = static_cast<std::size_t>(std::count_if(
+                    copies_.begin(), copies_.end(),
+                    [&](const auto& e) { return !e.second.removed && e.first.maker == s->id.maker; }));
+                if (live >= guard::LimitsFor(guard::Kind::shot, false).live + 8) {
+                    continue;
+                }
+            }
             Remote r;
             r.key = next_key_++;
             r.actor = s->actor;
@@ -332,6 +350,7 @@ void Sync::Apply(std::uint64_t now_us) {
             r.animation = s->state.animation;
             r.animation_at = s->state.time.server_time_us;
             r.effect = std::string(OwnMadeEffect(s->actor, s->flags));  // design-farore-puppet: played once
+            r.rogue_effect = (s->flags & proto::object_spawn::effect) != 0;  // Trial of Courage P1b (N4)
             copies_.emplace(s->id, std::move(r));
         } else if (const auto* p = std::get_if<proto::ObjectSample>(&m)) {
             auto it = copies_.find(p->id);
@@ -645,7 +664,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             continue;
         }
         const bool enemy_shot = CoopEnemyShots::IsEnemyShot(s.name);
-        if (enemy_shot) {
+        // fix-dmt-rocks-0144: a trail rock goes the enemy shots' way, its maker the trail's rock owner.
+        const bool rock = CoopEnemyShots::IsTrailRock(s.name);
+        if (enemy_shot || rock) {
             // A copy enemy here fires its own shot next to the owner's copy
             // shot: never claimed by place, only by the director's report.
             auto local = local_.find(s.address);
@@ -655,6 +676,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             }
             if (local == local_.end()) {
                 const auto verdict = self == 0 ? CoopEnemyShots::Verdict::keep
+                                     : rock    ? CoopEnemyShots::DecideRock(self, rock_owner_)
                                                : CoopEnemyShots::Decide(s.name, s.position, shooters_);
                 decided_.push_back({s.name, s.position, verdict});
                 if (verdict != CoopEnemyShots::Verdict::send) {
@@ -673,10 +695,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             }
         }
         // A copy the director made but has not reported yet: the nearest
-        // unclaimed copy of that name.
+        // unclaimed copy of that name. Trial of Courage P1b: never one our Effect Runner made (ours, below).
+        const bool runner = runner_made_.count(s.address) != 0;
         bool claimed = false;
         for (auto& [id, r] : copies_) {
-            if (enemy_shot || s.flower) {
+            if (enemy_shot || rock || s.flower || runner) {
                 break;  // (row 332: a lifted bomb flower is ours, never another player's copy)
             }
             if (r.address == 0 && r.actor == s.name && Distance(r.Position(), s.position) < kClaimDistance) {
@@ -687,7 +710,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             }
         }
         for (Carrier& c : carriers_) {  // issue 166: made, not reported yet
-            if (!claimed && !enemy_shot && !s.flower && c.address == 0 && c.actor == s.name &&
+            if (!claimed && !runner && !enemy_shot && !s.flower && c.address == 0 && c.actor == s.name &&
                 Distance(c.position, s.position) < kClaimDistance) {
                 c.address = s.address;
                 copy_addresses_.insert(s.address);
@@ -714,6 +737,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         m.vtable = s.vtable;
         m.flower = s.flower;
         m.actor_id = s.actor_id;  // row 390
+        m.rogue_effect = runner;  // Trial of Courage P1b
         if (bomb_share_ && CoopBombShare::IsBomb(s.name) && !s.flower) {
             CoopBombShare::TheOwnBombs().Note(m.id, true);  // its HANDOVER_ASK is ours to answer
         }
@@ -722,6 +746,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         out.id = m.id;
         out.actor = s.name;
         out.flags = Flies(s.name) ? proto::object_spawn::projectile : 0;
+        if (m.rogue_effect) {
+            out.flags |= proto::object_spawn::effect;  // P1b: a run's effect actor (design N4 on the copies)
+        }
         if (const auto first = first_own_.find(s.address); first != first_own_.end()) {
             out.flags |= first->second;  // design-farore-puppet: was there at the first walk (else: just set)
             first_own_.erase(first);
@@ -801,6 +828,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             out.reason = CoopBombShare::GoneReason(true, m.blown, pouch_.RoseNear(now_us), otherwise);
             bomb_notes_.push_back("our taken bomb #" + Hex(m.id.value) + " gone, reason " +
                                   std::to_string(static_cast<int>(out.reason)));
+        } else if (m.rogue_effect && Explodes(m.name)) {
+            // Trial of Courage P1b: the Runner's bomb is set off on its first live frame (a bombchu runs until it
+            // hits): exploded however young, so every copy goes off where it did.
+            out.reason = proto::RemoveReason::exploded;
         } else if (m.touched) {
             // fix-owner5b-u4: blown at a puppet's touch (above): exploded however young (GoneReason says gone under
             // kExplodeMinUs, which deletes the copies with no blast).
@@ -827,7 +858,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         out.position = m.made_up ? ShotPlace(m, now_us) : m.position;
         send.emplace_back(out);
         flights_.push_back({m.id, m.name, lived, m.far, m.top_speed, out.reason,
-                            m.shot_at.has_value(), m.made_up, m.bounces, m.far_at, m.turn_seen});
+                            m.shot_at.has_value(), m.made_up, m.bounces, m.far_at, m.turn_seen, m.position,
+                            link_ ? std::optional<float>(m.position[1] - (*link_)[1]) : std::nullopt});
         it = mine_.erase(it);
     }
     // Addresses the game may give to a new actor later.
@@ -1543,6 +1575,12 @@ std::optional<CoopPuppet::Call> Director::NextDoomed(CoopPuppet::Guest& guest, s
             d.since_ms = now_ms;
         }
         if (now_ms - d.since_ms > kWaitMs || done_doomed_.count(d.address) != 0) {
+            if (done_doomed_.count(d.address) != 0) {
+                // build-trial-spots-0144 (fix 5): said, so a dropped delete is seen (a re-used address is erased at
+                // its create's take, below: Pending::take).
+                Say("enemy shot " + Hex(d.address) + ": delete dropped (deleted " +
+                    std::to_string(now_ms - done_doomed_[d.address]) + " ms ago)");
+            }
             it = doomed_.erase(it);
             continue;
         }
@@ -1575,6 +1613,26 @@ std::optional<CoopPuppet::Call> Director::NextDoomed(CoopPuppet::Guest& guest, s
         return c;
     }
     return std::nullopt;
+}
+
+std::set<std::uint64_t> Director::RogueAddresses(const std::map<std::uint64_t, std::uint64_t>& live) {
+    std::set<std::uint64_t> out;
+    for (const auto& [key, actor] : live) {
+        if ((key & kRogueKeyBit) != 0 && actor != 0) {
+            out.insert(actor);
+        }
+    }
+    return out;
+}
+
+std::set<std::uint64_t> Sync::EffectCopyAddresses() const {
+    std::set<std::uint64_t> out;
+    for (const auto& [id, r] : copies_) {
+        if (r.rogue_effect && r.live && r.address != 0) {
+            out.insert(r.address);
+        }
+    }
+    return out;
 }
 
 std::map<std::uint64_t, std::uint64_t> Director::Live() const {
@@ -1748,6 +1806,9 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
             } else {
                 slot.taken = result;
                 slot.phase = Phase::live;
+                // build-trial-spots-0144 (fix 5): the game re-used a deleted actor's address for our create: a
+                // delete of this new actor is not the old one's again.
+                done_doomed_.erase(result);
                 if (slot.effects) {
                     effect_fails_[slot.copy_of] = 0;
                 }
@@ -2827,6 +2888,19 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
                Wanted(s.key) != nullptr;
     });
     // Row 622: no create while our Link is not in the world (a load, the title): asked once he is.
+    // rca-trial-no-enemies-0144: a shut lasting 3 s with creates due is said once.
+    if (InWorld()) {
+        world_wait_since_ = 0;
+        world_wait_said_ = false;
+    } else if (!any_new && retry == slots_.end()) {
+        world_wait_since_ = 0;
+    } else if (world_wait_since_ == 0) {
+        world_wait_since_ = now_ms == 0 ? 1 : now_ms;
+    } else if (!world_wait_said_ && now_ms >= world_wait_since_ + 3000) {
+        world_wait_said_ = true;
+        const auto due = std::count_if(copies_.begin(), copies_.end(), [&](const Copy& c) { return Due(c, now_ms); });
+        Say(std::to_string(std::max<std::ptrdiff_t>(due, 1)) + " copies wait: our Link is not in the world");
+    }
     if ((!any_new && retry == slots_.end()) || !InWorld() || !ReadValue(guest, base_ + addr::kActorManagerPtr, manager) || manager == 0 ||
         !ReadValue(guest, base_ + addr::kGotCreateDefault, create_default)) {
         return std::nullopt;
@@ -2850,8 +2924,9 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
                 continue;
             }
         }
-        if (StandInOnly(copy.actor)) {
-            // Never the game's own lure: a fish here would go for it.
+        if (StandInOnly(copy.actor) && !copy.real) {
+            // Never the game's own lure: a fish here would go for it. (design-epona-native-seat-0144: a ride copy
+            // asks for the game's own horse only with LICHII_COOP_HORSE_SEAT, its brain held, coop_ride.h.)
             std::lock_guard lock(mutex_);
             if (no_stand_in_.count(copy.actor) != 0) {
                 started_.insert(copy.key);
@@ -2868,7 +2943,14 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         }
         const auto free = std::find_if(slots_.begin(), slots_.end(),
                                        [](const Slot& s) { return s.key == 0; });
-        if (free == slots_.end()) {
+        // fix-longshot-water-unmade-0144: a long-lived kind (an enemy, a drop, ...) never takes the shot lane's
+        // kShotSlots, so another player's shot is made even while those fill their own slots for a whole scene.
+        const bool lane_kept =
+            free != slots_.end() && !ShotLane(copy.key) &&
+            std::size_t(std::count_if(slots_.begin(), slots_.end(), [](const Slot& s) {
+                return s.key != 0 && !ShotLane(s.key);
+            })) >= kSlots - kShotSlots;
+        if (free == slots_.end() || lane_kept) {
             // design-copy-giveup-retry-0141 (case F): asked the frame a slot frees; a long wait is said once.
             if (slots_full_since_ == 0) {
                 slots_full_since_ = now_ms;
@@ -2881,9 +2963,15 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
                 };
                 const auto waiting = std::count_if(copies_.begin(), copies_.end(),
                                                    [&](const Copy& w) { return Due(w, now_ms); });
-                Say(std::to_string(waiting) + " copies wait for a free slot (" + std::to_string(kSlots) + " busy: " +
+                Say(std::to_string(waiting) + " copies wait for a free slot (" +
+                    std::to_string(busy({Phase::creating, Phase::waiting, Phase::live})) + " of " +
+                    std::to_string(kSlots) + " busy: " +
                     std::to_string(busy({Phase::creating, Phase::waiting})) + " being made, " +
-                    std::to_string(busy({Phase::live})) + " live)");
+                    std::to_string(busy({Phase::live})) + " live; " + std::to_string(kShotSlots) +
+                    " kept for shots)");
+            }
+            if (lane_kept) {
+                continue;  // the shot lane's slots: a shot later in the list may still take one
             }
             return std::nullopt;  // all busy: next frame
         }
@@ -3025,6 +3113,7 @@ Director& TheDirector() {
 #include "coop_pvp_game.h"
 #include "coop_core_switches.h"
 #include "coop_svc.h"
+#include "coop_rogue_effects_make.h"  // Trial of Courage P1b: effect copies (N4)
 
 namespace CoopSpawn {
 namespace {
@@ -3057,11 +3146,16 @@ public:
         if (session == nullptr || !scene || scene->empty() || now_us == 0 || !Ready(system)) {
             // Row 953 review: no walk, no count (a session's last count would stay in the solo line).
             CoopBodyCount::Set(CoopBodyCount::Field::game_actors, 0);
-            if (!scene || scene->empty()) {
-                TheDirector().SetOurLink(0);  // row 622: no scene, so our Link is not in the world (no stale actor)
+            // Row 622: no scene, so our Link is not in the world (no stale actor). rca-trial-no-enemies-0144: alone
+            // (a Trial run) nobody else tells him: the Link CoopObjects' walk noted (CoopObjects::Share runs first).
+            const bool has_scene = scene && !scene->empty();
+            if (const auto link = LinkToTell(has_scene, session != nullptr,
+                                             has_scene ? CoopObjects::OurLinkActor() : std::nullopt)) {
+                TheDirector().SetOurLink(*link);
             }
             if (active_) {
                 sync_.Reset();
+                CoopRogueMake::TheEffectCopies().Set({});  // Trial of Courage P1b: no copies of effect actors now
                 CoopShotReflect::TheQueue().Reset();
                 CoopProjectiles::TheLures().Set({});
                 CoopPose::SetSources(CoopPose::SourceKind::shot, {});  // anim-sync-all P2
@@ -3115,13 +3209,20 @@ public:
         }
         // Enemy shots: who owns the enemies (coop_objects' last walk).
         sync_.SetShooters(CoopEnemyShots::Shooters(now_us));
+        sync_.SetRockOwner(self, CoopEnemyShots::RockOwner(now_us));  // fix-dmt-rocks-0144
         sync_.SetHide(CoopEnemyShots::HideOn());
         sync_.CastFields(fields);  // row 343: our Link's casts, before Tick (a scene change ends them there)
         sync_.SetLiftedByUs(TheDirector().LiftedByUs());  // bomb-putaway-0131: our Lifter's hold, the take
         sync_.SetOurHeld(TheDirector().OurHeld());  // row 390: our own bombs' hold, the game's word
         sync_.SetHeldStandIns(TheDirector().HeldStandInsLive());  // row 501 F3a
         sync_.SetHeldChuStandIn(TheDirector().HeldStandInReady("Item_Bombchu"));  // fix-owner5c-u6
-        sync_.Tick(*scene, self, now_us, seen, TheDirector().Live(), send, copies);
+        const auto live = TheDirector().Live();
+        sync_.SetRunnerMade(Director::RogueAddresses(live));  // Trial of Courage P1b: the Runner's own (empty: no run)
+        sync_.Tick(*scene, self, now_us, seen, live, send, copies);
+        CoopRogueMake::TheEffectCopies().Set(sync_.EffectCopyAddresses());  // P1b (N4): read by the Life step
+        for (const std::int32_t dropped : CoopRogueMake::TheEffectCopies().TakeDropped()) {
+            LOG_INFO(Core, "coop: rogue: a copy of another player's effect hit our Link: dropped {} (PvP off)", dropped);
+        }
         // Row 177 (coop_shot_reflect.h): shots sent back. Ours in another game: the game's own call here (the
         // caller below); another player's sent back by our Link here: told to its owner.
         TheDirector().SetOurLink(CoopObjects::OurLinkActor().value_or(0));
@@ -3221,10 +3322,12 @@ public:
         for (const auto& f : sync_.Flights()) {
             LOG_INFO(Core,
                      "coop: shots: our {} #{:#x} gone (reason {}) after {} ms: went {:.2f} m from "
-                     "where it was made, top speed {:.1f} m/s{}, bounced {} times",
+                     "where it was made, top speed {:.1f} m/s{}, bounced {} times, last at {:.2f} {:.2f} {:.2f} ({})",
                      f.name, f.id.value, static_cast<int>(f.reason), f.lived_us / 1000, f.far,
                      f.top_speed,
-                     f.made_up ? ", shot (flight made up)" : f.shot ? ", shot" : "", f.bounces);
+                     f.made_up ? ", shot (flight made up)" : f.shot ? ", shot" : "", f.bounces, f.last_at[0],
+                     f.last_at[1], f.last_at[2],
+                     f.over_feet ? fmt::format("{:+.2f} m over our Link's feet", *f.over_feet) : "no Link read");
             // Row 164 follow-up (the audit's stun gap): the boomerang and the hookshot come back, so they never end
             // at what they hit. Their turn (the farthest point) is where they hit or held: a boss copy within reach
             // of it takes it as our hit, as a seed's end (Barinade's stem and jellyfish, Morpha's nucleus, the Flare
@@ -3463,6 +3566,22 @@ private:
         return a;
     }
 
+    // fix-dmt-rocks-0144: a rolling rock of a trail rock's name with a placement hash is placed (the world sync's
+    // movable, CoopWorld::IsRoller), never a spawner's rock. Unread: taken as made (the spawners' rocks have none).
+    static bool PlacedRock(Core::Memory::Memory& memory, u64 a, std::string_view name) {
+        if (!CoopEnemyShots::IsTrailRock(name)) {
+            return false;
+        }
+        constexpr u64 kActorPlacement = 0x3d8;  // (coop_objects.cpp's)
+        constexpr u64 kPlacementHash = 0x88;
+        const auto placement = Get<u64>(memory, a + kActorPlacement);
+        if (!placement || *placement == 0 || !memory.IsValidVirtualAddressRange(*placement + kPlacementHash, 8)) {
+            return false;
+        }
+        const auto hash = Get<u64>(memory, *placement + kPlacementHash);
+        return hash && *hash != 0 && *hash != ~u64{0};
+    }
+
     // The shared made actors on the list. False when the list changed under us.
     bool Walk(Core::Memory::Memory& memory, std::vector<Seen>& out, std::vector<Seen>& fields) {
         const auto manager = Get<u64>(memory, main_ + CoopPuppet::addr::kActorManagerPtr);
@@ -3496,7 +3615,7 @@ private:
                             Get<float>(memory, a + CoopPuppet::addr::kActorPosition + 4 * i).value_or(0.0f);
                     }
                     fields.push_back(std::move(f));
-                } else if (IsShared(name) || flower) {
+                } else if ((IsShared(name) || flower) && !PlacedRock(memory, a, name)) {
                     Seen s;
                     s.address = a;
                     s.name = flower ? std::string("Item_Bomb") : name;  // row 332: shared as a bomb
@@ -3516,7 +3635,7 @@ private:
                         // Issue 169: the fuse's blink; issue 85: the hook's chain.
                         s.animation = Slot0(memory, a);
                     }
-                    if (CoopEnemyShots::IsEnemyShot(s.name)) {
+                    if (CoopEnemyShots::IsEnemyShot(s.name) || CoopEnemyShots::IsTrailRock(s.name)) {
                         s.vtable = Get<u64>(memory, a).value_or(0);  // checked again at a delete
                     }
                     if (Explodes(s.name)) {
@@ -3642,6 +3761,12 @@ void Frame(Core::System& system, coop::host::Session* session,
     if (On()) {
         UseDirector();
         TheGlue().Frame(system, session, scene, server_now_us);
+    }
+}
+
+void NoTeller() {
+    if (On()) {
+        TheDirector().ForgetOurLink();
     }
 }
 

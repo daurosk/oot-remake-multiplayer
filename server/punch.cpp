@@ -1,9 +1,10 @@
 #include "punch.hpp"
 
+#include "coop/protocol/os_random.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <random>
 #include <utility>
 
 namespace coop::server::nat {
@@ -108,9 +109,8 @@ HostRendezvous::HostRendezvous(HostConfig config) : config_(std::move(config)) {
   key_ = punch_key(config_.password);
   if (!config_.random_id) {
     config_.random_id = [] {
-      std::random_device device;
       StunId id{};
-      for (auto& b : id) b = static_cast<std::uint8_t>(device());
+      protocol::os_random(id);
       return id;
     };
   }
@@ -171,7 +171,8 @@ void HostRendezvous::service(std::uint64_t now_ms) {
   }
   for (auto it = answers_.begin(); it != answers_.end();) {
     if (!config_.remember_friends && now_ms >= it->expire) {
-      say("punch: stopped answering " + show(it->answer.guest) + " (10 minutes after the answer code)");
+      say("punch: stopped answering " + (it->room ? std::string("a room guest") : show(it->answer.guest)) +
+          " (10 minutes after the answer code)");
       it = answers_.erase(it);
       continue;
     }
@@ -230,7 +231,7 @@ bool HostRendezvous::on_datagram(Addr from, std::span<const std::uint8_t> data, 
       ++stats_.guest_punches;
       if (!it->heard) {
         it->heard = true;
-        say("punch: the friend's helper got through from " + show(from) +
+        say("punch: the friend's helper got through" + (it->room ? std::string() : " from " + show(from)) +
             (from == it->answer.guest ? std::string()
                                       : std::string(" (not the answer code's address: their router changes ports)")));
       }
@@ -244,7 +245,7 @@ bool HostRendezvous::on_datagram(Addr from, std::span<const std::uint8_t> data, 
   }
 }
 
-CodeError HostRendezvous::add_answer(std::string_view text, std::uint64_t now_ms) {
+CodeError HostRendezvous::add_answer(std::string_view text, std::uint64_t now_ms, From from) {
   const AnswerRead read = read_answer(text, config_.password, unix_now());
   if (read.error != CodeError::kOk) return read.error;
   if (!config_.allow_private && !is_public(read.answer.guest.ip)) return CodeError::kNotPublic;
@@ -259,8 +260,13 @@ CodeError HostRendezvous::add_answer(std::string_view text, std::uint64_t now_ms
   }
   it->punch_until = now_ms + config_.punch_ms;
   it->next_send = now_ms;
-  say("punch: answer code accepted; sending punches to " + show(read.answer.guest) +
-      " for 10 seconds. Your friend's Join.bat window says when the game connects.");
+  it->room = from == From::kRoom;
+  if (it->room) {
+    say("punch: a room guest's answer code accepted; punching toward them for 10 seconds");
+  } else {
+    say("punch: answer code accepted; sending punches to " + show(read.answer.guest) +
+        " for 10 seconds. Your friend's Join.bat window says when the game connects.");
+  }
   return CodeError::kOk;
 }
 

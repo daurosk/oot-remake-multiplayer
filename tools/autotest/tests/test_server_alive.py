@@ -9,7 +9,9 @@ hookshot.py run slept 1 s and went on, and both games joined the orphan. These t
 - hs.udp_port_holder: free = '' and held = non-empty (the pid on Windows);
 - hs.KillOnCloseJob: a process put in it dies when its holder is killed outright (TerminateProcess);
 - live.py adopt: every pid of pids.json (games + server) goes in the job only while it is still that process (its
-  image = the session's game/server exe, made no later than the pids.json write: review-tests-153-7).
+  image = the session's game/server exe, made no later than the pids.json write: review-tests-153-7);
+- live.py Jobs (rca-server-silent-exit-0144): the server in a job that never holds a game, each game in its own, so a
+  game launcher's job that closes (`live.py quit A`) never takes the server; the watchdog says a server end it did not ask.
 """
 import json
 import os
@@ -241,11 +243,13 @@ class LiveServerStart(unittest.TestCase):
 
 
 class FakeJob:
-    def __init__(self, refuse=()):
-        self.calls, self.refuse, self.skipped = [], set(refuse), {}
+    def __init__(self, refuse=(), calls=None):
+        self.calls, self.refuse, self.skipped = ([] if calls is None else calls), set(refuse), {}
+        self.pids = []
 
     def add(self, pid, image, not_after):
         self.calls.append((pid, image, not_after))
+        self.pids.append(pid)
         if pid in self.refuse:
             self.skipped[pid] = "image other.exe, not %s" % image
             return False
@@ -261,11 +265,34 @@ def session_dir(d, games, server, runner_server="C:/k/coop_server.exe"):
         json.dump({"games": games, "server": server}, f)
 
 
+class FakeExitWatch:
+    """hs.ExitWatch stand-in: ended() is None until .code is set."""
+    made = []
+
+    def __init__(self, pid):
+        self.pid, self.code, self.closed = pid, None, False
+        FakeExitWatch.made.append(self)
+
+    def ended(self):
+        return None if self.closed else self.code
+
+    def close(self):
+        self.closed = True
+
+
+def fake_jobs(refuse=()):
+    """live.Jobs of FakeJobs; .calls: every add() of all of them, in order."""
+    calls = []
+    jobs = live.Jobs(new_job=lambda: FakeJob(refuse, calls))
+    jobs.calls = calls
+    return jobs
+
+
 class Adopt(unittest.TestCase):
     def test_games_and_server_with_their_images(self):
         with tempfile.TemporaryDirectory() as d:
             session_dir(d, {"A": 11, "B": 12}, 13)
-            job = FakeJob()
+            job = fake_jobs()
             self.assertEqual(live.adopt(d, job), {})
             written = os.path.getmtime(os.path.join(d, "pids.json"))
             exe = "longshot.exe" if hs.WINDOWS else "longshot"
@@ -276,7 +303,7 @@ class Adopt(unittest.TestCase):
     def test_skipped_pid_named(self):
         with tempfile.TemporaryDirectory() as d:
             session_dir(d, {"A": 11}, 13)
-            self.assertEqual(live.adopt(d, FakeJob(refuse={11})), {11: "image other.exe, not %s"
+            self.assertEqual(live.adopt(d, fake_jobs(refuse={11})), {11: "image other.exe, not %s"
                                                                    % os.path.join(d, "lane1-A", "longshot.exe"
                                                                                   if hs.WINDOWS else "longshot")})
 
@@ -287,7 +314,7 @@ class Adopt(unittest.TestCase):
             session_dir(d, {"A": 11}, 13)
             path = os.path.join(d, "pids.json")
             os.utime(path, (1000.0, 1000.0))
-            job = FakeJob()
+            job = fake_jobs()
             live.adopt(d, job)
             with open(path, "w") as f:
                 json.dump({"games": {"A": 31}, "server": 13}, f)
@@ -301,22 +328,102 @@ class Adopt(unittest.TestCase):
             session_dir(d, {"A": 11}, None)
             with open(os.path.join(d, "pids.json"), "w") as f:
                 json.dump({"games": {"A": 11, "B": 99}, "server": None}, f)
-            job = FakeJob()
+            job = fake_jobs()
             live.adopt(d, job)
             self.assertIn((99, None, os.path.getmtime(os.path.join(d, "pids.json"))), job.calls)
 
     def test_watch_adopts_each_look(self):
         with tempfile.TemporaryDirectory() as d:
             session_dir(d, {"A": 21}, 22)
-            job = FakeJob()
+            job = fake_jobs()
             looks = []
 
             def sleep(s):
                 looks.append(s)
                 if len(looks) == 2:
                     open(live.stop_file(d), "w").close()
-            self.assertEqual(live.watch(d, sleep=sleep, job=job), "stop asked")
+            self.assertEqual(live.watch(d, sleep=sleep, job=job, exit_watch=FakeExitWatch), "stop asked")
             self.assertEqual(sorted(c[0] for c in job.calls), [21, 21, 21, 22, 22, 22])
+
+    def test_server_never_shares_a_job_with_a_game(self):
+        # rca-server-silent-exit-0144: one job took game A first (nesting under A's launcher job), then the server;
+        # A's launcher ended and took the server. Whatever the order of pids.json, the server's job holds no game.
+        for games, server in (({"A": 11, "B": 12}, 13), ({"B": 12, "A": 11}, 13), ({"A": 11}, 9)):
+            with tempfile.TemporaryDirectory() as d:
+                session_dir(d, games, server)
+                with open(os.path.join(d, "pids.json"), "w") as f:
+                    json.dump({"games": games, "server": server, "clients": {"p3": 14}}, f)
+                jobs = fake_jobs()
+                live.adopt(d, jobs)
+                live.adopt(d, jobs)
+                self.assertEqual(set(jobs.server.pids) - {14}, {server})
+                for p in games.values():
+                    self.assertEqual(set(jobs.games[p].pids), {p})
+                self.assertEqual(len({id(j) for j in jobs.games.values()} | {id(jobs.server)}), len(games) + 1)
+
+    def test_relaunched_game_gets_a_new_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            session_dir(d, {"A": 11}, 13)
+            jobs = fake_jobs()
+            live.adopt(d, jobs)
+            with open(os.path.join(d, "pids.json"), "w") as f:
+                json.dump({"games": {"A": 31}, "server": 13}, f)
+            live.adopt(d, jobs)
+            self.assertIsNot(jobs.games[11], jobs.games[31])
+            self.assertEqual(set(jobs.server.pids), {13})
+
+    def test_server_end_not_asked_is_said_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            session_dir(d, {"A": 21}, 22)
+            FakeExitWatch.made = []
+            looks = []
+
+            def sleep(s):
+                looks.append(s)
+                if len(looks) == 1:
+                    FakeExitWatch.made[-1].code = "0x00000001"   # (killed: a job's close ends it with exit code 1)
+                if len(looks) == 4:
+                    open(live.stop_file(d), "w").close()
+            self.assertEqual(live.watch(d, sleep=sleep, job=fake_jobs(), exit_watch=FakeExitWatch), "stop asked")
+            with open(os.path.join(d, "steps.txt"), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn("server pid 22 ended (exit code 0x00000001) at ", lines[0])
+            self.assertIn("not asked by live.py", lines[0])
+            self.assertEqual([w.pid for w in FakeExitWatch.made], [22])
+
+    def test_planned_server_stop_is_not_said(self):
+        with tempfile.TemporaryDirectory() as d:
+            session_dir(d, {"A": 21}, 22)
+            FakeExitWatch.made = []
+            looks = []
+
+            def sleep(s):
+                looks.append(s)
+                if len(looks) == 1:
+                    live.plan(d, "server", "stopped")   # (live.py server stop: planned before its kill)
+                    FakeExitWatch.made[-1].code = "0x00000001"
+                if len(looks) == 3:
+                    open(live.stop_file(d), "w").close()
+            self.assertEqual(live.watch(d, sleep=sleep, job=fake_jobs(), exit_watch=FakeExitWatch), "stop asked")
+            self.assertFalse(os.path.exists(os.path.join(d, "steps.txt")))
+
+    def test_a_restarted_server_is_watched_anew(self):
+        with tempfile.TemporaryDirectory() as d:
+            session_dir(d, {"A": 21}, 22)
+            FakeExitWatch.made = []
+            looks = []
+
+            def sleep(s):
+                looks.append(s)
+                if len(looks) == 1:
+                    with open(os.path.join(d, "pids.json"), "w") as f:
+                        json.dump({"games": {"A": 21}, "server": 23}, f)
+                if len(looks) == 3:
+                    open(live.stop_file(d), "w").close()
+            live.watch(d, sleep=sleep, job=fake_jobs(), exit_watch=FakeExitWatch)
+            self.assertEqual([w.pid for w in FakeExitWatch.made], [22, 23])
+            self.assertTrue(FakeExitWatch.made[0].closed)
 
     def test_watch_without_job_adopts_nothing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -334,6 +441,64 @@ job = hs.KillOnCloseJob()
 print(child.pid, job.add(child.pid, sys.executable, time.time()), flush=True)
 time.sleep(120)
 '''
+
+
+LAUNCHER = r'''
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import hs
+job = hs.KillOnCloseJob()          # (stands for a game launcher's own kill-on-close job: Longshot.exe's)
+a = subprocess.Popen([sys.argv[2], "-I", "-c", "import time; time.sleep(90)"])
+print(a.pid, int(bool(job.k.AssignProcessToJobObject(job.h, int(a._handle)))), flush=True)
+sys.stdin.readline()               # (the game quits: the launcher ends, its job closes)
+'''
+
+
+@unittest.skipUnless(hs.WINDOWS, "Windows job objects")
+class LauncherJob(unittest.TestCase):
+    """rca-server-silent-exit-0144 with real job objects: game A in its launcher's job, A adopted FIRST, then the
+    server; the launcher ends (live.py quit A). The watchdog's jobs must keep the server alive."""
+
+    def test_server_outlives_a_game_launcher_that_ends(self):
+        py = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
+        hsdir = os.path.dirname(os.path.abspath(hs.__file__))
+        launcher = subprocess.Popen([py, "-I", "-c", LAUNCHER, hsdir, py], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    text=True)
+        server = subprocess.Popen([py, "-I", "-c", "import time; time.sleep(90)"])
+        game = None
+        try:
+            game, ok = (int(x) for x in launcher.stdout.readline().split())
+            self.assertEqual(ok, 1)
+            with tempfile.TemporaryDirectory() as d:
+                session_dir(d, {"A": game}, None, runner_server=py)
+                with open(os.path.join(d, "pids.json"), "w") as f:   # (A first: the order that broke the one job)
+                    json.dump({"games": {"A": game}, "server": None, "images": {"A": py}}, f)
+                jobs = live.Jobs()
+                self.assertEqual(live.adopt(d, jobs), {})
+                with open(os.path.join(d, "pids.json"), "w") as f:
+                    json.dump({"games": {"A": game}, "server": server.pid, "images": {"A": py}}, f)
+                self.assertEqual(live.adopt(d, jobs), {})
+                launcher.stdin.write("\n")
+                launcher.stdin.flush()
+                launcher.wait(10)
+                time.sleep(1.5)
+                self.assertFalse(hs.pid_alive(game), "the launcher's job did not take its game (no nesting to test)")
+                self.assertIsNone(server.poll(), "the server died with game A's launcher job")
+                w = hs.ExitWatch(server.pid)
+                self.assertIsNone(w.ended())
+                server.kill()
+                server.wait(10)
+                self.assertEqual(w.ended(), "0x00000001")   # (TerminateProcess(1): Popen.kill)
+                w.close()
+        finally:
+            for p in (server, launcher):
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(10)
+            launcher.stdin.close()
+            launcher.stdout.close()
+            if game and hs.pid_alive(game):
+                subprocess.run(["taskkill", "/F", "/PID", str(game)], capture_output=True)
 
 
 @unittest.skipUnless(hs.WINDOWS, "Windows job objects")

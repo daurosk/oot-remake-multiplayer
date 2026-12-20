@@ -1,0 +1,489 @@
+coop: v4 PR 10: players.primary / player.role in the engine
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0071. Apply with: git apply hookshot/patches-v4/0072-coop-v4-hook-api-10.patch
+
+design-longshot-hook-api r15, section 8 row 10 and section 3.3 (built by build-hook-api-prs-0144-2). One engine concept
+instead of co-op's 11 one-Link sites: the primary Link (who owns PlayerStatus, the saved place, the HUD and the id slot)
+and every other Player a mod named local_extra or remote.
+- host-sys players.rs: the roles (16 named at once, atomics, any thread; every actor nobody named is primary) and
+  hos_player_role(actor) for the host's C.
+- host/coop_bridge.c: other_player (PlayerStatus pos / dir / the saved place, the life receiver and player id slots,
+  the id clear, PlayerStatus.* via coop.status.*) answers "another player's" for a named Player before the module's own
+  lists, and role_player puts the HUD's action prompt (coop.prompt.copySkip) and the control guide (coop.guide.choice /
+  remove) on the primary Link for a named Player, whether the module is on or not.
+- game-core: player::seen and debug::player_update (Link's update: the core's own Link, the Debug tools, the spawner,
+  the state tap) take only the primary's; player::primary().
+- api services/native_players.rs: ModApi::player_role_set (state.write; primary refused) / player_role_clear,
+  player_role and players_primary (state.read); the journal takes every name back when the mod stops.
+- Tests (cargo test -p host-sys players, -p game-core player::, -p api native_players): two Players, the second named
+  local_extra then remote: never taken for Link, the C sees its role, the stop gives it back; 16 at most.
+  player::actor_lock: the one lock of every test that calls player::seen (ACTOR and SEEN_NS are the process's, not the
+  fake game's thread's; cargo runs tests side by side): the PR 10 test, the air peak test and actors::writes' peak_sampled
+  (Build full 50148908659: the PR 10 test read the air peak test's Link). Tests only; later patches' tests on them take it too.
+Not in this patch: the area queries (coop.areaOwnLink) still go by co-op's own seat-body list; a body -> actor read for
+any mod's extra Player needs a layout not read yet. With no mod naming a Player, nothing changes.
+
+diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
+index 38a671a67..fb08c3a6b 100644
+--- a/game/crates/api/src/services/mod.rs
++++ b/game/crates/api/src/services/mod.rs
+@@ -77,6 +77,7 @@ pub mod mods_host;
+ pub mod native;
+ pub mod native_hooks;
+ pub mod native_input;
++pub mod native_players;
+ pub mod native_reads;
+ pub mod nav;
+ pub mod net;
+diff --git a/game/crates/api/src/services/native_players.rs b/game/crates/api/src/services/native_players.rs
+new file mode 100644
+index 000000000..e29a1f978
+--- /dev/null
++++ b/game/crates/api/src/services/native_players.rs
+@@ -0,0 +1,108 @@
++//! Player roles for a built-in Rust mod (design-longshot-hook-api PR 10: `players.primary`, `player.role`): a mod that
++//! makes or drives more Players than the game's one Link names each one `local_extra` or `remote`
++//! ([`ModApi::player_role_set`], `state.write`), and the engine's one-Link places follow the primary only: PlayerStatus,
++//! the saved place, the life receiver and player id slots, the HUD's action prompt and control guide (host/coop_bridge.c,
++//! `hos_player_role`), the core's own Link, the Debug tools and the state tap (game-core `player::seen`,
++//! `debug::player_update`). Every name a mod gave is taken back when it stops.
++
++use host_sys::players::{self, Role};
++
++use crate::bindings::Permission;
++use crate::error::{ApiError, ApiResult, ErrorClass};
++
++use super::ModApi;
++
++/// A role a mod named ([`ModApi::player_role_set`]).
++#[derive(Debug)]
++#[must_use = "dropping it keeps the role until the mod stops; keep it to take it back sooner"]
++pub struct PlayerRole {
++    actor: u64,
++    key: crate::journal::LiveKey,
++}
++
++impl ModApi<'_> {
++    /// Names the Player actor `actor` another player's (`state.write`): `LocalExtra` or `Remote` (`Primary` is
++    /// refused: the primary is the game's own Link, whom nobody names). Refused past `host_sys::players::SLOTS`.
++    pub fn player_role_set(&mut self, actor: u64, role: Role) -> ApiResult<PlayerRole> {
++        self.require(Permission::StateWrite)?;
++        if actor == 0 || actor & 7 != 0 || role == Role::Primary {
++            return Err(ApiError::argument("a Player actor, named local_extra or remote"));
++        }
++        if !players::set_role(actor, role) {
++            return Err(ApiError::new(ErrorClass::Host, format!("no room to name another player ({} at most)", players::SLOTS)));
++        }
++        let key = self.services.live_add(self.main, self.id, format!("player {actor:#x} {}", role.name()), move |_, _| {
++            players::set_role(actor, Role::Primary);
++        });
++        Ok(PlayerRole { actor, key })
++    }
++
++    /// Takes a name back: the actor is the game's own again.
++    pub fn player_role_clear(&mut self, role: PlayerRole) {
++        players::set_role(role.actor, Role::Primary);
++        self.services.live_end(role.key);
++    }
++
++    /// `player.role(actor)` (`state.read`).
++    pub fn player_role(&self, actor: u64) -> ApiResult<Role> {
++        self.require(Permission::StateRead)?;
++        Ok(players::role(actor))
++    }
++
++    /// `players.primary()` (`state.read`): the Link that owns PlayerStatus, the HUD and the id slot, while present.
++    pub fn players_primary(&self) -> ApiResult<Option<u64>> {
++        self.require(Permission::StateRead)?;
++        Ok(game_core::player::primary())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++
++    use game_sites::MainThread;
++
++    use crate::call::ModId;
++    use crate::disk::MemDisk;
++    use crate::manifest::{Reader, parse};
++    use crate::perms::Grants;
++    use crate::services::Services;
++
++    use super::*;
++
++    #[test]
++    fn two_players_the_second_named_and_given_back_at_the_stop() {
++        host_sys::fake::reset();
++        let main = MainThread::for_tests();
++        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
++        let id = ModId::new("system/roles-test");
++        let m = Arc::new(
++            parse(
++                b"{\"id\":\"system/roles-test\",\"name\":\"R\",\"version\":\"1.0.0\",\"multiplayer\":\"all\",\"permissions\":[\"state.read\",\"state.write\"]}",
++                Reader::System,
++            )
++            .unwrap(),
++        );
++        let grants = Grants::from_names(["state.read", "state.write"]);
++        s.mod_starting(&main, &id, &m, &grants, true);
++        let (p1, p2, p3) = (0x7200_0000u64, 0x7200_1000u64, 0x7200_2000u64);
++        {
++            let mut cx = s.cx(&main, &id, grants.clone());
++            let _two = cx.api.player_role_set(p2, Role::LocalExtra).unwrap_or_else(|e| panic!("{e:?}"));
++            let three = cx.api.player_role_set(p3, Role::Remote).unwrap();
++            assert!(cx.api.player_role_set(p1, Role::Primary).is_err(), "nobody names the primary");
++            assert!(cx.api.player_role_set(p1 + 1, Role::Remote).is_err());
++            assert_eq!(cx.api.player_role(p1).unwrap(), Role::Primary);
++            assert_eq!(cx.api.player_role(p2).unwrap(), Role::LocalExtra);
++            assert_eq!(players::hos_player_role(p3), 2, "the C's one-Link places see it");
++            cx.api.player_role_clear(three);
++            assert_eq!(cx.api.player_role(p3).unwrap(), Role::Primary);
++            let _ = cx.api.players_primary().unwrap();
++        }
++        let cx = s.cx(&main, &id, Grants::default());
++        assert_eq!(cx.api.player_role(p2).err().map(|e| e.class), Some(ErrorClass::Permission));
++        drop(cx);
++        s.mod_stopped(&main, &id);
++        assert_eq!(players::role(p2), Role::Primary, "the stop takes the name back");
++    }
++}
+diff --git a/game/crates/game-core/src/actors/writes.rs b/game/crates/game-core/src/actors/writes.rs
+index 4d4fa6ae1..0ddcfeb87 100644
+--- a/game/crates/game-core/src/actors/writes.rs
++++ b/game/crates/game-core/src/actors/writes.rs
+@@ -1295,6 +1295,7 @@ mod tests {
+ 
+     /// His air peak as his update's site samples it (`crate::player::seen`).
+     fn peak_sampled(k: u64) -> Option<f32> {
++        let _actor = crate::player::actor_lock();
+         crate::player::seen(actor(k));
+         crate::player::air_peak(actor(k))
+     }
+diff --git a/game/crates/game-core/src/debug.rs b/game/crates/game-core/src/debug.rs
+index 277937a5b..ca367aee4 100644
+--- a/game/crates/game-core/src/debug.rs
++++ b/game/crates/game-core/src/debug.rs
+@@ -608,6 +608,11 @@ pub fn player_update(g: &mut GuestCtx<'_>, actor: u64) {
+     if !is_link(actor, components) {
+         return;
+     }
++    // (PR 10: another player's Player a mod named runs Link's update too; the tools, the spawner and the state tap are
++    // the primary Link's alone)
++    if host_sys::players::role(actor) != host_sys::players::Role::Primary {
++        return;
++    }
+     crate::player::seen(actor);
+     crate::session::note_player_seen();
+     if !travel::event_playing() {
+diff --git a/game/crates/game-core/src/player.rs b/game/crates/game-core/src/player.rs
+index df46cef42..c891fd254 100644
+--- a/game/crates/game-core/src/player.rs
++++ b/game/crates/game-core/src/player.rs
+@@ -147,7 +147,12 @@ pub fn progress(tokens: Option<u32>, pieces: Option<u32>) {
+ }
+ 
+ /// Link's update, after its checks (`game_player_seen`): his actor, his air peak as his own thread has it, and now.
++/// Only the primary Link's (design-longshot-hook-api PR 10): another player's Player a mod named
++/// (`host_sys::players`, local_extra or remote) runs the same update and is never taken for him.
+ pub fn seen(actor: u64) {
++    if host_sys::players::role(actor) != host_sys::players::Role::Primary {
++        return;
++    }
+     with_seen(|l| l.actor.store(actor, Ordering::Relaxed));
+     sample_air_peak(actor);
+     with_seen(|l| l.ns.store(host_sys::time::now_ns(), Ordering::Release));
+@@ -820,6 +825,13 @@ pub fn attention() -> Option<Attention> {
+     Some(Attention { target, kind })
+ }
+ 
++
++/// `players.primary()` (PR 10): the Link that owns PlayerStatus, the saved place, the HUD and the id slot, while he
++/// is present: [`actor`], which another player's Player never becomes ([`seen`]).
++#[must_use]
++pub fn primary() -> Option<u64> {
++    now_actor()
++}
+ /// Link now (`game_player_read`). When he is not present, the position and velocity are not read; life, rupees and
+ /// facing are read from the game's flags whenever they exist (they hold the save's values in menus and loads too).
+ #[must_use]
+@@ -845,6 +857,15 @@ pub fn read() -> Player {
+     p
+ }
+ 
++/// The one lock of every test that writes or reads back Link's actor and when he was seen (`ACTOR`, `SEEN_NS`): those
++/// are the process's, not the fake game's thread's, and cargo runs the tests side by side, so a test calling [`seen`]
++/// holds it while its own Link must stay the one there (later patches' tests on these globals take it too).
++#[cfg(test)]
++pub(crate) fn actor_lock() -> std::sync::MutexGuard<'static, ()> {
++    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
++    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -882,6 +903,22 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn another_players_player_is_never_taken_for_link() {
++        let _actor = actor_lock();
++        let other = 0x0dea_d000u64;
++        assert!(host_sys::players::set_role(other, host_sys::players::Role::LocalExtra));
++        seen(other);
++        let last = || with_seen(|l| l.actor.load(Ordering::Relaxed));
++        assert_ne!(last(), other, "a local extra player's update is not the primary Link's");
++        assert!(host_sys::players::set_role(other, host_sys::players::Role::Remote));
++        seen(other);
++        assert_ne!(last(), other);
++        assert!(host_sys::players::set_role(other, host_sys::players::Role::Primary));
++        seen(other);
++        assert_eq!(last(), other, "unnamed: the game's own again");
++    }
++
+     #[test]
+     fn link_is_his_vtable_and_his_movement_pointing_back() {
+         link();
+@@ -939,6 +976,7 @@ mod tests {
+         const LIFE: u64 = 0x8020_0000;
+         const LIFE_CLASS: u64 = 0x8030_0000;
+         const PLAYER: u64 = 0x8040_0000;
++        let _actor = actor_lock();
+         link();
+         fake::map(LIFE, 0x2000);
+         fake::map(PLAYER, 0x2000);
+diff --git a/game/crates/host-sys/src/lib.rs b/game/crates/host-sys/src/lib.rs
+index cb365e356..550cc5789 100644
+--- a/game/crates/host-sys/src/lib.rs
++++ b/game/crates/host-sys/src/lib.rs
+@@ -144,6 +144,8 @@ pub mod options;
+ pub mod input;
+ /// Keys and pads a built-in mod claims (PR 9).
+ pub mod input_claim;
++/// Player roles: the game's own Link and a mod's other players (PR 10).
++pub mod players;
+ 
+ /// Input recordings (host/input_movie.c, issue 1113): what the game side records and a replay gives back.
+ pub mod movie;
+diff --git a/game/crates/host-sys/src/players.rs b/game/crates/host-sys/src/players.rs
+new file mode 100644
+index 000000000..64eb4246b
+--- /dev/null
++++ b/game/crates/host-sys/src/players.rs
+@@ -0,0 +1,148 @@
++//! Which Player actors are the game's own Link and which are a mod's other players (design-longshot-hook-api PR 10:
++//! `players.primary` / `player.role`). The game assumes one Link with a Player component; a mod that makes more (local co-op
++//! seats, another PC's players, an NPC mod's second Link) names each one's role here, and the engine's places that
++//! belong to one Link only ask it:
++//!
++//! - **primary**: the Link that owns PlayerStatus (position, direction, the saved place), the player id and life
++//!   receiver slots, the HUD's action prompt and control guide, and the core's own Link (`game_core::player`'s, what the
++//!   API's `player` reads and the Debug tools find). Every actor nobody named is primary (the game's own);
++//! - **local_extra**: another player on this PC (a seat), driven by its own pad;
++//! - **remote**: another PC's player, its copy here.
++//!
++//! A non-primary Player writes no PlayerStatus, takes no slot and never touches the HUD (host/coop_bridge.c's
++//! `other_player` and `coop_copy_player` ask [`hos_player_role`] before their own lists). At most [`SLOTS`] named
++//! at once; atomics, any thread.
++
++use core::ffi::c_int;
++use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
++use std::sync::{Mutex, PoisonError};
++
++/// Actors named at once.
++pub const SLOTS: usize = 16;
++
++/// A Player's role.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub enum Role {
++    /// The game's own Link (every actor nobody named).
++    Primary,
++    /// Another player on this PC.
++    LocalExtra,
++    /// Another PC's player, its copy here.
++    Remote,
++}
++
++impl Role {
++    /// Its number (C's: 0 primary, 1 local_extra, 2 remote).
++    #[must_use]
++    pub fn code(self) -> u8 {
++        match self {
++            Role::Primary => 0,
++            Role::LocalExtra => 1,
++            Role::Remote => 2,
++        }
++    }
++
++    /// Its name, as the API says it.
++    #[must_use]
++    pub fn name(self) -> &'static str {
++        match self {
++            Role::Primary => "primary",
++            Role::LocalExtra => "local_extra",
++            Role::Remote => "remote",
++        }
++    }
++
++    /// The role of that name.
++    #[must_use]
++    pub fn by_name(name: &str) -> Option<Self> {
++        [Role::Primary, Role::LocalExtra, Role::Remote].into_iter().find(|r| r.name() == name)
++    }
++}
++
++static ACTORS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
++static ROLES: [AtomicU8; SLOTS] = [const { AtomicU8::new(0) }; SLOTS];
++/// Writers one at a time (readers never wait: an actor's slot is written role first, then the actor).
++static WRITE: Mutex<()> = Mutex::new(());
++
++/// Names `actor`'s role (`Primary`: unnamed again). `false` for a null actor, or with [`SLOTS`] named already.
++pub fn set_role(actor: u64, role: Role) -> bool {
++    if actor == 0 {
++        return false;
++    }
++    let _w = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
++    let at = ACTORS.iter().position(|a| a.load(Ordering::Acquire) == actor);
++    if role == Role::Primary {
++        if let Some(i) = at {
++            ACTORS[i].store(0, Ordering::Release);
++            ROLES[i].store(0, Ordering::Release);
++        }
++        return true;
++    }
++    let Some(i) = at.or_else(|| ACTORS.iter().position(|a| a.load(Ordering::Acquire) == 0)) else { return false };
++    ROLES[i].store(role.code(), Ordering::Release);
++    ACTORS[i].store(actor, Ordering::Release);
++    true
++}
++
++/// `actor`'s role now.
++#[must_use]
++pub fn role(actor: u64) -> Role {
++    if actor == 0 {
++        return Role::Primary;
++    }
++    match ACTORS.iter().position(|a| a.load(Ordering::Acquire) == actor).map(|i| ROLES[i].load(Ordering::Acquire)) {
++        Some(1) => Role::LocalExtra,
++        Some(2) => Role::Remote,
++        _ => Role::Primary,
++    }
++}
++
++/// Every actor named now, with its role.
++#[must_use]
++pub fn named() -> Vec<(u64, Role)> {
++    ACTORS
++        .iter()
++        .map(|a| a.load(Ordering::Acquire))
++        .filter(|&a| a != 0)
++        .map(|a| (a, role(a)))
++        .filter(|(_, r)| *r != Role::Primary)
++        .collect()
++}
++
++/// `hos_player_role`: `actor`'s role's number (0 primary, 1 local_extra, 2 remote), for the host's C.
++#[unsafe(no_mangle)]
++pub extern "C" fn hos_player_role(actor: u64) -> c_int {
++    c_int::from(role(actor).code())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn roles_are_named_and_unnamed() {
++        let (a, b) = (0x7000_0010u64, 0x7000_0020u64);
++        assert_eq!(role(a), Role::Primary, "nobody named it: the game's");
++        assert!(set_role(a, Role::LocalExtra));
++        assert!(set_role(b, Role::Remote));
++        assert_eq!((hos_player_role(a), hos_player_role(b)), (1, 2));
++        assert!(named().contains(&(a, Role::LocalExtra)));
++        assert!(set_role(a, Role::Remote), "renamed in place");
++        assert_eq!(role(a), Role::Remote);
++        assert!(set_role(a, Role::Primary));
++        assert!(set_role(b, Role::Primary));
++        assert_eq!((role(a), role(b)), (Role::Primary, Role::Primary));
++        assert!(!set_role(0, Role::Remote));
++        assert_eq!(Role::by_name("local_extra"), Some(Role::LocalExtra));
++    }
++
++    #[test]
++    fn at_most_slots_are_named() {
++        let base = 0x7100_0000u64;
++        let n = (0..SLOTS as u64 + 2).filter(|i| set_role(base + i * 16, Role::Remote)).count();
++        assert!(n <= SLOTS);
++        for i in 0..SLOTS as u64 + 2 {
++            set_role(base + i * 16, Role::Primary);
++        }
++    }
++}
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 59d577c89..576f9af68 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -732,9 +732,13 @@ int hos_coop_site_native_x9(Ctx *c) {
+    for every other actor the game's own instruction, made here. Another player's: named Coop... ([actor+0x260]), or its
+    component table ([actor+0x270]) listed by the module (host/coop_native_guard.c: a native copy, a local seat's Link). */
+ int hos_coop_seat_link(uint64_t table);
++/* (patches-v4 0072, PR 10) host-sys players.rs: 0 the primary Link (every actor nobody named), 1 a local extra player, 2 a
++   remote one: a Player a built-in mod named is another player's at every one-Link place below, as the module's own are. */
++int hos_player_role(uint64_t actor);
+ static int other_player(uint64_t a, int *named) {
+     *named = 0;
+     if (a < 0x100000) return 0;
++    if (hos_player_role(a) != 0) return 1;
+     uint64_t n, t;
+     memcpy(&n, A64_PTR(a + 0x260), sizeof n);
+     memcpy(&t, A64_PTR(a + 0x270), sizeof t);
+@@ -1194,14 +1198,26 @@ static int coop_copy_player(Ctx *c, uint64_t *actor) {
+     *actor = a;
+     return t >= 0x100000ull && hos_coop_native_copy(t);
+ }
++/* (patches-v4 0072, PR 10) the same Player component's actor named by a built-in mod as another player's (host-sys
++   players.rs): asked whether the module is on or not, so the HUD stays the primary Link's for any mod's extra Player. */
++static int role_player(Ctx *c, uint64_t *actor) {
++    if (c->x[19] < 0x100000ull) return 0;
++    const uint64_t a = COOP_U64(c->x[19] + 0x18);
++    if (a < 0x100000ull || hos_player_role(a) == 0) return 0;
++    *actor = a;
++    return 1;
++}
+ 
+ /* coop.prompt.copySkip (v3 0060): a jump before the Player step's set and clear of the HUD's action prompt; 1 for
+    another player's real Player, so only our Link sets the prompt. */
+ int hos_coop_site_prompt_copy_skip(Ctx *c) {
+-    if (!enter()) return 0;
+-    uint64_t a;
+-    const int copy = coop_copy_player(c, &a);
+-    leave();
++    uint64_t a = 0;
++    int copy = 0;
++    if (enter()) {
++        copy = coop_copy_player(c, &a);
++        leave();
++    }
++    if (!copy) copy = role_player(c, &a);
+     if (!copy) return 0;
+     static volatile long said;
+     if (said++ < 4)
+@@ -1238,6 +1254,7 @@ int hos_coop_site_guide_choice(Ctx *c) {
+         copy = coop_copy_player(c, &a);
+         leave();
+     }
++    if (!copy) copy = role_player(c, &a);
+     if (copy) {
+         static volatile long said;
+         if (said++ < 4)
+@@ -1256,6 +1273,7 @@ int hos_coop_site_guide_remove(Ctx *c) {
+         copy = coop_copy_player(c, &a);
+         leave();
+     }
++    if (!copy) copy = role_player(c, &a);
+     if (copy) c->x[0] = 63u;
+     c->x[8] = COOP_U64(c->x[8] + 0x98);
+     return 0;

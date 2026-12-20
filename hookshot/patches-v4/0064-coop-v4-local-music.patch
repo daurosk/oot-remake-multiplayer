@@ -1,0 +1,204 @@
+coop: v4 local co-op music (design-local-coop-music-0144 phase 1): coop.music.groupName + coop.music.groupVolume, the game's music sound groups at volume 0 on a seat started with LICHII_COOP_MUSIC=off
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0061. Apply with: git apply hookshot/patches-v4/0064-coop-v4-local-music.patch
+
+In a local co-op session the kit starts games 2..N with LICHII_COOP_MUSIC=off (this run only): only game 1 plays music,
+every game plays its sound effects. The game plays its music in its own sound groups (Sound/Group/GroupSetting.*.byml,
+GroupTree: Bgm > BgmDefault, BgmEndReverb, BgmEnemyBattle; Fanfare > FanfareDefault; World > BgmInsideWorldFolder >
+BgmInsideWorld, BgmActorPlaying; Demo > DemoBgmDefault). Each group's Default sound param is read from that file by the
+GroupParam lambda f_80dc5ae0 (x2 the group's name), which tail-calls f_805c2b90 (x19 the group; its one caller), which
+parses Default into the group's param at +0x90 with f_80d2c9d0 (its one caller; Volume at +0x0, a pointer to a changed
+byte at +0x38). One entry site on the lambda notes whether the name is a music group; one before f_805c2b90 +0x78 (the
+parse done, on both ways in) sets that Volume to 0 and marks it changed. host/coop_bridge.c; no switch: both return at
+once. Build e0f3ccfa only; words checked against the game's main (tools/hookshot/check_site_signatures.py).
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 26e8a2801..5012d8d11 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -508,3 +508,5 @@ coop.screens.charselFree	core
+ coop.screens.savePicture	core
+ coop.boss.jellyfishUnstick	core
+ coop.scene.loadNoMap	core
++coop.music.groupName	core
++coop.music.groupVolume	core
+diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
+index 646a53dfd..e8e2ce6c7 100644
+--- a/game/crates/game-core/src/engine.rs
++++ b/game/crates/game-core/src/engine.rs
+@@ -171,6 +171,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+         EngineCallback { site: "coop.screens.savePicture", handler: Handler::C(host_sys::sites::coop_save_picture()) },
+         EngineCallback { site: "coop.boss.jellyfishUnstick", handler: Handler::C(host_sys::sites::coop_jellyfish_unstick()) },
+         EngineCallback { site: "coop.scene.loadNoMap", handler: Handler::C(host_sys::sites::coop_load_scene_no_map()) },
++        EngineCallback { site: "coop.music.groupName", handler: Handler::C(host_sys::sites::coop_music_group_name()) },
++        EngineCallback { site: "coop.music.groupVolume", handler: Handler::C(host_sys::sites::coop_music_group_volume()) },
+         EngineCallback { site: "coop.padOffButtons", handler: Handler::C(host_sys::sites::coop_pad_off_buttons()) },
+         EngineCallback { site: "coop.padButtons", handler: Handler::C(host_sys::sites::coop_pad_buttons()) },
+         EngineCallback { site: "coop.padOffSticks", handler: Handler::C(host_sys::sites::coop_pad_off_sticks()) },
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index fd297ff59..2a70cecf8 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -210,6 +210,11 @@ unsafe extern "C" {
+     /// host/coop_bridge.c: `coop.scene.loadNoMap`, 1 (to the step's own exit) when the game's RequestLoadCurrentScene
+     /// runs with no map (Banc+0x38 0).
+     pub fn hos_coop_site_load_scene_no_map(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.music.groupName`, notes whether the sound group about to get its params is a music group
++    /// (LICHII_COOP_MUSIC off only); 0.
++    pub fn hos_coop_site_music_group_name(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.music.groupVolume`, a music group's Default Volume set to 0 (LICHII_COOP_MUSIC off only); 0.
++    pub fn hos_coop_site_music_group_volume(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.padOffButtons`, the Player's pad read handed to the co-op module (pad site 22); 0.
+     pub fn hos_coop_site_pad_off_buttons(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.padButtons`, the Player's pad read handed to the co-op module (pad site 20); 0.
+@@ -1246,4 +1251,7 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_jellyfish_unstick(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0051): its host functions
+     pub unsafe extern "C" fn hos_coop_site_load_scene_no_map(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0064): its host functions
++    pub unsafe extern "C" fn hos_coop_site_music_group_name(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_music_group_volume(_: *mut Ctx) -> c_int { 0 }
+ }
+diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
+index 20ad6039c..c8e5c77f2 100644
+--- a/game/crates/host-sys/src/sites.rs
++++ b/game/crates/host-sys/src/sites.rs
+@@ -78,6 +78,10 @@ site_fns! {
+     coop_jellyfish_unstick => hos_coop_site_jellyfish_unstick;
+     /// `coop.scene.loadNoMap`: the game's "load the current scene" step with no map takes its own exit (host/coop_bridge.c).
+     coop_load_scene_no_map => hos_coop_site_load_scene_no_map;
++    /// `coop.music.groupName`: is the sound group about to get its params one of the music groups (host/coop_bridge.c).
++    coop_music_group_name => hos_coop_site_music_group_name;
++    /// `coop.music.groupVolume`: a music group's Volume 0 on a local co-op seat (host/coop_bridge.c).
++    coop_music_group_volume => hos_coop_site_music_group_volume;
+     /// `coop.padOffButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
+     coop_pad_off_buttons => hos_coop_site_pad_off_buttons;
+     /// `coop.padButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index c9fdb899e..7ed9478eb 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6533,3 +6533,41 @@ offset = 0x30
+ to = 0x480
+ at = "jump"
+ builds.e0f3ccfa = { fn = "f_8114b3b0" }
++
++# Co-op: in a local co-op session only game 1 plays music (oot-remake-multiplayer design-local-coop-music-0144; the kit
++# starts games 2..N with LICHII_COOP_MUSIC=off, this run only). The game's sound groups (Sound/Group/GroupSetting.*.byml,
++# its GroupTree: Root > Bgm > BgmDefault, BgmEndReverb, BgmEnemyBattle; Root > Fanfare > FanfareDefault; Root > World >
++# BgmInsideWorldFolder > BgmInsideWorld, BgmActorPlaying; Root > Demo > DemoBgmDefault) each get their "Default" sound
++# param (Volume, Pitch, LFE, ...) when the group setting is read: f_80cbc6f0 reads GroupParam and calls the lambda
++# f_80dc5ae0 (vtable 0x84c3c958 slot 0; x2 the group's name) for each of its keys, which finds the group by name and
++# tail-calls f_805c2b90 (x2 the group, its one caller), which parses "Default" into the group's param at +0x90 with
++# f_80d2c9d0 (its one caller: Volume at +0x0, a changed value sets the byte [[param+0x38]]). Two sites: the lambda's
++# entry notes whether the name is one of those music groups; before f_805c2b90 +0x78 (the "Default" parse done, on both
++# ways in) host/coop_bridge.c sets that group's param Volume to 0 when LICHII_COOP_MUSIC is off. Without the switch
++# both return at once.
++
++[[site]]
++name = "coop.music.groupName"
++engine = "hos_coop_site_music_group_name"
++doc = "The sound group setting's GroupParam lambda is about to apply one group's params (x2 the group's name)"
++shape = "data"
++thread = "worker"
++args = ["x2:ptr:name"]
++signature = "f940040a 39402148 7100051f 54000981 f9442548"   # (ldr x10, [x0, #8]; ldrb w8, [x10, #8]; cmp w8, #1; b.ne; ldr x8, [x10, #0x848]: the manager's name table)
++signature_offset = 0x18
++guards = [{ offset = 0x0, signature = "d503237f" }, { offset = 0xd4, signature = "17dff3f7" }]   # (pacibsp / b f_805c2b90: the params applied)
++builds.e0f3ccfa = { fn = "f_80dc5ae0" }
++
++[[site]]
++name = "coop.music.groupVolume"
++engine = "hos_coop_site_music_group_volume"
++doc = "A sound group's Default param (x19 the group, its param at +0x90) has just been read from the group setting"
++shape = "data"
++thread = "worker"
++args = ["x19:ptr:group"]
++signature = "36000080 91024261 910003e2 941da773"   # (tbz w0, #0, +0x78; add x1, x19, #0x90; mov x2, sp; bl f_80d2c9d0: the Default param parsed)
++signature_offset = 0x68
++guards = [{ offset = 0x0, signature = "d503237f" }, { offset = 0x18, signature = "aa0203f3" }]   # (pacibsp / mov x19, x2: the group)
++offset = 0x78
++at = "before"
++builds.e0f3ccfa = { fn = "f_805c2b90" }
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index ac6034b04..feb8a6689 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1487,3 +1487,64 @@ int hos_coop_site_load_scene_no_map(Ctx *c) {
+                 " new one yet): skipped, the step's own exit taken (patches-v4 0051, v3 0090)", (unsigned long long)banc);
+     return 1;
+ }
++
++/* coop.music.groupName / coop.music.groupVolume (oot-remake-multiplayer design-local-coop-music-0144, patches-v4 0064).
++   In a local co-op session the kit starts games 2..N with LICHII_COOP_MUSIC=off (this run only): only game 1 plays
++   music, every game its sound effects. The game's music plays in its own sound groups (Sound/Group/GroupSetting.*.byml:
++   the Bgm folder with BgmDefault, BgmEndReverb and BgmEnemyBattle; the Fanfare folder with FanfareDefault, the item-get,
++   heart and riddle jingles; World's BgmInsideWorldFolder with BgmInsideWorld and BgmActorPlaying; Demo's DemoBgmDefault,
++   the cutscenes' music). Each group's Default sound param (Volume first) is read from that file through the GroupParam
++   lambda f_80dc5ae0 (x2 the group's name) into f_805c2b90 (x19 the group; the param at +0x90, its Volume at +0x0, a
++   pointer to its changed byte at +0x38). The name site notes whether the group is one of those (on this thread: the
++   lambda tail-calls f_805c2b90 at once); the volume site, after the Default param is parsed, sets that Volume to 0 and
++   marks it changed. Everything else (sound effects, voices, Navi, menus, the player's own ocarina in ActorFolder's
++   OcarinaPlaying) is as shipped. No switch: both return at once. Nothing is written to a file. */
++static volatile int coop_music_state = -1;   /* -1 not read yet, 0 music on (as shipped), 1 off */
++static _Thread_local int coop_music_group_next;
++
++static int coop_music_off(void) {
++    int s = coop_music_state;
++    if (s < 0) {
++        s = !env_on_or("LICHII_COOP_MUSIC", 1);   /* (unset: on; 0, false, off, no: off) */
++        coop_music_state = s;
++        if (s) hos_log("coop: local seat: music off (LICHII_COOP_MUSIC): the game's music groups (Bgm, Fanfare,"
++                       " BgmInsideWorldFolder, DemoBgmDefault) are set to volume 0; sound effects play (patches-v4 0064)");
++    }
++    return s;
++}
++
++static int coop_music_group(const char *name) {
++    static const char *const groups[] = {
++        "Bgm", "BgmDefault", "BgmEndReverb", "BgmEnemyBattle", "Fanfare", "FanfareDefault",
++        "BgmInsideWorldFolder", "BgmInsideWorld", "BgmActorPlaying", "DemoBgmDefault",
++    };
++    for (size_t i = 0; i < sizeof groups / sizeof groups[0]; i++)
++        if (!strncmp(name, groups[i], 64)) return 1;
++    return 0;
++}
++
++int hos_coop_site_music_group_name(Ctx *c) {
++    coop_music_group_next = 0;
++    if (!coop_music_off()) return 0;
++    const uint64_t name = c->x[2];
++    if (name < COOP_NULL_BELOW) return 0;
++    coop_music_group_next = coop_music_group((const char *)A64_PTR(name));
++    return 0;
++}
++
++int hos_coop_site_music_group_volume(Ctx *c) {
++    static volatile long said;
++    const int mute = coop_music_group_next;
++    coop_music_group_next = 0;
++    const uint64_t group = c->x[19];
++    if (!mute || group < COOP_NULL_BELOW) return 0;
++    float *volume = (float *)A64_PTR(group + 0x90);
++    if (*volume != 0.0f) {
++        *volume = 0.0f;
++        const uint64_t changed = COOP_U64(group + 0x90 + 0x38);
++        if (changed >= COOP_NULL_BELOW) *(uint8_t *)A64_PTR(changed) = 1;
++    }
++    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16)
++        hos_log("coop: local seat: sound group %#llx: music volume 0 (LICHII_COOP_MUSIC off)", (unsigned long long)group);
++    return 0;
++}
+diff --git a/host/game_host.h b/host/game_host.h
+index b0af75987..e7261b5bd 100644
+--- a/host/game_host.h
++++ b/host/game_host.h
+@@ -256,6 +256,8 @@ int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Char
+ int hos_coop_site_save_picture(Ctx *c);       /* (coop.screens.savePicture: 1 when a save slot's picture has no decode heap) */
+ int hos_coop_site_jellyfish_unstick(Ctx *c);  /* (coop.boss.jellyfishUnstick: 1 when the unstuck actor has no ModelBind) */
+ int hos_coop_site_load_scene_no_map(Ctx *c);  /* (coop.scene.loadNoMap: 1 when RequestLoadCurrentScene runs with no map) */
++int hos_coop_site_music_group_name(Ctx *c);   /* (coop.music.groupName: notes a music sound group; 0) */
++int hos_coop_site_music_group_volume(Ctx *c); /* (coop.music.groupVolume: its Volume 0 with LICHII_COOP_MUSIC off; 0) */
+ int hos_coop_site_pad_buttons(Ctx *c);       /* (coop.pad*: the Player's pad read to the module, ids 20-23; 0) */
+ int hos_coop_site_pad_sticks(Ctx *c);
+ int hos_coop_site_pad_off_buttons(Ctx *c);

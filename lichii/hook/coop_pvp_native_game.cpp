@@ -132,7 +132,6 @@ struct Glue {
     // coop_pvp_game.cpp's Frame for a native attacker's old sword 242 (MeleeAmount).
     std::array<std::atomic<std::uint32_t>, proto::kMaxPlayers + 1> weapons{};
     CoopPvpNative::Tables tables = CoopPvpNative::FirstTables();
-    std::set<std::string> guard_names;  // U5: each main AS name logged once while a strike is judged
     std::uint64_t not_ours = 0;         // copy hits not ours (an enemy's, ...): counted, logged on powers of 2
     CoopPvpNative::SwingOnce swing_once;  // one strike per swing: the game's own attack id (pvp-knockdown-2)
     std::uint64_t swing_agains = 0;     // second touches not sent: counted, logged on powers of 2
@@ -509,6 +508,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         g.withheld.Reset();
         g.guarded_watch.clear();
         CoopPvpNative::TheCopyGuardFlags().Set(0);
+        CoopPvpNative::TheCopyGuardFlags().SetWords(0);  // build-pvp-guard-reaction-p3: the copies' words go back
+        CoopPvpNative::TheOurGuardWord().Disarm();
     }
     for (std::uint8_t n = 1; n <= proto::kMaxPlayers; ++n) {
         if ((forget & Bit(n)) != 0) {
@@ -525,6 +526,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             g.falls[n] = {};
             g.copy_guards.Forget(n);  // build-pvp-shield-block-p1
             g.withheld.Forget(n);
+            CoopPvpNative::TheOurGuardWord().Disarm();  // build-pvp-guard-reaction-p3: a word not yet written
         }
     }
 
@@ -639,7 +641,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         std::vector<CoopFormAnchor::NearPlayer> near;
         for (std::uint8_t n = 1; pvp_on && scene && n <= proto::kMaxPlayers; ++n) {
             if (n != self && (wants & Bit(n)) != 0 && shown[n].known && shown[n].scene == scene) {
-                near.push_back({n, shown[n].position});
+                near.push_back({n, shown[n].position, {}});
             }
         }
         CoopFormAnchor::TheNearPlayers().Publish(std::move(near));
@@ -654,6 +656,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             }
         }
         CoopPvpNative::TheCopyGuardFlags().Set(guards);
+        // build-pvp-guard-reaction-p3: the same copies get the game's guard word in their Life step (the attacker's
+        // bounce off their shield), never a formed player's Foe copy, none while we are formed.
+        std::uint32_t foes = 0;
+        for (std::uint8_t n = 1; guards != 0 && n <= proto::kMaxPlayers; ++n) {
+            const std::uint64_t body = (guards & Bit(n)) != 0 ? CoopPuppet::TheDirector().LivePvpActor(n) : 0;
+            if (body != 0 && CoopFormCopiesGame::FoeCopyOf(body) == n) foes |= Bit(n);
+        }
+        CoopPvpNative::TheCopyGuardFlags().SetWords(
+            CoopPvpNative::CopyWordBits(guards, foes, CoopEnemyFormsGame::OurFormActor() != 0));
     }
     // build-pvp-shield-block-p1 N2: what our Link plays half a second after a strike our game said guarded.
     while (!g.guarded_watch.empty() && SteadyUs() >= g.guarded_watch.front().due_us) {
@@ -911,28 +922,6 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             const bool lock_on = anim && CoopPvpNative::LockOnStance(*anim);
             in.guarding = CoopPvpNative::GuardsStrike(
                 reading && CoopPvpNative::Guarding(guard_on, lock_on, reading->rotation, at_self, s.from), g.guard, s);
-            if (anim && g.guard_names.size() < 64 && g.guard_names.insert(std::string(*anim)).second) {
-                LOG_INFO(Core, "coop: pvp native: U5: our Link's main AS at a strike: {} (name guard {}, lock-on {})",
-                         *anim, CoopPvpNative::GuardAnim(*anim) ? "yes" : "no", lock_on ? "yes" : "no");
-            }
-            // The game's own guard bits at each strike (at most 256 lines a run): what Guarding used, beside the
-            // old AS name rule, for the owner's logs.
-            static std::uint32_t guard_bit_lines = 0;
-            if (guard_bit_lines < 256) {
-                ++guard_bit_lines;
-                if (words) {
-                    const auto part = static_cast<std::uint32_t>(*words & 0xff);
-                    const auto eu = static_cast<std::uint32_t>((*words >> 8) & 0xffffffffu);
-                    const bool as_guard = anim && CoopPvpNative::GuardAnim(*anim);
-                    LOG_INFO(Core, "coop: pvp native: U5 bits at P{}'s strike {}: player +0x32 {:#04x} (bit 4 {}), "
-                                   "EquipmentUser +0x13a0 {:#010x} (bit 5 {}), AS guard {}, lock-on {}, guarded {}",
-                             a, s.seq, part, (part >> 4) & 1u, eu, (eu >> 5) & 1u, as_guard ? "yes" : "no",
-                             lock_on ? "yes" : "no", in.guarding ? "yes" : "no");
-                } else {
-                    LOG_INFO(Core, "coop: pvp native: U5 bits at P{}'s strike {}: not read (the AS name rule; guarded "
-                                   "{})", a, s.seq, in.guarding ? "yes" : "no");
-                }
-            }
             std::optional<std::uint8_t> object_cause;
             if (s.source == proto::PvpSource::shot || s.source == proto::PvpSource::blast) {
                 std::lock_guard lock(g.mutex);
@@ -997,6 +986,11 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             if (outcome < g.outcomes.size()) ++g.outcomes[outcome];
             if (d->result.outcome == proto::PvpOutcome::guarded && g.guarded_watch.size() < 16) {
                 g.guarded_watch.push_back({a, s.seq, SteadyUs() + 500'000});  // build-pvp-shield-block-p1 N2
+            }
+            // build-pvp-guard-reaction-p3: the take-0 replay of a guarded strike also gives our Link the game's guard
+            // word for one Life step (coop_hookshot's LIFE_STEP writes it): the game's guard push and clang.
+            if (CoopPvpNative::ArmsVictimWord(d->result.outcome, CoopEnemyFormsGame::OurFormActor() != 0)) {
+                CoopPvpNative::TheOurGuardWord().Arm(s.seq);
             }
             if (d->result.outcome == proto::PvpOutcome::late || d->result.outcome == proto::PvpOutcome::out_of_reach ||
                 d->result.outcome == proto::PvpOutcome::kept_off) {
@@ -1101,8 +1095,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
 
     update_gates();
 
-    // 3. Results about others: the third game replays a landed kind on its copy of the victim; the attacker
-    //    notes a guard (U6: its own game may have clanged on the copy's shield already).
+    // 3. Results about others: the third game replays a landed kind on its copy of the victim; the attacker's own
+    //    reaction to a guard is the game's (build-pvp-guard-reaction-p3: the copy's guard word), only logged here.
     for (const auto& r : results) {
         // Gap 8: the victim answered one of our strikes (any outcome): it judges that item kind natively.
         if (r.attacker == self && self != 0 && r.player_number != 0 && r.player_number != self) {
@@ -1169,10 +1163,6 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                          r.player_number, static_cast<int>(r.outcome));
             }
             break;
-        case CoopPvpNative::ResultPlay::attacker_recoil:
-            LOG_INFO(Core, "coop: pvp native: P{} guarded our strike {} (U6: the recoil is the game's own clang "
-                           "on the copy's shield, if it played)", r.player_number, r.seq);
-            break;
         case CoopPvpNative::ResultPlay::none:
             if (r.attacker == self) {
                 LOG_INFO(Core, "coop: pvp native: P{} answered our strike {}: outcome {}, took {}, life {}",
@@ -1195,6 +1185,9 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         g.form_was_on = formed;
         for (const proto::PvpHurt& h : hurts) {
             if (CoopPvpNative::GuardedOurForm(h, self)) {
+                // fix-torch-slug-glide-stuck-0144 F3: the victim's word decides the Repelled (the game's own, after the
+                // contact our Life step zeroed, is not run): our form's body plays it once, the kind's root willing.
+                CoopEnemyFormsGame::AskRepelled();
                 if (const auto n = ++g.form_guarded; n <= 16 || (n & (n - 1)) == 0) {
                     LOG_INFO(Core, "coop: pvp native: P{} guarded our form's swing (no flinch on our copy; {} so far)",
                              h.player_number, n);

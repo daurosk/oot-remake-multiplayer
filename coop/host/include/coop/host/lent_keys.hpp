@@ -86,6 +86,7 @@ class LentKeyStore final : public FlagStore {
   bool is_max(FlagKey key) override { return inner_.is_max(key); }
   bool holds(FlagKey key) override { return inner_.holds(key); }
   bool busy(FlagKey key) override { return inner_.busy(key); }
+  Known known(FlagKey key) override { return inner_.known(key); }  // row 1180
   bool is_one_way(FlagKey key) override { return inner_.is_one_way(key); }
 
  private:

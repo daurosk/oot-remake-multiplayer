@@ -156,6 +156,9 @@ bool AutoRejoining();
 // while this game is in a friend's game it joined itself (never with co-op from the game's start), and taken back when
 // it is due no more or the player leaves, hosts or joins (CoopAutoRejoin::RestartMark).
 void RejoinAfterRestart(bool due);
+// Match host (design-mods-match-host-0144): the same mark for the restart that puts the host's mods on; its own flag, so
+// the randomizer's checks (RejoinAfterRestart false) never take it back. Kept until the player's own Leave, Host or Join.
+void RejoinForMods(bool due);
 // Hosting with a relay room puts it on the relay's public room list (coop-options.ini list_room), or not; saved at once.
 bool ListRoom();
 // The kit's relay ("host" or "host:port", coop-options.ini relay), "" none: the files' setting.
@@ -170,6 +173,9 @@ bool SetRelay(const std::string& relay);
 // menu's Multiplayer page (saved; the next Host uses it). False: not a room name (3 to 24 letters, digits, - or _).
 std::string RoomName();
 bool SetRoomName(const std::string& name);
+// The host's new join password while hosting (CoopHostMenu::Menu::SetPassword; "" makes a random one): kept with the
+// room name when Host made the last one. False: not taken (the status' message says why). Never logged.
+bool SetJoinPassword(const std::string& typed);
 // The page's "Games on this network": join the game at that address and port, with `password` (the Join view's,
 // "" none). Refused or failed: PageSays why.
 void JoinLanNow(const std::string& address, std::uint16_t port, const std::string& password);

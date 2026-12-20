@@ -56,6 +56,7 @@
 
 #include "coop/protocol/messages.hpp"
 #include "coop_boss.h"
+#include "coop_boss_door.h"
 
 namespace CoopBossScenes {
 
@@ -72,7 +73,9 @@ struct Boss {
     // The event settings the boss's own logic asks the game for instead (RSDB EventSetting, read from each boss's
     // DungeonBossCommonParam EventStartParameters, 2026-11-14): e.g. Gohma's "Appear" asks
     // InsideTheDekuTree_BossAppear (Get_StoneOfForest's Boss_Appear entry), whose flow plays Dm_Deku_BossIn as a
-    // sub-event the request wrap never sees. Empty: none.
+    // sub-event the request wrap never sees. Empty: none. design-boss-event-flag-0142 phase 3: the settings the boss
+    // asks ITSELF (BossCommon.StartEvent's Appear and Die, CoopBossWatch::kAskScenes) are not listed here: OfEvent and
+    // the death to ask read them from that one table by the row's actor (coop_boss_scenes.cpp kBossActors).
     std::array<std::string_view, 2> intro_asks{};
     std::array<std::string_view, 2> outro_asks{};
 };
@@ -85,8 +88,8 @@ std::span<const Boss> Bosses();
 // The boss and kind of an event name (its flow or one of the settings its logic asks), or nothing.
 std::optional<std::pair<std::uint8_t, Kind>> OfEvent(std::string_view name);
 
-inline constexpr float kAnteGrow = 14.0f;      // the room before the door, around the room's circle
-inline constexpr float kAnteHigh = 6.0f;
+using CoopBoss::kAnteGrow;  // the room before the door, around the room's circle (coop_boss.h: StillInside too)
+using CoopBoss::kAnteHigh;
 inline constexpr float kNoRoomRange = 30.0f;   // Ganondorf, Ganon: from the starter
 
 // Whether `p` in `scene` is in the area of boss `b`, whose cutscene started in
@@ -116,6 +119,25 @@ struct Local {
     // true while one is there with life left; nothing when unread). Nobody is moved in where
     // CoopBoss::MayMoveIn says no: that move skips the door's appear event, the only maker of the boss.
     std::optional<bool> boss_made;
+    // design-boss-door-entry-0142: whether the room's boss door actor is on our actor list (found by its place;
+    // nothing: not read yet). A door entry is asked only at a door that is there.
+    std::optional<bool> boss_door;
+    // build-boss-rooms-0144: the boss door's lock open in our game (IsChainLockDoorOpen.<door>; nothing: the door
+    // has no boss lock, or unread). A door entry is never asked through a lock still on (design N4).
+    std::optional<bool> boss_door_open;
+    // fix-boss-end-hold-0144: bit b: boss row b's body (its CoopBoss::Bodies, or Ganondorf's / Ganon's) is on our
+    // walk, ours or a copy, wherever we are (a stage such as TwinrovaStage too, where boss_ours is not read).
+    std::uint16_t boss_walked = 0;
+    // fix-twinrova-merge-0144 (rca-twinrova-no-merge-0144 (3)): Koume and Kotake on our walk (ours or copies), read in
+    // a session only (Solo, co-op idle: all false, nothing set or asked). sisters_dead: both walked and both read at
+    // life 0; sisters_alive: one of them read with life left (a new fight); sisters_ours: our game owns one of them;
+    // twinrova_walked: the fused Twinrova is on our walk; sister_body: the sister's actor name the merge goes through
+    // (ours first).
+    bool sisters_dead = false;
+    bool sisters_alive = false;
+    bool sisters_ours = false;
+    bool twinrova_walked = false;
+    std::string sister_body;
 };
 
 // One of our game's own event requests since the last tick.
@@ -148,11 +170,24 @@ struct Actions {
     std::optional<std::int32_t> max_life_cap;
     std::vector<ChatLine> chat;
     std::vector<std::string> log;
+    // design-boss-door-entry-0142: ask our game for the boss door's own event (CoopBossDoor::EventOf), with the door
+    // entry's starter actor, per player (never the shared played-event path); and its log lines ("coop: boss door: ").
+    std::optional<std::string> door_ask;
+    std::vector<std::string> door_log;
     // Review-boss-0114 risk 3: one death cutscene per game. Bit b: boss b's death (its flow or a setting) played in
     // our game, our Link is still in its area and no event runs, so any later ask of it by our game is refused at
     // the request (RefuseAsk: the manager's own "not taken"), whoever asks (its own death logic, late). While an
     // event runs the manager refuses such asks itself (the boss's logic asks every frame during its death).
     std::uint16_t refuse_deaths = 0;
+    // fix-boss-end-hold-0144: the boss-asked settings (CoopBossWatch::kAskScenes: its Die, or Appear) of a fight whose
+    // death (or intro) another game started and our game has not played yet, while we are in its area: the glue lets
+    // them through the boss ask gate (CoopBossAsk::Book::Allow), so our copy's own ask ends it here at once.
+    std::vector<std::string> let_ask;
+    // fix-twinrova-merge-0144 P1: set this sister's own merge flag (CoopBrainState::Table::ForceMerge): her own AI
+    // then asks the merge through her own performer. P2: ask (event, body) through that body's performer
+    // (the requester's WantByBody, not dropped as played).
+    std::optional<std::string> merge_flag;
+    std::optional<std::pair<std::string, std::string>> body_ask;
 };
 static_assert(kBossCount <= 16);
 
@@ -160,6 +195,11 @@ static_assert(kBossCount <= 16);
 std::atomic<std::uint16_t>& RefusedDeaths();
 // Whether our game's ask of `name` is refused now: the death (flow or setting) of a boss in RefusedDeaths.
 bool RefuseAsk(std::string_view name);
+// fix-ganon-p2-starter-0144 P1: the boss body whose performer must ask `setting` in our game, as the boss's own
+// StartEvent does (its flow finds an anchor through the starter's links; by name alone it waits there, black):
+// GetMasterSword -> Enemy_DungeonBoss_Ganon; BossDie_2 and BossBind0 -> Enemy_DungeonBoss_Ganon_SecondHalfBattle.
+// Empty: any other setting, asked as before.
+std::string_view StarterBody(std::string_view setting);
 
 class Director {
 public:
@@ -178,7 +218,30 @@ public:
     // share (two frames) and its Life step goes past its own stops (patch 0007 LIFE_STOPS), so it reads dead in a
     // few frames; only a game without that hook (a stop holds it) or a copy off the walk gets here.
     static constexpr std::uint64_t kCopyWaitUs = 1'500'000;
-    static constexpr float kNearStart = 6.0f;  // during the intro a joiner this near its spot is not moved
+    // fix-ganondorf-end-black-0144: Ganondorf's and Ganon's death setting is the flow that makes the next stage (the
+    // tower's collapse, the end); their death flow alone (a timeline) ends in a black screen with no stage. Their
+    // wait for our copy is longer, and at its end the setting is asked anyway (never the flow alone).
+    static constexpr std::uint64_t kStageDeathWaitUs = 6'000'000;
+    // A refused ask of a stage death is asked again for this long (another event of ours may hold the manager).
+    static constexpr std::uint64_t kStageAskForUs = 10'000'000;
+    // fix-boss-end-hold-0144: another's death heard while our game has the boss outside its end's own scene (a stage):
+    // its own death ask ends it (let_ask); the death flow alone only when none was taken by then (once a fight).
+    static constexpr std::uint64_t kOwnAskWaitUs = 6'000'000;
+    static constexpr float kNearStart = 6.0f;
+    // fix-twinrova-merge-0144: both sisters dead this long with no merge here: the owner's game sets a sister's merge
+    // flag (kMergeDeadUs); a copy's game only once the owner's merge start was heard, or after kMergeCopyUs. At most
+    // kMergeSets a fight, kMergeEveryUs apart. P2: no merge kMergeAskUs after both died (the owner's game; the others
+    // kMergeAskLaterUs): asked once through a sister's performer; a merge asked by name (Join, CatchUpStage) and not
+    // taken within kMergeNamedUs: the same, once.
+    static constexpr std::uint64_t kMergeDeadUs = 1'000'000;
+    static constexpr std::uint64_t kMergeCopyUs = 6'000'000;
+    static constexpr std::uint32_t kMergeSets = 3;
+    static constexpr std::uint64_t kMergeEveryUs = 3'000'000;
+    static constexpr std::uint64_t kMergeAskUs = 10'000'000;
+    static constexpr std::uint64_t kMergeAskLaterUs = 15'000'000;
+    static constexpr std::uint64_t kMergeNamedUs = 3'000'000;
+    // The merge row (kBosses: "Twinrova (the sisters merge)", SageOfSpirit_BossChange).
+    static constexpr std::uint8_t kMergeRow = 10;  // during the intro a joiner this near its spot is not moved
 
     // Network thread: BOSS_SCENE, BOSS_HEART, PLAYER_LEFT. Taken on the next Tick.
     void Receive(const coop::protocol::Message& message);
@@ -186,6 +249,14 @@ public:
     Actions Tick(const Local& local, const std::vector<Request>& ours, std::uint64_t now_us);
     // Disconnected: every fight forgotten (a new session starts again).
     void Reset();
+    // design-boss-door-entry-0142: where our game has not made the boss, its rooms in CoopBossDoor::RowFor take our
+    // Link in through the door's own event (on: the default; LICHII_COOP_BOSS_DOOR=0 off: today's walk-in line).
+    // `starter`: the starter actor's kind for the log ("link" or "door").
+    void SetDoorEntry(bool on, std::string starter = "link") {
+        door_entry_ = on;
+        door_starter_ = std::move(starter);
+    }
+    bool DoorEntry() const { return door_entry_; }
 
     enum class Phase : std::uint8_t { none, intro, fight, outro, done };
     Phase phase(std::uint8_t boss) const { return boss < fights_.size() ? fights_[boss].phase : Phase::none; }
@@ -208,6 +279,13 @@ public:
     // design-unstuck-row-0143: the boss room of a fight in its intro or fight phase (ours or a partner's) whose room is
     // in that scene, or null. Present thread.
     const CoopBoss::Room* FightRoomIn(std::string_view scene) const;
+    // bsc-scenes-fix-close-0144: whether the boss's death is under way or over as our game heard it (any game's), and
+    // whether our game heard of this fight only at its death or after (Fight::late). Present thread.
+    bool DeathBegun(std::uint8_t boss) const { return boss < fights_.size() && fights_[boss].phase >= Phase::outro; }
+    bool Late(std::uint8_t boss) const { return boss < fights_.size() && fights_[boss].late; }
+    // T1 (design-boss-twinrova-ganondorf-0144): whether our game plays a mid-fight stage change now (a kBosses row with
+    // no death event: Twinrova's merge, Ganon's sword and bind). CoopBoss::Local::stage_scene. Present thread.
+    bool StageChangePlaying() const;
 
 private:
     struct Fight {
@@ -229,8 +307,28 @@ private:
         std::uint64_t wait_copy_since = 0;  // the setting waits for our copy to read dead (0: not)
         bool death_played = false;          // our game took its death (flow or setting): never a second one here
         bool refused_said = false;          // a late ask of it was logged (once per fight)
+        std::uint64_t stage_refused_since = 0;  // fix-ganondorf-end-black-0144: our ask of a stage death first refused
+        std::uint32_t stage_asks = 0;           // ... and asked again since
         bool unmade_said = false;           // row 361: the no-move line was logged (once per fight)
         bool intro_ran = false, outro_ran = false;  // bsc-scenes-ledger: our game ran its intro / death event
+        // bsc-scenes-fix-close-0144: the fight was unknown here (phase none) when its death or heart came: our game
+        // joined or rejoined (a Reset at a reconnect) after its start, so no intro could run here (report 898).
+        bool late = false;
+        CoopBossDoor::Entry door;  // design-boss-door-entry-0142: our door entry in this fight (one at most)
+        bool door_said = false;    // its fallback chat line was said (once per fight)
+        // build-boss-morpha-room-0144 (A1): our Link was in the room (InRoom) in this scene and has not left it
+        // through its door since (CoopBoss::StillInside): a corner outside the circle is no reason to move him.
+        bool was_in = false;
+        // fix-twinrova-join-stage2-0144 (a mid-fight stage change row only): our game took this stage's event itself
+        // (it is past it here), and our own asks of it as a game that was not there when the others went past it.
+        bool stage_here = false;
+        std::uint32_t catch_asks = 0;
+        std::uint64_t catch_at = 0;
+        // fix-boss-end-hold-0144: our boss's own death ask awaited (0: not); the death flow alone asked after a refusal
+        // or that wait (once a fight: a held ask is refused every frame); refused asks of it seen (lines bounded).
+        std::uint64_t own_wait_since = 0;
+        bool flow_fallback = false;
+        std::uint32_t not_taken = 0;
     };
     struct Playing {
         std::uint8_t boss = 0;
@@ -247,16 +345,42 @@ private:
     void Ours(const Request& r, const Local& local, std::uint64_t now_us, Actions& out);
     void Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t now_us, Actions& out);
     void WaitForCopy(std::uint8_t b, const Local& local, std::uint64_t now_us, Actions& out);
+    void WaitForOwnAsk(std::uint8_t b, const Local& local, std::uint64_t now_us, Actions& out);
+    void LetAsk(std::uint8_t b, const Local& local, Actions& out) const;
     bool Here(std::uint8_t b, const Local& local) const;
     std::int32_t Base(const Local& local) const;
     void Say(Actions& out, std::uint8_t b, coop::protocol::BossSceneKind kind, const Local& local) const;
     void Skip(const char* why, std::uint64_t now_us, Actions& out);
+    // fix-twinrova-join-stage2-0144: a stage change the others went past while our game was not there (it joined,
+    // came back or walked in late) and that our game, still in the stage before, never ran: its own event asked here.
+    void CatchUpStage(std::uint8_t s, const Local& local, std::uint64_t now_us, Actions& out);
+    void ForgetStages(std::uint8_t boss, bool ours_again);
+    // fix-twinrova-merge-0144: the sisters' merge when both died with no hit read (MergeStep, once a Tick).
+    void MergeStep(const Local& local, std::uint64_t now_us, Actions& out);
+    struct MergeWait {
+        std::uint64_t dead_since = 0;  // both sisters read dead since (0: not)
+        std::uint32_t sets = 0;        // merge flags set this fight (kMergeSets at most)
+        std::uint64_t set_at = 0;
+        bool body_asked = false;       // P2: the merge asked through a sister's performer after the wait
+        std::uint64_t named_at = 0;    // P2: Join / CatchUpStage asked the merge by name (0: not, or answered)
+        bool named_body = false;       // P2: ... and asked it through a sister's performer after that
+    };
+    MergeWait merge_;
+    // design-boss-door-entry-0142: the door entry of fight `b` this tick (when started and not over).
+    void DoorStep(std::uint8_t b, const Local& local, const std::vector<Request>& ours, std::uint64_t now_us,
+                  Actions& out);
+    // The room's door for a door entry here (CoopBossDoor::RowFor, while on), or null.
+    const CoopLiveEvents::BossDoor* DoorFor(const CoopBoss::Room& room) const {
+        return door_entry_ ? CoopBossDoor::RowFor(room.index) : nullptr;
+    }
 
     std::array<Fight, kBossCount> fights_{};  // one per Bosses() entry
     std::optional<Playing> playing_;  // the boss event our game runs now
     bool event_ = false;
     std::optional<std::int32_t> max_life_;  // last tick's
     std::uint64_t last_now_ = 0;
+    bool door_entry_ = true;
+    std::string door_starter_ = "link";
 
     mutable std::mutex inbox_mutex_;
     std::vector<coop::protocol::Message> inbox_;

@@ -29,7 +29,8 @@ module then finds no CoopFormSwap_00 and D-pad Down keeps P1's hold toggle, coop
   UI/LayoutArchiveCategory: CoopFormSwap_00 listed under Common (in name order).
   RSDB/UIScreen: its row, Class UISimpleInfoScreen (the banner's class: it reads no pad and fills nothing; co-op opens
       and closes it by vtable slots 5 and 6, as the chat window CoopTalk_00), no IsEnableControl, the item choice's
-      DrawUnitId (not its IsAllocTextureDataOnInitialize: no picture is set, row 500), SortKey between the item choice's
+      DrawUnitId (not its IsAllocTextureDataOnInitialize, row 500: the module sets the slots' pictures through the game's
+      own picture object, coop_native_icon.h, which makes its own texture holder), SortKey between the item choice's
       backdrop and the item choice itself (only one of the two is ever open: the swap opens on D-pad Down).
   Mals/*: LayoutMsg/CoopFormSwap_00.msbt, a copy of ShortCut_01.msbt in each language (the guides' words are the
       game's own; no new text), the Select guide's letter the A button's (U+E040, docs/game-ui.md: A picks, as letting
@@ -70,8 +71,9 @@ MSG = "LayoutMsg/%s.msbt"
 COPIES = coop_menu.COPIES
 # Not IsAllocTextureDataOnInitialize (row 500/448, fix-500c): it keeps the item choice's texture data in the UI
 # parent heap all game long (the row is Resident), the room the 1.5 MB LoadingFade_00 screen needs at every load;
-# the swap screen sets no picture (coop_form_swap_screen.cpp Fill hides each slot's), as SimpleInfo_00 and
-# CoopTalk_00 (the same class, Resident, no such key) set none.
+# the module sets the slots' pictures through the game's own picture object (coop_native_icon.h; it makes its own
+# texture holder, so it needs no such key; the module logs 'form swap screen: pictures: ... load state' to confirm the
+# load), as SimpleInfo_00 and CoopTalk_00 (the same class, Resident, no such key) set none.
 ROW_KEYS_FROM_SOURCE = ("DrawUnitId",)
 # Rows 516-518 (0.13.3 black screen at loading zones, fix-518): the game makes LoadingFade_00 (no LifetimeGroup,
 # IsHeapReverse, HeapInitialSize 1.5 MB) on demand at every scene change and unloads it after, so each load needs one

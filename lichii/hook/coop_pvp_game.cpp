@@ -22,6 +22,7 @@
 #include "coop/net/client.hpp"
 #include "coop_dbno_game.h"
 #include "coop_hv_mode.h"
+#include "coop_rogue_run.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
 #include "coop_pvp.h"
@@ -75,6 +76,7 @@ std::string NameOf(const coop::net::Client& client, std::uint8_t number) {
 } // namespace
 
 bool On() {
+    if (CoopRogue::RunOn()) return false;   // (design-rogue-core 4.6: no friendly fire in a run, P1)
     return HitsOn(TheGlue().on.load(), CoopHvMode::InForce().on);
 }
 
@@ -112,8 +114,10 @@ SharedUp& TheUp() {
 
 void SeeOurLink(std::uint8_t status, std::uint64_t server_us) {
     const auto dbno = CoopDbno::Shown();
-    const bool dbno_out = dbno && (dbno->kind == CoopDbno::View::Kind::downed ||
-                                   dbno->kind == CoopDbno::View::Kind::spectating);
+    // (rca-trial-guest-again-0144 F1: a run's safe window counts as out: no PvP hit between the runs)
+    const bool dbno_out = (dbno && (dbno->kind == CoopDbno::View::Kind::downed ||
+                                    dbno->kind == CoopDbno::View::Kind::spectating)) ||
+                          CoopRogue::TripSafe();
     const bool out = OurLinkOut(dbno_out, CoopObjects::OurLinkLife(), status);
     SharedUp& up = TheUp();
     std::lock_guard lock(up.mutex);
@@ -150,14 +154,14 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
         switch (command->kind) {
         case Command::Kind::show:
             line = ModeLine(now, client.player_number(), NameOf(client, now.set_by)) +
-                   (client.is_host() ? ". /pvp on or /pvp off changes it" : "");
+                   (client.hosts_rules() ? ". /pvp on or /pvp off changes it" : "");
             return;
         case Command::Kind::bad:
             line = "pvp: /pvp on, /pvp off, or /pvp alone to see it";
             return;
         case Command::Kind::on:
         case Command::Kind::off: {
-            if (!client.is_host()) {
+            if (!client.hosts_rules()) {
                 line = "pvp: only the host can change it";
                 return;
             }

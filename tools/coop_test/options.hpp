@@ -30,6 +30,10 @@ struct Options {
   // The join password (every session has one, and it encrypts the traffic):
   // the server's here, or the one to give with --connect.
   std::string password = "coop-test";
+  // --player-id (design-perma-ban-0144): each client makes a fresh player id and sends PLAYER_ID with this PC's id
+  // parts, as a game does; a server that keeps a ban then knows a client on its own PC as the host's game (a listen
+  // host keeping a ban lets only that one in first). Off: no PLAYER_ID, an older game to the server.
+  bool player_id = false;
   bool help = false;
 };
 

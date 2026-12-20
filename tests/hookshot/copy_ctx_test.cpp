@@ -171,10 +171,91 @@ TEST_CASE("copy ctx: off, nothing is noted, the 60 s lines only when something h
     const auto lines = t.OnFrame(1000 + 2 * CoopCopyCtx::kLineEveryMs);
     REQUIRE(lines.size() == 2);
     CHECK(lines[0].find("copy ctx: 60 s: actor updates 500; notes copy 0 seat 0 named 1; writes in a note copy 0 "
-                        "seat 0 named 1; new keys 1") == 0);
+                        "seat 0 named 1; refused copy 0 seat 0 (refuse off); new keys 1") == 0);
     CHECK(lines[1] == "copy ctx: N8 site hits in/out (totals): [0085 S11: named 1/0]");
     CHECK(t.OnFrame(1000 + 3 * CoopCopyCtx::kLineEveryMs).empty());
     CHECK(CoopCopyCtx::Switch(nullptr));
     CHECK(CoopCopyCtx::Switch("1"));
     CHECK_FALSE(CoopCopyCtx::Switch("0"));
+}
+
+TEST_CASE("copy ctx phase 2: refuse gives the setter hash 0 (a copy's every write, a seat's PlayerStatus members)") {
+    using CoopCopyCtx::Refuses;
+    // The lists: a copy's every key (empty allow list), a seat only the per-site guards' members, a name alone nothing.
+    CHECK(Refuses(HOS_COOP_KIND_COPY, 0x12345678));
+    CHECK(Refuses(HOS_COOP_KIND_COPY | HOS_COOP_KIND_NAMED, 0xd59b0d24));
+    CHECK_FALSE(Refuses(HOS_COOP_KIND_COPY, 0));
+    for (std::uint32_t h : CoopCopyCtx::kSeatRefused) CHECK(Refuses(HOS_COOP_KIND_SEAT, h));
+    CHECK_FALSE(Refuses(HOS_COOP_KIND_SEAT, 0x12345678));   // a seat's items, rupees, switches: the shared save's
+    CHECK_FALSE(Refuses(HOS_COOP_KIND_NAMED, 0xd59b0d24));  // our own form, a shot
+    CHECK_FALSE(Refuses(0, 0xd59b0d24));
+
+    Table t;
+    // Off (the default until the owner check): log only, the registers are the game's.
+    t.Enter(HOS_COOP_KIND_COPY, kCopyActor, kA, 0x1000);
+    auto off = Regs(1, 0, 0xd59b0d24, 0x80628228);
+    auto k0 = t.Write(HOS_COOP_WRAP_SAVE_SET_W3, off.data(), kA);
+    REQUIRE(k0);
+    CHECK_FALSE(k0->refused);
+    CHECK(off[3] == 0xd59b0d24);
+
+    t.SetRefuse(true);
+    CHECK(t.Refusing());
+    // A copy: each setter kind's hash register gets 0, the key is still logged with its real hash.
+    auto w3 = Regs(1, 0, 0xd59b0d24, 0x80628300);
+    auto k3 = t.Write(HOS_COOP_WRAP_SAVE_SET_W3, w3.data(), kA);
+    REQUIRE(k3);
+    CHECK(k3->refused);
+    CHECK(k3->hash == 0xd59b0d24);
+    CHECK(w3[3] == 0);
+    CHECK(w3[1] == 1);   // the value is left alone
+    auto w2 = Regs(1, 0xf1b4a5cc, 0, 0x80628400);
+    CHECK(t.Write(HOS_COOP_WRAP_SAVE_SET_W2, w2.data(), kA));
+    CHECK(w2[2] == 0);
+    auto w1 = Regs(0x239a10a3, 0, 0, 0x80628500);
+    CHECK(t.Write(HOS_COOP_WRAP_SAVE_SET_W1, w1.data(), kA));
+    CHECK(w1[1] == 0);
+    // A known key is refused again without a new log line.
+    auto again = Regs(1, 0, 0xd59b0d24, 0x80628300);
+    CHECK_FALSE(t.Write(HOS_COOP_WRAP_SAVE_SET_W3, again.data(), kA));
+    CHECK(again[3] == 0);
+    t.Leave(kA, 0x1000);
+    // Out of a note: never touched.
+    auto ours = Regs(1, 0, 0xd59b0d24, 0x80628300);
+    CHECK_FALSE(t.Write(HOS_COOP_WRAP_SAVE_SET_W3, ours.data(), kA));
+    CHECK(ours[3] == 0xd59b0d24);
+
+    // A seat: its PlayerStatus member refused, its other writes pass.
+    t.Enter(HOS_COOP_KIND_SEAT, kSeatActor, kB, 0x2000);
+    auto pos = Regs(1, 0, 0xbf031fb5, 0x80608228);
+    auto kp = t.Write(HOS_COOP_WRAP_SAVE_SET_W3, pos.data(), kB);
+    REQUIRE(kp);
+    CHECK(kp->refused);
+    CHECK(pos[3] == 0);
+    auto rupees = Regs(1, 0, 0x0badf00d, 0x80700000);
+    auto kr = t.Write(HOS_COOP_WRAP_SAVE_SET_W3, rupees.data(), kB);
+    REQUIRE(kr);
+    CHECK_FALSE(kr->refused);
+    CHECK(rupees[3] == 0x0badf00d);
+    t.Leave(kB, 0x2000);
+    // A name alone (our own form): never refused.
+    t.Enter(HOS_COOP_KIND_NAMED, kFormActor, kA, 0x3000);
+    auto form = Regs(1, 0, 0xd59b0d24, 0x80628900);
+    auto kf = t.Write(HOS_COOP_WRAP_SAVE_SET_W3, form.data(), kA);
+    REQUIRE(kf);
+    CHECK_FALSE(kf->refused);
+    CHECK(form[3] == 0xd59b0d24);
+    t.Leave(kA, 0x3000);
+
+    const auto tot = t.Totals();
+    CHECK(tot.refused[CoopCopyCtx::Kind::copy] == 4);
+    CHECK(tot.refused[CoopCopyCtx::Kind::seat] == 1);
+    CHECK(tot.refused[CoopCopyCtx::Kind::named] == 0);
+    // The 60 s line says the refusals.
+    const auto lines = t.OnFrame(1);
+    const auto later = t.OnFrame(1 + CoopCopyCtx::kLineEveryMs);
+    bool said = false;
+    for (const auto& l : later) said = said || l.find("refused copy 4 seat 1;") != std::string::npos;
+    CHECK(said);
+    CHECK(lines.empty());
 }

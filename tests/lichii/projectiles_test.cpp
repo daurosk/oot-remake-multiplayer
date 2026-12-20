@@ -1449,6 +1449,15 @@ TEST_CASE("shots: design-pvp-nut-stun fact 16, the newest of our nuts names the 
     CHECK(own.NewestOf(nut_cause, 1'500'000 + shots::OwnShots::kKeepUs));
     CHECK_FALSE(own.NewestOf(nut_cause, 1'500'001 + shots::OwnShots::kKeepUs));
     CHECK_FALSE(own.NewestOf(0, 1'500'000));
+    // An arrow's hit word is one for every element: the newest of any of them, with its own cause.
+    const proto::ObjectId fire{proto::ObjectKind::made, 1, 51};
+    const auto fire_cause = static_cast<std::uint8_t>(proto::DamageCause::fire_arrow);
+    const std::uint32_t arrows = 1u << arrow_cause | 1u << fire_cause;
+    CHECK(own.NewestIn(arrows, 1'500'000)->cause == arrow_cause);
+    own.Note(0x7400, 1'450'000, shots::OwnShots::Shot{fire, false, false, fire_cause});
+    CHECK(own.NewestIn(arrows, 1'500'000)->made == fire);
+    CHECK(own.NewestIn(arrows, 1'500'000)->cause == fire_cause);
+    CHECK_FALSE(own.NewestIn(0, 1'500'000));
 }
 
 TEST_CASE("objects: issue 133, a lifeless enemy's death here is a kill only when it is ours") {
@@ -1609,6 +1618,84 @@ TEST_CASE("objects: row 175, a Poe sister's painting that died here sends the ki
         hitter.Tick(kScene, 1, t * kMs, {}, send, writes);
     }
     CHECK(Of<proto::Damage>(send).empty());
+}
+
+TEST_CASE("objects: fix-forest-painting-enemies-0144, a painting killed in another game dies here by its own death") {
+    using CoopObjects::IsPicturePerformer;
+    CHECK(IsPicturePerformer("Enemy_GhostPicturePerformer_Poe_Beth"));
+    CHECK(IsPicturePerformer("Enemy_GhostPicturePerformer_Poe_Joelle"));
+    CHECK_FALSE(IsPicturePerformer("Enemy_GhostPicturePerformer_PhantomGanon"));  // the boss's fight
+    CHECK_FALSE(IsPicturePerformer("Enemy_Poe_Beth"));                            // the sister out of it
+
+    const auto painting = [](const char* animation) {
+        CoopObjects::Seen s;
+        s.address = 0x300;
+        s.name = "Enemy_GhostPicturePerformer_Poe_Beth";
+        s.hash = 0xfa5d;
+        s.position = {34.26f, 137.42f, -60.40f};
+        s.animation = proto::Animation{animation, 0.0f, 1.0f};
+        return s;
+    };
+    std::vector<proto::Message> send;
+    std::vector<CoopObjects::LifeWrite> writes;
+
+    // A copy (player 1 here) of player 2's painting; player 2's arrow kills it there.
+    CoopObjects::Sync copy;
+    copy.Tick(kScene, 1, 0, {painting("Pct_Wait")}, send, writes);
+    const proto::ObjectId id = *copy.IdOf(0x300);
+    copy.Receive(proto::ObjectOwner{id, 2, 0, 0});
+    copy.Tick(kScene, 1, 10 * kMs, {painting("Pct_Wait")}, send, writes);
+    proto::ObjectRemove dead;
+    dead.id = id;
+    dead.player_number = 2;
+    dead.reason = proto::RemoveReason::dead;
+    copy.Receive(dead);
+    copy.Tick(kScene, 1, 100 * kMs, {painting("Pct_Wait")}, send, writes);
+    std::vector<CoopObjects::PlayWish> plays;
+    copy.Plays(110 * kMs, plays);
+    REQUIRE(plays.size() == 1);  // its own death, over what it shows (before: deleted 3 s on, no death here)
+    CHECK(plays[0].address == 0x300);
+    CHECK(plays[0].name == "Pct_Die");
+    CHECK(plays[0].frame == 0.0f);
+    copy.Tick(kScene, 1, 200 * kMs, {painting("Pct_Die")}, send, writes);
+    plays.clear();
+    copy.Plays(210 * kMs, plays);
+    CHECK(plays.empty());  // it shows its death: played once
+    for (std::uint64_t t = 500; t <= 9500; t += 500) {
+        copy.Tick(kScene, 1, t * kMs, {painting("Pct_Die")}, send, writes);
+        CHECK(copy.Removes().empty());  // its own death ends it, not the 3 s delete
+    }
+    CHECK(Of<proto::Damage>(send).empty());  // no kill sent back
+    copy.Tick(kScene, 1, 10200 * kMs, {painting("Pct_Die")}, send, writes);
+    CHECK(copy.Removes().size() == 1);  // still here past kPictureDeathGraceUs: the fallback delete
+
+    // The owner (player 1 here) of a painting player 3's arrow killed in player 3's game: said dead to all, and our
+    // own one dies by its own death too (before: only player 3's room went on).
+    CoopObjects::Sync owner;
+    send.clear();
+    owner.Tick(kScene, 1, 0, {painting("Pct_Wait")}, send, writes);
+    const proto::ObjectId mine = *owner.IdOf(0x300);
+    owner.Receive(proto::ObjectOwner{mine, 1, 0, 0});
+    owner.Tick(kScene, 1, 10 * kMs, {painting("Pct_Wait")}, send, writes);
+    send.clear();
+    proto::Damage kill;
+    kill.id = mine;
+    kill.amount = 1;
+    kill.player_number = 3;
+    kill.cause = static_cast<std::uint8_t>(proto::DamageCause::killed);
+    owner.Receive(kill);
+    owner.Tick(kScene, 1, 100 * kMs, {painting("Pct_Wait")}, send, writes);
+    const auto said = Of<proto::ObjectRemove>(send);
+    REQUIRE(said.size() == 1);
+    CHECK(said[0].reason == proto::RemoveReason::dead);
+    plays.clear();
+    owner.Plays(110 * kMs, plays);
+    REQUIRE(plays.size() == 1);
+    CHECK(plays[0].name == "Pct_Die");
+    for (std::uint64_t t = 500; t <= 3500; t += 500) {
+        owner.Tick(kScene, 1, t * kMs, {painting("Pct_Die")}, send, writes);
+        CHECK(owner.Removes().empty());
+    }
 }
 
 TEST_CASE("objects: row 175, a play never covers the copy's own death or a boss copy's own stun in slot 0") {

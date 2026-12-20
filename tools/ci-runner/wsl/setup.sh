@@ -52,6 +52,9 @@ install -o root -g root -m 755 hooks/job-started.sh hooks/job-completed.sh "$CI/
 install -o root -g root -m 755 sudo-shim.sh "$CI/bin/sudo"
 install -o root -g root -m 755 status-sink.sh "$CI/status-sink.sh"
 install -o root -g root -m 755 register.sh "$CI/register.sh"
+# CI LOCAL (bs-10): jobs check out from a git mirror on this disk (squadala-checkout; mirror-seed.ps1 fills it).
+install -o root -g root -m 755 squadala-checkout.sh "$CI/bin/squadala-checkout"
+MIRROR_FETCH=0 bash git-mirror.sh
 install -d -o "$U" -g "$U" -m 755 /var/cache/squadala-ccache "$CI/toolcache"
 echo "max_size = 20G" > /var/cache/squadala-ccache/ccache.conf; chown "$U:$U" /var/cache/squadala-ccache/ccache.conf
 echo "d /run/squadala-ci 0755 root root -" > /etc/tmpfiles.d/squadala-ci.conf

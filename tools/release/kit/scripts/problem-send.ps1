@@ -295,6 +295,9 @@ function Test-ProblemCrashCurrent($File, [string]$Version, $Installed) {
 # line (as a crash's lines go), raw too.
 $script:StuckFsMax = 40
 $script:StuckCoopMax = 30
+# fix-stuck-load-title-subscreen-0144 (rows 1336 1343 1348: 26 of the 30 lines were these): the periodic 'coop:' lines
+# are left out of the stuck record's last StuckCoopMax lines, so the lines that say what the player did stay in.
+$script:StuckCoopSkip = 'native tags: no markers|memory: screen heap|memory: process|mem: commit_free|flags native: the game''s applier ran|world wraps: the game''s flag applier'
 function Get-ProblemStuckLines([string[]]$Logs) {
     foreach ($log in @($Logs | Sort-Object { (Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue).LastWriteTime } -Descending)) {
         $lines = @()
@@ -305,10 +308,11 @@ function Get-ProblemStuckLines([string[]]$Logs) {
         $began = -1; $gone = -1
         for ($i = $stuck; $i -ge 0 -and ($began -lt 0 -or $gone -lt 0); $i--) {
             if ($began -lt 0 -and $lines[$i] -match 'scene load began') { $began = $i }
-            if ($gone -lt 0 -and $lines[$i] -match "title's menu is gone") { $gone = $i }
+            # (the later of the menu's and the title screen's going: a page of the title, Options, hides the menu only)
+            if ($gone -lt 0 -and $lines[$i] -match "title's menu is gone|title: the title screen is gone") { $gone = $i }
         }
         $coop = New-Object 'System.Collections.Generic.List[string]'
-        for ($i = $stuck - 1; $i -ge 0 -and $coop.Count -lt $script:StuckCoopMax; $i--) { if ($lines[$i] -match 'coop:') { $coop.Insert(0, $lines[$i]) } }
+        for ($i = $stuck - 1; $i -ge 0 -and $coop.Count -lt $script:StuckCoopMax; $i--) { if ($lines[$i] -match 'coop:' -and $lines[$i] -notmatch $script:StuckCoopSkip) { $coop.Insert(0, $lines[$i]) } }
         if ($gone -lt 0) { return @{ Fs = @(); Coop = $coop.ToArray(); Note = 'no load start found after the title' } }
         $from = [Math]::Max($began, $gone)
         return @{ Fs = @($lines[$from..$stuck] | Where-Object { $_ -match 'fs: OpenFile\(.*\): not found' } | Select-Object -First $script:StuckFsMax)
@@ -321,13 +325,66 @@ function Get-ProblemStuckLines([string[]]$Logs) {
 # 'device lost' line (that line included) and the log's GPU / driver / VRAM lines (at most 12), raw (the caller masks them).
 # The GPU lines first hold (fix-igpu-wmma-network-stub-0143) the first line of each start line that names the GPU's path
 # (DevLostGpuFirst) and the run's last video-memory allowance line and last memory line before the loss (DevLostGpuLast);
-# the log's other GPU / driver / VRAM lines fill the rest, in the log's order.
+# the log's other GPU / driver / VRAM lines fill the rest, in the log's order. fix-devlost-writeback-gap-0144 (rows 957,
+# 1152): DevLostGpuLast also holds the last sparse mirrors', imports', write-backs left out and drawn parts lines and the
+# device-lost report's memory line (patches-v4 0060), so at most 16 GPU lines. fix-local-games-vram-over-allowance-0144 (row
+# 1542): the start's switches line (a local game's share of the card) and the last share read in play (vram-share.txt). Events (Windows): the System log's display
+# events of the 10 minutes before the record's 'when:' (else the UTC stamp in its name): id 4101 (the display driver
+# stopped responding and was reset) and any of the source nvlddmkm, each as its UTC time (20261212T095830Z), id and source only (no message
+# text, which may hold the PC's or user's name), at most 20 (Get-ProblemDisplayEvents).
 # The run is the one with the record's run_id, else the log the record names. Only the record's reason:/run_id:/log: lines are
 # read (player text is data). Empty for another reason or no such log.
 $script:DevLostTail = 60
-$script:DevLostGpuMax = 12
-$script:DevLostGpuFirst = @('vk: native matrix multiplies', 'vk: GPU hang watch', 'vk: RX_VK_CHECKPOINTS', 'vk: integrated GPU or AMD RDNA 3:')
-$script:DevLostGpuLast = @("vk: over the driver's video-memory allowance", 'mem: commit_free=')
+$script:DevLostGpuMax = 16
+$script:DevLostGpuFirst = @('vk: native matrix multiplies', 'vk: GPU hang watch', 'vk: RX_VK_CHECKPOINTS', 'vk: integrated GPU or AMD RDNA 3:',
+    'vk: switches set (', 'vk: fault map:')
+$script:DevLostGpuLast = @("vk: over the driver's video-memory allowance", 'mem: commit_free=', 'vk: sparse mirrors:', 'vk: imports:',
+    'vk: write-backs left out', 'vk: drawn parts', 'vk: device lost: memory:', 'vk: test allowance (RX_VK_TEST_ALLOWED_FILE)')
+$script:DevLostEventMinutes = 10
+$script:DevLostEventMax = 20
+# (how the System log is read; a test puts a stand-in here: param($Filter) gives events with TimeCreated, Id, ProviderName)
+$script:ProblemEventReader = { param([hashtable]$Filter) Get-WinEvent -FilterHashtable $Filter -MaxEvents 50 -ErrorAction Stop }
+function Get-ProblemDisplayEvents($When) {
+    if ($null -eq $When) { return @() }
+    $to = ([datetime]$When).ToUniversalTime()
+    $from = $to.AddMinutes(-$script:DevLostEventMinutes)
+    $seen = @{}
+    $got = New-Object System.Collections.Generic.List[object]
+    foreach ($f in @(@{ LogName = 'System'; Id = 4101 }, @{ LogName = 'System'; ProviderName = 'nvlddmkm' })) {
+        # (Get-WinEvent compares local times; no such event or no such source: nothing)
+        $f.StartTime = $from.ToLocalTime(); $f.EndTime = $to.ToLocalTime()
+        try {
+            foreach ($e in @(& $script:ProblemEventReader $f)) {
+                if ($null -eq $e) { continue }
+                $t = ([datetime]$e.TimeCreated).ToUniversalTime()
+                $k = "$($t.Ticks) $($e.Id) $($e.ProviderName)"
+                if (-not $seen.ContainsKey($k)) { $seen[$k] = 1; $got.Add([pscustomobject]@{ T = $t; Id = [int]$e.Id; Src = "$($e.ProviderName)" }) }
+            }
+        } catch { }
+    }
+    @($got | Sort-Object T | Select-Object -First $script:DevLostEventMax | ForEach-Object {
+        "$($_.T.ToString('yyyyMMddTHHmmssZ')) event $($_.Id) $($_.Src)"   # (no colons: an hh:mm:ss reads as an address to the gate)
+    })
+}
+# The record's time: its 'when:' line, else the UTC stamp in its name; $null when neither
+function Get-ProblemRecordWhen([string]$Record) {
+    try {
+        foreach ($l in @(Get-Content -LiteralPath $Record -TotalCount 60 -ErrorAction Stop)) {
+            if ($l -match '^\s*when:\s*(.+?)\s*$') {
+                $t = [datetime]::MinValue
+                if ([datetime]::TryParse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture,
+                        [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal', [ref]$t)) { return $t }
+                break
+            }
+        }
+    } catch { }
+    if ((Split-Path -Leaf $Record) -match '^(?:crash|stuck|unclean)-(\d{8})T(\d{6})Z') {
+        $t = [datetime]::MinValue
+        if ([datetime]::TryParseExact($Matches[1] + $Matches[2], 'yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal', [ref]$t)) { return $t }
+    }
+    $null
+}
 function Get-ProblemDevLostLines([string]$Record, [string[]]$Logs) {
     $reason = ''; $runId = ''; $logName = ''
     try {
@@ -364,7 +421,7 @@ function Get-ProblemDevLostLines([string]$Record, [string[]]$Logs) {
             -not @($script:DevLostGpuLast | Where-Object { $l.Contains($_) }).Count) { $at.Add($i) }   # (only the last of those)
     }
     $gpu = @($at | Sort-Object | Select-Object -First $script:DevLostGpuMax | ForEach-Object { $lines[$_] })
-    @{ Tail = @($lines[$from..$end]); Gpu = $gpu }
+    @{ Tail = @($lines[$from..$end]); Gpu = $gpu; Events = @(Get-ProblemDisplayEvents (Get-ProblemRecordWhen $Record)) }
 }
 
 # The next start's word on the last crash (kit-crash-next-start-hint-0143): the newest crash record of this kit's game
@@ -445,6 +502,84 @@ function Get-ProblemCrashText([string]$Path, [hashtable]$Mask, [string]$UserName
     $out.ToString()
 }
 
+# tooling-problem-filter-28-0144 (row 1385): a report whose sessions say 'OOTRR could not make the seed' goes with the
+# last $ProblemOotrrKept lines of OOTRR's own output (last-build.txt, which collect-logs picks too), masked as the rest, in
+# problem-report.txt under its own heading (no new file name: the bot takes the zip as before). (as problem_report.py)
+$script:ProblemOotrrKept = 40
+$script:ProblemOotrrSeed = 'OOTRR could not make the seed \('
+$script:ProblemOotrrPath = 'OOTRR could not make the seed \([^)]*\): OOTRR''s output is in (.+?last-build\.txt)\s*$'
+# The last-build.txt the newest session's seed line names; with only the chat's short line (no path), the game's mods
+# folder up to three folders above a log (where collect-logs looks). $null when there is none.
+function Get-ProblemOotrrFile([string[]]$Logs) {
+    $sorted = @(@($Logs) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
+        Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending)
+    foreach ($log in $sorted) {
+        $hit = @(Select-String -LiteralPath $log -Pattern $script:ProblemOotrrPath -Encoding UTF8 -ErrorAction SilentlyContinue) | Select-Object -Last 1
+        if ($hit) {
+            $p = $hit.Matches[0].Groups[1].Value
+            if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+        }
+    }
+    foreach ($log in $sorted) {
+        $d = Split-Path -Parent $log
+        for ($i = 0; $i -lt 3 -and $d; $i++) {
+            $p = Join-Path $d 'mods\oot-remake-randomizer\last-build.txt'
+            if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+            $d = Split-Path -Parent $d
+        }
+    }
+    $null
+}
+# Its last lines under their own heading, masked as a crash's lines (an address line left out, cut as problem lines are).
+function Get-ProblemOotrrText([string]$Path, $Mask, [string]$UserName, [string]$PcName, $Names) {
+    if ($null -eq $Names) { $Names = New-Object 'System.Collections.Generic.HashSet[string]' }
+    $all = @([System.IO.File]::ReadAllLines($Path))   # (a BOM picks the encoding: PowerShell's *> writes UTF-16)
+    $n = $all.Count
+    while ($n -gt 0 -and -not $all[$n - 1].Trim()) { $n-- }
+    $from = [math]::Max(0, $n - $script:ProblemOotrrKept)
+    $out = @('', "OOTRR's output (last-build.txt): its last $($n - $from) of $n line(s):")
+    for ($i = $from; $i -lt $n; $i++) {
+        $m = Protect-ProblemNames (Protect-LogText $all[$i] $Mask $UserName $PcName) $Names
+        if (Test-ProblemHasAddress $m) { $m = '(a line with an address was left out)' } elseif ($m.Length -gt (Get-ProblemLineCut $m)) { $m = $m.Substring(0, (Get-ProblemLineCut $m)) }
+        $out += $m
+    }
+    ($out -join "`r`n") + "`r`n"
+}
+
+# fix-crash-record-fatal-text-0144 (rca-crash-hos-fatal-ai-0144): beside a crash record, the game folder's exefs_switch.txt
+# (in the game's pending bug report folder, beside the record): its header and its 'switch <n> <mod>' lines only (which mods'
+# ExeFS patches the build put behind a switch; the 'write' lines after them are bytes, not read), masked as the record.
+# Read at the send: a rebuild since the crash may have changed it, which the heading says. At most $ProblemExefsSwitchMax.
+$script:ProblemExefsSwitchMax = 64
+function Get-ProblemExefsSwitchText([string]$CrashPath, $Mask, [string]$UserName, [string]$PcName, $Names) {
+    if ($null -eq $Names) { $Names = New-Object 'System.Collections.Generic.HashSet[string]' }
+    $game = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $CrashPath))
+    if ((Split-Path -Leaf $game) -eq 'diagnostics') { $game = Split-Path -Parent $game }
+    $file = Join-Path $game 'exefs_switch.txt'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return "The game folder's exefs_switch.txt: none (no mod's ExeFS patches are behind a switch)`r`n" }
+    $rows = @()
+    try {
+        $r = New-Object System.IO.StreamReader($file, (New-Object System.Text.UTF8Encoding $false), $true)
+        try {
+            $n = 0
+            while ($n -lt 4096 -and $null -ne ($line = $r.ReadLine())) {
+                $n++
+                if ($line.StartsWith("write`t")) { break }   # (the switch lines come first)
+                if ($line.StartsWith('# exefs_switch.txt') -or $line.StartsWith("switch`t")) { $rows += ($line -replace "`t", ' ') }
+                if ($rows.Count -gt $script:ProblemExefsSwitchMax) { break }
+            }
+        } finally { $r.Dispose() }
+    } catch { return "The game folder's exefs_switch.txt: not read`r`n" }
+    $switches = @($rows | Where-Object { $_.StartsWith('switch ') }).Count
+    $out = "The game folder's exefs_switch.txt at this send (its header and switch lines; a rebuild since the crash may have changed it): $switches switch(es)`r`n"
+    foreach ($l in $rows) {
+        $m = Protect-ProblemNames (Protect-LogText $l $Mask $UserName $PcName) $Names
+        if (Test-ProblemHasAddress $m) { $m = '(a line with an address was left out)' } elseif ($m.Length -gt 300) { $m = $m.Substring(0, 300) }
+        $out += $m + "`r`n"
+    }
+    $out
+}
+
 # The zip to send for one report: its problem-report.txt (from the report zip problem-report.ps1 just made, or a short
 # one when only a crash is new) and the new crash records as crash-record-<n>.txt. $null when there is nothing new.
 function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, [string]$OutZip, [string]$Version = '',
@@ -461,6 +596,12 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             $z = [System.IO.Compression.ZipFile]::OpenRead($ReportZip)
             try { [System.IO.Compression.ZipFileExtensions]::ExtractToFile($z.GetEntry('problem-report.txt'), $report) }
             finally { $z.Dispose() }
+            try {   # (tooling-problem-filter-28-0144: OOTRR's own output with its failed seed)
+                if ([System.IO.File]::ReadAllText($report) -match $script:ProblemOotrrSeed) {
+                    $build = Get-ProblemOotrrFile $Logs
+                    if ($build) { [System.IO.File]::AppendAllText($report, (Get-ProblemOotrrText $build $mask $UserName $PcName $Names), (New-Object System.Text.UTF8Encoding $false)) }
+                }
+            } catch { }
         } else {
             $lines = @("Squadala! problem report: 0 new problem(s) from 0 session(s), $(@($Crashes).Count) crash record(s)",
                 "Kit: $(Protect-LogText $Version $mask $UserName $PcName)",
@@ -469,6 +610,13 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             if (@($CrashTails).Count) { $lines += ''; $lines += $CrashTails }   # (a crash seen before: no report, the run's lines still go)
             [System.IO.File]::WriteAllText($report, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
         }
+        try {
+            $boot = @(Get-ProblemBootContext $Crashes $Logs $mask $UserName $PcName $Names)
+            $bt = ($boot -join "`r`n") + "`r`n"   # (only while problem-report.txt stays under the gate's entry cap, 120 KB)
+            if ($boot.Count -and ((Get-Item -LiteralPath $report).Length + [System.Text.Encoding]::UTF8.GetByteCount($bt)) -le 100KB) {
+                [System.IO.File]::AppendAllText($report, $bt, (New-Object System.Text.UTF8Encoding $false))
+            }
+        } catch { }
         $n = 0
         foreach ($c in @($Crashes)) {
             $n++
@@ -491,7 +639,8 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             }
             $dl = Get-ProblemDevLostLines $c.FullName $Logs   # (tooling-devlost-context-0141)
             if (@($dl.Tail).Count) {
-                foreach ($grp in @(@("The log's last $(@($dl.Tail).Count) line(s) up to the 'device lost' line:", $dl.Tail), @("The log's GPU / driver lines: $(@($dl.Gpu).Count)", $dl.Gpu))) {
+                foreach ($grp in @(@("The log's last $(@($dl.Tail).Count) line(s) up to the 'device lost' line:", $dl.Tail), @("The log's GPU / driver lines: $(@($dl.Gpu).Count)", $dl.Gpu),
+                                   @("Windows display events (4101, nvlddmkm) in the $($script:DevLostEventMinutes) minutes before it: $(@($dl.Events).Count)", $dl.Events))) {
                     $text += $grp[0] + "`r`n"
                     foreach ($l in @($grp[1])) {
                         $m = Protect-ProblemNames (Protect-LogText $l $mask $UserName $PcName) $Names
@@ -500,6 +649,7 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
                     }
                 }
             }
+            if ($c.Name -notlike 'stuck-*') { $text += Get-ProblemExefsSwitchText $c.FullName $mask $UserName $PcName $Names }   # (fix-crash-record-fatal-text-0144)
             [System.IO.File]::WriteAllText((Join-Path $stage "crash-record-$n.txt"), $text, (New-Object System.Text.UTF8Encoding $false))
         }
         $dir = Split-Path -Parent $OutZip
@@ -509,6 +659,101 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
     } finally {
         Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+# tooling-boot-crash-mods-context-0144 (rows 1589 1590, rca-crash-gfx-scene-null-0144): a crash at boot is most often a
+# mod file that failed its load, and its upload held only the record. A boot crash (crash-*.txt whose uptime_s is under
+# $BootCrashSeconds, or a sead::MainThread hos_fatal with a guest frame in the boot's model scene, 0x831dd000-0x831dd4ff)
+# adds to problem-report.txt the Mods tab's list (on / off, which serve GameGraphics or the Player models) and the
+# crashed run's 'Size tables:' lines. (as problem_report.py)
+$script:BootCrashSeconds = 60
+$script:BootModsMax = 60
+$script:BootSizeMax = 30
+function Test-ProblemBootCrash([string]$Record) {
+    if ((Split-Path -Leaf $Record) -notlike 'crash-*') { return $false }
+    try { $l = @(Get-Content -LiteralPath $Record -TotalCount 200 -ErrorAction Stop) } catch { return $false }
+    foreach ($x in $l) { if ($x -match '^\s*uptime_s:\s*(\d{1,9})\s*$') { if ([int]$Matches[1] -lt $script:BootCrashSeconds) { return $true }; break } }
+    [bool](($l -match '^\s*reason:\s*hos_fatal\s*$') -and ($l -match '^\s*thread:\s*sead::MainThread\s*$') -and
+        ($l -match '^\s*guest_backtrace:\s*0x831dd[0-4][0-9a-f]{2}\s*$'))
+}
+# A record's game folder: three folders up, one more when that is diagnostics.
+function Get-ProblemRecordGameDir([string]$Record) {
+    $dir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $Record))
+    if ((Split-Path -Leaf $dir) -eq 'diagnostics') { $dir = Split-Path -Parent $dir }
+    $dir
+}
+# The mods folders of a record's game: its mods\, and the mods\ of each Longshot 4 profile that plays it.
+function Get-ProblemModsDirs([string]$Record) {
+    $game = Get-ProblemRecordGameDir $Record
+    $dirs = @(Join-Path $game 'mods')
+    try {
+        $v4 = Get-KitV4Install
+        if ($v4) { $dirs += @(Get-KitV4Layouts $v4 | Where-Object { $_.GameDir -and $_.GameDir.TrimEnd('\') -eq $game.TrimEnd('\') } | ForEach-Object { Join-Path $_.Profile 'mods' }) }
+    } catch { }
+    @($dirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -Unique)
+}
+# @{ Name (under mods, '/'); Off; Serves } for each mod folder of one mods folder (contents\<title id>\ too).
+function Get-ProblemModRows([string]$ModsDir) {
+    $names = @()
+    foreach ($d in @(Get-ChildItem -LiteralPath $ModsDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        if ($d.Name -ieq 'contents') {
+            foreach ($t in @(Get-ChildItem -LiteralPath $d.FullName -Directory -ErrorAction SilentlyContinue)) {
+                $names += @(Get-ChildItem -LiteralPath $t.FullName -Directory -ErrorAction SilentlyContinue | ForEach-Object { "contents/$($t.Name)/$($_.Name)" })
+            }
+        } elseif ($d.Name -notlike '_*') { $names += $d.Name }
+    }
+    foreach ($n in $names) {
+        $romfs = Join-Path (Join-Path $ModsDir $n) 'romfs'
+        $serves = @()
+        $gg = Join-Path $romfs 'System\GameGraphics'
+        if ((Test-Path -LiteralPath $gg) -and @(Get-ChildItem -LiteralPath $gg -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).Count) { $serves += 'System/GameGraphics' }
+        if (@(Get-ChildItem -LiteralPath (Join-Path $romfs 'Model') -Filter 'Player_*' -ErrorAction SilentlyContinue | Select-Object -First 1).Count) { $serves += 'Model/Player_*' }
+        $off = $false
+        try { $off = [bool](Test-KitModListOff $ModsDir $n) } catch { }
+        @{ Name = $n; Off = $off; Serves = $serves }
+    }
+}
+function Get-ProblemBootContext([System.IO.FileInfo[]]$Crashes, [string[]]$Logs, [hashtable]$Mask, [string]$UserName,
+                                [string]$PcName, [System.Collections.Generic.HashSet[string]]$Names) {
+    $boot = @($Crashes | Where-Object { Test-ProblemBootCrash $_.FullName })
+    if (-not $boot.Count) { return @() }
+    $rec = $boot[-1].FullName
+    $rows = @()
+    foreach ($dir in @(Get-ProblemModsDirs $rec)) {
+        $of = Split-Path -Leaf (Split-Path -Parent $dir)
+        foreach ($m in @(Get-ProblemModRows $dir)) {
+            $row = "  [$of] $($m.Name): $(if ($m.Off) { 'off' } else { 'on' })"
+            if ($m.Serves.Count) { $row += ", serves $($m.Serves -join ' and ')" }
+            $rows += $row
+        }
+    }
+    $out = @('', "Mods at the start (boot crash; the mods folders as they are at this send, not counted): $($rows.Count)")
+    $out += @($rows | Select-Object -First $script:BootModsMax)
+    # the crashed run's log: the record's run_id, else the log it names
+    $runId = ''; $logName = ''
+    try {
+        foreach ($l in @(Get-Content -LiteralPath $rec -TotalCount 200 -ErrorAction Stop)) {
+            if ($l -match '^\s*run_id:\s*([0-9a-f]{16,})') { $runId = $Matches[1] }
+            elseif ($l -match '^\s*log:\s*(.+?)\s*$') { $logName = ($Matches[1] -split '[\\/]')[-1] }
+        }
+    } catch { }
+    $pick = $null
+    foreach ($log in @($Logs)) {
+        try { $head = (Get-Content -LiteralPath $log -TotalCount 400 -ErrorAction Stop) -join "`n" } catch { continue }
+        if ($runId -and $head -match "run_id:\s*$runId") { $pick = $log; break }
+        if ($logName -and -not $pick -and (Split-Path -Leaf $log) -eq $logName -and -not ($runId -and $head -match 'run_id:')) { $pick = $log }
+    }
+    if (-not $pick) { $out += "Size tables lines: the crashed run's log was not found" }
+    else {
+        $size = @(Get-Content -LiteralPath $pick -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Size tables:') })
+        $out += "Size tables lines of the crashed run: $($size.Count)"
+        $out += @($size | Select-Object -Last $script:BootSizeMax | ForEach-Object { "  $($_.Trim())" })
+    }
+    @($out | ForEach-Object {
+        $m = Protect-ProblemNames (Protect-LogText "$_" $Mask $UserName $PcName) $Names
+        if (Test-ProblemHasAddress $m) { '(a line with an address was left out)' }
+        elseif ($m.Length -gt 300) { $m.Substring(0, 300) + '...' } else { $m }
+    })
 }
 
 # The gate before an upload: '' when the zip may go, else why not. Only the kit's own names, small, UTF-8 text, and every
@@ -687,7 +932,7 @@ function Add-ProblemSendReport([string]$Kit, [string]$Version = '', [string[]]$L
         $tails = New-Object 'System.Collections.Generic.List[string]'
         $old = New-Object System.Collections.ArrayList
         $crashes = @(Get-ProblemCrashRecords $GameDirs $ss.crashes $Version $installed $old)
-        $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names $installed $tails -HasCrash:($crashes.Count -gt 0)
+        $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names $installed $tails -HasCrash:($crashes.Count -gt 0) -PackTailFile (Join-Path $Kit 'logs\pack-make-failed.txt')
         # (a crash record is masked with every player's name in the logs, also those of sessions read before)
         if ($crashes) { Get-ProblemLogNames $Logs $names }
         $out = Join-Path (Get-ProblemSendDir $Kit) ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + (New-ProblemSendId) + '.zip')

@@ -89,6 +89,15 @@ bool SharesPlacedPickup(std::string_view name) {
     return IsDrop(name) && name != "Obj_Rupee_Silver";
 }
 
+bool OwnerRollOn() {
+    // design-drop-owner-roll-0142 P1 kill switch (until phase 2): LICHII_COOP_DROPS_OWNER_ROLL=0.
+    static const bool on = [] {
+        const char* v = std::getenv("LICHII_COOP_DROPS_OWNER_ROLL");
+        return v == nullptr || std::string_view(v) != "0";
+    }();
+    return on;
+}
+
 bool IsSupply(std::string_view name) {
     // The kinds DropGlobalParam's lottery picks from the player's own stock (its DekuStickActor,
     // DekuNutActor, DekuSeedActor, ArrowActor, BombActor, BombchuActor and the heart and magic
@@ -130,10 +139,7 @@ void Sync::Reset() {
     ghosts_.clear();
     gone_unknown_.clear();
     unloaded_.clear();
-    sources_.clear();
-    actors_last_.clear();  // another scene's actors never "ended" here (quiet_ itself is kept: Quiet)
-    ended_.clear();
-    holding_.clear();
+    waiting_.clear();
     tell_at_ = 0;
     outbox_.clear();
     held_.clear();
@@ -143,52 +149,6 @@ void Sync::Reset() {
     placed_deleting_.clear();
     std::lock_guard lock(inbox_mutex_);
     inbox_.clear();
-}
-
-void Sync::Quiet(std::uint64_t actor, const Vec3& at, std::uint64_t now_us) {
-    if (actor == 0 || !Finite(at)) {
-        return;
-    }
-    std::erase_if(quiet_, [&](const QuietKill& q) { return q.until_us <= now_us; });
-    if (quiet_.size() < 64) {
-        quiet_.push_back({actor, at, now_us + kQuietUs, 0, 0});
-    }
-}
-
-void Sync::WatchQuiet(std::uint64_t now_us) {
-    std::map<std::uint64_t, Vec3> listed = std::exchange(actors_in_, {});
-    if (!quiet_.empty()) {
-        // What ended since the last walk (a first walk of watching knows no last one: nothing ended).
-        for (const auto& [actor, at] : actors_last_) {
-            if (listed.count(actor) == 0 && Finite(at) && ended_.size() < 256) {
-                ended_.push_back({actor, at, now_us});
-            }
-        }
-        for (auto& q : quiet_) {
-            if (const auto it = listed.find(q.actor); it != listed.end()) {
-                if (Finite(it->second)) {
-                    q.at = it->second;  // it may move while it dies
-                }
-            } else if (q.gone_us == 0) {
-                q.gone_us = now_us;
-            }
-        }
-    }
-    std::erase_if(quiet_, [&](const QuietKill& q) {
-        if (q.walk == 0 && q.gone_us != 0 && now_us - q.gone_us > kQuietAfterUs) {
-            Note("quiet kill ended with no roll of ours at its end: drops beside it are told as usual");
-            return true;
-        }
-        return false;
-    });
-    std::erase_if(ended_, [&](const Ended& e) { return now_us - e.when_us > kQuietAfterUs + kQuietHoldUs; });
-    if (quiet_.empty()) {
-        actors_last_.clear();
-        ended_.clear();
-        holding_.clear();
-    } else {
-        actors_last_ = std::move(listed);
-    }
 }
 
 std::size_t Sync::Live() const {
@@ -211,68 +171,6 @@ void Sync::Note(std::string text) {
 void Sync::Queue(proto::Message message) {
     if (outbox_.size() < 256) {
         outbox_.push_back(std::move(message));
-    }
-}
-
-bool Sync::Matches(const Drop& a, const Drop& b) {
-    return a.id.maker != b.id.maker && Apart(a.time_us, b.time_us) < kMatchUs &&
-           Distance(a.origin, b.origin) < kMatchM;
-}
-
-bool Sync::Beats(const Drop& a, const Drop& b) {
-    if (a.owned != b.owned) {
-        return a.owned;
-    }
-    return a.id.maker < b.id.maker;
-}
-
-bool Sync::Beaten(const Drop& d) const {
-    for (const auto& [id, other] : drops_) {
-        if (id != d.id && !other.personal && Matches(other, d) && Beats(other, d)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool Sync::Clash(const Drop& a, const Drop& b) {
-    return Matches(a, b) && a.name != b.name && (IsSupply(a.name) || IsSupply(b.name));
-}
-
-void Sync::Personal(Drop& d, std::uint64_t now_us, std::vector<Remove>& removes) {
-    if (d.personal) {
-        return;
-    }
-    if (self_ != 0 && d.id.maker == self_ && d.address != 0 && d.key == 0) {
-        // Ours: the game rolled it from our player's own stock. Left lying in our game alone.
-        own_.insert(d.address);
-        bound_.erase(d.address);
-        d.address = 0;
-        d.state = State::lost;
-        d.done_us = now_us;
-        ++kept_own_;
-        Note(Tag(d.id) + " " + d.name + ": our player's own supply roll (another game rolled another kind), kept here only");
-    } else {
-        // Another game's (or ours already gone): never shown here; a copy on its way or made goes.
-        if (d.state == State::live) {
-            Lose(d, nullptr, State::lost, now_us, removes);
-        }
-        Note(Tag(d.id) + " " + d.name + ": its player's own supply roll (another kind rolled here or elsewhere), not made here");
-    }
-    d.personal = true;
-}
-
-void Sync::Sort(Drop& x, std::uint64_t now_us, std::vector<Remove>& removes) {
-    for (auto& [id, other] : drops_) {
-        if (id == x.id || !Clash(x, other)) {
-            continue;
-        }
-        if (IsSupply(other.name)) {
-            Personal(other, now_us, removes);
-        }
-        if (IsSupply(x.name)) {
-            Personal(x, now_us, removes);
-        }
     }
 }
 
@@ -327,6 +225,174 @@ void Sync::Lose(Drop& d, Drop* winner, State state, std::uint64_t now_us,
     d.made = false;
 }
 
+// fix-regress-lichii-0144: v0.14.3's pairing, for rolls with no source (Sync::Matches in coop_drops.h).
+bool Sync::Matches(const Drop& a, const Drop& b) {
+    return a.id.maker != b.id.maker && (!a.source || !b.source) && Apart(a.time_us, b.time_us) < kMatchUs &&
+           Distance(a.origin, b.origin) < kMatchM;
+}
+
+bool Sync::Beats(const Drop& a, const Drop& b) {
+    if (a.source.has_value() != b.source.has_value()) {
+        return a.source.has_value();  // the roller's sourced roll is certain: it stays
+    }
+    if (a.owned != b.owned) {
+        return a.owned;
+    }
+    return a.id.maker < b.id.maker;
+}
+
+bool Sync::Beaten(const Drop& d) const {
+    for (const auto& [id, other] : drops_) {
+        if (id != d.id && other.state != State::lost && !other.personal && Matches(other, d) && Beats(other, d)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Sync::Clash(const Drop& a, const Drop& b) {
+    return Matches(a, b) && a.name != b.name && (IsSupply(a.name) || IsSupply(b.name));
+}
+
+void Sync::Personal(Drop& d, std::uint64_t now_us, std::vector<Remove>& removes) {
+    if (d.personal) {
+        return;
+    }
+    if (self_ != 0 && d.id.maker == self_ && d.address != 0 && d.key == 0) {
+        // Ours: the game rolled it from our player's own stock. Left lying in our game alone.
+        own_.insert(d.address);
+        bound_.erase(d.address);
+        d.address = 0;
+        d.state = State::lost;
+        d.done_us = now_us;
+        ++kept_own_;
+        Note(Tag(d.id) + " " + d.name + ": our player's own supply roll (another game rolled another kind), kept here only");
+    } else {
+        // Another game's (or ours already gone): never shown here; a copy on its way or made goes.
+        if (d.state == State::live) {
+            Lose(d, nullptr, State::lost, now_us, removes);
+        }
+        Note(Tag(d.id) + " " + d.name + ": its player's own supply roll (another kind rolled here or elsewhere), not made here");
+    }
+    d.personal = true;
+}
+
+void Sync::Sort(Drop& x, std::uint64_t now_us, std::vector<Remove>& removes) {
+    for (auto& [id, other] : drops_) {
+        if (id == x.id || other.personal || !Clash(x, other)) {
+            continue;
+        }
+        if (IsSupply(other.name)) {
+            Personal(other, now_us, removes);
+        }
+        if (IsSupply(x.name)) {
+            Personal(x, now_us, removes);
+        }
+    }
+}
+
+void Sync::Unsourced(const Seen& s, std::uint64_t now_us, std::vector<Remove>& removes) {
+    Drop mine;
+    mine.id = {proto::ObjectKind::made, self_, 0};
+    mine.name = s.name;
+    mine.origin = mine.position = s.position;
+    mine.time_us = now_us;
+    mine.got_us = now_us;
+    // Another game's drop for the same thing that beats ours, not shown here yet: our actor is it.
+    Drop* fits = nullptr;
+    float best = kMatchM;
+    for (auto& [id, d] : drops_) {
+        if (d.state != State::live || d.address != 0 || d.key != 0 || d.name != s.name || !Matches(d, mine) ||
+            Beats(mine, d)) {
+            continue;
+        }
+        if (const float apart = Distance(d.position, s.position); apart < best) {
+            fits = &d;
+            best = apart;
+        }
+    }
+    if (fits != nullptr) {
+        fits->personal = false;  // (a roller's supply drop of our kind: our actor is that drop, its pickup shared)
+        Bind(*fits, s.address);
+        fits->position = s.position;
+        ++adopted_;
+        Note("own " + s.name + " (no maker found at its create) kept as " + Tag(fits->id));
+        return;
+    }
+    // Row 168: a roll of another kind for the same thing is known (both directions, one a supply kind).
+    bool keep_own = false;
+    for (auto& [id, other] : drops_) {
+        if (other.personal || !Clash(mine, other)) {
+            continue;
+        }
+        if (IsSupply(other.name)) {
+            Personal(other, now_us, removes);  // their supply roll: never made here, ours is not beaten by it
+        }
+        keep_own = keep_own || IsSupply(mine.name);
+    }
+    if (keep_own) {
+        own_.insert(s.address);
+        ++kept_own_;
+        Note("own " + s.name + " kept: our player's own supply roll (another game rolled another kind)");
+        return;
+    }
+    if (Beaten(mine)) {
+        Delete(s.address, s.name, now_us, removes);
+        ++refused_;
+        Note("own " + s.name + " (no maker found at its create) deleted: another game's roll for it stays");
+        return;
+    }
+    if (drops_.size() >= kMaxDrops) {
+        return;
+    }
+    if (counter_ == 0) {
+        counter_ = now_us;  // ids stay unique across reconnects
+    }
+    mine.id.value = ++counter_;
+    Drop& d = drops_.emplace(mine.id, mine).first->second;
+    Bind(d, s.address);
+    proto::DropSpawn out;
+    out.id = d.id;
+    out.scene = scene_;
+    out.actor = d.name;
+    out.position = d.position;
+    out.time_us = d.time_us;
+    out.flags = 0;
+    Queue(std::move(out));
+    ++paired_;
+    Note("own " + s.name + ": no maker found at its create: told with no source, paired by place and time (v0.14.3)");
+    for (auto& [id, other] : drops_) {
+        if (other.state == State::live && id != d.id && !other.personal && Matches(d, other) && Beats(d, other)) {
+            Lose(other, &d, State::lost, now_us, removes);
+        }
+    }
+}
+
+void Sync::AddRolls(std::vector<RollSource> rolls) {
+    for (RollSource& r : rolls) {
+        if (rolls_.size() >= Makers::kMaxRolls) rolls_.erase(rolls_.begin());
+        rolls_.emplace_back(std::move(r), last_now_);
+    }
+}
+
+std::optional<RollSource> Sync::TakeSource(const std::string& name, const Vec3& at) {
+    std::erase_if(rolls_, [this](const auto& r) { return last_now_ > r.second + kRollKeepUs; });
+    auto best = rolls_.end();
+    float best_m = kRollAtM;
+    for (auto it = rolls_.begin(); it != rolls_.end(); ++it) {
+        if (const float m = Distance(it->first.at, at); it->first.name == name && m < best_m) {
+            best = it;
+            best_m = m;
+        }
+    }
+    if (best == rolls_.end()) {
+        return std::nullopt;
+    }
+    RollSource roll = std::move(best->first);
+    rolls_.erase(best);
+    return roll;
+}
+
 void Sync::Learn(const proto::DropSpawn& spawn, std::uint64_t now_us,
                  std::vector<Remove>& removes) {
     Drop d;
@@ -336,26 +402,80 @@ void Sync::Learn(const proto::DropSpawn& spawn, std::uint64_t now_us,
     d.time_us = spawn.time_us;
     d.owned = (spawn.flags & proto::drop_spawn::owned) != 0;
     d.got_us = now_us;
-    d.wait_us = (spawn.flags & proto::drop_spawn::again) != 0 ? 0 : kAdoptWaitUs;
-    Drop& x = drops_.emplace(spawn.id, std::move(d)).first->second;
-    // Row 168: a supply roll against another kind for the same thing is its own player's (both directions).
-    Sort(x, now_us, removes);
-    if (x.personal) {
-        return;  // another game's supply roll of another kind than a roll here or elsewhere: never made here
+    // design-drop-owner-roll-0142 phase 2: no roll here is paired with it by place or time any more, so nothing waits
+    // to be adopted: a common drop is made at once (our copy's own roll was stopped at the create).
+    d.wait_us = 0;
+    if ((spawn.flags & proto::drop_spawn::sourced) != 0) {
+        d.source = spawn.source;
     }
-    if (Beaten(x)) {
-        // A better roll for the same thing is known: this one never shows.
-        x.state = State::lost;
-        x.done_us = now_us;
+    Drop& x = drops_.emplace(spawn.id, std::move(d)).first->second;
+    if (!x.source) {
+        // fix-regress-lichii-0144: a roll its game's create wrap found no maker for (or the drops switch is off there):
+        // v0.14.3's pairing. It waits kAdoptWaitUs for our own roll of the same thing to be kept as it.
+        x.wait_us = (spawn.flags & proto::drop_spawn::again) != 0 ? 0 : kAdoptWaitUs;
+        Sort(x, now_us, removes);
+        if (x.personal) {
+            return;  // another game's supply roll of another kind than a roll here or elsewhere: never made here
+        }
+        if (Beaten(x)) {
+            x.state = State::lost;  // a better roll for the same thing is known: this one never shows
+            x.done_us = now_us;
+            return;
+        }
+        for (auto& [id, other] : drops_) {
+            if (other.state == State::live && !other.personal && id != x.id && Matches(x, other) && Beats(x, other)) {
+                if (other.id.maker == self_) {
+                    x.wait_us = 0;  // our own roll was there: nothing to wait for
+                }
+                Lose(other, &x, State::lost, now_us, removes);
+            }
+        }
         return;
     }
-    for (auto& [id, other] : drops_) {
-        if (other.state == State::live && !other.personal && id != x.id && Matches(x, other) && Beats(x, other)) {
-            if (other.id.maker == self_) {
-                x.wait_us = 0;  // our own roll was there: nothing to wait for
-            }
-            Lose(other, &x, State::lost, now_us, removes);
+    // fix-regress-lichii-0144: an unsourced roll of the same thing (a game whose create wrap missed the maker) loses to
+    // the roller's sourced drop: our actor of it becomes the roller's drop when the kind is the same, else it goes.
+    const auto lose_unsourced = [&] {
+        if (x.state != State::live) {
+            return;  // (row 168 made it its player's own: it beats nothing here)
         }
+        for (auto& [id, other] : drops_) {
+            if (other.state == State::live && !other.personal && id != x.id && Matches(x, other) && Beats(x, other) &&
+                !Clash(x, other)) {
+                Lose(other, &x, State::lost, now_us, removes);
+            }
+        }
+    };
+    Sort(x, now_us, removes);  // (row 168: an unsourced roll of another kind, one of the two a supply kind)
+    if (!IsSupply(x.name)) {
+        // Our own sourced roll for the same source (two kills inside one round trip) goes: the server relayed theirs
+        // first.
+        for (auto& [id, other] : drops_) {
+            if (id != x.id && other.state == State::live && other.source == x.source && other.id.maker == self_) {
+                Lose(other, &x, State::lost, now_us, removes);
+                Note(Tag(other.id) + " " + other.name + ": the roller's drop for its source came first: ours goes");
+            }
+        }
+        lose_unsourced();
+        return;
+    }
+    // A supply roll is its player's own (its stock): never made here. Our own roll for the same source of the same
+    // kind, waiting, is that drop (one actor, its pickup shared); another kind stays ours alone.
+    x.personal = true;
+    const auto w = std::find_if(waiting_.begin(), waiting_.end(), [&](const Waiting& v) {
+        return v.source == *x.source && v.name == x.name;
+    });
+    if (w != waiting_.end()) {
+        x.personal = false;
+        Bind(x, w->address);
+        ++adopted_;
+        Note("own " + x.name + " kept as " + Tag(x.id) + ": the roller's supply drop for " + Tag(*x.source));
+        waiting_.erase(w);
+    }
+    // fix-regress-lichii-0144: an unsourced roll of the same thing (a create wrap that missed the maker) goes; one of
+    // this kind lying here is kept as this drop (then it is shown here, no longer personal).
+    lose_unsourced();
+    if (x.address != 0) {
+        x.personal = false;
     }
 }
 
@@ -452,16 +572,13 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<Remove>& r
 
 void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_us,
                 const std::vector<Seen>& listed, const std::optional<Vec3>& player,
-                const std::vector<Vec3>& owned, const std::map<std::uint64_t, std::uint64_t>& made,
+                const std::map<std::uint64_t, std::uint64_t>& made,
                 std::vector<proto::Message>& send, std::vector<Create>& creates,
                 std::vector<Remove>& removes) {
     // The server time estimate can step back when the clock offset is
     // measured again; every wait here subtracts times, so keep it monotonic.
     now_us = std::max(now_us, last_now_);
     last_now_ = now_us;
-    ++walks_;
-    // A quiet kill that took its drop in an earlier walk has nothing more to take.
-    std::erase_if(quiet_, [&](const QuietKill& q) { return q.walk != 0 || q.until_us < now_us; });
     if (scene != scene_) {
         Reset();
         scene_ = scene;
@@ -470,7 +587,6 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         Queue(proto::DropAsk{0, scene});
     }
     self_ = self;
-    WatchQuiet(now_us);
 
     // Placed drops (a hash) only share their pickup; the rest are rolls.
     std::vector<Seen> seen;
@@ -479,22 +595,6 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     for (const Seen& s : listed) {
         (s.hash != 0 ? placed : seen).push_back(s);
     }
-
-    // The shared things we own, where they were last seen.
-    for (const Vec3& p : owned) {
-        if (!Finite(p)) {
-            continue;
-        }
-        const auto it = std::find_if(sources_.begin(), sources_.end(), [&](const auto& s) {
-            return Distance(s.first, p) < 1.0f;
-        });
-        if (it != sources_.end()) {
-            *it = {p, now_us};
-        } else if (sources_.size() < 512) {
-            sources_.emplace_back(p, now_us);
-        }
-    }
-    std::erase_if(sources_, [&](const auto& s) { return now_us - s.second > kSourceUs; });
 
     // Before the messages: a copy the director let go of since the last walk
     // must not look held by it when a take for it is applied now.
@@ -615,7 +715,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     });
     std::erase_if(old_, [&](std::uint64_t a) { return on_list.count(a) == 0; });
     std::erase_if(own_, [&](std::uint64_t a) { return on_list.count(a) == 0; });
-    std::erase_if(holding_, [&](const auto& h) { return on_list.count(h.first) == 0; });
+    // design-drop-owner-roll-0142 phase 2: our non-roller supply rolls waiting for the roller's drop of the same source.
+    std::erase_if(waiting_, [&](const Waiting& w) {
+        if (on_list.count(w.address) == 0) {
+            return true;
+        }
+        if (now_us - w.since_us < kAdoptWaitUs) {
+            return false;
+        }
+        own_.insert(w.address);  // none of that kind came: our player's own, never told
+        ++kept_own_;
+        Note("own " + w.name + " kept: our player's own supply roll for " + Tag(w.source));
+        return true;
+    });
     // A delete that never came true (the director had let go of the copy
     // the moment we left it to it): the remover is asked. The actor stays
     // here so it is never taken for a roll of ours.
@@ -635,7 +747,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     // Actors that are new on the list.
     for (const Seen& s : seen) {
         if (old_.count(s.address) != 0 || own_.count(s.address) != 0 || bound_.count(s.address) != 0 ||
-            deleting_.count(s.address) != 0 || !Finite(s.position)) {
+            deleting_.count(s.address) != 0 || !Finite(s.position) ||
+            std::any_of(waiting_.begin(), waiting_.end(), [&](const Waiting& w) { return w.address == s.address; })) {
             continue;
         }
         // A drop of ours that was unloaded here and is listed again: the same drop, not a new roll.
@@ -675,37 +788,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             ghosts_.erase(ghost);
             continue;
         }
-        Drop mine;
-        mine.id = {proto::ObjectKind::made, self, 0};
-        mine.name = s.name;
-        mine.origin = mine.position = s.position;
-        mine.time_us = now_us;
-        mine.got_us = now_us;
-        mine.owned = std::any_of(sources_.begin(), sources_.end(), [&](const auto& src) {
-            return Distance(src.first, s.position) < kSourceM;
-        });
-        // A copy being made, or a winner that waits for our own roll.
+        // A copy the director is making for a drop told to us.
         Drop* fits = nullptr;
         float best = kMatchM;
         for (auto& [id, d] : drops_) {
-            if (d.state != State::live || d.address != 0 || d.name != s.name) {
+            if (d.state != State::live || d.address != 0 || d.key == 0 || d.name != s.name) {
                 continue;
             }
-            const float apart = Distance(d.position, s.position);
-            if (apart >= best) {
-                continue;
+            if (const float apart = Distance(d.position, s.position); apart < best) {
+                fits = &d;
+                best = apart;
             }
-            if (d.key == 0 && (self == 0 || !Matches(d, mine) || Beats(mine, d))) {
-                continue;
-            }
-            fits = &d;
-            best = apart;
         }
         if (fits != nullptr) {
-            if (fits->key == 0) {
-                ++adopted_;
-                Note("own " + s.name + " kept as " + Tag(fits->id));
-            }
             Bind(*fits, s.address);
             fits->position = s.position;
             continue;
@@ -713,63 +808,49 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (self == 0) {
             continue;
         }
-        // NEXT2-72: our game's roll for a kill from before we came (that kill's drop was rolled long ago), matched
-        // by its source: the nearest quiet kill's enemy actor, at its own end, with nothing else that ended nearer.
-        QuietKill* quiet = nullptr;
-        float quiet_m = kQuietM;
-        for (auto& q : quiet_) {
-            const float apart = Distance(q.at, s.position);
-            if ((q.walk == 0 || q.walk == walks_) && apart < quiet_m) {
-                quiet = &q;
-                quiet_m = apart;
-            }
-        }
-        if (quiet != nullptr && std::any_of(ended_.begin(), ended_.end(), [&](const Ended& e) {
-                return e.actor != quiet->actor && Distance(e.at, s.position) < quiet_m;
-            })) {
-            Note("own " + s.name + " beside a quiet kill: another thing that ended lies nearer, its roll");
-            quiet = nullptr;
-        }
-        if (quiet != nullptr && quiet->gone_us == 0) {
-            // Its enemy is still listed (dying): decided once it ends, or told as a roll of its own.
-            const auto [h, fresh] = holding_.emplace(s.address, now_us);
-            (void)fresh;
-            if (now_us - h->second < kQuietHoldUs) {
-                continue;
-            }
-            quiet = nullptr;
-        }
-        holding_.erase(s.address);
-        if (quiet != nullptr) {
-            quiet->walk = walks_;  // its drop: every new roll near it in this walk, none after
-            Delete(s.address, s.name, now_us, removes);
-            ++quieted_;
-            Note("own " + s.name + " deleted: rolled by our kill of an enemy killed before we came");
+        // design-drop-owner-roll-0142: our game's own roll. The create wrap named its maker and verdict (RollSource).
+        const std::optional<RollSource> roll = TakeSource(s.name, s.position);
+        if (!roll) {
+            // fix-regress-lichii-0144: no source from the create wrap: an unshared maker, a maker the frame read did
+            // not find (a guess until the dropprobe lines are read), or the drops switch off. The copy's roll was not
+            // stopped in the other games either, so this roll is paired by place and time as in v0.14.3: one drop
+            // shown everywhere, never one per game.
+            Unsourced(s, now_us, removes);
             continue;
         }
-        // Row 168: a roll of another kind for the same thing is known (both directions, one a supply kind).
-        bool keep_own = false;
-        for (auto& [id, other] : drops_) {
-            if (other.personal || !Clash(mine, other)) {
-                continue;
+        if (!roll->roller) {
+            // Phase 2: our supply roll for a thing another game rolls (a common one was stopped at the create). The
+            // roller's drop of the same kind for that source, told already or within kAdoptWaitUs, is this actor.
+            const auto theirs = std::find_if(drops_.begin(), drops_.end(), [&](const auto& e) {
+                const Drop& d = e.second;
+                return d.state == State::live && d.address == 0 && d.key == 0 && d.source == roll->source &&
+                       d.name == s.name && d.id.maker != self;
+            });
+            if (theirs != drops_.end()) {
+                theirs->second.personal = false;
+                Bind(theirs->second, s.address);
+                ++adopted_;
+                Note("own " + s.name + " kept as " + Tag(theirs->first) + ": the roller's supply drop for " +
+                     Tag(roll->source));
+            } else if (waiting_.size() < kMaxDrops) {
+                waiting_.push_back({s.address, s.name, roll->source, now_us});
             }
-            if (IsSupply(other.name)) {
-                Personal(other, now_us, removes);  // their supply roll: never made here, ours is not beaten by it
-            }
-            keep_own = keep_own || IsSupply(mine.name);
-        }
-        if (keep_own) {
-            // Ours, made from our player's own stock: left lying in our game alone, never told, matched or taken.
-            own_.insert(s.address);
-            ++kept_own_;
-            Note("own " + s.name + " kept: our player's own supply roll (another game rolled another kind)");
             continue;
         }
-        if (Beaten(mine)) {
-            // Another game's roll for the same thing stays; ours goes.
-            Delete(s.address, s.name, now_us, removes);
-            ++refused_;
-            Note("own " + s.name + " deleted: another game's roll stays");
+        // Our game is its roller: announced with its source, never paired by place. The roller's drop for the same
+        // source from another game came first (a race, two kills inside one round trip): ours goes, theirs is made.
+        const auto theirs = std::find_if(drops_.begin(), drops_.end(), [&](const auto& e) {
+            return e.second.state == State::live && e.second.source == roll->source && e.second.id.maker != self &&
+                   !e.second.personal;
+        });
+        if (theirs != drops_.end()) {
+            if (theirs->second.address == 0 && theirs->second.key == 0 && theirs->second.name == s.name) {
+                Bind(theirs->second, s.address);  // the same kind: ours is shown as theirs
+            } else {
+                Delete(s.address, s.name, now_us, removes);
+                ++refused_;
+            }
+            Note("own " + s.name + " rolled by " + Tag(roll->source) + ": the roller's drop for it came first");
             continue;
         }
         if (drops_.size() >= kMaxDrops) {
@@ -778,7 +859,14 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (counter_ == 0) {
             counter_ = now_us;  // ids stay unique across reconnects
         }
-        mine.id.value = ++counter_;
+        Drop mine;
+        mine.id = {proto::ObjectKind::made, self, ++counter_};
+        mine.name = s.name;
+        mine.origin = mine.position = s.position;
+        mine.time_us = now_us;
+        mine.got_us = now_us;
+        mine.owned = roll->owned;
+        mine.source = roll->source;
         Drop& d = drops_.emplace(mine.id, mine).first->second;
         Bind(d, s.address);
         proto::DropSpawn out;
@@ -787,13 +875,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         out.actor = d.name;
         out.position = d.position;
         out.time_us = d.time_us;
-        out.flags = d.owned ? proto::drop_spawn::owned : std::uint8_t{0};
+        out.flags = static_cast<std::uint8_t>(proto::drop_spawn::sourced | (d.owned ? proto::drop_spawn::owned : 0));
+        out.source = roll->source;
         Queue(std::move(out));
-        for (auto& [id, other] : drops_) {
-            if (other.state == State::live && id != d.id && Matches(d, other) && Beats(d, other)) {
-                Lose(other, &d, State::lost, now_us, removes);
-            }
-        }
+        ++sourced_;
+        Note("own " + s.name + " rolled by " + Tag(roll->source) + ": announced as its roller's drop");
     }
 
     // A player came into the scene: the drops we still show, again.
@@ -815,13 +901,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             out.time_us = d.time_us;
             out.flags = static_cast<std::uint8_t>(proto::drop_spawn::again |
                                                   (d.owned ? proto::drop_spawn::owned : 0));
+            if (d.source) {  // design-drop-owner-roll-0142
+                out.flags = static_cast<std::uint8_t>(out.flags | proto::drop_spawn::sourced);
+                out.source = *d.source;
+            }
             Queue(std::move(out));
         }
     }
 
     // Copies for the director.
     for (auto& [id, d] : drops_) {
-        if (d.state != State::live) {
+        if (d.state != State::live || d.personal) {  // another player's supply roll is never made here
             continue;
         }
         if (d.address == 0 && d.key == 0) {
@@ -1039,14 +1129,9 @@ public:
             return;
         }
         auto& memory = system.ApplicationMemory();
-        for (const auto& k : CoopObjects::TakeQuietKills()) {
-            sync_.Quiet(k.actor, k.at, now_us);  // NEXT2-72; before the walk, which then reads where actors are
-        }
         std::vector<Seen> seen;
         std::optional<Vec3> player;
-        std::vector<Vec3> owned;
-        std::map<u64, Vec3> actors;
-        if (!Walk(memory, seen, player, owned, sync_.Watching() ? &actors : nullptr)) {
+        if (!Walk(memory, seen, player)) {
             return;  // the list changed under us
         }
         // Before the first clock offset the server time is our own clock:
@@ -1079,10 +1164,13 @@ public:
         std::vector<coop::protocol::Message> send;
         std::vector<Create> creates;
         std::vector<Remove> removes;
-        if (sync_.Watching()) {
-            sync_.Actors(std::move(actors));
+        sync_.AddRolls(TheMakers().TakeRolls(SteadyMs()));  // design-drop-owner-roll-0142 P1: our rolls' sources
+        sync_.Tick(*scene, self, now_us, seen, player, made, send, creates, removes);
+        if (sync_.Sourced() != sourced_logged_) {
+            sourced_logged_ = sync_.Sourced();
+            LOG_INFO(Core, "coop: drops: {} own common rolls announced as their roller's (design-drop-owner-roll P1)",
+                     sourced_logged_);
         }
-        sync_.Tick(*scene, self, now_us, seen, player, owned, made, send, creates, removes);
         for (auto& p : sync_.TakePicked()) {  // design-shared-pickups-0143 P2 (CoopDrops::TakePicked)
             if (picked_.size() < Sync::kMaxDrops) picked_.push_back(std::move(p));
         }
@@ -1226,11 +1314,8 @@ private:
         u64 hash = 0;  // a placed drop's (bush and grass loot)
     };
 
-    // The drop actors on the list, our Link, and the places of the shared
-    // things we own. False when the list changed under us.
-    // `actors` (a quiet kill waits, NEXT2-72): every other actor on the list and its place.
-    bool Walk(Core::Memory::Memory& memory, std::vector<Seen>& out, std::optional<Vec3>& player,
-              std::vector<Vec3>& owned, std::map<u64, Vec3>* actors) {
+    // The drop actors on the list and our Link. False when the list changed under us.
+    bool Walk(Core::Memory::Memory& memory, std::vector<Seen>& out, std::optional<Vec3>& player) {
         const auto manager = Get<u64>(memory, main_ + CoopPuppet::addr::kActorManagerPtr);
         const auto lists =
             manager && *manager != 0 ? Get<u64>(memory, *manager + kManagerLists) : std::nullopt;
@@ -1296,8 +1381,6 @@ private:
                     out.push_back({a, entry.name, Place(memory, a), entry.hash});
                 } else if (entry.what == What::player) {
                     player = Place(memory, a);
-                } else if (actors != nullptr) {
-                    actors->emplace(a, Place(memory, a));
                 }
                 known.emplace(a, std::move(entry));
             }
@@ -1306,9 +1389,6 @@ private:
         if (!node || walked != *count) {
             out.clear();
             player.reset();
-            if (actors != nullptr) {
-                actors->clear();
-            }
             return false;
         }
         known_ = std::move(known);
@@ -1316,11 +1396,6 @@ private:
         listed_.clear();
         for (const auto& [a, entry] : known_) {
             listed_.insert(a);
-        }
-        for (const u64 a : CoopObjects::OwnedActors()) {
-            if (listed_.contains(a)) {
-                owned.push_back(Place(memory, a));
-            }
         }
         return true;
     }
@@ -1340,6 +1415,7 @@ private:
     std::size_t live_logged_ = 0;
     std::size_t refused_logged_ = 0;
     std::size_t adopted_logged_ = 0;
+    std::size_t sourced_logged_ = 0;
 };
 
 Glue& TheGlue() {

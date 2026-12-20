@@ -54,9 +54,11 @@ const TurnRule kTwinrova = turn_rule("Enemy_KotakeKoumeBattleManager", 4 * kS);
 TEST_CASE("turn_rule: the default row is today's rule, the changed rows, the table off is the default") {
   CHECK(turn_rule("Enemy_DungeonBoss_Morpha", 4 * kS) == TurnRule{1, 4 * kS, false});
   CHECK(turn_rule("", 4 * kS) == TurnRule{1, 4 * kS, false});
-  CHECK(turn_rule("Enemy_DungeonBoss_Dodongo", 4 * kS) == TurnRule{1, 4 * kS, false});
-  CHECK(turn_rule("Enemy_DungeonBoss_Gohma", 7 * kS) == TurnRule{2, 6 * kS, false});
-  CHECK(turn_rule("Enemy_DungeonBoss_Ganon", 4 * kS) == TurnRule{2, 6 * kS, false});
+  CHECK(turn_rule("Enemy_DungeonBoss_Barinade", 4 * kS) == TurnRule{1, 4 * kS, false, true});  // steered
+  CHECK(turn_rule("Enemy_DungeonBoss_Volvagia", 4 * kS) == TurnRule{1, 4 * kS, false, true});  // steered
+  CHECK(turn_rule("Enemy_DungeonBoss_Dodongo", 4 * kS) == TurnRule{1, 4 * kS, false, true, true});  // steered, stun stays
+  CHECK(turn_rule("Enemy_DungeonBoss_Gohma", 7 * kS) == TurnRule{2, 6 * kS, false, true});  // steered: no turns
+  CHECK(turn_rule("Enemy_DungeonBoss_Ganon", 4 * kS) == TurnRule{2, 6 * kS, false, true});  // steered
   CHECK(turn_rule("Enemy_DungeonBoss_Ganon_SecondHalfBattle", 4 * kS) == TurnRule{1, 4 * kS, false});  // a part
   CHECK(turn_rule("Enemy_DungeonBoss_BongoBongo", 4 * kS) == TurnRule{1, 4 * kS, true});
   CHECK(turn_rule("Enemy_DungeonBoss_BongoBongo", 4 * kS, false) == TurnRule{1, 4 * kS, false});
@@ -215,4 +217,33 @@ TEST_CASE("pick_part_owner 6a: a dead hand never joins, an unfit, busy or absent
   CHECK(pick_part_owner(joined(1, {pl(1, 2), pl(2, 0), pl(3, 0)})) == Pick{1, Why::keep});
   // Solo (one player): the root's owner keeps both, as today.
   CHECK(pick_part_owner(joined(1, {pl(1, 2)})) == Pick{1, Why::keep});
+}
+
+TEST_CASE("design-boss-owner-model-0144 P1a: one owner per part: no rotation and no even out, an unfit owner still moves it") {
+  {  // its attack edge, counted and held: no rotation
+    PartView v = view(1, {pl(1, 1), pl(2, 0)}, edge(3, 30 * kS));
+    v.one_owner = true;
+    CHECK(pick_part_owner(v) == Pick{1, Why::keep});
+    v.one_owner = false;
+    CHECK(pick_part_owner(v) == Pick{2, Why::rotation});
+  }
+  {  // two parts with one player, none with the other: kept
+    PartView v = view(1, {pl(1, 2), pl(2, 0)});
+    v.one_owner = true;
+    CHECK(pick_part_owner(v) == Pick{1, Why::keep});
+    v.one_owner = false;
+    CHECK(pick_part_owner(v) == Pick{2, Why::even_out});
+  }
+  {  // its owner unfit: to the fit one
+    std::vector<PartPlayer> players{pl(1, 1), pl(2, 0)};
+    players[0].fit = false;
+    PartView v = view(1, players);
+    v.one_owner = true;
+    CHECK(pick_part_owner(v) == Pick{2, Why::owner_unfit});
+  }
+  {  // no owner yet: the first pick
+    PartView v = view(std::nullopt, {pl(1, 1), pl(2, 0)});
+    v.one_owner = true;
+    CHECK(pick_part_owner(v) == Pick{2, Why::first_pick});
+  }
 }

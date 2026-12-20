@@ -16,6 +16,8 @@
 #include <utility>
 
 #include "common/fs/path_util.h"
+#include <fmt/format.h>
+
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
@@ -26,6 +28,7 @@
 
 #include "coop_counters.h"
 #include "coop_hold.h"
+#include "coop_horse_guard.h"
 #include "coop_sites.h"
 #include "coop_puppet.h"
 #include "coop_core_switches.h"
@@ -194,7 +197,8 @@ void PatchMain(std::uint64_t title_id, std::string_view module, std::string_view
              "of cave",
              kCaveOffset, kHooks[0].offset, kHooks[1].offset, kCave.size());
     // The AI hold's own cave and hook (coop_hold.h), when asked for.
-    if (EnvOn("LICHII_COOP_OBJECTS_AI_HOLD")) {
+    // (design-epona-native-seat-0144: LICHII_COOP_HORSE_SEAT holds another player's horse copy with it.)
+    if (EnvOn("LICHII_COOP_OBJECTS_AI_HOLD") || EnvOn("LICHII_COOP_HORSE_SEAT")) {
         const std::size_t at = header + CoopHold::kHookOffset;
         if (Word(original, at) != CoopHold::kHookOriginal ||
             Word(out, at) != CoopHold::kHookOriginal) {
@@ -233,6 +237,36 @@ void PatchMain(std::uint64_t title_id, std::string_view module, std::string_view
             std::memcpy(out.data() + cave_at, CoopCounters::kCave.data(), CoopCounters::kCave.size());
             LOG_INFO(Loader, "    - Applying \"coop counters\": b {:#x} at main+{:#x}",
                      CoopCounters::kCaveOffset, CoopCounters::kStartOffset);
+        }
+    }
+    // design-epona-native-seat-0144 P2: the horse guard (coop_horse_guard.h), with LICHII_COOP_HORSE_SEAT. All three
+    // entries or none: words as shipped and the cave and its table zero (room), else left out with a line.
+    if (EnvOn("LICHII_COOP_HORSE_SEAT")) {
+        namespace hg = CoopHorseGuard;
+        const std::size_t cave_at = header + hg::kCaveOffset;
+        const std::size_t table_at = header + hg::kTableOffset;
+        bool room = cave_at + hg::kCave.size() <= table_at && table_at + hg::kTableSize <= original.size() &&
+                    table_at + hg::kTableSize <= header + kCaveEnd;
+        for (std::size_t i = cave_at; room && i < table_at + hg::kTableSize; ++i) {
+            room = original[i] == 0 && out[i] == 0;
+        }
+        const hg::Entry* bad = nullptr;
+        for (const hg::Entry& e : hg::kEntries) {
+            if (!bad && (Word(original, header + e.offset) != e.original || Word(out, header + e.offset) != e.original)) {
+                bad = &e;
+            }
+        }
+        if (bad || !room) {
+            LOG_WARNING(Loader, "    - Skipping \"coop horse guard\": {}", bad ? fmt::format("main+{:#x} holds {:#010x}",
+                        bad->offset, Word(out, header + bad->offset)) : std::string("cave not room"));
+        } else {
+            for (const hg::Entry& e : hg::kEntries) {
+                const std::uint32_t jump = hg::HookWord(e);
+                std::memcpy(out.data() + header + e.offset, &jump, sizeof(jump));
+            }
+            std::memcpy(out.data() + cave_at, hg::kCave.data(), hg::kCave.size());
+            LOG_INFO(Loader, "    - Applying \"coop horse guard\": b {:#x} at main+{:#x}, {:#x}, {:#x}", hg::kCaveOffset,
+                     hg::kEntries[0].offset, hg::kEntries[1].offset, hg::kEntries[2].offset);
         }
     }
     if (CoopCoreSwitches::Puppets() || EnvOn("LICHII_COOP_DEBUG_PUPPET")) {

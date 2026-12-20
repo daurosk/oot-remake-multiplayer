@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Tue, 15 Dec 2026 17:12:14 -0900
+Subject: [PATCH] Co-op horse guard: another player's horse copy is never last
+ ridden or owned
+
+oot-remake-multiplayer's design-epona-native-seat-0144 phase 2: with
+LICHII_COOP_HORSE_SEAT another player's horse is drawn as the game's own
+Animal_Epona_Adult, its brain held. nx2/coop_horse_guard.py puts three
+more rows in patch 0005's wrap table (words and build id checked, main
+e0f3ccfa):
+- 56: main+0x329f0c0, the last-ridden link (x1 the horse at mgr+0xa0;
+  OneShotHorseSetLastRiddenAnimal and six more callers);
+- 57: main+0x329d500, ExecuteHorseCopyAndRegisterOwnedHorse's copy
+  (x1 the horse);
+- 58: main+0x2e3d170, OneShotHorseRegisterOwnedHorse's register (the
+  horse at [x0+0x18]).
+They reach the module's hos_coop_wrap, which answers 1 at phase 0 (the
+function is not run; each returns nothing) for one of its horse copies,
+else 0. Solo, co-op with no copy or the switch off: every function runs
+as shipped. A game rebuild.
+---
+ host/hos_coop_horse_guard.h | 28 ++++++++++++++++++++++++++++
+ nx2/coop_hooks.py           |  2 ++
+ nx2/coop_horse_guard.py     | 37 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 67 insertions(+)
+ create mode 100644 host/hos_coop_horse_guard.h
+ create mode 100644 nx2/coop_horse_guard.py
+
+diff --git a/host/hos_coop_horse_guard.h b/host/hos_coop_horse_guard.h
+new file mode 100644
+index 00000000..9b5b5db8
+--- /dev/null
++++ b/host/hos_coop_horse_guard.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The horse guard on Hookshot (oot-remake-multiplayer, reports/design-epona-native-seat-0144.md Phase 2, guard layer
++   (b); its patch 0095). With LICHII_COOP_HORSE_SEAT another player's horse is drawn as the game's own Animal_Epona_Adult
++   (the module's coop_ride.h), its brain held. Three game functions would make a horse ours; they go into the one wrap
++   table (patch 0005's nx2/coop_world_wraps.py install; rows in nx2/coop_horse_guard.py, ids in the one wrap space of
++   hos_coop_world.h) and reach the module's hos_coop_wrap. At phase 0 the module answers 1 (the game's function is not
++   run: each returns nothing) when the horse is one of its copies, else 0 (as shipped). Solo and co-op with no copy:
++   always 0.
++
++   Read on main e0f3ccfa (coord-multiplayer reports/main.flat):
++   - 56 last ridden main+0x329f0c0 (x0 the OwnedHorseMgr, x1 the horse, w2 a flag): links x1 at mgr+0xa0
++     (main+0x2bc440 at main+0x329f0f8); callers 0x28e5280 (OneShotHorseSetLastRiddenAnimal), 0x26fdbb4, 0x26fddc0,
++     0x2b23408, 0x2b23538, 0x2b236d0, 0x2b239f4.
++   - 57 copy and register owned main+0x329d500 (x0 the manager, x1 the horse): ExecuteHorseCopyAndRegisterOwnedHorse's
++     ask for a horse at that horse's place (sole caller main+0x26fd8e8).
++   - 58 register owned main+0x2e3d170 (x0 a part, the horse at [x0+0x18], as main+0x2e3d2b0 reads it):
++     OneShotHorseRegisterOwnedHorse's write into the owned list (sole caller main+0x28e3c00).
++   Plain C; Hookshot's host/hos_coop_horse_guard.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_HORSE_GUARD_H
++#define HOS_COOP_HORSE_GUARD_H
++
++#define HOS_COOP_WRAP_HORSE_LAST_RIDDEN 56u   /* main+0x329f0c0: x1 linked as last ridden */
++#define HOS_COOP_WRAP_HORSE_COPY_OWNED 57u    /* main+0x329d500: x1 copied into the owned list */
++#define HOS_COOP_WRAP_HORSE_REGISTER 58u      /* main+0x2e3d170: [x0+0x18] registered as owned */
++#define HOS_COOP_WRAP_HORSE_FIRST HOS_COOP_WRAP_HORSE_LAST_RIDDEN
++#define HOS_COOP_WRAP_HORSE_LAST HOS_COOP_WRAP_HORSE_REGISTER
++
++#endif
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index 8e713608..042fb624 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -107,6 +107,8 @@ def install(lifter, img, build_id):
+     coop_copy_ctx.install(lifter, img, build_id)
+     import coop_copy_feel   # (patch 0092: the copy context counts rumble, camera shake and HUD notice requests)
+     coop_copy_feel.install(lifter, img, build_id)
++    import coop_horse_guard   # (patch 0095: another player's horse copy is never last ridden or owned)
++    coop_horse_guard.install(lifter, img, build_id)
+     import coop_gauge_lift   # (patch 0074: the heart gauge takes an enemy form's life in instead of Link's)
+     coop_gauge_lift.install(lifter, img, build_id)
+     return len(FRAME_SITES) + 1
+diff --git a/nx2/coop_horse_guard.py b/nx2/coop_horse_guard.py
+new file mode 100644
+index 00000000..0b43f968
+--- /dev/null
++++ b/nx2/coop_horse_guard.py
+@@ -0,0 +1,37 @@
++"""Co-op: the horse guard (oot-remake-multiplayer's patch 0095, reports/design-epona-native-seat-0144.md Phase 2;
++host/hos_coop_horse_guard.h).
++
++With LICHII_COOP_HORSE_SEAT another player's horse is drawn as the game's own Animal_Epona_Adult (the module's
++coop_ride.h), its brain held. Three game functions would make a horse ours (last ridden, copied into the owned list,
++registered as owned); they are wrapped (Lifter.wraps, patch 0005: every direct, tail and indirect call reaches the
++wrapper) and the module answers 1 at phase 0 for one of its copies: the function is not run (each returns nothing).
++Anything else, solo, or a module without the switch: 0, the function runs as shipped.
++
++ROWS: (wrap id as in host/hos_coop_horse_guard.h, main offset, its first words), as coop_world_wraps.WRAPS.
++- HORSE_LAST_RIDDEN (56): main+0x329f0c0 (x0 the OwnedHorseMgr, x1 the horse): links x1 at mgr+0xa0.
++- HORSE_COPY_OWNED (57): main+0x329d500 (x0 the manager, x1 the horse): ExecuteHorseCopyAndRegisterOwnedHorse's copy.
++- HORSE_REGISTER (58): main+0x2e3d170 (x0 a part, the horse [x0+0x18]): OneShotHorseRegisterOwnedHorse's register.
++Addresses: build e0f3ccfa (main+), read on coord-multiplayer's reports/main.flat.
++"""
++import coop_world_wraps
++
++MAIN = coop_world_wraps.MAIN
++BUILD_ID = coop_world_wraps.BUILD_ID
++HORSE_LAST_RIDDEN = 56   # HOS_COOP_WRAP_HORSE_LAST_RIDDEN
++HORSE_COPY_OWNED = 57    # HOS_COOP_WRAP_HORSE_COPY_OWNED
++HORSE_REGISTER = 58      # HOS_COOP_WRAP_HORSE_REGISTER
++ROWS = (
++    # pacibsp; sub sp, sp, #0x30; stp x29, x30, [sp, #0x10]; stp x20, x19, [sp, #0x20]
++    (HORSE_LAST_RIDDEN, 0x329f0c0, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4)),
++    # cbz x1, main+0x329d6d4 (ret); pacibsp; sub sp, sp, #0xf0; stp x29, x30, [sp, #0xc0]
++    (HORSE_COPY_OWNED, 0x329d500, (0xb4000ea1, 0xd503237f, 0xd103c3ff, 0xa90c7bfd)),
++    # pacibsp; sub sp, sp, #0xd0; stp x29, x30, [sp, #0xb0]; stp x20, x19, [sp, #0xc0]
++    (HORSE_REGISTER, 0x2e3d170, (0xd503237f, 0xd10343ff, 0xa90b7bfd, 0xa90c4ff4)),
++)
++
++
++def install(lifter, img, build_id):
++    """The rows into lifter.wraps (coop_world_wraps.install: build id and words checked; a function Hookshot hooks or
++    edits by name is left out). Returns how many went in."""
++    print("co-op horse guard: last ridden, copy and register owned (another player's horse copy is never ours)")
++    return coop_world_wraps.install(lifter, img, build_id, wraps=ROWS)
+-- 
+2.56.0.windows.4
+

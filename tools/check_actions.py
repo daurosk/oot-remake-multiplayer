@@ -74,10 +74,12 @@ RUNNER_LINE = (
     " && fromJSON('[\"self-hosted\", \"windows\", \"x64\", \"daurosk-pc\"]')"
     " || 'windows-latest' }}"
 )
-# Linux jobs -> the WSL runners (squadala-wsl), else ubuntu-latest; python-tools picks it for its ubuntu row only.
-RUNNER_LINE_LINUX = "runs-on: ${{ " + _gate("COOP_SELF_HOSTED_LINUX") + " && " + WSL + " || 'ubuntu-latest' }}"
+# Linux jobs -> the WSL runners (squadala-wsl), else ubuntu-24.04 (the release those runners have; ubuntu-latest moves
+# to a newer one with another gcc by itself); python-tools picks it for its ubuntu row only.
+RUNNER_LINE_LINUX = "runs-on: ${{ " + _gate("COOP_SELF_HOSTED_LINUX") + " && " + WSL + " || 'ubuntu-24.04' }}"
 RUNNER_LINE_MATRIX = (
-    "runs-on: ${{ matrix.os == 'ubuntu-latest' && " + _gate("COOP_SELF_HOSTED_LINUX") + " && " + WSL + " || matrix.os }}"
+    "runs-on: ${{ matrix.os == 'ubuntu-latest' && " + _gate("COOP_SELF_HOSTED_LINUX") + " && " + WSL
+    + " || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}"
 )
 RUNNER_LINES = (RUNNER_LINE, RUNNER_LINE_LINUX, RUNNER_LINE_MATRIX)
 

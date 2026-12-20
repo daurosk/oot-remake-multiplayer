@@ -146,6 +146,9 @@ TEST_CASE("own record: at most once a second, only when a value changed, and nev
     Input formed = Playing(records, 16'000);
     formed.formed = true;
     CHECK_FALSE(w.Due(formed));
+    Input hall = Playing(records, 16'000);
+    hall.hall = true;  // design-rush-no-end-0144 P2: the rush's lent pouch is not ours
+    CHECK_FALSE(w.Due(hall));
     Input race = Playing(records, 16'000);
     race.race_mode = true;
     CHECK_FALSE(w.Due(race));
@@ -191,4 +194,49 @@ TEST_CASE("own record: kept after a disconnect until the title, and a new id's s
     w.OnLoadEnd(coop);
     w.Frame(Playing(records, 4000), game.Reader());
     CHECK(fs::exists(records / "host-unknown.txt"));
+}
+
+TEST_CASE("own record: the come-back (design-join-load-place-0142 phase 3) is armed only by the first load after a title") {
+    const fs::path records = ModTestDir("coop_tests_own_record_come_back") / "own-values";
+    Writer w;
+    CHECK_FALSE(w.Guest());
+    CHECK_FALSE(w.TakeComeBack());
+    // the start, then the join: the host's slot written, then loaded: armed once, and the guest's binding
+    w.OnWritten("coop-dir", kIdA, records);
+    w.OnLoadStart();
+    CHECK_FALSE(w.Guest());  // (nothing during a load)
+    w.OnLoadEnd("coop-dir");
+    REQUIRE(w.Guest());
+    CHECK(w.Guest()->id == kIdA);
+    const auto armed = w.TakeComeBack();
+    REQUIRE(armed);
+    CHECK(armed->id == kIdA);
+    CHECK_FALSE(w.TakeComeBack());  // taken once
+    // the host reloads mid-play (no title between): a new slot, a load, never a come-back
+    w.OnWritten("coop-dir", kIdA, records);
+    w.OnLoadStart();
+    w.OnLoadEnd("coop-dir");
+    CHECK(w.Guest());
+    CHECK_FALSE(w.TakeComeBack());
+    // back to the title: the binding goes; the rejoin's first load arms it again
+    w.OnTitle();
+    CHECK_FALSE(w.Guest());
+    w.OnWritten("coop-dir", kIdB, records);
+    w.OnLoadEnd("coop-dir");
+    REQUIRE(w.TakeComeBack());
+    // a first load of the player's own save (another folder) after a title ends the arming: nothing bound, none armed
+    w.OnTitle();
+    w.OnLoadEnd("own-dir");
+    CHECK_FALSE(w.Guest());
+    CHECK_FALSE(w.TakeComeBack());
+    w.OnLoadEnd("coop-dir");   // (a later load of the slot is not the first after the title)
+    CHECK_FALSE(w.TakeComeBack());
+    // armed and not taken before the title: dropped there
+    w.OnTitle();
+    w.OnLoadEnd("coop-dir");
+    w.OnTitle();
+    CHECK_FALSE(w.TakeComeBack());
+    // a host of its own session: never a guest's binding
+    Writer host;
+    CHECK_FALSE(host.Guest());
 }

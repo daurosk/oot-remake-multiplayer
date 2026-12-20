@@ -59,9 +59,18 @@ bool ToEntrance();
 // talk or sign needed: any scene of the start list, a boss stage included. The caller has checked the names
 // (CoopTestInput::WarpProblem); `start` empty means the scene's first start point (DefaultStart). False when
 // teleport is off or the map change event is off (LICHII_COOP_TELEPORT=0, LICHII_COOP_TELEPORT_EVENT=0), or there is
-// no start point. The event is asked at the next frames for 5 s (the respawn's window); the caller waits for the
-// scene. Any thread.
+// no start point. rca-trial-start-warp-0144: held while our Link's actor is missing or a load runs (60 s at most) and
+// over 5 s of events and menus, asked on a free frame, asked again while the game does not take it (3 asks: MapAsk).
+// The caller waits for the scene (MapChangePhase). Any thread.
 bool MapChange(std::string scene, std::string start);
+// The last MapChange's phase when it is to that scene (none: another scene, or none asked). Any thread.
+MapAsk::Phase MapChangePhase(std::string_view scene);
+// A held or asked MapChange is not asked (again) after this (why: for the log): a Trial of Courage run that ends or
+// goes home while its arena ask waits. Any thread.
+void DropMapChange(std::string_view why);
+// design-join-load-place-0142 phase 3: "Come back where I left" (Multiplayer > Settings > Game): a guest who rejoins is
+// taken back to the place kept for that game. On by default (LICHII_COOP_COME_BACK=0 at the start: off). Any thread.
+void SetComeBack(bool on);
 // map-icons-255-4 (the --solo probe's warp SETUP-FAIL 2026-11-28 00:08): with no co-op session, Frame is not called by
 // the session's frame; the solo frame (coop_hook.cpp LocalFrameOff) calls it, with `session` null, while this is true:
 // a MapChange waits, its event window or a trip is open, the arrival's starter is still kept, or an arrival is watched. Present thread.

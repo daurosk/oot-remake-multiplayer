@@ -1,6 +1,6 @@
 coop: v4 the scene's camera for the co-op module (v3 patch 0001's note_scene_draw): name tags, markers, map marks
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0033. Apply with: git apply hookshot/patches-v4/0034-coop-v4-camera.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0033. Apply with: git apply hookshot/patches-v4/0034-coop-v4-camera.patch
 
 fix-v4-camera (review-owner5b-u1-u4 "the v4 camera patch unit"). v3's patch 0001 hands each scene draw's camera block to
 the module (gpu/vk/vk_coop.cpp note_scene_draw, called from vk_draw.cpp draw() beside temporal_note_scene_draw); v4 never
@@ -149,18 +149,18 @@ index 000000000..35baf5b9a
 +
 +}  // namespace mkwvk::coop
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index a4e2ac8bc..f37f5de7b 100644
+index 532450f75..63cec4471 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -72,6 +72,7 @@
- #include "vk_fsr3fi.h"     // (frames_wanted)
+@@ -86,6 +86,7 @@
  #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
  #include "vk_fsr3_inputs.h"
+ #include "jitter_tie_bias.h"   // (dynamic_state: the see-through effects laid on a surface, with the jitter on)
 +#include "vk_coop_camera.h"   // (oot-remake-multiplayer, patches-v4 0034: the camera for co-op's name tags)
  #include "reactive_policy.h"
  #include "upscaler_rows.h"
  #include "linux_pressure.h"
-@@ -11651,6 +11652,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
+@@ -15823,6 +15824,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
      // (the Upscaler row as it runs, vk_temporal.h: with Streamline's loader the row can wait for a restart)
      const int upscaler_row = temporal_row();
      if (at.n && at.color[0] && at.depth) {

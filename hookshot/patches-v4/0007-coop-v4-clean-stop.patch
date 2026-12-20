@@ -1,6 +1,6 @@
 coop: v4 clean stop: hos_coop_close from the close tail (ExitProcess runs no atexit)
 
-Base: Longshot v4.1.0 + patches-v4 0001-0006. Apply with: git apply hookshot/patches-v4/0007-coop-v4-clean-stop.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0006. Apply with: git apply hookshot/patches-v4/0007-coop-v4-clean-stop.patch
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index 3bbd14bc0..ae24b35f6 100644

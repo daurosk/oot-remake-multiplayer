@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace CoopNaviOverride {
@@ -31,6 +32,13 @@ inline constexpr std::uint64_t kOverride = 0x1084;           // manager -> u32 t
 // design-form-attack B1 (B7): manager -> the u32 actor id of Navi's own target (her target ActorLink at +0xa68, the id
 // at link + 0x10, as CoopPvpNative::kLinkActorId); her update f_7100497ea0 reads it throughout.
 inline constexpr std::uint64_t kTargetId = 0xa78;
+// fix-navi-form-choppy-0144 (rca-navi-form-choppy-0144): her wait place's mode and facing (main+0x468560).
+inline constexpr std::uint64_t kPlayerMode = 0xa48;    // u32: the player's mode (main+0x4a79a8-4a80c0, from his state)
+inline constexpr std::uint64_t kModeOverride = 0x1080; // u32: the mode override; 15 = none (then kPlayerMode)
+inline constexpr std::uint64_t kFacingX = 0x1074;      // f32: the facing override x; NaN 0x7fc00000 = none
+inline constexpr std::uint64_t kFacingZ = 0x107c;      // f32: ... z (the game writes x, y, z at main+0x45cc54-45cc5c)
+inline constexpr std::uint64_t kPlayerFacingX = 0x89c; // f32: the player's forward column x (rotation at +0x894)
+inline constexpr std::uint64_t kPlayerFacingZ = 0x8b4; // f32: ... z
 }  // namespace addr
 
 inline constexpr std::uint32_t kEnemy = 3;  // the game's attention type Enemy
@@ -135,6 +143,53 @@ private:
     bool other_said_ = false;  // the 'field reads' line was written this lock
     std::uint32_t resets_ = 0;
     std::uint32_t frames_ = 0;
+};
+
+// design-form-attack B3 step 4 (appendix D3, D9): a formed player's Foe copy (CoopFormFoe_<X>, PvP on) keeps the
+// enemy's own AttentionSenderRef and the enemy's affiliation, so Navi takes her Enemy type and the enemy's own hover
+// from it by herself: no override for a Foe target. The rule: the player the override works for is none while Navi's
+// target id is that player's Foe copy's (an override of ours from a lock on their Link body before they formed is put
+// back to 4 by the usual "no lock" path). `foe_target`: Navi's target id (manager + kTargetId) is the id of the
+// player's live Foe copy (CoopFormCopiesGame::FoeCopyOf of their LivePvpAimActor).
+inline std::uint8_t OverridePlayer(std::uint8_t locked_player, bool foe_target) {
+    return foe_target ? 0 : locked_player;
+}
+// The once-per-change line (NB6 check, first play: the game's lock and Navi pick a Foe copy at all): "navi target: id X
+// = P<n>'s foe copy (<kind>)", with the override field as read (4: no override, her type is the Foe's own). Nothing
+// while the target is not a Foe; a line again when the id, the player or the kind changes.
+class FoeTargetLog {
+public:
+    std::optional<std::string> Line(std::uint8_t player, bool foe_target, std::uint32_t navi_id, std::string_view kind,
+                                    std::optional<std::uint32_t> field) {
+        if (!foe_target || player == 0) {
+            said_ = false;
+            return std::nullopt;
+        }
+        if (said_ && player == player_ && navi_id == id_ && kind == kind_) return std::nullopt;
+        said_ = true;
+        player_ = player;
+        id_ = navi_id;
+        kind_ = std::string(kind);
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string hex = "0x";
+        bool lead = true;
+        for (int sh = 28; sh >= 0; sh -= 4) {
+            const unsigned d = (navi_id >> sh) & 15u;
+            if (lead && d == 0 && sh != 0) continue;
+            lead = false;
+            hex += kHex[d];
+        }
+        return "coop: navi target: id " + hex + " = P" + std::to_string(player) + "'s foe copy (" +
+               (kind_.empty() ? std::string("kind unknown") : kind_) +
+               "): no Enemy override, her type and hover are the enemy's own (override field " +
+               (field ? std::to_string(*field) : std::string("unread")) + ")";
+    }
+
+private:
+    bool said_ = false;
+    std::uint8_t player_ = 0;
+    std::uint32_t id_ = 0;
+    std::string kind_;
 };
 
 }  // namespace CoopNaviOverride

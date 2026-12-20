@@ -1,4 +1,7 @@
-"""hookshot/patches-v4/0052: the movie upscale prewarm (and FSR 4's preparation) submit under dev.present_mu, on a fence of their own."""
+"""hookshot/patches-v4/0052: the movie upscale prewarm (and FSR 4's preparation) submit under dev.present_mu, on a fence of their own.
+
+On Longshot 4.2.0 (#3355) the prewarm's lock is upstream's: the patch keeps the own fence, the 5 s wait outside the lock,
+the step-named 'prewarmed: no (...)' line and the named device_lost (the lock is moved into a block, never taken twice)."""
 import os
 import re
 import unittest
@@ -53,6 +56,11 @@ class PrewarmQueueLock(unittest.TestCase):
         close = next(i for i in range(submit, len(a)) if a[i].strip() == "}")
         wait = index_of(a, "vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull)")
         self.assertTrue(lock < flush < submit < close < wait, (lock, flush, submit, close, wait))
+
+    def test_prewarm_one_lock(self):
+        # (4.2.0's own lock_guard is removed where it waited idle under it, and taken once around the submit alone)
+        self.assertEqual(sum("std::lock_guard qk(dev.present_mu)" in l for l in added(self.draw)), 1)
+        self.assertEqual(sum("std::lock_guard qk(dev.present_mu)" in l for l in removed(self.draw)), 1)
 
     def test_prewarm_fence_made_and_freed(self):
         a = "\n".join(added(self.draw))

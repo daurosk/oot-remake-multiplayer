@@ -1,6 +1,6 @@
 coop: v4 voice on Linux (design-voice-linux phase 1): the voice attaches as on Windows, push to talk's key through the table
 
-Base: Longshot v4.1.0 + patches-v4 0001-0043. Apply with: git apply hookshot/patches-v4/0044-coop-v4-voice-linux.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0043. Apply with: git apply hookshot/patches-v4/0044-coop-v4-voice-linux.patch
 
 host/coop_voice.c look(): the `#ifdef _WIN32 ... #else tried = 2 #endif` of 0023 goes: the bridge's module handle
 (hos_coop_module_sym = dlsym on Linux), hos_coop_call_enter/leave and hos_coop_is_off are outside any #ifdef, so the

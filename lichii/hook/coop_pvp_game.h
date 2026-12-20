@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "coop/host/player_reader.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/objects.hpp"
+#include "coop/protocol/messages/world.hpp"
 
 namespace coop::host {
 class Session;

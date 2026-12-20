@@ -34,12 +34,15 @@ squadala_zstd() {
 
 # squadala_fetch_builder LIST OUTDIR [BASE BASE_SHA256]: OUTDIR/<program> as the list's full file: left when it is that
 # already, else made from the player's program BASE with the delta (BASE is only read), else the whole file downloaded.
+# Row bs-14: the program Squadala put in OUTDIR before (and <program>.previous) is tried first, by its SHA-256 in the
+# list's deltas (the last 2 released Squadala programs, base squadala-<version>); a missing or failed one goes on to
+# BASE's delta, then the whole file (today's path).
 # The program before is kept as <program>.previous until a game is built with the new one. Sets SQUADALA_VIA (present,
 # delta, full), SQUADALA_SHA and SQUADALA_PROGRAM. Fails (said) when not even the full file could be had; nothing old
 # is replaced before the new program is whole and checked.
 squadala_fetch_builder() {
     local m out=$2 base=${3-} base_sha=${4-} program url full_name full_sha full_size d dname dsha dsize dbase
-    local stage made why= said= zstd arg i
+    local stage made why= said= zstd arg i own osha
     local -a decode=()
     m=$(json_flat "$1") || { say "$1 cannot be read."; return 1; }
     program=$(json_flat_get "$m" platforms/linux-x64/program)
@@ -59,17 +62,42 @@ squadala_fetch_builder() {
     made=$stage/$full_name
     SQUADALA_VIA=
     base_sha=${base_sha,,}
-    if [[ -n $base_sha ]]; then
+    for i in 0 1 2 3; do
+        arg=$(json_flat_get "$m" "decode/$i")
+        [[ -n $arg ]] && decode+=("$arg")
+    done
+    zstd=$(squadala_zstd) || zstd=
+    # (bs-14) the program Squadala installed before, then the one a game was last built with: the smallest delta
+    for own in "$SQUADALA_PROGRAM" "$SQUADALA_PROGRAM.previous"; do
+        [[ -z $SQUADALA_VIA && -n $zstd && -f $own ]] || continue
+        osha=$(sha256_of "$own") || continue
+        d=platforms/linux-x64/deltas/$osha
+        dname=$(json_flat_get "$m" "$d/name")
+        [[ -n $dname && $dname != */* ]] || continue
+        dsha=$(json_flat_get "$m" "$d/sha256")
+        dsize=$(json_flat_get "$m" "$d/size")
+        dbase=$(json_flat_get "$m" "$d/base")
+        if [[ $dbase == squadala-* ]]; then dbase="your Squadala ${dbase#squadala-}"; else dbase="your Longshot $dbase"; fi
+        say "Downloading the Squadala builder: $(squadala_size "$dsize") (made from $dbase; the whole file would be $(squadala_size "$full_size"))."
+        why=
+        if ! fetch_verified "$stage/$dname" "$dsha" "$url$dname"; then
+            why=$KIT_FETCH_WHY
+        elif ! "$zstd" "${decode[@]}" -q -f --patch-from="$own" "$stage/$dname" -o "$made" 2>"$stage/zstd.txt"; then
+            why="zstd could not apply it ($(tr '\r\n' '  ' <"$stage/zstd.txt"))"
+        elif [[ $(sha256_of "$made") != "$full_sha" ]]; then
+            why='the result is not the released file (SHA-256 differs)'
+        else
+            SQUADALA_VIA=delta
+        fi
+        rm -f "$stage/$dname"
+        [[ -n $SQUADALA_VIA ]] || { say "The small download did not work ($why)."; rm -f "$made"; }
+    done
+    if [[ -z $SQUADALA_VIA && -n $base_sha ]]; then
         d=platforms/linux-x64/deltas/$base_sha
         dname=$(json_flat_get "$m" "$d/name")
         dsha=$(json_flat_get "$m" "$d/sha256")
         dsize=$(json_flat_get "$m" "$d/size")
         dbase=$(json_flat_get "$m" "$d/base")
-        for i in 0 1 2 3; do
-            arg=$(json_flat_get "$m" "decode/$i")
-            [[ -n $arg ]] && decode+=("$arg")
-        done
-        zstd=$(squadala_zstd) || zstd=
         if [[ -z $dname || $dname == */* ]]; then
             said=1
             say "Your Longshot is not a version Squadala $(json_flat_get "$m" version) is made from, so it downloads its own copy ($(squadala_size "$full_size")). Your Longshot stays as it is."
@@ -112,7 +140,8 @@ squadala_fetch_builder() {
 
 # The player's own co-op files in a module home (as longshot-install.ps1's $SquadalaPlayerFiles; gold-race is a folder).
 SQUADALA_PLAYER_FILES='coop.ini coop-options.ini player-key.txt coop-player.ini coop-name-checked.txt coop-bans.txt
-    coop-saves.ini coop-difficulty.ini coop-ngplus.ini coop-character-ages.txt gold-race'
+    coop-saves.ini coop-difficulty.ini coop-ngplus.ini coop-character-ages.txt gold-race
+    player-id.txt coop-host-key.txt coop-banlist.txt coop-known.txt'
 
 # squadala_install_module KIT VERSIONDIR [PREVIOUSVERSIONDIR]: the co-op module's one home on v4, <version>/squadala/: hookshot_coop.so and
 # any library beside it, the window icon, coop.ini and coop-options.ini (when there is none), coop-kit.txt (the kit's
@@ -131,6 +160,12 @@ squadala_install_module() {
     for so in "$kit"/data/longshot/*.so; do
         cp -f -- "$so" "$to/${so##*/}.new" && mv -f -- "$to/${so##*/}.new" "$to/${so##*/}" || return 1
     done
+    # (the Steam link beside the module, design-steam-relay-0144: the module starts it from its own folder)
+    if [[ -f $kit/data/longshot/squadala-steam-link ]]; then
+        cp -f -- "$kit/data/longshot/squadala-steam-link" "$to/squadala-steam-link.new" &&
+            chmod 755 "$to/squadala-steam-link.new" && mv -f -- "$to/squadala-steam-link.new" "$to/squadala-steam-link" || return 1
+        cp -f -- "$kit/data/longshot/steam_appid.txt" "$to/steam_appid.txt" || return 1
+    fi
     if [[ -f $kit/data/squadala-icon.png ]]; then cp -f -- "$kit/data/squadala-icon.png" "$to/squadala-icon.png" || return 1; fi
     if [[ ! -f $to/coop.ini && -f $kit/scripts/coop.ini.template ]]; then
         sed -e 's/^\(server\|name\|password\) = @[A-Z]*@\r\?$/# \1 =/' -e 's/@PORT@/27510/' \
@@ -439,23 +474,67 @@ squadala_kit_code_foreign() {   # DIR HASH... : prints the exefs files (relative
         ((ok)) || printf '%s\n' "${x#"$dir/exefs/"}"
     done < <(find "$dir/exefs" -type f -print0 2>/dev/null)
 }
+# squadala_bundled_mods KIT PROFILE (build-legacy-glitches-0144, owner 0.15.0): the mods the kit carries whole
+# (KIT/data/longshot/mods/<folder>, each a manifest mod with a mod.toml: Legacy Glitches by Layz), as longshot-install.ps1
+# Install-SquadalaBundledMods: each put into <profile>/mods/<folder> with the kit's stamp (coop-bundled.txt, the copy's
+# content stamp), NEVER switched on (Longshot enters a manifest folder it has not listed off: the Mods tab's switch is the
+# player's). A folder there without the stamp is the player's own: left alone; one with the kit's stamp now: nothing.
+# Made in mods/_<folder>.new (Longshot skips a folder starting with _) and swapped in. Never stops the start.
+# Prints the folders that hold the kit's copy now, one per line (squadala_approve_kit_code accepts their code).
+SQUADALA_BUNDLED_STAMP=coop-bundled.txt
+squadala_bundled_stamp() {   # DIR: sha256 of its "<file>:<sha256>" lines (C order), the stamp file left out
+    [[ -d $1 ]] || return 0
+    (cd "$1" && find . -type f ! -path "./$SQUADALA_BUNDLED_STAMP" -print0 | LC_ALL=C sort -z |
+        while IFS= read -r -d '' x; do printf '%s:%s\n' "${x#./}" "$(sha256_of "$x")"; done) | sha256sum | cut -d' ' -f1
+}
+squadala_bundled_mods() {
+    local kit=$1 profile=$2 src f dst want had name
+    [[ -d $kit/data/longshot/mods ]] || return 0
+    for src in "$kit"/data/longshot/mods/*/; do
+        src=${src%/}; f=${src##*/}
+        [[ $f =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -f $src/mod.toml ]] || continue
+        dst=$profile/mods/$f
+        want=$(squadala_bundled_stamp "$src")
+        if [[ -e $dst ]]; then
+            [[ -f $dst/$SQUADALA_BUNDLED_STAMP ]] || continue   # (the player's own copy)
+            if [[ $(head -n1 "$dst/$SQUADALA_BUNDLED_STAMP" | tr -d '\r') == "$want" ]]; then printf '%s\n' "$f"; continue; fi
+        fi
+        had=0; [[ -e $dst ]] && had=1
+        if rm -rf -- "$profile/mods/_$f.new" && mkdir -p "$profile/mods" && cp -R -- "$src" "$profile/mods/_$f.new" &&
+            printf '%s\n' "$want" >"$profile/mods/_$f.new/$SQUADALA_BUNDLED_STAMP" && rm -rf -- "$dst" && mv -- "$profile/mods/_$f.new" "$dst"; then
+            name=$(sed -n 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$dst/mod.toml" | head -n1)
+            say "  ${name:-$f}: $( ((had)) && echo updated || echo added) in the Mods tab (off until you switch it on there)" >&2
+            printf '%s\n' "$f"
+        else
+            say "  $f: the kit's copy could not be put into the profile; the next start tries again." >&2
+        fi
+    done
+}
+squadala_mod_toml_id() {   # DIR: its mod.toml's id, empty without one
+    [[ -f $1/mod.toml ]] && sed -n 's/^[[:space:]]*id[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1/mod.toml" | head -n1
+}
+
 squadala_approve_kit_code() {
-    local program=$1 profile=$2 cache=$3 kit=${4:-} d f py out pick id sha folders=() code csf= cshash= foreign
+    local program=$1 profile=$2 cache=$3 kit=${4:-} d f py out pick id sha folders=() code csf= cshash= foreign bundled= kh
     if [[ -n $kit && -f $kit/data/longshot/CHARACTER-SELECT.txt ]]; then
         csf=$(pin_get "$kit/data/longshot/CHARACTER-SELECT.txt" folder) || csf=
         cshash=$(pin_get "$kit/data/longshot/CHARACTER-SELECT.txt" code_sha256) || cshash=
     fi
     for d in "$profile"/mods/*/; do
         d=${d%/}; f=${d##*/}
-        [[ $f == coop-puppet || ( -n $csf && $f == "$csf" && -f $d/coop-charsel.txt ) ]] || continue
+        bundled=; [[ -n $kit && -f $d/$SQUADALA_BUNDLED_STAMP && -f $kit/data/longshot/mods/$f/mod.toml ]] && bundled=1
+        [[ $f == coop-puppet || ( -n $csf && $f == "$csf" && -f $d/coop-charsel.txt ) || -n $bundled ]] || continue
         compgen -G "$d/exefs/*" >/dev/null || continue
         if [[ $f == coop-puppet ]]; then foreign=$(squadala_kit_code_foreign "$d" "$SQUADALA_PACK_CODE_SHA256")
+        elif [[ -n $bundled ]]; then   # (a mod the kit carries whole: its own exefs files)
+            kh=(); while IFS= read -r -d '' x; do kh+=("$(sha256_of "$x")"); done < <(find "$kit/data/longshot/mods/$f/exefs" -type f -print0 2>/dev/null)
+            foreign=$(squadala_kit_code_foreign "$d" ${kh[@]+"${kh[@]}"})
         else foreign=$(IFS=,; squadala_kit_code_foreign "$d" $cshash); fi
         if [[ -n $foreign ]]; then
             say "  $f: its exefs has code the kit did not put there ($(printf '%s' "$foreign" | tr '\n' ' ')): the kit leaves it to you; if the Mods tab says it waits, accept it there only if you trust it."
             continue
         fi
-        folders+=("$f")
+        folders+=("$f"$'\t'"$(squadala_mod_toml_id "$d")")   # (the folder and its mod.toml id: a manifest mod's row has that id)
     done
     ((${#folders[@]})) || return 0
     py=
@@ -482,9 +561,10 @@ for line in sys.stdin.read().splitlines():
             rows = mods
 if rows is None:
     sys.exit(3)
-for f in sys.argv[1:]:
+for a in sys.argv[1:]:
+    f, _, mid = a.partition("\t")
     for r in rows:
-        if isinstance(r, dict) and (r.get("id") == "local/" + f or r.get("path") == "mods/" + f):
+        if isinstance(r, dict) and (r.get("id") in ("local/" + f, mid or None) or r.get("path") == "mods/" + f):
             if (r.get("trust") or {}).get("asks") is True:
                 print("%s\t%s\t%s" % (f, r.get("id"), r.get("sha256") or ""))
             break
@@ -525,35 +605,105 @@ squadala_any_python() {   # the first python that runs (Windows has a python3 st
     done
     return 1
 }
+# squadala_builder_python KIT (build-linux-v4-i3-0144; the Linux twin of puppet-pack.ps1 Get-SquadalaPackPython): the
+# Python of Longshot's Linux builder (numpy, zstandard, astc_encoder, texture2ddecoder: the pack tool and Character
+# Select's tool run on it). Longshot 4 carries no Python and tools.lock has no linux-x64 Python (the Linux AppImage
+# carries its own), so its one pinned source is the AppImage data/longshot/LINUX.txt names, as on Windows the Python is
+# the one hookshot\TOOLS.txt's tools.lock names. Places, first hit: Squadala home's python/ (unpacked once, stamped with
+# that AppImage's SHA-256, shared by every kit), else a 0.13 kit's data/builder/image (already on this PC), else the
+# AppImage downloaded once (Longshot's server, then the co-op mirror; SHA-256 checked), unpacked (no FUSE) into
+# <home>/python and the 95 MB file deleted. Sets SQUADALA_BUILDER_PY (its python3), or fails with SQUADALA_BUILDER_PY_WHY.
+# Call it directly (not in $(...)): the two variables are its answer. No v3 build is run.
+SQUADALA_BUILDER_PY='' SQUADALA_BUILDER_PY_WHY=''
+# squadala_builder_python_here KIT: that Python when it is on this PC already (nothing downloaded), else nothing.
+squadala_builder_python_here() {
+    local pin=$1/data/longshot/LINUX.txt to want
+    to=$(squadala_home)/python
+    want=$( [[ -f $pin ]] && pin_get "$pin" sha256 ) || want=''
+    if [[ -x $to/usr/python/bin/python3 && ( -z $want || $(cat "$to/.stamp" 2>/dev/null) == "$want" ) ]]; then
+        printf '%s\n' "$to/usr/python/bin/python3"
+    elif [[ -x $1/data/builder/image/usr/python/bin/python3 ]]; then
+        printf '%s\n' "$1/data/builder/image/usr/python/bin/python3"
+    fi
+    return 0
+}
+squadala_builder_python() {
+    local kit=$1 pin=$1/data/longshot/LINUX.txt sq to py name url want mirror dl new old
+    SQUADALA_BUILDER_PY='' SQUADALA_BUILDER_PY_WHY=''
+    sq=$(squadala_home) to=$sq/python
+    py=$to/usr/python/bin/python3
+    want=$( [[ -f $pin ]] && pin_get "$pin" sha256 ) || want=''
+    local here
+    here=$(squadala_builder_python_here "$kit")
+    if [[ -n $here ]]; then SQUADALA_BUILDER_PY=$here; return 0; fi
+    name=$( [[ -f $pin ]] && pin_get "$pin" appimage ) || name=''
+    url=$( [[ -f $pin ]] && pin_get "$pin" url ) || url=''
+    if [[ -z $want || -z $name || -z $url || ! $name =~ ^[A-Za-z0-9._-]+$ ]]; then
+        SQUADALA_BUILDER_PY_WHY='the kit has no data/longshot/LINUX.txt (unzip the whole kit again)'; return 1
+    fi
+    if [[ $url != https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/* && -z ${OOT_COOP_FETCH_LOCAL-} ]]; then
+        SQUADALA_BUILDER_PY_WHY="data/longshot/LINUX.txt names no Longshot release download ($url)"; return 1
+    fi
+    mirror=${OOT_COOP_MIRROR:-$(pin_get "$pin" mirror || true)}
+    mirror=${mirror%/}
+    [[ -z $mirror || $mirror == https://* || -n ${OOT_COOP_FETCH_LOCAL-} ]] || mirror=''
+    dl=$sq/downloads new=$to.new old=$to.old
+    mkdir -p "$dl" || { SQUADALA_BUILDER_PY_WHY="$dl could not be made"; return 1; }
+    say "  Getting Longshot's builder Python (about 95 MB, once) ..."
+    if [[ ! -f $dl/$name || $(sha256_of "$dl/$name") != "$want" ]]; then
+        if ! fetch_verified "$dl/$name" "$want" "$url" ${mirror:+"$mirror/$name"}; then
+            SQUADALA_BUILDER_PY_WHY="its download failed: $KIT_FETCH_WHY"; return 1
+        fi
+    fi
+    chmod +x "$dl/$name"
+    rm -rf "$new" "$old"
+    mkdir -p "$new" || { SQUADALA_BUILDER_PY_WHY="$new could not be made"; return 1; }
+    # (--appimage-extract is the AppImage runtime's own unpacker: no FUSE, no root)
+    if ! (cd "$new" && "$dl/$name" --appimage-extract >/dev/null 2>&1 </dev/null) || [[ ! -x $new/squashfs-root/usr/python/bin/python3 ]]; then
+        rm -rf "$new"
+        SQUADALA_BUILDER_PY_WHY="$name could not be unpacked, or has no usr/python (is the disk full?)"; return 1
+    fi
+    printf '%s' "$want" >"$new/squashfs-root/.stamp"
+    # (the new folder REPLACES python/: the old one kept aside until the new one is in, as Get-SquadalaPackPython)
+    if [[ -e $to ]] && ! mv -T -- "$to" "$old"; then rm -rf "$new"; SQUADALA_BUILDER_PY_WHY="$to is in use"; return 1; fi
+    if ! mv -T -- "$new/squashfs-root" "$to"; then
+        [[ -e $old && ! -e $to ]] && mv -T -- "$old" "$to"
+        rm -rf "$new"; SQUADALA_BUILDER_PY_WHY="$to could not be written"; return 1
+    fi
+    rm -rf "$new" "$old" "$dl/$name"
+    SQUADALA_BUILDER_PY=$py
+}
+
 # squadala_pack_python KIT (fix-linux-no-coop-0141): SQUADALA_PACK_PY, the Python that can make the pack. The pack tool needs
 # the zstandard package (tools/puppet_pack/zs.py, nup.py: "this tool needs the 'zstandard' Python package"); the python3 of
 # SteamOS and of most distros has none, so on 0.14.0 every make failed and no pack was ever made (no Multiplayer row on the
 # title, the others' look and your own tunic colour missing: rows 587/642/647/652/653, Discord 12-10). As the 0.13 kit did
-# (build.sh: the pack on Longshot's builder Python, numpy added): that Python first (got once by build.sh --builder-only,
-# about 95 MB, as squadala_charsel), else the PC's python3/python when it has zstandard. None: 1, SQUADALA_PACK_PY_WHY says
+# (build.sh: the pack on Longshot's builder Python, numpy added): that Python first when it is here (squadala_builder_python:
+# about 95 MB, got once, as squadala_charsel), else the PC's python3/python when it has zstandard, else that Python got. None: 1, SQUADALA_PACK_PY_WHY says
 # why. numpy (Character Select's voices only) is pip-installed once into the builder's Python, as squadala_charsel does.
 # OOT_COOP_PACK_PY (tests): used as it is.
 SQUADALA_PACK_PY='' SQUADALA_PACK_PY_WHY=''
 squadala_py_zstd() { "$1" -I -c 'import zstandard' >/dev/null 2>&1 </dev/null; }
 squadala_pack_python() {
-    local kit=$1 bpy=$1/data/builder/image/usr/python/bin/python3 x pc=''
+    local kit=$1 bpy x pc=''
     SQUADALA_PACK_PY='' SQUADALA_PACK_PY_WHY=''
     if [[ -n ${OOT_COOP_PACK_PY-} ]]; then SQUADALA_PACK_PY=$OOT_COOP_PACK_PY; return 0; fi
-    if [[ ! -x $bpy ]] || ! squadala_py_zstd "$bpy"; then
+    # (the builder Python already on this PC first: squadala_builder_python downloads only when it has none in place)
+    bpy=$(squadala_builder_python_here "$kit")
+    if [[ -z $bpy ]] || ! squadala_py_zstd "$bpy"; then
         for x in python3 python; do
             command -v "$x" >/dev/null 2>&1 && "$x" -c '' >/dev/null 2>&1 </dev/null || continue
             [[ -n $pc ]] || pc=$(command -v "$x")
             if squadala_py_zstd "$x"; then SQUADALA_PACK_PY=$(command -v "$x"); return 0; fi
         done
-        if [[ -f $kit/scripts/build.sh && -f $kit/data/longshot/LINUX.txt ]]; then
-            say "  The puppet pack needs Python's zstandard package${pc:+ ($pc has none)}: using Longshot's builder Python (it has it)."
-            (KIT=$kit bash "$kit/scripts/build.sh" --builder-only) 9>&- || true
-        fi
-        if [[ ! -x $bpy ]] || ! squadala_py_zstd "$bpy"; then
+        say "  The puppet pack needs Python's zstandard package${pc:+ ($pc has none)}: using Longshot's builder Python (it has it)."
+        bpy=''
+        squadala_builder_python "$kit" && bpy=$SQUADALA_BUILDER_PY
+        if [[ -z $bpy ]] || ! squadala_py_zstd "$bpy"; then
             if [[ -n $pc ]]; then
-                SQUADALA_PACK_PY_WHY="$pc has no zstandard package and Longshot's builder Python could not be had"
+                SQUADALA_PACK_PY_WHY="$pc has no zstandard package and Longshot's builder Python could not be had${SQUADALA_BUILDER_PY_WHY:+ ($SQUADALA_BUILDER_PY_WHY)}"
             else
-                SQUADALA_PACK_PY_WHY="no python3 on this PC and Longshot's builder Python could not be had"
+                SQUADALA_PACK_PY_WHY="no python3 on this PC and Longshot's builder Python could not be had${SQUADALA_BUILDER_PY_WHY:+ ($SQUADALA_BUILDER_PY_WHY)}"
             fi
             return 1
         fi
@@ -592,10 +742,39 @@ if not isinstance(m, dict):
     print("coop_puppet.json"); sys.exit()
 want = list((m.get("look_files") or {}).values())
 want += ["romfs/" + f for fs in (m.get("tunics") or {}).values() for f in (fs or [])]
+# (fix-pack-stale-why-0144: the own green tunic copy the module needs; a pack before npc-colour has none.
+# Only with a green tunic: the tool writes it with green, so a pack made without green is never made again for it)
+if "green" in (m.get("tunics") or {}):
+    want.append("coop_self/green.Angin_Tile_S_Alb.bntx.zs")
 gone = [f for f in want if f and not os.path.isfile(os.path.join(d, f))]
 if gone:
     print(gone[0])
 ' "$2" 2>/dev/null </dev/null || true
+}
+# design-pack-parts-0144 phase 4: squadala_pack_held NOTE: 0 while a make started beside the game at an earlier start runs
+# (REFRESH: it holds one byte of NOTE, data/pack-make.txt, past its text: build.py --lock, parts.MakeLock).
+squadala_pack_held() {
+    [[ -f $1 ]] || return 1
+    local py
+    py=$(squadala_any_python) || return 1
+    "$py" -I -c 'import fcntl, sys
+f = open(sys.argv[1], "r+b")
+try:
+    fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 1 << 20, 0)
+except OSError:
+    sys.exit(0)
+sys.exit(1)' "$1" 2>/dev/null </dev/null
+}
+# squadala_pack_plan PY TOOL GAME MOD STORE: the tool's plan for the pack in place (build.py --plan, parts.plan_pack) as
+# "<answer> <parts made> <of> <minutes>"; empty when it gives none (an older tool, an error: a wait).
+squadala_pack_plan() {
+    "$1" -I -B "$2/build.py" --romfs "$3" --mod-dir "$4" --parts-store "$5" --plan </dev/null 2>/dev/null | tail -n 1 |
+        "$1" -I -c 'import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    print(d["answer"], int(d.get("make", 0)), int(d.get("of", 9)), max(1, -(-int(d.get("seconds", 60)) // 60)))
+except Exception:
+    pass' 2>/dev/null
 }
 SQUADALA_PACK_MADE=0   # 1 when the step ends with a current pack in place (--pack says so)
 squadala_pack_step() {   # the make (squadala_pack_make), then the pack in place switched on in Longshot's list
@@ -607,9 +786,43 @@ squadala_pack_step() {   # the make (squadala_pack_make), then the pack in place
 # fix-v4-pack-missing-0141: why this start has no pack, handed to the game by start.sh as SQUADALA_PACK_WHY (the module's
 # "no puppet pack at ..." line says it: a problem report carries no line of this window). Empty: none said.
 SQUADALA_PACK_WHY=
+# fix-pack-make-crash-0144: squadala_pack_last_error LOG: the make's last word for the why line (160 characters at most):
+# a Python that stopped itself (-X faulthandler) says its fatal line, then its stack newest call first: that line and its
+# newest frame ('Fatal Python error: Aborted @ bfres.py:120 in read'); else the last line that is not empty.
+squadala_pack_last_error() {
+    local fatal frame
+    fatal=$(grep -E '^Fatal Python error:' "$1" 2>/dev/null | tail -n 1)
+    if [[ -n $fatal ]]; then
+        frame=$(sed -n '/^Fatal Python error:/,$p' "$1" 2>/dev/null | grep -m1 -E '^ *File "[^"]+", line [0-9]+ in ' |
+            sed -E 's|^ *File "([^"]*/)?([^"/]+)", line ([0-9]+) in (.*)$|\2:\3 in \4|')
+        printf '%s' "$fatal${frame:+ @ $frame}" | cut -c1-160
+    else
+        grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | cut -c1-160
+    fi
+}
+squadala_signal_words() {   # N: ', SIGABRT: ...' for the signals a crash ends with, '' for others
+    case $1 in
+        6) printf ', SIGABRT: its Python or a native part stopped itself' ;;
+        11) printf ', SIGSEGV: a bad memory access in its Python or a native part' ;;
+        9) printf ', SIGKILL: stopped from outside (out of memory?)' ;;
+        4) printf ', SIGILL: a native part needs a CPU feature this PC lacks' ;;
+        7) printf ', SIGBUS' ;;
+    esac
+}
+# squadala_pack_fail_tail KIT WHY: the failed make's own last lines (the why, then pack-make.log's last 30), kept in
+# data/logs/pack-make-failed.txt for the problem report (problem_report.py new_report pack_tail_file) and collect-logs:
+# the game's log only has the why line (240 characters). A whole pack made removes it. Never stops the start.
+squadala_pack_fail_tail() {
+    local f=$1/data/logs/pack-make-failed.txt
+    mkdir -p "$1/data/logs" 2>/dev/null || return 0
+    {
+        printf 'why: %s\nwhen: %s UTC\npack-make.log (last lines):\n' "$2" "$(date -u '+%Y-%m-%d %H:%M:%S')"
+        grep -v '^[[:space:]]*$' "$1/data/pack-make.log" 2>/dev/null | tail -n 30 | cut -c1-300 | sed 's/^/  /'
+    } >"$f" 2>/dev/null || true
+}
 squadala_pack_make() {
     SQUADALA_PACK_MADE=0 SQUADALA_PACK_WHY=
-    local kit=$1 profile=$2 cache=$3 game=$4 tool=$1/data/tools/puppet_pack py stamp mod new old rc had=0 gap
+    local kit=$1 profile=$2 cache=$3 game=$4 tool=$1/data/tools/puppet_pack py stamp mod new old rc had=0 gap failed_bg=
     mod=$profile/mods/coop-puppet new=$profile/mods/_coop-puppet.new old=$profile/mods/_coop-puppet.old
     # (a kill between the two renames below left the pack as _coop-puppet.old: put it back before anything is removed)
     [[ ! -e $mod && -f $old/coop_puppet.json ]] && mv "$old" "$mod"
@@ -618,6 +831,32 @@ squadala_pack_make() {
         SQUADALA_PACK_WHY='this kit has no pack tool (data/tools/puppet_pack/build.py)'
         return 0
     fi
+    # REFRESH (design-pack-parts-0144 phase 4): a make started beside the game still runs -> none over it, the pack in
+    # place is played; one that ended whole ("ready") goes in now, before the mods list and the build; one that failed is said.
+    local note=$kit/data/pack-make.txt
+    if squadala_pack_held "$note"; then
+        say '  Puppet pack: a new one is still being made beside the game (started at an earlier start); this start plays with the pack in place, and the new one goes in at the next start.'
+        SQUADALA_PACK_WHY='a new pack was still being made beside the game (started at an earlier start): it goes in at the next start'
+        return 0
+    fi
+    case $(head -n 1 "$note" 2>/dev/null) in
+        ready)
+            if [[ -f $new/coop_puppet.json ]]; then
+                cp -f "$kit/data/pack-new.stamp" "$new/.coop-stamp" 2>/dev/null || rm -f "$new/.coop-stamp"
+                if { [[ ! -e $mod ]] || mv "$mod" "$old"; } && mv "$new" "$mod"; then
+                    rm -rf "$old"
+                    rm -f "$kit/data/logs/pack-make-failed.txt"
+                    say '  Puppet pack: the one made beside the game is in place now.'
+                else
+                    [[ ! -e $mod && -e $old ]] && mv "$old" "$mod"
+                fi
+            fi ;;
+        failed)
+            failed_bg=1
+            say '  The puppet pack made beside the game last time could not be made (data/pack-make.log says why): the pack in place stays, and it is made again.'
+            squadala_pack_fail_tail "$kit" "the make beside the game failed" ;;
+    esac
+    rm -f "$note" "$kit/data/pack-new.stamp"
     stamp=$(squadala_pack_stamp "$kit" "$profile") || stamp=
     [[ -f $mod/coop_puppet.json ]] && had=1
     if [[ -z ${SQUADALA_PACK_FRESH-} && -n $stamp && -f $mod/coop_puppet.json && $(cat "$mod/.coop-stamp" 2>/dev/null) == "$stamp" ]]; then
@@ -627,7 +866,7 @@ squadala_pack_make() {
         [[ -n $py ]] && gap=$(squadala_pack_gap "$py" "$mod")
         if [[ -z $gap ]]; then
             say '  puppet pack: up to date (made again only when the pack tool or the Character Select characters change)'
-            SQUADALA_PACK_MADE=1
+            SQUADALA_PACK_MADE=1 SQUADALA_PACK_WHY='judged up to date (not made again)'
             return 0
         fi
         say "  puppet pack: $gap is missing from it, so it is made again."
@@ -638,6 +877,29 @@ squadala_pack_make() {
         return 0
     }
     py=$SQUADALA_PACK_PY
+    # REFRESH: the pack in place is whole and the tool's plan says it can be played (same format, same game): the make runs
+    # in a session of its own (setsid: closing this window does not stop it) at low priority (--background), holding
+    # data/pack-make.txt (--lock); its pack waits in _coop-puppet.new and goes in at the next start (above).
+    if ((had)) && [[ -z ${SQUADALA_PACK_FRESH-} && -z $(squadala_pack_gap "$py" "$mod") ]]; then
+        local p_ans='' p_make=0 p_of=9 p_min=1
+        read -r p_ans p_make p_of p_min <<<"$(squadala_pack_plan "$py" "$tool" "$game" "$mod" "$kit/data/pack-parts")" || true
+        if [[ $p_ans == refresh || $p_ans == none ]]; then
+            rm -rf "$new" "$old"
+            mkdir -p "$profile/mods" "$kit/data/voice-cache"
+            printf '%s' "$stamp" >"$kit/data/pack-new.stamp"
+            local bg=("$py" -I -B -u -X faulthandler "$tool/build.py" --romfs "$game" --mod-dir "$new" --title-rows --pause-tab
+                --puppet-body=auto --puppet-liftable=auto --puppet-pvp=auto --enemy-forms --puppet-carry --voice-cache "$kit/data/voice-cache"
+                --parts-store "$kit/data/pack-parts" --lock "$note" --background --out "$kit/data/pack-make.log" --err "$kit/data/pack-make.err")
+            if command -v setsid >/dev/null 2>&1; then setsid "${bg[@]}" </dev/null >/dev/null 2>&1 9>&- &
+            else nohup "${bg[@]}" </dev/null >/dev/null 2>&1 9>&- &
+            fi
+            disown 2>/dev/null || true
+            if ((p_make > 0)); then p_ans="$p_make of $p_of parts are"; else p_ans='it is'; fi
+            say "  Puppet pack: $p_ans being made again beside the game (about $p_min min); the game starts now with the pack in place, and the new pack goes in at your next start."
+            SQUADALA_PACK_WHY="being made again beside the game: it goes in at the next start${failed_bg:+; the make beside the game failed last time (data/pack-make.log says why)}"
+            return 0
+        fi
+    fi
     say '  Making the puppet pack (how you see the other players; 1 to 4 minutes; with the Character Select mod about 20 minutes the FIRST time: its characters'\'' voices are made from your game, then kept for later updates) ... The lines below count up: it is working, keep this window open.'
     # (numpy makes Character Select's voices from the game's own clips; without it they are silent, by design)
     "$py" -I -c 'import numpy' 2>/dev/null ||
@@ -646,13 +908,20 @@ squadala_pack_make() {
     mkdir -p "$profile/mods" "$kit/data/voice-cache"
     rc=$kit/data/pack-make.rc
     rm -f "$rc"
-    { "$py" -I -B -u "$tool/build.py" --romfs "$game" --mod-dir "$new" --title-rows --pause-tab --puppet-body=auto \
-            --puppet-liftable=auto --puppet-pvp=auto --enemy-forms --puppet-carry --voice-cache "$kit/data/voice-cache" \
+    { "$py" -I -B -u -X faulthandler "$tool/build.py" --romfs "$game" --mod-dir "$new" --title-rows --pause-tab --puppet-body=auto \
+            --puppet-liftable=auto --puppet-pvp=auto --enemy-forms --puppet-carry --voice-cache "$kit/data/voice-cache" --parts-store "$kit/data/pack-parts" \
             </dev/null 9>&- 2>&1 && echo 0 >"$rc" || echo $? >"$rc"; } | tee "$kit/data/pack-make.log" | sed 's/^/    /'   # (the make's own exit code, not sed's)
     if [[ $(cat "$rc" 2>/dev/null) != 0 || ! -f $new/coop_puppet.json ]]; then
-        local last
-        last=$(grep -v '^[[:space:]]*$' "$kit/data/pack-make.log" 2>/dev/null | tail -n 1 | cut -c1-160) || last=
-        SQUADALA_PACK_WHY="the make failed (code $(cat "$rc" 2>/dev/null || echo '?'))${last:+; it said: $last}"
+        local last code what
+        last=$(squadala_pack_last_error "$kit/data/pack-make.log")
+        code=$(cat "$rc" 2>/dev/null || echo '?')
+        what="the make failed (code $code)"
+        # (fix-pack-make-crash-0144: 128+N is bash's code for a make killed by signal N: a crash, named as one)
+        if [[ $code =~ ^[0-9]+$ ]] && ((code > 128 && code < 160)); then
+            what="the make failed: it crashed (signal $((code - 128))$(squadala_signal_words $((code - 128))))"
+        fi
+        SQUADALA_PACK_WHY="$what${last:+; it said: $last}"
+        squadala_pack_fail_tail "$kit" "$SQUADALA_PACK_WHY"
         rm -f "$rc"
         rm -rf "$new"
         if ((had)); then say '  The puppet pack could not be made (the lines above say why): the one from before stays. Every start tries again.'
@@ -676,6 +945,7 @@ squadala_pack_make() {
         return 0
     fi
     rm -rf "$old"
+    rm -f "$kit/data/logs/pack-make-failed.txt"
     SQUADALA_PACK_MADE=1
     say '  Puppet pack: made.'
     return 0
@@ -686,7 +956,7 @@ squadala_pack_make() {
 # characters on the player's yes, asked again with yes as the default when the last game picked one of them
 # (coop-charsel-wanted.txt in the profile's mods), out after uninstall-character-select.sh, again after
 # reinstall-character-select.sh) on Squadala's profile mods, before the code approval and the build so his ExeFS is in this
-# build. His tool's Python is Longshot's builder's (build.sh --builder-only: data/longshot/LINUX.txt's AppImage, once, the
+# build. His tool's Python is Longshot's builder's (squadala_builder_python: data/longshot/LINUX.txt's AppImage, once, the
 # same Longshot release whose tools.lock Python the Windows kit uses); the game RomFS it reads is taken out of the .nup only
 # when it runs, into <home>/downloads/charsel-romfs, removed here. The kit's copy is switched on (squadala_enable_mod) before
 # the one-copy check. Never stops the start. Prints nothing on stdout but the step's lines.
@@ -695,10 +965,10 @@ squadala_charsel() {
     local kit=$1 profile=$2 game=$3 program=$4 cache=$5 sq py
     [[ -f $kit/data/longshot/CHARACTER-SELECT.txt && -f $kit/scripts/charsel.sh ]] || return 0
     sq=$(squadala_home)
-    py=${OOT_COOP_CHARSEL_PY:-$kit/data/builder/image/usr/python/bin/python3}   # (OOT_COOP_CHARSEL_PY: tests)
+    py=${OOT_COOP_CHARSEL_PY-}   # (OOT_COOP_CHARSEL_PY: tests)
     if [[ -z ${OOT_COOP_CHARSEL_PY-} ]]; then
-        if ! (KIT=$kit bash "$kit/scripts/build.sh" --builder-only) 9>&- || [[ ! -x $py ]]; then
-            say "Character Select was not installed: Longshot's builder (its Python runs his tool) could not be had (said why above). The game and co-op work without it; start again to retry."
+        if squadala_builder_python "$kit"; then py=$SQUADALA_BUILDER_PY; else
+            say "Character Select was not installed: Longshot's builder Python (it runs his tool) could not be had: $SQUADALA_BUILDER_PY_WHY. The game and co-op work without it; start again to retry."
             return 0
         fi
         # (numpy: his tool and his characters' voices; as build.sh does for the pack)
@@ -1094,6 +1364,7 @@ squadala_install() {
     squadala_charsel "$kit" "$profile" "$game" "$SQUADALA_PROGRAM" "$cache"   # (before the code approval and the build: his ExeFS in this build)
     squadala_rando_step "$kit" "$sq" "$SQUADALA_PROGRAM" "$profile" "$cache"   # (OOTRR into <home>/tools/ootrr, as Windows)
     squadala_pack_step "$kit" "$profile" "$cache" "$game"
+    squadala_bundled_mods "$kit" "$profile" >/dev/null   # (build-legacy-glitches-0144: the mods the kit carries whole, put in off)
     squadala_approve_kit_code "$SQUADALA_PROGRAM" "$profile" "$cache" "$kit"   # (the kit's own mods' code in this build)
     code=0
     squadala_run "$SQUADALA_PROGRAM" "$cache" Building build --profile "$profile" --game "$game" ${SQUADALA_UP_ARGS[@]+"${SQUADALA_UP_ARGS[@]}"} --output user || code=$?

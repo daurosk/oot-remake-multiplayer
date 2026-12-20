@@ -8,6 +8,7 @@
 
 #include "coop/protocol/codec.hpp"
 #include "coop_boss.h"
+#include "coop_kill_gate.h"
 #include "coop_teleport.h"
 
 namespace proto = coop::protocol;
@@ -197,6 +198,18 @@ TEST_CASE("teleport: the same scene moves Link at once") {
     CHECK(trip.phase() == Trip::Phase::idle);
     // A late second answer does nothing.
     CHECK_FALSE(trip.Accepted(2, Target("Kokiri", 5, 1, 6), here, kS).move);
+}
+
+// rca-trial-bystander-0144 fix 5.1: a Link in the other world ("~" + scene) is in no place this game can load.
+TEST_CASE("teleport: a Link in a Trial of Courage run's world is not gone to") {
+    Trip trip;
+    const Local here = At("HyruleField_Adult", 0, 0, 0);
+    trip.Start(2, "Saria", here, 0);
+    const auto a = trip.Accepted(2, Target("~HyruleField_Adult", 10, 2, 20), here, kS);
+    CHECK_FALSE(a.scene);
+    CHECK_FALSE(a.move);
+    CHECK(Has(a.lines, "another world"));
+    CHECK(trip.phase() == Trip::Phase::idle);
 }
 
 TEST_CASE("teleport: another scene changes scene, then asks again and moves") {
@@ -495,6 +508,17 @@ TEST_CASE("teleport: the arrival event is the entrance's own, else the plain one
     CHECK(CoopTeleport::ArrivalEvent("KakarikoVillage_Child", "Kakariko_WellSide") == "Dm_SY_BancChangeArrive");
     CHECK(CoopTeleport::ArrivalEvent("KokiriForest_Child", "LostWoodBridge_FrontOfHyruleField") ==
           "Dm_SY_BancChangeArrive");
+    // fix-arrival-no-event-0144 (rows 1150, 1079): the starts the hand table lacked get their doors' own arrival
+    // (coop_arrival_events.inc), not the plain one that never began there.
+    CHECK(CoopTeleport::ArrivalEvent("ZoraFountain_Child", "ZoraFountain_FromInsideJabuJabuBelly") ==
+          "Dm_SY_BancChangeArrive_ZoraFountain_01");
+    CHECK(CoopTeleport::ArrivalEvent("GoronCity_Child", "GoronCity_LostWoodSide_after") ==
+          "Dm_SY_BancChangeArrive_GoronCity_02");
+    CHECK(CoopTeleport::ArrivalEvent("GoronCity_Child", "GoronCity_LostWoodSide_before") ==
+          "Dm_SY_BancChangeArrive_GoronCity_02_before");
+    CHECK(CoopTeleport::ArrivalEvent("ZoraRiver_Child", "ZoraRiver_LostWoodSide") == "ZoraRiver_ArriveFromLostWood_Child");
+    // Two doors to one start, one of them plain (the game pairs the plain arrival with that starter): plain.
+    CHECK(CoopTeleport::ArrivalEvent("KokiriForest_Child", "KokiriForest_FrontOfLostWood") == "Dm_SY_BancChangeArrive");
     // Every start point of the table has an arrival (the plain one at least).
     CHECK(CoopTeleport::ArrivalEvent("", "") == "Dm_SY_BancChangeArrive");
 }
@@ -1349,7 +1373,7 @@ TEST_CASE("unstuck: each refusal alone (cases 1 to 7)") {
     in = ok;
     in.carrying = true;
     CHECK(No(in) == UnstuckNo::carrying);
-    for (const std::int32_t verb : {33, 84, 18, 24, 70, 35, 114, 156, 159}) {  // Fall, Swim, dive, Ride, Climb, Slide ...
+    for (const std::int32_t verb : {33, 24, 70, 35, 114, 156, 159}) {  // Fall (short), Ride, Climb, Slide ...
         in = ok;
         in.main_verb = verb;
         CHECK(No(in) == UnstuckNo::not_ground);
@@ -1359,6 +1383,47 @@ TEST_CASE("unstuck: each refusal alone (cases 1 to 7)") {
     CHECK_FALSE(No(in));
     CHECK(CoopTeleport::UnstuckLine(UnstuckNo::not_ground, ok) == "unstuck: stand on the ground first");
     CHECK(CoopTeleport::UnstuckLine(UnstuckNo::event, ok) == "unstuck: not during a cutscene or a talk");
+}
+
+TEST_CASE("unstuck phase 3: swim, dive and a fall held 3 s are let through, the switch off refuses them") {
+    const UnstuckIn ok = Free("IceCavern", 0, 100, 0);
+    for (const std::int32_t verb : {84, 18}) {  // Swim, WaterDive
+        UnstuckIn in = ok;
+        in.main_verb = verb;
+        CHECK_FALSE(No(in));
+        CHECK(Plan(in).place.y == Plan(ok).place.y);  // the same entrance as on the ground
+        in.swim_fall = false;
+        CHECK(No(in) == UnstuckNo::not_ground);
+    }
+    UnstuckIn fall = ok;
+    fall.main_verb = 33;
+    fall.verb_since_us = 0;  // not known: never long
+    CHECK(No(fall) == UnstuckNo::not_ground);
+    fall.verb_since_us = fall.now_us - CoopTeleport::kUnstuckLongFallUs + 1;
+    CHECK(No(fall) == UnstuckNo::not_ground);
+    fall.verb_since_us = fall.now_us - CoopTeleport::kUnstuckLongFallUs;
+    CHECK_FALSE(No(fall));
+    fall.swim_fall = false;
+    CHECK(No(fall) == UnstuckNo::not_ground);
+    fall.swim_fall = true;
+    fall.verb_since_us = fall.now_us + kS;  // a clock behind: not long
+    CHECK(No(fall) == UnstuckNo::not_ground);
+    for (const std::int32_t verb : {24, 70, 35, 114, 156, 159}) {  // still refused when long held
+        UnstuckIn in = ok;
+        in.main_verb = verb;
+        in.verb_since_us = in.now_us - 10 * kS;
+        CHECK(No(in) == UnstuckNo::not_ground);
+    }
+    // the order holds: cooldown before case 7, case 7's refusal unchanged
+    UnstuckIn swim = ok;
+    swim.main_verb = 84;
+    swim.last_move_us = swim.now_us - kS;
+    CHECK(No(swim) == UnstuckNo::cooldown);
+    // the fall loop still waits for a ground verb (the game's own respawn ended)
+    CHECK(CoopTeleport::FallHeld(swim));
+    swim.last_move_us = 0;
+    CHECK(CoopTeleport::FallHeld(swim));
+    CHECK_FALSE(CoopTeleport::FallHeld(ok));
 }
 
 TEST_CASE("unstuck: the first case that applies wins") {
@@ -1553,4 +1618,485 @@ TEST_CASE("unstuck: void falls: one count per PreAbyss edge, 30 s window, per sc
     CHECK(f.Add(156, scene, 37 * kS) == 2);
     CHECK_FALSE(f.Add(0, std::string("SpiritTemple"), 38 * kS));  // another scene empties it
     CHECK(f.Add(156, std::string("SpiritTemple"), 39 * kS) == 1);
+}
+
+// ---- design-unstuck-row-0143 phase 2: the fall loop acts ----
+using CoopTeleport::FallOther;
+using CoopTeleport::FallRescue;
+
+TEST_CASE("unstuck fall loop: 3 void-outs in 30 s are due, 3 in 31 s are not") {
+    const std::optional<std::string> scene = "IceCavern";
+    FallLoop f;
+    f.Add(156, scene, 0 * kS);
+    f.Add(0, scene, 1 * kS);
+    f.Add(156, scene, 10 * kS);
+    f.Add(0, scene, 11 * kS);
+    CHECK(f.Add(156, scene, 29 * kS) == 3);
+    CHECK(f.Due());
+    FallLoop g;
+    g.Add(156, scene, 0 * kS);
+    g.Add(0, scene, 1 * kS);
+    g.Add(156, scene, 15 * kS);
+    g.Add(0, scene, 16 * kS);
+    CHECK(g.Add(156, scene, 31 * kS) == 2);  // the first left the window
+    CHECK_FALSE(g.Due());
+}
+
+TEST_CASE("unstuck fall loop: a verb 156 held for many frames is one edge, a scene change empties, Clear ends it") {
+    const std::optional<std::string> scene = "IceCavern";
+    FallLoop f;
+    CHECK(f.Add(156, scene, 1 * kS) == 1);
+    for (int i = 1; i < 200; ++i) CHECK_FALSE(f.Add(156, scene, 1 * kS + i * 16'000));
+    f.Add(0, scene, 5 * kS);
+    f.Add(156, scene, 6 * kS);
+    f.Add(0, scene, 7 * kS);
+    f.Add(156, scene, 8 * kS);
+    REQUIRE(f.Due());
+    f.Add(0, std::string("SpiritTemple"), 9 * kS);
+    CHECK_FALSE(f.Due());
+    f.Add(156, scene, 10 * kS);
+    f.Add(0, scene, 11 * kS);
+    f.Add(156, scene, 12 * kS);
+    f.Add(0, scene, 13 * kS);
+    f.Add(156, scene, 14 * kS);
+    REQUIRE(f.Due());
+    f.Clear();  // a placing done
+    CHECK_FALSE(f.Due());
+}
+
+TEST_CASE("unstuck fall loop: due stays 30 s for a hold-off (the game's respawn first), then is given up") {
+    const std::optional<std::string> scene = "IceCavern";
+    FallLoop f;
+    f.Add(156, scene, 0 * kS);
+    f.Add(0, scene, 1 * kS);
+    f.Add(156, scene, 2 * kS);
+    f.Add(0, scene, 3 * kS);
+    f.Add(156, scene, 28 * kS);
+    REQUIRE(f.Due());
+    f.Add(0, scene, 33 * kS);  // the first edges left the window: still due (the respawn runs)
+    CHECK(f.Due());
+    f.Add(0, scene, 57 * kS);
+    CHECK(f.Due());
+    f.Add(0, scene, 58 * kS);  // 30 s held off
+    CHECK_FALSE(f.Due());
+}
+
+TEST_CASE("unstuck fall loop: the nearest partner in our scene, another scene is never asked") {
+    const auto here = At("IceCavern", 0, 0, 0);
+    std::vector<FallOther> others{
+        {2, "Saria", std::string("IceCavern"), Vec{50, 0, 0}},
+        {3, "Sam", std::string("ZorasFountain"), Vec{1, 0, 0}},
+        {4, "Far", std::string("IceCavern"), Vec{300, 0, 0}},
+        {5, "Unknown", std::nullopt, Vec{2, 0, 0}},
+        {6, "NoPlace", std::string("IceCavern"), std::nullopt},
+        {1, "Me", std::string("IceCavern"), Vec{0, 0, 0}},
+    };
+    const auto p = CoopTeleport::NearestPartner(here, others, 1);
+    REQUIRE(p);
+    CHECK(p->number == 2);
+    const std::vector<FallOther> elsewhere{{3, "Sam", std::string("ZorasFountain"), Vec{1, 0, 0}}};
+    CHECK_FALSE(CoopTeleport::NearestPartner(here, elsewhere, 1));
+}
+
+TEST_CASE("unstuck fall loop: held off by a load, an event, a round, down, carried, or the respawn's own verb") {
+    const UnstuckIn ok = Free("IceCavern", 0, 100, 0);
+    CHECK_FALSE(CoopTeleport::FallHeld(ok));
+    UnstuckIn in = ok;
+    in.local.event = true;
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.hv_round = true;
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.hv_spirit = true;
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.down_view = true;
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.carried = true;
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.main_verb = 156;  // PreAbyss: the game's own respawn still runs
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.local.loading_banc = true;
+    CHECK(CoopTeleport::FallHeld(in));
+    in = ok;
+    in.last_move_us = in.now_us - kS;  // the cooldown is ignored by the fall loop
+    CHECK_FALSE(CoopTeleport::FallHeld(in));
+}
+
+TEST_CASE("unstuck fall loop: a same-scene partner is asked first, refused, no answer or none: the target") {
+    const FallOther saria{2, "Saria", std::string("IceCavern"), Vec{5, 0, 0}};
+    {
+        FallRescue r;  // not due (solo never counts): nothing
+        CHECK(r.Tick(false, false, saria, std::nullopt, 0).kind == FallRescue::Kind::none);
+        CHECK(r.Tick(true, true, saria, std::nullopt, 0).kind == FallRescue::Kind::none);  // held off
+    }
+    {
+        FallRescue r;
+        const auto s = r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        CHECK(s.kind == FallRescue::Kind::ask);
+        REQUIRE(s.partner);
+        CHECK(s.partner->number == 2);
+        CHECK(r.Asking());
+        CHECK(r.Tick(true, false, std::nullopt, std::nullopt, 2 * kS).kind == FallRescue::Kind::none);  // waiting
+        const auto done = r.Tick(true, false, std::nullopt, true, 3 * kS);
+        CHECK(done.kind == FallRescue::Kind::beside);
+        REQUIRE(done.partner);
+        CHECK(done.partner->name == "Saria");
+        CHECK_FALSE(r.Asking());
+    }
+    {
+        FallRescue r;  // refused, or an answer from another scene (the trip ends with no move): the target
+        r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        CHECK(r.Tick(true, false, std::nullopt, false, 2 * kS).kind == FallRescue::Kind::to_target);
+    }
+    {
+        FallRescue r;  // no answer in time
+        r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        CHECK(r.Tick(true, false, std::nullopt, std::nullopt, 1 * kS + FallRescue::kAnswerUs - 1).kind ==
+              FallRescue::Kind::none);
+        CHECK(r.Tick(true, false, std::nullopt, std::nullopt, 1 * kS + FallRescue::kAnswerUs).kind ==
+              FallRescue::Kind::to_target);
+    }
+    {
+        FallRescue r;  // nobody in our scene
+        CHECK(r.Tick(true, false, std::nullopt, std::nullopt, 1 * kS).kind == FallRescue::Kind::to_target);
+    }
+}
+
+TEST_CASE("unstuck fall loop: a same-scene-only Beside never loads: an answer from another scene ends the trip") {
+    const auto here = At("IceCavern", 0, 0, 0);
+    Trip trip;
+    auto a = trip.Start(2, "Saria", here, kS, true);
+    REQUIRE(a.ask);
+    a = trip.Accepted(2, Target("ZorasFountain", 5, 1, 6), here, 2 * kS);
+    CHECK_FALSE(a.scene);
+    CHECK_FALSE(a.move);
+    CHECK(trip.phase() == Trip::Phase::idle);
+    CHECK(Has(a.lines, "not moved there"));
+    a = trip.Start(2, "Saria", here, 3 * kS, true);
+    a = trip.Accepted(2, Target("IceCavern", 5, 1, 6), here, 4 * kS);
+    REQUIRE(a.move);
+    CHECK(a.move->x == 5);
+    // A plain /teleport (not same scene only) still loads their scene
+    a = trip.Start(2, "Saria", here, 5 * kS);
+    a = trip.Accepted(2, Target("KakarikoVillage_Child", 10, 2, 20), here, 6 * kS);
+    CHECK(a.scene);
+}
+
+TEST_CASE("unstuck fall loop: the chat line of its placing") {
+    UnstuckPlan p;
+    p.kind = UnstuckPlan::Kind::entrance;
+    CHECK(CoopTeleport::FallDoneLine(p) == "unstuck: you kept falling: at the entrance");
+    p.kind = UnstuckPlan::Kind::fight_arrival;
+    CHECK(CoopTeleport::FallDoneLine(p) == "unstuck: you kept falling: at your spot in the boss room");
+}
+
+TEST_CASE("come back (design-join-load-place-0142 phase 3): the kept place, its age, a day, the dungeon entrance") {
+    using CoopTeleport::ComeBackIn;
+    using CoopTeleport::ComeBackNo;
+    using CoopTeleport::ComeBackPlan;
+    constexpr std::int64_t kNow = 1'800'000'000'000;
+    const auto In = [](const char* scene, const char* start, float x, float y, float z) {
+        ComeBackIn in;
+        in.scene = scene;
+        in.start = start;
+        in.at = Vec{x, y, z};
+        in.age = proto::Age::adult;
+        in.written_ms = kNow - 60'000;
+        in.now_ms = kNow;
+        in.local.scene = "HyruleField";
+        in.local.position = Vec{0, 0, 0};
+        in.local.age = proto::Age::adult;
+        return in;
+    };
+    const auto No = [](const ComeBackIn& in) -> std::optional<ComeBackNo> {
+        const auto r = CoopTeleport::PlanComeBack(in);
+        if (const auto* no = std::get_if<ComeBackNo>(&r)) return *no;
+        return std::nullopt;
+    };
+    const auto Plan = [](const ComeBackIn& in) { return std::get<ComeBackPlan>(CoopTeleport::PlanComeBack(in)); };
+
+    // another scene: the map change to the kept start point, then the place move to the kept place
+    const ComeBackIn ok = In("DeathMountainCrater_Adult", "Crater_GoronCitySide", -50.0f, 121.0f, -18.0f);
+    REQUIRE_FALSE(No(ok));
+    CHECK(Plan(ok).map_change);
+    CHECK(Plan(ok).start == "Crater_GoronCitySide");
+    REQUIRE(Plan(ok).place);
+    CHECK(Plan(ok).place->x == doctest::Approx(-50.0f));
+    // a start the table lacks: the nearest one of that scene
+    ComeBackIn in = ok;
+    in.start = "-";
+    CHECK(Plan(in).start == "Crater_GoronCitySide");
+    // the fallback switch: the start point only
+    in = ok;
+    in.place_move = false;
+    CHECK_FALSE(Plan(in).place);
+    CHECK(Plan(in).map_change);
+    // off
+    in = ok;
+    in.on = false;
+    CHECK(No(in) == ComeBackNo::off);
+    // a day: 24 h is used, a minute more is not; a record from a clock far ahead is not
+    in = ok;
+    in.written_ms = kNow - CoopTeleport::kComeBackMaxAgeMs;
+    CHECK_FALSE(No(in));
+    in.written_ms -= 60'000;
+    CHECK(No(in) == ComeBackNo::old);
+    in.written_ms = kNow + CoopTeleport::kComeBackClockSlackMs + 1;
+    CHECK(No(in) == ComeBackNo::old);
+    in.written_ms = 0;
+    CHECK(No(in) == ComeBackNo::old);
+    // the other age: kept as a child, or a place of the other age's scene
+    in = ok;
+    in.age = proto::Age::child;
+    CHECK(No(in) == ComeBackNo::other_age);
+    in = ok;
+    in.local.age = proto::Age::child;
+    in.age.reset();
+    CHECK(No(in) == ComeBackNo::other_age);  // (DeathMountainCrater_Adult is an adult's scene)
+    // a scene with no start point of ours, and a boss stage (never)
+    in = ok;
+    in.scene = "NoSuchScene";
+    CHECK(No(in) == ComeBackNo::no_start);
+    in = ok;
+    in.scene = "BarinadeStage";
+    in.start = "BarinadeStage";
+    CHECK(No(in) == ComeBackNo::boss_stage);
+    // a dungeon: its entrance start only (never a back door), no place move
+    in = ok;
+    in.scene = "IceCavern";
+    in.start = "IceCavern_FromZoraFountain_Backdoor";
+    in.at = Vec{-40.0f, 98.0f, 60.0f};
+    CHECK(Plan(in).dungeon);
+    CHECK(Plan(in).start == "IceCavern_FromZoraFountain");
+    CHECK_FALSE(Plan(in).place);
+    CHECK(Plan(in).map_change);
+    in.local.scene = "IceCavern";  // the load put Link in that dungeon already
+    CHECK(No(in) == ComeBackNo::here);
+    CHECK(CoopTeleport::DungeonEntranceStart("SpiritTemple") == std::optional<std::string>("SpiritTemple_Entrance"));
+    // the same scene: the place move alone, unless Link already stands there
+    in = ok;
+    in.local.scene = "DeathMountainCrater_Adult";
+    in.local.position = Vec{0, 0, 0};
+    REQUIRE_FALSE(No(in));
+    CHECK_FALSE(Plan(in).map_change);
+    CHECK(Plan(in).place);
+    in.local.position = Vec{-49.0f, 121.0f, -18.0f};
+    CHECK(No(in) == ComeBackNo::here);
+    // design-darklink-black-after-win-0144: never back into a boss rematch stage (only the statue's flow enters one)
+    in = ok;
+    in.scene = "DarkLinkStage";
+    in.start = "DarkLinkStage";
+    in.age.reset();
+    CHECK(No(in) == ComeBackNo::boss_stage);
+}
+
+TEST_CASE("teleport: no trip between a boss rematch stage and another scene (design-darklink-black-after-win-0144)") {
+    // (e) the 25 stages + the interval room lend the rematch's gear; the museum and the world do not
+    std::size_t lent = 0;
+    for (const std::string_view s : CoopKillGate::HallScenes()) {
+        if (CoopTeleport::LentGearScene(s)) ++lent;
+    }
+    CHECK(lent == 26);
+    CHECK(CoopTeleport::LentGearScene("DarkLinkStage"));
+    CHECK(CoopTeleport::LentGearScene("BossRushIntervalRoom"));
+    CHECK_FALSE(CoopTeleport::LentGearScene("EnemyMuseum"));
+    for (const char* s : {"HyruleField_Adult", "HyruleField_Child", "DekuTree", "WaterTemple", "SpiritTemple",
+                          "GerudoTrainingGround", "IceCavern", ""}) {
+        CHECK_FALSE(CoopTeleport::LentGearScene(s));
+    }
+    // (a) into one from the world: no scene, idle, the line
+    {
+        Trip trip;
+        const Local here = At("HyruleField_Child", 0, 0, 0);
+        trip.Start(2, "Saria", here, 0);
+        const auto a = trip.Accepted(2, Target("DarkLinkStage", -77.9f, 125.5f, -75.8f), here, kS);
+        CHECK_FALSE(a.scene);
+        CHECK_FALSE(a.move);
+        CHECK(trip.phase() == Trip::Phase::idle);
+        CHECK(Has(a.lines, "teleport: Saria is in a boss rematch: start it yourself from the Dream World"));
+    }
+    // (b) out of one to the world: the same refusal, our line
+    {
+        Trip trip;
+        const Local here = At("GohmaStage", 0, 0, 0);
+        trip.Start(2, "Saria", here, 0);
+        const auto a = trip.Accepted(2, Target("HyruleField_Child", 10, 0, 10), here, kS);
+        CHECK_FALSE(a.scene);
+        CHECK_FALSE(a.move);
+        CHECK(trip.phase() == Trip::Phase::idle);
+        CHECK(Has(a.lines, "teleport: not out of a boss rematch: win or leave it first"));
+    }
+    // (c) the same stage: a place move, no load
+    {
+        Trip trip;
+        const Local here = At("DarkLinkStage", 0, 0, 0);
+        trip.Start(2, "Saria", here, 0);
+        const auto a = trip.Accepted(2, Target("DarkLinkStage", 5, 1, 6), here, kS);
+        REQUIRE(a.move);
+        CHECK(a.move->x == 5.0f);
+        CHECK_FALSE(a.scene);
+        CHECK(Has(a.lines, "next to Saria"));
+    }
+    // (d) the museum keeps the player's own gear: still a trip
+    {
+        Trip trip;
+        const Local here = At("HyruleField_Child", 0, 0, 0);
+        trip.Start(2, "Saria", here, 0);
+        const auto a = trip.Accepted(2, Target("EnemyMuseum", 0, 0, 0), here, kS);
+        REQUIRE(a.scene);
+        CHECK(*a.scene == "EnemyMuseum");
+        CHECK(trip.phase() == Trip::Phase::travelling);
+    }
+}
+
+// rca-trial-start-warp-0144: a MapChange (the Trial of Courage's arena, the warp, HV's place) is held while our Link's
+// actor is missing (a run file's load: the place is read ~90 frames before he stands), asked after the arrival event,
+// asked again while the game does not take it, and dropped for good.
+TEST_CASE("map ask: held with no Link, asked once after the arrival event, taken by the load") {
+    using CoopTeleport::MapAsk;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    a.Want("BarinadeStage", "BarinadeStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);   // the place, from the GameUI copy
+    l.link = false;
+    int asks = 0;
+    for (int i = 0; i < 100; ++i) {   // 100 frames with no Link: none used up, never asked
+        t += 16'667;
+        if (a.Tick(l, true, t) == MapAsk::Act::ask) ++asks;
+    }
+    CHECK(asks == 0);
+    CHECK(a.phase() == MapAsk::Phase::held);
+    l.link = true;
+    l.event = true;                     // the arrival event begins a few frames after Link appears
+    for (int i = 0; i < 120; ++i) {
+        t += 16'667;
+        if (a.Tick(l, true, t) == MapAsk::Act::ask) ++asks;
+    }
+    CHECK(asks == 0);
+    l.event = false;                    // free play
+    t += 16'667;
+    REQUIRE(a.Tick(l, true, t) == MapAsk::Act::ask);
+    a.Asked(t);
+    CHECK(a.asks() == 1);
+    l.event = true;                     // our map change event runs
+    for (int i = 0; i < 300; ++i) {
+        t += 16'667;
+        CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+    }
+    l.event = false;
+    l.reserved_banc = std::string("BarinadeStage");   // its end reserves our scene
+    t += 16'667;
+    CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+    CHECK(a.phase() == MapAsk::Phase::taken);
+    CHECK_FALSE(a.active());
+}
+
+TEST_CASE("map ask: not taken, asked again three times in all, then failed with its reason") {
+    using CoopTeleport::MapAsk;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    a.Want("BarinadeStage", "BarinadeStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    int asks = 0;
+    MapAsk::Act last = MapAsk::Act::none;
+    for (int i = 0; i < 2000 && last != MapAsk::Act::failed; ++i) {   // the game refuses it (Link in the air)
+        t += 16'667;
+        last = a.Tick(l, true, t);
+        if (last == MapAsk::Act::ask) {
+            ++asks;
+            a.Asked(t);
+        }
+    }
+    CHECK(asks == MapAsk::kMaxAsks);
+    CHECK(last == MapAsk::Act::failed);
+    CHECK(a.phase() == MapAsk::Phase::failed);
+    CHECK(a.why() == "not taken after 3 asks");
+}
+
+TEST_CASE("map ask: Link gone or a load after the ask (its reservation missed): taken, never asked into the next scene") {
+    using CoopTeleport::MapAsk;
+    for (const bool load : {false, true}) {
+        for (const bool again : {false, true}) {   // (again: held for its next ask when Link goes)
+            MapAsk a;
+            std::uint64_t t = 10 * kS;
+            a.Want("BarinadeStage", "BarinadeStage", false, t);
+            Local l = At("Kakariko", 1, 2, 3);
+            l.link = true;
+            REQUIRE(a.Tick(l, true, t) == MapAsk::Act::ask);
+            a.Asked(t);
+            if (again) {
+                t += MapAsk::kAgainUs;
+                REQUIRE(a.Tick(l, true, t) == MapAsk::Act::again);
+            }
+            t += 16'667;
+            CHECK(a.Tick(load ? [&] { Local b = l; b.loading_banc = true; return b; }() : Local{}, true, t) == MapAsk::Act::none);
+            CHECK(a.phase() == MapAsk::Phase::taken);
+            for (int i = 0; i < 600; ++i) {   // the next scene, or another file: Link stands free
+                t += 16'667;
+                CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+            }
+        }
+    }
+}
+
+TEST_CASE("map ask: dropped (the run ended or went home) is never asked, every hold has its cap") {
+    using CoopTeleport::MapAsk;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    a.Want("BarinadeStage", "BarinadeStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = false;
+    t += kS;
+    CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+    a.Drop();
+    CHECK_FALSE(a.active());
+    l.link = true;
+    for (int i = 0; i < 600; ++i) {
+        t += 16'667;
+        CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+    }
+    // No Link for ever: failed after kHoldUs, with the reason.
+    a.Want("BarinadeStage", "BarinadeStage", false, t);
+    l.link = false;
+    MapAsk::Act last = MapAsk::Act::none;
+    const std::uint64_t t0 = t;
+    while (last == MapAsk::Act::none && t - t0 < 2 * MapAsk::kHoldUs) {
+        t += 16'667;
+        last = a.Tick(l, true, t);
+    }
+    CHECK(last == MapAsk::Act::failed);
+    CHECK(t - t0 >= MapAsk::kHoldUs);
+    CHECK(a.why() == "no free frame in 60 s (our Link's actor is missing)");
+    // An event for ever: kBusyFrames frames.
+    a.Want("BarinadeStage", "BarinadeStage", false, t);
+    l.link = true;
+    l.event = true;
+    int frames = 0;
+    last = MapAsk::Act::none;
+    while (last == MapAsk::Act::none && frames < 1000) {
+        t += 16'667;
+        ++frames;
+        last = a.Tick(l, true, t);
+    }
+    CHECK(last == MapAsk::Act::failed);
+    CHECK(frames == MapAsk::kBusyFrames);
+    CHECK(a.why() == "no free frame for 5 s (an event runs)");
+    // A load: held, nothing used up; its end with Link: asked.
+    a.Want("BarinadeStage", "BarinadeStage", true, t);
+    CHECK(a.retry());
+    l.event = false;
+    l.loading_banc = true;
+    for (int i = 0; i < 1000; ++i) {
+        t += 16'667;
+        CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+    }
+    l.loading_banc = false;
+    t += 16'667;
+    CHECK(a.Tick(l, true, t) == MapAsk::Act::ask);
 }

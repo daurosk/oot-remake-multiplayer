@@ -1,0 +1,269 @@
+coop: v4 far-skip ask (v3 0101): a held copy's pre-calc takes the game's own "not far" exits (coop.actor.calcSkip, levelSkip)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0086. Apply with: git apply hookshot/patches-v4/0087-coop-v4-far-skip.patch
+
+oot-remake-multiplayer's design-enemy-copy-awake-0145 phase 2 on v4 (v3 0101's C on two jump sites, as 0015 carries v3
+0007): the actor pre-calc main+0x2c1bbb0 (f_82c3bbb0) and its call main+0x12ba80 (f_8014ba80) test the level-of-detail
+flags u16 [[actor+0x270]+0xb0]+0xc4 and add a "far" request for each (0x248e9a85: the calc's short path, no Life step,
+no BSA update; 0x69eb5887: the BSA update gated). A jump site before each test's load (host/coop_bridge.c
+hos_coop_site_calc_skip / hos_coop_site_level_skip): only while the module holds a copy (host/coop_far_skip.c: one load
+of its held count, the export hos_coop_far_skip_words, host/hos_coop_far_skip.h; the same files as v3 0101) is it asked
+(world event 10 / 11); 1 = held: on at the test's own "not far" exit (to = main+0x2c1bd14 / main+0x12c3e0), w9 / w8 the
+flags as the game's load leaves them. Nothing is written to the game. Each signature is three words, unique in build
+e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index a83d41c64..945f16bc8 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -502,6 +502,8 @@ coop.actor.lifeStep	core
+ coop.actor.lifeStops	core
+ coop.actor.lifeRevive	core
+ coop.actor.shootFrom	core
++coop.actor.calcSkip	core
++coop.actor.levelSkip	core
+ coop.node.pushStart	core
+ coop.gauge.intake	core
+ coop.gauge.refresh	core
+diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
+index e8e2ce6c7..d71a012fe 100644
+--- a/game/crates/game-core/src/engine.rs
++++ b/game/crates/game-core/src/engine.rs
+@@ -223,6 +223,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+         EngineCallback { site: "coop.actor.lifeStops", handler: Handler::C(host_sys::sites::life_stops()) },
+         EngineCallback { site: "coop.actor.lifeRevive", handler: Handler::C(host_sys::sites::life_revive()) },
+         EngineCallback { site: "coop.actor.shootFrom", handler: Handler::C(host_sys::sites::shoot_from()) },
++        EngineCallback { site: "coop.actor.calcSkip", handler: Handler::C(host_sys::sites::calc_skip()) },
++        EngineCallback { site: "coop.actor.levelSkip", handler: Handler::C(host_sys::sites::level_skip()) },
+         EngineCallback { site: "coop.node.pushStart", handler: Handler::C(host_sys::sites::push_start()) },
+         EngineCallback { site: "coop.gauge.intake", handler: Handler::C(host_sys::sites::gauge_intake()) },
+         EngineCallback { site: "coop.gauge.refresh", handler: Handler::C(host_sys::sites::gauge_refresh()) },
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index f4dc29fed..cfb389c65 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -258,6 +258,10 @@ unsafe extern "C" {
+     pub fn hos_coop_site_life_revive(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.actor.shootFrom` (patches-v4 0015, world sync).
+     pub fn hos_coop_site_shoot_from(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.actor.calcSkip` (patches-v4 0087, the far-skip ask).
++    pub fn hos_coop_site_calc_skip(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.actor.levelSkip` (patches-v4 0087, the far-skip ask).
++    pub fn hos_coop_site_level_skip(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.node.pushStart` (patches-v4 0015, world sync).
+     pub fn hos_coop_site_push_start(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.gauge.intake` (patches-v4 0015, world sync).
+@@ -1270,4 +1274,7 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_voice_mic_start() -> c_int { 0 }
+     pub unsafe extern "C" fn hos_voice_mic_read(_: *mut i16, _: c_int) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_voice_mic_stop() {}
++    // co-op (patches-v4 0087): its host functions
++    pub unsafe extern "C" fn hos_coop_site_calc_skip(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_level_skip(_: *mut Ctx) -> c_int { 0 }
+ }
+diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
+index c8e5c77f2..f870b60e6 100644
+--- a/game/crates/host-sys/src/sites.rs
++++ b/game/crates/host-sys/src/sites.rs
+@@ -122,6 +122,10 @@ site_fns! {
+     life_revive => hos_coop_site_life_revive;
+     /// `coop.actor.shootFrom`: co-op world sync (host/coop_bridge.c).
+     shoot_from => hos_coop_site_shoot_from;
++    /// `coop.actor.calcSkip`: the far-skip ask, site 1 (host/coop_bridge.c, patches-v4 0087).
++    calc_skip => hos_coop_site_calc_skip;
++    /// `coop.actor.levelSkip`: the far-skip ask, site 2 (host/coop_bridge.c, patches-v4 0087).
++    level_skip => hos_coop_site_level_skip;
+     /// `coop.node.pushStart`: co-op world sync (host/coop_bridge.c).
+     push_start => hos_coop_site_push_start;
+     /// `coop.gauge.intake`: co-op world sync (host/coop_bridge.c).
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 26b06e002..94ebb2209 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6329,6 +6329,38 @@ offset = 0x34
+ at = "after"
+ builds.e0f3ccfa = { fn = "f_80c36cf0" }
+ 
++# Co-op far-skip ask (oot-remake-multiplayer patches-v4 0087 = v3 patch 0101, nx2/coop_far_skip.py; design-enemy-copy-
++# awake-0145 phase 2): the actor pre-calc's two tests of the level-of-detail flags u16 [[actor+0x270]+0xb0]+0xc4. A jump
++# before each test's load: while the module holds a copy (its held count, host/coop_far_skip.c) it is asked for this
++# actor (world event 10 / 11); 1 = the test's own "not far" exit, with the flags in w9 / w8 as the game's load leaves
++# them. Solo, nothing held: one load, the test as shipped. Each signature is three words, unique in build e0f3ccfa.
++
++[[site]]
++name = "coop.actor.calcSkip"
++engine = "hos_coop_site_calc_skip"
++doc = "v3 0101: the actor pre-calc main+0x2c1bbb0 before `ldrh w9, [x20, #0xc4]` (x19 the actor, x20 its LOD component; bits 1 and 2 set = request 0x248e9a85, the calc's short path): world event 10 while the module holds a copy; 1 = on at main+0x2c1bd14 (the test's own exit) with w9 the flags"
++shape = "data"
++thread = "worker"
++signature_offset = 0x60
++signature = "79418a89 6a29015f 540007e1"   # (ldrh w9, [x20, #0xc4]; bics wzr, w10, w9; b.ne +0xfc: three words, unique in build e0f3ccfa)
++offset = 0x60
++to = 0x164
++at = "jump"
++builds.e0f3ccfa = { fn = "f_82c3bbb0" }
++
++[[site]]
++name = "coop.actor.levelSkip"
++engine = "hos_coop_site_level_skip"
++doc = "v3 0101: main+0x12ba80 (the pre-calc's call at main+0x2c1c044) before `ldrh w8, [x21, #0xc4]` (x20 the actor, x21 its LOD component; bit 4 set = request 0x69eb5887, the BSA update gated): world event 11 while the module holds a copy; 1 = on at main+0x12c3e0 (the test's own exit) with w8 the flags"
++shape = "data"
++thread = "worker"
++signature_offset = 0x48
++signature = "79418aa8 362048a8 f9400aa9"   # (ldrh w8, [x21, #0xc4]; tbz w8, #4, +0x914; ldr x9, [x21, #0x10]: three words, unique in build e0f3ccfa)
++offset = 0x48
++to = 0x960
++at = "jump"
++builds.e0f3ccfa = { fn = "f_8014ba80" }
++
+ [[site]]
+ name = "coop.node.pushStart"
+ engine = "hos_coop_site_push_start"
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 6b9bf10ae..776c30b10 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1168,6 +1168,28 @@ int hos_coop_site_shoot_from(Ctx *c) {
+     return 0;
+ }
+ 
++/* coop.actor.calcSkip / levelSkip (patches-v4 0087 = v3 0101, design-enemy-copy-awake-0145 phase 2, hos_coop_far_skip.h):
++   jumps before the actor pre-calc's two loads of its level-of-detail flags. Only while the module holds a copy (its
++   held count, host/coop_far_skip.c; solo: that one test) is it asked for this actor; 1 = it holds it: the test's own
++   "not far" exit, with the flags in w9 / w8 as the game's load leaves them (the exits read no flag of the skipped
++   bics / tbz). 0: the load and the test run as shipped. Nothing is written to the game. */
++int hos_coop_far_skip_any(void);
++int hos_coop_far_skip(uint64_t actor, uint32_t site);
++static int coop_far_skip_site(Ctx *c, uint64_t actor, uint64_t component, unsigned reg, uint32_t site) {
++    if (!component || !hos_coop_far_skip_any() || !enter()) return 0;
++    const int skip = hos_coop_far_skip(actor, site);
++    leave();
++    if (!skip) return 0;
++    c->x[reg] = (uint64_t)*(uint16_t *)A64_PTR(component + 0xc4);
++    return 1;
++}
++int hos_coop_site_calc_skip(Ctx *c) {
++    return coop_far_skip_site(c, c->x[19], c->x[20], 9, 1u);   /* HOS_COOP_FAR_SKIP_CALC: ldrh w9, [x20, #0xc4] */
++}
++int hos_coop_site_level_skip(Ctx *c) {
++    return coop_far_skip_site(c, c->x[20], c->x[21], 8, 2u);   /* HOS_COOP_FAR_SKIP_LEVEL: ldrh w8, [x21, #0xc4] */
++}
++
+ /* coop.node.pushStart (v3 0029): a pushed block's push node starts: event 16, NODE_START (the node, its actor). */
+ int hos_coop_site_push_start(Ctx *c) {
+     if (!enter()) return 0;
+diff --git a/host/coop_far_skip.c b/host/coop_far_skip.c
+new file mode 100644
+index 000000000..68ce0bf4b
+--- /dev/null
++++ b/host/coop_far_skip.c
+@@ -0,0 +1,57 @@
++/* Co-op (oot-remake-multiplayer, GPL-3.0; its reports/design-enemy-copy-awake-0145.md phase 2, patch 0101 = patches-v4
++   0087): the far-skip ask at the actor pre-calc's two tests of the game's level-of-detail flags (hos_coop_far_skip.h).
++
++   hos_coop_far_skip_any is the one test every pass makes (solo, nothing held: the module's held count reads 0, the
++   game's own instructions run); hos_coop_far_skip asks the module (world event 10 or 11) for one actor and answers 1
++   when the module holds it. The module's export hos_coop_far_skip_words is looked up once, after the module said it is
++   on (host/coop_world.c hos_coop_world_on, patch 0053); without the module or the export nothing is ever asked. */
++#if !defined(_WIN32) && !defined(_GNU_SOURCE)
++#define _GNU_SOURCE   /* (RTLD_DEFAULT) */
++#endif
++#include "hos_coop_far_skip.h"
++#include <stddef.h>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#else
++#include <dlfcn.h>
++#endif
++
++extern int hos_coop_world_on(void);   /* host/coop_world.c (patch 0053) */
++extern void hos_coop_world_event(uint32_t event, uint64_t a, uint64_t b);   /* host/coop_world.c (patch 0005) */
++
++static const uint32_t *words;   /* (atomic) the module's word, once looked up */
++static int looked;              /* (atomic) 1 once the lookup was made with the module on */
++
++static const uint32_t *find(void) {
++    if (__atomic_load_n(&looked, __ATOMIC_ACQUIRE)) return __atomic_load_n(&words, __ATOMIC_RELAXED);
++    if (!hos_coop_world_on()) return NULL;
++#ifdef _WIN32
++    HMODULE m = GetModuleHandleA("hookshot_coop.dll");
++    hos_coop_far_skip_words_fn f =
++        m ? (hos_coop_far_skip_words_fn)(void *)GetProcAddress(m, "hos_coop_far_skip_words") : NULL;
++#else
++    void *m = dlopen("hookshot_coop.so", RTLD_NOW | RTLD_NOLOAD);
++    hos_coop_far_skip_words_fn f = (hos_coop_far_skip_words_fn)(m ? dlsym(m, "hos_coop_far_skip_words")
++                                                                  : dlsym(RTLD_DEFAULT, "hos_coop_far_skip_words"));
++#endif
++    const uint32_t *w = f ? f() : NULL;   /* (NULL: a module without design-enemy-copy-awake phase 2) */
++    __atomic_store_n(&words, w, __ATOMIC_RELAXED);
++    __atomic_store_n(&looked, 1, __ATOMIC_RELEASE);
++    return w;
++}
++
++/* 1 while the module holds a copy (its held count is not 0). */
++int hos_coop_far_skip_any(void) {
++    const uint32_t *w = find();
++    return w && __atomic_load_n(&w[0], __ATOMIC_RELAXED) != 0;
++}
++
++/* 1: the module holds `actor`; the test at `site` (HOS_COOP_FAR_SKIP_*) takes the game's own "not far" exit. */
++int hos_coop_far_skip(uint64_t actor, uint32_t site) {
++    if (!actor || !hos_coop_far_skip_any()) return 0;
++    uint32_t refuse = 0;
++    /* 10 = HOS_COOP_WORLD_CALC_SKIP_ASK, 11 = HOS_COOP_WORLD_LEVEL_SKIP_ASK (the module's hos_coop_actors.h) */
++    hos_coop_world_event(site == HOS_COOP_FAR_SKIP_LEVEL ? 11u : 10u, actor, (uint64_t)(uintptr_t)&refuse);
++    return refuse != 0;
++}
+diff --git a/host/game_host.h b/host/game_host.h
+index 627e74d6c..301bc2be9 100644
+--- a/host/game_host.h
++++ b/host/game_host.h
+@@ -281,6 +281,8 @@ int hos_coop_site_life_step(Ctx *c);   /* (coop.actor.lifeStep: co-op world sync
+ int hos_coop_site_life_stops(Ctx *c);   /* (coop.actor.lifeStops: co-op world sync, patches-v4 0015) */
+ int hos_coop_site_life_revive(Ctx *c);   /* (coop.actor.lifeRevive: co-op world sync, patches-v4 0015) */
+ int hos_coop_site_shoot_from(Ctx *c);   /* (coop.actor.shootFrom: co-op world sync, patches-v4 0015) */
++int hos_coop_site_calc_skip(Ctx *c);    /* (coop.actor.calcSkip: the far-skip ask, patches-v4 0087) */
++int hos_coop_site_level_skip(Ctx *c);   /* (coop.actor.levelSkip: the far-skip ask, patches-v4 0087) */
+ int hos_coop_site_push_start(Ctx *c);   /* (coop.node.pushStart: co-op world sync, patches-v4 0015) */
+ int hos_coop_site_gauge_intake(Ctx *c);   /* (coop.gauge.intake: co-op world sync, patches-v4 0015) */
+ int hos_coop_site_gauge_refresh(Ctx *c);   /* (coop.gauge.refresh: co-op world sync, patches-v4 0015) */
+diff --git a/host/hos_coop_far_skip.h b/host/hos_coop_far_skip.h
+new file mode 100644
+index 000000000..bbf1ce230
+--- /dev/null
++++ b/host/hos_coop_far_skip.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The far-skip ask on Hookshot (oot-remake-multiplayer, reports/design-enemy-copy-awake-0145.md phase 2; our patch 0101,
++   patches-v4 0087).
++
++   A copy of another player's enemy that its owner fights can stand still in our game while it is present (actor state
++   4): the actor's own pre-calc main+0x2c1bbb0 (vtable main+0x4b25e18 +0x190) reads the game's level-of-detail flags,
++   u16 [[actor+0x270]+0xb0]+0xc4, at two tests and adds a request to the actor's request tree (+0x468; the OR at +0x464)
++   for each one that says "far":
++     site 1 (HOS_COOP_FAR_SKIP_CALC), main+0x2c1bc10  ldrh w9,[x20,#0xc4]; bics wzr,w10,w9; b.ne main+0x2c1bd14
++       (x19 the actor, x20 the component): flag bits 1 and 2 set -> request 0x248e9a85, mask 0x1 or 0x201 (the calc's
++       short path: no Life step, no BSA update); the exit main+0x2c1bd14 removes it when it is on.
++     site 2 (HOS_COOP_FAR_SKIP_LEVEL), main+0x12bac8  ldrh w8,[x21,#0xc4]; tbz w8,#4,main+0x12c3e0 (in main+0x12ba80,
++       called by the pre-calc at main+0x2c1c044; x20 the actor, x21 the component): flag bit 4 set -> request 0x69eb5887,
++       mask 0xe040 + flag bits (the BSA update gated by 0x40); the exit main+0x12c3e0 (w8 = the flags) leaves 0xe040 out.
++   The patch reads the module's held count first (hos_coop_far_skip_words()[0], a relaxed atomic load): 0, or no module,
++   -> the game's own instructions and nothing else. Not 0 -> world event HOS_COOP_WORLD_CALC_SKIP_ASK (site 1) or
++   HOS_COOP_WORLD_LEVEL_SKIP_ASK (site 2) (the module's hos_coop_actors.h: a = the actor, b = the address of a uint32
++   holding 0). The module sets it to 1 only for an actor it holds (lichii/hook/coop_copy_awake.h Table): the pre-calc
++   then goes on at that test's own "not far" exit, with the flags in w9 / w8 as the game's own load leaves them. Nothing
++   is written to the game: release = the module stops answering, and the next frame's tests add the requests again.
++   The word lives as long as the module (never unloaded). Hookshot's host/hos_coop_far_skip.h is the same file. Plain C. */
++#ifndef HOS_COOP_FAR_SKIP_H
++#define HOS_COOP_FAR_SKIP_H
++
++#include <stdint.h>
++
++#define HOS_COOP_FAR_SKIP_CALC 1u    /* site 1: the calc skip test (main+0x2c1bc10) */
++#define HOS_COOP_FAR_SKIP_LEVEL 2u   /* site 2: the level test (main+0x12bac8) */
++#define HOS_COOP_FAR_SKIP_WORDS 1    /* word 0: how many copies the module holds now (0: never asked) */
++
++typedef const uint32_t *(*hos_coop_far_skip_words_fn)(void);   /* the module's held count word */
++
++#endif

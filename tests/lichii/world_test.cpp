@@ -1513,6 +1513,35 @@ TEST_CASE("world: a block pushed next to our Link is sent while it moves, then w
     }
 }
 
+TEST_CASE("world: a block that moves here with no Link of ours at it is not ours to send (build-sync-world-0144 P3)") {
+    // The pusher's game owns a pushed block: 6 m across is inside the 15 m mover reach, but no push of ours.
+    WorldSync w;
+    const proto::Vec3 across{1.0f, 2.0f, 9.0f};
+    Walk(w, 1000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)}, across);
+    auto out = Walk(w, 1100 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {1.4f, 2.0f, 3.0f})}, across);
+    CHECK(out.send.empty());
+    CHECK(w.MoverOf(0x50) == 0);
+    bool said = false;
+    for (const auto& n : out.notes) said = said || n.find("not a push of ours") != std::string::npos;
+    CHECK(said);
+    // It rests here as it is: still no claim, no place sent, and the line is not said again at once.
+    for (std::uint64_t t = 1200; t < 2500; t += 100) {
+        out = Walk(w, t * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {1.4f, 2.0f, 3.0f})}, across);
+        CHECK(out.send.empty());
+        CHECK(out.notes.empty());
+    }
+    // Our Link comes to it and pushes it: ours from there (from the place it rests at now, not 40 cm on).
+    out = Walk(w, 2600 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {1.6f, 2.0f, 3.0f})},
+               proto::Vec3{1.6f, 2.0f, 4.0f});
+    REQUIRE(Sent<proto::WorldMove>(out).size() == 1);
+    CHECK(Sent<proto::WorldMove>(out)[0].position[0] == doctest::Approx(1.6f));
+    // An Armos statue and a grave are pushed by Link too; a roller and a pot are not this rule's.
+    CHECK(CoopWorld::IsPushedByLink("Obj_AmosStatue_A_01"));
+    CHECK(CoopWorld::IsPushedByLink("Obj_Tombstone_A_01"));
+    CHECK_FALSE(CoopWorld::IsPushedByLink("Obj_DodongoCave_RollingRock_A_01"));
+    CHECK_FALSE(CoopWorld::IsPushedByLink("Obj_Pot_A_01"));
+}
+
 TEST_CASE("world: an object that moves far from our Link is not ours to send") {
     WorldSync w;
     const proto::Vec3 far_link{100.0f, 2.0f, 3.0f};
@@ -1566,6 +1595,66 @@ TEST_CASE("world: another player's moves place our copy, a little behind, then a
     // Later we push it ourselves.
     const auto out = Walk(w, 6000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {3.0f, 1.8f, 3.0f})}, proto::Vec3{3.0f, 1.8f, 4.0f});
     CHECK(Sent<proto::WorldMove>(out).size() == 1);
+}
+
+TEST_CASE("world: a push step starts from where our copy rests, not 5 cm on (fix-box-sync-0144)") {
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});  // rests at x 1.0
+    // The pusher's game claims it once it is kBlockStartM out: its first move is already 1.05.
+    w.Receive(MoveOf(0x50, 2000 * kMs, 1.05f));
+    w.Receive(MoveOf(0x50, 2050 * kMs, 1.25f));
+    Walk(w, 2050 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    std::vector<CoopObjects::PoseWrite> poses;
+    w.Poses(2040 * kMs, poses);  // shows 1940: before the first move: still where it rests (was 1.05: a jump)
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(1.0f));
+    poses.clear();
+    w.Poses(2075 * kMs, poses);  // shows 1975: half way from its rest (1950) to the first move
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(1.025f));
+    poses.clear();
+    w.Poses(2125 * kMs, poses);  // shows 2025: between the two moves, as before
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(1.15f));
+    // A block is pushed, never lifted: its pusher's real Player here is not named its holder (its Lifter tried).
+    CHECK(poses[0].held_by == 0);
+    // It rests (its place), the mover goes quiet past kRemoteHoldUs and the next push step comes: it starts from the
+    // place, not from that step's first move.
+    w.Receive(PlaceOf(0x50, 1.25f));
+    Walk(w, 2500 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {1.25f, 2.0f, 3.0f})});
+    Walk(w, 3200 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {1.25f, 2.0f, 3.0f})});
+    w.Receive(MoveOf(0x50, 4000 * kMs, 1.3f));
+    w.Receive(MoveOf(0x50, 4050 * kMs, 1.5f));
+    Walk(w, 4050 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox, {1.25f, 2.0f, 3.0f})});
+    poses.clear();
+    w.Poses(4075 * kMs, poses);  // shows 3975: half way from 1.25 (3950) to 1.3 (4000)
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(1.275f));
+}
+
+TEST_CASE("world: a new run of moves far from our copy is not drawn from it (fix-box-sync-0144)") {
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    w.Receive(MoveOf(0x50, 2000 * kMs, 9.0f));  // our copy is 8 m off: no slide across the room
+    w.Receive(MoveOf(0x50, 2050 * kMs, 9.2f));
+    Walk(w, 2050 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    std::vector<CoopObjects::PoseWrite> poses;
+    w.Poses(2040 * kMs, poses);
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(9.0f));
+}
+
+TEST_CASE("world: a carried rock still names its carrier as its holder (row 414, fix-box-sync-0144)") {
+    const char* const rock = "Obj_LiftRock_A_03";
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x900, 0x12, 1, rock)});
+    w.Receive(MoveOf(0x12, 2000 * kMs, 1.2f, 3));
+    w.Receive(MoveOf(0x12, 2050 * kMs, 1.4f, 3));
+    Walk(w, 2050 * kMs, {Thing(0x900, 0x12, 1, rock)});
+    std::vector<CoopObjects::PoseWrite> poses;
+    w.Poses(2150 * kMs, poses);
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].held_by == 3);
 }
 
 TEST_CASE("world: two players moving one object: the lower number keeps it") {
@@ -4015,17 +4104,17 @@ constexpr std::array<const char*, 13> kTwins{
 
 } // namespace
 
-TEST_CASE("rando twins: a gold twin is each game's own, never a shared world object") {
+TEST_CASE("rando twins: a gold twin is a world object, never a breakable the objects sync shares or deletes") {
     for (const char* name : kTwins) {
         CAPTURE(name);
         CHECK(CoopWorld::IsGoldTwin(name));
         CHECK_FALSE(CoopWorld::IsBreakable(name));
-        CHECK_FALSE(CoopWorld::IsWorldObject(name));
-        CHECK_FALSE(CoopObjects::IsShared(name));
+        CHECK(CoopWorld::IsWorldObject(name));  // the walk feeds it to WorldSync
+        CHECK_FALSE(CoopObjects::IsShared(name));  // no copy, no kills-late delete
         CHECK_FALSE(CoopWorld::IsMovable(name));
         CHECK_FALSE(CoopWorld::IsFaller(name));
         CHECK_FALSE(CoopWorld::IsRoller(name));
-        CHECK_FALSE(CoopWorld::IsGrassActor(name));
+        CHECK_FALSE(CoopWorld::IsGrassActor(name));  // never the grass delete
         CHECK_FALSE(CoopWorld::IsShifter(name));
         CHECK_FALSE(CoopWorld::IsLyingKey(name));
     }
@@ -4040,40 +4129,112 @@ TEST_CASE("rando twins: a gold twin is each game's own, never a shared world obj
     CHECK(CoopObjects::IsShared("Obj_LiftRock_A_01"));
 }
 
-TEST_CASE("rando twins: a replayed break never deletes a gold twin, a plain pot beside it still goes") {
+namespace {
+
+bool LifeZeroTo(const WorldSync::Out& out, std::uint64_t address) {
+    return std::any_of(out.lives.begin(), out.lives.end(),
+                       [address](const auto& l) { return l.address == address && l.life == 0; });
+}
+
+} // namespace
+
+TEST_CASE("rando twins: our gold twin broken here is sent once, as a pot's break") {
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    Walk(w, 2000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    std::size_t sent = 0;
+    for (std::uint64_t t = 2100; t < 9000; t += 100) {
+        const auto out = Walk(w, t * kMs, t < 2500 ? std::vector<Seen>{Thing(0x200, 0x484, 0, "Obj_Pot_A_01_Gold")}
+                                                   : std::vector<Seen>{});
+        for (const auto& b : Sent<proto::WorldBreak>(out)) {
+            CHECK(b.hash == 0x484);
+            CHECK(b.flags == 0);  // not kept: forgotten with the scene, as a pot's
+            ++sent;
+        }
+        CHECK(out.lives.empty());  // the copy that broke here is the game's doing
+    }
+    CHECK(sent == 1);
+    CHECK(w.Broken(0x484));
+    CHECK_FALSE(Removed(w, 0x200));
+}
+
+TEST_CASE("rando twins: another game's break is made by life 0 here, again while it stands, never a delete") {
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    Walk(w, 5000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    w.Receive(BreakOf(0x484));
+    const auto first = Walk(w, 5100 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    CHECK(LifeZeroTo(first, 0x200));
+    CHECK(std::any_of(first.notes.begin(), first.notes.end(), [](const std::string& n) {
+        return n.find("broken by another player: life 0 (a gold twin") != std::string::npos;
+    }));
+    // It does not break (a twin that took no life 0): written again each second, kFallerTries in all, then one line.
+    int writes = 1;
+    bool gave_up = false;
+    for (std::uint64_t t = 5200; t < 30000; t += 100) {
+        const auto out = Walk(w, t * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+        writes += LifeZeroTo(out, 0x200) ? 1 : 0;
+        for (const std::string& n : out.notes) {
+            if (n.find("did not break on life 0") != std::string::npos) {
+                CHECK_FALSE(gave_up);
+                gave_up = true;
+            }
+        }
+        CHECK_FALSE(Removed(w, 0x200));  // a delete would hide its item (row 484)
+    }
+    CHECK(writes == WorldSync::kFallerTries);
+    CHECK(gave_up);
+}
+
+TEST_CASE("rando twins: a twin first seen after the break (late joiner, rejoin, room loaded later) breaks by life 0") {
     WorldSync w;
     // The server replays the scene's breaks on entry, before this game has seen the respawned twin.
     w.Receive(BreakOf(0x484));
     w.Receive(BreakOf(0x485));
-    const std::vector<Seen> seen{Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold"),
-                                 Thing(0x210, 0x485, 1, "Obj_Pot_A_01")};
-    bool said = false;
-    for (std::uint64_t t = 1000; t < 9000; t += 100) {
-        const auto out = Walk(w, t * kMs, seen);
-        for (const std::string& note : out.notes) {
-            CHECK(note.find("0000000000000484") == std::string::npos);  // no line at all of the twin
-            if (note.find("gold twins here") != std::string::npos) {
+    const std::vector<Seen> seen{Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold"), Thing(0x210, 0x485, 1, "Obj_Pot_A_01")};
+    const auto out = Walk(w, 1000 * kMs, seen);
+    CHECK(LifeZeroTo(out, 0x200));  // the twin breaks itself: its item shows
+    CHECK_FALSE(LifeZeroTo(out, 0x210));
+    CHECK(std::any_of(out.notes.begin(), out.notes.end(), [](const std::string& n) {
+        return n.find("broken before we saw it: life 0") != std::string::npos;
+    }));
+    bool said = std::any_of(out.notes.begin(), out.notes.end(),
+                            [](const std::string& n) { return n.find("gold twins here") != std::string::npos; });
+    for (std::uint64_t t = 1100; t < 9000; t += 100) {
+        const auto later = Walk(w, t * kMs, seen);
+        for (const std::string& n : later.notes) {
+            if (n.find("gold twins here") != std::string::npos) {
                 CHECK_FALSE(said);  // once a scene
                 said = true;
             }
         }
-        const auto removes = w.Removes();
-        CHECK(std::find(removes.begin(), removes.end(), std::uint64_t{0x200}) == removes.end());
+        CHECK_FALSE(Removed(w, 0x200));
     }
     CHECK(said);
-    CHECK(w.Count() == 1);  // only the plain pot is tracked
-    const auto removes = w.Removes();
-    CHECK(std::find(removes.begin(), removes.end(), std::uint64_t{0x210}) != removes.end());  // no regression
+    CHECK(Removed(w, 0x210));  // the plain pot beside it is still deleted (no regression)
 }
 
-TEST_CASE("rando twins: our gold twin broken here sends nothing") {
+TEST_CASE("rando twins: our own twin that respawns while the scene is held is broken again, never 'back'") {
     WorldSync w;
-    Walk(w, 1000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
-    Walk(w, 2000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
-    for (std::uint64_t t = 2100; t < 9000; t += 100) {
-        const auto out = Walk(w, t * kMs, t < 2500 ? std::vector<Seen>{Thing(0x200, 0x484, 0, "Obj_Pot_A_01_Gold")}
-                                                   : std::vector<Seen>{});
-        CHECK(out.send.empty());
-    }
-    CHECK_FALSE(w.Broken(0x484));
+    Walk(w, 1000 * kMs, {Thing(0x200, 0x484, 1, "Obj_LiftRock_A_01_Gold")});
+    Walk(w, 1100 * kMs, {Thing(0x200, 0x484, 0, "Obj_LiftRock_A_01_Gold")});
+    Walk(w, 1200 * kMs, {});
+    Walk(w, 1300 * kMs, {});
+    // Its room loads again 8 s later: the game made the twin whole (no saved row).
+    const auto out = Walk(w, 9000 * kMs, {Thing(0x400, 0x484, 1, "Obj_LiftRock_A_01_Gold")});
+    CHECK(Sent<proto::WorldBreak>(out).empty());  // no "restored": the break stays for everyone
+    CHECK(w.Broken(0x484));
+    CHECK(LifeZeroTo(out, 0x400));
+    CHECK(std::any_of(out.notes.begin(), out.notes.end(), [](const std::string& n) {
+        return n.find("broken here before (it came back): life 0") != std::string::npos;
+    }));
+    // A plain pot that comes back is still "back" (the _Respawn pot test above).
+}
+
+TEST_CASE("rando twins: a carried gold twin is sent as a pot's carry") {
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01_Gold")});
+    Walk(w, 1100 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01_Gold", {1.5f, 2.0f, 3.0f})});
+    const auto out = Walk(w, 1200 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01_Gold", {2.0f, 2.0f, 3.0f})});
+    CHECK_FALSE(Sent<proto::WorldMove>(out).empty());
 }

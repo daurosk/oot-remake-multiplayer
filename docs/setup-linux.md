@@ -57,10 +57,13 @@ restart it once).
 
 ## With your Longshot 4
 
-A kit made for Longshot 4 (it has `scripts/squadala-builders.json`) puts Squadala beside your own Longshot 4 instead of
-building the older game described on the rest of this page. **Your Longshot is only read, never changed.**
+Every Linux kit from 0.15.0 on is a Longshot 4 kit (it has `scripts/squadala-builders.json`): it puts Squadala beside
+your own Longshot 4. Kits up to 0.14.3 could still build an older game in the kit's `data/game` with Longshot 3's
+builder; that build is gone (where this page still names `data/game`, it is that older kit's). **Your Longshot is only
+read, never changed.**
 
-- It looks for your Longshot (its launcher install first; from a terminal it can ask you for the folder). With none, or
+- It looks for your Longshot (its launcher install first; from a terminal it can ask you for the folder). Longshot
+  4.2.0, 4.1.0 and 4.0.0 are made into Squadala's program by a small download (0.15.0 is built on 4.2.0); with none, or
   another version, Squadala downloads its own copy of the program.
 - Squadala lives in `~/.local/share/squadala` (or `$SQUADALA_HOME`; from 0.14.1 on another file system, such as an SD card, when your Longshot or the kit is there: then `squadala-data` beside it, named by `~/.local/share/squadala-home.txt`): the program and the co-op files in
   `longshot-<version>/`, its own profile and saves in `profile/`. It uses Longshot's build cache, so a game you already
@@ -71,8 +74,9 @@ building the older game described on the rest of this page. **Your Longshot is o
   file is put back). The downloaded program is kept as long as it is whole.
 - The **puppet pack** (how you see the other players' Link) is made from your game file before the build, into your Squadala
   profile's `mods/coop-puppet` (1 to 4 minutes; with the Character Select mod about 20 minutes the first time, its voices
-  need `numpy`). It is made with Longshot's builder Python (downloaded once, about 95 MB; it has the `zstandard` package
-  the pack tool needs), or with your python3 when it has `zstandard`. It is made again when the pack tool or the Character Select characters change, or with
+  need `numpy`). It is made with Longshot's builder Python (its AppImage downloaded once, about 95 MB, and unpacked into
+  Squadala's `python/`; it has the `zstandard` package the pack tool needs; Character Select's tool runs on it too), or
+  with your python3 when it has `zstandard`. It is made again when the pack tool or the Character Select characters change, or with
   `bash start-squadala.sh --pack`, which makes it and builds the game with it, without starting the game. It is also
   made again when a file in it is missing. Without the pack the title has no **Multiplayer** row (press **−** on the title,
   **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each
@@ -138,7 +142,6 @@ The terminal says what happened and what to do. Common ones:
 | The title shows only New Game (or Continue) and Options: no **Multiplayer** row | The puppet pack (it adds that row) was not made. Kits up to 0.14.0 made it with your python3, which on SteamOS and most Linux systems has no `zstandard` package, so it failed. Update to 0.14.1 or newer (it uses Longshot's builder Python), or install `zstandard` (`pip install --user zstandard`, or your distro's `python3-zstandard`) and run `bash start-squadala.sh --pack` from a terminal. Until then press **−** on the title (**View** on a Steam Deck) for the Multiplayer tab. |
 | "This game had no co-op" or "Co-op did not load" | The kit checks each game's log after it closes. Send `bash start-squadala.sh --logs` with a problem report. |
 | "The co-op game's files are not from one build" | A file of the built game is not the one Longshot put there (the message names it). Nothing was changed and the game is not started. `bash start-squadala.sh --rebuild` takes the wrong files out and builds the game again (5 to 60 minutes); saves and settings stay. A game without `.longshot_installed.json` (an older Longshot) is not checked. |
-| "This kit is a test kit (data/hold-game.txt)" | Only test kits have `data/hold-game.txt`; players never need it. The kit then never builds its game for other patches or another Longshot release than the game was built from. Put `data/longshot` (PIN, LINUX.txt, patches) of the build the game came from back, or delete `data/hold-game.txt` to build it again on purpose. |
 
 **After a crash**, the next start says in one line what the crash record shows and what to try (once for each crash, whether or not you send reports, in the terminal or, from the menu entry, wherever the start's output goes): a graphics driver reset ("device lost") points to the GPU driver and overlays, any other crash says "The game closed by itself last time; a report was made." Send `bash start-squadala.sh --logs` with a problem report if it happens again.
 
@@ -153,13 +156,13 @@ As on Windows ([setup.md, "Discord status"](setup.md#discord-status)): with Disc
 
 ## NVIDIA DLSS
 
-A normal build offers AMD FSR 3.1 and the game's own upscaler: Longshot has **NVIDIA DLSS** and **DLAA** only in a game built with NVIDIA's DLSS SDK, which is under NVIDIA's own license and never in the kit. With an NVIDIA RTX card, run `bash start-squadala.sh --dlss` from a terminal once: it asks whether you accept NVIDIA's license (**y**), downloads the SDK into `data/work/ngx-sdk` and builds the game again with it. Then in the game: **Graphics → Upscaler: NVIDIA DLSS**.
+A normal build offers AMD FSR 3.1 and the game's own upscaler: Longshot has **NVIDIA DLSS** and **DLAA** only in a game built with NVIDIA's DLSS SDK, which is under NVIDIA's own license and never in the kit. With an NVIDIA RTX card, run `bash start-squadala.sh --dlss` from a terminal once: it asks whether you accept NVIDIA's license (**y**), downloads NVIDIA's files (0.13 kits: the SDK into `data/work/ngx-sdk`; Longshot 4 kits: Squadala's builder, [above](#with-your-longshot-4)) and builds the game again with them. Then in the game: **Graphics → Upscaler: NVIDIA DLSS**.
 
-The kit remembers it (`data/dlss.txt`), so the builds after an update keep DLSS; `--no-dlss` builds the game again without it. NVIDIA's Linux driver loads DLSS only from a folder whose whole path is plain ASCII: keep the kit in a folder such as `~/OoT-Coop`. A game built with DLSS holds NVIDIA's files (`data/game/ngx/`): never share it.
+The kit remembers it (0.13 kits: `data/dlss.txt`; Longshot 4 kits: Squadala's profile), so the builds after an update keep DLSS; `--no-dlss` builds the game again without it. NVIDIA's Linux driver loads DLSS only from a folder whose whole path is plain ASCII: keep the kit in a folder such as `~/OoT-Coop`. A game built with DLSS holds NVIDIA's files (`data/game/ngx/`): never share it.
 
 ## AMD FSR 4
 
-Longshot has **AMD FSR 4** and **AMD FSR 4 Native AA** only in a game built with FSR 4 that has AMD's FSR 4 library beside it. `bash start-squadala.sh --fsr4` builds the game again with FSR 4 (the kit remembers it in `data/fsr4.txt`; `--no-fsr4` builds it again without). AMD publishes its FSR 4 runtime for Windows only, so on Linux the kit downloads nothing: put a Vulkan `amd_fidelityfx_upscaler_vk.so` in `data/game/` yourself. Then in the game: **Graphics → Upscaler: AMD FSR 4**; without that file the row says AMD's files were not found, and AMD FSR 3.1 stays in every build.
+**Longshot 4 kits: `--fsr4` does nothing there yet; the rest of this section is for 0.13 kits.** Longshot has **AMD FSR 4** and **AMD FSR 4 Native AA** only in a game built with FSR 4 that has AMD's FSR 4 library beside it. `bash start-squadala.sh --fsr4` builds the game again with FSR 4 (the kit remembers it in `data/fsr4.txt`; `--no-fsr4` builds it again without). AMD publishes its FSR 4 runtime for Windows only, so on Linux the kit downloads nothing: put a Vulkan `amd_fidelityfx_upscaler_vk.so` in `data/game/` yourself. Then in the game: **Graphics → Upscaler: AMD FSR 4**; without that file the row says AMD's files were not found, and AMD FSR 3.1 stays in every build.
 
 ## Going back to an older version
 
@@ -186,22 +189,23 @@ An older kit (flat folder) has everything at the top: `start-squadala.sh`, `READ
 
 | Path (in `Squadala files/`, or at the top of an older kit) | What |
 |---|---|
-| `scripts/` | The kit's scripts (start, build, update, logs). |
-| `data/game/` | The built game, your saves and settings (`logs/longshot_log.txt` is its log; before Longshot rc.4, `longshot_log.txt`). Kept by updates. |
+| `scripts/` | The kit's scripts (start, install, update, logs) and `squadala-builders.json` (Squadala's Longshot program: its delta from your Longshot 4, or the whole file). |
 | `data/coop-options.ini` | Co-op's settings (the Multiplayer tab writes them). Updates keep your values. |
-| `data/builder/`, `data/work/` | Longshot's builder and tools, and the build's work folder (kept for quick rebuilds). |
-| `data/longshot/` | The Longshot release co-op is built on, our patches and the co-op module (`hookshot_coop.so`). |
+| `data/longshot/` | The co-op module (`hookshot_coop.so`), `PIN-v4` (the Longshot 4 release Squadala's program is made from) and `LINUX.txt` (the Longshot AppImage whose Python makes the puppet pack). |
+| `~/.local/share/squadala/` | Not in the kit: Squadala's program, game, profile, saves and settings ([above](#with-your-longshot-4)). An older kit kept its game in `data/game/`. |
 | `data/logs/` | The build log and the kit's own logs. |
 
 To remove everything: `bash Tools/uninstall-squadala.sh` (Squadala's folder in your home and the menu entry; an older kit with its game in `data/game/`: only the menu entry), then delete the kit folder.
 
 ## How it works (for the curious)
 
-`scripts/build.sh` downloads Longshot's own Linux builder for the pinned release (`data/longshot/LINUX.txt`, SHA-256
-checked), unpacks it without FUSE, copies its source and applies co-op's patches (`data/longshot/patches`), fetches
-Longshot's Linux build tools with Longshot's own `linux_tools.py` (SHA-256 checked), and runs Longshot's
-`nx2/make_game.py` on your game. The renderer is compiled from the patched source too. Then `hookshot_coop.so` goes
-beside the game, which loads it at its first frame (log line `coop: module loaded`). The co-op code is the same as
+`scripts/longshot-install.sh` finds your Longshot 4 (`scripts/longshot-find.sh`: the launcher's versions in
+`~/.local/share/longshot`, a portable or standalone folder, and the build cache `launcher-instance.json` names, else
+`~/.cache/longshot/longshot-builder`), makes Squadala's Longshot program from yours with the kit's delta (the kit's own
+`zstd`, else your system's; SHA-256 checked) or downloads it whole, and runs it: `Longshot build --profile <Squadala's
+profile> --game <your .nup>` on Longshot's build cache, then `play`. That program is Longshot 4 with co-op's patches
+(`hookshot/patches-v4` in the co-op repo), built by our CI the way Longshot builds its releases. `hookshot_coop.so` sits in
+`longshot-<version>/squadala/`, where the game loads it at its first frame (log line `coop: module loaded`). The co-op code is the same as
 on Windows; only the clipboard (wl-copy / xclip / xsel) and the folder names differ.
 
 Two or more games on one PC: while they run, each runs at 60 FPS at most (a higher cap comes back when you play

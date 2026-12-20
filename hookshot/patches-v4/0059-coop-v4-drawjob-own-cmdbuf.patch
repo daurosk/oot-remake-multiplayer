@@ -1,0 +1,299 @@
+coop: v4 draw jobs end their own command buffer; a command buffer's segment freed once (row 1149)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0058. Apply with: git apply hookshot/patches-v4/0059-coop-v4-drawjob-own-cmdbuf.patch
+
+Row 1149 (v0.14.2, 35 minutes into a randomizer co-op session in Dodongo's Cavern with the other player on screen: the
+game closes; crash record: read 0x800000002, guest lr 0x8008678c 0x8008154c on ModuleSystemWorker5). 0x800000002 is a
+recording's first record header {2 NOP_BEGIN, 8} read as a free-list link of host/nvn_native.c's block pool: a
+command buffer's segment went back to the pool twice (or was written after its put), and a later taker followed it
+(reports/rca-crash-drawjob-stale-cb-0144.md). The route: cmd_release checked the record's owner and put its segment
+with no lock, before it emptied the record, and the game's pass draw jobs end [[slot+0x38]+0xd8], which on a shared
+slot (0035's H1/H2) is another job's buffer, from another thread: both Finalize it, or one does while its owner records.
+Four changes in host/nvn_native.c, no game site (sites inside the job functions lost the GPU device on v4, 0035):
+1. cmd_release checks, empties and frees the record's slot under cmd_lock and puts the segment after: two releases of
+   one object (Finalize + Finalize, Finalize + Initialize) free it once.
+2. cmdbuf_null_guard knows the own command buffer of six draw jobs at their four end calls (EndRecording,
+   GetCommandMemoryUsed, GetControlMemoryUsed, Finalize; 24 return addresses read from the game's code): f_8007b520
+   (row 502, sp+0x1f8), f_80084de0 (this row, x24+0x188), f_8006cd60 (sp+0x1b0), f_80293890 (sp+0x1c8), f_80457e68
+   (sp+0x1b8) and f_80bd2690 (x19+0x188). A call there on any other buffer (0 too) runs on the job's own one, when it is
+   a live command buffer, and logs (one line every 10 s at most, the calls between counted):
+     nvn: <proc> on another job's command buffer <x0> (lr <lr>, <n> more since the last line): run on its own <own>,
+     row 1149 guard; coop: draw slots: H1|H2 (...)   (the counters for f_8007b520, f_80084de0 and f_8006cd60)
+3. Every nvnCommandBuffer* proc but Initialize answers an object whose magic is not 'CMDB' (Finalized) as 0035 answers
+   none (EndRecording: the empty recording; the rest 0), with no new slot or segment for it:
+     nvn: <proc> with a finalized command buffer <x0> (lr <lr>, <n> more since the last line): answered <h>, row 1149 guard
+4. pool_get: a popped link that is neither 0 nor an 8-aligned address above 64 KiB logs (16 lines at most)
+     nvn: pool class N link X is not a block: ...
+   drops that class's list and takes the block from the heap: a tell-tale of a route other than 1 and 2.
+What it costs Solo: two compares of the return address and one of the magic per command buffer call; a job that ends
+its own buffer (always, with one job a slot) runs as before. Host only: no game rebuild beyond the exe.
+On Longshot 4.2.0: cmd_release also lets go of the record's program list (4.2.0's rec_progs_let_go + free of progs):
+the let-go under cmd_lock with the owner check (plock inside cmd_lock, the order recording_lists takes), the free after.
+
+diff --git a/host/nvn_native.c b/host/nvn_native.c
+index a80d190f6..a5ccc992c 100644
+--- a/host/nvn_native.c
++++ b/host/nvn_native.c
+@@ -1697,18 +1697,39 @@ static unsigned pool_class(size_t n) {
+     while (c <= POOL_MAX && ((size_t)1 << c) < n) c++;
+     return c;
+ }
++/* (oot-remake-multiplayer row 1149, patches-v4 0059) A free block's first 8 bytes are its link: 0 or the next block, an
++   8-aligned host address (never in the first 64 KiB). Anything else is a block written after its put (a recording's
++   first record header {2 NOP_BEGIN, 8} reads 0x800000002): the next taker would follow it and fault (row 1149's
++   crash). 0059's cmd_release frees a command buffer's segment once and its guard keeps a draw job off another job's
++   buffer; this line is the tell-tale of a route other than those two: the list is dropped, the class goes on from the
++   heap. */
++static int pool_link_ok(uintptr_t next) { return !next || (!(next & 7) && next >= ((uintptr_t)64 << 10)); }
++static void pool_bad_link(unsigned cls, uintptr_t next) {
++    static volatile LONG told;
++    if (InterlockedIncrement(&told) <= 16)
++        hos_log("nvn: pool class %u link %#llx is not a block: a block written after its free (row 1149); that list dropped, "
++                "its blocks from the heap", cls, (unsigned long long)next);
++}
+ /* a block of at least n bytes; *cls its class (POOL_MAX + 1: from the heap, n bytes) */
+ static void *pool_get(size_t n, unsigned *cls, const char *what) {   /* (never NULL: hos_xmalloc) */
+     const unsigned c = pool_off() ? POOL_MAX + 1 : pool_class(n);
+     *cls = c;
+     if (c > POOL_MAX) return hos_xmalloc(n, what);
++    uintptr_t bad = 0;
+     AcquireSRWLockExclusive(&pool_lock);
+     void *b = pool_head[c];
+     if (b) {
+-        pool_head[c] = *(void **)b;
+-        pool_bytes[c] -= (uint64_t)1 << c;
++        const uintptr_t next = (uintptr_t)*(void **)b;
++        if (pool_link_ok(next)) {
++            pool_head[c] = (void *)next;
++            pool_bytes[c] -= (uint64_t)1 << c;
++        } else {   /* (0059: b is someone's again; the list past it is lost, left to leak) */
++            bad = next, b = NULL;
++            pool_head[c] = NULL, pool_bytes[c] = 0;
++        }
+     }
+     ReleaseSRWLockExclusive(&pool_lock);
++    if (bad) pool_bad_link(c, bad);
+     return b ? b : hos_xmalloc((size_t)1 << c, what);
+ }
+ static void pool_put(void *b, unsigned cls) {
+@@ -1771,28 +1792,37 @@ static cmd_rec *cmd_host(nvn_cmd *o) {
+ }
+ static volatile LONG64 seg_bytes, seg_count;   /* (the command buffers' segments, for the recordings' log line) */
+ static void rec_progs_let_go(cmd_rec *r);
+-static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffer back */
+-    cmd_rec *r = cmd_slot(o->slot);
+-    if (!r || r->owner != h2g(o)) {
+-        o->slot = 0;
+-        return;
++/* (row 1149, patches-v4 0059) The object's slot and recording buffer back, once. The record is checked, emptied and its
++   slot given back under cmd_lock, and its segment put after: two releases of one object (Finalize + Finalize, Finalize +
++   Initialize, from two threads: the game's draw jobs on a shared slot, 0035's H1/H2) find the record theirs only once.
++   Before, both passed the owner check with no lock and put the same segment twice; its next two takers shared it and
++   the third followed a recording's first header as a free-list link (read 0x800000002, row 1149). */
++static void cmd_release(nvn_cmd *o) {
++    const uint32_t s = o->slot;
++    cmd_rec *r = cmd_slot(s);
++    uint8_t *seg = NULL, *end = NULL;
++    uint64_t *progs = NULL;
++    if (r) {
++        AcquireSRWLockExclusive(&cmd_lock);
++        if (r->owner == h2g(o)) {
++            rec_progs_let_go(r);   /* (upstream 4.2.0: its program list let go, under the slot's plock, before it is emptied) */
++            seg = r->seg, end = r->end, progs = r->progs;
++            memset(r, 0, sizeof *r);
++            if (ncmd_free == cap_cmd_free) {
++                cap_cmd_free = cap_cmd_free ? cap_cmd_free * 2 : 256;
++                cmd_free = (uint32_t *)hos_xrealloc(cmd_free, cap_cmd_free * sizeof *cmd_free, "native NVN: command buffer table");
++            }
++            cmd_free[ncmd_free++] = s;
++        }
++        ReleaseSRWLockExclusive(&cmd_lock);
+     }
+-    rec_progs_let_go(r);
+-    if (r->progs) free(r->progs - PSEEN);
+-    if (r->seg) {
+-        InterlockedAdd64(&seg_bytes, -(LONG64)(r->end - r->seg));
++    if (progs) free(progs - PSEEN);   /* (after the lock: the record no longer names it) */
++    o->slot = 0;
++    if (seg) {
++        InterlockedAdd64(&seg_bytes, -(LONG64)(end - seg));
+         InterlockedDecrement64(&seg_count);
+-        pool_put(r->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(r->end - r->seg)));
++        pool_put(seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(end - seg)));
+     }
+-    AcquireSRWLockExclusive(&cmd_lock);
+-    memset(r, 0, sizeof *r);
+-    if (ncmd_free == cap_cmd_free) {
+-        cap_cmd_free = cap_cmd_free ? cap_cmd_free * 2 : 256;
+-        cmd_free = (uint32_t *)hos_xrealloc(cmd_free, cap_cmd_free * sizeof *cmd_free, "native NVN: command buffer table");
+-    }
+-    cmd_free[ncmd_free++] = o->slot;
+-    ReleaseSRWLockExclusive(&cmd_lock);
+-    o->slot = 0;
+ }
+ NV(nvnCommandBufferInitialize) {
+     nvn_cmd *o = CB(P(0));
+@@ -4776,40 +4806,124 @@ static uint64_t empty_recording_handle(void) {
+     ReleaseSRWLockExclusive(&once);
+     return h;
+ }
+-static void cmdbuf_null_log(Ctx *c, const char *name, uint64_t answer) {
+-    static volatile LONG64 last_ns, quiet;
+-    const int64_t now = hos_now_ns(), last = __atomic_load_n(&last_ns, __ATOMIC_RELAXED);
+-    if (last && now - last < 10000000000ll) { InterlockedIncrement64(&quiet); return; }
+-    if (InterlockedCompareExchange64(&last_ns, now, last) != last) { InterlockedIncrement64(&quiet); return; }
++/* (0059) one line every 10 s at most per kind of answer, the calls in between counted */
++typedef struct { volatile LONG64 last_ns, quiet; } cmdbuf_quiet;
++static int cmdbuf_say(cmdbuf_quiet *q, long long *more) {
++    const int64_t now = hos_now_ns(), last = __atomic_load_n(&q->last_ns, __ATOMIC_RELAXED);
++    if ((last && now - last < 10000000000ll) || InterlockedCompareExchange64(&q->last_ns, now, last) != last) {
++        InterlockedIncrement64(&q->quiet);
++        return 0;
++    }
++    *more = (long long)InterlockedExchange64(&q->quiet, 0);
++    return 1;
++}
++/* a pass draw job's slot table T's counters and the slot it ends (0035; 0059: of any job the guard knows) */
++static void draw_slots(uint64_t t_addr, uint64_t slot_addr, char *slots, size_t cap) {
++    const uint8_t *t = (const uint8_t *)hos_guest_range(t_addr + 0xb8, 0x38);
++    if (!t) return;
++    uint32_t taken, total; uint64_t arr; uint16_t per, most;
++    memcpy(&taken, t, 4), memcpy(&total, t + 0x18, 4), memcpy(&arr, t + 0x20, 8);
++    memcpy(&per, t + 0x32, 2), memcpy(&most, t + 0x34, 2);
++    const long long slot = slot_addr >= arr ? (long long)((slot_addr - arr) / 0x98) : -1;
++    /* (0057: the verdict first, so a problem report's 300-character cut never takes it off) */
++    snprintf(slots, cap, "; coop: draw slots: %s (taken %u of %u a frame set, total %u, most %u, frame set %u "
++             "of %u, slot index %lld)", taken > per ? "H1: the table ran out" : "H2: the frame set moved", taken, per,
++             total, most, t[0x29], t[0x28], slot);
++}
++/* (oot-remake-multiplayer row 1149, patches-v4 0059) A draw job ends its own command buffer. Each of the game's pass draw
++   jobs below keeps a context (its command buffer at +0x188, Initialized by the job) and names it in the slot it takes
++   ([slot+0x38]); at its end it works the slot out again and runs EndRecording, GetCommandMemoryUsed,
++   GetControlMemoryUsed and Finalize on [[slot+0x38]+0xd8]. Two jobs on one slot (0035's H1/H2) both end the later
++   job's buffer, from two threads: one Finalizes it while its owner still records, or both do, and its segment went
++   back to the pool twice (row 1149: a recording's header read as a free-list link). At those 24 calls (lr below, read
++   from the game's code, reports/fix-drawjob-shared-cb-0144.md) the job's own buffer is known from its registers: a
++   call on any other (0 too) runs on the own one, when that one is a live command buffer. Host only: sites inside
++   these functions lost the GPU device on v4 (0035's text).
++   base: the register that holds the context (31: sp, the frame's own place) + add = the buffer; t/s: T and the slot
++   (0: not read) for 0035's counters line. */
++typedef struct { uint32_t lr; uint8_t base, t, s; uint16_t add; } own_end;
++static const own_end own_ends[] = {   /* (sorted by lr; each job: End, CommandMemoryUsed, ControlMemoryUsed, Finalize) */
++    /* f_8006cd60: context sp+0x28 (0x8006d16c), sp fixed 0x8006cd80..0x8006da4c */
++    {0x8006d82cu, 31, 23, 22, 0x1b0}, {0x8006d844u, 31, 23, 22, 0x1b0}, {0x8006d85cu, 31, 23, 22, 0x1b0}, {0x8006d8a8u, 31, 23, 22, 0x1b0},
++    /* f_8007b520 (row 502): context sp+0x70 (0x8007b914), Initialize(sp+0x1f8) at 0x8007b980, sp fixed 0x8007b540..0x8007be7c */
++    {0x8007bc58u, 31, 26, 22, 0x1f8}, {0x8007bc70u, 31, 26, 22, 0x1f8}, {0x8007bc88u, 31, 26, 22, 0x1f8}, {0x8007bcccu, 31, 26, 22, 0x1f8},
++    /* f_80084de0 (row 1149): context x28 (Initialize(x28+0x188) at 0x800853d8), kept at [sp+0x88] (0x80085458, every
++       path) and loaded into x24 at 0x800866a8, not written again before 0x800867fc */
++    {0x8008678cu, 24, 25, 20, 0x188}, {0x800867a4u, 24, 25, 20, 0x188}, {0x800867bcu, 24, 25, 20, 0x188}, {0x800867fcu, 24, 25, 20, 0x188},
++    /* f_80293890: context sp+0x40 (0x802939dc), sp fixed 0x802938b0..0x80293d64 */
++    {0x80293bc8u, 31, 0, 26, 0x1c8}, {0x80293be4u, 31, 0, 26, 0x1c8}, {0x80293bfcu, 31, 0, 26, 0x1c8}, {0x80293c3cu, 31, 0, 26, 0x1c8},
++    /* f_80457e68: context sp+0x30 (0x80457ff8), sp fixed 0x80457e88..0x80458134 */
++    {0x80458084u, 31, 0, 21, 0x1b8}, {0x8045809cu, 31, 0, 21, 0x1b8}, {0x804580b4u, 31, 0, 21, 0x1b8}, {0x804580f4u, 31, 0, 21, 0x1b8},
++    /* f_80bd2690: the context is its x0, kept in x19 (its slot [ctx+0x170], 0x80bd26b0) */
++    {0x80bd26ecu, 19, 0, 24, 0x188}, {0x80bd2704u, 19, 0, 24, 0x188}, {0x80bd271cu, 19, 0, 24, 0x188}, {0x80bd275cu, 19, 0, 24, 0x188},
++};
++static const own_end *own_end_at(uint64_t lr) {
++    if (lr < 0x8006d82cull || lr > 0x80bd275cull) return NULL;   /* (two compares for every other call) */
++    size_t lo = 0, hi = sizeof own_ends / sizeof *own_ends;
++    while (lo < hi) {
++        const size_t m = (lo + hi) / 2;
++        if (own_ends[m].lr == lr) return &own_ends[m];
++        if (own_ends[m].lr < lr) lo = m + 1; else hi = m;
++    }
++    return NULL;
++}
++static int cmdbuf_live(uint64_t a) {   /* (Initialized and not Finalized: Finalize clears the magic) */
++    const nvn_cmd *o = a ? (const nvn_cmd *)hos_guest_range(a, sizeof *o) : NULL;
++    return o && o->magic == NVN_MAGIC('C', 'M', 'D', 'B');
++}
++/* 0035's answer, and 0059's for a Finalized object: as by a command buffer with nothing in it */
++static void cmdbuf_null_log(Ctx *c, const char *name, uint64_t x0, uint64_t answer) {
++    static cmdbuf_quiet none, dead;
++    long long more;
++    if (!cmdbuf_say(x0 ? &dead : &none, &more)) return;
+     const uint64_t lr = c->x[30];
+     char slots[200] = "";
+-    if (lr >= 0x8007b520ull && lr < 0x8007c100ull) {   /* (the pass draw job: x26 = T, x22 = the slot it ends) */
+-        const uint8_t *t = (const uint8_t *)hos_guest_range(c->x[26] + 0xb8, 0x38);
+-        if (t) {
+-            uint32_t taken, total; uint64_t arr; uint16_t per, most;
+-            memcpy(&taken, t, 4), memcpy(&total, t + 0x18, 4), memcpy(&arr, t + 0x20, 8);
+-            memcpy(&per, t + 0x32, 2), memcpy(&most, t + 0x34, 2);
+-            const long long slot = c->x[22] >= arr ? (long long)((c->x[22] - arr) / 0x98) : -1;
+-            /* (0057: the verdict first, so a problem report's 300-character cut never takes it off) */
+-            snprintf(slots, sizeof slots, "; coop: draw slots: %s (taken %u of %u a frame set, total %u, most %u, frame set %u "
+-                     "of %u, slot index %lld)", taken > per ? "H1: the table ran out" : "H2: the frame set moved", taken, per,
+-                     total, most, t[0x29], t[0x28], slot);
++    const own_end *e = own_end_at(lr);
++    if (e && e->t) draw_slots(c->x[e->t], c->x[e->s], slots, sizeof slots);
++    else if (lr >= 0x8007b520ull && lr < 0x8007c100ull) draw_slots(c->x[26], c->x[22], slots, sizeof slots);   /* (0035's job) */
++    if (x0)
++        hos_log("nvn: %s with a finalized command buffer %#llx (lr %#llx, %lld more since the last line): answered %#llx, row 1149 "
++                "guard%s", name, (unsigned long long)x0, (unsigned long long)lr, more, (unsigned long long)answer, slots);
++    else
++        hos_log("nvn: %s with no command buffer (lr %#llx, %lld more since the last line): answered %#llx, row 502 guard%s", name,
++                (unsigned long long)lr, more, (unsigned long long)answer, slots);
++}
++typedef struct { const nvn_impl *f; int init; } cmdbuf_proc;
++static void cmdbuf_null_guard(Ctx *c, void *p_) {
++    const cmdbuf_proc *p = (const cmdbuf_proc *)p_;
++    const nvn_impl *f = p->f;
++    const uint64_t x0 = c->x[0];
++    const own_end *e = own_end_at(c->x[30]);
++    if (e) {
++        const uint64_t own = c->x[e->base] + e->add;
++        if (own != x0 && cmdbuf_live(own)) {
++            static cmdbuf_quiet other;
++            long long more;
++            char slots[200] = "";
++            const uint64_t lr = c->x[30];
++            if (cmdbuf_say(&other, &more)) {
++                if (e->t) draw_slots(c->x[e->t], c->x[e->s], slots, sizeof slots);
++                hos_log("nvn: %s on another job's command buffer %#llx (lr %#llx, %lld more since the last line): run on its own "
++                        "%#llx, row 1149 guard%s", f->name, (unsigned long long)x0, (unsigned long long)lr, more,
++                        (unsigned long long)own, slots);
++            }
++            c->x[0] = own;
++            f->fn(c, NULL);
++            return;
+         }
+     }
+-    hos_log("nvn: %s with no command buffer (lr %#llx, %lld more since the last line): answered %#llx, row 502 guard%s", name,
+-            (unsigned long long)lr, (long long)InterlockedExchange64(&quiet, 0), (unsigned long long)answer, slots);
+-}
+-static void cmdbuf_null_guard(Ctx *c, void *f_) {
+-    const nvn_impl *f = (const nvn_impl *)f_;
+-    if (c->x[0]) { f->fn(c, NULL); return; }
++    /* (0059: every proc but Initialize on a Finalized object answers as 0035's for none: no new record for it, and no
++       second put of a segment) */
++    if (x0 && (p->init || CB(P(0))->magic == NVN_MAGIC('C', 'M', 'D', 'B'))) { f->fn(c, NULL); return; }
+     const uint64_t answer = strcmp(f->name, "nvnCommandBufferEndRecording") ? 0 : empty_recording_handle();
+-    cmdbuf_null_log(c, f->name, answer);
++    cmdbuf_null_log(c, f->name, x0, answer);
+     RET(answer);
+ }
+ static int cmp_impl(const void *a, const void *b) { return strcmp(((const nvn_impl *)a)->name, ((const nvn_impl *)b)->name); }
+ uint64_t nvn_native_proc(const char *name) {
+     static nvn_impl *sorted;
+     static uint64_t *addr;
++    static cmdbuf_proc *procs;
+     static SRWLOCK lock = SRWLOCK_INIT;
+     enum { N = sizeof impls / sizeof *impls };
+     AcquireSRWLockExclusive(&lock);
+@@ -4826,9 +4940,12 @@ uint64_t nvn_native_proc(const char *name) {
+     if (f) {
+         const size_t i = (size_t)(f - sorted);
+         /* (row 502, 0035: every command buffer call through the guard above, which answers a null one) */
+-        if (!addr[i])
+-            addr[i] = strncmp(f->name, "nvnCommandBuffer", 16) ? hos_hostcall(f->name, f->fn, NULL)
+-                                                              : hos_hostcall(f->name, cmdbuf_null_guard, (void *)f);
++        if (!addr[i] && strncmp(f->name, "nvnCommandBuffer", 16)) addr[i] = hos_hostcall(f->name, f->fn, NULL);
++        else if (!addr[i]) {   /* (0059: the guard knows Initialize, the one proc a Finalized object may take) */
++            if (!procs) procs = (cmdbuf_proc *)calloc(N, sizeof *procs);
++            procs[i].f = f, procs[i].init = !strcmp(f->name, "nvnCommandBufferInitialize");
++            addr[i] = hos_hostcall(f->name, cmdbuf_null_guard, &procs[i]);
++        }
+         a = addr[i];
+     } else {   /* asked for, maybe never called: it stops the game only when called */
+         static struct { char *name; uint64_t a; } *un;

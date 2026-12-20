@@ -37,6 +37,11 @@ namespace CoopObjects {
 
 // Called once per presented frame, before the co-op session's frame.
 void OnFrame(Core::System& system);
+// fix-title-stuck-session-world-0144 (the answered-no-title line, the title answer's quiet): the actors made in the last
+// `window_ms`, at most kMadeKept counted. Any thread. fix-title-stuck-quiet-0144: counted by the share scan (Collect,
+// every 2 frames in a session, with or without LICHII_COOP_DEBUG_OBJECTS: CoopMadeDiff), not the debug walk.
+inline constexpr int kMadeKept = 256;
+int MadeLately(std::uint64_t window_ms) noexcept;
 
 // LICHII_COOP_OBJECTS (on unless =0, coop_core_switches.h): shares the enemies. Present thread, once per frame
 // after the session's frame; `session` is null when not connected.
@@ -80,6 +85,13 @@ std::optional<std::int32_t> OurLinkLife();
 // Rows 93/103 (docs/items.md, "The game's own equip"): our Link's actor (Player_Child or Player_Adult) as the
 // object walk last saw it; nothing when no walk saw it in the last 1.5 s. Any thread.
 std::optional<std::uint64_t> OurLinkActor();
+// The actor in 'actor''s equipment slot 'slot' (0: the sword hand; 0..7 the hand slots) while present, else 0. Any
+// thread with a guest (design-rogue-item-upgrades-0144: the pieces our Link holds name his hits).
+std::uint64_t HeldPiece(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t slot);
+// design-rogue-field-arena F0 (F7, "/trial here"): one place move of our Link (CoopBoss::MoveLink, the pull-back's
+// move) onto a floor point he stood on, at the next rogue walk; logged 'rogue: edge pull-back <player> ok|failed'.
+// False, nothing asked, without LICHII_COOP_ROGUE_DEV=1 (the learned points are the rogue walk's). Any thread.
+bool AskRoguePullBack();
 // Solo play (no session: the objects walk does not run, SoloWorld does): our Link's BSA (0: none seen) and whether he
 // rides (-1 not known, 0 on foot, 1 riding). For the play-test state; any thread.
 // The play-test's own read of our Link from the actor list (any thread; no session, walk or store needed): its BSA
@@ -180,6 +192,10 @@ void SetLocalEvent(bool in_event, bool ours);
 // The last SetLocalEvent's in_event (design-copy-giveup-retry-0141: the spawn director's create lines say it).
 bool LocalEvent();
 
+// Trial of Courage (rca-trial-no-enemies-0144): whether Share(no session) still has a run's enemies to look after (the
+// run's end clears its list and marks), or the dev switch asks for its walk. Two atomic loads; any thread.
+bool RogueBusy();
+
 // Network thread, from the session's on_event: takes the object messages.
 void OnEvent(const coop::net::Event& event);
 
@@ -266,18 +282,5 @@ void QueueTestDrop(std::string name, float metres);
 // The `verb` step (row 287, test only): the boss of that name that our game owns runs this action verb (slot 0), asked
 // through the game's own request as a move started over is (CoopBossNative::Table::TestMove). Logged.
 void QueueTestVerb(const std::string& name, std::int32_t verb);
-
-// Present thread: the actors of the shared things this game owns now (for
-// coop_drops: a drop beside one of them is its owner's to decide).
-std::vector<std::uint64_t> OwnedActors();
-
-// Any thread (NEXT2-72): where our game killed its own fresh copy of an enemy killed before we came, since the
-// last call (Sync::TakeQuietKills): the enemy's actor and where it was. coop_drops deletes the drop our game rolls
-// at that actor's own end (Sync::Quiet), and only that one.
-struct QuietKill {
-    std::uint64_t actor = 0;
-    std::array<float, 3> at{};
-};
-std::vector<QuietKill> TakeQuietKills();
 
 } // namespace CoopObjects

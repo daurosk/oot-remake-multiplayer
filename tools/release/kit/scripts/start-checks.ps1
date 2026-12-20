@@ -179,7 +179,19 @@ function Get-KitMissingFiles([string]$Kit) {
     # An update that was stopped half way (update.ps1 update-in-progress.txt, at the top): MANIFEST.txt is still the old
     # version's while some of its files are gone already; the update check of this start finishes it (play.ps1).
     if (Test-Path -LiteralPath (Join-Path $base 'update-in-progress.txt')) { return @() }
-    @($lines | Where-Object { -not (Test-Path -LiteralPath (Join-Path $base $_)) })
+    # (Squadala.exe, the launcher window, is never needed to start: Get-KitLauncherGone says it in one line)
+    @($lines | Where-Object { $_ -ine 'Squadala.exe' -and -not (Test-Path -LiteralPath (Join-Path $base $_)) })
+}
+
+# Squadala.exe (design-launcher-exe-0144) listed in MANIFEST.txt but gone (an antivirus took it): one line, the start goes
+# on ("Start Squadala.bat" is the same start). '' when it is there or not listed.
+function Get-KitLauncherGone([string]$Kit) {
+    $manifest = Join-Path $Kit 'MANIFEST.txt'
+    if (-not (Test-Path -LiteralPath $manifest)) { return '' }
+    if (-not @(Get-Content -LiteralPath $manifest | Where-Object { $_ -ieq 'Squadala.exe' }).Count) { return '' }
+    $base = Split-Path -Parent ([System.IO.Path]::GetFullPath($Kit).TrimEnd('\'))
+    if (Test-Path -LiteralPath (Join-Path $base 'Squadala.exe')) { return '' }
+    return 'Squadala.exe is gone from this kit (most likely your antivirus took it): "Start Squadala.bat" starts the same way.'
 }
 
 function Get-KitMissingFilesText([string[]]$Missing) {

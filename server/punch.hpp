@@ -83,7 +83,7 @@ struct HostConfig {
   std::function<void(Addr, std::span<const std::uint8_t>)> send;
   std::function<void(const std::string&)> log;
   std::function<std::uint64_t()> unix_now;  // empty: the system clock
-  std::function<StunId()> random_id;        // empty: random_device
+  std::function<StunId()> random_id;        // empty: os_random
   bool allow_private = false;               // tests on 127.0.0.1 only
   std::uint64_t stun_wait_ms = 3000;
   std::uint64_t punch_ms = 10'000;          // how long the server punches after a paste
@@ -119,8 +119,10 @@ class HostRendezvous {
   // its own port, and punching will most likely not work.
   bool symmetric() const { return symmetric_; }
 
-  // An answer code the host pasted.
-  CodeError add_answer(std::string_view text, std::uint64_t now_ms);
+  // An answer code the host pasted, or one a room guest sent through the relay (the direct way): the room's lines
+  // name no address (design-room-direct-way-0144).
+  enum class From : std::uint8_t { kPasted, kRoom };
+  CodeError add_answer(std::string_view text, std::uint64_t now_ms, From from = From::kPasted);
   std::size_t answers() const { return answers_.size(); }
 
   struct Stats {
@@ -146,6 +148,7 @@ class HostRendezvous {
     std::uint64_t expire = 0;
     std::uint64_t next_send = 0;
     bool heard = false;
+    bool room = false;  // From::kRoom: its lines name no address
   };
   std::uint64_t unix_now() const;
   void say(const std::string& text) const;

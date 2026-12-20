@@ -1,0 +1,461 @@
+coop: v4 frees what a late recording reads only once the GPU is past the next signal, and the device-lost report counts late recordings
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0084. Apply with: git apply hookshot/patches-v4/0085-coop-v4-late-value-free.patch
+
+Rows 1716 and 1618 (one install, RX 5600 XT) and 1542 (W5700): 'device lost', the GPU's fault 'read invalid', right after a
+VRAM give-back ('VRAM compaction ... blocks given back'). A recording replayed late (a held present, a stopped queue made to
+go) carries a timeline value the GPU may have completed already; every "free after rec_value" stamp then let go of what it
+still reads at the next sweep: VRAM compaction's old images and the blocks its pass end gives back (compact.value =
+rec_value), the textures' last_value, the BC scratch, the texture packs' images, the write-back batches' staging and the
+staging arenas' reuse and free. Upstream's own rule for this is vk_retirement_value() (vk_replay.cpp: "The current logical
+value may already have completed before a stopped queue resumes"), used for texture_released, the temporal and effects
+targets; not at these sites. This patch (reports/rca-devlost-one-game-0144.md, fix-devlost-late-value-free-0144):
+- gpu/vk/free_fence.h (new, header only): free_fence(value, retirement) = retirement && value < retirement ? retirement :
+  value. texture_begin_recording keeps rec_value and sets rec_fence = free_fence(value, vk_retirement_value()): a recording
+  on time (value past the last signal) has rec_fence == rec_value, so nothing changes for it.
+- vk_texture.cpp: each "free after" stamp takes rec_fence where it took rec_value; a compaction pass waits for max(rec_fence,
+  the moved textures' last_value before the move); an arena keeps a fence beside its value: its reuse and free test the
+  fence, "this recording's own" (a.value == rec_value) stays. Identity tests (gpu_draw_value, gpu_wrote, epoch) unchanged.
+  Only delays a free (to the next signal, which follows every recording: 1-2 presents); no wait, lock or Vulkan call added.
+- The device-lost report (memory_lost_report, patch 0060) gains a second line, from relaxed counters read without a lock:
+  "vk: device lost: memory: late recordings L (...); frees held by the fence K (compaction passes P, images I, arenas A), ...;
+  compaction: run N, last pass ended at recording R, B blocks (M MB) given back, GPU done D; video memory U MB used, driver
+  allowance RAW MB (taken as T), F MB free in blocks". log_order_stats writes the same counters in play
+  ("vk: memory fences: ...") when more recordings were replayed late since its last line.
+Tests: oot-remake-multiplayer tools/hookshot/tests/test_devlost_late_value_v4.py. Renderer only: rebuilds the exe, no game site.
+On Longshot 4.2.0: the same 8 stamp sites (27 rec_fence / fence_held uses, as on 4.1); upstream's recorder ring
+(rec::ring_mark, RetiredCompleted) sits beside the fence on the arenas and the compaction pass, both kept. The memory side's
+frees on mem_rec_value (50 uses on 4.1, 69 on 4.2: #3684 #3710) stay outside this patch, as on 4.1.
+
+diff --git a/gpu/vk/free_fence.h b/gpu/vk/free_fence.h
+new file mode 100644
+index 000000000..6622f7cb2
+--- /dev/null
++++ b/gpu/vk/free_fence.h
+@@ -0,0 +1,80 @@
++// (Squadala, oot-remake-multiplayer rows 1716, 1618 and 1542: 'device lost', the GPU's fault 'read invalid', right after a VRAM
++// give-back on AMD cards a frame or two behind) When what a recording reads may be freed. A recording replayed late (a held
++// present, a stopped queue made to go) carries a timeline value the GPU may have completed already: a free stamped with that
++// value went at the next sweep, before the GPU ran the recording (VRAM compaction's old images and given-back blocks, the
++// texture stamps, the staging arenas). free_fence moves such a stamp to vk_retirement_value (the next signal, which follows
++// every recording made so far: vk_replay.cpp), as that function's own users do; a recording on time keeps its value, so
++// nothing changes for it. late_free: the counters of the device-lost report's second memory line, relaxed stores as the
++// recording goes, read without a lock (as lost_memory.h's). Header only: tested on its own
++// (oot-remake-multiplayer tools/hookshot/tests/test_devlost_late_value_v4.py)
++#pragma once
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++
++/// The value a free waits for: the recording's own, or retirement (vk_retirement_value) when that is later; 0 retirement (no
++/// timeline yet) keeps the value
++inline uint64_t free_fence(uint64_t value, uint64_t retirement) { return retirement && value < retirement ? retirement : value; }
++
++struct LateFree {
++    std::atomic<uint64_t> late{0}, late_rec{0}, late_value{0}, late_signal{0};   // (recordings replayed late; the last one's)
++    std::atomic<uint64_t> held{0}, passes{0}, images{0}, arenas{0}, held_rec{0};  // (free stamps the fence put past the value)
++    std::atomic<uint64_t> runs{0}, pass_rec{0}, pass_blocks{0}, pass_bytes{0}, pass_done{0};   // (compaction: the last pass's end)
++    std::atomic<uint64_t> used{0}, raw{0}, taken{0}, block_free{0};   // (vram_usage's last look, bytes)
++};
++inline LateFree late_free;
++
++struct LateFreeView {
++    uint64_t late = 0, late_rec = 0, late_value = 0, late_signal = 0;
++    uint64_t held = 0, passes = 0, images = 0, arenas = 0, held_rec = 0;
++    uint64_t runs = 0, pass_rec = 0, pass_blocks = 0, pass_bytes = 0, pass_done = 0;
++    uint64_t used = 0, raw = 0, taken = 0, block_free = 0;
++};
++
++inline void late_free_late(uint64_t rec, uint64_t value, uint64_t signal) {
++    late_free.late.fetch_add(1, std::memory_order_relaxed);
++    late_free.late_rec.store(rec, std::memory_order_relaxed), late_free.late_value.store(value, std::memory_order_relaxed);
++    late_free.late_signal.store(signal, std::memory_order_relaxed);
++}
++/// A free stamp of kind k (late_free.passes / images / arenas) the fence put past the recording's value
++inline void late_free_held(std::atomic<uint64_t>& k, uint64_t rec) {
++    k.fetch_add(1, std::memory_order_relaxed), late_free.held.fetch_add(1, std::memory_order_relaxed);
++    late_free.held_rec.store(rec, std::memory_order_relaxed);
++}
++inline void late_free_pass_end(uint64_t rec, uint64_t runs, uint64_t blocks, uint64_t bytes, uint64_t done) {
++    late_free.pass_rec.store(rec, std::memory_order_relaxed), late_free.runs.store(runs, std::memory_order_relaxed);
++    late_free.pass_blocks.store(blocks, std::memory_order_relaxed), late_free.pass_bytes.store(bytes, std::memory_order_relaxed);
++    late_free.pass_done.store(done, std::memory_order_relaxed);
++}
++inline void late_free_vram(uint64_t used, uint64_t raw, uint64_t taken, uint64_t block_free) {
++    late_free.used.store(used, std::memory_order_relaxed), late_free.raw.store(raw, std::memory_order_relaxed);
++    late_free.taken.store(taken, std::memory_order_relaxed), late_free.block_free.store(block_free, std::memory_order_relaxed);
++}
++
++inline LateFreeView late_free_read(const LateFree& f = late_free) {
++    const auto r = [](const std::atomic<uint64_t>& a) { return a.load(std::memory_order_relaxed); };
++    LateFreeView v;
++    v.late = r(f.late), v.late_rec = r(f.late_rec), v.late_value = r(f.late_value), v.late_signal = r(f.late_signal);
++    v.held = r(f.held), v.passes = r(f.passes), v.images = r(f.images), v.arenas = r(f.arenas), v.held_rec = r(f.held_rec);
++    v.runs = r(f.runs), v.pass_rec = r(f.pass_rec), v.pass_blocks = r(f.pass_blocks), v.pass_bytes = r(f.pass_bytes);
++    v.pass_done = r(f.pass_done);
++    v.used = r(f.used), v.raw = r(f.raw), v.taken = r(f.taken), v.block_free = r(f.block_free);
++    return v;
++}
++
++/// The line (no newline) after head ("vk: device lost: memory:" in the device-lost report, "vk: memory fences:" in play); the
++/// count snprintf gives
++inline int late_free_line(char* s, size_t n, const char* head, const LateFreeView& v) {
++    const auto mb = [](uint64_t b) { return (unsigned long long)(b >> 20); };
++    return snprintf(s, n,
++                    "%s late recordings %llu (last at recording %llu, value %llu under signal %llu); frees held by the fence %llu "
++                    "(compaction passes %llu, images %llu, arenas %llu), last at recording %llu; compaction: run %llu, last pass "
++                    "ended at recording %llu, %llu blocks (%llu MB) given back, GPU done %llu; video memory %llu MB used, driver "
++                    "allowance %llu MB (taken as %llu), %llu MB free in blocks",
++                    head, (unsigned long long)v.late, (unsigned long long)v.late_rec, (unsigned long long)v.late_value,
++                    (unsigned long long)v.late_signal, (unsigned long long)v.held, (unsigned long long)v.passes,
++                    (unsigned long long)v.images, (unsigned long long)v.arenas, (unsigned long long)v.held_rec,
++                    (unsigned long long)v.runs, (unsigned long long)v.pass_rec, (unsigned long long)v.pass_blocks,
++                    mb(v.pass_bytes), (unsigned long long)v.pass_done, mb(v.used), mb(v.raw), mb(v.taken), mb(v.block_free));
++}
+diff --git a/gpu/vk/vk_memory.cpp b/gpu/vk/vk_memory.cpp
+index 6009bc852..d61f7400b 100644
+--- a/gpu/vk/vk_memory.cpp
++++ b/gpu/vk/vk_memory.cpp
+@@ -46,6 +46,7 @@
+ #include "mirror_trim.h"
+ #include "span_segments.h"   // (longshot: SegMem's cuts, below with the admission)
+ #include "lost_memory.h"   // (Squadala: the device-lost report's memory line)
++#include "free_fence.h"   // (Squadala: and its late-value line)
+ #include "wb_learn.h"
+ #include "wb_cpu_words_fast.h"
+ #include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
+@@ -11195,5 +11196,10 @@ void memory_lost_report() {
+     char s[512];
+     lost_memory_line(s, sizeof s, m);
+     logf("%s", s);
++    // (Squadala, rows 1716 1618 1542: the recordings replayed late and the frees their fence held, the last compaction pass and
++    // the driver's count: free_fence.h's counters, relaxed, no lock)
++    char t[768];
++    late_free_line(t, sizeof t, "vk: device lost: memory:", late_free_read());
++    logf("%s", t);
+ }
+ } // namespace mkwvk
+diff --git a/gpu/vk/vk_replay.cpp b/gpu/vk/vk_replay.cpp
+index c8f4718f6..46ebb6b27 100644
+--- a/gpu/vk/vk_replay.cpp
++++ b/gpu/vk/vk_replay.cpp
+@@ -81,6 +81,7 @@
+ #include "queue_fences.h"
+ 
+ #include "vk_internal.h"
++#include "free_fence.h"   // (Squadala: log_order_stats' late-value line)
+ #include "ubo_ssbo_fast.h"
+ #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
+ #include "longshot_env.h"
+@@ -4499,6 +4500,15 @@ void log_order_stats() {
+          (long long)st_forced_waits, (long long)st_forced[0], (long long)st_forced[1], (long long)st_forced[2], hold_ms(),
+          (long long)st_forced[3], st_stopped_max_ms, (long long)st_waits_met, (long long)st_waits_unmet,
+          (long long)st_resume_captures, (long long)st_met_stops);
++    {   // (Squadala, rows 1716 1618 1542: in play too, when more recordings were replayed late since the last: free_fence.h)
++        static std::atomic<uint64_t> late_told{0};
++        const LateFreeView lf = late_free_read();
++        if (late_told.exchange(lf.late, std::memory_order_relaxed) != lf.late) {
++            char s[768];
++            late_free_line(s, sizeof s, "vk: memory fences:", lf);
++            logf("%s", s);
++        }
++    }
+     if (order_watch_on.load(std::memory_order_relaxed))
+         logf("vk: the stopped queues' watch (RX_VK_SYNC_WATCH_EVENT on): slept %lld times with nothing stopped, %lld until a "
+              "deadline or a kick, %lld a millisecond; looked %lld times; kicked %lld times",
+diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
+index c7ce2d46f..13667eca2 100644
+--- a/gpu/vk/vk_texture.cpp
++++ b/gpu/vk/vk_texture.cpp
+@@ -59,6 +59,7 @@
+ #include "astc_kinds_file.h"
+ #include "texture_tiles.h"
+ #include "vk_paths.h"
++#include "free_fence.h"   // (Squadala: the late-value free fence and its device-lost line)
+ 
+ #include <span>
+ 
+@@ -792,8 +793,17 @@ thread_local VkCommandBuffer up_cmd = VK_NULL_HANDLE;
+ std::atomic<uint64_t> next_rec_id{1};
+ thread_local uint64_t up_rec_id = 0;
+ uint64_t rec_value = 0;
++// (Squadala) when what this recording reads may go: rec_value on time, the next signal (vk_retirement_value) for a recording
++// replayed late, whose value the GPU may have completed already (free_fence.h). Every "free after" stamp takes it; the
++// identity tests ("this recording's own": a.value == rec_value, gpu_draw_value, epoch) stay on rec_value
++uint64_t rec_fence = 0;
+ thread_local bool up_used = false;
+ thread_local uint64_t up_astc_texels = 0;
++/// (Squadala) rec_fence for a free stamp of kind k (late_free.images / arenas), counted when it holds the free past rec_value
++inline uint64_t fence_held(std::atomic<uint64_t>& k) {
++    if (rec_fence != rec_value) late_free_held(k, up_rec_id);
++    return rec_fence;
++}
+ uint32_t epoch = 0;
+ int64_t st_uploads, st_astc, st_bytes;
+ 
+@@ -817,6 +827,7 @@ struct Arena {
+     uint8_t* mapped = nullptr;
+     uint64_t size = 0, used = 0, value = 0;   // value: the last submission that reads it
+     uint64_t ring = UINT64_MAX;               // (write-position ring_mark after the recording's uploads: RetiredCompleted)
++    uint64_t fence = 0;   // (Squadala: when it may be reused or freed: value, later for a recording replayed late, free_fence.h)
+     std::chrono::steady_clock::time_point used_at;   // (when it last staged something)
+ };
+ std::vector<Arena> arenas;
+@@ -925,14 +936,15 @@ Staging staging(uint64_t n, uint64_t align = 256) {
+             if (at + n <= a.size) {
+                 a.used = at + n;
+                 a.ring = UINT64_MAX;
++                a.fence = std::max(a.fence, rec_fence);   // (Squadala: a later part of a recording replayed late)
+                 a.used_at = std::chrono::steady_clock::now();
+                 return {a.buffer, at, a.mapped + at, a.allocation};
+             }
+         }
+     }
+     for (Arena& a : arenas) {
+-        if (a.value != rec_value && a.value <= completed_value && a.size >= n) {
+-            a.value = rec_value, a.used = n, a.ring = UINT64_MAX;
++        if (a.value != rec_value && a.fence <= completed_value && a.size >= n) {
++            a.value = rec_value, a.fence = fence_held(late_free.arenas), a.used = n, a.ring = UINT64_MAX;
+             a.used_at = std::chrono::steady_clock::now();
+             return {a.buffer, 0, a.mapped, a.allocation};
+         }
+@@ -972,7 +984,7 @@ Staging staging(uint64_t n, uint64_t align = 256) {
+         if (ms > 5 && slow_logged++ < 24) logf_at(log_debug, "vk: a staging arena of %llu MB took %.1f ms to make", (unsigned long long)(a.size >> 20), ms);
+     }
+     a.mapped = (uint8_t*)m;
+-    a.value = rec_value, a.used = n;
++    a.value = rec_value, a.fence = fence_held(late_free.arenas), a.used = n;
+     a.used_at = std::chrono::steady_clock::now();
+     arenas.push_back(a);
+     static int logged;
+@@ -1493,7 +1505,7 @@ bool bc_scratch_layout(VkCommandBuffer cmd, bool resized = false) {
+         if (!bc_have && !bc_scratch_make()) return false;
+         if (resized && !bc_scratch2 && !bc_scratch2_make()) return false;
+         bc_used_at = std::chrono::steady_clock::now();
+-        bc_last_value = rec_value;
++        bc_last_value = fence_held(late_free.images);
+     }
+     if (bc_scratch2_fresh && bc_scratch2) {   // (longshot-amd: the second scratch, once made)
+         bc_scratch2_fresh = false;
+@@ -3349,7 +3361,7 @@ void pack_detach(Texture& tex, const char* why) {
+     if (!img) return;
+     tex.pack = nullptr;
+     std::lock_guard lk(pack_mu);
+-    img->last_value = std::max({img->last_value, tex.last_value, rec_value});   // (its image may still be read by those)
++    img->last_value = std::max({img->last_value, tex.last_value, fence_held(late_free.images)});   // (its image may still be read by those)
+     texture_pack::Images<PackImage>::detach(img, frame_no);
+     pack_generation.fetch_add(1, std::memory_order_acq_rel);   // (a draw's view resolved to the pack's image is looked up again)
+     if (why && pack_dropped++ < 16)
+@@ -3573,7 +3585,7 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
+     img.bytes = allocation_size(img.allocation);
+     total_bytes += img.bytes, img.counted = true;   // (in the texture cache's budget, as long as it is held)
+     pack_frame_bytes += n;
+-    img.last_value = std::max(img.last_value, rec_value);
++    img.last_value = std::max(img.last_value, fence_held(late_free.images));
+     img.state = PACK_READY;
+     return true;
+ }
+@@ -3608,7 +3620,7 @@ VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const unsi
+         if (vkCreateImageView(dev.device, &vi, nullptr, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+         img.views[key] = view;
+     }
+-    img.last_value = std::max(img.last_value, rec_value);
++    img.last_value = std::max(img.last_value, fence_held(late_free.images));
+     if (format_out) *format_out = vf;
+     return view;
+ }
+@@ -3967,7 +3979,7 @@ bool bc_remake(Texture& t) {
+         return false;
+     }
+     reuse_drop(t);
+-    Dead d{std::max(t.last_value, rec_value), t.image, t.allocation, {}, {}};
++    Dead d{std::max(t.last_value, fence_held(late_free.images)), t.image, t.allocation, {}, {}};
+     for (auto& kv : t.views)
+         if (kv.second) d.views.push_back(kv.second);
+     t.views.clear();   // (made again when next asked for)
+@@ -4029,7 +4041,7 @@ bool reuse_upload(Texture& tex, uint64_t total) {
+     }
+     vkCmdCopyImage(cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, tex.image, VK_IMAGE_LAYOUT_GENERAL, tex.levels, regions.data());
+     full_barrier(cmd);
+-    from->last_value = std::max(from->last_value, rec_value);   // (its image goes once this submission is done with it)
++    from->last_value = std::max(from->last_value, fence_held(late_free.images));   // (its image goes once this submission is done with it)
+     const int64_t n = ++st_reused;
+     st_reused_bytes += (int64_t)tex.bytes;
+     if (n <= 8 || n % 500 == 0)
+@@ -5445,8 +5457,12 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
+     last_barrier_cmd = VK_NULL_HANDLE;   // (a new recording: its command buffers start afresh, whatever their handles held)
+     up_cmd = upload;
+     up_rec_id = next_rec_id.fetch_add(1, std::memory_order_relaxed);
++    const bool new_value = value != rec_value;   // (Squadala)
+     if (value != rec_value) epoch++;   // (a submission's parts check a texture's memory once: nothing is collected between)
+     rec_value = value;
++    // (Squadala, rows 1716 1618 1542: a recording replayed late, its value done already: what it reads goes after the next signal)
++    rec_fence = free_fence(value, vk_retirement_value());
++    if (rec_fence != value && new_value) late_free_late(up_rec_id, value, rec_fence - 1);
+     up_used = false;
+     up_astc_texels = 0;
+     const int fast_mode = tex_btree_fast_refresh_mode();
+@@ -5625,7 +5641,7 @@ namespace {
+ inline bool texture_touch_quick_inline(Texture* tex, bool for_sampling) {
+     if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
+     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);   // (the same values whichever thread stores them)
+-    tex->last_value = rec_value;
++    tex->last_value = rec_fence;   // (Squadala: free_fence.h)
+     if (!for_sampling) return true;
+     if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
+     return tex->uploaded && tex->checked_epoch == epoch;
+@@ -6029,7 +6045,7 @@ void rewrites_frame() {   // (once a texture frame)
+ #define gpu_owned_since gpu_owned_since_active
+ Texture* texture_touch(Texture* tex, bool for_sampling) {
+     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
+-    tex->last_value = rec_value;
++    tex->last_value = rec_fence;   // (Squadala: free_fence.h)
+     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
+     if (!for_sampling) return tex;
+     if (upload_defer(*tex)) return nullptr;
+@@ -7040,9 +7056,9 @@ void flush_textures(std::vector<Flush>& fs) {
+                  "until the GPU is past them", fs.size());
+         for (Flush& f : fs) {
+             // (and the images they copy from, by the same rule: evicted now, their end waits for the copy too)
+-            f.t->last_value = std::max(f.t->last_value, rec_value + 1);
++            f.t->last_value = std::max({f.t->last_value, rec_value + 1, rec_fence});
+             if (f.buf) {
+-                Dead d{rec_value + 1, VK_NULL_HANDLE, nullptr, {}, {}};
++                Dead d{std::max(rec_value + 1, rec_fence), VK_NULL_HANDLE, nullptr, {}, {}};
+                 d.buffer = f.buf, d.buffer_alloc = f.alloc;
+                 dead.push_back(std::move(d));
+                 f.buf = VK_NULL_HANDLE, f.alloc = nullptr, f.map = nullptr;
+@@ -7163,7 +7179,7 @@ void drawn_writeback_frame() {
+     for (const auto& e : noted)
+         if (drawn_alive(e.first, e.second)) cands.push_back(e), ts.push_back(e.second);
+     const std::vector<uint64_t> other = drawn_others(ts);
+-    DrawnBatch batch{rec_value, frame_no, {}, {}};
++    DrawnBatch batch{rec_fence, frame_no, {}, {}};   // (Squadala: read back once the GPU is past it, free_fence.h)
+     for (size_t i = 0; i < cands.size(); i++) {
+         Texture* t = cands[i].second;
+         const drawn_writeback::When when = drawn_writeback::due(frame_no, t->first_written, t->last_written, t->written_back_for,
+@@ -7191,7 +7207,7 @@ void drawn_writeback_frame() {
+     std::vector<Flush> recorded;
+     for (Flush& f : batch.fs) {
+         if (!flush_record(f, cmd)) continue;   // (no staging memory: its texels stay out of memory, as before this)
+-        f.t->last_value = std::max(f.t->last_value, rec_value);   // (its end, if it goes now, waits for the copy too)
++        f.t->last_value = std::max(f.t->last_value, fence_held(late_free.images));   // (its end, if it goes now, waits for the copy too)
+         batch.was.push_back({f.t->id, f.t->last_written});
+         recorded.push_back(std::move(f));
+     }
+@@ -8230,7 +8246,9 @@ void compact_step(uint64_t completed) {
+         compact.in_pass = false;
+         uint64_t freed = 0;
+         uint32_t blocks = 0;
+-        if (!image_compact_pass_end(&freed, &blocks)) {
++        const bool run_on = image_compact_pass_end(&freed, &blocks);
++        late_free_pass_end(up_rec_id, compact.runs, blocks, freed, completed);   // (Squadala: free_fence.h's line)
++        if (!run_on) {
+             compact.all_moved += compact.moved, compact.all_freed += freed;
+             logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
+                  "given back to the driver; %llu MB in all so far", (unsigned long long)compact.moved,
+@@ -8271,6 +8289,7 @@ void compact_step(uint64_t completed) {
+     uint32_t blocks_now = 0;
+     if (!image_compact_pass(moves, &freed_now, &blocks_now)) {   // (nothing left to move)
+         compact.all_moved += compact.moved, compact.all_freed += freed_now;
++        late_free_pass_end(up_rec_id, compact.runs, blocks_now, freed_now, completed);   // (Squadala: free_fence.h's line)
+         logf("vk: VRAM compaction %llu over: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks "
+              "(%llu MB) given back to the driver, %llu MB in all so far", (unsigned long long)compact.runs,
+              (unsigned long long)compact.moved, (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
+@@ -8284,6 +8303,7 @@ void compact_step(uint64_t completed) {
+     for (auto& kv : textures)
+         if (kv.second->allocation) by_allocation[kv.second->allocation] = kv.second.get();
+     VkCommandBuffer cmd = VK_NULL_HANDLE;
++    uint64_t pass_last = 0;   // (Squadala: the moved textures' last_value before their move)
+     for (size_t i = 0; i < moves.size(); i++) {
+         const auto f = by_allocation.find(moves[i].src);
+         Texture* t = f == by_allocation.end() ? nullptr : f->second;   // (none: an image the GPU is not done with)
+@@ -8350,14 +8370,17 @@ void compact_step(uint64_t completed) {
+         gone_note(t->id);   // (what was resolved to this texture's views is stale)
+         t->image = image;
+         t->layout = dst_layout;
+-        t->last_value = std::max(t->last_value, rec_value);   // (its end, if it goes now, waits for the copy too)
++        pass_last = std::max(pass_last, t->last_value);   // (Squadala: the old image's own readers, before the move)
++        t->last_value = std::max(t->last_value, rec_fence);   // (its end, if it goes now, waits for the copy too)
+         compact.moved++, compact.moved_bytes += t->bytes + t->pad;
+     }
+     compact.passes++;
+     if (!cmd) {   // (nothing of this pass could be moved: ended at once)
+         uint64_t freed = 0;
+         uint32_t blocks = 0;
+-        if (!image_compact_pass_end(&freed, &blocks)) {
++        const bool run_on = image_compact_pass_end(&freed, &blocks);
++        late_free_pass_end(up_rec_id, compact.runs, blocks, freed, completed);   // (Squadala: free_fence.h's line)
++        if (!run_on) {
+             compact.all_moved += compact.moved, compact.all_freed += freed;
+             logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
+                  "given back to the driver; %llu MB in all so far", (unsigned long long)compact.moved,
+@@ -8369,7 +8392,11 @@ void compact_step(uint64_t completed) {
+         return;
+     }
+     full_barrier(cmd, "compaction: after the copies");   // (gone_note named each moved texture as it went: no whole-pass bump)
+-    compact.in_pass = true, compact.value = rec_value, compact.ring = rec::ring_mark();
++    // (Squadala, rows 1716 1618 1542: the old images and the blocks the pass's end gives back wait for every reader: the copies
++    // (rec_fence: past the next signal for a recording replayed late) and what read the moved textures before)
++    const uint64_t pass_fence = std::max(rec_fence, pass_last);
++    if (pass_fence != rec_value) late_free_held(late_free.passes, up_rec_id);
++    compact.in_pass = true, compact.value = pass_fence, compact.ring = rec::ring_mark();
+ }
+ 
+ 
+@@ -8744,7 +8771,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
+              if (a.ledger != VRAM || !a.entered) return 0;
+              uint64_t idle = 0;
+              for (const Arena& x : arenas)
+-                 if (x.value <= completed_value && x.value != rec_value && allocation_in_vram(x.allocation)) idle += x.size;
++                 if (x.fence <= completed_value && x.value != rec_value && allocation_in_vram(x.allocation)) idle += x.size;
+              if (idle) linux_entered_pressure = true;
+              return idle;
+          }});
+@@ -8791,14 +8818,14 @@ bool retire_room(const Texture& tex) {   // (one at least, however big)
+ /// The copies of an evicted texture's image, into this present's uploads (cmd: upload_cmd(), its barrier recorded by the
+ /// first): false with no staging memory, and it goes as a failed write-back's did
+ bool retire_record(Texture* tex, VkCommandBuffer& cmd) {
+-    Retiring r{rec_value, frame_no, Flush{tex, tex->gpu, tex->gpu + tex->guest_size}, tex->id,
++    Retiring r{rec_fence, frame_no, Flush{tex, tex->gpu, tex->gpu + tex->guest_size}, tex->id,
+                {tex->last_frame, tex->last_written, tex->released}, tex->bytes + tex->pad};
+     if (!cmd) {
+         cmd = upload_cmd();
+         full_barrier(cmd, "eviction write-back: before the copies");
+     }
+     if (!flush_record(r.f, cmd)) return false;
+-    tex->last_value = std::max(tex->last_value, rec_value);   // (its end waits for the copy, and no pass chooses it meanwhile)
++    tex->last_value = std::max(tex->last_value, fence_held(late_free.images));   // (its end waits for the copy, and no pass chooses it meanwhile)
+     tex->retiring = true;
+     retiring_bytes += r.bytes, retiring_staging += r.f.total;
+     retiring.push_back(std::move(r));
+@@ -8971,7 +8998,7 @@ void texture_frame(uint64_t completed) {
+         const auto arena_now = (arena_mode != 0 && !arenas.empty()) ? std::chrono::steady_clock::now()
+                                                                     : std::chrono::steady_clock::time_point{};
+         for (auto it = arenas.begin(); it != arenas.end();) {
+-            const bool idle = it->value <= completed && it->value != rec_value;
++            const bool idle = it->fence <= completed && it->value != rec_value;
+             // (and one nothing has staged into for 30 s, or 5 s while Linux memory pressure is on: Kokiri Forest's gameplay stages
+             // next to nothing, and the 64 MB it kept are VRAM behind the BAR. A load makes one again. staging_idle_seconds=<n + 1>:
+             // that long, 1: kept)
+diff --git a/gpu/vk/vk_vma.cpp b/gpu/vk/vk_vma.cpp
+index 24f1ee451..67ebeb847 100644
+--- a/gpu/vk/vk_vma.cpp
++++ b/gpu/vk/vk_vma.cpp
+@@ -24,6 +24,7 @@
+ #include "longshot_env.h"
+ #endif
+ #include "vram_compact.h"
++#include "free_fence.h"   // (Squadala: the device-lost report's late-value line reads the last look)
+ #include "vram_size_class.h"
+ #include "memory_priority.h"
+ #include "target_pool.h"
+@@ -1232,6 +1233,7 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
+     {
+         const uint64_t was = t;
+         t = vram_compact::past_allowance(u, t);
++        late_free_vram(u, was, t, f);   // (Squadala: free_fence.h's line, relaxed stores)
+         static std::atomic<int> told{0};
+         if (t != was && told.fetch_add(1, std::memory_order_relaxed) < 8)
+             logf("vk: the driver's allowance is the count itself (%llu MB used of %llu): past it, taken as %llu MB",

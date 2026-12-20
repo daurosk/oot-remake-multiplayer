@@ -1,0 +1,222 @@
+coop: v4 the renderer's version line is its own sources' alone, so our updates keep the prepared shaders (bs-16)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0060. Apply with: git apply hookshot/patches-v4/0061-coop-v4-renderer-version-own-sources.patch
+
+Row bs-16 (reports/design-build-seconds-0144.md 3.14, M30): 3 of the 4 rc first starts on the dev PC prepared all the
+shaders again (97.9 / 105.5 / 249.0 s), the fourth kept them. build-driver shaders.rs keys a preparation by the SHA-1
+of longshot_vk.dll, the shader list and the pipeline lists plus the drivers (key_files, Record); the lists and the driver
+(NVIDIA 616.56) were the same in all four, so longshot_vk's bytes changed. Their build.logs: every start that prepared
+again compiled gpu/vk/vk_version.cpp; the one that kept compiled 0 units. In two of the three it was the ONLY renderer
+unit compiled (rc-0143-3: version.c, vk_version.cpp, nn_hid.c; rc-0141-3: version.c, game_host.c, coop_texture.c,
+coop_bridge.c, vk_version.cpp): the renderer's sources had not changed, only its version line. Cause: build-compile
+gives vk_version.cpp the same LONGSHOT_VERSION as host/version.c, "<release> (source <fingerprint>)", and the
+fingerprint hashes host/, gpu/ and builder/crates/ (generated/version.rs), so every host-side patch change relinked
+longshot_vk with new bytes. (rc-0143-2 changed real renderer sources too: vk_shader, vk_draw, vk_main, vk_fsr4: a
+preparation is right there.)
+
+Fix: generated/version.rs renderer_fingerprint (gpu/ alone) and describe_renderer, "<release> (renderer <fp>)";
+lib.rs passes it as plan::Inputs.renderer_version; plan.rs gives it to vk_version.cpp alone. host/version.c keeps the
+whole sources' line (the game's log first line, the control bridge, the crash record). The renderer's menus show
+version_text(), which cuts at " (", so what a player sees is the same; a bug report and a shared pipeline list name
+the renderer's fingerprint instead of the whole tree's. A host-only change now compiles nothing of the renderer, the
+link is skipped and the shaders are kept ("prepared before from the same renderer ...: kept").
+Still prepared again when the release text changes: the Squadala version is in LONGSHOT_VERSION today
+(squadala-builder.yml "<tag>-squadala-<version>"); row bs-6 takes it out of the binary, and the two rows together keep
+the shaders across every update whose renderer sources did not change.
+Tests: build-compile tests/version.rs the_renderer_fingerprint_is_its_own_sources_alone. Builder only: no game site,
+no hook, no module change. Undo: drop this patch.
+On Longshot 4.2.0: 4.2.0 (#4115) adds plan::Inputs.api_version (MKWVK_API_VERSION from the API headers, for vk_main.cpp and
+host/rx_backend.c): kept beside renderer_version; vk_version.cpp still takes renderer_version alone.
+
+diff --git a/builder/crates/build-compile/src/generated/version.rs b/builder/crates/build-compile/src/generated/version.rs
+index a1f15629e..8da49515b 100644
+--- a/builder/crates/build-compile/src/generated/version.rs
++++ b/builder/crates/build-compile/src/generated/version.rs
+@@ -44,10 +44,24 @@ pub fn release(root: &Path, env: Option<&str>) -> String {
+     "unknown".to_string()
+ }
+ 
++/// The folders the renderer's fingerprint covers (squadala patch 0061): its own sources alone. The renderer's version
++/// file is compiled into `longshot_vk.dll`, whose SHA-1 is the shader preparation's key (build-driver shaders.rs
++/// `key_files`), so a fingerprint of `host/` there made every host-only change prepare all the shaders again.
++const RENDERER_SOURCES: [&str; 1] = ["gpu"];
++
+ /// The sources' fingerprint: 8 hex digits.
+ pub fn fingerprint(root: &Path) -> String {
++    fingerprint_of(root, &SOURCES)
++}
++
++/// The renderer's sources' fingerprint (`gpu/` alone): 8 hex digits. A host or builder change leaves it as it is.
++pub fn renderer_fingerprint(root: &Path) -> String {
++    fingerprint_of(root, &RENDERER_SOURCES)
++}
++
++fn fingerprint_of(root: &Path, tops: &[&str]) -> String {
+     let mut h = sha1_smol::Sha1::new();
+-    for top in SOURCES {
++    for &top in tops {
+         let base = root.join(top);
+         let Ok(files) = build_base::fsx::files_under(&base) else { continue };
+         for rel in files {
+@@ -84,7 +98,18 @@ pub fn crlf_to_lf(data: &[u8]) -> Vec<u8> {
+ 
+ /// `<release> (source <fingerprint>)`, safe as a C string literal on any command line (80 characters at most).
+ pub fn describe(root: &Path, env: Option<&str>) -> String {
+-    let text = format!("{} (source {})", release(root, env), fingerprint(root));
++    safe(format!("{} (source {})", release(root, env), fingerprint(root)))
++}
++
++/// The renderer's line (`gpu/vk/vk_version.cpp`): `<release> (renderer <renderer fingerprint>)`, as safe as
++/// [`describe`].
++/// The game's log, the control bridge and the crash record keep the whole sources' line (`host/version.c`); the
++/// renderer's menus show only the release (vk_progress.h version_text cuts at " (").
++pub fn describe_renderer(root: &Path, env: Option<&str>) -> String {
++    safe(format!("{} (renderer {})", release(root, env), renderer_fingerprint(root)))
++}
++
++fn safe(text: String) -> String {
+     text.chars().map(|c| if c.is_ascii_alphanumeric() || " ._+()/-".contains(c) { c } else { '_' }).take(80).collect()
+ }
+ 
+diff --git a/builder/crates/build-compile/src/host_sources_tests.rs b/builder/crates/build-compile/src/host_sources_tests.rs
+index e283d87f2..714ec5e4b 100644
+--- a/builder/crates/build-compile/src/host_sources_tests.rs
++++ b/builder/crates/build-compile/src/host_sources_tests.rs
+@@ -132,6 +132,7 @@ fn the_game_s_cpp_is_compiled_as_cpp_and_only_from_game() {
+             layout: &l,
+             version: "-DV".into(),
+             api_version: "-DA".into(),
++            renderer_version: "-DR".into(),
+             shader_stamp: None,
+             vk_pgo: Pgo::Off,
+         };
+diff --git a/builder/crates/build-compile/src/lib.rs b/builder/crates/build-compile/src/lib.rs
+index 73afc6b10..e664c7986 100644
+--- a/builder/crates/build-compile/src/lib.rs
++++ b/builder/crates/build-compile/src/lib.rs
+@@ -525,6 +525,12 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
+     let describe = generated::version::describe(&o.root, o.settings.version.as_deref());
+     r.log(format!("version: {describe}"));
+     let version = generated::version::define(&describe);
++    // (the renderer's own line, for gpu/vk/vk_version.cpp: its sources alone, so a host change keeps longshot_vk's
++    // bytes and the shaders prepared from it: squadala patch 0061)
++    let renderer_version = generated::version::define(&generated::version::describe_renderer(
++        &o.root,
++        o.settings.version.as_deref(),
++    ));
+     let renderer = !matches!(o.mode, Mode::GameOnly);
+     let shader_stamp = if renderer {
+         generated::gen_shaders::check(&o.root)?;
+@@ -551,7 +557,8 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
+         o.settings.vk_pgo.clone()
+     };
+     let api_version = generated::version::api_define(&o.root).at(o.root.join("gpu/vk/vk_api.h"))?;
+-    let inputs = plan::Inputs { options: o, tc: &tc, layout: &l, version, api_version, shader_stamp, vk_pgo };
++    let inputs =
++        plan::Inputs { options: o, tc: &tc, layout: &l, version, api_version, renderer_version, shader_stamp, vk_pgo };
+     let p = plan::plan(&inputs)?;
+     for n in &p.notes {
+         r.log(n.as_str());
+diff --git a/builder/crates/build-compile/src/plan.rs b/builder/crates/build-compile/src/plan.rs
+index f12bdcc17..9b87fbad0 100644
+--- a/builder/crates/build-compile/src/plan.rs
++++ b/builder/crates/build-compile/src/plan.rs
+@@ -205,10 +205,12 @@ pub struct Inputs<'a> {
+     pub tc: &'a Toolchain,
+     /// The folders.
+     pub layout: &'a Layout,
+-    /// The version line's define.
++    /// The version line's define (`host/version.c`).
+     pub version: String,
+     /// The renderer interface's version's define (`MKWVK_API_VERSION`), for the two files that compare it.
+     pub api_version: String,
++    /// The renderer's version line's define (`gpu/vk/vk_version.cpp`: its own sources' fingerprint, patch 0061).
++    pub renderer_version: String,
+     /// The shader translator's stamp (when the renderer is built).
+     pub shader_stamp: Option<String>,
+     /// The renderer's profile: `RX_VK_PGO`'s, else the committed one this compiler reads (vk_profile.rs).
+@@ -834,7 +836,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
+         let mut f = [vf.clone(), pgo_flags.clone()].concat();
+         match base.as_str() {
+             "vk_shader.cpp" => f.push(shader_stamp.clone()),
+-            "vk_version.cpp" => f.push(i.version.clone()),
++            "vk_version.cpp" => f.push(i.renderer_version.clone()),
+             "vk_main.cpp" => f.push(i.api_version.clone()),
+             "vk_dlss.cpp" => f.extend(ngx_flags.iter().cloned()),
+             "vk_fsr4.cpp" => f.extend(fsr_flags.iter().cloned()),
+@@ -1223,6 +1225,7 @@ mod tests {
+             tc: &tc,
+             layout: &l,
+             version: "-DV".into(),
++            renderer_version: "-DR".into(),
+             api_version: "-DA".into(),
+             shader_stamp: None,
+             vk_pgo: Pgo::Off,
+diff --git a/builder/crates/build-compile/tests/version.rs b/builder/crates/build-compile/tests/version.rs
+index ab0cc7eb5..8a54378cd 100644
+--- a/builder/crates/build-compile/tests/version.rs
++++ b/builder/crates/build-compile/tests/version.rs
+@@ -2,7 +2,7 @@
+ //! `version.txt` file, then `git describe` of a version tag, else "unknown"), and a fingerprint of the sources that
+ //! line ends, other files and build folders leave as it is.
+ 
+-use build_compile::generated::version::{describe, fingerprint, release};
++use build_compile::generated::version::{describe, describe_renderer, fingerprint, release, renderer_fingerprint};
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
+@@ -116,3 +116,23 @@ fn the_description_has_no_character_a_command_line_reads() {
+     assert!(!text.contains(['"', '\\', '&', '|', '%', ';', '$', '`']), "{text}");
+     assert!(describe(&d, Some(&"v".repeat(200))).len() <= 80);
+ }
++
++#[test]
++fn the_renderer_fingerprint_is_its_own_sources_alone() {
++    // (squadala patch 0061: the renderer's line is compiled into longshot_vk, whose bytes key the prepared shaders; a
++    // host or builder change must leave it as it is, a renderer change must not)
++    let d = dir("renderer");
++    tree(&d, "\n");
++    let (all, own) = (fingerprint(&d), renderer_fingerprint(&d));
++    write(&d, "host/a.c", "a host change\n");
++    write(&d, "builder/crates/x/src/lib.rs", "a builder change\n");
++    assert_ne!(fingerprint(&d), all, "the whole sources' fingerprint follows the host and the builder");
++    assert_eq!(renderer_fingerprint(&d), own, "the renderer's does not");
++    write(&d, "gpu/vk/b.cpp", "a renderer change\n");
++    assert_ne!(renderer_fingerprint(&d), own, "the renderer's follows its own sources");
++    tree(&d, "\r\n");
++    assert_eq!(renderer_fingerprint(&d), own, "line ends aside");
++    let text = describe_renderer(&d, Some("v4.1.0-squadala-1 \"x\""));
++    assert_eq!(text, format!("v4.1.0-squadala-1 _x_ (renderer {own})"));
++    assert!(describe_renderer(&d, Some(&"v".repeat(200))).len() <= 80);
++}
+diff --git a/docs/dev/developing.md b/docs/dev/developing.md
+index 6f9ac1027..c736fd243 100644
+--- a/docs/dev/developing.md
++++ b/docs/dev/developing.md
+@@ -42,8 +42,9 @@ Each stage is cached by exactly what makes it, and no key holds a path, the buil
+ ([what builds again](reference/build.md#what-builds-again), [the caches](reference/builder.md#the-lifts-cache)):
+ 
+ - **An object** is keyed by its compiler, flags, source and the headers it read, so a header edit compiles only the
+-  files that include it. `host/version.c` and `gpu/vk/vk_version.cpp` carry the version and a fingerprint of `host/`,
+-  `gpu/` and `builder/crates/`, so they compile again whenever any of those changes.
++  files that include it. `host/version.c` carries the version and a fingerprint of `host/`, `gpu/` and `builder/crates/`,
++  so it compiles again whenever any of those changes; `gpu/vk/vk_version.cpp` carries the version and a fingerprint of
++  `gpu/` alone, so a host-only change keeps `longshot_vk`'s bytes and the shaders prepared from them.
+ - **The lift** keeps every unit whose functions' keys are unchanged. A hook site, a patch or an ExeFS patch lifts the
+   units of the functions it changes; a change to the lifter lifts every unit, and only the units whose text changed
+   are written, so only those compile.
+diff --git a/gpu/vk/vk_version.cpp b/gpu/vk/vk_version.cpp
+index 87d1b080c..e3dd71d50 100644
+--- a/gpu/vk/vk_version.cpp
++++ b/gpu/vk/vk_version.cpp
+@@ -1,6 +1,7 @@
+-// Which Longshot this is (builder/crates/build-compile/src/generated/version.rs: the release and a fingerprint of the sources), for the Insert menu, the start-up
+-// screen and a bug report. builder/crates/build-compile gives LONGSHOT_VERSION to this file alone: the fingerprint changes with every
+-// source, and a new one then compiles this one small file, not gpu/vk/settings/.
++// Which Longshot this is (builder/crates/build-compile/src/generated/version.rs: the release and a fingerprint of the renderer's own
++// sources, gpu/: squadala patch 0061), for the Insert menu, the start-up screen and a bug report. builder/crates/build-compile gives
++// LONGSHOT_VERSION to this file alone: the fingerprint changes with every renderer source, and a new one then compiles this one small
++// file, not gpu/vk/settings/. A host-only change keeps it, so longshot_vk keeps its bytes and the shaders prepared from it.
+ #ifndef LONGSHOT_VERSION
+ #define LONGSHOT_VERSION "unknown"
+ #endif

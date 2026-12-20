@@ -49,6 +49,51 @@ TEST_CASE("event keep: a start kept while not connected goes out after the recon
     CHECK(r.sent.size() == 1);
 }
 
+TEST_CASE("event keep: a start refused for a passing reason is kept, with no session or by our own check it is not") {
+    using CoopEventKeep::Link;
+    using CoopEventKeep::NotSent;
+    using CoopEventKeep::Refusal;
+    // fix-event-start-not-kept-0144: a start begun during the first join (before this session's WELCOME) is kept.
+    const auto joining = NotSent(Link::joining, Refusal::not_connected, "connecting", "none");
+    CHECK(joining.keep);
+    CHECK(!joining.warn);
+    CHECK(joining.text == "not sent (joining: kept until we are in)");
+    CHECK(joining.reason == "joining");
+    const auto back = NotSent(Link::reconnecting, Refusal::not_connected, "waiting to retry", "none");
+    CHECK(back.keep);
+    CHECK(back.text == "not sent (reconnecting): kept until we are back");  // 0143's line, unchanged
+    const auto out = NotSent(Link::out, Refusal::not_connected, "stopped", "none");
+    CHECK(!out.keep);
+    CHECK(out.text == "not sent (not in a room: stopped)");
+    const auto check = NotSent(Link::connected, Refusal::check, "connected", "bad value");
+    CHECK(!check.keep);
+    CHECK(check.warn);
+    CHECK(check.text == "not sent (our own check refused it: bad value)");
+    const auto off = NotSent(Link::connected, Refusal::switched_off, "connected", "none");
+    CHECK(!off.keep);
+    CHECK(off.text == "not sent (its sync switch is off)");
+    const auto link = NotSent(Link::connected, Refusal::link, "connected", "none");
+    CHECK(link.keep);
+    CHECK(link.text == "not sent (link error): kept");
+    CHECK(NotSent(Link::connected, Refusal::over_budget, "connected", "none").keep);
+    // Every refused line says why: never the bare "not sent".
+    for (const auto& v : {joining, back, out, check, off, link}) {
+        CHECK(v.text != "not sent");
+    }
+    // The kept joining start goes out once the WELCOME comes, exactly once.
+    Keeper k;
+    Run r;
+    r.connected = false;
+    k.Keep("DodongoCavern", "DodongoCavern_Gimmick_SwitchShutter_Room19", 0, true);
+    r.Frame(k, "DodongoCavern", true, 1 * kS);
+    CHECK(r.sent.empty());
+    r.connected = true;
+    r.Frame(k, "DodongoCavern", true, 2 * kS);
+    r.Frame(k, "DodongoCavern", true, 3 * kS);
+    CHECK(r.sent == std::vector<std::string>{"DodongoCavern_Gimmick_SwitchShutter_Room19"});
+    CHECK(k.Empty());
+}
+
 TEST_CASE("event keep: a kept start is dropped when its event is over, too old, or we left its scene") {
     SUBCASE("over") {
         Keeper k;

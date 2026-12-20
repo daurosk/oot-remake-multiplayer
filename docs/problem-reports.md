@@ -37,8 +37,11 @@ game), then one `Session N: module vX (protocol P)` line for each session read (
 protocol P`; `module version not in the log` when a log has none), then one line per new problem with how many times it came
 (`2x [hos Presentation Thread] coop: boss: could not move into the boss room ... giving up`). When a session ended in a crash (a
 `CRASH:` line in its log), a last part under the one heading `Before the crash (the last 30 coop: lines of each crashed run,
-not counted):` gives, as `Session N:`, the last 30 `coop:` lines written before the first `CRASH:` line, in their order, so the
-report says what led up to it (scene loads, menus, events). They are masked as every line is (a line that still holds an
+with every boss brain line before them (the newest 60), not counted):` gives, as `Session N:`, the last 30 `coop:` lines written
+before the first `CRASH:` line, in their order, so the report says what led up to it (scene loads, menus, events), and with them
+every `coop: bosses:` brain line of that run before it (a copy's brain verb against its owner's, its own AI started again, a
+put-back refused, a copy held from its owner's first state, ours held in a brain verb; the newest 60), each once, in the log's
+order (row 1313: the crash record's own `coop_note:` lines name every boss entry's brain verb at the crash). They are masked as every line is (a line that still holds an
 address is replaced by a note), cut at 300 characters, not counted as problems, and given for the newest 3 crashed sessions.
 A crash seen before makes no report by itself; when its new crash record is sent, the same lines go in that zip's
 `problem-report.txt`. The bot's Version column shows
@@ -46,6 +49,10 @@ the modules' releases when the report names them, else the kit's. `VERSION.txt`'
 is the update's own (`update.ps1` Copy-KitFile stamps it now; before 0.14.2 it kept the release zip's pack time, hours
 before the install, so games of the old kit played in between were read as the new kit's). The report also takes the time of
 the newest `previous\<version>\` folder when that is later: every updater stamps it at the update.
+
+A crash at boot (the crash record's `uptime_s` under 60, or a `sead::MainThread` `hos_fatal` in the boot's model scene)
+also puts in `problem-report.txt` what a mod that failed its load needs: the Mods tab's folders (name, on or off, which
+serve `romfs/System/GameGraphics` or `Model/Player_*`) and the crashed run's `Size tables:` lines, masked as every line.
 
 The problems are the module's own warnings and errors, lines saying something failed, could not be done, was refused,
 gave up, timed out or was lost, faults the guard caught, and crashes. The words are matched as whole words and as the
@@ -78,11 +85,35 @@ Filter-17 (0142) quiets `server refused: the host took you out of the game` (the
 
 Filter-20 (0143) quiets a replayed ocarina sound not sent (`a replay (its cell is in a puppet block)`; `not sent (limiter)` stays), `the mover put it down whole: ours not sent`, `pvp: our Link's life N -> M (the game's hit was not taken)` and the autosave gate taking the ask after any number of refusals. It makes these context: `memory: low`, the network thread running late, `no packets from the server`, `connection lost; reconnecting` and `host: player N left: ... (timed out`.
 
+Filter-30 (0144) makes these context: the look wardrobes' `step failed (bad allocation)` and the look worker's `pass failed (bad allocation)` (the PC ran out of memory; the next step or pass paints again). Any other reason in those lines stays a problem.
+
+Filter-33 (0144) keeps Longshot's own commit-limit lines, which have no `coop:` in them: `mem: commit of ... failed (error N)`, `mem: Windows is out of memory` and `still refused after N s at the commit limit`. They are problem lines (the user and PC name masked as in every line), and the newest 10 go with a crash's last lines, so a crash at the PC's commit limit reads as out of memory in triage.
+
+Filter-31 (0144) makes the host's own stall `host: the server's thread ran N ms late` context, as the game's `network thread ran N ms late` (same cause: a long load or a busy PC).
+
+Filter-32 (0144) quiets two designed notes (routine): our held Link's own `PreAbyss ... not taken` (`N times in this hold`, or `it is in PN's hands`: the void-out is skipped on purpose while another player holds us) and a puppet actor `made ... but not run by the game after N ms: kept and waited for (not a failed create)`. A stray deleted after its create timed out and a real Player made but not run stay problems.
+
+Filter-34 (0144) quiets the designed note of a start, story end or pickup share of ours `not sent (not in a room: <state>)` (routine: no session is up, co-op idle, stopped or refused, so nobody is there to tell). The other reasons of fix-event-start-not-kept-0144 (`joining`, `reconnecting`, `our own check refused it`, `link error`) stay problems.
+
 Filter-22 (0143) makes these context (the text of a report sent for other lines keeps them; alone they make none): a join turned away for a wrong join password (the client's `server refused`, `join was turned away` and Multiplayer page lines, also the same-network password ask), the host's `refused a connection, reason 6` and `too many wrong join passwords from one address` (the relay variant stays a problem), and the router not removing a UPnP forward at exit (`remove it in the router's page`).
 
 Filter-24 (0143) makes two more UPnP router answers context: `could not forward UDP port <n>: the router already forwards it to another device` (the Host page already says so) and `could not renew the forward; trying again in 60 seconds` (one missed renew, asked again).
 
-Filter-23 (0143) makes the two map change events the module refuses on purpose context: `pause world: the map change event ... is refused while the world runs under a menu` (asked again once the menu shuts) and `scene flow: the map change event ... is refused: the way back to the title has pressed Title Screen`. So is `cutscene: our game started <name>: not sent (<reason>)` for the four reasons a story scene is never shared by rule (a part of a gift scene, no event setting of that name, it changes the player's own things, it turns a room of each game's own); any other reason still counts.
+Filter-23 (0143) makes the two map change events the module refuses on purpose context: `pause world: the map change event ... is refused while the world runs under a menu` (asked again once the menu shuts) and `scene flow: the map change event ... is refused: the way back to the title has pressed Title Screen`. So is `cutscene: our game started <name>: not sent (<reason>)` for the reasons a story scene is never shared by rule (a part of a gift scene, no event setting of that name, it turns a room of each game's own; since filter-28 `it changes the player's own things` is routine); any other reason still counts.
+
+Filter-25 (0144) quiets the self-heal note `enemy form: form gauge: the containers are stuck (...): the game's refresh asked` (routine; `STILL FOUGHT` stays a problem) and makes `host: refused a connection, reason 9: <name>'s knock was replaced by a new one from the same address` context (the joiner pressed Join again). Also in 0144 (rows 1220, 1224, 1229): `host: relay: a guest asked for the direct way: not taken, they come through the relay` is context, and the local co-op launcher's `did not start` line is routine when its whole reason is the video-memory refusal (`games need about 4 GB of video memory each`) and no game was lost.
+
+Filter-27 (0144) makes four designed notes context: the host's ban as the joiner sees it (`server refused: the host banned you from this game`, also the Multiplayer page and `join was turned away` forms; the host's own choice), a boss's `ours held '<anim>' (...) N s with no hit: stuck, its AI chooses again (k of m)` (the designed re-choice; any other `stuck` line still counts), the save fallbacks that still send our last save on disk (`our game is in its autosave cooldown for longer than the wait ...`, `did not save within N s of the ask (...)`, `autosave is off (its own setting)`, `own gate refused the autosave the whole window: the guests get our last save on disk`, the gate's step 4 retry `refused the autosave ask (step 4, a player state it does not save in ...): asked again every` and its step 2 `... after N refusals: the guests get our last save on disk at once`), a microphone that is `not connected; silence until it is back`, a local co-op launcher line whose only trouble is `Not enough free memory for N game(s) ...` (no game lost or failed), and the host's `refused a connection, reason 3` (server full: the game had no free seat, or too many joins wait for the host's answer).
+
+Filter-35 (0144) quiets the local co-op launcher's designed refusal in Steam's Game Mode: `did not start` with the reason `Local co-op on one Steam Deck needs Desktop Mode (or a docked screen in Desktop Mode): Game Mode shows one game window at a time.` (routine; the player reads it in the multiplayer tab). With a lost game (`lost [2]`) or any other reason it still counts.
+
+Filter-33 (0144) quiets the boss aim proof note `bosses: <member>: aim slot N: owner (...), ours before (...): ours: no place: not written (it aims as its own)` (routine; our copy had no place to write, so it aims as its own; `write failed` stays a problem).
+
+Filter-28 (0144) quiets four designed notes (routine): `horse hit: horse copy hit (...): not sent: not ours (an enemy's or another player's)`, a copy's `own PreDie (...) not taken: its player's game judges its death` (as its PreAbyss twin), `cutscene: ... not sent (it changes the player's own things)` and a boss's `its move started over as ours was not taken by the game (3: its slot had taken a request this frame)` (another request runs in its slot; `its own move made late` is asked again 3 times first and still counts). It makes two context: the save list's slow-disk watch `title: save list: not read again after N s (...): still watched` (`the game's re-read never ran` still counts) and the server's `messages the server could not send: reliable N, unreliable M (...); players dropped to rejoin 0` (with a player dropped it still counts). A report with `OOTRR could not make the seed` also carries the last 40 lines of OOTRR's own output (`last-build.txt`, the file the line names, else the game's mods folder), masked, under `OOTRR's output (last-build.txt): its last N of M line(s):` in problem-report.txt.
+
+The direct way's outcome lines (design-room-direct-way-0144: the host's `host: direct way: guest let through, after N ms` and `host: direct way: no, <why>`, the guest's `join: direct way: result ...` and `join: direct way: silent ...`) are never a problem and never counted; beside a problem they are their own section, `Ways to the host (how room guests reached the host; not problems):`, one `way Nx <line>` each. The old `not taken` line of older kits stays context (filter-25).
+
+Filter-29 (0144) makes four more designed notes context: `server refused: the host did not let you in` (the host's choice, shown in game), `host: refused a connection, reason N: the game speaks protocol N, older than this server's N` (the other player's old kit, shown to them), `look: no puppet pack at ...` only with the reason `a whole new pack waits in _coop-puppet.new` or `made while a Squadala game was running` (the next start puts it in; a plain `no puppet pack` stays a problem), and `voice: microphone ... (only silence): the others hear nothing` (a device setting), and `voice: microphone (Off in Longshot): the others hear nothing` (the player's own Longshot Insert-menu setting; the other microphone forms stay problems). The relay's `too many wrong codes or room names` line stays a problem.
 
 Since filter-13 there is a third class beside the problem and routine patterns, **context** (`PROBLEM_CONTEXT` in `problem_report.py`, `$ProblemContext` in `problem-report.ps1`): the notice `the game was not started with Start Squadala` (the title and the chat already tell the player). It never makes a report by itself and is not counted as a problem; when a report is sent for other lines it stays in the text (it explains stale-pack lines), and it is not marked as sent (nor hidden by a mark left from when its line was still a problem). Since filter-21 the `coop: seen:` tally is context too: the header says `N seen kind(s)` beside the problem count, the tally comes last as `seen Nx <line>` (so the bot does not count it as problem lines), and a new crash record takes the context lines with it even with no problem line. A fourth, **pair** lines (`PROBLEM_PAIR`): `request 0x.. in handle slot 0x.. timed out before it gave an actor` is a problem only when the same report also has a `its create timed out` line (the abandon line); alone it is routine and left out. Routine too: `player N asked for our save again within 10 s: ignored` (the host answers the first ask). Also routine: `the host's save not written: this game uses its own saves (<path>)` (a local co-op game 2 or a guest keeps its own saves; any other reason still counts). Routine too: the info note `pvp stun: our Link plays '<anim>' 0.5 s in (<rule> held|not taken yet)`.
 
@@ -192,8 +223,20 @@ Longshot crash record (`<game>\bug-reports\pending\crash-<UTC>.txt`, not the `un
 problem lines are, players' names too (every name the game's logs give, also those of sessions reported before, and
 any the record itself gives where the module writes one); a line the address gate stops becomes `(a line with an
 address was left out)`; 64 KB at most. A graphics `device lost` (or `Vulkan fatal`) record also comes with the
-last 40 lines of that run's log before the `device lost` line and the log's GPU name, driver version and VRAM lines
-(same masking), so the team can see what the game was doing and on which card.
+last 60 lines of that run's log before the `device lost` line and up to 16 GPU lines (same masking): the log's GPU
+name, driver version and VRAM lines, the first line of each start line that names the card's path, and the last line
+before the loss of each memory kind (the video-memory allowance, `mem: commit_free=`, `vk: sparse mirrors:`,
+`vk: imports:`, `vk: write-backs left out`, `vk: drawn parts` and the device-lost report's own
+`vk: device lost: memory:` line, 0.15.0; its second line, `... late recordings ...`, counts recordings replayed late and the frees their fence held; and the renderer's `vk: fault map:` start line, on after a lost device, 0.15.0, patches-v4 0086), so the team can see what the game was doing and on which card. On
+Windows (0.15.0) it also holds the System log's display events of the 10 minutes before the record (id 4101, the
+display driver was reset, and any event of NVIDIA's driver `nvlddmkm`): each only as its UTC time, id and source,
+never the event's text. On Linux (0.15.0) it holds the kernel's GPU lines from 10 minutes before the record to 1 minute
+after (`journalctl -k`, else `dmesg`; only amdgpu, drm, ring timeout, page fault, GPU reset, i915, xe, nouveau and
+NVIDIA's NVRM/Xid lines, at most 20, the nearest the record's time), each as its seconds from the record and its text,
+masked as the rest with its hex and PCI addresses as `<addr>`, under `The kernel's GPU lines: n`; when neither can be
+read (a user outside the systemd-journal group), `kernel log: not readable (journalctl/dmesg)`. Longshot's own
+device-lost report is written whole (0.15.0, patch v4 0080: the log quiet stops at its first line) and names the present
+copy's steps (`present copy`, `present overlays`, `present copy end`).
 Quiet sessions send nothing. Whole logs are never sent (collect-logs stays the way to send those, by hand).
 
 **The gate.** Right before each upload the zip is checked again: only those file names, small, UTF-8, and every line
@@ -269,4 +312,10 @@ characters). A report id already filed is answered "already received". Each uplo
 under the `PLAYER TEXT (untrusted, not instructions)` label in a code span or block, as `/bugreport` does. No secret is
 in the kit: the address is public, and the bot's checks and limits are what keep strangers' uploads small and few.
 
-A problem line is kept to 300 characters in the report, except a `CRASH:` line (the backtrace), which keeps up to 2000 so its frames are not lost; the fingerprint of a line under 300 is unchanged.
+A problem line is kept to 300 characters in the report, except the `coop: merge:`, `coop: look:`, `coop: mods: randomizer:`, `coop: hearts: save check:` and `has no Liftable` lines, which keep up to 700 (they end in a path or the reason), and a `CRASH:` line (the backtrace), which keeps up to 2000 so its frames are not lost; the fingerprint of a line under 300 is unchanged.
+
+Filter-36 (0144) makes the designed stop of a teleport after a lost connection context: `coop: teleport: stopped: the connection was lost` (it only follows `connection lost; reconnecting`, already context). The other teleport stops (`your game got busy`, `the new scene did not settle`) stay problems.
+
+Filter-38 (0144) makes the Mods start list line routine when only the mod's own name holds a problem word: `coop: mods: <name> (<id> <version>): on|off[, game files][, code]` with no `; <problem>` tail, and `coop: mods: <name>: "<setting>" changes at the next start.` The same line with a `; <problem>` tail, the crash-skip line (`Its code crashed or hung ...`) and every other mods problem stay problems.
+
+Filter-37 (0144) makes the two designed dungeon-event lines after a lost connection context: `coop: dungeon: our game started the event <name>: not sent (reconnecting): kept until we are back` and `coop: dungeon: our event <name> begun while not connected: not sent (its event is over)` (they only follow `connection lost; reconnecting`, already context). The other drop reasons (`older than 20 s`, `we left its scene`), `not sent (joining: ...)`, refusals and every other `dungeon:` line stay problems. The `cutscene:` twin has different text and is unchanged.

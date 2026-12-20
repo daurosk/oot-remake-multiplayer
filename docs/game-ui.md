@@ -213,6 +213,12 @@ All vtables (checked); a full list of the 58 is in the names file.
 | `UIDemoNicknameScreen` | `0x84c056b8` | the big name card, `DemoNickname_00` |
 | `MessageDialogScreen` | `0x84c091f8` | the message dialog, `MessageDialog_00` (factory `0x84c095d8`; not a `UI...` name, so not among the 58) |
 
+The HUD's hearts and magic are `PlayerStatus_00`. The pack adds hidden copies of its two heart part layouts and one line
+of its text (`PaEnemyLocation_00`) under `N_ScaleL_00` (`tools/puppet_pack/party_hud.py`): three player slots
+`Pa_CoopHeart_*`, `Pa_CoopGauge_*`, `Pa_CoopName_*`, the lines `Pa_CoopMore_0` and `Pa_CoopSelf_0`, and the enemy
+hearts' own set `Pa_CoopFoeName_0`, `Pa_CoopFoeHeart_00..19`, `Pa_CoopFoeGauge_0` (Settings > Game > Enemy hearts,
+the top middle; `hookshot/src/coop_party_hud.h`). A pack without the enemy set shows no enemy hearts.
+
 ## Layouts and panes
 
 - Layouts are in the romfs, `UI/Layout2Archive/*.blarc.zs` (SARC, zstd), their textures in `.bntx` files. The groups are

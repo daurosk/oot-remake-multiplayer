@@ -26,10 +26,14 @@ struct Glue {
     std::map<std::uint8_t, proto::DbnoState> dbno;              // by number, from DBNO_STATE
     Mutes own;                                                  // ours, by name
     std::deque<proto::LobbyAction> asked;                       // the tab -> Frame
+    std::deque<proto::LobbyBanEdit> ban_asked;                  // the Banned players page -> Frame
+    BansSeen bans;                                              // the server's LOBBY_BANS, the last
     std::vector<std::string> lines;                             // -> the chat box
     Knocks knocks;                                              // who asks to join (we host)
     std::uint32_t refusals = 0;                                 // Seen::refusals (never reset)
     std::uint32_t names_taken = 0;                              // Seen::names_taken (never reset)
+    std::map<std::uint8_t, std::string> last_names;             // a number's last name seen (a banned player has
+                                                                // left before LOBBY_RESULT: "you banned P1")
 
     void Line(std::string text) {
         if (lines.size() < 32) {
@@ -43,17 +47,27 @@ struct Glue {
                 return p.name;
             }
         }
+        if (const auto it = last_names.find(number); it != last_names.end()) {
+            return it->second;
+        }
         return "P" + std::to_string(number);
     }
     // The room from the client, with what we keep of each player (under mutex).
     void Copy(const coop::net::Client& client) {
         const bool on = client.state() == coop::net::State::connected;
         const std::uint8_t host_before = seen.connected ? seen.host : 0;
+        for (const auto& p : seen.players) {
+            if (!p.name.empty()) {
+                last_names[p.number] = p.name;
+            }
+        }
         seen.connected = on;
         seen.self = on ? client.player_number() : 0;
         seen.host = on ? client.host_number() : 0;
+        seen.no_host = on && client.no_host();
         seen.players.clear();
         if (!on) {
+            last_names.clear();   // (a new session's numbers are new players)
             return;
         }
         for (const auto& p : client.players()) {
@@ -119,7 +133,7 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
                 out.push_back(command->word + ": not connected");
                 return;
             }
-            if (!client.is_host()) {
+            if (!client.hosts_rules()) {
                 out.push_back(command->word + ": only the host can do that");
                 return;
             }
@@ -163,7 +177,7 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
                 return;
             }
             const bool mute = command->kind == Command::Kind::mute || command->kind == Command::Kind::unmute;
-            if (!client.is_host()) {
+            if (!client.hosts_rules()) {
                 if (!mute) {
                     out.push_back(command->word + ": only the host can do that");
                     return;
@@ -205,6 +219,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         g.host_mutes.clear();
         g.dbno.clear();
         g.knocks.Clear();  // the server turns away whoever waited for this game's answer
+        g.bans = BansSeen{.serial = g.bans.serial + 1};   // (each connection is told the list again, if it is ours)
         g.Copy(client);
         g.seen.held = false;   // (the wait for the host's answer, if any, ended here)
         g.seen.refused = event.kind == EventKind::refused
@@ -237,7 +252,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         return;
     case EventKind::host_changed:
         g.Copy(client);
-        if (event.player == client.player_number()) {
+        if (event.player == client.player_number() && client.hosts_rules()) {   // (a server with no hosting game: not)
             g.Line("you host now: the Lobby's host controls are yours");
         }
         return;
@@ -250,7 +265,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             LOG_INFO(Core, "coop: lobby: the server checks the host's randomizer seed first (up to {} s)", k->wait_s);
         } else if (k) {
             g.seen.held = true;   // (the Lobby tab says so: row 208)
-            g.Line(WaitingLine());
+            g.Line(WaitingLine((k->flags & proto::join_knock::new_player) != 0, k->wait_s));
             LOG_INFO(Core, "coop: lobby: waiting for the host to let this game in (up to {} s)", k->wait_s);
         }
         return;
@@ -277,6 +292,17 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         }
         LOG_INFO(Core, "coop: lobby: action {} on player {}: result {}", static_cast<int>(r->action), r->target,
                  static_cast<int>(r->result));
+    } else if (const auto* b = std::get_if<proto::LobbyBans>(&event.message)) {
+        // design-perma-ban-0144 Phase 3: the Banned players page (names, days, why; the log says only the counts).
+        g.bans.received = true;
+        g.bans.flags = b->flags;
+        g.bans.total = b->total;
+        g.bans.first = b->first;
+        g.bans.rows = b->rows;
+        ++g.bans.serial;
+        g.Copy(client);   // (design-official-game-host-rows-0145: its no_host bit, seen.no_host)
+        LOG_INFO(Core, "coop: lobby: banned players: {} on the list, {} rows{}", b->total, b->rows.size(),
+                 (b->flags & proto::lobby_bans::rules) == 0 ? " (not ours to change)" : "");
     } else if (const auto* d = std::get_if<proto::DbnoStatus>(&event.message)) {
         g.dbno[d->player_number] = d->state;
         g.Refresh();
@@ -292,11 +318,13 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
 void Frame(coop::host::Session* session) {
     Glue& g = TheGlue();
     std::deque<proto::LobbyAction> asked;
+    std::deque<proto::LobbyBanEdit> ban_asked;
     {
         std::lock_guard lock(g.mutex);
         asked.swap(g.asked);
+        ban_asked.swap(g.ban_asked);
     }
-    if (asked.empty()) {
+    if (asked.empty() && ban_asked.empty()) {
         return;
     }
     if (session == nullptr) {
@@ -308,6 +336,9 @@ void Frame(coop::host::Session* session) {
     session->with_client([&](coop::net::Client& client) {
         for (const auto& a : asked) {
             sent = client.send(a) && sent;
+        }
+        for (const auto& e : ban_asked) {
+            sent = client.send(e) && sent;
         }
     });
     if (!sent) {
@@ -388,10 +419,26 @@ std::vector<std::string> Asking() {
     return out;
 }
 
+void AskBans(const proto::LobbyBanEdit& edit) {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    if (g.ban_asked.size() < 8) {
+        g.ban_asked.push_back(edit);
+    }
+}
+
+BansSeen Bans() {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.bans;
+}
+
 void Forget() {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     g.seen = Seen{};
+    g.bans = BansSeen{.serial = g.bans.serial + 1};
+    g.ban_asked.clear();
     g.host_mutes.clear();
     g.dbno.clear();
     g.asked.clear();

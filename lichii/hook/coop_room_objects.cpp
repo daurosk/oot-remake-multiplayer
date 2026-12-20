@@ -7,7 +7,8 @@ namespace CoopRoomObjects {
 
 namespace {
 // tools/puppet_pack/room_objects.py on the romfs of build e0f3ccfaf50065ae (1.1.1), 2026-11-16.
-// 132 placements, 24 driven.
+// 133 placements, 24 driven (the hookshot float floor added 2026-12-14: "FloatFloor_HookShot" in PARTS,
+// design-looping-movers-phase-0143 phase 2).
 // clang-format off
 constexpr Placement kPlacements[] = {
     {"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {-36.7f, 124.0f, -35.5f}, ""},
@@ -141,6 +142,7 @@ constexpr Placement kPlacements[] = {
     {"WaterTemple", "Obj_MoveSpike_A_03", {-5.0f, 128.3f, -56.8f}, ""},
     {"WaterTemple", "Obj_MoveSpike_A_03", {-4.5f, 125.9f, -48.0f}, ""},
     {"WaterTemple", "Obj_MoveSpike_A_03", {-3.0f, 130.0f, -60.2f}, ""},
+    {"WaterTemple", "Obj_WaterTemple_FloatFloor_HookShot_A_02", {-38.7f, 110.9f, -4.5f}, ""},
     {"ZoraRiver", "GroundControlActor_ResidentMoveTo", {12.7f, 109.6f, -44.1f}, ""},
 };
 

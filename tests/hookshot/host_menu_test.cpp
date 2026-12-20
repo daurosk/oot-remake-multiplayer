@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -26,7 +27,10 @@
 #include "coop/protocol/difficulty.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop_host_menu.h"
+#include "coop/protocol/messages.hpp"
 #include "coop_off_frame.h"
+#include "coop_steam_link.h"
+#include "coop_steam_way.h"
 #include "coop_title_menu.h"
 #include "host_service.hpp"
 #include "nat_codes.hpp"
@@ -34,6 +38,7 @@
 #include "relay.hpp"
 #include "relay_link.hpp"
 #include "stun.hpp"
+#include "test_limits.hpp"
 
 namespace nat = coop::server::nat;
 using CoopHostMenu::Target;
@@ -45,9 +50,10 @@ struct EnetLife {
     ~EnetLife() { enet_deinitialize(); }
 };
 
-// Answers every STUN Binding request with the sender's own address.
+// Answers every STUN Binding request with the sender's own address (or answer_as: a router's in front of it).
 struct FakeStun {
     ENetSocket socket = ENET_SOCKET_NULL;
+    std::optional<nat::Addr> answer_as;
     FakeStun() {
         socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
         ENetAddress local = nat::to_enet(nat::Addr{0x7F000001u, 0});
@@ -71,7 +77,7 @@ struct FakeStun {
             if (n < 20) {
                 return;
             }
-            const nat::Addr who = nat::from_enet(from);
+            const nat::Addr who = answer_as.value_or(nat::from_enet(from));
             const auto port = static_cast<std::uint16_t>(who.port ^ 0x2112);
             const std::uint32_t ip = who.ip ^ nat::kStunCookie;
             std::vector<std::uint8_t> out = {0x01, 0x01, 0x00, 0x0C, 0x21, 0x12, 0xA4, 0x42};
@@ -88,6 +94,26 @@ struct FakeStun {
         }
     }
 };
+
+// The menu's last log lines (its host thread's server among them), named when a wait runs out: a red run then
+// says what the server did last instead of only that the state never came.
+struct MenuLog {
+    std::mutex mutex;
+    std::vector<std::string> lines;
+    void add(const std::string& line) {
+        std::lock_guard lock(mutex);
+        if (lines.size() >= 12) lines.erase(lines.begin());
+        lines.push_back(line);
+    }
+    std::vector<std::string> last() {
+        std::lock_guard lock(mutex);
+        return lines;
+    }
+};
+MenuLog& menu_log() {
+    static MenuLog log;
+    return log;
+}
 
 // The game: what the connect hook was told, and a real client started there.
 struct Game {
@@ -108,6 +134,7 @@ struct Game {
         };
         h.disconnect = [this] { ++disconnects; };
         h.default_name = [] { return std::string("Saria"); };
+        h.log = [](const std::string& line) { menu_log().add(line); };
         h.stun_servers = std::vector<nat::Addr>{};  // no internet in tests
         return h;
     }
@@ -115,8 +142,8 @@ struct Game {
         std::lock_guard lock(mutex);
         return asked;
     }
-    // Starts the real client where the hook was pointed.
-    void start_client() {
+    // Starts the real client where the hook was pointed. timeout_ms: both its link limits (0: the client's own).
+    void start_client(std::uint32_t timeout_ms = 0) {
         const auto t = target();
         REQUIRE(t.has_value());
         coop::net::ClientConfig config;
@@ -127,6 +154,10 @@ struct Game {
         config.hello.game_version = "1.1.1";
         config.hello.nickname = t->name;
         config.join_password = t->password;
+        if (timeout_ms != 0) {
+            config.timeout_ms = timeout_ms;
+            config.host_silence_timeout_ms = timeout_ms;
+        }
         client = std::make_unique<coop::net::Client>(std::move(config));
         REQUIRE(client->start());
     }
@@ -139,9 +170,11 @@ HosCoopStatus status_of(const CoopHostMenu::Menu& menu) {
     return s;
 }
 
-// Waits up to `ms` for `done`, pumping what the test owns.
+// Waits up to `ms` (longer under a sanitizer: coop_test::limit_ms) for `done`, pumping what the test owns.
+// Run out, it names the menu's last log lines.
 bool wait_for(const std::function<bool()>& done, int ms, const std::function<void()>& pump = {}) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const int limit = coop_test::limit_ms(ms);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(limit);
     while (std::chrono::steady_clock::now() < until) {
         if (pump) {
             pump();
@@ -151,6 +184,11 @@ bool wait_for(const std::function<bool()>& done, int ms, const std::function<voi
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    if (done()) {
+        return true;
+    }
+    MESSAGE("waited " << limit << " ms; the menu's last log lines:");
+    for (const auto& line : menu_log().last()) MESSAGE("  " << line);
     return false;
 }
 
@@ -371,7 +409,24 @@ TEST_CASE("host menu: Join with a room name through a relay: the relay lets this
     REQUIRE(wait_for([&] { return room_held.load(); }, 3000));
 
     Game game;
-    CoopHostMenu::Menu menu(game.hooks());
+    std::mutex log_mutex;
+    std::vector<std::string> log;
+    CoopHostMenu::Hooks hooks = game.hooks();
+    hooks.log = [&](const std::string& line) {
+        std::lock_guard lock(log_mutex);
+        log.push_back(line);
+    };
+    const auto logged = [&](const std::string& has, const std::string& asker) {
+        std::lock_guard lock(log_mutex);
+        for (const auto& line : log) {
+            if (line.rfind("coop: join: ", 0) == 0 && line.find(has) != std::string::npos &&
+                line.find("(asked by " + asker + ")") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CoopHostMenu::Menu menu(hooks);
     const std::string target = "Forest-Gang@127.0.0.1:" + std::to_string(relay_port);
     HosCoopJoinOptions o{};
     o.size = sizeof o;
@@ -398,6 +453,12 @@ TEST_CASE("host menu: Join with a room name through a relay: the relay lets this
     REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_FAILED; }, 5000));
     CHECK(status_of(menu).problem == HOS_COOP_PROBLEM_RELAY_JOIN);
     CHECK(std::string(status_of(menu).message).find("no join code or room \"lake-gang\"") != std::string::npos);
+    CHECK(logged("lake-gang", "the menu's Join"));
+    menu.Leave();
+    // Row 1218: an automatic ask says so.
+    REQUIRE(menu.Join(&o, "auto-rejoin, at the game's start") == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_FAILED; }, 5000));
+    CHECK(logged("lake-gang", "auto-rejoin, at the game's start"));
     menu.Leave();
 
     done = true;
@@ -562,6 +623,186 @@ TEST_CASE("host menu: Host with an invite code, and a second game joins with onl
         CHECK(line.find(hs.invite) == std::string::npos);
         CHECK(line.find(hs.password) == std::string::npos);
     }
+}
+
+// A host's router as a UDP proxy on 127.0.0.1 in front of its server: what reaches it goes to the server, the server's
+// answers go back to whoever sent last. cut: everything is dropped (a direct way that died).
+struct CutProxy {
+    ENetSocket socket = ENET_SOCKET_NULL;
+    nat::Addr server;
+    std::optional<nat::Addr> client;
+    std::atomic<bool> cut{false};
+    std::atomic<int> forwarded{0};
+    explicit CutProxy(nat::Addr to) : server(to) {
+        socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+        ENetAddress local = nat::to_enet(nat::Addr{0x7F000001u, 0});
+        REQUIRE(enet_socket_bind(socket, &local) == 0);
+        enet_socket_set_option(socket, ENET_SOCKOPT_NONBLOCK, 1);
+    }
+    ~CutProxy() { enet_socket_destroy(socket); }
+    nat::Addr address() const {
+        ENetAddress a{};
+        enet_socket_get_address(socket, &a);
+        return nat::Addr{0x7F000001u, a.port};
+    }
+    void pump() {
+        std::uint8_t data[4096];
+        for (;;) {
+            ENetAddress from{};
+            ENetBuffer in;
+            in.data = data;
+            in.dataLength = sizeof data;
+            const int n = enet_socket_receive(socket, &from, &in, 1);
+            if (n <= 0) {
+                return;
+            }
+            if (cut) {
+                continue;
+            }
+            const nat::Addr who = nat::from_enet(from);
+            std::optional<nat::Addr> to;
+            if (who == server) {
+                to = client;
+            } else {
+                client = who;
+                to = server;
+            }
+            if (!to) {
+                continue;
+            }
+            ENetAddress out = nat::to_enet(*to);
+            ENetBuffer buffer;
+            buffer.data = data;
+            buffer.dataLength = static_cast<std::size_t>(n);
+            enet_socket_send(socket, &out, &buffer, 1);
+            ++forwarded;
+        }
+    }
+};
+
+// design-room-direct-way-0144 fault C (test 6): Menu A hosts a private room with an invite, Menu B joins by the
+// room's name and password and gets the direct way (through A's "router", the proxy). The proxy is cut: B's helper
+// goes to the relay after the client's own silence time, and B's client is in again through the relay on the same
+// 127.0.0.1 port, with one "silent" line and no new connect.
+TEST_CASE("host menu: a room's direct way that dies goes back to the relay, same 127.0.0.1 port") {
+    namespace relay = coop::server::relay;
+    EnetLife enet;
+    relay::RelayServer relay_server(0, 0x7F000001u, relay::RelayConfig{});  // (127.0.0.1 only)
+    REQUIRE(relay_server.start());
+    const std::uint16_t relay_port = relay_server.port();
+    HosCoopHostOptions o = host_options();
+    CutProxy proxy(nat::Addr{0x7F000001u, o.port});
+    FakeStun host_stun;
+    host_stun.answer_as = proxy.address();   // (the host's internet address: its router, the proxy)
+    FakeStun guest_stun;
+    guest_stun.answer_as = nat::Addr{0x7F000001u, free_port()};   // (nobody there: the host's punches go nowhere)
+    std::atomic<bool> done{false};
+    std::thread serve([&] {
+        while (!done) {
+            relay_server.service(1);
+            host_stun.pump();
+            guest_stun.pump();
+            proxy.pump();
+        }
+    });
+    struct Stop {
+        std::atomic<bool>& done;
+        std::thread& serve;
+        ~Stop() {
+            done = true;
+            if (serve.joinable()) serve.join();
+        }
+    } stop_serving{done, serve};
+
+    std::mutex log_mutex;
+    std::vector<std::string> log;
+    const auto lines_with = [&](const std::string& part) {
+        std::lock_guard lock(log_mutex);
+        int n = 0;
+        for (const auto& line : log) n += line.find(part) != std::string::npos ? 1 : 0;
+        return n;
+    };
+    Game host_game;
+    CoopHostMenu::Hooks hh = host_game.hooks();
+    hh.log = [&](const std::string& line) {
+        std::lock_guard lock(log_mutex);
+        log.push_back(line);
+    };
+    hh.stun_servers = std::vector<nat::Addr>{host_stun.address()};
+    hh.allow_private = true;  // 127.0.0.1 is not an internet address
+    CoopHostMenu::Menu host(hh);
+    const std::string relay_via = "127.0.0.1:" + std::to_string(relay_port);
+    o.invite = 1;
+    o.relay_via = relay_via.c_str();
+    o.relay_room = "Forest-Gang";
+    REQUIRE(host.HostStart(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(host).invite_done != 0 && status_of(host).relay_room[0] != '\0'; }, 8000));
+    const HosCoopStatus hs = status_of(host);
+    REQUIRE(hs.invite[0] != '\0');
+    host_game.start_client();
+
+    Game guest_game;
+    CoopHostMenu::Hooks gh = guest_game.hooks();
+    gh.log = hh.log;
+    gh.stun_servers = std::vector<nat::Addr>{guest_stun.address()};
+    gh.helper_port = 0;  // any free one
+    gh.allow_private = true;
+    gh.direct_silence_ms = 1500;
+    CoopHostMenu::Menu guest(gh);
+    const std::string target = "Forest-Gang@" + relay_via;
+    HosCoopJoinOptions j{};
+    j.size = sizeof j;
+    j.target = target.c_str();
+    j.password = hs.password;
+    j.name = "Navi";
+    REQUIRE(guest.Join(&j) == 1);
+    REQUIRE(wait_for([&] { return status_of(guest).state == HOS_COOP_CONNECTED; }, 15000,
+                     [&] { host_game.client->service(0); }));
+    const Target t = *guest_game.target();
+    CHECK(t.server == "127.0.0.1");
+    CHECK(t.port != relay_port);
+    CHECK(t.first_way == "straight");
+    CHECK(lines_with("coop: join: direct way: result straight, ") == 1);
+    guest_game.start_client(1500);
+    REQUIRE(wait_joined(host, 2, {host_game.client.get(), guest_game.client.get()}, 10000, [&] {
+        host_game.client->service(0);
+        guest_game.client->service(0);
+    }));
+    CHECK(proxy.forwarded > 0);
+    CHECK(relay_server.relay().stats().to_host == 0);   // (read racily, but a count: no game datagram on the relay yet)
+
+    // The direct way dies.
+    proxy.cut = true;
+    bool dropped = false;
+    REQUIRE(wait_for(
+        [&] {
+            return dropped && guest_game.client->state() == coop::net::State::connected &&
+                   lines_with("now through the relay") == 1;
+        },
+        30000,
+        [&] {
+            host_game.client->service(0);
+            guest_game.client->service(0);
+            if (guest_game.client->state() != coop::net::State::connected) dropped = true;
+        }));
+    CHECK(lines_with("coop: join: direct way: silent ") == 1);
+    CHECK(guest_game.connects == 1);   // (the same 127.0.0.1 port: no new connect)
+    {
+        std::lock_guard lock(log_mutex);
+        for (const auto& line : log) {
+            if (line.rfind("coop: join: direct way", 0) != 0) continue;
+            CAPTURE(line);
+            CHECK(line.find("127.0.0.1") == std::string::npos);   // (no address in a room's lines)
+        }
+    }
+
+    guest_game.client->stop();
+    guest.Leave();
+    host_game.client->stop();
+    host.Leave();
+    done = true;
+    serve.join();
+    CHECK(relay_server.relay().stats().to_host > 0);   // (B's game went through the relay at the end)
 }
 
 TEST_CASE("host menu: CopyText cuts to fit and always ends the string") {
@@ -898,4 +1139,548 @@ TEST_CASE("host menu: the server's problem as the menu's number: a port the rout
     CHECK(ProblemOf(HostProblem::kRelay) == HOS_COOP_PROBLEM_RELAY_FAILED);
     CHECK(ProblemOf(HostProblem::kNoInvite) == HOS_COOP_PROBLEM_NO_INVITE_CODE);
     CHECK(ProblemOf(HostProblem::kSymmetric) == HOS_COOP_PROBLEM_SYMMETRIC_NAT);
+}
+
+namespace {
+
+// A fake squadala-steam-link (design-steam-relay-0144): answers the module's control lines over 127.0.0.1 as the
+// program does (steam_link/README.md), so Host and Join are tested without Steam.
+struct FakeSteamLink {
+    std::mutex mutex;
+    std::vector<std::string> heard;
+    std::string answer_host = "READY S-01G00000ABCDE";
+    std::string after_host;   // (said right after answer_host: a link that stops once its lobby was ready)
+    std::string answer_join = "OPEN 27999";
+    std::string answer_meet = "ME 200";              // (Steam ways: MEET's answer)
+    std::string answer_dial = "OPEN 27998 27997";    // (and DIAL's)
+    std::vector<std::string> answer_friends;   // (FRIENDS: these lines, then "FRIENDS <n>")
+    std::atomic<int> friends_asked{0};
+    std::atomic<bool> stop{false};
+    std::thread thread;
+    ~FakeSteamLink() {
+        stop = true;
+        if (thread.joinable()) thread.join();
+    }
+    CoopHostMenu::Hooks add(CoopHostMenu::Hooks h) {
+        h.steam_helper = [] { return std::string("squadala-steam-link"); };
+        h.steam_spawn = [this](const std::vector<std::string>& args, std::string& why) {
+            if (args.size() != 3 || args[1] != "--control" || thread.joinable()) {
+                why = "bad start";
+                return false;
+            }
+            const auto port = static_cast<std::uint16_t>(std::stoi(args[2]));
+            thread = std::thread([this, port] { run(port); });
+            return true;
+        };
+        return h;
+    }
+    void run(std::uint16_t control) {
+        const ENetSocket s = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+        ENetAddress local = nat::to_enet(nat::Addr{0x7F000001u, 0});
+        enet_socket_bind(s, &local);
+        enet_socket_set_option(s, ENET_SOCKOPT_NONBLOCK, 1);
+        const ENetAddress to = nat::to_enet(nat::Addr{0x7F000001u, control});
+        const auto say = [&](const std::string& line) {
+            std::string text = "SQSL 1 " + line;
+            ENetBuffer b;
+            b.data = text.data();
+            b.dataLength = text.size();
+            enet_socket_send(s, &to, &b, 1);
+        };
+        say("STEAM on");
+        while (!stop) {
+            char data[512];
+            ENetAddress from{};
+            ENetBuffer b;
+            b.data = data;
+            b.dataLength = sizeof data;
+            const int n = enet_socket_receive(s, &from, &b, 1);
+            if (n <= 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
+            std::string line(data, static_cast<std::size_t>(n));
+            if (line.rfind("SQSL 1 ", 0) != 0) continue;
+            line.erase(0, 7);
+            {
+                std::lock_guard lock(mutex);
+                heard.push_back(line);
+            }
+            if (line.rfind("HOST ", 0) == 0) {
+                say(answer_host);
+                if (!after_host.empty()) say(after_host);
+            } else if (line.rfind("JOIN ", 0) == 0) {
+                say(answer_join);
+            } else if (line == "FRIENDS") {
+                ++friends_asked;
+                for (const std::string& f : answer_friends) say(f);
+                say("FRIENDS " + std::to_string(answer_friends.size()));
+            } else if (line.rfind("MEET ", 0) == 0) {
+                say(answer_meet);
+            } else if (line.rfind("DIAL ", 0) == 0) {
+                say(answer_dial);
+            } else if (line == "QUIT") {
+                break;
+            }
+        }
+        enet_socket_destroy(s);
+    }
+    std::string line(const std::string& head) {
+        std::lock_guard lock(mutex);
+        for (const std::string& l : heard) {
+            if (l.rfind(head, 0) == 0) return l;
+        }
+        return {};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("host menu: a Steam code is S- and 13 letters or digits, typed loosely, and never a name to look up") {
+    CHECK(CoopSteamLink::IsSteamCode("S-01G00000ABCDE"));
+    CHECK(CoopSteamLink::IsSteamCode(" s-01g00-000abcde "));
+    CHECK(CoopSteamLink::IsSteamCode("S-0IG0O000ABCDE"));   // (I/L read as 1, O as 0)
+    CHECK_FALSE(CoopSteamLink::IsSteamCode("S-01G00000ABCD"));   // 12
+    CHECK_FALSE(CoopSteamLink::IsSteamCode("S-Z1G00000ABCDE"));  // more than 64 bits
+    CHECK_FALSE(CoopSteamLink::IsSteamCode("S-01G00000ABCDU"));  // U is no symbol
+    CHECK_FALSE(CoopSteamLink::IsSteamCode("01G00000ABCDE"));
+    CHECK_FALSE(CoopTitleMenu::NeedsNameLookup("S-01G00000ABCDE"));
+    CHECK(CoopTitleMenu::NeedsNameLookup("s-host.example"));
+    // The host's line: the Steam code first when there is one, the join password after it when copied.
+    CHECK(CoopTitleMenu::HostShareText("room@r", "CODE@r", "INV", "pw", true, "S-01G00000ABCDE") == "S-01G00000ABCDE pw");
+    CHECK(CoopTitleMenu::HostShareText("room@r", "CODE@r", "INV", "pw", false, "S-01G00000ABCDE") == "S-01G00000ABCDE");
+    CHECK(CoopTitleMenu::HostShareText("room@r", "", "", "pw", false) == "room@r");
+    CHECK(std::string(CoopTitleMenu::HostShareWords("room@r", "", "S-01G00000ABCDE")) == "Steam code");
+    const auto read = CoopTitleMenu::ReadJoin("S-01G00000ABCDE pw-steam", {});
+    REQUIRE(std::holds_alternative<CoopTitleMenu::JoinAddress>(read));
+    CHECK(std::get<CoopTitleMenu::JoinAddress>(read).server == "S-01G00000ABCDE");
+    CHECK(std::get<CoopTitleMenu::JoinAddress>(read).password == "pw-steam");
+}
+
+TEST_CASE("host menu: Host asks the Steam link for a lobby on its server's port and shows the Steam code, and Leave quits it") {
+    EnetLife enet;
+    Game game;
+    FakeSteamLink fake;
+    CoopHostMenu::Menu menu(fake.add(game.hooks()));
+    HosCoopHostOptions o = host_options();
+    REQUIRE(menu.HostStart(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).steam_state == HOS_COOP_STEAM_READY; }, 5000));
+    const HosCoopStatus st = status_of(menu);
+    CHECK(st.state == HOS_COOP_HOSTING);
+    CHECK(std::string(st.steam_code) == "S-01G00000ABCDE");
+    CHECK(fake.line("HOST ") == "HOST " + std::to_string(st.port) + " friends " +
+                                    std::to_string(coop::protocol::kProtocolVersion) + " - Saria");   // (no room: "-")
+    CHECK(fake.line("HOST ").find(st.password) == std::string::npos);   // (the password never goes to Steam)
+    menu.Leave();
+    CHECK(wait_for([&] { return !fake.line("QUIT").empty(); }, 3000));
+}
+
+namespace {
+
+// design-lobby-sections-0144 phase 2: a Steam-friends-only host's options, with a relay, a room, UPnP and an invite
+// asked as well (all of them must be shut), and the menu's log kept.
+struct FriendsOnlyHost {
+    Game game;
+    FakeSteamLink fake;
+    std::mutex log_mutex;
+    std::vector<std::string> log;
+    HosCoopHostOptions o = host_options();
+    CoopHostMenu::Hooks hooks() {
+        CoopHostMenu::Hooks h = fake.add(game.hooks());
+        h.log = [this](const std::string& line) {
+            std::lock_guard lock(log_mutex);
+            log.push_back(line);
+        };
+        o.friends_only = 1;
+        o.public_game = 1;   // (friends only wins)
+        o.relay_via = "127.0.0.1:1";
+        o.relay_room = "forest-gang";
+        o.upnp = 1;
+        o.invite = 1;
+        o.same_network_open = 1;
+        return h;
+    }
+    bool logged(const std::string& has) {
+        std::lock_guard lock(log_mutex);
+        return std::any_of(log.begin(), log.end(), [&](const std::string& l) { return l.find(has) != std::string::npos; });
+    }
+};
+
+}  // namespace
+
+TEST_CASE("host menu: Steam friends only: 127.0.0.1, no invite, relay, UPnP or LAN way, and the Steam link still starts") {
+    EnetLife enet;
+    FriendsOnlyHost f;
+    CoopHostMenu::Menu menu(f.hooks());
+    REQUIRE(menu.HostStart(&f.o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).steam_state == HOS_COOP_STEAM_READY; }, 5000));
+    const HosCoopStatus st = status_of(menu);
+    CHECK(st.state == HOS_COOP_HOSTING);
+    CHECK(f.logged("Steam friends only: listening on 127.0.0.1"));
+    CHECK(f.fake.line("HOST ") == "HOST " + std::to_string(st.port) + " friendsonly " +
+                                      std::to_string(coop::protocol::kProtocolVersion) + " - Saria");
+    CHECK(st.no_invite == 1);
+    CHECK(st.same_network_open == 0);
+    CHECK(st.upnp_open == 0);
+    CHECK(std::string(st.relay_code).empty());
+    CHECK(std::string(st.relay_room).empty());
+    CHECK_FALSE(coop::protocol::is_public_join_password(st.password));   // (not a public game's: a password of its own)
+    CHECK(std::string(st.steam_code) == "S-01G00000ABCDE");
+    menu.Leave();
+    CHECK(wait_for([&] { return !f.fake.line("QUIT").empty(); }, 3000));
+}
+
+TEST_CASE("host menu: Steam friends only: a Steam link failing before its lobby is ready stops hosting with its reason") {
+    EnetLife enet;
+    FriendsOnlyHost f;
+    f.fake.answer_host = "FAIL Steam friends only needs a newer Steam";
+    CoopHostMenu::Menu menu(f.hooks());
+    REQUIRE(menu.HostStart(&f.o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_FAILED; }, 5000));
+    const HosCoopStatus st = status_of(menu);
+    CHECK(st.problem == HOS_COOP_PROBLEM_STEAM);
+    CHECK(std::string(st.message) == "Steam: Steam friends only needs a newer Steam");
+    CHECK(f.game.disconnects.load() == 1);   // (its own game left the server it had joined)
+}
+
+TEST_CASE("host menu: Steam friends only: a Steam link lost after its lobby was ready leaves the game running, door shut") {
+    EnetLife enet;
+    FriendsOnlyHost f;
+    f.fake.after_host = "FAIL Steam is not running any more";
+    CoopHostMenu::Menu menu(f.hooks());
+    REQUIRE(menu.HostStart(&f.o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).steam_state == HOS_COOP_STEAM_FAILED; }, 5000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const HosCoopStatus st = status_of(menu);
+    CHECK(st.state == HOS_COOP_HOSTING);
+    CHECK(std::string(st.message) == "Steam stopped: host again to let friends in");
+    CHECK(f.game.disconnects.load() == 0);
+    menu.Leave();
+}
+
+TEST_CASE("host menu: Steam friends only without the Steam link program is refused, never an open game") {
+    EnetLife enet;
+    Game game;
+    CoopHostMenu::Menu menu(game.hooks());   // (no steam_helper)
+    HosCoopHostOptions o = host_options();
+    o.friends_only = 1;
+    CHECK(menu.HostStart(&o) == 0);
+    const HosCoopStatus st = status_of(menu);
+    CHECK(st.state == HOS_COOP_FAILED);
+    CHECK(st.problem == HOS_COOP_PROBLEM_STEAM);
+    CHECK_FALSE(game.target().has_value());
+}
+
+TEST_CASE("host menu: an older caller's options (no friends_only field) host as before") {
+    EnetLife enet;
+    Game game;
+    CoopHostMenu::Menu menu(game.hooks());   // (no Steam link program either)
+    HosCoopHostOptions o = host_options();
+    o.friends_only = 1;   // (past the size an older caller gives: never read)
+    o.size = static_cast<std::uint32_t>(offsetof(HosCoopHostOptions, friends_only));
+    REQUIRE(menu.HostStart(&o) == 1);
+    CHECK(wait_for([&] { return status_of(menu).state == HOS_COOP_HOSTING; }, 3000));
+    menu.Leave();
+}
+
+TEST_CASE("host menu: Steam not running: the host still hosts, the Steam code stays empty") {
+    EnetLife enet;
+    Game game;
+    FakeSteamLink fake;
+    fake.answer_host = "FAIL Steam did not start (is Steam running and signed in?)";
+    CoopHostMenu::Menu menu(fake.add(game.hooks()));
+    HosCoopHostOptions o = host_options();
+    REQUIRE(menu.HostStart(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).steam_state == HOS_COOP_STEAM_FAILED; }, 5000));
+    CHECK(status_of(menu).state == HOS_COOP_HOSTING);
+    CHECK(std::string(status_of(menu).steam_code).empty());
+    menu.Leave();
+}
+
+TEST_CASE("host menu: Join with a Steam code: the link enters the lobby and the game connects to its 127.0.0.1 port") {
+    EnetLife enet;
+    Game game;
+    {
+        CoopHostMenu::Menu none(game.hooks());   // (no Steam link program next to the module)
+        HosCoopJoinOptions o{};
+        o.size = sizeof o;
+        o.target = "S-01G00000ABCDE";
+        o.password = "pw-steam";
+        CHECK(none.Join(&o) == 0);
+        CHECK(status_of(none).problem == HOS_COOP_PROBLEM_STEAM);
+    }
+    FakeSteamLink fake;
+    CoopHostMenu::Menu menu(fake.add(game.hooks()));
+    HosCoopJoinOptions o{};
+    o.size = sizeof o;
+    o.target = "S-01G00000ABCDE";
+    CHECK(menu.Join(&o) == 0);
+    CHECK(status_of(menu).problem == HOS_COOP_PROBLEM_NO_PASSWORD);
+    o.password = "pw-steam";
+    o.name = "Link";
+    REQUIRE(menu.Join(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_CONNECTED; }, 5000));
+    const Target t = *game.target();
+    CHECK(t.server == "127.0.0.1");
+    CHECK(t.port == 27999);
+    CHECK(t.name == "Link");
+    CHECK(t.password == "pw-steam");
+    CHECK(t.steam_link_port == 0);   // (an older helper: no guest link port)
+    CHECK(fake.line("JOIN ") == "JOIN S-01G00000ABCDE " + std::to_string(coop::protocol::kProtocolVersion));
+    menu.Leave();
+    CHECK(game.disconnects == 1);
+    CHECK(wait_for([&] { return !fake.line("QUIT").empty(); }, 3000));
+}
+
+TEST_CASE("host menu: the Steam link's PEER and OPEN lines: ports and members read, anything else refused") {
+    std::uint16_t port = 0, link = 0;
+    std::uint64_t member = 0;
+    REQUIRE(CoopSteamLink::ParsePeerLine("PEER 2 in 52001 76561197960287930", port, member));
+    CHECK(port == 52001);
+    CHECK(member == 76561197960287930ull);
+    REQUIRE(CoopSteamLink::ParsePeerLine("PEER 2 out 52001", port, member));
+    CHECK(port == 52001);
+    CHECK(member == 0);
+    CHECK_FALSE(CoopSteamLink::ParsePeerLine("PEER 2 in", port, member));            // (an older helper)
+    CHECK_FALSE(CoopSteamLink::ParsePeerLine("PEER 2 in 52001", port, member));      // no member
+    CHECK_FALSE(CoopSteamLink::ParsePeerLine("PEER 2 in 70000 5", port, member));    // no port
+    CHECK_FALSE(CoopSteamLink::ParsePeerLine("PEER 2 in 52001 0", port, member));
+    CHECK_FALSE(CoopSteamLink::ParsePeerLine("PEER 2 in 52001 99999999999999999999999", port, member));
+    CHECK_FALSE(CoopSteamLink::ParsePeerLine("PING 2 52001", port, member));
+    REQUIRE(CoopSteamLink::ParseOpenLine("OPEN 27999 28001", port, link));
+    CHECK(port == 27999);
+    CHECK(link == 28001);
+    REQUIRE(CoopSteamLink::ParseOpenLine("OPEN 27999", port, link));
+    CHECK(link == 0);
+    REQUIRE(CoopSteamLink::ParseOpenLine("OPEN 27999 x", port, link));
+    CHECK(link == 0);
+    CHECK_FALSE(CoopSteamLink::ParseOpenLine("OPEN 0", port, link));
+    CHECK_FALSE(CoopSteamLink::ParseOpenLine("READY S-01G00000ABCDE", port, link));
+}
+
+TEST_CASE("host menu: a Steam join with a guest link port hands it to the game's co-op") {
+    EnetLife enet;
+    Game game;
+    FakeSteamLink fake;
+    fake.answer_join = "OPEN 27999 28001";
+    CoopHostMenu::Menu menu(fake.add(game.hooks()));
+    HosCoopJoinOptions o{};
+    o.size = sizeof o;
+    o.target = "S-01G00000ABCDE";
+    o.password = "pw-steam";
+    o.name = "Link";
+    REQUIRE(menu.Join(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_CONNECTED; }, 5000));
+    CHECK(game.target()->port == 27999);
+    CHECK(game.target()->steam_link_port == 28001);
+    menu.Leave();
+}
+
+TEST_CASE("host menu: a Steam join the link refuses says why") {
+    EnetLife enet;
+    Game game;
+    FakeSteamLink fake;
+    fake.answer_join = "FAIL that Steam code is not a Squadala co-op game";
+    CoopHostMenu::Menu menu(fake.add(game.hooks()));
+    HosCoopJoinOptions o{};
+    o.size = sizeof o;
+    o.target = "S-01G00000ABCDE";
+    o.password = "pw-steam";
+    REQUIRE(menu.Join(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_FAILED; }, 5000));
+    CHECK(status_of(menu).problem == HOS_COOP_PROBLEM_STEAM);
+    CHECK(std::string(status_of(menu).message).find("not a Squadala co-op game") != std::string::npos);
+    CHECK_FALSE(game.target().has_value());
+    menu.Leave();
+}
+
+TEST_CASE("host menu: a Steam friend's line reads back as its code, protocol, kind, room and Steam name") {
+    CoopSteamLink::FriendGame g;
+    REQUIRE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 f - Saria of the Woods", g));
+    CHECK(g.code == "S-01G00000ABCDE");
+    CHECK(g.protocol == 27);
+    CHECK(g.name == "Saria of the Woods");
+    CHECK(g.kind == 'f');
+    CHECK(g.room.empty());
+    // design-lobby-sections-0144: a public game's room
+    REQUIRE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 p forest-4821 Saria of the Woods", g));
+    CHECK(g.kind == 'p');
+    CHECK(g.room == "forest-4821");
+    CHECK(g.name == "Saria of the Woods");
+    REQUIRE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 o - Ruto", g));
+    CHECK(g.kind == 'o');
+    CHECK(g.room.empty());
+    CHECK(g.name == "Ruto");
+    REQUIRE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 f - Mido", g));
+    CHECK(g.kind == 'f');
+    CHECK(g.name == "Mido");
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 Saria of the Woods", g));   // (no kind)
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 x - Saria", g));
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 f -", g));                   // (no name)
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIEND notacode 27 f - Saria", g));
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE x f - Saria", g));
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIENDS 2", g));
+    CHECK_FALSE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27", g));
+    // (a long Steam name is cut at 64 bytes on a whole UTF-8 letter: 63 letters, then a 2-byte one, are 63 bytes)
+    REQUIRE(CoopSteamLink::ParseFriendLine("FRIEND S-01G00000ABCDE 27 f - " + std::string(63, 'a') + "\xC3\xA9zz", g));
+    CHECK(g.name == std::string(63, 'a'));
+}
+
+TEST_CASE("host menu: Steam friends: the link runs only while the list is looked at, and lists what it says") {
+    EnetLife enet;   // (the fake's socket outlives the list's own ENet start)
+    FakeSteamLink fake;
+    fake.answer_friends = {"FRIEND S-01G00000ABCDE 27 f - Saria", "FRIEND S-01G00000ABCDF 26 p forest Mido", "PING host 5"};
+    CoopSteamLink::FriendsList list(fake.add({}).steam_spawn);
+    CHECK(list.Now().games.empty());
+    list.Look("squadala-steam-link", true);
+    REQUIRE(wait_for([&] { return list.Now().heard; }, 5000));
+    const auto now = list.Now();
+    REQUIRE(now.games.size() == 2);
+    CHECK(now.games[0].name == "Saria");
+    CHECK(now.games[1].protocol == 26);
+    CHECK(now.games[1].kind == 'p');
+    CHECK(now.games[1].room == "forest");
+    CHECK(now.state.empty());
+    list.AskNow();
+    REQUIRE(wait_for([&] { return fake.friends_asked.load() >= 2; }, 5000));
+    list.Look("squadala-steam-link", false);   // (the page left: QUIT)
+    REQUIRE(wait_for([&] { return !fake.line("QUIT").empty(); }, 5000));
+}
+
+TEST_CASE("host menu: Steam friends: Steam not running says why, and an empty list says so") {
+    EnetLife enet;
+    {
+        FakeSteamLink fake;
+        CoopSteamLink::FriendsList list(fake.add({}).steam_spawn);
+        list.Look("squadala-steam-link", true);
+        REQUIRE(wait_for([&] { return list.Now().heard; }, 5000));
+        CHECK(list.Now().state == "No Steam friend hosts a co-op game now");
+        CHECK(fake.friends_asked.load() >= 2);   // (the first empty answer asked once more before it is said)
+        list.Look("", false);
+    }
+    CoopSteamLink::FriendsList none([](const std::vector<std::string>&, std::string& why) {
+        why = "the Steam link program did not start";
+        return false;
+    });
+    none.Look("squadala-steam-link", true);
+    REQUIRE(wait_for([&] { return none.Now().state.rfind("Steam: ", 0) == 0; }, 5000));
+    CHECK(none.Now().games.empty());
+}
+
+TEST_CASE("host menu: Steam friends: a link that ended is started again only by Refresh or reopening, never per frame") {
+    EnetLife enet;
+    std::atomic<int> spawns{0};
+    CoopSteamLink::FriendsList list([&](const std::vector<std::string>&, std::string& why) {
+        ++spawns;
+        why = "Steam is not running";
+        return false;
+    });
+    list.Look("squadala-steam-link", true);
+    REQUIRE(wait_for([&] { return list.Now().state == "Steam: Steam is not running"; }, 5000));
+    for (int frame = 0; frame < 30; ++frame) {   // (the module looks every frame while the list shows)
+        list.Look("squadala-steam-link", true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(spawns.load() == 1);
+    CHECK(list.Now().state == "Steam: Steam is not running");   // (the why stays, no "Asking Steam..." flicker)
+    list.AskNow();   // (Refresh)
+    list.Look("squadala-steam-link", true);
+    REQUIRE(wait_for([&] { return spawns.load() == 2; }, 5000));
+    REQUIRE(wait_for([&] { list.Look("squadala-steam-link", true); return list.Now().state.rfind("Steam: ", 0) == 0; }, 5000));
+    list.Look("squadala-steam-link", false);   // (the page left, then opened again)
+    list.Look("squadala-steam-link", true);
+    REQUIRE(wait_for([&] { return spawns.load() == 3; }, 5000));
+}
+
+// Steam ways (design-direct-connection-0144 phase 1): the helper beside a join that is not a Steam code join.
+namespace {
+struct WayProbe {
+    std::mutex mutex;
+    std::vector<std::uint64_t> here;
+    std::vector<std::pair<std::uint16_t, std::uint16_t>> ways;
+    std::optional<std::uint64_t> news;
+    std::vector<std::string> logs;
+    CoopSteamLink::WayHooks hooks() {
+        CoopSteamLink::WayHooks h;
+        h.here = [this](std::uint64_t m) { std::lock_guard l(mutex); here.push_back(m); };
+        h.host = [this] { std::lock_guard l(mutex); return std::exchange(news, std::nullopt); };
+        h.way = [this](std::uint16_t g, std::uint16_t k) { std::lock_guard l(mutex); ways.emplace_back(g, k); };
+        h.log = [this](const std::string& s) { std::lock_guard l(mutex); logs.push_back(s); };
+        return h;
+    }
+    template <class F> auto with(F f) { std::lock_guard l(mutex); return f(); }
+};
+}  // namespace
+
+TEST_CASE("host menu: Steam ways: the helper says ME, dials only the host the server names, hands the client its ports") {
+    EnetLife enet;
+    FakeSteamLink fake;
+    WayProbe probe;
+    const CoopHostMenu::Hooks h = fake.add({});
+    CoopSteamLink::Way way("squadala-steam-link", coop::protocol::kProtocolVersion, probe.hooks(), h.steam_spawn);
+    way.Start();
+    REQUIRE(wait_for([&] { return probe.with([&] { return !probe.here.empty(); }); }, 5000));
+    CHECK(probe.with([&] { return probe.here[0]; }) == 200);
+    CHECK(fake.line("MEET ") == "MEET " + std::to_string(coop::protocol::kProtocolVersion));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(fake.line("DIAL ").empty());   // (no STEAM_PATH yet: nobody to dial)
+    probe.with([&] { probe.news = 100; return 0; });
+    REQUIRE(wait_for([&] { return probe.with([&] { return !probe.ways.empty(); }); }, 5000));
+    CHECK(fake.line("DIAL ") == "DIAL 100");
+    CHECK(probe.with([&] { return probe.ways[0]; }) == std::pair<std::uint16_t, std::uint16_t>{27998, 27997});
+    way.Stop();
+    CHECK(wait_for([&] { return !fake.line("QUIT").empty(); }, 3000));
+    for (const std::string& line : probe.logs) {
+        CAPTURE(line);
+        CHECK(line.find("200") == std::string::npos);   // (no Steam id in the log)
+        CHECK(line.rfind("coop: net: Steam way: ", 0) == 0);
+    }
+}
+
+TEST_CASE("host menu: Steam ways: never in a public game, nor at the start toward this PC's own server") {
+    using CoopSteamLink::WayForGame;
+    using CoopSteamLink::WayForStart;
+    const std::string room = coop::protocol::public_join_password("forest-4821");
+    CHECK(WayForGame("deku-tree"));
+    CHECK(WayForGame(""));
+    CHECK_FALSE(WayForGame(room));
+    // coop.ini's session at the game's start: a friend's address, a relay's, an invite code's join helper on this PC
+    CHECK(WayForStart("192.168.1.20", "deku-tree", false));
+    CHECK(WayForStart("relay.example.net", "deku-tree", false));
+    CHECK(WayForStart("127.0.0.1", "deku-tree", true));
+    CHECK_FALSE(WayForStart("127.0.0.1", "deku-tree", false));   // (Host.bat's own server, player 1's local game)
+    CHECK_FALSE(WayForStart("LocalHost", "deku-tree", false));
+    CHECK_FALSE(WayForStart("", "deku-tree", false));            // (solo)
+    CHECK_FALSE(WayForStart("relay.example.net", room, false));
+    CHECK_FALSE(WayForStart("127.0.0.1", room, true));
+}
+
+TEST_CASE("host menu: Steam ways: Steam not running is one log line, and the client is never told anything") {
+    EnetLife enet;
+    FakeSteamLink fake;
+    fake.answer_meet = "FAIL Steam did not start (is Steam running and signed in?)";
+    WayProbe probe;
+    const CoopHostMenu::Hooks h = fake.add({});
+    CoopSteamLink::Way way("squadala-steam-link", coop::protocol::kProtocolVersion, probe.hooks(), h.steam_spawn);
+    way.Start();
+    REQUIRE(wait_for([&] { return probe.with([&] { return !probe.logs.empty(); }); }, 5000));
+    way.Stop();
+    CHECK(probe.logs == std::vector<std::string>{"coop: net: Steam way: off (Steam did not start (is Steam running and signed in?))"});
+    CHECK(probe.here.empty());
+    CHECK(probe.ways.empty());
+}
+
+// design-relay-lockout-shared-address-0145: the lockout's log line counts this game's own wrong asks in 10 minutes.
+TEST_CASE("host menu: a relay lockout line counts this game's own wrong asks, the same one again once as different") {
+    CoopHostMenu::RelayWrongAsks asks;
+    CHECK(asks.LockoutLine(0) == "relay lockout: this game sent 0 wrong asks (0 different) in the last 10 minutes");
+    // A typed code is asked as a code and as a room: 2 asks a Join; pressed 3 times.
+    for (int i = 0; i < 3; ++i) asks.Add(1000 + static_cast<std::uint64_t>(i), "ABCDEFGH", "ABCD-EFGH");
+    asks.Add(2000, "", "Forest-Gang");
+    asks.Add(2001, "", "forest-gang");   // (a room in another case is the same room)
+    CHECK(asks.LockoutLine(3000) == "relay lockout: this game sent 8 wrong asks (3 different) in the last 10 minutes");
+    // Older than 10 minutes: no longer counted.
+    CHECK(asks.LockoutLine(1002 + 10 * 60'000) ==
+          "relay lockout: this game sent 2 wrong asks (1 different) in the last 10 minutes");
+    CHECK(asks.LockoutLine(2001 + 10 * 60'000) == "relay lockout: this game sent 0 wrong asks (0 different) in the last 10 minutes");
 }

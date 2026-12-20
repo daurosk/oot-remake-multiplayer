@@ -27,6 +27,8 @@ enum class Kind : std::uint32_t {
     Refused = 4, // a Life step took a give tied to our replayed hit, which its damage step never took (LifeTable):
                  // Life component; from: the component's life flags (Life + 0x1d18);
                  // flags kWithdrawn: the replay was still waiting in the component, withdrawn
+    Held = 5,    // a copy boss's Life step held at 1 (CoopBossNative HeldLifeStep): Life component, the part of our
+                 // game's own damage it cut (HeldCut)
 };
 
 // Event::flags.
@@ -178,8 +180,8 @@ constexpr bool HitIdReached(std::uint32_t last, std::uint32_t ours) {
 // Damage another player dealt, for the game's own Life step to take (the
 // LIFE_STEP hook adds it to that frame's sum, on the game's thread): no
 // write into the game's damage field from our thread. One writer (the
-// Objects step), the game's job threads taking. A full table refuses (Give
-// answers false).
+// Objects step), the game's job threads taking. Only a full table refuses (Give
+// answers false and says why: GiveRefused).
 //
 // Row 270 (the same cause as CoopDifficulty::Kinds): a slot is its
 // component's only while the component lives. The object walk ends with
@@ -193,26 +195,61 @@ constexpr bool HitIdReached(std::uint32_t last, std::uint32_t ours) {
 // replay was to deal, given because its damage step had not taken the replay. At the step it is dropped when the
 // component's last hit id has reached the replay's (its damage step took the replay after all, which dealt it), and
 // taken otherwise; the step then withdraws the replay (Step's `withdraw`), so the same fall is never dealt twice.
+// fix-life-step-give-refused-0144 (row 1158, a Gohma egg in a two-player Deku Tree): a give was refused with
+// 'table full' for every false answer, latched once. Give probed only 16 slots from the hash, so 16 live keys in a
+// row refused a new component with most of the 256 slots free (linear probing: by chance at ~110 live of 256), and
+// an amount of 0 or no component was called 'full' too. Now a probe runs on to the end of its run, through the whole
+// table: a give is refused for room only when all kSlots hold live components; Give says why it refused; Sweep turns
+// freed slots at the end of a run back into empty ones, so a miss (most components are never given) stops early.
+enum class GiveRefused : std::uint8_t {
+    none = 0,      // given
+    no_component,  // component 0 (or the freed mark): nothing to give to
+    nothing,       // an amount of 0: nothing to give (a hurt and a change taken back that cancel)
+    full,          // every slot holds a live component (Live() == kSlots)
+};
+constexpr const char* GiveRefusedName(GiveRefused why) noexcept {
+    switch (why) {
+    case GiveRefused::none:
+        return "given";
+    case GiveRefused::no_component:
+        return "no Life component";
+    case GiveRefused::nothing:
+        return "an amount of 0";
+    case GiveRefused::full:
+        return "its table is full";
+    }
+    return "?";
+}
+
 class LifeTable {
 public:
     static constexpr std::size_t kSlots = 256;
-    static constexpr std::size_t kProbes = 16;
 
     // `judged`: the life its owner's game says this copy has (CoopObjects' Lower), not a hit for our game to judge:
     // a step that takes it to a death goes past the component's own life stops (PassStops).
     // `tied_to`: the hit id of our replay this give stands in for (kNoHitId: none).
+    // `why` (when given): GiveRefused::none when given, else why not.
     bool Give(std::uint64_t component, std::int32_t amount, bool judged = false,
-              std::uint32_t tied_to = kNoHitId) noexcept {
-        if (component == 0 || amount == 0) {
+              std::uint32_t tied_to = kNoHitId, GiveRefused* why = nullptr) noexcept {
+        const auto refuse = [why](GiveRefused r) {
+            if (why != nullptr) {
+                *why = r;
+            }
             return false;
+        };
+        if (why != nullptr) {
+            *why = GiveRefused::none;
         }
-        if (component == kFreed) {
-            return false;
+        if (component == 0 || component == kFreed) {
+            return refuse(GiveRefused::no_component);
+        }
+        if (amount == 0) {
+            return refuse(GiveRefused::nothing);
         }
         Slot* slot = nullptr;
         std::size_t slot_at = 0;
         bool found = false;
-        for (std::size_t i = 0; i < kProbes && !found; ++i) {
+        for (std::size_t i = 0; i < kSlots && !found; ++i) {
             const std::size_t at = (Hash(component) + i) % kSlots;
             const std::uint64_t key = slots_[at].key.load(std::memory_order_acquire);
             if (key == component) {
@@ -230,7 +267,7 @@ public:
             }
         }
         if (slot == nullptr) {
-            return false;
+            return refuse(GiveRefused::full);  // (no empty or freed slot in the whole table)
         }
         Slot& s = *slot;
         seen_[slot_at] = sweep_;
@@ -277,7 +314,17 @@ public:
                 s.judged.store(false, std::memory_order_relaxed);
             }
         }
+        Unmark();
         ++sweep_;
+    }
+    // Live components holding a slot (the writer's thread: for the refusal line).
+    std::size_t Live() const noexcept {
+        std::size_t n = 0;
+        for (const Slot& s : slots_) {
+            const std::uint64_t key = s.key.load(std::memory_order_relaxed);
+            n += key != 0 && key != kFreed ? 1 : 0;
+        }
+        return n;
     }
     // What the step adds this frame (0 for a component never given any).
     // judged (when given): whether any of it was a judged give.
@@ -354,7 +401,7 @@ private:
         if (component == 0 || component == kFreed) {
             return nullptr;
         }
-        for (std::size_t i = 0; i < kProbes; ++i) {
+        for (std::size_t i = 0; i < kSlots; ++i) {
             Slot& s = slots_[(Hash(component) + i) % kSlots];
             const std::uint64_t key = s.key.load(std::memory_order_acquire);
             if (key == 0) {
@@ -365,6 +412,34 @@ private:
             }
         }
         return nullptr;
+    }
+    // (Sweep, the writer) A freed slot just before an empty one ends its run: no live key lies past it (a probe
+    // stops at the empty one), so it becomes empty too, and so on back. Without this, freed marks pile up over a
+    // long scene and every miss (Take/Pending of a component never given) walks the whole table. A reader that
+    // reads the new empty key stops where it would have found nothing anyway.
+    void Unmark() noexcept {
+        std::size_t live = 0;
+        for (std::size_t at = 0; at < kSlots; ++at) {
+            const std::uint64_t key = slots_[at].key.load(std::memory_order_relaxed);
+            live += key != 0 && key != kFreed ? 1 : 0;
+            if (key != 0) {
+                continue;
+            }
+            for (std::size_t back = 1; back < kSlots; ++back) {
+                Slot& s = slots_[(at + kSlots - back) % kSlots];
+                if (s.key.load(std::memory_order_relaxed) != kFreed) {
+                    break;
+                }
+                s.key.store(0, std::memory_order_release);
+            }
+        }
+        if (live == 0) {
+            for (Slot& s : slots_) {
+                if (s.key.load(std::memory_order_relaxed) == kFreed) {
+                    s.key.store(0, std::memory_order_release);  // (only freed marks left, no empty slot to start from)
+                }
+            }
+        }
     }
     std::array<Slot, kSlots> slots_{};
     // The writer's own: the sweep in which each slot's component was last alive or given to, and the sweep now.
@@ -501,16 +576,28 @@ inline std::int32_t Step(Ring& ring, LifeTable& table, std::uint64_t component, 
     return sum + table.Take(component, judged, last_id, withdraw);
 }
 
+// fix-boss-held-hit-0144: the part of our game's own damage of this frame (`own`) that a copy boss's held Life step
+// cut (`before` -> `after`, CoopBossNative::Table::HeldLifeStep): its owner's game judges it (Sync::GameHeld). None of
+// it for a step that took our replay of another player's hit (`replay`), and never more than our own damage: what was
+// given to the step (the owner's life, LifeTable) is no hit of ours.
+constexpr std::int32_t HeldCut(std::int32_t own, std::int32_t before, std::int32_t after, bool replay) noexcept {
+    if (replay || own <= 0 || after >= before) {
+        return 0;
+    }
+    return own < before - after ? own : before - after;
+}
+
 // enemy-late-kill: a give tied to our replay was taken in the replay's place (Step's `withdraw`). The replay still
 // waiting in the component is withdrawn, so a damage step that takes it later cannot deal the same fall again.
 // replay-handle-0122 (review-b213-1): no game word holds an id of ours, so "still waiting" is the Replayer's own
-// table: `replayed` (ReplayedId) is that replay (no later write of ours), `taken` (TakenId) has not reached it, and
+// table: `replayed` (ReplayedId) is that replay or a later write of ours (fix-copy-asleep-hit-doubled-0144: a copy
+// asleep got the same fall re-asked as new replays, the last one still waited at the wake), `taken` (TakenId) has not reached it, and
 // the game's record waits (`present`, Life + 0x24c, set) and is the one we wrote: `waiting_print`, the Fingerprint
 // of its words +0x250.. (CoopHitReplay::ReadWaitingCopy), equal to `our_print` (the Replayer's Print; an attack id
 // alone would not do: contact damage reuses its id, review-b213-1). True: clear the present word.
 constexpr bool WithdrawReplay(std::uint32_t withdraw, std::uint32_t replayed, std::uint32_t taken,
                               std::uint32_t present, std::uint64_t waiting_print, std::uint64_t our_print) {
-    return withdraw != kNoHitId && replayed == withdraw && !HitIdReached(taken, withdraw) && present != 0 &&
+    return withdraw != kNoHitId && HitIdReached(replayed, withdraw) && !HitIdReached(taken, withdraw) && present != 0 &&
            waiting_print == our_print;
 }
 

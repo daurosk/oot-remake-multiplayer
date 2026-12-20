@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// design-boss-target-steer-0142 phase 1 (Gohma): who a steered boss goes at, and the hits it landed on another player's
+// real-Player copy in its owner's game. Pure rules (tests/lichii/boss_aim_test.cpp); the hook (coop_boss_game.cpp
+// AimFrame) reads the places and puts the chosen body in the boss's Target slot 0 through the game's own
+// ActorLink::Set; the object walk (coop_objects_sync.cpp) carries the pick and the hits in the boss's samples
+// (ObjectComponent::aim), and the hit player's own game takes each hit on its own Link (CoopObjects::HurtOurLink).
+// One decision maker: only the boss OWNER's game picks; a copy's game only shows the same pick (its copy boss faces
+// that player) and takes the hits aimed at its own Link. No session (Solo): nothing here is called.
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "coop/protocol/messages.hpp"
+
+namespace CoopBossAim {
+
+// The nearest rule's hysteresis: the boss keeps its player until another is this much nearer (design phase 1).
+inline constexpr float kHysteresisM = 2.0f;
+// A player farther from the boss than this is not in its fight (outside the boss's area: never chosen). Guess
+// (logged): every boss room of the eight dungeons fits in it.
+inline constexpr float kAreaM = 40.0f;
+// How long one hit rides the boss's samples (they may be lost; the receiver takes each seq once), as row 230's.
+inline constexpr std::uint64_t kHitShowUs = 1'500'000;
+
+// A Target slot's ActorLink sits at slot + 0x08 (record +0x10, generation +0x18: CoopBossWatch::aim_addr). The game's
+// own write of an actor into an ActorLink is ActorLink::Set main+0x2bc440 (link, actor, u16 0), as our lock-on's
+// (coop_pvp_native.h kActorLinkSet; it stores [actor+0x1b0] and [actor+0x18] and lets the old actor go first).
+inline constexpr std::uint64_t kSlotLink = 0x08;
+inline constexpr std::uint64_t kActorLinkSet = 0x2bc440;
+inline constexpr std::uint64_t kActorPosition = 0x31c;  // 3 x f32 (coop_boss_shots.h)
+// The most Sets per boss per second: the game's own node may write slot 0 again (N3); we put ours back at most this
+// often and say how often we had to.
+inline constexpr std::uint32_t kSetsPerSecond = 4;
+// Phase 2: the player who last hit the boss is gone at for this long (design: "last hitter for 4 s").
+inline constexpr std::uint64_t kHitterUs = 4'000'000;
+
+// The bosses in kSteeredBosses (their N4 rows are clean, docs/boss-multiplayer.md "Boss target steer"), and with
+// all (design-boss-owner-model-0144 phase 1b, switch CoopCoreSwitches::BossSteerAll, key boss_steer_all) those in
+// kSteeredAllBosses too. The one-argument form reads the switch. The server's no-turn row
+// (server/boss_turns.hpp TurnRule::steered; every boss with boss_one_owner, phase 1a) is the server's own.
+bool Steered(std::string_view actor, bool all);
+bool Steered(std::string_view actor);
+// The bosses steered so far (one added per phase 3 commit, each a clean N4 row).
+inline constexpr std::string_view kSteeredBosses[] = {
+    // Phase 3. N4 clean: QueryPerceptionFilterConditionIsPlayerInteracted is his bomb pick, not his target; his
+    // roll corner stays in slot 1.
+    "Enemy_DungeonBoss_Dodongo",
+    "Enemy_DungeonBoss_Barinade",  // N4 clean; her parts with owners of their own keep their own targets
+    "Enemy_DungeonBoss_Volvagia",  // N4 clean (event only)
+    // N4 clean (none by name). His second half is a plain part of his group (the server reads his row) but fights
+    // as its own body with its own Target slot: steered where this game's walk names it (guess, logged).
+    "Enemy_DungeonBoss_Ganon",
+    "Enemy_DungeonBoss_Ganon_SecondHalfBattle",
+    "Enemy_DungeonBoss_Gohma",  // phase 1; N4 clean (only her event's OneShotSetOwnAsInstrumentPlayer)
+};
+// design-boss-owner-model-0144 phase 1b: the N4 check of every other boss (docs/boss-multiplayer.md "Boss target
+// steer", phase 1b). Passes: none of its AI nodes reads a Player-only state of its TARGET that picks an attack or acts
+// on a player; its target reads are place, direction, validity, sameness or defeat (they read a real-Player copy as
+// well as our Link). A read of OUR Player (lens of truth, hiding hole, out of room) does not depend on the target and
+// is the same steered or not.
+inline constexpr std::string_view kSteeredAllBosses[] = {
+    // No target state node; his flying and land attacks read the target's place only. His rally ball is each game's
+    // own shot until phase 4 (the copy player returns their own game's ball, as Barinade's beam).
+    "Enemy_DungeonBoss_PhantomGanon",
+    // Ganondorf_Common_IsSpecialAttackForNearPlayer is a board bool his punch sets from the distance to his target.
+    "Enemy_DungeonBoss_Ganondorf",
+    // His body reads only QueryTargetIsValid (QueryGetPlayerStatusIsActiveGlassTruth is our own Player's lens). His
+    // hands fail (below) and are parts of their own: not steered here (phase 4 steers parts).
+    "Enemy_DungeonBoss_BongoBongo",
+    // design-boss-darklink-morpha-0144 C1: her N4 fail (QueryTargetIsSwim picks her attack from the target's swimming)
+    // is met by her land filter (LandOnly: a swimming player is no candidate, so the node reads false for every pick
+    // but our own Link, which the game reads itself). Her tentacles follow her pick (FollowsRoot), and keep our Link in
+    // the Spin attack, the grab (KeepsOurLink).
+    "Enemy_DungeonBoss_Morpha",
+    "Enemy_DungeonBoss_Morpha_Tentacle",
+    // Mid-bosses: only the common enemy nodes (TargetIsValid / IsDefeated / IsInaccessible) and their events.
+    "Enemy_MiddleBoss_BigOcto",
+    "Enemy_MiddleBoss_Poe_Meg",
+    "Enemy_MiddleBoss_FlareDancer",  // IsCheckPlayerAttackOnly is a param of her hookshot-hit sensor (false)
+    // QueryTargetIsSameTarget (sameness) and the pair's CoopSwitch read places; ContactSurfaceMaterial is physics.
+    "Enemy_MiddleBoss_Lizalfos",
+    // QueryTargetIsSameTarget; ForbidAttackPermission is the game's per-target attack slot (any target);
+    // QueryTargetGetIsActiveSkipASEvent only sets his own IsTargetPosLock during a large attack (a copy: no lock, the
+    // swing still goes at its place).
+    "Enemy_MiddleBoss_IronKnuckle_Nabooru",
+};
+// The bosses whose N4 check FAILED (phase 1b): they keep one owner unsteered (they go at the owner's Link). Said once
+// per fight in the owner's game ('boss aim: <boss> not steered').
+struct NotSteered {
+    std::string_view actor;
+    std::string_view why;
+};
+inline constexpr NotSteered kNotSteered[] = {
+    {"Enemy_DungeonBoss_Twinrova", "QueryTargetGetTargetEquipedMirrorShieldAbsorbElement picks her element"},
+    {"Enemy_DungeonBoss_Kotake", "QueryKotakeKoumeGetBattleTargetMirrorShieldState picks her shot"},
+    {"Enemy_DungeonBoss_Koume", "QueryKotakeKoumeGetBattleTargetMirrorShieldState picks her shot"},
+    {"Enemy_KotakeKoumeBattleManager", "the sisters read the target's Mirror Shield state"},
+    {"Enemy_DungeonBoss_BongoBongo_LeftHand", "grab: OneShotEnemyRequestPredationEatDamageToPlayer, catch position"},
+    {"Enemy_DungeonBoss_BongoBongo_RightHand", "grab: OneShotEnemyRequestPredationEatDamageToPlayer, catch position"},
+    {"Enemy_DeadHand", "his hands' grab acts on the Player (PredationEatDamageToPlayer, QueryIsPlayerChild)"},
+    {"Enemy_MiddleBoss_GerudoThief", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
+    {"Enemy_MiddleBoss_GerudoThief_02", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
+    {"Enemy_MiddleBoss_GerudoThief_03", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
+    {"Enemy_MiddleBoss_GerudoThief_04", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
+    {"Enemy_MiddleBoss_DarkLink", "his mirror copy runs its own AI by design (outside the owner model)"},
+};
+// Why a boss is not steered (a kNotSteered row), none for a steered or unknown name.
+std::optional<std::string_view> NotSteeredWhy(std::string_view actor);
+
+// One player who may be gone at. player 0 = our own Link (the owner's), else the other player's number.
+struct Candidate {
+    std::uint8_t player = 0;
+    coop::protocol::Vec3 at{};
+    bool ok = false;  // shown as a real-Player copy (not parked, not a pack look), not downed
+};
+// Phase 2: what the owner's game knows of the boss this frame besides places (Board::MoodOf).
+struct Mood {
+    std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
+    bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
+};
+enum class Why : std::uint8_t { nearest, hitter, stunned };
+struct Pick {
+    std::uint8_t player = 0;
+    float metres = 0.0f;
+    bool changed = false;  // another player than the frame before (or the first pick)
+    Why why = Why::nearest;
+};
+std::string_view WhyName(Why why);
+
+// The owner's rule, per boss: the nearest player in the area, kept until another is kHysteresisM nearer.
+class Policy {
+public:
+    // Phase 2: stunned -> the nearest; else a hitter who may be chosen (ok, in the area) -> the hitter; else the
+    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b) use this rule too; a
+    // ball-returner rule of their own is not built.
+    // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
+    // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
+    std::optional<Pick> Choose(std::uint64_t boss, const coop::protocol::Vec3& boss_at,
+                               std::span<const Candidate> candidates, const Mood& mood = {}, bool hold = false);
+    void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
+    void Forget() { current_.clear(); }
+
+private:
+    std::map<std::uint64_t, std::uint8_t> current_;
+};
+
+float Distance(const coop::protocol::Vec3& a, const coop::protocol::Vec3& b);
+
+// design-boss-owner-model-0144 phase 1b (Coordinator #413 20:12, a player's Ganondorf stood ~3 min hitting nobody):
+// a steered boss always has someone to go at. Idle = slot 0 holds an actor but the boss's animation, brain verb and
+// life have not changed and nobody hit it or was hit by it for kIdleUs: it goes at another player for kIdleAvoidUs
+// (our Link too; with nobody else the same one is set again, which restarts its FrameTimeSinceTargetSet). Lost = slot
+// 0 held an actor this fight and holds none for kLostUs: said once per loss (a slot that is not an actor target is
+// not set from outside: its AI's own perception picks again; the take-over stuck watch is phase 1c's).
+// Behind boss_steer_all with the phase 1b list.
+inline constexpr std::uint64_t kIdleUs = 15'000'000;
+inline constexpr std::uint64_t kIdleAvoidUs = 10'000'000;
+inline constexpr std::uint64_t kLostUs = 3'000'000;
+// design-boss-twinrova-ganondorf-0144 phase G1 (a player's Ganondorf stood minutes with nobody to go at): a steered boss
+// in its fight never stays without an actor in slot 0. Lost for kLostUs = refill (Said::refill: Steer puts a player
+// back with the game's own SetTargetInfo), again every kRefillUs while it lasts; judged by the slot, never by
+// stillness. Not while quiet (an event, its stun). The permission risk (coop_boss_native.h KeepsLinkAsAttacker, N2):
+// a second idle at the same player's copy with no act at it since the first keeps that copy out for kIdleAvoidLongUs.
+// An act at a player = its sign changed or a hit while slot 0 named that player for kAimSettledUs (the walk carries
+// no attack attribute here: the nearest sign of an attack start).
+inline constexpr std::uint64_t kRefillUs = 3'000'000;
+inline constexpr std::uint64_t kIdleAvoidLongUs = 60'000'000;
+inline constexpr std::uint64_t kAimSettledUs = 1'000'000;
+// A boss that moved this far from where it last acted acts too (a walk or a circle in one looping animation).
+inline constexpr float kMovedM = 1.0f;
+// G1: who goes back in an empty slot 0: our own Link when it is up and here (the game's attack permission is surely
+// its, coop_boss_native.h KeepsLinkAsAttacker), else the policy's pick; nobody: none.
+std::optional<std::uint8_t> RefillWho(bool our_link_up, const std::optional<Pick>& pick);
+
+// G1: the game's own "this actor is the target" put into an empty slot 0, as OneShotTargetSetTargetInfoByPtr does:
+// main+0x9dfe50 (slot, const slot* src) clears the slot, takes src's kind (+0x12a) and, for kind 2, tail-calls
+// main+0x9df6c0, which copies src's ActorLink (+0x08, bound only while its generation holds), its id (+0x00, checked
+// against the actor's +0x458) and its +0x20..+0xdf (affiliation +0xdf). Read from the main dump with capstone. Our src
+// is a block of our own (the game's malloc, once): the image of a slot the game's own clear leaves (+0xa4/+0xb4/
+// +0xc4 1.0f, +0xd0..+0xdb -1, +0xdd 2, +0xde 1), affiliation 3 (Player: the clear's own value, the perception
+// path's), kind 2, the actor's id, an unbound link (generation -1), which ActorLink::Set (link, actor, 0: no hold)
+// then binds. Two calls, two frames: Set, then SetTargetInfo. One ask at a time; each step waits for its call.
+inline constexpr std::uint64_t kMalloc = 0x14c6c90;          // main+, as coop_boss_native.h
+inline constexpr std::uint64_t kSetFromTargetInfo = 0x9dfe50;  // main+, CoopBossWatch::aim_addr
+inline constexpr std::uint64_t kActorId = 0x458;              // u32: the id a slot's +0x00 names (main+0x9df8d4)
+inline constexpr std::uint64_t kActorGeneration = 0x18;       // u32: what a bound link's generation equals
+inline constexpr std::size_t kScratchSize = 0x130;            // one Target slot
+inline constexpr std::uint64_t kStepUs = 1'000'000;           // a step whose call never came back is dropped
+struct RefillCall {
+    std::uint64_t function = 0;  // absolute
+    std::array<std::uint64_t, 3> x{};
+};
+std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id);
+class Refiller {
+public:
+    using Read = std::function<bool(std::uint64_t, void*, std::size_t)>;
+    using Write = std::function<bool(std::uint64_t, const void*, std::size_t)>;
+    enum class Step : std::uint8_t { none, malloc, link, set };
+    // Put actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked.
+    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us);
+    // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one.
+    std::optional<RefillCall> Next(std::uint64_t main, std::uint64_t now_us, const Read& read, const Write& write,
+                                   std::string* said = nullptr);
+    void Done(std::uint64_t result);  // the call of this frame came back (x0)
+    Step Pending() const { return pending_; }
+    std::uint64_t Block() const { return block_; }
+    std::uint32_t Refilled() const { return refilled_; }
+    void Forget() {  // the block stays (one per session)
+        ask_.reset();
+        pending_ = Step::none;
+    }
+
+private:
+    struct AskOf {
+        std::uint64_t boss = 0, slot = 0, actor = 0, at = 0;
+        bool linked = false;
+    };
+    std::optional<AskOf> ask_;
+    Step pending_ = Step::none;
+    std::uint64_t pending_at_ = 0;
+    std::uint64_t block_ = 0;
+    std::uint32_t refilled_ = 0;
+};
+
+class Keeper {
+public:
+    struct Seen {
+        std::uint64_t sign = 0;        // its animation + brain verb + life this frame (any change = it acts)
+        bool hit = false;              // it hit someone or was hit (the aim board's hitter, a contact)
+        bool actor_target = false;     // slot 0 holds an actor (kind 2) whose link still holds
+        std::optional<std::uint8_t> aimed;  // whom the policy has it go at now
+        std::uint8_t kind = 0;         // slot 0's kind byte (said with a loss)
+        std::optional<coop::protocol::Vec3> at;  // its place (moved kMovedM = it acts)
+        bool quiet = false;            // G1: an event runs or it is stunned: no refill (the loss clock restarts)
+    };
+    struct Said {
+        bool idle = false;
+        std::optional<std::uint8_t> avoided;  // idle: whom it stops going at for kIdleAvoidUs
+        bool lost = false;
+        std::uint64_t lost_us = 0;
+        bool refill = false;           // G1: put a player back in slot 0 now
+        bool avoid_long = false;       // G1: the avoid is kIdleAvoidLongUs (said once per player)
+    };
+    Said See(std::uint64_t boss, std::uint64_t now_us, const Seen& seen);
+    // An avoided player is not ok while the avoid lasts, unless nobody else is ok.
+    void Filter(std::uint64_t boss, std::uint64_t now_us, std::span<Candidate> candidates) const;
+    // Once after an idle: set slot 0 even when it already names the pick.
+    bool TakeForce(std::uint64_t boss);
+    void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
+    void Forget() { state_.clear(); }
+
+private:
+    struct State {
+        std::uint64_t sign = 0;
+        std::uint64_t active_at = 0;
+        std::optional<std::uint8_t> avoid;
+        std::uint64_t avoid_until = 0;
+        bool force = false;
+        bool held = false;  // slot 0 held an actor this fight
+        std::uint64_t lost_at = 0;
+        bool lost_said = false;
+        std::optional<coop::protocol::Vec3> moved_from;  // its place when it last acted or moved
+        std::uint64_t refill_at = 0;  // G1: the last refill of this loss (0: none yet)
+        std::optional<std::uint8_t> aimed;  // G1: whom slot 0 named, since aimed_at
+        std::uint64_t aimed_at = 0;
+        std::optional<std::uint8_t> idle_at;  // G1: whom the last idle was at
+        bool acted_at_idle = false;  // G1: it acted at idle_at since that idle
+        std::uint32_t long_said = 0;  // G1: bit n: the long avoid of player n was said
+    };
+    std::map<std::uint64_t, State> state_;
+};
+
+// design-boss-darklink-morpha-0144 phase C1: Morpha and her tentacles go at every player on land.
+// - LandOnly: her QueryTargetIsSwim (LandBattle actionseq.root [4]) picks her attack from her target's swimming, which a
+//   friend's real-Player copy may not show. So another player is a candidate only while their own game says they are
+//   not in the water: the InWater bit of their sample's as_move (kAsVarMoveBools; not sent by an older build: on land).
+//   Our own Link is always a candidate (the game reads it itself); nobody else on land: our Link, as before.
+// - FollowsRoot: each tentacle (its own search, Tentacle.root [4] TargetSearchAndSet) is set to its body's pick of the
+//   same frame; with no pick of the body this frame (not ours, not read) it is left to its own search.
+// - KeepsOurLink: the Spin attack is the grab (Tentacle.root [40] case 2 -> MorphaTentacleSpin, whose
+//   OneShotEnemyRequestPredationEatDamageToPlayer and Ridable act on the real Link). While her NowTentacleAttack
+//   (carried, CoopBrainState kKeys) is kMorphaSpin, body and tentacles go at our Link. Not read: the body is steered,
+//   the tentacles are left to their own search (the design's fallback).
+// - AttackHold: her pick changes only between attacks: at a change of her attack keys (NowTentacleAttack,
+//   NextTentacleAttack) and kAttackWindowUs after it; unchanged for kAttackHoldMaxUs (keys that do not move): not held.
+inline constexpr std::string_view kMorpha = "Enemy_DungeonBoss_Morpha";
+inline constexpr std::string_view kMorphaTentacle = "Enemy_DungeonBoss_Morpha_Tentacle";
+// The tentacle attack enum (Enemy_DungeonBoss_Morpha_Tentacle.root.ainb [40]'s cases): 0 Slam, 2 Spin, 3 Slap
+// (SlapSubFastBack), 4 Swarm, 5 SpinSub, 8 SwarmRandom.
+inline constexpr std::int32_t kMorphaSpin = 2;
+inline constexpr std::uint64_t kAttackWindowUs = 500'000;
+inline constexpr std::uint64_t kAttackHoldMaxUs = 10'000'000;
+// The bosses whose other candidates must be on land (Morpha).
+bool LandOnly(std::string_view actor);
+// The root whose pick a part takes (Morpha's tentacle: Morpha), none for every other actor.
+std::optional<std::string_view> FollowsRoot(std::string_view actor);
+// Morpha or her tentacle while her NowTentacleAttack is the Spin (grab): our Link only. Not read: false.
+bool KeepsOurLink(std::string_view actor, std::optional<std::int32_t> now_attack);
+// LandOnly: every other player whose bit is set in `in_water` (bit n: player n) is not ok. Our Link (0) stays.
+void FilterLand(std::span<Candidate> candidates, std::uint32_t in_water);
+// KeepsOurLink: only our Link stays ok.
+void FilterOurLink(std::span<Candidate> candidates);
+// A player sample's as_move bits say InWater (kAsVarMoveBools). No as_move: false.
+bool InWaterBits(std::uint32_t as_move_bits);
+class AttackHold {
+public:
+    // True: keep the pick. sign: her attack keys as one value (nothing: not read -> never held).
+    bool Held(std::uint64_t boss, std::uint64_t now_us, std::optional<std::uint64_t> sign);
+    void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
+    void Forget() { state_.clear(); }
+
+private:
+    struct State {
+        std::uint64_t sign = 0;
+        std::uint64_t since = 0;  // when the sign last changed (an attack boundary)
+    };
+    std::map<std::uint64_t, State> state_;
+};
+
+// The owner's picks and hits (calc thread) for the object walk's samples, and the copy side's received picks and
+// hits for our Link (the walk's Apply). One mutex.
+class Board {
+public:
+    struct Given {
+        std::uint32_t seq = 0;
+        std::int32_t quarters = 0;
+        coop::protocol::Vec3 at{};
+        coop::protocol::Vec3 from{};  // the boss's place in the owner's game
+    };
+    // Owner side. player 0 = our own Link (sent as our number, SetSelf).
+    void SetSelf(std::uint8_t self);
+    std::uint8_t Self() const;
+    void Own(std::uint64_t boss, std::optional<std::uint8_t> player);
+    std::uint32_t Hit(std::uint64_t boss, std::uint8_t player, std::int32_t quarters, const coop::protocol::Vec3& at,
+                      std::uint64_t now_us);
+    // The component for the boss's next sample (none: not steered); fresh: another pick or hit than the last asked
+    // (the walk then sends at once).
+    std::optional<coop::protocol::BossAim> Out(std::uint64_t boss, std::uint64_t now_us, bool* fresh);
+    void KeepOwned(std::span<const std::uint64_t> bosses);
+    // Phase 2 (owner side, the object walk): a hit on our boss by a player (0 = our Link), and its stun now.
+    void HitBy(std::uint64_t boss, std::uint8_t player, std::uint64_t now_us);
+    void Stunned(std::uint64_t boss, bool stunned);
+    Mood MoodOf(std::uint64_t boss, std::uint64_t now_us) const;
+    // Copy side: the owner's component on the sample of our copy at `copy`. Hits for `self` not taken yet are kept for
+    // TakeOurs; the pick is kept for AimedAt.
+    // `owner`: the player whose sample carried it (its seqs are that game's own: another owner starts the count anew).
+    void In(std::uint64_t copy, const coop::protocol::BossAim& aim, std::uint8_t self, const coop::protocol::Vec3& from,
+            std::uint8_t owner = 0);
+    std::optional<std::uint8_t> AimedAt(std::uint64_t copy) const;  // a player's number (ours too)
+    std::vector<Given> TakeOurs();
+    void Forget();
+
+private:
+    struct Owned {
+        std::optional<std::uint8_t> player;
+        std::uint32_t seq = 0;
+        std::vector<std::pair<std::uint64_t, coop::protocol::BossAimHit>> hits;  // (sent until, hit)
+        std::uint64_t sent_key = 0;
+    };
+    struct Copy {
+        std::uint8_t player = 0;
+        std::uint32_t seq_in = 0;
+        std::uint8_t owner = 0;  // whose seqs seq_in counts
+    };
+    mutable std::mutex mutex_;
+    std::uint8_t self_ = 0;
+    std::map<std::uint64_t, Owned> owned_;
+    std::map<std::uint64_t, Copy> copies_;
+    struct Marks {
+        std::uint8_t hitter = 0;
+        std::uint64_t hit_at = 0;  // 0: no hit
+        bool stunned = false;
+    };
+    std::map<std::uint64_t, Marks> marks_;
+    std::vector<Given> ours_;
+    // Hit seqs rise across every boss and never restart in this game (an Owned entry is dropped whenever its boss
+    // leaves the frame's reads, and a fresh count from 1 would be taken as old by the copies).
+    std::uint32_t next_seq_ = 0;
+};
+Board& TheBoard();
+
+}  // namespace CoopBossAim

@@ -814,5 +814,232 @@ class NativePvpTwinTest(unittest.TestCase):
                                 len(want))
 
 
+# design-native-copies-uses-0144 U2: the native copy's gear twins, from a small fake sword / shield pack (the romfs's
+# own shapes: Weapon_Sword_Kokiri's WeaponAtk + AttackAllReceipt, Weapon_DekuStick's WeaponChemical, Weapon_Shield_*'s
+# WeaponTgt + ObjectReceipt from ResidentCommon).
+SWORD = "Weapon_Sword_Kokiri"
+SHIELD = "Weapon_Shield_Hylian"
+W_AP = "Actor/Weapon_Sword_Kokiri.engine__actor__ActorParam.bgyml"
+W_PHYS = "Component/Physics/Weapon_Sword_Kokiri.engine__component__PhysicsParam.bgyml"
+W_CS = "Phive/ControllerSetParam/Weapon_Sword_Kokiri.phive__ControllerSetParam.bgyml"
+W_ATK = "Phive/RigidBodySensorParam/WeaponAtk.phive__RigidBodySensorParam.bgyml"
+W_CHEM = "Phive/RigidBodySensorParam/WeaponChemical.phive__RigidBodySensorParam.bgyml"
+W_ALL = "Phive/ContactCollectionSensorParam/AttackAllReceipt.phive__ContactCollectionSensorParam.bgyml"
+W_CTRL = "Phive/RigidBodyControllerSensorParam/WeaponAtk.phive__RigidBodyControllerSensorParam.bgyml"
+W_BODY = "Phive/RigidBodyEntityParam/Weapon_Sword_Kokiri.phive__RigidBodyEntityParam.bgyml"
+S_AP = "Actor/Weapon_Shield_Hylian.engine__actor__ActorParam.bgyml"
+S_PHYS = "Component/Physics/Weapon_Shield_Hylian.engine__component__PhysicsParam.bgyml"
+S_CS = "Phive/ControllerSetParam/Weapon_Shield_Hylian.phive__ControllerSetParam.bgyml"
+S_TGT = "Phive/RigidBodySensorParam/WeaponTgt.phive__RigidBodySensorParam.bgyml"
+OBJ_RECEIPT = "Phive/ContactCollectionSensorParam/ObjectReceipt.phive__ContactCollectionSensorParam.bgyml"
+PHYS_BASE = "Work/Component/Physics/ProjectBase.engine__component__PhysicsParam.gyml"
+W_AP_BASE = "Actor/Weapon_Sword_Metal_Base.engine__actor__ActorParam.bgyml"   # (in the item's pack, as the romfs's)
+
+
+def sword_members():
+    docs = {
+        W_AP_BASE: {"Components": {"WeaponRef": "?Component/WeaponParam/Metal.bgyml"}},
+        W_AP: {"$parent": work(W_AP_BASE),
+               "Components": {"PhysicsRef": "?" + W_PHYS, "ModelInfoRef": "?Component/ModelInfo/K.bgyml"}},
+        W_PHYS: {"$parent": PHYS_BASE, "ControllerSetPath": work(W_CS)},
+        W_CS: {"RigidBodySensorNamePathAry": [{"FilePath": work(W_ATK), "Name": "Weapon"},
+                                              {"FilePath": work(W_CHEM), "Name": "Chemical"}],
+               "CColSensorNamePathAry": [{"FilePath": work(W_ALL), "Name": "AtkContactCollection"}],
+               "ControllerSensorNamePathAry": [{"FilePath": work(W_CTRL), "Name": "Atk"}],
+               "RigidBodyEntityNamePathAry": [{"FilePath": work(W_BODY), "Name": "Body"}]},
+        W_ATK: {"ComAssignMode": byml.UInt(3117768735), "LayerSensor": "NoHit", "ShapeName": "Atk",
+                "SubLayerSensor": "Unspecified", "EnableLayerHitMask": "HitAll"},
+        W_CHEM: {"LayerSensor": "ChemicalObject", "ShapeName": "Chemical", "SubLayerSensor": "Unspecified"},
+        W_ALL: {"LayerHitMask": "Default", "SortTypePoint": "DistanceFromSelfLastPosition", "SubLayerHitMask": "x"},
+        W_CTRL: {"RigidBodyControllerUnitAry": [{"ContactCollectionName": "AtkContactCollection", "Name": "Weapon"}]},
+        W_BODY: {"LayerEntity": "SmallObject", "ShapeName": "Body"},
+    }
+    return {k: byml.dumps(v) for k, v in docs.items()}
+
+
+def shield_members():
+    docs = {
+        S_AP: {"Components": {"PhysicsRef": "?" + S_PHYS}},
+        S_PHYS: {"$parent": PHYS_BASE, "ControllerSetPath": work(S_CS)},
+        S_CS: {"RigidBodySensorNamePathAry": [{"FilePath": work(S_TGT), "Name": "Tgt"}],
+               "CColSensorNamePathAry": [{"FilePath": work(OBJ_RECEIPT), "Name": "TgtContactCollection"}]},
+        S_TGT: {"EnableLayerHitMask": "HitToCustomReceiver", "LayerSensor": "Object", "ShapeName": "Tgt"},
+    }
+    return {k: byml.dumps(v) for k, v in docs.items()}
+
+
+def resident_members():
+    return {OBJ_RECEIPT: byml.dumps({"LayerHitMask": "ObjectReceipt",
+                                     "SortTypePoint": "DistanceFromOtherLastPosition"})}
+
+
+class GearTwinTest(unittest.TestCase):
+    def twin(self, members=None, item=SWORD, shared=None):
+        files, doc, report = native_copy.build_gear_twin(members or sword_members(), item,
+                                                         build.flatten_actor_param, shared)
+        phys = load(files, doc["Components"]["PhysicsRef"])
+        return files, doc, report, phys, load(files, phys["ControllerSetPath"])
+
+    def test_name_fits_the_gear_text(self):
+        self.assertEqual(native_copy.gear_name(SWORD), "Weapon_Sword_Kokiri_CopyGear")
+        for item in native_copy.GEAR:  # (lichii/hook/coop_puppet.h block::kGearCapacity 0x40, its zero included)
+            self.assertLess(len(native_copy.gear_name(item)), 0x40)
+        self.assertEqual(len(set(native_copy.GEAR)), len(native_copy.GEAR))
+
+    def test_every_sensor_on_nohit_masks_dropped(self):
+        # the swing's WeaponAtk (already NoHit in the data) and the stick's fire sensor WeaponChemical
+        files, _, report, _, cs = self.twin()
+        self.assertEqual(report["sensors"], ["Weapon", "Chemical"])
+        for e in cs["RigidBodySensorNamePathAry"]:
+            d = load(files, e["FilePath"])
+            self.assertEqual(d["LayerSensor"], "NoHit")
+            self.assertFalse(any(k in d for k in native_copy.HIT_MASK_KEYS))
+            self.assertTrue(build.ref_to_member(e["FilePath"]).split("/")[-1].startswith(
+                "Weapon_Sword_Kokiri_CopyGear_"))
+        self.assertEqual(load(files, cs["RigidBodySensorNamePathAry"][0]["FilePath"])["ShapeName"], "Atk")
+
+    def test_contact_collection_collects_nothing(self):
+        # N-U3: the game sets the swing's live layer itself, so AttackAllReceipt's mask is what must be NoHit
+        files, _, report, _, cs = self.twin()
+        self.assertEqual(report["collections"], ["AtkContactCollection"])
+        d = load(files, cs["CColSensorNamePathAry"][0]["FilePath"])
+        self.assertEqual(d["LayerHitMask"], "NoHit")
+        self.assertNotIn("SubLayerHitMask", d)
+        self.assertEqual(d["SortTypePoint"], "DistanceFromSelfLastPosition")
+
+    def test_bodies_and_controllers_stay_the_items(self):
+        files, _, _, phys, cs = self.twin()
+        self.assertEqual(cs["RigidBodyEntityNamePathAry"], [{"FilePath": work(W_BODY), "Name": "Body"}])
+        self.assertEqual(cs["ControllerSensorNamePathAry"], [{"FilePath": work(W_CTRL), "Name": "Atk"}])
+        self.assertEqual(phys["$parent"], PHYS_BASE)
+
+    def test_game_files_unchanged_and_ap_kept(self):
+        m = sword_members()
+        files, doc, _, _, _ = self.twin(m)
+        self.assertNotIn(W_AP, files)
+        self.assertIn(build.actor_param_path("Weapon_Sword_Kokiri_CopyGear"), files)
+        for k, v in m.items():
+            if k != W_AP:
+                self.assertEqual(files[k], v, k)
+        self.assertEqual(doc["$parent"], byml.loads(m[W_AP])["$parent"])
+        self.assertEqual(doc["Components"]["ModelInfoRef"], "?Component/ModelInfo/K.bgyml")
+        self.assertEqual(sword_members(), m)  # (the game's members untouched)
+
+    def test_deterministic(self):
+        a = self.twin()[0]
+        b = self.twin()[0]
+        self.assertEqual(build.sarc.write(a), build.sarc.write(b))
+
+    def test_shield_collection_from_the_shared_pack(self):
+        files, _, report, _, cs = self.twin(shield_members(), SHIELD, resident_members())
+        self.assertEqual(report, {"sensors": ["Tgt"], "collections": ["TgtContactCollection"]})
+        d = load(files, cs["CColSensorNamePathAry"][0]["FilePath"])
+        self.assertEqual(d["LayerHitMask"], "NoHit")
+        self.assertNotIn(OBJ_RECEIPT, files)  # (only its NoHit copy rides in the twin's pack)
+        with self.assertRaises(native_copy.NativeCopyError):
+            self.twin(shield_members(), SHIELD)  # (no ResidentCommon: left out, never half guarded)
+
+    def test_refusals(self):
+        m = sword_members()
+        m[W_CS] = byml.dumps({"$parent": "Work/Phive/ControllerSetParam/Elsewhere.gyml"})
+        with self.assertRaises(native_copy.NativeCopyError):
+            self.twin(m)
+        m = sword_members()
+        m[W_CS] = byml.dumps({"ControllerSensorNamePathAry": []})
+        with self.assertRaises(native_copy.NativeCopyError):
+            self.twin(m)
+        m = sword_members()
+        del m[W_PHYS]
+        with self.assertRaises(native_copy.NativeCopyError):
+            self.twin(m)
+        m = sword_members()
+        del m[W_AP_BASE]   # (an ActorParam chain not whole in the pack: refused, not a failed build)
+        with self.assertRaises(native_copy.NativeCopyError):
+            self.twin(m)
+
+    def test_add_gear_twins(self):
+        import tempfile
+
+        class Dicts:
+            def decompress(self, data):
+                return data
+
+            def compress(self, data, _name=None):
+                return data
+
+        class Table:
+            def __init__(self):
+                self.rows = {}
+
+            def get(self, path):
+                return self.rows.get(path)
+
+            def add_new(self, path, size):
+                self.rows[path] = size
+
+        def run(with_resident=True):
+            romfs, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+            os.makedirs(os.path.join(romfs, "Pack", "Actor"))
+            for item, members in ((SWORD, sword_members()), (SHIELD, shield_members())):
+                with open(os.path.join(romfs, "Pack", "Actor", f"{item}.pack.zs"), "wb") as f:
+                    f.write(build.sarc.write(members))
+            if with_resident:
+                with open(os.path.join(romfs, *native_copy.GEAR_SHARED_PACK.split("/")), "wb") as f:
+                    f.write(build.sarc.write(resident_members()))
+            table = Table()
+            table.rows.update({W_AP: 3000, W_ALL: 2500, W_ATK: 2600, W_CS: 4000, W_PHYS: 1500, OBJ_RECEIPT: 2400})
+            ai = {SWORD: {"__RowId": SWORD, "ActorName": SWORD, "ModelProjectName": "Weapon_Sword_Kokiri"},
+                  SHIELD: {"__RowId": SHIELD, "ModelProjectName": "Weapon_Shield_Hylian"}}
+            gai = {SWORD: {"__RowId": SWORD, "Category": "Weapon"}}
+            new_ai, new_gai, said = [], [], []
+            made = native_copy.add_gear_twins(romfs, out, Dicts(), table, ai, gai, new_ai, new_gai, log=said.append)
+            return made, new_ai, new_gai, table, out, said
+
+        made, new_ai, new_gai, table, out, said = run()
+        names = ["Weapon_Sword_Kokiri_CopyGear", "Weapon_Shield_Hylian_CopyGear"]
+        self.assertEqual([g["actor"] for g in made], names)
+        self.assertEqual([r["__RowId"] for r in new_ai], names)
+        self.assertEqual(new_ai[0]["ActorName"], names[0])
+        self.assertEqual(new_ai[0]["ModelProjectName"], "Weapon_Sword_Kokiri")  # (the item's model, unchanged)
+        self.assertEqual(new_gai[0], {"__RowId": names[0], "Category": "Weapon"})
+        self.assertEqual(new_gai[1], {"__RowId": names[1]})
+        with open(os.path.join(out, "Pack", "Actor", f"{names[0]}.pack.zs"), "rb") as f:
+            pack = f.read()
+        self.assertEqual(len(pack), made[0]["pack_bytes"])
+        self.assertEqual(table.get(f"Pack/Actor/{names[0]}.pack"),
+                         ((len(pack) + 0x1F) & ~0x1F) + build.PACK_SIZE_MARGIN)
+        files = build.sarc.read(pack)
+        self.assertGreaterEqual(table.get(build.actor_param_path(names[0])), 3000)
+        own = {p: table.get(p) for p in files if p.split("/")[-1].startswith(names[0] + "_")}
+        self.assertEqual(len(own), 5)  # (ControllerSet, PhysicsParam, two sensors, one collection)
+        self.assertTrue(all(own.values()))
+        self.assertGreaterEqual(own[native_copy._own_path(W_ALL, names[0])], 2500)
+        self.assertGreaterEqual(own[native_copy._own_path(W_CS, names[0])], 4000)
+        self.assertGreaterEqual(table.get(native_copy._own_path(OBJ_RECEIPT, names[1])), 2400)
+        self.assertEqual(sum("left out" in s for s in said), len(native_copy.GEAR) - 2)
+        again = run()
+        self.assertEqual(again[0], made)  # (deterministic: same bytes, same sizes)
+        self.assertEqual(again[3].rows, table.rows)
+        # without ResidentCommon the shield is left out, said; the sword is still made
+        made, *_rest, said = run(with_resident=False)
+        self.assertEqual([g["actor"] for g in made], names[:1])
+        self.assertTrue(any(s.startswith(names[1] + ":") and "left out" in s for s in said))
+
+    def test_nup_build_extracts_every_gear_pack(self):
+        # a .nup build extracts only what dumpcheck.nup_files / build.nup_look_files name
+        from puppet_pack import dumpcheck, look_items
+        named = set(dumpcheck.OPTIONAL) | {f"Pack/Actor/{i}.pack.zs" for i in look_items.ITEMS}
+        for item in native_copy.GEAR:
+            self.assertIn(f"Pack/Actor/{item}.pack.zs", named)
+        self.assertIn(native_copy.GEAR_SHARED_PACK, named)
+
+    def test_twins_only_beside_copies_and_in_the_manifest(self):
+        import inspect
+        src = inspect.getsource(build.make_native)
+        self.assertIn("add_gear_twins", src)
+        self.assertIn("if native_copies else []", src)
+        self.assertIn('"native_gear": native_gear', inspect.getsource(build))
+
+
 if __name__ == "__main__":
     unittest.main()

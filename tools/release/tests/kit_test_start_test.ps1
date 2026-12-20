@@ -17,8 +17,8 @@ Check $m.Success 'play.ps1 has Start-KitTestGame'
 Invoke-Expression $m.Value
 
 # Wiring: kit mode uses it, the player's start does not.
-Check ($playText -match '(?s)if \(\$testKit\) \{[^}]*Start-KitTestGame \$exe') 'kit mode starts the game with Start-KitTestGame'
-Check ($playText -match '(?s)\} else \{\s*\$game = Start-Process -FilePath \$exe -WorkingDirectory') "the player's start is still Start-Process"
+# (the 0.13 game start that called it went with design-longshot4-install I6; tools/autotest/kit_pair.py still puts this
+# function into older released kits' play.ps1, so it stays here as their one source)
 Check ($m.Value -match 'dwFlags = 1;' -and $m.Value -match 'wShowWindow = 4;') 'STARTF_USESHOWWINDOW with SW_SHOWNOACTIVATE'
 
 if ($env:OS -eq 'Windows_NT') {

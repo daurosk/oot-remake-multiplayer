@@ -59,6 +59,9 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]);
 // in (nothing is pressed: the player loads a save themselves when the chat
 // says Success). True when the title is up now (the menu should close).
 bool StartSaveWait(const std::string& host);
+// The seed gate's offer came (a join refused for the randomizer seed, coop_pause.cpp): co-op's Join page opens on the
+// title's own buttons, where the offer is (or the page already open goes to Join). Any thread: only marks it for OnPad.
+void AskJoinPage();
 // Co-op stopped: the title's line goes.
 void StopSaveWait();
 // A join with a file loaded went back to the title (CoopPauseTab::ToTitle): once the host's save is in and the title's

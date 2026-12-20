@@ -5,6 +5,8 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <exception>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -26,14 +28,19 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 #include "coop/version.hpp"
+#include "coop/net/pc_id.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/official_mark.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "console_out.hpp"
 #include "enet_server.hpp"
+#include "exit_line.hpp"
 #include "host_service.hpp"
 #include "join_helper.hpp"
 #include "nat_codes.hpp"
@@ -49,15 +56,46 @@ namespace {
 std::atomic<bool> g_stop{false};
 // Set when the server has cleaned up (router forward removed, relay told).
 std::atomic<bool> g_done{false};
+// Why g_stop was set (exit_line.hpp): the first reason wins; the 'stopping:' line says it.
+std::atomic<int> g_why{0};
+// A 'stopping:' or 'ended:' line is out: the exit, terminate and crash notes stay quiet then.
+std::atomic<bool> g_said_end{false};
 
-void on_signal(int) { g_stop = true; }
+void ask_stop(coop::server::StopReason why) {
+  int none = 0;
+  g_why.compare_exchange_strong(none, static_cast<int>(why));
+  g_stop = true;
+}
+
+void on_signal(int sig) {
+  using coop::server::StopReason;
+#ifdef SIGBREAK
+  if (sig == SIGBREAK) {
+    ask_stop(StopReason::kSigbreak);
+    return;
+  }
+#endif
+  ask_stop(sig == SIGINT ? StopReason::kSigint : StopReason::kSigterm);
+}
+
+void catch_stop_signals() {
+  std::signal(SIGINT, on_signal);
+  std::signal(SIGTERM, on_signal);
+#ifdef SIGBREAK
+  std::signal(SIGBREAK, on_signal);  // Ctrl+Break: ended the process without a word before
+#endif
+}
+
+std::string stop_why() { return coop::server::stop_reason_text(static_cast<coop::server::StopReason>(g_why.load())); }
 
 #ifdef _WIN32
 // A closed window ends the program a few seconds after this returns; wait
 // for the main loop to remove the router's forward and tell the relay first.
 BOOL WINAPI on_console_event(DWORD event) {
   if (event == CTRL_CLOSE_EVENT || event == CTRL_LOGOFF_EVENT || event == CTRL_SHUTDOWN_EVENT) {
-    g_stop = true;
+    using coop::server::StopReason;
+    ask_stop(event == CTRL_CLOSE_EVENT ? StopReason::kWindowClosed
+             : event == CTRL_LOGOFF_EVENT ? StopReason::kLogoff : StopReason::kShutdown);
     for (int i = 0; i < 40 && !g_done; ++i) Sleep(100);
     return TRUE;
   }
@@ -76,6 +114,82 @@ coop::server::ConsoleOut& console() {
 }
 
 void say(const std::string& text) { console().push("coop_server: " + text); }
+
+// A 'stopping:' / 'ended:' line, through the queue (finish() writes it out).
+void say_end(const std::string& text) {
+  g_said_end = true;
+  say(text);
+}
+
+// For the ways out that do not come back to main: straight to stdout, not the queue.
+void write_now(const std::string& text) {
+  std::fputs((text + "\n").c_str(), stdout);
+  std::fflush(stdout);
+}
+
+void on_exit_without_stop() {
+  if (!g_said_end.exchange(true)) write_now("coop_server: ended: exit() without a stop");
+}
+
+[[noreturn]] void on_terminate() {
+  if (!g_said_end.exchange(true)) write_now(coop::server::unhandled_error_line(std::current_exception()));
+  std::abort();
+}
+
+#ifdef _WIN32
+LONG WINAPI on_crash(EXCEPTION_POINTERS* info) {
+  if (!g_said_end.exchange(true)) {
+    char text[128];
+    const int n = std::snprintf(text, sizeof text, "coop_server: ended: crash 0x%08lX at %p\n",
+                                static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
+                                info->ExceptionRecord->ExceptionAddress);
+    DWORD written = 0;
+    if (n > 0 && n < static_cast<int>(sizeof text)) {
+      WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, static_cast<DWORD>(n), &written, nullptr);
+    }
+  }
+  return EXCEPTION_CONTINUE_SEARCH;  // Windows' own crash report is kept
+}
+#else
+void on_crash_signal(int sig) {
+  if (!g_said_end.exchange(true)) {
+    const char* text = "coop_server: ended: crash (a fatal signal)\n";
+    if (sig == SIGSEGV) text = "coop_server: ended: crash SIGSEGV (bad memory access)\n";
+    if (sig == SIGBUS) text = "coop_server: ended: crash SIGBUS (bad memory access)\n";
+    if (sig == SIGFPE) text = "coop_server: ended: crash SIGFPE (arithmetic error)\n";
+    if (sig == SIGILL) text = "coop_server: ended: crash SIGILL (illegal instruction)\n";
+    if (sig == SIGABRT) text = "coop_server: ended: crash SIGABRT (abort)\n";
+    const ssize_t written = ::write(STDOUT_FILENO, text, std::strlen(text));
+    (void)written;
+  }
+  std::raise(sig);  // SA_RESETHAND: the default action now (core, exit status kept)
+}
+#endif
+
+// The 'ended:' notes for the ways out that skip the main loop's end.
+void catch_ends() {
+  std::atexit(on_exit_without_stop);
+  std::set_terminate(on_terminate);
+#ifdef _WIN32
+  SetUnhandledExceptionFilter(on_crash);
+#else
+  struct sigaction act {};
+  act.sa_handler = on_crash_signal;
+  act.sa_flags = SA_RESETHAND | SA_NODEFER;
+  sigemptyset(&act.sa_mask);
+  for (const int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT}) sigaction(sig, &act, nullptr);
+#endif
+}
+
+// Every mode's way out of main once ENet runs: the last line is written before g_done lets a
+// closing window end the process (on_console_event waits at most 4 s for it).
+int finish(int code) {
+  if (!g_said_end) say_end("ended: exit code " + std::to_string(code));
+  console().stop();
+  g_done = true;
+  enet_deinitialize();
+  return code;
+}
 
 // The STUN servers from the command line, or the free public ones.
 std::vector<coop::server::nat::Addr> stun_servers(const coop::server::CommandLine& line) {
@@ -178,11 +292,12 @@ int run_join(const coop::server::CommandLine& line) {
     helper.service(5);
     if (line.run_for_ms &&
         std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(*line.run_for_ms)) {
+      ask_stop(coop::server::StopReason::kRunFor);
       break;
     }
   }
   const auto& s = helper.stats();
-  say("join: stopping; " + std::to_string(s.to_host) + " datagrams to the host, " + std::to_string(s.to_game) +
+  say_end("join: stopping: " + stop_why() + "; " + std::to_string(s.to_host) + " datagrams to the host, " + std::to_string(s.to_game) +
       " to the game");
   helper.stop();
   return 0;
@@ -195,6 +310,11 @@ int run_relay(const coop::server::CommandLine& line, const std::string& key) {
   config.host_key = key;
   if (line.relay_max_per_address != 0) allow_sessions_per_address(config, line.relay_max_per_address);
   config.log = [](const std::string& text) { say("relay: " + text); };
+  if (!line.source_key_file.empty()) {   // design-perma-ban-0144: guests' source tags stay over restarts
+    std::string note;
+    config.source_secret = load_or_make_source_key(line.source_key_file, note);
+    if (!note.empty()) say("relay: " + note);
+  }
   RelayServer relay(line.port, line.bind, config);
   if (!relay.start()) {
     std::fprintf(stderr, "coop_server: cannot listen on UDP port %u for the relay\n",
@@ -230,10 +350,13 @@ int run_relay(const coop::server::CommandLine& line, const std::string& key) {
         shown = s;
       }
     }
-    if (line.run_for_ms && now - started >= std::chrono::milliseconds(*line.run_for_ms)) break;
+    if (line.run_for_ms && now - started >= std::chrono::milliseconds(*line.run_for_ms)) {
+      ask_stop(coop::server::StopReason::kRunFor);
+      break;
+    }
   }
   const RelayStats& s = relay.relay().stats();
-  say("relay stopping; forwarded " + std::to_string(s.to_host) + " to hosts, " + std::to_string(s.to_guest) +
+  say_end("relay stopping: " + stop_why() + "; forwarded " + std::to_string(s.to_host) + " to hosts, " + std::to_string(s.to_guest) +
       " to guests; codes right " + std::to_string(s.lookups_ok) + ", wrong " + std::to_string(s.lookups_wrong) +
       ", over the limit " + std::to_string(s.lookups_limited) + ", host full " + std::to_string(s.lookups_full) +
       "; guest flows not taken (host full) " + std::to_string(s.flows_full));
@@ -278,7 +401,7 @@ int main(int argc, char** argv) {
   }
   if (!line->password_env.empty()) {
     line->password = environment(line->password_env);
-    if (const char* why = password_problem(line->password)) {
+    if (const char* why = host_password_problem(line->password)) {
       std::fprintf(stderr, "coop_server: the join password in %s is %s\n",
                    line->password_env.c_str(), why);
       return 2;
@@ -332,21 +455,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "coop_server: ENet failed to start\n");
     return 1;
   }
+  catch_ends();
   if (!line->join.empty()) {
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
-    const int code = run_join(*line);
-    g_done = true;
-    enet_deinitialize();
-    return code;
+    catch_stop_signals();
+    return finish(run_join(*line));
   }
   if (line->relay) {
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
-    const int code = run_relay(*line, line->relay_key);
-    g_done = true;
-    enet_deinitialize();
-    return code;
+    catch_stop_signals();
+    return finish(run_relay(*line, line->relay_key));
   }
 
   int exit_code = 0;
@@ -370,6 +486,8 @@ int main(int argc, char** argv) {
     config.session.party_wait = line->party_wait;
     config.session.difficulty = line->difficulty;
     config.session.dbno.on = line->dbno;
+    config.session.boss_one_owner = line->boss_one_owner;
+    config.session.boss_parts_follow_root = line->boss_parts_follow_root;
     config.session.approve_joins = line->approve_joins;
     config.session.dedicated = line->dedicated;
     config.session.same_network_open = line->same_network_open;
@@ -383,18 +501,19 @@ int main(int argc, char** argv) {
     config.relay_room = line->relay_room;
     config.relay_list = line->relay_list;
     config.public_game = line->public_game;
+    config.public_open_joins = line->open_joins;
     if (!line->official_key_file.empty()) {
       std::string why;
       config.official_key = read_official_key(line->official_key_file, why);
       if (!config.official_key) {
         std::fprintf(stderr, "coop_server: --official-key-file: %s\n", why.c_str());
-        return 2;
+        return finish(2);
       }
       std::string relay_host;
       std::uint16_t relay_port = 0;
       if (!coop::server::relay::parse_relay_address(line->official_relay, relay_host, relay_port)) {
         std::fprintf(stderr, "coop_server: --official-relay: '%s' is not a relay address\n", line->official_relay.c_str());
-        return 2;
+        return finish(2);
       }
       config.official_relay = coop::protocol::official_relay_name(relay_host, relay_port);
       say("official key: proofs name the relay " + config.official_relay);
@@ -403,21 +522,31 @@ int main(int argc, char** argv) {
               ? "official key: the listing is signed (kits show the official public game)"
               : "official key: NOT the kits' built-in key: the listing is signed, but no kit shows it as official");
     }
-    std::vector<std::string> bans = read_ban_file(line->bans_file);
-    config.session.kept_bans = bans;
+    // design-perma-ban-0144: the host's id and kept ban list beside --bans-file (the old bans file is read once).
+    KeptBans bans = open_kept_bans(line->bans_file, today_utc());
+    if (!bans.note.empty()) say("bans: " + bans.note);
+    save_kept_bans(bans);
+    config.session.host_identity = bans.identity;
+    config.session.ban_list = bans.list;
+    config.session.known_players = bans.known;   // (Phase 2: coop-known.txt beside it)
+    config.session.ask_new_players = !line->no_ask_new_players;
+    config.session.own_pc = coop::net::this_pc().parts_for(bans.identity->public_key());
+    say("PC id: " + std::to_string(config.session.own_pc.size()) + " parts; ban list: " +
+        std::to_string(bans.list->bans()) + " kept");
     config.log = say;
     HostService host(config);
     std::string why;
     // Signals before start: the router forward and the relay are asked for
     // inside it, and a Ctrl+C then still ends the loop cleanly.
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
+    catch_stop_signals();
     if (!host.start(why)) {
       std::fprintf(stderr, "coop_server: cannot listen on port %u\n", static_cast<unsigned>(line->port));
       exit_code = 1;
     } else {
       if (line->invite || line->dedicated) TypedLines::get().start();
-      if (line->dedicated) say("dedicated: type /players, /kick N, /ban N, /unban KEYID, /mute N voice|chat");
+      if (line->dedicated) {
+        say("dedicated: type /players, /kick N, /ban N, /bans, /unban N, /mute N voice|chat, /newcomers on|off|auto");
+      }
       auto started = std::chrono::steady_clock::now();
       while (!g_stop) {
         host.service(5);
@@ -434,22 +563,16 @@ int main(int argc, char** argv) {
             say(host.admin(typed.substr(at)));
           }
         }
-        if (!line->bans_file.empty() && host.session() != nullptr) {   // (a ban made or lifted: kept for next time)
-          std::vector<std::string> now = host.session()->key_bans();
-          if (now != bans) {
-            write_ban_file(line->bans_file, now);
-            bans = std::move(now);
-          }
-        }
+        save_kept_bans(bans);   // (a ban made, linked or lifted: kept for next time)
         if (line->run_for_ms &&
             std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(*line->run_for_ms)) {
+          ask_stop(StopReason::kRunFor);
           break;
         }
       }
+      say_end("stopping: " + stop_why() + "; " + std::to_string(host.status().players) + " player(s)");
       host.stop();
     }
   }
-  g_done = true;
-  enet_deinitialize();
-  return exit_code;
+  return finish(exit_code);
 }

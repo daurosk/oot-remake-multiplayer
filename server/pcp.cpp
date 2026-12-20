@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <random>
 
 #include <enet/enet.h>
 
 #include "bind_host.hpp"
+#include "coop/protocol/os_random.hpp"
 #include "local_net.hpp"
 #include "nat_net.hpp"
 
@@ -168,8 +168,7 @@ std::string explain_natpmp(int result) {
 }
 
 Mapping::Mapping(Config config) : config_(std::move(config)) {
-  std::random_device device;
-  for (auto& b : nonce_) b = static_cast<std::uint8_t>(device());
+  protocol::os_random(nonce_);
 }
 
 Mapping::~Mapping() { close(); }

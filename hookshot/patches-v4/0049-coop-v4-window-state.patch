@@ -1,6 +1,6 @@
 coop: v4 window state for local co-op's window memory (HOS_COOP_WINDOW_STATE, window-now.txt)
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0048. Apply with: git apply hookshot/patches-v4/0049-coop-v4-window-state.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0048. Apply with: git apply hookshot/patches-v4/0049-coop-v4-window-state.patch
 
 build-local-coop-remember-0143-p1 (design-local-coop-remember-0143 phase 1): a local co-op window the player moved,
 resized or put full screen comes back there at the next start. The launcher (local-coop.ps1) sets
@@ -17,10 +17,10 @@ HOS_COOP_WINDOW_STATE=<profile>\squadala\window-now.txt for its local co-op game
 - switches.def row. Rebuilds the game.
 
 diff --git a/gpu/vk/switches.def b/gpu/vk/switches.def
-index e5dc3cb8d..b3a31b869 100644
+index e81b81c06..b97cb1fee 100644
 --- a/gpu/vk/switches.def
 +++ b/gpu/vk/switches.def
-@@ -40,6 +40,7 @@ SW(HOS_CONTROL_EVAL, diag, bool, "off: the control bridge's mod_eval is refused"
+@@ -42,6 +42,7 @@ SW(HOS_CONTROL_EVAL, diag, bool, "off: the control bridge's mod_eval is refused"
  SW(HOS_CONTROL_MEM, diag, enum, "off: the control bridge cannot read or write guest memory", "ro or rw lets control bridge clients read (or read and write) the game's memory.")
  SW(HOS_CONTROL_PEER_SID, diag, string, "unset: the control pipe is this user's alone", "Lets one more Windows account (by SID) connect to the control bridge's pipe, the builder's (build_core::control).")
  SW(HOS_COOP_WINDOW_RECT, player, string, "unset: the window opens where Windows puts it", "<x>,<y>,<w>,<h> (co-op, patch-v4 0032, set by Squadala's local co-op launcher): the window's outer rect in physical pixels, made there and set to it after the DPI step, over HOS_WINDOW_SIZE; an environment switch, so the window comes back in its place after Longshot's own restart.")
@@ -29,7 +29,7 @@ index e5dc3cb8d..b3a31b869 100644
  SW(HOS_CRASH_TEST, diag, string, "off", "Crashes the game on purpose (=start, or after <seconds>) to see its crash record and the builder's crash window.")
  SW(HOS_CV_SIGNAL_ALWAYS, kill, bool, "off: a signal with no waiter returns at once", "SignalConditionVariable always takes its lock and wakes, as before.")
 diff --git a/host/display.c b/host/display.c
-index 0fce20e7c..b4571fd3b 100644
+index 1e402cdef..c54fdaf78 100644
 --- a/host/display.c
 +++ b/host/display.c
 @@ -6,6 +6,7 @@
@@ -40,7 +40,7 @@ index 0fce20e7c..b4571fd3b 100644
     Mouse: a click in the window captures the mouse (hidden, kept in the window), Esc or leaving the window releases
     it (nn_hid.c reads its motion). While the Insert menu is open the mouse is free (the cursor shown, for the menu's
     clicks: hos_mouse_pointer) and the game gets none of it; the capture it had comes back when the menu closes. The same
-@@ -29,6 +30,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
+@@ -31,6 +32,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
  #include "fullscreen_monitor.h"
  #include "fullscreen_style.h"
  #include "hos_coop_rect.h"   /* (co-op, patch-v4 0032: HOS_COOP_WINDOW_RECT, the window's place over a restart) */
@@ -48,7 +48,7 @@ index 0fce20e7c..b4571fd3b 100644
  #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
  #include "../gpu/vk/compat/longshot_env.h"
  #endif
-@@ -353,6 +355,12 @@ static void fullscreen_frame_plain(HWND w, int on) {
+@@ -359,6 +361,12 @@ static void fullscreen_frame_plain(HWND w, int on) {
      set_attribute(w, 34, &border, sizeof border);          /* DWMWA_BORDER_COLOR */
  }
  
@@ -61,7 +61,7 @@ index 0fce20e7c..b4571fd3b 100644
  static void set_fullscreen(HWND w, int on) {
      if (!on && !fullscreen) return;
      const LONG style = GetWindowLongA(w, GWL_STYLE);
-@@ -365,6 +373,7 @@ static void set_fullscreen(HWND w, int on) {
+@@ -371,6 +379,7 @@ static void set_fullscreen(HWND w, int on) {
          if (!fullscreen) {
              windowed_place.length = sizeof windowed_place;
              if (!GetWindowPlacement(w,&windowed_place)) return;
@@ -69,7 +69,7 @@ index 0fce20e7c..b4571fd3b 100644
          }
          const int framed=fullscreen_framed();
          const LONG fullscreen_style=(LONG)hos_fullscreen_style(style,WS_OVERLAPPEDWINDOW,framed);
-@@ -413,6 +422,7 @@ static void set_fullscreen(HWND w, int on) {
+@@ -419,6 +428,7 @@ static void set_fullscreen(HWND w, int on) {
      if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) { mouse_capture(w,0); mouse_capture(w,1); }
      refresh_monitors();
      hos_log("display: %s", on ? "fullscreen (F11 for a window)" : "windowed");
@@ -77,7 +77,7 @@ index 0fce20e7c..b4571fd3b 100644
  }
  
  static void dpi_aware_thread(void) {
-@@ -429,6 +439,92 @@ static UINT window_dpi(HWND w) {
+@@ -435,6 +445,92 @@ static UINT window_dpi(HWND w) {
      return dpi ? dpi : 96;
  }
  
@@ -170,7 +170,7 @@ index 0fce20e7c..b4571fd3b 100644
  /* WM_MOUSEMOVE, also under the Insert menu: a click that closes it leaves the cursor shown. 4 pixels of slack at 96 dpi */
  static void gm_mouse_moved(HWND w) {
      const DWORD at = GetMessagePos();
-@@ -1115,6 +1211,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -1129,6 +1225,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
              return 0;
          }
          break;
@@ -180,7 +180,7 @@ index 0fce20e7c..b4571fd3b 100644
      case WM_NCCALCSIZE:   /* (HOS_FULLSCREEN_FRAMED: the framed fullscreen window's client area is the whole window) */
          if (fullscreen && framed_fullscreen && hos_fullscreen_no_frame_area(1, 1, IsIconic(w))) return 0;
          break;
-@@ -1122,7 +1221,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -1136,7 +1235,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
          return renderer ? 1 : DefWindowProcA(w, msg, wp, lp);
      case WM_APP + 13:
          show_game_window(w);
@@ -189,7 +189,7 @@ index 0fce20e7c..b4571fd3b 100644
          log_managed_reveal();
          launcher_game_ready();
          return 0;
-@@ -1153,6 +1252,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -1167,6 +1266,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
          /* fall through */
      case WM_CLOSE:
          restart_waiting_for_enter = 0;
@@ -197,7 +197,7 @@ index 0fce20e7c..b4571fd3b 100644
          /* Release cursor capture and hide the window immediately so the player
             doesn't see a frozen game window while pipeline cache save, swapchain
             retirement, and save/pad cleanup finish synchronously. The HWND stays
-@@ -1205,9 +1305,19 @@ static DWORD WINAPI display_main(void *p) {
+@@ -1219,9 +1319,19 @@ static DWORD WINAPI display_main(void *p) {
      /* (co-op, patch-v4 0032: a local co-op window made at its place, so it is made on its monitor and the DPI step below
         is that monitor's; then set to the rect itself after that step) */
      int coop_x = 0, coop_y = 0, coop_w = 0, coop_h = 0;
@@ -218,7 +218,7 @@ index 0fce20e7c..b4571fd3b 100644
      hwnd = CreateWindowA("Longshot", HOS_GAME_TITLE, WS_OVERLAPPEDWINDOW, coop_rect ? coop_x : CW_USEDEFAULT,
                           coop_rect ? coop_y : CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
      if (!hwnd) display_start_failed("CreateWindowA");
-@@ -1241,7 +1351,7 @@ static DWORD WINAPI display_main(void *p) {
+@@ -1255,7 +1365,7 @@ static DWORD WINAPI display_main(void *p) {
      if (!managed) show_game_window(hwnd);
      hos_monitor_load();
      refresh_monitors();

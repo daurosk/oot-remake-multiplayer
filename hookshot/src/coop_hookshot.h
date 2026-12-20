@@ -56,6 +56,8 @@ bool KeyItemTallyNow(coop::host::KeyItemTally& out);
 int GameBoolNow(std::uint32_t hash);
 // A wrapped game function (hos_coop_world.h): phase 0 before it (1: do not run it), 1 after; x = its registers.
 int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx);
+// The Steam helper beside this game's join ended (nothing without one): before CoopHook::End, as the menu's own Leave.
+void StopSteamWay();
 // hos_coop_stop: CoopHook::Shutdown.
 void Stop();
 
@@ -173,6 +175,8 @@ TagsNow TagsSeen();
 // "Names on map"; LICHII_COOP_MAP, LICHII_COOP_MAP_NAMES at start): count
 // from the next present. Any thread.
 void SetMapOptions(bool players, bool names);
+// design-enemy-health-display P3: Settings > Game > Enemy hearts (LICHII_COOP_ENEMY_HEARTS), counting at once.
+void SetEnemyHearts(bool on);
 
 // hos_coop_draw2: the scene drawn, in the game look when the HUD pack's font
 // and heart pictures load through the table's calls (the first call loads

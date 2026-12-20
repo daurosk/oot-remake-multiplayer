@@ -1,6 +1,6 @@
 coop: v4 null page armed with the draw job guard at the game's start (row 1113; row 502 without a puppet)
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0056. Apply with: git apply hookshot/patches-v4/0057-coop-v4-drawjob-null-page.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0056. Apply with: git apply hookshot/patches-v4/0057-coop-v4-drawjob-null-page.patch
 
 Row 1113 (v0.14.2: the game closes with the other player in another area, after our + pages; crash record: read guest
 0x168, guest lr 0x8007ba88, on a worker and the main thread at once): row 502 again, at its own read. The pass draw job
@@ -133,10 +133,10 @@ index 1af3d2315..43e31ace5 100644
      if (done) return;
      done = 1;
 diff --git a/host/nvn_native.c b/host/nvn_native.c
-index 6c16a8a36..59bbce371 100644
+index 0396f539b..a80d190f6 100644
 --- a/host/nvn_native.c
 +++ b/host/nvn_native.c
-@@ -3964,9 +3964,10 @@ static void cmdbuf_null_log(Ctx *c, const char *name, uint64_t answer) {
+@@ -4790,9 +4790,10 @@ static void cmdbuf_null_log(Ctx *c, const char *name, uint64_t answer) {
              memcpy(&taken, t, 4), memcpy(&total, t + 0x18, 4), memcpy(&arr, t + 0x20, 8);
              memcpy(&per, t + 0x32, 2), memcpy(&most, t + 0x34, 2);
              const long long slot = c->x[22] >= arr ? (long long)((c->x[22] - arr) / 0x98) : -1;
@@ -150,7 +150,7 @@ index 6c16a8a36..59bbce371 100644
          }
      }
      hos_log("nvn: %s with no command buffer (lr %#llx, %lld more since the last line): answered %#llx, row 502 guard%s", name,
-@@ -4017,6 +4018,18 @@ uint64_t nvn_native_proc(const char *name) {
+@@ -4843,6 +4844,18 @@ uint64_t nvn_native_proc(const char *name) {
          a = un[k].a;
      }
      ReleaseSRWLockExclusive(&lock);

@@ -62,12 +62,19 @@ class IconError(ValueError):
 
 def have_tools():
     """'' when numpy, texture2ddecoder and astc_encoder can be imported, else what is missing."""
-    missing = []
-    for mod in ("numpy", "texture2ddecoder", "astc_encoder"):
-        try:
-            __import__(mod)
-        except ImportError:
-            missing.append(mod)
+    missing = []   # (each by its own name, not a loop over strings: parts.code_key reads a constant import)
+    try:
+        __import__("numpy")
+    except ImportError:
+        missing.append("numpy")
+    try:
+        __import__("texture2ddecoder")
+    except ImportError:
+        missing.append("texture2ddecoder")
+    try:
+        __import__("astc_encoder")
+    except ImportError:
+        missing.append("astc_encoder")
     return ", ".join(missing)
 
 
@@ -373,10 +380,48 @@ def render(parts, lat, lng, size=ICON_SIZE):
     return np.clip(np.dstack([rgb, a]), 0, 255).astype(np.uint8)
 
 
-def model_parts(model, entry, poses, read_texture, variant=None):
+class Look:
+    """How one material of a pick icon is drawn other than by its _a0 and render state (pick_icons.PICKS: the heart
+    container, whose colours are not in _a0 textures; model_parts `looks`). The forms' pictures use none, so they are
+    drawn as before. Every field is off by default:
+    - colour_sampler: the colour is what this sampler samples (Mt_Heart_Container_Frame: _e0 ..._Frame_Emc);
+    - tint: (r, g, b) factors over the colour (the material's own colour constant, bfres.Bfres.material_colours);
+    - glass: drawn see-through, white at this alpha (0-255) over what is behind it (a glass shell the game shades by
+      reflection, which this flat renderer cannot);
+    - hidden: not drawn (an inner shell that only refraction shows)."""
+
+    def __init__(self, colour_sampler="", tint=None, glass=0, hidden=False):
+        self.colour_sampler = colour_sampler
+        self.tint = tuple(tint) if tint is not None else None
+        self.glass = int(glass)
+        self.hidden = bool(hidden)
+
+    def apply(self, part):
+        """The model_parts part (positions, normals, uvs, triangles, texture, state, blend, tint) drawn this way."""
+        np = __import__("numpy")
+        p, n, uv, tris, tex, state, blend, tint = part
+        if self.glass or self.tint is not None:
+            if uv is None:
+                uv = np.zeros((len(p), 2))
+            if tex is None:
+                tex = np.full((1, 1, 4), 200, np.uint8)   # (render's own colour for a part with no texture)
+                tex[..., 3] = 255
+        if self.tint is not None:
+            t = tex.astype(float)
+            t[..., :3] *= np.array(self.tint[:3], dtype=float)
+            tex = np.clip(t, 0, 255).astype(np.uint8)
+        if self.glass:
+            tex = np.full((1, 1, 4), 255, np.uint8)
+            tex[..., 3] = max(0, min(self.glass, 255))
+            state, blend, tint = "translucent", ("src_alpha", "one_minus_src_alpha"), None
+        return p, n, uv, tris, tex, state, blend, tint
+
+
+def model_parts(model, entry, poses, read_texture, variant=None, looks=None):
     """The parts render() draws for a compendium Entry: every shape of the first level of detail whose bone is
     visible, posed with the entry's pose, coloured with the colour variant (`variant`, see colour_texture) and drawn by
-    its material's render state; `read_texture(name)` -> RGBA array or None."""
+    its material's render state; `read_texture(name)` -> RGBA array or None. `looks` ({material name: Look}, pick
+    icons only; None for the forms): how a material is drawn other than by its _a0 and render state."""
     np = __import__("numpy")
     bones = model.skeleton()
     pose = poses.get(entry.pose)
@@ -397,7 +442,11 @@ def model_parts(model, entry, poses, read_texture, variant=None):
         uv0 = model.attribute(shape, "_u0")
         uv = np.array(uv0, dtype=float)[:, :2] if uv0 is not None else None
         material = model.model.materials[shape.material]
-        name = colour_texture(material, variant)
+        look = (looks or {}).get(material.name)
+        if look is not None and look.hidden:
+            continue
+        name = material.texture_of(look.colour_sampler) if look is not None and look.colour_sampler \
+            else colour_texture(material, variant)
         if name and name not in textures:
             textures[name] = read_texture(name)
         tint = None
@@ -409,7 +458,8 @@ def model_parts(model, entry, poses, read_texture, variant=None):
             if textures[tint_name] is not None:
                 tint = (textures[tint_name], np.array(uv1, dtype=float)[:, :2])
         tris = model.triangles(shape, lods=(0,))
-        parts.append((p, n, uv, tris, textures.get(name), material.render_state or "mask", material.blend, tint))
+        part = (p, n, uv, tris, textures.get(name), material.render_state or "mask", material.blend, tint)
+        parts.append(look.apply(part) if look is not None else part)
     return parts
 
 

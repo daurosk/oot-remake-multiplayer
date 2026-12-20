@@ -17,6 +17,11 @@ namespace {
 // DungeonBossVolvagia_FireBreath, Bubble_Green_Bullet_Aura) are not shots:
 // they last and follow their maker, so they are left to each game
 // (IsLastingBeam: not shared by the objects sync either).
+// design-boss-target-steer-0142 phase 4: Barinade's beam is still each
+// game's own actor, but it aims at the actor in her verb's Target slot 0,
+// which steering sets on the owner and on every copy to the same player
+// (CoopBossAim, coop_boss_game.cpp Steer): every screen's beam follows the
+// owner's pick.
 // Enemy_Scrub_Business_Seed is not a shot: it is the business scrub that
 // sells seeds (it has its own talk, Event/EventFlow), each game's own shop
 // (CoopObjects::IsOwnPuzzle, GitHub 253).
@@ -113,6 +118,11 @@ std::vector<Shooter> g_shooters;
 std::uint64_t g_at = 0;
 std::chrono::steady_clock::time_point g_noted{};  // (this PC's clock, for StopAtCreate)
 std::atomic<std::uint64_t> g_stopped{0};
+// fix-dmt-rocks-0144: the rock owner (guarded by g_mutex).
+std::uint8_t g_rock_self = 0;
+std::uint8_t g_rock_owner = 0;
+std::uint64_t g_rock_at = 0;
+std::chrono::steady_clock::time_point g_rock_noted{};
 
 } // namespace
 
@@ -220,6 +230,20 @@ void NoteShooters(std::vector<Shooter> shooters, std::uint64_t now_us) {
 }
 
 bool StopAtCreate(std::string_view shot, const Vec3& at, std::uint64_t shooter) {
+    if (IsTrailRock(shot)) {
+        // fix-dmt-rocks-0144: another player owns the trail's rocks: our spawner's rock is never made here (theirs
+        // comes as a copy, one of our own creates, never stopped).
+        if (!On() || !HideOn() || !StopOn() || !RocksOn()) {
+            return false;
+        }
+        std::lock_guard lock(g_mutex);
+        if (g_rock_at == 0 || std::chrono::steady_clock::now() - g_rock_noted > std::chrono::microseconds(kFreshUs) ||
+            DecideRock(g_rock_self, g_rock_owner) != Verdict::hide) {
+            return false;
+        }
+        g_stopped.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
     if (!IsEnemyShot(shot) || IsSplitShot(shot) || !On() || !HideOn() || !StopOn()) {
         return false;
     }
@@ -276,6 +300,43 @@ bool HideOn() {
 
 bool SplitOn() {
     static const bool on = !EnvOff("LICHII_COOP_SPLIT_SHOTS");
+    return on;
+}
+
+bool IsTrailRock(std::string_view name) {
+    // The spawners' rocks (owner and player logs 12-14/12-15: `rock made: Obj_RollingRock_A_02` and _A_03).
+    return name == "Obj_RollingRock_A_02" || name == "Obj_RollingRock_A_03";
+}
+
+bool IsRockScene(std::string_view scene) {
+    return scene == "DeathMountainTrail_Adult" || scene == "DeathMountainTrail_Child";
+}
+
+void NoteRockOwner(std::uint8_t self, std::uint8_t owner, std::uint64_t now_us) {
+    std::lock_guard lock(g_mutex);
+    g_rock_self = self;
+    g_rock_owner = owner;
+    g_rock_at = now_us;
+    g_rock_noted = std::chrono::steady_clock::now();
+}
+
+std::uint8_t RockOwner(std::uint64_t now_us) {
+    std::lock_guard lock(g_mutex);
+    if (g_rock_at == 0 || now_us < g_rock_at || now_us - g_rock_at > kFreshUs) {
+        return 0;
+    }
+    return g_rock_owner;
+}
+
+Verdict DecideRock(std::uint8_t self, std::uint8_t owner) {
+    if (self == 0 || owner == 0 || !RocksOn()) {
+        return Verdict::keep;
+    }
+    return owner == self ? Verdict::send : Verdict::hide;
+}
+
+bool RocksOn() {
+    static const bool on = !EnvOff("LICHII_COOP_TRAIL_ROCKS");
     return on;
 }
 

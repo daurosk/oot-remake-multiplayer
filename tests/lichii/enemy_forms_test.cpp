@@ -715,10 +715,60 @@ TEST_CASE("enemy forms: the forms button is watched only while a form could star
     t = w;
     t.switch_on = false;
     CHECK_FALSE(StickArmed(t));
-    t.form_on = true;  // a form on: always watched (the hold back to Link)
-    t.menu = true;
+    t.form_on = true;  // a form on: watched (the hold back to Link) ...
     CHECK(StickArmed(t));
+    t.menu = true;     // ... but never under a menu (fix-form-leave-under-menu-0144: the hold would end the form)
+    CHECK_FALSE(StickArmed(t));
+    t.menu = false;
+    t.event = true;    // ... nor an event
+    CHECK_FALSE(StickArmed(t));
 }
+
+// fix-form-leave-under-menu-0144 (a): with no banner (can_show false, P1's hold toggle) a form on under the + / - menu
+// used to be armed, so a held forms button toggled the form off. Now unarmed: no toggle, and the hold carried over the
+// menu's close is still no toggle until let go.
+TEST_CASE("form leave under menu: the hold toggle never fires under a menu, nor from a hold carried over its close") {
+    ArmWorld w;
+    w.form_on = true;
+    w.menu = true;
+    StickButton b;
+    std::uint64_t t = 0;
+    for (int i = 0; i < 200; ++i, t += 16) {
+        const auto o = b.Step(true, t, StickArmed(w));
+        CHECK_FALSE(o.toggle);
+        CHECK(o.to_game);  // (the menu's, as it comes)
+    }
+    w.menu = false;  // the menu closes, the button still held
+    REQUIRE(StickArmed(w));
+    for (int i = 0; i < 200; ++i, t += 16) CHECK_FALSE(b.Step(true, t, StickArmed(w)).toggle);
+    CHECK_FALSE(b.Step(false, t, StickArmed(w)).toggle);  // let go
+    bool fired = false;
+    for (int i = 0; i < 200 && !fired; ++i, t += 16) fired = b.Step(true, t, StickArmed(w)).toggle;
+    CHECK(fired);  // a new hold with no menu: as before
+}
+
+// fix-form-leave-under-menu-0144 (b): the Heroes vs Villains possession's one-press leave under a menu / event.
+TEST_CASE("form leave under menu: a possession's leave press is not taken under a menu, nor over its close") {
+    PossessLeave l;
+    auto o = l.Step(true, true, true);  // pressed under the menu
+    CHECK_FALSE(o.leave);
+    CHECK_FALSE(o.eat);
+    o = l.Step(true, true, false);      // the menu closed, still held: no new press
+    CHECK_FALSE(o.leave);
+    CHECK_FALSE(o.eat);
+    o = l.Step(false, true, false);     // let go
+    o = l.Step(true, true, false);      // a new press with no menu: leaves, as before
+    CHECK(o.leave);
+    CHECK(o.eat);
+    o = l.Step(true, true, true);       // a menu opening under a press that already left: still ours, no second leave
+    CHECK_FALSE(o.leave);
+    CHECK(o.eat);
+    PossessLeave n;
+    o = n.Step(true, true);             // (no menu: byte for byte as before)
+    CHECK(o.leave);
+    CHECK(o.eat);
+}
+
 
 TEST_CASE("enemy forms: before Link is read, the player reading's age and life decide (an adult's held press stays his)") {
     ArmWorld w;
@@ -838,6 +888,26 @@ TEST_CASE("enemy forms: form damage D1: Link's lethal loss once, after he is sho
     CHECK(l.Due(true));
 }
 
+// design-rogue-core-p2-rows-0145 phase C: in a Trial of Courage run a form is no possession: its death owes Link's
+// lethal loss (once, after he is shown), and down but not out takes it from there (dbno_test "phase C").
+TEST_CASE("enemy forms phase C: in a run the form's death owes Link's lethal loss, a possession's never") {
+    World w;
+    w.form_died = true;
+    w.form_die_done = true;
+    const Leave l = LeaveFor(w);
+    CHECK(l == Leave::form_dead);
+    CHECK(OwesLethalLoss(l, false));
+    CHECK_FALSE(OwesLethalLoss(l, true));   // (a Villain's possession: the taken enemy dies in its place)
+    for (Leave other : {Leave::button, Leave::link_dead, Leave::form_gone, Leave::scene, Leave::void_out}) {
+        CHECK_FALSE(OwesLethalLoss(other, false));
+    }
+    LethalLoss loss;
+    loss.Dead();
+    CHECK_FALSE(loss.Due(true));   // shown this frame
+    CHECK(loss.Due(true));         // then the loss, once
+    CHECK_FALSE(loss.Due(true));
+}
+
 TEST_CASE("enemy forms: Link's body hidden by the game's model-visible bit, only our bits set again") {
     BodyHide b;
     b.Hidden(0x1234 | BodyHide::kModelVisibleBit | BodyHide::kShownBit);  // both were on: both ours
@@ -939,7 +1009,8 @@ TEST_CASE("enemy forms kinds: one row per kind, row 0 is P1's Stalchild, kForms 
     CHECK_FALSE(s.places);
     CHECK(Driver().kind().actor == "CoopForm_Stalchild");
     // Verbs (the game's enum, coop_enemy_forms_kinds.h top): each is one the enemy's own AI asks.
-    CHECK(KindOf("CoopForm_Moblin_Club") == nullptr);  // none of its AI asks Walk or Run
+    // The Moblin with club: none of its AI asks Walk or Run; a turret since design-form-kinds-families-0143 phase 4.
+    CHECK(Row("CoopForm_Moblin_Club").walk == 22);
     CHECK(s.run == 0);  // design-form-move P1 (3) R1: no Run clip in its AS (enemy_forms.py P1_KEPT now empty)
     CHECK(Row("CoopForm_Moblin").attack.verb == 116);  // RushAttack (its only attack, T1)
     CHECK(Row("CoopForm_Moblin").special.verb == 118);  // DodgeAttack (ZR on both kinds that have it, T1)
@@ -1092,8 +1163,8 @@ TEST_CASE("enemy forms kinds P5: each new kind maps only moves its own AI asks (
         CHECK(kKinds[i].places);
         CHECK(kKinds[i].camera_radius_m > 0);
     }
-    for (const char* out : {"CoopForm_Stalfos_Weak", "CoopForm_Stalchild_Big", "CoopForm_Leever", "CoopForm_Leever_Big",
-                            "CoopForm_Poe", "CoopForm_Biri"}) {
+    // (Poe, Biri: rows since design-form-kinds-families-0143 phase 2)
+    for (const char* out : {"CoopForm_Stalfos_Weak", "CoopForm_Stalchild_Big", "CoopForm_Leever", "CoopForm_Leever_Big"}) {
         CAPTURE(out);
         CHECK(KindOf(out) == nullptr);
     }
@@ -1139,7 +1210,7 @@ TEST_CASE("enemy forms kinds P6: each new kind maps only moves its own AI asks (
 }
 
 TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_enemy_forms_kinds.h top)") {
-    CHECK(kKinds.size() == 20);
+    CHECK(kKinds.size() == 45);  // (design-form-kinds-families-0143 phases 1-7 add 4 + 5 + 3 + 4 + 2 + 2 + 5 rows after them)
     const Kind& octo = Row("CoopForm_MiddleBoss_BigOcto");
     CHECK(octo.walk == verb::kWalk);
     CHECK(octo.run == 0);  // no Run asked: the stick walks
@@ -1154,10 +1225,350 @@ TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_
     // Left out: their AI starts an event or writes GameData (enemy_forms.py FORM_REFUSED_NODES), or the reasons at
     // the top of coop_enemy_forms_kinds.h.
     for (const char* out : {"CoopForm_MiddleBoss_IronKnuckle_Nabooru", "CoopForm_MiddleBoss_GerudoThief",
-                            "CoopForm_Leever_Big", "CoopForm_MiddleBoss_DarkLink", "CoopForm_MiddleBoss_FlareDancer",
-                            "CoopForm_MiddleBoss_Poe_Meg", "CoopForm_Poe", "CoopForm_Keese", "CoopForm_Stinger"}) {
+                            "CoopForm_Leever_Big", "CoopForm_MiddleBoss_FlareDancer"}) {  // (Poe: phase 2's row)
+        // (Keese: a row since design-form-kinds-families-0143 phase 1; Stinger phase 5; Dark Link and Meg phase 7)
         CAPTURE(out);
         CHECK(KindOf(out) == nullptr);
+    }
+}
+
+TEST_CASE("enemy forms kinds families P1: the flyers ask their own Walk, swoop and Wait, nothing else") {
+    // design-form-kinds-families-0143 phase 1 (appendix A): rows 20-23, after the 20 shipped ones (unchanged).
+    REQUIRE(kKinds.size() == 45);
+    CHECK(kKinds[19].actor == "CoopForm_MiddleBoss_BigOcto");
+    const char* const flyers[] = {"CoopForm_Keese", "CoopForm_Keese_Fire", "CoopForm_Keese_Ice", "CoopForm_Guay"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Kind& k = kKinds[20 + i];
+        CAPTURE(k.actor);
+        CHECK(k.actor == flyers[i]);
+        CHECK(k.enemy == "Enemy_" + std::string(k.actor.substr(std::string_view("CoopForm_").size())));
+        CHECK(k.air);
+        CHECK(k.walk == verb::kWalk);
+        CHECK(k.run == 0);
+        CHECK(k.attack == Ask{.verb = verb::kBasicAttack});
+        CHECK(k.attack2.Empty());
+        CHECK(k.special.Empty());  // (Guay's PreparatoryOperation01 only if the owner asks)
+        CHECK(k.jump.Empty());
+        CHECK(k.jump_free.Empty());
+        CHECK_FALSE(k.Hides());
+        CHECK(k.evade.Empty());
+        CHECK(k.PoseCount() == 0);
+        CHECK(k.places);
+        CHECK(k.appear == 0);  // (no Appear in a Keese's or Guay's root)
+        CHECK_FALSE(k.drowns);  // (no InterruptDrown in their roots)
+        CHECK_FALSE(k.hop);
+        CHECK_FALSE(k.head_off);
+        CHECK(k.age == Age::any);
+        CHECK(AgeFits(k, false));
+        CHECK(KindOf(k.actor) == &k);
+        // Never Guay's Disappear 96 (deletes the actor) nor Land / Fly / Metamorphose.
+        for (const Ask& a : {k.attack, k.attack2, k.special, k.jump, k.jump_free}) {
+            CHECK(a.verb != verb::kDisappear);
+            CHECK(a.verb != 32);
+            CHECK(a.verb != 7);
+            CHECK(a.verb != 201);
+        }
+    }
+    CHECK(Row("CoopForm_Keese").camera_radius_m == 1.3f);
+    CHECK(Row("CoopForm_Keese_Fire").camera_radius_m == 1.3f);
+    CHECK(Row("CoopForm_Keese_Ice").camera_radius_m == 1.3f);
+    CHECK(Row("CoopForm_Guay").camera_radius_m == 1.5f);
+    for (std::size_t i = 0; i < 20; ++i) {
+        CAPTURE(kKinds[i].actor);
+        CHECK_FALSE(kKinds[i].air);  // (the shipped rows: no air line)
+    }
+}
+
+TEST_CASE("enemy forms kinds families P2: the floaters ask their own Walk, attack and A / ZR move, nothing else") {
+    // design-form-kinds-families-0143 phase 2 (appendix B): rows 24-28, after the flyers (unchanged).
+    REQUIRE(kKinds.size() == 45);
+    CHECK(kKinds[23].actor == "CoopForm_Guay");
+    const char* const floaters[] = {"CoopForm_Bubble_Blue", "CoopForm_Bubble_White", "CoopForm_Bubble_Red",
+                                    "CoopForm_Poe", "CoopForm_Biri"};
+    for (std::size_t i = 0; i < 5; ++i) {
+        const Kind& k = kKinds[24 + i];
+        CAPTURE(k.actor);
+        CHECK(k.actor == floaters[i]);
+        CHECK(k.enemy == "Enemy_" + std::string(k.actor.substr(std::string_view("CoopForm_").size())));
+        CHECK_FALSE(k.air);  // (the "form air:" line is the flyers' N1 check)
+        CHECK(k.walk == verb::kWalk);
+        CHECK(k.run == 0);
+        CHECK(k.attack2.Empty());
+        CHECK(k.jump_free.Empty());
+        CHECK_FALSE(k.Hides());
+        CHECK(k.evade.Empty());
+        CHECK(k.PoseCount() == 0);
+        CHECK(k.places);
+        CHECK(k.appear == 0);  // (the Appear ask of new rows is design-form-swap-effect's)
+        CHECK_FALSE(k.drowns);  // (no InterruptDrown in their roots)
+        CHECK_FALSE(k.hop);
+        CHECK_FALSE(k.head_off);
+        CHECK(k.age == Age::any);
+        CHECK(AgeFits(k, false));
+        CHECK(KindOf(k.actor) == &k);
+        // Never Vanish 101 (the Poe's reaches OneShotDeathRequestDeath), Fly 7 or a root-only ask.
+        for (const Ask& a : {k.attack, k.attack2, k.special, k.jump, k.jump_free}) {
+            CHECK(a.verb != 101);
+            CHECK(a.verb != 7);
+            CHECK_FALSE(a.root_only);
+            CHECK_FALSE(a.needs_target);
+        }
+    }
+    const Ask dash{.verb = 169, .variant = "Patrol"};
+    CHECK(Row("CoopForm_Bubble_Blue").attack == Ask{.verb = verb::kBasicAttack});
+    CHECK(Row("CoopForm_Bubble_White").attack == Ask{.verb = verb::kBasicAttack});
+    CHECK(Row("CoopForm_Bubble_Red").attack == Ask{.verb = 114});  // JumpAttack: the only attack its AI asks
+    for (const char* bubble : {"CoopForm_Bubble_Blue", "CoopForm_Bubble_White", "CoopForm_Bubble_Red"}) {
+        CAPTURE(bubble);
+        CHECK(Row(bubble).special == dash);
+    }
+    for (const char* bubble : {"CoopForm_Bubble_Blue", "CoopForm_Bubble_White"}) {
+        CAPTURE(bubble);
+        CHECK(Row(bubble).jump.Empty());  // (no jump among their asks)
+        CHECK(Row(bubble).a_frames == 0);
+    }
+    CHECK(Row("CoopForm_Bubble_Red").jump == Ask{.verb = 114});  // (owner 12-09: a jump attack is on A too)
+    const Kind& poe = Row("CoopForm_Poe");
+    CHECK(poe.attack == Ask{.verb = verb::kBasicAttack});
+    CHECK(poe.jump == Ask{.verb = 100});  // Transform: its fade
+    CHECK(poe.special.Empty());
+    const Kind& biri = Row("CoopForm_Biri");
+    CHECK(biri.attack == Ask{.verb = verb::kBasicAttack});
+    CHECK(biri.jump == Ask{.verb = 13});
+    CHECK(biri.special.Empty());
+    CHECK(Row("CoopForm_Bubble_Blue").camera_radius_m == 1.4f);
+    CHECK(Row("CoopForm_Bubble_White").camera_radius_m == 1.4f);
+    CHECK(Row("CoopForm_Bubble_Red").camera_radius_m == 1.5f);
+    CHECK(poe.camera_radius_m == 1.8f);
+    CHECK(biri.camera_radius_m == 1.4f);
+}
+
+TEST_CASE("enemy forms kinds families P3: the ground kinds ask their own walk and a root-only attack, no A") {
+    // design-form-kinds-families-0143 phase 3 (appendix C): rows 29-31, after the floaters (unchanged).
+    REQUIRE(kKinds.size() == 45);
+    CHECK(kKinds[28].actor == "CoopForm_Biri");
+    const char* const ground[] = {"CoopForm_Floormaster", "CoopForm_Gohma_Larva", "CoopForm_Amos"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const Kind& k = kKinds[29 + i];
+        CAPTURE(k.actor);
+        CHECK(k.actor == ground[i]);
+        CHECK(k.enemy == "Enemy_" + std::string(k.actor.substr(std::string_view("CoopForm_").size())));
+        CHECK_FALSE(k.air);
+        CHECK(k.attack.root_only);  // (design F3: in the root, asked by none of its AI)
+        CHECK_FALSE(k.attack.needs_target);
+        CHECK(k.attack2.Empty());
+        CHECK(k.special.Empty());
+        CHECK(k.jump.Empty());  // (Floormaster's Hide ends the actor: no hide pair, no A)
+        CHECK(k.jump_free.Empty());
+        CHECK_FALSE(k.Hides());
+        CHECK(k.evade.Empty());
+        CHECK(k.places);
+        CHECK(k.appear == 0);  // (the Appear ask of new rows is design-form-swap-effect's)
+        CHECK_FALSE(k.drowns);  // (no InterruptDrown in their roots)
+        CHECK_FALSE(k.hop);
+        CHECK_FALSE(k.head_off);
+        CHECK(k.age == Age::any);
+        CHECK(AgeFits(k, false));
+        CHECK(KindOf(k.actor) == &k);
+    }
+    const Kind& floor = Row("CoopForm_Floormaster");
+    CHECK(floor.walk == verb::kWalk);
+    CHECK(floor.run == verb::kRun);
+    CHECK(floor.attack == Ask{.verb = 116, .root_only = true});  // RushAttack
+    CHECK(floor.PoseCount() == 0);
+    CHECK(floor.camera_radius_m == 1.9f);
+    const Kind& larva = Row("CoopForm_Gohma_Larva");
+    CHECK(larva.walk == verb::kWalk);
+    CHECK(larva.run == 0);  // (its Run is in the root, asked by none of its AI)
+    CHECK(larva.attack == Ask{.verb = verb::kBasicAttack, .root_only = true});  // its leap
+    CHECK(larva.PoseCount() == 0);
+    CHECK(larva.camera_radius_m == 1.7f);
+    const Kind& armos = Row("CoopForm_Amos");
+    CHECK(armos.walk == 203);  // BattleRun: its hop
+    CHECK(armos.run == 0);
+    CHECK(armos.attack == Ask{.verb = verb::kBasicAttack, .root_only = true});
+    REQUIRE(armos.PoseCount() == 1);
+    CHECK(armos.poses[0] == Pose{.ask = {.verb = 262}, .leave = {.verb = 90}});  // Rest (the statue), GetUp
+    CHECK(armos.camera_radius_m == 2.0f);
+    // The stick asks the Armos' BattleRun as any walk: every frame, at every stick length.
+    Driver d(armos);
+    CHECK(d.WantFor(0.5f) == 203);
+    CHECK(d.WantFor(1.0f) == 203);
+    // Left out: check_form refuses the Leevers (no EnemyAttack body sensor; their Disappear ends the actor).
+    for (const char* out : {"CoopForm_Leever", "CoopForm_Leever_Big", "CoopForm_Floormaster_Little"}) {
+        CAPTURE(out);
+        CHECK(KindOf(out) == nullptr);
+    }
+}
+
+TEST_CASE("enemy forms kinds families P4: the shooters and turrets turn with their own Turn and say their guess") {
+    // design-form-kinds-families-0143 phase 4 (appendix D): rows 32-35, after the ground kinds (unchanged).
+    REQUIRE(kKinds.size() >= 36);
+    CHECK(kKinds[31].actor == "CoopForm_Amos");
+    const char* const shooters[] = {"CoopForm_Octorok", "CoopForm_Moblin_Club", "CoopForm_Bubble_Green",
+                                    "CoopForm_Dekubaba"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Kind& k = kKinds[32 + i];
+        CAPTURE(k.actor);
+        CHECK(k.actor == shooters[i]);
+        CHECK(k.enemy == "Enemy_" + std::string(k.actor.substr(std::string_view("CoopForm_").size())));
+        CHECK(k.attack == Ask{.verb = verb::kBasicAttack});  // (asked by its own AI; the shot: the pack's, R3)
+        CHECK(k.run == 0);
+        CHECK(k.places);
+        CHECK_FALSE(k.air);
+        CHECK(k.appear == 0);
+        CHECK_FALSE(k.hop);
+        CHECK(k.age == Age::any);
+        CHECK(KindOf(k.actor) == &k);
+    }
+    // A turret never walks (design Q3): its stick asks its own Turn 22.
+    for (const char* turret : {"CoopForm_Octorok", "CoopForm_Moblin_Club", "CoopForm_Dekubaba"}) {
+        CAPTURE(turret);
+        const Kind& k = Row(turret);
+        CHECK(k.walk == 22);
+        Driver d(k);
+        CHECK(d.WantFor(0.5f) == 22);
+        CHECK(d.WantFor(1.0f) == 22);
+    }
+    const Kind& octo = Row("CoopForm_Octorok");
+    CHECK(octo.Hides());
+    CHECK(octo.sink == 92);  // Hide
+    CHECK(octo.rise == verb::kWait);  // (its root has no Appear)
+    CHECK(octo.camera_radius_m == 2.1f);
+    const Kind& club = Row("CoopForm_Moblin_Club");
+    REQUIRE(club.PoseCount() == 1);
+    CHECK(club.poses[0] == Pose{.ask = {.verb = 73}});  // Search
+    CHECK(club.camera_radius_m == 3.6f);
+    const Kind& green = Row("CoopForm_Bubble_Green");
+    CHECK(green.walk == verb::kWalk);
+    CHECK(green.special == Ask{.verb = 169, .variant = "Patrol"});
+    CHECK(green.camera_radius_m == 1.4f);
+    const Kind& baba = Row("CoopForm_Dekubaba");
+    CHECK(baba.jump == Ask{.verb = 93});  // Dive
+    CHECK_FALSE(baba.Hides());
+    CHECK(baba.camera_radius_m == 2.0f);
+    // N4's guess is said by the three shooters only (the Deku Baba bites with its body); no older row has a guess.
+    for (const Kind& k : kKinds) {
+        CAPTURE(k.actor);
+        const bool shoots = k.actor == "CoopForm_Octorok" || k.actor == "CoopForm_Moblin_Club" ||
+                            k.actor == "CoopForm_Bubble_Green";
+        if (shoots) {
+            CHECK(k.guess == kShotGuess);
+        } else if (&k < &kKinds[32]) {
+            CHECK(k.guess.empty());
+        }
+    }
+    CHECK(kShotGuess.starts_with("form shot guess: "));
+    // Left out: check_form refuses the Peahat (no EnemyAttack body sensor).
+    CHECK(KindOf("CoopForm_Peahat") == nullptr);
+}
+
+TEST_CASE("enemy forms kinds families P5: the water kinds ask their own Walk / Swim and say their guess") {
+    // design-form-kinds-families-0143 phase 5 (appendix E): rows 36-37, after the shooters (unchanged).
+    REQUIRE(kKinds.size() >= 38);
+    CHECK(kKinds[35].actor == "CoopForm_Dekubaba");
+    CHECK(kKinds[36].actor == "CoopForm_Stinger");
+    CHECK(kKinds[37].actor == "CoopForm_ShellBlade");
+    for (std::size_t i = 36; i < 38; ++i) {
+        const Kind& k = kKinds[i];
+        CAPTURE(k.actor);
+        CHECK(k.attack == Ask{.verb = verb::kBasicAttack});
+        CHECK(k.run == 0);
+        CHECK(k.places);
+        CHECK_FALSE(k.air);
+        CHECK_FALSE(k.drowns);
+        CHECK(k.age == Age::any);
+        CHECK(k.guess == kWaterGuess);
+        CHECK(KindOf(k.actor) == &k);
+    }
+    const Kind& stinger = Row("CoopForm_Stinger");
+    CHECK(stinger.walk == verb::kWalk);
+    CHECK(stinger.Hides());
+    CHECK(stinger.sink == 93);  // Dive
+    CHECK(stinger.rise == 91);  // JumpOut
+    CHECK(stinger.camera_radius_m == 1.5f);
+    const Kind& blade = Row("CoopForm_ShellBlade");
+    CHECK(blade.walk == 84);  // Swim, its only travel move
+    CHECK_FALSE(blade.Hides());
+    CHECK(blade.jump == Ask{});
+    CHECK(blade.camera_radius_m == 1.9f);
+    CHECK(kWaterGuess.starts_with("form water guess: "));
+}
+
+TEST_CASE("enemy forms kinds families P6: the wall and thread kinds turn with their root's Turn and say their guess") {
+    // design-form-kinds-families-0143 phase 6 (appendix F): rows 38-39, after the water kinds (unchanged).
+    REQUIRE(kKinds.size() >= 40);
+    CHECK(kKinds[37].actor == "CoopForm_ShellBlade");
+    const char* const wall[] = {"CoopForm_Skullwalltula", "CoopForm_Skulltula"};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const Kind& k = kKinds[38 + i];
+        CAPTURE(k.actor);
+        CHECK(k.actor == wall[i]);
+        CHECK(k.walk == 22);  // Turn: a turret never walks (design Q3)
+        Driver d(k);
+        CHECK(d.WantFor(0.5f) == 22);
+        CHECK(d.WantFor(1.0f) == 22);
+        CHECK(k.attack == Ask{.verb = verb::kBasicAttack});
+        REQUIRE(k.PoseCount() == 1);
+        CHECK(k.poses[0] == Pose{.ask = {.verb = 65}});  // LockOnWait
+        CHECK_FALSE(k.Hides());
+        CHECK(k.jump == Ask{});
+        CHECK(k.guess == kWallGuess);
+        CHECK(KindOf(k.actor) == &k);
+    }
+    CHECK(Row("CoopForm_Skullwalltula").camera_radius_m == 1.3f);
+    CHECK(Row("CoopForm_Skulltula").camera_radius_m == 2.2f);
+    CHECK(kWallGuess.starts_with("form wall guess: "));
+}
+
+TEST_CASE("enemy forms kinds families P7: the mini-bosses ask their own moves, the root-only ones say their guess") {
+    // design-form-kinds-families-0143 phase 7 (appendix G): rows 40-44, after the wall kinds (unchanged).
+    REQUIRE(kKinds.size() == 45);
+    CHECK(kKinds[39].actor == "CoopForm_Skulltula");
+    const char* const bosses[] = {"CoopForm_MiddleBoss_DarkLink", "CoopForm_MiddleBoss_Poe_Meg", "CoopForm_Poe_Amy",
+                                  "CoopForm_Poe_Beth", "CoopForm_Poe_Joelle"};
+    for (std::size_t i = 0; i < 5; ++i) {
+        const Kind& k = kKinds[40 + i];
+        CAPTURE(k.actor);
+        CHECK(k.actor == bosses[i]);
+        CHECK(k.walk == verb::kWalk);
+        CHECK(k.run == 0);
+        CHECK(k.attack.verb == verb::kBasicAttack);
+        CHECK_FALSE(k.Hides());  // (Meg's Disappear makes her dummies: not mapped)
+        CHECK(k.age == Age::any);
+        CHECK(KindOf(k.actor) == &k);
+    }
+    const Kind& dark = Row("CoopForm_MiddleBoss_DarkLink");
+    CHECK(dark.attack == Ask{.verb = verb::kBasicAttack, .root_only = true});
+    CHECK(dark.attack2 == Ask{.verb = 67, .root_only = true});    // Charge
+    CHECK(dark.special == Ask{.verb = 169});                      // Dash (asked)
+    CHECK(dark.jump == Ask{.verb = 114, .root_only = true});      // JumpAttack: every jump attack on A
+    CHECK(dark.evade == Ask{.verb = 10, .root_only = true});      // BackFlip
+    CHECK(dark.evade_left == Ask{.verb = 8, .variant = "Left", .root_only = true});  // SideStep:Left (as the Stalfos)
+    CHECK(dark.evade_right == Ask{.verb = 8, .variant = "Right", .root_only = true});
+    CHECK(dark.evade_fwd == Ask{.verb = 99});                     // Rolling (asked)
+    CHECK(dark.guess == kRootGuess);
+    const Kind& meg = Row("CoopForm_MiddleBoss_Poe_Meg");
+    REQUIRE(meg.PoseCount() == 2);
+    CHECK(meg.poses[0] == Pose{.ask = {.verb = 80}});  // Provoke
+    CHECK(meg.poses[1] == Pose{.ask = {.verb = 89}});  // Cower
+    CHECK(meg.jump == Ask{});
+    CHECK(meg.guess == kRootGuess);
+    const Kind& poe = Row("CoopForm_Poe");
+    for (const char* sister : {"CoopForm_Poe_Amy", "CoopForm_Poe_Beth", "CoopForm_Poe_Joelle"}) {
+        CAPTURE(sister);
+        const Kind& k = Row(sister);
+        CHECK(k.attack == poe.attack);
+        CHECK(k.jump == poe.jump);  // Transform
+        CHECK(k.guess.empty());
+    }
+    CHECK(Row("CoopForm_Poe_Amy").camera_radius_m == 1.4f);
+    CHECK(kRootGuess.starts_with("form root guess: "));
+    // Every guessed row names one of the four guesses; the rows before phase 4 guess nothing.
+    for (const Kind& k : kKinds) {
+        CAPTURE(k.actor);
+        CHECK((k.guess.empty() || k.guess == kShotGuess || k.guess == kWaterGuess || k.guess == kWallGuess ||
+               k.guess == kRootGuess));
     }
 }
 
@@ -1184,6 +1595,47 @@ TEST_CASE("form move P1: in a form Link keeps the camera stick, ZL and the pause
     CHECK(gp::stick_l == (1ull << 4));
     CHECK(gp::stick_r == (1ull << 5));
     CHECK(gp::LinkInForm(gp::stick_l | gp::stick_r | gp::down) == 0);
+}
+
+// rca-form-menu-tab-0144 fix 1: under a menu or an event a form's pad is the game's as it came (our tab's R, the + menu's
+// rows, the Map cursor, a talk's A); with no menu today's whitelist, byte for byte.
+TEST_CASE("form menu pad: under a menu Link gets the pad whole, with none the form whitelist") {
+    namespace gp = CoopEnemyFormsGame::pad;
+    const std::uint64_t all = gp::a | gp::b | gp::x | gp::y | gp::l | gp::r | gp::zl | gp::zr | gp::plus | gp::minus |
+                              gp::down | gp::stick_r | gp::stick_l_dirs | gp::stick_r_dirs;
+    CHECK(gp::LinkInForm(all, true) == all);
+    const std::uint64_t menu_keys = gp::r | gp::a | gp::l | gp::down | gp::stick_l_dirs;
+    CHECK(gp::LinkInForm(menu_keys, true) == menu_keys);
+    CHECK(gp::LinkInForm(menu_keys, false) == 0);
+    CHECK(gp::LinkInForm(all, false) == (gp::zl | gp::plus | gp::minus | gp::stick_r_dirs));
+    CHECK(gp::LinkInForm(all, false) == gp::LinkInForm(all));
+}
+
+// rca-form-menu-tab-0144 fix 2: no press is taken under a menu; a button held when it closes is no new press.
+TEST_CASE("form menu pad: menu presses queue nothing, a button held at the close is no new press") {
+    FormPress held;
+    FormPress rab;
+    rab.evade = rab.sink = rab.attack = true;  // R, A, B down under the menu
+    FormPress e = FormPressStep(rab, held, false);
+    CHECK_FALSE(e.attack);
+    CHECK_FALSE(e.sink);   // (no a_leave)
+    CHECK_FALSE(e.evade);
+    CHECK(held.attack);
+    CHECK(held.sink);
+    FormPress b;
+    b.attack = true;
+    e = FormPressStep(b, held, true);  // menu closed, B still held
+    CHECK_FALSE(e.attack);
+    e = FormPressStep(FormPress{}, held, true);  // let go
+    CHECK_FALSE(e.attack);
+    e = FormPressStep(b, held, true);  // pressed again: the form's attack
+    CHECK(e.attack);
+    CHECK_FALSE(e.sink);
+    FormPress a;
+    a.sink = true;
+    e = FormPressStep(a, held, true);  // no menu: A is a new press (the form's sink / leave) as before
+    CHECK(e.sink);
+    CHECK_FALSE(e.attack);
 }
 
 TEST_CASE("enemy forms P4: leaving, the Session stops wanting the form in the same Step") {
@@ -1799,6 +2251,192 @@ TEST_CASE("forms pvp hit P2: a hit on our form asks its small-hit reaction once,
     CHECK(d.HitRefused());
     m = d.Step(hit, f + 10, Slot{verb::kWait, false});
     CHECK((!m || m->verb != verb::kInterruptSmallHit));
+}
+
+// fix-torch-slug-glide-stuck-0144 F1: a reaction the game put in the slot over an ability (a Repelled, a real enemy's
+// hit) ends it: never asked again over it (the carry-on re-asked 112 over 146 42 times); a press is kept for after.
+TEST_CASE("forms glide-stuck F1: a reaction in the slot ends the playing ability, nothing asked, the press kept") {
+    const Kind& k = Row("CoopForm_Wolfos");
+    Driver d(k);
+    Run(d, LinkPad(0.0f), 1, 5);
+    Pad attack = LinkPad(0.0f);
+    attack.attack = true;
+    auto m = d.Step(attack, 10, Slot{verb::kWait, false});
+    REQUIRE(m);
+    REQUIRE(m->verb == k.attack.verb);
+    d.Answer(true, 10);
+    for (std::uint64_t f = 11; f <= 14; ++f) {
+        m = d.Step(LinkPad(0.0f), f, Slot{k.attack.verb, false});
+        REQUIRE(m);
+        CHECK(d.AskedCarryOn());  // (carried on while it plays)
+        d.Answer(true, f);
+    }
+    // Land / Fall during the ability (a jump move meets them by design): carried on as today.
+    for (std::uint64_t f = 15; f <= 16; ++f) {
+        m = d.Step(LinkPad(0.0f), f, Slot{f == 15 ? 33 : 32, true, false});
+        REQUIRE(m);
+        CHECK(d.AskedCarryOn());
+        d.Answer(true, f);
+    }
+    CHECK(d.Playing());
+    // The game's Repelled in the slot, a press made the same frame: ended by the world, nothing asked.
+    attack.attack = true;
+    CHECK_FALSE(d.Step(attack, 17, Slot{verb::kInterruptRepelled, true, true}));
+    CHECK_FALSE(d.Playing());
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->verb == k.attack.verb);
+    CHECK(ended->by == Driver::EndBy::world);
+    // The reaction plays on (not finished): nothing asked, no carry-on, no Wait.
+    for (std::uint64_t f = 18; f <= 40; ++f) {
+        CHECK_FALSE(d.Step(LinkPad(1.0f), f, Slot{verb::kInterruptRepelled, true, true}));
+    }
+    // The slot left it by itself: the kept press is too old (kPressKeepFrames); the stick's run is asked.
+    m = d.Step(LinkPad(1.0f), 41, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kRun);
+}
+
+TEST_CASE("forms glide-stuck F1: our own small hit and a reaction there at the ask do not end the move") {
+    const Kind& k = Row("CoopForm_Wolfos");
+    Driver d(k);
+    Run(d, LinkPad(0.0f), 1, 5);
+    Pad hit = LinkPad(0.0f);
+    hit.hit = true;
+    auto m = d.Step(hit, 10, Slot{verb::kWait, false});
+    REQUIRE(m);
+    REQUIRE(m->verb == verb::kInterruptSmallHit);
+    d.Answer(true, 10);
+    for (std::uint64_t f = 11; f < 10 + Driver::kHitFrames; ++f) {
+        CHECK_FALSE(d.Step(LinkPad(0.0f), f, Slot{verb::kInterruptSmallHit, true, true}));
+        CHECK(d.Playing());
+    }
+    // An attack asked while a finished Repelled still holds the slot (F2): the 146 there at its ask does not end it.
+    Driver e(k);
+    Run(e, LinkPad(0.0f), 1, 5);
+    Pad attack = LinkPad(0.0f);
+    attack.attack = true;
+    attack.world_done = true;
+    m = e.Step(attack, 10, Slot{verb::kInterruptRepelled, true, true});
+    REQUIRE(m);
+    REQUIRE(m->verb == k.attack.verb);
+    REQUIRE(e.LeftReaction() == std::optional<std::int32_t>(verb::kInterruptRepelled));
+    e.Answer(true, 10);
+    m = e.Step(LinkPad(0.0f), 11, Slot{verb::kInterruptRepelled, true, true});
+    CHECK(e.Playing());
+    CHECK((m && e.AskedCarryOn()));
+    e.Answer(true, 11);
+    m = e.Step(LinkPad(0.0f), 12, Slot{k.attack.verb, false});
+    CHECK(e.Playing());
+    e.Answer(true, 12);
+    // Once its verb was seen, the same reaction again is a new one: ended.
+    CHECK_FALSE(e.Step(LinkPad(0.0f), 13, Slot{verb::kInterruptRepelled, true, true}));
+    CHECK_FALSE(e.Playing());
+    const auto ended = e.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::world);
+}
+
+// fix-torch-slug-glide-stuck-0144 F2: a FINISHED reaction still in the slot (Pad::world_done) is left as after any
+// ended move: Wait at rest (its slow-down: no glide), the stick's walk, a kept press; never after InterruptDie; not
+// finished: nothing (today's rule).
+TEST_CASE("forms glide-stuck F2: a finished reaction in the slot is left: Wait at rest, the walk, the press, never Die") {
+    const Kind& k = Row("CoopForm_Wolfos");
+    Driver d(k);
+    Run(d, LinkPad(0.0f), 1, 5);
+    const Slot repelled{verb::kInterruptRepelled, true, true};
+    CHECK_FALSE(d.Step(LinkPad(0.0f), 6, repelled));
+    CHECK_FALSE(d.LeftReaction());
+    Pad done = LinkPad(0.0f);
+    done.world_done = true;
+    auto m = d.Step(done, 7, repelled);
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWait);
+    CHECK(d.LeftReaction() == std::optional<std::int32_t>(verb::kInterruptRepelled));
+    d.Answer(true, 7);
+    Pad walk = LinkPad(0.5f);
+    walk.world_done = true;
+    m = d.Step(walk, 8, repelled);
+    REQUIRE(m);
+    CHECK(m->verb == k.walk);
+    d.Answer(true, 8);
+    // A press kept while the reaction played is asked once it finished.
+    Driver e(k);
+    Run(e, LinkPad(0.0f), 1, 5);
+    Pad attack = LinkPad(0.0f);
+    attack.attack = true;
+    CHECK_FALSE(e.Step(attack, 6, repelled));
+    m = e.Step(done, 8, repelled);
+    REQUIRE(m);
+    CHECK(m->verb == k.attack.verb);
+    // InterruptDie (even "finished") and Fall: never left.
+    Driver f(k);
+    Run(f, LinkPad(0.0f), 1, 5);
+    CHECK_FALSE(f.Step(done, 6, Slot{verb::kInterruptDie, true, true}));
+    CHECK_FALSE(f.LeftReaction());
+    Pad fall = LinkPad(0.5f);
+    fall.world_done = true;  // (review: Land / Fall are never left, even with a finished word)
+    CHECK_FALSE(f.Step(fall, 7, Slot{33, true, false}));
+    CHECK_FALSE(f.LeftReaction());
+    CHECK_FALSE(f.Step(fall, 8, Slot{32, true, false}));
+    CHECK_FALSE(f.LeftReaction());
+}
+
+// fix-torch-slug-glide-stuck-0144 F3: the victim's guard asks the Repelled once (Pad::repel), as Pad::hit asks the
+// small hit: it cuts what plays, plays kHitFrames, then the want; refused for good: never asked again.
+TEST_CASE("forms glide-stuck F3: AskRepelled asks the Repelled once, then the want, never once refused") {
+    const Kind& k = Row("CoopForm_Wolfos");
+    Driver d(k);
+    Run(d, LinkPad(0.0f), 1, 5);
+    Pad attack = LinkPad(0.0f);
+    attack.attack = true;
+    REQUIRE(d.Step(attack, 10, Slot{verb::kWait, false})->verb == k.attack.verb);
+    d.Answer(true, 10);
+    Pad repel = LinkPad(0.0f);
+    repel.repel = true;
+    auto m = d.Step(repel, 12, Slot{k.attack.verb, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kInterruptRepelled);
+    CHECK_FALSE(m->place);
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::hit);
+    d.Answer(true, 12);
+    for (std::uint64_t f = 13; f < 12 + Driver::kHitFrames; ++f) {
+        CHECK_FALSE(d.Step(LinkPad(1.0f), f, Slot{verb::kInterruptRepelled, true, true}));  // (ours: no F1 end)
+    }
+    // Its count ends it with the game's Repelled finished in the slot (F2): the want.
+    Pad after = LinkPad(1.0f);
+    after.world_done = true;
+    m = d.Step(after, 12 + Driver::kHitFrames, Slot{verb::kInterruptRepelled, true, true});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kRun);
+    // A hit the same frame goes first.
+    Driver h(k);
+    Run(h, LinkPad(0.0f), 1, 5);
+    Pad both = LinkPad(0.0f);
+    both.hit = true;
+    both.repel = true;
+    CHECK(h.Step(both, 6, Slot{verb::kWait, false})->verb == verb::kInterruptSmallHit);
+    // Refused by the kind's root: never again.
+    Driver e(k);
+    Run(e, LinkPad(0.0f), 1, 5);
+    REQUIRE(e.Step(repel, 6, Slot{verb::kWait, false})->verb == verb::kInterruptRepelled);
+    e.Refused();
+    CHECK(e.RepelRefused());
+    m = e.Step(repel, 7, Slot{verb::kWait, false});
+    CHECK((!m || m->verb != verb::kInterruptRepelled));
+}
+
+TEST_CASE("forms glide-stuck: a reaction is every Interrupt verb, never Land / Fall") {
+    using CoopEnemyFormsGame::ReactionVerb;
+    for (const auto v : CoopEnemyFormsGame::kInterruptVerbs) {
+        CHECK(ReactionVerb(v));
+    }
+    CHECK_FALSE(ReactionVerb(32));
+    CHECK_FALSE(ReactionVerb(33));
+    CHECK_FALSE(ReactionVerb(verb::kWait));
+    CHECK_FALSE(ReactionVerb(verb::kBasicAttack));
 }
 
 TEST_CASE("form move P1: a refused move is never asked every frame") {
@@ -2437,6 +3075,32 @@ std::string Source(const char* file) {
 }
 }  // namespace
 
+// rca-form-menu-tab-0144: the menu / event branch stands before the held (stun / revive) branch and gives the pad whole.
+TEST_CASE("form menu pad: the menu branch comes before FormFrozen in OnPad (source)") {
+    const std::string game = Source("coop_enemy_forms_game.cpp");
+    const auto on_pad = game.find("std::uint64_t OnPad(std::uint64_t buttons");
+    REQUIRE(on_pad != std::string::npos);
+    const auto menu = game.find("pad::LinkInForm(buttons, true)", on_pad);
+    const auto frozen = game.find("CoopPadClaims::FormFrozen(", on_pad);
+    REQUIRE(menu != std::string::npos);
+    REQUIRE(frozen != std::string::npos);
+    CHECK(menu < frozen);
+    const auto branch = game.rfind("if (g_menu.load(std::memory_order_acquire) || g_event.load(", menu);
+    REQUIRE(branch != std::string::npos);
+    CHECK(branch > on_pad);
+    CHECK(game.find("ef::FormPressStep(now, s.held, false);", branch) < menu);
+}
+
+TEST_CASE("form leave under menu: OnPad gives the possession leave the menu (source)") {
+    const std::string game = Source("coop_enemy_forms_game.cpp");
+    const auto on_pad = game.find("std::uint64_t OnPad(std::uint64_t buttons");
+    REQUIRE(on_pad != std::string::npos);
+    const auto step = game.find("s.possess_leave.Step(held, ", on_pad);
+    REQUIRE(step != std::string::npos);
+    const auto end = game.find(';', step);
+    CHECK(game.substr(step, end - step).find("under_menu") != std::string::npos);
+}
+
 TEST_CASE("form move P1: no wall-clock speed, Link-drives code or form mask 0 is left in the forms path (source)") {
     const std::string game = Source("coop_enemy_forms_game.cpp");
     for (const char* gone : {"steady_clock", "LinkTrail", "link_speed_", "TopFor", "TopAfter", "kBsaSlotStatus",
@@ -2793,7 +3457,7 @@ TEST_CASE("enemy forms actions P1: a variation is asked by plug: has-plug 1 and 
             }
         }
     }
-    CHECK(kVariants.count == 8);  // Chance, Left, Right, ToBehind, Fast, Appear, Paralysis, Bend
+    CHECK(kVariants.count == 9);  // Chance, Left, Right, ToBehind, Fast, Appear, Paralysis, Bend, Patrol (Bubbles' Dash)
     CHECK_FALSE(VariantIndex(""));
     CHECK_FALSE(VariantIndex("Ice"));
     const auto pool = CoopEnemyFormsGame::VariantPoolBytes();
@@ -3272,6 +3936,140 @@ TEST_CASE("form hearts: the enemy's set-up writing its max again gets Link's pai
     CHECK_FALSE(h.Back(5, false, 80, 80));
 }
 
+TEST_CASE("form hearts: Mirror moves a heal of Link's hidden word into the form (design-form-world-parity-0143 P1)") {
+    FormHearts none;  // no take: nothing
+    CHECK_FALSE(none.Mirror(12, 4, 12, false, false).form);
+    CHECK_FALSE(none.Mirror(12, 4, 12, false, false).link);
+
+    FormHearts h;
+    REQUIRE(h.Take(FormHearts::Pair{12, 12}));  // swapped full
+    h.Held(true);
+    // the form lost to 4: Link's word follows it
+    auto w = h.Mirror(12, 4, 12, false, false);
+    CHECK_FALSE(w.form);
+    REQUIRE(w.link);
+    CHECK(*w.link == 4);
+    CHECK(w.moved == 0);
+    // a potion: Link 4 -> 8, the form gets it
+    w = h.Mirror(8, 4, 12, false, false);
+    REQUIRE(w.form);
+    CHECK(*w.form == 8);
+    CHECK_FALSE(w.link);  // (Link's word is 8 already)
+    CHECK(w.moved == 4);
+    // two heals in a row
+    w = h.Mirror(10, 8, 12, false, false);
+    CHECK(*w.form == 10);
+    w = h.Mirror(11, 10, 12, false, false);
+    CHECK(*w.form == 11);
+    // a heal past the max clamps at 12
+    w = h.Mirror(16, 11, 12, false, false);
+    REQUIRE(w.form);
+    CHECK(*w.form == 12);
+    REQUIRE(w.link);
+    CHECK(*w.link == 12);
+    // the form full: no change
+    w = h.Mirror(12, 12, 12, false, false);
+    CHECK_FALSE(w.form);
+    CHECK_FALSE(w.link);
+    // Back after mirroring = the form's last life
+    CHECK_FALSE(h.Back(12, false, 12, 12));  // (no change)
+    REQUIRE(h.Back(7, false, 12, 12));
+    CHECK(*h.Back(7, false, 12, 12) == 7);
+}
+
+TEST_CASE("form hearts: Mirror: a hidden-Link loss costs the form, never below 1, died, downed, life 0: no writes") {
+    FormHearts h;
+    REQUIRE(h.Take(FormHearts::Pair{8, 12}));
+    h.Held(true);
+    auto w = h.Mirror(6, 8, 12, false, false);  // his own rule: 8 -> 6
+    REQUIRE(w.form);
+    CHECK(*w.form == 6);
+    CHECK(w.moved == -2);
+    w = h.Mirror(1, 6, 12, false, false);  // a loss past the form's life leaves 1
+    REQUIRE(w.form);
+    CHECK(*w.form == 1);
+    CHECK_FALSE(w.link);
+    CHECK_FALSE(h.Mirror(5, 1, 12, true, false).form);   // died
+    CHECK_FALSE(h.Mirror(5, 1, 12, false, true).form);   // downed
+    CHECK_FALSE(h.Mirror(5, 0, 12, false, false).form);  // the form at 0 takes no heal
+    CHECK_FALSE(h.Mirror(0, 1, 12, false, false).link);  // Link's word 0: none
+}
+
+TEST_CASE("form hearts: Back after a heal on the last frame keeps the heal, a mirror not held stops it") {
+    FormHearts h;
+    REQUIRE(h.Take(FormHearts::Pair{12, 12}));
+    h.Held(true);
+    REQUIRE(h.Mirror(12, 4, 12, false, false).link);  // Link's word 4
+    // a potion lands on the last frame, unmirrored: Link 4 -> 8, the form still 4: Link keeps his 8 (no write)
+    CHECK_FALSE(h.Back(4, false, 8, 12));
+    REQUIRE(h.Back(3, false, 8, 12));  // (and a hit on that frame too: 8 + 3 - 4)
+    CHECK(*h.Back(3, false, 8, 12) == 7);
+
+    FormHearts f;  // the form's write not held: taken stays, the heal is still in Back's sum
+    REQUIRE(f.Take(FormHearts::Pair{12, 12}));
+    f.Held(true);
+    REQUIRE(f.Mirror(12, 4, 12, false, false).link);
+    REQUIRE(f.Mirror(8, 4, 12, false, false).form);
+    f.MirrorNotHeld(false, 8);
+    CHECK(f.MirrorStopped());
+    CHECK_FALSE(f.Mirror(10, 4, 12, false, false).form);  // stopped
+    CHECK_FALSE(f.Back(4, false, 8, 12));                // Link keeps the heal on his own word (8)
+    CHECK(*f.Back(2, false, 8, 12) == 6);                // the form's later loss of 2 still counts
+
+    FormHearts l;  // the form took it, Link's write not held: Back = the form's life
+    REQUIRE(l.Take(FormHearts::Pair{12, 12}));
+    l.Held(true);
+    REQUIRE(l.Mirror(12, 4, 12, false, false).link);
+    l.MirrorNotHeld(true, 12);  // (Link's word still 12)
+    CHECK(*l.Back(4, false, 12, 12) == 4);
+}
+
+TEST_CASE("form pickup watch: N1 lines for a pickup near the form (design-form-world-parity-0143 P1)") {
+    CHECK(IsFormPickup("Obj_Heart"));
+    CHECK(IsFormPickup("Obj_Rupee_Green"));
+    CHECK(IsFormPickup("Obj_MagicJar_Small"));
+    CHECK(IsFormPickup("Item_Token_Gold"));
+    CHECK_FALSE(IsFormPickup("Obj_Pot"));
+    PickupWatch p;
+    using S = PickupWatch::Seen;
+    CHECK(p.Step({S{1, "Obj_Heart", 0.5f}, S{2, "Obj_Rupee_Blue", 3.0f}}, 0).empty());
+    CHECK(p.Step({S{1, "Obj_Heart", 0.5f}, S{2, "Obj_Rupee_Blue", 3.0f}}, 24).empty());
+    auto lines = p.Step({S{1, "Obj_Heart", 0.4f}, S{2, "Obj_Rupee_Blue", 0.8f}}, 30);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == "form pickup: Obj_Heart at 0.40 m for 30 frames, still there");
+    lines = p.Step({S{1, "Obj_Heart", 0.4f}}, 36);  // the rupee went while near
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == "form pickup: Obj_Rupee_Blue went at 0.80 m");
+    CHECK(p.Step({S{1, "Obj_Heart", 2.0f}}, 42).empty());  // walked off: no line
+    CHECK(p.Step({}, 48).empty());                       // (not near any more: no "went")
+}
+
+TEST_CASE("link no-hit window: N2 counts bit 1 after a drop of Link's life outside a form") {
+    NoHitWindow n;
+    int bit_frames = 3;
+    const auto bit = [&]() -> std::optional<bool> { return bit_frames-- > 0; };
+    CHECK_FALSE(n.Step(12, true, bit).done);
+    CHECK_FALSE(n.Watching());
+    CHECK_FALSE(n.Step(10, true, bit).done);  // the drop: bit held (1)
+    CHECK(n.Watching());
+    CHECK_FALSE(n.Step(10, true, bit).done);  // (2)
+    CHECK_FALSE(n.Step(10, true, bit).done);  // (3)
+    auto out = n.Step(10, true, bit);         // cleared
+    CHECK(out.done);
+    CHECK(out.seen);
+    CHECK(out.frames == 3);
+    // a drop with no bit at all: done after kWaitFrames
+    const auto never = []() -> std::optional<bool> { return false; };
+    CHECK_FALSE(n.Step(8, true, never).done);
+    for (int i = 1; i + 1 < NoHitWindow::kWaitFrames; ++i) CHECK_FALSE(n.Step(8, true, never).done);
+    out = n.Step(8, true, never);
+    CHECK(out.done);
+    CHECK_FALSE(out.seen);
+    // in a form: nothing watched
+    CHECK_FALSE(n.Step(4, false, bit).done);
+    CHECK_FALSE(n.Watching());
+}
+
 TEST_CASE("form attack aim: fix-form-attack-direction-0141, AimFor picks lock, else stick, else the body's facing") {
     Pad p = LinkPad(0.0f, 0.5f);  // (stick at rest: the stick's yaw is no aim)
     p.body_facing_yaw = 1.0f;
@@ -3534,7 +4332,7 @@ TEST_CASE("enemy forms keep: the again rule table") {
     struct KeepRuleRow { Leave l; Again plain; };
     const KeepRuleRow rows[] = {
         {Leave::scene, Again::on_arrival},     {Leave::form_gone, Again::if_load}, {Leave::void_out, Again::if_load},
-        {Leave::event, Again::if_load},        {Leave::do_action, Again::never},   {Leave::button, Again::never},
+        {Leave::event, Again::after_event},    {Leave::do_action, Again::never},   {Leave::button, Again::never},
         {Leave::link_dead, Again::never},      {Leave::form_dead, Again::never},   {Leave::switch_off, Again::never},
         {Leave::not_made, Again::never},       {Leave::no_driver, Again::never},   {Leave::none, Again::never},
     };
@@ -3543,7 +4341,7 @@ TEST_CASE("enemy forms keep: the again rule table") {
         CHECK(AgainFor(r.l, false, false) == r.plain);
         CHECK(AgainFor(r.l, true, false) == Again::never);  // a possession is never owed
     }
-    CHECK(AgainFor(Leave::do_action, false, true) == Again::after_act);  // (Phase 3, off until the owner's yes)
+    CHECK(AgainFor(Leave::do_action, false, true) == Again::after_act);  // (Phase 3, LICHII_COOP_FORM_KEEP_ACTS)
 
     // The verdict while owed, by what is seen (design 3.1's second table).
     CHECK(KeepVerdict(KeepOk(), KeepHere()).verdict == KeepWait::start);
@@ -3712,8 +4510,8 @@ TEST_CASE("enemy forms keep: one try") {
         CHECK_FALSE(h.Ended(Leave::scene, true, 2, false, 0).owed);
         CHECK(h.Idle());
     }
-    SUBCASE("form gone / void / event: owed only when a load follows within kGoneLoadMs") {
-        for (Leave l : {Leave::form_gone, Leave::void_out, Leave::event}) {
+    SUBCASE("form gone / void: owed only when a load follows within kGoneLoadMs") {
+        for (Leave l : {Leave::form_gone, Leave::void_out}) {
             CAPTURE(LeaveName(l));
             Keep h;
             CHECK_FALSE(h.Ended(l, false, 2, true, 0).owed);
@@ -3735,6 +4533,139 @@ TEST_CASE("enemy forms keep: one try") {
             CHECK_FALSE(h.Ended(l, false, 2, false, 0).owed);
             CHECK(h.Idle());
         }
+    }
+}
+
+// design-form-keep-over-load-0143 Phase 2: Link plays the event (never hidden), the same kind kEventSettle frames after.
+TEST_CASE("enemy forms keep: after an event, chained events take once") {
+    StartWorld ev = KeepOk();
+    ev.event = true;
+    Keep k;
+    auto o = k.Ended(Leave::event, false, 4, true, 0);
+    CHECK(o.owed);
+    CHECK(k.Mode() == Again::after_event);
+    CHECK_FALSE(k.Hide());
+    std::uint64_t t = 0;
+    int starts = 0;
+    // Two chained events with a 15-frame gap (shorter than the settle): no take in the gap.
+    for (int i = 0; i < 30; ++i) starts += k.Step(ev, KeepHere(), t += 33).start;
+    for (int i = 0; i < Keep::kEventSettle - 5; ++i) starts += k.Step(KeepOk(), KeepHere(), t += 33).start;
+    for (int i = 0; i < 30; ++i) starts += k.Step(ev, KeepHere(), t += 33).start;
+    CHECK(starts == 0);
+    CHECK_FALSE(k.Hide());
+    int frames = 0;
+    bool started = false;
+    while (!started && frames < 100) {
+        ++frames;
+        started = k.Step(KeepOk(), KeepHere(), t += 33).start;
+        CHECK_FALSE(k.Hide());  // (Link is never hidden for an event)
+    }
+    CHECK(started);
+    CHECK(frames == Keep::kEventSettle);
+    KeepSeen live = KeepHere();
+    live.form_on = live.form_live = true;
+    CHECK(k.Step(KeepOk(), live, t += 33).taken);
+    CHECK(k.Idle());
+
+    SUBCASE("a load during the event (a zone's walk): taken as a scene change, Link hidden") {
+        Keep h;
+        h.Ended(Leave::event, false, 4, true, 0);
+        CHECK_FALSE(h.Hide());
+        h.Step(ev, KeepHere(), 10);
+        h.Step(KeepOk(), KeepLoad(), 20);
+        CHECK(h.Mode() == Again::on_arrival);
+        CHECK(h.Hide());
+        int n = 0;
+        bool s2 = false;
+        while (!s2 && n < 100) {
+            ++n;
+            s2 = h.Step(KeepOk(), KeepHere(), 30 + n).start;
+        }
+        CHECK(n == Keep::kArriveSettle);
+    }
+    SUBCASE("an event and a load in the same frame: a scene change") {
+        Keep h;
+        CHECK(h.Ended(Leave::event, false, 4, false, 0).owed);
+        CHECK(h.Mode() == Again::on_arrival);
+        CHECK(h.Hide());
+    }
+    SUBCASE("downed or the player's own input during the event drops it") {
+        Keep h;
+        h.Ended(Leave::event, false, 4, true, 0);
+        StartWorld down = KeepOk();
+        down.downed = true;
+        CHECK(h.Step(down, KeepHere(), 10).dropped);
+        Keep p;
+        p.Ended(Leave::event, false, 4, true, 0);
+        KeepSeen in = KeepHere();
+        in.player_input = true;
+        CHECK(p.Step(ev, in, 10).dropped);
+    }
+    SUBCASE("a possession's event end is never owed") {
+        Keep h;
+        CHECK_FALSE(h.Ended(Leave::event, true, 4, true, 0).owed);
+        CHECK(h.Idle());
+    }
+}
+
+// design-form-keep-over-load-0143 Phase 3 (guess: Q1 yes; NP3 the act is over = Link on the ground, LinkState 0, and
+// his prompt no longer the one A was pressed at).
+TEST_CASE("enemy forms keep: after Link's own act") {
+    constexpr std::uint32_t kOpen = 33;
+    constexpr std::uint32_t kClimb = 30;
+    Keep off;
+    CHECK_FALSE(off.Ended(Leave::do_action, false, 5, true, 0, false, kOpen).owed);  // the switch off: never
+    CHECK(off.Idle());
+
+    Keep k;
+    CHECK(k.Ended(Leave::do_action, false, 5, true, 0, true, kClimb).owed);
+    CHECK(k.Mode() == Again::after_act);
+    CHECK_FALSE(k.Hide());
+    std::uint64_t t = 0;
+    KeepSeen climbing = KeepHere();
+    climbing.link_state = 3;  // (on the ladder)
+    climbing.do_action = action::kNone;
+    for (int i = 0; i < 60; ++i) CHECK_FALSE(k.Step(KeepOk(), climbing, t += 33).start);
+    KeepSeen still = KeepHere();
+    still.link_state = 0;
+    still.do_action = kClimb;  // (on the ground, still at the ladder's prompt)
+    for (int i = 0; i < 60; ++i) CHECK_FALSE(k.Step(KeepOk(), still, t += 33).start);
+    KeepSeen done = KeepHere();
+    done.link_state = 0;
+    done.do_action = action::kNone;
+    int frames = 0;
+    bool started = false;
+    while (!started && frames < 100) {
+        ++frames;
+        started = k.Step(KeepOk(), done, t += 33).start;
+        CHECK_FALSE(k.Hide());
+    }
+    CHECK(started);
+    CHECK(frames == Keep::kEventSettle);
+
+    SUBCASE("a door into another scene: the load makes it an arrival") {
+        Keep h;
+        h.Ended(Leave::do_action, false, 5, true, 0, true, kOpen);
+        StartWorld ev = KeepOk();
+        ev.event = true;
+        h.Step(ev, climbing, 10);
+        h.Step(KeepOk(), KeepLoad(), 20);
+        CHECK(h.Mode() == Again::on_arrival);
+        CHECK(h.Hide());
+    }
+    SUBCASE("an act not over in kActMostMs is dropped, a talk's text keeps it waiting") {
+        Keep h;
+        h.Ended(Leave::do_action, false, 5, true, 0, true, kOpen);
+        StartWorld talk = KeepOk();
+        talk.event = true;
+        CHECK_FALSE(h.Step(talk, climbing, Keep::kActMostMs + 10).dropped);  // (the text box: the act runs on)
+        CHECK_FALSE(h.Step(KeepOk(), climbing, Keep::kActMostMs + 20).dropped);
+        CHECK(h.Step(KeepOk(), climbing, 2 * Keep::kActMostMs + 10).dropped);
+        CHECK(h.Idle());
+    }
+    SUBCASE("a possession's act is never owed") {
+        Keep h;
+        CHECK_FALSE(h.Ended(Leave::do_action, true, 5, true, 0, true, kOpen).owed);
     }
 }
 
@@ -3865,4 +4796,296 @@ TEST_CASE("form swap effect: Torch Slug, Gibdo and Lizalfos rise with their own 
         rising += k.appear != 0 ? 1 : 0;
     }
     CHECK(rising == 10);  // the 7 before and these 3 (design 4.4)
+}
+
+TEST_CASE("fix-form-drift-rest-0144 r2: only the game's own motion is busy, a tail, a swap-in push and a slope slide count") {
+    using B = DriftBusy;
+    {
+        // A body just made, then pushed at 4.39 m/s with nothing busy (row 1139's LikeLike / Big Octo shape): a line
+        // on its 10th frame, saying it came 0 frames after "made" (no window hides it any more).
+        Drift d;
+        CHECK_FALSE(d.Step(B::made, 0.0f));
+        int said_at = 0;
+        for (int f = 1; f <= 11; ++f) {
+            if (d.Step(B::none, 4.39f)) said_at = f;
+        }
+        CHECK(said_at == static_cast<int>(Drift::kFrames));
+        CHECK(d.after() == B::made);
+        CHECK(d.since() == 0);
+        CHECK_FALSE(d.Step(B::stick, 4.39f));  // (ended by the stick)
+        CHECK(d.run == 0);
+        CHECK_FALSE(d.said);
+    }
+    {
+        // A move's tail (row 1131's Dinolfos): 3 quiet slow frames after the move, then 10 over kSpeed: said, "after
+        // move 3f".
+        Drift d;
+        CHECK_FALSE(d.Step(B::move, 3.0f));
+        for (int i = 0; i < 3; ++i) CHECK_FALSE(d.Step(B::none, 0.1f));
+        for (std::uint64_t i = 1; i < Drift::kFrames; ++i) CHECK_FALSE(d.Step(B::none, 0.5f));
+        CHECK(d.Step(B::none, 0.17f));
+        CHECK(d.after() == B::move);
+        CHECK(d.since() == 3);
+        CHECK_FALSE(d.Step(B::none, 0.17f));  // once a run
+        CHECK_FALSE(d.Step(B::none, 0.0f));   // stopped: said again after the next 10
+        for (std::uint64_t i = 1; i < Drift::kFrames; ++i) CHECK_FALSE(d.Step(B::none, 0.4f));
+        CHECK(d.Step(B::none, 0.4f));
+        CHECK(d.since() == 15);  // (quiet since the move: 3 slow + 11 of the first run + 1 still)
+    }
+    {
+        // The air and a world verb (a hit's reaction, Fall, Land) never count, however long; Reset is a new form.
+        Drift d;
+        for (int i = 0; i < 40; ++i) CHECK_FALSE(d.Step(B::air, 2.0f));
+        for (int i = 0; i < 40; ++i) CHECK_FALSE(d.Step(B::world, 4.0f));
+        CHECK(d.run == 0);
+        d.Reset();
+        CHECK(d.after() == B::made);
+        CHECK(std::string(DriftBusyName(B::world)) == "world verb");
+    }
+}
+
+TEST_CASE("fix-form-drift-rest-0144 r2: Drift::Air is the air by the frame's own step, never a walkable slope") {
+    constexpr float kDt = 1.0f / 60.0f;
+    // Round 1's proxy (|dy| > 5 mm a sample) hid a fast slope slide; a 4.4 m/s slide down 10 degrees is not air.
+    const float step = 4.4f * kDt;
+    CHECK_FALSE(Drift::Air(-step * std::tan(10.0f * 3.14159265f / 180.0f), step, kDt));
+    // Down 45 degrees (a steep ramp still walked) at any speed: not air. A 250 ms sample of a slow slide: not air.
+    CHECK_FALSE(Drift::Air(-0.05f, 0.05f, kDt));
+    CHECK_FALSE(Drift::Air(-0.02f, 0.10f, 0.25f));
+    // A still body's noise: not air.
+    CHECK_FALSE(Drift::Air(0.004f, 0.0f, kDt));
+    // A hop's fall / landing (row 1138, 0.16 m in 11 frames at 0.18 m/s): air. Straight up or down: air.
+    CHECK(Drift::Air(-0.16f / 11.0f, 0.18f * kDt, kDt));
+    CHECK(Drift::Air(0.05f, 0.0f, kDt));
+    // Not known: air (not still).
+    CHECK(Drift::Air(std::nanf(""), 0.0f, kDt));
+    CHECK(Drift::Air(0.0f, 0.0f, 0.0f));
+}
+
+TEST_CASE("fix-form-drift-rest-0144 r2: the stop goes out on the frame a move ends while the slot still holds it") {
+    namespace fd = CoopFormDrive;
+    const Kind& k = Row("CoopForm_Stalfos");
+    Driver d(k);
+    Pad a = LinkPad(0.0f);
+    a.body_facing_yaw = 0.0f;
+    a.attack = true;
+    auto m = d.Step(a, 1, Slot{verb::kWait, false});
+    REQUIRE(m);
+    REQUIRE(m->verb == k.attack.verb);
+    d.Answer(true, 1);
+    a.attack = false;
+    // While it plays: busy, no call. The frame it ends (by its count here) the slot still holds the move's verb:
+    // Wait is asked and the stop goes out with it (round 1: no call on that frame, the lunge left on the mover).
+    std::uint64_t f = 2;
+    for (; f < 2000 && d.Playing(); ++f) {
+        const auto w = d.Step(a, f, Slot{k.attack.verb, false});
+        if (d.Playing()) {
+            CHECK(d.Drive().want == fd::Want::none);
+        } else {
+            REQUIRE(w);
+            CHECK(w->verb == verb::kWait);
+            CHECK(d.Drive().want == fd::Want::stop);
+        }
+        if (w) d.Answer(true, f);
+    }
+    CHECK_FALSE(d.Playing());
+    // The Wait ask still not in the slot the next frame: the stop again.
+    d.Step(a, f++, Slot{k.attack.verb, false});
+    CHECK(d.Drive().want == fd::Want::stop);
+    // In the slot: the stop as before. A world verb: nothing.
+    d.Step(a, f++, Slot{verb::kWait, false});
+    CHECK(d.Drive().want == fd::Want::stop);
+    d.Step(a, f++, Slot{verb::kWait, true});
+    CHECK(d.Drive().want == fd::Want::none);
+    // Once the slot left the move's verb, that verb back in the slot is not ours to stop.
+    d.Step(a, f++, Slot{k.attack.verb, false});
+    CHECK(d.Drive().want == fd::Want::none);
+}
+
+TEST_CASE("fix-form-drift-rest-0144: the DRIFT line's cause guess from the logged readings") {
+    CHECK(CompassGap(350.0f, 10.0f) == doctest::Approx(20.0f));
+    CHECK(CompassGap(10.0f, 190.0f) == doctest::Approx(180.0f));
+    // Tektite landing: the height changed.
+    CHECK(GuessDrift(280.0f, 67.0f, 0.351f, 67.0f, 0.16f) == DriftCause::slope);
+    // Along its own facing: a walk's or a move's speed left on the body.
+    CHECK(GuessDrift(40.0f, 33.0f, 0.347f, 32.0f, 0.0f) == DriftCause::own_speed);
+    // Away from our hidden Link (he stands kLeadM ahead along the facing) while he is near.
+    CHECK(GuessDrift(215.0f, 33.0f, 0.347f, 32.0f, 0.0f) == DriftCause::link_push);
+    // The same heading with Link out at the Z-target place (1.343 m, row 1138): not his push.
+    CHECK(GuessDrift(215.0f, 33.0f, 1.343f, 32.0f, 0.0f) == DriftCause::outside);
+    // Dinolfos (row 1131): 70 degrees off its facing, Link ahead: something outside.
+    CHECK(GuessDrift(147.0f, 77.0f, 0.335f, 69.0f, 0.0f) == DriftCause::outside);
+    CHECK(GuessDrift(std::nullopt, std::nullopt, std::nullopt, std::nullopt, 0.0f) == DriftCause::outside);
+    CHECK(std::string(DriftCauseName(DriftCause::link_push)) == "Link's push");
+}
+
+TEST_CASE("form world parity P4: HitSpacing, on at a loss for Link's window, off after it, at a death, with no form") {
+    HitSpacing h;
+    CHECK(h.Frames() == HitSpacing::kGuessFrames);  // (the build's guess until the session measured Link's)
+    CHECK_FALSE(h.FromLink());
+    CHECK_FALSE(h.Step(false, false, true));  // no loss: off
+    CHECK(h.Step(true, false, true));         // the loss frame
+    for (int i = 1; i < h.Frames(); ++i) CHECK(h.Step(false, false, true));
+    CHECK_FALSE(h.Step(false, false, true));  // after Frames() frames: off
+    // A loss inside the window starts it again.
+    h.Step(true, false, true);
+    for (int i = 0; i < 5; ++i) h.Step(false, false, true);
+    CHECK(h.Step(true, false, true));
+    for (int i = 1; i < h.Frames(); ++i) CHECK(h.Step(false, false, true));
+    CHECK_FALSE(h.Step(false, false, true));
+    // Never on at a death; a death or the form's end clears it.
+    CHECK_FALSE(h.Step(true, true, true));
+    CHECK(h.Step(true, false, true));
+    CHECK_FALSE(h.Step(false, true, true));
+    CHECK_FALSE(h.Step(false, false, true));
+    CHECK(h.Step(true, false, true));
+    CHECK_FALSE(h.Step(false, false, false));
+    CHECK_FALSE(h.Step(false, false, true));
+}
+
+TEST_CASE("form world parity P4: HitSpacing takes Link's measured window, clamped, kept over a new form") {
+    HitSpacing h;
+    CHECK_FALSE(h.Measured(0));
+    CHECK(h.Measured(12));
+    CHECK_FALSE(h.Measured(12));  // (no change)
+    CHECK(h.FromLink());
+    CHECK(h.Frames() == 12);
+    CHECK(h.Measured(1000));
+    CHECK(h.Frames() == HitSpacing::kMaxFrames);
+    h.Measured(3);
+    CHECK(h.Step(true, false, true));
+    h.Reset();  // a new form: the window ends, the measured length stays
+    CHECK_FALSE(h.Step(false, false, true));
+    CHECK(h.Frames() == 3);
+    CHECK(h.Step(true, false, true));
+    CHECK(h.Step(false, false, true));
+    CHECK(h.Step(false, false, true));
+    CHECK_FALSE(h.Step(false, false, true));
+}
+
+TEST_CASE("form player lock-on 0144: AimFor with ZL held puts the player in reach before the stick") {
+    Pad p = LinkPad(0.0f, 0.5f);
+    p.body_facing_yaw = 1.0f;
+    p.stick = 1.0f;
+    p.stick_yaw = -2.0f;
+    p.foe_at = std::array<float, 3>{0, 0, 3};  // due +z of the body at the origin
+    auto [yaw, by] = Driver::AimFor(p);
+    CHECK(by == Driver::AimBy::stick);  // no ZL: today's order (the stick before the player)
+    p.zl = true;
+    std::tie(yaw, by) = Driver::AimFor(p);
+    REQUIRE(yaw);
+    CHECK(*yaw == doctest::Approx(0.0f));
+    CHECK(by == Driver::AimBy::foe);
+    p.lock_at = std::array<float, 3>{3, 0, 0};  // a live lock still comes first
+    std::tie(yaw, by) = Driver::AimFor(p);
+    CHECK(by == Driver::AimBy::lock);
+    p.lock_at.reset();
+    p.foe_at.reset();  // ZL with no player in reach: the stick
+    std::tie(yaw, by) = Driver::AimFor(p);
+    CHECK(by == Driver::AimBy::stick);
+    p.stick = 0.0f;  // no stick either: the facing
+    std::tie(yaw, by) = Driver::AimFor(p);
+    CHECK(by == Driver::AimBy::facing);
+}
+
+TEST_CASE("form player lock-on 0144: LockOrHold, the hold's place with ZL and no live lock") {
+    const std::array<float, 3> live{1, 0, 0}, held{2, 0, 0}, foe{3, 0, 0};
+    auto a = LockOrHold(live, true, held, 0x20, foe, 0x30);  // a live lock wins
+    CHECK(a.at == std::optional(live));
+    CHECK_FALSE(a.by_hold);
+    a = LockOrHold(std::nullopt, true, held, 0x20, foe, 0x30);  // the hold player's place
+    CHECK(a.at == std::optional(held));
+    CHECK(a.actor == 0x20);
+    CHECK(a.by_hold);
+    a = LockOrHold(std::nullopt, true, std::nullopt, 0, foe, 0x30);  // else the ZL foe (searched with no live lock)
+    CHECK(a.at == std::optional(foe));
+    CHECK(a.actor == 0x30);
+    CHECK(a.by_hold);
+    a = LockOrHold(std::nullopt, true, std::nullopt, 0, std::nullopt, 0);  // nothing: none
+    CHECK_FALSE(a.at);
+    CHECK_FALSE(a.by_hold);
+    a = LockOrHold(std::nullopt, false, held, 0x20, foe, 0x30);  // no ZL: today (no lock place)
+    CHECK_FALSE(a.at);
+    CHECK_FALSE(a.by_hold);
+}
+
+// design-form-move-p1b-0144 (P1b "turn first", N10): no Turn (22) ask of ours; the owner8 heading is the turn from rest.
+namespace {
+// Stick 1.0 straight behind a still body, 12 frames, the facing fed from the head; the asks and heads, per frame.
+struct P1bFrame {
+    std::optional<Move> ask;
+    CoopFormDrive::Out drive;
+    float facing = 0.0f;
+};
+std::vector<P1bFrame> P1bRun(const Kind& k) {
+    constexpr float kBehind = 3.14159265f;
+    Driver d(k);
+    std::vector<P1bFrame> out;
+    float facing = 0.0f;
+    std::int32_t now = verb::kWait;
+    for (std::uint64_t f = 1; f <= 12; ++f) {
+        Pad p = LinkPad(1.0f, kBehind);
+        p.body_facing_yaw = facing;
+        P1bFrame fr;
+        fr.facing = facing;
+        fr.ask = d.Step(p, f, Slot{now, false});
+        fr.drive = d.Drive();
+        if (fr.ask) {
+            d.Answer(true, f);
+            now = fr.ask->verb;
+        }
+        if (fr.drive.want == CoopFormDrive::Want::head) {
+            facing = std::atan2(fr.drive.dir[0], fr.drive.dir[2]);
+        }
+        out.push_back(fr);
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("form move P1b: every walking kind from rest with the stick behind: never Turn (22), a place within turn_deg of the facing") {
+    int walkers = 0;
+    for (const Kind& k : kKinds) {
+        if (k.hop || k.head_off || k.walk == verb::kTurn) {
+            continue;   // (a turret's stick asks its own Turn 22: it never walks, design-form-kinds-families-0143 Q3)
+        }
+        CAPTURE(k.actor);
+        ++walkers;
+        const float cap = k.turn_deg > 0.0f ? k.turn_deg : CoopFormDrive::kTurnDegPerFrame;
+        int asks = 0;
+        for (const P1bFrame& fr : P1bRun(k)) {
+            REQUIRE(fr.drive.want == CoopFormDrive::Want::head);
+            CHECK(CoopFormDrive::AngleDeg(std::atan2(fr.drive.dir[0], fr.drive.dir[2]), fr.facing) <= cap + 1e-3f);
+            if (!fr.ask) {
+                continue;
+            }
+            ++asks;
+            CHECK(fr.ask->verb != verb::kTurn);
+            CHECK((fr.ask->verb == k.walk || fr.ask->verb == k.run));
+            REQUIRE(fr.ask->place);
+            const auto& pl = *fr.ask->place;  // (the body is at the origin)
+            CHECK(std::hypot(pl[0], pl[2]) == doctest::Approx(Driver::kLeadM).epsilon(1e-3));
+            CHECK(CoopFormDrive::AngleDeg(std::atan2(pl[0], pl[2]), fr.facing) <= cap + 0.05f);
+        }
+        CHECK(asks > 0);
+    }
+    CHECK(walkers > 0);
+}
+
+TEST_CASE("form move P1b: hop kinds and head_off kinds are never headed, and never asked Turn (22)") {
+    int rows = 0;
+    for (const Kind& k : kKinds) {
+        if (!k.hop && !k.head_off) {
+            continue;
+        }
+        CAPTURE(k.actor);
+        ++rows;
+        for (const P1bFrame& fr : P1bRun(k)) {
+            CHECK(fr.drive.want != CoopFormDrive::Want::head);
+            if (fr.ask) {
+                CHECK(fr.ask->verb != verb::kTurn);
+            }
+        }
+    }
+    CHECK(rows >= 3);  // (two Tektites and the Big Octo)
 }

@@ -81,41 +81,17 @@ try {
     $nup = Join-Path $g ('My Games ' + [char]0xE9 + '\OoT [EU].nup')
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nup) | Out-Null
     New-Sized $nup 2MB
-    $a = Resolve-KitGameAnswer "`"$nup`""
-    Check ($a.Path -ceq $nup -and -not $a.Why) 'a .nup with spaces, an accent and brackets, in quotes: taken'
-    $a = Resolve-KitGameAnswer ''
-    Check (-not $a.Path -and $a.Why -match 'nothing arrived' -and $a.Why -match 'Copy as path') 'an empty answer: says nothing arrived and how to paste'
-    $a = Resolve-KitGameAnswer (Join-Path $g 'gone.nup')
-    Check (-not $a.Path -and $a.Why -match 'finds nothing at' -and $a.Why -match 'plugged in') 'a missing file: says Windows finds nothing there'
-    $a = Resolve-KitGameAnswer 'OoT.nup'
-    Check ($a.Why -match 'not a whole path' -or $a.Why -match 'finds nothing') 'a bare file name: says it is not a whole path'
     $nsp = Join-Path $g 'game.nsp'; New-Sized $nsp 2MB
-    $a = Resolve-KitGameAnswer $nsp
-    Check (-not $a.Path -and $a.Why -match '\.nsp file' -and $a.Why -match '\.nup') 'a .nsp: says it is a .nsp and a .nup is needed'
     $txt = Join-Path $g 'notes.txt'; New-Sized $txt 10
-    $a = Resolve-KitGameAnswer $txt
-    Check (-not $a.Path -and $a.Why -match 'not a \.nup file \(it ends in \.txt\)') 'another file: says its type'
     $tiny = Join-Path $g 'tiny.nup'; New-Sized $tiny 100
-    $a = Resolve-KitGameAnswer $tiny
-    Check (-not $a.Path -and $a.Why -match 'not a whole game') 'a tiny .nup: says it is not a whole game'
     Remove-Item -LiteralPath $tiny, $txt -Force
-    $a = Resolve-KitGameAnswer (Split-Path -Parent $nup)
-    Check ($a.Path -ceq $nup -and $a.Note -match 'Took the \.nup') 'a folder with one .nup: that .nup, said'
     $two = Join-Path $g 'two'; New-Item -ItemType Directory -Force -Path $two | Out-Null
     New-Sized (Join-Path $two 'a.nup') 2MB; New-Sized (Join-Path $two 'b.nup') 2MB
-    $a = Resolve-KitGameAnswer $two
-    Check (-not $a.Path -and $a.Why -match 'holds 2 \.nup files') 'a folder with two .nup files: says so'
     $nspDir = Join-Path $g 'nspdir'; New-Item -ItemType Directory -Force -Path $nspDir | Out-Null
     New-Sized (Join-Path $nspDir 'game.xci') 2MB
-    $a = Resolve-KitGameAnswer $nspDir
-    Check (-not $a.Path -and $a.Why -match 'game\.xci, which is not a \.nup') 'a folder with an .xci: says it is no .nup'
     $romfs = Join-Path $g 'romfs'; New-Item -ItemType Directory -Force -Path (Join-Path $romfs 'Pack') | Out-Null
-    $a = Resolve-KitGameAnswer $romfs
-    Check ($a.Path -ceq $romfs -and -not $a.Why) 'a romfs folder: taken (its exefs is asked next)'
     $cloud = Join-Path $g 'cloud.nup'; New-Sized $cloud 2MB
     [IO.File]::SetAttributes($cloud, [IO.FileAttributes]::Offline)
-    $a = Resolve-KitGameAnswer $cloud
-    Check (-not $a.Path -and $a.Why -match 'OneDrive') 'a cloud-only .nup: says to keep it on this device'
     [IO.File]::SetAttributes($cloud, [IO.FileAttributes]::Normal)
 } finally { Remove-Item -LiteralPath $g -Recurse -Force -ErrorAction SilentlyContinue }
 
@@ -151,19 +127,7 @@ $cmd = ". '$consoleMode'; " + '$a = Set-KitQuickEdit $true; $b = Set-KitQuickEdi
 $qe = & $ps -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1
 Check ($LASTEXITCODE -eq 0 -and ("$qe" -in '//', 'True/True/False', 'False/True/False')) "Set-KitQuickEdit: no throw, on then off reads back [$qe]"
 
-# --- hookshot-build.ps1 asks through Read-KitPath, with the paste hint
-$hb = [IO.File]::ReadAllText((Join-Path $release 'kit\scripts\hookshot-build.ps1'))
-Check (-not $hb.Contains('function Read-TimedLine') -and $hb.Contains("'console-mode.ps1'")) 'hookshot-build.ps1 uses console-mode.ps1''s questions'
-Check (-not ($hb -match 'Read-Host\)')) 'hookshot-build.ps1 asks no path with a bare Read-Host'
-Check (([regex]::Matches($hb, 'Read-KitPath \d+ \{')).Count -eq 4) 'all four path questions use Read-KitPath'
-Check ($hb.Contains('Resolve-KitGameAnswer') -and $hb.Contains('Save-KitGameRejected') -and $hb.Contains("Find-KitGameNupAnswer '' `$kit")) 'hookshot-build.ps1 says why game files are refused, remembers it, looks in the usual places'
-Check (-not $hb.Contains("Fail 'No game files given")) 'an empty game answer is asked again, not a stop'
-$fail = $hb.Substring($hb.IndexOf('Save-KitGameRejected $Game $why'))
-$fail = $fail.Substring(0, $fail.IndexOf('Fail "'))
-Check ($fail.Contains('Remove-Item -LiteralPath $remembered')) 'a check refusal forgets the remembered game file (no loop without a question)'
-Check ($hb -match '\$refused -ieq \$remembered') 'a remembered file refused before is not taken again'
 Check ($cm.Contains('if ($redirected -or $script:KitLineTimedOut) { return '''' }')) 'no clipboard file on redirected input or a timed-out question'
-Check (([regex]::Matches($hb, 'Ctrl\+V or right-click')).Count -ge 4) 'every path question says Ctrl+V or right-click, or drag'
 
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }
 Write-Host 'all paste checks passed'

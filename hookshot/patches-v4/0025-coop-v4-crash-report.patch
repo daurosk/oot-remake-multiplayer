@@ -1,6 +1,6 @@
 coop: v4 crash report, nothing to Longshot (v3 0027): no report address, no performance statistics, no build report, co-op's page instead of Longshot's issues, co-op's own log lines out of every report, release label off, Save my pipeline list never shown
 
-Base: Longshot v4.1.0 + patches-v4 0001-0015. Apply with: git apply hookshot/patches-v4/0025-coop-v4-crash-report.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0015. Apply with: git apply hookshot/patches-v4/0025-coop-v4-crash-report.patch
 v4.1.0 port: Longshot #3451/#3447 (settings_before, the run's lines from its start, [longshot pre-crash] lines): co-op's filter before them; coop::private reads through the pre-crash mark.
 
 A co-op build is not Longshot's to support (owner's decision, 2026-11-17): it sends nothing to Longshot's services,
@@ -12,7 +12,7 @@ files nothing with Longshot and never says it is a Longshot release (design-long
 - crash names.rs ISSUES = co-op's page (docs/setup.md#reporting-a-problem); Longshot's prefilled form link
   (ISSUE_FORM, issue_url, IssueFields) removed; Report manually opens ISSUES (flow.rs); the window's words, the
   box after Report and the saved report's first lines say how to send it to co-op (facts.rs, names.rs, report.rs).
-- crash report.rs: the release label is forced false (facts::release could call our packaged build a release).
+- crash report.rs: the release label is forced false (facts::release could call our packaged build a release); the crash crate's after_run test expects "release": false.
 - crash coop.rs: v3's host/hos_coop_crash.h rule in Rust (every leading tag and level word, a family holding
   the word "coop"); store.rs's two log readers (report lines, crash lines),
   diag.rs's zip and build-driver bug_report.rs's copied logs skip co-op's lines; longshot_log.txt keeps them.
@@ -21,6 +21,7 @@ files nothing with Longshot and never says it is a Longshot release (design-long
   always-true hideWhen (the row stays the anchor of the 11 rows placed after it).
 - tests/test_coop_crash_report.py: no data-services.magicbean.dev outside docs and tests, and every site above;
   tests/test_bug_report.py and test_pipeline_share.py re-pointed.
+v4.2.0 port: tests/test_bug_report.py and tests/test_pipeline_share.py are gone (#3754): their checks are edited where they moved, gpu/vk/tests/menu/bug_report.cpp, gpu/vk/tests/menu/wiring.toml and gpu/vk/tests/pipeline/pipeline_share.cpp.
 
 diff --git a/assets/addresses.ini b/assets/addresses.ini
 index a9048d683..471d69a90 100644
@@ -38,7 +39,7 @@ index a9048d683..471d69a90 100644
 -perf_reports = https://data-services.magicbean.dev/telemetry/perf
 +perf_reports =
 diff --git a/builder/crates/build-assets/src/share.rs b/builder/crates/build-assets/src/share.rs
-index 75c2386ba..1173d3f1f 100644
+index 3ad45c23e..e3221de00 100644
 --- a/builder/crates/build-assets/src/share.rs
 +++ b/builder/crates/build-assets/src/share.rs
 @@ -16,8 +16,11 @@ use std::collections::BTreeMap;
@@ -263,7 +264,7 @@ index 06fcbaf30..88cfff50c 100644
  }
 diff --git a/builder/crates/crash/src/coop.rs b/builder/crates/crash/src/coop.rs
 new file mode 100644
-index 000000000..7d5c9f4c9
+index 000000000..6dfdacfc6
 --- /dev/null
 +++ b/builder/crates/crash/src/coop.rs
 @@ -0,0 +1,111 @@
@@ -427,10 +428,10 @@ index 09c38205a..8376606f9 100644
 +    }
  }
 diff --git a/builder/crates/crash/src/facts.rs b/builder/crates/crash/src/facts.rs
-index 5a1c149ce..a6e0ad71d 100644
+index abd915900..511e68fea 100644
 --- a/builder/crates/crash/src/facts.rs
 +++ b/builder/crates/crash/src/facts.rs
-@@ -652,8 +652,8 @@ pub fn message(v: Verdict, stage: Stage, cause: Cause, send: bool) -> String {
+@@ -675,8 +675,8 @@ pub fn message(v: Verdict, stage: Stage, cause: Cause, send: bool) -> String {
          headline(if v == Verdict::Start { "Longshot stopped" } else { "Longshot closed unexpectedly" }, stage);
      format!(
          "{headline}.\n\nWhat went wrong: {}\n\n{}Report manually copies a report to your clipboard (the error, your PC's hardware \
@@ -442,7 +443,7 @@ index 5a1c149ce..a6e0ad71d 100644
          if send {
              "Report automatically shows you what would go to the Longshot team, and sends it only when you press Send.\n\n"
 diff --git a/builder/crates/crash/src/facts/tests.rs b/builder/crates/crash/src/facts/tests.rs
-index d28652863..2ff6bc68f 100644
+index 6fb6ed3cf..5431d711d 100644
 --- a/builder/crates/crash/src/facts/tests.rs
 +++ b/builder/crates/crash/src/facts/tests.rs
 @@ -2,7 +2,7 @@
@@ -454,7 +455,7 @@ index d28652863..2ff6bc68f 100644
  use crate::redact::Who;
  
  const RUN: &str = "0123456789abcdef0123456789abcdef";
-@@ -468,29 +468,6 @@ fn a_normal_exit_is_no_crash() {
+@@ -504,29 +504,6 @@ fn a_normal_exit_is_no_crash() {
      assert_eq!(v(&none, &failed, Some(3)).0, Verdict::Start);
  }
  
@@ -508,7 +509,7 @@ index 1ec028198..b1b40ef57 100644
      let m = names::ready_text(copied, opened, saved.then_some(local.as_str()));
      let buttons: &[&str] = if saved { &["Open the report", "Done"] } else { &["Done"] };
 diff --git a/builder/crates/crash/src/lib.rs b/builder/crates/crash/src/lib.rs
-index 167313e45..341e0fa40 100644
+index ea4e13888..a8195cf1e 100644
 --- a/builder/crates/crash/src/lib.rs
 +++ b/builder/crates/crash/src/lib.rs
 @@ -17,6 +17,7 @@
@@ -775,11 +776,27 @@ index f55d33417..89594ff07 100644
 +        let _ = fs::remove_dir_all(&dir);
 +    }
 +}
+diff --git a/builder/crates/crash/tests/after_run.rs b/builder/crates/crash/tests/after_run.rs
+index 7cb21aeed..1e8418edc 100644
+--- a/builder/crates/crash/tests/after_run.rs
++++ b/builder/crates/crash/tests/after_run.rs
+@@ -133,9 +133,10 @@ fn a_crash_is_shown_reported_and_sent_once() {
+     assert!(text.contains("module_offset: longshot-game+0x10") && text.contains("stack_source: read by the builder"));
+     assert!(s.send_offered());
+     let (json, shown) = s.build_report().unwrap();
++    // co-op's patch-v4 0025 forces the release label off: a co-op build is never a Longshot release.
+     assert!(
+         json.contains("\"client\": \"Longshot\"")
+-            && json.contains("\"release\": true")
++            && json.contains("\"release\": false")
+             && json.contains("at longshot-game+0x10")
+     );
+     assert!(!json.contains("x0 0000") && !json.contains("someone"), "no memory rows, no home: {json}");
 diff --git a/builder/crates/longshot-builder/src/after.rs b/builder/crates/longshot-builder/src/after.rs
-index 41b472ff2..23dae4485 100644
+index 78590d621..1cbd633ad 100644
 --- a/builder/crates/longshot-builder/src/after.rs
 +++ b/builder/crates/longshot-builder/src/after.rs
-@@ -364,7 +364,8 @@ static SENDING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new())
+@@ -374,7 +374,8 @@ static SENDING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new())
  /// `--send-build-statistics` taken out of `args`: the player's yes to statistics, which a launcher passes (off by
  /// default).
  pub fn take_statistics(args: &mut Vec<String>) {
@@ -789,7 +806,7 @@ index 41b472ff2..23dae4485 100644
          STATISTICS.store(true, std::sync::atomic::Ordering::SeqCst);
      }
  }
-@@ -503,7 +504,7 @@ pub fn build_ended(result: &Result<(), String>, release: Option<&str>, builder:
+@@ -513,7 +514,7 @@ pub fn build_ended(result: &Result<(), String>, release: Option<&str>, builder:
          });
          SENDING.lock().unwrap_or_else(|e| e.into_inner()).push(t);
      }
@@ -798,7 +815,7 @@ index 41b472ff2..23dae4485 100644
          let json = report(outcome, why, release, builder, false).json(&who.home, &[who.user.as_str()]);
          build_core::report::Reporter::stdout(build_core::report::Format::Json)
              .send(build_core::report::Event::BuildReport { report: json, address: br::ADDRESS.into() });
-@@ -548,8 +549,14 @@ pub fn error_window(text: &str) -> bool {
+@@ -558,8 +559,14 @@ pub fn error_window(text: &str) -> bool {
          (s.out.clone(), s.log.clone())
      };
      let built = !out.as_os_str().is_empty();
@@ -816,10 +833,10 @@ index 41b472ff2..23dae4485 100644
      loop {
          let hit = ui.page(&Page { title: "Longshot: the game could not be built", text, block: None, buttons });
 diff --git a/game/crates/longshot-game/src/pipeline_share.rs b/game/crates/longshot-game/src/pipeline_share.rs
-index 39a82d8fb..bf086de32 100644
+index 6ba0910e9..b63944bf0 100644
 --- a/game/crates/longshot-game/src/pipeline_share.rs
 +++ b/game/crates/longshot-game/src/pipeline_share.rs
-@@ -19,8 +19,9 @@ mod platform;
+@@ -20,8 +20,9 @@ mod platform;
  #[cfg(test)]
  mod tests;
  
@@ -832,10 +849,10 @@ index 39a82d8fb..bf086de32 100644
  const REPORT_NAME: &str = "longshot_pipeline_report.txt";
  /// The issue's template, its lines in its order.
 diff --git a/game/mods/developer/mod.toml b/game/mods/developer/mod.toml
-index 567382bbb..7efcba4e6 100644
+index 554b463d1..1c3f1b360 100644
 --- a/game/mods/developer/mod.toml
 +++ b/game/mods/developer/mod.toml
-@@ -130,6 +130,10 @@ textWhen = [
+@@ -131,6 +131,10 @@ textWhen = [
    { text = "Save" },
  ]
  type = "button"
@@ -846,11 +863,24 @@ index 567382bbb..7efcba4e6 100644
  label = "Save my pipeline list"
  help = "Helps remove first-load stutter for everyone: saves the pipelines your play built (shader hashes and draw state, no game data) with a filled-in report as a zip in Downloads, copies the report and opens the \"Submit your pipelines\" issue. Attach the zip there and paste the report. Nothing is uploaded for you."
  verb = "Save"
+diff --git a/game/mods/menu/test/menu.test.ts b/game/mods/menu/test/menu.test.ts
+index fa7a2a8c7..508ace1c8 100644
+--- a/game/mods/menu/test/menu.test.ts
++++ b/game/mods/menu/test/menu.test.ts
+@@ -126,6 +126,8 @@ function wantKeys(page: string): string[] {
+       continue; // Auto uses Original on the fake GPU.
+     if (e === "save" || e === "restart" || e === "quit")
+       continue;   // (the banner's power menu's)
++    if (e === "save_pipeline_list")
++      continue;   // (oot-remake-multiplayer's patch-v4 0025: never shown in a co-op build, game/mods/developer's hideWhen)
+     if (typeof e === "string" && (isRecording(e) || isPicked(e) || e === "dlss5" || e === "dlss_fg_through"
+       || e === "custom_output_size" || e === "headset_aim_hand"
+       || declOf(e)?.hideWhen === "motion_style != 1")) {
 diff --git a/gpu/vk/perf_report.cpp b/gpu/vk/perf_report.cpp
-index fe0d99f64..57b6d3964 100644
+index bfeb50e14..cdf7a7934 100644
 --- a/gpu/vk/perf_report.cpp
 +++ b/gpu/vk/perf_report.cpp
-@@ -393,6 +393,9 @@ void at_exit() {
+@@ -412,6 +412,9 @@ void at_exit() {
  
  bool perf_report_init() {
      folder = game_dir_path();
@@ -860,44 +890,71 @@ index fe0d99f64..57b6d3964 100644
      if (!ticked(folder)) return false;
      {   // (what the launcher configured: the relay's address, the source fingerprint and the copies setting)
          std::ifstream stamp_file(folder / "longshot_version.txt");
-diff --git a/tests/test_bug_report.py b/tests/test_bug_report.py
-index b7acdfea6..c84b6b53c 100644
---- a/tests/test_bug_report.py
-+++ b/tests/test_bug_report.py
-@@ -8,8 +8,8 @@ vk_replay.cpp's shot_ask does) and for the builder (MkwVkHost.builder_bug_report
-   report went without it is removed; one report at a time; the builder's refusal, or no builder, is what the menu shows;
- - the wiring: the Gameplay tab's row and its help, the press, the picture asked of shot_ask (its own image, copied from the
-   game's frame without the menu), the host's map line the builder takes the place from, the switches the builder lists by
--  the names longshot_env.txt takes, the issue form's fields the builder's link fills (build_driver::bug_report, whose own
--  tests assemble a report from a canned request).
-+  the names longshot_env.txt takes, co-op's page the report names and no Longshot form link (patch-v4 0025;
-+  build_driver::bug_report, whose own tests assemble a report from a canned request).
+diff --git a/gpu/vk/tests/menu/bug_report.cpp b/gpu/vk/tests/menu/bug_report.cpp
+index 38aad94b1..2cf4dc386 100644
+--- a/gpu/vk/tests/menu/bug_report.cpp
++++ b/gpu/vk/tests/menu/bug_report.cpp
+@@ -150,11 +150,14 @@ TEST_CASE("the Bug report's wiring: the press, the picture, the map line, the sw
+     for (const char* label : {"Longshot version", "Where in the game", "Graphics card and driver version", "CPU, RAM and operating system",
+                               "Changes from the defaults", "longshot_log.txt", "Screenshots or video"})
+         CHECK_MESSAGE(src_has(form, std::string("label: ") + label + "\n"), "the issue form has no field ", label);
+-    auto filled = all(report, R"(&field:([a-z]+)=)");
+-    std::sort(filled.begin(), filled.end());
+-    CHECK(filled == std::vector<std::string>{"gpu", "settings", "system", "version", "where"});
+-    CHECK_MESSAGE(!std::regex_search(report, std::regex(R"rx([{}"]&[a-z]+=)rx")) , "the link has a part Forgejo does not fill a field from");
+-    for (const auto& field : filled) CHECK_MESSAGE(src_has(form, "id: " + field + "\n"), "the issue form has no field id ", field);
++    // (oot-remake-multiplayer's patch-v4 0025: a co-op build files nothing with Longshot. The report names co-op's page
++    // on reporting a problem, the crash window's own (crash::names::ISSUES), and has no prefilled Longshot form link)
++    CHECK_MESSAGE(src_has(report, "const ISSUES: &str = crash::names::ISSUES;"), "the Bug report does not name co-op's page");
++    CHECK_MESSAGE(all(report, R"(&field:([a-z]+)=)").empty(), "the Bug report still fills a Longshot form link");
++    CHECK_MESSAGE(!src_has(report, "magicbean"), "the Bug report still links Longshot's issues");
++    CHECK_MESSAGE(std::regex_search(read_repo_file("builder/crates/crash/src/names.rs"),
++                                    std::regex(R"rx(pub const ISSUES: &str =\s+"https://github\.com/daurosk/oot-remake-multiplayer/blob/main/docs/setup\.md#reporting-a-problem";)rx")),
++                  "the crash window's page is not co-op's");
+     const std::string game = read_repo_file("gpu/vk/vk_bug_report.cpp");
+     for (const char* gone : {"copy_log", "fill_here", "bug-reports", "longshot_redact", "environ"})
+         CHECK_MESSAGE(!src_has(game, gone), "the game still does the builder's part: ", gone);
+diff --git a/gpu/vk/tests/menu/wiring.toml b/gpu/vk/tests/menu/wiring.toml
+index df6094250..e4ff65fa0 100644
+--- a/gpu/vk/tests/menu/wiring.toml
++++ b/gpu/vk/tests/menu/wiring.toml
+@@ -21,8 +21,9 @@ why = "the host logs the map (Sequence_CurrentBanc) the report's place comes fro
  
- python -I -B tests/test_bug_report.py [--cxx g++]
- """
-@@ -168,14 +168,14 @@ def wiring():
-     for label in ("Longshot version", "Where in the game", "Graphics card and driver version", "CPU, RAM and operating system",
-                   "Changes from the defaults", "longshot_log.txt", "Screenshots or video"):
-         check("label: " + label + "\n" in form, "the issue form has no field " + label)
--    # (every field the link fills is one of the form's, by the name Forgejo reads: field:<id>)
--    filled = re.findall(r'&field:([a-z]+)=', report)
--    check(sorted(filled) == ["gpu", "settings", "system", "version", "where"], "the link fills in %s" % filled)
--    check(not re.search(r'[{}"]&(?!field:)[a-z]+=', report), "the link has a part Forgejo does not fill a field from")
--    for field in filled:
--        check("id: " + field + "\n" in form, "the issue form has no field id " + field)
--    check('"https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"'
--          in report, "the link does not open the game problem form")
-+    # (oot-remake-multiplayer's patch-v4 0025: a co-op build files nothing with Longshot. The report names co-op's page
-+    # on reporting a problem, the crash window's own (crash::names::ISSUES), and has no prefilled Longshot form link)
-+    check("const ISSUES: &str = crash::names::ISSUES;" in report, "the Bug report does not name co-op's page")
-+    check(not re.findall(r'&field:([a-z]+)=', report), "the Bug report still fills a Longshot form link")
-+    check("magicbean" not in report, "the Bug report still links Longshot's issues")
-+    names = (ROOT / "builder" / "crates" / "crash" / "src" / "names.rs").read_text(encoding="utf-8")
-+    check(re.search(r'pub const ISSUES: &str =\s+"https://github\.com/daurosk/oot-remake-multiplayer/blob/main/docs/'
-+                    r'setup\.md#reporting-a-problem";', names), "the crash window's page is not co-op's")
-     game = (ROOT / "gpu" / "vk" / "vk_bug_report.cpp").read_text(encoding="utf-8")
-     for gone in ("copy_log", "fill_here", "bug-reports", "longshot_redact", "environ"):
-         check(gone not in game, "the game still does the builder's part: " + gone)
+ [[rule]]
+ file = "builder/crates/build-driver/src/bug_report.rs"
+-has = ['"https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"']
+-why = "the report's link opens the game problem form"
++has = ["const ISSUES: &str = crash::names::ISSUES;"]
++lacks = ["git.magicbean.dev", "&field:"]
++why = "the report names co-op's page on reporting a problem, no Longshot form link (oot-remake-multiplayer's patch-v4 0025)"
+ 
+ # (test_fps_overlay_order: the headless shot path ticks the menu and UI and draws the overlays with the window's mode)
+ [[rule]]
+diff --git a/gpu/vk/tests/pipeline/pipeline_share.cpp b/gpu/vk/tests/pipeline/pipeline_share.cpp
+index bafa552e0..cf57a1456 100644
+--- a/gpu/vk/tests/pipeline/pipeline_share.cpp
++++ b/gpu/vk/tests/pipeline/pipeline_share.cpp
+@@ -8,7 +8,7 @@
+ 
+ static std::string rust_const(const std::string& src, const std::string& name) {   // (its value, to the ';')
+     std::smatch m;
+-    REQUIRE_MESSAGE(std::regex_search(src, m, std::regex("const " + name + ": [^=]+= ([^;]*);\n")), name);
++    REQUIRE_MESSAGE(std::regex_search(src, m, std::regex("const " + name + ": [^=]+=\\s+([^;]*);\n")), name);
+     return m[1];
+ }
+ static std::vector<std::string> numbers(const std::string& t) {
+@@ -60,6 +60,11 @@ TEST_CASE("the Debug tab's row saves the list, opens nothing headless and upload
+     for (const char* want : {"type = \"button\"", "verb = \"Save\"", "place = { tab = \"debug\", section = \"developer\" }",
+                              "{ when = \"status.pipelineList == 2\", text = \"Saved\" },\n  { when = \"status.pipelineList == 3\", text = \"Not saved\" },\n  { text = \"Save\" },"})
+         CHECK_MESSAGE(src_has(row, want), want);
++    // (oot-remake-multiplayer's patch-v4 0025: never shown in a co-op build, which files nothing with Longshot; hidden by a
++    // rule that always holds, so it stays the anchor of the rows placed after it; its link is co-op's page)
++    CHECK_MESSAGE(src_has(row, "hideWhen = \"status.pipelineList >= 0\""), "Save my pipeline list is offered in a co-op build");
++    CHECK_MESSAGE(!src_has(rust_const(read_repo_file("game/crates/longshot-game/src/pipeline_share.rs"), "ISSUE_URL"), "magicbean"),
++                  "the pipeline list still goes to Longshot's issue");
+     const std::string layout = read_repo_file("game/mods/menu/src/layout.ts");
+     CHECK(src_has(layout, "{ key: \"developer\", label: \"Developer\", from: { tab: \"debug\", section: \"developer\" }"));
+     CHECK(src_has(layout, "{ link: \"developer\", opens: \"developer\", label: \"Developer\","));
 diff --git a/tests/test_coop_crash_report.py b/tests/test_coop_crash_report.py
 new file mode 100644
 index 000000000..0f1dc2c52
@@ -1006,37 +1063,3 @@ index 000000000..0f1dc2c52
 +
 +if __name__ == "__main__":
 +    main()
-diff --git a/tests/test_pipeline_share.py b/tests/test_pipeline_share.py
-index fd639e9ce..7b07a7e5a 100644
---- a/tests/test_pipeline_share.py
-+++ b/tests/test_pipeline_share.py
-@@ -25,7 +25,7 @@ class Share:
-         src = (ROOT / "builder" / "crates" / "build-assets" / "src" / "share.rs").read_text(encoding="utf-8")
- 
-         def const(name):
--            m = re.search(r"const %s: [^=]+= (.*?);\n" % name, src, re.S)
-+            m = re.search(r"const %s: [^=]+=\s+(.*?);\n" % name, src, re.S)
-             assert m, "share.rs has no %s" % name
-             return m.group(1)
-         strings = lambda name: tuple(re.findall(r'"((?:[^"\\]|\\.)*)"', const(name)))
-@@ -48,7 +48,7 @@ def check_sources():
-     mine_src = (GAME / "pipeline_share.rs").read_text(encoding="utf-8")
- 
-     def const(name):
--        m = re.search(r"const %s: [^=]+= (.*?);\n" % name, mine_src, re.S)
-+        m = re.search(r"const %s: [^=]+=\s+(.*?);\n" % name, mine_src, re.S)
-         assert m, "pipeline_share.rs has no %s" % name
-         return m.group(1)
-     strings = lambda name: tuple(re.findall(r'"((?:[^"\\]|\\.)*)"', const(name)))
-@@ -94,6 +94,11 @@ def check_sources():
-     said = [(r.get("when"), r.get("text")) for r in row.get("textWhen", [])]
-     assert said == [("status.pipelineList == 2", "Saved"), ("status.pipelineList == 3", "Not saved"), (None, "Save")], \
-         "the row's text is not Save, Saved or Not saved by its status"
-+    # (oot-remake-multiplayer's patch-v4 0025: never shown in a co-op build, which files nothing with Longshot; hidden by a
-+    # rule that always holds, so it stays the anchor of the rows placed after it; its link is co-op's page)
-+    assert row.get("hideWhen") == "status.pipelineList >= 0" and not row.get("hidden"), \
-+        "Save my pipeline list is offered in a co-op build"
-+    assert "magicbean" not in share.ISSUE_URL, "the pipeline list still goes to Longshot's issue"
-     save = mine_src[mine_src.index("\nfn save() -> bool {"):]
-     assert save.index("check_list(") < save.index("let zip = zip("), "the list is zipped before it is checked"
-     assert save.index('"HOS_HEADLESS"') < save.index("platform::open("), "a run without a window would open the browser"

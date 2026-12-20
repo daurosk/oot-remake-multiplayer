@@ -34,7 +34,7 @@
 #include <string>
 #include <string_view>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
 
 namespace CoopEmote {
 

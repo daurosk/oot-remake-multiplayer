@@ -17,7 +17,7 @@ Nothing from the game is in this file: everything is made from the user's own ro
 import struct
 
 from . import texture as tx
-from .tunic import COLORS, TunicError, _brti, _lin, _luma, _srgb, _bc1_order, pack565, unpack565, rename
+from .tunic import COLORS, TunicError, _brti, _lin, _luma, _srgb, _bc1_order, pack565, unpack565, rename, rename_names
 
 # texture name in Tex/ -> the player models (variants) that name it
 EXTRA = {
@@ -401,5 +401,5 @@ def for_puppet(data, own, name, color):
 def model_names(model, color, names, letter=None):
     """A player model with each of `names` it names changed to the colour's copy."""
     for n in names:
-        model = rename(model, n, extra_name(n, color, letter), at_least=0, at_most=1)
+        model = rename_names(model, n, extra_name(n, color, letter), at_least=0)
     return model

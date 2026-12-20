@@ -80,7 +80,7 @@ inline std::string Fields(const CoopEventMember::ReadWord& read, std::uint64_t a
          (f ? "+2b0 " + Hex(read, f + 0x2b0, 4) + " +1a8 " + Hex(read, f + 0x1a8, 4) + " +264 " + Hex(read, f + 0x264, 4)
             : std::string());
     s += "; rider " + std::string(r ? "" : "none") +
-         (r ? "+38 " + Hex(read, r + 0x38, 4) + " +190 " + Hex(read, r + 0x190, 4) : std::string());
+         (r ? "+38 " + Hex(read, r + 0x38, 4) + " +30 " + Hex(read, r + 0x30, 4) : std::string());
     const CoopEventMember::MemberRead m = CoopEventMember::ReadMember(read, actor);
     const auto bits = CoopEventMember::PerformerBits(read, actor);
     s += "; member " + CoopEventMember::MemberText(m) + " performer bits " +

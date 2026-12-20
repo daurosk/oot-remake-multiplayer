@@ -1,6 +1,6 @@
 coop: v4 log quiet (design-longshot-stats phase 1): a release game's log holds back repeated renderer/host stats; HOS_LOG_ALL=1 writes every line
 
-Base: Longshot v4.1.0 + patches-v4 0001-0038. Apply with: git apply hookshot/patches-v4/0039-coop-v4-log-quiet.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0038. Apply with: git apply hookshot/patches-v4/0039-coop-v4-log-quiet.patch
 
 patches/0084-coop-log-quiet on v4: host/hos_log_quiet.h (the same file), hos_vlog's hold rule, hos_log_module for
 coop_bridge.c bridge_log, hos_fatal's hos_log_held_out; a crash report writes the held lines in log_drain_raw (the
@@ -178,7 +178,7 @@ index 000000000..8abc4ed49
 +
 +#endif
 diff --git a/host/hos_thread.c b/host/hos_thread.c
-index 926064f84..92340e281 100644
+index cb905ca3e..85d5cc0f1 100644
 --- a/host/hos_thread.c
 +++ b/host/hos_thread.c
 @@ -9,6 +9,7 @@
@@ -189,7 +189,7 @@ index 926064f84..92340e281 100644
  #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
  #include "../gpu/vk/compat/longshot_env.h"
  #endif
-@@ -256,6 +257,27 @@ int hos_thread_priority(HosThread *t, int set, int value) {
+@@ -279,6 +280,27 @@ int hos_thread_priority(HosThread *t, int set, int value) {
  #endif
  }
  
@@ -217,7 +217,7 @@ index 926064f84..92340e281 100644
  #if !defined(__EMSCRIPTEN__)   /* (Linux: host/posix's SRW locks, condition variables and threads) */
  static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
  static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
-@@ -439,10 +461,18 @@ static int log_raw_write_queued(const char *line, ULONGLONG until) {
+@@ -462,10 +484,18 @@ static int log_raw_write_queued(const char *line, ULONGLONG until) {
      return 1;
  }
  
@@ -236,7 +236,7 @@ index 926064f84..92340e281 100644
          while (log_count) {
              const char *line = log_q[log_head];
              if (until) {
-@@ -487,6 +517,7 @@ static void log_close(void) { log_out(1); }
+@@ -510,6 +540,7 @@ static void log_close(void) { log_out(1); }
  /* (longshot) A crash report needs no heap or CRT stream. SIGABRT can arrive with the allocator locked. Wait for the
     in-flight batch, then give the reporting thread first use of stderr. The report and queue share this deadline. */
  static int log_crash_begin(void) {
@@ -244,7 +244,7 @@ index 926064f84..92340e281 100644
      const ULONGLONG until = GetTickCount64() + LOG_CRASH_WAIT_MS;
      ULONGLONG expected = 0;
      if (!__atomic_compare_exchange_n(&log_crash_deadline, &expected, until, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
-@@ -597,6 +628,22 @@ static void log_close(void) {}
+@@ -620,6 +651,22 @@ static void log_close(void) {}
  #endif
  
  void hos_log_flush(void) { log_flush(); }
@@ -267,7 +267,7 @@ index 926064f84..92340e281 100644
  void hos_log_close(void) { log_close(); }
  void hos_log_crash_init(void) { log_crash_init(); }
  int hos_log_crash_begin(void) { return log_crash_begin(); }
-@@ -624,7 +671,51 @@ static const char *log_level_tag(int level) {
+@@ -647,7 +694,51 @@ static const char *log_level_tag(int level) {
      }
  }
  
@@ -320,7 +320,7 @@ index 926064f84..92340e281 100644
      char buf[1024], line[LOG_LINE_CAP];
      vsnprintf(buf, sizeof buf, fmt, ap);
      if (!strncmp(buf, HOS_REPORT_DEVICE_LOST_PREFIX, sizeof HOS_REPORT_DEVICE_LOST_PREFIX - 1))
-@@ -633,17 +724,43 @@ static void hos_vlog(int level, const char *fmt, va_list ap) {
+@@ -656,17 +747,43 @@ static void hos_vlog(int level, const char *fmt, va_list ap) {
          hos_crash_record_fatal(NULL, strstr(buf, "VK_ERROR_DEVICE_LOST") ? HOS_CRASH_REASON_DEVICE_LOST : HOS_CRASH_REASON_VULKAN);
      /* (longshot) raw: the builder takes the player's home folder and name out of each line as it copies the game's stderr
         into the log (build_core::game_log) */
@@ -368,7 +368,7 @@ index 926064f84..92340e281 100644
  void hos_log(const char *fmt, ...) {
      va_list ap;
      va_start(ap, fmt);
-@@ -666,6 +783,7 @@ void hos_fatal(Ctx *c, const char *fmt, ...) {
+@@ -689,6 +806,7 @@ void hos_fatal(Ctx *c, const char *fmt, ...) {
      va_start(ap, fmt);
      vsnprintf(buf, sizeof buf, fmt, ap);
      va_end(ap);

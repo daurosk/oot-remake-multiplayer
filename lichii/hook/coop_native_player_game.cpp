@@ -33,7 +33,6 @@ using CoopNativeInput::View;
 
 struct Glue {
     CoopPlayerInput::WrapsVerdict wraps;  // from Hookshot's world hello (SetWrapsPresent)
-    std::atomic<bool> failed{false};   // this session
     CoopPlayerInput::Wraps input;
     std::mutex mutex;                  // the senders and receivers, and the view below
     CoopNativeInput::Sender sender;
@@ -45,6 +44,17 @@ struct Glue {
 Glue& TheGlue() {
     static Glue glue;
     return glue;
+}
+
+std::uint64_t NowMs() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
+// design-native-copies-uses-0144 U1: a copy's buttons read gets only what its player's ConfirmGate gives.
+CoopPlayerInput::Frame GiveLive(std::uint8_t number, const CoopPlayerInput::Frame& raw) {
+    return CoopNativeInput::TheGates().Give(number, raw, NowMs());
 }
 
 }  // namespace
@@ -77,7 +87,9 @@ bool On() {
     Glue& g = TheGlue();
     // Rows 368/369: and only once our Link ran through the Player's real pad read (patch 0017 r2's sites): a game
     // with the first 0017 alone has wraps 16-19, which never run, so a copy there would read our pad.
-    return Switch() && g.wraps.Present() && g.input.PadSeen() && !g.failed.load(std::memory_order_relaxed);
+    // (fix-carry-refused-custom-models-0144: a failed real Player is that player's alone, CoopPuppet::NativeAllowed's
+    // mask; before, one failure turned this off, so every copy was a puppet and every lift refused for the session)
+    return Switch() && g.wraps.Present() && g.input.PadSeen();
 }
 
 bool Allowed(std::uint8_t number) {
@@ -85,11 +97,9 @@ bool Allowed(std::uint8_t number) {
 }
 
 void Fail(std::uint8_t number, const std::string& why) {
-    if (!TheGlue().failed.exchange(true)) {
-        LOG_WARNING(Core, "coop: native player: P{}'s real Player {}: every copy is the plain puppet until the next "
-                          "session",
-                    number, why);
-    }
+    LOG_WARNING(Core, "coop: native player: P{}'s real Player {}: P{}'s copy is the plain puppet {} (the other players "
+                      "keep theirs)",
+                number, why, number, CoopPuppet::NativeRetryText(number));
 }
 
 int Wrap(std::uint32_t id, int phase, std::uint64_t* x, const CoopPlayerInput::Guest& guest) {
@@ -116,6 +126,7 @@ void OnEvent(const coop::net::Event& event) {
     if (event.kind == EventKind::player_left) {
         std::lock_guard lock(g.mutex);
         if (event.player <= CoopPlayerInput::Wraps::kMaxPlayers) g.receivers[event.player].Reset();
+        CoopNativeInput::TheGates().Reset(static_cast<std::uint8_t>(event.player), true);  // U1: their gate with them
         return;
     }
     if (event.kind != EventKind::message) return;
@@ -126,7 +137,12 @@ void OnEvent(const coop::net::Event& event) {
         std::lock_guard lock(g.mutex);
         frames = g.receivers[m->player_number].Accept(*m, g.ours);
     }
-    if (!frames.empty()) g.input.Receive(m->player_number, frames);
+    if (!frames.empty()) {
+        CoopPuppet::NativeInputHeard(m->player_number);  // fix-native-player-far-fallback-0144: their input is on time
+        // U1: their edges wait aside in their gate until their own game confirms a use (the Planner's Enter).
+        if (CoopNativeInput::LiveUsesSwitch()) CoopNativeInput::TheGates().Heard(m->player_number, frames, NowMs());
+        g.input.Receive(m->player_number, frames);
+    }
 }
 
 void Frame(coop::host::Session* session, std::uint64_t main_base) {
@@ -137,6 +153,9 @@ void Frame(coop::host::Session* session, std::uint64_t main_base) {
         return;
     }
     g.input.SetMainBase(main_base);
+    // U1 (LICHII_COOP_LIVE_USES, on unless 0/off): words sent and kept, given to a copy only through its gate.
+    const bool live_uses = CoopNativeInput::LiveUsesSwitch();
+    g.input.SetGive(live_uses ? &GiveLive : nullptr);
     g.input.SetLocal(CoopObjects::OurLinkActor().value_or(0));
     g.input.Tick(static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -171,12 +190,16 @@ void Frame(coop::host::Session* session, std::uint64_t main_base) {
             continue;
         }
         actors[slot.number] = slot.actor;
-        parked[slot.number] = slot.parked || slot.phase != CoopPuppet::Phase::live || !on;
+        parked[slot.number] = slot.parked || slot.horse_seated || slot.phase != CoopPuppet::Phase::live || !on;
     }
     g.input.SetStill(still);
+    static std::array<std::uint64_t, CoopPlayerInput::Wraps::kMaxPlayers + 1> gate_actors{};
     for (std::uint8_t n = 1; n <= CoopPlayerInput::Wraps::kMaxPlayers; ++n) {
         g.input.SetParked(n, parked[n]);
         g.input.SetRemote(n, actors[n]);
+        // U1: a parked, gone or new copy keeps nothing waiting or held (its queue is cleared the same way).
+        if (parked[n] || actors[n] != gate_actors[n]) CoopNativeInput::TheGates().Reset(n);
+        gate_actors[n] = actors[n];
     }
     // Row 11 G1: a player with no real Player in the game here has no copy table listed (the Director lists the
     // present remote ones, coop_puppet.cpp); one still being deleted, or of a failed session, stays listed until
@@ -227,11 +250,14 @@ void Frame(coop::host::Session* session, std::uint64_t main_base) {
     {
         std::lock_guard lock(g.mutex);
         g.ours = view.value_or(View{});
+        g.sender.SetWords(live_uses);
+        for (auto& r : g.receivers) r.SetWords(live_uses);
         if (session == nullptr) {
             if (g.connected) {
                 g.sender.Reset();
                 for (auto& r : g.receivers) r.Reset();
-                g.failed.store(false);  // the next session tries the real Player again
+                CoopNativeInput::TheGates().ResetAll();
+                CoopPuppet::ForgetNativeFailures();  // the next session tries every real Player again
             }
             g.connected = false;
             return;

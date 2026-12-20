@@ -1,10 +1,10 @@
 # Co-op on Longshot 4 (0.14.0)
 
-How Squadala gets onto a player's Longshot 4.1.0, where its menus live, how the engine patches were carried over, and
+How Squadala gets onto a player's Longshot 4, where its menus live, how the engine patches were carried over, and
 what the first two porting phases showed. The code comments cite the designs behind this page by name; this is the
 cleaned copy of them. Where the code and a design differ, this page follows the code and says so.
 
-"v4" is Longshot v4.1.0 (v4.0.0 before 0.14.0; the commit and the stock programs' SHA-256 are in `hookshot/PIN-v4`). A path that starts with
+"v4" is Longshot v4.2.0 (v4.1.0 up to 0.14.3, v4.0.0 before 0.14.0; the commit and the stock programs' SHA-256 are in `hookshot/PIN-v4`). A path that starts with
 `game/`, `builder/`, `host/`, `gpu/` or `docs/modding/` is in Longshot's tree with our patches applied. **module** is
 `hookshot_coop` (`hookshot/src`); **bridge** is `host/coop_bridge.c`, added by `hookshot/patches-v4`.
 
@@ -36,6 +36,23 @@ all 29 world-sync rows). P3: menus ([section 3](#3-ui-design-longshot4-ui)). P4:
 ([section 4](#4-phase-p4-design-longshot4-p4)). The module, `lichii/hook`, the server and the wire protocol are shared
 with the v3 build.
 
+**Port to 4.2.0 (design-longshot-v420-port-0144, v0.15.0).** Each patch was replayed as one commit from v4.1.0 onto
+v4.2.0 and exported again; numbers and file names stay, and the module (`hookshot/src`) is unchanged. 0020 (minimap
+move) is gone: upstreamed by #3966, so patches-v4 held 86 files (0001-0087 without 0020; 0087
+far-skip from dev replayed on 4.2.0); 0089 (widescreen side groups uncapped) came after the port. 0052 is reduced: v4.2.0
+takes the present lock itself (#3355), so the patch keeps only our own fence, the 5 s wait outside the lock, the
+step-named log line and the named device-lost. 0062 holds a whole call (4.2.0 makes a call's writes all or none,
+#3766) and refuses one that can never fit its queue. Tests moved (rule T): upstream deleted its `tests/` folder (#3754),
+so the hunks of 0025, 0026, 0066, 0067 and 0075 on those files are dropped; a check upstream moved next to the code is
+edited there, and our own proof stays in `tools/hookshot/tests` and the longshot-crates CI job. `hookshot/PIN-v4`
+lists v4.2.0 first, then v4.1.0 and v4.0.0, so players on any of the three update by delta. Rollback: the port lands
+on dev as one merge, so `git revert -m 1 <the port merge commit>` puts back PIN-v4, all patches, the kit and the tests.
+The longshot-crates job leaves out by exact name (`SKIP` in `tools/ci/longshot_crate_tests.py`) 4 upstream tests red
+on the unpatched v4.2.0 (Build 50438888507): api `the_aspect_ratio_and_the_output_resolution_move_each_other_from_the_menu`,
+longshot-game `a_benchmark_preset_fixes_the_graphics_tab` (no glslang: no crt row), modtool `every_example_passes_its_tests_5`
+(the whole shard, for expressions and statues) and `the_fps_counter_passes_its_tests_2`. At the next pin bump run them
+again and drop each that passes.
+
 ## 2. Install (design-longshot4-install)
 
 ### Install 1: what the player gets
@@ -47,7 +64,7 @@ Player-facing text: [setup.md](setup.md), [setup-linux.md](setup-linux.md).
 
 ### Install 2: the one mechanism
 
-Squadala is a **version folder of its own** holding **our `Longshot.exe`** (v4.1.0 plus patches-v4). It has to be our
+Squadala is a **version folder of its own** holding **our `Longshot.exe`** (v4.2.0 plus patches-v4). It has to be our
 program: the host C changes could be compiled by a stock builder, but the game-side Rust (the trampolines every hook
 site needs, and the Squadala window mod) is prebuilt inside the program, and a stock builder links it only for the tree
 it carries.
@@ -205,7 +222,7 @@ module owns the selection and the page wins over the window's focus.
 | 0032 settings | the game's own settings through the bridge (patch-v4 0019) |
 | 0037 Longshot Settings | the window opens Longshot's menu |
 | 0048 local co-op Field of view | none: undone 2026-12-08, every game keeps its player's own (the kit sets no `system/fov` entry) |
-| 0068 minimap on narrow pictures | patch-v4 0020 |
+| 0068 minimap on narrow pictures | upstreamed in Longshot 4.2.0 (#3966) |
 | 0072 restart | the module restarts through the kit (`coop_ui_restart.h`). Longshot's own Restart buttons go through its builder |
 
 ### UI 3: where the mod lives
@@ -231,7 +248,7 @@ connects logs "Squadala window: no client after 30 s" once.
 | Group | Items | v3 patches | patches-v4 |
 |---|---|---|---|
 | G1 host functions and host save | R1, 2.1 | 0008, 0025 | 0022 |
-| G2 voice | 2.2 | 0009, 0033 | 0023 |
+| G2 voice | 2.2 | 0009, 0033 (upstream in v4.2.0: hos_sdl_init starts each subsystem once) | 0023 |
 | G3 pads, local co-op, split screen | 2.3 | 0015, 0016, 0050, 0047 | 0029 |
 | G4 camera and textures | 2.4, 2.5 | 0040, 0043, 0020, 0001 (scene camera) | 0024, 0034 |
 | G5 crash report | 2.7 | 0027 | 0025 |
@@ -247,7 +264,8 @@ attached on Linux yet.
 
 **2.3 Pads and split screen.** Per-game pad choice, extra local players and narrow pictures. A split game may be as
 narrow as 1:2: only when `HOS_ASPECT` is set, which the kit does for local games alone. v4 no longer has
-`HOS_OUTPUT_RES`; the kit adds `system/graphics:output_res` to the run's settings from the same size.
+`HOS_OUTPUT_RES`; the kit adds `system/graphics:output_res` to the run's settings from the same size. On v4.2.0
+`HOS_ASPECT` takes W:H, W/H or a number (the kit sends W:H).
 
 **2.4 Camera, 2.5 textures.** The module may turn the player camera (and keep it awake on the Customize page) and
 override live textures; the override is applied where the renderer reads guest memory.
@@ -346,3 +364,5 @@ Not proven by P1: a Linux game build and boot (the host C was only syntax-checke
 A row in `game/sites/sites.toml`, a function in `game/crates/host-sys/src/ffi.rs` and its line in `sites.rs`, an engine
 callback in `game/crates/game-core/src/engine.rs`, a declaration in `host/game_host.h`, and the owner line in
 `builder/crates/sites/tests/site_owners.txt`.
+
+patch 0020 upstreamed in Longshot 4.2.0 (#3966)

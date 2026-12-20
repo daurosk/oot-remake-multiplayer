@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "coop_boss_orders.h"
+#include "coop_boss_sisters.h"
 
 using namespace CoopBossOrders;
 
@@ -916,4 +917,427 @@ TEST_CASE("S4: Ganondorf's tiles entry never goes into the root's part orders") 
     t.Publish(members);
     CHECK_FALSE(t.OnReceive(0x5000000, 0x2000000, addr::kTypeState, PayloadOf(1), false));
     CHECK_FALSE(t.RootOrders(kManager));
+}
+
+// design-boss-part-targets P6b: Bongo Bongo's hands (own_owner parts). The body's owner decides each hand's orders
+// (wrap 60, S4: the root's samples); each hand's owner sends its hand's answers (wrap 61, the hand's samples).
+namespace {
+constexpr std::uint64_t kBongo = 0x2000000;
+constexpr std::uint64_t kRight = 0x2100000;
+constexpr std::uint64_t kNodeRight = 0x4200000;
+constexpr std::uint64_t kNodeBody = 0x4300000;
+constexpr std::uint32_t kBongoId = 0x77;
+constexpr std::uint32_t kRightId = 0x55;
+constexpr const char* kRightName = "Enemy_DungeonBoss_BongoBongo_RightHand";
+
+Member Hand(Role body, Role hand, std::uint8_t decider) {
+    return Member{kRight, body, decider, kRightName, hand, kBongo, std::uint8_t{1}};
+}
+std::array<std::uint8_t, addr::kHandOrderPayload> HandPayload(std::uint8_t state, std::uint8_t matrix_byte) {
+    std::array<std::uint8_t, addr::kHandOrderPayload> p{};
+    p[0] = state;
+    for (std::size_t i = addr::kHandStateBytes; i < p.size(); ++i) p[i] = matrix_byte;
+    return p;
+}
+void Bongo(FakeGuest& g) {
+    g.Node(kNodeRight, kRight);
+    g.Node(kNodeBody, kBongo);
+    g.Put<std::uint32_t>(kBongo + addr::kActorId, kBongoId);
+    g.Put<std::uint32_t>(kRight + addr::kActorId, kRightId);
+}
+}  // namespace
+
+TEST_CASE("P6b: the hand's and body's message types, and only Bongo's hands are hand entries") {
+    CHECK(IsHandOrder(addr::kTypeHandOrder));
+    CHECK(IsHandOrder(addr::kTypeHandCounter));
+    CHECK(IsHandOrder(addr::kTypeHandForceEnd));
+    CHECK_FALSE(IsHandOrder(addr::kTypeHandEnd));
+    CHECK(IsHandAnswer(addr::kTypeHandEnd));
+    CHECK(IsHandAnswer(addr::kTypeHandReady));
+    CHECK(IsHandAnswer(addr::kTypeHandClapReady));
+    CHECK_FALSE(IsHandAnswer(addr::kTypeHandOrder));
+    CHECK(IsBongoHand("Enemy_DungeonBoss_BongoBongo_LeftHand"));
+    CHECK(IsBongoHand(kRightName));
+    CHECK_FALSE(IsBongoHand("Enemy_DungeonBoss_BongoBongo"));
+    CHECK_FALSE(IsBongoHand("Enemy_Kotake"));
+    CHECK(addr::kBlockPayload + addr::kHandOrderPayload <= addr::kBlockSize);
+    // The sisters' handler never takes a hand's order (wrap 10 is theirs).
+    Table t;
+    t.SetOn(true);
+    const std::vector<Member> m{Hand(Role::owner, Role::copy, 1)};
+    t.Publish(m);
+    CHECK_FALSE(t.OnReceive(kNodeRight, kRight, addr::kTypeState, PayloadOf(1), false));
+    CHECK_FALSE(t.RootOrders(kBongo));
+}
+
+TEST_CASE("P6b: Plan at a start takes a hand's newest state order, never an old interrupt") {
+    BossOrders owner;
+    owner.seq = 3;
+    owner.recent = {BossOrder{1, addr::kTypeHandOrder, Payload{}}, BossOrder{2, addr::kTypeHandCounter, Payload{}},
+                    BossOrder{3, addr::kTypeHandOrder, Payload{}}};
+    const auto plan = Plan(owner, 0);
+    REQUIRE(plan.size() == 1);
+    CHECK(plan[0].seq == 3);
+    CHECK(Plan(owner, 1).size() == 2);  // reaching back: every one after it, interrupts too
+}
+
+TEST_CASE("P6b: body ours: our body's orders to a hand run, the StateId kept per part and sent in the body's samples") {
+    for (const Role hand : {Role::owner, Role::copy}) {
+        INFO(static_cast<int>(hand));
+        Table t;
+        t.SetOn(true);
+        const std::vector<Member> m{Hand(Role::owner, hand, 1)};
+        t.Publish(m);
+        CHECK_FALSE(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandOrder, HandPayload(3, 0xAB), false));  // clap
+        CHECK_FALSE(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandCounter, HandPayload(0, 0), false));
+        CHECK_FALSE(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandEnd, HandPayload(0, 0), false));  // not an order
+        const auto root = t.RootOrders(kBongo);
+        REQUIRE(root);
+        REQUIRE(root->parts.size() == 1);
+        CHECK(root->parts[0].to == 1);
+        CHECK(root->parts[0].orders.seq == 2);
+        const BossOrder& first = root->parts[0].orders.recent.front();
+        CHECK(first.type == addr::kTypeHandOrder);
+        CHECK(first.payload[0] == 3);
+        CHECK(std::all_of(first.payload.begin() + 4, first.payload.end(), [](std::uint8_t b) { return b == 0; }));
+        CHECK_FALSE(t.OwnerOrders(kRight));  // a hand's component 23 carries its answers, never its orders
+    }
+}
+
+TEST_CASE("P6b: hand ours, body a copy: the body owner's StateId goes in with OUR body's matrix, from our body's id") {
+    Table t;
+    FakeGuest g;
+    Bongo(g);
+    t.SetOn(true);
+    const std::vector<Member> m{Hand(Role::copy, Role::owner, 2)};
+    t.Publish(m);
+    // Before the owner's come: our own body's orders run (and give the node and our matrix).
+    CHECK_FALSE(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandOrder, HandPayload(1, 0x3C), false));
+    BossOrders owner;
+    owner.seq = 4;
+    BossOrder o{4, addr::kTypeHandOrder, Payload{}};
+    o.payload[0] = 9;  // NigiNigi
+    owner.recent.push_back(o);
+    coop::protocol::BossPartOrders root;
+    root.parts.push_back({1, owner});
+    t.ReceiveRoot(kBongo, root);
+    // Now our body's own orders are skipped.
+    CHECK(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandOrder, HandPayload(1, 0x3C), false));
+    const auto calls = Frame(t, g);
+    REQUIRE(calls.size() == 2);  // the block, then the hand's handler
+    CHECK(calls[1].function == kMain + addr::kHandReceive);
+    CHECK(calls[1].x[0] == kNodeRight);
+    CHECK(g.Get<std::uint32_t>(kBlock + addr::kMessageSender) == kBongoId);
+    CHECK(g.Get<std::uint32_t>(kBlock + addr::kMessageType) == addr::kTypeHandOrder);
+    CHECK(g.Get<std::uint64_t>(kBlock + addr::kMessagePayload) == kBlock + addr::kBlockPayload);
+    CHECK(g.Get<std::uint8_t>(kBlock + addr::kBlockPayload) == 9);
+    CHECK(g.Get<std::uint8_t>(kBlock + addr::kBlockPayload + 4) == 0x3C);
+    CHECK(g.Get<std::uint8_t>(kBlock + addr::kBlockPayload + addr::kHandOrderPayload - 1) == 0x3C);
+    CHECK(t.GetCounts().delivered == 1);
+    CHECK(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandCounter, HandPayload(0, 0), true) == false);  // our own call
+}
+
+TEST_CASE("P6b: a copy hand whose body gave no order yet waits for its matrix") {
+    Table t;
+    FakeGuest g;
+    Bongo(g);
+    t.SetOn(true);
+    const std::vector<Member> m{Hand(Role::copy, Role::copy, 2)};
+    t.Publish(m);
+    CHECK_FALSE(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandCounter, HandPayload(0, 0), false));  // node seen
+    BossOrders owner;
+    owner.seq = 1;
+    owner.recent.push_back(BossOrder{1, addr::kTypeHandOrder, Payload{}});
+    t.Receive(kRight, owner);  // (component 23 of a hand is answers: no order taken from it)
+    coop::protocol::BossPartOrders root;
+    root.parts.push_back({1, owner});
+    t.ReceiveRoot(kBongo, root);
+    for (const CoopPuppet::Call& c : Frame(t, g)) {
+        CHECK(c.function != kMain + addr::kHandReceive);  // no matrix of our body yet (only the block is made)
+    }
+    CHECK(t.OnHandReceive(kNodeRight, kRight, addr::kTypeHandOrder, HandPayload(2, 0x11), false));  // skipped, matrix kept
+    const auto calls = Frame(t, g);
+    REQUIRE(calls.size() == 1);
+    CHECK(calls[0].function == kMain + addr::kHandReceive);
+    CHECK(g.Get<std::uint8_t>(kBlock + addr::kBlockPayload + 4) == 0x11);
+}
+
+TEST_CASE("P6b: our hand's answers run and go out in its samples, the body's owner puts them into its body") {
+    // The hand's owner's game (player 2): its hand answers its (copy) body: runs, kept, sent.
+    Table hand_game;
+    FakeGuest g2;
+    Bongo(g2);
+    hand_game.SetOn(true);
+    const std::vector<Member> h{Hand(Role::copy, Role::owner, 1)};
+    hand_game.Publish(h);
+    (void)Frame(hand_game, g2);  // reads our hand's id
+    CHECK_FALSE(hand_game.OnBodyReceive(kNodeBody, kBongo, kRightId, addr::kTypeHandClapReady, false));
+    CHECK_FALSE(hand_game.OnBodyReceive(kNodeBody, kBongo, kRightId, addr::kTypeHandEnd, false));
+    const auto answers = hand_game.OwnerOrders(kRight);
+    REQUIRE(answers);
+    CHECK(answers->seq == 2);
+    CHECK(answers->recent[0].type == addr::kTypeHandClapReady);
+    CHECK(hand_game.GetCounts().answers_kept == 2);
+
+    // The body's owner's game (player 1): its copy of the hand.
+    Table body_game;
+    FakeGuest g1;
+    Bongo(g1);
+    g1.Put<std::uint32_t>(kRight + addr::kActorId, 0x99);  // our own game's id of that hand
+    body_game.SetOn(true);
+    const std::vector<Member> b{Hand(Role::owner, Role::copy, 1)};
+    body_game.Publish(b);
+    (void)Frame(body_game, g1);
+    // Before the hand owner's answers came: our copy hand's own answer runs (and names our body's node).
+    CHECK_FALSE(body_game.OnBodyReceive(kNodeBody, kBongo, 0x99, addr::kTypeHandReady, false));
+    body_game.Receive(kRight, *answers);
+    const auto calls = Frame(body_game, g1);
+    REQUIRE(calls.size() == 3);  // the block, then both answers in order
+    CHECK(calls[1].function == kMain + addr::kBodyReceive);
+    CHECK(calls[1].x[0] == kNodeBody);
+    CHECK(calls[2].function == kMain + addr::kBodyReceive);
+    CHECK(g1.Get<std::uint32_t>(kBlock + addr::kMessageSender) == 0x99);  // our hand's id, not the sender game's
+    CHECK(g1.Get<std::uint32_t>(kBlock + addr::kMessageType) == addr::kTypeHandEnd);  // (the last written)
+    CHECK(Frame(body_game, g1).empty());
+    CHECK(body_game.GetCounts().answers_delivered == 2);
+    // From now on our copy hand's own answers are skipped; the same answers again are not put in twice.
+    CHECK(body_game.OnBodyReceive(kNodeBody, kBongo, 0x99, addr::kTypeHandEnd, false));
+    CHECK(body_game.GetCounts().answers_skipped == 1);
+    body_game.Receive(kRight, *answers);
+    CHECK(Frame(body_game, g1).empty());
+    // A sender that is no hand of ours runs; our own delivery runs.
+    CHECK_FALSE(body_game.OnBodyReceive(kNodeBody, kBongo, 0x1234, addr::kTypeHandEnd, false));
+    CHECK_FALSE(body_game.OnBodyReceive(kNodeBody, kBongo, 0x99, addr::kTypeHandEnd, true));
+}
+
+TEST_CASE("P6b: neither the body nor the hand ours: answers run and nothing is put in, a hand-over starts again") {
+    Table t;
+    FakeGuest g;
+    Bongo(g);
+    t.SetOn(true);
+    std::vector<Member> m{Hand(Role::copy, Role::copy, 1)};
+    t.Publish(m);
+    (void)Frame(t, g);
+    BossOrders answers;
+    answers.seq = 1;
+    answers.recent.push_back(BossOrder{1, addr::kTypeHandEnd, Payload{}});
+    t.Receive(kRight, answers);
+    CHECK(Frame(t, g).empty());
+    CHECK_FALSE(t.OnBodyReceive(kNodeBody, kBongo, kRightId, addr::kTypeHandEnd, false));
+    // The body is ours now: the hand owner's answers are taken from the next ones on.
+    m = {Hand(Role::owner, Role::copy, 2)};
+    t.Publish(m);
+    CHECK_FALSE(t.OnBodyReceive(kNodeBody, kBongo, kRightId, addr::kTypeHandEnd, false));  // (none came yet)
+    answers.seq = 2;
+    answers.recent.push_back(BossOrder{2, addr::kTypeHandReady, Payload{}});
+    t.Receive(kRight, answers);
+    const auto calls = Frame(t, g);
+    REQUIRE(calls.size() == 3);  // the block, then both
+    CHECK(t.GetCounts().answers_delivered == 2);  // both (an answer is an event: none dropped)
+}
+
+namespace {
+
+// build-twinrova-sisters-idle-0144: the three tables of one game with both sisters in them, stepped together.
+struct SistersGame {
+    static constexpr std::uint64_t kBsaK = 0x5000000, kBsaM = 0x5100000;
+    Table orders;
+    CoopBossNative::Table bosses;
+    CoopBrainState::Table board;
+    FakeGuest g;
+    Role role = Role::owner;
+    bool dead = false;
+    bool blocked = false;
+    bool native_copy = false;            // build-twinrova-idle-2-0144: the boss table says another game owns them
+    std::optional<bool> attacking;       // ... Boss::attacking of both
+    std::optional<coop::protocol::Vec3> link;
+    int said = 0;
+    int chose = 0;  // brain verbs set again
+    std::string last;  // the last line said
+
+    SistersGame() {
+        orders.SetOn(true);
+        bosses.SetOn(true, true);
+        // rca-brain-root-null-c9a58-0144: the sisters are in a brain verb (their Fly), as in the game: a re-choice
+        // sets the verb they are in again, never 0 (no node).
+        const std::int32_t fly = 4;
+        g.Write(kBsaK + CoopBossNative::addr::kBsaBrainVerb, &fly, sizeof fly);
+        g.Write(kBsaM + CoopBossNative::addr::kBsaBrainVerb, &fly, sizeof fly);
+        Walk();
+    }
+    void Walk() {
+        const bool ours = role == Role::owner;
+        const std::uint8_t owner = ours ? 1 : 2;
+        const char* kotake = "Enemy_DungeonBoss_Kotake";
+        const char* koume = "Enemy_DungeonBoss_Koume";
+        orders.Publish(std::vector<Member>{Member{kKotake, role, owner, kotake}, Member{kKoume, role, owner, koume}});
+        const auto boss = [&](std::uint64_t actor, std::uint64_t bsa, const char* name) {
+            CoopBossNative::Boss b{actor, bsa,
+                                   ours && !native_copy ? CoopBossNative::Role::owner : CoopBossNative::Role::copy,
+                                   name, owner};
+            b.animation = "Wait";
+            b.life = 20;
+            b.attacking = attacking;
+            return b;
+        };
+        auto first = boss(kKotake, kBsaK, kotake);
+        if (dead) {
+            first.life = 0;
+            first.own_death = true;
+        }
+        bosses.Publish({first, boss(kKoume, kBsaM, koume)});
+        const auto state = ours ? CoopBrainState::Role::owner : CoopBrainState::Role::copy;
+        board.Publish(std::vector<CoopBrainState::Member>{{kKotake, state, owner, kotake, false},
+                                                          {kKoume, state, owner, koume, false}});
+    }
+    void Run(std::uint64_t frames) {
+        for (std::uint64_t i = 0; i < frames; ++i) {
+            Frame(orders, g);
+            auto c = bosses.Step(g, false, 0, kMain);
+            for (int n = 0; c && n < 16; ++n) {
+                chose += c->function == kMain + CoopBossNative::addr::kSetBrainVerb ? 1 : 0;
+                c = bosses.Step(g, true, 1, kMain);
+            }
+            if (const auto line = CoopBossSisters::Step(orders, bosses, board, blocked, link)) {
+                ++said;
+                last = *line;
+                CHECK(line->find("Kotake [main=? pre=? interval=? start-anime=? lock=?; ours, brain ") !=
+                      std::string::npos);
+                CHECK(line->find("try " + std::to_string(said) + " of 3: both locks cleared, ") != std::string::npos);
+            }
+        }
+    }
+    void Order() { CHECK_FALSE(orders.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(1), false)); }
+    // build-twinrova-idle-2-0144: both start an attack (the log's "attack starts"), then are between moves again.
+    void Attack() {
+        attacking = false;
+        Walk();
+        attacking = true;
+        Walk();
+        attacking = false;
+        Walk();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("build-twinrova-sisters-idle-0144: our manager silent for 1500 frames: the ladder, 3 times until an attack") {
+    SistersGame s;
+    s.link = coop::protocol::Vec3{1.0f, 2.0f, 3.0f};
+    s.Run(10);
+    s.Order();
+    s.Run(1100);  // the longest gap of a fight that goes on
+    CHECK(s.said == 0);
+    s.Run(410);
+    CHECK(s.said == 1);
+    CHECK(s.chose == 2);
+    CHECK(s.last.find("boss: the sisters: no order for 25 s (last order 25 s, last attack 25 s ago)") == 0);
+    CHECK(s.last.find("our Link at (1, 2, 3)") != std::string::npos);
+    CHECK(s.last.find("try 1 of 3: both locks cleared, both choose again") != std::string::npos);
+    s.Run(1500);
+    CHECK(s.said == 2);
+    CHECK(s.last.find("Kotake chooses again now, Koume in 4 s") != std::string::npos);
+    CHECK(s.chose == 3);  // Kotake now
+    s.Run(300);
+    CHECK(s.chose == 4);  // Koume 240 frames later
+    s.Run(1500);
+    CHECK(s.said == 3);
+    CHECK(s.last.find("our manager's newest orders put in again (Kotake 1, Koume 0)") != std::string::npos);
+    CHECK(s.chose == 4);  // (try 3 chooses nothing)
+    s.Run(6000);
+    CHECK(s.said == 3);  // no more than three
+    // build-twinrova-idle-2-0144 B: an order no longer counts the tries afresh (12-17: orders went on, no attack).
+    s.Order();
+    s.Run(3000);
+    CHECK(s.said == 3);
+    s.Attack();  // an attack start does
+    s.said = 0;
+    s.Run(1490);
+    CHECK(s.said == 0);
+    s.Run(20);
+    CHECK(s.said == 1);
+}
+
+TEST_CASE("build-twinrova-idle-2-0144: orders every 5 s but no attack start: the net acts at 45 s, an attack resets it") {
+    SistersGame s;
+    s.Attack();
+    for (int i = 0; i < 8; ++i) {  // 40 s of orders, no attack: a healthy gap is at most 37 s
+        s.Order();
+        s.Run(300);
+    }
+    CHECK(s.said == 0);
+    s.Order();
+    s.Run(290);
+    CHECK(s.said == 0);
+    s.Run(20);
+    REQUIRE(s.said == 1);
+    CHECK(s.last.find("boss: the sisters: no attack for 45 s (last order 5 s, last attack 45 s ago)") == 0);
+    CHECK(s.chose == 2);
+    // A healthy fight: an attack start every 37 s, orders between: never.
+    s.said = 0;
+    for (int i = 0; i < 10; ++i) {
+        s.Attack();
+        for (int j = 0; j < 7; ++j) {
+            s.Order();
+            s.Run(317);
+        }
+    }
+    CHECK(s.said == 0);
+}
+
+TEST_CASE("build-twinrova-sisters-idle-0144: the silent manager's net does nothing for a copy, a dying sister or while blocked") {
+    SUBCASE("a copy") {
+        SistersGame s;
+        s.role = Role::copy;
+        s.Walk();
+        s.Run(5000);
+        CHECK(s.said == 0);
+        CHECK(s.chose == 0);
+        s.role = Role::owner;  // made ours: counted from then
+        s.Walk();
+        s.Run(1490);
+        CHECK(s.said == 0);
+        s.Run(20);
+        CHECK(s.said == 1);
+    }
+    SUBCASE("a sister dying") {
+        SistersGame s;
+        s.dead = true;
+        s.Walk();
+        s.Run(5000);
+        CHECK(s.said == 0);
+    }
+    SUBCASE("an event on them") {
+        SistersGame s;
+        s.bosses.SetEvent(true);
+        s.Run(5000);
+        CHECK(s.said == 0);
+    }
+    SUBCASE("blocked (our Link down, a shield cycle, a menu): counted from its end") {
+        SistersGame s;
+        s.blocked = true;
+        s.Run(5000);
+        CHECK(s.said == 0);
+        s.blocked = false;
+        s.Run(1490);
+        CHECK(s.said == 0);
+        s.Run(20);
+        CHECK(s.said == 1);
+    }
+    SUBCASE("the boss table says another game owns them (12-17: a net in a game no longer their owner)") {
+        SistersGame s;
+        s.native_copy = true;
+        s.Walk();
+        s.Run(5000);
+        CHECK(s.said == 0);
+        CHECK(s.chose == 0);
+    }
+    SUBCASE("only one sister listed, or none (Solo)") {
+        SistersGame s;
+        s.orders.Publish(std::vector<Member>{Member{kKotake, Role::owner, 1, "Enemy_DungeonBoss_Kotake"}});
+        s.Run(3000);
+        s.orders.Publish({});
+        s.Run(3000);
+        CHECK(s.said == 0);
+    }
 }

@@ -1,6 +1,7 @@
 // Tests for the game's actor events on Hookshot (lichii/hook/coop_actor_events.h).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -174,7 +175,13 @@ TEST_CASE("actor events: a fall given in place of a replay its damage step never
     constexpr std::uint64_t kRec = 0x9e3779b97f4a7c15ull;
     CHECK(WithdrawReplay(0x1000, 0x1000, kNoHitId, 1, kRec, kRec));
     CHECK(WithdrawReplay(0x1000, 0x1000, 0x0ffe, 1, kRec, kRec));       // (an older replay taken)
-    CHECK_FALSE(WithdrawReplay(0x1000, 0x1002, kNoHitId, 1, kRec, kRec));  // a later write of ours waits
+    // fix-copy-asleep-hit-doubled-0144: a later write of ours waits (a new replay of the same fall, written after
+    // the give was tied): withdrawn too, or the wake's damage step takes it as a second fall (0x101e / 0x101f).
+    CHECK(WithdrawReplay(0x1000, 0x1002, kNoHitId, 1, kRec, kRec));
+    CHECK(WithdrawReplay(0x101e, 0x101f, kNoHitId, 1, kRec, kRec));
+    CHECK_FALSE(WithdrawReplay(0x1002, 0x1000, kNoHitId, 1, kRec, kRec));  // our last write older than the tied id
+    CHECK_FALSE(WithdrawReplay(0x101e, 0x101f, 0x101e, 1, kRec, kRec));    // the tied one taken
+    CHECK_FALSE(WithdrawReplay(0x101e, 0x101f, kNoHitId, 1, kRec ^ 1, kRec));  // the game's own record waits
     CHECK_FALSE(WithdrawReplay(0x1000, 0x1000, 0x1000, 1, kRec, kRec));    // taken
     CHECK_FALSE(WithdrawReplay(0x1000, 0x1000, kNoHitId, 0, kRec, kRec));  // nothing waits
     CHECK_FALSE(WithdrawReplay(0x1000, 0x1000, kNoHitId, 1, kRec ^ 1, kRec));  // the game's own record waits
@@ -306,6 +313,159 @@ TEST_CASE("actor events: a Life component the walk no longer sees gives its slot
     table.Clear();
 }
 
+// fix-life-step-give-refused-0144 (row 1158): only a table whose every slot holds a live component refuses. Before,
+// Give probed 16 slots from the hash, and a run of 16 live keys refused a new component with most slots free.
+TEST_CASE("actor events: the Life table refuses a give for room only when every slot is live") {
+    using CoopActorEvents::GiveRefused;
+    using CoopActorEvents::LifeTable;
+    static LifeTable table;
+    std::uint64_t seed = 0x2545f4914f6cdd1dull;
+    const auto random_component = [&seed] {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return 0x10'0000'0000ull + ((seed & 0xff'ffff'fff0ull));  // (16-aligned, as the game's components)
+    };
+    // Random addresses, and addresses a fixed actor size apart (a pool), several strides.
+    std::vector<std::vector<std::uint64_t>> sets;
+    for (int trial = 0; trial < 20; ++trial) {
+        std::vector<std::uint64_t> keys;
+        while (keys.size() < LifeTable::kSlots + 1) {
+            const std::uint64_t c = random_component();
+            if (std::find(keys.begin(), keys.end(), c) == keys.end()) {
+                keys.push_back(c);
+            }
+        }
+        sets.push_back(std::move(keys));
+    }
+    for (const std::uint64_t stride : {0x10ull, 0x100ull, 0x5c70ull, 0x10000ull}) {
+        std::vector<std::uint64_t> keys;
+        for (std::uint64_t i = 0; i <= LifeTable::kSlots; ++i) {
+            keys.push_back(0x10'5303'5c70ull + i * stride);
+        }
+        sets.push_back(std::move(keys));
+    }
+    for (const auto& keys : sets) {
+        table.Clear();
+        GiveRefused why = GiveRefused::full;
+        for (std::size_t i = 0; i < LifeTable::kSlots; ++i) {
+            REQUIRE(table.Give(keys[i], 1, false, CoopActorEvents::kNoHitId, &why));  // (the first refusal: at none)
+            CHECK(why == GiveRefused::none);
+        }
+        CHECK(table.Live() == LifeTable::kSlots);
+        CHECK_FALSE(table.Give(keys[LifeTable::kSlots], 1, false, CoopActorEvents::kNoHitId, &why));
+        CHECK(why == GiveRefused::full);
+        // Every one given is found again, and still takes more.
+        for (std::size_t i = 0; i < LifeTable::kSlots; ++i) {
+            CHECK(table.Give(keys[i], 2));
+            CHECK(table.Pending(keys[i]) == 3);
+        }
+        // One gone (its walks pass): the next new one gets its slot.
+        const auto all_but_first = [&keys](std::uint64_t c) { return c != keys[0]; };
+        for (std::uint64_t walk = 0; walk < LifeTable::kKeepSweeps + 1; ++walk) {
+            table.Sweep(all_but_first);
+        }
+        CHECK(table.Live() == LifeTable::kSlots - 1);
+        CHECK(table.Give(keys[LifeTable::kSlots], 1, false, CoopActorEvents::kNoHitId, &why));
+        CHECK(why == GiveRefused::none);
+        CHECK(table.Pending(keys[LifeTable::kSlots]) == 1);
+    }
+    table.Clear();
+}
+
+TEST_CASE("actor events: a Life give refused says why: no component and an amount of 0 are not a full table") {
+    using CoopActorEvents::GiveRefused;
+    static CoopActorEvents::LifeTable table;
+    table.Clear();
+    GiveRefused why = GiveRefused::none;
+    CHECK_FALSE(table.Give(0, 3, false, CoopActorEvents::kNoHitId, &why));
+    CHECK(why == GiveRefused::no_component);
+    CHECK_FALSE(table.Give(1, 3, false, CoopActorEvents::kNoHitId, &why));  // (the freed mark is no component)
+    CHECK(why == GiveRefused::no_component);
+    CHECK_FALSE(table.Give(0x500, 0, false, CoopActorEvents::kNoHitId, &why));  // (a hurt and a raise that cancel)
+    CHECK(why == GiveRefused::nothing);
+    CHECK(table.Live() == 0);
+    CHECK(std::string(CoopActorEvents::GiveRefusedName(GiveRefused::nothing)) !=
+          CoopActorEvents::GiveRefusedName(GiveRefused::full));
+}
+
+// A long Gohma fight: she lays eggs again and again, each egg hit by the other player, then gone (a larva, another
+// actor at another address, hit too). The walk's alive() as CoopObjects' Sweep has it: seen on the walk, or a kept
+// give still waits on it. 200 eggs and 200 larvae through the table: never a refusal, and the dead ones' slots
+// come back (live stays near what is alive plus what died in the last kKeepSweeps walks).
+TEST_CASE("actor events: Gohma's egg loop never fills the Life table (row 1158)") {
+    using CoopActorEvents::GiveRefused;
+    using CoopActorEvents::LifeTable;
+    static LifeTable table;
+    table.Clear();
+    struct Actor {
+        std::uint64_t component;
+        std::uint64_t born, dies;  // walks
+    };
+    std::vector<Actor> actors;
+    constexpr std::uint64_t kEvery = 15, kLives = 90;  // an egg every half second, each lives 3 s, then its larva
+    for (std::uint64_t i = 0; i < 200; ++i) {
+        const std::uint64_t born = i * kEvery;
+        actors.push_back({0x10'5303'0000ull + i * 0x5c70, born, born + kLives});                    // the egg
+        actors.push_back({0x10'6000'0000ull + i * 0x3a80, born + kLives, born + 2 * kLives});       // its larva
+    }
+    std::size_t most_live = 0;
+    for (std::uint64_t walk = 0; walk < 200 * kEvery + 2 * kLives + 2 * LifeTable::kKeepSweeps; ++walk) {
+        for (const Actor& a : actors) {
+            if (walk >= a.born && walk < a.dies && (walk - a.born) % 10 == 0) {  // hit by the other player
+                GiveRefused why = GiveRefused::full;
+                REQUIRE(table.Give(a.component, 1, true, CoopActorEvents::kNoHitId, &why));
+                CHECK(why == GiveRefused::none);
+                table.Take(a.component);  // (its Life step takes it)
+            }
+        }
+        table.Sweep([&](std::uint64_t c) {
+            for (const Actor& a : actors) {
+                if (a.component == c) {
+                    return walk >= a.born && walk < a.dies;
+                }
+            }
+            return false;
+        });
+        most_live = std::max(most_live, table.Live());
+    }
+    // Alive at once: about 2 * kLives / kEvery = 12; held after death: kKeepSweeps / kEvery * 2 = 16 more.
+    CHECK(most_live <= 40);
+    CHECK(table.Live() == 0);  // all gone at the end: every slot given back
+    table.Clear();
+}
+
+// Freed slots at the end of a run turn empty again: after many components came and went, a miss stops early and the
+// table works as a new one (no freed marks left where nothing lives).
+TEST_CASE("actor events: freed Life slots at a run's end become empty, gives and finds go on") {
+    using CoopActorEvents::LifeTable;
+    static LifeTable table;
+    table.Clear();
+    const auto nothing = [](std::uint64_t) { return false; };
+    for (std::uint64_t wave = 0; wave < 40; ++wave) {
+        for (std::uint64_t i = 0; i < 200; ++i) {
+            REQUIRE(table.Give(0x7000'0000 + wave * 0x100000 + i * 0x40, 1));
+        }
+        for (std::uint64_t walk = 0; walk < LifeTable::kKeepSweeps + 1; ++walk) {
+            table.Sweep(nothing);
+        }
+        CHECK(table.Live() == 0);
+    }
+    // One kept alive among many freed: found after the others' slots were cleaned around it.
+    for (std::uint64_t i = 0; i < 200; ++i) {
+        REQUIRE(table.Give(0x9000'0000 + i * 0x40, 1));
+    }
+    constexpr std::uint64_t kept = 0x9000'0000 + 123 * 0x40;   // (constexpr: no capture, clang -Wunused-lambda-capture)
+    for (std::uint64_t walk = 0; walk < LifeTable::kKeepSweeps + 1; ++walk) {
+        table.Sweep([](std::uint64_t c) { return c == kept; });
+    }
+    CHECK(table.Live() == 1);
+    CHECK(table.Pending(kept) == 1);
+    CHECK(table.Give(kept, 2));
+    CHECK(table.Take(kept) == 3);
+    table.Clear();
+}
+
 TEST_CASE("actor events: a give waits through walks that miss its component, and a freed slot holds nothing") {
     using CoopActorEvents::LifeTable;
     static LifeTable table;
@@ -365,4 +525,15 @@ TEST_CASE("actor events: review-b212-2: a raise is written as life by the hook, 
     CHECK(GameStepLife(12, EntrySum(-5)) == GameStepLife(12, -5));  // the same life as the game's own step leaves
     // No overflow on an absurd raise.
     CHECK(HealInStep(0x7ffffff0, -0x100).life == 0x7fffffff);
+}
+
+TEST_CASE("actor events: what a held boss copy's Life step cut of our own hit (fix-boss-held-hit-0144)") {
+    using CoopActorEvents::HeldCut;
+    CHECK(HeldCut(15, 15, 11, false) == 4);  // a killing hit at life 12, held at 1
+    CHECK(HeldCut(3, 3, 0, false) == 3);     // a hit on a copy at 1: all of it
+    CHECK(HeldCut(3, 3, 3, false) == 0);     // nothing cut
+    CHECK(HeldCut(3, 3, 5, false) == 0);     // raised (its death has begun)
+    CHECK(HeldCut(15, 15, 11, true) == 0);   // our replay of another player's hit: theirs
+    CHECK(HeldCut(0, 12, 11, false) == 0);   // only a given life: no hit of ours
+    CHECK(HeldCut(2, 14, 11, false) == 2);   // our part at most
 }

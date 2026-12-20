@@ -31,7 +31,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
 #include "coop_logic_set.h"
 #include "coop_puppet.h"
 

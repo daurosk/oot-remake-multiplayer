@@ -36,6 +36,14 @@ TEST_CASE("scene flow: (B) the player's pick is kept only under a running world 
     CHECK_FALSE(KeepMenuPick(true, true, false));    // another page: its A goes to the game
 }
 
+TEST_CASE("KeepMenuPick: hold pending keeps A on the question (fix-title-stuck-session-world-0144)") {
+    CHECK(KeepMenuPick(false, false, true, true, true));          // the world's hold not yet in force: A waits
+    CHECK(KeepMenuPick(true, false, true, true, true));
+    CHECK_FALSE(KeepMenuPick(false, false, true, true, false));   // System's page buttons: not this reason
+    CHECK_FALSE(KeepMenuPick(false, false, true, false, true));   // in force (or the 1 s cap passed, or solo): A goes
+    CHECK(KeepMenuPick(true, true, true, false, false));          // the map change reason as before
+}
+
 TEST_CASE("scene flow: no map change event once our drive pressed Title Screen") {
     CHECK_FALSE(RefuseMapChangeToTitle("Dm_SY_BancChangeGo", 0));
     CHECK_FALSE(RefuseMapChangeToTitle("Dm_SY_BancChangeGo", 1));   // (still on the way to System: the menu's own rule)

@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+#include "coop/protocol/os_random.hpp"
+
 namespace CoopHook {
 
 struct Settings {
@@ -27,9 +29,22 @@ struct Settings {
     // player-key.txt beside coop.ini (LoadPlayerKey); sent sealed in JOIN_PROOF so the
     // host's mutes and bans follow this player, not the name.
     std::optional<std::array<std::uint8_t, 16>> player_key;
+    // fix-weak-stored-keys-0144: the key in game-key.txt (the player key before it was made anew; LoadPlayerKey), if
+    // any: the host's game ids and the old-key proof a host gets (PLAYER_ID) come from it. Never sent itself.
+    std::optional<std::array<std::uint8_t, 16>> game_key;
+    // design-perma-ban-0144: the player's own secret, from player-id.txt beside coop.ini (LoadPlayerSecret), read at
+    // Host or Join only. Each host gets a player id made from it and that host's id (never this secret, never the same
+    // id twice); a new host no longer gets the raw player key.
+    std::optional<std::array<std::uint8_t, 32>> player_secret;
     // This game hosts (Hookshot's menu started our own server): the seed gate never checks its first player, so its
     // HELLO names the seeds known now and waits for no hash (docs/seed-gate.md). Not read from coop.ini.
     bool hosting = false;
+    // Joined through the Steam link: its link port for Steam guest links (coop::net::ClientConfig::steam_link_port);
+    // 0 none. Not read from coop.ini.
+    std::uint16_t steam_link_port = 0;
+    // Steam ways (design-direct-connection-0144): how the way this game joined by is called in the "ways" line
+    // (coop::net::ClientConfig::first_way). Not read from coop.ini.
+    std::string first_way = "server";
     bool enabled() const { return !server.empty(); }
 };
 
@@ -41,7 +56,15 @@ std::string PlayerKeyText(const std::array<std::uint8_t, 16>& key);
 // file gets a new random key written to it, once, so the kit keeps it; if
 // that cannot be written the key holds for this run only (`note` says so).
 // Not in coop.ini: the launcher writes that file anew from its template.
-std::array<std::uint8_t, 16> LoadPlayerKey(const std::filesystem::path& file, std::string& note);
+// fix-weak-stored-keys-0144: a kept key with a whole zero 32-bit word (coop::protocol::zero_draw: the old faulty source;
+// renew_weak, Linux builds only) is made anew once; the old key moves to game-key.txt beside it first. `game_key`: the
+// key in game-key.txt (nothing: none), which the host's game ids are made from instead of the player key.
+std::array<std::uint8_t, 16> LoadPlayerKey(const std::filesystem::path& file, std::string& note,
+                                           std::optional<std::array<std::uint8_t, 16>>* game_key = nullptr,
+                                           bool renew_weak = coop::protocol::kOldDrawsMayBeWeak);
+// The secret in `file` (player-id.txt beside coop.ini: 64 hex digits; # lines are comments), made there once when
+// missing or broken, as LoadPlayerKey. Never logged.
+std::array<std::uint8_t, 32> LoadPlayerSecret(const std::filesystem::path& file, std::string& note);
 
 // Reads `key = value` lines. Blank lines, `#` or `;` comments and `[section]`
 // headers are skipped. Keys: server (`host` or `host:port`), port, name, password,

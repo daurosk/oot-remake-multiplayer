@@ -11,7 +11,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
-from puppet_pack import enemy_forms  # noqa: E402
+from puppet_pack import build, enemy_forms, spirit_fairy  # noqa: E402
 
 HPP = os.path.join(ROOT, "coop", "protocol", "include", "coop", "protocol", "heroes_villains.hpp")
 
@@ -36,8 +36,9 @@ def hv_kinds():
 
 def wanted():
     """The rule: every forms kind with a Foe (not FOE_REFUSED) whose Foe swings (not FOE_ATTACK_OFF), no mini-boss,
-    no Iron Knuckle; in KINDS' order."""
-    attack_off = {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OFF}
+    no Iron Knuckle; in KINDS' order. A FOE_ATTACK_OWN kind (design-form-grab phase 3: the Like Like swings again
+    with its own AttackParam, untested in game) stays out, as owner Q2 has it."""
+    attack_off = {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OFF} | {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OWN}
     return [enemy for enemy, _, _ in enemy_forms.KINDS
             if enemy not in enemy_forms.FOE_REFUSED and enemy not in attack_off
             and not enemy.startswith(MINI_BOSS_PREFIX) and not enemy.startswith(LATER_PREFIX)]
@@ -57,6 +58,34 @@ class HvKindsTest(unittest.TestCase):
                   "Enemy_IronKnuckle_Black", "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White"):
             self.assertNotIn(k, kinds)
 
+
+
+class HvManifestTest(unittest.TestCase):
+    """design-hv-setup-menu-0144: coop_puppet.json's "hv" key, which the game's setup check reads (coop_hv_setup.cpp)."""
+
+    def forms(self, kinds, spirit=True):
+        out = []
+        for k in kinds:
+            name = "CoopForm_" + k
+            out.append({"actor": name, "from": k})
+            out.append({"actor": enemy_forms.foe_name(name), "from": k, "copy_of": name, "foe": True})
+            out.append({"actor": enemy_forms.villain_name(name), "from": k, "copy_of": name, "villain": True})
+        if spirit:
+            out.append({"actor": spirit_fairy.SPIRIT_NAME, "from": spirit_fairy.SPIRIT_SOURCE,
+                        "copy_of": spirit_fairy.SPIRIT_SOURCE})
+        return out
+
+    def test_a_full_pack_holds_every_kind_the_mode_needs(self):
+        hv = build.hv_manifest(self.forms(wanted()))
+        self.assertTrue(hv["spirit"])
+        self.assertEqual(set(hv["kinds"]), set(hv_kinds()))
+
+    def test_a_kind_needs_both_its_villain_and_foe(self):
+        forms = [f for f in self.forms(["Enemy_Moblin", "Enemy_Stalfos"], spirit=False)
+                 if not (f["from"] == "Enemy_Stalfos" and f.get("villain"))]
+        hv = build.hv_manifest(forms)
+        self.assertEqual(hv, {"spirit": False, "kinds": ["Enemy_Moblin"]})
+        self.assertEqual(build.hv_manifest([]), {"spirit": False, "kinds": []})
 
 if __name__ == "__main__":
     unittest.main()

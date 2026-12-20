@@ -1143,6 +1143,9 @@ TEST_CASE("platforms: a mover with no known clock logs its stepping words once, 
     }
     // The float floors are watched only, whatever word steps (an AS frame too) until a run shows their clock.
     CHECK(PlatformSync::WatchOnly("Obj_WaterTemple_FloatFloor_A_01"));
+    // Phase 2 (design-looping-movers-phase-0143): the hookshot float floor is lined up by its waits, never on the clock.
+    CHECK(IsDriver("Obj_WaterTemple_FloatFloor_HookShot_A_02"));
+    CHECK(PlatformSync::WatchOnly("Obj_WaterTemple_FloatFloor_HookShot_A_02"));
     CHECK_FALSE(PlatformSync::WatchOnly("Obj_FireTemple_MoveFloor_A_01"));
 }
 
@@ -1201,12 +1204,13 @@ struct RunFloor {
     }
     void Tick(std::uint64_t time_us) {
         const proto::Vec3 at{x, 104.5f, 27.8f};
-        std::vector<PlatformSync::Driver> drivers{{address, kHash, "Obj_FireTemple_MoveFloor_A_01", at, std::nullopt}};
+        // design-looping-movers-phase-0143 P3: the place path is the spikes' since (the Fire floors: CounterSync).
+        std::vector<PlatformSync::Driver> drivers{{address, kHash, "Obj_MoveSpike_A_01", at, std::nullopt}};
         if (!loaded) {
-            drivers.clear();  // in the scene, another room: the floor's actor is not there
+            drivers.clear();  // in the scene, another room: the spike's actor is not there
         }
         PlatformSync::Out out;
-        sync.Tick("FireTemple", self, time_us, time_us + 10'000'000, drivers,
+        sync.Tick("IceCavern", self, time_us, time_us + 10'000'000, drivers,
                   link.value_or(proto::Vec3{30.0f, 104.5f, 33.8f}),
                   [this](const PlatformSync::Driver&) {
                       return std::map<std::uint64_t, std::uint64_t>{{Key(0, 0x318), Bits(0.0f, x)},
@@ -1280,9 +1284,13 @@ float TrackGap(const RunFloor& a, const RunFloor& b) {
 
 }  // namespace
 
-TEST_CASE("platforms: the Fire Temple's own-run floors take the place path, nothing else does (floor-place)") {
-    CHECK(PlatformSync::FreeRunFloor("FireTemple", "Obj_FireTemple_MoveFloor_A_01"));
-    CHECK(PlatformSync::FreeRunFloor("FireTemple", "Obj_FireTemple_MoveFloor_A_02"));
+TEST_CASE("platforms: the spikes take the place path, the Fire Temple floors no longer, nothing else does (P3)") {
+    // design-looping-movers-phase-0143 P3: Obj_MoveSpike_* in every scene; the Fire floors' waits are CounterSync's.
+    CHECK(PlatformSync::FreeRunFloor("IceCavern", "Obj_MoveSpike_A_01"));
+    CHECK(PlatformSync::FreeRunFloor("IceCavern", "Obj_MoveSpike_A_02"));
+    CHECK(PlatformSync::FreeRunFloor("DodongoCavern", "Obj_MoveSpike_A_01"));
+    CHECK_FALSE(PlatformSync::FreeRunFloor("FireTemple", "Obj_FireTemple_MoveFloor_A_01"));
+    CHECK_FALSE(PlatformSync::FreeRunFloor("FireTemple", "Obj_FireTemple_MoveFloor_A_02"));
     CHECK_FALSE(PlatformSync::FreeRunFloor("InsideTheDekuTree", "Obj_Deku_MoveFloor_A_01"));  // its WaveLoop's phase
     CHECK_FALSE(PlatformSync::FreeRunFloor("DodongoCavern", "Obj_DodongoCave_MoveFloor_A_01"));  // a switch's lift
     CHECK_FALSE(PlatformSync::FreeRunFloor("FireTemple", "GroundControlActor_Rotate"));
@@ -1332,6 +1340,50 @@ TEST_CASE("platforms: a Fire Temple floor is put where the owner's is and stays 
     for (const RunFloor* g : {&a, &b}) {
         CHECK(g->x >= g->low - 0.01f);  // never put past an end of its track
         CHECK(g->x <= g->high + 0.01f);
+    }
+}
+
+TEST_CASE("platforms: a spike lines up by its place, a reflect mid-track is no end, LICHII_COOP_SPIKES=0 leaves it (P3)") {
+    // design-looping-movers-phase-0143 P3: an Ice Cavern spike, 5 m/s on a 12 m rail, no wait at its ends; game 2's
+    // room loaded 1.2 s after game 1's (6 m on).
+    for (const bool on : {true, false}) {
+        CAPTURE(on);
+        RunFloor a;
+        RunFloor b;
+        a.self = 1;
+        b.self = 2;
+        for (RunFloor* g : {&a, &b}) {
+            g->low = 0.0f;
+            g->high = 12.0f;
+            g->speed = 5.0f;
+            g->sync.SetSpikes(on);
+        }
+        a.x = 2.0f;
+        b.x = 8.0f;
+        std::uint64_t time = 1'000'000;
+        PlayFloors(a, b, time, 20'000);
+        if (!on) {
+            CHECK(a.puts + b.puts == 0);  // per game, as before P3
+            CHECK(a.ticks_sent + b.ticks_sent == 0);
+            CHECK_FALSE(b.Noted("spikes guess"));
+            continue;
+        }
+        CHECK(b.Noted("spikes guess"));  // the guess, logged once a spike
+        CHECK(a.puts == 0);              // the owner (the lower number)
+        CHECK(b.puts >= 1);
+        CHECK(TrackGap(a, b) <= PlatformSync::kFloorApartM);
+        // A guarded hit reflects game 2's spike at x 6 on its way up (TempReverse): no end of its rail.
+        for (int i = 0; i < 400 && !(b.speed > 0.0f && b.x > 5.5f && b.x < 6.5f); ++i) {
+            PlayFloors(a, b, time, 50);
+        }
+        REQUIRE(b.speed > 0.0f);
+        b.speed = -b.speed;
+        PlayFloors(a, b, time, 30'000);
+        CHECK(TrackGap(a, b) <= PlatformSync::kFloorApartM);  // lined up again
+        for (const RunFloor* g : {&a, &b}) {
+            CHECK(g->x >= g->low - 0.01f);  // never put past an end of its rail
+            CHECK(g->x <= g->high + 0.01f);
+        }
     }
 }
 

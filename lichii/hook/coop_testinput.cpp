@@ -672,6 +672,13 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             }
             step.kind = Kind::hurt;
             step.mark = std::to_string(quarters);
+        } else if (cmd == "TRIALKILL") {
+            // trialkill: test only (build-trial-counts-0144, fix 7): the play-test bridge's way to a run's kills
+            // (level-ups, picks, the wave-10 boss) without the game's Life step; a commands file's is refused (Do).
+            if (w.size() != 1) {
+                return fail("want: trialkill");
+            }
+            step.kind = Kind::trialkill;
         } else if (cmd == "SETTIME") {
             // settime TIME: our clock set to a time of day through the game's own time set (the Sun's Song's call),
             // in solo too (CoopTime::RequestSet). Test only (field-night): Stalchildren rise at night. On a guest the
@@ -956,7 +963,7 @@ void Runner::Advance(double now_s, std::optional<std::array<float, 2>> player,
             s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::hurt ||
             s.kind == Kind::hit || s.kind == Kind::stun ||
             s.kind == Kind::setflag || s.kind == Kind::setenum || s.kind == Kind::menu || s.kind == Kind::dump ||
-            s.kind == Kind::event || s.kind == Kind::autosave || s.kind == Kind::settime) {
+            s.kind == Kind::event || s.kind == Kind::autosave || s.kind == Kind::settime || s.kind == Kind::trialkill) {
             requests_.push_back(Request{s.kind, s.mark, s.start, {}, s.id});
             ++index_;
             continue;
@@ -1108,7 +1115,7 @@ const std::vector<Kind>& ActKinds() {
     static const std::vector<Kind> kinds = {Kind::kill, Kind::hit,  Kind::hurt,    Kind::place, Kind::face,
                                             Kind::aim,  Kind::wear, Kind::dress,   Kind::assign, Kind::chat,
                                             Kind::menu, Kind::setflag, Kind::setenum, Kind::verb,
-                                            Kind::event, Kind::settime};   // a boss stage's boot event after a warp (boss-hit-react-138)
+                                            Kind::event, Kind::settime, Kind::trialkill};   // a boss stage's boot event after a warp (boss-hit-react-138)
     return kinds;
 }
 
@@ -1141,6 +1148,7 @@ const char* KindWord(Kind kind) {
     case Kind::dump: return "dump";
     case Kind::autosave: return "autosave";
     case Kind::settime: return "settime";
+    case Kind::trialkill: return "trialkill";
     }
     return "?";
 }
@@ -1185,6 +1193,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop_hook.h"
 #include "coop_link_life.h"
 #include "coop_objects.h"
+#include "coop_rogue_spawn.h"
 #include "coop_save.h"
 #include "coop_story.h"
 #include "coop_time.h"
@@ -1848,7 +1857,7 @@ bool NowKind(Kind k) {
     case Kind::mark: case Kind::give: case Kind::wear: case Kind::assign: case Kind::dress: case Kind::chat:
     case Kind::place: case Kind::face: case Kind::aim: case Kind::kill: case Kind::hurt: case Kind::hit:
     case Kind::stun: case Kind::drop: case Kind::verb: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
-    case Kind::event: case Kind::autosave: case Kind::settime:
+    case Kind::event: case Kind::autosave: case Kind::settime: case Kind::trialkill:
         return true;
     default:
         return false;
@@ -1856,10 +1865,16 @@ bool NowKind(Kind k) {
 }
 
 // One test-only step the runner (or the play-test bridge's PlayNow) asked for, done now. `now`: the running
-// script's clock (a warp's retries count from it); `player`: Link's x, z this frame.
+// script's clock (a warp's retries count from it); `player`: Link's x, z this frame. `bridge`: asked by the play-test
+// bridge (PlayNow), not a commands file (trialkill is the bridge's only).
 void Do(Core::System& system, const Runner::Request& request, double now,
-        std::optional<std::array<float, 2>> player) {
-    if (request.kind == Kind::warp) {
+        std::optional<std::array<float, 2>> player, bool bridge) {
+    if (request.kind == Kind::trialkill) {
+        if (bridge) {
+            CoopRogueSpawn::QueueTestKill();  // logged where it is done ('rogue: test kill ...')
+        }
+        LOG_INFO(Core, "coop: test trialkill: {}", bridge ? "asked" : "refused (the play-test bridge only)");
+    } else if (request.kind == Kind::warp) {
         if (Warp(system, request.name, request.start, true)) {
             g_state.warp = State::PendingWarp{request.name, request.start, now, now, player};
         }
@@ -1948,7 +1963,10 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         LOG_INFO(Core, "coop: test menu {}: {}", request.name,
                  asked ? "asked" : "NOT asked (no menu in this build)");
     } else if (request.kind == Kind::chat) {
-        const bool sent = CoopHook::SendChat(request.name);
+        // as the chat box: SendTypedChat (the module's /trial, /rogue pick and /rogue offer, then the hook's /rogue dev
+        // commands, then SendChat; tooling-test-rogue-offer-0144), so a test line
+        // reaches what a typed line reaches (ingame-proofs-0144-3: "/rogue cond 1" was "NOT sent" through SendChat alone)
+        const bool sent = CoopHook::SendTypedChat(request.name);
         LOG_INFO(Core, "coop: test chat '{}': {}", request.name, sent ? "sent" : "NOT sent");
     } else {
         Give(system, request.name);
@@ -2006,7 +2024,7 @@ bool PlayNow(Core::System& system, std::string_view lines, std::string& error, c
     runner.Advance(0.0, player, log, std::nullopt);
     for (const auto& line : log) LOG_INFO(Core, "coop: test {}", line);
     for (const auto& request : runner.TakeRequests()) {
-        Do(system, request, 0.0, player);
+        Do(system, request, 0.0, player, true);
     }
     return true;
 }
@@ -2061,7 +2079,7 @@ void OnFrame(Core::System& system) {
         }
     }
     for (const auto& request : r.runner->TakeRequests()) {
-        Do(system, request, now, player);
+        Do(system, request, now, player, false);
     }
     // A warp is asked again every 0.5 s until Link is in that scene: the game
     // takes the request only while an event runs (the one after a save is

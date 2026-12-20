@@ -34,13 +34,15 @@ import struct
 import sys
 import tempfile
 import time
+import types
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
 from . import merge_tables  # noqa: E402
-from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
+from . import parts  # noqa: E402  (the make's parts and their store, design-pack-parts-0144)
+from . import ainb, asb_carry, bfres, byml, coop_models, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, pick_icons, rogue_ui, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -306,6 +308,28 @@ IMPACT_DROP_INFO = ("ActorName", "AnimationResources", "DisplayRadius", "FmdbNam
 IMPACT_COMPONENTS = {
     "LODRef": "?Component/LODParam/Default.engine__component__LODParam.bgyml",
 }
+
+
+class StageClock:
+    """Phase 0 of design-pack-parts-0144: one "stage <name> <seconds>" line per stage of the make, into the log (the
+    kit's make.out). start(name) ends the stage running (its line) and starts the next; end() ends the last. Times
+    only: nothing the make writes changes."""
+
+    def __init__(self, log=print, clock=time.monotonic):
+        self.log = log
+        self.clock = clock
+        self.name = None
+        self.t0 = 0.0
+
+    def start(self, name):
+        self.end()
+        self.name = name
+        self.t0 = self.clock()
+
+    def end(self):
+        if self.name is not None:
+            self.log(f"stage {self.name} {self.clock() - self.t0:.1f}")
+            self.name = None
 
 
 class BuildError(RuntimeError):
@@ -690,6 +714,9 @@ def character_voices(characters, romfs, dicts, log=print, game=None, voice_cache
         mine = os.path.join(characters["dir"], "romfs", r)
         if not os.path.isfile(mine):
             continue
+        # fix-puppet-voices-0144: the start merge writes the pack's lists into the mod's copy (merge_tables
+        # merge_barslist) and keeps the mod's own in _coop-archives: the lists are made from the mod's own.
+        mine = merge_tables.mod_original(characters["dir"], r)
         try:
             raw = read(mine)
             doc = byml.loads(dicts.decompress(raw))
@@ -1404,18 +1431,21 @@ def add_cloth(doc, player_components, members, actor, files, cloth_path=None):
 
 
 # Native puppets phase 3 (docs/native-puppets.md "Lifting another player", `--puppet-liftable`, on in the kit).
-# Owner rule (2026-11-19): only a YOUNG Link can be lifted, and he is carried as Link carries Ruto in Jabu-Jabu.
-# So only the child puppets (CoopPuppet_Child*, LIFTABLE_VARIANTS) get a LiftableRef, and it is Ruto's own
+# Owner rule (2026-12-14, build-carry-any-age-0144; young-only since 2026-11-19): every player carries every other
+# player, whatever either age, each carried as Link carries Ruto in Jabu-Jabu. So every puppet, child and adult
+# (CoopPuppet_Child*, CoopPuppet_Adult*: LIFTABLE_VARIANTS) gets a LiftableRef, and it is Ruto's own
 # (LIFTABLE_SOURCE, Npc_Zora_Ruto_Child_001: Component/LiftableParam/NpcZoraRutoChild; her LiftableType, lift
 # and put offsets, weight 19 and SpecialDeal), its `$parent` chain merged as far as her pack holds it. Link's own
 # lifter then lifts the copy as it lifts Ruto: the game picks Link's Ruto set by the LiftableType (Player_Child
 # and Player_Adult AS: Lift_Ready_Ruto, Lift_Up_Ruto, Pose_Ruto / _Run / _Caution, Lift_Put_Ruto,
-# Lift_Throw_Ruto). An adult puppet has no LiftableRef at all: the game itself can never lift it. The hook
+# Lift_Throw_Ruto). Both sizes take the same param: the game's Lifter puts the Liftable at Ruto's LiftPosOffset from
+# the lifter's own hand bone, so a carried player's feet are in the carrier's raised hands and its body over the
+# carrier's head whatever either size (the bone moves with the carrier; the carried size only adds height). The hook
 # (coop_lift_player.h, LICHII_COOP_LIFT_PLAYER=1) sees the lift and asks the lifted player's game. Not run in a
 # game yet: whether a lifter takes Ruto's LiftGrade on a copy without her AI, and what SpecialDeal,
 # IsResetBehaviorModeOnThrown and KeepSensorHitToParent do there, are phase 3's UNKNOWNs.
 LIFTABLE_SOURCE = "Npc_Zora_Ruto_Child_001"
-LIFTABLE_VARIANTS = ("Child",)
+LIFTABLE_VARIANTS = ("Child", "Adult")
 
 
 def liftable_param(source_members):
@@ -1467,6 +1497,10 @@ def carry_seat_param():
     }
 
 
+# fix-crash-evidence-0144 (rca-crash-create-80692278-0144-2): the seat is made only when the seat ride can run
+# (`--puppet-carry-seat`, off by default; the carry-seat probe's pack passes it with LICHII_COOP_CARRY_SEAT). The ride
+# is off (coop_lift_player.h KILL SWITCH), and an unused Ridable on every young copy was the component whose delete
+# crashed the owner's game (BaseProcCreateAndDeleteThread, a delegate at Ridable+0x180 overwritten).
 def add_carry_seat(doc, actor, files):
     """Gives the puppet's ActorParam `doc` a RidableRef of its own (carry_seat_param). Returns (member path, bytes)."""
     path = f"Component/RidableParam/{actor}.game__component__RidableParam.bgyml"
@@ -1583,7 +1617,7 @@ def pvp_life_path(life_src, actor):
     return native_copy._own_path(life_src, actor)
 
 
-# Row 317 safety net (lift-create-0121-2): beside each lifting young copy (LIFTABLE_VARIANTS, --puppet-liftable) a
+# Row 317 safety net (lift-create-0121-2): beside each lifting copy (LIFTABLE_VARIANTS, --puppet-liftable) a
 # twin `<copy>_NoLift` (before a `_Pvp`: CoopPuppet_Child_NoLift_Pvp) built with liftable=None and no body of its own
 # (a `_Pvp` twin keeps its PvP body): the config of every run that made young puppets (cloth-313, puppet-run-307).
 # In 0.13.0 rc1 the game dropped every create of the young copy with the lift pieces (state 4), so the other player's
@@ -1794,7 +1828,7 @@ LIFT_ACTION_TYPE = 1217591945  # murmur3("Lift"): the client's ActionType
 # BlackboardRef and no AI of its own (ActorLogicSimpleActor), so that check could never pass on any copy (plain,
 # `_Pvp`, `_Carry`): the game never offered Lift at a player (rc17j hand-shots-0121-7: state prompt 'Empty' beside a
 # copy whose Lift client was in place, read from the kit's CoopPuppet_Child_Red_Carry_Pvp pack). The copy's
-# liftability is decided by the copy's own rules instead (only young copies get the client; the lifted game says no
+# liftability is decided by the copy's own rules instead (every lifting copy gets the client; the lifted game says no
 # while busy: CoopLiftPlayer::Victim::Ask), so the cut client keeps every check but the blackboard ones.
 LIFT_CHECK_BLACKBOARD = 3080474370  # murmur3("BlackBoard"): a CheckList entry's CheckType
 
@@ -1872,14 +1906,14 @@ def tunic_model_info(actor, variant, project):
 
 def build_pack(members, variant, sound=True, player_footsteps=False, sound_user=None, actor=None,
                project=None, basic_xlink=False, perception=None, as_ref=None, body=False, liftable=None,
-               carry=False, pvp=None, lift_prompt=None, cloth=True, cloth_path=None, effects=True):
+               carry=False, pvp=None, lift_prompt=None, cloth=True, cloth_path=None, effects=True, carry_seat=False):
     """Returns (pack bytes, actor param bytes, member list, equipment keys) for one variant.
     `actor`: the pack's actor (default CoopPuppet_<variant>); `project`: a model project of its own
     (a tunic colour), else the player's. `perception`: perception_members() to make the puppet a
     target of the game's perception (PERCEPTION_SOURCE), or None. `as_ref`: an AS root of its own
     (a skin's copy, skin.as_path), else the player's. `body`: the puppet's own body (`--puppet-body`,
     puppet_body). `liftable`: liftable_param() to make the puppet liftable (`--puppet-liftable`), or None;
-    only a young variant (LIFTABLE_VARIANTS) takes it: an adult puppet is never liftable. `carry`: with
+    every variant in LIFTABLE_VARIANTS (young and adult, owner 2026-12-14) takes it. `carry`: with
     `liftable`, the young puppet plays Ruto's carried pose (asb_carry): its ASRef on asb_carry.CARRY_AS (unless
     a skin gives its own AS) and an AnimationParam of its own with Ruto's animations, retargeted.
     `pvp`: attention_clients() to make this actor a `_Pvp` copy (`--puppet-pvp`: a body with the `Tgt` sensor,
@@ -1900,7 +1934,8 @@ def build_pack(members, variant, sound=True, player_footsteps=False, sound_user=
         add_pvp(doc, player_components, members, actor, files, pvp, variant)
     if liftable and variant in LIFTABLE_VARIANTS:
         add_liftable(doc, actor, files, liftable)
-        add_carry_seat(doc, actor, files)  # carry-fable S2: the seat our real Link rides while this player carries it
+        if carry_seat:
+            add_carry_seat(doc, actor, files)  # carry-fable S2: the seat our real Link rides (probe packs only)
         if lift_prompt is not None:
             add_lift_prompt(doc, actor, files, lift_prompt)
         if carry and variant in asb_carry.CARRY_VARIANTS and not as_ref:
@@ -2788,21 +2823,33 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
     out = []
     seen = set()
     written = {}  # path -> (skin id, sha256): files the skins wrote, shared when the same
+    dumped = game_has is None   # (the game is the folder `romfs`, not a .nup's reader)
     if game_has is None:
         game_has = lambda path: os.path.isfile(os.path.join(romfs, path))  # noqa: E731
     if game_read is None:
         game_read = lambda path: read(os.path.join(romfs, path))  # noqa: E731
+    # (a file the game or this build has already: never by its size-table row alone, which another path with the same
+    # crc32 may own; nor by the file alone, which an earlier build may have left there). The row decides only for a
+    # folder the game's dump lacks whole (one cut short): its files cannot be looked up there.
+    def name_taken(path):
+        if game_has(path):
+            return True
+        return table.get(strip_zs(path)) is not None and (
+            os.path.isfile(os.path.join(out_romfs, path))
+            or (dumped and not os.path.isdir(os.path.join(romfs, os.path.dirname(path)))))
+
     game_tables = glob.glob(os.path.join(romfs, "System", "Resource", "ResourceSizeTable.Product.*.rsizetable.zs"))
     game_table = ("System/Resource/" + os.path.basename(game_tables[0])) if len(game_tables) == 1 else None
 
     def one(skin_id, mod_dir, w, t, ai, gai, mine):
         """One skin, into w (writes), t (size table), ai/gai (rows) and mine (its files): kept only when
         it is whole, so a broken mod costs only its own skin."""
-        sk = skin.load(skin_id, mod_dir, dicts, read, game_table)
+        # (design-custom-models-0145: a model-only folder is checked against, and built from, the game's own player)
+        sk = skin.load(skin_id, mod_dir, dicts, read, game_table, game=(game_members, game_read, game_has, t, written, name_taken))
         variants = skin.check_changes_model(sk, game_members, flatten_actor_param)
         items = []  # (path, bytes) for the skin's hash
         files = []
-        taken = skin.new_files(sk, t, written, game_has)
+        taken = skin.new_files(sk, t, written, name_taken)
         # A model project another skin has with other contents (an outfit variant of the same mod) is
         # moved to a name of its own, <project>_<id>, with every ModelProjectName naming it (skin.py).
         # Only the skin's own model projects (its player models and its gear's) are renamed: a project
@@ -2817,7 +2864,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         for f in taken:
             proj = skin.project_of(f)
             if proj and proj not in renames and f in written and \
-                    written[f][1] != hashlib.sha256(read(os.path.join(sk.romfs, f))).hexdigest():
+                    written[f][1] != hashlib.sha256(read(sk.path(f))).hexdigest():
                 if proj in own:
                     renames[proj] = skin.unique_project(proj, skin_id)
                 else:
@@ -2834,7 +2881,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         sk.renames = renames
         for src in taken:
             f = skin.renamed_path(src, renames)
-            raw = read(os.path.join(sk.romfs, src))
+            raw = read(sk.path(src))
             digest = hashlib.sha256(raw).hexdigest()
             if f in written:
                 other, other_digest = written[f]
@@ -2848,10 +2895,13 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
                 continue  # the same file: shared
             mine[f] = (skin_id, digest)
             w(os.path.join(out_romfs, f), raw)
-            size = sk.table.get(strip_zs(src)) if sk.table is not None else None
+            # (the model-only form: the entries its checks measured, coop_models K10; never raw + a margin for a model)
+            # (the mod's own table: its entry only where the file fits in it, rstb.file_entry)
+            size = sk.sizes.get(src)
             if size is None:
                 data = dicts.decompress(raw) if f.endswith(".zs") else raw
-                size = len(data) + PACK_SIZE_MARGIN
+                size = rstb.file_entry(strip_zs(src), len(data),
+                                       sk.table.get(strip_zs(src)) if sk.table is not None else None)
             t.add_new(strip_zs(f), size)
             items.append((f, raw))
             files.append(f)
@@ -2864,7 +2914,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         for f in fx_skipped:
             log(f"skin {skin_id}: {f} left out: the game has no such effect file (another version?)")
         for f in fx:
-            raw = read(os.path.join(sk.romfs, f))
+            raw = read(sk.path(f))
             digest = hashlib.sha256(raw).hexdigest()
             items.append((f, raw))   # (the skin's own copy in its hash, whatever another skin brings)
             files.append(f)
@@ -2900,15 +2950,21 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
             # Your own Link: the mod's player pack with its ASRef on the skin's own AS copy, so the puppets
             # keep the game's AS root. Put over Pack/Actor/Player_<age> only for the player who wears it.
             own = sk.members[v]
-            if lift_param is not None and f"Player_{v}" == PLAYER_LIFT_ACTOR:
+            if lift_param is not None and f"Player_{v}" in PLAYER_LIFT_ACTORS:
                 # Row 419: the wearer's own real Link is lifted and thrown by the game's own Lifter, as without a skin.
                 try:
                     before = own
-                    own, _ = add_player_liftable(own, lift_param)
-                    ap = actor_param_path(PLAYER_LIFT_ACTOR)
+                    own, _ = add_player_liftable(own, lift_param, f"Player_{v}")
+                    ap = actor_param_path(f"Player_{v}")
                     t.set(ap, grown_entry(t, ap, before, own[ap]))
                 except (BuildError, byml.BymlError) as e:
                     log(f"skin {skin_id}: your own Link in it is not liftable (no co-op carry): {e}")
+            if sk.model_only:
+                # Its ActorParam names the skin's own ModelInfo (a longer ref) and that ModelInfo is a new member.
+                ap = actor_param_path(f"Player_{v}")
+                t.set(ap, max(t.get(ap) or 0, grown_entry(t, ap, game_members[v], sk.members[v][ap])))
+                info = coop_models.model_info_path(skin_id, v)
+                t.add_new(info, max(t.get(info) or 0, len(sk.members[v][info]) + PACK_SIZE_MARGIN))
             pack = skin.self_pack(own, v, as_refs[v])
             rel_ = f"Pack/Actor/Player_{v}.pack.zs"
             fname = f"{skin_id}/Player_{v}.pack.zs"
@@ -2924,6 +2980,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
                 if mod_size and mod_size > (t.get(path) or 0):
                     t.set(path, mod_size)
         gear = {}
+        made_gear = {}   # item: (the members its copy is made from, FmdbName): the model-only form's self files below
         for item, g_members, fmdb, project, info_src in skin.gear_items(sk, dicts, read, game_has, game_read, log):
             if item not in ai_rows:
                 log(f"skin {skin_id}: {item} is no actor of this game, left out")
@@ -2949,13 +3006,33 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
             items.append((dst, pack))
             files.append(dst)
             gear[item] = actor
+            made_gear[item] = (g_members, fmdb)
+        for item, (g_members, fmdb) in sorted(made_gear.items()) if self_dir and sk.model_only else ():
+            # Phase 3 (r2.3): your own Link's tunic in the model: the game's item pack naming the tunic under the
+            # skin's project, put over Pack/Actor/<item> for the wearer only (the kit, as the body's self pack). The
+            # puppets wear their own copies (<item>_Look<k>, <item>_Skin_<id>), never this one.
+            pack, ap, info = coop_models.gear_self_pack(g_members, item, skin_id, fmdb)
+            rel_ = f"Pack/Actor/{item}.pack.zs"
+            fname = f"{skin_id}/{item}.pack.zs"
+            w(os.path.join(self_dir, fname), dicts.compress(pack, PACK_DICT))
+            self_files[rel_] = f"{skin.SELF_DIR}/{fname}"
+            ap_path = actor_param_path(item)
+            t.set(ap_path, max(t.get(ap_path) or 0, grown_entry(t, ap_path, g_members, ap)))
+            info_path = coop_models.gear_info_path(skin_id, item)
+            t.add_new(info_path, max(t.get(info_path) or 0, len(info) + PACK_SIZE_MARGIN))
+            t.set(strip_zs(rel_), max(t.get(strip_zs(rel_)) or 0, ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
         models = {v: skin.model_info(sk.members[v], flatten_actor_param(sk.members[v], f"Player_{v}"))[1]
                   for v in variants}
+        # Phase 3 (N3): a model with more bones than Link's gets a bigger instance heap (skin_heaps); the model-only
+        # form has Link's skeleton (K5), so its puppets keep the player's heaps.
+        sk.bones = {} if sk.model_only else skin_bones(sk, variants, dicts, read, game_read, log)
         entry = {"id": skin_id, "variants": variants, "models": models,
                  "actors": {v: skin.actor_name(v, skin_id) for v in variants},
                  "as": as_refs, "gear": gear, "self_files": self_files, "files": files,
-                 "sha256": skin.content_hash(items), "renamed": renames,
-                 "table": sk.table is not None}
+                 # design-custom-models-0145 r2.5: the folder's hash (the same on every PC), sent in MOD_DATA coop/skin
+                 "sha256": sk.hash or skin.content_hash(items), "renamed": renames,
+                 "table": sk.table is not None, "form": "model" if sk.model_only else "pack",
+                 "bones": {v: n for v, (n, _) in sk.bones.items()}}
         skipped = [v for v in sk.variants if v not in variants]
         log(f"skin {skin_id}: {', '.join(variants)} ({', '.join(models[v] for v in variants)}), "
             f"{len(files)} files" + (f", gear {', '.join(gear)}" if gear else "")
@@ -2983,6 +3060,46 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         new_gai.extend(gai)
         written.update(mine)
         out.append((sk, as_refs, entry))
+    return out
+
+
+def skin_bones(sk, variants, dicts, read, game_read=None, log=print):
+    """Phase 3 (N3): {variant: (the skin model's bone count, the game player's)} for each age whose model both read; an
+    age not read is left out (its puppet keeps the player's heaps, with a line)."""
+    out = {}
+    for v in variants:
+        try:
+            fmdb, project = skin.model_info(sk.members[v], flatten_actor_param(sk.members[v], f"Player_{v}"))
+            want = f"Model/{project}.{fmdb}.bfres.zs"
+            src = next((f for f in sk.files if skin.renamed_path(f, getattr(sk, "renames", {}) or {}) == want), None)
+            if src is None:
+                raise BuildError(f"no {want} in the mod")
+            game_rel = f"Model/Player_{v}.Player_{v}.bfres.zs"
+            game_raw = game_read(game_rel) if game_read is not None else None
+            if game_raw is None:
+                raise BuildError(f"no {game_rel} in the game")
+            mine = bfres.Bfres(dicts.decompress(read(sk.path(src)))).skeleton()
+            game = bfres.Bfres(dicts.decompress(game_raw)).skeleton()
+            out[v] = (len(mine), len(game))
+        except Exception as e:  # noqa: BLE001 - any model not read: that age keeps the player's heaps
+            log(f"skin {sk.id}: {v} bones not counted ({e}): its puppet keeps the player's heaps")
+    return out
+
+
+def skin_heaps(row, bones, game_bones):
+    """Phase 3 (N3): a skin puppet's ActorInfo row with InstanceHeapSize and PreActorRenderInfoHeapSize grown by the
+    model's bones over Link's (each rounded up to 0x1000), as a Character Select character's take its list's (the game
+    sizes both for Link's skeleton). A model with no more bones than Link's leaves the row. Returns the sizes set."""
+    if not bones or not game_bones or bones <= game_bones:
+        return {}
+    out = {}
+    for key in CHARACTER_HEAPS:
+        old = row.get(key)
+        if old is None:
+            continue
+        size = (-(-int(_num(old)) * bones // game_bones) + 0xFFF) & ~0xFFF
+        row[key] = type(old)(size) if isinstance(old, byml._Num) else size
+        out[key] = size
     return out
 
 
@@ -3034,45 +3151,49 @@ def write_form_names(romfs, mod_dir, dicts, forms, log=print):
 # Link with the game's own Lifter (no puts, no hand arc). No Lift attention client: no prompt ever offers lifting a
 # real Player. The module keeps the Liftable's +0x276 bit 2 clear except during an asked co-op carry
 # (coop_lift_player.h), so nothing else (baby Dodongo, hookshot, solo) can take a real Link.
-PLAYER_LIFT_ACTOR = "Player_Child"
+# build-carry-any-age-0144 (owner 2026-12-14: every age carries every age): the real Player_Adult gets the same
+# LiftableRef as Player_Child, so an adult Link is held by a carrier copy's own Lifter as a young one is.
+PLAYER_LIFT_ACTORS = ("Player_Child", "Player_Adult")
+PLAYER_LIFT_ACTOR = PLAYER_LIFT_ACTORS[0]
 
 
-def add_player_liftable(members, lift_param):
-    """Player_Child's pack members with Ruto's LiftableRef on its own ActorParam: (new members, liftable path)."""
+def add_player_liftable(members, lift_param, actor=PLAYER_LIFT_ACTOR):
+    """`actor`'s (a PLAYER_LIFT_ACTORS name) pack members with Ruto's LiftableRef on its own ActorParam:
+    (new members, liftable path)."""
     files = dict(members)
-    path = actor_param_path(PLAYER_LIFT_ACTOR)
+    path = actor_param_path(actor)
     if path not in files:
         raise BuildError(f"{path} is not in the pack")
     doc = byml.loads(files[path])
     comps = doc.setdefault("Components", {})
-    lift_path, data, _ = add_liftable({"Components": comps}, PLAYER_LIFT_ACTOR, files, lift_param)
+    lift_path, data, _ = add_liftable({"Components": comps}, actor, files, lift_param)
     files[path] = byml.dumps(doc)
     return files, lift_path
 
 
-def write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain, log=print):
-    """Row 419: Pack/Actor/Player_Child.pack with Ruto's LiftableRef (add_player_liftable). None (a note) on trouble:
-    the puppets do not need it."""
-    src = os.path.join(romfs, "Pack", "Actor", f"{PLAYER_LIFT_ACTOR}.pack.zs")
+def write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain, log=print, actor=PLAYER_LIFT_ACTOR):
+    """Row 419: Pack/Actor/<actor>.pack (Player_Child, or Player_Adult: PLAYER_LIFT_ACTORS) with Ruto's LiftableRef
+    (add_player_liftable). None (a note) on trouble: the puppets do not need it."""
+    src = os.path.join(romfs, "Pack", "Actor", f"{actor}.pack.zs")
     if not os.path.isfile(src):
         log(f"note: real-player lift: missing {rel(romfs, src)}")
         return None
     members = sarc.read(dicts.decompress(read(src)))
     try:
-        files, lift_path = add_player_liftable(members, lift_param)
+        files, lift_path = add_player_liftable(members, lift_param, actor)
     except (BuildError, byml.BymlError) as e:
         log(f"note: real-player lift left out: {e}")
         return None
     pack = sarc.write(files)
-    dst_rel = f"Pack/Actor/{PLAYER_LIFT_ACTOR}.pack.zs"
+    dst_rel = f"Pack/Actor/{actor}.pack.zs"
     write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, PACK_DICT))
     key = strip_zs(dst_rel)
     table.set(key, max(table.get(key) or 0, ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
-    ap = actor_param_path(PLAYER_LIFT_ACTOR)
+    ap = actor_param_path(actor)
     table.set(ap, grown_entry(table, ap, members, files[ap]))
     size = chain_entry(table, lift_chain, files[lift_path])
     table.add_new(lift_path, size)
-    log(f"{PLAYER_LIFT_ACTOR}: Ruto's LiftableRef -> {lift_path} ({size}), {len(pack)} bytes -> {dst_rel}")
+    log(f"{actor}: Ruto's LiftableRef -> {lift_path} ({size}), {len(pack)} bytes -> {dst_rel}")
     return {"pack": dst_rel, "param": lift_path, "size": size}
 
 
@@ -3097,6 +3218,7 @@ def forms_game_files(game_reader):
     """RomFS paths write_enemy_forms reads: each enemy_forms.FORMS enemy's pack, the packs of the forms' attack files
     (Link's sword's collection, the SensorHitParams) and the newest AI.Global pack."""
     rels = [f"Pack/Actor/{source}.pack.zs" for source, _name in enemy_forms.FORMS]
+    rels += [f"Pack/Actor/{shot}.pack.zs" for shot in enemy_forms.form_shot_packs()]  # (R3 + actions-all P4: the shots)
     rels += [enemy_forms.FORM_ATTACK_COLLECTION_PACK, enemy_forms.FORM_SENSOR_HIT_PACK]
     globals_ = sorted(game_reader.glob(f"Pack/{enemy_forms.AI_GLOBAL_GLOB}"),
                       key=lambda r: enemy_forms._product(r.split("/")[-1]) or 0)
@@ -3141,6 +3263,40 @@ def write_form_icons(romfs, out_romfs, dicts, table, forms, log=print, game_read
     return written
 
 
+def write_pick_icons(romfs, out_romfs, dicts, table, log=print, game_reader=None):
+    """design-trial-pictures-0145 job A: the Trial of Courage cards' pictures (pick_icons.make_icons) into out_romfs,
+    as write_form_icons writes the forms' (compressed as the game's template icon, size-table entry the template's or
+    its own). Returns the names written: coop_puppet.json "pick_icons" ([] when none could be made: the cards keep
+    their stand-ins)."""
+    template_rel = form_icons.icon_path(form_icons.TEMPLATE_ICON)
+    template_path = os.path.join(romfs, *template_rel.split("/"))
+    fetch_from_game(romfs, game_reader, [template_rel])
+    if not os.path.isfile(template_path):
+        log(f"Pick icons: 0 of {len(pick_icons.PICKS)} made (no {template_rel} in the romfs); the cards keep their "
+            f"stand-ins.")
+        return []
+    template_raw = read(template_path)
+
+    def read_romfs(path):
+        f = os.path.join(romfs, *path.split("/"))
+        fetch_from_game(romfs, game_reader, [path])   # (a .nup build: the actor packs and models are not extracted)
+        return dicts.decompress(read(f)) if os.path.isfile(f) else None
+
+    try:
+        icons = pick_icons.make_icons(read_romfs, log)
+    except (form_icons.IconError, bfres.BfresError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
+        log(f"Pick icons: 0 of {len(pick_icons.PICKS)} made ({e}); the cards keep their stand-ins.")
+        return []
+    template_size = table.get(strip_zs(template_rel))
+    written = []
+    for path, data in sorted(icons.items()):
+        write(os.path.join(out_romfs, *path.split("/")), recompress(dicts, template_raw, data))
+        size = max(template_size or 0, len(data) + PACK_SIZE_MARGIN)
+        table.add_new(strip_zs(path), size)
+        written.append(path.split("/")[-1][:-len(".bntx.zs")])
+    return written
+
+
 def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print):
     """Row 342 (`--enemy-forms`): each enemy_forms.FORMS actor, from the enemy's own pack and the child player's
     affiliation. An enemy missing from this romfs is left out with a note. Returns the manifest's "forms"."""
@@ -3171,6 +3327,31 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             files = enemy_forms.build_form(members, source, name, player_members, player_components,
                                            flatten_actor_param, collect_members, ref_to_member, actor_param_path,
                                            ai_global, shared)
+            # design-form-kinds-families-0143 R3 (phase 4): a shooter's own shot and its copy's; none made: the kind
+            # is left out (its Shooter would make the enemy's shot, which hurts players and not enemies).
+            # design-form-actions-all P4: a holder's shot (the Big Octo's bubble) the same way, on the player's side.
+            shot_source = enemy_forms.form_shot_source(name)
+            shot_members, shots = None, {}
+            if shot_source:
+                shot_src = os.path.join(romfs, "Pack", "Actor", f"{shot_source}.pack.zs")
+                if not os.path.isfile(shot_src) or shot_source not in ai_rows:
+                    raise enemy_forms.FormError(f"no {shot_source} (its shot) in this romfs")
+                shot_members = sarc.read(dicts.decompress(read(shot_src)))
+                parent = enemy_forms.FORM_SHOT_PARENTS.get(shot_source)
+                if parent:
+                    parent_src = os.path.join(romfs, "Pack", "Actor", f"{parent}.pack.zs")
+                    if not os.path.isfile(parent_src):
+                        raise enemy_forms.FormError(f"no {parent} (its shot's parent) in this romfs")
+                    for k, v in sarc.read(dicts.decompress(read(parent_src))).items():
+                        shot_members.setdefault(k, v)
+                shot_shared = {**{k: player_members[k] for k in (enemy_forms.FORM_TARGET_COLLECTION,)
+                                  if k in player_members}, **shared}
+                holder_shot = name in enemy_forms.FORM_HOLDER_SHOTS
+                aff = player_components.get("AffiliationRef") if holder_shot else None
+                aff_files = (collect_members(player_members, {"r": aff})
+                             if aff and ref_to_member(aff) in player_members else {})
+                shots = enemy_forms.build_shots(shot_members, shot_source, name, flatten_actor_param,
+                                                ref_to_member, actor_param_path, shot_shared, aff, aff_files)
         except (enemy_forms.FormError, BuildError, byml.BymlError) as e:
             log(f"{name}: left out: {e}")
             continue
@@ -3193,8 +3374,45 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
                                                           ref_to_member, shared).items():
             held = {p: (members.get(p) or shared.get(p)) for p in src_chain}
             table.add_new(path, chain_entry(table, src_chain, files[path], held))
+        # design-form-world-parity-0143 Phase 2 (b): its own LifeParam and DamageParameters (the enemy's and Link's
+        # world numbers): the room of every game file in them.
+        for path, src_chain in enemy_forms.life_sources(members, source, name, flatten_actor_param, ref_to_member,
+                                                        player_members, player_components, shared).items():
+            held = {p: (members.get(p) or player_members.get(p) or shared.get(p)) for p in src_chain}
+            table.add_new(path, chain_entry(table, src_chain, files[path], held))
         out.append({"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack),
                     "members": sorted(files)})
+        if shots:
+            # R3: its own ShooterParam (the enemy's, its shot repointed) and each shot pack, sized as the form's files.
+            shooter_src = ref_to_member(flatten_actor_param(members, source).get("ShooterRef"))
+            own_shooter = enemy_forms.shooter_path(name)
+            if own_shooter in files:
+                table.add_new(own_shooter, chain_entry(table, [shooter_src], files[own_shooter], members))
+            holder_src = enemy_forms.holder_source(members, source, flatten_actor_param, ref_to_member)
+            own_holder = enemy_forms._own_like(holder_src, name) if holder_src else None
+            if own_holder in files:  # (actions-all P4: its own ActorHolderParam, the bubble repointed)
+                table.add_new(own_holder, chain_entry(table, [holder_src], files[own_holder], members))
+            shot_chain = [path for path, _ in actor_param_chain(shot_members, shot_source)]
+            shot_attack = enemy_forms.shot_attack_sources(shot_members, shot_source, name, flatten_actor_param,
+                                                          ref_to_member, shot_shared)
+            for shot, shot_files in shots.items():
+                shot_pack = sarc.write(shot_files)
+                shot_rel = f"Pack/Actor/{shot}.pack.zs"
+                write(os.path.join(out_romfs, shot_rel), dicts.compress(shot_pack, PACK_DICT))
+                new_ai.append(enemy_forms.form_row(ai_rows[shot_source], shot, INFO_OVERRIDES))
+                new_gai.append({"__RowId": shot})
+                table.add_new(strip_zs(shot_rel), ((len(shot_pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+                table.add_new(actor_param_path(shot),
+                              chain_entry(table, shot_chain, shot_files[actor_param_path(shot)], shot_members))
+                for path, src_chain in shot_attack.items():
+                    if path in shot_files:
+                        held = {p: (shot_members.get(p) or shared.get(p)) for p in src_chain}
+                        table.add_new(path, chain_entry(table, src_chain, shot_files[path], held))
+                out.append({"actor": shot, "from": shot_source, "copy_of": name, "shot": True, "pack": shot_rel,
+                            "pack_bytes": len(shot_pack), "members": sorted(shot_files)})
+                log(f"{shot}: the shot of {name} ({shot_source}"
+                    f"{', its attack on ' + enemy_forms.FORM_ATTACK_LAYER if shot_attack else ', its own sensors kept'}"
+                    f"), {len(shot_pack)} bytes -> {shot_rel}")
         log(f"{name}: from {source}, {len(files)} files, {len(pack)} bytes -> {dst_rel} ({kept_ai} AI files of its action layer kept;"
             f" {enemy_forms.check_form_attack(files, name, actor_param_path, ref_to_member, shared)} attack sensors on"
             f" {enemy_forms.FORM_ATTACK_LAYER}, collection {enemy_forms.FORM_ATTACK_COLLECTION.split('/')[-1].split('.')[0]})")
@@ -3213,13 +3431,26 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             table.add_new(strip_zs(copy_rel), ((len(copy_pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
             table.add_new(actor_param_path(copy),
                           chain_entry(table, ap_chain, copy_files[actor_param_path(copy)], members))
+            copy_holder_src = enemy_forms.holder_source(members, source, flatten_actor_param, ref_to_member)
+            copy_holder = enemy_forms._own_like(copy_holder_src, copy) if copy_holder_src else None
+            if copy_holder in copy_files:  # (actions-all P4: the copy's own ActorHolderParam, the bubble's copy)
+                table.add_new(copy_holder, chain_entry(table, [copy_holder_src], copy_files[copy_holder], members))
+            if enemy_forms.shooter_path(copy) in copy_files:  # (R3: the copy's own ShooterParam, its shot's copy)
+                table.add_new(enemy_forms.shooter_path(copy),
+                              chain_entry(table, [ref_to_member(flatten_actor_param(members, source).get("ShooterRef"))],
+                                          copy_files[enemy_forms.shooter_path(copy)], members))
             out.append({"actor": copy, "from": source, "copy_of": name, "pack": copy_rel,
                         "pack_bytes": len(copy_pack), "members": sorted(copy_files)})
             log(f"{copy}: the others' copy of {name}, {len(copy_pack)} bytes -> {copy_rel}")
         # design-form-attack A3p: the copy a victim's game shows while PvP is on (enemy_forms.make_foe_variant);
         # design-form-damage D2: every kind has one (a FOE_ATTACK_OFF kind's swings no attack), hit on its own hurt sensors.
-        if enemy_forms.foe_attack_off(source):
-            log(f"{name}: its Foe swings no attack ({enemy_forms.foe_attack_off(source)})")
+        foe_off = enemy_forms.foe_attack_off(source, members, flatten_actor_param, ref_to_member)
+        if foe_off:
+            log(f"{name}: its Foe swings no attack ({foe_off})")
+        elif (own_attack := enemy_forms.foe_attack_param(members, source, flatten_actor_param, ref_to_member)):
+            # design-form-grab phase 3 (NG4): the swallow, with no theft attribute (the guess this line names)
+            log(f"{name}: its Foe swallows with its own AttackParam ({own_attack[2]} theft attribute(s) taken out of "
+                f"entry 0 of {own_attack[0].split('/')[-1].split('.')[0]})")
         try:
             foe, foe_files = enemy_forms.make_foe_variant(files, name, members, source, flatten_actor_param,
                                                           ref_to_member, actor_param_path, shared)
@@ -3271,6 +3502,16 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
     return out
 
 
+def hv_manifest(forms):
+    """design-hv-setup-menu-0144: the manifest's "hv" key, what this pack made for Heroes vs Villains, the one thing the
+    game reads for its setup check (HV_READY): "spirit" (CoopSpiritFairy made) and "kinds" (each enemy whose Villain and
+    Foe copies were both made, by its actor name; coop/protocol heroes_villains.hpp kHvKinds is what the mode needs)."""
+    foes = {f["from"] for f in forms if f.get("foe")}
+    villains = {f["from"] for f in forms if f.get("villain")}
+    return {"spirit": any(f.get("actor") == spirit_fairy.SPIRIT_NAME for f in forms),
+            "kinds": sorted(foes & villains)}
+
+
 def write_spirit_fairy(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print):
     """Heroes and Villains, the spirit: `CoopSpiritFairy` from the game's own Obj_Fairy pack (spirit_fairy.py). Left out
     with a note when the game has no Obj_Fairy. Returns the manifest entries (none or one)."""
@@ -3298,62 +3539,11 @@ def write_spirit_fairy(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai,
     return [{"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack), "members": sorted(files)}]
 
 
-def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=False, sound_user=None,
-          tunics=(), test_tunic=None, stand_in_effects=True, basic_xlink=False, title_rows=False, pause_tab=False,
-          look_copies=look_items.COPIES, perception=True, blade_copies=look_items.BLADE_COPIES,
-          skins=(), test_skin=None, game_has=None, game_read=None, game_reader=None, skin_effects=False, body=False, liftable=False,
-          pvp=False, characters=None, charsel_native=False, cloth=True, effects=True, carry=False,
-          enemy_forms_on=False, voice_cache_dir=None):
-    """`game_reader`: the game as a hud reader (hud.NupReader for a .nup build, whose extracted `romfs` holds no sound
-    file): the Character Select voices' game files are read through it (character_voices).
-    `voice_cache_dir`: the kit's voice cache folder (`--voice-cache`, voice_cache.py, row 490; None: no cache, the
-    voices are made on every make as before).
-    `enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
-    is made with `--enemy-forms`, kit-paths.ps1 Get-KitPackArgs; False only for a hand-built pack without it).
-    `cloth`: each puppet has a cloth Physics of its own (add_cloth, row 313; `--no-cloth`: the pack before).
-    `characters`: find_characters()'s answer, for a puppet per character of the Character Select mod
-    (character_actor; each with its quiet copy, as the colours). `tunics`: the tunic colours to make puppets of (puppet_pack.tunic.COLORS; each is a model,
-    a tile and an actor per age, CoopPuppet_<age>_<Colour>). `test_tunic`: give the plain puppets
-    that colour too (a test of the colours with a hook that knows none).
-    `heaps`: {actor name: InstanceHeapSize} set outright, for tests of the heap (issue 111).
-    `sound`: False builds the puppets without Link's sounds (issue 131). `player_footsteps`: keep
-    the player's footstep param instead of the puppet's own (FOOTSTEP_OVERRIDES). `sound_user`: another
-    SLink user for the puppets' sounds (SLINK_DIR). `basic_xlink`: the shared ActorBasic XLink param
-    instead of the player's (test switch, the pack before puppet-looks). `look_copies`: how many
-    players' puppets can wear gear colours of their own (puppet_pack.look_items, a pool; 0: none).
-    `perception`: True makes the puppets a target of the game's perception (PERCEPTION_SOURCE), each with a
-    quiet copy (quiet_name) for the scenes with stealth guards (guard_scenes); on by default (PERCEPTION_SOURCE).
-    `skins`: [(id, mod folder)] character model mods to make puppets of (skin.py; each a puppet per
-    age it changes, CoopPuppet_<age>_Skin_<id>). `test_skin`: one of those ids; every other puppet
-    (plain and colours) wears that model too, a test with a hook that knows no skins. `skin_effects`: the
-    skins' own copies of the game's effect files go into the pack too (skin.effect_files; every sword with
-    that effect shows it, for everyone whose pack has the skin).
-    `body`: every puppet gets a body of its own (`--puppet-body`, puppet_body; on in the kit: its pack passes it).
-    `liftable`: every young (child) puppet gets Ruto's LiftableRef (`--puppet-liftable`, liftable_param; on in the kit).
-    `pvp`: every puppet gets a `_Pvp` copy beside it (`--puppet-pvp`, add_pvp; on in the kit); the manifest
-    then says "pvp": true."""
-    heaps = heaps or {}
-    if not os.path.isfile(os.path.join(romfs, "Pack", "ZsDic.pack.zs")):
-        raise BuildError(f"{romfs} does not look like the game's romfs (no Pack/ZsDic.pack.zs)")
-    dicts = zs.Dicts.from_romfs(romfs)
-    if PACK_DICT not in dicts.by_name:
-        raise BuildError(f"Pack/ZsDic.pack.zs has no {PACK_DICT}")
-    out_romfs = os.path.join(mod_dir, "romfs")
-
-    ai_path = find_one(romfs, "RSDB/ActorInfo.Product.*.rstbl.byml.zs")
-    gai_path = find_one(romfs, "RSDB/GameActorInfo.Product.*.rstbl.byml.zs")
-    rs_path = find_one(romfs, "System/Resource/ResourceSizeTable.Product.*.rsizetable.zs")
-    ai_raw, gai_raw, rs_raw = read(ai_path), read(gai_path), read(rs_path)
-    ai_old = dicts.decompress(ai_raw)
-    gai_old = dicts.decompress(gai_raw)
-    ai = byml.loads(ai_old)
-    gai = byml.loads(gai_old)
-    table = rstb.Rstb.loads(dicts.decompress(rs_raw))
-    ai_rows = {r["__RowId"]: r for r in ai}
-    if sound and sound_user and not any(r.get("SLinkUserName") == sound_user for r in ai):
-        raise BuildError(f"no actor has the SLink user {sound_user}")
-    made = []
-    new_ai, new_gai = [], []
+def _setup_pieces(romfs, dicts, table, liftable=False, carry=False, pvp=False, perception=True, log=print):
+    """The game's pieces the actor parts share (parts.py: the puppets, native and actors-small parts take this function
+    in their code key): Ruto's lift pieces, the carry pose, EnemyCommon's attention clients and the perception physics.
+    Read from the game on every make; nothing is written (the puppets part writes the carry files)."""
+    carry_src = skeleton_src = skeleton = None
     seen_by = None
     lift_param = None
     lift_chain = None
@@ -3402,7 +3592,6 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         carry_path = os.path.join(romfs, carry_src + ".zs")
         carry_data = asb_carry.carry_as(dicts.decompress(read(carry_path))) if os.path.isfile(carry_path) else None
         skeleton_src = os.path.join(romfs, asb_carry.RUTO_MODEL + ".zs")
-        skeleton = None
         if carry_data is None:
             log(f"note: --puppet-liftable: no carry AS from {carry_src}: a carried copy plays Link's own Eaten")
         elif not os.path.isfile(skeleton_src) or (skeleton := asb_carry.retarget_skeleton(
@@ -3411,20 +3600,9 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             log(f"note: --puppet-carry: no {asb_carry.RUTO_SKELETON} from {asb_carry.RUTO_MODEL}: a carried copy "
                 "plays Link's own Eaten")
             carry_data = None
-        if carry_data is not None:
-            write(os.path.join(out_romfs, asb_carry.RUTO_SKELETON + ".zs"),
-                  recompress(dicts, read(skeleton_src), skeleton, level=3))
-            # Sized as Ruto's model file it is made from (the same bytes, only names and counts changed).
-            table.add_new(asb_carry.RUTO_SKELETON,
-                          max(table.get(asb_carry.RUTO_MODEL) or 0, len(skeleton)) + PACK_SIZE_MARGIN)
-            log(f"{asb_carry.RUTO_SKELETON}: the skeleton of Ruto's clips, from {asb_carry.RUTO_MODEL}")
-            write(os.path.join(out_romfs, asb_carry.CARRY_AS + ".zs"), dicts.compress(carry_data, CARRY_AS_DICT))
-            table.add_new(asb_carry.CARRY_AS, max(table.get(carry_src) or 0, len(carry_data)) + PACK_SIZE_MARGIN)
-            log(f"{asb_carry.CARRY_AS}: {carry_src} with Eaten's clips on Ruto's {asb_carry.RUTO_CLIP}")
     clients = None
     client_chains = {}
     attention_members = {}  # (ATTENTION_SOURCE's files: the _Pvp sender and clients are sized from them)
-    pvp_failed = []   # pvp="auto": the _Pvp copies that could not be made (then the pack says no "pvp")
     if pvp:
         # Row 309 (0.13.0): the kit asks for pvp="auto" (`--puppet-pvp=auto`, true PvP on by default): a romfs
         # without the pieces makes the pack without _Pvp copies (a note; the game keeps today's PvP), never a failed
@@ -3454,22 +3632,47 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             for path in seen_by:
                 if table.get(path) is None:
                     raise BuildError(f"the size table has no {path}")
-    for c in list(tunics) + ([test_tunic] if test_tunic else []):
-        if c not in tunic.COLORS:
-            raise BuildError(f"no tunic colour {c} (have {', '.join(tunic.COLORS)})")
-    tunics = list(dict.fromkeys(list(tunics) + ([test_tunic] if test_tunic else [])))
-    self_tiles = {}
-    self_dark_tiles = {}
-    self_files = {}
-    look_files = {}
-    tunics_off = not tunics  # --tunics none: on purpose, the kit says nothing (kit-paths.ps1)
-    tunic_files = write_tunics(romfs, out_romfs, dicts, table, tunics, log,
-                               self_dir=os.path.join(mod_dir, tunic.SELF_DIR), self_tiles=self_tiles,
+    return types.SimpleNamespace(seen_by=seen_by, lift_param=lift_param, lift_chain=lift_chain, lift_grab=lift_grab,
+                                 lift_grab_chain=lift_grab_chain, carry_data=carry_data, carry_src=carry_src,
+                                 skeleton_src=skeleton_src, skeleton=skeleton, clients=clients,
+                                 client_chains=client_chains, attention_members=attention_members)
+
+
+def character_mod_anims(characters, v, members, dicts, log=print):
+    """The Character Select mod's changed AnimationParams of Player_<v> (character_animation_params; {} when the mod has
+    no such pack). Read only: the puppets part grows their size-table entries (make_puppets)."""
+    src = os.path.join(characters["dir"], "romfs", "Pack", "Actor", f"Player_{v}.pack.zs")
+    if not os.path.isfile(src):
+        return {}
+    try:
+        theirs = sarc.read(dicts.decompress(read(src)))
+    except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
+        log(f"characters: {characters['mod']}'s Player_{v} pack could not be read ({e}): its puppets "
+            "keep the game's AnimationParam")
+        theirs = {}
+    return character_animation_params(members, theirs)
+
+
+def make_tunics(out, log, rec, romfs, dicts, tunics):
+    """The "tunics" part (parts.py): each colour's tiles and model copies, your own colour's files (self_*) and its
+    look texels (write_tunics). Its pieces of coop_puppet.json."""
+    self_tiles, self_dark_tiles, self_files, look_files = {}, {}, {}, {}
+    tunic_files = write_tunics(romfs, os.path.join(out, "romfs"), dicts, rec.table, tunics, log,
+                               self_dir=os.path.join(out, tunic.SELF_DIR), self_tiles=self_tiles,
                                self_dark_tiles=self_dark_tiles, self_files=self_files,
-                               look_dir=os.path.join(mod_dir, look_live.DIR), look_files=look_files) if tunics else {}
-    tunics = [c for c in tunics if c in tunic_files]
-    test_tunic = test_tunic if test_tunic in tunic_files else None
-    if tunics:
+                               look_dir=os.path.join(out, look_live.DIR), look_files=look_files)
+    return {"tunics": tunic_files, "self_tiles": self_tiles, "self_dark_tiles": self_dark_tiles,
+            "self_files": self_files, "look_files": look_files}
+
+
+def make_look(out, log, rec, romfs, dicts, ai_rows, gai, tunics_on, green, look_copies, blade_copies):
+    """The "look" part (parts.py): the customizer's gear, metal, region and cap blocks, the gear colour copies and the
+    blade copies, with their rows. tunics_on: tunics made; green: green's look texels made (the tunics part)."""
+    out_romfs = os.path.join(out, "romfs")
+    mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
+    table, new_ai, new_gai = rec.table, rec.ai, rec.gai
+    look_files = {}
+    if tunics_on:
         # The gear's own texels, for the Link customizer (look_live.GEAR).
         def read_tex(name):
             p = os.path.join(romfs, "Tex", f"{name}.bntx.zs")
@@ -3492,7 +3695,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         # The blocks of the tunics' textures that only the cap uses (the Customize page's Cap trim,
         # look_cap), beside green.bin and gear.bin, which hold their texels (the Kokiri tunic's, the
         # Goron and Zora tunics').
-        if "green" in look_files:
+        if green:
             def read_model(model):
                 p = os.path.join(romfs, *look_cap.model_path(model).split("/"))
                 return dicts.decompress(read(p)) if os.path.isfile(p) else None
@@ -3501,8 +3704,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 write(os.path.join(mod_dir, look_live.DIR, look_cap.FILE), cap_blob)
                 look_files["cap"] = f"{look_live.DIR}/{look_cap.FILE}"
     look_item_files = None
-    look_copies = max(0, min(look_copies, look_items.MAX_COPIES))
-    if tunics and look_copies > 0:
+    if tunics_on and look_copies > 0:
         gai_rows = {r["__RowId"]: r for r in gai}
         look_item_files, rows, grows = write_look_items(romfs, out_romfs, dicts, table, ai_rows, gai_rows,
                                                         look_copies, log)
@@ -3515,6 +3717,39 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                                      blade_copies, log)
         new_ai += rows
         new_gai += grows
+    return {"look_files": look_files, "look_items": look_item_files, "blade_items": blade_files}
+
+
+def make_characters(out, log, rec, romfs, dicts):
+    """The "characters" part (parts.py): the other players' Link models for the Character Select mod's hook
+    (write_link_projects). The voices keep their own store (voice_cache.py)."""
+    return {"link_projects": write_link_projects(romfs, os.path.join(out, "romfs"), dicts, rec.table, log)}
+
+
+def make_puppets(out, log, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_footsteps, sound_user, basic_xlink,
+                 tunics, test_tunic, skins, test_skin, game_has, game_read, skin_effects, body, pvp, characters, cloth,
+                 effects, link_projects, voiced, carry_seat=False):
+    """The "puppets" part (parts.py): the carry files, the skins and every puppet copy (build_pack jobs and twins), with
+    their rows and size-table entries. sp: _setup_pieces. Its pieces of coop_puppet.json and what the next parts read."""
+    out_romfs = os.path.join(out, "romfs")
+    mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
+    table, new_ai, new_gai = rec.table, rec.ai, rec.gai
+    seen_by, lift_param, lift_chain, lift_grab = sp.seen_by, sp.lift_param, sp.lift_chain, sp.lift_grab
+    lift_grab_chain, carry_data, clients, client_chains = sp.lift_grab_chain, sp.carry_data, sp.clients, sp.client_chains
+    attention_members = sp.attention_members
+    skeleton_src, skeleton, carry_src = sp.skeleton_src, sp.skeleton, sp.carry_src
+    made = []
+    pvp_failed = []   # pvp="auto": the _Pvp copies that could not be made (then the pack says no "pvp")
+    if carry_data is not None:
+        write(os.path.join(out_romfs, asb_carry.RUTO_SKELETON + ".zs"),
+              recompress(dicts, read(skeleton_src), skeleton, level=3))
+        # Sized as Ruto's model file it is made from (the same bytes, only names and counts changed).
+        table.add_new(asb_carry.RUTO_SKELETON,
+                      max(table.get(asb_carry.RUTO_MODEL) or 0, len(skeleton)) + PACK_SIZE_MARGIN)
+        log(f"{asb_carry.RUTO_SKELETON}: the skeleton of Ruto's clips, from {asb_carry.RUTO_MODEL}")
+        write(os.path.join(out_romfs, asb_carry.CARRY_AS + ".zs"), dicts.compress(carry_data, CARRY_AS_DICT))
+        table.add_new(asb_carry.CARRY_AS, max(table.get(carry_src) or 0, len(carry_data)) + PACK_SIZE_MARGIN)
+        log(f"{asb_carry.CARRY_AS}: {carry_src} with Eaten's clips on Ruto's {asb_carry.RUTO_CLIP}")
     skin_list = write_skins(romfs, out_romfs, dicts, table, skins, ai_rows, new_ai, new_gai, log,
                             self_dir=os.path.join(mod_dir, skin.SELF_DIR), game_has=game_has,
                             game_read=game_read, effects=skin_effects, lift_param=lift_param) if skins else []
@@ -3524,18 +3759,11 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             raise BuildError(f"--test-skin {test_skin}: that skin was left out (see its line above)")
         raise BuildError(f"--test-skin {test_skin}: no --skin with that id")
     worn = by_id.get(test_skin.lower()) if test_skin else None
-    # R1: with the Character Select mod, the other players' Links name a project its hook never redirects.
-    link_projects = write_link_projects(romfs, out_romfs, dicts, table, log) if characters else {}
     jobs = [(v, None) for v in VARIANTS] + [(v, c) for v in VARIANTS for c in tunics]
     jobs = [(v, c, False, None) for v, c in jobs] + ([(v, c, True, None) for v, c in jobs] if seen_by else [])
     # Each skin's puppet per age, with its quiet copy for the guard scenes when puppets are seen.
     jobs += [(v, None, q, (sk, refs)) for sk, refs, _ in skin_list for v in refs
              for q in ((False, True) if seen_by else (False,))]
-    # The Character Select mod's voices: each puppet its own sound list (character_voices; none: as before). The
-    # --sound-user test switch names one for all.
-    voices = (character_voices(characters, romfs, dicts, log, game=game_reader, voice_cache_dir=voice_cache_dir)
-              if characters and sound and not sound_user else None)
-    voiced = voices if voices and "lists" in voices else None
     sound_lists = {}   # puppet -> the sound list its row names (the module says it when the puppet is made)
     # Each character of the Character Select mod per age it has, with its quiet copy as the skins'.
     jobs = [(*j, None) for j in jobs]
@@ -3546,33 +3774,27 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     jobs = [(*j, False) for j in jobs]
     if clients:
         jobs = [j for job in jobs for j in (job, (*job[:5], True))]
-    # Each lifting young copy's twins right after it: its carry twin (CARRY_SUFFIX, with --puppet-carry and the carry
-    # files made) and its no-lift twin (NOLIFT_SUFFIX); no lifting: the jobs as before.
+    # Each lifting copy's twins right after it: its carry twin (CARRY_SUFFIX, with --puppet-carry and the carry files
+    # made; young copies only: asb_carry.CARRY_VARIANTS, Ruto's pose is retargeted on the young skeleton) and its
+    # no-lift twin (NOLIFT_SUFFIX, every LIFTABLE_VARIANTS copy); no lifting: the jobs as before.
     jobs = [(*j, None) for j in jobs]
     if lift_param is not None:
-        kinds = ("carry", "nolift") if carry_data is not None else ("nolift",)
+        def twin_kinds(v):
+            return ("carry", "nolift") if carry_data is not None and v in asb_carry.CARRY_VARIANTS else ("nolift",)
         jobs = [j for job in jobs
-                for j in ((job, *((*job[:6], k) for k in kinds)) if job[0] in LIFTABLE_VARIANTS else (job,))]
+                for j in ((job, *((*job[:6], k) for k in twin_kinds(job[0])))
+                          if job[0] in LIFTABLE_VARIANTS else (job,))]
     mod_anims = {}   # variant: the mod's changed AnimationParams for its characters' puppets
     param_entries = {}   # member path: the game's size-table entry of a param the mod changed
 
     def character_anims(v, members):
         if v not in mod_anims:
-            mod_anims[v] = {}
-            src = os.path.join(characters["dir"], "romfs", "Pack", "Actor", f"Player_{v}.pack.zs")
-            if os.path.isfile(src):
-                try:
-                    theirs = sarc.read(dicts.decompress(read(src)))
-                except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
-                    log(f"characters: {characters['mod']}'s Player_{v} pack could not be read ({e}): its puppets "
-                        "keep the game's AnimationParam")
-                    theirs = {}
-                mod_anims[v] = character_animation_params(members, theirs)
-                for path, data in mod_anims[v].items():
-                    entry = param_entries[path] = table.get(path)
-                    if entry is not None:
-                        table.set(path, max(entry, character_param_entry(entry, members[path], data)))
-                    log(f"characters: the Player_{v} puppets take {characters['mod']}'s {path} (retargeted clips)")
+            mod_anims[v] = character_mod_anims(characters, v, members, dicts, log)
+            for path, data in mod_anims[v].items():
+                entry = param_entries[path] = table.get(path)
+                if entry is not None:
+                    table.set(path, max(entry, character_param_entry(entry, members[path], data)))
+                log(f"characters: the Player_{v} puppets take {characters['mod']}'s {path} (retargeted clips)")
         return mod_anims[v]
 
     any_body = False
@@ -3596,7 +3818,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         actor = pvp_name(actor) if pvp_copy else actor
         shade = None if wears or char is not None else color or test_tunic
         project = (character_project(v, char) if char is not None else tunic.project_name(v, shade) if shade
-                   else None if wears else link_projects.get(v))   # (a skin names its own model: skin_row)
+                   else wears[0].projects.get(v) if wears else link_projects.get(v))
+        # (a pack-form skin names its own model: skin_row; a model-only one its CoopSkin_ project, as a colour's)
         if wears:
             members = wears[0].members[v]
         else:
@@ -3650,8 +3873,9 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 continue
             twins += 1
         if carry_twin:
-            # (only a lifting copy is carried; a skin's own AS wins over the carry AS: no pose to add there)
-            if lifting not in lifted or wears:
+            # (only a lifting copy is carried; a skin's own AS wins over the carry AS: no pose to add there. Phase 3: a
+            # model-only skin keeps the game's AS, so its copy is carried in Ruto's pose as Link's is)
+            if lifting not in lifted or (wears and wears[1].get(v)):
                 continue
             carry_twins += 1
         puppet_lift = lift_param if (has_body or body != "auto") and not nolift else None
@@ -3659,7 +3883,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                          as_ref=wears[1][v] if wears else None, body=has_body,
                          liftable=puppet_lift, carry=carry_twin and puppet_lift is not None,
                          lift_prompt=lift_grab if puppet_lift is not None else None,   # (row 312: the _Pvp copy too)
-                         pvp=clients if pvp_copy else None, cloth=cloth, cloth_path=cloth_path, effects=effects)
+                         pvp=clients if pvp_copy else None, cloth=cloth, cloth_path=cloth_path, effects=effects,
+                         carry_seat=carry_seat)
         has_cloth = cloth
         try:
             pack, ap, names, keys = build_pack(members, v, sound, player_footsteps, sound_user, actor, project,
@@ -3687,6 +3912,11 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             new_ai[-1]["ModelProjectName"] = project
         if wears:
             skin_row(new_ai[-1], wears[0], v)
+            if v in (getattr(wears[0], "bones", None) or {}):
+                grown = skin_heaps(new_ai[-1], *wears[0].bones[v])
+                if grown and actor == skin.actor_name(v, wears[0].id):
+                    log(f"skin {wears[0].id}: {v} has {wears[0].bones[v][0]} bones (Link {wears[0].bones[v][1]}): "
+                        + ", ".join(f"{k} {n}" for k, n in grown.items()))
         if char is not None:
             for key, size in characters["heaps"][v].items():
                 old = new_ai[-1].get(key)
@@ -3820,11 +4050,70 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         log(f"{carry_twins} carry twins (<copy>{CARRY_SUFFIX}: Ruto's carried pose; a twin the game drops is "
             "replaced by its copy for the session)")
     if twins:
-        log(f"{twins} no-lift twins (<copy>{NOLIFT_SUFFIX}: a young copy the game drops 3x is shown without lifting)")
+        log(f"{twins} no-lift twins (<copy>{NOLIFT_SUFFIX}: a lifting copy the game drops 3x is shown without lifting)")
     if characters:
         log(f"characters: {sum(1 for m in made if m['character'] is not None)} puppets for {len(characters['files'])} "
             f"characters of the mod {characters['mod']} (CoopPuppet_<age>_C<file>, the mod's own model files)")
+    return {"actors": made, "skins": [entry for _, _, entry in skin_list], "test_skin": worn[0].id if worn else None,
+            "sound_lists": sound_lists, "body": bool(any_body), "pvp_failed": pvp_failed,
+            # row 285: per variant, the mod's AnimationParams its puppets took (the manifest's animation_params)
+            "animation_params": {v: sorted(p) for v, p in sorted(mod_anims.items()) if p}}
 
+
+def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound,
+                player_footsteps, skins=(), gai=None):
+    """The "native" part (parts.py): the remote players' real Player copies (native_copy.add_native_copies), with their
+    rows and size-table entries. pvp_on: the pack says "pvp" (no _Pvp copy left out by the puppets part). skins
+    (design-custom-models-0145 phase 3): [[id, hash, {age: project}]] of the model-only skins the puppets part made: each
+    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it)."""
+    out_romfs = os.path.join(out, "romfs")
+    mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
+    table, new_ai, new_gai = rec.table, rec.ai, rec.gai
+    # Row 11 G2 (native_copy.py): the remote players' real Player copies, CoopNative_<Age>, off this game's world.
+    # G4: each Character Select character's real Player, CoopNative_<Age>_C<nnn>, with its puppet's model, clips,
+    # cloth and heaps (native_copy.py); the module shows a pick as it when its pack lists it.
+    native_characters = {}
+    if characters:
+        mod_romfs = os.path.join(characters["dir"], "romfs")
+        has_file = lambda rel: os.path.isfile(os.path.join(mod_romfs, *rel.split("/")))
+        for v in VARIANTS:
+            src = os.path.join(romfs, "Pack", "Actor", f"Player_{v}.pack.zs")
+            files = [n for n in sorted(characters["files"]) if v in characters["files"][n]]
+            if not files or not os.path.isfile(src):
+                continue
+            members = sarc.read(dicts.decompress(read(src)))
+            anims = character_mod_anims(characters, v, members, dicts, lambda *_: None)
+            native_characters[v] = [
+                {"file": n, "project": character_project(v, n), "params": character_own_sets(anims, n, has_file),
+                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v]}
+                for n in files]
+    # rc17 (native-pvp-0130): in a pack that says "pvp", each copy's PvP twin (CoopNative_<Age>_Pvp, and
+    # CoopNative_<Age>_C<nnn>_Pvp for a character) too, so with PvP on (the default) the other players are still
+    # shown as their real Player.
+    native_copies = native_copy.add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log,
+                                                  projects=link_projects,
+                                                  pvp_clients=sp.clients if pvp_on else None,
+                                                  client_chains=sp.client_chains, characters=native_characters,
+                                                  attention_members=sp.attention_members or None,
+                                                  own_steps=sound and not player_footsteps,
+                                                  skins={v: [{"skin": sid, "project": projects[v]}
+                                                             for sid, _, projects in skins or () if v in projects]
+                                                         for v in VARIANTS})
+    # design-native-copies-uses-0144 U2: the copies' harmless gear twins <item>_CopyGear (native_copy.add_gear_twins),
+    # only beside copies; nothing wears one until the module's Director::Equip names it for a native copy.
+    native_gear = native_copy.add_gear_twins(romfs, out_romfs, dicts, table, ai_rows,
+                                             {r["__RowId"]: r for r in gai or ()}, new_ai, new_gai, log) \
+        if native_copies else []
+    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear]}
+
+
+def make_actors_small(out, log, rec, romfs, dicts, ai_rows, sp, stand_in_effects, enemy_forms_on):
+    """The "actors-small" part (parts.py): the shots and stand-ins, the impacts, your own Link's lift, the enemy forms,
+    the spirit fairy and the forms' names, with their rows and size-table entries. Its pieces of coop_puppet.json."""
+    out_romfs = os.path.join(out, "romfs")
+    mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
+    table, new_ai, new_gai = rec.table, rec.ai, rec.gai
+    lift_param, lift_chain = sp.lift_param, sp.lift_chain
     src = os.path.join(romfs, "Pack", "Actor", f"{IMPACT_SOURCE}.pack.zs")
     template = None
     impact_members = {}  # (the source's files: the trail's and impacts' params are sized from them, effect_entry)
@@ -3904,35 +4193,6 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         shots.append({"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack),
                       "param_size": ap_size, "members": names, "effect": None, "elink": user})
         log(f"{name}: {len(names)} files, {len(pack)} bytes -> {dst_rel} (ELink user {user})")
-
-    # Row 11 G2 (native_copy.py): the remote players' real Player copies, CoopNative_<Age>, off this game's world.
-    # G4: each Character Select character's real Player, CoopNative_<Age>_C<nnn>, with its puppet's model, clips,
-    # cloth and heaps (native_copy.py); the module shows a pick as it when its pack lists it.
-    native_characters = {}
-    if characters:
-        mod_romfs = os.path.join(characters["dir"], "romfs")
-        has_file = lambda rel: os.path.isfile(os.path.join(mod_romfs, *rel.split("/")))
-        for v in VARIANTS:
-            src = os.path.join(romfs, "Pack", "Actor", f"Player_{v}.pack.zs")
-            files = [n for n in sorted(characters["files"]) if v in characters["files"][n]]
-            if not files or not os.path.isfile(src):
-                continue
-            members = sarc.read(dicts.decompress(read(src)))
-            anims = character_anims(v, members)
-            native_characters[v] = [
-                {"file": n, "project": character_project(v, n), "params": character_own_sets(anims, n, has_file),
-                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v]}
-                for n in files]
-    # rc17 (native-pvp-0130): in a pack that says "pvp", each copy's PvP twin (CoopNative_<Age>_Pvp, and
-    # CoopNative_<Age>_C<nnn>_Pvp for a character) too, so with PvP on (the default) the other players are still
-    # shown as their real Player.
-    native_copies = native_copy.add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log,
-                                                  projects=link_projects,
-                                                  pvp_clients=clients if clients and not pvp_failed else None,
-                                                  client_chains=client_chains, characters=native_characters,
-                                                  attention_members=attention_members or None,
-                                                  own_steps=sound and not player_footsteps)
-
     impacts = []
     for name, elink_user, slink_user, key in IMPACTS if template is not None else ():
         files = impact_files(template, name, elink_user, slink_user, key)
@@ -3948,21 +4208,39 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                         "pack": dst_rel, "pack_bytes": len(pack), "members": sorted(files)})
         log(f"{name}: {key} on {elink_user or '-'} / {slink_user or '-'}, {len(pack)} bytes -> {dst_rel}")
 
-    player_lift = None
+    player_lift = []
     if lift_param is not None:
-        player_lift = write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain, log)
+        # build-carry-any-age-0144: both real Players (PLAYER_LIFT_ACTORS), each on its own (one failing leaves the
+        # other's, a note).
+        player_lift = [made for actor in PLAYER_LIFT_ACTORS
+                       if (made := write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain, log,
+                                                         actor=actor))]
 
     forms = []
     if enemy_forms_on:
-        if game_reader is not None:
-            fetch_from_game(romfs, game_reader, forms_game_files(game_reader))
-            fetch_from_game(romfs, game_reader, [f"Pack/Actor/{spirit_fairy.SPIRIT_SOURCE}.pack.zs"])
         forms = write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)
         # The spirit goes in the manifest's forms so other games make its copy; "copy_of" keeps it out of the names
         # and icons steps (they list only a kind's own form).
         forms += [dict(f, copy_of=f["from"]) for f in
                   write_spirit_fairy(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)]
     write_form_names(romfs, mod_dir, dicts, forms, log)
+    return {"shots": shots, "impacts": impacts, "player_lift": player_lift, "forms": forms}
+
+
+def make_ui(out, say, rec, romfs, dicts, stages, title_rows, pause_tab, charsel_native, forms, game_reader):
+    """The "ui" part (design-pack-parts-0144 phase 3): every menu and screen the pack adds (PackRun .. form swap, the
+    forms' icons), written under out (the pack's folder), sized through rec.table. -> what coop_puppet.json says of
+    them. The start merge rewrites these files in place, so the part is a copy part (parts.PARTS)."""
+    out_romfs = os.path.join(out, "romfs")
+    table, log = rec.table, say
+    # Left out for a reason of this PC (a file held open, a full disk, the icon tools missing): the part is not kept,
+    # the next make tries again (a game file that does not fit is the same on every make: kept).
+    soft = []
+
+    def left(e, line):
+        if isinstance(e, OSError) and not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            soft.append(line)
+        log(line)
 
     # The title screen's Host, Join and Co-op Settings rows (title_menu.py): left out on any trouble,
     # the puppets do not need them.
@@ -3970,6 +4248,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     # All or nothing (title_menu.build writes only when every file was made).
     # One view of the game's files for every UI builder (ui_pack.PackRun): what one made is what the next reads (the
     # language archives get both steps' labels), and each size-table entry grows once from the game's original.
+    stages.start("ui-run")
     ui_run = ui_pack.PackRun(romfs, table)
     # Co-op's own Characters tab (charsel_ui.py: Snail's page, picker and Customize for Link, the owner 2026-11-22),
     # with the - menu's four-tab header: only when no Character Select mod brings his (charsel_native, main:
@@ -3977,18 +4256,20 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     # the title rows' and the pause menu's edits go on top of its files. The code patch goes into the pack's exefs
     # (the bytes the kit put there before the game's build: hookshot-build.ps1). All or nothing: on any trouble neither
     # the files nor the code patch (a tab whose code points at screens the game lacks would be worse than none).
+    stages.start("ui-characters-tab")
     charsel_files = []
     if pause_tab and charsel_native:
         try:
             charsel_files = charsel_ui.build(romfs, out_romfs, dicts, table,
                                              lambda root, r, data: write(os.path.join(root, r), data), recompress,
                                              log, run=ui_run)
-            charsel_ui.write_code_patch(mod_dir)
+            charsel_ui.write_code_patch(out)
         except (charsel_ui.CharselError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
-            log(f"characters tab: left out ({e}); the - menu keeps the game's three tabs and co-op's")
+            left(e, f"characters tab: left out ({e}); the - menu keeps the game's three tabs and co-op's")
             charsel_files = []
-            charsel_ui.remove_code_patch(mod_dir)
+            charsel_ui.remove_code_patch(out)
+    stages.start("ui-title")
     title_files = []
     if title_rows:
         try:
@@ -3996,7 +4277,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                            lambda root, r, data: write(os.path.join(root, r), data), recompress, log,
                                            run=ui_run)
         except (title_menu.TitleMenuError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
-            log(f"title menu: rows left out ({e}); the title keeps its own three, co-op uses the Minus prompt")
+            left(e, f"title menu: rows left out ({e}); the title keeps its own three, co-op uses the Minus prompt")
     # The pause menu's Multiplayer tab and page (pause_menu.py, issue 264): Hookshot's game only (--pause-tab), with
     # the co-op module that shows them (patch 0030); both stored hidden, so without the module the menu is the game's.
     # After the title rows, through the same view (ui_run): its labels join theirs in each language archive. All or
@@ -4005,6 +4286,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     # game's own right of the Map, when every file it is made from is the game's own and co-op's Characters tab is
     # made (with the Character Select mod his layout category and screens table win). Tried first without writing
     # (all of it can be made), so the pause menu leaves its page out of the strip only when the screen has it.
+    stages.start("ui-coop-menu-trial")
     coop_screen = False
     if pause_tab and charsel_native:
         try:
@@ -4012,7 +4294,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             coop_screen = True
         except (coop_menu.CoopMenuError, charsel_ui.CharselError, ui_pack.UiPackError, sarc.SarcError, OSError,
                 ValueError, KeyError, IndexError, struct.error) as e:
-            log(f"co-op's - menu screen: left out ({e}); the - menu's tabs keep their page in the strip")
+            left(e, f"co-op's - menu screen: left out ({e}); the - menu's tabs keep their page in the strip")
+    stages.start("ui-pause-tab")
     pause_files = []
     if pause_tab:
         try:
@@ -4020,8 +4303,9 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                            lambda root, r, data: write(os.path.join(root, r), data), recompress, log,
                                            run=ui_run, minus_page=not coop_screen)
         except (pause_menu.PauseMenuError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
-            log(f"pause menu: the Multiplayer tab left out ({e}); the pause menu keeps its four")
+            left(e, f"pause menu: the Multiplayer tab left out ({e}); the pause menu keeps its four")
             coop_screen = False
+    stages.start("ui-coop-menu")
     if coop_screen:
         try:
             pause_files += coop_menu.build(romfs, out_romfs, dicts, table,
@@ -4029,10 +4313,11 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                            log, run=ui_run)
         except (coop_menu.CoopMenuError, charsel_ui.CharselError, ui_pack.UiPackError, sarc.SarcError, OSError,
                 ValueError, KeyError, IndexError, struct.error) as e:   # (it was made a moment ago: never seen)
-            log(f"co-op's - menu screen: NOT made after its trial ({e}); the - menu's tabs have no page this time")
+            left(e, f"co-op's - menu screen: NOT made after its trial ({e}); the - menu's tabs have no page this time")
     # The other players on the game's own maps (map_icons.py, native-ui-audit item 8): hidden copies of the map icon
     # part in MapMenu_00, after the menus' steps through the same view (ui_run), so their edits of Common are kept.
     # Hookshot's game only (the module shows them); left out on any trouble: the maps then show no other players.
+    stages.start("ui-map-icons")
     if pause_tab:
         try:
             pause_files += map_icons.build(romfs, out_romfs, dicts, table,
@@ -4040,12 +4325,13 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                            log, run=ui_run)
         except (map_icons.MapIconsError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
-            log(f"map icons: left out ({e}); the maps show no other players")
+            left(e, f"map icons: left out ({e}); the maps show no other players")
     # Co-op's chat window (coop_talk.py, row 340): the talk window's layout on a screen of the banner's class, for chat
     # in the game's own talk window. Row 356: with the Character Select mod too (its layout category, screens table,
     # Common and Mals win; the kit's start merges our row, layout name, layout and messages into his copies:
     # merge_tables merge_rows / merge_members). It was made only with co-op's own Characters tab, so a kit with his
     # mod had chat on the banner. Left out on any trouble: chat stays on the banner (the module finds no CoopTalk_00).
+    stages.start("ui-talk")
     talk_window = False
     if pause_tab:
         try:
@@ -4055,11 +4341,12 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             talk_window = True
         except (coop_talk.CoopTalkError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
-            log(f"co-op's chat window: left out ({e}); chat stays on the banner")
-    # design-chat-global-private-0143 P1 (coop_chat.py): the chat log CoopChat_00, the talk window's layout with its
-    # dialog hidden and the game's HUD text lines added, for the room's chat in the bottom left corner. Made whenever
+            left(e, f"co-op's chat window: left out ({e}); chat stays on the banner")
+    # design-chat-global-private-0143 P1 (coop_chat.py): the chat log CoopChat_00, the game's small
+    # PlayerStatus3D_00 layout (never the talk window's: fix-crash-screen-alloc-null-0144) with the game's HUD text lines added, for the room's chat in the bottom left corner. Made whenever
     # the chat window is tried (after it, in the same pack run). Left out on any trouble: the module finds no
     # CoopChat_00 and chat stays as 0.14.2 (the chat window, or the banner).
+    stages.start("ui-chat")
     chat_log = False
     if pause_tab:
         try:
@@ -4069,10 +4356,11 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             chat_log = True
         except (coop_chat.CoopChatError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
-            log(f"co-op's chat log: left out ({e}); chat stays as before")
+            left(e, f"co-op's chat log: left out ({e}); chat stays as before")
     # Row 342 P-MENU (form_swap_ui.py): the form swap screen CoopFormSwap_00, the item choice's layout on a screen of the
     # banner's class, only with forms made (--enemy-forms). Left out on any trouble: the module finds no screen and D-pad
     # Down keeps P1's hold toggle (coop_enemy_forms_game.h StripCanShow).
+    stages.start("ui-form-swap")
     form_swap = False
     if pause_tab and forms:
         try:
@@ -4082,12 +4370,242 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             form_swap = True
         except (form_swap_ui.FormSwapError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
-            log(f"co-op's form swap screen: left out ({e}); D-pad Down keeps the hold toggle")
+            left(e, f"co-op's form swap screen: left out ({e}); D-pad Down keeps the hold toggle")
+    # Trial of Courage P0 + P2 (rogue_ui.py, design-rogue-levelup): the pick screen CoopRoguePick_00, the run HUD
+    # CoopRogueHud_00 and the result card CoopRogueResult_00, rows with no LifetimeGroup (the game never makes them; the
+    # module makes them for a run, so with the mode off they cost no screen heap). Left out on any trouble (the HUD and
+    # the result each on their own): the module finds no screen and says so.
+    if pause_tab:
+        try:
+            pause_files += rogue_ui.build(romfs, out_romfs, dicts, table,
+                                          lambda root, r, data: write(os.path.join(root, r), data), recompress,
+                                          log, run=ui_run)
+        except (rogue_ui.RogueUiError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
+                IndexError, struct.error) as e:
+            left(e, f"Trial of Courage's screens: left out ({e})")
     # Row 342 P-ICONS (form_icons.py): each made form's picture, UI/Tex/Icon/<form actor>.bntx.zs, drawn from its
     # compendium actor in the player's own romfs (only with the swap screen: its slots are where they show). A kind
     # that cannot be drawn has none and its slot shows its name only.
+    stages.start("form-icons")
     icon_files = write_form_icons(romfs, out_romfs, dicts, table, forms, log, game_reader) if form_swap else []
+    if form_swap and any("copy_of" not in f for f in forms) and form_icons.have_tools():
+        soft.append("form icons")
+    # design-trial-pictures-0145 (pick_icons.py): the Trial of Courage cards' pictures (heart container, heart, magic
+    # jars), UI/Tex/Icon/CoopPick_<X>.bntx.zs, with the Trial's screens (pause_tab). One that cannot be drawn is left
+    # out and its card keeps its stand-in; the manifest lists the ones made.
+    stages.start("pick-icons")
+    pick_files = write_pick_icons(romfs, out_romfs, dicts, table, log, game_reader) if pause_tab else []
+    return {"charsel_native": charsel_files, "title_menu": title_files, "pause_menu": pause_files,
+            "coop_screen": coop_screen, "talk_window": talk_window, "chat_log": chat_log, "form_swap": form_swap,
+            "form_icons": icon_files, "pick_icons": pick_files}, not soft
 
+
+# The ui part's data beside its code (parts.code_key hashes Python only): read by charsel_ui, coop_menu and ui_pack.
+UI_DATA = (("charsel", "data"), ("coopmenu", "data"), ("strings",))
+
+
+def ui_data_key(folder=None):
+    """SHA-256 of every file under UI_DATA (path and bytes): part of the ui part's key."""
+    folder = folder or os.path.dirname(os.path.abspath(__file__))
+    h = hashlib.sha256()
+    for sub in UI_DATA:
+        base = os.path.join(folder, *sub)
+        for root, dirs, files in os.walk(base):
+            dirs.sort()
+            for n in sorted(files):
+                p = os.path.join(root, n)
+                h.update(os.path.relpath(p, folder).replace(os.sep, "/").encode("utf-8") + b"\0")
+                with open(p, "rb") as f:
+                    h.update(hashlib.sha256(f.read()).digest())
+    return h.hexdigest()
+
+
+def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=False, sound_user=None,
+          tunics=(), test_tunic=None, stand_in_effects=True, basic_xlink=False, title_rows=False, pause_tab=False,
+          look_copies=look_items.COPIES, perception=True, blade_copies=look_items.BLADE_COPIES,
+          skins=(), test_skin=None, game_has=None, game_read=None, game_reader=None, skin_effects=False, body=False, liftable=False,
+          models_key=None, pvp=False, characters=None, charsel_native=False, cloth=True, effects=True, carry=False,
+          enemy_forms_on=False, voice_cache_dir=None, parts_store=None, game_key=None, stages=None, carry_seat=False,
+          only=None, side=None):
+    """`game_reader`: the game as a hud reader (hud.NupReader for a .nup build, whose extracted `romfs` holds no sound
+    file): the Character Select voices' game files are read through it (character_voices).
+    `voice_cache_dir`: the kit's voice cache folder (`--voice-cache`, voice_cache.py, row 490; None: no cache, the
+    voices are made on every make as before).
+    `enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
+    is made with `--enemy-forms`, kit-paths.ps1 Get-KitPackArgs; False only for a hand-built pack without it).
+    `cloth`: each puppet has a cloth Physics of its own (add_cloth, row 313; `--no-cloth`: the pack before).
+    `characters`: find_characters()'s answer, for a puppet per character of the Character Select mod
+    (character_actor; each with its quiet copy, as the colours). `tunics`: the tunic colours to make puppets of (puppet_pack.tunic.COLORS; each is a model,
+    a tile and an actor per age, CoopPuppet_<age>_<Colour>). `test_tunic`: give the plain puppets
+    that colour too (a test of the colours with a hook that knows none).
+    `heaps`: {actor name: InstanceHeapSize} set outright, for tests of the heap (issue 111).
+    `sound`: False builds the puppets without Link's sounds (issue 131). `player_footsteps`: keep
+    the player's footstep param instead of the puppet's own (FOOTSTEP_OVERRIDES). `sound_user`: another
+    SLink user for the puppets' sounds (SLINK_DIR). `basic_xlink`: the shared ActorBasic XLink param
+    instead of the player's (test switch, the pack before puppet-looks). `look_copies`: how many
+    players' puppets can wear gear colours of their own (puppet_pack.look_items, a pool; 0: none).
+    `perception`: True makes the puppets a target of the game's perception (PERCEPTION_SOURCE), each with a
+    quiet copy (quiet_name) for the scenes with stealth guards (guard_scenes); on by default (PERCEPTION_SOURCE).
+    `skins`: [(id, mod folder)] character model mods to make puppets of (skin.py; each a puppet per
+    age it changes, CoopPuppet_<age>_Skin_<id>). `test_skin`: one of those ids; every other puppet
+    (plain and colours) wears that model too, a test with a hook that knows no skins. `skin_effects`: the
+    skins' own copies of the game's effect files go into the pack too (skin.effect_files; every sword with
+    that effect shows it, for everyone whose pack has the skin).
+    `body`: every puppet gets a body of its own (`--puppet-body`, puppet_body; on in the kit: its pack passes it).
+    `liftable`: every puppet, young and adult, gets Ruto's LiftableRef (`--puppet-liftable`, liftable_param; on in the kit).
+    `pvp`: every puppet gets a `_Pvp` copy beside it (`--puppet-pvp`, add_pvp; on in the kit); the manifest
+    then says "pvp": true.
+    `stages`: a StageClock for the "stage <name> <s>" lines (None: one on `log`).
+    `side` (design-pack-parts-0144 phase 5, with a store): called once the "characters" part is in the store; it starts
+    the SIDE_PARTS in a process of their own (_start_side) and returns a wait function, called before the first of them
+    here: they are then found in the store (made there, from the same keys) and placed as a reuse.
+    `only` (that process): only these parts are made (and "characters", found in the store); every other part gives an
+    empty piece, no voices, no tables, no manifest: the make ends after the last of them (returns None)."""
+    stages = stages or StageClock(log)
+    stages.start("setup")
+    heaps = heaps or {}
+    if not os.path.isfile(os.path.join(romfs, "Pack", "ZsDic.pack.zs")):
+        raise BuildError(f"{romfs} does not look like the game's romfs (no Pack/ZsDic.pack.zs)")
+    dicts = zs.Dicts.from_romfs(romfs)
+    if PACK_DICT not in dicts.by_name:
+        raise BuildError(f"Pack/ZsDic.pack.zs has no {PACK_DICT}")
+    out_romfs = os.path.join(mod_dir, "romfs")
+
+    ai_path = find_one(romfs, "RSDB/ActorInfo.Product.*.rstbl.byml.zs")
+    gai_path = find_one(romfs, "RSDB/GameActorInfo.Product.*.rstbl.byml.zs")
+    rs_path = find_one(romfs, "System/Resource/ResourceSizeTable.Product.*.rsizetable.zs")
+    ai_raw, gai_raw, rs_raw = read(ai_path), read(gai_path), read(rs_path)
+    ai_old = dicts.decompress(ai_raw)
+    gai_old = dicts.decompress(gai_raw)
+    ai = byml.loads(ai_old)
+    gai = byml.loads(gai_old)
+    table = rstb.Rstb.loads(dicts.decompress(rs_raw))
+    ai_rows = {r["__RowId"]: r for r in ai}
+    if sound and sound_user and not any(r.get("SLinkUserName") == sound_user for r in ai):
+        raise BuildError(f"no actor has the SLink user {sound_user}")
+    new_ai, new_gai = [], []
+    # The game's pieces the actor parts share, read on every make (_setup_pieces: nothing written).
+    sp = _setup_pieces(romfs, dicts, table, liftable=liftable, carry=carry, pvp=pvp, perception=perception, log=log)
+    seen_by, lift_param, clients = sp.seen_by, sp.lift_param, sp.clients
+    for c in list(tunics) + ([test_tunic] if test_tunic else []):
+        if c not in tunic.COLORS:
+            raise BuildError(f"no tunic colour {c} (have {', '.join(tunic.COLORS)})")
+    tunics = list(dict.fromkeys(list(tunics) + ([test_tunic] if test_tunic else [])))
+
+    def part(name, make, flags=None, reads=()):
+        """One part of the make (parts.py; parts_store: its kept copy is used again while its key holds). make(out, log,
+        rec) writes under out and sizes and rows through rec (parts.Recorder); flags: every value it takes beside the
+        game and its code; reads: the parts whose key goes into its own."""
+        if only is not None and name not in only and name != "characters":
+            return _Skipped()
+        if side_wait and name in SIDE_PARTS:
+            side_wait.pop()()
+        keys = [parts_store.keys.get(r) for r in reads] if parts_store is not None else ()
+        return parts.run(name, make, mod_dir, store=parts_store, game=game_key, flags=flags, reads=keys, log=log,
+                         table=table, rows=(new_ai, new_gai))
+
+    side_wait = []   # (the side process's wait, once started: called before the first side part)
+    tunics_off = not tunics  # --tunics none: on purpose, the kit says nothing (kit-paths.ps1)
+    stages.start("tunics")
+    made_tunics = part("tunics", lambda out, say, rec: make_tunics(out, say, rec, romfs, dicts, tunics),
+                       {"tunics": tunics}) if tunics else {}
+    tunic_files = made_tunics.get("tunics", {})
+    self_tiles = made_tunics.get("self_tiles", {})
+    self_dark_tiles = made_tunics.get("self_dark_tiles", {})
+    self_files = made_tunics.get("self_files", {})
+    look_files = dict(made_tunics.get("look_files", {}))
+    tunics = [c for c in tunics if c in tunic_files]
+    test_tunic = test_tunic if test_tunic in tunic_files else None
+    look_copies = max(0, min(look_copies, look_items.MAX_COPIES))
+    look_on = {"tunics": bool(tunics), "green": "green" in look_files, "look_copies": look_copies,
+               "blade_copies": blade_copies}
+    stages.start("look")
+    made_look = part("look", lambda out, say, rec: make_look(out, say, rec, romfs, dicts, ai_rows, gai, look_on["tunics"],
+                                                          look_on["green"], look_copies, blade_copies), look_on)
+    look_files.update(made_look["look_files"])
+    look_item_files, blade_files = made_look["look_items"], made_look["blade_items"]
+    # R1: with the Character Select mod, the other players' Links name a project its hook never redirects.
+    stages.start("characters")
+    link_projects = part("characters", lambda out, say, rec: make_characters(out, say, rec, romfs, dicts)
+                         )["link_projects"] if characters else {}
+    if side is not None and parts_store is not None and only is None:
+        wait = side()
+        if wait is not None:
+            side_wait.append(wait)
+    # The Character Select mod's voices: each puppet its own sound list (character_voices; none: as before). The
+    # --sound-user test switch names one for all. (not in the side process: no part it makes reads them)
+    voices = (character_voices(characters, romfs, dicts, log, game=game_reader, voice_cache_dir=voice_cache_dir)
+              if characters and sound and not sound_user and only is None else None)
+    voiced = voices if voices and "lists" in voices else None
+    # The mod inputs beside the game: the Character Select mod's and each skin's folder (parts.game_key: every file's
+    # path, size and time), only with a store (no key is made without one).
+    mod_key = parts.game_key(characters["dir"]) if characters and parts_store is not None else None
+    skin_keys = [[sid, folder, parts.game_key(folder) if parts_store is not None else None] for sid, folder in skins]
+    stages.start("puppets")
+    made_puppets = part("puppets", lambda out, say, rec: make_puppets(
+        out, say, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_footsteps, sound_user, basic_xlink, tunics,
+        test_tunic, skins, test_skin, game_has, game_read, skin_effects, body, pvp, characters, cloth, effects,
+        link_projects, voiced, carry_seat=carry_seat),
+        {"tunics": tunics, "test_tunic": test_tunic, "heaps": heaps, "sound": sound, "player_footsteps": player_footsteps,
+         "sound_user": sound_user, "basic_xlink": basic_xlink, "skins": skin_keys, "test_skin": test_skin,
+         "skin_effects": skin_effects, "body": body, "liftable": liftable, "carry": carry, "pvp": pvp,
+         "perception": perception, "cloth": cloth, "effects": effects, "characters": characters, "mod": mod_key,
+         "link_projects": link_projects, "voices": sorted(voiced["lists"]) if voiced else None,
+         "carry_seat": carry_seat},
+        reads=parts.READS["puppets"])
+    made, sound_lists = made_puppets["actors"], made_puppets["sound_lists"]
+    any_body, pvp_failed = made_puppets["body"], made_puppets["pvp_failed"]
+    pvp_on = bool(clients and not pvp_failed)
+    # design-custom-models-0145 phase 3: each model-only skin the puppets part made whole (its model is in the pack)
+    # gets its real Player copy too (native_skins: [id, hash, {age: project}]; the same list makes the same part).
+    native_skins = [[e["id"], e.get("sha256"), dict(sorted(e["models"].items()))]
+                    for e in made_puppets["skins"] or () if e.get("form") == "model"]
+    stages.start("native")
+    made_native = part("native", lambda out, say, rec: make_native(
+        out, say, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound, player_footsteps,
+        native_skins, gai),
+        {"characters": characters, "mod": mod_key, "cloth": cloth, "link_projects": link_projects, "pvp": pvp_on,
+         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins}, reads=parts.READS["native"])
+    native_copies = made_native["native_copies"]
+    native_gear = made_native.get("native_gear", [])
+    stages.start("actors-small")
+    if side_wait:   # (the side process fetches the same forms' files into the same romfs folder: none written by both)
+        side_wait.pop()()
+    if enemy_forms_on and game_reader is not None:   # (the forms' game files into the romfs folder: the part's input)
+        fetch_from_game(romfs, game_reader, forms_game_files(game_reader))
+        fetch_from_game(romfs, game_reader, [f"Pack/Actor/{spirit_fairy.SPIRIT_SOURCE}.pack.zs"])
+    made_small = part("actors-small", lambda out, say, rec: make_actors_small(
+        out, say, rec, romfs, dicts, ai_rows, sp, stand_in_effects, enemy_forms_on),
+        {"stand_in_effects": stand_in_effects, "enemy_forms": enemy_forms_on, "liftable": liftable})
+    shots, impacts, player_lift, forms = (made_small[k] for k in ("shots", "impacts", "player_lift", "forms"))
+
+    # The menus and screens (make_ui): one part, after the actor parts (the form swap screen and the icons read the forms).
+    # Its "ui-*" stage lines come from make_ui when it is made; a reuse is all in "ui".
+    stages.start("ui")
+    ui_made = {}
+
+    def ui(out, say, rec):   # (None: made, not kept; make_ui says why)
+        piece, keep = make_ui(out, say, rec, romfs, dicts, stages, title_rows, pause_tab, charsel_native, forms,
+                              game_reader)
+        ui_made.update(piece)
+        return piece if keep else None
+
+    made_ui = part("ui", ui,
+                   {"title_rows": bool(title_rows), "pause_tab": bool(pause_tab), "charsel_native": bool(charsel_native),
+                    "data": ui_data_key() if parts_store is not None else None},
+                   reads=parts.READS["ui"]) or ui_made
+    if not made_ui["charsel_native"]:
+        charsel_ui.remove_code_patch(mod_dir)   # (none written by the part: none from an older make either)
+    charsel_files, title_files, pause_files, icon_files = (made_ui[k] for k in ("charsel_native", "title_menu",
+                                                                                "pause_menu", "form_icons"))
+    coop_screen, talk_window, chat_log, form_swap = (made_ui[k] for k in ("coop_screen", "talk_window", "chat_log",
+                                                                          "form_swap"))
+    pick_files = made_ui.get("pick_icons", [])   # (a ui part kept by an older make has no list: none made then)
+    if only is not None:
+        stages.end()
+        return None
+
+    stages.start("tables")
     if characters:
         # The mod's own rows first, the pack's own over them, then the player's own Link's heaps (as the mod alone).
         mod_ai = character_mod_rows(characters, rel(romfs, ai_path), dicts, ai_rows, log)
@@ -4154,6 +4672,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         write(os.path.join(out_romfs, r), recompress(dicts, read(path), new))
         log(f"wrote {r}")
 
+    stages.start("maps")
     guards = guard_scenes(romfs, dicts) if seen_by else {}
     quiet_scenes = sorted(guards)
     if seen_by:
@@ -4164,11 +4683,16 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         "actors": made,
         "shots": shots,
         "impacts": impacts,
-        "native_copies": [c["actor"] for c in native_copies],
+        "native_copies": native_copies,
+        "native_gear": native_gear,   # design-native-copies-uses-0144 U2: the copies' <item>_CopyGear twins
         **({"forms": forms} if enemy_forms_on else {}),
+        "hv": hv_manifest(forms),  # design-hv-setup-menu-0144: read by the game's setup check (PACK CHANGE)
         "tunics": tunic_files,
-        "skins": [entry for _, _, entry in skin_list],
-        "test_skin": worn[0].id if worn else None,
+        "skins": made_puppets["skins"],
+        # design-custom-models-0145: the kit's key of the installed models (profile\coop-models) this pack was made
+        # with (--models-key; kit-paths.ps1 Get-KitCoopModelsKey): another key makes the pack again. None: not given.
+        "models_key": models_key,
+        "test_skin": made_puppets["test_skin"],
         "self_tiles": self_tiles,
         "self_dark_tiles": self_dark_tiles,
         "self_files": self_files,
@@ -4181,7 +4705,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                         "colours": characters.get("colours"),
                         # row 285: per variant, the mod's AnimationParams its puppets took (retargeted clips), as the
                         # log's "the Player_<v> puppets take ...'s <path> (retargeted clips)" lines; a test reads it
-                        "animation_params": {v: sorted(p) for v, p in sorted(mod_anims.items()) if p},
+                        "animation_params": made_puppets["animation_params"],
                         **({"barslist": {"file": voices["rel"], "sha256": voices["sha256"], "voices": bool(voiced),
                                          # row 489: did the voice step make the characters' voices, and if not why
                                          # (the kit's pack hint names it unless it is the by-design no-numpy case)
@@ -4217,6 +4741,9 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         "chat_log": chat_log,   # (co-op's chat log CoopChat_00 made: coop_chat.py)
         "form_swap": form_swap,   # (row 342: the form swap screen CoopFormSwap_00 made: form_swap_ui.py)
         "form_icons": icon_files,   # (row 342: the forms' pictures UI/Tex/Icon/CoopForm_<X>.bntx.zs: form_icons.py)
+        # (design-trial-pictures-0145: the Trial cards' pictures made, by name, UI/Tex/Icon/<name>.bntx.zs: pick_icons.py;
+        # always present, [] when none was made: the module shows the stand-ins, the kit does not remake for it)
+        "pick_icons": pick_files,
         "charsel_native": charsel_files,   # (co-op's own Characters tab: its files; [] with Character Select's own)
         # (row 530: whether the tab was wanted, charsel_native_wanted: the kit makes the pack again when that changes,
         # kit-paths.ps1 Get-PuppetPackHint. [] above is also a tab that could not be made, so the list cannot tell.)
@@ -4228,25 +4755,23 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     if lift_param:
         manifest["liftable"] = True  # --puppet-liftable (off: the manifest as before)
         if player_lift:
-            manifest["player_liftable"] = player_lift   # row 419: the real Player_Child is liftable (gated by the module)
+            # row 419: the real Player_Child (and Player_Adult) is liftable (gated by the module): one entry each
+            manifest["player_liftable"] = player_lift
     if clients and not pvp_failed:
         manifest["pvp"] = True  # --puppet-pvp (off, or an auto pack missing a copy: the manifest as before)
-    scenes, rooms, points = dungeon_rooms.write_table(romfs, os.path.join(mod_dir, "coop_rooms.txt"), dicts)
-    log(f"coop_rooms.txt: {points} placements in {rooms} rooms of {scenes} dungeons")
-    manifest["rooms"] = {"scenes": scenes, "rooms": rooms, "placements": points}
-    maps = map_captures.write_table(romfs, os.path.join(mod_dir, "coop_maps.txt"))
-    log(f"coop_maps.txt: {maps} maps (players on the minimap and the pause map)")
-    manifest["maps"] = maps
-    # Row 341: the typing / talking / muted marks the game's own font can draw (talk_marks.py); the module shows a
-    # mark only when it is listed here (none: the words of before).
-    try:
-        manifest["talk_marks"] = talk_marks.marks(romfs, dicts)
-    except (ValueError, KeyError, IndexError, OSError, struct.error) as e:   # a font not read: no marks
-        log(f"talk marks: the game's fonts not read ({e})")
-        manifest["talk_marks"] = []
-    log(f"talk marks: {', '.join(manifest['talk_marks']) or 'none (the font has none of them)'}")
+    # The "maps" part (parts.py; parts_store: its kept copy is used again while its key holds).
+    manifest.update(parts.run("maps", lambda out, say: write_maps(romfs, out, dicts, say), mod_dir,
+                              store=parts_store, game=game_key, log=log))
+    # design-pack-parts-0144 phase 3: the pack's format (format.json; the kit's plan waits for a make only when the
+    # module cannot use the pack in place) and, with a store, what it was assembled from (parts.plan_pack).
+    manifest["format"] = parts.pack_format()[0]
+    if parts_store is not None:
+        manifest["parts"] = dict(parts_store.keys)
+        manifest["part_code"] = parts.part_codes()
+        manifest["game_key"] = game_key
     manifest["tool_sha256"] = tool_hash()  # the kit compares it with its own tool (Get-PuppetPackHint)
     write(os.path.join(mod_dir, "coop_puppet.json"), json.dumps(manifest, indent=1).encode())
+    stages.end()
     return manifest
 
 
@@ -4306,10 +4831,14 @@ def main(argv=None):
                          "failed pack; the kit's pack passes it")
     ap.add_argument("--puppet-liftable", nargs="?", const=True, default=False, choices=[True, "auto"],
                     type=lambda v: "auto" if v == "auto" else v,
-                    help="native puppets phase 3 (docs/native-puppets.md): every young (child) puppet gets Ruto's "
-                         "LiftableRef, so Link can lift and carry it as Ruto; adult puppets never. "
+                    help="native puppets phase 3 (docs/native-puppets.md): every puppet (young and adult) gets Ruto's "
+                         "LiftableRef, so Link can lift and carry it as Ruto. "
                          "'--puppet-liftable auto' (the kit's pack, row 317): the same, or no lifting (a note) when "
                          "the romfs lacks Ruto's pieces; the kit's pack passes it")
+    ap.add_argument("--puppet-carry-seat", action="store_true",
+                    help="with --puppet-liftable: the young puppets get the carry seat's RidableRef (add_carry_seat), "
+                         "for the carry-seat probe (LICHII_COOP_CARRY_SEAT) only; off: no Ridable on any puppet "
+                         "(the seat ride is off, fix-crash-evidence-0144)")
     ap.add_argument("--voice-cache", metavar="DIR",
                     help="row 490: keep the Character Select voices in DIR and put them back while the voice code, the "
                          "characters and the game's sound files are the same (the kit passes <kit>/hookshot/voice-cache; "
@@ -4362,6 +4891,9 @@ def main(argv=None):
                     help="the --skin mods' own copies of the game's effect files (Effect/, ELink2/: a recoloured "
                          "sword glow) go into the pack as they are. This changes every Master Sword in your game "
                          "(and every sword with that effect), worn or not, solo too")
+    ap.add_argument("--models-key", metavar="KEY",
+                    help="the kit's key of the installed models given as --skin (written into coop_puppet.json "
+                         "\"models_key\": a pack made with another key is made again)")
     ap.add_argument("--test-skin", metavar="ID",
                     help="test switch: every puppet wears the --skin of this id (a hook that knows no skins)")
     ap.add_argument("--look-copies", type=int, default=look_items.COPIES, metavar="N",
@@ -4372,7 +4904,82 @@ def main(argv=None):
                          "(look_items.is_wearer_item; 0: none, puppets wear the game's items)")
     ap.add_argument("--no-characters", action="store_true",
                     help="no puppets for the characters of an installed Character Select mod (find_characters)")
+    ap.add_argument("--parts-store", metavar="DIR",
+                    help="keep each part of the pack here and use it again while its key holds (parts.py; "
+                         "without it every part is made)")
+    ap.add_argument("--repair", action="store_true",
+                    help="empty the --parts-store first: every part is made again (Start Squadala.bat -Repair)")
+    ap.add_argument("--plan", action="store_true",
+                    help="make nothing: print what a make of the pack in --mod-dir would be, as JSON (parts.plan_pack: "
+                         "answer none / refresh / wait, the parts made again, about how many seconds)")
+    ap.add_argument("--lock", metavar="FILE",
+                    help="hold FILE locked while the make runs and say in it how it ended (parts.MakeLock: a make the "
+                         "kit started beside the game)")
+    ap.add_argument("--background", action="store_true",
+                    help="run at below-normal priority (a make the kit started beside the game; its job processes too)")
+    ap.add_argument("--out", metavar="FILE", help="this make's output lines into FILE (a make with no console of its own)")
+    ap.add_argument("--err", metavar="FILE", help="its error lines into FILE")
     a = ap.parse_args(argv)
+    _redirect(a.out, 1, "stdout")
+    _redirect(a.err, 2, "stderr")
+    if a.background:
+        _below_normal()
+    if a.plan:
+        return _main_plan(a)
+    if a.lock:
+        try:
+            lock = parts.MakeLock(a.lock, a.mod_dir or a.user_dir)
+        except parts.LockHeld:
+            print(f"error: another make of the puppet pack is running (it holds {a.lock})", file=sys.stderr)
+            return 3
+        code = 1
+        try:
+            code = _main_make(a)
+            return code
+        finally:
+            lock.close(code == 0)
+    return _main_make(a)
+
+
+def _redirect(path, fd, name):
+    """Output descriptor fd (1 or 2) into path, at the OS level, so the job processes the make starts write there too."""
+    if not path:
+        return
+    getattr(sys, name).flush()
+    f = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o644)
+    os.dup2(f, fd)
+    os.close(f)
+    setattr(sys, name, open(fd, "w", encoding="utf-8", errors="replace", buffering=1, closefd=False))
+
+
+def _below_normal():
+    """This process (and the job processes it starts later) at below-normal priority: Windows hands a child a parent's
+    BELOW_NORMAL class; elsewhere nice 10. A refusal is ignored (the make runs as it is)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)   # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(10)
+    except (OSError, AttributeError):
+        pass
+
+
+def _main_plan(a):
+    """--plan: one line of JSON (parts.plan_pack) for the pack in --mod-dir; the game's file only by its key."""
+    if not a.mod_dir:
+        print("error: --plan needs --mod-dir (the pack in place)", file=sys.stderr)
+        return 2
+    game = parts.game_key(a.romfs) if os.path.exists(a.romfs) else None
+    print(json.dumps(parts.plan_pack(a.mod_dir, game, a.parts_store, tool_hash())))
+    return 0
+
+
+def _main_make(a):
+    if a.repair and a.parts_store and os.path.isdir(a.parts_store):
+        shutil.rmtree(a.parts_store, ignore_errors=True)
+        print(f"repair: every kept part removed ({a.parts_store}); all are made again")
     from_nup = os.path.isfile(a.romfs) and nup.is_nup(a.romfs)
     if from_nup:
         problems = dumpcheck.check_nup(a.romfs, a.any_version)
@@ -4383,14 +4990,18 @@ def main(argv=None):
         for p in problems:
             print(f"error: {p}", file=sys.stderr)
         return 1
+    a.game_key = parts.game_key(a.romfs) if a.parts_store else None
     if from_nup:
         # Only the files the build reads, into a temporary RomFS folder: the pack's sources, and
         # the scene files dungeon_rooms reads for coop_rooms.txt (Banc/<scene>/*.bcett.byml.zs;
         # without them a .nup gave an empty room table).
         tmp = tempfile.mkdtemp(prefix="coop-puppet-")
         try:
+            stages = StageClock()
+            stages.start("extract")
             with nup.Nup(a.romfs) as n:
                 extract_nup(n, tmp, menus=bool(a.title_rows or a.pause_tab))
+            stages.end()
             print(f"read the game files from {a.romfs}")
             with nup.Nup(a.romfs) as n:
                 return _main_build(a, tmp, hud.NupReader(n))
@@ -4442,23 +5053,159 @@ def _main_build(a, romfs, hud_reader=None):
             longpath.drop_long(mod_dir)
 
 
+# Phase 5 (design-pack-parts-0144): the parts made in a second process beside the make's own, on a make with a store.
+# They read no other part's piece but "characters" (made first, here): "actors-small" (its flags are the make's own) and
+# "ui" (it reads the characters and actors-small keys and the forms). Their size-table entries are checked on the replay
+# (parts.Recorder): one that read an entry an earlier part set here is made again here, never used wrong.
+SIDE_PARTS = ("actors-small", "ui")
+
+
+class _Skipped(dict):
+    """A part the side process does not make: every key reads as empty."""
+
+    def __missing__(self, key):
+        return {}
+
+
+def _side_parts(romfs, game, store_root, game_key, kwargs):
+    """build() in the side process: SIDE_PARTS only, into a folder thrown away (the store keeps them). game: the .nup or
+    the romfs folder (for its reader). Its lines are not said: the make's process says each part's kept lines on the
+    reuse."""
+    lines = []
+
+    def say(*args):
+        lines.append(" ".join(str(x) for x in args))
+
+    out = tempfile.mkdtemp(prefix="coop-side-")
+    try:
+        def go(reader):
+            build(romfs, out, log=say, parts_store=parts.Store(store_root, log=say), game_key=game_key, only=SIDE_PARTS,
+                  game_has=(lambda path: _reader_has(reader, path)) if reader is not None else None,
+                  game_read=reader.read if reader is not None else None, game_reader=reader,
+                  stages=StageClock(say), **kwargs)
+
+        if os.path.isfile(game) and nup.is_nup(game):
+            with nup.Nup(game) as n:
+                go(hud.NupReader(n))
+        else:
+            go(hud.DirReader(game))
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    return len(lines)
+
+
+def _start_side(a, romfs, kwargs):
+    """Starts _side_parts in one more process; -> a wait function for build(), or None (PUPPET_PACK_JOBS of 2 or less, one
+    CPU, or no process could be started: they are made here, in turn, as before)."""
+    want = os.environ.get("PUPPET_PACK_JOBS", "").strip()
+    if (want.isdigit() and int(want) <= 2) or (os.cpu_count() or 1) < 2:
+        return None
+    try:
+        from concurrent.futures import ProcessPoolExecutor
+        pool = ProcessPoolExecutor(max_workers=1)
+        job = pool.submit(_side_parts, romfs, a.romfs, a.parts_store, a.game_key, kwargs)
+    except Exception as e:   # (ImportError, OSError, a pickling error)
+        print(f"side parts: made here, in turn ({e.__class__.__name__}: {e})")
+        return None
+    print(f"side parts: {', '.join(SIDE_PARTS)} made in a process of their own beside the rest")
+
+    def wait():
+        t = time.monotonic()
+        try:
+            job.result()
+        except Exception as e:   # (it died, or its make raised: the parts are made here)
+            print(f"side parts: their process failed ({e.__class__.__name__}: {e}); made here")
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        print(f"side parts: waited {time.monotonic() - t:.1f} s for them")
+    return wait
+
+
+def _hud_beside(game, mod_dir, store_root, game_key, lang):
+    """The hud part in a process of its own, beside build() (design-pack-parts-0144 phase 5: it reads the game through
+    its own reader and writes only its own folder; no size-table entry, no row). game: the .nup or the romfs folder.
+    -> its log lines (said by the make's process once both are done)."""
+    lines = []
+
+    def say(*args):
+        lines.append(" ".join(str(x) for x in args))
+
+    store = parts.Store(store_root, log=say) if store_root else None
+    clock = StageClock(say)
+    clock.start("hud")
+
+    def run(reader):
+        parts.run("hud", lambda out, s: {} if _build_hud(reader, out, lang, s) else None, mod_dir, store=store,
+                  game=game_key, flags={"lang": lang}, log=say)
+
+    if os.path.isfile(game) and nup.is_nup(game):
+        with nup.Nup(game) as n:
+            run(hud.NupReader(n))
+    else:
+        run(hud.DirReader(game))
+    clock.end()
+    return lines
+
+
+def _start_hud_beside(a, mod_dir):
+    """A future of _hud_beside in one more process, or None (PUPPET_PACK_JOBS=1, or no process could be started: the
+    hud is then made after the rest, as before)."""
+    want = os.environ.get("PUPPET_PACK_JOBS", "").strip()
+    if want.isdigit() and int(want) <= 1:
+        return None
+    try:
+        from concurrent.futures import ProcessPoolExecutor
+        pool = ProcessPoolExecutor(max_workers=1)
+        job = pool.submit(_hud_beside, a.romfs, mod_dir, a.parts_store, a.game_key, a.hud_lang)
+        job.pool = pool
+        return job
+    except Exception as e:   # (ImportError, OSError, a pickling error: the hud is made in this process instead)
+        print(f"hud: made after the rest ({e.__class__.__name__}: {e})")
+        return None
+
+
+def _finish_hud_beside(job, wait=True):
+    """Its lines said; True when the hud was made there. A process that failed (it died, or the make raised) says one
+    line and returns False: the caller makes the hud in this process, as before."""
+    try:
+        for line in job.result() if wait else ():
+            print(line)
+        return wait
+    except Exception as e:
+        print(f"hud: its own process failed ({e.__class__.__name__}: {e}); made here")
+        return False
+    finally:
+        job.pool.shutdown(wait=True, cancel_futures=True)
+
+
 def _main_build_run(a, romfs, hud_reader, mod_dir, heaps, skins):
+    store = parts.Store(a.parts_store) if a.parts_store else None
+    want_hud = hud_reader is not None and not a.no_hud
+    # Phase 5 (design-pack-parts-0144): the hud (13% of a first make) is made in a process of its own beside the rest.
+    hud_job = _start_hud_beside(a, mod_dir) if want_hud else None
+    made = False
     try:
         tunics = [] if a.tunics.strip().lower() == "none" else [c.strip() for c in a.tunics.split(",") if c.strip()]
-        build(romfs, mod_dir, heaps=heaps, sound=not a.no_sound, effects=not a.no_effects,
-              player_footsteps=a.player_footsteps,
-              sound_user=a.sound_user, tunics=tunics, test_tunic=a.test_tunic,
-              stand_in_effects=not a.no_seed_trail, basic_xlink=a.basic_xlink,
-              title_rows=a.title_rows, pause_tab=a.pause_tab, look_copies=max(0, min(a.look_copies, look_items.MAX_COPIES)),
-              perception=not a.no_perception,
-              blade_copies=max(0, min(a.blade_copies, look_items.BLADE_COPIES)), skins=skins, test_skin=a.test_skin,
-              skin_effects=a.skin_effects,
-              game_has=(lambda path: _reader_has(hud_reader, path)) if hud_reader is not None else None,
+        # (every value but the game's reader and the store: the side process takes the same, _start_side)
+        kwargs = dict(heaps=heaps, sound=not a.no_sound, effects=not a.no_effects,
+                      player_footsteps=a.player_footsteps,
+                      sound_user=a.sound_user, tunics=tunics, test_tunic=a.test_tunic,
+                      stand_in_effects=not a.no_seed_trail, basic_xlink=a.basic_xlink,
+                      title_rows=a.title_rows, pause_tab=a.pause_tab,
+                      look_copies=max(0, min(a.look_copies, look_items.MAX_COPIES)),
+                      perception=not a.no_perception,
+                      blade_copies=max(0, min(a.blade_copies, look_items.BLADE_COPIES)), skins=skins,
+                      test_skin=a.test_skin, skin_effects=a.skin_effects, models_key=a.models_key,
+                      body=a.puppet_body, cloth=not a.no_cloth, liftable=a.puppet_liftable, pvp=a.puppet_pvp,
+                      carry=a.puppet_carry, carry_seat=a.puppet_carry_seat,
+                      enemy_forms_on=a.enemy_forms, voice_cache_dir=a.voice_cache,
+                      characters=None if a.no_characters else find_characters(mod_dir),
+                      charsel_native=charsel_native_wanted(mod_dir))
+        build(romfs, mod_dir, game_has=(lambda path: _reader_has(hud_reader, path)) if hud_reader is not None else None,
               game_read=hud_reader.read if hud_reader is not None else None, game_reader=hud_reader,
-              body=a.puppet_body, cloth=not a.no_cloth, liftable=a.puppet_liftable, pvp=a.puppet_pvp, carry=a.puppet_carry,
-              enemy_forms_on=a.enemy_forms, voice_cache_dir=a.voice_cache,
-              characters=None if a.no_characters else find_characters(mod_dir),
-              charsel_native=charsel_native_wanted(mod_dir))
+              parts_store=store, game_key=a.game_key,
+              side=(lambda: _start_side(a, romfs, kwargs)) if store is not None else None, **kwargs)
+        made = True
     except BuildError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -4468,8 +5215,14 @@ def _main_build_run(a, romfs, hud_reader, mod_dir, heaps, skins):
     except OSError as e:  # (player row 437: a plain line, not a traceback; with what to do when the folder is too deep)
         print(f"error: {_os_error_text(e)}", file=sys.stderr)
         return 1
-    if hud_reader is not None and not a.no_hud:
-        _build_hud(hud_reader, os.path.join(mod_dir, hud.HUD_DIR), a.hud_lang)
+    finally:
+        if hud_job is not None and not made:   # (the make failed: the hud's process ends before the kit goes on)
+            _finish_hud_beside(hud_job, wait=False)
+    if want_hud and not (hud_job is not None and _finish_hud_beside(hud_job)):
+        stages = StageClock()
+        stages.start("hud")
+        parts.run("hud", lambda out, say: {} if _build_hud(hud_reader, out, a.hud_lang, say) else None, mod_dir, store=store, game=a.game_key, flags={"lang": a.hud_lang})
+        stages.end()
     deep = longpath.long_files(mod_dir)
     if deep:
         # (Longshot reads no mod file past longpath.GAME_MAX: a pack with one would miss it in game. Not done: the kit
@@ -4490,14 +5243,36 @@ def _os_error_text(e):
     return f"the puppet pack could not be written: {text}" + (f"; {hint}" if hint else "")
 
 
-def _build_hud(reader, out_dir, lang):
+def _build_hud(reader, pack_dir, lang, log=print):
     """The co-op HUD's font, hearts and place names (hud.py). A failure here does not fail
-    the puppets: the co-op window then keeps its plain look."""
+    the puppets: the co-op window then keeps its plain look. True when made (the "hud" part is then kept)."""
     try:
-        hud.build(reader, out_dir, lang)
+        hud.build(reader, os.path.join(pack_dir, hud.HUD_DIR), lang, log)   # (HUD_DIR here: in the part's key)
     except (hud.HudError, nup.NupError, OSError, ValueError, KeyError) as e:
-        print(f"note: the co-op HUD's game look was not made ({e}); co-op still works, "
-              "with plain text.")
+        log(f"note: the co-op HUD's game look was not made ({e}); co-op still works, "
+            "with plain text.")
+        return False
+    return True
+
+
+def write_maps(romfs, out_dir, dicts, log=print):
+    """The "maps" part (parts.py): coop_rooms.txt, coop_maps.txt and the talk marks; their coop_puppet.json lines."""
+    piece = {}
+    scenes, rooms, points = dungeon_rooms.write_table(romfs, os.path.join(out_dir, "coop_rooms.txt"), dicts)
+    log(f"coop_rooms.txt: {points} placements in {rooms} rooms of {scenes} dungeons")
+    piece["rooms"] = {"scenes": scenes, "rooms": rooms, "placements": points}
+    maps = map_captures.write_table(romfs, os.path.join(out_dir, "coop_maps.txt"))
+    log(f"coop_maps.txt: {maps} maps (players on the minimap and the pause map)")
+    piece["maps"] = maps
+    # Row 341: the typing / talking / muted marks the game's own font can draw (talk_marks.py); the module shows a
+    # mark only when it is listed here (none: the words of before).
+    try:
+        piece["talk_marks"] = talk_marks.marks(romfs, dicts)
+    except (ValueError, KeyError, IndexError, OSError, struct.error) as e:   # a font not read: no marks
+        log(f"talk marks: the game's fonts not read ({e})")
+        piece["talk_marks"] = []
+    log(f"talk marks: {', '.join(piece['talk_marks']) or 'none (the font has none of them)'}")
+    return piece
 
 
 if __name__ == "__main__":

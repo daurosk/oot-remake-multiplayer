@@ -1,12 +1,12 @@
 coop: v4 world sync wraps (v3 0005 0013 0014 0024 0036 0041 0042 0045 0046 0051 0052 0054 0055 0056 0058 0064 0066 0067 0069 0070 0075): 31 coop.wrap.* wrap sites, hos_coop_wrap_<id> phase 0/1 as v3's lift
 
-Base: Longshot v4.1.0 + patches-v4 0001-0013. Apply with: git apply hookshot/patches-v4/0014-coop-v4-world-wraps.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0013. Apply with: git apply hookshot/patches-v4/0014-coop-v4-world-wraps.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index f00e840c5..5ecc2f36f 100644
+index 87bd1cfaa..c32c8dcad 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -363,3 +363,34 @@ coop.bowGuard	core
+@@ -431,3 +431,34 @@ coop.bowGuard	core
  coop.posePlay	core
  coop.posePlay2	core
  coop.poseSlot	core
@@ -41,11 +41,37 @@ index f00e840c5..5ecc2f36f 100644
 +coop.wrap.eventVeto	core
 +coop.wrap.killCount	core
 +coop.wrap.naviPos	core
+diff --git a/game/crates/game-sites/tests/wrappers_defined.rs b/game/crates/game-sites/tests/wrappers_defined.rs
+index 5439528e4..024756671 100644
+--- a/game/crates/game-sites/tests/wrappers_defined.rs
++++ b/game/crates/game-sites/tests/wrappers_defined.rs
+@@ -79,5 +79,21 @@ fn every_wrap_site_s_wrapper_is_defined() {
+             !c_def.is_match(&c) && !rust_def.is_match(&rust)
+         })
+         .collect();
++    // (oot-remake-multiplayer, patch-v4 0014: a wrapper a C macro makes, `#define COOP_WRAPPER(id)` whose body defines
++    // `hos_coop_wrap_##id(...) {`, is defined by each `COOP_WRAPPER(<id>)` the C has)
++    let mut made = std::collections::BTreeSet::new();
++    let define = Regex::new(r"#define (\w+)\((\w+)\)((?:[^\n]*\\\n)*[^\n]*)").unwrap();
++    for d in define.captures_iter(&c) {
++        let (mac, arg, body) = (&d[1], &d[2], &d[3]);
++        let def = Regex::new(&format!(r"\b(\w+)##{arg}\s*\([^;{{]*\)\s*\{{")).unwrap();
++        for p in def.captures_iter(body) {
++            for u in Regex::new(&format!(r"\b{mac}\((\w+)\)")).unwrap().captures_iter(&c) {
++                if &u[1] != arg {
++                    made.insert(format!("{}{}", &p[1], &u[1]));
++                }
++            }
++        }
++    }
++    let missing: Vec<&String> = missing.into_iter().filter(|n| !made.contains(n.as_str())).collect();
+     assert!(missing.is_empty(), "a wrap site's wrapper defined nowhere in host/, game/ or gpu/vk/: {missing:?}");
+ }
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index b681f67d5..988ac0a44 100644
+index 31c1eac0c..4ef506b9d 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4672,3 +4672,351 @@ args = ["x0:ptr:controller"]
+@@ -5518,3 +5518,351 @@ args = ["x0:ptr:controller"]
  signature_offset = 8
  signature = "6d0523e9 a9067bfd a90767fa a9085ff8 a90957f6 a90a4ff4 910183fd 2a1f03f8"   # (the prologue)
  builds.e0f3ccfa = { fn = "f_802228f0" }

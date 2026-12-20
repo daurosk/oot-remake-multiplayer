@@ -17,7 +17,7 @@ own, `live.py watchdog`, started by `start`): it holds the lane lock under its o
 the maximum duration, a tester idle too long, a game that ended, or the watchdog itself stopped by a signal) it quits
 both games, kills what did not quit and the server, and lets the lock go. A watchdog killed outright cannot clean up,
 but its lock goes stale with it (the lock names its pid), and on Windows its games and server die with it: it holds
-them in a kill-on-close job object (hs.KillOnCloseJob; an orphan coop_server once held lane 1's port for 6 h). Each game's save is restored to its baseline before the
+them in kill-on-close job objects (hs.KillOnCloseJob, live.Jobs: the server in one, each game in its own; an orphan coop_server once held lane 1's port for 6 h). Each game's save is restored to its baseline before the
 boot, as the lane runs do (`--no-restore` keeps whatever the copies hold).
 
     python -I tools/autotest/live.py start --session DIR [--server coop_server.exe] (--lane N [--only A|B] |
@@ -32,6 +32,7 @@ boot, as the lane runs do (`--no-restore` keeps whatever the copies hold).
     python -I tools/autotest/live.py stop --session DIR
 """
 import argparse
+import copy
 import json
 import os
 import re
@@ -58,6 +59,7 @@ IDLE_MINUTES = 10    # no tester command for this long after the boot: the teste
 WATCH_EVERY = 5.0    # s between the watchdog's looks
 SERVER_PASSWORD = "autotest-pass"   # the session's join password: given to the boot, kept in session.json (runner)
 QUIT_WAIT = 15.0     # s a game gets to quit before it is killed
+BUILDER_WAIT = 3.0   # s a Longshot 4 builder gets to end after its game before it is ended
 
 
 def session_file(d):
@@ -84,27 +86,51 @@ def read_json(path, default=None):
         return default
 
 
-def write_json(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    for i in range(20):   # (Windows: a reader holding the old file a moment refuses the replace)
+write_json = hookshot.write_json_atomic
+
+
+class Session(dict):
+    """session.json as loaded; `base` is what was read, so save() writes only what this command changed."""
+    base = None
+
+
+def load(d):
+    for i in range(20):   # (Windows: another command's replace under way)
         try:
-            os.replace(tmp, path)
-            return
+            with open(session_file(d), encoding="utf-8") as f:
+                s = Session(json.load(f))
+            break
         except PermissionError:
             if i == 19:
                 raise
             time.sleep(0.05)
+    s.base = copy.deepcopy(dict(s))
+    return s
 
 
-def load(d):
-    with open(session_file(d), encoding="utf-8") as f:
-        return json.load(f)
+def merged(base, mine, theirs):
+    """`theirs` (the file now) with the changes from `base` to `mine` put in; dicts key by key."""
+    out = dict(theirs)
+    for k in set(base) | set(mine):
+        if k not in mine:
+            out.pop(k, None)
+        elif k not in base or mine[k] != base[k]:
+            if isinstance(mine[k], dict) and isinstance(out.get(k), dict):
+                out[k] = merged(base.get(k) or {}, mine[k], out[k])
+            else:
+                out[k] = mine[k]
+    return out
 
 
 def save(d, s):
-    write_json(session_file(d), s)
+    """Writes the session under its lock. A command holds its loaded copy for a long time, so what another command
+    wrote since (a game planned down, the other game's offset) is kept."""
+    with hookshot.json_lock(d):
+        base = getattr(s, "base", None)
+        now = read_json(session_file(d)) if base is not None else None
+        write_json(session_file(d), merged(base, s, now) if now is not None else s)
+    if base is not None:
+        s.base = copy.deepcopy(dict(s))
 
 
 def lock_owner(d):
@@ -142,6 +168,10 @@ def open_session(d):
     why = ended(d)
     if why:
         raise SystemExit("the session ended (%s): start a new one" % why)
+    if os.path.exists(stop_file(d)):
+        # (fix-v420-relaunch-boot-stuck-0144: watchdog.json says 'ended' only once its close is over; a relaunch let in
+        # meanwhile started a game at the bridge name the close was still quitting, and that game quit at once)
+        raise SystemExit("the session is closing (stop asked): start a new one")
     touch(d)
     return s
 
@@ -216,6 +246,8 @@ def runner_argv(a, games, port, pipe, d):
         argv += ["--server", a.server]
     if getattr(a, "host_in_game", False):
         argv.append("--host-in-game")   # (hookshot.py run refuses it with --server, and without --script-b)
+        if getattr(a, "b_joins_in_game", False):
+            argv.append("--b-joins-in-game")   # (B co-op off at its start: it joins from its own page, live.py join)
     argv += ["--port", str(port), "--out", d, "--name", "live", "--pipe", pipe, "--keep-open", "--every", "0",
              "--password", SERVER_PASSWORD, "--scenario-timeout", str(a.boot_timeout)]
     if a.no_restore:
@@ -304,10 +336,22 @@ def dry_run(a):
     --lane-check-only runs it, so a boot command that cannot work is a SETUP-FAIL before any run."""
     games, port, pipe = resolve(a)
     argv, why = check_runner(a, games, port, pipe, os.path.abspath(a.session))
+    why = pack_setup_fail(a, games) or why
     out = {"ok": why is None, "dry_run": True, "lane": a.lane, "runner": argv}
     if why:
         out["error"] = why
     return out
+
+
+def pack_setup_fail(a, games):
+    """tooling-live-kit-reach-0145 (ingame-proofs-0144-18: B 'no Pa_FormSlot_04..06 (an older pack?)' in a pair that
+    should be identical): the two homes' puppet packs differ -> 'SETUP-FAIL: ...' before any game starts (kit_pack.py);
+    None when they match, with one game, or with --allow-pack-diff (a deliberate older guest)."""
+    if len(games) != 2 or getattr(a, "allow_pack_diff", False):
+        return None
+    import kit_pack
+    why = kit_pack.problem(games.get("A"), games.get("B"))
+    return "SETUP-FAIL: " + why if why else None
 
 
 def start(a):
@@ -323,7 +367,9 @@ def start(a):
     games, port, pipe = resolve(a)
     if getattr(a, "dll", None) and len(games) == 1:
         raise SystemExit("--dll swaps the module of both games of the lane: not with one game alone")
-    _, why = check_runner(a, games, port, pipe, d)     # (before the watchdog and the lane lock: a refusal leaves none)
+    why = pack_setup_fail(a, games)
+    if not why:
+        _, why = check_runner(a, games, port, pipe, d)     # (before the watchdog and the lane lock: a refusal leaves none)
     if why:
         return {"ok": False, "session": d, "lane": a.lane, "lock": "not taken", "error": why}
     for f in (watchdog_file(d), stop_file(d), os.path.join(d, "pids.json")):
@@ -340,6 +386,7 @@ def start(a):
                     "server": a.server and os.path.abspath(a.server), "env": switches + list(a.env),
                     "server_args": server_args,
                     "host_in_game": bool(getattr(a, "host_in_game", False)),
+                    "b_joins_in_game": bool(getattr(a, "b_joins_in_game", False)),
                     "display": getattr(a, "display", None), "boot_timeout": a.boot_timeout, "password": SERVER_PASSWORD,
                     "playtest": playtest_base(a.lane) if getattr(a, "playtest", False) else 0}}
     if a.lane and len(games) == 1:
@@ -391,8 +438,8 @@ def start(a):
     return out
 
 
-def bridge(s, x):
-    return hookshot.Bridge.connect(s["games"][x]["pipe"], timeout=15)
+def bridge(s, x, timeout=15):
+    return hookshot.Bridge.connect(s["games"][x]["pipe"], timeout=timeout)
 
 
 def new_lines(d, s, x, match=None):
@@ -477,6 +524,8 @@ def look(d, s, x):
     port = s["games"][x].get("playtest_port")
     if port:
         st.update(menu_of(port))
+    if (s.get("solo") or {}).get(x):
+        st["coop"] = "off (relaunch --solo)"
     st["log"] = new_lines(d, s, x)
     return st
 
@@ -588,8 +637,14 @@ def checkpoint(a):
 
 # --- the watchdog ------------------------------------------------------------------------------------------------
 
+QUIT_CONNECT_S = 2.0   # a live game's pipe exists already (Longshot 4.1: control on; 4.2: from the builder's start)
+STILL_BOOTING = "the session is still booting (live.py start has not answered): wait for it"
+
+
 def quit_game(s, x):
-    b = bridge(s, x)
+    """Asks game x to quit. Callers check its pid is alive first: a quit asked by NAME retried the open, and on Longshot
+    4.2.0 (the builder listens at the name from its first moment) it reached the NEXT game started there (relaunch)."""
+    b = bridge(s, x, timeout=QUIT_CONNECT_S)
     try:
         b.request("quit", reply_timeout=10.0, check=False)
     finally:
@@ -614,14 +669,32 @@ def release_lock(n, owner, game=None):
 
 def write_pids(d, games=None, server=False):
     """pids.json with these games' pids replaced (a pid of None: down) and, unless False, the server's."""
-    p = read_json(os.path.join(d, "pids.json"), {}) or {}
-    g = dict(p.get("games") or {})
-    for x, pid in (games or {}).items():
-        g[x] = pid
-    p["games"] = g
-    if server is not False:
-        p["server"] = server
-    write_json(os.path.join(d, "pids.json"), p)
+    with hookshot.json_lock(d):
+        p = read_json(os.path.join(d, "pids.json"), {}) or {}
+        g = dict(p.get("games") or {})
+        for x, pid in (games or {}).items():
+            g[x] = pid
+        p["games"] = g
+        if server is not False:
+            p["server"] = server
+        write_json(os.path.join(d, "pids.json"), p)
+
+
+def end_builder(d, x, killer=None, started=None, wait=BUILDER_WAIT, clock=time.monotonic, sleep=time.sleep):
+    """A Longshot 4 game's builder (Longshot.exe) stays after its game and blocks a relaunch: ends the one this session
+    started for game x. It is known by its pid AND start time (pids.json "builders"), so no other Longshot is touched.
+    Returns what was done, or None (no builder of ours runs)."""
+    b = ((read_json(os.path.join(d, "pids.json"), {}) or {}).get("builders") or {}).get(x)
+    started = started or lanes.hs.pid_started
+    if not b or b[1] is None or started(b[0]) != b[1]:
+        return None
+    end = clock() + wait   # (it may end by itself right after its game)
+    while clock() < end:
+        sleep(0.5)
+        if started(b[0]) != b[1]:
+            return None
+    (killer or kill)(b[0])
+    return "builder %d ended" % b[0]
 
 
 def plan(d, what, why):
@@ -641,14 +714,17 @@ def quit_one(a, alive=None, quit=None, killer=None, wait=QUIT_WAIT, clock=time.m
     alive = alive or lanes.hs.pid_alive
     quit, killer = quit or quit_game, killer or kill
     d = os.path.abspath(a.session)
-    open_session(d)
+    if open_session(d).get("booted") is False:   # (a quit now fails start's boot script and closes the session)
+        return {"error": STILL_BOOTING}
     if a.player not in session_tags(load(d)):
         return {"error": "game %s is not in this session" % a.player}
     s = plan(d, a.player, "killed" if a.kill else "quit")
     pid = game_pids(d)[0].get(a.player)
     if not pid or not alive(pid):
+        ended_b = end_builder(d, a.player, killer)
+        remember_dead(d, a.player, pid)
         write_pids(d, {a.player: None})
-        return {"player": a.player, "pid": pid, "how": "was not running"}
+        return {"player": a.player, "pid": pid, "how": "was not running" + (", " + ended_b if ended_b else "")}
     how = "killed"
     if a.kill:
         killer(pid)
@@ -664,9 +740,23 @@ def quit_one(a, alive=None, quit=None, killer=None, wait=QUIT_WAIT, clock=time.m
     if alive(pid):
         killer(pid)
         how += ", killed after %d s" % wait
+    ended_b = end_builder(d, a.player, killer)
+    if ended_b:
+        how += ", " + ended_b
+    remember_dead(d, a.player, pid)
     write_pids(d, {a.player: None})
     touch(d)
     return {"player": a.player, "pid": pid, "how": how}
+
+
+def remember_dead(d, x, pid):
+    """The pid of game x that quit, was killed or crashed (session.json dead_pids): relaunch closes its crash
+    watcher's dialog (kit_crash.py), which pids.json no longer names once the game is written down as gone."""
+    if not pid:
+        return
+    s = load(d)
+    s.setdefault("dead_pids", {})[x] = int(pid)
+    save(d, s)
 
 
 def server_cmd(a, alive=None, killer=None, popen=None, sleep=time.sleep, holder=None):
@@ -737,17 +827,18 @@ def client_exe(r, given=None):
 
 def write_clients(d, clients, images=None):
     """pids.json's third players: {name: pid} (a pid of None: gone) and {name: exe} for the watchdog's job."""
-    p = read_json(os.path.join(d, "pids.json"), {}) or {}
-    c, im = dict(p.get("clients") or {}), dict(p.get("client_images") or {})
-    for n, pid in clients.items():
-        if pid:
-            c[n] = pid
-            im[n] = (images or {}).get(n) or im.get(n)
-        else:
-            c.pop(n, None)
-            im.pop(n, None)
-    p["clients"], p["client_images"] = c, im
-    write_json(os.path.join(d, "pids.json"), p)
+    with hookshot.json_lock(d):
+        p = read_json(os.path.join(d, "pids.json"), {}) or {}
+        c, im = dict(p.get("clients") or {}), dict(p.get("client_images") or {})
+        for n, pid in clients.items():
+            if pid:
+                c[n] = pid
+                im[n] = (images or {}).get(n) or im.get(n)
+            else:
+                c.pop(n, None)
+                im.pop(n, None)
+        p["clients"], p["client_images"] = c, im
+        write_json(os.path.join(d, "pids.json"), p)
 
 
 def client_pids(d):
@@ -804,11 +895,11 @@ def client_cmd(a, alive=None, killer=None, popen=None, sleep=time.sleep):
     return {"client": name, "pid": proc.pid, "server": "127.0.0.1:%d" % r["port"], "out": os.path.basename(so.name)}
 
 
-def relaunch_argv(r, d, x, boot=None, no_load=False, restore=False, env=()):
+def relaunch_argv(r, d, x, boot=None, no_load=False, restore=False, env=(), solo=False):
     """hookshot.py run's arguments that start game x again into session folder d (r: the session's `runner`). `env`
     (K=V) comes after the session's own --env, so it wins for this start of game x only (hookshot.py run applies
     --env in order, the last of a name wins; row 251: LICHII_COOP_SERVER=<LAN IP>:<port>, LICHII_COOP_PASSWORD=)."""
-    argv = ["run", "--only", x]
+    argv = ["run", "--only", x] + (["--solo"] if solo else [])   # (--solo: co-op off, hookshot.py join_env)
     for y in TAGS:
         if r.get("game_" + y.lower()):
             argv += ["--game-" + y.lower(), r["game_" + y.lower()]]
@@ -833,6 +924,193 @@ def relaunch_argv(r, d, x, boot=None, no_load=False, restore=False, env=()):
     if r.get("display"):
         argv += ["--display", r["display"]]
     return argv
+
+
+# --- tester-kit-reach T1.1/T1.2 (design-tester-kit-reach-0144 section 3): a relaunch with co-op off (--solo) and with a
+# kit save put in by the tool (--save). The save swap was done by hand each time (ingame-proofs-0144-31/-33/-35/-36: quit,
+# move slot_01..05 out of BOTH saves/save/<id> and save-work/<id>, copy slot_00; one miss = the wrong save booted: the
+# game boots the newest slot). It only moves (never deletes) and never leaves the session's own game folder.
+SERVER_LINE = re.compile(r"^\s*server\s*=\s*(\S.*?)\s*$", re.IGNORECASE)   # coop.ini's server line, set: co-op on at start
+SLOTS_KEPT = tuple("slot_%02d" % n for n in range(1, 6))   # moved out: the game boots the newest slot
+USER_ID = re.compile(r"^[0-9a-fA-F]{32}$")
+SAVE_KINDS = ("save", "save-work")   # <home>/profile/saves/<kind>/<user id>/slot_NN
+
+
+def coop_inis(game):
+    """The coop.ini files game's start may read: the game folder's, a Longshot 4 home's (<version>/squadala) and any
+    <home>/<dir>/squadala/coop.ini (the kit's longshot-4.x.y folder)."""
+    found = [os.path.join(game, "coop.ini")]
+    inst = hookshot.v4_install(game)
+    if inst:
+        found.append(os.path.join(inst["version"], "squadala", "coop.ini"))
+    try:
+        found += [os.path.join(game, n, "squadala", "coop.ini") for n in sorted(os.listdir(game))]
+    except OSError:
+        pass
+    out, seen = [], set()
+    for p in found:
+        k = os.path.normcase(os.path.abspath(p))
+        if k not in seen and os.path.isfile(p):
+            seen.add(k)
+            out.append(p)
+    return out
+
+
+def ini_server(game):
+    """(coop.ini path, server) of the first coop.ini of game that sets a server, else None."""
+    for p in coop_inis(game):
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as f:
+                for ln in f:
+                    m = SERVER_LINE.match(ln)
+                    if m and not ln.lstrip().startswith(("#", ";")):
+                        return p, m.group(1)
+        except OSError:
+            continue
+    return None
+
+
+def _real(p):
+    return os.path.normcase(os.path.realpath(p))
+
+
+def _inside(p, root):
+    rp, rr = _real(p), _real(root)
+    return rp == rr or rp.startswith(rr.rstrip("\\/") + os.sep)
+
+
+def _no_link(p):
+    """No link or junction anywhere on p's way: p and each folder above it checked. (Not real path == plain path: on
+    Windows realpath also spells out 8.3 short names, e.g. a TEMP of C:\\Users\\RUNNER~1, which is no link.)"""
+    p = os.path.abspath(p)
+    while True:
+        try:
+            tag = getattr(os.lstat(p), "st_reparse_tag", 0)   # (Windows: 0xA0000003 junction, 0xA000000C symlink)
+        except OSError:
+            tag = 0
+        if os.path.islink(p) or tag in (0xA0000003, 0xA000000C):
+            return False
+        up = os.path.dirname(p)
+        if up == p:
+            return True
+        p = up
+
+
+def kit_saves(game):
+    """The kit's saves/ folder beside the homes (<kit>/A/home -> <kit>/saves; offline t1 jobs)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(game))), "saves")
+
+
+OWNER_PARTS = re.compile(r"^(rc-|scratch-owner|owner-)", re.IGNORECASE)   # coop-kit/rc-*, scratch-owner*, owner-*-save
+
+
+def owner_home(game):
+    """Why game is an owner's or a release kit's home (never a test home), else None: a folder on its real path named
+    rc-*, scratch-owner* or owner-*, or Longshot's own profile (%APPDATA%/Longshot)."""
+    real = _real(game)
+    for part in re.split(r"[\\/]+", real):
+        if OWNER_PARTS.match(part):
+            return "%s is under %s (an rc kit or the owner's games)" % (game, part)
+    for v in ("APPDATA", "LOCALAPPDATA"):
+        if os.environ.get(v) and _inside(game, os.path.join(os.environ[v], "Longshot")):
+            return "%s is Longshot's own profile" % game
+    return None
+
+
+def test_home(game):
+    """A test home has a test save baseline: <game>/autotest-save (a lane game) or the kit's saves/ beside the homes;
+    never an rc kit's or the owner's home (owner_home)."""
+    return not owner_home(game) and (os.path.isdir(os.path.join(game, "autotest-save")) or os.path.isdir(kit_saves(game)))
+
+
+def save_source(game, what):
+    """--save NAME|DIR: NAME = a folder of the kit's saves/ beside the homes, DIR = any folder; it must hold slot_00."""
+    if ":" in what and not os.path.isabs(what):
+        raise ValueError("%s: a drive without a folder (give NAME or a full DIR)" % what)
+    tries = [os.path.join(kit_saves(game), what)] if not (os.path.isabs(what) or "/" in what or "\\" in what) else []
+    tries.append(what)
+    for c in tries:
+        if os.path.isdir(os.path.join(c, "slot_00")):
+            return os.path.abspath(c)
+    raise ValueError("%s: no slot_00 in %s" % (what, " or ".join(tries)))
+
+
+def save_folders(game):
+    """[(kind, user id, folder)] of game's saves: every user id of profile/saves/save, in save and save-work."""
+    base = os.path.join(game, "profile", "saves")
+    try:
+        ids = [n for n in sorted(os.listdir(os.path.join(base, "save")))
+               if USER_ID.match(n) and os.path.isdir(os.path.join(base, "save", n))]
+    except OSError:
+        ids = []
+    if not ids:
+        raise ValueError("no user save folder (32 hex) in %s" % os.path.join(base, "save"))
+    return [(kind, uid, os.path.join(base, kind, uid)) for uid in ids for kind in SAVE_KINDS]
+
+
+def swap_save(d, game, src, stamp=None, move=None, copy=None):
+    """Puts src/slot_00 in as game's only save: slot_00..05 of BOTH saves/save/<id> and save-work/<id> moved (never
+    deleted) into <session d>/keep-slots-<stamp>/<kind>/<id>/, then src/slot_00 copied into both. Every path checked
+    before anything moves: the game a test home, each save folder and slot inside it, no link on the way; else
+    ValueError and nothing changed. Returns {save, kept, moved, into}."""
+    import shutil
+    move, copy = move or shutil.move, copy or shutil.copytree
+    game = os.path.abspath(game)
+    if not test_home(game):
+        raise ValueError("%s has no test save baseline (autotest-save, or the kit's saves/ beside the homes): not a "
+                         "test home, nothing moved" % game)
+    if not _no_link(game):
+        raise ValueError("%s is reached through a link: nothing moved" % game)
+    if not os.path.isdir(os.path.join(src, "slot_00")):
+        raise ValueError("%s has no slot_00" % src)
+    if _inside(src, os.path.join(game, "profile")):
+        raise ValueError("%s is one of the game's own save folders (it would be moved away first): copy it out, "
+                         "nothing moved" % src)
+    folders = save_folders(game)
+    for _kind, _uid, f in folders:
+        for p in [f] + [os.path.join(f, n) for n in ("slot_00",) + SLOTS_KEPT]:
+            if (os.path.lexists(p) or p == f) and (not _inside(p, game) or not _no_link(p)):
+                raise ValueError("%s is outside %s or a link: nothing moved" % (p, game))
+    keep = os.path.join(d, "keep-slots-" + (stamp or time.strftime("%Y%m%d-%H%M%S")))
+    base, n = keep, 2
+    while os.path.exists(keep):   # (two swaps in one second)
+        keep, n = "%s-%d" % (base, n), n + 1
+    moved, into, done = [], [], []   # done: (from, to) of each move, for the way back
+    try:
+        for kind, uid, f in folders:
+            os.makedirs(f, exist_ok=True)
+            for slot in ("slot_00",) + SLOTS_KEPT:
+                p = os.path.join(f, slot)
+                if os.path.isdir(p):
+                    dst = os.path.join(keep, kind, uid, slot)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    move(p, dst)
+                    done.append((p, dst))
+                    moved.append("%s/%s/%s" % (kind, uid, slot))
+            into.append(f)   # (its slot_00 is now ours: the copy of src)
+            copy(os.path.join(src, "slot_00"), os.path.join(f, "slot_00"))
+    except OSError as e:
+        # (review: both folders or neither) the way back: our copies of src out, every moved slot back in place
+        left = []
+        for f in into:
+            ours = os.path.join(f, "slot_00")
+            if os.path.isdir(ours):
+                try:
+                    shutil.rmtree(ours)   # (only the copy of src this swap made; the game's own slot_00 is in keep)
+                except OSError:
+                    pass
+        for p, dst in reversed(done):
+            try:
+                if os.path.lexists(p):
+                    raise OSError("%s is in the way" % p)
+                move(dst, p)
+            except OSError:
+                left.append(p)
+        if left:
+            raise ValueError("%s; NOT put back (they are in %s, move them back by hand): %s"
+                             % (e, keep, ", ".join(left)))
+        raise ValueError("%s; every moved slot put back, nothing changed" % e)
+    return {"save": src, "kept": keep if moved else None, "moved": moved, "into": into}
 
 
 ROTATE_HELD_S = 15.0   # how long relaunch waits for the old game-out-X.txt to be let go before it answers an error
@@ -861,11 +1139,13 @@ def rotate_log(log, held_s=ROTATE_HELD_S, replace=os.replace, sleep=time.sleep, 
             sleep(0.5)
 
 
-def relaunch(a, alive=None, runner=None, rotate=rotate_log):
+def relaunch(a, alive=None, runner=None, rotate=rotate_log, closer=None):
     """Starts a game that `quit` closed (or that crashed) again, joining the session's server."""
     alive = alive or lanes.hs.pid_alive
     d = os.path.abspath(a.session)
     s = open_session(d)
+    if s.get("booted") is False:
+        return {"error": STILL_BOOTING}
     r = s.get("runner")
     if not r:
         raise SystemExit("this session was started by an older live.py: no runner settings kept")
@@ -879,7 +1159,28 @@ def relaunch(a, alive=None, runner=None, rotate=rotate_log):
     pid = game_pids(d)[0].get(x)
     if pid and alive(pid):
         return {"error": "game %s still runs (pid %d): live.py quit first" % (x, pid)}
+    solo, save_what, game = getattr(a, "solo", False), getattr(a, "save", None), r.get("game_" + x.lower())
+    if solo:
+        if any(re.sub(r"^[AB]:", "", kv.split("=", 1)[0]) in hookshot.SOLO_DROPPED for kv in (getattr(a, "env", None) or ())):
+            return {"error": "relaunch --solo with an --env of %s: pick one; not started" % "/".join(hookshot.SOLO_DROPPED)}
+        hit = ini_server(game) if game else None
+        if hit:
+            return {"error": "relaunch --solo: %s sets server = %s: the game would join it at its start; not started"
+                             % hit}
+    swapped = None
+    if save_what:
+        if not game:
+            return {"error": "relaunch --save: this session keeps no game folder for %s: not started" % x}
+        try:
+            swapped = swap_save(d, game, save_source(game, save_what))
+        except (ValueError, OSError) as e:
+            return {"error": "relaunch --save: %s: not started" % e}
+    # tooling-live-kit-reach-0145: the crashed (or killed) game's 'Longshot closed unexpectedly' dialog blocks this
+    # start (ingame-proofs-0144-17): its crash watcher closed with the window's close, only this game's (kit_crash.py)
+    import kit_crash
+    crash = (closer or kit_crash.close_dialogs)([p for p in (pid, (s.get("dead_pids") or {}).get(x)) if p and not alive(p)])
     plan(d, x, "relaunch")
+    end_builder(d, x, wait=0.0)   # (a game that crashed or was closed by hand left its builder running)
     log = s["games"][x]["log"]
     held = rotate(log)   # the runner writes game-out-X.txt from the start: the old one is kept beside it
     if held:   # (x stays planned down, as after a failed runner: the watchdog must not read its dead pid as 'game x ended'
@@ -887,15 +1188,86 @@ def relaunch(a, alive=None, runner=None, rotate=rotate_log):
     import contextlib
     with contextlib.redirect_stdout(sys.stderr):      # (the runner's boot lines: stdout is the ONE JSON answer, as start)
         code = (runner or hookshot.main)(relaunch_argv(r, d, x, a.boot, a.no_load, a.restore,
-                                                       getattr(a, "env", None) or ()))
+                                                       getattr(a, "env", None) or (), solo))
     s = load(d)
     s["offsets"][x] = 0
+    if solo:
+        s.setdefault("solo", {})[x] = True   # (state says it: look)
+    else:
+        (s.get("solo") or {}).pop(x, None)
+    (s.get("dead_pids") or {}).pop(x, None)   # (its watcher is handled: a later pid of that number is another game's)
     save(d, s)
     if code == 0:
         plan(d, x, None)
     touch(d)
-    return {"ok": code == 0, "player": x, "pid": game_pids(d)[0].get(x),
-            "boot": "played" if code == 0 else "FAILED (see steps.txt): the game stays down"}
+    out = {"ok": code == 0, "player": x, "pid": game_pids(d)[0].get(x),
+           "boot": "played" if code == 0 else "FAILED (see steps.txt): the game stays down"}
+    if solo:
+        out["coop"] = "off (--solo: no LICHII_COOP_SERVER, no server in its coop.ini): the game plays alone"
+    if swapped:
+        out["save"] = swapped
+    if crash.get("closed") or crash.get("left"):
+        out["crash_dialog"] = crash
+    return out
+
+
+def actors(a, client=None):
+    """tooling-live-kit-reach-0145 (the testers' offline/ip0144-17/w.py, folded in): game x's actors whose name holds
+    one of `names` (all with none), from the bridge's state world list: id, name, pos, dist; and our own pos and life.
+    How a boot's or a route's spot is read from the game instead of guessed."""
+    d = os.path.abspath(a.session)
+    s = open_session(d)
+    x = a.player
+    if x not in session_tags(s):
+        return {"error": "game %s is not in this session (it has %s)" % (x, " and ".join(session_tags(s)))}
+    port = s["games"][x].get("playtest_port")
+    if not port and client is None:
+        return {"error": "game %s has no play-test bridge port in this session" % x}
+    import playtest_client
+    c = client or playtest_client.Client(port, timeout=15.0, hold=False)
+    try:
+        g = playtest_client.game_of(c.state())
+        c.resume()
+    finally:
+        if client is None:
+            c.close()
+    names = list(a.names or [])
+    found = [{k: v.get(k) for k in ("id", "name", "pos", "dist")}
+             for v in ((g.get("world") or {}).get("actors") or [])
+             if not names or any(n in (v.get("name") or "") for n in names)]
+    touch(d)
+    return {"player": x, "pos": g.get("pos"), "life": g.get("life"), "scene": g.get("scene"), "actors": found}
+
+
+def join(a, client=None, sleep=time.sleep):
+    """tooling-live-kit-reach-0145: game x joins `target` from Multiplayer > Join a game, typed on its own page as a
+    player does (kit_join.py): the rc's menu Join proof, no LICHII_COOP_SERVER. The password is never in the reply."""
+    d = os.path.abspath(a.session)
+    s = open_session(d)
+    x = a.player
+    if x not in session_tags(s):
+        return {"error": "game %s is not in this session (it has %s)" % (x, " and ".join(session_tags(s)))}
+    port = s["games"][x].get("playtest_port")
+    if not port and client is None:
+        return {"error": "game %s has no play-test bridge port in this session" % x}
+    target, password = a.target, a.password
+    if not target:   # (the session's own host: its port, and its password unless one is given)
+        r = s.get("runner") or {}
+        target = "127.0.0.1:%d" % int(r.get("port") or s.get("port") or PORT)
+        password = password or r.get("password")
+    import kit_join
+    import playtest_client
+    c = client or playtest_client.Client(port, timeout=10.0, hold=False)
+    try:
+        out = kit_join.drive(c, target, password, a.join_port, sleep=sleep)
+    except kit_join.JoinError as e:
+        out = {"error": "join: %s" % e}
+    finally:
+        if client is None:
+            c.close()
+    touch(d)
+    out["player"] = x
+    return out
 
 
 def wait_log(session, x, pattern, mn=1, mx=None, timeout=60.0, clock=time.monotonic, sleep=time.sleep):
@@ -958,6 +1330,10 @@ def close(d, s, alive=None, quit=quit_game, killer=kill, release=release_lock, w
 def _close_games(d, s, out, alive, quit, killer, wait, clock, sleep):
     games, server = game_pids(d)
     for x in session_tags(s):
+        p = games.get(x)
+        if not p or not alive(p):   # (never by name alone: a relaunch may have started another game at that name)
+            out[x] = "was not running"
+            continue
         try:
             quit(s, x)
             out[x] = "quit asked"
@@ -973,6 +1349,10 @@ def _close_games(d, s, out, alive, quit, killer, wait, clock, sleep):
     if server and alive(server):
         killer(server)
         out["server"] = "killed"
+    for x in session_tags(s):
+        ended_b = end_builder(d, x, killer, clock=clock, sleep=sleep)
+        if ended_b:
+            out[x] = out.get(x, "") + ", " + ended_b
     for n, p in sorted(client_pids(d).items()):
         if alive(p):
             killer(p)
@@ -995,10 +1375,36 @@ def _close_games(d, s, out, alive, quit, killer, wait, clock, sleep):
             out["dll"] = "NOT restored: %s" % e
 
 
-def adopt(d, job):
-    """The session's games and server (pids.json) put in the watchdog's kill-on-close job (hs.KillOnCloseJob), each once:
-    a watchdog killed outright then takes them with it (gate-host170-182cd53b's coop_server outlived its tree-killed
-    watchdog by 6 h, 11-28). A relaunched game or restarted server is a new pid, put in at the next look.
+class Jobs:
+    """The watchdog's kill-on-close jobs (hs.KillOnCloseJob): one for the server and the third players' clients that never
+    holds a game, and one for each game pid (rca-server-silent-exit-0144). Windows nests an empty job under the job of the
+    first process put in it: a Longshot 4 game is in its launcher's own job, so ONE job that took game A first became a
+    child of A's launcher job, and when that launcher ended after `live.py quit A` its job closed and killed the server in
+    ours (no log line, no exit code). Game B and every later server were refused by that job. A one-game job nests under
+    that game's launcher job and holds nothing else; the server's job never nests under a game's."""
+
+    def __init__(self, new_job=None):
+        self.new_job = new_job or lanes.hs.KillOnCloseJob
+        self.server = None
+        self.games = {}
+        self.named = {}   # pid -> the pids.json write it was FIRST named in (adopt)
+
+    def server_job(self):
+        if self.server is None:
+            self.server = self.new_job()
+        return self.server
+
+    def game_job(self, pid):
+        if pid not in self.games:
+            self.games[pid] = self.new_job()
+        return self.games[pid]
+
+
+def adopt(d, jobs):
+    """The session's games and server (pids.json) put in the watchdog's kill-on-close jobs (Jobs: the server and clients
+    in one, each game in its own), each once: a watchdog killed outright then takes them with it (gate-host170-182cd53b's
+    coop_server outlived its tree-killed watchdog by 6 h, 11-28). A relaunched game or restarted server is a new pid, put
+    in at the next look.
     Each pid goes in only while it is still the one named (KillOnCloseJob.add): its image is this session's game exe
     (the game's folder, hookshot.exe_dir) or its server exe, and it was made no later than the pids.json write.
     Returns {pid: why skipped} for the pids left out (watchdog.json 'not adopted')."""
@@ -1009,7 +1415,7 @@ def adopt(d, job):
         return {}
     games, server = game_pids(d)
     images = (read_json(os.path.join(d, "pids.json"), {}) or {}).get("images") or {}
-    want = {}
+    want = {}   # pid -> (image, the job it goes in)
     for x, p in games.items():
         folder = ((s.get("games") or {}).get(x) or {}).get("folder")
         if p and folder and images.get(x):
@@ -1018,28 +1424,48 @@ def adopt(d, job):
             want[p] = os.path.join(hookshot.exe_dir(folder), "longshot.exe" if lanes.hs.WINDOWS else "longshot")
         elif p:
             want[p] = None   # (no folder known: never put in)
+        if p:
+            want[p] = (want[p], jobs.game_job(p))
     if server:
-        want[server] = (s.get("runner") or {}).get("server")
+        want[server] = ((s.get("runner") or {}).get("server"), jobs.server_job())
     cimages = (read_json(os.path.join(d, "pids.json"), {}) or {}).get("client_images") or {}
     for n, p in client_pids(d).items():
-        want[p] = cimages.get(n)   # (a third player's coop_test: no image known, never put in)
+        want[p] = (cimages.get(n), jobs.server_job())   # (a third player's coop_test: no image known, never put in)
     # (each pid keeps the pids.json write it was FIRST named in: a later rewrite, e.g. a game relaunch, must not let a
     # reused pid of a dead server pass the time check as the other lane's server, same exe: review-tests-153-7 nit)
-    if getattr(job, "named", None) is None:
-        job.named = {}
     skipped = {}
-    for p, image in want.items():
-        if not job.add(p, image, job.named.setdefault(p, written)):
+    for p, (image, job) in want.items():
+        if not job.add(p, image, jobs.named.setdefault(p, written)):
             skipped[p] = (getattr(job, "skipped", None) or {}).get(p, "not added")
     return skipped
 
 
-def watch(d, clock=time.time, sleep=time.sleep, alive=None, every=WATCH_EVERY, job=None):
-    """Waits for the session's end; returns why it ended. With `job` (the real watchdog's), each look also puts the
-    session's processes in it (adopt)."""
+def server_end_line(d, sw, noted):
+    """The watchdog's look at the session's server (sw: hs.ExitWatch, opened while it ran): its end not asked by live.py
+    (no `server stop`, no session end) said once in steps.txt and watchdog.txt with its exit code. A kill from outside
+    (a closed job, TerminateProcess) leaves the server's own log without a 'stopping:' / 'ended:' last line: this is the
+    only place it shows (rca-server-silent-exit-0144). Returns the line, or None."""
+    code = sw.ended()
+    if code is None or sw.pid in noted:
+        return None
+    noted.add(sw.pid)
+    sw.close()
+    if (load(d).get("planned") or {}).get("server"):   # (read again now: `server stop` plans before it kills)
+        return None
+    line = ("server pid %d ended (exit code %s) at %s UTC: not asked by live.py (its server-out last line 'stopping:' "
+            "or 'ended:' says why; none = killed from outside)" % (sw.pid, code, time.strftime("%H:%M:%S", time.gmtime())))
+    hookshot.Log(os.path.join(d, "steps.txt"), echo=lambda text: print(text, flush=True))(line)
+    return line
+
+
+def watch(d, clock=time.time, sleep=time.sleep, alive=None, every=WATCH_EVERY, job=None, exit_watch=None):
+    """Waits for the session's end; returns why it ended. With `job` (the real watchdog's Jobs), each look also puts the
+    session's processes in them (adopt) and watches the server's end (server_end_line)."""
     alive = alive or lanes.hs.pid_alive
+    exit_watch = exit_watch or lanes.hs.ExitWatch
     s = load(d)
     noted = set()
+    sw, ended = None, set()   # (the server's ExitWatch; the server pids whose end was looked at)
     while True:
         try:
             s = load(d)
@@ -1053,6 +1479,16 @@ def watch(d, clock=time.time, sleep=time.sleep, alive=None, every=WATCH_EVERY, j
                         print("not adopted into the kill-on-close job: pid %s: %s" % (p, why), flush=True)
             except (OSError, ValueError):
                 pass   # (pids.json being written this moment: the next look)
+            try:
+                server = game_pids(d)[1]
+                if server and server not in ended and (sw is None or sw.pid != server):
+                    if sw is not None:
+                        sw.close()
+                    sw = exit_watch(server)
+                if sw is not None:
+                    server_end_line(d, sw, ended)
+            except (OSError, ValueError):
+                pass
         now = clock()
         if os.path.exists(stop_file(d)):
             return "stop asked"
@@ -1117,8 +1553,8 @@ def watchdog(a):
                 signal.signal(getattr(signal, name), bye)
             except (ValueError, OSError):
                 pass
-    job = lanes.hs.KillOnCloseJob()   # (held by this process only: its end, any end, kills what is in it)
-    return {"watchdog": run_watchdog(os.path.abspath(a.session), watcher=lambda d: watch(d, job=job))}
+    jobs = Jobs()   # (held by this process only: its end, any end, kills what is in them)
+    return {"watchdog": run_watchdog(os.path.abspath(a.session), watcher=lambda d: watch(d, job=jobs))}
 
 
 def stop(a, wait=60.0, clock=time.monotonic, sleep=time.sleep, alive=None):
@@ -1169,6 +1605,9 @@ def main(argv=None):
                     help="no --server: game A hosts through its own Multiplayer > Host (its boot's `menu host` step, "
                          "LICHII_COOP_TEST_HOST, on 127.0.0.1 only) and B joins it on 127.0.0.1 (hookshot.py run "
                          "--host-in-game; rows 260, 292); `server start` and `relaunch` refuse such a session")
+    st.add_argument("--b-joins-in-game", action="store_true",
+                    help="with --host-in-game: B starts with co-op off and joins from its own Multiplayer > Join a "
+                         "game (live.py join B, typed as a player does; tooling-live-kit-reach-0145)")
     st.add_argument("--port", type=int, help="default %d (a lane: its own)" % PORT)
     st.add_argument("--boot-a", help="default (no --boot-a, --boot-b or --load): scenarios/live-kakariko-child.A.txt")
     st.add_argument("--boot-b", help="default: scenarios/live-kakariko-child.B.txt")
@@ -1177,6 +1616,8 @@ def main(argv=None):
     st.add_argument("--no-restore", action="store_true", help="keep the copies' saves (default: their baseline)")
     st.add_argument("--env", action="append", default=[], help="K=V, or A:K=V / B:K=V for one game")
     st.add_argument("--boot-timeout", type=int, default=900)
+    st.add_argument("--allow-pack-diff", action="store_true",
+                    help="start even when the two homes' puppet packs differ (default: SETUP-FAIL, kit_pack.py)")
     st.add_argument("--display", help="the monitor the game windows go to, by device name (default $%s, else %s): "
                                       "tools/autotest/placement.py" % (hookshot.placement.ENV,
                                                                        hookshot.placement.DEFAULT_DISPLAY))
@@ -1204,6 +1645,18 @@ def main(argv=None):
     cl.add_argument("--name", default="p3", help="the player's name and this client's name (default p3)")
     cl.add_argument("--seconds", type=int, default=0, help="(start) how long it stays, 0 until stopped or the session ends")
     cl.add_argument("--exe", help="(start) coop_test (default: the one built beside the session's server)")
+    ac = sub.add_parser("actors", help="game X's actors whose name holds one of NAMES (all: none given), with pos and dist")
+    ac.add_argument("--session", required=True)
+    ac.add_argument("player", choices=TAGS)
+    ac.add_argument("names", nargs="*")
+    jn = sub.add_parser("join", help="game X joins a game from Multiplayer > Join a game, typed as a player does")
+    jn.add_argument("--session", required=True)
+    jn.add_argument("player", choices=TAGS)
+    jn.add_argument("target", nargs="?",
+                    help="a room name, an address (host or host:port) or an invite code (default: this session's own "
+                         "host, 127.0.0.1:<port>, with its password)")
+    jn.add_argument("--password", help="the host's join password (typed on the page; never printed)")
+    jn.add_argument("--join-port", type=int, help="the host's port typed on the Port row (default: the target's own)")
     rl = sub.add_parser("relaunch", help="start a game that quit (or crashed) again; it joins the session's server")
     rl.add_argument("--session", required=True)
     rl.add_argument("player", choices=TAGS)
@@ -1212,6 +1665,12 @@ def main(argv=None):
     rl.add_argument("--restore", action="store_true", help="put its save baseline back first (default: keep its save)")
     rl.add_argument("--env", action="append", default=[],
                     help="K=V for this start of the game only, after the session's own --env (it wins)")
+    rl.add_argument("--solo", action="store_true",
+                    help="co-op off for this start: no server (refused when the home's coop.ini sets one); state says solo")
+    rl.add_argument("--save", metavar="NAME|DIR",
+                    help="the game quit: slot_00..05 of both saves/save/<id> and save-work/<id> moved to "
+                         "<session>/keep-slots-<time>/, then NAME's (the kit's saves/ beside the homes) or DIR's slot_00 "
+                         "copied into both; refused outside the session's own test home")
     for name in ("do", "state", "shot", "checkpoint", "stop", "watchdog"):
         q = sub.add_parser(name)
         q.add_argument("--session", required=True)
@@ -1248,13 +1707,13 @@ def main(argv=None):
     try:
         out = {"start": start, "do": do, "state": state, "shot": shot, "checkpoint": checkpoint, "stop": stop,
                "watchdog": watchdog, "quit": quit_one, "server": server_cmd, "client": client_cmd,
-               "relaunch": relaunch}[a.cmd](a)
+               "relaunch": relaunch, "join": join, "actors": actors}[a.cmd](a)
     except (Exception, SystemExit) as e:
         log_call(a, False, "%s: %s" % (e.__class__.__name__, e), began)
         raise
     log_call(a, "error" not in out, out.get("error") if isinstance(out, dict) else None, began)
     print(json.dumps(out, indent=1))
-    return 1 if a.cmd == "do" and "error" in out else 0
+    return 1 if a.cmd in ("do", "join") and "error" in out else 0
 
 
 if __name__ == "__main__":

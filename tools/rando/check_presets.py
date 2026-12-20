@@ -9,9 +9,15 @@ downloaded, its SHA-256 checked, and `ootrr settings-dump --decode <string>` run
   - open and open_fast differ only in gerudo_fortress (open / fast), as docs/randomizer.md says;
   - no preset turns on shuffle_silver_rupees (OOTRR 0.8.2 to 0.9.1 make such a seed but their build fails: "Silver Rupee not
     found in the scenes"; owner 11-29, full_open);
+  - dungeons_hard (row 498, "Shuffled dungeons (hard)") has the values of DUNGEONS_HARD, and differs from OOTRR's own
+    defaults (`ootrr settings-dump`, each setting's "default") only in those keys;
   - `ootrr serve --stdio` (the game's encoder, design-rando-settings-menu-0143 phase 1) answers the shared request fixture
     tests/data/ootrr-encode-request.txt, given as a FILE on stdin with its token in OOTRR_STDIO_TOKEN, with its string,
-    and encodes each preset's decoded settings back to the same settings (values: the bytes may differ).
+    and encodes each preset's decoded settings back to the same settings (values: the bytes may differ);
+  - `ootrr settings-dump --compact` (the schema the game's Customize settings pages are built from, design phase 5) has
+    the shape coop_rando_schema.cpp reads (schema_version 1, settings with id / kind / label / default, choices,
+    number ranges, menu pages > sections > items or ids, presets), and is the dump committed as
+    tests/data/ootrr-schema-<release>.json (the game's tests read that one: a pin move brings its new dump).
 Any failure, a failed download or a wrong checksum included, exits 1 with one line saying what. Never skipped.
 
     python tools/rando/check_presets.py [--ootrr <path to an ootrr(.exe) of the pinned release>]
@@ -38,7 +44,16 @@ PIN = ROOT / "tools" / "release" / "kit" / "hookshot" / "OOTRR.txt"
 FIXTURE = ROOT / "tests" / "data" / "ootrr-encode-request.txt"  # tests/data/README-ootrr.txt
 FIXTURE_TOKEN = "CoopFixtureToken0123456789abcdef"
 FIXTURE_STRING = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ"
+DATA = ROOT / "tests" / "data"
+SCHEMA_VERSION = 1  # coop_rando_schema.h kSchemaVersion
 HELLO = b"OOTRR stdio "
+# Row 498 (design-rando-preset-498 phase 1): the settings the dungeons_hard string must decode to; every other setting
+# is OOTRR's default (door_of_time_escape "moat" is the default in 0.9.x).
+DUNGEONS_HARD = {
+    "shuffle_entrances": "dungeons", "shuffle_pots": "all", "shuffle_crates": "all", "shuffle_rocks": "all",
+    "shuffle_grass": "all", "open_forest": "open", "open_kakariko": "open", "zora_fountain": "open",
+    "door_of_time_condition": "open", "door_of_time_escape": "moat", "enemy_health": 125, "enemy_damage": 125,
+}
 
 
 class Fail(Exception):
@@ -66,8 +81,9 @@ def read_pin(text):
     return pin
 
 
-def check(decoded):
-    """decoded: {name: {"settings": {...}, "warnings": [...]}} -> list of failure lines (empty: all good)."""
+def check(decoded, defaults=None):
+    """decoded: {name: {"settings": {...}, "warnings": [...]}}, defaults: {setting: OOTRR's default} (None: not checked)
+    -> list of failure lines (empty: all good)."""
     bad = []
     for name, d in sorted(decoded.items()):
         if d.get("warnings"):
@@ -83,7 +99,28 @@ def check(decoded):
         if diff != ["gerudo_fortress"] or a.get("gerudo_fortress") != "open" or b.get("gerudo_fortress") != "fast":
             bad.append("open and open_fast must differ only in gerudo_fortress (open / fast); they differ in: %s"
                        % ", ".join("%s (%r / %r)" % (k, a.get(k), b.get(k)) for k in diff))
+    if "dungeons_hard" in decoded:
+        s = decoded["dungeons_hard"].get("settings", {})
+        wrong = sorted(k for k, v in DUNGEONS_HARD.items() if s.get(k) != v)
+        if wrong:
+            bad.append("dungeons_hard: %s" % ", ".join("%s is %r, not %r" % (k, s.get(k), DUNGEONS_HARD[k]) for k in wrong))
+        if defaults is not None:
+            extra = sorted(k for k in set(s) | set(defaults) if k not in DUNGEONS_HARD and s.get(k) != defaults.get(k))
+            if extra:
+                bad.append("dungeons_hard: differs from OOTRR's defaults outside its own settings in: %s"
+                           % ", ".join("%s (%r, default %r)" % (k, s.get(k), defaults.get(k)) for k in extra))
     return bad
+
+
+def default_settings(ootrr):
+    """{setting id: default} from `ootrr settings-dump --compact` (the settings page's own schema)."""
+    r = subprocess.run([str(ootrr), "settings-dump", "--compact"], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise Fail("ootrr settings-dump exited %d: %s" % (r.returncode, r.stderr.strip()))
+    try:
+        return {s["id"]: s.get("default") for s in json.loads(r.stdout)["settings"]}
+    except (ValueError, KeyError, TypeError) as e:
+        raise Fail("ootrr settings-dump output is not the settings schema: %s" % e)
 
 
 def fetch_ootrr(pin, into):
@@ -190,6 +227,86 @@ def round_trip(ootrr, decoded, tmp):
     return bad
 
 
+def dump_shape(dump):
+    """What in an `ootrr settings-dump --compact` (parsed) the game's parser (coop_rando_schema.cpp Parse) would not
+    read: a list of lines, empty when it reads it all. Unknown fields are fine (the parser leaves them out)."""
+    bad = []
+    if not isinstance(dump, dict):
+        return ["the dump is no JSON object"]
+    if dump.get("schema_version") != SCHEMA_VERSION:
+        bad.append("schema_version is %r, the game reads %d" % (dump.get("schema_version"), SCHEMA_VERSION))
+    if not str(dump.get("string_prefix", "")).startswith("OOTRR"):
+        bad.append("string_prefix is %r" % dump.get("string_prefix"))
+    settings = dump.get("settings")
+    if not isinstance(settings, list) or not settings:
+        bad.append("no settings")
+        settings = []
+    ids = set()
+    for s in settings:
+        sid = s.get("id") if isinstance(s, dict) else None
+        if not isinstance(s, dict) or not sid or not s.get("kind") or not s.get("label") or "default" not in s:
+            bad.append("setting %s has no id, kind, label or default" % (sid or "?"))
+            continue
+        ids.add(sid)
+        kind = s["kind"]
+        if kind not in ("toggle", "choice", "number", "multi", "list"):
+            bad.append("setting %s has a kind the game does not draw: %s" % (sid, kind))
+        if kind in ("choice", "multi") and not [c for c in s.get("choices") or [] if isinstance(c, dict) and c.get("id")]:
+            bad.append("setting %s has no choices" % sid)
+        if kind == "number" and not (isinstance(s.get("min"), (int, float)) and isinstance(s.get("max"), (int, float))):
+            bad.append("setting %s has no min or max" % sid)
+        for d in s.get("deps") or []:
+            if not isinstance(d, dict) or not d.get("on") or not ({"is", "not", "in"} & set(d)):
+                bad.append("setting %s has a dep the game does not read: %r" % (sid, d))
+    menu = dump.get("menu")
+    if not isinstance(menu, list) or not menu:
+        bad.append("no menu pages")
+        menu = []
+    for p in menu:
+        if not isinstance(p, dict) or not p.get("id") or not p.get("label") or not isinstance(p.get("sections"), list):
+            bad.append("a menu page has no id, label or sections: %r" % (p.get("id") if isinstance(p, dict) else p))
+            continue
+        for sec in p["sections"]:
+            items = sec.get("items") or []
+            for it in items:
+                iid = it if isinstance(it, str) else it.get("id") if isinstance(it, dict) else None
+                if iid and iid not in ids:
+                    bad.append("page %s lists %s, which is no setting" % (p["id"], iid))
+                if isinstance(it, dict) and not iid and not it.get("stub"):
+                    bad.append("page %s has an item with neither id nor stub" % p["id"])
+            for iid in sec.get("ids") or []:
+                if iid not in ids:
+                    bad.append("page %s lists %s, which is no setting" % (p["id"], iid))
+    for pr in dump.get("presets") or []:
+        if not isinstance(pr, dict) or not pr.get("id") or not isinstance(pr.get("settings", {}), dict):
+            bad.append("a preset has no id or settings: %r" % pr)
+    return bad
+
+
+def committed_dump(release):
+    """The dump the game's tests read for this release (tests/data/ootrr-schema-0.9.1.json for v0.9.1)."""
+    return DATA / ("ootrr-schema-%s.json" % release.lstrip("v"))
+
+
+def check_dump(ootrr, release):
+    r = subprocess.run([str(ootrr), "settings-dump", "--compact"], capture_output=True, text=True, encoding="utf-8",
+                       timeout=120)  # (UTF-8 as printed: Windows would read it as cp1252, "Dampé" garbled)
+    if r.returncode != 0:
+        return ["ootrr settings-dump --compact exited %d: %s" % (r.returncode, r.stderr.strip()[:200])]
+    out = r.stdout
+    try:
+        dump = json.loads(out[out.find("{"):out.rfind("}") + 1])
+    except ValueError as e:
+        return ["ootrr settings-dump --compact is not JSON: %s" % e]
+    bad = ["settings-dump: %s" % b for b in dump_shape(dump)]
+    data = committed_dump(release)
+    if not data.is_file():
+        bad.append("no %s: commit the pinned OOTRR's dump (settings-dump --compact) there" % data.relative_to(ROOT))
+    elif json.loads(data.read_text(encoding="utf-8")) != dump:
+        bad.append("%s is not the pinned OOTRR's dump: write it again with settings-dump --compact" % data.relative_to(ROOT))
+    return bad
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--ootrr", help="an ootrr of the pinned release (default: download it)")
@@ -200,7 +317,7 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:  # Windows: ootrr.exe may still be locked at exit
             ootrr = pathlib.Path(a.ootrr) if a.ootrr else fetch_ootrr(pin, tmp)
             decoded = {n: decode(ootrr, s) for n, s in presets.items()}
-            bad = check(decoded) + round_trip(ootrr, decoded, tmp)
+            bad = check(decoded, default_settings(ootrr)) + round_trip(ootrr, decoded, tmp) + check_dump(ootrr, pin["release"])
     except Fail as e:
         print("check_presets: FAIL: %s" % e)
         return 1
@@ -209,8 +326,9 @@ def main(argv=None):
     if bad:
         return 1
     print("check_presets: OK: %s decoded with OOTRR %s: door_of_time_escape moat; open / open_fast differ only in "
-          "gerudo_fortress; serve --stdio answers the request fixture and encodes each back to its settings"
-          % (", ".join(sorted(presets)), pin["release"]))
+          "gerudo_fortress; dungeons_hard = OOTRR's defaults + its %d settings; serve --stdio answers the request fixture "
+          "and encodes each back to its settings; the settings dump has the shape the game reads and is the committed one"
+          % (", ".join(sorted(presets)), pin["release"], len(DUNGEONS_HARD)))
     return 0
 
 

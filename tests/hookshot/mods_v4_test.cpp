@@ -559,3 +559,41 @@ TEST_CASE("mods v4: the puppet pack is indexed where profile.json lists it (Char
         }
     }
 }
+
+TEST_CASE("mods v4: row 1224: a folder profile.json does not name loads after every listed one (it wins), as v4 orders") {
+    // (fix-rows-winner-mod-order-0144: v4's loader puts the list's rows first, the others after them by id, and the last
+    // one's file wins; the module ranked a not-named folder under the listed ones and blamed the listed mod's table,
+    // which the game did not read: the kit's merge (merge_tables.py profile_order) had put the rows into the nested one's)
+    const std::string fierce = "Fierce Deity Mask - OG";
+    const std::string nested = "MajorasMask-v1.0.2/MajorasMask-v1.0.2/MajorasMask";
+    const auto list_of = [](const std::string& listed, bool recorded) {
+        // (the pack listed first, so the mods' own order decides; the case above has the pack listed last)
+        return std::string(R"({ "v": 1, )") + (recorded ? R"("mods_recorded": 1, )" : "") + R"("mods": [ )" +
+               R"({ "id": "local/coop-puppet", "path": "mods/coop-puppet", "on": true })" +
+               (listed.empty() ? "" : R"(, { "id": "local/)" + listed + R"(", "path": "mods/)" + listed + R"(", "on": true })") +
+               " ] }";
+    };
+    struct Case {
+        std::string listed;
+        bool recorded;
+        std::string winner;
+    };
+    for (const Case& c : {Case{fierce, false, nested}, Case{nested, false, fierce}, Case{"", false, nested},
+                          Case{fierce, true, fierce}}) {
+        V4 t(list_of(c.listed, c.recorded));
+        const ProfileEnvM env(t.profile.string());
+        const fs::path table = fs::path("romfs") / "System" / "Resource" / "ResourceSizeTable.Product.111.rsizetable.zs";
+        Put(t.profile / "mods" / fierce / table, "fierce");
+        Put(t.profile / "mods" / "MajorasMask-v1.0.2" / "MajorasMask-v1.0.2" / "MajorasMask" / table, "nested");
+        Put(t.profile / "mods" / "coop-puppet" / table, "pack");
+        t.Start();
+        const std::vector<std::string> indexed = t.loader->Indexed();
+        REQUIRE_FALSE(indexed.empty());
+        CAPTURE(c.listed);
+        CAPTURE(c.recorded);
+        CHECK(indexed.back() == c.winner);
+        const auto outside = CoopRando::OutsideSizeTable(t.profile / "mods", t.loader->Rows(), &indexed, nullptr, nullptr);
+        REQUIRE(outside.has_value());
+        CHECK(*outside == c.winner);
+    }
+}

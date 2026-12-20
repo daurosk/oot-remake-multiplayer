@@ -66,11 +66,45 @@ inline bool IsNativeCharacter(std::string_view actor) {
     return false;
 }
 
-// The game's own player actors or the pack's native copies of them (their PvP twins, a character's too): a real
-// Player, run by the game.
+// design-custom-models-0145 phase 3 (tools/puppet_pack/native_copy.py add_native_copies, skins): an installed model's
+// real Player, CoopNative_<Age>_Skin_<id> (id: 1-20 letters or digits), and its PvP twin ..._Pvp: the native copy with
+// the model's project (CoopSkin_<id>_<Age>; the model has Link's skeleton), so a player in it is lifted and carried by
+// the game's own lift. Only in a pack made with that model installed.
+inline bool IsNativeSkin(std::string_view actor) {
+    constexpr std::string_view pvp = "_Pvp";
+    if (actor.size() > pvp.size() && actor.substr(actor.size() - pvp.size()) == pvp) {
+        actor.remove_suffix(pvp.size());
+    }
+    for (const std::string_view head : {kNativeChild, kNativeAdult}) {
+        if (actor.size() > head.size() + 6 && actor.substr(0, head.size()) == head &&
+            actor.substr(head.size(), 6) == "_Skin_") {
+            const std::string_view id = actor.substr(head.size() + 6);
+            if (id.size() > 20) return false;
+            for (const char c : id) {
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// A real Player copy with a model of its own (a character's, G4, or an installed model's): a refused one falls back to
+// its puppet until our next zone load (Director::NativeFails), never stopping the other real Players.
+inline bool IsNativeOwnModel(std::string_view actor) {
+    return IsNativeCharacter(actor) || IsNativeSkin(actor);
+}
+
+// The game's own player actors or the pack's native copies of them (their PvP twins, a character's and an installed
+// model's too): a real Player, run by the game.
 inline bool IsPlayerActor(std::string_view actor) {
     return actor == kChild || actor == kAdult || actor == kNativeChild || actor == kNativeAdult ||
-           actor == kNativeChildPvp || actor == kNativeAdultPvp || IsNativeCharacter(actor);
+           actor == kNativeChildPvp || actor == kNativeAdultPvp || IsNativeCharacter(actor) || IsNativeSkin(actor);
+}
+
+// Phase 3: the real Player of installed model 'id' at that age (CoopNative_<Age>_Skin_<id>).
+inline std::string NativeSkinFor(bool adult, std::string_view id) {
+    return std::string(adult ? kNativeAdult : kNativeChild) + "_Skin_" + std::string(id);
 }
 
 // The game's own Player_<Age> (a local co-op player: it is a player of this game).
@@ -96,7 +130,7 @@ inline std::string NativeCharacterFor(bool adult, std::uint16_t file) {
     return name;
 }
 
-// The text of the pack's "native_copies" list ("[...]"), or "" when it has none.
+// The text of the pack's "native_copies" list ("[...]"), or "" when it has none. (PackNativeSkins: below)
 inline std::string_view NativeCopiesList(std::string_view manifest) {
     const auto at = manifest.find("\"native_copies\"");
     if (at == std::string_view::npos) {
@@ -110,6 +144,28 @@ inline std::string_view NativeCopiesList(std::string_view manifest) {
     return manifest.substr(lb, rb - lb);
 }
 
+// design-native-copies-uses-0144 U1/U2: the pack's harmless gear twins (build.py manifest "native_gear":
+// ["Weapon_Sword_Kokiri_CopyGear", ...], json.dumps), each name once; none when the key is missing.
+inline std::vector<std::string> PackNativeGear(std::string_view manifest) {
+    std::vector<std::string> out;
+    const auto at = manifest.find("\"native_gear\"");
+    if (at == std::string_view::npos) return out;
+    const auto lb = manifest.find('[', at);
+    const auto rb = lb == std::string_view::npos ? lb : manifest.find(']', lb);
+    if (rb == std::string_view::npos) return out;
+    const std::string_view list = manifest.substr(lb, rb - lb);
+    for (std::size_t q = list.find('"'); q != std::string_view::npos;) {
+        const std::size_t end = list.find('"', q + 1);
+        if (end == std::string_view::npos) break;
+        std::string name(list.substr(q + 1, end - q - 1));
+        if (name.ends_with("_CopyGear") && std::find(out.begin(), out.end(), name) == out.end()) {
+            out.push_back(std::move(name));
+        }
+        q = list.find('"', end + 1);
+    }
+    return out;
+}
+
 // G4: the characters' real Players the pack's "native_copies" lists (IsNativeCharacter), sorted, once each.
 inline std::vector<std::string> PackNativeCharacters(std::string_view manifest) {
     std::vector<std::string> out;
@@ -120,6 +176,25 @@ inline std::vector<std::string> PackNativeCharacters(std::string_view manifest) 
             break;
         }
         if (const std::string_view name = list.substr(at + 1, end - at - 1); IsNativeCharacter(name)) {
+            out.emplace_back(name);
+        }
+        at = list.find('"', end + 1);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+// Phase 3: the installed models' real Players the pack's "native_copies" lists (IsNativeSkin), sorted, once each.
+inline std::vector<std::string> PackNativeSkins(std::string_view manifest) {
+    std::vector<std::string> out;
+    const std::string_view list = NativeCopiesList(manifest);
+    for (std::size_t at = list.find('"'); at != std::string_view::npos;) {
+        const std::size_t end = list.find('"', at + 1);
+        if (end == std::string_view::npos) {
+            break;
+        }
+        if (const std::string_view name = list.substr(at + 1, end - at - 1); IsNativeSkin(name)) {
             out.emplace_back(name);
         }
         at = list.find('"', end + 1);

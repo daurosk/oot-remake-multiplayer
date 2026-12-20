@@ -22,6 +22,7 @@
 #include "coop_every.h"
 #include "coop_hv_side_game.h"
 #include "coop_ngplus.h"
+#include "coop_rogue_run.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 
@@ -119,6 +120,9 @@ State Get() {
 }
 
 Values Now() {
+    // design-rogue-core 4.6: in a Trial of Courage run the enemies are the run's (design-rogue-hordes scales them):
+    // "Normal, no extras", whatever the session's level or New Game+ says.
+    if (CoopRogue::RunOn()) return Values{};
     Glue& g = TheGlue();
     Values v = UnpackValues(g.now.load());
     if (const std::uint32_t boss = g.boss.load(); boss != 0) {  // in a boss room whose fight is on
@@ -189,7 +193,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     }
     if (event.kind == EventKind::host_changed) {
         std::lock_guard lock(g.mutex);
-        g.state.can_edit = client.is_host();
+        g.state.can_edit = client.hosts_rules();   // (no host's powers on a server with no hosting game)
         return;
     }
     if (event.kind != EventKind::message) {
@@ -215,7 +219,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
                                      m->auto_scale != g.state.choice.auto_scale ||
                                      m->preset != g.state.choice.preset;
     g.state.connected = true;
-    g.state.can_edit = client.is_host();
+    g.state.can_edit = client.hosts_rules();   // (no host's powers on a server with no hosting game)
     g.state.choice.auto_scale = m->auto_scale;
     g.state.choice.preset = m->preset;
     g.state.choice.custom = m->custom;  // the host's sliders
@@ -313,7 +317,7 @@ void Frame(coop::host::Session* session) {
         return;
     }
     const bool sent = session->with_client([&](coop::net::Client& client) {
-        return client.state() == coop::net::State::connected && client.is_host() &&
+        return client.state() == coop::net::State::connected && client.hosts_rules() &&
                client.send(Message(*send));
     });
     if (!sent) {
@@ -349,7 +353,7 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
                    "custom <life> <damage> <enemies> (life 25-500, damage 25-400, enemies 100-300, steps of 25)";
             return;
         case Command::Kind::change:
-            if (!client.is_host()) {
+            if (!client.hosts_rules()) {
                 line = "difficulty: only the host can change it";
                 return;
             }

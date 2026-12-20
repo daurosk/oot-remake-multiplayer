@@ -56,6 +56,11 @@ TEST_CASE("voice settings: defaults, then LICHII_COOP_VOICE*") {
     CHECK(From({{"LICHII_COOP_VOICE_TEST", "log"}}, errors).test == Test::log);
     CHECK(From({{"LICHII_COOP_VOICE_TEST", "0"}}, errors).test == Test::none);
     CHECK(From({{"LICHII_COOP_VOICE_KEY", "0x14"}}, errors).key == 0x14u);  // Caps Lock
+    // the echo cancel: on unless the ini says off
+    CHECK(From({}, errors).echo_cancel);
+    CHECK_FALSE(From({{"LICHII_COOP_VOICE_AEC", "off"}}, errors).echo_cancel);
+    CHECK_FALSE(From({{"LICHII_COOP_VOICE_AEC", "0"}}, errors).echo_cancel);
+    CHECK(From({{"LICHII_COOP_VOICE_AEC", "ON"}}, errors).echo_cancel);
     CHECK(errors.empty());
 }
 
@@ -65,9 +70,10 @@ TEST_CASE("voice settings: what cannot be read stays at the default and is named
                              {"LICHII_COOP_VOICE_KEY", "F13x"},
                              {"LICHII_COOP_VOICE_VOLUME", "300"},
                              {"LICHII_COOP_VOICE_RANGE", "2"},
-                             {"LICHII_COOP_VOICE_TEST", "loud"}},
+                             {"LICHII_COOP_VOICE_TEST", "loud"},
+                             {"LICHII_COOP_VOICE_AEC", "maybe"}},
                             errors);
-    CHECK(errors.size() == 5);
+    CHECK(errors.size() == 6);
     CHECK(s == Settings{});
 }
 
@@ -184,6 +190,24 @@ TEST_CASE("voice test log: who is heard, and why not") {
     CHECK(HeardLine(2, false, std::nullopt, 30.0f) == "P2 not heard (not shown here)");
 }
 
+TEST_CASE("voice echo count: the summary line's words") {
+    CHECK(EchoLine(250, 12, 2) == "heard 250 frames, sent 12 of them (2 opens)");
+    CHECK(EchoLine(0, 0, 0) == "heard 0 frames, sent 0 of them (0 opens)");
+    CHECK(EchoCancelLine(24.54, 1, 412, 31.2) == ", cancel 24.5 dB avg, 1 relocks, 412 us/frame max, drift 31 ppm");
+    CHECK(EchoCancelLine(0, 0, 0, -0.2) == ", cancel 0.0 dB avg, 0 relocks, 0 us/frame max, drift -0 ppm");
+    CHECK(EchoLockLine(120) == "locked delay=120 ms");
+    CHECK(EchoSearchLine(coop::voice::EchoBreak::no_gain) == "searching (no gain)");
+    CHECK(EchoSearchLine(coop::voice::EchoBreak::mic_overflow) == "searching (mic overflow)");
+}
+
+TEST_CASE("voice echo cancel: the ini line reaches the engine") {
+    Settings s;
+    s.mode = coop::voice::Mode::open_mic;
+    CHECK(EngineSettings(s, true).echo_cancel);
+    s.echo_cancel = false;
+    CHECK_FALSE(EngineSettings(s, true).echo_cancel);
+}
+
 TEST_CASE("voice microphone: push to talk opens it only while the key is held or the spurt ends") {
     Settings ptt;
     ptt.mode = coop::voice::Mode::push_to_talk;
@@ -210,8 +234,8 @@ TEST_CASE("voice: the tip when voice chat is turned on names the mode and where 
     s.mode = coop::voice::Mode::off;
     CHECK(TurnedOnTip(s).empty());   // off: no tip
     s.mode = coop::voice::Mode::open_mic;
-    // (design-voice-linux P2: open mic's echo is the speakers' sound coming back, so the tip says headphones)
-    CHECK(TurnedOnTip(s) == "Voice chat on: open mic (on speakers use headphones, or push to talk in Settings)");
+    // (open mic has its echo cancel: no headphones advice, design-voice-echo-cancel-0143 phase 2)
+    CHECK(TurnedOnTip(s) == "Voice chat on: open mic (change to push to talk in Settings)");
     s.mode = coop::voice::Mode::push_to_talk;
     CHECK(TurnedOnTip(s) == "Voice chat on: hold V to talk (change to open mic in Settings)");
     s.key = 0x14;   // Caps Lock: no letter to name

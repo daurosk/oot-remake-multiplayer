@@ -897,3 +897,335 @@ TEST_CASE("owner fix revert proof: the navi wrap's order, our form, parked, draw
         CHECK(f.m.writes == 0);
     }
 }
+
+// ---- fix-navi-form-choppy-0144: the burst probe, its verdict and the S1 / S2 holds ----
+
+namespace {
+chop::Sample ChopFrame(int i, float step = 0.16f) {
+    chop::Sample s;
+    const float x = step * static_cast<float>(i);
+    s.form = {x, 0, 0};
+    s.link = {x + 0.35f, 0, 0};
+    s.put = std::array<float, 3>{x, 0, 0};
+    s.navi = std::array<float, 3>{x - 0.5f, 1.0f, 0.4f};
+    s.manager = true;
+    s.player_mode = 3;
+    s.mode = chop::kModeNone;
+    s.facing_x = chop::kFacingNone;
+    s.player_x = 1.0f;
+    s.player_z = 0.0f;
+    return s;
+}
+std::vector<chop::Sample> ChopRun(std::size_t n = chop::kFrames) {
+    std::vector<chop::Sample> v;
+    for (std::size_t i = 0; i < n; ++i) v.push_back(ChopFrame(static_cast<int>(i)));
+    return v;
+}
+}  // namespace
+
+TEST_CASE("fix-navi-form-choppy-0144: a smooth run is smooth") {
+    const auto v = chop::Judge(ChopRun());
+    CHECK(v.Smooth());
+    CHECK(v.mode_changed == 0);
+    CHECK(v.facing_jumped == 0);
+    CHECK(v.no_step + v.doubled == 0);
+    CHECK(v.step_uneven == 0);
+    CHECK(v.Line("Wolfos").find("-> smooth") != std::string::npos);
+    CHECK(chop::Judge({}).Smooth());
+    CHECK(chop::Judge(ChopRun(1)).Smooth());
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: S1, the player's mode flipping under a none override") {
+    auto run = ChopRun();
+    for (std::size_t i = 10; i < 20; ++i) run[i].player_mode = (i % 2) != 0 ? 5 : 3;
+    const auto v = chop::Judge(run);
+    CHECK(v.mode_changed == 10);
+    CHECK(v.S1());
+    CHECK_FALSE(v.S3());
+    CHECK(v.Line("Wolfos").find("S1 (mode)") != std::string::npos);
+    // one change (the form starting to run) is not a cause; an override held at one value hides the flips
+    auto once = ChopRun();
+    for (std::size_t i = 40; i < once.size(); ++i) once[i].player_mode = 5;
+    CHECK_FALSE(chop::Judge(once).S1());
+    for (auto& s : run) s.mode = 2;
+    CHECK(chop::Judge(run).mode_changed == 0);
+    // unread manager frames count nothing
+    auto unread = ChopRun();
+    for (std::size_t i = 0; i < unread.size(); ++i) {
+        unread[i].player_mode = (i % 2) != 0 ? 5 : 3;
+        if (i % 2 != 0) unread[i].manager = false;
+    }
+    CHECK(chop::Judge(unread).mode_changed == 0);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: S2, the facing pair jumping (player's column, or the override when set)") {
+    auto run = ChopRun();
+    for (std::size_t i = 30; i < 34; ++i) {
+        run[i].player_x = 0.0f;
+        run[i].player_z = 1.0f;  // 90 deg away and back
+    }
+    auto v = chop::Judge(run);
+    CHECK(v.facing_jumped == 2);
+    CHECK(v.S2());
+    // a slow turn (5 deg a frame) is no jump, also across +-180
+    auto turn = ChopRun();
+    for (std::size_t i = 0; i < turn.size(); ++i) {
+        const float a = (170.0f + 5.0f * static_cast<float>(i)) / 57.29578f;
+        turn[i].player_x = std::sin(a);
+        turn[i].player_z = std::cos(a);
+    }
+    CHECK(chop::Judge(turn).facing_jumped == 0);
+    // the override (+0x1074 not NaN) is what she reads: a steady override over a jumping column is smooth
+    for (auto& s : run) {
+        s.facing_x = chop::Word(0.0f);
+        s.facing_z = 1.0f;
+    }
+    CHECK(chop::Judge(run).facing_jumped == 0);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: target uneven, no step and double steps") {
+    auto run = ChopRun();
+    run[20].put = run[19].put;                                 // no step at 20, double at 21
+    run[50].put = run[49].put;                                 // and again
+    run[70].put = run[69].put;
+    const auto v = chop::Judge(run);
+    CHECK(v.no_step == 3);
+    CHECK(v.doubled == 3);
+    CHECK(v.Target());
+    CHECK_FALSE(v.S3());  // her step is judged only against an even target
+    // standing still is never uneven; no put yet counts nothing
+    auto rest = ChopRun();
+    for (auto& s : rest) {
+        s.form = {1, 0, 0};
+        s.put = std::array<float, 3>{1, 0, 0};
+    }
+    CHECK(chop::Judge(rest).Smooth());
+    auto none = ChopRun();
+    for (auto& s : none) s.put.reset();
+    CHECK(chop::Judge(none).no_step == 0);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: S3, her step uneven with a smooth target, only when nothing else is seen") {
+    auto run = ChopRun();
+    for (std::size_t i = 10; i < 80; i += 10) (*run[i].navi)[0] += 0.2f;  // she jerks forward and back
+    auto v = chop::Judge(run);
+    CHECK(v.step_uneven >= chop::kStepCause);
+    CHECK(v.S3());
+    CHECK(v.Line("Wolfos").find("S3 (her own step)") != std::string::npos);
+    for (std::size_t i = 10; i < 20; ++i) run[i].player_mode = (i % 2) != 0 ? 5 : 3;
+    v = chop::Judge(run);
+    CHECK(v.S1());
+    CHECK_FALSE(v.S3());
+    // her own smooth catch-up (a steady speed change) is no jerk
+    auto glide = ChopRun();
+    for (std::size_t i = 0; i < glide.size(); ++i) (*glide[i].navi)[0] = 0.0016f * static_cast<float>(i * i);
+    CHECK(chop::Judge(glide).step_uneven == 0);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: bursts start over 2 m/s, run 90 frames, 2 a form and 6 a session") {
+    chop::Burst b;
+    CHECK_FALSE(b.Wants(1.9f));
+    CHECK_FALSE(b.Wants(std::numeric_limits<float>::quiet_NaN()));
+    CHECK(b.Wants(2.5f));
+    int lines = 0, verdicts = 0;
+    auto one = [&] {
+        for (std::size_t i = 0; i < chop::kFrames; ++i) {
+            REQUIRE(b.Wants(i == 0 ? 3.0f : 0.0f));  // once started, every frame in a row
+            const auto out = b.Add(ChopFrame(static_cast<int>(i)), "Wolfos");
+            lines += static_cast<int>(out.lines.size());
+            if (out.verdict) ++verdicts;
+        }
+    };
+    one();
+    CHECK(lines == 10);  // 9 frame lines + the verdict
+    CHECK(verdicts == 1);
+    CHECK_FALSE(b.Running());
+    one();
+    CHECK_FALSE(b.Wants(9.0f));  // 2 a form
+    for (int f = 0; f < 4; ++f) {
+        b.NewForm();
+        CHECK(b.Wants(9.0f));
+        one();
+    }
+    CHECK(b.SessionBursts() == 6);
+    b.NewForm();
+    CHECK_FALSE(b.Wants(9.0f));  // 6 a session
+    // a swap drops a burst in flight
+    chop::Burst c;
+    c.Add(ChopFrame(0), "Wolfos");
+    CHECK(c.Running());
+    c.NewForm();
+    CHECK_FALSE(c.Running());
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: the frame lines are compact (10 frames) and name unread values") {
+    chop::Burst b;
+    std::vector<std::string> lines;
+    for (int i = 0; i < 10; ++i) {
+        auto s = ChopFrame(i);
+        if (i == 3) s.navi.reset();
+        if (i == 4) s.manager = false;
+        if (i == 5) s.put.reset();
+        for (auto& l : b.Add(s, "Wolfos").lines) lines.push_back(l);
+    }
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("navi chop: burst 1 f 0-9") == 0);
+    CHECK(lines[0].find("[n ? f 0.48") != std::string::npos);
+    CHECK(lines[0].find(" m ?]") != std::string::npos);
+    CHECK(lines[0].find(" p ? m 3/15 F 90]") != std::string::npos);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: a fix is on only for the causes a burst of the kind showed") {
+    chop::Fixes fx;
+    CHECK_FALSE(fx.Take(chop::Judge(ChopRun())));
+    CHECK_FALSE(fx.mode);
+    CHECK_FALSE(fx.facing);
+    CHECK_FALSE(fx.live_root);
+    chop::Verdict s1;
+    s1.mode_changed = 4;
+    CHECK(fx.Take(s1));
+    CHECK(fx.mode);
+    CHECK_FALSE(fx.facing);
+    CHECK_FALSE(fx.Take(s1));  // already on
+    chop::Verdict s3;
+    s3.step_uneven = 9;
+    CHECK_FALSE(fx.Take(s3));  // S3 has no fix here (a design round)
+    // the rest mode: the player's mode with the form still and no override
+    auto s = ChopFrame(0);
+    fx.NoteRest(5.0f, s);
+    CHECK_FALSE(fx.rest_mode);
+    fx.NoteRest(0.1f, s);
+    CHECK(fx.rest_mode == 3u);
+    s.player_mode = 0;  // not in the game's table
+    fx.NoteRest(0.0f, s);
+    CHECK(fx.rest_mode == 3u);
+    s.player_mode = 7;
+    s.mode = 3;  // an override is set (ours or the game's): not her own rest mode
+    fx.NoteRest(0.0f, s);
+    CHECK(fx.rest_mode == 3u);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: a hold takes only a free field, keeps it, puts back only what is still ours") {
+    using H = chop::Hold<1>;
+    H h;
+    // nothing wanted, not ours: nothing
+    CHECK_FALSE(h.Frame(std::nullopt, H::Words{15}, true).store);
+    // the field unread: nothing, also with a want
+    CHECK_FALSE(h.Frame(H::Words{3}, std::nullopt, true).store);
+    // the game's own value: hands off
+    CHECK_FALSE(h.Frame(H::Words{3}, H::Words{6}, false).store);
+    CHECK_FALSE(h.Ours());
+    // free: taken
+    auto o = h.Frame(H::Words{3}, H::Words{15}, true);
+    REQUIRE(o.store);
+    CHECK((*o.store)[0] == 3u);
+    CHECK(o.taken);
+    CHECK(h.Ours());
+    // still ours, same want: no store
+    CHECK_FALSE(h.Frame(H::Words{3}, H::Words{3}, false).store);
+    // let go: what it read when taken
+    o = h.Frame(std::nullopt, H::Words{3}, false);
+    REQUIRE(o.store);
+    CHECK((*o.store)[0] == 15u);
+    CHECK(o.given);
+    CHECK_FALSE(h.Ours());
+    // the game wrote over ours: lost, no put back
+    h.Frame(H::Words{3}, H::Words{15}, true);
+    o = h.Frame(std::nullopt, H::Words{8}, false);
+    CHECK(o.lost);
+    CHECK_FALSE(o.store);
+    // a scene load's own reset reads free again: taken again the same frame
+    h.Frame(H::Words{3}, H::Words{15}, true);
+    o = h.Frame(H::Words{3}, H::Words{15}, true);
+    CHECK(o.lost);
+    CHECK(o.taken);
+    // a refused store / a new manager: nothing of ours
+    h.Refused();
+    CHECK_FALSE(h.Frame(std::nullopt, H::Words{3}, false).store);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: the facing pair follows the form's turn, NaN back at the end") {
+    using H = chop::Hold<2>;
+    std::array<float, 9> rows{};
+    rows[2] = 3.0f;
+    rows[8] = 4.0f;
+    const auto w = chop::FacingWords(rows);
+    REQUIRE(w);
+    CHECK(chop::Bits((*w)[0]) == doctest::Approx(0.6f));
+    CHECK(chop::Bits((*w)[1]) == doctest::Approx(0.8f));
+    CHECK_FALSE(chop::FacingWords(std::array<float, 9>{}));
+    rows[2] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(chop::FacingWords(rows));
+    H h;
+    const H::Words none{chop::kFacingNone, chop::Word(0.25f)};
+    auto o = h.Frame(*w, none, true);
+    REQUIRE(o.store);
+    // turned: a new store each frame while still ours
+    const H::Words turned{chop::Word(0.0f), chop::Word(1.0f)};
+    o = h.Frame(turned, *w, false);
+    REQUIRE(o.store);
+    CHECK(*o.store == turned);
+    // the end: NaN (and +0x107c as it was) back
+    o = h.Frame(std::nullopt, turned, false);
+    REQUIRE(o.store);
+    CHECK(*o.store == none);
+    // the game's own pair (not NaN, not ours) is never written over
+    const H::Words game{chop::Word(0.5f), chop::Word(0.5f)};
+    CHECK_FALSE(h.Frame(*w, game, false).store);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: the target fix reads the form actor's own root at the call, else the placement") {
+    PosMemory m;
+    Slot(m, kSlot, kActorSlot, kPlayer, kOwn);
+    const std::array<float, 3> link{10.35f, 0, 0};
+    for (std::uint64_t p : kSlotPoints) m.Put(kSlot + p, link);
+    constexpr std::uint64_t kForm = 0x40000;
+    m.Put(kForm + addr::kActorPosition, std::array<float, 3>{10.1f, 0, 0});
+    OwnFormPlace form;
+    form.link_id = kOwn;
+    form.root = {9.0f, 0, 0};
+    form.placed_count = 1;
+    form.placed[0] = OwnFormPlaced{link, {10.0f, 0, 0}};
+    form.actor = kForm;
+    const auto read = [&m](std::uint64_t a, void* o, std::size_t n) { return m.Read(a, o, n); };
+    const auto write = [&m](std::uint64_t a, const void* i, std::size_t n) { return m.Write(a, i, n); };
+    // off (no burst showed it): the placement's form root, no read of the actor
+    Held held;
+    REQUIRE(EnterOwnForm(read, write, kSlot, form, held));
+    CHECK(held.points_put[0][0] == doctest::Approx(10.0f));
+    Leave(read, write, held);
+    // on: the actor's own root
+    form.live_root = true;
+    REQUIRE(EnterOwnForm(read, write, kSlot, form, held));
+    CHECK(held.points_put[0][0] == doctest::Approx(10.1f));
+    CHECK(held.placed);
+    Leave(read, write, held);
+    // on but unreadable: the placement again
+    form.actor = 0x50000;
+    REQUIRE(EnterOwnForm(read, write, kSlot, form, held));
+    CHECK(held.points_put[0][0] == doctest::Approx(10.0f));
+    Leave(read, write, held);
+}
+
+TEST_CASE("fix-navi-form-choppy-0144: the own-form publish carries the actor and the target fix flag") {
+    OwnForm f;
+    f.Publish(kOwn, {1, 2, 3});
+    auto g = f.Get();
+    REQUIRE(g);
+    CHECK(g->actor == 0);
+    CHECK_FALSE(g->live_root);
+    f.Publish(kOwn, {1, 2, 3}, 0x1234, true);
+    g = f.Get();
+    REQUIRE(g);
+    CHECK(g->actor == 0x1234);
+    CHECK(g->live_root);
+    f.Publish(kOwn, {1, 2, 3}, 0, true);  // no actor: never on
+    CHECK_FALSE(f.Get()->live_root);
+    FollowSeen seen;
+    CHECK_FALSE(seen.LastPut());
+    seen.Note({1, 1, 1}, {2, 2, 2});
+    REQUIRE(seen.LastPut());
+    CHECK((*seen.LastPut())[0] == 2.0f);
+    seen.Take();
+    CHECK(seen.LastPut());  // the counts' Take leaves it
+}

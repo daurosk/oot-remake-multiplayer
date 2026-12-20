@@ -117,6 +117,8 @@ TEST_CASE("pickup share rule: race mode and Heroes vs Villains force it off") {
     hv.on = true;
     CoopHvMode::SetChoice(hv);
     CoopHvMode::OnWelcomed(true);
+    CHECK(ps::InForce());  // staged (design-hv-setup-menu-0144): not in force until the host's Start
+    CoopHvMode::OnSetup(proto::HvSetup{proto::HvStage::started, 1, 0, {}, {}});
     CHECK_FALSE(ps::InForce());
     CHECK(ps::ModeLine() == "coop: pickups: Not shared (Heroes vs Villains)");
     CoopHvMode::OnLeft();

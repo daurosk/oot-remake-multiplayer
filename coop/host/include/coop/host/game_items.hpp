@@ -29,7 +29,7 @@
 
 #include "coop/host/flags.hpp"
 #include "coop/host/ticks.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/flags.hpp"
 
 namespace coop::host {
 
@@ -616,6 +616,7 @@ class ItemFlagStore final : public FlagStore {
   // DungeonInfo.<dungeon>.IsGetMap and .IsGetCompass (issue 146).
   bool is_one_way(FlagKey key) override;
   bool busy(FlagKey key) override { return inner_.busy(key); }
+  Known known(FlagKey key) override { return inner_.known(key); }  // row 1180
   // The value as it is (no max, OR or mirror merging; per-player flags still
   // refused): the host's save decides (docs/flags.md, "Saves").
   bool write_exact(const protocol::FlagEntry& entry) override;

@@ -565,6 +565,16 @@ TEST_CASE("host reader: what the player wears") {
     CHECK(e.drawn == 0x01);
     CHECK(e.lit == 0x00);  // the sword plays no Chemical_Fire
   }
+  SUBCASE("their current item (design-carry-slot P3a): Player component +0x358, item object +0x7c0, +0x10") {
+    put_user(m, l);
+    CHECK_FALSE(reader.read_equipment()->item);   // no Player component
+    const std::uint64_t player = 0x91400000;
+    m.put_u64(kComponents + addr::kComponentsPlayer, player);
+    m.put_u32(player + 0x7c0 + 0x10, 0x2e);
+    CHECK(reader.read_equipment()->item == 0x2e);
+    m.put_u32(player + 0x7c0 + 0x10, 0xffffffffu);
+    CHECK(reader.read_equipment()->item == -1);
+  }
   SUBCASE("a lit Deku stick in hand (issue 248): its ELink user plays Chemical_Fire") {
     put_user(m, l);
     put_equipped(m, 0, 40, 4, 0x2);  // the stick, drawn

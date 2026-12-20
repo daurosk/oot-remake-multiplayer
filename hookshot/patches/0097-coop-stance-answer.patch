@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Wed, 16 Dec 2026 04:00:00 +0000
+Subject: [PATCH] Co-op stance: our Link's battle stance answers only its own
+ fights
+
+oot-remake-multiplayer's design-battle-stance-per-player-0142 phase 1:
+the game's "in battle" state is one word per game, and an enemy copy
+we do not own runs its own AI in our game, so another player's fight
+can hold it and our Link takes the ready stance with no enemy on him.
+nx2/coop_stance.py puts Lifter.unless (patch 0023) on the stance
+test's one read of the state, main+0xbbca0 (ldr w8, [x8, #0x3c90]) of
+main e0f3ccfa (words and build id checked): when x21 (the Player's
+actor) is the one the module names through its export
+hos_coop_stance_words (host/coop_stance.c, looked up once after
+patch 0053's hos_coop_world_on), w8 gets 0; else the load runs as
+shipped. The module names our Link only while every actor holding the
+state is another player's copy, not targeting us and no boss. The
+state, its other readers and every other actor are untouched. A game
+rebuild. Not on Longshot v4 yet.
+---
+ host/coop_stance.c     | 48 +++++++++++++++++++++++++++++++
+ host/hos_coop_stance.h | 27 ++++++++++++++++++
+ nx2/coop_hooks.py      |  2 ++
+ nx2/coop_stance.py     | 65 ++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 142 insertions(+)
+ create mode 100644 host/coop_stance.c
+ create mode 100644 host/hos_coop_stance.h
+ create mode 100644 nx2/coop_stance.py
+
+diff --git a/host/coop_stance.c b/host/coop_stance.c
+new file mode 100644
+index 0000000..67cd927
+--- /dev/null
++++ b/host/coop_stance.c
+@@ -0,0 +1,48 @@
++/* Co-op (oot-remake-multiplayer, GPL-3.0; its reports/design-battle-stance-per-player-0142.md P1, patch 0097): our
++   Link's battle stance answers only its own fights.
++
++   nx2/coop_stance.py puts Lifter.unless on the stance test's one read of the game's "in battle" state
++   (main+0xbbca0, ldr w8,[x8,#0x3c90]; hos_coop_stance.h): the load runs here instead, and gives 0 when
++   hos_coop_stance_quiet says the test is for the actor the module names (our Link, while only other players' enemy
++   copies hold the state), else the word the game loads. The module's export hos_coop_stance_words is looked up once,
++   after the module said it is on (host/coop_world.c, patch 0053's hos_coop_world_on); without the module or the
++   export every read is the game's own, as shipped. */
++#if !defined(_WIN32) && !defined(_GNU_SOURCE)
++#define _GNU_SOURCE   /* (RTLD_DEFAULT) */
++#endif
++#include "hos_coop_stance.h"
++#include <stddef.h>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#else
++#include <dlfcn.h>
++#endif
++
++extern int hos_coop_world_on(void);   /* host/coop_world.c (patch 0053) */
++
++static const uint64_t *words;   /* (atomic) the module's word, once looked up */
++static int looked;              /* (atomic) 1 once the lookup was made with the module on */
++
++static const uint64_t *find(void) {
++    if (__atomic_load_n(&looked, __ATOMIC_ACQUIRE)) return __atomic_load_n(&words, __ATOMIC_RELAXED);
++    if (!hos_coop_world_on()) return NULL;
++#ifdef _WIN32
++    HMODULE m = GetModuleHandleA("hookshot_coop.dll");
++    hos_coop_stance_words_fn f = m ? (hos_coop_stance_words_fn)(void *)GetProcAddress(m, "hos_coop_stance_words") : NULL;
++#else
++    void *m = dlopen("hookshot_coop.so", RTLD_NOW | RTLD_NOLOAD);
++    hos_coop_stance_words_fn f = (hos_coop_stance_words_fn)(m ? dlsym(m, "hos_coop_stance_words")
++                                                              : dlsym(RTLD_DEFAULT, "hos_coop_stance_words"));
++#endif
++    const uint64_t *w = f ? f() : NULL;   /* (NULL: a module without design-battle-stance P1) */
++    __atomic_store_n(&words, w, __ATOMIC_RELAXED);
++    __atomic_store_n(&looked, 1, __ATOMIC_RELEASE);
++    return w;
++}
++
++int hos_coop_stance_quiet(uint64_t actor) {
++    if (!actor) return 0;
++    const uint64_t *w = find();
++    return w && __atomic_load_n(&w[0], __ATOMIC_RELAXED) == actor;
++}
+diff --git a/host/hos_coop_stance.h b/host/hos_coop_stance.h
+new file mode 100644
+index 0000000..ec6fea9
+--- /dev/null
++++ b/host/hos_coop_stance.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Our Link's battle stance on Hookshot (oot-remake-multiplayer, reports/design-battle-stance-per-player-0142.md P1;
++   our patch 0097).
++
++   The game's "in battle" state is one u32 per game ([[main+0x4e371e8]+0x3c90], 1 = set), set by the battle object's
++   update from a list of the actors holding it. An enemy copy we do not own runs its own AI in our game and can hold it
++   for another player's fight, and our Link then takes the ready stance. The stance test main+0xbbc50 (its head tests
++   [x0+0x1c2e] bit 2; x0 a Player component, x21 = [x0+0x18] its actor) reads the state once, in main of
++   e0f3ccfaf50065ae (word checked):
++     main+0xbbca0 b97c9108 ldr w8,[x8,#0x3c90]  then cmp w8,#1 (main+0xbbca4); b.eq main+0xbbe58 (return 1)
++   Patch 0097 (nx2/coop_stance.py) guards that load (Lifter.unless): when x21 is the actor the module names, w8 gets 0
++   ("not in battle") and the test goes on to its other reasons (the Player's own attention, the recent-hit timers);
++   else the load runs as shipped. The state itself, its other five readers and every other actor are untouched.
++   The module's export hos_coop_stance_words() gives HOS_COOP_STANCE_WORDS words: word 0 is our Link's actor while
++   every actor holding the state is another player's copy, not targeting us and no boss (lichii/hook/coop_stance.h),
++   else 0. The module writes it with relaxed atomic stores; Hookshot reads it with relaxed atomic loads. The words live
++   as long as the module (never unloaded). Hookshot's host/hos_coop_stance.h is the same file. Plain C. */
++#ifndef HOS_COOP_STANCE_H
++#define HOS_COOP_STANCE_H
++
++#include <stdint.h>
++
++#define HOS_COOP_STANCE_WORDS 1
++
++typedef const uint64_t *(*hos_coop_stance_words_fn)(void);   /* the module's answer word */
++
++#endif
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index 0383785..f484385 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -77,6 +77,8 @@ def install(lifter, img, build_id):
+     coop_heap_null_guard.install(lifter, img, build_id)
+     import coop_create_oom_guard   # (patch 0094: an actor's effect-user array the game could not make: no write at guest 0)
+     coop_create_oom_guard.install(lifter, img, build_id)
++    import coop_stance   # (patch 0097: our Link's battle stance answers only its own fights)
++    coop_stance.install(lifter, img, build_id)
+     import coop_loading_fade_keep   # (patch 0079: the loading screen made once and never unloaded)
+     coop_loading_fade_keep.install(lifter, img, build_id)
+     import coop_charsel_screens_free   # (patch 0087: Character Select's closed menu let go before another screen is made)
+diff --git a/nx2/coop_stance.py b/nx2/coop_stance.py
+new file mode 100644
+index 0000000..e7b5042
+--- /dev/null
++++ b/nx2/coop_stance.py
+@@ -0,0 +1,65 @@
++"""Co-op: our Link's battle stance answers only its own fights (oot-remake-multiplayer's patch 0097,
++reports/design-battle-stance-per-player-0142.md P1; host/hos_coop_stance.h, host/coop_stance.c).
++
++The game's "in battle" state is one u32 per game ([[main+0x4e371e8]+0x3c90], 1 = set), set each frame by the battle
++object's update (main+0x36d620) from the list of actors holding it. In co-op an enemy copy we do not own runs its own
++AI in our game, so another player's fight can hold it, and our Link then walks in the ready stance with no enemy on him.
++The stance test main+0xbbc50 (x0 a Player component, x21 = [x0+0x18] its actor; 14 callers through its head) reads the
++state once, at main+0xbbca0; set, it returns 1 at once (main+0xbbe58), else it goes on to the Player's own reasons
++(main+0xbbeb0, the attention query main+0xbc3e0, the recent-hit timers at +0x1528..+0x1688).
++
++The guard (a64_lift.py Lifter.unless, patch 0023) runs at main+0xbbca0: when host/coop_stance.c's
++hos_coop_stance_quiet says x21 is the actor the module names (our Link, while every actor holding the state is another
++player's copy, not targeting us and no boss: lichii/hook/coop_stance.h), w8 gets 0 and the test takes the game's own
++"not in battle" way; else the load runs as shipped. The state, its other five readers (main+0xbbb00, 0x55ada4,
++0x767700, 0x9e50c4, 0x3354450), every other Player and every other actor run as shipped; without the module or its
++export nothing changes. The first answers are logged (at most 4).
++
++The words and the build id are checked; another game version, or a site another patch guards, leaves it out.
++Addresses: build e0f3ccfa (main+), read with coord-multiplayer's reports/native-player-re-tools on main.
++"""
++
++MAIN = 0x80020000
++BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
++SITE = 0xbbca0           # ldr w8, [x8, #0x3c90]: the "in battle" word
++WORDS = ((0xbbc50, 0x528385c8),   # mov w8, #0x1c2e: the stance test's head
++         (0xbbc5c, 0xd503237f),   # pacibsp
++         (0xbbc78, 0xf9400c15),   # ldr x21, [x0, #0x18]: the Player's actor
++         (0xbbc94, 0x90026be8),   # adrp x8, main+0x4e37000
++         (0xbbc98, 0x9107a108),   # add x8, x8, #0x1e8
++         (0xbbc9c, 0xf9400108),   # ldr x8, [x8]: the holder
++         (0xbbca0, 0xb97c9108),   # ldr w8, [x8, #0x3c90]: SITE
++         (0xbbca4, 0x7100051f),   # cmp w8, #1
++         (0xbbca8, 0x54000d80))   # b.eq main+0xbbe58 (return 1)
++
++
++def text():
++    """(condition, C instead) for Lifter.unless"""
++    return ("c->x[21] != 0",
++            "{ extern int hos_coop_stance_quiet(uint64_t actor); "
++            "if (hos_coop_stance_quiet(c->x[21])) { c->x[8] = 0; { extern void hos_log(const char *fmt, ...); "
++            "static volatile long said; if (said++ < 4) hos_log(\"coop: stance: our Link %#llx is told 'not in "
++            "battle': only other players' enemy copies hold it (nx2/coop_stance.py)\", "
++            "(unsigned long long)c->x[21]); } } "
++            "else c->x[8] = (uint64_t)*(uint32_t *)A64_PTR(c->x[8] + 0x3c90); }")
++
++
++def install(lifter, img, build_id):
++    """The guard into lifter.unless; nothing when the build or a word differs. Returns 1 when it went in."""
++    if build_id != BUILD_ID:
++        print("co-op stance: build %s is not %s: left out" % (build_id or "?", BUILD_ID))
++        return 0
++    for off, want in WORDS:
++        try:
++            have = img.word(MAIN + off)
++        except Exception:
++            have = None
++        if have != want:
++            print("co-op stance: main+%#x is not the code it was made for: left out" % off)
++            return 0
++    if MAIN + SITE in lifter.unless:
++        print("co-op stance: main+%#x has a guard already: left out" % SITE)
++        return 0
++    lifter.unless[MAIN + SITE] = text()
++    print("co-op stance: our Link's battle stance answers only its own fights (main+%#x)" % SITE)
++    return 1
+-- 
+2.56.0.windows.4

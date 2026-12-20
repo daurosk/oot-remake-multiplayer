@@ -48,7 +48,8 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/objects.hpp"
 #include "coop_caller_orders.h"
 #include "coop_puppet.h"
 
@@ -67,7 +68,7 @@ inline constexpr std::uint64_t kMessageType = 0x4;
 inline constexpr std::uint64_t kMessagePayload = 0x10;
 // Our block in guest memory (made once with the game's malloc): the message, then the payload after it.
 inline constexpr std::uint64_t kBlockPayload = 0x20;
-inline constexpr std::size_t kBlockSize = 0x40;
+inline constexpr std::size_t kBlockSize = 0x60;  // (0x20 + Bongo's 0x34-byte hand order; the sisters' 22 fit too)
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;  // main+, as coop_boss_native.h
 // The node's actor: [[[node + 8] + 8] + 0x1f0] (main+0x974b10, the AI node's actor getter).
 inline constexpr std::uint64_t kNodeContext = 0x8;
@@ -90,10 +91,44 @@ inline constexpr std::uint32_t kTypeTileMark = 0x57ce0001;
 // A tile's placement hash, as the walk reads it (coop_objects.cpp kActorPlacement / kPlacementHash).
 inline constexpr std::uint64_t kActorPlacement = 0x3d8;
 inline constexpr std::uint64_t kPlacementHash = 0x88;
+// Bongo Bongo (design-boss-part-targets P6b; docs/dungeons-boss.md "Bongo Bongo's messages", phase 5's read):
+// the body orders each hand (0x34260000 order {s32 StateId, the body's matrix}, 0x34260003 counter interrupt,
+// 0x34260004 force interrupt end) and each hand answers the body (0x34260001 action end, 0x34260002 ready,
+// 0x34260005 clap ready; no payload, the body tells the hands apart by the sender's actor id).
+// The hand's handler (ExecuteBongoBongoHnadUtility, vtable main+0x4983c30 slot 39; wrap 60, patch 0099 / patches-v4 0076): x0 its node,
+// x1 the message. Returns whether its order receiver took it (1).
+inline constexpr std::uint64_t kHandReceive = 0x264ecb0;  // main+
+// The body's handler (ExecuteBongoBongoUtility, vtable main+0x4984048 slot 39; wrap 61, patch 0099 / patches-v4 0076).
+inline constexpr std::uint64_t kBodyReceive = 0x2650550;  // main+
+inline constexpr std::uint32_t kTypeHandOrder = 0x34260000;
+inline constexpr std::uint32_t kTypeHandEnd = 0x34260001;
+inline constexpr std::uint32_t kTypeHandReady = 0x34260002;
+inline constexpr std::uint32_t kTypeHandCounter = 0x34260003;
+inline constexpr std::uint32_t kTypeHandForceEnd = 0x34260004;
+inline constexpr std::uint32_t kTypeHandClapReady = 0x34260005;
+// The order's payload: s32 StateId, then the body's matrix (3x4 floats) in the sending game. Only the StateId is
+// carried (the wire's 22 bytes); a copy puts it in with ITS body's matrix, kept from its own body's last order.
+inline constexpr std::size_t kHandOrderPayload = 0x34;
+inline constexpr std::size_t kHandStateBytes = 4;
+// An actor's id (the u32 ActorLink::Set stores; CoopFormAnchor::addr::kActorId), the message's sender.
+inline constexpr std::uint64_t kActorId = 0x18;
 }  // namespace addr
 
 constexpr bool IsOrder(std::uint32_t type) { return (type & ~1u) == addr::kTypeState; }
 constexpr bool IsTileMessage(std::uint32_t type) { return (type & ~1u) == addr::kTypeTileFall; }
+// P6b: the body's orders to a hand, and a hand's answers to the body.
+constexpr bool IsHandOrder(std::uint32_t type) {
+    return type == addr::kTypeHandOrder || type == addr::kTypeHandCounter || type == addr::kTypeHandForceEnd;
+}
+constexpr bool IsHandAnswer(std::uint32_t type) {
+    return type == addr::kTypeHandEnd || type == addr::kTypeHandReady || type == addr::kTypeHandClapReady;
+}
+// Bongo Bongo's hands: own_owner parts of the body (a player each; only with wraps 60-61, CoopObjects::BongoHandWraps),
+// whose orders the body's owner decides (S4) and whose answers their own owner's game sends to the body's owner
+// (component 23 of the hand).
+constexpr bool IsBongoHand(std::string_view name) {
+    return name == "Enemy_DungeonBoss_BongoBongo_LeftHand" || name == "Enemy_DungeonBoss_BongoBongo_RightHand";
+}
 
 // The one boss whose comp 23 carries the floor tiles (his entry is a tiles entry; every other one carries orders).
 inline constexpr std::string_view kTileBoss = "Enemy_DungeonBoss_Ganondorf";
@@ -132,6 +167,10 @@ struct Counts {
     std::uint64_t restarts = 0;       // a copy started again from the owner's newest orders (new owner, or a gap)
     std::uint64_t unknown = 0;        // an order to an actor that is no synced part (solo, or not seen yet): ran
     std::uint64_t replayed = 0;       // made ours: our manager's skipped orders put into its sister (and sent)
+    // P6b (Bongo Bongo's hands' answers to the body):
+    std::uint64_t answers_kept = 0;       // our hand's answers (sent in its samples)
+    std::uint64_t answers_skipped = 0;    // our body's copy hand's own answers, not run (the hand owner's come)
+    std::uint64_t answers_delivered = 0;  // the hand owner's answers put into our body
 };
 
 // The planner, without game memory: which of the owner's orders a copy puts in next (tested).
@@ -172,7 +211,18 @@ public:
     // (the owner's game) runs and sets the tile's bit; a copy's own fall is skipped (true) once a matching owner mask
     // came, else it runs. Our own delivery (own_call), an unknown boss or an unswept tile: runs.
     bool OnTileReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t type, std::uint64_t hash, bool own_call);
-    // A copy's: the owner's orders from its samples (coop_objects_sync.cpp BossOrdersIn).
+    // P6b, the hand wrap (60) of a Bongo hand's handler: `node` x0, `actor` the hand, `payload` the order's 0x34
+    // bytes (zeros when not read). As OnReceive (the body's owner decides; a copy skips its own body's orders once the
+    // owner's came); an order also keeps our body's matrix for the copy's own deliveries. True: skip (x0 1).
+    bool OnHandReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t type,
+                       std::span<const std::uint8_t, addr::kHandOrderPayload> payload, bool own_call);
+    // P6b, the body wrap (61) of Bongo's body handler: `node` x0, `body` its actor, `sender` the message's +0 (the
+    // hand's actor id). Our hand's answer runs and is kept (sent); a copy hand's own answer to a body we decide is
+    // skipped (true) once the hand owner's answers came; everything else runs.
+    bool OnBodyReceive(std::uint64_t node, std::uint64_t body, std::uint32_t sender, std::uint32_t type,
+                       bool own_call);
+    // A copy's: the owner's orders from its samples (coop_objects_sync.cpp BossOrdersIn). A Bongo hand's samples
+    // carry its answers instead (P6b): taken when our game decides its body, put into our body in order.
     void Receive(std::uint64_t actor, const BossOrders& orders);
 
     // The caller (coop_callers.h contract): the owner's orders put into our copies, through the game's handler.
@@ -186,8 +236,33 @@ public:
     Counts GetCounts() const;
     std::vector<std::string> TakeNotes();
 
+    // build-twinrova-sisters-idle-0144 P2 (rca-twinrova-sisters-idle-0144; asked by coop_boss_sisters.h): our game
+    // decides for both of Twinrova's sisters, and its manager gave neither an order for kSilentFrames (the longest gap
+    // seen in a fight that goes on is about 1050). `blocked`: no time to judge (an event, our Link down, a Mirror Shield
+    // cycle, ...): counted from now. At most kMaxSilentTries until its next order.
+    // build-twinrova-idle-2-0144 B (rca-twinrova-idle-2-0144): ... or neither sister started an attack for
+    // kNoAttackFrames (`attack_starts`: CoopBossNative::Table::TakeSisterAttackStarts; healthy gaps 11-37 s). The tries
+    // are counted anew only by an attack start, never by an order.
+    struct Silence {
+        std::uint64_t kotake = 0;  // their actors
+        std::uint64_t koume = 0;
+        int tries = 0;  // this one's number, from 1
+        bool no_attack = false;          // judged by no attack start (else: no order)
+        std::uint64_t since_order = 0;   // frames since the manager's last order, or since the count began
+        std::uint64_t since_attack = 0;  // ... since the last attack start, or since the count began
+    };
+    static constexpr std::uint64_t kSilentFrames = 1500;
+    static constexpr std::uint64_t kNoAttackFrames = 2700;  // 45 s
+    static constexpr int kMaxSilentTries = 3;
+    // The sisters' actors (kotake, koume; tries 0) while our game decides for both, else nothing.
+    std::optional<Silence> OurSisters() const;
+    std::optional<Silence> ManagerSilent(bool blocked, std::uint64_t attack_starts = 0);
+    // build-twinrova-idle-2-0144 C (the ladder's try 3): our manager's newest order of each type to this sister of
+    // ours put into her again, through the take-over's replay path (Entry::replay). Returns how many.
+    std::size_t ReplayNewest(std::uint64_t actor);
+
 private:
-    enum class Kind : std::uint8_t { orders, tiles };
+    enum class Kind : std::uint8_t { orders, tiles, hand };
     struct Entry {
         Member member;
         Kind kind = Kind::orders;         // fixed when the entry is made: tiles for kTileBoss, else orders
@@ -214,6 +289,15 @@ private:
         bool noted_differs = false;       // (per gen)
         bool noted_lost = false;          // (per gen)
         std::uint8_t noted_verbs = 0;     // S4: the Verbs whose probe line was said (cleared when a role changes)
+        // A Bongo hand (P6b):
+        std::array<std::uint8_t, addr::kHandOrderPayload - addr::kHandStateBytes> matrix{};  // our body's, last order
+        bool has_matrix = false;
+        std::uint32_t actor_id = 0;       // its actor id in our game (read by Step), the answers' sender
+        BossOrders answers;               // our hand: its answers to the body (sent in its samples)
+        bool answers_came = false;        // our body: the hand owner's answers came (our copy hand's are skipped)
+        std::uint32_t answers_up_to = 0;  // ... the newest seq queued
+        std::deque<BossOrder> answer_queue;  // ... to put into our body, oldest first
+        bool noted_answers = false;       // "answers: ..." said (once per roles)
     };
     // This game's sweep of the floor tiles (the marks of one enter of Ganondorf), owning the masks' lifetime.
     struct Tile {
@@ -252,6 +336,11 @@ private:
     int RankOf(std::uint64_t node) const;
     std::optional<CoopPuppet::Call> MallocCall(std::uint64_t main_base);
     bool WriteBlock(CoopPuppet::Guest& guest, std::uint32_t sender, std::uint32_t type, const Payload& payload);
+    bool WriteBlock(CoopPuppet::Guest& guest, std::uint32_t sender, std::uint32_t type,
+                    std::span<const std::uint8_t> payload);
+    bool TakeOrder(Entry& e, std::uint64_t node, std::uint32_t type, const Payload& payload);  // (mutex_ held)
+    void ReceiveAnswers(Entry& e, const BossOrders& answers);                             // (mutex_ held)
+    void ForgetAnswers(Entry& e);
 
     mutable std::mutex mutex_;
     bool on_ = false;
@@ -263,13 +352,18 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;  // this frame's malloc gave nothing: asked again next frame
-    enum class Pending : std::uint8_t { none, malloc, deliver, tile } pending_ = Pending::none;
+    enum class Pending : std::uint8_t { none, malloc, deliver, tile, answer } pending_ = Pending::none;
+    std::map<std::uint64_t, std::uint64_t> body_nodes_;  // P6b: Bongo's body actor -> its receive node (body wrap)
     std::uint64_t pending_actor_ = 0;
     bool pending_replay_ = false;
     std::uint32_t pending_tile_gen_ = 0;
     std::size_t pending_tile_bit_ = 0;
     Sweep sweep_;
     std::uint64_t frame_ = 0;  // Step's frames (a sweep's ranks are fixed the frame after its last mark)
+    std::uint64_t silent_from_ = 0;  // ManagerSilent: counted from this frame_
+    int silent_tries_ = 0;
+    std::uint64_t attack_from_ = 0;  // build-twinrova-idle-2-0144 B: ManagerSilent's no-attack count, from this frame_
+    std::optional<Silence> SistersLocked() const;  // (mutex_ held)
     bool noted_no_tile_entry_ = false;
 };
 

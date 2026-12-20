@@ -107,7 +107,7 @@ def fight(client, ident, name=None, max_frames=MAX_FRAMES, lock=LOCK, sword=SWOR
            "link_after": st.get("life"), "hits": 0, "hurt": 0, "slashes": 0, "guards": 0, "rounds": 0, "frames": 0}
     if isinstance(before, (int, float)) and before <= 0:
         return dict(out, result="dead", note="its life was already 0")
-    hurt_last, guarded, still = False, False, 0
+    hurt_last, guarded, still, faced = False, False, 0, False
     while True:
         stop = ph._interrupted(st, scene, w) or _event(st)
         if stop:
@@ -142,7 +142,7 @@ def fight(client, ident, name=None, max_frames=MAX_FRAMES, lock=LOCK, sword=SWOR
             if still >= STUCK_WALKS:
                 return dict(out, result="stopped", stopped="stuck",
                             note="%d walk-ups got no %.1f m nearer (%.1f m left)" % (still, STUCK_M, dist))
-            guarded = False
+            guarded, faced = False, False
         elif hurt_last and not guarded:
             if left < SHIELD_FRAMES:
                 break
@@ -153,6 +153,11 @@ def fight(client, ident, name=None, max_frames=MAX_FRAMES, lock=LOCK, sword=SWOR
         else:
             if left < SWING_FRAMES + RECOVER_FRAMES:
                 break
+            if not faced and isinstance(a.get("pos"), (list, tuple)):
+                # ZL locks what sits nearest Link's facing (another player's Link too): face this one first
+                t = ph.face_for_lock(client, a["pos"][0], a["pos"][2])
+                out["frames"] += t.get("frames", 0)
+                faced = True
             out["frames"] += _slash(client, lock, sword)
             out["slashes"] += 1
             guarded = False

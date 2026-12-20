@@ -85,6 +85,7 @@ function Clear-KitTypedAhead {
 # A line typed, pasted or dragged in. Nothing typed for $Seconds: '' (0 or less: no limit). Once something is typed
 # the limit is off. Input redirected (tests, CI): one line read. QuickEdit is on while it waits (right-click pastes).
 function Read-TimedLine([int]$Seconds) {
+    [void](Show-KitConsole)   # (Squadala.exe's hidden console: a question shows it)
     $redirected = $true
     try { $redirected = [Console]::IsInputRedirected } catch { }
     $script:KitLineTimedOut = $false
@@ -120,49 +121,6 @@ function ConvertTo-KitAnswerPath([string]$Answer) {
     if ($p.Length -ge 2 -and (($p[0] -eq '"' -and $p[-1] -eq '"') -or ($p[0] -eq "'" -and $p[-1] -eq "'"))) { $p = $p.Substring(1, $p.Length - 2).Trim() }
     return $p.Trim('"').Trim()
 }
-# The game files given at the game question (or with -Game, or remembered): @{ Path; Why; Note }. Why is set when they
-# cannot be taken, and says why and what to give instead (every refusal is said: a player saw the question come back
-# with no reason, start after start). A folder holding one .nup gives that .nup (Note says so).
-function Resolve-KitGameAnswer([string]$Answer) {
-    $p = ConvertTo-KitAnswerPath $Answer
-    $how = 'In Explorer: Shift+right-click the file > Copy as path, then paste it here with Ctrl+V or right-click; or drag the file into this window.'
-    if (-not $p) { return @{ Path = ''; Why = "nothing arrived (the paste or drag did not reach this window). $how"; Note = '' } }
-    $exists = $false
-    try { $exists = Test-Path -LiteralPath $p } catch { }
-    if (-not $exists) {
-        $hint = if ($p -notmatch '^([A-Za-z]:\\|\\\\)') { ' It does not start with a drive (like C:\), so it is not a whole path.' } else { ' Check the drive is plugged in and the file was not moved or renamed.' }
-        return @{ Path = ''; Why = "Windows finds nothing at $p.$hint $how"; Note = '' }
-    }
-    try { $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop }
-    catch { return @{ Path = ''; Why = "Windows cannot open $p ($($_.Exception.Message)). Move the file to a folder of yours (such as Downloads) and give it again."; Note = '' } }
-    $note = ''
-    if ($item.PSIsContainer) {
-        $nups = @(Get-ChildItem -LiteralPath $item.FullName -File -Filter '*.nup' -ErrorAction SilentlyContinue)
-        if ($nups.Count -gt 1) { return @{ Path = ''; Why = "the folder $($item.FullName) holds $($nups.Count) .nup files: give the one file of the game (program 0400486024DEC000)."; Note = '' } }
-        if ($nups.Count -eq 1) { $item = $nups[0]; $note = "Took the .nup in that folder: $($item.FullName)" }
-        else {
-            $other = @(Get-ChildItem -LiteralPath $item.FullName -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.nsp', '.xci', '.nsz', '.xcz' })
-            if ($other.Count -and -not (Test-Path -LiteralPath (Join-Path $item.FullName 'Pack'))) {
-                return @{ Path = ''; Why = "the folder $($item.FullName) holds $($other[0].Name), which is not a .nup. This build needs your game as a .nup file, or its romfs and exefs folders (docs/setup-emulator.md, 'Which file do you have?')."; Note = '' }
-            }
-            return @{ Path = $item.FullName; Why = ''; Note = '' }   # (a romfs folder: its exefs is asked for next)
-        }
-    }
-    $ext = $item.Extension.ToLowerInvariant()
-    if ($ext -in '.nsp', '.xci', '.nsz', '.xcz') {
-        return @{ Path = ''; Why = "$($item.Name) is a $ext file. This build needs your game as a .nup file, or its romfs and exefs folders (docs/setup-emulator.md, 'Which file do you have?')."; Note = '' }
-    }
-    if ($ext -ne '.nup') {
-        $kind = if ($ext) { "it ends in $ext" } else { 'it has no file type' }
-        return @{ Path = ''; Why = "$($item.Name) is not a .nup file ($kind). Give your game's .nup file, or its romfs folder."; Note = '' }
-    }
-    # (OneDrive and other cloud folders: a file shown in Explorer but not on this PC yet cannot be read by the build)
-    if ([int]$item.Attributes -band 0x441000) {
-        return @{ Path = ''; Why = "$($item.Name) is in a cloud folder (OneDrive) and not on this PC yet: right-click it > Always keep on this device, wait for it to download, then give it again."; Note = '' }
-    }
-    if ($item.Length -lt 1MB) { return @{ Path = ''; Why = "$($item.Name) is only $($item.Length) bytes: not a whole game. Give the full .nup file."; Note = '' } }
-    return @{ Path = $item.FullName; Why = ''; Note = $note }
-}
 
 function Read-KitPath([int]$Seconds, [scriptblock]$Fits) {
     $p = ConvertTo-KitAnswerPath (Read-TimedLine $Seconds)
@@ -175,6 +133,44 @@ function Read-KitPath([int]$Seconds, [scriptblock]$Fits) {
     if ($copied -and $Fits -and (& $Fits $copied)) { Write-Host "  Taken from what you copied: $copied"; return $copied }
     return ''
 }
+# --- Squadala.exe's hidden console (design-launcher-exe-0144, owner 12-17: players must not mess with the window) -----
+# Squadala.exe starts "Start Squadala.bat" with its console window hidden and OOT_COOP_CONSOLE_HIDDEN=1 (the launcher
+# window shows the start's last line meanwhile). A question or a stop shows the console (Show-KitConsole), and it stays
+# shown for the rest of that start: every Read-Host of a script that loads this file goes through the Read-Host below,
+# Read-TimedLine (so Read-KitPath) calls it, and start.ps1 and windows-checks.ps1 call it before they stop. A question
+# of a script that does not load this file: Squadala.exe shows the window itself once the start sits still (no new text,
+# no CPU) for 8 s, so a hidden question never waits for ever. Without the variable (a double-click of the .bat) nothing
+# changes. update.ps1, which runs alone, carries a short copy.
+function Get-KitConsoleNative {
+    if (-not $script:KitConsoleShowNative) {
+        $name = New-Object System.Reflection.AssemblyName 'OotCoopConsoleShow'
+        $asm = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($name, 'Run')
+        $type = $asm.DefineDynamicModule('OotCoopConsoleShow').DefineType('OotCoopConsoleShow', 'Public, Class')
+        foreach ($m in @(@('kernel32.dll', 'GetConsoleWindow', [IntPtr], @()), @('user32.dll', 'ShowWindow', [bool], @([IntPtr], [int])),
+                @('user32.dll', 'IsWindowVisible', [bool], @([IntPtr])), @('user32.dll', 'SetForegroundWindow', [bool], @([IntPtr])))) {
+            $type.DefinePInvokeMethod($m[1], $m[0], 'Public, Static, PinvokeImpl', 'Standard', $m[2], [Type[]]$m[3], 'Winapi',
+                'Unicode').SetImplementationFlags('PreserveSig')
+        }
+        $script:KitConsoleShowNative = $type.CreateType()
+    }
+    return $script:KitConsoleShowNative
+}
+function Get-KitConsoleWindow { try { return (Get-KitConsoleNative)::GetConsoleWindow() } catch { return [IntPtr]::Zero } }
+# $true when it showed the hidden console now; never fails.
+function Show-KitConsole {
+    if ($env:OOT_COOP_CONSOLE_HIDDEN -ne '1') { return $false }
+    $env:OOT_COOP_CONSOLE_HIDDEN = ''
+    try {
+        $native = Get-KitConsoleNative
+        $h = $native::GetConsoleWindow()
+        if ($h -eq [IntPtr]::Zero) { return $false }
+        [void]$native::ShowWindow($h, 1)
+        [void]$native::SetForegroundWindow($h)
+        return $true
+    } catch { return $false }
+}
+function Read-Host { [void](Show-KitConsole); Microsoft.PowerShell.Utility\Read-Host @args }
+
 
 # Turns QuickEdit off in the kit's own console window (issue #68). With QuickEdit on, one click in the window starts
 # a text selection, and Windows then pauses every program that writes to that window until Enter or Esc: players

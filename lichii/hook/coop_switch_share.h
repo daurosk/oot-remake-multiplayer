@@ -44,7 +44,7 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/world.hpp"
 #include "coop_puppet.h"
 #include "coop_room_objects.h"
 

@@ -1,0 +1,165 @@
+coop: v4 device-lost evidence: the whole report written (log quiet off once it begins), present copy markers, "of the last N reached"
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0076. Apply with: git apply hookshot/patches-v4/0080-coop-v4-devlost-present-markers.patch
+
+fix-devlost-steamdeck-0144 (reports/rca-devlost-steamdeck-0144.md): on a Steam Deck (RADV VANGOGH) every one of 10 device-lost
+records stops on "RUNNING after: marker N (draw of program b7914...)", the frame's last game draw; after it only the present
+copy runs, which had no marker, so the report cannot tell the draw from the copy. And patch 0039's log quiet held the 6th+
+line of one shape, so a report showed at most 5 'finished before' / 'running' / 'reached, earlier work unfinished' / NV
+'stage' lines. Evidence only, no behaviour change:
+- host/hos_thread.c: the first "vk: device lost:" line (checkpoints_report's first, HOS_REPORT_DEVICE_LOST_PREFIX) sets
+  log_quiet_lost: nothing more is held for the rest of the process (as HOS_LOG_ALL=1). Covers the AMD buffer markers, the NV
+  checkpoints, the watch ring and 0060's 'device lost: memory' line, from every device_lost caller and the hang watch.
+- gpu/vk: marker kind 'P' ("present <name>", the name's index as R's key; checkpoint_present_mark, only while
+  RX_VK_CHECKPOINTS is on): "present copy" after the copy's first full_barrier, "present overlays" before record_overlays,
+  "present copy end" before the PRESENT_SRC_KHR barrier (vk_replay.cpp, the one route that records into the swapchain
+  image). "RUNNING after: marker (draw b7914...)" with 'present copy' reached but not done = the draw hung; 'present copy'
+  done = the copy or overlays hung.
+- buffer_markers_report: "N markers set, R of the last W reached" (the ring holds W = min(N, 65536)). Rebuilds the game.
+
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index 687712631..6812f9e22 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8744,6 +8744,8 @@ const char* checkpoint_kind(char c) {
+          // (Squadala, rows 957 and 1152: the work between the last "write-back of pool" and the next submission's markers)
+          : c == 'B' ? "write-backs done, pools" : c == 'F' ? "sparse fill of pool" : c == 'f' ? "late pages' fix, count"
+          : c == 'E' ? "recording end, part" : c == 'k' ? "mirror make fill of pool"
++         // (Squadala, fix-devlost-steamdeck-0144: the present copy into the swapchain image; P's key is its step's name, as R's)
++         : c == 'P' ? "present"
+          : "?";
+ }
+ // (the rt passes' names (kind R, rt_mark in vk_rt.h): string literals, each kept once, at the index its markers' key holds.
+@@ -8770,7 +8772,7 @@ uint32_t checkpoint_name_index(const char* name) {
+ // (a marker as the report names it: its kind and key; an rt pass's key is its name's index)
+ std::string checkpoint_what(char kind, uint64_t key) {
+     char s[192];
+-    const char* name = kind == 'R' && key < checkpoint_names_n.load(std::memory_order_acquire)
++    const char* name = (kind == 'R' || kind == 'P') && key < checkpoint_names_n.load(std::memory_order_acquire)
+                            ? checkpoint_names[key].load(std::memory_order_relaxed) : nullptr;
+     if (name) snprintf(s, sizeof s, "%s %s", checkpoint_kind(kind), name);
+     else snprintf(s, sizeof s, "%s %016llx", checkpoint_kind(kind), (unsigned long long)key);
+@@ -8830,6 +8832,11 @@ void checkpoint_name_mark(VkCommandBuffer cmd, const char* name) {
+     checkpoint_mark(cmd, checkpoint_name_index(name), 'R');
+ }
+ 
++void checkpoint_present_mark(VkCommandBuffer cmd, const char* name) {
++    if (!checkpoints_on()) return;
++    checkpoint_mark(cmd, checkpoint_name_index(name), 'P');
++}
++
+ void buffer_markers_init() {
+     if (!vkCmdWriteBufferMarkerAMD) return;
+     const VkDeviceSize size = 8ull << 16;
+@@ -8873,7 +8880,7 @@ void buffer_markers_init() {
+ namespace {
+ // (the markers the GPU reached whose earlier work never finished: the hang is in the work after the last marker that did)
+ void buffer_markers_report() {
+-    const uint32_t n = checkpoint_n.load(), first = n > 0xFFFF ? n - 0xFFFF : 1;
++    const uint32_t n = checkpoint_n.load(), first = n > 0xFFFF ? n - 0xFFFF : 1, window = n - first + 1;
+     uint32_t reached = 0, last_done = 0;
+     std::vector<uint32_t> stuck;
+     for (uint32_t s = first; s && s <= n; s++) {
+@@ -8883,7 +8890,9 @@ void buffer_markers_report() {
+         if (d) last_done = s;
+         else if (r) stuck.push_back(s);
+     }
+-    logf("vk: device lost: %u markers set, %u reached; the last whose earlier work all finished: %u", n, reached, last_done);
++    // (the ring holds the last 65536: "reached" counts only those, so the line says so)
++    logf("vk: device lost: %u markers set, %u of the last %u reached; the last whose earlier work all finished: %u", n, reached,
++         n ? window : 0, last_done);
+     const auto line = [](const char* what, uint32_t s) {
+         const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
+         logf("vk:   %s: marker %u (%s, frame %llu)", what, s, checkpoint_what(k.kind, k.prog).c_str(), (unsigned long long)k.frame);
+diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
+index 4a23b7067..4515cc343 100644
+--- a/gpu/vk/vk_internal.h
++++ b/gpu/vk/vk_internal.h
+@@ -619,6 +619,9 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
+ /// A marker of a ray tracing pass, by its name (kind R: the report prints the name), RX_VK_CHECKPOINTS. `name` is a
+ /// string literal (rt_mark, vk_rt.h): it is kept, and printed after the frame that set it
+ void checkpoint_name_mark(VkCommandBuffer cmd, const char* name);
++/// (Squadala, fix-devlost-steamdeck-0144) RX_VK_CHECKPOINTS: a marker in the present copy (kind 'P', "present <name>"); `name`
++/// a string literal, as rt_mark's. Nothing is recorded while the checkpoints are off
++void checkpoint_present_mark(VkCommandBuffer cmd, const char* name);
+ 
+ void memory_pool_created(uint64_t gpu, uint64_t size);
+ /// Whether guest memory in [lo, hi) is in an imported pool, live or retired (the GPU may read or write it)
+diff --git a/gpu/vk/vk_replay.cpp b/gpu/vk/vk_replay.cpp
+index f35ff6eac..c8f4718f6 100644
+--- a/gpu/vk/vk_replay.cpp
++++ b/gpu/vk/vk_replay.cpp
+@@ -9374,6 +9374,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
+     if (vkBeginCommandBuffer(f.cmd, &bi) == VK_ERROR_DEVICE_LOST) device_lost();
+     VkImage dst = dev.swap_images[index];
+     full_barrier(f.cmd);   // (after the game's work for the frame: earlier submits on this queue)
++    // (Squadala, fix-devlost-steamdeck-0144: markers in the present copy, so a lost device's report tells the frame's last draw
++    // from the copy and the overlays after it: "present copy" reached but not done = the work before it hung, done = the copy)
++    checkpoint_present_mark(f.cmd, "copy");
+     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+     const PresentAspect aspect{src && host && host->aspect_ratio ? host->aspect_ratio() : 0.0f};
+     const PresentRect rect = present_rect(sw, sh, crop, dev.swap_extent.width, dev.swap_extent.height, aspect);
+@@ -9484,8 +9487,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
+     // (longshot) The painter's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
+     // setting, colour_vision_mode) while its output effect corrects the picture under them
+     ui::popouts_fence(f.done);
++    checkpoint_present_mark(f.cmd, "overlays");
+     record_overlays(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
+                 fx_output_ran_of("system/colour-vision") ? colour_vision_mode() : 0);
++    checkpoint_present_mark(f.cmd, "copy end");
+     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+     probe_copy_stamp(f.cmd, index, present_defer_into != nullptr);   // (RX_VK_PRESENT_PROBE: when the copy is done)
+     // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.
+diff --git a/host/hos_report_prefixes.h b/host/hos_report_prefixes.h
+index 6efe6230b..81ad8055b 100644
+--- a/host/hos_report_prefixes.h
++++ b/host/hos_report_prefixes.h
+@@ -2,6 +2,7 @@
+ #pragma once
+ /* Renderer log protocol consumed by host crash/freeze records. Keep these in
+    step with checkpoints_report (vk_draw.cpp) and replay_fatal (vk_replay.cpp).
+-   Only a prefix at the start of a line counts, never a quoted mention. */
++   Only a prefix at the start of a line counts, never a quoted mention. The first device-lost line also turns the log quiet
++   off for the rest of the process (hos_thread.c log_quiet_lost): checkpoints_report writes it before its other lines. */
+ #define HOS_REPORT_DEVICE_LOST_PREFIX "vk: device lost:"
+ #define HOS_REPORT_FATAL_PREFIX "vk: FATAL:"
+diff --git a/host/hos_thread.c b/host/hos_thread.c
+index ae7972bfb..e634dc1ab 100644
+--- a/host/hos_thread.c
++++ b/host/hos_thread.c
+@@ -282,6 +282,11 @@ int hos_thread_priority(HosThread *t, int set, int value) {
+ 
+ /* (coop-log-quiet, host/hos_log_quiet.h) a crash report or hos_fatal began: nothing more is held */
+ static int log_quiet_crashing;
++/* (Squadala, fix-devlost-steamdeck-0144) the renderer's device-lost report began (its first "vk: device lost:" line, before
++   the memory, marker, checkpoint and watch lines): nothing more is held for the rest of the process, as HOS_LOG_ALL=1, so the
++   report is whole (a held 6th "finished before"/"running"/"stage" line of one shape hid the key line). The held ring
++   stays for hos_log_held_out */
++static int log_quiet_lost;
+ 
+ static int log_held_line(const char *line, void *u) {
+     (void)u;
+@@ -713,7 +718,9 @@ static int log_quiet_keep(const char *text) {
+ static int log_quiet_hold(int level, int module, const char *text, uint32_t *held_before) {
+     *held_before = 0;
+     if (log_quiet_all < 0) log_quiet_all = env_on("HOS_LOG_ALL");
+-    if (log_quiet_all || level <= HOS_LOG_WARN || __atomic_load_n(&log_quiet_crashing, __ATOMIC_ACQUIRE)) return 0;
++    if (log_quiet_all || level <= HOS_LOG_WARN || __atomic_load_n(&log_quiet_crashing, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&log_quiet_lost, __ATOMIC_ACQUIRE))
++        return 0;
+     if (level != HOS_LOG_INFO) return 1;
+     if (module || log_quiet_keep(text)) return 0;
+     int full;
+@@ -741,9 +748,10 @@ static void log_quiet_tick(void) {
+ static void hos_vlog_src(int level, int module, const char *fmt, va_list ap) {
+     char buf[1024], line[LOG_LINE_CAP];
+     vsnprintf(buf, sizeof buf, fmt, ap);
+-    if (!strncmp(buf, HOS_REPORT_DEVICE_LOST_PREFIX, sizeof HOS_REPORT_DEVICE_LOST_PREFIX - 1))
++    if (!strncmp(buf, HOS_REPORT_DEVICE_LOST_PREFIX, sizeof HOS_REPORT_DEVICE_LOST_PREFIX - 1)) {
++        __atomic_store_n(&log_quiet_lost, 1, __ATOMIC_RELEASE);
+         hos_crash_record_fatal(NULL, HOS_CRASH_REASON_DEVICE_LOST, buf, NULL);
+-    else if (!strncmp(buf, HOS_REPORT_FATAL_PREFIX, sizeof HOS_REPORT_FATAL_PREFIX - 1))
++    } else if (!strncmp(buf, HOS_REPORT_FATAL_PREFIX, sizeof HOS_REPORT_FATAL_PREFIX - 1))
+         hos_crash_record_fatal(NULL, strstr(buf, "VK_ERROR_DEVICE_LOST") ? HOS_CRASH_REASON_DEVICE_LOST : HOS_CRASH_REASON_VULKAN, buf,
+                                NULL);
+     /* (longshot) raw: the builder takes the player's home folder and name out of each line as it copies the game's stderr

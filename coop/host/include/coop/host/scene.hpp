@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop/protocol/scene_place.hpp"
 
 namespace coop::host {

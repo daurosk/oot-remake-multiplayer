@@ -15,7 +15,10 @@ set(_coop_room 106)                         # kVersionSlotBytes 128 - the marker
 if(DEFINED COOP_VERSION_TEXT AND NOT COOP_VERSION_TEXT STREQUAL "")
     set(_coop_version "${COOP_VERSION_TEXT}")
 else()
-    execute_process(COMMAND git -C "${COOP_GIT_DIR}" describe --tags --always --dirty
+    # (--match v[0-9]*: release tags only. The builder files' releases are tagged builders-<version>; nearer than the
+    # last release, they named the build: the 0.14.3 Linux kit said builders-0.14.1-503-g4135c27b44, no release at all
+    # for coop_release(). fix-release-version-stamp-0144)
+    execute_process(COMMAND git -C "${COOP_GIT_DIR}" describe --tags --match "v[0-9]*" --always --dirty
         OUTPUT_VARIABLE _coop_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 endif()
 if(NOT _coop_version)

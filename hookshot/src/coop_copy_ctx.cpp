@@ -44,6 +44,29 @@ std::uint32_t HashOf(std::uint32_t id, const std::uint64_t* x) {
     }
 }
 
+std::uint32_t RegOf(std::uint32_t id) {
+    switch (id) {
+    case kWrapSetW3: return 3;
+    case kWrapSetW2: return 2;
+    case kWrapSetW1: return 1;
+    default: return 0;
+    }
+}
+
+bool Refuses(std::uint32_t kind, std::uint32_t hash) {
+    if (hash == 0) return false;
+    if (kind & kCopy) {
+        for (std::uint32_t a : kCopyAllow)
+            if (a == hash) return false;
+        return true;
+    }
+    if (kind & kSeat) {
+        for (std::uint32_t s : kSeatRefused)
+            if (s == hash) return true;
+    }
+    return false;   // named only: our own form, a shot
+}
+
 std::string_view SetterName(std::uint32_t id) {
     switch (id) {
     case kWrapSetW3: return "set(w3)";
@@ -171,14 +194,20 @@ std::optional<Table::Entry> Table::Inner(const void* ctx) {
     return s->e[d - 1];
 }
 
-std::optional<NewKey> Table::Write(std::uint32_t id, const std::uint64_t* x, const void* ctx) {
+std::optional<NewKey> Table::Write(std::uint32_t id, std::uint64_t* x, const void* ctx) {
     if (x == nullptr) return std::nullopt;
     const auto in = Inner(ctx);
     if (!in) return std::nullopt;
     const Entry& e = *in;
     const Kind k = KindOf(e.kind);
     writes_[k].fetch_add(1, std::memory_order_relaxed);
-    const NewKey nk{id, HashOf(id, x), x[30], e.kind, e.actor};
+    NewKey nk{id, HashOf(id, x), x[30], e.kind, e.actor};
+    // Phase 2: the setter's own "nothing" path (hash 0); the key is still noted with its real hash.
+    if (Refusing() && RegOf(id) != 0 && Refuses(e.kind, nk.hash)) {
+        x[RegOf(id)] = 0;
+        nk.refused = true;
+        refused_[k].fetch_add(1, std::memory_order_relaxed);
+    }
     // The key: setter kind, hash, caller, kind (never 0: a 0 word is a free one).
     std::uint64_t key = (static_cast<std::uint64_t>(nk.hash) << 32) ^ (nk.caller * 0x9e3779b97f4a7c15ull) ^
                         (static_cast<std::uint64_t>(id) << 8) ^ static_cast<std::uint64_t>(k);
@@ -201,12 +230,25 @@ std::optional<NewKey> Table::Write(std::uint32_t id, const std::uint64_t* x, con
     return std::nullopt;
 }
 
-std::optional<CoopCopyFeel::NewCaller> Table::Feel(std::uint32_t id, const std::uint64_t* x, const void* ctx) {
+std::optional<CoopCopyFeel::NewCaller> Table::Feel(std::uint32_t id, std::uint64_t* x, const void* ctx, bool* skip) {
+    if (skip != nullptr) *skip = false;
     const auto row = CoopCopyFeel::RowOf(id);
     if (x == nullptr || !row) return std::nullopt;
     const auto in = Inner(ctx);
     if (!in) return std::nullopt;
-    return feel_.Count(*row, KindOf(in->kind), in->kind, in->actor, x[30]);
+    auto said = feel_.Count(*row, KindOf(in->kind), in->kind, in->actor, x[30]);
+    // Phase 2: a copy's request only (a seat plays at this PC: its pad and camera are its own; a name alone is ours).
+    const CoopCopyFeel::Row& r = CoopCopyFeel::kRows[*row];
+    if (Refusing() && r.refuse && (in->kind & kCopy) != 0) {
+        if (!r.keep_x0) {
+            x[0] = r.x0;
+            if (r.two_regs) x[1] = 0;
+        }
+        feel_.Refuse(*row);
+        if (skip != nullptr) *skip = true;
+        if (said) said->refused = true;
+    }
+    return said;
 }
 
 void Table::Site(std::uint32_t site, std::uint32_t kind, std::uint64_t actor, const void* ctx) {
@@ -221,6 +263,7 @@ Table::Counts Table::Totals() {
     for (std::size_t k = 0; k < kKinds; ++k) {
         c.notes[k] = notes_[k].load(std::memory_order_relaxed);
         c.writes[k] = writes_[k].load(std::memory_order_relaxed);
+        c.refused[k] = refused_[k].load(std::memory_order_relaxed);
     }
     c.keys = keys_n_.load(std::memory_order_relaxed);
     c.keys_full = keys_full_.load(std::memory_order_relaxed);
@@ -255,20 +298,22 @@ std::vector<std::string> Table::OnFrame(std::uint64_t now_ms) {
     const Counts& l = last_;
     const auto d = [](std::uint64_t a, std::uint64_t b) { return static_cast<unsigned long long>(a - b); };
     bool any = false;
-    for (std::size_t k = 0; k < kKinds; ++k) any = any || t.notes[k] != l.notes[k] || t.writes[k] != l.writes[k];
+    for (std::size_t k = 0; k < kKinds; ++k)
+        any = any || t.notes[k] != l.notes[k] || t.writes[k] != l.writes[k] || t.refused[k] != l.refused[k];
     any = any || t.keys != l.keys || t.leaks != l.leaks || t.stale != l.stale || t.full != l.full || t.deep != l.deep;
     bool any_site = false;
     for (std::size_t s = 0; s < kSites; ++s)
         for (std::size_t k = 0; k < kKinds; ++k) any_site = any_site || t.sites[s][k] != l.sites[s][k];
     if (any) {
-        char buf[512];
+        char buf[640];
         std::snprintf(buf, sizeof buf,
                       "copy ctx: 60 s: actor updates %llu; notes copy %llu seat %llu named %llu; writes in a note copy "
-                      "%llu seat %llu named %llu; new keys %llu (total %llu%s); leaks %llu, stale %llu, full %llu, "
-                      "deep %llu; open now %u",
+                      "%llu seat %llu named %llu; refused copy %llu seat %llu%s; new keys %llu (total %llu%s); "
+                      "leaks %llu, stale %llu, full %llu, deep %llu; open now %u",
                       d(t.updates, l.updates), d(t.notes[0], l.notes[0]), d(t.notes[1], l.notes[1]),
                       d(t.notes[2], l.notes[2]), d(t.writes[0], l.writes[0]), d(t.writes[1], l.writes[1]),
-                      d(t.writes[2], l.writes[2]), d(t.keys, l.keys), static_cast<unsigned long long>(t.keys),
+                      d(t.writes[2], l.writes[2]), d(t.refused[0], l.refused[0]), d(t.refused[1], l.refused[1]),
+                      Refusing() ? "" : " (refuse off)", d(t.keys, l.keys), static_cast<unsigned long long>(t.keys),
                       t.keys_full ? ", key list full" : "", d(t.leaks, l.leaks), d(t.stale, l.stale),
                       d(t.full, l.full), d(t.deep, l.deep), Open());
         lines.emplace_back(buf);
@@ -292,7 +337,7 @@ std::vector<std::string> Table::OnFrame(std::uint64_t now_ms) {
     // design-copy-feel-guards-0142 phase 1: the feel requests counted in a note (totals), when they changed.
     const CoopCopyFeel::Totals f = feel_.Now();
     if (f != feel_last_) {
-        lines.push_back(CoopCopyFeel::Line(f, feel_.Callers(), feel_.CallersFull()));
+        lines.push_back(CoopCopyFeel::Line(f, feel_.Callers(), feel_.CallersFull(), feel_.RefusedNow()));
         feel_last_ = f;
     }
     last_ = t;

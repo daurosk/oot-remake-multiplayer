@@ -17,6 +17,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "hos_coop_end.h"
 #else
 #include <sys/stat.h>
 #endif
@@ -160,6 +161,22 @@ bool Restart(LogFn log) {
     }
     Say(log, "restart: this game is not the kit's (or a local co-op game on one PC): Longshot's own restart");
     return false;
+}
+
+bool Close() {
+    const QuitFn quit = g_quit.load();
+    if (quit == nullptr) return false;
+    quit(0);
+    return true;
+}
+
+void EndNow() {
+#ifdef _WIN32
+    hos_coop_process_end(0);
+#else
+    std::fflush(nullptr);
+    std::_Exit(0);
+#endif
 }
 
 }  // namespace CoopUiRestart

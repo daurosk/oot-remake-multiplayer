@@ -2,6 +2,8 @@
 
 #include "relay_wire.hpp"
 
+#include "coop/protocol/join_password.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <string_view>
@@ -28,6 +30,16 @@ const char* password_problem(std::string_view password) {
     const auto b = static_cast<unsigned char>(ch);
     if (b < 0x20 || b == 0x7f) return "has a control character";
   }
+  return nullptr;
+}
+
+const char* host_password_problem(std::string_view password) {
+  if (const char* why = password_problem(password)) return why;
+  std::size_t chars = 0;
+  for (const char ch : password) {
+    if ((static_cast<unsigned char>(ch) & 0xC0) != 0x80) ++chars;   // (UTF-8: a character's first byte)
+  }
+  if (chars < kMinHostPasswordChars) return "shorter than 6 characters";
   return nullptr;
 }
 
@@ -203,8 +215,34 @@ std::optional<CommandLine> parse_command_line(const std::vector<std::string>& ar
         return std::nullopt;
       }
       ++i;
+    } else if (arg == "--boss-one-owner") {
+      const std::string value = has_value ? args[i + 1] : std::string();
+      if (value == "on" || value == "1" || value == "yes") {
+        line.boss_one_owner = true;
+      } else if (value == "off" || value == "0" || value == "no") {
+        line.boss_one_owner = false;
+      } else {
+        error = "--boss-one-owner needs on or off";
+        return std::nullopt;
+      }
+      ++i;
+    } else if (arg == "--boss-parts-follow-root") {
+      const std::string value = has_value ? args[i + 1] : std::string();
+      if (value == "on" || value == "1" || value == "yes") {
+        line.boss_parts_follow_root = true;
+      } else if (value == "off" || value == "0" || value == "no") {
+        line.boss_parts_follow_root = false;
+      } else {
+        error = "--boss-parts-follow-root needs on or off";
+        return std::nullopt;
+      }
+      ++i;
     } else if (arg == "--approve-joins") {
       line.approve_joins = true;
+    } else if (arg == "--open-joins") {
+      line.open_joins = true;
+    } else if (arg == "--no-ask-new-players") {
+      line.no_ask_new_players = true;
     } else if (arg == "--same-network-open") {
       line.same_network_open = true;
     } else if (arg == "--password" || arg == "--password-env") {
@@ -214,7 +252,7 @@ std::optional<CommandLine> parse_command_line(const std::vector<std::string>& ar
       }
       const std::string& value = args[++i];
       if (arg == "--password") {
-        if (const char* why = password_problem(value)) {
+        if (const char* why = host_password_problem(value)) {
           error = std::string("--password: ") + why;
           return std::nullopt;
         }
@@ -291,6 +329,12 @@ std::optional<CommandLine> parse_command_line(const std::vector<std::string>& ar
         }
         line.relay_list = args[++i];
       }
+    } else if (arg == "--source-key-file") {
+      if (!has_value || args[i + 1].empty()) {
+        error = "--source-key-file needs the path of the file that keeps the relay's source-tag secret";
+        return std::nullopt;
+      }
+      line.source_key_file = args[++i];
     } else if (arg == "--relay-max-per-address") {
       std::uint32_t n = 0;
       if (!has_value || !parse_number(args[++i], n) || n < 1 || n > 64) {
@@ -329,6 +373,11 @@ std::optional<CommandLine> parse_command_line(const std::vector<std::string>& ar
     error = "--dedicated has no host to let players in: leave out --approve-joins";
     return std::nullopt;
   }
+  if (line.open_joins && (!line.public_game || line.approve_joins)) {
+    error = "--open-joins lets a --public game's players in without the host's answer: it needs --public and no "
+            "--approve-joins";
+    return std::nullopt;
+  }
   if (line.dedicated && line.invite) {
     error = "--dedicated reads commands from its console: leave out --invite";
     return std::nullopt;
@@ -357,6 +406,10 @@ std::optional<CommandLine> parse_command_line(const std::vector<std::string>& ar
     error = "--join runs Join.bat's helper; it cannot also host (--upnp, --invite, --relay, --relay-via)";
     return std::nullopt;
   }
+  if (!line.source_key_file.empty() && !line.relay) {
+    error = "--source-key-file is the relay's: it needs --relay";
+    return std::nullopt;
+  }
   if (line.relay_max_per_address != 0 && !line.relay) {
     error = "--relay-max-per-address is for a relay: it needs --relay";
     return std::nullopt;
@@ -378,7 +431,9 @@ const char* usage() {
          "                   [--game-build ID] [--max-players N] [--max-half-open N]\n"
          "                   [--pose-upload-kbps N] [--run-for-ms N]\n"
          "                   [--password TEXT | --password-env NAME] [--pvp on|off] [--party-wait on|off]\n"
-         "                   [--difficulty WHICH] [--dbno on|off] [--approve-joins] [--same-network-open]\n"
+         "                   [--difficulty WHICH] [--dbno on|off] [--approve-joins] [--open-joins]\n"
+         "                   [--no-ask-new-players] [--same-network-open]\n"
+         "                   [--boss-one-owner on|off] [--boss-parts-follow-root on|off]\n"
          "  --port N         UDP port to listen on (default 27510, 0 for any)\n"
          "  --bind ADDRESS   listen only on this IPv4 address of this PC, for\n"
          "                   example its Hamachi or Radmin address (default: all)\n"
@@ -428,6 +483,7 @@ const char* usage() {
          "                   relay, hosts must give it; with --relay-via, the one\n"
          "                   to give\n"
          "  --relay-max-per-address N  with --relay, N sessions from one address\n"
+         "  --source-key-file PATH  with --relay, keep the guests' source-tag secret there over restarts\n"
          "                   (1 to 64, default 2; for a test relay that one PC hosts\n"
          "                   many rooms on, public relays keep 2)\n"
          "  --invite         learn this PC's internet address (STUN), print an invite\n"
@@ -442,6 +498,11 @@ const char* usage() {
          "  --party-wait on|off  wait for the party before a boss door, a locked\n"
          "                   room or a big chest (default: on); the host can\n"
          "                   change it in the game with /wait\n"
+         "  --boss-one-owner on|off  one owner per boss for the whole fight: no\n"
+         "                   turns; it changes hands only when its owner is\n"
+         "                   down, paused or gone (default: on)\n"
+         "  --boss-parts-follow-root on|off  a boss's own parts (tentacles,\n"
+         "                   hands) go with its owner (default: on)\n"
          "  --difficulty WHICH  auto, easy, normal, hard or custom:LIFE,DAMAGE,\n"
          "                   ENEMIES (percent, steps of 25), scaled with the number\n"
          "                   of players unless \",fixed\" follows (default: auto,\n"
@@ -453,6 +514,10 @@ const char* usage() {
          "  --approve-joins  each new player waits until the host lets them in\n"
          "                   (/allow or /deny in the game chat; no answer in\n"
          "                   60 s: turned away). The first player in hosts\n"
+         "  --open-joins     a --public game lets new players in at once; without\n"
+         "                   it each one waits for the host's answer\n"
+         "  --no-ask-new-players  after a ban, players the host has not played\n"
+         "                   with join without asking (default: they wait)\n"
          "  --same-network-open  players on this network (a private address)\n"
          "                   join without the join password\n"
          "  --test-delay-ms N --test-jitter-ms J  TESTS ONLY (needs OOT_COOP_TEST=1):\n"

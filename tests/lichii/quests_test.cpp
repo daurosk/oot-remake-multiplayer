@@ -895,3 +895,115 @@ TEST_CASE("quests: sages: off (LICHII_COOP_QUESTS=0) shares none of them") {
     CHECK(CoopQuests::Merge(list, false) == 0);
     CHECK_FALSE(list.has_value());
 }
+
+// design-boss-softlocks-0144 P2: the dungeon latch for shared quest steps (CoopQuests::StepLatch).
+namespace {
+using Latch = CoopQuests::StepLatch;
+using Why = CoopQuests::StepLatch::Why;
+struct Feed {
+    Latch latch;
+    std::uint64_t now = 1000;
+    std::vector<Why> changes;
+    // step frames of 100 ms in one state
+    void run(std::optional<std::string_view> scene, bool link, bool in_event, std::uint64_t ms, bool title = false) {
+        for (std::uint64_t t = 0; t < ms; t += 100) {
+            Latch::Tick tick;
+            tick.scene = scene;
+            tick.dungeon = scene && (*scene == "WaterTemple" || *scene == "FireTemple");
+            tick.link = link;
+            tick.in_event = in_event;
+            tick.title = title;
+            tick.now_ms = now;
+            if (const auto why = latch.Frame(tick)) changes.push_back(*why);
+            now += 100;
+        }
+    }
+};
+}  // namespace
+
+TEST_CASE("quests: latch: pad -> load -> SageRoom -> load -> arrival event: held all the way, let go 3 s after") {
+    Feed f;
+    f.run("WaterTemple", true, false, 5000);
+    CHECK(f.latch.Holding());
+    f.run("WaterTemple", true, true, 2000);   // the pad's warp
+    f.run(std::nullopt, false, false, 4000);  // the load: before, the hold let go here (Link and scene unread)
+    CHECK(f.latch.Holding());
+    f.run("SageRoom", false, false, 1000);
+    f.run("SageRoom", true, true, 20000);     // the Medallion scene
+    f.run("SageRoom", true, false, 5000);     // SageRoom free: still held (not out yet)
+    CHECK(f.latch.Holding());
+    f.run(std::nullopt, false, false, 4000);  // the load to the lake, white cover
+    f.run("HyruleField", true, false, 2900);  // Link reads before the boot event: under 3 s
+    f.run("HyruleField", true, true, 30000);  // Demo_SageOfWater_Arrive_WaterSerenade (lake fills)
+    CHECK(f.latch.Holding());
+    f.run("HyruleField", true, false, 2900);
+    CHECK(f.latch.Holding());
+    f.run("HyruleField", true, false, 200);
+    CHECK_FALSE(f.latch.Holding());
+    REQUIRE(f.changes.size() == 2);
+    CHECK(f.changes[0] == Why::held);
+    CHECK(f.changes[1] == Why::settled);
+}
+
+TEST_CASE("quests: latch: walking out of a dungeon's front door: let go after 3 s") {
+    Feed f;
+    f.run("FireTemple", true, false, 3000);
+    f.run(std::nullopt, false, false, 2000);
+    f.run("DeathMtCrater", true, false, 2900);
+    CHECK(f.latch.Holding());
+    f.run("DeathMtCrater", true, false, 200);
+    CHECK_FALSE(f.latch.Holding());
+    CHECK(f.changes.back() == Why::settled);
+}
+
+TEST_CASE("quests: latch: a step that arrives in the load after the dungeon is held (the pisces order)") {
+    Feed f;
+    f.run("WaterTemple", true, false, 1000);
+    f.run(std::nullopt, false, false, 300);  // "scene load began" ... the step arrives ... "scene load ended"
+    CHECK(f.latch.Holding());
+}
+
+TEST_CASE("quests: latch: an event breaks the 3 s") {
+    Feed f;
+    f.run("WaterTemple", true, false, 1000);
+    f.run("HyruleField", true, false, 2000);
+    f.run("HyruleField", true, true, 500);
+    f.run("HyruleField", true, false, 2900);
+    CHECK(f.latch.Holding());
+    f.run("HyruleField", true, false, 200);
+    CHECK_FALSE(f.latch.Holding());
+}
+
+TEST_CASE("quests: latch: caps: no Link for 90 s, or 5 min since we left the dungeon") {
+    Feed a;
+    a.run("WaterTemple", true, false, 1000);
+    a.run(std::nullopt, false, false, Latch::kNoLinkMs - 100);
+    CHECK(a.latch.Holding());
+    a.run(std::nullopt, false, false, 200);
+    CHECK_FALSE(a.latch.Holding());
+    CHECK(a.changes.back() == Why::no_link);
+
+    Feed b;
+    b.run("WaterTemple", true, false, 1000);
+    b.run("HyruleField", true, true, Latch::kLeftMs - 100);  // one long event
+    CHECK(b.latch.Holding());
+    b.run("HyruleField", true, true, 200);
+    CHECK_FALSE(b.latch.Holding());
+    CHECK(b.changes.back() == Why::too_long);
+}
+
+TEST_CASE("quests: latch: never held outside dungeons, the title and a save load reset it") {
+    Feed f;
+    f.run("HyruleField", true, false, 5000);
+    f.run(std::nullopt, false, false, 2000);
+    CHECK_FALSE(f.latch.Holding());
+    CHECK(f.changes.empty());
+    f.run("WaterTemple", true, false, 1000);
+    CHECK(f.latch.Holding());
+    f.run(std::nullopt, false, false, 100, true);
+    CHECK_FALSE(f.latch.Holding());
+    CHECK(f.changes.back() == Why::reset);
+    f.run("WaterTemple", true, false, 1000);
+    CHECK(f.latch.Reset() == Why::reset);
+    CHECK_FALSE(f.latch.Reset().has_value());
+}

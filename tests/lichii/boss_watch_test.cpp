@@ -2,6 +2,8 @@
 // bsc-watch (design-boss-sync-complete phase 1): the boss watch's rules (coop_boss_watch.h).
 #include <doctest/doctest.h>
 
+#include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -55,7 +57,7 @@ constexpr std::uint64_t kWatching = kStart + kGraceUs;  // the grace is over
 } // namespace
 
 TEST_CASE("boss watch: a boss of ours (solo, or we run the fight) gets no tally and no line") {
-    Watch w;
+    Watch w{true};
     Read r = Same(false);
     r.life_ours = 10;  // even a difference (it cannot be one: ours is the owner's) says nothing
     CHECK(Run(w, kStart, kStart + 20'000'000, r).empty());
@@ -64,7 +66,7 @@ TEST_CASE("boss watch: a boss of ours (solo, or we run the fight) gets no tally 
 }
 
 TEST_CASE("boss watch: a copy that follows its owner prints only the end line, all counts 0") {
-    Watch w;
+    Watch w{true};
     CHECK(Run(w, kStart, kStart + 20'000'000, Same()).empty());
     Read dead = Same();
     dead.dead = true;
@@ -75,7 +77,7 @@ TEST_CASE("boss watch: a copy that follows its owner prints only the end line, a
 }
 
 TEST_CASE("boss watch: a difference shorter than the drift time (lag) is silent") {
-    Watch w;
+    Watch w{true};
     Run(w, kStart, kWatching, Same());
     Read late = Same();
     late.anim_ours = std::string("Attack");
@@ -95,7 +97,7 @@ TEST_CASE("boss watch: each kind's drift prints once, and the end line counts it
     const char* kinds[] = {"anim", "verb", "life", "parts"};
     for (int k = 0; k < 4; ++k) {
         CAPTURE(kinds[k]);
-        Watch w;
+        Watch w{true};
         Run(w, kStart, kWatching, Same());
         Read off = Same();
         switch (k) {
@@ -117,7 +119,7 @@ TEST_CASE("boss watch: each kind's drift prints once, and the end line counts it
 }
 
 TEST_CASE("boss watch: the drift line names both values") {
-    Watch w;
+    Watch w{true};
     Run(w, kStart, kWatching, Same());
     Read off = Same();
     off.anim_ours = std::string("Wait");
@@ -128,7 +130,7 @@ TEST_CASE("boss watch: the drift line names both values") {
 }
 
 TEST_CASE("boss watch: a kind prints at most once per 10 s, every drift is still counted") {
-    Watch w;
+    Watch w{true};
     Run(w, kStart, kWatching, Same());
     Read off = Same();
     off.verb_ours = 9;
@@ -152,7 +154,7 @@ TEST_CASE("boss watch: a kind prints at most once per 10 s, every drift is still
 TEST_CASE("boss watch: silent in an event and 2 s after, our Link's event too") {
     for (const bool ours : {false, true}) {
         CAPTURE(ours);
-        Watch w;
+        Watch w{true};
         Run(w, kStart, kWatching, Same());
         Read off = Same();
         off.anim_ours = std::string("Demo_Intro");
@@ -168,7 +170,7 @@ TEST_CASE("boss watch: silent in an event and 2 s after, our Link's event too") 
 }
 
 TEST_CASE("boss watch: a new copy and a hand-over get 3 s of grace") {
-    Watch w;
+    Watch w{true};
     Read off = Same();
     off.life_ours = 5;
     CHECK(Run(w, kStart, kStart + kGraceUs + kDriftUs - kStepUs, off).empty());  // grace, then a run under 1.5 s
@@ -194,7 +196,7 @@ TEST_CASE("boss watch: a new copy and a hand-over get 3 s of grace") {
 }
 
 TEST_CASE("boss watch: values not read on one side are no drift") {
-    Watch w;
+    Watch w{true};
     Read r = Same();
     r.verb_ours.reset();
     r.life_owner.reset();
@@ -206,7 +208,7 @@ TEST_CASE("boss watch: values not read on one side are no drift") {
 }
 
 TEST_CASE("boss watch: a dead copy first seen gets no tally, and a scene change ends every tally as left") {
-    Watch w;
+    Watch w{true};
     Read dead = Same();
     dead.dead = true;
     CHECK(w.Step(kStart, false, std::vector<Read>{dead}).empty());
@@ -235,7 +237,7 @@ TEST_CASE("boss watch: a step earlier than the last counts no drift and no wrapp
 }
 
 TEST_CASE("boss watch: Forget drops every tally without a line") {
-    Watch w;
+    Watch w{true};
     Run(w, kStart, kStart + kStepUs, Same());
     CHECK(w.Watched() == 1);
     w.Forget();
@@ -245,7 +247,7 @@ TEST_CASE("boss watch: Forget drops every tally without a line") {
 TEST_CASE("bsc-scenes-ledger: the end line says our intro, outro and beaten, a death's line waits for them") {
     using CoopBossWatch::kSceneWaitUs;
     using CoopBossWatch::Scenes;
-    Watch w;
+    Watch w{true};
     Read r = Same();
     r.fight = 0;  // Gohma's fight
     std::vector<Scenes> scenes(13);
@@ -295,11 +297,151 @@ TEST_CASE("bsc-scenes-ledger: the end line says our intro, outro and beaten, a d
         std::vector<Scenes> s(13);
         s[0].intro = true;
         CHECK(v.Step(kStart, false, std::vector<Read>{r}, s).empty());
-        const auto left = v.Step(kStart + kStepUs, false, {}, s);
+        // bsc-scenes-fix-close-0144: a fight's boss gone alive waits kGoneWaitUs for its death to begin here.
+        CHECK(v.Step(kStart + kStepUs, false, {}, s).empty());
+        const auto left = v.Step(kStart + kStepUs + CoopBossWatch::kGoneWaitUs, false, {}, s);
         REQUIRE(left.size() == 1);
         CHECK(Count(left, "end left:") == 1);
         CHECK(Count(left, "intro=yes outro=no beaten=no") == 1);
     }
+}
+
+TEST_CASE("bsc-scenes-fix-close-0144: only a dungeon boss or its part gets the fight's fields (no mini-boss)") {
+    CHECK(CoopBossWatch::IsFightBoss("Enemy_DungeonBoss_Gohma"));
+    CHECK(CoopBossWatch::IsFightBoss("Enemy_DungeonBoss_BongoBongo_LeftHand"));
+    CHECK_FALSE(CoopBossWatch::IsFightBoss("Enemy_MiddleBoss_BigOcto"));
+    CHECK_FALSE(CoopBossWatch::IsFightBoss("Enemy_MiddleBoss_FlareDancer"));
+    CHECK_FALSE(CoopBossWatch::IsFightBoss("Enemy_DeadHand"));
+    Watch w{true};
+    Read r = Same();
+    r.actor = "Enemy_MiddleBoss_FlareDancer";
+    r.fight = 4;  // in Volvagia's dungeon scene
+    std::vector<CoopBossWatch::Scenes> s(13);
+    s[4].outro = s[4].beaten = true;
+    CHECK(w.Step(kStart, false, std::vector<Read>{r}, s).empty());
+    const auto left = w.Step(kStart + kStepUs, false, {}, s);  // at once: no fight of its own to wait for
+    REQUIRE(left.size() == 1);
+    CHECK(Count(left, "end left:") == 1);
+    CHECK(Count(left, "intro=") == 0);
+}
+
+TEST_CASE("bsc-scenes-fix-close-0144: a boss gone from our walk as its death begins here ends as died, not left") {
+    using CoopBossWatch::kGoneWaitUs;
+    using CoopBossWatch::Scenes;
+    Watch w{true};
+    Read r = Same();
+    r.fight = 1;
+    r.actor = "Enemy_DungeonBoss_Dodongo";
+    std::vector<Scenes> s(13);
+    s[1].intro = true;
+    CHECK(w.Step(kStart, false, std::vector<Read>{r}, s).empty());
+    CHECK(w.Step(kStart + kStepUs, false, {}, s).empty());  // gone alive (our copy let go): waits
+    s[1].death_begun = true;                                 // the owner's death heard
+    CHECK(w.Step(kStart + 2 * kStepUs, false, {}, s).empty());  // now a death's line: waits for our scenes
+    s[1].outro = s[1].beaten = true;
+    const auto lines = w.Step(kStart + 3 * kStepUs, false, {}, s);
+    REQUIRE(lines.size() == 1);
+    CHECK(Count(lines, "Enemy_DungeonBoss_Dodongo end died:") == 1);
+    CHECK(Count(lines, "intro=yes outro=yes beaten=yes") == 1);
+    SUBCASE("no death begun within kGoneWaitUs: left, with the fields as seen") {
+        Watch v;
+        std::vector<Scenes> n(13);
+        n[1].intro = true;
+        CHECK(v.Step(kStart, false, std::vector<Read>{r}, n).empty());
+        CHECK(v.Step(kStart + kStepUs, false, {}, n).empty());
+        CHECK(v.Step(kStart + kGoneWaitUs, false, {}, n).empty());
+        const auto left = v.Step(kStart + kStepUs + kGoneWaitUs, false, {}, n);
+        REQUIRE(left.size() == 1);
+        CHECK(Count(left, "end left:") == 1);
+        CHECK(Count(left, "intro=yes outro=no beaten=no") == 1);
+    }
+    SUBCASE("back in our walk before the wait is over: the tally goes on") {
+        Watch v;
+        std::vector<Scenes> n(13);
+        CHECK(v.Step(kStart, false, std::vector<Read>{r}, n).empty());
+        CHECK(v.Step(kStart + kStepUs, false, {}, n).empty());
+        CHECK(v.Step(kStart + 2 * kStepUs, false, std::vector<Read>{r}, n).empty());
+        CHECK(v.Step(kStart + 2 * kStepUs + kGoneWaitUs - 1, false, std::vector<Read>{r}, n).empty());
+        CHECK(v.Watched() == 1);
+    }
+    SUBCASE("a death begun before the tally (an old fight's): gone alive is left at once, as before") {
+        Watch v;
+        std::vector<Scenes> n(13);
+        n[1].death_begun = true;
+        CHECK(v.Step(kStart, false, std::vector<Read>{r}, n).empty());
+        const auto left = v.Step(kStart + kStepUs, false, {}, n);
+        REQUIRE(left.size() == 1);
+        CHECK(Count(left, "end left:") == 1);
+    }
+}
+
+TEST_CASE("bsc-scenes-fix-close-0144: a game that came into the fight after its start says intro=late") {
+    using CoopBossWatch::Scenes;
+    Watch w{true};
+    Read r = Same();
+    r.fight = 0;
+    std::vector<Scenes> s(13);
+    s[0].late = s[0].death_begun = s[0].outro = s[0].beaten = true;
+    CHECK(w.Step(kStart, false, std::vector<Read>{r}, s).empty());
+    Read dead = r;
+    dead.dead = true;
+    const auto lines = w.Step(kStart + kStepUs, false, std::vector<Read>{dead}, s);
+    REQUIRE(lines.size() == 1);
+    CHECK(Count(lines, "intro=late outro=yes beaten=yes") == 1);
+}
+
+TEST_CASE("bsc-scenes-fix-close-0144: the hook's watch prints no drift line, its end line counts it and names both values") {
+    Watch w;
+    Run(w, kStart, kWatching, Same());
+    Read off = Same();
+    off.anim_ours = std::string("Wait");
+    off.anim_owner = std::string("Attack_Claw");
+    CHECK(Run(w, kWatching, kWatching + 5'000'000, off).empty());
+    const auto end = w.Step(kWatching + 5'000'000, false, {});
+    REQUIRE(end.size() == 1);
+    CHECK(end[0] == "boss watch: Enemy_DungeonBoss_Gohma end left: drifts anim=1 verb=0 life=0 parts=0 worst=anim "
+                    "4900 ms (ours=Wait owner=Attack_Claw)");
+}
+
+TEST_CASE("rca-lizalfos-end-died-verb-drift-0144: a pair's verb drift names the partner's owner verb and the put-backs") {
+    // The Dodongo's Cavern Lizalfos: two copies of the same actor name, one owner for both (MiddleBossPair).
+    Watch w;
+    Read a = Same();
+    a.actor = "Enemy_MiddleBoss_Lizalfos";
+    a.verb_put_backs = 0;
+    Read b = a;
+    b.key = kAddr + 0x100;
+    b.verb_ours = b.verb_owner = 12;
+    std::uint64_t t = kStart;
+    for (; t < kWatching; t += kStepUs) w.Step(t, false, std::vector<Read>{a, b});
+    // Copy a takes its partner's verb (12) where the owner's a is in 3; the native table puts it back once (2.2 s).
+    Read off = a;
+    off.verb_ours = 12;
+    const std::uint64_t from = t;
+    for (; t < from + 2'200'000; t += kStepUs) {
+        off.verb_put_backs = t >= from + 2'000'000 ? 1u : 0u;
+        CHECK(w.Step(t, false, std::vector<Read>{off, b}).empty());
+    }
+    Read dead_a = a, dead_b = b;
+    dead_a.dead = dead_b.dead = true;
+    const auto end = w.Step(t, false, std::vector<Read>{dead_a, dead_b});
+    REQUIRE(end.size() == 2);
+    CHECK(Count(end, "boss watch: Enemy_MiddleBoss_Lizalfos end died: drifts anim=0 verb=1 life=0 parts=0 worst=verb "
+                     "2100 ms (ours=12 owner=3 partner owner=12 put back 1)") == 1);
+    CHECK(Count(end, "drifts anim=0 verb=0 life=0 parts=0 worst=none") == 1);
+}
+
+TEST_CASE("rca-lizalfos-end-died-verb-drift-0144: a lone boss's verb drift names no partner, put back 0 when none came") {
+    Watch w;
+    Read r = Same();
+    r.verb_put_backs = 4;  // put-backs before this run are not its own
+    Run(w, kStart, kWatching, r);
+    Read off = r;
+    off.verb_ours = 7;
+    Run(w, kWatching, kWatching + 2'000'000, off);
+    const auto end = w.Step(kWatching + 2'000'000, false, {});
+    REQUIRE(end.size() == 1);
+    CHECK(end[0].find("worst=verb 1900 ms (ours=7 owner=3 put back 0)") != std::string::npos);
 }
 
 // ---- design-boss-target-steer-0142 phase 0: the boss aim watch ----
@@ -491,4 +633,48 @@ TEST_CASE("boss ask: a rise with its requests, one line") {
         CHECK(a.Pending() == 0);
         CHECK(a.Step(kT + kAskWindowUs * 2).empty());
     }
+}
+
+TEST_CASE("boss watch: fix-owner-bounce-guard-0144, SlotZeroActor reads slot 0's live actor, 0 for none, nullopt on a failed read") {
+    namespace A = CoopBossWatch::aim_addr;
+    constexpr std::uint64_t actor = 0x1000, table = 0x2000, target = 0x3000, record = 0x4000;
+    constexpr std::uint64_t link = 0x5000, body = 0x6000;
+    std::map<std::uint64_t, std::uint64_t> mem{{actor + A::kActorComponents, table},
+                                               {table + A::kComponentTarget, target},
+                                               {target + A::kSlots + A::kSlotKind, A::kKindActor},
+                                               {target + A::kSlots + A::kSlotLinkRecord, record},
+                                               {target + A::kSlots + A::kSlotLinkGeneration, 7},
+                                               {record + A::kRecordGeneration, 7},
+                                               {record + A::kRecordActor, body}};
+    const auto read = [&mem](std::uint64_t at, void* out, std::size_t size) {
+        const auto it = mem.find(at);
+        if (it == mem.end()) return false;
+        std::memcpy(out, &it->second, size);  // little-endian: the low bytes
+        return true;
+    };
+    const std::vector<CoopBossWatch::AimBody> bodies{{body, 0, 2, false}};
+    std::uint8_t player = 0;
+    // Kind 2, live: player 2's body (a puppet), or our Link.
+    REQUIRE(CoopBossWatch::SlotZeroActor(actor, read) == body);
+    CHECK(CoopBossWatch::Classify(body, link, bodies, &player) == CoopBossWatch::AimWho::puppet);
+    CHECK(player == 2);
+    mem[record + A::kRecordActor] = link;
+    REQUIRE(CoopBossWatch::SlotZeroActor(actor, read) == link);
+    CHECK(CoopBossWatch::Classify(link, link, bodies, &player) == CoopBossWatch::AimWho::ours);
+    // Kind 2, stale generation: no actor.
+    mem[record + A::kRecordGeneration] = 8;
+    CHECK(CoopBossWatch::SlotZeroActor(actor, read) == std::uint64_t{0});
+    mem[record + A::kRecordGeneration] = 7;
+    mem[target + A::kSlots + A::kSlotLinkGeneration] = 0xffffffffu;
+    CHECK(CoopBossWatch::SlotZeroActor(actor, read) == std::uint64_t{0});
+    mem[target + A::kSlots + A::kSlotLinkGeneration] = 7;
+    // Kind 1 (a place): no actor.
+    mem[target + A::kSlots + A::kSlotKind] = 1;
+    CHECK(CoopBossWatch::SlotZeroActor(actor, read) == std::uint64_t{0});
+    mem[target + A::kSlots + A::kSlotKind] = A::kKindActor;
+    // A read that fails: nullopt (unread), for the slot and for the record.
+    mem.erase(record + A::kRecordActor);
+    CHECK_FALSE(CoopBossWatch::SlotZeroActor(actor, read).has_value());
+    mem.erase(actor + A::kActorComponents);
+    CHECK_FALSE(CoopBossWatch::SlotZeroActor(actor, read).has_value());
 }

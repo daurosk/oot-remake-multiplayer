@@ -36,7 +36,7 @@ CORRIDOR = (-12.0, 48.5, 66.5)     # test_boss_away.CORRIDOR: 'place -12.0 48.5 
 ROOM_E = (-14.5, 79.6, -6.5)       # test_boss_away.ROOM_E: 'room E ... far from Gohma's area' (B, not here)
 # Gohma's room, coop_boss.cpp kRooms[0]: {0, "InsideTheDekuTree", ..., 10, 7.5f, 67.2f, 37.0f, 43.0f, 63.0f, ...}
 CX, CZ, RADIUS, Y_LOW, Y_HIGH = 7.5, 67.2, 37.0, 43.0, 63.0
-ANTE_GROW, ANTE_HIGH = 14.0, 6.0   # coop_boss_scenes.h:88-89 kAnteGrow, kAnteHigh
+ANTE_GROW, ANTE_HIGH = 14.0, 6.0   # coop_boss.h:157-158 kAnteGrow, kAnteHigh
 RING_X = CX - RADIUS - ANTE_GROW / 2.0   # -36.5: the ring's middle on the corridor's line (z of CORRIDOR)
 WALK_TOL, WALK_FRAMES = 2.0, 900   # 7 m of ring each side; 24.5 m at a walk (test_enemies.walk_to, 8 frames a turn)
 BESIDE_M = 1.0                     # B put 1 m from A: one room (CoopTeleport::CheckMove; kNearMove 10 with no table)

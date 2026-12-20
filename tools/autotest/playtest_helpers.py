@@ -182,6 +182,8 @@ TURN_TOL = 10.0        # Link's facing within this many degrees of the point: tu
 TURN_STRENGTH = 0.25   # a light push of the stick: Link turns that way and takes only a small step
 TURN_FRAMES = 2        # frames of each push
 TURN_ROUNDS = 12       # pushes before giving up
+LOCK_TOL = 5.0         # before a ZL lock-on: the game locks what sits nearest Link's facing (another player's Link too,
+LOCK_ROUNDS = 4        # when nearer), so the named target is faced this closely first (at most this many more pushes)
 
 
 def turn_to(client, x, z, tol=TURN_TOL, rounds=TURN_ROUNDS):
@@ -213,6 +215,21 @@ def turn_to(client, x, z, tol=TURN_TOL, rounds=TURN_ROUNDS):
         st = pc.game_of(client.state())
     out["reason"] = "still %.0f degrees off after %d pushes of the stick" % (out["off"], rounds)
     return out
+
+
+def face_for_lock(client, x, z):
+    """Before ZL: one more turn toward (x, z) when Link is more than LOCK_TOL degrees off, so the game's lock-on takes
+    the target in front of him rather than another one off to the side (another player's Link when nearer). Best
+    effort: a turn that does not close keeps the coarse one. Returns turn_to's result (turned True and no frames when
+    already close)."""
+    st = pc.game_of(client.state())
+    pos, facing = st.get("pos"), st.get("facing")
+    if pos and facing is not None:
+        off = (pc.yaw_to(pos, x, z) % 360 - float(facing) + 180.0) % 360.0 - 180.0
+        if abs(off) <= LOCK_TOL:
+            return {"turned": True, "reason": "ok", "facing": facing, "off": round(off, 1), "rounds": 0, "frames": 0,
+                    "moved_m": 0.0}
+    return turn_to(client, x, z, tol=LOCK_TOL, rounds=LOCK_ROUNDS)
 
 
 def face(client, ident, name=None):

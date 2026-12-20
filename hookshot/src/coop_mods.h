@@ -128,6 +128,10 @@ public:
     // comes in this run. Either way the row shows it at once (Rows' `on`; on_now stays this run's, so "Restart
     // needed"), so a caller that plans from the rows asks once. v3: SetOn.
     bool AskOn(std::string_view name, bool on, std::string* problem = nullptr);
+    // v4: a row as a switch the boot can make (CoopProfileMods::AskAtStart): its profile id, "mods/<folder>" and whether
+    // it is on as saved now (not as asked). Match host records the player's own value with it before AskOn
+    // (coop_match_host.h). nullopt on v3, for no such mod, a module-only row or one switched by its folder's name.
+    std::optional<CoopProfileMods::Switch> SwitchOf(std::string_view name) const;
     // A mod whose row is always on (the randomizer's control mod: its own On setting is the switch, row 470). Switched
     // on now when its row was off (saved), then SetOn(off) is refused and its row cannot be switched. True when its row
     // was off. No manifest field: a mod cannot pin itself.
@@ -233,7 +237,7 @@ private:
     const Profile p4_;
     const bool v4_;
     bool list_ok_ = true;                           // v4: profile.json is a list
-    CoopProfileMods::List list_;                    // v4: profile.json as last read (PlaceOwnPacks)
+    CoopProfileMods::List list_;                    // v4: profile.json as last read (LongshotOrder)
     std::string read_only_;                         // v4: the window said edits cannot be made now (safe start)
     std::map<std::string, std::string> ids_;        // v4: row name -> profile id
     std::vector<std::pair<std::string, bool>> when_window_;   // v4: SetWhenWindow's, by row name

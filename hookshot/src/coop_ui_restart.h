@@ -35,6 +35,13 @@ bool Kit();
 using LogFn = void (*)(const char* line);
 bool Restart(LogFn log);
 
+// The game's clean close, with no restart: the host's close asked with exit code 0 (it stops co-op, waits for the saves
+// and ends the process, on its own thread; the caller returns to the game). false: the game gave no close.
+bool Close();
+// The process ends now (a game that gave no close; the caller has stopped co-op): open streams written out, then no
+// static destructor, and on Windows no other DLL's unload either (hos_coop_end.h). Does not return.
+[[noreturn]] void EndNow();
+
 }  // namespace CoopUiRestart
 
 #endif

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_boss_scenes.h"
 
+#include "coop_boss_watch.h"  // design-boss-event-flag-0142 P3: kAskScenes
+#include "coop_boss_beaten.h"  // fix-ganondorf-end-black-0144: DeathScene (Ganondorf's and Ganon's)
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -24,25 +27,18 @@ namespace {
 // shutter asks Get_StoneOfWater_BossAppear at every pass (NomralEvent and ShutterEvent), and after the fight's start
 // (Get_StoneOfWater_IsAfter_Step13_01_Exp) that flow only opens the door: no intro, so the name cannot say one.
 constexpr std::array<Boss, kBossCount> kBosses{{
-    {"Queen Gohma", "Dm_Deku_BossIn", "Dm_Deku_BossOut", 0, {"InsideTheDekuTree_BossAppear"},
-     {"InsideTheDekuTree_BossDie", "InsideTheDekuTree_BossDie_DreamWorld"}},
-    {"King Dodongo", "Dm_DodongoCave_BossIn", "Dm_DodongoCave_BossOut", 1, {"Get_StoneOfFire_AppearBoss"},
-     {"Get_StoneOfFire_DefeatBoss"}},
-    {"Barinade", "Dm_InsideJabu_Jabu_BossIn", "Dm_InsideJabu_Jabu_BossOut", 2, {}, {"Get_StoneOfWater_DestroyBoss"}},
+    {"Queen Gohma", "Dm_Deku_BossIn", "Dm_Deku_BossOut", 0, {}, {}},  // her appear and death: boss-asked (kBossActors)
+    {"King Dodongo", "Dm_DodongoCave_BossIn", "Dm_DodongoCave_BossOut", 1, {"Get_StoneOfFire_AppearBoss"}, {}},
+    {"Barinade", "Dm_InsideJabu_Jabu_BossIn", "Dm_InsideJabu_Jabu_BossOut", 2, {}, {}},
     {"Phantom Ganon", "Dm_ForestTemple_BossIn", "Dm_ForestTemple_BossOut", 3,
-     {"ForestTemple_SageOfForest_PhantomGanonAppearance"},
-     {"ForestTemple_SageOfForest_PhantomGanonDefeat"}},
-    {"Volvagia", "Dm_FireTemple_BossIn", "Dm_FireTemple_BossOut", 4, {"SageOfFire_BossAppear"}, {"SageOfFire_DefeatBoss"}},
-    {"Morpha", "Dm_WaterTemple_BossIn", "Dm_WaterTemple_BossOut", 5, {"Demo_SageOfWater_BossAppears"},
-     {"Demo_SageOfWater_BossDefeat"}},
-    {"Bongo Bongo", "Dm_ShadowTemple_BossIn", "Dm_ShadowTemple_BossOut", 6, {"ShadowTemple_BossAppear"},
-     {"ShadowTemple_BossWin"}},
-    {"Twinrova", "Dm_SpiritTemple_BossIn", "Dm_SpiritTemple_BossOut", 7, {"SageOfSpirit_BossStart"},
-     {"SageOfSpirit_BossEnd"}},
-    {"Ganondorf", "Dm_InsideGanonCastle_BossIn", "Dm_InsideGanonCastle_BossOut", -1, {},
-     {"InsideGanonCastle_Dungeon_BossDie_1"}},
+     {"ForestTemple_SageOfForest_PhantomGanonAppearance"}, {}},
+    {"Volvagia", "Dm_FireTemple_BossIn", "Dm_FireTemple_BossOut", 4, {"SageOfFire_BossAppear"}, {}},
+    {"Morpha", "Dm_WaterTemple_BossIn", "Dm_WaterTemple_BossOut", 5, {"Demo_SageOfWater_BossAppears"}, {}},
+    {"Bongo Bongo", "Dm_ShadowTemple_BossIn", "Dm_ShadowTemple_BossOut", 6, {"ShadowTemple_BossAppear"}, {}},
+    {"Twinrova", "Dm_SpiritTemple_BossIn", "Dm_SpiritTemple_BossOut", 7, {"SageOfSpirit_BossStart"}, {}},
+    {"Ganondorf", "Dm_InsideGanonCastle_BossIn", "Dm_InsideGanonCastle_BossOut", -1, {}, {}},
     // (Ganon's first half asks InsideGanonCastle_Dungeon_Boss_GetMasterSword at 1% life: mid-fight, not its death)
-    {"Ganon", "Dm_FinalBattle_BossIn", "Dm_FinalBattle_BossOut", -1, {}, {"InsideGanonCastle_Dungeon_BossDie_2"}},
+    {"Ganon", "Dm_FinalBattle_BossIn", "Dm_FinalBattle_BossOut", -1, {}, {}},
     // Mid-fight cutscenes that make the next stage (2026-11-21): shared as an "intro" of their own, with no room
     // (nobody is moved: the area is near the starter). Koume and Kotake dead, the game asks SageOfSpirit_BossChange,
     // whose flow makes the merged Twinrova: in a two-game run only one game asked it, and the other never had a
@@ -54,6 +50,53 @@ constexpr std::array<Boss, kBossCount> kBosses{{
     // blow): played in one game only, the other's Ganon was never bound.
     {"Ganon (bound for the last blow)", "InsideGanonCastle_Dungeon_BossBind0", "", -1, {}, {}},
 }};
+
+// design-boss-event-flag-0142 phase 3: each row's actor, whose own scenes (BossCommon.StartEvent: its Appear and Die,
+// CoopBossWatch::kAskScenes, docs/boss-multiplayer.md "Who asks which scene") are this row's intro and death settings
+// too; their names left intro_asks / outro_asks (one table, the boss's own). A setting that is another row's intro
+// (Ganon's GetMasterSword at 1% life, the sisters' merge, Ganon's bind) is that row's, never derived. Empty: none.
+constexpr std::array<std::string_view, kBossCount> kBossActors{
+    "Enemy_DungeonBoss_Gohma",    "Enemy_DungeonBoss_Dodongo",  "Enemy_DungeonBoss_Barinade",
+    "Enemy_DungeonBoss_PhantomGanon", "Enemy_DungeonBoss_Volvagia", "Enemy_DungeonBoss_Morpha",
+    "Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_Twinrova", "Enemy_DungeonBoss_Ganondorf",
+    "Enemy_DungeonBoss_Ganon",    "",                           "",
+    "",
+};
+
+// fix-twinrova-join-stage2-0144: the boss row whose fight a mid-fight stage change row belongs to (-1: none, or not
+// caught up). A game that was not there when the others went past the stage (it joined the session, came back, or
+// walked into the room late) makes the stage before with its own door event (Koume and Kotake, never the fused
+// Twinrova): it asks the stage's own event, whose flow makes the next stage, as a game that was there did. Ganon's
+// two rows are not caught up: the sword moment is reached in one arena (no room, no pull-in), and Zelda's bind is
+// the last blow, never a stage to start in a game that came late.
+constexpr std::array<int, kBossCount> kStageOf{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 7, -1, -1};
+constexpr std::uint32_t kCatchUpAsks = 5;              // tries of our ask (another event of ours may hold it)
+constexpr std::uint64_t kCatchUpEveryUs = 2'000'000;  // between them
+
+int StageParent(std::size_t row) {
+    return row < kStageOf.size() ? kStageOf[row] : -1;
+}
+
+bool AnyRowIntro(std::string_view setting) {
+    return std::any_of(kBosses.begin(), kBosses.end(), [setting](const Boss& b) { return b.intro == setting; });
+}
+
+// The boss-asked setting of row i with this StartEvent key ("Appear", "Die"), n-th (nothing: none).
+std::string_view AskedSetting(std::size_t i, std::string_view key, std::size_t n = 0) {
+    if (i >= kBossActors.size() || kBossActors[i].empty()) return {};
+    for (const CoopBossWatch::AskScene& s : CoopBossWatch::kAskScenes) {
+        if (s.actor == kBossActors[i] && s.key == key && !AnyRowIntro(s.setting) && n-- == 0) return s.setting;
+    }
+    return {};
+}
+
+bool IsAsked(std::size_t i, std::string_view key, std::string_view name) {
+    for (std::size_t n = 0;; ++n) {
+        const std::string_view s = AskedSetting(i, key, n);
+        if (s.empty()) return false;
+        if (s == name) return true;
+    }
+}
 
 const CoopBoss::Room* RoomOf(const Boss& b) {
     return b.room < 0 ? nullptr : CoopBoss::RoomByIndex(static_cast<std::uint8_t>(b.room));
@@ -67,14 +110,31 @@ const CoopBoss::Room* RoomOf(const Boss& b) {
 // InsideTheDekuTree_Level_Room_L_Common: Create_WarpPrefab, the Gimmick_Warp_FromDungeon module whose area asks
 // the warp's event). The death flow alone (Dm_Deku_BossOut, a timeline) shows the warp in the cutscene but
 // moves no quest, and the shared quest step waits until our Link is out of the dungeon (coop_hook.cpp): no
-// warp to enter. Only in the boss room's own dungeon scene, and only when our game has the boss (Join); elsewhere (the boss rush, Ganondorf and Ganon, who
-// have no room) the death flow, as before.
+// warp to enter. Only in the boss room's own dungeon scene, and only when our game has the boss (Join); elsewhere (the boss
+// rush) the death flow, as before.
+// fix-ganondorf-end-black-0144: Ganondorf and Ganon have no room, and their death setting (the boss's own Die ask,
+// InsideGanonCastle_Dungeon_BossDie_1 / _BossDie_2) is the flow that makes the next stage (the tower's collapse, the
+// end): the death flow alone (Dm_InsideGanonCastle_BossOut) is only its timeline and ends black with no stage change,
+// and our copy's own later ask of the setting was refused (one death cutscene per game) or held (the ask gate): every
+// game but the final hitter's stayed black. In their own death scene (CoopBossBeaten::DeathScene, not a boss rush
+// stage) the setting is asked, as in a room boss's dungeon.
 std::string_view DeathToAsk(const Boss& b, const std::optional<std::string>& scene) {
     const CoopBoss::Room* room = RoomOf(b);
-    if (room == nullptr || !scene || *scene != room->scene || b.outro_asks[0].empty()) {
+    const std::size_t i = static_cast<std::size_t>(&b - kBosses.data());
+    const std::string_view asked = !b.outro_asks[0].empty() ? b.outro_asks[0] : AskedSetting(i, "Die");
+    if (!scene || asked.empty()) {
         return b.outro;
     }
-    return b.outro_asks[0];
+    if (room != nullptr) {
+        return *scene == room->scene ? asked : b.outro;
+    }
+    const std::optional<std::string_view> death = CoopBossBeaten::DeathScene(static_cast<std::uint8_t>(i));
+    return death && *scene == *death ? asked : b.outro;
+}
+
+// A death setting that makes the next stage (Ganondorf's, Ganon's: no room, DeathToAsk): its flow alone is no end.
+bool StageDeath(const Boss& b, std::string_view setting) {
+    return RoomOf(b) == nullptr && !b.outro.empty() && setting != b.outro;
 }
 
 bool Finite(const Vec& p) {
@@ -96,10 +156,10 @@ std::optional<std::pair<std::uint8_t, Kind>> OfEvent(std::string_view name) {
         const auto asks = [&](const std::array<std::string_view, 2>& list) {
             return std::find(list.begin(), list.end(), name) != list.end() && !name.empty();
         };
-        if (name == b.intro || asks(b.intro_asks)) {
+        if (name == b.intro || asks(b.intro_asks) || IsAsked(i, "Appear", name)) {
             return std::pair{static_cast<std::uint8_t>(i), Kind::intro};
         }
-        if (name == b.outro || asks(b.outro_asks)) {
+        if (name == b.outro || asks(b.outro_asks) || IsAsked(i, "Die", name)) {
             return std::pair{static_cast<std::uint8_t>(i), Kind::outro};
         }
     }
@@ -115,7 +175,15 @@ bool InArea(const Boss& b, std::string_view boss_scene, const std::optional<Vec>
         const float dx = p.x - room->centre_x;
         const float dz = p.z - room->centre_z;
         const float r = room->radius + kAnteGrow;
-        return dx * dx + dz * dz <= r * r && p.y >= room->y_low - kAnteHigh && p.y <= room->y_high + kAnteHigh;
+        // build-boss-rooms-0144 (design-boss-door-entry-0142 phase 2): the band reaches the boss door's own height
+        // (its placement, scene data): Forest's door (59.5) is below its room's band, Shadow's (42.0) far above its
+        // pit, so a Link waiting at those doors was outside the area (CoopBossDoor::GuessOf: its guess line).
+        float low = room->y_low, high = room->y_high;
+        if (const CoopLiveEvents::BossDoor* door = CoopLiveEvents::BossDoorOf(room->index)) {
+            low = std::min(low, door->y);
+            high = std::max(high, door->y);
+        }
+        return dx * dx + dz * dz <= r * r && p.y >= low - kAnteHigh && p.y <= high + kAnteHigh;
     }
     if (scene != boss_scene || !starter || !Finite(*starter)) {
         return false;
@@ -153,6 +221,7 @@ void Director::Receive(const proto::Message& message) {
 
 void Director::Reset() {
     fights_ = {};
+    merge_ = MergeWait{};
     playing_.reset();
     event_ = false;
     max_life_.reset();
@@ -200,8 +269,116 @@ void Director::Say(Actions& out, std::uint8_t b, proto::BossSceneKind kind, cons
     }
 }
 
+void Director::ForgetStages(std::uint8_t boss, bool ours_again) {
+    for (std::size_t st = 0; st < fights_.size(); ++st) {
+        if (StageParent(st) != boss) continue;
+        Fight& sf = fights_[st];
+        // ours_again: our game made the boss again (its door event, the fight on): a stage it ran before is gone here
+        // (a wipe, a reload), and whether the others are still past it is not known: forgotten until told anew. A
+        // stage only heard of (we were away) is kept: ours still has to catch up on it.
+        if (!ours_again || sf.stage_here) {
+            sf = Fight{};
+        }
+    }
+}
+
+void Director::CatchUpStage(std::uint8_t s, const Local& local, std::uint64_t now_us, Actions& out) {
+    const int parent = StageParent(s);
+    if (parent < 0) return;
+    Fight& f = fights_[s];
+    const auto p = static_cast<std::uint8_t>(parent);
+    if ((f.phase != Phase::intro && f.phase != Phase::fight) || f.stage_here || fights_[p].phase != Phase::fight ||
+        out.play || playing_ || local.event || local.boss_made != true || !Here(p, local)) {
+        return;  // (boss_made: the stage before lives in our game: Koume and Kotake, made by our own door event)
+    }
+    if (f.catch_asks >= kCatchUpAsks || (f.catch_at != 0 && now_us - f.catch_at < kCatchUpEveryUs)) {
+        return;
+    }
+    ++f.catch_asks;
+    f.catch_at = now_us;
+    f.asked_at = now_us;
+    out.play = std::string(kBosses[s].intro);
+    out.log.push_back(*out.play + ": the others are past it (player " + std::to_string(f.starter) +
+                      "), our game still has the stage before: asking it here, its own flow makes the next stage (" +
+                      std::to_string(f.catch_asks) + " of " + std::to_string(kCatchUpAsks) + ")");
+}
+
+static_assert(kBosses[Director::kMergeRow].intro == "SageOfSpirit_BossChange");
+
+void Director::MergeStep(const Local& local, std::uint64_t now_us, Actions& out) {
+    const Fight& f = fights_[kMergeRow];
+    const std::string_view merge = kBosses[kMergeRow].intro;
+    const bool merged_here = f.stage_here || (playing_ && playing_->boss == kMergeRow) || local.twinrova_walked;
+    if (out.play && *out.play == merge && !merged_here) {
+        merge_.named_at = now_us;  // Join / CatchUpStage asked it by name now
+    }
+    if (merged_here) {
+        merge_.named_at = 0;
+    } else if (merge_.named_at != 0 && now_us - merge_.named_at >= kMergeNamedUs && !merge_.named_body &&
+               !local.sister_body.empty() && !local.event) {
+        // P2: dropped (a save that has it played) or refused: once through our own sister's performer.
+        merge_.named_body = true;
+        merge_.named_at = 0;
+        out.body_ask = {std::string(merge), local.sister_body};
+        out.log.push_back(std::string(merge) + ": asked by name " + std::to_string(kMergeNamedUs / 1'000'000) +
+                          " s ago and not taken here: asking it through our " + local.sister_body +
+                          "'s performer");
+    }
+    if (!local.sisters_dead) {
+        if (local.sisters_alive) {
+            const std::uint64_t named_at = merge_.named_at;
+            const bool named_body = merge_.named_body;
+            merge_ = MergeWait{};  // a new fight (or the sisters made again): its own sets
+            merge_.named_at = named_at;  // (a late joiner's catch-up runs while its sisters live)
+            merge_.named_body = named_body;
+        } else {
+            merge_.dead_since = 0;
+        }
+        return;
+    }
+    if (merge_.dead_since == 0) merge_.dead_since = now_us;
+    if (merged_here || local.event || local.sister_body.empty()) return;
+    const std::uint64_t dead_for = now_us - merge_.dead_since;
+    const bool start_heard = f.phase != Phase::none && f.starter != 0 && f.starter != local.self;
+    const std::uint64_t wait = local.sisters_ours || start_heard ? kMergeDeadUs : kMergeCopyUs;
+    if (dead_for >= wait && merge_.sets < kMergeSets &&
+        (merge_.set_at == 0 || now_us - merge_.set_at >= kMergeEveryUs)) {
+        ++merge_.sets;
+        merge_.set_at = now_us;
+        out.merge_flag = local.sister_body;
+        std::string who = local.sister_body;
+        if (const auto at = who.rfind('_'); at != std::string::npos) who = who.substr(at + 1);
+        out.log.push_back("the sisters died with no hit read: " + who + "'s own merge flag set (" +
+                          std::to_string(merge_.sets) + " of " + std::to_string(kMergeSets) + ")");
+        return;
+    }
+    const std::uint64_t ask_after = local.sisters_ours ? kMergeAskUs : kMergeAskLaterUs;
+    if (dead_for >= ask_after && !merge_.body_asked && !out.play && !out.body_ask) {
+        merge_.body_asked = true;
+        out.body_ask = {std::string(merge), local.sister_body};
+        out.log.push_back(std::string(merge) + ": no merge " + std::to_string(ask_after / 1'000'000) +
+                          " s after both sisters died: asking it through our " + local.sister_body + "'s performer");
+    }
+}
+
+bool Director::StageChangePlaying() const {
+    return playing_ && kBosses[playing_->boss].outro.empty();
+}
+
 void Director::Skip(const char* why, std::uint64_t now_us, Actions& out) {
     if (!playing_ || playing_->skip) {
+        return;
+    }
+    if (kBosses[playing_->boss].outro.empty()) {
+        // fix-ganon-p2-black-0144: a mid-fight stage change (Twinrova's merge, the Master Sword moment that starts
+        // Ganon's second half, Zelda's bind) is the flow that makes the next stage in our game: the game's force skip
+        // left our Link held in a half-done event with the screen black (pisces 12-15: the host's GetMasterSword
+        // skipped when the starter's ended, "still in its event after 240 s"). It plays out in every game, like the
+        // boss's own start of the fight below.
+        if (!std::exchange(playing_->kept_said, true)) {
+            out.log.push_back(std::string(kBosses[playing_->boss].intro) + ": " + why +
+                              ", but it is a mid-fight stage change (its flow makes the next stage here): not skipped");
+        }
         return;
     }
     if (playing_->own_setting) {
@@ -247,6 +424,14 @@ void Director::Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t
     if (const CoopBoss::Room* room = RoomOf(boss);
         kind == Kind::intro && room != nullptr && local.scene == room->scene &&
         !CoopBoss::MayMoveIn(*room, local.boss_made)) {
+        if (DoorFor(*room) != nullptr) {
+            // design-boss-door-entry-0142: no chat line here: the area's move rule takes our Link in through the
+            // door's own event (DoorStep); only a door entry that fails says to walk in.
+            out.log.push_back(std::string(boss.intro) +
+                              ": not played here: our game has not made the boss; door entry instead (player " +
+                              std::to_string(f.starter) + " started it)");
+            return;
+        }
         if (!std::exchange(f.chatted, true)) {
             out.chat.push_back({f.starter, "started the fight with " + std::string(boss.name) +
                                                ": walk in through the boss door"});
@@ -265,8 +450,26 @@ void Director::Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t
     // kCopyWaitUs for our walk to read it dead (WaitForCopy); then the death flow alone, and nothing more. Review
     // boss-0113 must-fix 1: without that, every guest's copy (always alive here) got the flow alone and #88 came
     // back at every boss.
-    const bool copy_alive = local.boss_ours == false && local.boss_alive == true;
     const std::string_view setting = DeathToAsk(boss, local.scene);
+    // build-boss-ganondorf-end-0144 (design-boss-softlocks-0144 1a): a stage death (Ganondorf's, Ganon's) never falls
+    // back to its death flow alone, which ends black with no next stage: an owner not known with a live body waits
+    // as a copy does (WaitForCopy then asks the setting), otherwise the setting is asked.
+    const bool stage = StageDeath(boss, setting);
+    const bool copy_alive =
+        (stage ? local.boss_ours != true : local.boss_ours == false) && local.boss_alive == true;
+    // fix-boss-end-hold-0144: outside its end's own scene (a stage: TwinrovaStage, a rematch) with the boss in our game,
+    // the cutscene alone is not asked: it would be taken as played and the boss's own end refused after it, so the
+    // stage never ended (rca-twinrova-downed-end-0144). Our boss's own death ask ends it (let through: LetAsk); the
+    // death flow alone only if none was taken within kOwnAskWaitUs (WaitForOwnAsk).
+    if (kind == Kind::outro && setting == boss.outro && !AskedSetting(b, "Die").empty() &&
+        ((local.boss_walked >> b) & 1u) != 0) {
+        f.own_wait_since = std::max<std::uint64_t>(now_us, 1);
+        out.log.push_back(std::string(boss.outro) + ": player " + std::to_string(f.outro_by) +
+                          "'s boss died; our game has the boss here (outside its end's scene): its own death ask "
+                          "ends it, the death flow alone only if none is taken within " +
+                          std::to_string(kOwnAskWaitUs / 1'000'000) + " s");
+        return;
+    }
     if (kind == Kind::outro && copy_alive && setting != boss.outro) {
         f.wait_copy_since = now_us;
         out.log.push_back(std::string(setting) + ": player " + std::to_string(f.outro_by) +
@@ -275,7 +478,7 @@ void Director::Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t
     }
     f.asked_at = now_us;
     out.play = std::string(kind == Kind::intro                         ? boss.intro
-                           : local.boss_ours.has_value() && !copy_alive ? setting
+                           : (local.boss_ours.has_value() || stage) && !copy_alive ? setting
                                                                         : boss.outro);
     out.log.push_back(*out.play + ": playing it here too (player " +
                       std::to_string(kind == Kind::intro ? f.starter : f.outro_by) + " started it)");
@@ -301,6 +504,19 @@ void Director::WaitForCopy(std::uint8_t b, const Local& local, std::uint64_t now
         out.play = std::string(DeathToAsk(boss, local.scene));
         out.log.push_back(*out.play + ": our copy of the boss died here: asking its own death (player " +
                           std::to_string(f.outro_by) + " started it)");
+    } else if (const std::string_view setting = DeathToAsk(boss, local.scene);
+               StageDeath(boss, setting) && now_us - f.wait_copy_since >= kCopyWaitUs) {
+        // fix-ganondorf-end-black-0144: the flow alone would end black with no next stage: wait longer for our
+        // released copy, then the setting anyway (its flow takes the copy's death when it comes).
+        if (now_us - f.wait_copy_since < kStageDeathWaitUs) {
+            return;
+        }
+        f.wait_copy_since = 0;
+        f.asked_at = now_us;
+        out.play = std::string(setting);
+        out.log.push_back(*out.play + ": our copy of the boss still lives after " +
+                          std::to_string(kStageDeathWaitUs / 1'000'000) + " s: asking its own death anyway (player " +
+                          std::to_string(f.outro_by) + " started it); its death flow alone makes no next stage");
     } else if (now_us - f.wait_copy_since >= kCopyWaitUs) {
         f.wait_copy_since = 0;
         f.asked_at = now_us;
@@ -308,6 +524,48 @@ void Director::WaitForCopy(std::uint8_t b, const Local& local, std::uint64_t now
         out.log.push_back(*out.play + ": playing it here too (player " + std::to_string(f.outro_by) +
                           " started it), the death flow alone: our copy of the boss still lives (its own death "
                           "setting would wait for it); one death cutscene here, nothing asked again");
+    }
+}
+
+void Director::WaitForOwnAsk(std::uint8_t b, const Local& local, std::uint64_t now_us, Actions& out) {
+    Fight& f = fights_[b];
+    if (f.own_wait_since == 0) {
+        return;
+    }
+    if (f.death_played || (playing_ && playing_->boss == b && playing_->kind == Kind::outro) || !Here(b, local)) {
+        f.own_wait_since = 0;  // its own death runs (or ran) here, or we left
+        return;
+    }
+    if (out.play || now_us < f.own_wait_since || now_us - f.own_wait_since < kOwnAskWaitUs) {
+        return;
+    }
+    f.own_wait_since = 0;
+    if (std::exchange(f.flow_fallback, true)) {
+        return;
+    }
+    f.asked_at = now_us;
+    out.play = std::string(kBosses[b].outro);
+    out.log.push_back(*out.play + ": no own death ask of our boss taken within " +
+                      std::to_string(kOwnAskWaitUs / 1'000'000) + " s: the death flow alone, once (player " +
+                      std::to_string(f.outro_by) + " started it)");
+}
+
+void Director::LetAsk(std::uint8_t b, const Local& local, Actions& out) const {
+    const Fight& f = fights_[b];
+    const bool ours_runs = playing_ && playing_->boss == b;
+    const char* key = nullptr;
+    if (f.phase == Phase::outro && !f.death_played && !(ours_runs && playing_->kind == Kind::outro)) {
+        key = "Die";
+    } else if (f.phase == Phase::intro && !f.intro_ran && !ours_runs) {
+        key = "Appear";
+    }
+    if (key == nullptr || !Here(b, local)) {
+        return;
+    }
+    for (std::size_t n = 0;; ++n) {
+        const std::string_view s = AskedSetting(b, key, n);
+        if (s.empty()) break;
+        out.let_ask.emplace_back(s);
     }
 }
 
@@ -330,6 +588,7 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
             return;
         }
         Fight& f = fights_[h->boss];
+        if (f.phase == Phase::none) f.late = true;  // bsc-scenes-fix-close-0144: its start was never heard here
         if (f.heart == 0) {
             out.log.push_back(std::string(kBosses[h->boss].name) + "'s heart container: player " +
                               std::to_string(h->player_number) + " took it, everyone's maximum life " +
@@ -373,6 +632,18 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
             Say(out, s->boss, proto::BossSceneKind::intro_end, local);
             out.log.push_back(std::string(kBosses[s->boss].intro) + ": player " +
                               std::to_string(s->player_number) + " started it, but the fight is on: told them");
+            // fix-twinrova-join-stage2-0144: and of each stage change of this fight our game is past (it ran it, and
+            // the stage before is not alive here: a game whose boss was made again after a wipe tells nothing).
+            for (std::size_t st = 0; st < fights_.size() && f.phase == Phase::fight; ++st) {
+                const Fight& sf = fights_[st];
+                if (StageParent(st) != s->boss || !sf.stage_here || local.boss_made == true ||
+                    (sf.phase != Phase::intro && sf.phase != Phase::fight)) {
+                    continue;
+                }
+                Say(out, static_cast<std::uint8_t>(st), proto::BossSceneKind::intro_end, local);
+                out.log.push_back(std::string(kBosses[st].intro) + ": we are past it here: told player " +
+                                  std::to_string(s->player_number) + " too");
+            }
         }
         break;
     case proto::BossSceneKind::intro_end:
@@ -383,9 +654,23 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
             if (playing_ && playing_->boss == s->boss && playing_->kind == Kind::intro) {
                 Skip("the starter's intro is over", now_us, out);
             }
+        } else if (const int parent = StageParent(s->boss);
+                   f.phase == Phase::none && parent >= 0 &&
+                   (fights_[parent].phase == Phase::intro || fights_[parent].phase == Phase::fight)) {
+            // fix-twinrova-join-stage2-0144: a game of this fight is past this stage change (its answer to our late
+            // start): ours asks it once our game has made the stage before (CatchUpStage).
+            f.phase = Phase::fight;
+            f.late = true;
+            f.starter = s->player_number;
+            f.scene = s->scene;
+            f.starter_at = at;
+            f.at = now_us;
+            out.log.push_back(std::string(kBosses[s->boss].intro) + ": player " + std::to_string(s->player_number) +
+                              " is past it: ours comes when our game has the stage before");
         }
         break;
     case proto::BossSceneKind::outro_start:
+        if (f.phase == Phase::none) f.late = true;  // bsc-scenes-fix-close-0144: its start was never heard here
         if (f.phase < Phase::outro) {
             f.phase = Phase::outro;
             f.outro_by = s->player_number;
@@ -451,10 +736,34 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
             }
             return;
         }
-        out.log.push_back(label + ": our game did not take it");
-        if (kind == Kind::outro && r.name != flow && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs) {
+        if (++f.not_taken <= 2) {  // fix-boss-end-hold-0144: a held ask is refused every frame
+            out.log.push_back(label + ": our game did not take it");
+        }
+        if (kind == Kind::outro && StageDeath(kBosses[b], r.name) && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs) {
+            // fix-ganondorf-end-black-0144: a stage death's flow alone ends black with no next stage: its setting is
+            // asked again (a few times: another event of ours may hold the manager for a moment), never the flow.
+            if (f.stage_refused_since == 0) {
+                f.stage_refused_since = now_us;
+            }
+            if (now_us - f.stage_refused_since < kStageAskForUs) {
+                f.asked_at = now_us;
+                out.play = r.name;
+                if (f.stage_asks++ % 20 == 0) {
+                    out.log.push_back(label + ": asking it again (" + std::to_string(f.stage_asks) +
+                                      "x, for 10 s at most): its death flow alone makes no next stage");
+                }
+            } else if (f.stage_asks != 0) {
+                f.stage_asks = 0;
+                out.log.push_back(label + ": still not taken after 10 s: nothing more asked");
+            }
+            return;
+        }
+        if (kind == Kind::outro && r.name != flow && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs &&
+            !std::exchange(f.flow_fallback, true)) {
             // Our ask of the boss's own death setting was refused: the death flow alone, once (the cutscene
             // still plays; the quest step and the warp then wait until our Link is out of the dungeon).
+            // fix-boss-end-hold-0144: once a fight (a flag, not asked_at: a held ask is refused every frame and the
+            // renewed asked_at kept this asking the cutscene again for 90 s).
             f.asked_at = now_us;
             out.play = std::string(flow);
             out.log.push_back(label + ": asking the death flow alone instead (no quest step, no warp here)");
@@ -479,14 +788,18 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
             f.at = now_us;
             Say(out, b, proto::BossSceneKind::intro_start, local);
             out.log.push_back(label + ": our game started it: the others in the area play it too");
+            ForgetStages(b, false);  // a new fight: none of its stages is past
         } else if (f.phase == Phase::intro) {
             out.log.push_back(label + (asked ? ": playing with player " : ": ours started with player ") +
                               std::to_string(f.starter) + "'s");
         } else {
             Skip("the fight is on already (we came in late)", now_us, out);
+            ForgetStages(b, true);
         }
+        fights_[b].stage_here = true;  // (a stage change row: our game runs it)
         return;
     }
+    if (f.phase == Phase::none) f.late = true;  // bsc-scenes-fix-close-0144: its start was never heard here
     if (f.phase < Phase::outro) {
         f.phase = Phase::outro;
         f.outro_by = local.self;
@@ -501,6 +814,45 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
     } else {
         out.log.push_back(label + (asked ? ": playing with player " : ": ours started with player ") +
                           std::to_string(f.outro_by) + "'s");
+    }
+}
+
+void Director::DoorStep(std::uint8_t b, const Local& local, const std::vector<Request>& ours, std::uint64_t now_us,
+                        Actions& out) {
+    Fight& f = fights_[b];
+    if (!f.door.Started() || f.door.Over()) {
+        return;
+    }
+    const CoopBoss::Room* room = RoomOf(kBosses[b]);
+    const CoopLiveEvents::BossDoor* door = room != nullptr ? CoopBossDoor::RowFor(room->index) : nullptr;
+    if (door == nullptr) {
+        return;  // (not started for such a room)
+    }
+    const std::string_view event = CoopBossDoor::EventOf(*door);
+    CoopBossDoor::Entry::In in;
+    in.now_us = now_us;
+    in.free = !local.event;
+    in.here = local.scene == room->scene && Here(b, local);
+    in.made = local.boss_made;
+    in.door_found = local.boss_door;
+    in.unlocked = local.boss_door_open;
+    for (const Request& r : ours) {
+        if (!r.searched && r.name == event) {
+            in.answer = in.answer.value_or(false) || r.taken;  // our ask, or his own walk through the door
+        }
+    }
+    const CoopBossDoor::Entry::Out d = f.door.Step(in);
+    if (d.ask) {
+        out.door_ask = std::string(event);
+    }
+    if (d.outcome) {
+        out.door_log.push_back(std::string(room->scene) + " asked " + std::string(event) + " starter " +
+                               door_starter_ + " -> " + CoopBossDoor::OutcomeName(*d.outcome) + " (asks " +
+                               std::to_string(f.door.Asks()) + " of " + std::to_string(CoopBossDoor::kAsks) + ")");
+    }
+    if (d.fallback && !std::exchange(f.door_said, true)) {
+        out.chat.push_back({f.starter, "started the fight with " + std::string(kBosses[b].name) +
+                                           ": walk in through the boss door"});
     }
 }
 
@@ -557,6 +909,9 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         Fight& f = fights_[i];
         const auto b = static_cast<std::uint8_t>(i);
         WaitForCopy(b, local, now_us, out);
+        WaitForOwnAsk(b, local, now_us, out);
+        LetAsk(b, local, out);
+        CatchUpStage(b, local, now_us, out);
         // Nobody waits for an end that never came (a lost message, a stuck game).
         if (f.phase == Phase::intro && f.starter != local.self && now_us - f.at >= kIntroMaxUs) {
             f.phase = Phase::fight;
@@ -568,13 +923,24 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         // way to the door, so "in the room" alone does not say past it); during the fight one who
         // stands in the area outside the room.
         const CoopBoss::Room* room = RoomOf(kBosses[b]);
+        DoorStep(b, local, ours, now_us, out);
+        // A1: in the room, then out of its circle but not out of its door (a corner of Morpha's square): still in.
+        const bool in_room = room != nullptr && local.scene == room->scene && local.position &&
+                             InRoom(kBosses[b], f.scene, f.starter_at, *local.scene, *local.position);
+        if (in_room) {
+            f.was_in = true;
+        } else if (f.was_in && local.scene && local.position &&
+                   (room == nullptr || *local.scene != room->scene || !CoopBoss::StillInside(*room, *local.position))) {
+            // Judged only on a frame with a scene and a position (as Sync::Step): a frame without them (a load, a
+            // menu) keeps was_in, so it never alone makes a corner a reason to move.
+            f.was_in = false;
+        }
         if (room != nullptr && local.scene == room->scene && Here(b, local)) {
             const Vec to = CoopBoss::ArrivalFor(*room, local.self);
             const float dx = local.position->x - to.x, dy = local.position->y - to.y, dz = local.position->z - to.z;
             const bool move = f.phase == Phase::intro
                                   ? f.starter != local.self && dx * dx + dy * dy + dz * dz > kNearStart * kNearStart
-                                  : f.phase == Phase::fight &&
-                                        !InRoom(kBosses[b], f.scene, f.starter_at, *local.scene, *local.position);
+                                  : f.phase == Phase::fight && !in_room && !f.was_in;
             const bool may_try = f.moves < kMoveTries && (f.moves == 0 || now_us - f.moved_at >= kMoveEveryUs) &&
                                  !out.move_to;
             if (!move && f.moves > 0 && f.move_rounds < kMoveRounds &&
@@ -590,7 +956,18 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
                 // Row 361 (meeshmouse, 3 players: no Barinade for player 3): the move put a Link past the door,
                 // whose event is the only thing that makes an event-appear boss in that game. Walked in through the
                 // door, the game makes the boss and asks its intro, skipped as a late one (Ours).
-                if (!std::exchange(f.unmade_said, true)) {
+                // design-boss-door-entry-0142: in a door-entry room our Link is stood at the door and the door's
+                // own event is asked (DoorStep), once per fight; it failing falls back to the line below.
+                const CoopLiveEvents::BossDoor* door = DoorFor(*room);
+                if (door != nullptr && !f.door.Started() && !local.event) {
+                    out.move_to = f.door.Start(*door, local.self, now_us).stand;
+                    if (const std::string_view guess = CoopBossDoor::GuessOf(room->index); !guess.empty()) {
+                        out.door_log.push_back("guess: " + std::string(guess));
+                    }
+                    out.door_log.push_back(std::string(room->scene) + ": our game has not made " +
+                                           std::string(kBosses[b].name) + ": our Link stood at the boss door, its " +
+                                           std::string(CoopBossDoor::EventOf(*door)) + " to be asked");
+                } else if ((door == nullptr || f.door.Over()) && !std::exchange(f.unmade_said, true)) {
                     out.log.push_back(std::string(kBosses[b].name) +
                                       ": not moving in to the room's start: our game has not made the boss (it "
                                       "comes only with our own event at the door); walk in through it");
@@ -656,6 +1033,7 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
             out.refuse_deaths |= static_cast<std::uint16_t>(1u << i);
         }
     }
+    MergeStep(local, now_us, out);  // fix-twinrova-merge-0144
     return out;
 }
 
@@ -691,6 +1069,16 @@ const char* Director::DeathHold(std::uint8_t boss) const {
 std::atomic<std::uint16_t>& RefusedDeaths() {
     static std::atomic<std::uint16_t> mask{0};
     return mask;
+}
+
+std::string_view StarterBody(std::string_view setting) {
+    if (setting == "InsideGanonCastle_Dungeon_Boss_GetMasterSword") {
+        return "Enemy_DungeonBoss_Ganon";
+    }
+    if (setting == "InsideGanonCastle_Dungeon_BossDie_2" || setting == "InsideGanonCastle_Dungeon_BossBind0") {
+        return "Enemy_DungeonBoss_Ganon_SecondHalfBattle";
+    }
+    return {};
 }
 
 bool RefuseAsk(std::string_view name) {

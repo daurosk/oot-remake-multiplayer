@@ -28,6 +28,21 @@ TEST_CASE("frame top: the longest span between marks names the part") {
     CHECK(top.us == 90'000);
 }
 
+// fix-onframe-map-key-0144: the frame boundary's throw line names the last part marked, timed or not.
+TEST_CASE("frame top: the last part marked is kept outside a call, From starts a frame") {
+    Marks m;
+    CHECK(std::string(m.Last()) == "none");
+    m.From("frame-start");
+    CHECK(std::string(m.Last()) == "frame-start");
+    m.Mark("objects-sync-prep", 5'000);  // not begun: no span, but the part is named
+    CHECK(std::string(m.Last()) == "objects-sync-prep");
+    m.Begin(10'000);
+    m.Mark("objects-sync-tick", 11'000);
+    CHECK(std::string(m.Last()) == "objects-sync-tick");
+    m.From("frame-start");
+    CHECK(std::string(m.Last()) == "frame-start");
+}
+
 TEST_CASE("frame top: the work after the last mark is the rest, marks outside a call do nothing") {
     Marks m;
     m.Mark("before any call", 5'000);  // not begun: ignored

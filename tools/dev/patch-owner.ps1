@@ -5,7 +5,8 @@
 #    touches hookshot/patches*, hookshot/PIN* or tools/puppet_pack needs a game/pack rebuild (PATCH TRAIN): refused, exit 2.
 # 2. Refuses while any program under the owner's home or kit folder runs (exit 3), unless -CloseGames (CloseMainWindow,
 #    then Stop-Process after -CloseWaitSec, only processes whose exe lies under those two folders).
-# 3. tools/dev/dev-build.ps1 -Ref <sha> -Targets hookshot_coop,coop_server in wt-dev/build-dev (module + server, no tests).
+# 3. tools/dev/dev-build.ps1 -Ref <sha> -Targets hookshot_coop,coop_server -Linker link in wt-dev/build-dev (module + server,
+#    no tests; link.exe as in kits and CI, never dev-build's local lld-link).
 # 4. Backs up the installed files to scratch-ogs\backup-bin-<stamp>, copies hookshot_coop.dll to home\<longshot>\squadala and
 #    the kit's "Squadala files\hookshot", coop_server.exe to "Squadala files\server", checks every SHA-256, moves
 #    diagnostics\bug-reports\pending reports aside (a pending report blocks the kit start), writes <kit root>\patch-owner.json.
@@ -131,7 +132,7 @@ $buildS = 0
 if ($dry) { Say "would run dev-build.ps1 -Worktree $Worktree -BuildDir $BuildDir -Ref $short -Targets hookshot_coop,coop_server" }
 else {
     $t0 = $sw.Elapsed.TotalSeconds
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $DevBuild -Worktree $Worktree -BuildDir $BuildDir -Ref $sha -Targets 'hookshot_coop,coop_server' -Quiet | Write-Host
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $DevBuild -Worktree $Worktree -BuildDir $BuildDir -Ref $sha -Targets 'hookshot_coop,coop_server' -Linker link -Quiet | Write-Host
     $rc = $LASTEXITCODE
     $buildS = $sw.Elapsed.TotalSeconds - $t0
     if ($rc) { Quit 4 "dev-build.ps1 failed (exit $rc); nothing installed" }

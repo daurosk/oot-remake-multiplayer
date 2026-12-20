@@ -23,6 +23,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "coop/host/flags.hpp"
@@ -187,5 +188,47 @@ class Store final : public coop::host::FlagStore {
     std::vector<Raised> raised_;
     std::uint64_t refused_ = 0;
 };
+
+// design-boss-softlocks-0144 P2 (Water Temple pad: white screen for good). A shared quest step from another
+// player waits while our Link is in a dungeon, and also through everything a dungeon's end plays after it: the
+// load, the Chamber of Sages (scene SageRoom, the Medallion scene), the load after it and the next scene's
+// arrival event. The Water pad's arrival (Demo_SageOfWater_Arrive_WaterSerenade) asks SageOfWater_IsCompleted
+// and has only the "not completed" branch: a Complete from another player that lands in the load ends the
+// event at once and leaves the white cover up. The latch lets go once our Link has been readable, in a known
+// scene that is neither a dungeon nor SageRoom, and in no event for kQuietMs without a break; or by the caps
+// (no Link for kNoLinkMs, kLeftMs since we left the dungeon). The title screen or a save load resets it.
+// Pure: the hook feeds it each frame; tests/lichii/quests_test.cpp ("quests: latch: ...").
+class StepLatch {
+ public:
+    static constexpr std::uint64_t kQuietMs = 3000;
+    static constexpr std::uint64_t kNoLinkMs = 90000;
+    static constexpr std::uint64_t kLeftMs = 300000;
+    static constexpr std::string_view kSageRoom = "SageRoom";
+
+    struct Tick {
+        std::optional<std::string_view> scene;  // the scene as read now (none in a load)
+        bool dungeon = false;                   // that scene is a dungeon (CoopDungeon::IsDungeonScene)
+        bool link = false;                      // our Link reads
+        bool in_event = false;                  // our Link is in an event
+        bool title = false;                     // the title screen (or a page of it)
+        std::uint64_t now_ms = 0;
+    };
+    enum class Why { held, settled, no_link, too_long, reset };
+
+    // Feeds one frame; returns what changed (for the one log line), or nothing.
+    std::optional<Why> Frame(const Tick& tick);
+    // A save load starts: let go (the save decides the steps).
+    std::optional<Why> Reset();
+    bool Holding() const { return held_; }
+
+ private:
+    bool held_ = false;
+    std::optional<std::uint64_t> left_ms_;
+    std::optional<std::uint64_t> quiet_since_;
+    std::optional<std::uint64_t> no_link_since_;
+};
+
+// The log text of a change.
+const char* LatchText(StepLatch::Why why);
 
 } // namespace CoopQuests

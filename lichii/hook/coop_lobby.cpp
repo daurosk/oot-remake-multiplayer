@@ -132,7 +132,7 @@ std::optional<std::string> ResultLine(const proto::LobbyResult& result, std::str
             return "you took " + n + " out of the game";
         }
         if (ban) {
-            return "you banned " + n + " until you stop hosting";
+            return "you banned " + n;   // (kept or this session's: the server decides, design-perma-ban-0144 4.2)
         }
         return std::nullopt;  // LOBBY_MUTES's line says it
     case LobbyResultCode::not_host: return std::string("lobby: only the host can do that");
@@ -212,10 +212,12 @@ std::optional<std::string> Knocks::Take(const proto::JoinKnock& knock) {
         open_.push_back(knock);
     }
     const bool known = (knock.flags & proto::join_knock::known) != 0;
+    // design-perma-ban-0144 Phase 2: asked about after a ban (the server's next chat line says why).
+    const bool new_player = (knock.flags & proto::join_knock::new_player) != 0;
     // With more than one waiting, the commands name the player.
     const std::string who = open_.size() > 1 ? " " + knock.nickname : std::string();
-    return knock.nickname + " wants to join" + (known ? " (you let this player in before)" : "") + ": /allow" +
-           who + " or /deny" + who;   // (design-host-approval-unanswered: no clock here; the banner holds the knock)
+    return knock.nickname + " wants to join" + (known ? " (you let this player in before)" : "") +
+           (new_player ? " (new to you)" : "") + ": /allow" + who + " or /deny" + who;   // (design-host-approval-unanswered: no clock here; the banner holds the knock)
 }
 
 std::optional<proto::JoinKnock> Knocks::Find(std::string_view who) const {
@@ -250,9 +252,9 @@ proto::JoinAllow AnswerFor(const proto::JoinKnock& knock, Command::Kind kind, bo
 std::string AnswerLine(std::string_view name, bool allow, bool always) {
     const std::string n(name);
     if (allow) {
-        return "you let " + n + " in" + (always ? "; they join without asking until you stop hosting" : "");
+        return "you let " + n + " in" + (always ? "; they join without asking from now on" : "");
     }
-    return "you turned " + n + " away" + (always ? "; they are kept out until you stop hosting" : "");
+    return "you turned " + n + " away" + (always ? "; they are kept out, as with a ban (/bans lists it)" : "");
 }
 
 std::string HostChangedLine(std::uint8_t before, std::uint8_t after, std::string_view name, bool self) {
@@ -276,7 +278,12 @@ std::string NoKnockLine(std::string_view word, std::string_view who) {
     return w + ": nobody called " + std::string(who) + " is asking to join";
 }
 
-std::string WaitingLine() {
+std::string WaitingLine(bool new_player, std::uint16_t wait_s) {
+    if (new_player) {
+        // design-perma-ban-0144 Phase 2: this host has banned someone and asks about players it has not played with.
+        return "this host asks before letting in players they have not played with yet: waiting for their answer (up to " +
+               std::to_string((wait_s + 59) / 60) + " minutes; if nobody answers, join again later)";
+    }
     return "the host is asked to let you in: waiting for their answer (the Lobby tab shows how long)";
 }
 

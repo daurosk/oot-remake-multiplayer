@@ -83,6 +83,35 @@ TEST_CASE("playtest: pause holds the game still, resume lets it run") {
     CHECK_FALSE(gate.Held());
 }
 
+TEST_CASE("playtest: a hold's span is kept once it ends (the module's 'bridge hold N s' line)") {
+    Gate gate(0);
+    FakeGame game(gate);
+    CHECK_FALSE(gate.TakeHoldEnd());          // no hold yet
+    REQUIRE(gate.Pause(2s));
+    REQUIRE(gate.Step(3, 2s));                // a step inside the hold: one hold, its frames counted
+    std::this_thread::sleep_for(60ms);
+    CHECK_FALSE(gate.TakeHoldEnd());          // still held: nothing to say yet
+    gate.Resume();
+    const auto span = gate.TakeHoldEnd();
+    REQUIRE(span);
+    CHECK(span->seconds >= 0.05);
+    CHECK(span->frames >= 3);
+    CHECK_FALSE(gate.TakeHoldEnd());          // taken once
+    gate.Resume();                            // a second Resume with no hold: no span
+    CHECK_FALSE(gate.TakeHoldEnd());
+}
+
+TEST_CASE("playtest: a hold the idle time ended keeps its span too") {
+    Gate gate(0.05);
+    FakeGame game(gate);
+    REQUIRE(gate.Pause(2s));
+    std::this_thread::sleep_for(300ms);
+    CHECK(gate.TakeEndNote() == "idle");
+    const auto span = gate.TakeHoldEnd();
+    REQUIRE(span);
+    CHECK(span->seconds >= 0.05);
+}
+
 TEST_CASE("playtest: the hold is told when it starts and when it ends (co-op keeps sending the still player)") {
     Gate gate(0);
     std::atomic<int> starts{0}, ends{0};
@@ -446,6 +475,32 @@ TEST_CASE("playtest: every command parses, ids come back as given") {
     CHECK(Parse(R"({"cmd":"key","key":"Backspace"})")->vk == 0x08u);
     CHECK(Parse(R"({"cmd":"key","text":"hello there"})")->chars == "hello there");
     CHECK(Parse(R"({"cmd":"key","text":"hello there"})")->vk == 0u);
+    // tooling-live-kit-reach-0145: the Join page's signs as keys (an address's '.' and ':', a code's '-'), each with
+    // the character the window hands after its press; a letter's character stays the press's own (typed 0)
+    CHECK(Parse(R"({"cmd":"key","key":"."})")->vk == 0xBEu);
+    CHECK(Parse(R"({"cmd":"key","key":"."})")->typed == '.');
+    CHECK(Parse(R"({"cmd":"key","key":"-"})")->vk == 0xBDu);
+    CHECK(Parse(R"({"cmd":"key","key":"-"})")->typed == '-');
+    CHECK(Parse(R"({"cmd":"key","key":":"})")->vk == 0xBAu);
+    CHECK(Parse(R"({"cmd":"key","key":":"})")->typed == ':');
+    CHECK(Parse(R"({"cmd":"key","key":"_"})")->vk == 0xBDu);
+    CHECK(Parse(R"({"cmd":"key","key":"_"})")->typed == '_');
+    CHECK(Parse(R"({"cmd":"key","key":"Space"})")->vk == 0x20u);
+    CHECK(Parse(R"({"cmd":"key","key":"Space"})")->typed == 0);
+    CHECK(Parse(R"({"cmd":"key","key":"T"})")->typed == 0);
+    CHECK(Parse(R"({"cmd":"key","key":"7"})")->typed == 0);
+    CHECK(KeyTyped("F1") == 0);
+    CHECK(KeyTyped(";") == 0);
+    CHECK_FALSE(KeyVk(";"));
+    CHECK_FALSE(KeyVk("/"));
+    CHECK_FALSE(KeyVk(" "));
+    // every character of an address line and a room name has a key (a small letter: its letter's key, typed with no
+    // Shift as the window does); capitals (an invite code's, a password's) are typed with `text`, the window's chars
+    for (const char c : std::string("127.0.0.1:27510 my-room_2 pc-name.local")) {
+        const char up = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        const std::string name = c == ' ' ? std::string("Space") : std::string(1, up);
+        CHECK_MESSAGE(KeyVk(name).has_value(), "no key for '" << c << "'");
+    }
 }
 
 TEST_CASE("playtest: bad requests are refused with a reason, never acted on") {
@@ -957,6 +1012,37 @@ TEST_CASE("playtest: LinkMembers shows null for every Link member of an old snap
     CHECK(m.find("1.5") == std::string::npos);                       // no old number leaks
     CHECK(m.find(",\"snapshot_present\":11890") != std::string::npos);  // how old it is stays visible
     CHECK(m.find(",\"snapshot_stale\":true") != std::string::npos);
+}
+
+TEST_CASE("playtest: FacingDegOfRows reads Link's facing from his rotation rows (0 +z, 90 +x)") {
+    const auto turned = [](double deg) {  // a turn about the up axis, as the test `face` line writes it
+        const float r = static_cast<float>(deg * 3.14159265358979323846 / 180.0);
+        return std::array<float, 9>{std::cos(r), 0.0f, std::sin(r), 0.0f, 1.0f, 0.0f, -std::sin(r), 0.0f, std::cos(r)};
+    };
+    for (const double deg : {0.0, 45.0, 90.0, 135.0, -45.0, -90.0, -171.1}) {
+        const auto got = FacingDegOfRows(turned(deg));
+        REQUIRE(got.has_value());
+        CHECK(*got == doctest::Approx(deg).epsilon(1e-4));
+    }
+    const auto back = FacingDegOfRows(turned(180.0));
+    REQUIRE(back.has_value());
+    CHECK(std::abs(std::abs(*back) - 180.0) < 1e-3);       // (the wrap's edge: -180)
+    CHECK(*FacingDegOfRows(turned(270.0)) == doctest::Approx(-90.0));
+    CHECK_FALSE(FacingDegOfRows({1, 0, 0, 0, 0, 1, 0, -1, 0}).has_value());  // forward straight up: no flat facing
+    CHECK_FALSE(FacingDegOfRows({1, 0, NAN, 0, 1, 0, 0, 0, 1}).has_value());
+}
+
+TEST_CASE("playtest: LinkMembers puts Link's own facing over Longshot's map value, only on a fresh sample") {
+    const auto fresh = Status(Snap(998));
+    const std::string m = LinkMembers(&fresh, 12.34);
+    CHECK(m.find(",\"facing\":12.3") != std::string::npos);
+    CHECK(m.find(",\"facing\":90") == std::string::npos);
+    CHECK(m.find(",\"pos\":[1.5,100,-2.5]") != std::string::npos);  // the rest stays Longshot's
+    CHECK(LinkMembers(&fresh, std::nullopt).find(",\"facing\":90") != std::string::npos);  // none read: Longshot's
+    CHECK(LinkMembers(&fresh, NAN).find(",\"facing\":90") != std::string::npos);
+    const auto old = Status(Snap(11890), 12984);
+    CHECK(LinkMembers(&old, 12.34).find(",\"facing\":null") != std::string::npos);  // old: every member null
+    CHECK(LinkMembers(nullptr, 12.34).find(",\"facing\":null") != std::string::npos);
 }
 
 TEST_CASE("playtest: RoomMember gives the room of the nearest placement, null when it cannot know") {

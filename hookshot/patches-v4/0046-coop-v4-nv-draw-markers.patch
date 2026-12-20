@@ -1,6 +1,6 @@
 coop: v4 NVIDIA draw markers on by default again (3.2's rule): RX_VK_CHECKPOINTS=0 turns them off
 
-Base: Longshot v4.1.0 + patches-v4 0001-0045. Apply with: git apply hookshot/patches-v4/0046-coop-v4-nv-draw-markers.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0045. Apply with: git apply hookshot/patches-v4/0046-coop-v4-nv-draw-markers.patch
 
 Longshot 3.2 asked for VK_NV_device_diagnostic_checkpoints unless RX_VK_CHECKPOINTS=0, so on NVIDIA a marker went
 before each draw and dispatch: without them the device was lost every run shortly after OoT's first gameplay frames
@@ -15,10 +15,10 @@ checkpoint_markers() moves out of vk_draw.cpp's unnamed namespace and is declare
 The switch row goes back to kind kill (on for every NVIDIA PC); the "vk: device lost: reading " prefix is not changed.
 
 diff --git a/docs/dev/reference/switches.md b/docs/dev/reference/switches.md
-index 887231e8c..1c3373f06 100644
+index 867d1e5b1..561754eaf 100644
 --- a/docs/dev/reference/switches.md
 +++ b/docs/dev/reference/switches.md
-@@ -485,7 +485,7 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
+@@ -495,7 +495,7 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
  | Switch | What it does |
  |---|---|
  | `RX_VK_VALIDATION=1` | The Khronos validation layer |
@@ -28,10 +28,10 @@ index 887231e8c..1c3373f06 100644
  | `RX_VK_GPU_HANG_SEC=<s>` | GPU work that finishes nothing for this long (30) is a hang that ends the game; `0` only logs |
  | `RX_VK_HANG_DUMP=<file>` | Every thread's stack to the file once no frame was shown for `RX_VK_HANG_SEC` seconds |
 diff --git a/gpu/vk/device_policy.h b/gpu/vk/device_policy.h
-index f2f0f6057..41834c325 100644
+index 58856183c..569dbb258 100644
 --- a/gpu/vk/device_policy.h
 +++ b/gpu/vk/device_policy.h
-@@ -531,8 +531,8 @@ struct DevicePolicy {
+@@ -651,8 +651,8 @@ struct DevicePolicy {
      // Guest memory tried as dma-bufs: off Windows, and not on NVIDIA's own driver, which refuses the mapping for every
      // pool. RX_VK_NO_DMABUF turns it off. Site (vk_memory.cpp import_dma_buf), step 4
      bool dma_buf_imports = false;
@@ -43,23 +43,23 @@ index f2f0f6057..41834c325 100644
      bool nv_checkpoints = false;
      // Retired imports: 1 given back at once; 2 after a wait, on Windows with AMD's and Intel's drivers, which lost the
 diff --git a/gpu/vk/switches.def b/gpu/vk/switches.def
-index 9606aba64..e5dc3cb8d 100644
+index cec7d1f1f..e81b81c06 100644
 --- a/gpu/vk/switches.def
 +++ b/gpu/vk/switches.def
-@@ -338,7 +338,7 @@ SW(RX_VK_CAP_BLOCKS, attempt, bool, "off: capture buffers of 16 MB and up each g
- SW(RX_VK_CAP_FREE_ASYNC, kill, bool, "on: the capture free thread destroys retired arena buffers and buffers past the spares", "Arena space is reusable after the worker destroys the buffer. =0 destroys buffers synchronously on the retiring thread.")
+@@ -361,7 +361,7 @@ SW(RX_VK_CAP_FREE_ASYNC, kill, bool, "on: the capture free thread destroys retir
  SW(RX_VK_CAP_PREFAULT, kill, bool, "on: a capture buffer made ahead has its pages touched on the worker that made it", "=0 leaves its pages to fault in on the first capture that copies into it, as before.")
  SW(RX_VK_CAP_READY, hw, bool, "on on Linux, off on Windows: every capture buffer's pages mapped before its copy (touched where it is made), spares under 32 MB kept in places of their own, a large capture takes a larger spare before it makes a buffer", "=0: capture buffers made as before (a buffer made at a capture faults its pages in on the copy threads); =1 turns it on where it is off.")
+ SW(RX_VK_CAP_TRIM_ASYNC, kill, bool, "on: cap_free_trim hands trimmed capture spares to the capture free worker outside cap_free_mu instead of destroying them synchronously under cap_free_mu and pools_mu", "=0 destroys trimmed capture spares synchronously outside cap_free_mu.")
 -SW(RX_VK_CHECKPOINTS, diag, enum, "off: no marker before each draw", "1 writes a marker before each draw and dispatch, NVIDIA's diagnostic checkpoints (AMD buffer markers where NV's are missing), so a lost device names the draw; ext enables the NVIDIA extension only; 0 off.")
 +SW(RX_VK_CHECKPOINTS, kill, enum, "on where NVIDIA's extension is listed: a marker before each draw", "0 off: no marker before each draw and dispatch (NVIDIA's diagnostic checkpoints, which name the draw after a lost device); ext enables the NVIDIA extension only; 1 also uses AMD buffer markers where NV's are missing.")
  SW(RX_VK_CHECK_BANKS, diag, bool, "off: no check", "Compares each constant-bank fill against the per-word path and logs up to 20 mismatches.")
+ SW(RX_VK_CLEAR_LOAD_OP, kill, bool, "on: full-rect color and depth/stencil clears on a closed pass coalesce into VK_ATTACHMENT_LOAD_OP_CLEAR on vkCmdBeginRendering instead of LOAD_OP_LOAD + vkCmdClearAttachments (a color clear only when its targets have no depth, #4050)", "=0 (or off, false, no): opens passes immediately with LOAD_OP_LOAD and emits vkCmdClearAttachments for color clears (and immediate LOAD_OP_CLEAR only for depth clears on closed passes), as before (HOS_AB may flip).")
  SW(RX_VK_CMD_FAST, kill, bool, "on: descriptor update templates, push-constant dedup, pass target serial fast-paths, and sliced vertex buffer tracking", "=0 turns off the command recording fast paths (templates, push-constant dedup, pass target serials, and vertex state slice), falling back to the earlier per-draw paths (HOS_AB may flip).")
- SW(RX_VK_COMPACT, kill, bool, "on: sampled textures in a pool of their own, compacted", "=0 (or empty) turns off the texture pool's compaction and its separate pool.")
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index f37f5de7b..46c48cd45 100644
+index 63cec4471..4ee0f335c 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -6990,11 +6990,16 @@ std::atomic<uint32_t> checkpoint_n{0};
+@@ -8671,11 +8671,16 @@ std::atomic<uint32_t> checkpoint_n{0};
  VkBuffer marker_buffer = VK_NULL_HANDLE;
  volatile uint32_t* marker_words = nullptr;
  
@@ -77,10 +77,10 @@ index f37f5de7b..46c48cd45 100644
      return ((dev.checkpoints && vkCmdSetCheckpointNV) || marker_words) && checkpoint_markers();
  }
 diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
-index 73a18a0e1..1247a405a 100644
+index c54821c8e..4c1213de8 100644
 --- a/gpu/vk/vk_internal.h
 +++ b/gpu/vk/vk_internal.h
-@@ -346,6 +346,8 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part = 0);   // (part:
+@@ -591,6 +591,8 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part = 0);   // (part:
  /// The game made a memory pool (gpu address, bytes): imported in the background, before it is used
  /// RX_VK_CHECKPOINTS: the draws the GPU reached, logged once the device is lost (vk_draw.cpp)
  void checkpoints_report();
@@ -90,10 +90,10 @@ index 73a18a0e1..1247a405a 100644
  /// driver returned VK_ERROR_DEVICE_LOST (a hang it never reported: gpu_hang_watch_start)
  [[noreturn]] void device_lost(const char* why = nullptr);
 diff --git a/gpu/vk/vk_main.cpp b/gpu/vk/vk_main.cpp
-index 593ce5538..5a5fe358a 100644
+index f3dc6699f..f9c3221e9 100644
 --- a/gpu/vk/vk_main.cpp
 +++ b/gpu/vk/vk_main.cpp
-@@ -528,16 +528,18 @@ bool create_device() {
+@@ -693,16 +693,18 @@ bool create_device() {
      // (longshot, RX_VK_MEMORY_PRIORITY, off by default: memory_priority.h. The extension is asked for only with the switch on)
      if (memory_priority::parse(getenv("RX_VK_MEMORY_PRIORITY")).on) optional(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, dev.memory_priority);
      optional(VK_EXT_IMAGE_2D_VIEW_OF_3D_EXTENSION_NAME, dev.view_2d_of_3d);

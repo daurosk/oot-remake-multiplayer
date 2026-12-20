@@ -183,6 +183,10 @@ std::vector<std::uint8_t> encode(const Message& m) {
     case Kind::kRelayClose:
       put16(out, m.flow);
       break;
+    case Kind::kGuestSource:
+      put16(out, m.flow);
+      out.insert(out.end(), m.source.begin(), m.source.end());
+      break;
     case Kind::kFound:
       out.push_back(m.status);
       break;
@@ -354,6 +358,10 @@ std::optional<Message> decode(std::span<const std::uint8_t> bytes) {
       break;
     case Kind::kRelayClose:
       m.flow = r.u16();
+      break;
+    case Kind::kGuestSource:
+      m.flow = r.u16();
+      for (std::uint8_t& b : m.source) b = r.u8();
       break;
     case Kind::kFound:
       m.status = r.u8();

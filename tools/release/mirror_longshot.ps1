@@ -33,8 +33,9 @@ function Stop-Mirror([string]$Text) { Write-Host "mirror_longshot: $Text" -Foreg
 $tp = Read-Pin (Join-Path $PSScriptRoot 'kit\hookshot\TOOLS.txt')
 $pin = Read-Pin (Join-Path $repo 'hookshot\PIN')
 $lx = Read-Pin (Join-Path $repo 'hookshot\LINUX.txt')
-foreach ($k in 'release', 'lock_sha256', 'source_commit', 'source_sha256', 'mirror') { if (-not $tp[$k]) { Stop-Mirror "TOOLS.txt has no $k=." } }
+foreach ($k in 'repo', 'release', 'lock_sha256', 'source_commit', 'source_sha256', 'mirror') { if (-not $tp[$k]) { Stop-Mirror "TOOLS.txt has no $k=." } }
 if ($tp.source_commit -ne $pin.commit) { Stop-Mirror "TOOLS.txt's source_commit ($($tp.source_commit)) is not hookshot/PIN's commit ($($pin.commit))." }
+if ($tp.repo -ne $pin.repo) { Stop-Mirror "TOOLS.txt's repo= ($($tp.repo)) is not hookshot/PIN's repo ($($pin.repo))." }
 if ($lx.tag -ne $tp.release) { Stop-Mirror "hookshot/LINUX.txt (tag $($lx.tag)) and TOOLS.txt (release $($tp.release)) name different Longshot releases." }
 $tag = "longshot-mirror-$($tp.release)"
 foreach ($m in $tp.mirror, $lx.mirror) {

@@ -78,3 +78,58 @@ TEST_CASE("apply offset: both ways and saturating") {
   CHECK(apply_offset(kMax - 1, 5) == kMax);
   CHECK(apply_offset(5, std::numeric_limits<std::int64_t>::min()) == 0);
 }
+
+TEST_CASE("monotonic time: holds after a drop, follows again, reset forgets") {
+  MonotonicTime t;
+  CHECK(t.read(1000) == 1000);
+  CHECK(t.read(1500) == 1500);
+  CHECK(t.read(1200) == 1500);  // a read before the last one: held
+  CHECK(t.read(1600) == 1600);
+  t.reset();
+  CHECK(t.read(10) == 10);  // a new estimate (WELCOME): may start earlier
+}
+
+// fix-event-wait-log-underflow-0144: guest B's "still in its event after 18446744073710 s". An event's start was
+// stamped with the server time; the best clock sample then left the window, the offset fell, and the next read was
+// earlier than the stamp: (now - start) wrapped, and the 30 s "still" check fired at once.
+TEST_CASE("server time from a falling offset: never before a stamp taken earlier") {
+  ClockEstimator e;
+  e.add({200, 5'000});  // the best: offset 5 ms
+  for (std::size_t i = 1; i < ClockEstimator::kWindow; ++i) e.add({900, 1'000});
+  MonotonicTime floor;
+  const std::uint64_t client_at_start = 1'000'000;
+  const std::uint64_t start = floor.read(apply_offset(client_at_start, *e.offset_us()));
+  CHECK(start == 1'005'000);
+  e.add({900, 1'000});  // the 5 ms sample leaves the window: offset 1 ms
+  REQUIRE(e.offset_us() == 1'000);
+  const std::uint64_t client_now = client_at_start + 2'000;  // 2 ms later on the client's clock
+  const std::uint64_t raw = apply_offset(client_now, *e.offset_us());
+  CHECK(raw < start);  // the old read: before the stamp, raw - start wraps
+  const std::uint64_t now = floor.read(raw);
+  CHECK(now >= start);
+  CHECK(now - start == 0);  // held, not ~1.8e19
+  // Once the clock passes the stamp it runs on.
+  CHECK(floor.read(apply_offset(client_at_start + 10'000, *e.offset_us())) == 1'011'000);
+}
+
+// review-0144-kq: a join held for the host's answer: the WELCOME sample is half the wait ahead; the first PONG lowers
+// the offset by seconds. Held that long, every puppet, stamp and timer would stand still: it steps back once instead.
+TEST_CASE("monotonic time: a drop over the hold bound steps back at once") {
+  MonotonicTime t;
+  CHECK(t.read(20'000'000) == 20'000'000);
+  CHECK(t.read(20'000'000 - MonotonicTime::kMaxHoldUs) == 20'000'000);  // at the bound: held
+  CHECK(t.read(10'000'000) == 10'000'000);  // 10 s back (a 20 s host wait): not held
+  CHECK(t.read(10'001'000) == 10'001'000);  // and runs on from there
+}
+
+TEST_CASE("server time after a held join: the first PONG does not freeze it") {
+  ClockEstimator e;
+  // HELLO at 0, the host lets us in 20 s later: WELCOME stamped 20 s + 20 ms (server = client), back at 20.04 s.
+  e.add(*clock_sample(0, 20'020'000, 20'040'000));
+  MonotonicTime floor;
+  const std::uint64_t at_welcome = floor.read(apply_offset(20'040'000, *e.offset_us()));
+  CHECK(at_welcome > 30'000'000);  // ~10 s ahead
+  e.add(*clock_sample(20'040'000, 20'060'000, 20'080'000));  // the first PING/PONG: offset ~0
+  CHECK(floor.read(apply_offset(20'080'000, *e.offset_us())) == 20'080'000);
+  CHECK(floor.read(apply_offset(20'090'000, *e.offset_us())) == 20'090'000);
+}

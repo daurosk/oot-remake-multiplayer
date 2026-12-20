@@ -200,8 +200,7 @@ def stamp(repo=REPO):
 # pair's game is built in the pin's shared folder, which has none of the pairs' mods: before charsel-tab-0119 every pair
 # got a game without them (0.11.9 test kit: no Characters tab, his code not in the game, while B1 kept an older build's
 # exefs_patches.txt saying it was). Now the pairs' code mods go into the build (HOS_MODS) and into its key, by the kit's
-# own rule (kit-paths.ps1 Get-KitExefsStampLine, the line hookshot-build.ps1 writes into coop-built-from.txt).
-KIT_PATHS = os.path.join("tools", "release", "kit", "scripts", "kit-paths.ps1")
+# own rule (code_mods_line: the line the 0.13 kit's hookshot-build.ps1 wrote into coop-built-from.txt).
 EXEFS_LIST = "exefs_patches.txt"   # (the game folder's list of the code patches it was built with: host/mods.c reads it)
 
 
@@ -223,20 +222,74 @@ def has_code_patches(mods):
     return False
 
 
+def mod_fold(name):
+    """A mod's name as patch 0011's host/mods.c (hos_coop_mods.h) compares them: ASCII letters without case, '\\' as '/'."""
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name.replace("\\", "/"))
+
+
+def code_mods_list_hash(list_path, code_mods):
+    """The SHA-256 of the Mods tab's rows (coop-mods.list) that name a mod with code patches (code_mods: folded names),
+    as "on|off <folded name>" in the list's order, each name's first row only (as the game reads it), or 'none' (no
+    list, not "coop-mods 1", no such row, or rows that change nothing: all on, in the order the game puts them anyway).
+    "default off": a code mod the list does not name is off too (player report 266)."""
+    try:
+        with open(list_path, "rb") as f:
+            lines = f.read().decode("utf-8-sig", errors="replace").split("\n")
+    except OSError:
+        return "none"
+    if lines[0].rstrip("\r") != "coop-mods 1":
+        return "none"
+    seen, kept, default_off = set(), [], False
+    for line in lines[1:]:
+        line = line.rstrip("\r")
+        if line == "default off":
+            default_off = True
+            continue
+        m = re.match(r"^(on|off) (.+)$", line)
+        if not m:
+            continue
+        fold = mod_fold(m.group(2))
+        if fold in seen:
+            continue
+        seen.add(fold)
+        if fold in code_mods:
+            kept.append("%s %s" % (m.group(1), fold))
+    if default_off:
+        kept += ["off " + f for f in sorted(f for f in code_mods if f not in seen)]
+    if not kept:
+        return "none"
+    names = sorted(code_mods)
+    if all(i < len(names) and k == "on " + names[i] for i, k in enumerate(kept)):
+        return "none"
+    return hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()
+
+
 def code_mods_line(mods, repo=REPO, run=run_quiet):
-    """The code patches' part of a game's stamp for a mods folder: '' without code patches, else the kit's own line
-    (Get-KitExefsStampLine: each patch file's path and SHA-256, and those mods' on/off rows in coop-mods.list)."""
+    """The code patches' part of a game's stamp for a mods folder: '' without code patches, else
+    "\nexefs=<mod path>/exefs/<file>:<sha256>,...;list=<code_mods_list_hash>", the line the 0.13 kit's build wrote into
+    coop-built-from.txt (kit-paths.ps1 Get-KitExefsStampLine, removed with the 0.13 game build in I6: kept here, the one
+    user left, so cached games keep their keys; fix-regress-hookshot-0144). (repo, run: unused, kept for callers.)"""
     if not has_code_patches(mods):
         return ""
-    q = lambda t: "'" + t.replace("'", "''") + "'"
-    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-           ". %s; [Console]::Out.Write((Get-KitExefsStampLine -Game '' -Mods %s))"
-           % (q(os.path.join(repo, KIT_PATHS)), q(os.path.abspath(mods)))]
-    r = run(cmd, capture_output=True, text=True, errors="replace")
-    if r.returncode or not r.stdout.strip():
-        raise Fail("the mods' code patches in %s could not be read (kit-paths.ps1 Get-KitExefsStampLine): %s"
-                   % (mods, (r.stdout + r.stderr).strip()[-300:]))
-    return r.stdout.replace("\r", "")
+    base = os.path.abspath(mods)
+    rows, codes = [], set()
+    for top, dirs, files in os.walk(base):
+        rel_dir = os.path.relpath(top, base)
+        dir_parts = [] if rel_dir == "." else rel_dir.split(os.sep)
+        if len(dir_parts) >= 5:
+            dirs[:] = []
+        if len(dir_parts) < 2 or dir_parts[-1].lower() != "exefs" or any(x[:1] in "-_." for x in dir_parts[:-1]):
+            continue
+        for name in files:
+            if not name.lower().endswith((".ips", ".pchtxt")):
+                continue
+            rows.append("%s:%s" % ("/".join(dir_parts + [name]), sha256_file(os.path.join(top, name)).lower()))
+            codes.add(mod_fold("/".join(dir_parts[:-1])))
+    if not rows:
+        return ""
+    # (PowerShell's Sort-Object -CaseSensitive: letters without case first, lower case before upper on a tie)
+    rows.sort(key=lambda r: (r.lower(), r.swapcase()))
+    return "\nexefs=%s;list=%s" % (",".join(rows), code_mods_list_hash(os.path.join(base, "coop-mods.list"), codes))
 
 
 def code_mods_mismatch(game, repo=REPO, run=run_quiet):
@@ -257,29 +310,6 @@ def code_mods_mismatch(game, repo=REPO, run=run_quiet):
 
 
 PACK_DIR = os.path.join("mods", "contents", "0400486024DEC000", "coop-puppet")
-
-
-def sync_charsel_native(pairs, repo=REPO, run=run_quiet):
-    """Co-op's own Characters tab's code patch (charsel/data/charsel-native.ips) put into or taken out of each pair's
-    pack folder before the pairs' code patches are read, by the kit's own rule (kit-paths.ps1
-    Sync-KitCharselNativePatch, what hookshot-build.ps1 does before its stamp): a pair without Character Select's code
-    gets ours in its game, a pair with his gets his only. Pairs without a pack folder: nothing to do (no call).
-    Returns {pair: 'in' | 'out' | ''}."""
-    packs = [(p, os.path.join(p, PACK_DIR)) for p in pairs if os.path.isdir(os.path.join(p, PACK_DIR))]
-    if not packs:
-        return {}
-    q = lambda t: "'" + t.replace("'", "''") + "'"
-    body = "; ".join("[Console]::Out.WriteLine('r=' + (Sync-KitCharselNativePatch %s %s))" % (q(os.path.abspath(repo)),
-                                                                                       q(os.path.abspath(m)))
-                     for _, m in packs)
-    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-           ". %s; %s" % (q(os.path.join(repo, KIT_PATHS)), body)]
-    r = run(cmd, capture_output=True, text=True, errors="replace")
-    got = [l[2:].strip() for l in (r.stdout or "").replace("\r", "").split("\n") if l.startswith("r=")]
-    if r.returncode or len(got) != len(packs):
-        raise Fail("co-op's Characters tab's code patch could not be put into the pairs' packs (kit-paths.ps1"
-                   " Sync-KitCharselNativePatch): %s" % ((r.stdout or "") + (r.stderr or "")).strip()[-300:])
-    return {p: g for (p, _), g in zip(packs, got)}
 
 
 def pairs_code_mods(pairs, repo=REPO, run=run_quiet):
@@ -978,8 +1008,53 @@ class KillOnCloseJob:
             self.added.add(pid)
             self.skipped.pop(pid, None)
         else:
-            self.skipped[pid] = "AssignProcessToJobObject refused"
+            import ctypes
+            self.skipped[pid] = "AssignProcessToJobObject refused (error %d)" % ctypes.get_last_error()
         return ok
+
+
+class ExitWatch:
+    """A handle kept on one process from the moment it is seen (Windows: SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION),
+    so its end and its exit code can be read later, also after its pid is reused (rca-server-silent-exit-0144: a server
+    killed from outside left no exit code anywhere). ended(): None while it runs (or when it could not be opened), else
+    its exit code as text ('0x...', or 'unknown' elsewhere than Windows, where only its end is seen)."""
+
+    def __init__(self, pid):
+        self.pid, self.h, self.k = pid, None, None
+        if not WINDOWS:
+            self.watching = pid_alive(pid)
+            return
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k.WaitForSingleObject.restype = wintypes.DWORD
+        k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self.k = k
+        self.h = k.OpenProcess(0x00100000 | 0x1000, False, int(pid))
+        self.watching = bool(self.h)
+
+    def ended(self):
+        if not self.watching:
+            return None
+        if not WINDOWS:
+            return None if pid_alive(self.pid) else "unknown"
+        import ctypes
+        from ctypes import wintypes
+        if self.k.WaitForSingleObject(self.h, 0) != 0:   # (not WAIT_OBJECT_0: it runs)
+            return None
+        code = wintypes.DWORD()
+        if not self.k.GetExitCodeProcess(self.h, ctypes.byref(code)):
+            return "unknown"
+        return "0x%08X" % code.value
+
+    def close(self):
+        if self.h:
+            self.k.CloseHandle(self.h)
+        self.h, self.watching = None, False
 
 
 def _win_pid_probe(pid):
@@ -1378,10 +1453,8 @@ def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=
           owner="hs-build"):
     """Game from the cache (or built once through a kit and stored), hookshot_coop.dll rebuilt, both into each pair."""
     root = root or main_root(repo)
-    for p, how in sync_charsel_native(pairs, repo).items():
-        if how:
-            say("co-op's Characters tab's code patch %s of %s's pack (kit-paths.ps1 Sync-KitCharselNativePatch)"
-                % ("put into" if how == "in" else "taken out", p))
+    # (co-op's own Characters tab's code patch went into the pairs' packs before a game build: the 0.13 kit's
+    # Sync-KitCharselNativePatch, removed with that build in I6. The packs keep what their pack tool put in.)
     mods_line, mods = pairs_code_mods(pairs, repo)
     st = stamp(repo) + mods_line
     k = key_of(st)
@@ -1406,6 +1479,9 @@ def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=
                 raise Fail("cache miss for %s: pass --kit <a made kit> --game <your .nup/.xci> to build the game once,"
                            " or `cache store --from <a game folder built from this stamp>`" % k)
             script = os.path.join(kit, "scripts", "hookshot-build.ps1")
+            if not os.path.isfile(script):
+                raise Fail("cache miss for %s: the kit %s has no scripts/hookshot-build.ps1 (the 0.13 game build was"
+                           " removed from the kit, I6): only a game already in the cache can be used" % (k, kit))
             takes = build_script_args(script)
             shared = pin_dir(st) if takes >= {"Tools", "Work"} else None
             # (the pin's one game folder, built again in place and kept; an old kit: a new folder, removed after)

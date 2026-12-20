@@ -53,5 +53,15 @@ std::optional<std::uint32_t> AtMadeOurs(std::optional<std::uint32_t> ours_now, s
 // body only, and a body left in the knock-down's state 1 fell again (tester-01111 log: fell, fell, "again: left").
 // Nothing for a boss whose battle state is not read (no guess).
 std::optional<std::uint32_t> BattleState(std::string_view boss);
+// fix-gohma-walls-0144 (owner 12-16 "gohma going through walls and bugging out"; player-reports rows 323, 361): the
+// bosses whose COPY follows its owner's CCT move state, through the same change of the game's (kChangeExecute).
+// Their move state is changed by their brain (skipped on a copy once the owner's verbs came), not by the action
+// verbs a copy is asked, so a copy's body stayed in the state it was in when the owner's verbs came: Queen Gohma's
+// copies read Coop_PhysicsCctMoveState=2 (her ceiling state) the whole fight while her owner's went 2 -> 1 -> 0 -> 2
+// (ceiling, climb, ground, ceiling; bubba000-20261215 longshot_log.txt 13456..23883 copy rows vs 23921..24091 owner
+// rows, fish-20261215 the same). Her body then met the room in the wrong surface's state under its owner's place
+// (through walls, into the ceiling), and a game made her owner from it ran her AI on that state ("no move state came
+// from its old owner: our own stays"). Only a boss whose brain alone moves its state (read in its fight lines).
+bool CopyFollowsOwner(std::string_view boss);
 
 }  // namespace CoopMoveState

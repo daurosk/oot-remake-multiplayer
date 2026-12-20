@@ -434,7 +434,7 @@ SWIM_TOOLS = [
          "type": "integer", "minimum": 30, "maximum": kit_swim.MAX_FRAMES})}},
     {"name": "ride", "description": "Ride Epona to (`x`, `z`): the stick toward the point while `riding` stays true; "
      "`spur` presses A before each push (a carrot); without it A follows a look with no progress (`spurs`). Progress is judged by the horse's place in the world list "
-     "(`pos_from`: horse, or link when she is not listed); `horse_pos` and `move` (reads, stick) show what moved. On her the stick is held through each spur (`steer`: input, the camera view's stick, or move). `stuck` also when she moved under 0.5 m in 60 frames (a wall, a ledge). "
+     "(`pos_from`: horse, or link when she is not listed); `horse_pos` and `move` (reads, stick) show what moved. On her the spur is A with the stick and each push a `move`, its stick re-aimed at every pad read (the camera turns with her: #401; `steer`: move). `stuck` also when she moved under 0.5 m in 60 frames (a wall, a ledge). "
      "`result`: arrived, stuck, left (off the horse), not riding, no read, or a stop. `trace` is [frames, x, y, z]."
      + SWIM_NOTE,
      "inputSchema": {"type": "object", "required": ["x", "z"], "properties": {

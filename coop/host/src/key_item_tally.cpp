@@ -1,7 +1,7 @@
 #include "coop/host/key_item_tally.hpp"
 
 #include "coop/host/game_items.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/flags.hpp"
 
 namespace coop::host {
 

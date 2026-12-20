@@ -1,7 +1,10 @@
 // fix-net-stall-drop-0143 (rows 615 646 690 701): ENet judges its time-outs before it reads the socket
 // (enet_host_service, v1.3.18). A round that starts late must read the acknowledgements already waiting before it
 // judges the link (coop/net/enet_late_round.hpp); a peer that really sent nothing still leaves at its limit.
-// ENet's own clock is set by the test (enet_time_set), so a 5 s stall takes no real time.
+// ENet's own clock is set by the test (enet_time_set), so a 5 s stall takes no real time. enet_time_set only offsets
+// ENet's clock, which still runs on in real time (unix.c: gettimeofday - timeBase); so every step moves on from
+// ENet's own reading and never sets it back over real time that passed (a slow run, tsan: it set the clock back
+// under ENet's last send, and the next round came before ENet's next check).
 
 #include <doctest/doctest.h>
 
@@ -15,6 +18,7 @@
 namespace {
 
 using coop::net::LateRound;
+using coop::net::kLateRoundMs;
 
 struct EnetLife {
   EnetLife() { REQUIRE(enet_initialize() == 0); }
@@ -70,8 +74,15 @@ struct Pair {
     enet_host_destroy(server);
   }
   void step(enet_uint32 ms) {
-    t += ms;
+    t = enet_time_get() + ms;
     enet_time_set(t);
+  }
+  // On to ENet's next look at the client's sent messages (peer.nextTimeout: the oldest one's resend wait is over),
+  // the first round in which ENet judges the link again.
+  void step_to_next_check() {
+    const enet_uint32 now = enet_time_get();
+    const enet_uint32 next = to_server->nextTimeout;
+    step(static_cast<std::int32_t>(next - now) > 0 ? next - now : 0);
   }
   // The server's rounds for ms (it reads the message and acknowledges it); the client stands still.
   void server_only(enet_uint32 ms) {
@@ -137,20 +148,21 @@ TEST_CASE("late round: a server that really sent nothing still leaves at its lim
   CHECK_FALSE(p.client_round(&round));  // the late round itself judges nothing
   CHECK(p.kept == 0);
   CHECK(p.to_server->timeoutMaximum == kClientTimeoutMs);
-  p.step(10);
-  CHECK(p.client_round(&round));  // the next round on time: gone
+  REQUIRE_FALSE(enet_list_empty(&p.to_server->sentReliableCommands));  // resent in the late round, still unanswered
+  p.step_to_next_check();
+  CHECK(p.client_round(&round));  // the next round in which ENet judges: gone
 }
 
 TEST_CASE("late round: a round on time changes no time-out") {
   Pair p;
   LateRound round;
-  CHECK(round.begin(p.client, enet_time_get()) == 0);
+  const enet_uint32 t0 = enet_time_get();  // LateRound's own clock is given, so 999 ms stays 999 ms on a slow run
+  CHECK(round.begin(p.client, t0) == 0);
   CHECK(p.to_server->timeoutMaximum == kClientTimeoutMs);
-  CHECK(round.end(enet_time_get()) == 0);
-  p.step(999);
-  CHECK(round.begin(p.client, enet_time_get()) == 0);
+  CHECK(round.end(t0) == 0);
+  CHECK(round.begin(p.client, t0 + kLateRoundMs - 1) == 0);
   CHECK(p.to_server->timeoutMaximum == kClientTimeoutMs);
-  round.end(enet_time_get());
+  round.end(t0 + kLateRoundMs - 1);
 }
 
 TEST_CASE("late round: the connected link waits out a host that stands still, loading or not") {

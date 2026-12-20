@@ -68,7 +68,7 @@ std::string grouped(std::string_view letters);
 inline constexpr std::size_t kPasswordLetters = 20;  // 100 random bits
 // 20 letters from 20 random values (each used mod 32).
 std::string make_password(const std::function<std::uint32_t()>& random);
-// The system's random source (random_device: the OS's generator).
+// The OS's random source (os_random.hpp).
 std::string make_password();
 bool is_made_password(std::string_view password);
 
@@ -126,5 +126,8 @@ AnswerRead read_answer(std::string_view typed, std::string_view password, std::u
 // One plain line for the host whose pasted answer code was not taken (the
 // game's menu, not Host.bat's window): what was wrong and what to do.
 std::string explain_answer(CodeError error);
+// The reason in the host's "direct way: no, ..." line, for a room guest's answer code the relay passed
+// (design-room-direct-way-0144 D): the room guest typed a join password, not an invite code.
+std::string explain_direct(CodeError error);
 
 }  // namespace coop::server::nat

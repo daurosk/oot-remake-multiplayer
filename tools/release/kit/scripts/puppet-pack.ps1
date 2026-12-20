@@ -17,13 +17,13 @@ param([string]$Romfs = '', [switch]$Squadala)
 # WHOLE new pack replaces the one in place (a rename in the same folder), so a window closed during the ~20 min first
 # voice make leaves the pack from before in play (design-fix-526 fault 3); the voices made so far stay in the voice
 # cache's partial folder (voice_cache.Partial, row 526 phase 2) and the next start carries on from them.
-# State, <Squadala home>\pack\: voice-cache\, variants\ (packs kept for other Character Select sets, Save-KitPuppetPack),
+# State, <Squadala home>\pack\: voice-cache\, parts\ (the pack's parts kept for the next make, parts.py), variants\ (whole packs kept per Character Select set until 0.14.3: removed by Start-SquadalaPackMake),
 # make.txt (a make running: its Python's process id, its folder), make.out / make.err (the pack tool's lines).
 function Get-SquadalaPackPaths([string]$SqHome, [string]$ProfileDir) {
     $st = Join-Path $SqHome 'pack'
     return [pscustomobject]@{
         Mod = (Join-Path $ProfileDir 'mods\coop-puppet'); New = (Join-Path $ProfileDir 'mods\_coop-puppet.new')
-        Home = $SqHome; State = $st; VoiceCache = (Join-Path $st 'voice-cache'); Variants = (Join-Path $st 'variants')
+        Home = $SqHome; State = $st; VoiceCache = (Join-Path $st 'voice-cache'); Parts = (Join-Path $st 'parts'); Variants = (Join-Path $st 'variants')
         Note = (Join-Path $st 'make.txt'); Out = (Join-Path $st 'make.out'); Err = (Join-Path $st 'make.err')
     }
 }
@@ -40,6 +40,8 @@ function Read-SquadalaPackKeys([string]$Path) {
 # home (python\), else the 0.13 kit's (hookshot\tools\python: Longshot v3.2.0's, the pack's Python until 0.13), else
 # that same Python downloaded once into Squadala home: the 'python' windows-x64 line of the tools.lock that
 # hookshot\TOOLS.txt pins (SHA-256 checked; Longshot's servers, then the co-op mirror). '' when none (the line said).
+# Longshot's repo is TOOLS.txt's repo= (fix-kit-pin-missing-no-pack-0144: the kit has no hookshot\PIN since the 0.13 build
+# left it, I6; a kit whose TOOLS.txt has no repo= still has PIN). A kit with neither says so: never a silent ''.
 # $script:SquadalaPackPython (tests): used as it is.
 $script:SquadalaPackPython = ''
 function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
@@ -48,9 +50,18 @@ function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
         if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
     }
     $tp = Read-SquadalaPackKeys (Join-Path $Kit 'hookshot\TOOLS.txt')
-    $pin = Read-SquadalaPackKeys (Join-Path $Kit 'hookshot\PIN')
-    if (-not $tp.release -or -not $tp.lock_sha256 -or "$($pin.repo)" -notmatch '^https://') { return '' }
-    $repo = $pin.repo.TrimEnd('/')
+    $repo = "$($tp.repo)"
+    if ($repo -notmatch '^https://') { $repo = "$((Read-SquadalaPackKeys (Join-Path $Kit 'hookshot\PIN')).repo)" }
+    if (-not $tp.release -or -not $tp.lock_sha256 -or $repo -notmatch '^https://') {
+        $miss = @()
+        if (-not $tp.release) { $miss += 'release=' }
+        if (-not $tp.lock_sha256) { $miss += 'lock_sha256=' }
+        if ($repo -notmatch '^https://') { $miss += 'repo=' }
+        $miss = $miss -join ', '
+        Write-Host "  The puppet pack's Python cannot be downloaded: $(Join-Path $Kit 'hookshot\TOOLS.txt') has no $miss. Unzip the whole kit again." -ForegroundColor Yellow
+        return ''
+    }
+    $repo = $repo.TrimEnd('/')
     $mirror = if ("$($tp.mirror)" -match '^https://') { $tp.mirror.TrimEnd('/') } else { '' }
     $dl = Join-Path $SqHome 'downloads'
     New-Item -ItemType Directory -Force -Path $dl | Out-Null
@@ -75,12 +86,11 @@ function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
             return ''
         }
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-        $tarArgs = @('-x', '-f', $zip, '-C', $tmp)
-        $member = if ($f[7] -eq '-') { '' } else { $f[7].TrimEnd('/') }
-        if ($member) { $tarArgs += @("--strip-components=$(@($member -split '/').Count)", "$member/") }
-        & "$env:SystemRoot\System32\tar.exe" @tarArgs
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $tmp 'python.exe'))) {
-            Write-Host "  The puppet pack's Python could not be unpacked (tar $LASTEXITCODE). Is the disk full?" -ForegroundColor Yellow
+        # (kit-paths.ps1 Expand-KitZip, .NET only: a PC without System32\tar.exe got no pack, row 1790)
+        $member = if ($f[7] -eq '-') { '' } else { $f[7].Trim('/') }
+        $uz = Expand-KitZip $zip $tmp $member $(if ($member) { @($member -split '/').Count } else { 0 })
+        if ($uz -or -not (Test-Path -LiteralPath (Join-Path $tmp 'python.exe'))) {
+            Write-Host "  The puppet pack's Python could not be unpacked ($(if ($uz) { $uz } else { 'no python.exe in it' })). Is the disk full?" -ForegroundColor Yellow
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
             return ''
         }
@@ -155,7 +165,18 @@ function Test-SquadalaGameRunning($Paths = $null, [string]$SqHome = '') {
 # Switch-KitPuppetPack: a held file fails the swap whole, the pack in place never half-deleted; the one before kept in
 # variants\ for its Character Select set). Only with no Squadala game running: the callers ask Test-SquadalaGameRunning
 # first. $true when it is in place.
-function Install-SquadalaPackNew([string]$Kit, $Paths) { return (Switch-KitPuppetPack $Kit $Paths.Mod $Paths.New $Paths.Variants) }
+# design-pack-parts-0144 phase 0: one "(time <what> <s> s, ended <hh:mm:ss> UTC)" line in the start log (its UTC end to
+# line up with file times, e.g. the game's start merge); times only, nothing else changes.
+function Write-SquadalaTimeLine([string]$What, [DateTime]$Since) {
+    $now = [DateTime]::UtcNow
+    Write-Host ([string]::Format([Globalization.CultureInfo]::InvariantCulture, '  (time {0} {1:0.0} s, ended {2:HH:mm:ss} UTC)', $What, ($now - $Since).TotalSeconds, $now))
+}
+function Install-SquadalaPackNew([string]$Kit, $Paths) {
+    $t0 = [DateTime]::UtcNow
+    $ok = Switch-KitPuppetPack $Kit $Paths.Mod $Paths.New -NoKeep
+    Write-SquadalaTimeLine 'pack switch-in' $t0
+    return $ok
+}
 
 # A whole pack made earlier waits in _coop-puppet.new for a start with no game running (make.txt "ready").
 function Test-SquadalaPackReady($Paths) {
@@ -186,6 +207,7 @@ function Stop-SquadalaPackLeftover($Paths, [string]$Kit = '') {
         $id = 0
         [void][int]::TryParse($first, [ref]$id)
         $line = if ($first -eq 'ready') { '  The puppet pack made while a game ran is not whole any more: it is made again.' }
+                elseif ($first -eq 'failed') { '  The puppet pack made beside the game last time could not be made (pack\make.err says why): the pack in place stays, and it is made again.' }
                 else { '  The puppet pack''s make was stopped last time: the pack from before stays in play, and the voices made so far are kept: the make carries on from them.' }
         if ($id -gt 0) {
             $p = Get-Process -Id $id -ErrorAction SilentlyContinue
@@ -241,10 +263,44 @@ function Read-SquadalaNewLines([string]$Path, [long]$Pos, [switch]$All) {
     return $r
 }
 
+# design-pack-parts-0144 phase 4: a make the kit started beside the game (REFRESH) holds one byte of make.txt locked for as
+# long as it runs (build.py --lock, parts.MakeLock: at 1 MiB, past its text, so the note stays readable); Windows lets go
+# of it when that Python ends. $true while such a make runs.
+function Test-SquadalaPackMakeHeld($Paths) {
+    if (-not (Test-Path -LiteralPath $Paths.Note)) { return $false }
+    $fs = $null
+    try { $fs = [System.IO.File]::Open($Paths.Note, 'Open', 'ReadWrite', 'ReadWrite') } catch { return $false }
+    try {
+        try { $fs.Lock(1048576, 1) } catch [System.IO.IOException] { return $true }
+        $fs.Unlock(1048576, 1)
+        return $false
+    } finally { $fs.Dispose() }
+}
+
+# The pack tool's plan for the pack in place (build.py --plan, parts.plan_pack): answer wait / refresh / none, the parts
+# made again (make, of) and about how many seconds. $null when the tool gives none (an older tool, an error): a wait.
+function Get-SquadalaPackPlan([string]$Python, [string]$Tool, [string]$Game, $Paths) {
+    $a = @('-X', 'utf8') + @(Get-KitPackArgs $Tool $Game $Paths.Mod '' $Paths.Parts) + @('--plan')
+    $was = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @(& $Python @a 2>$null)
+        if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+        return ("$($out[-1])" | ConvertFrom-Json -ErrorAction Stop)
+    } catch { return $null } finally { $ErrorActionPreference = $was }
+}
+
 # Starts the make when one is needed, beside whatever runs next (the builder). Returns the make for
 # Update-/Wait-SquadalaPackMake, or $null when there is nothing to wait for (the line why was said). $Force: made even
 # when the pack in place is up to date (make-puppet-pack.cmd).
-function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileDir, [string]$Game, [switch]$Force) {
+# REFRESH (design-pack-parts-0144 phase 4): a pack in place the module can use (the tool's plan says refresh or none, and
+# no file of it is gone) is played as it is while the new one is made beside the game, in its own hidden process at
+# below-normal priority that outlives this window (--lock, --background); it waits in _coop-puppet.new ("ready") and goes
+# in at the next start, before the mods list and the one build. Returns $null then (nothing to wait for). WAIT (no pack, a
+# damaged one, another format or game, -Force, -Repair): as before. $Repair (Start Squadala.bat -Repair): made with every
+# kept part made again (--repair).
+function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileDir, [string]$Game, [switch]$Force, [switch]$Repair) {
+    if ($Repair) { $Force = $true }
     $script:SquadalaPackWhy = ''
     $p = Get-SquadalaPackPaths $SqHome $ProfileDir
     $toolDir = Join-Path $Kit 'tools\puppet_pack'
@@ -259,6 +315,11 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
     }
     $handed = $false
     try {
+    if (Test-SquadalaPackMakeHeld $p) {
+        Write-Host '  Puppet pack: a new one is still being made beside the game (started at an earlier start); this start plays with the pack in place, and the new one goes in at the next start.'
+        $script:SquadalaPackWhy = 'a new pack was still being made beside the game (started at an earlier start): it goes in at the next start'
+        return $null
+    }
     $stopped = Stop-SquadalaPackLeftover $p $Kit
     if ($stopped) { Write-Host $stopped }
     # (a whole pack still waiting, a game running or a held file: it goes in at the next start; none made over it)
@@ -266,22 +327,14 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
     $manifest = Join-Path $p.Mod 'coop_puppet.json'
     if (-not $Force -and -not (Test-KitPuppetPackStale $manifest $toolDir)) {
         Write-Host '  puppet pack: up to date (made again only when the pack tool, the Character Select characters or a pack file change)'
+        $script:SquadalaPackWhy = 'judged up to date (not made again)'
         return $null
     }
-    if (-not $Force) {
-        # (the pack in place changes only with no Squadala game running: one running reads it and holds its files. The
-        # pack kept for these characters then waits for the next start, no make for it; with none kept the make below
-        # runs into _coop-puppet.new and Complete-SquadalaPackMake leaves it waiting)
-        if (Test-SquadalaGameRunning $p) {
-            if (Get-KitPuppetPackKept $Kit $p.Mod $toolDir $p.Variants) {
-                Write-Host '  Puppet pack: the one made before for these characters goes back in at the next start with no Squadala game running (one runs now and uses the pack in place).'
-                $script:SquadalaPackWhy = 'a Squadala game was running: the kept pack goes back in at the next start'
-                return $null
-            }
-        } else {
-            $back = Restore-KitPuppetPack $Kit $p.Mod $toolDir $p.Variants
-            if ($back) { Write-Host $back; return $null }
-        }
+    # design-pack-parts-0144 phase 5: whole packs are no longer kept per Character Select set (pack-variants): the parts
+    # store keeps the newest 2 keys of each part, so switching back is an assemble. The old kept packs go (up to 3 GB).
+    if (Test-Path -LiteralPath $p.Variants) {
+        Remove-Item -LiteralPath $p.Variants -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $p.Variants)) { Write-Host '  Puppet pack: the whole packs kept from before (pack\variants) are removed; its parts are kept instead.' }
     }
     if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
         Write-Host '  No puppet pack this time (no game file to make it from): the other players show as names only.' -ForegroundColor Yellow
@@ -300,11 +353,30 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
     $kept = [bool](Get-ChildItem -LiteralPath $p.VoiceCache -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '.partial-*' } | Select-Object -First 1)
     $cs = Get-KitCharacterSelectSeen (Join-Path $p.New 'coop_puppet.json')
     $estimate = Get-SquadalaPackEstimate ([bool]$cs) $kept
+    if (-not $Force -and (Test-Path -LiteralPath $manifest)) {
+        $plan = Get-SquadalaPackPlan $python $tool $Game $p
+        $hint = "$(Get-PuppetPackHint $manifest $toolDir)"
+        if ($plan -and "$($plan.answer)" -in @('refresh', 'none') -and $hint -notmatch 'incomplete|could not be read') {
+            $n = [int]$plan.make
+            $min = [math]::Max(1, [int][math]::Ceiling([double]$plan.seconds / 60))
+            if ($hint) { Write-Host "  $((($hint -split '\. ')[0]).TrimEnd('.'))." }
+            Write-Host "  Puppet pack: $(if ($n -gt 0) { "$n of $($plan.of) parts are" } else { 'it is' }) being made again beside the game (about $min min); the game starts now with the pack in place, and the new pack goes in at your next start."
+            $bgArgs = @('-X', 'utf8', '-X', 'faulthandler') + @(Get-KitPackArgs $tool $Game $p.New $p.VoiceCache $p.Parts) + @(Get-KitFormsPackArgs (Join-Path $Kit 'hookshot')) + @('--lock', $p.Note, '--background', '--out', $p.Out, '--err', $p.Err)
+            foreach ($f in $p.Out, $p.Err) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+            # (a hidden console of its own, no redirect here: it outlives this window, whose console would end a child sharing
+            # it; the tool writes its own lines to make.out / make.err (--out/--err) and lowers its own priority (--background))
+            [void](Start-Process -FilePath $python -ArgumentList (Join-SquadalaArgs $bgArgs) -WorkingDirectory $p.State -WindowStyle Hidden -PassThru)
+            $script:SquadalaPackWhy = "being made again beside the game$(if ($hint) { " ($((($hint -split '\. ')[0]).TrimEnd('.')))" }): it goes in at the next start$(if ("$stopped" -match 'could not be made') { '; the make beside the game failed last time (pack\make.err says why)' })"
+            return $null
+        }
+    }
     $why = if (Test-Path -LiteralPath $manifest) { Get-PuppetPackHint $manifest $toolDir } else { 'Puppet pack: none yet.' }
     if ($why) { Write-Host "  $((($why -split '\. ')[0]).TrimEnd('.'))." }
     $words = if ($estimate -gt 4) { 'about 20 minutes this first time: the Character Select characters'' voices are made from your game, then kept' } else { '1 to 4 minutes' }
     Write-Host "  Making the puppet pack beside the game build (how you see the other players; $words). Its lines count up below. Closing the window is safe: the next start carries on."
-    $packArgs = @('-X', 'utf8') + @(Get-KitPackArgs $tool $Game $p.New $p.VoiceCache) + @(Get-KitFormsPackArgs (Join-Path $Kit 'hookshot'))
+    # (fix-pack-make-crash-0144: -X faulthandler: a Python that stops itself (a fatal error, an abort, an access violation
+    # in a native part) writes its Python stack to make.err first, so the why line and the problem report name the step)
+    $packArgs = @('-X', 'utf8', '-X', 'faulthandler') + @(Get-KitPackArgs $tool $Game $p.New $p.VoiceCache $p.Parts) + @(Get-KitFormsPackArgs (Join-Path $Kit 'hookshot')) + @(if ($Repair) { '--repair' })
     foreach ($f in $p.Out, $p.Err) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
     # (-NoNewWindow: the make belongs to this window, so closing it stops the make too; the next start carries on)
     $proc = Start-Process -FilePath $python -ArgumentList (Join-SquadalaArgs $packArgs) -WorkingDirectory $p.State -NoNewWindow -PassThru -RedirectStandardOutput $p.Out -RedirectStandardError $p.Err
@@ -359,7 +431,7 @@ function Complete-SquadalaPackMake($M) {
         $script:SquadalaPackWhy = 'made while a Squadala game was running: it goes in at the next start'
     } elseif ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $p.New 'coop_puppet.json'))) {
         $M.Ok = Install-SquadalaPackNew $M.Kit $p
-        if ($M.Ok) { Write-Host '  Puppet pack: made.' -ForegroundColor Green }
+        if ($M.Ok) { Write-Host '  Puppet pack: made.' -ForegroundColor Green; Remove-Item -LiteralPath (Get-SquadalaPackFailFile $M.Kit) -Force -ErrorAction SilentlyContinue }
         else {
             # (kept whole, never discarded: the next start puts it in, Stop-SquadalaPackLeftover)
             [System.IO.File]::WriteAllText($p.Note, ('ready{1}{0}{1}' -f $p.New, [char]10))
@@ -378,8 +450,11 @@ function Complete-SquadalaPackMake($M) {
         [void](Remove-KitFolderRetry $p.New 10)
         $had = Test-Path -LiteralPath (Join-Path $p.Mod 'coop_puppet.json')
         $how = if ($had) { 'the one from before stays, so the game starts with it' } else { 'the game starts, and the other players show as names only until it is made' }
-        Write-Host "  The puppet pack could not be made (code $code; the lines above say why): $how. Every start tries again." -ForegroundColor Yellow
-        $script:SquadalaPackWhy = "the make failed (code $code)$(Get-SquadalaPackLastError $p.Err)"
+        $crash = Get-SquadalaPackCrashWords $code
+        $what = if ($crash) { "the make failed: it crashed ($crash)" } else { "the make failed (code $code)" }
+        Write-Host "  The puppet pack could not be made ($(if ($crash) { "it crashed: $crash" } else { "code $code" }); the lines above say why): $how. Every start tries again." -ForegroundColor Yellow
+        $script:SquadalaPackWhy = "$what$(Get-SquadalaPackLastError $p.Err $p.Out)"
+        Save-SquadalaPackFailTail $M.Kit $p $script:SquadalaPackWhy
     }
     if (-not $ready) { Remove-Item -LiteralPath $p.Note -Force -ErrorAction SilentlyContinue }
     Exit-SquadalaPackLock $M.Lock
@@ -390,25 +465,92 @@ function Complete-SquadalaPackMake($M) {
 # so a problem report names the cause (the kit's window lines are in no report).
 $script:SquadalaPackWhy = ''
 
-# The last line the pack tool wrote to make.err, as '; it said: <line>' (at most 160 characters), or ''.
-function Get-SquadalaPackLastError([string]$Err) {
+# The last line the pack tool wrote to make.err, as '; it said: <line>' (at most 160 characters), or ''. A Python that
+# stopped itself (-X faulthandler, fix-pack-make-crash-0144) says its fatal line and then its stack, newest call first:
+# that line and its newest frame ('Fatal Python error: Aborted @ bfres.py:120 in read'). An empty make.err (a crash with no
+# words): the last line of make.out, the step it was on, as '; its last line: <line>'.
+function Get-SquadalaPackLastError([string]$Err, [string]$Out = '') {
     try {
-        $last = @(Get-Content -LiteralPath $Err -Tail 20 -ErrorAction Stop | Where-Object { "$_".Trim() }) | Select-Object -Last 1
+        $lines = @(Get-Content -LiteralPath $Err -Tail 200 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $said = 'it said'
+        $last = ''
+        $fatal = @($lines | Where-Object { $_ -match '^(Fatal Python error:|Windows fatal exception:)' }) | Select-Object -Last 1
+        if ($fatal) {
+            $i = [Array]::LastIndexOf($lines, $fatal)
+            $frame = @($lines | Select-Object -Skip ($i + 1) | Where-Object { $_ -match '^File "(?<f>[^"]+)", line (?<n>\d+) in (?<w>\S+)' }) | Select-Object -First 1
+            $last = $fatal
+            if ($frame -and $frame -match '^File "(?<f>[^"]+)", line (?<n>\d+) in (?<w>\S+)') {
+                $last += " @ $(Split-Path -Leaf $Matches.f):$($Matches.n) in $($Matches.w)"
+            }
+        } elseif ($lines.Count) {
+            $last = $lines[-1]
+        } elseif ($Out) {
+            $last = @(Get-Content -LiteralPath $Out -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) | Select-Object -Last 1
+            $said = 'its last line'
+        }
         if (-not $last) { return '' }
         $last = "$last".Trim()
         if ($last.Length -gt 160) { $last = $last.Substring(0, 160) + '...' }
-        return "; it said: $last"
+        return "; $($said): $last"
     } catch { return '' }
 }
 
+# fix-pack-make-crash-0144: a make that ended by a crash (Windows' own stop code, not the tool's exit): '0xC0000409,
+# fail-fast: ...', or '' for a tool's own exit code (1, 2, ...). -1073740791 = 0xC0000409 (row 1289: no words in make.err).
+function Get-SquadalaPackCrashWords($Code) {
+    $n = 0L
+    if ($null -eq $Code -or -not [long]::TryParse("$Code", [ref]$n)) { return '' }
+    if ($n -lt 0) { $n += 4294967296L }   # (Process.ExitCode is an Int32: 0xC0000409 comes as -1073740791)
+    if ($n -lt 3221225472L -or $n -gt 4294967295L) { return '' }   # (below 0xC0000000: the tool's own exit code)
+    $hex = '{0:X8}' -f $n
+    $what = switch ($hex) {
+        'C0000409' { 'fail-fast: its Python or a native part stopped itself' }
+        'C0000005' { 'access violation in its Python or a native part' }
+        'C00000FD' { 'stack overflow' }
+        'C0000017' { 'out of memory' }
+        'C000012D' { 'out of memory (the page file is full)' }
+        'C0000374' { 'heap corruption in its Python or a native part' }
+        'C000001D' { 'illegal instruction: a native part needs a CPU feature this PC lacks' }
+        'C0000135' { 'a DLL its Python needs is missing' }
+        'C0000142' { 'a DLL its Python needs could not start' }
+        'C000013A' { 'stopped with Ctrl+C or its window closed' }
+        default { 'Windows stopped it' }
+    }
+    return "0x$hex, $what"
+}
+
+# fix-pack-make-crash-0144: the failed make's own last lines, kept in <kit>\logs\pack-make-failed.txt for the problem report
+# (problem-report.ps1 New-ProblemReport -PackTailFile) and collect-logs (make.out / make.err are emptied at the next make,
+# and the game's log only has the why line, 240 characters): the why, then make.err's last 25 lines and make.out's last 10.
+# A whole pack made removes it (Complete-SquadalaPackMake). Never throws.
+function Get-SquadalaPackFailFile([string]$Kit) { return (Join-Path $Kit 'logs\pack-make-failed.txt') }
+function Save-SquadalaPackFailTail([string]$Kit, $P, [string]$Why) {
+    try {
+        $t = @("why: $Why", "when: $([DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss')) UTC")
+        foreach ($s in @(@('make.err', $P.Err, 25), @('make.out', $P.Out, 10))) {
+            $l = @(Get-Content -LiteralPath $s[1] -Tail ($s[2] * 4) -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } | Select-Object -Last $s[2])
+            $t += "$($s[0]) (last $($l.Count) lines):"
+            $t += @($l | ForEach-Object { $x = "$_"; if ($x.Length -gt 300) { $x = $x.Substring(0, 300) + '...' }; "  $x" })
+        }
+        $f = Get-SquadalaPackFailFile $Kit
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        [System.IO.File]::WriteAllText($f, ($t -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+    } catch { }
+}
+
 # SQUADALA_PACK_WHY for the game this start runs (local co-op's games too: they inherit it): set only when the profile
-# has no whole pack (no mods\coop-puppet\coop_puppet.json), else removed (a pack in place says nothing). Never throws.
+# has no whole pack (no mods\coop-puppet\coop_puppet.json), else removed. fix-pack-stale-why-0144: a pack in place that
+# this start did not put in (a failed make, one left for the next start, judged up to date) hands what the start said
+# as SQUADALA_PACK_KEPT_WHY instead: the module's old-pack lines say it (row 1591's upload named no cause). Never throws.
 function Set-SquadalaPackWhyEnv([string]$ProfileDir) {
     try {
         if ($ProfileDir -and (Test-Path -LiteralPath (Join-Path $ProfileDir 'mods\coop-puppet\coop_puppet.json') -PathType Leaf)) {
             Remove-Item -LiteralPath 'Env:SQUADALA_PACK_WHY' -ErrorAction SilentlyContinue
+            if ($script:SquadalaPackWhy) { $env:SQUADALA_PACK_KEPT_WHY = $script:SquadalaPackWhy }
+            else { Remove-Item -LiteralPath 'Env:SQUADALA_PACK_KEPT_WHY' -ErrorAction SilentlyContinue }
             return
         }
+        Remove-Item -LiteralPath 'Env:SQUADALA_PACK_KEPT_WHY' -ErrorAction SilentlyContinue
         $why = if ($script:SquadalaPackWhy) { $script:SquadalaPackWhy } else { 'no pack in place after the pack step (none made this start)' }
         $env:SQUADALA_PACK_WHY = $why
     } catch { }

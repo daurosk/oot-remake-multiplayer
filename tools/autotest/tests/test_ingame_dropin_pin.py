@@ -46,7 +46,7 @@ class PinRead(unittest.TestCase):
             T.pin_tag(self.v4)
 
     def test_real_pin_v4(self):
-        self.assertEqual(T.pin_tag(T.PIN_V4), "v4.1.0")
+        self.assertEqual(T.pin_tag(T.PIN_V4), "v4.2.0")
 
 
 if __name__ == "__main__":

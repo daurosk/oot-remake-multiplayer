@@ -15,7 +15,7 @@
 #include <utility>
 
 #include "common/logging.h"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/objects.hpp"
 #include "coop_boss_native.h"
 #include "coop_colors.h"
 #include "coop_difficulty.h"

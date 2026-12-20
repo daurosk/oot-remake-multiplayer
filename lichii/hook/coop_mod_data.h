@@ -13,12 +13,13 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 
 namespace coop::host {
 class Session;
@@ -78,6 +79,11 @@ public:
     void Welcomed(std::uint8_t number);
     // Out of the session: the others' values are forgotten (a Change each); ours stay for the next session.
     void Left();
+    // fix-trial-host-cancel-wait-0145: that player cleared this key itself (its MOD_DATA with an empty value for a key
+    // we had) and has set no value since, and it is still in the session: PlayerLeft, Welcomed and Left forget it.
+    // So a key with no value reads apart: cleared by its player (true) or a player gone, a new connection of ours or a
+    // value that never came (false).
+    bool Cleared(std::uint8_t player, std::string_view mod_id, std::string_view key) const;
 
     // The next MOD_DATA to send at `now_ms`, at most one each kModDataSendGapMs: a key whose value is not the one the
     // server has (a cleared key first, so a new key never comes before the clear that makes room for it; then the next
@@ -104,6 +110,7 @@ private:
     Values sent_;  // what the server has of ours on this connection
     std::pair<std::string, std::string> last_sent_;  // the last key sent with a value
     std::map<std::uint8_t, Values> others_;
+    std::map<std::uint8_t, std::set<std::pair<std::string, std::string>>> cleared_;  // (Cleared: mod id, key)
     std::vector<Change> changes_;
     std::uint8_t number_ = 0;
     std::optional<std::uint64_t> last_send_ms_;
@@ -120,6 +127,7 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms);
 
 SetResult Set(std::string_view mod_id, std::string_view key, std::span<const std::uint8_t> value);
 std::optional<Bytes> Get(std::uint8_t player, std::string_view mod_id, std::string_view key);
+bool Cleared(std::uint8_t player, std::string_view mod_id, std::string_view key);
 // The players in the session now (this game's own too), by number, with their names; empty when alone.
 std::vector<std::pair<std::uint8_t, std::string>> Players();
 std::uint8_t MyNumber();

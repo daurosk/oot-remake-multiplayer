@@ -220,7 +220,8 @@ class Client:
         return self.request("flag_read", name=name)
 
     def key(self, name):
-        """A host key (F1 to F12, A to Z, 0 to 9) as the window gives it to the module (hos_coop_key): {"key", "vk",
+        """A host key (F1 to F12, A to Z, 0 to 9, Space, and the signs . - : _ whose character follows the press) as the
+        window gives it to the module (hos_coop_key): {"key", "vk",
         "taken", "longshot" (when not taken: "close" or "none")}. docs/playtest.md `key` (port-g7, B #137)."""
         return self.request("key", key=name)
 

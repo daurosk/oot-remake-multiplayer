@@ -14,8 +14,9 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_ocarina_sound.h"
+#include "coop_link_sound.h"  // build-sync-net-lanes-0144: the block's end
 #include "coop_puppet.h"
 #include "coop_puppet_sound.h"
 
@@ -870,7 +871,8 @@ TEST_CASE("the puppet blocks: a cell inside one is a replay, the edges, a cleare
     for (std::uint64_t i = 0; i < snd::kBlocksMax; ++i) CHECK(snd::AddBlock(kB + 0x10000 * (i + 1)));
     CHECK_FALSE(snd::AddBlock(kB + 0x10000 * 20));  // full
     CHECK(snd::InBlock(kB + 0x10000 * 8 + 4));
-    CHECK(snd::block::kLongEnd == CoopPuppet::block::kSize);
+    CHECK(snd::block::kLongEnd == CoopLinkSound::block::kNaviVoiceAsset);  // build-sync-net-lanes-0144: her voice follows
+    CHECK(CoopLinkSound::block::kNaviVoiceEnd == CoopPuppet::block::kSize);
     snd::ClearBlocks();
 }
 

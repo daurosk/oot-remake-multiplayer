@@ -16,7 +16,7 @@ using namespace CoopRoomObjects;
 
 TEST_CASE("room objects: the generated table is whole and the issues' objects are in it") {
     const auto all = Placements();
-    CHECK(all.size() == 132);
+    CHECK(all.size() == 133);
     std::size_t driven = 0;
     std::set<std::string> scenes;
     for (const Placement& p : all) {
@@ -48,6 +48,28 @@ TEST_CASE("room objects: switch-, sensor- and rider-driven objects are driven, f
     // Not in the table: free.
     CHECK_FALSE(Driven("Kokiri", "Obj_InsideTheDekuTree_ElevatorLift_A_01", {0.0f, 0.0f, 0.0f}));
     CHECK(Nearest("InsideTheDekuTree", "Obj_NotAPlatform", {0.0f, 0.0f, 0.0f}) == nullptr);
+}
+
+TEST_CASE("room objects: design-looping-movers-phase-0143 phase 2: the hookshot float floor has its placement, free") {
+    // Obj_WaterTemple_FloatFloor_HookShot_A_02 (UpDownLift: waits 240 frames at home and at the far end, 9 m apart):
+    // one placed, room 5. Its placement is home for the counter reader (within CoopCounters::kHomeM 0.5 m), its far
+    // stop 9 m away is not; no wired input and no rider plug, so its waits are lined up like Dodongo's lifts.
+    const Placement* f = Nearest("WaterTemple", "Obj_WaterTemple_FloatFloor_HookShot_A_02", {-38.685f, 110.894f, -4.5f});
+    REQUIRE(f != nullptr);
+    CHECK(f->why.empty());
+    CHECK_FALSE(PlayerDriven(f->why));
+    float home2 = 0.0f;
+    float far2 = 0.0f;
+    const std::array<float, 3> home{-38.685f, 110.894f, -4.5f};
+    const std::array<float, 3> far{-38.685f, 110.894f + 9.0f, -4.5f};
+    for (std::size_t i = 0; i < 3; ++i) {
+        home2 += (home[i] - f->place[i]) * (home[i] - f->place[i]);
+        far2 += (far[i] - f->place[i]) * (far[i] - f->place[i]);
+    }
+    CHECK(home2 <= 0.5f * 0.5f);
+    CHECK(far2 > 0.5f * 0.5f);
+    // The plain float floors stay out of the table (they float on the water level; they match already).
+    CHECK(Nearest("WaterTemple", "Obj_WaterTemple_FloatFloor_A_01", {0.0f, 0.0f, 0.0f}) == nullptr);
 }
 
 TEST_CASE("room objects: one name, two placements: the nearest decides") {

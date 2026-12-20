@@ -1,0 +1,348 @@
+coop: v4 crash record fatal text: a fatal error's message and a trapped guest's pc in the crash record
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0068 (0069-0074 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0075-coop-v4-crash-fatal-text.patch
+
+fix-crash-record-fatal-text-0144 (reports/rca-crash-hos-fatal-ai-0144.md): hos_fatal wrote the crash record before it
+formatted its message, and the record kept x0..x31 only, so a lifted-code trap's record (a64_on_trap -> hos_fatal,
+"<why> at <pc> (insn ..)") named neither the word it trapped on nor why; the RCA could not name the guest address.
+- host/hos_thread.c hos_fatal: the message is formatted first, then hos_crash_record_fatal gets it and, when the guest
+  thread is halted (a64_trap / a call to no function set c->pc), c->pc. hos_vlog_src's renderer FATAL and device-lost
+  lines (the other callers) hand their formatted line too.
+- host/hos_crash_record.h/.c: two fields in the block's spare room (its size and every other offset unchanged; an
+  older builder reads nothing new): guest_pc at 584 (flag HOS_CRASH_F_GUEST_PC 8) and fatal[256] at 592. The writer
+  copies the caller's own text (bounded, no formatting) and the pc.
+- host/mkw_glue.c hos_crash_record_fatal(regs, reason, message, guest_pc).
+- builder/crates/build-core/src/crash_block.rs: F_GUEST_PC, FATAL_AT/FATAL_CAP, Head::guest_pc and Head::fatal.
+  builder/crates/crash/src/record.rs: 'fatal: <msg>' (this PC's home, user and host out, printable ASCII, 240 bytes at
+  most) and 'guest_pc: 0x..' after 'reason:'. Tests in both; tests/test_crash_record.py (also its hos_vlog_src marker,
+  the log-quiet name) and tests/crash_record_test.c's fatal child carry both lines.
+Rebuilds the game and the builder.
+On Longshot 4.2.0: the tests/test_log_levels.py and tests/test_crash_record.py hunks are dropped (upstream's tests/
+folder is gone).
+
+diff --git a/builder/crates/build-core/src/crash_block.rs b/builder/crates/build-core/src/crash_block.rs
+index 11c0f059a..3d6ed7ba9 100644
+--- a/builder/crates/build-core/src/crash_block.rs
++++ b/builder/crates/build-core/src/crash_block.rs
+@@ -47,6 +47,12 @@ pub const F_GUEST: u32 = 1;
+ pub const F_CONTEXT: u32 = 2;
+ /// The unhandled-exception filter's (only it asks for the minidump).
+ pub const F_FILTER: u32 = 4;
++/// (coop-crash-fatal-text) `guest_pc` holds where a halted guest thread stopped (a lifted-code trap).
++pub const F_GUEST_PC: u32 = 8;
++/// (coop-crash-fatal-text) Where the FATAL message is (NUL-ended), and its most.
++pub const FATAL_AT: usize = 592;
++/// See [`FATAL_AT`].
++pub const FATAL_CAP: usize = 256;
+ 
+ /// The block's head as the game wrote it (host/hos_crash_record.h `HosCrashBlock`).
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+@@ -97,6 +103,10 @@ pub struct Head {
+     pub guest_stack_bytes: usize,
+     /// (coop-crash-note) How much of the note at [`NOTE_AT`] is whole.
+     pub note_bytes: usize,
++    /// (coop-crash-fatal-text) Where a halted guest thread stopped (with [`F_GUEST_PC`]).
++    pub guest_pc: u64,
++    /// (coop-crash-fatal-text) The FATAL message, as the game wrote it (empty: none; an older game writes none).
++    pub fatal: String,
+ }
+ 
+ fn u32_at(b: &[u8], at: usize) -> u32 {
+@@ -148,6 +158,8 @@ impl Head {
+             stack_bytes: (u32_at(b, 568) as usize).min(STACK_CAP),
+             guest_stack_bytes: (u32_at(b, 572) as usize).min(GUEST_CAP),
+             note_bytes: (u32_at(b, 576) as usize).min(NOTE_CAP),
++            guest_pc: u64_at(b, 584),
++            fatal: text_at(b, FATAL_AT, FATAL_CAP),
+         }
+     }
+ 
+@@ -896,6 +908,23 @@ mod tests {
+         assert!(NOTE_AT + NOTE_CAP <= STACK_AT);
+     }
+ 
++    /// (coop-crash-fatal-text) the FATAL message (NUL-ended, cut to its room) and the halted guest pc
++    #[test]
++    fn the_fatal_text_and_guest_pc_are_read() {
++        let b = block_of(|b| {
++            b[FATAL_AT..FATAL_AT + 14].copy_from_slice(b"trap at 0x1234");
++            b[584..592].copy_from_slice(&0x83c6_6310u64.to_le_bytes());
++            b[44] = (F_GUEST | F_GUEST_PC) as u8;
++        });
++        let h = Head::parse(&b);
++        assert_eq!((h.fatal.as_str(), h.guest_pc, h.flags & F_GUEST_PC), ("trap at 0x1234", 0x83c6_6310, F_GUEST_PC));
++        let full = block_of(|b| b[FATAL_AT..FATAL_AT + FATAL_CAP].fill(b'x'));
++        assert_eq!(Head::parse(&full).fatal.len(), FATAL_CAP, "no NUL: the room whole, never past it");
++        let old = Head::parse(&block_of(|_| {}));
++        assert!(old.fatal.is_empty() && old.guest_pc == 0, "an old game's block: none");
++        assert!(FATAL_AT + FATAL_CAP <= 1024 && FATAL_AT >= 584 + 8);
++    }
++
+     #[test]
+     fn maps_lines_parse_and_what_was_read_is_found() {
+         let m = parse_maps(
+diff --git a/builder/crates/crash/src/record.rs b/builder/crates/crash/src/record.rs
+index 79bf197f7..1de176736 100644
+--- a/builder/crates/crash/src/record.rs
++++ b/builder/crates/crash/src/record.rs
+@@ -8,7 +8,7 @@
+ 
+ use crate::names;
+ use crate::redact::Who;
+-use build_core::crash_block::{F_FILTER, F_GUEST, Head, Map, Seen, guest_pointers, pointer_bytes};
++use build_core::crash_block::{F_FILTER, F_GUEST, F_GUEST_PC, Head, Map, Seen, guest_pointers, pointer_bytes};
+ 
+ /// The most host frames a record lists.
+ const FRAMES: usize = 32;
+@@ -196,6 +196,13 @@ pub fn crash(seen: &Seen, run: &RunFacts, who: &Who, host: &str) -> String {
+     o.put("when", names::utc(seen.when));
+     o.put("uptime_s", (seen.when - run.started).max(0));
+     o.put("reason", reason(h.reason));
++    // (coop-crash-fatal-text) the fatal error's own message and where the guest thread stopped (a lifted-code trap)
++    if !h.fatal.trim().is_empty() {
++        o.put("fatal", fatal_text(&h.fatal, who, host));
++    }
++    if h.flags & F_GUEST_PC != 0 {
++        o.put("guest_pc", format!("0x{:x}", h.guest_pc));
++    }
+     o.put("thread", label(&h.thread, who, host, 47));
+     o.put("module_offset", module_line(&seen.maps, h.pc, who, host));
+     o.put("last_present_age_ms", "unknown");
+@@ -284,6 +291,29 @@ pub fn crash(seen: &Seen, run: &RunFacts, who: &Who, host: &str) -> String {
+     o.0.join("\n") + "\n"
+ }
+ 
++/// (coop-crash-fatal-text) The most bytes of a `fatal` line.
++const FATAL_MAX: usize = 240;
++
++/// (coop-crash-fatal-text) A FATAL message as a record holds it: unlike a [`label`] it stays (it names the trap and its
++/// address, which is why it is kept), with this PC's home folder and user name out (`Who::redact`, the rule of every
++/// log line), `host` (any case) as `<host>`, any byte outside printable ASCII a `?`, at most [`FATAL_MAX`] bytes.
++fn fatal_text(text: &str, who: &Who, host: &str) -> String {
++    let mut t = who.redact(text);
++    if !host.is_empty() {
++        let (lower, needle) = (t.to_ascii_lowercase(), host.to_ascii_lowercase());
++        let mut out = String::new();
++        let mut at = 0;
++        while let Some(i) = lower[at..].find(&needle) {
++            out.push_str(&t[at..at + i]);
++            out.push_str("<host>");
++            at += i + needle.len();
++        }
++        out.push_str(&t[at..]);
++        t = out;
++    }
++    t.trim().chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).take(FATAL_MAX).collect()
++}
++
+ fn valid_run_id(id: &str) -> bool {
+     id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+ }
+@@ -561,4 +591,29 @@ mod tests {
+         );
+         assert!(!crash(&canned(), &RunFacts::default(), &who(), "").contains("coop_note"), "no note: no line");
+     }
++
++    /// (coop-crash-fatal-text) a fatal record names its message (home, user and host out) and, for a halted guest
++    /// thread, where it stopped; an older game's block (none written) has neither line
++    #[test]
++    fn a_fatal_record_names_its_message_and_the_guest_pc() {
++        use build_core::crash_block::{FATAL_AT, FATAL_CAP};
++        let mut s = canned();
++        s.block[24] = 3; // (hos_fatal)
++        let msg = b"trap at 0x83c66310 (insn 00000000) /home/private-user/x on PRIVATE-HOST\x01";
++        s.block[FATAL_AT..FATAL_AT + msg.len()].copy_from_slice(msg);
++        s.block[44] |= F_GUEST_PC as u8;
++        s.block[584..592].copy_from_slice(&0x83c6_6310u64.to_le_bytes());
++        let text = crash(&s, &RunFacts::default(), &who(), "private-host");
++        assert!(text.contains("\nreason: hos_fatal\nfatal: trap at 0x83c66310 (insn 00000000) "), "{text}");
++        assert!(text.contains("\nguest_pc: 0x83c66310\n"), "{text}");
++        let fatal = text.lines().find(|l| l.starts_with("fatal: ")).unwrap_or_default();
++        assert!(!fatal.contains("private-user") && !fatal.to_ascii_lowercase().contains("private-host"), "{fatal}");
++        assert!(fatal.contains("<host>") && fatal.ends_with('?'), "{fatal}");
++        let long = vec![b'a'; FATAL_CAP];
++        s.block[FATAL_AT..FATAL_AT + FATAL_CAP].copy_from_slice(&long);
++        let cut = crash(&s, &RunFacts::default(), &who(), "");
++        assert_eq!(cut.lines().find(|l| l.starts_with("fatal: ")).map(str::len), Some(7 + FATAL_MAX));
++        let old = crash(&canned(), &RunFacts::default(), &who(), "");
++        assert!(!old.contains("fatal: ") && !old.contains("guest_pc"), "{old}");
++    }
+ }
+diff --git a/gpu/vk/tests/framelog/log_levels.cpp b/gpu/vk/tests/framelog/log_levels.cpp
+index 74b9cbbf5..eecdd4c97 100644
+--- a/gpu/vk/tests/framelog/log_levels.cpp
++++ b/gpu/vk/tests/framelog/log_levels.cpp
+@@ -14,7 +14,7 @@ std::string queued;
+ static int log_queue(const char* line) { queued = line; return 1; }
+ std::string fatal_reason;
+ int fatal_calls;
+-void hos_crash_record_fatal(const uint64_t*, int reason) {
++void hos_crash_record_fatal(const uint64_t*, int reason, const char*, const uint64_t*) {
+     fatal_reason = reason == HOS_CRASH_REASON_DEVICE_LOST ? "device lost" : reason == HOS_CRASH_REASON_VULKAN ? "Vulkan fatal" : "?";
+     fatal_calls++;
+ }
+diff --git a/host/hos_crash_record.c b/host/hos_crash_record.c
+index a38301f67..954e6df91 100644
+--- a/host/hos_crash_record.c
++++ b/host/hos_crash_record.c
+@@ -35,6 +35,9 @@ _Static_assert(offsetof(HosCrashBlock, ended) == 8 && offsetof(HosCrashBlock, cl
+ _Static_assert(HOS_CRASH_GUEST_AT + HOS_CRASH_GUEST_CAP <= HOS_CRASH_BLOCK_SIZE, "the copies fit");
+ _Static_assert(offsetof(HosCrashBlock, note_bytes) == 576 && HOS_CRASH_NOTE_AT == sizeof(HosCrashBlock) &&
+                HOS_CRASH_NOTE_AT + HOS_CRASH_NOTE_CAP <= HOS_CRASH_STACK_AT, "(coop-crash-note) the note fits");
++_Static_assert(offsetof(HosCrashBlock, guest_pc) == 584 && offsetof(HosCrashBlock, fatal) == 592 &&
++               offsetof(HosCrashBlock, spare) + sizeof(((HosCrashBlock *)0)->spare) == 1024,
++               "(coop-crash-fatal-text) build_core::crash_block reads guest_pc and fatal at these offsets");
+ 
+ static HosCrashBlock *block;
+ #ifdef _WIN32
+@@ -170,6 +173,17 @@ int hos_crash_record_write(const HosCrashContext *c) {
+         flags |= HOS_CRASH_F_GUEST;
+     copy_in(offsetof(HosCrashBlock, thread), (uintptr_t)c->thread, sizeof b->thread - 1);
+     b->thread[sizeof b->thread - 1] = 0;
++    /* (coop-crash-fatal-text) the fatal message (the caller's own buffer, formatted before) and the halted guest pc */
++    if (c->fatal) {
++        size_t n = 0;
++        while (n < sizeof b->fatal - 1 && c->fatal[n]) n++;
++        memcpy(b->fatal, c->fatal, n);
++        b->fatal[n] = 0;
++    }
++    if (c->has_guest_pc) {
++        b->guest_pc = c->guest_pc;
++        flags |= HOS_CRASH_F_GUEST_PC;
++    }
+ #ifdef _WIN32
+     b->tid = GetCurrentThreadId();
+     if (c->native_exception && c->native_context) {
+diff --git a/host/hos_crash_record.h b/host/hos_crash_record.h
+index 76233a369..b57e97db4 100644
+--- a/host/hos_crash_record.h
++++ b/host/hos_crash_record.h
+@@ -49,7 +49,10 @@ typedef struct HosCrashBlock {
+     uint32_t stack_bytes;          /*  568: how much of the host stack is copied at HOS_CRASH_STACK_AT */
+     uint32_t guest_stack_bytes;    /*  572: and of the guest stack at HOS_CRASH_GUEST_AT */
+     uint32_t note_bytes;           /*  576: (coop-crash-note) how much of the note at HOS_CRASH_NOTE_AT is whole */
+-    uint8_t spare[444];            /*  580 */
++    uint32_t spare_580;            /*  580 */
++    uint64_t guest_pc;             /*  584: (coop-crash-fatal-text) a stopped guest thread's pc (HOS_CRASH_F_GUEST_PC) */
++    char fatal[256];               /*  592: (coop-crash-fatal-text) the FATAL message, NUL-ended (cut to 255 bytes) */
++    uint8_t spare[176];            /*  848 */
+     uint8_t exception_record[256]; /* 1024: Windows: the EXCEPTION_RECORD (152 bytes) */
+     uint8_t context[1280];         /* 1280: Windows: the CONTEXT (1232 bytes, 16-aligned) */
+ } HosCrashBlock;
+@@ -62,6 +65,7 @@ enum {
+     HOS_CRASH_F_GUEST = 1,      /* guest[] holds the thread's guest registers */
+     HOS_CRASH_F_CONTEXT = 2,    /* Windows: exception_record and context hold the exception */
+     HOS_CRASH_F_FILTER = 4,     /* the unhandled-exception filter's (only it asks for the minidump) */
++    HOS_CRASH_F_GUEST_PC = 8,   /* (coop-crash-fatal-text) guest_pc holds where the guest thread stopped (a trap) */
+ };
+ 
+ typedef struct HosCrashContext {
+@@ -76,6 +80,11 @@ typedef struct HosCrashContext {
+     const void *native_exception;     /* Windows EXCEPTION_RECORD when available */
+     const void *native_context;       /* Windows CONTEXT when available */
+     int exception_filter;             /* only this path asks for the minidump */
++    /* (coop-crash-fatal-text) a fatal error's own message (formatted before the record: the record copies it, never
++       formats), and the guest's pc where a halted guest thread stopped (a64_trap, a call to no function) */
++    const char *fatal;
++    int has_guest_pc;
++    uint64_t guest_pc;
+ } HosCrashContext;
+ 
+ /* Normal startup, before installing handlers: the builder's block mapped (none: nothing is recorded), the version and the
+@@ -88,8 +97,9 @@ void hos_crash_quit_asked(void);
+ /* Failing-thread path: plain stores into the block, then the wait for the builder (Linux SIGSTOP, Windows the events). The
+    first caller wins and gets 1; a competing fault waits for the builder's read and never overwrites it */
+ int hos_crash_record_write(const HosCrashContext *context);
+-/* mkw_glue.c: adapt a normal fatal call, including hos_fatal and renderer FATAL */
+-void hos_crash_record_fatal(const uint64_t *guest_registers, int reason);
++/* mkw_glue.c: adapt a normal fatal call, including hos_fatal and renderer FATAL. (coop-crash-fatal-text) message: the
++   fatal line's text, already formatted (NULL: none); guest_pc: where a halted guest thread stopped (NULL: not halted) */
++void hos_crash_record_fatal(const uint64_t *guest_registers, int reason, const char *message, const uint64_t *guest_pc);
+ /* (coop-crash-note) The co-op module's note for a next crash record (host/coop_bridge.c host_sym "hos_crash_note"):
+    text lines ('\n' between), at most HOS_CRASH_NOTE_CAP bytes kept, put into the block whole each call (bytes 0: none).
+    Called on a normal thread, never in a crash: note_bytes is 0 while the text changes, so the builder reads the old
+diff --git a/host/hos_thread.c b/host/hos_thread.c
+index 85d5cc0f1..ae7972bfb 100644
+--- a/host/hos_thread.c
++++ b/host/hos_thread.c
+@@ -742,9 +742,10 @@ static void hos_vlog_src(int level, int module, const char *fmt, va_list ap) {
+     char buf[1024], line[LOG_LINE_CAP];
+     vsnprintf(buf, sizeof buf, fmt, ap);
+     if (!strncmp(buf, HOS_REPORT_DEVICE_LOST_PREFIX, sizeof HOS_REPORT_DEVICE_LOST_PREFIX - 1))
+-        hos_crash_record_fatal(NULL, HOS_CRASH_REASON_DEVICE_LOST);
++        hos_crash_record_fatal(NULL, HOS_CRASH_REASON_DEVICE_LOST, buf, NULL);
+     else if (!strncmp(buf, HOS_REPORT_FATAL_PREFIX, sizeof HOS_REPORT_FATAL_PREFIX - 1))
+-        hos_crash_record_fatal(NULL, strstr(buf, "VK_ERROR_DEVICE_LOST") ? HOS_CRASH_REASON_DEVICE_LOST : HOS_CRASH_REASON_VULKAN);
++        hos_crash_record_fatal(NULL, strstr(buf, "VK_ERROR_DEVICE_LOST") ? HOS_CRASH_REASON_DEVICE_LOST : HOS_CRASH_REASON_VULKAN, buf,
++                               NULL);
+     /* (longshot) raw: the builder takes the player's home folder and name out of each line as it copies the game's stderr
+        into the log (build_core::game_log) */
+     uint32_t held_before;
+@@ -800,12 +801,14 @@ void hos_log_at(int level, const char *fmt, ...) {
+ 
+ void hos_fatal(Ctx *c, const char *fmt, ...) {
+     if (!c) c = hos_ctx();
+-    hos_crash_record_fatal(c ? c->x : NULL, HOS_CRASH_REASON_FATAL);
+     char buf[1024];
+     va_list ap;
+     va_start(ap, fmt);
+     vsnprintf(buf, sizeof buf, fmt, ap);
+     va_end(ap);
++    /* (coop-crash-fatal-text) the message first, then the record holds it, and where a halted guest thread stopped
++       (a64_trap's pc): a lifted-code trap's record names its word */
++    hos_crash_record_fatal(c ? c->x : NULL, HOS_CRASH_REASON_FATAL, buf, c && c->halted ? &c->pc : NULL);
+     hos_log_held_out();   /* (coop-log-quiet: the held lines, then the queue) */
+     log_flush();
+     char fatal[1400];
+diff --git a/host/mkw_glue.c b/host/mkw_glue.c
+index 4b94b8a3c..03e910698 100644
+--- a/host/mkw_glue.c
++++ b/host/mkw_glue.c
+@@ -360,10 +360,12 @@ static void record_exception(EXCEPTION_POINTERS *info) {
+     hos_crash_record_write(&context);
+ }
+ 
+-void hos_crash_record_fatal(const uint64_t *guest_registers, int reason) {
++void hos_crash_record_fatal(const uint64_t *guest_registers, int reason, const char *message, const uint64_t *guest_pc) {
+     HosThread *thread = hos_self();
+     HosCrashContext context = {0};
+     context.reason = reason;
++    context.fatal = message;   /* (coop-crash-fatal-text) */
++    if (guest_pc) context.has_guest_pc = 1, context.guest_pc = *guest_pc;
+     context.thread = thread ? hos_thread_name(thread) : "host";
+     context.guest_base = (uintptr_t)A64_MEM;
+     context.guest_size = HOS_GUEST_SPACE;
+diff --git a/host/tests/crash/record.cpp b/host/tests/crash/record.cpp
+index f77fd9f16..dbcadf461 100644
+--- a/host/tests/crash/record.cpp
++++ b/host/tests/crash/record.cpp
+@@ -19,14 +19,14 @@ TEST_CASE("the report, fatal errors and the start keep their order") {
+                          "CRASH: thread %s, sp %#llx", "CRASH: guest backtrace: lr %#llx",
+                          "CRASH: [x%d+%#05x] %016llx %016llx %016llx %016llx"});
+     const std::string fatal = src_block(threads, "void hos_fatal(");
+-    src_in_order(fatal, {"hos_crash_record_fatal(", "vsnprintf("});
++    src_in_order(fatal, {"vsnprintf(", "hos_crash_record_fatal("});
+     src_has_all(fatal, {"log_flush();"});
+     const std::string record = read_repo_file("host/hos_crash_record.c");   // (numbers and a wait: nothing that allocates)
+     src_lacks(src_block(record, "int hos_crash_record_write("), {"hos_log(", "printf(", "malloc(", "fopen(", "open("});
+     src_lacks(record, {"process_vm_readv"});   // (the seccomp filter refuses it)
+     src_in_order(src_block(read_repo_file("gpu/vk/vk_replay.cpp"), "[[noreturn]] void replay_fatal(const char* why) {"),
+                  {"logf(\"vk: FATAL:", "std::_Exit(3)"});
+-    const std::string logger = src_block(threads, "static void hos_vlog(");
++    const std::string logger = src_block(threads, "static void hos_vlog_src(");
+     src_in_order(logger, {"hos_crash_record_fatal(", "snprintf(line,"});
+     src_lacks(logger, {"redact"});   // (the builder redacts each line)
+     for (const char* m : {"void hos_log(", "void hos_log_at("}) {
+diff --git a/host/tests/crash/record_child.c b/host/tests/crash/record_child.c
+index b40281883..a4c66d5ad 100644
+--- a/host/tests/crash/record_child.c
++++ b/host/tests/crash/record_child.c
+@@ -41,6 +41,8 @@ static void on_segv(int sig, siginfo_t *si, void *uctx) {
+ static __attribute__((noinline)) int fatal_here(void) {
+     HosCrashContext c;
+     authored(&c, HOS_CRASH_REASON_FATAL);
++    c.fatal = "trap at 0x83c66310 (insn 00000000)";   /* (coop-crash-fatal-text) */
++    c.has_guest_pc = 1, c.guest_pc = 0x83c66310;
+     c.pc = (uintptr_t)fatal_here;
+     c.sp = (uintptr_t)&c;
+     c.fp = (uintptr_t)__builtin_frame_address(0);

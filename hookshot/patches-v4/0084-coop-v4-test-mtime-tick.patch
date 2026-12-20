@@ -1,0 +1,61 @@
+coop: v4 build-driver tests: a rewrite in place is dated past its install's mtime tick
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0083. Apply with: git apply hookshot/patches-v4/0084-coop-v4-test-mtime-tick.patch
+
+Tests only; no builder or game code changes. Build full 50019955075 (dev d38bf3923, Linux):
+runtimes::tests::the_builder_s_own_dll_of_an_earlier_pin_is_replaced_and_the_player_s_kept failed with left 0, right 1, and
+folder::tests::an_install_with_a_base_links_the_files_that_are_the_bases was left out for the same cause (2, 2) for (2, 1);
+Build full 50515815571 (Linux): folder::tests::an_install_copies_what_changed_and_keeps_what_did_not failed with left 0,
+right 1 (its "two" / "twO" rewrite of the installed bin/b, same cause).
+Each test rewrites a file in place with bytes of the same size ("an earlier pin's" / "the player's own", 16 bytes; "two" /
+"twO" twice) right after folder::install noted its stat (size, mtime, inode). On Linux the mtime moves only on the kernel's
+coarse clock, so a rewrite inside the same tick keeps all three, folder::still_noted takes it for the builder's file, and
+the player's DLL (or the base's changed file) is not seen. A player cannot hit it: their file comes later than the
+install, and a different version of a DLL is a different size. Each test now dates its rewrite 2 s past the file's own
+mtime, as a later write is; every assertion is kept. Forced order (the rewrite set back to the noted mtime) fails both
+old tests with CI's exact assertions.
+
+diff --git a/builder/crates/build-driver/src/folder.rs b/builder/crates/build-driver/src/folder.rs
+index 75e6f12f5..9ee6c7abe 100644
+--- a/builder/crates/build-driver/src/folder.rs
++++ b/builder/crates/build-driver/src/folder.rs
+@@ -1313,6 +1313,11 @@ mod tests {
+         assert_eq!(std::fs::read(out.join("a")).unwrap(), b"three");
+         // (a file changed in the folder since is copied again)
+         std::fs::write(out.join("bin/b"), b"twO").unwrap();
++        // (dated past its install: a same-size write inside one mtime tick of it (Linux's coarse clock) keeps the note's
++        // stat, and the change would be kept by chance)
++        let f = std::fs::File::options().write(true).open(out.join("bin/b")).unwrap();
++        f.set_modified(f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(2)).unwrap();
++        drop(f);
+         assert_eq!(install(&out, &files, &[], &[], None).unwrap().copied, 1);
+         assert_eq!(std::fs::read(out.join("bin/b")).unwrap(), b"two");
+         assert!(!out.join("a.new").exists());
+@@ -1384,6 +1389,11 @@ mod tests {
+         std::fs::write(out.join("cache/seeded.bin"), b"seed").unwrap();
+         // (a file the base has changed since its note: copied, not linked)
+         std::fs::write(base.join("data/b"), b"twO").unwrap();
++        // (dated past its install: a same-size write inside one mtime tick of it (Linux's coarse clock) keeps the note's
++        // stat, and the base's file would be linked by chance)
++        let f = std::fs::File::options().write(true).open(base.join("data/b")).unwrap();
++        f.set_modified(f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(2)).unwrap();
++        drop(f);
+         let c = install(&out, &files(&out), &[], &[], Some(&base)).unwrap();
+         assert_eq!((c.copied, c.linked), (2, 1));
+         assert!(fsx::same_file(&out.join("a"), &base.join("a")));
+diff --git a/builder/crates/build-driver/src/runtimes.rs b/builder/crates/build-driver/src/runtimes.rs
+index 65c846b65..f72415be3 100644
+--- a/builder/crates/build-driver/src/runtimes.rs
++++ b/builder/crates/build-driver/src/runtimes.rs
+@@ -1478,6 +1478,11 @@ mod tests {
+         let theirs = players(&out, dsts.iter().cloned());
+         assert!(theirs.is_empty(), "the builder's own earlier files are not the player's: {theirs:?}");
+         std::fs::write(&dsts[0], b"the player's own").unwrap();
++        // (a player's change comes after the install: dated past it, as a same-size write inside one mtime tick of the
++        // install (Linux's coarse clock) keeps the note's stat and would be taken for the builder's file by chance)
++        let f = std::fs::File::options().write(true).open(&dsts[0]).unwrap();
++        f.set_modified(f.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(2)).unwrap();
++        drop(f);
+         assert_eq!(players(&out, dsts.iter().cloned()).len(), 1);
+         let got = fetch(&[Upscaler::Xess], true, None, false, false, false, &cache, &out, &r);
+         assert!(got.is_ok_and(|g| g.files.is_empty() && g.kept.len() == 1));

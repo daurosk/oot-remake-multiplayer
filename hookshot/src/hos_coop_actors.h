@@ -48,10 +48,19 @@
    step goes when the check answers 0), so that death stays. Only for the step whose stops LIFE_STOPS passed (an
    owner's death on its copy, the test script's kill on our own). */
 #define HOS_COOP_WORLD_LIFE_REVIVE 9u
+/* design-enemy-copy-awake-0145 phase 2 (patch 0101 / patches-v4 0087, hos_coop_far_skip.h): an actor's pre-calc
+   main+0x2c1bbb0 at its two tests of the level-of-detail flags u16 [[actor+0x270]+0xb0]+0xc4, asked only while the
+   module's held count (hos_coop_far_skip_words) is not 0: CALC_SKIP_ASK at main+0x2c1bc10 (bits 1 and 2: the calc
+   skip request 0x248e9a85), LEVEL_SKIP_ASK at main+0x12bac8 (bit 4: request 0x69eb5887, the BSA update gated). a = the
+   actor, b = the address (in hookshot.exe) of a uint32 holding 0. The module may set it to 1 (only for a copy it
+   holds, lichii/hook/coop_copy_awake.h Table): the test then takes the game's own "not far" exit (main+0x2c1bd14 /
+   main+0x12c3e0) with the flags as read. Shape of CREATE_STOP; one number per site (the event carries two values). */
+#define HOS_COOP_WORLD_CALC_SKIP_ASK 10u
+#define HOS_COOP_WORLD_LEVEL_SKIP_ASK 11u
 
 /* The event numbers are one space with hos_coop_world.h's, which names the ranges: the actor events have
-   HOS_COOP_WORLD_ACTOR_FIRST to HOS_COOP_WORLD_ACTOR_LAST (2 to 15; 2 to 9 used). */
-#if HOS_COOP_WORLD_CREATE_REQUEST < HOS_COOP_WORLD_ACTOR_FIRST || HOS_COOP_WORLD_LIFE_REVIVE > HOS_COOP_WORLD_ACTOR_LAST
+   HOS_COOP_WORLD_ACTOR_FIRST to HOS_COOP_WORLD_ACTOR_LAST (2 to 15; 2 to 11 used). */
+#if HOS_COOP_WORLD_CREATE_REQUEST < HOS_COOP_WORLD_ACTOR_FIRST || HOS_COOP_WORLD_LEVEL_SKIP_ASK > HOS_COOP_WORLD_ACTOR_LAST
 #error "hos_coop_actors.h: an actor event number outside its range (hos_coop_world.h)"
 #endif
 

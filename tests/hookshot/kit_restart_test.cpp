@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The Insert menu's Restart through the kit's start file (hookshot/src/hos_coop_restart.h, patch 0072, rows 472 + 473,
-// reports/design-restart-472.md phase 1): which restart a game makes, the block the kit's start file is given, and that
-// the header is the same file in the module and in the patch.
+// The Insert menu's Restart through the kit's start file (hookshot/src/hos_coop_restart.h, v3 patch 0072, rows 472 + 473,
+// reports/design-restart-472.md phase 1): which restart a game makes, the block the kit's start file is given, and, on
+// Longshot 4, the module's own restart (coop_ui_restart_os.cpp) with the host's clean close (patches-v4 0018).
 #include <doctest/doctest.h>
 #include "coop_test_paths.hpp"
 
@@ -29,23 +29,21 @@ std::string ReadText(const std::filesystem::path& p) {
     return out;
 }
 
-// The lines a patch adds to a new file, without their '+'.
-std::string NewFile(const std::string& patch, const std::string& path) {
-    const auto start = patch.find("+++ b/" + path + "\n");
-    REQUIRE(start != std::string::npos);
-    auto at = patch.find('\n', patch.find("@@", start)) + 1;
-    std::string out;
-    while (at < patch.size()) {
-        const auto end = patch.find('\n', at);
-        const std::string line = patch.substr(at, end - at);
-        if (line.empty() || line[0] != '+') break;
-        out += line.substr(1) + "\n";
-        at = end + 1;
+// No Longshot 4 patch carries a host copy of `header`: on v4 the header is the module's alone.
+bool NoPatchCopies(const std::string& header) {
+    bool none = true;
+    for (const auto& entry : std::filesystem::directory_iterator(kRepo / "hookshot" / "patches-v4")) {
+        if (entry.path().extension() != ".patch") continue;
+        if (ReadText(entry.path()).find("+++ b/host/" + header + "\n") != std::string::npos) {
+            INFO(entry.path().filename().string());
+            none = false;
+        }
     }
-    return out;
+    return none;
 }
 
-std::string PatchText() { return ReadText(kRepo / "hookshot" / "patches" / "0072-coop-kit-restart.patch"); }
+// v3 0072's relaunch_kit (host/hos_relaunch.c), moved into the module on Longshot 4.
+std::string ModuleRestart() { return ReadText(kRepo / "hookshot" / "src" / "coop_ui_restart_os.cpp"); }
 
 // A Windows environment block from its strings, and back.
 std::vector<wchar_t> Block(const std::vector<std::wstring>& vars) {
@@ -123,31 +121,41 @@ TEST_CASE("kit restart: an old OOT_COOP_RESTART_OF is replaced, in any case, and
           std::vector<std::wstring>{L"HOS_RESTART_OFF=1", L"OOT_COOP_RESTART_LOOP=1", L"OOT_COOP_RESTART_OF=5"});
 }
 
-TEST_CASE("kit restart: hos_coop_restart.h is the same file in the module and in patch 0072") {
-    CHECK(NewFile(PatchText(), "host/hos_coop_restart.h") ==
-          ReadText(kRepo / "hookshot" / "src" / "hos_coop_restart.h"));
+TEST_CASE("kit restart: hos_coop_restart.h is the module's own on Longshot 4, its restart uses the rule and the block") {
+    // (v3 0072 carried a host copy; on v4 the module restarts itself, so one file: no patch copy to drift)
+    CHECK(NoPatchCopies("hos_coop_restart.h"));
+    const std::string m = ModuleRestart();
+    CHECK(m.find("#include \"hos_coop_restart.h\"") != std::string::npos);
+    CHECK(m.find("hos_coop_restart_env_block(from, static_cast<unsigned long>(GetCurrentProcessId()))") != std::string::npos);
+    CHECK(m.find("return hos_coop_restart_how(std::getenv(HOS_COOP_RESTART_KIT_START_ENV),") != std::string::npos);
 }
 
-TEST_CASE("kit restart: patch 0072 asks the kit first and exits with the code it set") {
-    const std::string p = PatchText();
-    CHECK(p.find("+    if (relaunch_kit()) return;") != std::string::npos);
-    CHECK(p.find("+    ExitProcess((UINT)relaunch_exit_code);") != std::string::npos);
-    CHECK(p.find("+            relaunch_exit_code = HOS_COOP_RESTART_EXIT_CODE;") != std::string::npos);
-    // (no path in the command line: the kit's folder is the current directory)
-    CHECK(p.find("L\"cmd.exe /d /s /c \\\"\\\"\" HOS_COOP_RESTART_START_FILE \"\\\"\\\"\"") != std::string::npos);
-    // (patch 0011's own restart lines stay for every game the kit did not start)
-    CHECK(ReadText(kRepo / "hookshot" / "patches" / "0011-coop-mods.patch").find("SetEnvironmentVariableW(L\"OOT_COOP_RESTART\"") !=
+TEST_CASE("kit restart: the module asks the kit first and closes with the code it set (patches-v4 0018's hos_quit)") {
+    // The host hands its clean close with an exit code (hos_close.c hos_quit) to the module's optional export.
+    const std::string p = ReadText(kRepo / "hookshot" / "patches-v4" / "0018-coop-v4-view.patch");
+    CHECK(p.find("+        const set_quit_fn set_quit = (set_quit_fn)coop_sym(coop_module, \"hos_coop_set_quit\");") !=
           std::string::npos);
+    CHECK(p.find("+        if (set_quit) set_quit(hos_quit);") != std::string::npos);
+    const std::string m = ModuleRestart();
+    const auto spawn = m.find("if (!SpawnKit(log)) return false;");
+    const auto closes = m.find("quit(0);", spawn);
+    REQUIRE(spawn != std::string::npos);
+    CHECK(closes != std::string::npos);   // (the kit's start file first, then the close)
+    CHECK(m.find("quit(HOS_COOP_RESTART_EXIT_CODE);") != std::string::npos);
+    // (no path in the command line: the kit's folder is the current directory)
+    CHECK(m.find("L\"cmd.exe /d /s /c \\\"\\\"\" HOS_COOP_RESTART_START_FILE \"\\\"\\\"\"") != std::string::npos);
+    // (every game the kit did not start: Longshot's own restart)
+    CHECK(m.find("Longshot's own restart\");\n    return false;") != std::string::npos);
 }
 
-TEST_CASE("kit restart: the Mods tab's Reset game asks Longshot's own Restart (patch 0072's menu want -4)") {
-    const std::string p = PatchText();
-    CHECK(p.find("+#define HOS_COOP_MENU_WANT_RESTART (-4)") != std::string::npos);
-    const auto branch = p.find("+    } else if (coop_want == HOS_COOP_MENU_WANT_RESTART) {");
-    REQUIRE(branch != std::string::npos);
-    const auto restart = p.find("+        menu_restart_game();", branch);
-    CHECK(restart != std::string::npos);
-    CHECK(p.find("+        save();", branch) < restart);   // (saved first, as Longshot's Restart row)
+TEST_CASE("kit restart: the Mods tab's Reset game asks the Squadala window, then the module's restart (row 0072 on v4)") {
+    // Longshot 4: the window asks once more, the yes restarts through the kit's start file (or Longshot's own).
+    const std::string module = ReadText(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    const auto ask = module.find("    menu.restart_ask = [] {\n        CoopUiIpc::RestartAsk ask;\n        ask.kit = CoopUiRestart::Kit();");
+    const auto yes = module.find("            return CoopUiRestart::Restart([](const char* line) { LOG_INFO(Core, \"{}\", line); }) ? 1 : 0;");
+    REQUIRE(ask != std::string::npos);
+    REQUIRE(yes != std::string::npos);
+    CHECK(ask < yes);
     // (the module's number is the patch's; the want comes from the row's own second press)
     CHECK(ReadText(kRepo / "hookshot" / "src" / "coop_pause.h").find("kWantRestart = -4;") != std::string::npos);
     CHECK(ReadText(kRepo / "hookshot" / "src" / "coop_mods_tab_module.cpp").find("OnReset([] { CoopPause::WantRestart(); })") !=

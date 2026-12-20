@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 
 namespace coop::protocol {
 
@@ -23,6 +23,18 @@ namespace coop::protocol {
 inline constexpr std::uint8_t kHashWay = 2;
 void mark_hash_way(ModHash& hash);
 std::uint8_t hash_way(const ModHash& hash);
+
+// How two players' mod lists differ (the rule of the game's CoopModShare::Compare, which words these; design-hv-setup-
+// menu-0144): a host mod missing, another version, other files (both hashes known and made the same way), hashes made
+// another way (one kit is older; at most one entry), a mod more. A hash not known yet (zero) is not a difference.
+enum class ModDiffKind : std::uint8_t { missing, version, files, host_kit_older, own_kit_older, extra };
+struct ModDiff {
+  ModDiffKind kind = ModDiffKind::missing;
+  const ModEntry* host = nullptr;  // missing, version, files
+  const ModEntry* mine = nullptr;  // version, files, extra
+};
+std::vector<ModDiff> mod_diffs(const ModList& host, const ModList& mine);
+inline bool mods_same(const ModList& host, const ModList& mine) { return mod_diffs(host, mine).empty(); }
 
 // A randomizer seed's mod id (the folder OOTRR builds, randomizer-<seed word>; its id is the folder's name in lower
 // case), and its seed word in capitals as the chat says it ("randomizer-n2bteykm-keysanity" -> "N2BTEYKM-KEYSANITY").
@@ -81,5 +93,28 @@ std::string rando_settings_name(const std::vector<ModSetting>& values);
 // values, nullptr when not known yet (the tag names the seed only).
 inline constexpr std::size_t kMaxWorldTagBytes = 48;  // (= relay_wire.hpp kMaxRoomTagBytes)
 std::string world_tag(const ModList& host, const std::vector<ModSetting>* values);
+
+// Match the host (design-mods-match-host-0144): what a guest's game switches so its needed-alike mods are the host's.
+// `installed`: every mod of this game that every player needs alike ("coop" not "own", not co-op's own packs), on or
+// off, by its MOD_LIST id and version. A randomizer seed and the randomizer's control mod are the seed gate's
+// (docs/seed-gate.md) and never in a plan. A hash not known yet is no difference.
+struct InstalledMod {
+  std::string id;
+  std::string version;
+  bool on = false;
+  bool operator==(const InstalledMod&) const = default;
+};
+struct MatchPlan {
+  std::vector<std::string> off;            // on here, the host does not run it: switched off for the session
+  std::vector<std::string> on;             // the host runs it, here it is off with the same version: switched on
+  std::vector<ModEntry> missing;           // the host runs it, this game has not got it: told (ask the host for it)
+  std::vector<ModEntry> other_version;     // the host's entry; this game has another version: told, left as it is
+  std::vector<ModEntry> other_files;       // the host's entry; same version, other files: told, left as it is
+  bool switches() const { return !off.empty() || !on.empty(); }
+  bool empty() const { return !switches() && missing.empty() && other_version.empty() && other_files.empty(); }
+  bool operator==(const MatchPlan&) const = default;
+};
+// `mine`: this game's own MOD_LIST (for the hashes of the mods on now; nullptr: none known).
+MatchPlan match_plan(const ModList& host, const std::vector<InstalledMod>& installed, const ModList* mine);
 
 }  // namespace coop::protocol

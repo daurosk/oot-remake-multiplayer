@@ -33,9 +33,14 @@ std::optional<std::uint32_t> KeyVk(std::string_view name) {
     if (name == "Esc") return 0x1Bu;
     if (name == "Enter") return 0x0Du;
     if (name == "Backspace") return 0x08u;
+    if (name == "Space") return 0x20u;
     if (name.size() == 1) {
         const char c = name[0];
         if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return static_cast<std::uint32_t>(c);
+        // tooling-live-kit-reach-0145: the Join page's signs (an address's '.' and ':', a code's '-'), US keys
+        if (c == '.') return 0xBEu;              // VK_OEM_PERIOD
+        if (c == '-' || c == '_') return 0xBDu;  // VK_OEM_MINUS ('_' with Shift)
+        if (c == ':') return 0xBAu;              // VK_OEM_1 (';', ':' with Shift)
         return std::nullopt;
     }
     if (name.size() < 2 || name.size() > 3 || name[0] != 'F') return std::nullopt;
@@ -82,6 +87,7 @@ void Gate::AtFrame() {
         }
         if (idle_s_ > 0 && std::chrono::duration<double>(Clock::now() - touched_).count() >= idle_s_) {
             want_hold_ = false;
+            HoldDone();
             end_note_ = "idle";
             break;
         }
@@ -111,6 +117,7 @@ bool Gate::Pause(std::chrono::milliseconds timeout) {
     std::unique_lock lock(mu_);
     touched_ = Clock::now();
     want_hold_ = true;
+    HoldAsked();
     if (!held_) budget_ = 0;  // (a step not yet begun is cancelled: the hold comes at the next frame)
     return cv_.wait_for(lock, timeout, [&] { return held_ && budget_ == 0; });
 }
@@ -118,6 +125,7 @@ bool Gate::Pause(std::chrono::milliseconds timeout) {
 void Gate::Resume() {
     std::lock_guard lock(mu_);
     want_hold_ = false;
+    HoldDone();
     budget_ = 0;
     cv_.notify_all();
 }
@@ -163,6 +171,30 @@ void Gate::Touch() {
 std::string Gate::TakeEndNote() {
     std::lock_guard lock(mu_);
     return std::exchange(end_note_, {});
+}
+
+void Gate::HoldAsked() {
+    if (hold_on_) return;
+    hold_on_ = true;
+    hold_since_ = Clock::now();
+    hold_frame0_ = frame_;
+}
+
+void Gate::HoldDone() {
+    if (!hold_on_) return;
+    hold_on_ = false;
+    hold_end_ = HoldSpan{std::chrono::duration<double>(Clock::now() - hold_since_).count(), frame_ - hold_frame0_};
+}
+
+std::optional<Gate::HoldSpan> Gate::TakeHoldEnd() {
+    std::lock_guard lock(mu_);
+    return std::exchange(hold_end_, std::nullopt);
+}
+
+char KeyTyped(std::string_view name) {
+    if (name.size() != 1) return 0;
+    const char c = name[0];
+    return c == '.' || c == '-' || c == ':' || c == '_' ? c : 0;
 }
 
 // ---- the requests ----
@@ -518,12 +550,13 @@ std::optional<Request> ParseRequest(std::string_view line, std::string& error) {
         const auto key = v->Text("key");
         const auto vk = key ? KeyVk(*key) : std::nullopt;
         if (!vk) {
-            error = "key: F1 to F12, A to Z, 0 to 9, Esc, Enter or Backspace (a host key, as the window gives it to "
-                    "the module), or text";
+            error = "key: F1 to F12, A to Z, 0 to 9, . - : _, Space, Esc, Enter or Backspace (a host key, as the window "
+                    "gives it to the module), or text";
             return std::nullopt;
         }
         r.key = *key;
         r.vk = *vk;
+        r.typed = KeyTyped(*key);
         return r;
     }
     error = "cmd: hello, state, pause, resume, step, input, move, act, warp, flag, flag_read, text, give, dump, shot or key";
@@ -878,12 +911,25 @@ std::string GiveRefusal(const CoopModJson::Value* status) {
     return "";
 }
 
-std::string LinkMembers(const CoopModJson::Value* status) {
+std::optional<double> FacingDegOfRows(const std::array<float, 9>& rows) {
+    const double x = rows[2], z = rows[8];
+    if (!std::isfinite(x) || !std::isfinite(z) || std::hypot(x, z) < 1e-4) return std::nullopt;
+    double d = std::fmod(std::atan2(x, z) * 180.0 / 3.14159265358979323846 + 180.0, 360.0);
+    return (d < 0.0 ? d + 360.0 : d) - 180.0;  // (Longshot's state_wrap)
+}
+
+std::string LinkMembers(const CoopModJson::Value* status, std::optional<double> facing) {
     const auto* game = GameOf(status);
     const bool old = SnapshotIsOld(status);
     std::string out;
     for (const char* k : {"pos", "facing", "camera", "life", "max_life", "rupees", "age", "event", "loading", "prompt"}) {
         const auto* v = old || !game ? nullptr : game->Get(k);
+        if (!old && game && facing && std::isfinite(*facing) && std::string_view(k) == "facing") {
+            char text[32];
+            std::snprintf(text, sizeof text, "%.1f", *facing);
+            out += ",\"facing\":" + std::string(text);
+            continue;
+        }
         out += ",\"" + std::string(k) + "\":" + (v ? Compact(*v) : std::string("null"));
     }
     const auto* at = game ? game->Get("frame") : nullptr;

@@ -42,3 +42,20 @@ TEST_CASE("show delay (hook): the floor is 60 ms, the setting brings the old 100
     CoopShowDelay::Set(5, 0);
     CHECK(CoopShowDelay::Us(5) == 60'000);
 }
+
+TEST_CASE("build-sync-enemies-0144 P3: an owner's copies drawn past their newest sample too often are shown later") {
+    CoopCopyDelay::Instance().Reset();
+    CoopCopyDelay::Table::SetOn(true);
+    REQUIRE(Sync::BehindUs(5) == Sync::kBehindUs);
+    std::uint64_t at = 1'000'000;
+    for (int i = 0; i < 130; ++i, at += 16'000) {
+        CoopCopyDelay::Instance().Show(5, i % 3 == 0, at);
+    }
+    CHECK(Sync::BehindUs(5) == Sync::kBehindUs + CoopCopyDelay::kRaiseUs);
+    CHECK(Sync::BehindUs(6) == Sync::kBehindUs);
+    // The hit hold waits for the owner's answer that much later too (both ways).
+    CHECK(Sync::AnswerHoldUs(Sync::kHitNoWakeUs, 5) == Sync::kHitNoWakeUs + 2 * CoopCopyDelay::kRaiseUs);
+    CoopCopyDelay::Instance().Reset();
+    CoopCopyDelay::Table::SetOn(false);
+    CHECK(Sync::BehindUs(5) == Sync::kBehindUs);
+}

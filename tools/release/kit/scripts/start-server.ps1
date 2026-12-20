@@ -37,6 +37,11 @@ if ($Bind.Trim()) {
 . (Join-Path $PSScriptRoot 'kit-paths.ps1')
 . (Join-Path $PSScriptRoot 'invite.ps1')
 $kitAccess = Read-KitServerAccess (Join-Path $kit 'coop-options.ini')
+if ($kitAccess.FriendsOnly) {
+    # Steam friends only (friends_only = on): this server has no Steam link; never an open game instead.
+    Write-Host "Steam friends only: host from the game's Multiplayer menu (Host a game). This server does not host it."
+    exit 1
+}
 $password = $kitAccess.Password
 if ($kitAccess.PublicGame) {
     # A public game (public_game = on): the room Host.bat chose (or a ready one), its password made from it.
@@ -48,10 +53,16 @@ if ($kitAccess.PublicGame) {
 # makes it and hands it over in OOT_COOP_SESSION_PASSWORD, so the host's own game has it too.
 $madePassword = $false
 if ($null -eq $password) {
-    $password = if ($env:OOT_COOP_SESSION_PASSWORD) { $env:OOT_COOP_SESSION_PASSWORD } else { New-JoinPassword }
+    # (with a room name: the one kept for it, kit-paths.ps1)
+    $password = if ($env:OOT_COOP_SESSION_PASSWORD) { $env:OOT_COOP_SESSION_PASSWORD } else { Get-KitKeptPassword $kitAccess }
+    if (-not $password) {
+        $password = New-JoinPassword
+        Save-KitKeptPassword (Join-Path $kit 'coop-options.ini') $kitAccess $password
+    }
     $madePassword = $true
 }
 if (-not (Test-CoopPassword $password)) { Write-Host 'server_password: no spaces, at most 128 characters. The server was not started.'; exit 1 }
+if (-not $madePassword -and -not (Test-CoopHostPassword $password)) { Write-Host 'server_password: at least 6 characters. The server was not started.'; exit 1 }
 $env:OOT_COOP_SERVER_PASSWORD = $password
 $access += @('--password-env', 'OOT_COOP_SERVER_PASSWORD')
 # The router forward (upnp = yes) and the relay (relay = address): docs/play-online.md.
@@ -65,6 +76,10 @@ if ($kitAccess.RelayKey) { $env:OOT_COOP_RELAY_KEY = $kitAccess.RelayKey }
 $access += @('--pvp', $(if ($kitAccess.Pvp) { 'on' } else { 'off' }))
 # Wait for the party (coop-options.ini party_wait = off turns it off; on by default, as the game's own Host).
 $access += @('--party-wait', $(if ($kitAccess.PartyWait) { 'on' } else { 'off' }))
+# One owner per boss for the whole fight (coop-options.ini boss_one_owner = off: the turns as before).
+$access += @('--boss-one-owner', $(if ($kitAccess.BossOneOwner) { 'on' } else { 'off' }))
+# A boss's own parts go with its owner (coop-options.ini boss_parts_follow_root = off: a player of their own, as before).
+$access += @('--boss-parts-follow-root', $(if ($kitAccess.BossPartsFollowRoot) { 'on' } else { 'off' }))
 
 $logs = Join-Path $kit 'logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
@@ -76,7 +91,11 @@ if ($kitAccess.PublicGame) {
     Write-Host "Public game: room $($kitAccess.RelayRoom). Anyone can join it from Public games with no password, only through the relay (your address is never shown). Kick or ban in the game's Lobby tab."
 }
 elseif ($madePassword) {
-    Write-Host 'Join password: a new random one for this session; it is inside the invite code (server_password in coop-options.ini sets your own).'
+    if (Get-KitPasswordRoom $kitAccess) {
+        Write-Host 'Join password: a random one, kept for your room name; it is inside the invite code (server_password in coop-options.ini sets your own; delete the kept_password line there for a new one).'
+    } else {
+        Write-Host 'Join password: a new random one for this session; it is inside the invite code (server_password in coop-options.ini sets your own).'
+    }
     # Shown here only (never in the log), for friends who join by a VPN or home-network address.
     Write-Host "Join password for this session: $password   (only needed when a friend joins by address instead of the invite code)"
 }

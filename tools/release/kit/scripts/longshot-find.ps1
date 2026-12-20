@@ -1,7 +1,7 @@
 # Finds the player's Longshot 4 (design-longshot4-install, phase I1; reports/design-longshot4-install.md sections 2-4).
 # Dot-source it. Every function here only READS: no file under a Longshot folder is ever written (the test checks).
 #
-# Longshot's own rules this follows (v4.1.0 docs, the tree at hookshot/PIN-v4):
+# Longshot's own rules this follows (v4.2.0 docs, the tree at hookshot/PIN-v4):
 #   - a launcher install: %LOCALAPPDATA%\Longshot\data\versions\<version>\Longshot.exe, profiles in ...\data\profiles\<id>
 #     (docs/user/updates-and-saves.md:178-186); a portable launcher: the same under <its folder>\Longshot\data;
 #   - beside a launcher-installed program, launcher-instance.json (format 1: absolute 'profiles' and 'cache' folders,

@@ -36,9 +36,12 @@ bool IsBreakable(std::string_view name);
 
 // A randomizer gold twin (OOTRR `<breakable>_Gold`, pot_slice/twin.rs KINDS +
 // SUFFIX): the shuffled pot, crate, beehive, lift rock or grass tuft that
-// always respawns and makes its check's pickup when broken (row 484). Each
-// game's own: never shared, remembered, broken or deleted by co-op; whether
-// its check is taken goes by the seed's flag + pick key (row 471).
+// always respawns and makes its check's pickup when broken (row 484). Not
+// IsBreakable (the objects sync and its deletes keep away), but a world
+// object: WorldSync shares its carry and break and keeps the break while
+// anyone is in the scene, breaking it only natively (life 0), never deleting
+// it, so its pickup shows (fix-gold-twin-look-sync-0144). Whether its check is
+// taken goes by the seed's flag + pick key (row 471).
 // Obj_Token_Gold and Enemy_Skulltula_Gold are not twins.
 bool IsGoldTwin(std::string_view name);
 
@@ -82,6 +85,10 @@ bool IsBlockAnchor(std::string_view name);
 // The push blocks whose own rest place a followed push fixes (issue 147):
 // the MovableBox family and the slider box, not the Armos statue.
 bool IsPushBlock(std::string_view name);
+
+// build-sync-world-0144 P3: a movable our Link pushes or pulls (blocks, statues, graves; not a roller, which moves by
+// itself): its move is sent only by the game whose Link is at it when it starts (the pusher's game owns it).
+bool IsPushedByLink(std::string_view name);
 
 // Grass that is an actor: a tuft that is cut is deleted at once in the other
 // games (writing life 0 did not remove it, run of 2026-11-09).
@@ -595,8 +602,13 @@ public:
     static constexpr std::uint64_t kPlaceAfterUs = kRestUs - kStampSlackUs;
     static constexpr std::uint64_t kQuietUs = 1'500'000;     // after following: no claim while it settles
     static constexpr float kAtBlockM = 2.0f;                  // push diagnostics: our Link this near a block
+    // build-sync-world-0144 P3: a block, statue or grave Link pushes or pulls is owned by the pusher's game: its move
+    // is ours to send only when it starts with our Link at it (across, not up: a block is up to ~2 m wide).
+    static constexpr float kPusherM = 3.0f;
+    static constexpr std::uint64_t kSelfMoveNoteUs = 10'000'000;  // "moved by itself here": said at most this often
     static constexpr std::uint64_t kAtBlockNoteUs = 10'000'000;
     static constexpr std::uint64_t kBehindUs = 100'000;      // copies show the mover this late
+    static constexpr float kSeedNearM = 2.0f;  // a new run of moves starts from our copy this near its first move
     static constexpr std::size_t kKeepSamples = 24;  // row 392: > the longest show delay (static_assert in .cpp)
     static constexpr float kSignReachM = 1.5f;  // a swing this near a sign (level) is sent
     static constexpr float kSignHighM = 2.5f;   // and no more than this above or below its foot
@@ -765,6 +777,18 @@ public:
         const auto it = objects_.find(address);
         return it != objects_.end() && it->second.ours;
     }
+    // design-drop-owner-roll-0142 P1: another game's live moves placed this actor within kQuietUs (its mover's game is
+    // where it lands and breaks: the roller of its drop).
+    bool MovedByOther(std::uint64_t address, std::uint64_t now_us) const {
+        const auto it = objects_.find(address);
+        return it != objects_.end() && !it->second.ours && it->second.followed_us != 0 &&
+               now_us - it->second.followed_us < kQuietUs;
+    }
+    // design-drop-owner-roll-0142 P1: a break from elsewhere (its mover's or owner's WORLD_BREAK) is being made here.
+    bool BreakWritten(std::uint64_t address) const {
+        const auto it = objects_.find(address);
+        return it != objects_.end() && it->second.life_written_us != 0;
+    }
     // Issue 194: Poses moves this actor (a world object, or a moved block's base anchor):
     // no event's partner, so its pose goes on while our Link is in an event.
     bool Follows(std::uint64_t address) const {
@@ -827,6 +851,7 @@ private:
         std::uint64_t newest_move_us = 0;
         std::uint8_t newest_mover = 0;
         std::optional<std::uint64_t> place_after_us;
+        bool seed = false;  // fix-box-sync-0144: a new run of moves: our copy's place goes first (WorldSync::Move)
     };
     struct Object {
         std::uint64_t address = 0;
@@ -836,6 +861,7 @@ private:
         bool grass = false;
         bool sign = false;
         bool faller = false;  // IsFaller: falls and stays, never moved or deleted
+        bool twin = false;    // IsGoldTwin: broken here only by life 0, never deleted, never "back"
         bool key = false;     // IsLyingKey or IsGoldToken: its taking is a break
         std::string count;    // the count it adds to (KeyCountOf, kTokenCount)
         bool shifter = false; // IsShifter
@@ -854,7 +880,7 @@ private:
         std::uint64_t held_us = 0;  // since when our Link stands at it, opened elsewhere (0: not)
         // A break from elsewhere being made here.
         std::uint64_t life_written_us = 0;
-        int faller_tries = 0;  // life 0 writes to a faller (kFallerTries)
+        int faller_tries = 0;  // life 0 writes to a faller or a gold twin (kFallerTries)
         bool remove = false;
         // Moves.
         coop::protocol::Vec3 rest{};       // where it last rested for everyone
@@ -876,6 +902,7 @@ private:
         std::uint8_t seen_player = 0;
         bool contested = false;            // row 166: our own move of it gave way to another game's (this follow)
         std::uint64_t at_it_noted_us = 0;  // our Link at it while it follows another's move: last noted (push diagnostics)
+        std::uint64_t self_moved_noted_us = 0;  // P3: it moved here with no Link of ours at it: last noted
         std::uint64_t settle_us = 0;       // when we took it
         std::uint64_t quiet_until = 0;
         // deku-visuals-b: where it rested before the last followed push
@@ -922,6 +949,7 @@ private:
     void HeldBreaks(std::uint64_t now_us, Out& out);
     std::map<std::uint64_t, Held> held_breaks_;  // by placement hash, this scene
     void MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out);
+    void TwinBreak(Object& o, const Break& b, std::uint64_t now_us, Out& out);  // a gold twin: life 0 only
     // One small key back to our game for a lock opened twice (marks `b`),
     // only against a drop of our own key count in the last kOwnDropUs (that
     // drop is then used up).
@@ -952,7 +980,7 @@ private:
     std::vector<std::string> refund_notes_;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> own_drops_;  // (key flag, when)
     bool no_key_logged_ = false;
-    bool twins_said_ = false;  // row 484: the scene's gold twins logged once
+    bool twins_said_ = false;  // the scene's gold twins logged once
     std::uint64_t lent_hash_ = 0;         // the lock a lent key is out for (0: none)
     std::uint32_t lent_key_ = 0;            // its count's flag, to take it back
     std::vector<std::uint32_t> lend_back_;  // lent keys to take back, for this Tick's Out::lend_returns

@@ -30,15 +30,32 @@ void Writer::OnLoadEnd(const std::string& dir_now) {
     } else {
         active_.reset();
     }
+    if (std::exchange(from_title_, false) && active_) {
+        come_back_ = active_;
+    }
 }
 
 void Writer::OnTitle() {
     active_.reset();
     loading_ = false;
+    from_title_ = true;
+    come_back_.reset();
+}
+
+std::optional<Binding> Writer::Guest() const {
+    if (loading_ || !active_ || active_->dir.empty() || active_->records.empty() ||
+        !save::valid_game_id(active_->id)) {
+        return std::nullopt;
+    }
+    return active_;
+}
+
+std::optional<Binding> Writer::TakeComeBack() {
+    return std::exchange(come_back_, std::nullopt);
 }
 
 std::optional<Binding> Writer::Due(const Input& in) const {
-    if (loading_ || !in.in_game || in.formed || in.race_mode) return std::nullopt;
+    if (loading_ || !in.in_game || in.formed || in.hall || in.race_mode) return std::nullopt;
     std::optional<Binding> b;
     if (in.host_own) {
         if (!in.host_id.empty()) b = Binding{std::string(), in.host_id, in.records};
@@ -107,6 +124,16 @@ void OnTitle() {
 std::string Frame(const Input& in, const save::OwnReader& read) {
     std::lock_guard lock(g_mutex);
     return g_writer.Frame(in, read);
+}
+
+std::optional<Binding> Guest() {
+    std::lock_guard lock(g_mutex);
+    return g_writer.Guest();
+}
+
+std::optional<Binding> TakeComeBack() {
+    std::lock_guard lock(g_mutex);
+    return g_writer.TakeComeBack();
 }
 
 }  // namespace CoopOwnRecord

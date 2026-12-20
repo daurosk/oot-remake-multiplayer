@@ -1,12 +1,12 @@
 coop: v4 guards (v3 0023 + 0076): coop.null.* replace sites, coop.heapNull jump; v3 0077 left out (device lost on v4)
 
-Base: Longshot v4.1.0 + patches-v4 0001-0008. Apply with: git apply hookshot/patches-v4/0009-coop-v4-guards.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0008. Apply with: git apply hookshot/patches-v4/0009-coop-v4-guards.patch
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index d6a7fd401..f6ec8c156 100644
+index 7d085fc71..bbaefee63 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -329,3 +329,33 @@ coop.padOffButtons	core
+@@ -397,3 +397,33 @@ coop.padOffButtons	core
  coop.padButtons	core
  coop.padOffSticks	core
  coop.padSticks	core
@@ -41,10 +41,10 @@ index d6a7fd401..f6ec8c156 100644
 +coop.null.at4b85ec	core
 +coop.heapNull	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index c829e00d0..342008e2c 100644
+index 9406c4c91..2315005b5 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -127,6 +127,36 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -136,6 +136,36 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.padButtons", handler: Handler::C(host_sys::sites::coop_pad_buttons()) },
          EngineCallback { site: "coop.padOffSticks", handler: Handler::C(host_sys::sites::coop_pad_off_sticks()) },
          EngineCallback { site: "coop.padSticks", handler: Handler::C(host_sys::sites::coop_pad_sticks()) },
@@ -82,10 +82,10 @@ index c829e00d0..342008e2c 100644
          rust("camera.lens", on_camera_lens),
          // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 9d8f0fb44..629c08148 100644
+index 7cdd79dcd..fdab2d91d 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -151,6 +151,50 @@ unsafe extern "C" {
+@@ -169,6 +169,50 @@ unsafe extern "C" {
      pub fn hos_coop_site_pad_buttons(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.padOffSticks`, the Player's pad read handed to the co-op module (pad site 23); 0.
      pub fn hos_coop_site_pad_off_sticks(c: *mut Ctx) -> c_int;
@@ -136,11 +136,39 @@ index 9d8f0fb44..629c08148 100644
      /// host/coop_bridge.c: `coop.padSticks`, the Player's pad read handed to the co-op module (pad site 21); 0.
      pub fn hos_coop_site_pad_sticks(c: *mut Ctx) -> c_int;
  
+@@ -994,4 +1038,27 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_pad_buttons(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_pad_off_sticks(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_pad_sticks(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0009): its host functions
++    pub unsafe extern "C" fn hos_coop_site_heap_null(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_23(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2c(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2e(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_30(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_32(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_7c1(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_e39(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_e48(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_e5a(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_e5b(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_e5c(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_b8_x0_e5f(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_w20_x0_e58(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_w8_x0_1be0(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_w8_x0_72c(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_w8_x0_7d8(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_w8_x0_e44(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_x8_x0_18(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_x8_x8_1c8(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_x8_x8_20(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_null_x8_x8_50(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index 3e960f17e..f23530f70 100644
+index d9254b4d3..ab74d7f96 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -57,6 +57,50 @@ site_fns! {
+@@ -48,6 +48,50 @@ site_fns! {
      coop_pad_buttons => hos_coop_site_pad_buttons;
      /// `coop.padOffSticks`: the Player's pad read, to the co-op module (host/coop_bridge.c).
      coop_pad_off_sticks => hos_coop_site_pad_off_sticks;
@@ -192,10 +220,10 @@ index 3e960f17e..f23530f70 100644
      coop_pad_sticks => hos_coop_site_pad_sticks;
      /// `present.eventPoll` and `present.eventPollLoop`: the game's present poll answered at once with the render thread,
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 0fa5807b5..ffcbf0ef1 100644
+index ac463819f..8d876e973 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4219,3 +4219,398 @@ signature = "bd4e8662 b9402a68"   # (ldr s2, [x19, #0xe84]: s0/s1 move stick, s1
+@@ -5065,3 +5065,398 @@ signature = "bd4e8662 b9402a68"   # (ldr s2, [x19, #0xe84]: s0/s1 move stick, s1
  offset = 0x4c8
  at = "after"
  builds.e0f3ccfa = { fn = "f_80594ab0" }
@@ -762,10 +790,10 @@ index d9c81aafe..a66eed1c3 100644
 +    return 1;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index 3aa2f6cf1..2f63c4ab4 100644
+index 1f50ccaf5..9fdb169bf 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -209,6 +209,28 @@ int hos_coop_site_pad_buttons(Ctx *c);       /* (coop.pad*: the Player's pad rea
+@@ -230,6 +230,28 @@ int hos_coop_site_pad_buttons(Ctx *c);       /* (coop.pad*: the Player's pad rea
  int hos_coop_site_pad_sticks(Ctx *c);
  int hos_coop_site_pad_off_buttons(Ctx *c);
  int hos_coop_site_pad_off_sticks(Ctx *c);

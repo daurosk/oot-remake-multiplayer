@@ -1,102 +1,103 @@
-"""Tests for hookshot/patches 0088 (nx2/coop_save_picture_guard.py): the guard that sends a save slot's picture with no
-decode heap ([picture+0x240] 0: the save screen's heap had no room when main+0x33cb610 made it) to the game's own
-no-picture path main+0x33cd3bc, instead of the JPEG decode main+0x9ca090 that then reads guest 0 on a ModuleSystemWorker
-thread (row 651).
+"""Tests for patches-v4 0047 (coop.screens.savePicture, host/coop_bridge.c hos_coop_site_save_picture; row 651): the guard that
+sends a save slot's picture with no decode heap ([picture+0x240] 0: the save screen's heap had no room when main+0x33cb610
+made it) to the game's own no-picture path main+0x33cd3bc, instead of the JPEG decode main+0x9ca090 that then reads guest 0
+on a ModuleSystemWorker thread.
 
-The test takes the new file out of the patch and runs it alone (no Longshot source, no game): the install rules with a
-made-up image and lifter, the checked words decoded (the two game branches to the no-picture path, the decode call, the
-unchecked store of the heap), and, where a C compiler is found, the guard's C in a small harness: no heap -> the
-no-picture label and one log line (at most 8), a heap -> on to the decode.
+Reads hookshot/patches-v4 only (no v3 folder, no Longshot source, no game): the site (a `jump` before the load of the
+heap, its signature and guards decoded: the game's tbz and cbz to the no-picture path, the decode call, the no-picture
+path's own load), its wiring and, where a C compiler is found, the handler's C in a small harness: no heap -> 1 (the
+no-picture path) and one log line (at most 8), a heap -> 0 (on to the decode).
 
     python tools/hookshot/tests/test_save_picture_guard.py
 """
 import os
+import re
 import shutil
 import subprocess
 import tempfile
-import types
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-PATCHES = os.path.join(REPO, "hookshot", "patches")
-FILE = "nx2/coop_save_picture_guard.py"
+PATCHES_V4 = os.path.join(REPO, "hookshot", "patches-v4")
 
-
-def patch_text():
-    name = next(n for n in sorted(os.listdir(PATCHES)) if n.startswith("0088-"))
-    with open(os.path.join(PATCHES, name), encoding="utf-8") as f:
+def read_patch(prefix):
+    name = next(n for n in sorted(os.listdir(PATCHES_V4)) if n.startswith(prefix + "-"))
+    with open(os.path.join(PATCHES_V4, name), encoding="utf-8") as f:
         return name, f.read()
 
 
-def new_file(text, path):
-    part = text[text.index("diff --git a/%s b/%s" % (path, path)):]
-    end = part.find("\ndiff --git", 1)
-    part = part if end < 0 else part[:end]
-    body = part[part.index("\n@@ ") + 1:]
-    lines = body.split("\n")[1:]
-    return "\n".join(line[1:] for line in lines if line.startswith("+")) + "\n"
+def added(text, path):
+    """The lines the patch adds to path (all its hunks), as text."""
+    out, on = [], False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            on = line.endswith(" b/" + path)
+            continue
+        if on and line.startswith("+") and not line.startswith("+++"):
+            out.append(line[1:])
+    return "\n".join(out) + "\n"
 
 
-def load():
-    name, text = patch_text()
-    mod = types.ModuleType("coop_save_picture_guard")
-    exec(compile(new_file(text, FILE), name, "exec"), mod.__dict__)
-    return mod
+def site_rows(text):
+    """The [[site]] blocks the patch adds to game/sites/sites.toml, each as {key: value as written (a # comment cut)}."""
+    rows = []
+    for block in added(text, "game/sites/sites.toml").split("[[site]]")[1:]:
+        row = {}
+        for line in block.split("\n"):
+            m = re.match(r'^([\w.]+) = ("(?:[^"\\]|\\.)*")', line) or re.match(r"^([\w.]+) = (.*)$", line)
+            if not m:
+                continue
+            value = m.group(2)
+            if not value.startswith('"'):
+                value = re.split(r"\s+#", value)[0].strip()
+            row[m.group(1)] = value
+        rows.append(row)
+    return rows
 
 
-class Img:
-    def __init__(self, words):
-        self.words = dict(words)
+def words_of(sig):
+    return [int(w, 16) for w in sig.strip('"').split()]
 
-    def word(self, pc):
-        return self.words[pc]
+def check_wired(tc, text, rows, owner="core"):
+    """Each site is wired the way every co-op site is: site_owners, engine.rs, ffi.rs, sites.rs, game_host.h."""
+    owners = added(text, "builder/crates/sites/tests/site_owners.txt").split("\n")
+    engine = added(text, "game/crates/game-core/src/engine.rs")
+    ffi = added(text, "game/crates/host-sys/src/ffi.rs")
+    rs = added(text, "game/crates/host-sys/src/sites.rs")
+    header = added(text, "host/game_host.h")
+    for row in rows:
+        name, eng = row["name"].strip('"'), row["engine"].strip('"')
+        tc.assertIn("%s\t%s" % (name, owner), owners)
+        tc.assertIn('site: "%s"' % name, engine)
+        tc.assertIn("pub fn %s(c: *mut Ctx) -> c_int;" % eng, ffi)
+        tc.assertIn("=> %s;" % eng, rs)
+        tc.assertIn("int %s(Ctx *c);" % eng, header)
+
+def find_cc():
+    for name in ("cc", "gcc", "clang"):
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
 
 
-class Lifter:
-    def __init__(self):
-        self.unless = {}
+def build_run(src_text, prefix, std="gnu11"):
+    """Compile src_text with -Wall -Wextra -Werror, run it, return its stdout lines."""
+    d = tempfile.mkdtemp(prefix=prefix)
+    try:
+        src = os.path.join(d, "t.c")
+        exe = os.path.join(d, "t.exe" if os.name == "nt" else "t")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(src_text)
+        subprocess.run([find_cc(), "-std=" + std, "-Wall", "-Wextra", "-Werror", "-o", exe, src], check=True)
+        return subprocess.run([exe], check=True, capture_output=True, text=True).stdout.strip().split("\n")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
-def image_of(g):
-    return Img({g.MAIN + off: w for off, w in g.WORDS})
-
-
-class InstallTest(unittest.TestCase):
-    def setUp(self):
-        self.g = load()
-
-    def test_goes_in_before_the_heap_load(self):
-        lifter = Lifter()
-        self.assertEqual(self.g.install(lifter, image_of(self.g), self.g.BUILD_ID), 1)
-        self.assertEqual(list(lifter.unless), [self.g.MAIN + 0x33cd260])
-        cond, text = lifter.unless[self.g.MAIN + 0x33cd260]
-        self.assertEqual(cond, "recomp_load64(c, c->x[19] + 0x240ULL) == 0")
-        self.assertIn("goto L_833ed3bc;", text)
-
-    def test_another_guard_there_is_kept(self):
-        lifter = Lifter()
-        lifter.unless[self.g.MAIN + self.g.SITE] = ("0", "/* other */")
-        self.assertEqual(self.g.install(lifter, image_of(self.g), self.g.BUILD_ID), 0)
-        self.assertEqual(lifter.unless[self.g.MAIN + self.g.SITE], ("0", "/* other */"))
-
-    def test_other_build_left_out(self):
-        lifter = Lifter()
-        self.assertEqual(self.g.install(lifter, image_of(self.g), "0" * 40), 0)
-        self.assertEqual(lifter.unless, {})
-
-    def test_any_word_differing_leaves_it_out(self):
-        for off, w in self.g.WORDS:
-            img = image_of(self.g)
-            img.words[self.g.MAIN + off] = w ^ 1
-            lifter = Lifter()
-            self.assertEqual(self.g.install(lifter, img, self.g.BUILD_ID), 0, hex(off))
-            self.assertEqual(lifter.unless, {})
-
-    def test_unreadable_word_leaves_it_out(self):
-        img = image_of(self.g)
-        del img.words[self.g.MAIN + self.g.SITE]
-        lifter = Lifter()
-        self.assertEqual(self.g.install(lifter, img, self.g.BUILD_ID), 0)
+FN = 0x33CD200     # f_833ed200 as an offset in main
+NO_PICTURE = 0x33CD3BC
+HEAP = 0x240
 
 
 def branch26(pc, w):
@@ -127,46 +128,37 @@ def ldr_x(w):
     return w & 0x1F, (w >> 5) & 0x1F, ((w >> 10) & 0xFFF) * 8
 
 
-class WordsTest(unittest.TestCase):
-    """The checked words say what the docstring says (decoded here, not trusted)."""
-
+class SiteTest(unittest.TestCase):
     def setUp(self):
-        self.g = load()
-        self.w = dict(self.g.WORDS)
+        _, self.text = read_patch("0047")
+        (self.row,) = site_rows(self.text)
 
-    def test_site_loads_the_decode_heap_from_x19(self):
-        self.assertEqual(ldr_x(self.w[self.g.SITE]), (1, 19, self.g.HEAP))
+    def test_the_site_is_the_load_of_the_decode_heap(self):
+        r = self.row
+        self.assertEqual((r["name"], r["at"], r["engine"]), ('"coop.screens.savePicture"', '"jump"', '"hos_coop_site_save_picture"'))
+        self.assertEqual(r["builds.e0f3ccfa"], '{ fn = "f_833ed200" }')
+        self.assertEqual((int(r["signature_offset"], 16), int(r["offset"], 16), int(r["to"], 16)), (0x54, 0x60, 0x1BC))
+        self.assertEqual(FN + int(r["to"], 16), NO_PICTURE)
+        self.assertEqual(r["args"], '["x19:ptr:picture"]')
+        sig = words_of(r["signature"])
+        at = FN + 0x54
+        # the game's own two branches go to the no-picture path too: a tbz on the decoder's answer, a cbz on the picture data
+        self.assertEqual(sig[0] & 0x7F000000, 0x36000000)
+        self.assertEqual(imm14_target(at, sig[0]), NO_PICTURE)
+        self.assertEqual(ldr_x(sig[1]), (2, 19, 0x250))
+        self.assertEqual(sig[2] & 0x7F000000, 0x34000000)
+        self.assertEqual(sig[2] & 0x1F, 2)
+        self.assertEqual(imm19_target(at + 8, sig[2]), NO_PICTURE)
+        self.assertEqual(ldr_x(sig[3]), (1, 19, HEAP))                          # the site's own word: the heap from x19
+        guards = dict((int(o, 16), int(g, 16)) for o, g in re.findall(r'offset = (0x[0-9a-f]+), signature = "([0-9a-f]+)"', r["guards"]))
+        self.assertEqual(sorted(guards), [0x0, 0x78, 0x1BC])
+        self.assertEqual(guards[0x0], 0xD503237F)                              # pacibsp: the function's head
+        self.assertEqual(guards[0x78] >> 26, 0x25)                             # bl: the JPEG decode
+        self.assertEqual(branch26(FN + 0x78, guards[0x78]), 0x9CA090)
+        self.assertEqual(ldr_x(guards[0x1BC]), (0, 19, 0x48))                  # the no-picture path reads x19
 
-    def test_both_game_branches_go_to_the_no_picture_path(self):
-        tbz = self.w[0x33cd254]
-        self.assertEqual(tbz & 0x7F000000, 0x36000000)            # tbz
-        self.assertEqual(imm14_target(0x33cd254, tbz), self.g.NO_PICTURE)
-        cbz = self.w[0x33cd25c]
-        self.assertEqual(cbz & 0x7F000000, 0x34000000)            # cbz
-        self.assertEqual(cbz & 0x1F, 2)                           # x2: the picture data
-        self.assertEqual(imm19_target(0x33cd25c, cbz), self.g.NO_PICTURE)
-        self.assertEqual(ldr_x(self.w[0x33cd258]), (2, 19, 0x250))
-
-    def test_decode_call_is_the_jpeg_decoder(self):
-        bl = self.w[0x33cd278]
-        self.assertEqual(bl >> 26, 0x25)                          # bl
-        self.assertEqual(branch26(0x33cd278, bl), 0x9ca090)       # row 651's lr 0x809ea5a0 is inside it
-
-    def test_no_picture_path_reads_x19(self):
-        self.assertEqual(ldr_x(self.w[self.g.NO_PICTURE]), (0, 19, 0x48))
-
-    def test_heap_store_is_unchecked_x0(self):
-        w = self.w[0x33cb808]
-        self.assertEqual(w & 0xFFC00000, 0xF9000000)              # str x
-        self.assertEqual((w & 0x1F, (w >> 5) & 0x1F, ((w >> 10) & 0xFFF) * 8), (0, 19, self.g.HEAP))
-
-
-class HooksTest(unittest.TestCase):
-    def test_coop_hooks_installs_it_after_the_charsel_screens(self):
-        _, text = patch_text()
-        self.assertIn("     coop_charsel_screens_free.install(lifter, img, build_id)\n"
-                      "+    import coop_save_picture_guard", text)
-        self.assertIn("+    coop_save_picture_guard.install(lifter, img, build_id)\n", text)
+    def test_wired(self):
+        check_wired(self, self.text, [self.row])
 
 
 HARNESS = r"""
@@ -175,65 +167,42 @@ HARNESS = r"""
 #include <string.h>
 #include <stdarg.h>
 typedef struct { uint64_t x[32]; } Ctx;
-static uint8_t mem[0x4000];
-static uint64_t recomp_load64(Ctx *c, uint64_t a) { uint64_t v; (void)c; memcpy(&v, mem + (uint32_t)a, 8); return v; }
+static uint8_t mem[0x200000];
+#define A64_PTR(a) (mem + (uint32_t)(a))
+#define COOP_U64(a) (*(uint64_t *)A64_PTR(a))
 static int logged;
 static unsigned long long seen;
-void hos_log(const char *fmt, ...);
-static int run(Ctx *c) {
-    if (%s) { %s } else { c->x[1] = recomp_load64(c, c->x[19] + 0x240); }
-    return 0;
-L_833ed3bc:;
-    return 1;
-}
-static void put(uint32_t a, uint64_t v) { memcpy(mem + a, &v, 8); }
 void hos_log(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     seen = va_arg(ap, unsigned long long);
     va_end(ap); (void)fmt; logged++;
 }
+%s
+static void put(uint32_t a, uint64_t v) { memcpy(mem + a, &v, 8); }
 int main(void) {
     Ctx c; memset(&c, 0, sizeof c);
-    c.x[19] = 0x1000; put(0x1240, 0);
-    int none = run(&c);
+    c.x[19] = 0x101000; put(0x101240, 0);
+    int none = hos_coop_site_save_picture(&c);
     int s1 = logged;
-    c.x[19] = 0x2000; put(0x2240, 0x3000);
-    int made = run(&c);
+    c.x[19] = 0x102000; put(0x102240, 0x3000);
+    int made = hos_coop_site_save_picture(&c);
     int s2 = logged;
-    for (int i = 0; i < 10; i++) { c.x[19] = 0x1000; run(&c); }
-    printf("%%d %%d %%d %%d %%d %%llx %%llx\n", none, s1, made, s2, logged, seen, (unsigned long long)c.x[1]);
+    for (int i = 0; i < 10; i++) { c.x[19] = 0x101000; hos_coop_site_save_picture(&c); }
+    c.x[19] = 0x10;                                      /* a base below 1 MB: the game's own read */
+    int low = hos_coop_site_save_picture(&c);
+    printf("%%d %%d %%d %%d %%d %%llx %%d\n", none, s1, made, s2, logged, seen, low);
     return 0;
 }
 """
 
 
-def compiler():
-    for cc in (os.environ.get("CC"), "cc", "gcc", "clang"):
-        if cc and shutil.which(cc):
-            return shutil.which(cc)
-    return None
-
-
-@unittest.skipUnless(compiler(), "no C compiler")
-class GuardCTest(unittest.TestCase):
+@unittest.skipUnless(find_cc(), "no C compiler")
+class HandlerCTest(unittest.TestCase):
     def test_no_heap_takes_the_no_picture_path(self):
-        g = load()
-        lifter = Lifter()
-        g.install(lifter, image_of(g), g.BUILD_ID)
-        cond, text = lifter.unless[g.MAIN + g.SITE]
-        d = tempfile.mkdtemp(prefix="save_picture_guard_")
-        try:
-            src = os.path.join(d, "t.c")
-            exe = os.path.join(d, "t.exe" if os.name == "nt" else "t")
-            with open(src, "w", encoding="utf-8") as f:
-                f.write(HARNESS % (cond, text))
-            subprocess.run([compiler(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-o", exe, src], check=True)
-            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.split()
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-        # no heap -> label, 1 line; a heap -> the decode's load, no line; 10 more -> capped at 8 lines in all
-        self.assertEqual(out[:5], ["1", "1", "0", "1", "8"])
-        self.assertEqual(out[5:], ["1000", "3000"])
+        _, text = read_patch("0047")
+        out = build_run(HARNESS % added(text, "host/coop_bridge.c"), "save_picture_guard_")[0].split()
+        # no heap -> 1, 1 line; a heap -> 0, no line; 10 more -> capped at 8 lines in all; a low base -> 0
+        self.assertEqual(out, ["1", "1", "0", "1", "8", "101000", "0"])
 
 
 if __name__ == "__main__":

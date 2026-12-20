@@ -59,6 +59,9 @@ MARKERF=$TOP/$MARKER   # (at the top in both layouts: an update across the layou
 STAY=stay-on-version.txt PREV=previous KEEP_PREV=2
 # Never replaced when going back: the newer updater knows stay-on-version.txt (the old one would update straight back).
 UPDATER_FILES='scripts/update.sh scripts/kit-layout.sh revert.sh Tools/revert.sh'
+# The changed-files update: the files of the new kit this kit has byte for byte (delta_kit), left as they are.
+declare -A SAME=()
+dzip_url=- dsha_url=-
 
 # Outside tests, only this repository's own release downloads are fetched.
 url_ok() {
@@ -92,8 +95,15 @@ newest_release() {
             best=$tag best_zip=$url best_sha=$sha best_new=$new_name
         fi
     done <"$list.urls"
+    # The changed-files zip from this kit's version to it (update_changed, delta_kit), '-' when the release has none.
+    local dz='-' ds='-'
+    if [[ -n $best && -n ${current-} ]]; then
+        dz=$(awk -v n="Squadala-$best-linux-from-$current.zip" '{ k = $0; sub(/.*\//, "", k) } k == n { print; exit }' "$list.urls")
+        ds=$(awk -v n="Squadala-$best-linux-from-$current.sha256" '{ k = $0; sub(/.*\//, "", k) } k == n { print; exit }' "$list.urls")
+        { [[ -n $dz && -n $ds ]] && url_ok "$dz" && url_ok "$ds"; } || { dz='-' ds='-'; }
+    fi
     rm -f "$list.urls"
-    [[ -n $best ]] && printf '%s %s %s\n' "$best" "$best_zip" "$best_sha"
+    [[ -n $best ]] && printf '%s %s %s %s %s\n' "$best" "$best_zip" "$best_sha" "$dz" "$ds"
 }
 
 # A release version, nothing else: it names folders below (previous/<version>/, backup-<version>/), so a damaged or
@@ -116,6 +126,75 @@ player_path() {
     return 1
 }
 plain_path() { [[ -n $1 && $1 != /* && ! $1 =~ (^|/)\.\.?(/|$) ]]; }
+# The changed-files update (design-build-seconds-0144 3.11, row bs-13; update.ps1 does the same): a release may carry,
+# beside the whole zip, Squadala-<tag>-linux-from-<prev>.zip and its .sha256 (make_kit_linux.sh --delta-from):
+# FILES.sha256 (every file of the whole kit with its SHA-256) and only the files that changed since <prev>. A clean kit
+# of exactly <prev>, going forward with no unfinished update, takes it: the whole new kit is made in the temp folder from
+# it and this kit's identical files, every file checked against FILES.sha256, then installed as an unpacked whole zip is
+# (backup, put back on failure, VERSION.txt last); the files proved identical are left as they are (SAME). Anything else
+# takes the whole zip, as before. The undo: update_changed_files = no in data/coop-options.ini (or
+# OOT_COOP_UPDATE_WHOLE=1): always the whole zip.
+update_changed() {
+    [[ ${OOT_COOP_UPDATE_WHOLE-} == 1 ]] && return 1
+    ! grep -qE '^[[:space:]]*update_changed_files[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$DATA/coop-options.ini" 2>/dev/null
+}
+# delta_kit ZIP_URL SHA_URL: sets new (the whole new kit, in $work/changed-kit) and SAME; else says why and returns 1.
+delta_kit() {
+    local z=$work/changed.zip d=$work/changed k=$work/changed-kit want root line rel sum n nr
+    local -A list=() have=()
+    fetch "$1" "$z" && KIT_QUIET_FETCH=1 fetch "$2" "$z.sha256" || { echo 'Its download failed.'; return 1; }
+    want=$(grep -oE '[0-9a-fA-F]{64}' "$z.sha256" | head -n1 | tr 'A-F' 'a-f')
+    [[ -n $want && $want == "$(sha256_of "$z")" ]] || { echo 'Its download is damaged (its SHA-256 does not match).'; return 1; }
+    echo "SHA-256 checked: $want"
+    # The release signature, as for the whole zip.
+    if grep -qE '^[[:space:]]*verify_signature[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$DATA/coop-options.ini" 2>/dev/null; then
+        echo 'Signature check skipped (verify_signature = no).'
+    elif [[ $1 != https://* ]] || ! command -v gh >/dev/null; then
+        :  # a local test download, or no GitHub CLI: the SHA-256 is the check
+    else
+        # (gh's login is asked only after a failed check: 'gh auth status' is a request to GitHub of its own, about 10 s
+        # on a loaded PC, and a good check already says gh works; row speed-updates-0144)
+        cp "$z" "$work/${1##*/}"
+        if gh attestation verify "$work/${1##*/}" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release-attest.yml" >"$work/verify.txt" 2>&1; then
+            echo 'Signature: OK (signed by our release workflow).'
+        elif [[ -z ${OOT_COOP_VERIFY_NO_AUTH_CHECK-} ]] && ! gh auth status >/dev/null 2>&1; then
+            echo "Signature not checked: the GitHub CLI is not logged in ('gh auth login'). The SHA-256 is checked."
+        else
+            tail -n 2 "$work/verify.txt"; echo 'Its release signature does not check.'; return 1
+        fi
+    fi
+    mkdir -p "$d" "$k" && unzip_to "$z" "$d" >/dev/null || { echo 'It does not unpack.'; return 1; }
+    [[ -f $d/FILES.sha256 && $(head -n1 "$d/FILES.sha256" | tr -d '\r') == "# from $current to $tag" ]] ||
+        { echo "It is not the update from $current to $tag."; return 1; }
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        # (the path saved first: plain_path's own =~ replaces BASH_REMATCH)
+        [[ $line =~ ^[0-9a-f]{64}\ \ (.+)$ ]] && rel=${BASH_REMATCH[1]} && plain_path "$rel" || { echo 'Its file list has a bad line.'; return 1; }
+        list[$rel]=${line:0:64}
+    done < <(tail -n +2 "$d/FILES.sha256" | tr -d '\r')
+    n=$(find "$d" -mindepth 1 -maxdepth 1 -type d | wc -l)
+    root=$(find "$d" -mindepth 1 -maxdepth 1 -type d | head -n1)
+    [[ $n == 1 && -n $root ]] && mv -- "$root" "$k/" || { echo 'It holds no kit folder.'; return 1; }
+    root=$k/${root##*/}
+    while IFS= read -r rel; do
+        rel=${rel#./}
+        [[ -n ${list[$rel]-} ]] || { echo "It has a file its list does not name: $rel"; return 1; }
+        [[ $(sha256_of "$root/$rel") == "${list[$rel]}" ]] || { echo "Its $rel is not the one its list names."; return 1; }
+        have[$rel]=1
+    done < <(cd "$root" && find . -type f)
+    for rel in "${!list[@]}"; do
+        [[ -n ${have[$rel]-} ]] && continue
+        player_path "$rel" && continue   # (never installed: the player's own stays)
+        sum=''
+        [[ -f $TOP/$rel ]] && sum=$(sha256_of "$TOP/$rel")
+        [[ $sum == "${list[$rel]}" ]] || { echo "This kit's $rel is not its $current file."; return 1; }
+        mkdir -p "$root/$(dirname "$rel")" && cp -p -- "$TOP/$rel" "$root/$rel" || return 1
+        SAME[$rel]=1
+    done
+    nr=$(kit_root_of "$root")
+    [[ -f $nr/MANIFEST.txt && -f $nr/VERSION.txt && -f $root/start-squadala.sh ]] || { echo 'It makes no Linux co-op kit.'; return 1; }
+    new=$root
+}
 dir_version() {   # the release of a kit folder's VERSION.txt (at its top or in its "Squadala files")
     local first r
     r=$(kit_root_of "$1")
@@ -172,8 +251,9 @@ same_version_text() {
 game_change() {
     local a b x y
     x=$(kit_root_of "$1")/data y=$(kit_root_of "$2")/data
-    a=$(cat "$x/longshot/PIN" "$x/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
-    b=$(cat "$y/longshot/PIN" "$y/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
+    # (PIN + LINUX.txt: a 0.13 kit's Longshot 3 build; PIN-v4: the Longshot a 0.15.0+ kit's program is made from)
+    a=$(cat "$x/longshot/PIN" "$x/longshot/PIN-v4" "$x/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
+    b=$(cat "$y/longshot/PIN" "$y/longshot/PIN-v4" "$y/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
     if [[ $a != "$b" ]]; then echo pin; return; fi
     a=$(cat "$x"/longshot/patches/*.patch 2>/dev/null | sha256sum | cut -d" " -f1)
     b=$(cat "$y"/longshot/patches/*.patch 2>/dev/null | sha256sum | cut -d" " -f1)
@@ -337,13 +417,13 @@ else
         if [[ -z $found && -z ${OOT_COOP_UPDATE_API-} ]]; then
             found=$(API="https://api.github.com/repos/$REPO/releases/tags/$want_tag" WANT_TAG=$want_tag newest_release)
         fi
-        read -r tag zip_url sha_url <<<"$found"
+        read -r tag zip_url sha_url dzip_url dsha_url <<<"$found"
         [[ -n ${tag-} ]] || { echo "No release $want_tag with a Linux kit was found (https://github.com/$REPO/releases)."; exit 1; }
         cmp=$(kit_version_compare "$tag" "${current:-0.0.0-a}")
         if [[ ! -f $MARKERF && $cmp == 0 ]]; then echo "This kit is $current already."; exit 0; fi
         [[ $cmp == -1 ]] && back=1
     else
-        read -r tag zip_url sha_url < <(newest_release) || { echo 'Could not read the release list (no network, or GitHub is down).'; exit 1; }
+        read -r tag zip_url sha_url dzip_url dsha_url < <(newest_release) || { echo 'Could not read the release list (no network, or GitHub is down).'; exit 1; }
         if [[ ! -f $MARKERF ]] && [[ -n $current && $(kit_version_compare "$tag" "$current") != 1 ]]; then
             echo "This kit is ${current:-not a release}; the newest release is $tag. Nothing to do."
             exit 0
@@ -376,39 +456,53 @@ else
 
     work=$(mktemp -d "${TMPDIR:-/tmp}/oot-coop-update-XXXXXX")
     trap 'rm -rf "$work"' EXIT
-    echo "Downloading co-op $tag ..."
-    fetch "$zip_url" "$work/kit.zip" && KIT_QUIET_FETCH=1 fetch "$sha_url" "$work/kit.sha256" || { echo 'The download failed.'; exit 1; }
-    want=$(grep -oE '[0-9a-fA-F]{64}' "$work/kit.sha256" | head -n1 | tr 'A-F' 'a-f')
-    [[ -n $want && $want == "$(sha256_of "$work/kit.zip")" ]] || { echo 'The download is damaged (its SHA-256 does not match); nothing was changed.'; exit 1; }
-    echo "SHA-256 checked: $want"
-    # The release signature, when gh can check it (as update.ps1 and the old Linux kit's update.sh do).
-    verify=auto
-    grep -qE '^[[:space:]]*verify_signature[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$DATA/coop-options.ini" 2>/dev/null && verify=no
-    if [[ $verify == no ]]; then
-        echo 'Signature check skipped (verify_signature = no).'
-    elif [[ $zip_url != https://* ]] || ! command -v gh >/dev/null; then
-        :  # a local test download, or no GitHub CLI: the SHA-256 is the check
-    elif [[ -z ${OOT_COOP_VERIFY_NO_AUTH_CHECK-} ]] && ! gh auth status >/dev/null 2>&1; then
-        echo "Signature not checked: the GitHub CLI is not logged in ('gh auth login'). The SHA-256 is checked."
-    else
-        cp "$work/kit.zip" "$work/${zip_url##*/}"
-        if gh attestation verify "$work/${zip_url##*/}" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release-attest.yml" >"$work/verify.txt" 2>&1; then
-            echo 'Signature: OK (signed by our release workflow).'
+    new=''
+    # The changed-files zip when this kit is the release it was made from (delta_kit); any problem with it: the whole zip.
+    if [[ -n $dzip_url && $dzip_url != - && -n $dsha_url && $dsha_url != - && $KIT != "$TOP" && -n $current && ! -f $MARKERF ]] && ((!back)) && update_changed; then
+        echo "Downloading only what changed since $current ..."
+        if delta_kit "$dzip_url" "$dsha_url"; then
+            echo "Every file checked against the release's list: ${#SAME[@]} unchanged files stay as they are."
         else
-            tail -n 2 "$work/verify.txt"
-            echo "The download's release signature does not check. Nothing changed."
-            echo 'A release only minutes old may not be signed yet: try again later. To update on the SHA-256 alone,'
-            echo "put 'verify_signature = no' in data/coop-options.ini."
-            exit 1
+            new='' SAME=()
+            echo 'The changed-files update cannot be used: downloading the whole kit.'
         fi
     fi
-    unzip_to "$work/kit.zip" "$work/new" >/dev/null || { echo 'The download is damaged (it does not unpack); nothing was changed.'; exit 1; }
-    new=$(find "$work/new" -mindepth 1 -maxdepth 1 -type d | head -n1)
-    # (start-oot-coop.sh: the start file's name up to v0.11.2, when going back; MANIFEST.txt and VERSION.txt at the
-    # top of an old kit, in "Squadala files" of a clean one)
-    [[ -n $new ]] && nr=$(kit_root_of "$new")
-    [[ -n $new && -f $nr/MANIFEST.txt && -f $nr/VERSION.txt && ( -f $new/start-squadala.sh || -f $new/start-oot-coop.sh ) ]] ||
-        { echo 'The download is not a Linux co-op kit; nothing was changed.'; exit 1; }
+    if [[ -z $new ]]; then
+        echo "Downloading co-op $tag ..."
+        fetch "$zip_url" "$work/kit.zip" && KIT_QUIET_FETCH=1 fetch "$sha_url" "$work/kit.sha256" || { echo 'The download failed.'; exit 1; }
+        want=$(grep -oE '[0-9a-fA-F]{64}' "$work/kit.sha256" | head -n1 | tr 'A-F' 'a-f')
+        [[ -n $want && $want == "$(sha256_of "$work/kit.zip")" ]] || { echo 'The download is damaged (its SHA-256 does not match); nothing was changed.'; exit 1; }
+        echo "SHA-256 checked: $want"
+        # The release signature, when gh can check it (as update.ps1 and the old Linux kit's update.sh do).
+        verify=auto
+        grep -qE '^[[:space:]]*verify_signature[[:space:]]*=[[:space:]]*no[[:space:]]*$' "$DATA/coop-options.ini" 2>/dev/null && verify=no
+        if [[ $verify == no ]]; then
+            echo 'Signature check skipped (verify_signature = no).'
+        elif [[ $zip_url != https://* ]] || ! command -v gh >/dev/null; then
+            :  # a local test download, or no GitHub CLI: the SHA-256 is the check
+        else
+            # (gh's login asked only after a failed check, as in delta_kit)
+            cp "$work/kit.zip" "$work/${zip_url##*/}"
+            if gh attestation verify "$work/${zip_url##*/}" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release-attest.yml" >"$work/verify.txt" 2>&1; then
+                echo 'Signature: OK (signed by our release workflow).'
+            elif [[ -z ${OOT_COOP_VERIFY_NO_AUTH_CHECK-} ]] && ! gh auth status >/dev/null 2>&1; then
+                echo "Signature not checked: the GitHub CLI is not logged in ('gh auth login'). The SHA-256 is checked."
+            else
+                tail -n 2 "$work/verify.txt"
+                echo "The download's release signature does not check. Nothing changed."
+                echo 'A release only minutes old may not be signed yet: try again later. To update on the SHA-256 alone,'
+                echo "put 'verify_signature = no' in data/coop-options.ini."
+                exit 1
+            fi
+        fi
+        unzip_to "$work/kit.zip" "$work/new" >/dev/null || { echo 'The download is damaged (it does not unpack); nothing was changed.'; exit 1; }
+        new=$(find "$work/new" -mindepth 1 -maxdepth 1 -type d | head -n1)
+        # (start-oot-coop.sh: the start file's name up to v0.11.2, when going back; MANIFEST.txt and VERSION.txt at the
+        # top of an old kit, in "Squadala files" of a clean one)
+        [[ -n $new ]] && nr=$(kit_root_of "$new")
+        [[ -n $new && -f $nr/MANIFEST.txt && -f $nr/VERSION.txt && ( -f $new/start-squadala.sh || -f $new/start-oot-coop.sh ) ]] ||
+            { echo 'The download is not a Linux co-op kit; nothing was changed.'; exit 1; }
+    fi
 fi
 change=$(game_change "$KIT" "$new")
 newroot=$(kit_root_of "$new")
@@ -477,6 +571,7 @@ mapfile -t files < <(grep -v '^#' "$work/new-manifest" | grep -vxF -e "${NEW_PFX
 for rel in "${files[@]}"; do
     plain_path "$rel" && ! player_path "$rel" && ! leave "$rel" write || continue
     [[ ${rel#"$KIT_HOME_NAME/"} == data/coop-options.ini ]] && continue   # (step 3)
+    [[ -n ${SAME[$rel]-} ]] && continue   # (the changed-files update proved it the same: left as it is)
     [[ -f $new/$rel ]] || continue
     put "$rel" "$new/$rel" || restore
 done

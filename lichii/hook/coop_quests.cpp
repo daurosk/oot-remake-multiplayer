@@ -417,4 +417,81 @@ std::vector<Raised> Store::take_raised() {
     return std::exchange(raised_, {});
 }
 
+std::optional<StepLatch::Why> StepLatch::Reset() {
+    const bool was = held_;
+    held_ = false;
+    left_ms_.reset();
+    quiet_since_.reset();
+    no_link_since_.reset();
+    return was ? std::optional<Why>(Why::reset) : std::nullopt;
+}
+
+std::optional<StepLatch::Why> StepLatch::Frame(const Tick& tick) {
+    if (tick.title) {
+        return Reset();
+    }
+    const std::uint64_t now = tick.now_ms;
+    if (tick.dungeon) {
+        left_ms_.reset();
+    } else if (held_ && !left_ms_) {
+        left_ms_ = now;
+    }
+    if (tick.dungeon || (tick.scene && *tick.scene == kSageRoom)) {
+        quiet_since_.reset();
+        no_link_since_.reset();
+        if (!held_) {
+            held_ = true;
+            if (!tick.dungeon) {
+                left_ms_ = now;  // first seen in SageRoom: the dungeon is behind us already
+            }
+            return Why::held;
+        }
+        return std::nullopt;
+    }
+    if (!held_) {
+        return std::nullopt;
+    }
+    if (tick.link) {
+        no_link_since_.reset();
+    } else if (!no_link_since_) {
+        no_link_since_ = now;
+    }
+    if (tick.link && tick.scene && !tick.in_event) {
+        if (!quiet_since_) {
+            quiet_since_ = now;
+        }
+    } else {
+        quiet_since_.reset();
+    }
+    std::optional<Why> why;
+    if (quiet_since_ && now - *quiet_since_ >= kQuietMs) {
+        why = Why::settled;
+    } else if (no_link_since_ && now - *no_link_since_ >= kNoLinkMs) {
+        why = Why::no_link;
+    } else if (left_ms_ && now - *left_ms_ >= kLeftMs) {
+        why = Why::too_long;
+    }
+    if (why) {
+        Reset();
+    }
+    return why;
+}
+
+const char* LatchText(StepLatch::Why why) {
+    switch (why) {
+    case StepLatch::Why::held:
+        return "our Link is in a dungeon or the Chamber of Sages: quest steps from other players wait until we "
+               "stand 3 s outside in no event (design-boss-softlocks-0144 P2)";
+    case StepLatch::Why::settled:
+        return "our Link stood 3 s outside a dungeon in no event: quest steps from other players land";
+    case StepLatch::Why::no_link:
+        return "no Link read for 90 s after a dungeon: let go, quest steps from other players land (cap)";
+    case StepLatch::Why::too_long:
+        return "5 min since we left the dungeon: let go, quest steps from other players land (cap)";
+    case StepLatch::Why::reset:
+        return "the title screen or a save load: the dungeon latch lets go";
+    }
+    return "";
+}
+
 } // namespace CoopQuests

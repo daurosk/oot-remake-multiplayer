@@ -675,6 +675,33 @@ std::optional<Copies::Ask> Copies::AskNow(bool live, const std::vector<proto::Fo
     return Ask{*pick, kCopyNode, pick->action.changed};
 }
 
+std::uint64_t Copies::AskWaitMs(std::uint64_t show_delay_us) {
+    return std::min<std::uint64_t>(show_delay_us / 1000, kAskWaitCapMs);
+}
+
+void Copies::AskClock::See(std::uint32_t epoch, std::uint32_t done, const std::vector<proto::FormMove>& moves,
+                           std::uint64_t now_ms) {
+    if (epoch != epoch_ || done < done_) {
+        seen_ms_.clear();  // a new epoch, or the copy started again (its done back to 0)
+    }
+    epoch_ = epoch;
+    done_ = done;
+    std::erase_if(seen_ms_, [&](const auto& kv) { return kv.first <= done; });  // asked or passed over
+    for (const proto::FormMove& m : moves) {
+        if (m.seq > done) seen_ms_.emplace(m.seq, now_ms);
+    }
+}
+
+bool Copies::AskClock::Due(std::uint32_t seq, std::uint64_t now_ms, std::uint64_t wait_ms) {
+    const auto it = seen_ms_.emplace(seq, now_ms).first;
+    return now_ms - std::min(now_ms, it->second) >= std::min(wait_ms, kAskWaitCapMs);
+}
+
+std::uint64_t Copies::AskClock::WaitedMs(std::uint32_t seq, std::uint64_t now_ms) const {
+    const auto it = seen_ms_.find(seq);
+    return it == seen_ms_.end() ? 0 : now_ms - std::min(now_ms, it->second);
+}
+
 std::optional<proto::FormMove> Copies::RepeatOf(const proto::FormMove& asked) {
     if (asked.action.verb == 0 || SentReaction(asked.action.verb)) {
         return std::nullopt;

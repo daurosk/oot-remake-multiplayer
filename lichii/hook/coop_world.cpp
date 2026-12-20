@@ -82,9 +82,9 @@ bool IsGoldTwin(std::string_view name) {
 }
 
 bool IsBreakable(std::string_view name) {
-    // Row 484: a gold twin is each game's own (IsGoldTwin), so every user of
-    // this test (WorldSync's walk, IsWorldObject, the objects sync's IsShared)
-    // leaves it alone; else the server's break memory deleted it on re-entry.
+    // Row 484: a gold twin is not IsBreakable, so the objects sync (IsShared) and
+    // every delete path for breakables leave it alone (a delete hides its item).
+    // WorldSync takes it by IsGoldTwin itself (o.twin: life 0 only).
     return !IsGoldTwin(name) && IsBreakableName(name);
 }
 
@@ -160,6 +160,10 @@ constexpr SharedAnchor kSharedAnchors[] = {
     {"HyruleField", {-145.3997f, 150.9243f, 267.2221f}},  // 7 movables, nearest 0.75 m
 };
 constexpr float kSharedAnchorM = 0.1f;  // a placed anchor is read back this near its Banc place
+
+bool IsPushedByLink(std::string_view name) {
+    return IsMovable(name) && !IsRoller(name);
+}
 
 bool IsPushBlock(std::string_view name) {
     return IsMovable(name) && (name.find("MovableBox_") != std::string_view::npos ||
@@ -247,8 +251,9 @@ bool IsFallTaken(std::string_view name) {
 }
 
 bool IsWorldObject(std::string_view name) {
+    // A gold twin is a world object (WorldSync carries and breaks it, natively only), not an IsBreakable one.
     return IsBreakable(name) || IsMovable(name) || IsFaller(name) || IsLyingKey(name) ||
-           IsGoldToken(name) || IsShifter(name);
+           IsGoldToken(name) || IsShifter(name) || IsGoldTwin(name);
 }
 
 // A shifter whose AI would put it back up (hammer drop floors, pillars and
@@ -416,7 +421,7 @@ std::string GiveBack(coop::host::FlagStore& game, std::string_view count) {
 
 bool IsGrassActor(std::string_view name) {
     if (IsGoldTwin(name)) {
-        return false;  // Obj_Plant_Grass_A_01_Gold: each game's own (row 484)
+        return false;  // Obj_Plant_Grass_A_01_Gold: never the grass delete (a delete hides its item, row 484)
     }
     if (name.starts_with("Obj_Plant_Grass_")) {
         return true;
@@ -685,8 +690,8 @@ std::uint64_t WorldSync::IdentifyToken(const proto::Vec3& at, std::uint64_t now_
 }
 
 void WorldSync::Token(const proto::WorldBreak& b) {
-    if (CoopGoldMode::NotShared()) {
-        return;  // race mode: another game's token is nothing of ours
+    if (CoopGoldMode::OwnSkulltulas()) {
+        return;  // race mode or items off: another game's token is nothing of ours
     }
     auto& spots = token_spots_[scene_];
     // The token whose key `b` names is taken here too, whichever id the two
@@ -798,6 +803,9 @@ void WorldSync::Drain(std::uint64_t now_us) {
             }
             r.player = v->player_number;
             r.got_us = now_us;
+            if (r.samples.empty()) {
+                r.seed = true;  // fix-box-sync-0144: a new run of moves starts from where our copy stands (Move)
+            }
             if (r.samples.empty() || v->time_us > r.samples.back().time_us) {
                 r.samples.push_back({v->time_us, v->position, v->rotation});
                 if (r.samples.size() > kKeepSamples) {
@@ -1060,7 +1068,7 @@ void WorldSync::DoorOpenedElsewhere(std::uint64_t lock, std::uint8_t from, std::
 }
 
 void WorldSync::OweToken(std::uint64_t placement, const proto::Vec3& at, std::uint64_t now_us) {
-    if (placement == 0 || CoopGoldMode::NotShared() || !Finite(at) || IsSkulltulaTaken(placement) ||
+    if (placement == 0 || CoopGoldMode::OwnSkulltulas() || !Finite(at) || IsSkulltulaTaken(placement) ||
         IsTokenTaken(TokenId(placement)) || owed_.contains(placement) || owed_.size() >= 64) {
         return;
     }
@@ -1189,6 +1197,10 @@ bool WorldSync::NearTakenPlace(const proto::Vec3& at) const {
 }
 
 void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
+    if (o.twin) {
+        TwinBreak(o, b, now_us, out);
+        return;
+    }
     if (o.remove || b.local) {
         return;  // our own break: the game is doing it
     }
@@ -1297,6 +1309,51 @@ void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
         out.notes.push_back(
             Line("world: %016llx %s still stands after the break: deleted%s", o.hash, o.name, ""));
     }
+}
+
+// fix-gold-twin-look-sync-0144: a randomizer gold twin broken in any game is broken in every game while anyone is
+// in the scene (the server's list, as a pot's), but only ever by the game itself: OOTRR's scene logic makes the
+// twin's item from the twin's own Dead, which a delete never raises (row 484). So: life 0, again each second while
+// it stands, at most kFallerTries; never deleted. A twin has no saved row and always respawns when its room loads,
+// so a copy seen after the break (a late joiner, a rejoin, its room loaded again, after our own break too) is
+// broken again and its item (if nobody took it: then RandoBrk swaps the twin for the game's own actor) shows.
+void WorldSync::TwinBreak(Object& o, const Break& b, std::uint64_t now_us, Out& out) {
+    if (b.local && o.first_us <= b.got_us) {
+        return;  // the copy that broke here: the game is doing it
+    }
+    if (!o.life) {
+        if (o.faller_tries == 0) {
+            ++o.faller_tries;
+            out.notes.push_back(Line("world: %016llx %s broken elsewhere: a gold twin with no life here: left "
+                                     "standing%s", o.hash, o.name, " (never deleted: its item shows when broken)"));
+        }
+        return;
+    }
+    if (*o.life <= 0 || o.faller_tries > kFallerTries ||
+        (o.life_written_us != 0 && now_us - o.life_written_us < kFallerRetryUs)) {
+        return;
+    }
+    if (o.faller_tries == kFallerTries) {
+        ++o.faller_tries;
+        out.notes.push_back(Line("world: %016llx %s did not break on life 0 (%s): left standing (a gold twin: "
+                                 "never deleted)", o.hash, o.name, std::to_string(kFallerTries) + " tries"));
+        return;
+    }
+    ++o.faller_tries;
+    out.lives.push_back({o.address, 0, 0, {}});
+    if (o.life_written_us != 0) {
+        out.notes.push_back(Line("world: %016llx %s still standing: life 0 again%s", o.hash, o.name, ""));
+    } else {
+        const char* how = b.local                              ? "here before (it came back)"
+                          : b.got_us <= o.first_us + kStaleUs ? "before we saw it"
+                                                                : "by another player";
+        out.notes.push_back(Line("world: %016llx %s broken %s: life 0 (a gold twin: the game breaks it, its item "
+                                 "shows; never deleted)", o.hash, o.name, how));
+        if (b.player != 0 && o.name.starts_with("Obj_Pot_")) {
+            out.notes.push_back(CoopSeen::Pot(o.name, "broken", b.player));  // proof line (#84)
+        }
+    }
+    o.life_written_us = now_us;
 }
 
 // Row 392 (review): moves come at most every kMoveEveryUs and are shown up to ShowDelay::kMaxUs late; the kept
@@ -1434,7 +1491,11 @@ void WorldSync::Poses(std::uint64_t now_us, std::vector<CoopObjects::PoseWrite>&
             w.still = true;  // row 385: placed from another game's moves each frame (carried, thrown, pushed)
             // Row 414: its mover may hold it (a pot or rock carried): its real Player's Lifter holds our copy while
             // that player's sample shows the carry (object_hold::Wanted), else it follows these places.
-            w.held_by = r->second.player;
+            // fix-box-sync-0144 (owner 12-14, push blocks janky): a push block (pushed or pulled, never lifted), a shifter
+            // or a roller is never in its mover's hands. Named as its holder, the pusher's real Player here tried to lift
+            // the block ('P3's Lifter takes object' 4 times, carry arms over its 'Push') while it was placed each frame.
+            const bool liftable = !IsPushBlock(o.name) && !o.shifter && !o.roller;
+            w.held_by = liftable ? r->second.player : 0;
             out.push_back(w);
         }
     }
@@ -1485,6 +1546,19 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
                       (remote || (r->place && o.place_seen != r->place_serial)) && KeepsForTrigger(o, "move", out);
     if (kept) {
         remote = false;
+    }
+    if (!kept && !o.ours && remote && r->seed) {
+        // fix-box-sync-0144 (owner 12-14, boxes janky): a new run of moves (a push step after a rest, another player
+        // taking over, a lift) starts kBlockStartM / kLooseStartM away from where the mover's copy rested: its game
+        // only claims it that far out. PoseAt held our copy at the first move until the show delay reached it, so it
+        // jumped those 5-15 cm at each start. The run now starts at our copy's own place one send period earlier.
+        r->seed = false;
+        const Sample first = r->samples.front();
+        if (Finite(o.position) && Distance(o.position, first.position) <= kSeedNearM &&
+            first.time_us > kMoveEveryUs) {
+            r->samples.push_front({first.time_us - kMoveEveryUs, o.position,
+                                   o.rotation ? UnitQuat(o.rotation) : first.rotation});
+        }
     }
     if (!kept && !o.ours && r != nullptr && r->place && o.place_seen != r->place_serial) {
         o.place_seen = r->place_serial;
@@ -1614,6 +1688,28 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
         const bool turned = o.shifter && Turn(o.rest_rotation, o.rotation) > kShiftTurnRad;
         if (!near || !Finite(o.position) || (!shifted && !turned)) {
             return;
+        }
+        if (!o.breakable && IsPushedByLink(o.name)) {
+            // build-sync-world-0144 P3: the pusher's game owns a pushed block. A start of a move with no Link of ours
+            // at it is not a push of ours: the block's own push node sliding it to its grid cell after another
+            // player's push (row 244), or another player's body pushing our copy before their moves came. Not sent
+            // (the others would follow a move nobody made there); it rests here as it is, and the pusher's moves and
+            // rest place still put it where theirs is.
+            const float across = player ? std::hypot((*player)[0] - o.position[0], (*player)[2] - o.position[2])
+                                        : -1.0f;
+            if (!player || across > kPusherM) {
+                if (o.self_moved_noted_us == 0 || now_us - o.self_moved_noted_us >= kSelfMoveNoteUs) {
+                    o.self_moved_noted_us = now_us;
+                    char away[48];
+                    std::snprintf(away, sizeof away, "; our Link %.1f m across", static_cast<double>(across));
+                    out.notes.push_back(Line("world: %016llx %s moved here with no Link of ours at it: not a push of "
+                                             "ours, not sent (the pusher's game owns it)%s",
+                                             o.hash, o.name, player ? away : "; our Link's place not known"));
+                }
+                o.rest = o.position;
+                o.rest_rotation = o.rotation;
+                return;
+            }
         }
         o.ours = true;
         o.moved_us = now_us;
@@ -1796,7 +1892,8 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         if (twins > 0) {
             twins_said_ = true;
             out.notes.push_back("world: " + std::to_string(twins) +
-                                " gold twins here: each game's own (their checks go by the seed's flag)");
+                                " gold twins here: carry and break shared, a break made by life 0 only (their "
+                                "checks go by the seed's flag)");
         }
     }
     std::set<std::uint64_t> now_seen;
@@ -1806,12 +1903,13 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         }
         const bool faller = IsFaller(s.name);
         const bool token = IsGoldToken(s.name);
-        if (token && CoopGoldMode::NotShared()) {
-            continue;  // race mode: each game's tokens are its own (coop_gold_mode.h)
+        if (token && CoopGoldMode::OwnSkulltulas()) {
+            continue;  // race mode or items off: each game's tokens are its own (coop_gold_mode.h)
         }
         const bool key = IsLyingKey(s.name) || token;
         const bool shifter = IsShifter(s.name);
-        const bool breakable = IsBreakable(s.name) || faller || key;
+        const bool twin = IsGoldTwin(s.name);
+        const bool breakable = IsBreakable(s.name) || faller || key || twin;
         if (!breakable && !shifter && !IsMovable(s.name)) {
             continue;
         }
@@ -1855,6 +1953,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             o.grass = IsGrassActor(s.name);
             o.sign = IsSign(s.name);
             o.faller = faller;
+            o.twin = twin;
             o.key = key;
             if (token) {
                 o.count = kTokenCount;
@@ -1897,7 +1996,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             // taken a second time. Its break is what removes it, so it is never
             // called back. Pots and grass keep coming back as before.
             if (const auto b = broken_.find(s.hash);
-                !o.kept && !o.key && b != broken_.end() &&
+                !o.kept && !o.key && !o.twin && b != broken_.end() &&
                 b->second.seen_go && now_us - b->second.gone_us >= kRespawnUs &&
                 (!life || *life > 0)) {
                 // We saw it go and here it is again: the game put it back.

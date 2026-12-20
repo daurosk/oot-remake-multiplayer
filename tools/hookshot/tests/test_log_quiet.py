@@ -1,10 +1,10 @@
-"""Tests for hookshot/patches 0084 and patches-v4 0039 (host/hos_log_quiet.h): a release game's log stays small.
+"""Tests for patches-v4 0039 (host/hos_log_quiet.h): a release game's log stays small.
 
-design-longshot-stats phase 1: a 2 h session wrote 40 MB of renderer and host statistics at info level. The patches'
+design-longshot-stats phase 1: a 2 h session wrote 40 MB of renderer and host statistics at info level. The patch's
 hos_vlog asks host/hos_log_quiet.h about each host or renderer info line: a shape (the words holding a digit as '#',
 the first 48 characters) written 5 times is then written once per 5 min, the written one saying how many were held;
 held lines and debug lines go into a ring of the last 2048 that a crash writes before the queue. The test takes the
-header out of both patches (one file), checks the hooks are where the design puts them, and where a C compiler is found
+header out of the patch, checks the hooks are where the design puts them, and where a C compiler is found
 runs a harness: shapes, the allowance, the 5 min, a quiet shape's new allowance, the ring's wrap and truncation, the
 crash drain's stop, a full table (written, said once) and the 10 min count.
 
@@ -22,7 +22,6 @@ import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-PATCHES = os.path.join(REPO, "hookshot", "patches")
 PATCHES_V4 = os.path.join(REPO, "hookshot", "patches-v4")
 HEADER = "host/hos_log_quiet.h"
 
@@ -31,10 +30,6 @@ def patch_text(folder, prefix):
     name = next(n for n in sorted(os.listdir(folder)) if n.startswith(prefix))
     with open(os.path.join(folder, name), encoding="utf-8") as f:
         return f.read()
-
-
-def v3_text():
-    return patch_text(PATCHES, "0084-")
 
 
 def v4_text():
@@ -215,14 +210,12 @@ def compiler():
 
 class LogQuiet(unittest.TestCase):
     def test_one_header(self):
-        v3, v4 = v3_text(), v4_text()
-        self.assertEqual(new_file(v4, HEADER), new_file(v3, HEADER))
-        header = new_file(v3, HEADER)
+        header = new_file(v4_text(), HEADER)
         for word in ("malloc", "fopen", "fprintf", "fputs"):   # (crash writers use the ring: no heap, no CRT stream)
             self.assertNotIn(word, header)
 
     def test_hooks(self):
-        for text in (v3_text(), v4_text()):
+        for text in (v4_text(),):
             t = added(text, "host/hos_thread.c")
             self.assertIn('env_on("HOS_LOG_ALL")', t)
             self.assertIn('hold ? "[held] " : log_level_tag(level)', t)
@@ -234,10 +227,8 @@ class LogQuiet(unittest.TestCase):
             b = added(text, "host/coop_bridge.c")
             self.assertIn('if (!strncmp(line, "debug: ", 7)) hos_log_module(HOS_LOG_DEBUG, line + 7);', b)
             self.assertIn("else hos_log_module(HOS_LOG_INFO, line);", b)
-        t3 = added(v3_text(), "host/hos_thread.c")
-        self.assertEqual(t3.count("        log_held_raw();\n"), 2)   # (log_crash_filter's other-thread way, hos_log_held_out's)
-        self.assertIn("hos_log_held_out();", added(v3_text(), "host/mkw_glue.c"))     # (report_crash)
         t4 = added(v4_text(), "host/hos_thread.c")
+        self.assertEqual(t4.count("log_held_raw();\n"), 2)   # (log_crash_filter's other-thread way, hos_log_held_out's)
         self.assertIn("lq_ring_drain(log_held_crash_line, &until);", t4)   # (log_drain_raw: the crash writer)
 
     def test_harness(self):
@@ -258,7 +249,7 @@ class LogQuiet(unittest.TestCase):
             self.skipTest("no C compiler")
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "hos_log_quiet.h"), "w", encoding="utf-8") as f:
-                f.write(new_file(v3_text(), HEADER))
+                f.write(new_file(v4_text(), HEADER))
             src = os.path.join(tmp, "t.c")
             with open(src, "w", encoding="utf-8") as f:
                 f.write(HARNESS)

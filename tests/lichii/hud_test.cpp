@@ -45,6 +45,9 @@ TEST_CASE("place name: the game's name by scene, then by its base, then readable
     CHECK(Name(p, "SageRoom") == "Sage Room");
     CHECK(Name({}, "DeathMountainTrail_Child") == "Death Mountain Trail");
     CHECK(Readable("Demo_ShootingLocation") == "Demo Shooting Location");
+    // rca-trial-bystander-0144 fix 5.1: a scene of the other world ("~" + name) shows the place's own name.
+    CHECK(Name(p, "~KokiriForest_Adult") == "Kokiri Forest");
+    CHECK(Name({}, "~HyruleField_Adult") == "Hyrule Field");
 }
 
 TEST_CASE("hearts: quarters per heart, rounded up, clamped") {

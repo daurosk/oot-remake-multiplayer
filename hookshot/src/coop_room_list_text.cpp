@@ -6,7 +6,8 @@
 #include <string_view>
 #include <utility>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/difficulty.hpp"
 #include "coop_i18n.h"
 #include "coop_room_list.h"
 #include "coop_version_names.h"

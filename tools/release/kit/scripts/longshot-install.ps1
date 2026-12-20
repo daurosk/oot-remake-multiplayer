@@ -2,7 +2,7 @@
 # Dot-source it (with longshot-find.ps1, coop-ini.ps1, kit-paths.ps1) and call Invoke-SquadalaV4Start, or the steps one by one (tests).
 #
 # The ONE mechanism (design section 2): Squadala is a version folder of its own, <Squadala home>\longshot-<tag>\ with
-# OUR Longshot.exe (v4.1.0 + hookshot/patches-v4), its own profile (<home>\profile, seeded once from the player's), and
+# OUR Longshot.exe (v4.2.0 + hookshot/patches-v4), its own profile (<home>\profile, seeded once from the player's), and
 # the co-op module in <version>\squadala\ (the bridge loads it there: patch-v4 0027). It builds with
 # LONGSHOT_CACHE = the player's own builder cache, so only our changed files are compiled again (p0: 147 s vs 664 s).
 # Nothing under a Longshot folder is written (section 4.1); the cache is only named to the builder, never touched.
@@ -20,13 +20,13 @@ if (Test-Path -LiteralPath $script:SquadalaPackScript) { . $script:SquadalaPackS
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'upscalers-v4.ps1')) { . (Join-Path $PSScriptRoot 'upscalers-v4.ps1') }
 
 # The program the kit carries and what it is made from: $null when this kit has no v4 program (the 0.13 start then).
-#   { Exe; MadeFor ('v4.1.0', PIN-v4 tag); Bases (released SHA-256s of the Longshot it is made from, PIN-v4) }
+#   { Exe; MadeFor ('v4.2.0', PIN-v4 tag); Bases (released SHA-256s of the Longshot it is made from, PIN-v4) }
 # The release's list of Squadala's program (longshot-delta.ps1: Read-SquadalaBuilders, Install-SquadalaBuilder).
 $script:SquadalaDeltaScript = Join-Path $PSScriptRoot 'longshot-delta.ps1'
 if (Test-Path -LiteralPath $script:SquadalaDeltaScript) { . $script:SquadalaDeltaScript }
 
 # Where Squadala's program comes from: $null when this kit has none (the 0.13 start then).
-#   { Exe (the kit-carried longshot4\Longshot.exe, or $null); MadeFor ('v4.1.0'); Bases (released SHA-256s of the Longshot
+#   { Exe (the kit-carried longshot4\Longshot.exe, or $null); MadeFor ('v4.2.0'); Bases (released SHA-256s of the Longshot
 #     it is made from); Manifest, List, Zstd (scripts\squadala-builders.json read, its path, the kit's zstd.exe) or $null }
 # A kit with the list takes it first (its tag; its windows-x64 deltas' bases), the carried program then only as fallback.
 function Get-SquadalaProgramSource([string]$Kit) {
@@ -52,7 +52,8 @@ function Get-SquadalaProgramSource([string]$Kit) {
         return $carried
     }
     $bases = @()
-    if ($p.deltas) { $bases = @($p.deltas.PSObject.Properties | ForEach-Object { $_.Name.ToLowerInvariant() }) }
+    # (bs-14: a delta from an earlier Squadala program, base squadala-<version>, names no Longshot release)
+    if ($p.deltas) { $bases = @($p.deltas.PSObject.Properties | Where-Object { "$($_.Value.base)" -notlike 'squadala-*' } | ForEach-Object { $_.Name.ToLowerInvariant() }) }
     if ($carried) { $bases = @(@($bases) + @($carried.Bases) | Select-Object -Unique) }
     return [pscustomobject]@{
         Exe = $(if ($carried) { $carried.Exe } else { $null }); MadeFor = "v$tag"; Bases = $bases
@@ -105,14 +106,23 @@ function Install-SquadalaProgram([string]$From, [string]$VersionDir, $Known = $n
     Copy-Item -LiteralPath $From -Destination $new -Force
     if ((Get-SquadalaSha256 $new) -ne $want) { Remove-Item -LiteralPath $new -Force; throw "The copy of Squadala's Longshot.exe is damaged ($new)." }
     $prev = "$to.previous"
-    if ($had -and -not (Test-Path -LiteralPath $prev)) {
-        # (the last program a game was built with is kept beside until the new game is built. A .previous that is
-        # already there is that program, from an update whose build never finished: it is kept, and the program over
-        # which the new one is written now was never built with)
-        Move-Item -LiteralPath $to -Destination $prev -Force
+    $movedOld = $false
+    try {
+        if ($had -and -not (Test-Path -LiteralPath $prev)) {
+            # (the last program a game was built with is kept beside until the new game is built. A .previous that is
+            # already there is that program, from an update whose build never finished: it is kept, and the program over
+            # which the new one is written now was never built with)
+            Invoke-SquadalaFileStep { Move-Item -LiteralPath $to -Destination $prev -Force -ErrorAction Stop }
+            $movedOld = $true
+        }
+        Invoke-SquadalaFileStep { Move-Item -LiteralPath $new -Destination $to -Force -ErrorAction Stop }
+    } catch {
+        # (never a half update: the program before goes back in place and the copy goes; the next start tries again)
+        if ($movedOld) { try { Move-Item -LiteralPath $prev -Destination $to -Force -ErrorAction Stop } catch { } }
+        Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+        throw "Squadala's new Longshot.exe could not be put in place: $to is still in use (a game still ending, or a virus scanner reading it). Nothing was changed: close the game and start again."
     }
     $script:SquadalaProgramChanged = $true
-    Move-Item -LiteralPath $new -Destination $to -Force
     return $want
 }
 
@@ -125,11 +135,28 @@ function Get-SquadalaProgramRecord([string]$From, [string]$To) {
     }
 }
 
+# A file step ($Step: a move or a delete with -ErrorAction Stop) tried again while another program still holds the file:
+# a game closed a moment ago is still ending (its program is the old Longshot.exe), or a virus scanner reads a new
+# program. Up to $Seconds, then the step's own error (kit-test-intermittent-0144: one try left the old program behind).
+function Invoke-SquadalaFileStep([scriptblock]$Step, [int]$Seconds = 10) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    while ($true) {
+        try { & $Step; return }
+        catch { if ([DateTime]::UtcNow -ge $until) { throw }; Start-Sleep -Milliseconds 250 }
+    }
+}
+
 # After a good build: the program before an update (Longshot.exe.previous) is not needed any more. True when one went.
-function Complete-SquadalaProgram([string]$VersionDir) {
+# Still held after $WaitSeconds (a game of the old program still running): kept, said, and removed after the next good
+# build (this runs after every one).
+function Complete-SquadalaProgram([string]$VersionDir, [int]$WaitSeconds = 10) {
     $prev = Join-Path $VersionDir 'Longshot.exe.previous'
     if (-not (Test-Path -LiteralPath $prev)) { return $false }
-    try { Remove-Item -LiteralPath $prev -Force -ErrorAction Stop; return $true } catch { return $false }
+    try { Invoke-SquadalaFileStep { Remove-Item -LiteralPath $prev -Force -ErrorAction Stop } $WaitSeconds; return $true }
+    catch {
+        Write-Host "  Squadala's program from before this update is still in use ($prev): it is removed at the next start." -ForegroundColor Yellow
+        return $false
+    }
 }
 
 # A folder removed with what is in it, never through a folder link (local co-op links parts of the 0.13 game into
@@ -396,7 +423,9 @@ function Copy-SquadalaV3Saves([string]$V3Game, [string]$ToSaveDir) {
 # own output are not the player's.
 $script:SquadalaPlayerFiles = @('coop.ini', 'coop-options.ini', 'player-key.txt', 'coop-player.ini',
     'coop-name-checked.txt', 'coop-bans.txt', 'coop-saves.ini', 'coop-difficulty.ini', 'coop-ngplus.ini',
-    'coop-character-ages.txt', 'gold-race')
+    'coop-character-ages.txt', 'gold-race',
+    # design-perma-ban-0144: the player's id secret, the host's key and ban list, the players the host knows.
+    'player-id.txt', 'coop-host-key.txt', 'coop-banlist.txt', 'coop-known.txt')
 
 # The co-op module's one home, <version>\squadala\ (patch-v4 0027: two folders above the game program, whichever
 # builds\<name>\ the builder plays): hookshot_coop.dll and the runtime DLLs the kit carries beside it, the window icon,
@@ -421,6 +450,11 @@ function Install-SquadalaModule([string]$Kit, [string]$VersionDir, [string]$Prev
         }
     }
     Get-ChildItem -LiteralPath $hs -Filter '*.dll' -File | Copy-Item -Destination $home_ -Force
+    # (the Steam link beside the module, design-steam-relay-0144: the module starts it from its own folder)
+    foreach ($n in 'squadala-steam-link.exe', 'steam_appid.txt') {
+        $f = Join-Path $hs $n
+        if (Test-Path -LiteralPath $f) { Copy-Item -LiteralPath $f -Destination $home_ -Force }
+    }
     $icon = Join-Path $Kit 'scripts\squadala-icon.png'
     if (Test-Path -LiteralPath $icon) { Copy-Item -LiteralPath $icon -Destination $home_ -Force }
     $ini = Join-Path $home_ 'coop.ini'
@@ -1158,6 +1192,8 @@ function Enable-SquadalaMods([string]$Exe, [string]$ProfileDir, [string]$Cache, 
 $script:SquadalaPackCodeSha256 = 'e9e93e0b94d6946038455bc3767b149b479958fcfc17e3e381e41657cb691b5a'
 function Get-SquadalaKitCodeHashes([string]$Kit, [string]$Folder) {
     if ($Folder -eq 'coop-puppet') { return @($script:SquadalaPackCodeSha256) }
+    $bundled = Get-SquadalaBundledCodeHashes $Kit $Folder   # (a mod the kit carries whole: its own exefs files)
+    if ($null -ne $bundled) { return $bundled }
     if (-not $Kit -or -not (Get-Command Get-KitCharacterSelectPin -ErrorAction SilentlyContinue)) { return @() }
     $op = Get-KitCharacterSelectPin $Kit
     if (-not $op -or "$($op.folder)" -ne $Folder) { return @() }
@@ -1222,6 +1258,91 @@ function Approve-SquadalaKitModCode([string]$Exe, [string]$ProfileDir, [string]$
         Write-Host "  ${name}: its code patch was not accepted (${code}: ${text}). Accept it in the Mods tab." -ForegroundColor Yellow
     }
     return $done
+}
+
+# build-legacy-glitches-0144 (owner 0.15.0: "a legacy glitches mod made by Layz that i want to add"): the mods the kit
+# carries whole, as their authors made them: <kit>\hookshot\mods\<folder>, each a manifest mod (a mod.toml asking for
+# the permission exefs). Today one: Legacy Glitches by Layz (legacy-glitches: one ExeFS patch, a NOP at main+0x9d6b88).
+# Each start puts the kit's copy into <profile>\mods\<folder> (Install-SquadalaBundledMods) and NEVER switches it on:
+# Longshot enters a manifest folder it has not listed OFF (loader/mod.rs; Get-KitModTomlId), so it waits in the Mods tab
+# until the player switches it on there; the player's switch is never written by the kit. Its code is accepted for the
+# player like the kit's own mods (Approve-SquadalaKitModCode: only while every exefs file is the kit's, by SHA-256), so
+# Longshot builds it in behind a switch whether it is on or off (docs/modding/unsafe.md "Switching without a build"):
+# turning it on or off in the Mods tab then takes only a restart, no build. Its mod.toml says multiplayer = "local": each
+# player's own choice in co-op (it changes only that player's own game code; co-op syncs what it leads to, not how).
+# The folders the kit carries (those with a mod.toml), by name; @() for a kit without any.
+function Get-SquadalaBundledMods([string]$Kit) {
+    if (-not $Kit) { return @() }
+    $root = Join-Path $Kit 'hookshot\mods'
+    return @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^[A-Za-z0-9][A-Za-z0-9._-]*$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'mod.toml') -PathType Leaf) } |
+        ForEach-Object { $_.Name } | Sort-Object)
+}
+# The content stamp of a bundled mod's folder: SHA-256 (lower case) over "<file under it, '/'>:<its SHA-256>" lines in
+# ordinal order, the kit's stamp file left out. '' for a folder that is not there.
+$script:SquadalaBundledStampName = 'coop-bundled.txt'
+function Get-SquadalaBundledStamp([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
+    $root = ([System.IO.Path]::GetFullPath($Dir)).TrimEnd('\') + '\'
+    $rows = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File -Recurse -Force -ErrorAction SilentlyContinue)) {
+        if ($f.Name -eq $script:SquadalaBundledStampName -and ($f.DirectoryName.TrimEnd('\') + '\') -eq $root) { continue }
+        $rows.Add("$($f.FullName.Substring($root.Length) -replace '\\', '/'):$("$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash)".ToLowerInvariant())")
+    }
+    $a = $rows.ToArray()
+    [System.Array]::Sort($a, [System.StringComparer]::Ordinal)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($a -join "`n") + "`n")) } finally { $sha.Dispose() }
+    return (-join ($h | ForEach-Object { $_.ToString('x2') }))
+}
+# The SHA-256s of the kit's own exefs files for $Folder when it is a mod the kit carries, else $null (not one of them).
+function Get-SquadalaBundledCodeHashes([string]$Kit, [string]$Folder) {
+    if (-not $Folder -or @(Get-SquadalaBundledMods $Kit) -notcontains $Folder) { return $null }
+    $ex = Join-Path $Kit "hookshot\mods\$Folder\exefs"
+    return @(Get-ChildItem -LiteralPath $ex -File -Recurse -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)".ToLowerInvariant() })
+}
+# Puts each mod the kit carries into <profile>\mods\<folder>, stamped (coop-bundled.txt: the kit copy's content stamp).
+# A folder there without the stamp is the player's own copy: left as it is. One whose stamp is the kit's now: nothing
+# (a file the player changed in it stays, and its code is then not accepted by the kit). Else (none yet, or an older
+# kit's): made in mods\_<folder>.new (Longshot skips a folder starting with '_') and swapped in. profile.json is never
+# written: a new folder is entered off by Longshot, a folder it lists keeps the player's switch. Never stops the start.
+# Returns the folders that hold the kit's copy now (Approve-SquadalaKitModCode's for them).
+function Install-SquadalaBundledMods([string]$Kit, [string]$ProfileDir) {
+    $out = @()
+    foreach ($f in @(Get-SquadalaBundledMods $Kit)) {
+        $src = Join-Path $Kit "hookshot\mods\$f"
+        $dst = Join-Path $ProfileDir "mods\$f"
+        $stampFile = Join-Path $dst $script:SquadalaBundledStampName
+        try {
+            $want = Get-SquadalaBundledStamp $src
+            if (Test-Path -LiteralPath $dst) {
+                if (-not (Test-Path -LiteralPath $stampFile -PathType Leaf)) { continue }   # (the player's own copy)
+                if ((Read-KitFirstLine $stampFile) -eq $want) { $out += $f; continue }
+            }
+            $new = Join-Path $ProfileDir "mods\_$f.new"
+            if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $new) | Out-Null
+            Copy-Item -LiteralPath $src -Destination $new -Recurse -Force
+            [System.IO.File]::WriteAllText((Join-Path $new $script:SquadalaBundledStampName), "$want`n")
+            $had = Test-Path -LiteralPath $dst
+            if ($had) { Remove-Item -LiteralPath $dst -Recurse -Force }
+            Move-Item -LiteralPath $new -Destination $dst
+            $name = Get-SquadalaBundledName $dst $f
+            Write-Host "  ${name}: $(if ($had) { 'updated' } else { 'added' }) in the Mods tab (off until you switch it on there)" -ForegroundColor Green
+            $out += $f
+        } catch {
+            Write-Host "  ${f}: the kit's copy could not be put into the profile ($($_.Exception.Message)); the next start tries again." -ForegroundColor Yellow
+        }
+    }
+    return $out
+}
+# A mod folder's mod.toml name (its first name = "..." line), else $Fallback.
+function Get-SquadalaBundledName([string]$Dir, [string]$Fallback) {
+    foreach ($l in @(Get-Content -LiteralPath (Join-Path $Dir 'mod.toml') -ErrorAction SilentlyContinue)) {
+        if ($l -match '^\s*name\s*=\s*"([^"]+)"') { return $Matches[1] }
+    }
+    return $Fallback
 }
 
 # Character Select on Longshot 4 (design-v4-kit-mods P4): the 0.13 start's own step (kit-paths.ps1
@@ -1360,6 +1481,8 @@ function Set-SquadalaSelfTunic([string]$ProfileDir, [switch]$Quiet) {
         $env:LICHII_COOP_SELF_TUNIC = $self
         if (-not $Quiet) { Write-Host "  Your Link: the $self tunic files in the co-op pack (your coop-options.ini color is painted on in the game)." }
     } elseif ($env:LICHII_COOP_SELF_TUNIC) { Remove-Item env:LICHII_COOP_SELF_TUNIC }
+    # design-custom-models-0145: the model you wear (<profile>\coop-model.txt) goes to the game as LICHII_COOP_SKIN.
+    if (Get-Command Set-KitCoopModelEnv -ErrorAction SilentlyContinue) { [void](Set-KitCoopModelEnv $ProfileDir) }
     return $self
 }
 
@@ -1598,7 +1721,48 @@ function Test-SquadalaRoom([string]$SqHome, [string]$Cache, [bool]$Built = $fals
     return ''
 }
 
+# build-devlost-fault-map-0144 (patches-v4 0086, reports/rca-devlost-one-game-0144.md Diagnostic P2): the renderer's
+# fault-address map runs only with RX_VK_FAULT_MAP=1, set for the start when one of the newest $SquadalaFaultMapRecords crash
+# records of the game folder (Get-KitCrashPendingDir and its 'sent' sibling, any version) says the GPU device was lost: its 'reason:' line is
+# 'device lost', or an unclean record says 'log_tail_device_lost: yes'. Only those lines are read (the record is data). A
+# value of the player's own is kept. The Linux kit's problem_report.py devlost_recent is the same rule.
+$script:SquadalaFaultMapRecords = 5
+function Test-SquadalaDevLostRecent([string[]]$GameDirs) {
+    $found = @{}
+    foreach ($d in @($GameDirs | Where-Object { $_ })) {
+        $pend = Get-KitCrashPendingDir $d
+        foreach ($dir in @($pend, (Join-Path (Split-Path -Parent $pend) 'sent'))) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.txt' -File -ErrorAction SilentlyContinue)) {
+                if ($f.Name -match '^(crash|unclean)-\d{8}T\d{6}Z' -and -not $found.ContainsKey($f.Name)) { $found[$f.Name] = $f }
+            }
+        }
+    }
+    $newest = @($found.Values | Sort-Object { $_.Name -replace '^(crash|unclean)-', '' } | Select-Object -Last $script:SquadalaFaultMapRecords)
+    foreach ($f in $newest) {
+        $lines = @()
+        try { $lines = @(Get-Content -LiteralPath $f.FullName -TotalCount 200 -ErrorAction Stop) } catch { continue }
+        foreach ($line in $lines) {
+            if ($f.Name -like 'unclean-*') {
+                if ($line -match '^\s*log_tail_device_lost:\s*(\S+)') { if ($Matches[1] -ieq 'yes') { return $true }; break }
+            } elseif ($line -match '^\s*reason:\s*(.*?)\s*$') {
+                if ($Matches[1] -match '^(?i)device[ _]lost$') { return $true }; break
+            }
+        }
+    }
+    $false
+}
+# True when it set RX_VK_FAULT_MAP=1 (this process's environment: the game, and a local session's games, start from it)
+function Set-SquadalaFaultMap([string[]]$GameDirs) {
+    if ($null -ne [Environment]::GetEnvironmentVariable('RX_VK_FAULT_MAP')) { return $false }
+    if (-not (Test-SquadalaDevLostRecent $GameDirs)) { return $false }
+    $env:RX_VK_FAULT_MAP = '1'
+    $true
+}
+
 function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]$AskLocal, [switch]$Restart, [switch]$ChooseGame) {
+    # (design-pack-parts-0144 phase 0: time lines of this start, puppet-pack.ps1 Write-SquadalaTimeLine)
+    $startT0 = [DateTime]::UtcNow
+    $timeLine = { param($What, $Since) if (Get-Command Write-SquadalaTimeLine -ErrorAction SilentlyContinue) { Write-SquadalaTimeLine $What $Since } }
     $sq = Get-SquadalaHome
     $was = Read-SquadalaInstallJson $sq
     $remembered = if ($was -and $was.longshot_from) { [string]$was.longshot_from } else { '' }
@@ -1612,7 +1776,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     if ($v3) { Write-Host "Found your earlier Squadala kit's game ($v3Game): your saves and its game files are used." }
     $asked = ''
     if (-not $installs -and -not $v3 -and -not ($was -and $was.longshot_none)) {
-        $asked = Read-SquadalaLongshotFolder $Source.MadeFor.TrimStart('v')   # (the pin's tag, hookshot/PIN-v4: 4.1.0)
+        $asked = Read-SquadalaLongshotFolder $Source.MadeFor.TrimStart('v')   # (the pin's tag, hookshot/PIN-v4: 4.2.0)
         if ($asked) {
             $r = Get-SquadalaV3GameIn $asked
             if ($r) {
@@ -1746,6 +1910,8 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     foreach ($line in $retry.Lines) { Write-Host $line -ForegroundColor Yellow }
     if ($retry.Action -eq 'retry') { $record.shader_retry = $retry.Key; Write-SquadalaInstallJson $sq $record }
     $env:OOT_COOP_KIT = $Kit
+    # (after a lost GPU device, the renderer's fault-address map for this start: Test-SquadalaDevLostRecent)
+    [void](Set-SquadalaFaultMap @($(if ($l) { $l.GameDir } else { '' })))
     # (Original game: profile.json in step before the builder reads it for the build and its stamp; kit-paths.ps1)
     $orig = Sync-KitV4OriginalGame $profileDir (Join-Path $versionDir 'squadala')
     if ($orig) { Write-Host $orig }
@@ -1756,7 +1922,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     # the profile's mods\_coop-puppet.new while the builder compiles; the game is started only once it is in place.
     $pack = $null
     if (Get-Command Start-SquadalaPackMake -ErrorAction SilentlyContinue) {
-        try { $pack = Start-SquadalaPackMake $Kit $sq $profileDir $game }
+        try { $pack = Start-SquadalaPackMake $Kit $sq $profileDir $game -Repair:$Repair }
         catch { Write-Host "  The puppet pack could not be started: $($_.Exception.Message)" -ForegroundColor Yellow; $script:SquadalaPackWhy = "the make could not be started: $($_.Exception.Message)" }
     }
     # (the kit's own mods on in Longshot's list before the build reads it, design-v4-kit-mods P1: a pack put back or
@@ -1765,8 +1931,10 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     # (your own tunic files in the pack in place now, before the build and the game read its files)
     [void](Set-SquadalaSelfTunic $profileDir)
     [void](Enable-SquadalaMods $exe $profileDir $cache $kitMods $modsFailed)
+    # (build-legacy-glitches-0144: the mods the kit carries whole put in, never switched on; their code accepted below)
+    $bundledMods = @(Install-SquadalaBundledMods $Kit $profileDir)
     # (fix-native-tabs-cs: the code patches of the kit's own mods accepted before the build reads the trust)
-    [void](Approve-SquadalaKitModCode $exe $profileDir $cache $kitMods $Kit)
+    [void](Approve-SquadalaKitModCode $exe $profileDir $cache (@($kitMods) + $bundledMods) $Kit)
     # (design-v4-dlss P2: an upscaler the player's own Longshot builds with is asked once; a yes goes on THIS build as
     # the builder's own --upscaler <whole list> --accept-licenses <vendor>, which writes it into the profile)
     # (not on -Restart, the game's menu restart: its console may take no answer while the game is closed, so a question
@@ -1779,10 +1947,14 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     }
     $began = [DateTime]::UtcNow
     if (Get-Command Get-SquadalaBuildBegan -ErrorAction SilentlyContinue) { $began = Get-SquadalaBuildBegan }
+    $t0 = [DateTime]::UtcNow
     $code = Invoke-SquadalaBuilder $exe (@('build', '--profile', $profileDir, '--game', $game, '--output', 'user') + $upArgs) $cache 'Building' $pack
+    & $timeLine 'build 1' $t0
     if ($pack -and -not $pack.Done) {
         if ($code -eq 0) { Write-Host '  The game is built; the puppet pack is still being made (the game starts when it is done).' }
+        $t0 = [DateTime]::UtcNow
         [void](Wait-SquadalaPackMake $pack)
+        & $timeLine 'pack wait after build 1' $t0
     }
     # (a pack the make switched in has none of your own tunic files yet: a make that ended DURING the build was switched
     # in by Invoke-SquadalaBuilder's Update-SquadalaPackMake (Complete-SquadalaPackMake, Done already), one that ended
@@ -1792,10 +1964,15 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     if (Get-Command Set-SquadalaPackWhyEnv -ErrorAction SilentlyContinue) { Set-SquadalaPackWhyEnv $profileDir }
     # (the build records the list: a pack switched in after it began is entered off ("copied") by Longshot, so the
     # same rule runs again; when it switched a mod on, the game is built again with it, at most two builds a start)
-    if ($code -eq 0 -and (Enable-SquadalaMods $exe $profileDir $cache $kitMods $modsFailed) -gt 0) {
+    $t0 = [DateTime]::UtcNow
+    $more = $code -eq 0 -and (Enable-SquadalaMods $exe $profileDir $cache $kitMods $modsFailed) -gt 0
+    & $timeLine $(if ($more) { 'mods list (a mod switched on: build 2)' } else { 'mods list (unchanged: no build 2)' }) $t0
+    if ($more) {
         Write-Host '  Putting the co-op pack into the game: Longshot builds once more (seconds to a few minutes; its window shows the progress).'
-        [void](Approve-SquadalaKitModCode $exe $profileDir $cache $kitMods $Kit)   # (a mod switched in after the first build: its code too)
+        [void](Approve-SquadalaKitModCode $exe $profileDir $cache (@($kitMods) + $bundledMods) $Kit)   # (a mod switched in after the first build: its code too)
+        $t0 = [DateTime]::UtcNow
         $code = Invoke-SquadalaBuilder $exe @('build', '--profile', $profileDir, '--game', $game, '--output', 'user') $cache 'Building with the co-op pack'
+        & $timeLine 'build 2' $t0
     }
     Complete-SquadalaCharacterSelect $Kit $csMods $code
     $shaders = Get-SquadalaShaderLines $cache
@@ -1842,6 +2019,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     if (-not $Restart) {   # (too little free memory for the games about to start: one line)
         try { . (Join-Path $PSScriptRoot 'start-checks.ps1'); Show-KitMemoryProblem ([math]::Max(1, $players)) } catch { }
     }
+    & $timeLine 'start to game launch (the start merge runs in the game after this)' $startT0
     if ($players -ge 2) {
         . (Join-Path $PSScriptRoot 'local-coop.ps1')
         $games = @(Start-KitLocalCoopV4 $Kit $v4 $players)

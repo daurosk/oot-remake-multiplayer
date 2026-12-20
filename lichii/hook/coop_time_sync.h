@@ -21,9 +21,12 @@
 //   kNudgeSeconds and at most kResyncSeconds off the host's running clock is
 //   nudged: the clock's seconds word is written directly (no time change, so
 //   no world remake), at most kNudgeStepSeconds at a time and once per
-//   kNudgeEveryUs. If kNudgeTries nudges in a row do not bring the clocks
-//   within kNudgeSeconds, the game keeps its own clock elsewhere and nudges
-//   stop for the session (the hourly set still works).
+//   kNudgeEveryUs. If kNudgeTries nudges in a row are not kept by the game
+//   (the next read is nearer the clock before the write than the written
+//   value), the game keeps its own clock elsewhere and nudges stop for the
+//   session (the hourly set still works). A nudge that is kept counts as no
+//   try, so a clock that runs faster than the host's (fast-forward) is nudged
+//   back every second for as long as it runs fast.
 // - A save load moves the clock to the save's time. The host's goes out as a
 //   jump (the group follows the host's save). A guest's does not: it would
 //   set the host's clock, and remake the host's world, every time a guest
@@ -56,6 +59,16 @@ namespace CoopTime {
 
 // Seconds from a to b the short way round midnight (-43200 to 43199).
 std::int32_t Ahead(std::uint32_t a, std::uint32_t b);
+
+// The time object's flags word (T + 8) with no time change or override running, so our clock's seconds word may be
+// written (a nudge, issue 192). Bit 2 (0x4) is left set by the game's first set and stays set while the clock runs
+// (fix-ff-guest-clock-drift-0144, tester log keep-ip42-ff game B: 0x0 before the join set, then 0x4 in 111 of 115
+// reads; a time change reads 0x5c then 0x20, docs/time.md). Requiring flags 0 meant no guest whose join set ran was
+// ever nudged: a drift under an hour stayed until the hourly set.
+inline constexpr std::uint32_t kClockSetDone = 0x4;
+inline bool ClockQuiet(std::uint32_t flags) {
+    return (flags & ~kClockSetDone) == 0;
+}
 
 // What the hook gives Sync::SetPaused each frame: whether our game may have stopped its clock for something the
 // others' clocks run on through. Row 164 follow-up: a game menu in front that stops the world (`menu_paused`: no
@@ -197,7 +210,9 @@ private:
     std::uint64_t catch_up_us_ = 0;  // real time our clock stood in a pause that stopped it, to make up
     std::uint64_t catch_ups_ = 0;
     double rate_ = 0;  // our clock's in-game seconds a real second while it runs (0: not measured yet)
-    int nudge_tries_ = 0;  // nudges in a row without getting within kNudgeSeconds
+    int nudge_tries_ = 0;  // nudges in a row the game did not keep (and not within kNudgeSeconds since)
+    std::optional<std::uint32_t> nudge_from_;  // our clock when the last nudge was made, until the next read judges it
+    std::int32_t nudge_step_ = 0;              // our clock's step in the tick before that nudge
     bool nudges_off_ = false;
 
     std::optional<std::uint32_t> game_set_;  // GameSet, until a Tick with a clock

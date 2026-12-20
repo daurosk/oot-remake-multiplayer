@@ -1,6 +1,6 @@
 coop: v4 typing keys (v3 0001's chat box key path, design-longshot4-ui row 0022): the window offers keys and typed text to the module first
 
-Base: Longshot v4.1.0 + patches-v4 0001-0040. Apply with: git apply hookshot/patches-v4/0041-coop-v4-typing-keys.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0040. Apply with: git apply hookshot/patches-v4/0041-coop-v4-typing-keys.patch
 
 Owner 12-09 (owner8): "chat doesnt work. I press T and nothing happens." On v4 nothing called the module's hos_coop_key,
 hos_coop_char or hos_coop_keys_taken: 0002 declared their types and the design (row 0022) said they join 0001's key path,
@@ -73,10 +73,10 @@ index bdf68d6c8..8eee04a09 100644
     zero's gameplay view each time the game builds it, before a mod's camera and the free camera. The module may frame it
     (hos_coop_view.h: the Multiplayer tab's Customize page around your own Link, a downed player spectating, a form's
 diff --git a/host/display.c b/host/display.c
-index 385abf184..0fce20e7c 100644
+index 88ed4307b..1e402cdef 100644
 --- a/host/display.c
 +++ b/host/display.c
-@@ -962,6 +962,17 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -969,6 +969,17 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
          return 0;
      }
      case WM_KEYDOWN: {
@@ -94,7 +94,7 @@ index 385abf184..0fce20e7c 100644
          extern void hos_vk_note_key_press(unsigned key);
          extern int hos_keyboard_counts(int key);
          extern void hos_keyboard_note_dropped(void);
-@@ -1002,6 +1013,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -1010,6 +1021,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                           takes; a double-byte character's two (a lead byte, then its trail) are left out together */
          static int trail;
          const BYTE c = (BYTE)wp;
@@ -104,10 +104,10 @@ index 385abf184..0fce20e7c 100644
          else if (IsDBCSLeadByte(c)) trail = 1;
          else if (c >= 0x20 && c != 0x7F) hos_text_put(c);   /* (Backspace, Enter, Esc and Ctrl+letters: WM_KEYDOWN above) */
 diff --git a/host/game_host.c b/host/game_host.c
-index 3836c4bc8..392b81582 100644
+index 3160f7176..17dc43969 100644
 --- a/host/game_host.c
 +++ b/host/game_host.c
-@@ -75,9 +75,12 @@ int hos_window_focused(void) {
+@@ -81,9 +81,12 @@ int hos_window_focused(void) {
  /* Whether the player's input is not the game's now: the Insert menu is open (its option 1), or another window is in front
     (as the Debug tools' free camera tested before it read a key). On Linux a key the control bridge holds counts as the
     game's window in front: a scripted run's window has no focus (headless, or unfocused), and its key (a mod's action
@@ -123,10 +123,10 @@ index 3836c4bc8..392b81582 100644
      DWORD owner = 0;
  #ifndef _WIN32
 diff --git a/host/nn_hid.c b/host/nn_hid.c
-index f27edf1a4..dd211b8ed 100644
+index 8893460fb..d3a1acbb8 100644
 --- a/host/nn_hid.c
 +++ b/host/nn_hid.c
-@@ -99,8 +99,11 @@ void hos_keyboard_note_dropped(void) {
+@@ -104,8 +104,11 @@ void hos_keyboard_note_dropped(void) {
  }
  /* The menu shares gameplay's keyboard policy, even while the connected controller is idle. */
  int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
@@ -141,10 +141,10 @@ index f27edf1a4..dd211b8ed 100644
  int hos_mouse_take(int32_t *dx, int32_t *dy);   /* display.c */
  
 diff --git a/host/posix/display_sdl.c b/host/posix/display_sdl.c
-index 4c51b7c17..12f355639 100644
+index ee217bb95..dfc68a8d7 100644
 --- a/host/posix/display_sdl.c
 +++ b/host/posix/display_sdl.c
-@@ -271,6 +271,21 @@ static void cursor_apply(void) {
+@@ -283,6 +283,21 @@ static void cursor_apply(void) {
      if (shape != cursor_shape_set) cursor_shape_set = shape, hos_sdl_cursor_shape(shape);
  }
  
@@ -166,7 +166,7 @@ index 4c51b7c17..12f355639 100644
  /* ---- keys: SDL's scancodes (USB HID usages) as Windows' virtual keys ---- */
  static int scancode_vk(int sc) {   /* 0: none */
      if (sc >= 4 && sc <= 29) return 'A' + sc - 4;
-@@ -1288,6 +1303,13 @@ void hos_display_loop(void) {
+@@ -1441,6 +1456,13 @@ void hos_display_loop(void) {
                      ptr_in = 1;
                      break;
                  case HOS_SDL_EV_KEY_DOWN: {
@@ -180,7 +180,7 @@ index 4c51b7c17..12f355639 100644
                      const int scancode = e.scancode, mod = e.mod;
                      {
                          /* (the shared keyboard policy: a press it drops is noted once, and Esc's capture release
-@@ -1367,6 +1389,10 @@ void hos_display_loop(void) {
+@@ -1528,6 +1550,10 @@ void hos_display_loop(void) {
                      break;
                  }
                  case HOS_SDL_EV_TEXT:
@@ -191,7 +191,7 @@ index 4c51b7c17..12f355639 100644
                      hos_text_put_utf8(e.text, 0);
                      hos_text_compose(NULL, -1);   /* (what was composed is typed: no composition left) */
                      break;
-@@ -1377,7 +1403,10 @@ void hos_display_loop(void) {
+@@ -1538,7 +1564,10 @@ void hos_display_loop(void) {
                  pointer_update(0, 0);
              } while (hos_sdl_poll_event(&e));
          }

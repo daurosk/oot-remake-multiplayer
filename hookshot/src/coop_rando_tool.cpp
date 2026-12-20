@@ -285,6 +285,12 @@ std::optional<Tool::Result> Tool::Take(std::uint64_t generation) {
     return out;
 }
 
+std::optional<Values> Tool::ValuesOf(const std::string& settings_string) const {
+    const std::lock_guard lock(mutex_);
+    const auto at = decoded_.find(settings_string);
+    return at == decoded_.end() ? std::nullopt : std::optional<Values>(at->second);
+}
+
 std::string Tool::SummaryOf(const std::string& settings_string) {
     {
         const std::lock_guard lock(mutex_);
@@ -333,15 +339,37 @@ void Tool::Work() {
                 result_ = Result{job.what == Job::What::kDecode ? Kind::kDecode : Kind::kEncode, job.generation, std::move(s)};
                 break;
             }
+            case Job::What::kOptions: {   // (phase 4: the website's location list, {"settings": ...} as its page sends)
+                const auto ootrr = hooks_.ootrr ? hooks_.ootrr() : std::nullopt;
+                std::vector<std::string> names;
+                if (ootrr) {
+                    int code = 0;
+                    const Answer a = Serve(*ootrr, "/api/plando/options", EncodeBody(job.values), &code);
+                    if (stop_) break;
+                    std::optional<Json> body = a.status == 200 ? CoopModJson::Parse(a.body) : std::nullopt;
+                    if (const Json* l = body ? body->Get("locations") : nullptr; l != nullptr && l->kind == Json::Kind::Array) {
+                        for (const Json& x : l->array) {
+                            if (x.kind == Json::Kind::String) names.push_back(x.string);
+                        }
+                    }
+                    Log("randomizer: OOTRR's plando options: " + std::to_string(names.size()) + " locations" +
+                        (a.status == 200 ? std::string() : " (" + (a.error.empty() ? "status " + std::to_string(a.status) : a.error) + ")"));
+                }
+                const std::lock_guard lock(mutex_);
+                locations_ = std::move(names);
+                break;
+            }
             case Job::What::kSummary: {
                 if (!Schema()) DoSchema();
                 const auto schema = Schema();
                 const auto ootrr = hooks_.ootrr ? hooks_.ootrr() : std::nullopt;
                 std::string words;  // (no OOTRR or no schema: nothing said, the row keeps its own help)
+                std::optional<Values> decoded;
                 if (ootrr && schema) {
                     const Settings s = DoDecode(*ootrr, job.text);
                     if (stop_) break;
                     if (s.ok) {
+                        decoded = s.settings;
                         words = CoopRandoSchema::Summary(*schema, s.settings, 2);
                         // (OOTRR's warnings as sentences after it, on the same line: the row's help shows its first page alone and
                         // a line end would end that page, leaving the warnings unseen; the log line stays one line)
@@ -352,8 +380,12 @@ void Tool::Work() {
                     Log("randomizer: settings string " + job.text.substr(0, 16) + "...: " + words);
                 }
                 const std::lock_guard lock(mutex_);
-                if (summaries_.size() >= 32) summaries_.clear();
+                if (summaries_.size() >= 32) {
+                    summaries_.clear();
+                    decoded_.clear();
+                }
                 summaries_[job.text] = words;
+                if (decoded) decoded_[job.text] = std::move(*decoded);
                 if (summary_asked_ == job.text) summary_asked_.clear();
                 break;
             }
@@ -444,7 +476,7 @@ Settings Tool::DoDecode(const fs::path& ootrr, const std::string& text) {
     return ReadDecoded(said, code);
 }
 
-Settings Tool::DoEncode(const fs::path& ootrr, const Values& values) {
+Answer Tool::Serve(const fs::path& ootrr, std::string_view path, const std::string& body, int* code) {
     std::error_code ec;
     fs::create_directories(Stage(), ec);
     const std::string n = std::to_string(++calls_);
@@ -453,23 +485,39 @@ Settings Tool::DoEncode(const fs::path& ootrr, const Values& values) {
     fs::remove(in, ec);
     fs::remove(out, ec);
     const std::string token = Token(hooks_.entropy);
-    Settings s;
-    if (!WriteAll(in, Request("/api/settings/encode", EncodeBody(values), token))) {
-        s.error = "the request file could not be written";
-        return s;
+    *code = 0;
+    if (!WriteAll(in, Request(path, body, token))) {
+        Answer a;
+        a.error = "the request file could not be written";
+        return a;
     }
-    const int code = hooks_.run(ootrr, {"serve", "--stdio", "--no-update-check"}, out, in,
-                                {std::string(kTokenEnv) + "=" + token},
-                                std::chrono::duration_cast<std::chrono::milliseconds>(kCallLimit), &stop_);
+    *code = hooks_.run(ootrr, {"serve", "--stdio", "--no-update-check"}, out, in, {std::string(kTokenEnv) + "=" + token},
+                       std::chrono::duration_cast<std::chrono::milliseconds>(kCallLimit), &stop_);
     const std::string said = ReadAll(out);
     fs::remove(in, ec);
     fs::remove(out, ec);
-    const Answer a = ReadAnswer(said, token);
+    return ReadAnswer(said, token);
+}
+
+Settings Tool::DoEncode(const fs::path& ootrr, const Values& values) {
+    int code = 0;
+    const Answer a = Serve(ootrr, "/api/settings/encode", EncodeBody(values), &code);
+    Settings s;
     if (a.status == 0 && code != 0) {
         s.error = a.error + " (" + CoopRando::ExitText(code, kCallLimit) + ")";
         return s;
     }
     return ReadEncoded(a);
+}
+
+std::vector<std::string> Tool::Locations(const Values& values) {
+    {
+        const std::lock_guard lock(mutex_);
+        if (locations_asked_ || stop_) return locations_;
+        locations_asked_ = true;
+    }
+    Queue({Job::What::kOptions, 0, {}, values});
+    return {};
 }
 
 }  // namespace CoopRandoTool

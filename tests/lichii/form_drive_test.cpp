@@ -153,3 +153,41 @@ TEST_CASE("form drive: only the proven controller class and slot are called") {
     CHECK(addr::kMoverDir == 0x1c0);
     CHECK(addr::kChain == std::array<std::uint64_t, 5>{0x270, 0x50, 0x20, 0x10, 8});
 }
+
+TEST_CASE("form move P1b: from rest, the stick straight behind turns the head round in 8 frames, the same side, then holds") {
+    for (const float stick : {kPi, kPi - 1e-4f, -kPi + 1e-4f}) {
+        CAPTURE(stick);
+        float facing = 0.0f;
+        int reached = -1;
+        float side = 0.0f;
+        for (int f = 0; f < 12; ++f) {
+            In in;
+            in.held = true;
+            in.stick_yaw = stick;
+            in.facing_yaw = facing;
+            in.turn_deg = 0.0f;  // (0: kTurnDegPerFrame, 24)
+            in.rest_verb = true;
+            const Out o = Step(in);
+            REQUIRE(o.want == Want::head);
+            const float next = YawOf(o.dir);
+            CHECK(AngleDeg(next, facing) <= 24.0f + 1e-3f);
+            // the signed step (wrapped to -pi..pi): never flips side while turning
+            float d = next - facing;
+            while (d > kPi) d -= 2.0f * kPi;
+            while (d < -kPi) d += 2.0f * kPi;
+            if (reached < 0 && std::fabs(d) > 1e-3f) {
+                if (side == 0.0f) {
+                    side = d > 0 ? 1.0f : -1.0f;
+                }
+                CHECK((d > 0 ? 1.0f : -1.0f) == side);
+            }
+            facing = next;
+            if (reached < 0 && AngleDeg(facing, stick) < 0.01f) {
+                reached = f + 1;
+            }
+        }
+        CHECK(reached > 0);
+        CHECK(reached <= 8);
+        CHECK(AngleDeg(facing, stick) < 0.01f);  // (held there)
+    }
+}

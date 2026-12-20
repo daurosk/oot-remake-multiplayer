@@ -10,6 +10,7 @@
 #include "coop/protocol/codec.hpp"
 #include "coop_actor_events.h"
 #include "coop_pvp_native.h"
+#include "coop_rogue_items.h"
 
 namespace proto = coop::protocol;
 using namespace CoopPvpNative;
@@ -913,7 +914,7 @@ TEST_CASE("pvp native: what a game that is not the victim does with a result") {
     r.outcome = proto::PvpOutcome::guard_broken;
     CHECK(PlayResult(r, 3) == ResultPlay::replay_on_copy);
     r.outcome = proto::PvpOutcome::guarded;
-    CHECK(PlayResult(r, 1) == ResultPlay::attacker_recoil);
+    CHECK(PlayResult(r, 1) == ResultPlay::none);  // the attacker: the game's own recoil (p3), nothing to play
     CHECK(PlayResult(r, 3) == ResultPlay::none);
     for (auto o : {proto::PvpOutcome::invincible, proto::PvpOutcome::late, proto::PvpOutcome::out_of_reach,
                    proto::PvpOutcome::kept_off}) {
@@ -2007,6 +2008,100 @@ TEST_CASE("pvp nut stun phase 4: a boomerang keeps its damage and also stuns, th
     CHECK(CopyStunOf(r, 1) == CopyStunLook::start_on_pose);
 }
 
+// fix-pvp-shot-taken-for-sword-0144: the game names our Link (not the shot) for his arrow's, seed's and boomerang's hit,
+// so they were sent as sword strikes (owner-rc4 game B: seed records 0301010e, then "strike .. (source 1 ..)").
+TEST_CASE("pvp native: our arrow and seed hit naming our Link goes as a shot, a slash stays a sword strike") {
+    namespace ri = CoopRogueItems;
+    const proto::ObjectId ours{proto::ObjectKind::made, 1, 60};
+    const proto::ObjectId theirs{proto::ObjectKind::made, 3, 60};
+    const auto hit_of = [](std::uint32_t word, std::int32_t amount) {
+        CopyHit h;
+        h.victim = 2;
+        h.from.our_link = true;
+        h.kind = StrikeKind(proto::PvpKind{0, 0, 0x14, 0, 0x00220000}, word);
+        h.amount = amount;
+        h.attack = 0x404;
+        return h;
+    };
+    for (const std::uint32_t word : {0x03010106u, 0x0301010eu}) {
+        const auto cause = ri::ShotCauseOfWord(word);
+        REQUIRE(cause);
+        CopyHit hit = hit_of(word, 1);
+        CHECK(MakeStrike(hit, 1, 1, 5'000'000, Vec3{0, 0, 0})->source == proto::PvpSource::sword);  // as it was
+        REQUIRE(NameOurShot(hit, ours, *cause));
+        const auto s = MakeStrike(hit, 1, 1, 5'000'000, Vec3{0, 0, 0});
+        REQUIRE(s);
+        CHECK(s->source == proto::PvpSource::shot);
+        CHECK(s->object == ours);
+        CHECK(s->amount == 1);       // the game's count, unchanged
+        CHECK(s->kind == hit.kind);  // the replay's words, unchanged
+        CHECK(KeyOfStrike(s->source, hit.cause) == (word == 0x03010106u ? LegacyKey::arrow : LegacyKey::seed));
+        std::vector<std::uint8_t> bytes;
+        CHECK(proto::encode(proto::Message{*s}, bytes) == proto::Error::none);
+    }
+    // A slash, a finisher and a spin are no shot.
+    for (const std::uint32_t word : {0x03010102u, 0x03010302u, 0x03020302u}) CHECK_FALSE(ri::ShotCauseOfWord(word));
+    // Left a sword strike: no shot of ours known, one that is not ours, a 0 count (a shot's 0 would take nothing).
+    CopyHit none = hit_of(0x03010106, 2);
+    CHECK_FALSE(NameOurShot(none, std::nullopt, 2));
+    CHECK(StrikeSource(none.from, 1) == proto::PvpSource::sword);
+    CopyHit foreign = hit_of(0x03010106, 2);
+    foreign.from.made = theirs;
+    CHECK(StrikeSource(foreign.from, 1) == proto::PvpSource::sword);
+    CopyHit zero = hit_of(0x03010106, 0);
+    CHECK_FALSE(NameOurShot(zero, ours, 2));
+    CHECK(StrikeSource(zero.from, 1) == proto::PvpSource::sword);
+    // Never over the nut's or the hook's stun, nor a hit that is not our Link's.
+    CopyHit stun = hit_of(0x03000001, 1);
+    stun.from.stun = true;
+    CHECK_FALSE(NameOurShot(stun, ours, 8));
+    CopyHit enemy = hit_of(0x03010106, 1);
+    enemy.from.our_link = false;
+    CHECK_FALSE(NameOurShot(enemy, ours, 2));
+    // One strike a shot: the same arrow touching again with nothing counted is not a second one.
+    SwingOnce once;
+    CopyHit arrow = hit_of(0x03010106, 2);
+    REQUIRE(NameOurShot(arrow, ours, 2));
+    CHECK_FALSE(once.Again(arrow));
+    CHECK(once.Again(hit_of(0x03010106, 0)));
+}
+
+TEST_CASE("pvp native: an arrow taken as a shot: the same life, the shield by its element, never a sword's credit") {
+    const Tables t = FirstTables();
+    Scene sc;
+    SeqGate seq;
+    Mercy mercy;
+    auto s = Strike(1);
+    s.kind = StrikeKind(proto::PvpKind{}, 0x03010106);
+    s.amount = 2;
+    PathBInput in;
+    in.weapon = kWeaponKokiri;
+    s.source = proto::PvpSource::sword;
+    const auto as_sword = DecidePathB(s, true, sc.view, in, t, seq, mercy, kNow);
+    s.seq = 2;
+    s.source = proto::PvpSource::shot;
+    const auto as_shot = DecidePathB(s, true, sc.view, in, t, seq, mercy, kNow);
+    REQUIRE(as_sword);
+    REQUIRE(as_shot);
+    CHECK(as_shot->take == 2);
+    CHECK(as_shot->take == as_sword->take);
+    CHECK(as_shot->result.outcome == as_sword->result.outcome);
+    CHECK_FALSE(as_shot->stun);
+    // A copy's sword touch waiting for its strike is not paid by an arrow.
+    NativeLedger ledger;
+    ledger.Note(1, 1, kNow);
+    s.seq = 3;
+    const auto beside = DecidePathB(s, true, sc.view, in, t, seq, mercy, kNow, &ledger);
+    REQUIRE(beside);
+    CHECK(beside->from != CountFrom::native);
+    CHECK(ledger.Settle(1, kNow));  // still there for its sword strike
+    // A guarded fire arrow now carries its condition; a plain arrow and a seed do not.
+    using C = proto::DamageCause;
+    CHECK(StrikeCondition(s.source, static_cast<std::uint8_t>(C::fire_arrow)) == BadCondition::burning);
+    CHECK_FALSE(StrikeCondition(s.source, static_cast<std::uint8_t>(C::arrow)));
+    CHECK_FALSE(StrikeCondition(s.source, static_cast<std::uint8_t>(C::seed)));
+}
+
 TEST_CASE("pvp nut stun F2: the thrower starts the look on its copy for its own hook stun taken with 0") {
     HookStunsSent sent;
     sent.Sent(2, 7);
@@ -2268,7 +2363,7 @@ TEST_CASE("pvp shield block: forget and the bound drop withheld strikes, a third
     // Third games: no replay on guarded, a replay on taken, as before.
     CHECK(PlayResult(BlockResult(2, 1, 5, O::guarded), 3) == ResultPlay::none);
     CHECK(PlayResult(BlockResult(2, 1, 5, O::taken), 3) == ResultPlay::replay_on_copy);
-    CHECK(PlayResult(BlockResult(2, 1, 5, O::guarded), 1) == ResultPlay::attacker_recoil);
+    CHECK(PlayResult(BlockResult(2, 1, 5, O::guarded), 1) == ResultPlay::none);
 }
 
 TEST_CASE("pvp native: p2b: a shield fails only where its BadConditionAttackGuard says (no guard break by weapon)") {
@@ -2458,4 +2553,127 @@ TEST_CASE("pvp native fix-pvp-gate-closed-hits-0142: an owed take is carried onc
     c = NativeStep(NativeMatch{1, false}, 12, 0, 1u << 1, second ? second->amount : 0);
     CHECK(c.refused);
     CHECK(c.take == 0);
+}
+
+TEST_CASE("pvp native build-pvp-guard-reaction-p3: the victim's word is armed only on guarded, written for one step") {
+    CHECK(ArmsVictimWord(proto::PvpOutcome::guarded, false));
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::guarded, true));        // formed: the form's own path
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::taken, false));
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::guard_broken, false));  // p2b's rule: a broken guard writes nothing
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::late, false));
+    CHECK(FirstTables().guard_words.defender == kGuardSuccess);
+    CHECK(FirstTables().guard_words.copy == kGuardSuccessRepelAttacker);
+    CHECK(kGuardSuccess == 3);
+    CHECK(kGuardSuccessRepelAttacker == 4);
+
+    OurGuardWord w;
+    const GuardWord found{kGuardTypeNotSet, 0x10};
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::none);  // nothing armed
+    CHECK_FALSE(w.Busy());
+    w.Arm(7);
+    CHECK(w.Busy());
+    CHECK(w.Step(0, found, 3).step == WordStep::none);  // no Life: kept armed
+    auto act = w.Step(0x1000, found, 3);
+    CHECK(act.step == WordStep::write);
+    CHECK(act.words == GuardWord{3, static_cast<std::uint8_t>(0x10 | kDefenderWordBit)});
+    CHECK(act.seq == 7);
+    // Exactly one step later what was found goes back, whatever the game left there.
+    act = w.Step(0x1000, GuardWord{3, 0x14}, 3);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == found);
+    CHECK(act.seq == 7);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::none);
+    CHECK_FALSE(w.Busy());
+    // Disarmed (PvP off, a forget, a scene change) before our Link's step: nothing written.
+    w.Arm(8);
+    w.Disarm();
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::none);
+    // Disarmed after the write: the held word is still put back on the next step.
+    w.Arm(9);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::write);
+    w.Disarm();
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::restore);
+    // Our Link's Life remade between the two steps: nothing put back on the new one.
+    w.Arm(10);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::write);
+    CHECK(w.Step(0x2000, found, 3).step == WordStep::none);
+    CHECK_FALSE(w.Busy());
+}
+
+TEST_CASE("pvp native build-pvp-guard-reaction-p3: the copy's word follows its guard toward us") {
+    CopyGuardWords words;
+    const GuardWord found{kGuardTypeNotSet, 0x01};
+    const GuardWord ours{4, static_cast<std::uint8_t>(0x01 | kDefenderWordBit)};
+    // Never guarding (an empty ring, an older peer): never written.
+    CHECK(words.Step(2, 0x5000, found, false, 4).step == WordStep::none);
+    CHECK_FALSE(words.AnyHeld());
+    // Solo / a non-_Pvp copy: no player number, nothing.
+    CHECK(words.Step(0, 0x5000, found, true, 4).step == WordStep::none);
+    CHECK(words.Step(proto::kMaxPlayers + 1, 0x5000, found, true, 4).step == WordStep::none);
+    // On: written once, kept while on, written again only when the game changed it.
+    auto act = words.Step(2, 0x5000, found, true, 4);
+    CHECK(act.step == WordStep::write);
+    CHECK(act.words == ours);
+    CHECK(words.AnyHeld());
+    CHECK(words.Step(2, 0x5000, ours, true, 4).step == WordStep::none);
+    act = words.Step(2, 0x5000, found, true, 4);
+    CHECK(act.step == WordStep::keep);
+    CHECK(act.words == ours);
+    // Off: what was found first goes back, once.
+    act = words.Step(2, 0x5000, ours, false, 4);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == found);
+    CHECK(words.Step(2, 0x5000, found, false, 4).step == WordStep::none);
+    CHECK_FALSE(words.AnyHeld());
+    // Another player's copy is its own.
+    CHECK(words.Step(3, 0x6000, found, true, 4).step == WordStep::write);
+    CHECK_FALSE(words.Of(2).Held());
+    CHECK(words.Of(3).Held());
+    // A remade body (scene change, a new player on the number): the old hold is dropped, nothing put back on the new.
+    CHECK(words.Step(3, 0x7000, found, false, 4).step == WordStep::none);
+    CHECK_FALSE(words.AnyHeld());
+    // The flag byte's other bits stay the game's: a bit it sets while we hold is neither pinned off nor undone.
+    CHECK(words.Step(2, 0x5000, found, true, 4).step == WordStep::write);
+    const GuardWord game_bit{4, static_cast<std::uint8_t>(0x41 | kDefenderWordBit)};
+    CHECK(words.Step(2, 0x5000, game_bit, true, 4).step == WordStep::none);
+    act = words.Step(2, 0x5000, game_bit, false, 4);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == GuardWord{kGuardTypeNotSet, 0x41});
+    OurGuardWord w;
+    w.Arm(11);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::write);
+    act = w.Step(0x1000, GuardWord{3, static_cast<std::uint8_t>(0x81 | kDefenderWordBit)}, 3);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == GuardWord{kGuardTypeNotSet, 0x81});
+}
+
+TEST_CASE("pvp native build-pvp-guard-reaction-p3: the copies whose word is written") {
+    const std::uint32_t p2 = 1u << 2, p3 = 1u << 3;
+    CHECK(CopyWordBits(p2 | p3, 0, false) == (p2 | p3));
+    CHECK(CopyWordBits(p2 | p3, p3, false) == p2);  // a formed player's Foe copy: never
+    CHECK(CopyWordBits(p2 | p3, 0, true) == 0);     // we are formed: none
+    CHECK(CopyWordBits(0, 0, false) == 0);
+    CopyGuardFlags flags;
+    CHECK_FALSE(flags.AnyWord());
+    flags.SetWords(p2);
+    CHECK(flags.Word(2));
+    CHECK_FALSE(flags.Word(3));
+    CHECK_FALSE(flags.Word(0));
+    CHECK(flags.AnyWord());
+    flags.SetWords(0);  // PvP off / reset
+    CHECK_FALSE(flags.Word(2));
+}
+
+TEST_CASE("pvp native fix-pvp-copy-drop-line-0144: a dropped copy hit is counted every time, said once a second") {
+    CoopPvpNative::DropNote note;
+    CHECK(note.Dropped() == 0);
+    CHECK(note.Due(5'000));          // the first drop is said
+    CHECK_FALSE(note.Due(5'000));    // a second in the same walk: counted, not said
+    CHECK_FALSE(note.Due(5'999));
+    CHECK(note.Dropped() == 3);
+    CHECK(note.Due(6'000));          // kEveryMs on: said again, with the count so far
+    CHECK(note.Dropped() == 4);
+    CHECK_FALSE(note.Due(6'500));
+    CHECK(note.Due(60'000));
+    CHECK(note.Dropped() == 6);
 }

@@ -1,6 +1,6 @@
 coop: v4 the module's one home is <version>/squadala/ (design-longshot4-install section 3): the bridge loads hookshot_coop from two folders above the game program, whichever builds/<name>/ plays; api.game_dir names that home
 
-Base: Longshot v4.1.0 + patches-v4 0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011 0012 0013 0014 0015 0016 0017 0018 0019 0020 0021 0022 0023 0024 0025. Apply with: git apply hookshot/patches-v4/0027-coop-v4-module-home.patch
+Base: Longshot v4.2.0 + patches-v4 0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011 0012 0013 0014 0015 0016 0017 0018 0019 0020 0021 0022 0023 0024 0025. Apply with: git apply hookshot/patches-v4/0027-coop-v4-module-home.patch
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index d186181d0..39a332207 100644

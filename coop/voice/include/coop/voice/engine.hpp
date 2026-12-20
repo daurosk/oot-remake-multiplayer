@@ -24,7 +24,8 @@
 #include <span>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/voice/echo.hpp"
 #include "coop/voice/gate.hpp"
 #include "coop/voice/jitter.hpp"
 #include "coop/voice/spatial.hpp"
@@ -64,6 +65,9 @@ struct Settings {
   SpatialConfig spatial;        // range_m is the hearing range
   JitterConfig jitter;
   std::array<float, kMaxSpeakers + 1> player_volume{};  // by player number; 0 = default 1
+  // Open mic's echo cancel (echo.hpp): the others' voices our speakers play
+  // taken out of our microphone before the gate. Push to talk never uses it.
+  bool echo_cancel = true;
 };
 
 class Engine {
@@ -88,6 +92,9 @@ class Engine {
   // True while our gate is open (we are talking).
   bool talking() const;
   float mic_level_db() const;
+  // The microphone started again or another one was chosen: the echo cancel
+  // looks for the delay anew (its next capture).
+  void mic_restarted();
 
   // --- network thread ---
   void receive(const protocol::VoiceFrame& frame, std::uint64_t now_us);
@@ -119,6 +126,27 @@ class Engine {
     std::uint64_t encode_failed = 0;
     std::uint64_t decode_failed = 0;
     std::uint64_t unplaced = 0;  // frames from a player whose place is not known
+    // Open mic's echo count (design-voice-echo-cancel-0143 phase 0): our
+    // microphone frames while the others' voices played here (the echo
+    // guard's window), how many of them the gate let out, and how many
+    // times it opened on one of them. On speakers that is the others' speech
+    // sent back to them; on headphones it is our own speech over theirs.
+    std::uint64_t echo_frames = 0;
+    std::uint64_t echo_sent = 0;
+    std::uint64_t echo_opens = 0;
+    // The echo cancel (phase 1): locked now, the last lock's delay, the
+    // locks and the drops back to searching (and the last drop's reason),
+    // the dB taken off per frame with the others' voices in it (sum and
+    // frames), the slowest frame.
+    bool echo_locked = false;
+    int echo_delay_ms = 0;
+    std::uint64_t echo_locks = 0;
+    std::uint64_t echo_drops = 0;
+    EchoBreak echo_last_drop = EchoBreak::none;
+    double echo_cancel_db_sum = 0;
+    std::uint64_t echo_cancel_frames = 0;
+    std::uint32_t echo_us_max = 0;
+    double echo_drift_ppm = 0;  // the clock drift it follows
   };
   Stats stats() const;
 
@@ -146,6 +174,16 @@ class Engine {
   // (the attack frame, so a word's start is not cut).
   std::array<std::int16_t, kSamplesPerFrame> held_{};
   bool have_held_ = false;
+  // The echo cancel: the voices render played (render writes, capture
+  // reads), the canceller (capture), our microphone's sample count, and how
+  // many more samples render taps the voices for (capture sets it to 1 s, so
+  // nothing is written once open mic stops).
+  std::unique_ptr<RefRing> ring_;
+  std::unique_ptr<EchoCanceller> canceller_;
+  std::uint64_t mic_samples_ = 0;
+  bool aec_was_ = false;
+  std::atomic<int> aec_left_{0};
+  std::atomic_bool mic_restart_{false};
   // Listener.
   mutable std::mutex listener_mutex_;
   Listener listener_;

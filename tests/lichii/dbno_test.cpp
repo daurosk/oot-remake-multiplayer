@@ -15,6 +15,7 @@
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/scene_place.hpp"
 #include "coop_dbno.h"
+#include "coop_rogue_run.h"
 
 namespace proto = coop::protocol;
 using CoopDbno::Event;
@@ -76,6 +77,8 @@ struct Game {
     bool game_over = false;       // row 350: the game's Game Over saved (one frame: Step clears it)
     bool villain = false;         // Heroes vs Villains
     bool boss_fight = false;      // design-dbno-boss-revive-grow-0142: CoopBoss::Fighting
+    bool boss_spectate = false;   // design-boss-owner-model-0144 P5: the fight with boss_down_spectate on
+    Input::Run run{};             // design-rogue-core P1c: a Trial of Courage run (wave_start: one frame)
     // Teammate::here as the glue's ShownHere gives it outside a dungeon (in
     // the game, our place, a position); false: the test sets it itself.
     bool auto_here = true;
@@ -107,6 +110,9 @@ struct Game {
         in.game_over = std::exchange(game_over, false);
         in.villain = villain;
         in.boss_fight = boss_fight;
+        in.boss_spectate = boss_spectate;
+        in.run = run;
+        run.wave_start = false;
         Output out = machine.Frame(in);
         if (out.move_beside != 0) {
             ++beside_asks;
@@ -1053,6 +1059,18 @@ TEST_CASE("dbno texts: the clock, the rules, our own notices and the others'") {
     CHECK(CoopDbno::OwnLine(Event::got_up, ""));
     CHECK_FALSE(CoopDbno::OwnLine(Event::died, ""));
     CHECK_FALSE(CoopDbno::OwnLine(Event::back, ""));
+    // The banner: the lines of being down or watching only while so (bled_out, gave_up, boss_watch, went_down),
+    // the rest ordinary pages.
+    using CoopDbno::BannerUse;
+    for (const std::string_view by : {"", "Saria"}) {
+        for (const Event e : {Event::went_down, Event::bled_out, Event::gave_up, Event::boss_watch}) {
+            CHECK(CoopDbno::BannerUseOf(*CoopDbno::OwnLine(e, by)) == BannerUse::while_down);
+        }
+        for (const Event e : {Event::revived, Event::respawned, Event::wiped, Event::got_up}) {
+            CHECK(CoopDbno::BannerUseOf(*CoopDbno::OwnLine(e, by)) == BannerUse::page);
+        }
+    }
+    CHECK(CoopDbno::BannerUseOf("Saria is down: hold B beside them to revive") == BannerUse::page);
 
     const proto::DbnoStatus down{2, State::downed, 450, 0, 0};
     const proto::DbnoStatus held{2, State::downed, 450, 3, 200};
@@ -1306,6 +1324,131 @@ TEST_CASE("dbno spectate: the pad keeps the camera stick and the pause buttons o
     CHECK(out.stick == std::array<std::int32_t, 4>{0, 0, 1000, -2000});
 }
 
+TEST_CASE("fix-ganon-p2-starter-0144 P2: downed or spectating, our own event gets the whole pad, else the rules") {
+    using CoopDbno::Pad;
+    namespace pad = CoopDbno::pad;
+    Pad in;
+    in.buttons = pad::a | pad::b | pad::plus | pad::stick_l_dirs | (1ull << 4);
+    in.stick = {30000, -20000, 1000, -2000};
+    // Our own event (the Master Sword's Draw prompt): A reaches the game, downed or spectating.
+    CHECK(CoopDbno::DownOrWatchPad(State::spectating, true, in) == in);
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, true, in) == in);
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, true, in, true) == in);
+    // No event of ours (none, or another player's replayed here): the rules' pads as before, A dropped.
+    CHECK(CoopDbno::DownOrWatchPad(State::spectating, false, in) == CoopDbno::SpectatorPad(in));
+    CHECK((CoopDbno::DownOrWatchPad(State::spectating, false, in).buttons & pad::a) == 0);
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, false, in) == CoopDbno::DownedPad(in));
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, false, in, true) == CoopDbno::DownedPad(in, true));
+    CHECK((CoopDbno::DownOrWatchPad(State::downed, false, in).buttons & pad::a) == 0);
+    // Up: the read as it is.
+    CHECK(CoopDbno::DownOrWatchPad(State::up, false, in) == in);
+}
+
+// fix-menu-while-down-0144 (rca-menu-after-pick-0144, RC fault 18): a downed or spectating player's pad stage gave the
+// game only + / - and the stick bits, also under a game menu, so the R our Multiplayer tab passes on never reached the
+// Map's sequence (and no + menu row moved). Under a game menu the read goes whole; outside it the rules' masks as before.
+namespace {
+constexpr std::uint64_t kPadR = 1ull << 7;   // nn::hid R (the - menu's Multiplayer tab, the Map's TrigR)
+constexpr std::uint64_t kPadZr = 1ull << 9;
+constexpr std::uint64_t kPadUp = 1ull << 13;  // the D-pad (a + menu row)
+}  // namespace
+
+TEST_CASE("fix-menu-while-down-0144: under a game menu, downed or spectating, the game gets the whole read") {
+    using CoopDbno::Pad;
+    namespace pad = CoopDbno::pad;
+    Pad in;
+    in.buttons = kPadR | kPadZr | kPadUp | pad::a | pad::b | pad::plus | pad::minus | pad::stick_l_dirs;
+    in.stick = {30000, -20000, 1000, -2000};
+    // Today's rules (no menu): R, ZR, the D-pad, A and B never reach the game.
+    CHECK((CoopDbno::DownOrWatchPad(State::spectating, false, in).buttons & (kPadR | kPadZr | kPadUp)) == 0);
+    CHECK((CoopDbno::DownOrWatchPad(State::downed, false, in).buttons & (kPadR | kPadZr | kPadUp)) == 0);
+    // menu = false: byte for byte the rules' pads (the default too).
+    CHECK(CoopDbno::DownOrWatchPad(State::spectating, false, in, false, false) == CoopDbno::SpectatorPad(in));
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, false, in, false, false) == CoopDbno::DownedPad(in));
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, false, in, true, false) == CoopDbno::DownedPad(in, true));
+    // Under a game menu: the whole read (R for the Multiplayer tab, the D-pad and A on a menu row).
+    CHECK(CoopDbno::DownOrWatchPad(State::spectating, false, in, false, true) == in);
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, false, in, false, true) == in);
+    CHECK(CoopDbno::DownOrWatchPad(State::downed, false, in, true, true) == in);
+    CHECK(CoopDbno::DownOrWatchPad(State::up, false, in, false, true) == in);
+    CHECK(CoopDbno::DownOrWatchPad(State::spectating, true, in, false, true) == in);
+}
+
+TEST_CASE("fix-menu-while-down-0144: a button pressed under a game menu is the menu's until let go") {
+    CoopDbno::MenuPress p;
+    // No menu: the button as it is held.
+    CHECK_FALSE(p.Step(false, false));
+    CHECK(p.Step(true, false));
+    CHECK(p.Step(true, false));
+    CHECK_FALSE(p.Step(false, false));
+    // Under the menu: never ours.
+    CHECK_FALSE(p.Step(true, true));
+    CHECK_FALSE(p.Step(true, true));
+    // Held over the close: still not ours, until let go; then a new press is.
+    CHECK_FALSE(p.Step(true, false));
+    CHECK_FALSE(p.Step(true, false));
+    CHECK_FALSE(p.Step(false, false));
+    CHECK(p.Step(true, false));
+    // Held from before the menu came up: the menu's from then on (no give up running on over a menu).
+    CHECK_FALSE(p.Step(true, true));
+    CHECK_FALSE(p.Step(true, false));
+    // Pressed and let go under the menu: nothing held over the close.
+    CoopDbno::MenuPress q;
+    CHECK_FALSE(q.Step(true, true));
+    CHECK_FALSE(q.Step(false, true));
+    CHECK_FALSE(q.Step(false, false));
+    CHECK(q.Step(true, false));
+}
+
+TEST_CASE("fix-menu-while-down-0144: the log's order: up, pick closed, downed, spectating, menu up, R, menu down") {
+    using CoopDbno::Pad;
+    namespace pad = CoopDbno::pad;
+    CoopDbno::MenuPress a;
+    bool was = false;
+    int next = 0, give_up = 0;
+    // One pad read: what the game gets, and the rules' A (Frame: next player / give up from the held A).
+    auto read = [&](State s, bool menu, std::uint64_t buttons) {
+        Pad in;
+        in.buttons = buttons;
+        in.stick = {12000, 0, 500, 0};
+        const bool down_or_watch = s == State::downed || s == State::spectating;
+        const bool button = a.Step((buttons & pad::a) != 0, menu && down_or_watch);
+        if (s == State::spectating && button && !was) ++next;
+        if (s == State::downed && button) ++give_up;
+        was = button;
+        return CoopDbno::DownOrWatchPad(s, false, in, false, menu);
+    };
+    // Up (after the pick screen closed): R reaches the game, menu or not.
+    CHECK((read(State::up, false, kPadR).buttons & kPadR) != 0);
+    CHECK((read(State::up, true, kPadR).buttons & kPadR) != 0);
+    // Downed, then spectating, no menu: R never reaches the game (today's rules, kept).
+    CHECK((read(State::downed, false, kPadR).buttons & kPadR) == 0);
+    CHECK((read(State::spectating, false, kPadR).buttons & kPadR) == 0);
+    // The - menu up while spectating: an R tap over 25 reads reaches the game on every read.
+    for (int i = 0; i < 25; ++i) {
+        CHECK((read(State::spectating, true, kPadR | pad::minus).buttons & kPadR) != 0);
+    }
+    // A on a menu row (End run): the game's, never 'next player'; held over the menu's close: no next either.
+    for (int i = 0; i < 5; ++i) {
+        CHECK((read(State::spectating, true, pad::a).buttons & pad::a) != 0);
+    }
+    CHECK((read(State::spectating, false, pad::a).buttons & pad::a) == 0);
+    CHECK((read(State::spectating, false, pad::a).buttons & pad::a) == 0);
+    CHECK(next == 0);
+    // Menu down: the masks are back, and a new A is 'next player' again.
+    Pad masked;
+    masked.buttons = kPadR;
+    masked.stick = {12000, 0, 500, 0};
+    CHECK(read(State::spectating, false, kPadR) == CoopDbno::SpectatorPad(masked));
+    read(State::spectating, false, pad::a);
+    CHECK(next == 1);
+    // Downed under a menu: A is the menu's, no give up; held over the close: still none.
+    read(State::downed, false, 0);
+    read(State::downed, true, pad::a);
+    read(State::downed, false, pad::a);
+    CHECK(give_up == 0);
+}
+
 TEST_CASE("dbno spectate: the others' lines") {
     const proto::DbnoStatus down{2, State::downed, 100, 0, 0};
     const proto::DbnoStatus watching{2, State::spectating, 0, 0, 0};
@@ -1367,7 +1510,12 @@ TEST_CASE("dbno spectate: the move beside them refused: the entrance, then up th
     g.team = {Mate(2, {30, 0, 0})};
     g.beside_result = CoopDbno::Moved::failed;
     Spectate(g);
-    g.Run(CoopDbno::kSpectateMinUs + 3 * kFrame);
+    std::uint8_t by = 0xFF;
+    for (std::uint64_t t = 0; t < CoopDbno::kSpectateMinUs + 3 * kFrame; t += kFrame) {
+        const Output o = g.Step();
+        if (std::count(o.events.begin(), o.events.end(), Event::respawned) != 0) by = o.by;
+    }
+    CHECK(by == 0);  // at the entrance: beside nobody, so the line names nobody
     CHECK(g.beside_asks == 1);
     CHECK(g.entrance_asks == 1);
     CHECK(g.machine.Now() == State::up);
@@ -2213,4 +2361,377 @@ TEST_CASE("dbno boss grow: the ring's pace before any state of this down (no ent
     CHECK(CoopDbno::Roster::HoldUs(e, rules) == rules.ReviveUs());
     e.status.hold_tenths = 88;
     CHECK(CoopDbno::Roster::HoldUs(e, rules) == 8'800'000);
+}
+
+// ---- design-rogue-core P1c: down but not out in a Trial of Courage run ----
+
+TEST_CASE("dbno run: the run's rules (solo: on, no bleed-out, a session: the host's values, on)") {
+    Rules host;
+    host.on = false;
+    host.bleed_s = 30;
+    host.revive_tenths = 40;
+    host.revive_life = 8;
+    const Rules solo = CoopDbno::RunRules(host, false);
+    CHECK(solo.on);
+    CHECK(solo.bleed_s == 0);
+    CHECK(solo.revive_life == Rules{}.revive_life);
+    const Rules session = CoopDbno::RunRules(host, true);
+    CHECK(session.on);
+    CHECK(session.bleed_s == 30);
+    CHECK(session.revive_tenths == 40);
+    CHECK(session.revive_life == 8);
+}
+
+TEST_CASE("dbno run: solo, one life: down, then nobody standing is the run's end, never the game's death") {
+    Game g;
+    g.connected = false;   // (no session)
+    g.team.clear();
+    g.rules = CoopDbno::RunRules(Rules{}, false);
+    g.run.on = true;
+    CHECK(g.Step().guard == Guard::last_stand);   // (one life also alone)
+    Output out = g.Down();
+    CHECK(out.state == State::downed);
+    CHECK(g.Saw(Event::went_down));
+    out = g.Step();   // (no bleed-out: watching nobody)
+    CHECK(out.state == State::spectating);
+    CHECK(out.guard == Guard::shielded);
+    CHECK_FALSE(out.all_down);
+    out = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(out.all_down);
+    CHECK(out.state == State::spectating);   // (not out: no Game Over)
+    CHECK(out.guard == Guard::shielded);
+    CHECK_FALSE(g.Saw(Event::wiped));
+    CHECK(*g.life == CoopDbno::kDownedLife);
+    CHECK(g.entrance_asks == 0);
+    // The result: up again with the rules' hearts.
+    g.run.revive_all = true;
+    out = g.Step();
+    CHECK(out.state == State::up);
+    CHECK(*g.life == g.rules.revive_life);
+    CHECK_FALSE(out.all_down);
+}
+
+TEST_CASE("dbno run: a bottled fairy revives by the game's own rule, solo and in a session (design-rogue-core P2)") {
+    for (const bool session : {false, true}) {
+        Game g;
+        if (!session) {
+            g.connected = false;
+            g.team.clear();
+        }
+        g.rules = CoopDbno::RunRules(session ? On() : Rules{}, session);
+        g.run.on = true;
+        CHECK(g.Step().guard == Guard::last_stand);
+        g.bottled_fairy = true;
+        CHECK(g.Step().guard == Guard::off);   // the lethal hit is the game's: its death, its fairy
+        g.life = 0;
+        Output out = g.Run(3 * kS);
+        CHECK(g.machine.Now() == State::up);   // never downed, nobody told
+        CHECK_FALSE(out.all_down);
+        g.bottled_fairy = false;               // the fairy left the bottle
+        g.life = 32;
+        out = g.Step();
+        CHECK(out.state == State::up);
+        CHECK(out.guard == Guard::last_stand);   // one life again: the next lethal hit downs
+        CHECK_FALSE(out.all_down);
+        CHECK(g.events.empty());
+    }
+}
+
+// design-rogue-core-p2-rows-0145 phase C: a formed player's form death is Link's lethal loss (the forms' own
+// OwesLethalLoss + GiveLethalLoss, enemy_forms_test), a plain lethal hit here: no form code in down but not out.
+TEST_CASE("dbno run phase C: the form's death downs Link (session), ends the run (solo), a held fairy saves Link") {
+    for (const bool session : {false, true}) {
+        CAPTURE(session);
+        Game g;
+        if (!session) {
+            g.connected = false;
+            g.team.clear();
+        }
+        g.rules = CoopDbno::RunRules(session ? On() : Rules{}, session);
+        g.run.on = true;
+        CHECK(g.Step().guard == Guard::last_stand);
+        Output out = g.Down();   // the form died: GiveLethalLoss, his whole life as one hit through the guard
+        CHECK(out.state == State::downed);
+        CHECK(g.Saw(Event::went_down));
+        if (!session) {
+            out = g.Run(CoopDbno::kWipeGraceUs + 2 * kFrame);
+            CHECK(out.all_down);   // alone: the run's end, never the game's death
+            CHECK(out.state == State::spectating);
+        } else {
+            CHECK(g.machine.Now() == State::downed);   // a teammate's revive, as any downed player
+            CHECK_FALSE(out.all_down);
+        }
+    }
+    // With a fairy in his bottle the guard is off: the loss is the game's death and its fairy brings Link back.
+    for (const bool session : {false, true}) {
+        CAPTURE(session);
+        Game g;
+        if (!session) {
+            g.connected = false;
+            g.team.clear();
+        }
+        g.rules = CoopDbno::RunRules(session ? On() : Rules{}, session);
+        g.run.on = true;
+        g.bottled_fairy = true;
+        CHECK(g.Step().guard == Guard::off);
+        g.life = 0;   // the form's lethal loss
+        const Output out = g.Run(3 * kS);
+        CHECK(g.machine.Now() == State::up);
+        CHECK_FALSE(out.all_down);
+        CHECK_FALSE(g.Saw(Event::went_down));
+    }
+}
+
+TEST_CASE("dbno run: a picked fairy saves one fall, the second is the run's rule: solo the result, with a friend downed (design-rogue-core-p2-rows A)") {
+    for (const bool session : {false, true}) {
+        CAPTURE(session);
+        Game g;
+        if (!session) {
+            g.connected = false;
+            g.team.clear();
+        }
+        g.rules = CoopDbno::RunRules(session ? On() : Rules{}, session);
+        g.run.on = true;
+        g.bottled_fairy = true;   // (the Bottled Fairy pick: BottleItem = Fairy)
+        CHECK(g.Step().guard == Guard::off);
+        g.life = 0;               // fall 1: the game's own death, its fairy
+        g.Step();
+        g.life.reset();           // (the revive event: no life to read)
+        g.bottled_fairy = false;  // (the fairy left the bottle)
+        g.Run(2 * kS);
+        g.life = 32;
+        Output out = g.Run(CoopDbno::kDyingUs + kS);
+        CHECK(out.state == State::up);
+        CHECK(out.guard == Guard::last_stand);
+        CHECK_FALSE(g.Saw(Event::died));
+        CHECK_FALSE(g.Saw(Event::went_down));
+        CHECK(g.sent.empty());
+        // Fall 2: no fairy: downed by the run's guard, never the game's death.
+        out = g.Down();
+        CHECK(out.state == State::downed);
+        CHECK(g.Saw(Event::went_down));
+        CHECK_FALSE(g.Saw(Event::died));
+        if (session) {
+            CHECK_FALSE(g.sent.empty());   // (the friend is told: a revive hold, the bleed)
+            CHECK_FALSE(g.Run(kS).all_down);
+        } else {
+            out = g.Run(CoopDbno::kWipeGraceUs + 2 * kFrame);
+            CHECK(out.all_down);          // (solo: nobody standing is the run's result)
+            CHECK(out.state == State::spectating);
+        }
+    }
+}
+
+TEST_CASE("dbno run: no run, no session: the game's own death as before") {
+    Game g;
+    g.connected = false;
+    g.team.clear();
+    CHECK(g.Step().guard == Guard::off);
+    g.Down();
+    CHECK(g.Step().state == State::up);
+}
+
+TEST_CASE("dbno run: a session's downed player with nobody near stays down (no entrance), the next wave brings a spectator up") {
+    Game g;
+    g.team = {Mate(1, {40, 0, 0})};   // (up, far: not in reach)
+    g.auto_here = false;
+    g.team[0].here = false;            // (not nearby: outside a run, row 334's entrance trip)
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    Output out = g.Down();
+    CHECK(out.state == State::downed);
+    CHECK(g.entrance_asks == 0);
+    out = g.Run(g.rules.BleedUs() + kS);   // (bled out: spectating, waiting for the next wave)
+    CHECK(out.state == State::spectating);
+    CHECK(g.entrance_asks == 0);
+    CHECK(g.beside_asks == 0);
+    out = g.Run(10 * kS);   // (quiet: still spectating, a run comes back only at a wave's start)
+    CHECK(out.state == State::spectating);
+    CHECK(g.beside_asks == 0);
+    g.run.wave_start = true;
+    out = g.Step();
+    CHECK(g.beside_asks == 1);
+    out = g.Step();   // (the move done: up beside them, the rules' hearts)
+    CHECK(out.state == State::up);
+    CHECK(g.Saw(Event::respawned));
+    CHECK(*g.life == std::min<std::int32_t>(g.rules.revive_life, 40));
+}
+
+TEST_CASE("dbno run: every player down in a session: all down, nobody out") {
+    Game g;
+    g.team = {Mate(1, {1, 0, 0}, State::downed)};
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    g.Down();
+    const Output out = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(out.all_down);
+    CHECK(out.state == State::downed);
+    CHECK_FALSE(g.Saw(Event::wiped));
+    CHECK(*g.life == CoopDbno::kDownedLife);
+}
+
+// audit-trial-run-0144 F8: in a run only players in the arena (trial_me in_arena) count as up.
+TEST_CASE("dbno run: a player outside the arena never keeps our fall from being all down") {
+    Game g;
+    Teammate away = Mate(1, {1, 0, 0}, State::up, "spot01");   // (up, on its way: another scene)
+    away.out_of_run = true;
+    g.team = {away};
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    Output out = g.Down();
+    CHECK(out.state == State::downed);
+    out = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(out.all_down);                     // (before F8: never; the run had no end)
+    CHECK_FALSE(g.Saw(Event::wiped));
+    CHECK(g.entrance_asks == 0);
+}
+
+TEST_CASE("dbno run: the next wave brings a spectator up beside one in the arena, never one outside it") {
+    Game g;
+    Teammate away = Mate(1, {20, 0, 0});      // (the field arena is in Hyrule Field: same scene, nearer, outside its circle)
+    away.out_of_run = true;
+    away.here = false;
+    Teammate in = Mate(2, {40, 0, 0});        // (in the arena, out of reach)
+    in.here = false;
+    g.auto_here = false;
+    g.team = {away, in};
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    g.Down();
+    Output out = g.Run(g.rules.BleedUs() + kS);
+    CHECK(out.state == State::spectating);
+    CHECK_FALSE(out.all_down);
+    g.run.wave_start = true;
+    out = g.Step();
+    CHECK(out.move_beside == 2);
+    CHECK(g.beside_asks == 1);
+}
+
+TEST_CASE("dbno run: a player in the arena stands (no all down), one outside it never counts as standing") {
+    Game g;
+    g.team = {Mate(1, {1, 0, 0})};   // (in the arena: out_of_run false)
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    g.Down();
+    const Output out = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK_FALSE(out.all_down);
+    CHECK(CoopDbno::Standing(g.team[0]));
+    Teammate away = g.team[0];
+    away.out_of_run = true;
+    CHECK_FALSE(CoopDbno::Standing(away));
+}
+
+
+// rca-trial-bystander-0144 fix 5.2: a game outside the run while one is on (its run file not in) keeps the story's rules.
+TEST_CASE("dbno run: the run's rules only for a game that plays its run file") {
+    CHECK(CoopDbno::RunRulesHere(true, true));
+    CHECK_FALSE(CoopDbno::RunRulesHere(true, false));   // (an outsider: before fix 5.2 the run's rules, spectate and all)
+    CHECK_FALSE(CoopDbno::RunRulesHere(false, true));
+    CHECK_FALSE(CoopDbno::RunRulesHere(false, false));
+}
+
+// --- design-boss-owner-model-0144 P5: downed players spectate until the boss falls ---
+
+TEST_CASE("dbno boss spectate: no enemy near the one watched mid-fight: still watching until the boss falls") {
+    Game g;
+    g.team = {Threatened(Mate(2, {30, 0, 0}), CoopDbno::Threat::clear)};
+    g.boss_fight = true;
+    g.boss_spectate = true;
+    Spectate(g);
+    // The boss away from them (quiet) for long: no move, no respawn while the fight runs.
+    CHECK(g.Run(30 * kS).state == State::spectating);
+    CHECK(g.beside_asks == 0);
+    CHECK(g.entrance_asks == 0);
+    CHECK_FALSE(g.Saw(Event::respawned));
+    CHECK(std::count(g.events.begin(), g.events.end(), Event::boss_watch) == 1);
+    CHECK(CoopDbno::OwnLine(Event::boss_watch, "Saria") ==
+          "The boss fight goes on: you watch Saria until the boss falls");
+    // The boss falls (its outro over): the quiet rule, then up beside them.
+    g.boss_fight = false;
+    g.boss_spectate = false;
+    CHECK(g.Run(CoopDbno::kQuietUs - kFrame).state == State::spectating);
+    g.Run(2 * kFrame);
+    const Output o = g.Step();
+    CHECK(o.state == State::up);
+    CHECK(g.beside_asks == 1);
+    CHECK(g.Saw(Event::respawned));
+    CHECK(g.life == CoopDbno::kRespawnLife);
+}
+
+TEST_CASE("dbno boss spectate: the key off (boss_fight only): back up by the quiet rule as before") {
+    Game g;
+    g.team = {Threatened(Mate(2, {30, 0, 0}), CoopDbno::Threat::clear)};
+    g.boss_fight = true;
+    Spectate(g);
+    CHECK(g.Run(CoopDbno::kQuietUs + 3 * kFrame).state == State::up);
+    CHECK_FALSE(g.Saw(Event::boss_watch));
+}
+
+TEST_CASE("dbno boss spectate: nobody left up mid-fight: the wipe and the real Game Over, unchanged") {
+    Game g;
+    g.team = {Threatened(Mate(2, {30, 0, 0}), CoopDbno::Threat::enemy)};
+    g.boss_fight = true;
+    g.boss_spectate = true;
+    Spectate(g);
+    g.Run(5 * kS);
+    g.team[0].state = State::out;  // the last one standing died the game's death
+    CHECK(g.Run(CoopDbno::kWipeGraceUs - kFrame).state == State::spectating);
+    const Output o = g.Step();
+    CHECK(o.state == State::out);
+    CHECK(g.Saw(Event::wiped));
+    CHECK(g.life == 0);
+}
+
+TEST_CASE("dbno boss spectate: gave up mid-fight: watching until the boss falls too") {
+    Game g;
+    g.team = {Threatened(Mate(2, {1, 0, 0}), CoopDbno::Threat::clear)};
+    g.boss_fight = true;
+    g.boss_spectate = true;
+    g.Down();
+    g.Step();
+    g.give_up = true;
+    g.Run(CoopDbno::kGiveUpUs + 2 * kFrame);
+    g.give_up = false;
+    REQUIRE(g.machine.Now() == State::spectating);
+    CHECK(g.Run(20 * kS).state == State::spectating);
+    CHECK(g.Saw(Event::boss_watch));
+    g.boss_fight = false;
+    g.boss_spectate = false;
+    CHECK(g.Run(CoopDbno::kQuietUs + 3 * kFrame).state == State::up);
+}
+
+TEST_CASE("rca-trial-guest-again-0144 T4: downed between the runs (Again's trip to the title): up at once, shielded") {
+    Game g;
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    Output out = g.Down();   // (the old arena's enemies, the run back in gather)
+    CHECK(out.state == State::downed);
+    g.run.revive_all = CoopRogue::TripSafe(CoopRogue::RunState::gather, CoopRogue::TripStep::again_to_title);
+    out = g.Step();
+    CHECK(out.state == State::up);
+    CHECK(out.guard == Guard::shielded);
+    CHECK(*g.life == g.rules.revive_life);
+    // the new run's arena (no trip of ours): the run's rules again
+    CHECK_FALSE(CoopRogue::TripSafe(CoopRogue::RunState::gather, CoopRogue::TripStep::none));
+}
+
+TEST_CASE("dbno: a split-screen seat's own number (past every session number) is a player the rules count") {
+    // design-trial-seats-0145 S1: the Machine's per-player arrays and the roster take kMaxPlayers + 3.
+    constexpr std::uint8_t seat = proto::kMaxPlayers + 3;
+    static_assert(seat == CoopDbno::kMostNumber);
+    Game g;
+    g.team = {Mate(1, {50, 0, 0}), Mate(seat)};
+    CHECK(CoopDbno::Standing(g.team[1]));
+    g.Down();
+    for (int i = 0; i < 120 && g.machine.Now() == State::downed; ++i) {
+        g.machine.Hold(seat, true, g.now);
+        g.Step();
+    }
+    CHECK(g.machine.Now() == State::up);
+    CoopDbno::Roster roster;
+    proto::DbnoStatus s;
+    s.player_number = seat;
+    s.state = State::downed;
+    roster.Set(s, 1);
+    CHECK(roster.StateOf(seat) == State::downed);
 }

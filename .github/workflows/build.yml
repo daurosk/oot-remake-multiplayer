@@ -137,7 +137,7 @@ jobs:
   # Full or python-only (header, 'Scope'). Runs on every event; only a manual run on a work branch can come out
   # python-only. The C++ jobs need it, so it must never be skipped.
   scope:
-    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-24.04' }}
     # actions: read lets tools/ci_dedup.py list Build runs (ONE RUN PER CODE TREE in the header).
     permissions:
       contents: read
@@ -150,11 +150,51 @@ jobs:
       # DEV TIERS (header): 'full' under Build full, 'fast' on a push to dev, '' everywhere else (unchanged Build).
       tier: ${{ inputs.tier == 'full' && 'full' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') && 'fast' || '' }}
     steps:
+      # CI LOCAL (bs-10): on the WSL runners the job checks out from the PC's git mirror (tools/ci-runner/wsl/
+      # squadala-checkout.sh: a small update of the mirror + a local fetch, instead of the whole repo from GitHub at
+      # ~100 KB/s, 7-12 min, curl 92 on asan of Build full 49166510734). Any failure there, a hosted runner, or the repo
+      # variable COOP_GIT_MIRROR=off (the undo switch): actions/checkout from GitHub as before.
+      - id: mirror
+        name: Check out from the runner's git mirror
+        if: runner.environment == 'self-hosted' && vars.COOP_GIT_MIRROR != 'off'
+        continue-on-error: true
+        env:
+          MIRROR_WANT: ${{ inputs.sha || github.sha }}
+        # A runner without the script (bs-10 merged on 12-14 but mirror-seed.ps1 never ran: every linux job showed
+        # exit 127) or with an older copy than this commit's: a warning that names the fix, then actions/checkout.
+        # Only ok=true skips actions/checkout, so the missing script is no red error line in a job that goes on.
+        run: |
+          fix='run tools/ci-runner/wsl/mirror-seed.ps1 on the PC (docs/ci-runner.md, Git mirror)'
+          if [ ! -x /opt/squadala-ci/bin/squadala-checkout ]; then
+            echo "::warning::$RUNNER_NAME has no /opt/squadala-ci/bin/squadala-checkout: $fix. Checking out from GitHub."
+            exit 0
+          fi
+          /opt/squadala-ci/bin/squadala-checkout "$MIRROR_WANT"
+          echo ok=true >> "$GITHUB_OUTPUT"
+          if ! sed 's/\r$//' tools/ci-runner/wsl/squadala-checkout.sh | cmp -s - /opt/squadala-ci/bin/squadala-checkout; then
+            echo "::warning::$RUNNER_NAME's squadala-checkout differs from this commit's tools/ci-runner/wsl/squadala-checkout.sh: $fix."
+          fi
+      # FETCH RETRY (row tooling-ci-checkout-shallow-0144): actions/checkout tries a fetch 3 times within a minute; a
+      # dropped link (asan of Build full 49166510734: curl 92 x3 after a 10-min fetch, no build ran) gets one more
+      # checkout after it, so one network fall does not end the job.
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: steps.mirror.outputs.ok != 'true'
+        continue-on-error: true
+        with:
+          ref: ${{ inputs.sha }}
+          # (TREELESS: this job's tools/ci_scope.py needs history (merge-base with dev / integrate-*, a push's
+          # before..HEAD) but only commits; tree:0 fetches commit objects alone and git fetches the trees of the few commits
+          # it diffs when it needs them (one batched fetch each), instead of every tree of all history as blob:none did:
+          # row tooling-ci-checkout-shallow-0144. Every other checkout here is fetch-depth 1, the action's default.)
+          fetch-depth: 0
+          filter: tree:0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: steps.mirror.outputs.ok != 'true' && steps.checkout.outcome == 'failure'
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
       - id: dedup
         name: Same code tree as a green or running full-tier Build (manual runs only)
         if: github.event_name == 'workflow_dispatch' && !inputs.full_run
@@ -207,10 +247,44 @@ jobs:
         os: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '["ubuntu-latest", "windows-latest"]' || needs.scope.outputs.tier == 'fast' && '["ubuntu-latest"]' || (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
         python: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '["3.10", "3.12"]' || needs.scope.outputs.tier == 'fast' && '["3.12"]' || !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/')) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["3.10", "3.12"]' || '["3.12"]') }}
         exclude: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '[{"os":"ubuntu-latest","python":"3.12"}]' || '[]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     name: python-tools (${{ matrix.os }}, ${{ matrix.python }})
     steps:
+      # CI LOCAL (bs-10): on the WSL runners the job checks out from the PC's git mirror (tools/ci-runner/wsl/
+      # squadala-checkout.sh: a small update of the mirror + a local fetch, instead of the whole repo from GitHub at
+      # ~100 KB/s, 7-12 min, curl 92 on asan of Build full 49166510734). Any failure there, a hosted runner, or the repo
+      # variable COOP_GIT_MIRROR=off (the undo switch): actions/checkout from GitHub as before.
+      - id: mirror
+        name: Check out from the runner's git mirror
+        if: runner.environment == 'self-hosted' && vars.COOP_GIT_MIRROR != 'off'
+        continue-on-error: true
+        env:
+          MIRROR_WANT: ${{ inputs.sha || github.sha }}
+        # A runner without the script (bs-10 merged on 12-14 but mirror-seed.ps1 never ran: every linux job showed
+        # exit 127) or with an older copy than this commit's: a warning that names the fix, then actions/checkout.
+        # Only ok=true skips actions/checkout, so the missing script is no red error line in a job that goes on.
+        run: |
+          fix='run tools/ci-runner/wsl/mirror-seed.ps1 on the PC (docs/ci-runner.md, Git mirror)'
+          if [ ! -x /opt/squadala-ci/bin/squadala-checkout ]; then
+            echo "::warning::$RUNNER_NAME has no /opt/squadala-ci/bin/squadala-checkout: $fix. Checking out from GitHub."
+            exit 0
+          fi
+          /opt/squadala-ci/bin/squadala-checkout "$MIRROR_WANT"
+          echo ok=true >> "$GITHUB_OUTPUT"
+          if ! sed 's/\r$//' tools/ci-runner/wsl/squadala-checkout.sh | cmp -s - /opt/squadala-ci/bin/squadala-checkout; then
+            echo "::warning::$RUNNER_NAME's squadala-checkout differs from this commit's tools/ci-runner/wsl/squadala-checkout.sh: $fix."
+          fi
+      # FETCH RETRY (row tooling-ci-checkout-shallow-0144): actions/checkout tries a fetch 3 times within a minute; a
+      # dropped link (asan of Build full 49166510734: curl 92 x3 after a 10-min fetch, no build ran) gets one more
+      # checkout after it, so one network fall does not end the job.
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: steps.mirror.outputs.ok != 'true'
+        continue-on-error: true
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: steps.mirror.outputs.ok != 'true' && steps.checkout.outcome == 'failure'
         with:
           ref: ${{ inputs.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
@@ -234,14 +308,20 @@ jobs:
         run: python tools/puppet_pack/tests/test_voice_map.py -v
       - name: Character Select voice builder tests
         run: python tools/puppet_pack/tests/test_voices.py -v
+      - name: Pack make stage time lines (design-pack-parts-0144 phase 0)
+        run: python tools/puppet_pack/tests/test_stage_times.py -v
       - name: Character Select voice cache tests (row 490)
         run: python tools/puppet_pack/tests/test_voice_cache.py -v
+      - name: Puppet pack parts and store tests (design-pack-parts-0144)
+        run: python tools/puppet_pack/tests/test_parts.py -v
       - name: Title menu rows tests
         run: python tools/puppet_pack/tests/test_title_menu.py -v
       - name: UI pack library tests (parts, labels, strings files)
         run: python tools/puppet_pack/tests/test_ui_pack.py -v
       - name: Pause menu Multiplayer tab and page tests
         run: python tools/puppet_pack/tests/test_pause_menu.py -v
+      - name: Pane editor layout reader tests (snail_layout.py on a layout ui_pack edited; made-up layout)
+        run: python tools/puppet_pack/tests/test_snail_layout.py -v
       - name: Native tabs' frame table tests (tab_layout.py; the frame on the game's files needs COOP_TEST_ROMFS)
         run: python tools/puppet_pack/tests/test_tab_layout.py -v
       - name: Co-op's own - menu screen (CoopMenu_00) tests
@@ -254,6 +334,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_coop_chat.py -v
       - name: Form swap screen (CoopFormSwap_00) tests
         run: python tools/puppet_pack/tests/test_form_swap_ui.py -v
+      - name: Trial of Courage pick screen (CoopRoguePick_00) tests
+        run: python tools/puppet_pack/tests/test_rogue_ui.py -v
       - name: Difficulty designed enemies tests
         run: python tools/puppet_pack/tests/test_designed_enemies.py -v
       - name: Enemy forms' actors (row 342) tests
@@ -262,8 +344,14 @@ jobs:
         run: python tools/puppet_pack/tests/test_hv_kinds.py -v
       - name: Enemy forms' swap-menu icons (row 342 P-ICONS) tests
         run: python tools/puppet_pack/tests/test_form_icons.py -v
+      - name: Trial of Courage pick icons (design-trial-pictures-0145) tests
+        run: python tools/puppet_pack/tests/test_pick_icons.py -v
       - name: Pack size-table guard (every new pack actor's entries vs the game's) tests
         run: python tools/puppet_pack/tests/test_size_guard.py -v
+      - name: Size-table entries of files with another file's crc32 tests
+        run: python tools/puppet_pack/tests/test_size_clash.py -v
+      - name: OOTRR's quick gear files never in a co-op pack (design-ootrr-buttons R1) tests
+        run: python tools/puppet_pack/tests/test_ootrr_files.py -v
       - name: Enemy kill counters table (row 342 kill gate) tests
         run: python tools/puppet_pack/tests/test_defeat_counters.py -v
       - name: Form kill thresholds table (design-form-unlock-counts) tests
@@ -276,12 +364,16 @@ jobs:
         run: python tools/puppet_pack/tests/test_holders.py -v
       - name: Difficulty extra enemy spots tests
         run: python tools/puppet_pack/tests/test_extra_spots.py -v
+      - name: Trial of Courage arena spots tests
+        run: python tools/puppet_pack/tests/test_rogue_spots.py -v
       - name: Story cutscene requests tests
         run: python tools/puppet_pack/tests/test_story_requests.py -v
       - name: Room objects (own logic) tests
         run: python tools/puppet_pack/tests/test_room_objects.py -v
       - name: Unnamed room bools tests
         run: python tools/puppet_pack/tests/test_autogen_flags.py -v
+      - name: Flag census rows tests
+        run: python tools/puppet_pack/tests/test_census_rows.py -v
       - name: Locked door open bools tests
         run: python tools/puppet_pack/tests/test_lock_doors.py -v
       - name: Bean spots' planted bools tests
@@ -306,6 +398,8 @@ jobs:
         run: python tools/autotest/tests/test_playtest.py -v
       - name: Session server start checks + watchdog kill-on-close job
         run: python tools/autotest/tests/test_server_alive.py -v
+      - name: Session folder writer lock + Longshot 4 builder ending tests
+        run: python tools/autotest/tests/test_live_session.py -v
       - name: Sync digest compare tests
         run: python tools/autotest/tests/test_compare_digest.py -v
       - name: Play-test bridge client and MCP tools tests (fake bridge)
@@ -360,6 +454,13 @@ jobs:
         run: python tools/autotest/tests/test_kit_swim.py -v
       - name: Play-test kit doctor tests
         run: python tools/autotest/tests/test_kit_doctor.py -v
+      - name: Live kit reach tests (menu join, puppet pack check, crash dialog, items-off chest)
+        run: |
+          python tools/autotest/tests/test_kit_join.py -v
+          python tools/autotest/tests/test_kit_pack.py -v
+          python tools/autotest/tests/test_kit_crash.py -v
+          python tools/autotest/tests/test_kit_chest.py -v
+          python tools/autotest/tests/test_tester_kit_reach.py -v
       - name: Play-test screens tests (boot, type_text)
         run: python tools/autotest/tests/test_kit_screens.py -v
       - name: Play-test songs tests (play_song)
@@ -382,6 +483,14 @@ jobs:
         run: python tools/hookshot/tests/test_puppet_bow_guard.py -v
       - name: Pool heap guard (Longshot patch 0076, rows 448 and 500) tests
         run: python tools/hookshot/tests/test_heap_null_guard.py -v
+      - name: Create memory guard (Longshot patch 0094, fix-create-oom-crash-0144) tests
+        run: python tools/hookshot/tests/test_create_oom_guard.py -v
+      - name: Stance answer (Longshot patch 0097, design-battle-stance-per-player-0142 P1) tests
+        run: python tools/hookshot/tests/test_stance_answer.py -v
+      - name: Far-skip ask (Longshot patch 0101, patches-v4 0087, design-enemy-copy-awake-0145 phase 2) tests
+        run: python tools/hookshot/tests/test_far_skip.py -v
+      - name: ui2d text allocation guard (patches-v4 0090, fix-keyitems-ui-alloc-null-0144) tests
+        run: python tools/hookshot/tests/test_ui_text_alloc_guard.py -v
       - name: Draw slot guard (Longshot patch 0077, row 502) tests
         run: python tools/hookshot/tests/test_cmdbuf_slot_guard.py -v
       - name: Loading screen kept (Longshot patch 0079, rows 516 to 518) tests
@@ -398,12 +507,60 @@ jobs:
         run: python tools/hookshot/tests/test_log_quiet.py -v
       - name: Split screen shapes on v4 (patches-v4 0029, from 0047) tests
         run: python tools/hookshot/tests/test_split_shapes_v4.py -v
+      - name: Host save on v4 (patches-v4 0022) text checks
+        run: python tools/hookshot/coop_save_remount_test.py --v4-text
       - name: Window place over Longshot's own restart (patches-v4 0032) tests
         run: python tools/hookshot/tests/test_coop_window_rect_v4.py -v
       - name: Local co-op window memory's window state (patches-v4 0049) tests
         run: python tools/hookshot/tests/test_coop_window_state_v4.py -v
       - name: Insert menu pads behind other windows on v4 (patches-v4 0058, from v3 0039) tests
         run: python tools/hookshot/tests/test_menu_pads_behind_v4.py -v
+      - name: Patched v4 host compiles before a player's first start (host_compile_check_v4) tests
+        run: python tools/hookshot/tests/test_host_compile_check_v4.py -v
+      - name: No new readers of the Longshot 3 series (design-v3-to-v4-test-move-0145) tests
+        run: python tools/tests/test_no_v3_reads.py -v
+      - name: Draw jobs end their own command buffer on v4 (patches-v4 0059, row 1149) tests
+        run: python tools/hookshot/tests/test_drawjob_own_cmdbuf_v4.py -v
+      - name: Device-lost report names the work after the last write-back (patches-v4 0060) tests
+        run: python tools/hookshot/tests/test_devlost_gap_markers_v4.py -v
+      - name: Device-lost report written whole, present copy markers (patches-v4 0080) tests
+        run: python tools/hookshot/tests/test_devlost_present_markers_v4.py -v
+      - name: Renderer version line from its own sources on v4 (patches-v4 0061, bs-16) tests
+        run: python tools/hookshot/tests/test_renderer_version_v4.py -v
+      - name: Crash note, the boss brain table in the crash record on v4 (patches-v4 0068, row 1313) tests
+        run: python tools/hookshot/tests/test_crash_note_v4.py -v
+      - name: Device-lost report gives the stopped dispatch's grid and the VRAM budget (patches-v4 0081) tests
+        run: python tools/hookshot/tests/test_devlost_dispatch_grid_v4.py -v
+      - name: Late-value free fence and the device-lost late recordings line (patches-v4 0085, patches 0100) tests
+        run: python tools/hookshot/tests/test_devlost_late_value_v4.py -v
+      - name: Fault-address map after a lost device, RX_VK_FAULT_MAP (patches-v4 0086) tests
+        run: python tools/hookshot/tests/test_devlost_fault_map_v4.py -v
+      - name: Every way out ends with no DLL's detach on Windows (patches-v4 0083) tests
+        run: python tools/hookshot/tests/test_process_end_v4.py -v
+      - name: Chat box mouse wheel on v4 (patches-v4 0063) tests
+        run: python tools/hookshot/tests/test_chat_wheel_v4.py -v
+      - name: Start mode memory on v4 (patches-v4 0066) tests
+        run: python tools/hookshot/tests/test_start_mode_memory_v4.py -v
+      - name: Hook API PR 7a on v4 (patches-v4 0062) tests
+        run: python tools/hookshot/tests/test_hook_api_7a_v4.py -v
+      - name: Hook API PR 8 on v4 (patches-v4 0070) tests
+        run: python tools/hookshot/tests/test_hook_api_8_v4.py -v
+      - name: Hook API PR 9 on v4 (patches-v4 0071) tests
+        run: python tools/hookshot/tests/test_hook_api_9_v4.py -v
+      - name: Hook API PR 10 on v4 (patches-v4 0072) tests
+        run: python tools/hookshot/tests/test_hook_api_10_v4.py -v
+      - name: Hook API PR 11 on v4 (patches-v4 0073) tests
+        run: python tools/hookshot/tests/test_hook_api_11_v4.py -v
+      - name: Hook API PR 12 on v4 (patches-v4 0074) tests
+        run: python tools/hookshot/tests/test_hook_api_12_v4.py -v
+      - name: Copy context, feel and item read on v4 (patches-v4 0077-0079) tests
+        run: python tools/hookshot/tests/test_copy_ctx_v4.py -v
+      - name: Copy shot on v4 (patches-v4 0082, design-native-copies-uses-0144 U3) tests
+        run: python tools/hookshot/tests/test_copy_shot_v4.py -v
+      - name: Local co-op music only in game 1 on v4 (patches-v4 0064, design-local-coop-music-0144) tests
+        run: python tools/hookshot/tests/test_coop_music_v4.py -v
+      - name: Crash evidence on v4, the heap registers 0x200 bytes and the abort/terminate record (patches-v4 0067, fix-crash-evidence-0144) tests
+        run: python tools/hookshot/tests/test_crash_evidence_v4.py -v
       - name: Hook site signature check tool (fix-title-step-sig) tests
         run: python tools/hookshot/tests/test_check_site_signatures.py -v
       - name: Native copies' contact guard (Longshot patch 0053) tests
@@ -470,14 +627,22 @@ jobs:
         run: python tools/tests/test_ci_dedup.py -v
       - name: Build tiers (FAST dev push, Build full) tests
         run: python tools/tests/test_ci_tiers.py -v
+      - name: Longshot crate tests list (tools/ci/longshot_crate_tests.py) tests
+        run: python tools/tests/test_longshot_crate_tests.py -v
+      - name: WSL runners' git mirror checkout (squadala-checkout.sh, git-mirror.sh; bs-10) tests
+        run: python tools/tests/test_ci_checkout.py -v
       - name: Crash privacy log families (every log family decided) tests
         run: python tools/tests/test_log_families.py -v
       - name: No absolute path in a compile definition (shared sccache) tests
         run: python tools/tests/test_no_baked_paths.py -v
+      - name: Ban files carried and never in a log bundle (design-perma-ban-0144) tests
+        run: python tools/tests/test_ban_files.py -v
       - name: Squadala window mod copy (squadala_ui_mod.py) tests
         run: python tools/tests/test_squadala_ui_mod.py -v
       - name: Proof-line log checker (seen_check.py) tests
         run: python tools/tests/test_seen_check.py -v
+      - name: Form sound per-kind sheet (form_sound_kinds.py) tests
+        run: python tools/tests/test_form_sound_kinds.py -v
       - name: Direct links phase 0 read rule (net_hop.py) tests
         run: python tools/tests/test_net_hop.py -v
       - name: Game-file tests runner (romfs_tests.py) tests
@@ -490,6 +655,8 @@ jobs:
         run: python tools/tests/test_v4_typing_keys.py -v
       - name: Longshot v4 patch 0055 (integrated GPU, fixed-share networks take the plain upscale) content tests
         run: python tools/tests/test_v4_igpu_fixed_share_stub.py -v
+      - name: Longshot v4 patch 0088 (device-lost markers clock, fault info after the AMD markers) content tests
+        run: python tools/tests/test_v4_devlost_amd_clock_fault_info.py -v
       # No game files in CI (never uploaded): the tests that need them skip, and this prints how many ("ran 0, skipped N")
       # so the skip is in the log. The offline gate (tools/dev-check.sh / .ps1) runs it with the files and fails on a skip.
       - name: Game-file tests are counted (romfs_tests.py)
@@ -498,6 +665,10 @@ jobs:
         run: python tools/game_scan/tests/test_game_scan.py -v
       - name: Game names file tests
         run: python tools/game_scan/tests/test_game_names.py -v
+      - name: Rogue base hits tests
+        run: python tools/game_scan/tests/test_rogue_base_hits.py -v
+      - name: Save place diff tests
+        run: python tools/game_scan/tests/test_save_place_diff.py -v
       - name: MSBT reader tests
         run: python tools/puppet_pack/tests/test_msbt.py -v
       - name: ExeFS prototype NSO converter tests
@@ -554,12 +725,20 @@ jobs:
         run: python tools/puppet_pack/tests/test_room_graph.py -v
       - name: Self tunic tests
         run: python tools/puppet_pack/tests/test_self_tunic.py -v
+      - name: Custom model tests
+        run: python tools/puppet_pack/tests/test_coop_models.py -v
       - name: Shared anchor tests
         run: python tools/puppet_pack/tests/test_shared_anchors.py -v
       - name: Code tree hash and local gate helper tests (tools/dev/code_tree.py, dev-speed-4)
         run: python tools/dev/tests/test_code_tree.py -v
       - name: Co-op version slot and version.cpp tests (tools/dev/version_slot.py, dev-speed-11)
         run: python tools/dev/tests/test_version_slot.py -v
+      - name: Sharded C++ test runner tests (tools/dev/run_tests.py, build-seconds bs-1)
+        run: python tools/dev/tests/test_run_tests.py -v
+      - name: pytools result cache by read files (bs-2)
+        run: python tools/dev/tests/pytools_cache_test.py -v
+      - name: Local store of builder sets (tools/dev/store.py, row bs-8)
+        run: python tools/dev/tests/test_store.py -v
       # The Windows kit's puppet pack tool staged as make_kit_hookshot.ps1 stages it (kit_pack.ps1) and run from that
       # copy alone: a module, data folder or strings file the pack needs and the kit misses fails here (the 0.11.12
       # integrate-01110 kit lacked charsel\data and coopmenu\data). Here, not in the windows job: that one may run on the
@@ -624,7 +803,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake', 'cmake/speexdsp.cmake') }}
       - name: Fetch libraries (ENet, doctest, Monocypher) at their pinned commits
         shell: bash
         run: |
@@ -641,6 +820,7 @@ jobs:
           fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
           fetch doctest https://github.com/doctest/doctest.git cmake/doctest.cmake
           fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+          fetch speexdsp https://github.com/xiph/speexdsp.git cmake/speexdsp.cmake
       - name: MSVC environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
       - name: sccache
@@ -653,6 +833,7 @@ jobs:
           -DFETCHCONTENT_SOURCE_DIR_ENET="$(pwd -W)/.deps/enet"
           -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$(pwd -W)/.deps/doctest"
           -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher"
+          -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$(pwd -W)/.deps/speexdsp"
       - name: Build
         run: cmake --build build --parallel
       # Every doctest case is its own ctest test (doctest_discover_tests: ~6000 processes), so the run is process
@@ -723,13 +904,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Kit batch module path tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_psmodulepath_test.ps1
+      - name: Kit zip unpack tests (.NET only, no tar.exe)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_zip_test.ps1
       - name: Kit updater tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/update_test.ps1
+      - name: Kit changed-files update tests
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/update_delta_test.ps1
       - name: Kit layout tests
         timeout-minutes: 10
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_layout_test.ps1
       - name: Kit clean layout tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_clean_layout_test.ps1
+      - name: Kit Steam library tests (the SDK folder, Valve's signature, the release-kit stop)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/steam_sdk_test.ps1
       - name: Kit path check tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/paths_test.ps1
       - name: Kit Longshot 4 install tests
@@ -744,8 +931,6 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_v4_home_test.ps1
       - name: Kit Nucleus handler refresh tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/nucleus_handler_test.ps1
-      - name: Kit no-Python menu park tests
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/menu_park_test.ps1
       - name: Kit hosting tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/hosting_test.ps1
       - name: Nucleus handler tests
@@ -762,8 +947,6 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/mods_test.ps1
       - name: Kit mod restart tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/mod_restart_test.ps1
-      - name: Kit game files and test-kit hold tests
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_build_files_test.ps1
       - name: Kit path question tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/paste_test.ps1
       - name: Kit log masking tests
@@ -778,6 +961,9 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci-runner/job_started_test.ps1
       - name: WSL runners' lane check tests (status-feed.ps1)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci-runner/wsl/status_feed_test.ps1
+      - name: WSL runners' memory guard tests (job-started.sh)
+        shell: bash
+        run: bash tools/ci-runner/wsl/job_started_test.sh
       - name: CI runner script checks
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci-runner/scripts_test.ps1
 
@@ -798,7 +984,7 @@ jobs:
   linux:
     needs: scope
     if: needs.scope.outputs.full == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main' || github.event.pull_request.head.repo.full_name != github.repository) && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
-    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -815,7 +1001,41 @@ jobs:
       # make -j with no limit ran the runner out of memory (exit 143 after ~2.5 min): 4 jobs.
       CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
+      # CI LOCAL (bs-10): on the WSL runners the job checks out from the PC's git mirror (tools/ci-runner/wsl/
+      # squadala-checkout.sh: a small update of the mirror + a local fetch, instead of the whole repo from GitHub at
+      # ~100 KB/s, 7-12 min, curl 92 on asan of Build full 49166510734). Any failure there, a hosted runner, or the repo
+      # variable COOP_GIT_MIRROR=off (the undo switch): actions/checkout from GitHub as before.
+      - id: mirror
+        name: Check out from the runner's git mirror
+        if: runner.environment == 'self-hosted' && vars.COOP_GIT_MIRROR != 'off'
+        continue-on-error: true
+        env:
+          MIRROR_WANT: ${{ inputs.sha || github.sha }}
+        # A runner without the script (bs-10 merged on 12-14 but mirror-seed.ps1 never ran: every linux job showed
+        # exit 127) or with an older copy than this commit's: a warning that names the fix, then actions/checkout.
+        # Only ok=true skips actions/checkout, so the missing script is no red error line in a job that goes on.
+        run: |
+          fix='run tools/ci-runner/wsl/mirror-seed.ps1 on the PC (docs/ci-runner.md, Git mirror)'
+          if [ ! -x /opt/squadala-ci/bin/squadala-checkout ]; then
+            echo "::warning::$RUNNER_NAME has no /opt/squadala-ci/bin/squadala-checkout: $fix. Checking out from GitHub."
+            exit 0
+          fi
+          /opt/squadala-ci/bin/squadala-checkout "$MIRROR_WANT"
+          echo ok=true >> "$GITHUB_OUTPUT"
+          if ! sed 's/\r$//' tools/ci-runner/wsl/squadala-checkout.sh | cmp -s - /opt/squadala-ci/bin/squadala-checkout; then
+            echo "::warning::$RUNNER_NAME's squadala-checkout differs from this commit's tools/ci-runner/wsl/squadala-checkout.sh: $fix."
+          fi
+      # FETCH RETRY (row tooling-ci-checkout-shallow-0144): actions/checkout tries a fetch 3 times within a minute; a
+      # dropped link (asan of Build full 49166510734: curl 92 x3 after a 10-min fetch, no build ran) gets one more
+      # checkout after it, so one network fall does not end the job.
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: steps.mirror.outputs.ok != 'true'
+        continue-on-error: true
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: steps.mirror.outputs.ok != 'true' && steps.checkout.outcome == 'failure'
         with:
           ref: ${{ inputs.sha }}
       - name: Settings for ${{ matrix.job }}
@@ -869,7 +1089,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake', 'cmake/speexdsp.cmake') }}
       - name: Fetch libraries (ENet, doctest, Monocypher) at their pinned commits
         run: |
           fetch() {  # name, url, cmake file with the GIT_TAG commit
@@ -885,6 +1105,7 @@ jobs:
           fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
           fetch doctest https://github.com/doctest/doctest.git cmake/doctest.cmake
           fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+          fetch speexdsp https://github.com/xiph/speexdsp.git cmake/speexdsp.cmake
       # Newer runner kernels use more mmap randomness than older TSan runtimes
       # accept ("unexpected memory mapping"); lower it for this job.
       - name: Lower ASLR entropy for TSan
@@ -897,6 +1118,7 @@ jobs:
           -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet"
           -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$GITHUB_WORKSPACE/.deps/doctest"
           -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher"
+          -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$GITHUB_WORKSPACE/.deps/speexdsp"
       - name: Build
         run: cmake --build build --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
       # The hook code (lichii/hook, hookshot/src) builds into the Hookshot module, and the
@@ -914,7 +1136,8 @@ jobs:
           cmake -S . -B build-hook -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_BUILD_TYPE=Release -DCOOP_BUILD_HOOKSHOT=ON -DCOOP_BUILD_TESTS=OFF -DCOOP_HOOK_STRICT=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet" \
-            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher"
+            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher" \
+            -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$GITHUB_WORKSPACE/.deps/speexdsp"
           cmake --build build-hook --target hookshot_coop --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
       - name: ccache stats
         run: ccache --show-stats
@@ -938,6 +1161,7 @@ jobs:
         run: |
           bash tools/release/tests/linux_longshot_kit_test.sh
           bash tools/release/tests/linux_update_layout_test.sh
+          bash tools/release/tests/linux_update_delta_test.sh
           bash tools/release/tests/linux_local_coop_test.sh
           bash tools/release/tests/linux_uninstall_test.sh
       - name: Linux Longshot finder and installer tests (I3)
@@ -970,16 +1194,15 @@ jobs:
 
   # Co-op on Longshot for Linux and Steam Deck (docs/setup-linux.md): the module as a .so and
   # the server, built on Ubuntu 22.04 (glibc 2.35, Longshot's own baseline) and loaded as the patched
-  # game loads it (tests/hookshot/load_module.c); the Linux kit zip (tools/release/make_kit_linux.sh);
-  # then the kit's own scripts/build.sh without a game: Longshot's Linux builder (hookshot/LINUX.txt)
-  # unpacked, our patches applied, Longshot's Linux tools fetched, and the patched renderer compiled.
-  # The game itself needs a player's files: not here. Full tier, pushes to linux-longshot, and the tag tier
+  # game loads it (tests/hookshot/load_module.c); the Linux kit zip (tools/release/make_kit_linux.sh), Longshot 4
+  # only from 0.15.0 on (design-longshot4-install I3: a stand-in builder list here; Squadala's Linux program itself is
+  # built by squadala-builder.yml's linux-x64 leg). The game itself needs a player's files: not here. Full tier, pushes to linux-longshot, and the tag tier
   # (a release tag v*: the only Build job of a tag push).
   linux-longshot:
     needs: scope
     if: needs.scope.outputs.tier != 'full' && needs.scope.outputs.full == 'true' && needs.scope.outputs.longshot == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/linux-longshot')))
     runs-on: ubuntu-22.04
-    name: linux-longshot (module, kit, patched renderer)
+    name: linux-longshot (module, kit)
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
@@ -991,35 +1214,46 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 \
             -DCOOP_BUILD_HOOKSHOT=ON -DCOOP_BUILD_TESTS=OFF \
             -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
-          cmake --build build --target hookshot_coop coop_server --parallel 4
+          cmake --build build --target hookshot_coop coop_server squadala-steam-link --parallel 4
       - name: The module loads as the game loads it
         run: |
           set -o pipefail
           module=$(find build -name hookshot_coop.so -type f | head -n1)
           server=$(find build -name coop_server -type f -perm -u+x | head -n1)
-          test -n "$module" && test -n "$server"
+          # (the Steam link, design-steam-relay-0144 phase 3: its own program beside the module in the kit)
+          steam_link=$(find build -name squadala-steam-link -type f -perm -u+x | head -n1)
+          test -n "$module" && test -n "$server" && test -n "$steam_link"
           echo "MODULE=$module" >> "$GITHUB_ENV"
           echo "SERVER=$server" >> "$GITHUB_ENV"
+          echo "STEAM_LINK=$steam_link" >> "$GITHUB_ENV"
           # the code tree hash (tools/dev/code_tree.py) names the module artifact below (row dev-speed-9)
           echo "CODE_TREE=$(python3 -B tools/dev/code_tree.py hash)" >> "$GITHUB_ENV"
           gcc -O2 -o "$RUNNER_TEMP/load_module" tests/hookshot/load_module.c
           "$RUNNER_TEMP/load_module" "$module"
           # (no C++ runtime needed from the system, and nothing newer than glibc 2.35)
-          for f in "$module" "$server"; do
+          for f in "$module" "$server" "$steam_link"; do
             if objdump -p "$f" | grep -E 'NEEDED.*(libstdc\+\+|libgcc_s)'; then echo "::error::$f needs the system's C++ runtime"; exit 1; fi
             newest=$(objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -t. -k1,1 -k2,2n -u | tail -n1)
             echo "$f: newest glibc symbol $newest"
             [ "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -n1)" = GLIBC_2.35 ] || { echo "::error::$f needs $newest"; exit 1; }
           done
+      # (a Longshot 4 kit with a stand-in builder list: the real list is the release's, squadala-builder.yml; the kit's
+      # own static zstd is built and applies a delta)
       - name: The Linux kit
         run: |
           release=$(if [ "$GITHUB_REF_TYPE" = tag ]; then echo "$GITHUB_REF_NAME"; else echo "ci-${GITHUB_SHA::8}"; fi)
+          # (--test-kit: no player gets this kit, so it has no Steam library: the public repo and CI hold no Valve file;
+          # the release kits are made on the build PC from the maintainer's SDK copy, tools/release/steam_sdk.ps1)
+          # (v1 with a linux-x64 full file that cannot be had: a start below gets as far as the install and stops there)
+          printf '{"v": 1, "longshot": {"tag": "v4.1.0"}, "platforms": {"linux-x64": {"full": {"name": "Longshot", "sha256": "%s", "size": 1}, "program": "Longshot"}}, "url": "https://127.0.0.1:9/", "version": "0.0"}\n' \
+            "$(printf 'ab%.0s' $(seq 32))" > "$RUNNER_TEMP/builders.json"
           bash tools/release/make_kit_linux.sh --module "$MODULE" --server "$SERVER" --licenses build \
-            --release "$release" --out "$RUNNER_TEMP/kit"
+            --builders "$RUNNER_TEMP/builders.json" --release "$release" --out "$RUNNER_TEMP/kit" --steam-link "$STEAM_LINK" --test-kit
           # Squadala-<tag>-linux.zip and its checksum only (no oot-coop-* copy from v0.11.4 on): Squadala-<tag>-linux.sha256
           # for a clean-layout kit, Squadala-<tag>-linux.zip.sha256 for an old-layout one (the Linux bridge; design-kit-cleanup K6)
           (cd "$RUNNER_TEMP/kit" && sha256sum -c Squadala-*-linux*.sha256)
           if ls "$RUNNER_TEMP"/kit/oot-coop-* >/dev/null 2>&1; then echo "::error::the kit has an oot-coop-* asset"; exit 1; fi
+          unzip -l "$RUNNER_TEMP"/kit/Squadala-*-linux.zip | grep -q 'data/longshot/squadala-steam-link$' || { echo "::error::the kit has no Steam link"; exit 1; }
           unzip -l "$RUNNER_TEMP"/kit/Squadala-*-linux.zip | tail -n +4 | head -n 60
           # every pack data file (charsel/data: the Characters tab and its code patch; coopmenu/data: CoopMenu_00), byte for byte
           # (KIT: the kit's own folder, "Squadala files" in a clean kit, the top in an old one; KIT_TOP: where start-squadala.sh is)
@@ -1029,58 +1263,110 @@ jobs:
           for f in tools/puppet_pack/*/data/*; do
             cmp -s "$f" "$kitdir/data/$f" || { echo "::error::the kit misses $f (or it differs)"; exit 1; }
           done
+          # (Longshot 4 only, design-longshot4-install I3: no Longshot 3 build in the kit)
+          for f in scripts/build.sh scripts/apply_patch.py scripts/game-core-files.txt scripts/discord_status.py data/longshot/PIN data/longshot/patches; do
+            if [ -e "$kitdir/$f" ]; then echo "::error::the Longshot 4 kit still has $f (the Longshot 3 build)"; exit 1; fi
+          done
           echo "KIT=$kitdir" >> "$GITHUB_ENV"
           echo "KIT_TOP=$kittop" >> "$GITHUB_ENV"
-      # (a Longshot 4 kit, with a stand-in builder list: its own static zstd is built and applies a delta)
-      - name: The Linux kit with a builder list carries a working zstd
+      - name: The Linux kit carries a working zstd
         run: |
           set -eu
-          printf '{"platforms": {"linux-x64": {}}}\n' > "$RUNNER_TEMP/builders.json"
-          bash tools/release/make_kit_linux.sh --module "$MODULE" --server "$SERVER" --licenses build \
-            --builders "$RUNNER_TEMP/builders.json" --out "$RUNNER_TEMP/kit4" --no-zip
-          z=$(ls -d "$RUNNER_TEMP"/kit4/Squadala-*-linux)
-          if [ -d "$z/Squadala files" ]; then z="$z/Squadala files"; fi
-          z=$z/scripts/zstd
+          z=$KIT/scripts/zstd
           file "$z" | grep -q 'statically linked'
           "$z" -q -f --long=31 --patch-from=hookshot/PIN-v4 THIRD_PARTY_NOTICES.md -o "$RUNNER_TEMP/d.zst"
           "$z" -q -f -d --long=31 --patch-from=hookshot/PIN-v4 "$RUNNER_TEMP/d.zst" -o "$RUNNER_TEMP/d.out"
           cmp "$RUNNER_TEMP/d.out" THIRD_PARTY_NOTICES.md
+      # Longshot 4's source at hookshot/PIN-v4's commit with hookshot/patches-v4 (tools/ci/longshot_v4_tree.sh, the tree
+      # longshot-crates' cargo tests use too), kept in the Actions cache by PIN-v4 and the patches; the v4 twins of the
+      # Longshot 3 source tests below run on it (design-v3-to-v4-test-move-0145 P1-A; the v3 steps stay until P2-A)
+      - name: Longshot 4's source with patches-v4, from the cache
+        id: lsv4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: ${{ runner.temp }}/lsv4
+          key: lsv4-${{ hashFiles('hookshot/PIN-v4') }}-${{ hashFiles('hookshot/patches-v4/*.patch') }}
+      - name: Longshot 4's source with patches-v4
+        id: lsv4tree
+        run: bash tools/ci/longshot_v4_tree.sh "$RUNNER_TEMP/lsv4"
+      # (patches-v4 0009, from v3 0023 + 0076: the coop.null.* / coop.heapNull sites' handlers, cut out of coop_bridge.c
+      # and run; their Rust side is the sites crate's test in longshot-crates)
+      # (Python 3.12 for these four only: v4.2.0's tests/tools/cuts.py imports tomllib, 3.11+; 22.04's python3 is 3.10)
+      - name: Python 3.12 for the v4 source tests
+        id: py312
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+          update-environment: false
+      - name: patches-v4 0009's co-op guards on the patched v4 source
+        run: '"${{ steps.py312.outputs.python-path }}" -I -B tools/hookshot/null_guards_v4_test.py "$RUNNER_TEMP/lsv4" --cc gcc-12'
+      # (patches-v4 0022, from v3 0008: the save folder switch through nn_fs.c, on Longshot's own nn_fs harness)
+      - name: patches-v4 0022's save folder switch on the patched v4 source
+        run: '"${{ steps.py312.outputs.python-path }}" -I -B tools/hookshot/save_remount_v4_test.py "$RUNNER_TEMP/lsv4" --cc gcc-12 --cxx g++-12'
+      # (patches-v4 0036, from v3 0061: the drawn write-back on both write histories; tools/hookshot/drawn_writeback/)
+      - name: patches-v4 0036's drawn write-back on the patched v4 source
+        run: '"${{ steps.py312.outputs.python-path }}" -I -B tools/hookshot/drawn_parts_v4_test.py "$RUNNER_TEMP/lsv4" --cxx g++-12'
+      - name: Longshot 4's source with patches-v4, to the cache
+        if: ${{ !cancelled() && steps.lsv4tree.outcome == 'success' && steps.lsv4.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: ${{ runner.temp }}/lsv4
+          key: ${{ steps.lsv4.outputs.cache-primary-key }}
       # The kit's own puppet pack tool, run from the kit alone (python -I): every module build.py imports, every path a
       # module names (charsel/data, coopmenu/data, strings) and the data they read (as kit_pack_test.ps1 for Windows;
       # build.sh runs build.py from data/tools on the players' PCs).
       - name: The Linux kit's puppet pack tool runs from the kit alone
         run: python3 -I tools/release/tests/kit_pack_check.py "$KIT/data"
-      - name: Longshot's Linux builder with our patches, and the patched renderer (no game)
-        run: bash "$KIT/scripts/build.sh" --renderer-only "$RUNNER_TEMP/vk" --jobs 4
+      # (Longshot 4 only: no Longshot on the runner and the stand-in list's program cannot be had, so the start stops at
+      # the install in plain words; never a Longshot 3 build)
+      # Longshot 3's build is no longer in the kit (design-longshot4-install I3), but its patches (hookshot/patches) are
+      # still the Windows kit's v3 fallback until I6 removes them: their Linux checks run on a folder made from the repo
+      # as make_kit_linux.sh up to 0.14.3 laid it out (build.sh, lib.sh, apply_patch.py; PIN, LINUX.txt, the patches).
+      - name: Longshot 3's Linux builder with hookshot/patches, and the patched renderer (no game; until I6)
+        run: |
+          set -eu
+          v3=$RUNNER_TEMP/v3
+          mkdir -p "$v3/scripts" "$v3/data/longshot/patches"
+          for f in build.sh lib.sh; do tr -d '\r' < "tools/release/kit/linux-longshot/scripts/$f" > "$v3/scripts/$f"; done
+          tr -d '\r' < tools/release/kit/scripts/apply_patch.py > "$v3/scripts/apply_patch.py"
+          tr -d '\r' < hookshot/PIN > "$v3/data/longshot/PIN"
+          tr -d '\r' < hookshot/LINUX.txt > "$v3/data/longshot/LINUX.txt"
+          for p in hookshot/patches/*.patch; do
+            # (Longshot since rc.5 has no WebGPU renderer and gpu/render holds headers only: such a patch has nothing to apply to)
+            if grep -qE '^diff --git a/gpu/render/[^ ]*\.cpp ' "$p"; then echo "::error::$p changes gpu/render (the WebGPU renderer, gone since rc.5)"; exit 1; fi
+            cp "$p" "$v3/data/longshot/patches/"
+          done
+          echo "V3=$v3" >> "$GITHUB_ENV"
+          # KIT is the v4 kit (set above): the v3 scripts must find their own data/ (lib.sh takes KIT first)
+          KIT="$v3" bash "$v3/scripts/build.sh" --renderer-only "$RUNNER_TEMP/vk" --jobs 4
       # (the renderer build compiles no host file: our patches' host/*.c and host/posix/*.c, syntax only, with
       # Longshot's Linux clang and build.py's flags; the windows job does the same for Windows)
       - name: Our patches' Linux host code compiles (Longshot's clang, syntax only)
-        run: bash tools/hookshot/host_compile_check.sh "$KIT"
+        run: bash tools/hookshot/host_compile_check.sh "$V3"
       # (patch 0039: the Insert menu's pads, in front and behind other windows, on the patched source; Longshot's own
       # tests/ is not in the AppImage, so the test is ours)
       - name: Patch 0039's menu pads on the patched source
-        run: python3 -I -B tools/hookshot/menu_pads_behind_test.py "$KIT/data/builder/source" --cc gcc-12
+        run: python3 -I -B tools/hookshot/menu_pads_behind_test.py "$V3/data/builder/source" --cc gcc-12
       # (patches 0047 and 0048: a local co-op window's own shape, HOS_ASPECT shapes and narrow HOS_OUTPUT_RES, and local
       # co-op's Field of view, HOS_FOV_DEFAULT; Longshot's own tests/ is not in the AppImage, so the test is ours)
       - name: Patches 0047 and 0048, split screen shapes and local co-op's Field of view, on the patched source
-        run: python3 -I -B tools/hookshot/split_shapes_test.py "$KIT/data/builder/source" --cc gcc-12
+        run: python3 -I -B tools/hookshot/split_shapes_test.py "$V3/data/builder/source" --cc gcc-12
       # (patch 0023: its tests, tools/hookshot/null_guards_cases_test.py (ours: the AppImage ships no tests/), on the patched
-      # source: the install, the words, a real Lifter's text, the lift's own chain (fastfp, guest locals) writing and
-      # counting the guard, and the emitted C compiled with gcc and run on fake memory; with Longshot's own
-      # Python from the kit, which has what nx2/lift.py imports: capstone)
+      # source, with Longshot's own Python from the AppImage, which has what nx2/lift.py imports: capstone)
       - name: Patch 0023's null guards on the patched source
-        run: '"$KIT/data/builder/image/usr/python/bin/python3" -I -B tools/hookshot/null_guards_test.py "$KIT/data/builder/source" --cc gcc-12'
+        run: '"$V3/data/builder/image/usr/python/bin/python3" -I -B tools/hookshot/null_guards_test.py "$V3/data/builder/source" --cc gcc-12'
       # (patch 0061, row 379: a left-out GPU write is still written back where it lies over a texture the GPU drew;
       # tools/hookshot/drawn_writeback/ holds the tests, ours: the AppImage ships no tests/)
       - name: Patch 0061's drawn write-back on the patched source
-        run: python3 -I -B tools/hookshot/drawn_writeback_test.py "$KIT/data/builder/source" --cxx g++-12
-      - name: A first start without a game stops in plain words
+        run: python3 -I -B tools/hookshot/drawn_writeback_test.py "$V3/data/builder/source" --cxx g++-12
+      - name: A first start without Longshot stops in plain words
         run: |
           set +e
           out=$(bash "$KIT_TOP/start-squadala.sh" --no-update </dev/null 2>&1)
           code=$?
           printf '%s\n' "$out" | tail -n 15
-          [ $code -ne 0 ] && printf '%s' "$out" | grep -q 'needs your game file' || { echo "::error::expected the no-game message"; exit 1; }
+          [ $code -ne 0 ] && printf '%s' "$out" | grep -q 'The game is not ready' || { echo "::error::expected the install's plain-words stop"; exit 1; }
+          if printf '%s' "$out" | grep -q "Longshot 3\|builder (about 95 MB"; then echo "::error::the start ran the Longshot 3 build"; exit 1; fi
           # one start file: the old name (start-oot-coop.sh, up to v0.11.3) is not in the kit
           [ ! -e "$KIT_TOP/start-oot-coop.sh" ] || { echo "::error::the kit still has start-oot-coop.sh"; exit 1; }
       # The Linux module and server by code tree hash (design-dev-speed 3.4, rows dev-speed-9 / -11): a release's Linux
@@ -1090,8 +1376,8 @@ jobs:
           set -eu
           case "$CODE_TREE" in *[!0-9a-f]*|"") echo "::error::code tree hash '$CODE_TREE' is not hex"; exit 1;; esac
           mkdir -p "$RUNNER_TEMP/module"
-          cp "$MODULE" "$SERVER" "$RUNNER_TEMP/module/"
-          (cd "$RUNNER_TEMP/module" && sha256sum hookshot_coop.so coop_server > SHA256SUMS && cat SHA256SUMS)
+          cp "$MODULE" "$SERVER" "$STEAM_LINK" "$RUNNER_TEMP/module/"
+          (cd "$RUNNER_TEMP/module" && sha256sum hookshot_coop.so coop_server squadala-steam-link > SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: hookshot-linux-${{ env.CODE_TREE }}
@@ -1105,6 +1391,52 @@ jobs:
             ${{ runner.temp }}/kit/Squadala-*-linux.zip
             ${{ runner.temp }}/kit/Squadala-*-linux*.sha256
           retention-days: 14
+
+  # Longshot's own Rust crate tests on OUR patched tree (row tooling-ci-longshot-crates-0144): crash and every crate a
+  # patches-v4 patch touches, `cargo test` per crate, with the pinned Rust and the crates Cargo.lock pins (offline),
+  # linked as longshot-packager is (tools.lock's clang and sysroot). A test a patch breaks (patch 0025's "release":
+  # false in crash's after_run.rs) was never seen before: no job ran these. Full tier only (Build full: the long legs;
+  # the FAST Build of a dev push stays quick); a manual or main / integrate-* Build runs it too; a run whose same tree
+  # is already proven starts none (scope).
+  longshot-crates:
+    needs: scope
+    if: needs.scope.outputs.tier != 'fast' && needs.scope.outputs.full == 'true' && needs.scope.outputs.longshot == 'true' && (needs.scope.outputs.tier == 'full' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-'))))
+    runs-on: ubuntu-22.04
+    name: longshot-crates (cargo test on the patched tree)
+    timeout-minutes: 60
+    env:
+      W: ${{ github.workspace }}/../ls-crates
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - name: Compilers and tools
+        run: bash tools/ci/apt-install.sh zstd
+      - name: Cache keys
+        id: lsc
+        run: |
+          echo "pin=${{ hashFiles('hookshot/PIN-v4') }}" >> "$GITHUB_OUTPUT"
+          echo "patches=${{ hashFiles('hookshot/patches-v4/*.patch') }}" >> "$GITHUB_OUTPUT"
+      # (the Rust and crate downloads, SHA-256 checked on every use; the same folders squadala-builder.yml's linux build
+      # saves, so a run on dev restores what that run saved. Nothing saved here: that is squadala-builder's job)
+      - name: Builder cache, downloads
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            /mnt/squadala/rust
+          key: lsc-dl-${{ steps.lsc.outputs.pin }}
+          restore-keys: |
+            sqb-dl-linux-x64-${{ steps.lsc.outputs.pin }}
+            sqb-dl-linux-x64-
+      - name: Longshot's source at PIN-v4's commit, with patches-v4
+        run: bash tools/ci/longshot_v4_tree.sh "$W/longshot"
+      - name: Which crates
+        run: python3 -I -B tools/ci/longshot_crate_tests.py "$W/longshot" --patches hookshot/patches-v4 --list
+      - name: cargo test on each (a failure of any crate fails the job)
+        run: |
+          set -eu
+          mkdir -p /mnt/squadala/rust 2>/dev/null || sudo mkdir -p /mnt/squadala/rust
+          sudo chown -R "$(id -u):$(id -g)" /mnt/squadala
+          python3 -I -B tools/ci/longshot_crate_tests.py "$W/longshot" --patches hookshot/patches-v4 \
+            --cache /mnt/squadala/rust --work "$W/work" --jobs 4
 
   # linux-longshot's tests on its own compiler (gcc-12, Ubuntu 22.04): the module's Linux clipboard tests and the Linux
   # kit tests, a job of their own beside linux-longshot's module build (ci-speed-parallel: coop_tests alone took 13 min of
@@ -1143,6 +1475,7 @@ jobs:
           "$(find build-tests -name coop_tests -type f -perm -u+x | head -n1)" -tc='Linux clipboard*'
           bash tools/release/tests/linux_longshot_kit_test.sh
           bash tools/release/tests/linux_update_layout_test.sh
+          bash tools/release/tests/linux_update_delta_test.sh
           bash tools/release/tests/linux_local_coop_test.sh
           bash tools/release/tests/linux_uninstall_test.sh
           bash tools/release/tests/linux_longshot_find_test.sh

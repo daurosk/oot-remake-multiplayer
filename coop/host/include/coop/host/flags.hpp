@@ -14,8 +14,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/codec.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/flags.hpp"
 
 namespace coop::host {
 
@@ -72,6 +71,14 @@ class FlagStore {
   // answers with the value asked, as for holds(). Default: never.
   virtual bool busy(FlagKey) { return false; }
 
+  // Row 1180 (fix-pickup-key-write-loop-0144): whether the game's own table has this flag. no: the table is in and
+  // holds no such flag (a 64-bit key the game's list never had), so a write of it can never land: the watcher parks
+  // it (FlagWatcher::unknown_keys) instead of trying it each frame, and tries it again when a load window ends.
+  // not_yet: the table is not in now (no manager, no records: a boot or a load): a refused write waits, as for
+  // busy(), and is not a write failure. Default: yes (nothing to tell).
+  enum class Known : std::uint8_t { yes, no, not_yet };
+  virtual Known known(FlagKey) { return Known::yes; }
+
   // True for a Bool the game never takes back once set (a dungeon's map and
   // compass, issue 146): FlagWatcher writes it back to 1 when the game's
   // value drops to 0, at any time, not only after a load. Default: none.
@@ -111,6 +118,7 @@ class HoldFlagStore final : public FlagStore {
   bool is_one_way(FlagKey key) override { return inner_.is_one_way(key); }
   bool holds(FlagKey key) override { return hold_ && hold_(key); }
   bool busy(FlagKey key) override { return inner_.busy(key); }
+  Known known(FlagKey key) override { return inner_.known(key); }
   // The host's save load (docs/flags.md, "Saves"): a held 1 still waits, a
   // 0 (the save has not played it) goes through, and so does a max-rule Int
   // no higher than our game's (row 159: a quest step a guest holds while in a

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <memory>
 #include <span>
 
@@ -18,6 +19,7 @@
 
 #include "coop/net/enet_late_round.hpp"
 #include "coop/net/path_mark.hpp"
+#include "coop/protocol/traffic_crypto.hpp"
 #include "session.hpp"
 #include "test_delay.hpp"
 
@@ -80,6 +82,14 @@ class EnetServer {
   }
   // One datagram from the game port itself (so routers see the game's port).
   bool send_raw(const ENetAddress& to, std::span<const std::uint8_t> data);
+  // Steam ways phase 2 (design-direct-connection-0144 4.1), called by the intercept. A MOVE the session took: that
+  // player's peer sends to `to` (one of its two ways) from now on; what was in flight goes again at once.
+  void move_way(ConnectionId id, const ENetAddress& to);
+  // Any other datagram: one from the way a player's session does not use now (its Steam way's port, or the address it
+  // connected from after a move) gets that peer's address, so ENet takes it: both ways are taken at all times.
+  void take_other_way(ENetAddress& from, std::span<const std::uint8_t> datagram) const;
+  // TEST ONLY: the address the player's peer sends to now (none: no such peer).
+  std::optional<ENetAddress> peer_address(ConnectionId id) const;
 
   // Players sent away to connect again with small datagrams because their
   // path lost full ones (coop/net/enet_path.hpp, issue 143), and the
@@ -155,6 +165,10 @@ class EnetServer {
   Session session_;
   ENetHost* host_ = nullptr;
   std::map<ConnectionId, ENetPeer*> peers_;
+  // Steam ways: the players moved off the address they connected from, and that address (where they go back to when
+  // their Steam way ends: review_ways each round).
+  std::map<ConnectionId, ENetAddress> moved_from_;
+  void review_ways();
   // Each peer's link as of the last round, for its drop line: ENet resets a
   // peer (round trip back to 500 ms, waiting to 0) before it reports the drop.
   struct LinkSeen {

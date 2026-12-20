@@ -86,7 +86,12 @@ void Store::Received(const proto::ModData& data) {
         mod->second.erase(k);
         if (mod->second.empty()) values.erase(mod);
         if (values.empty()) others_.erase(data.player_number);
+        cleared_[data.player_number].emplace(data.mod_id, data.key);
     } else {
+        if (const auto c = cleared_.find(data.player_number); c != cleared_.end()) {
+            c->second.erase({data.mod_id, data.key});
+            if (c->second.empty()) cleared_.erase(c);
+        }
         if (mod == values.end()) mod = values.emplace(data.mod_id, std::map<std::string, Bytes, std::less<>>{}).first;
         Bytes& slot = mod->second[data.key];
         if (slot == data.value) return;
@@ -95,7 +100,13 @@ void Store::Received(const proto::ModData& data) {
     Note(data.player_number, data.mod_id, data.key, data.value);
 }
 
+bool Store::Cleared(std::uint8_t player, std::string_view mod_id, std::string_view key) const {
+    const auto c = cleared_.find(player);
+    return c != cleared_.end() && c->second.contains({std::string(mod_id), std::string(key)});
+}
+
 void Store::PlayerLeft(std::uint8_t player) {
+    cleared_.erase(player);
     const auto p = others_.find(player);
     if (p == others_.end()) return;
     for (const auto& [mod_id, keys] : p->second) {
@@ -106,6 +117,7 @@ void Store::PlayerLeft(std::uint8_t player) {
 
 void Store::ForgetOthers() {
     while (!others_.empty()) PlayerLeft(others_.begin()->first);
+    cleared_.clear();
 }
 
 void Store::Welcomed(std::uint8_t number) {
@@ -259,6 +271,12 @@ std::optional<Bytes> Get(std::uint8_t player, std::string_view mod_id, std::stri
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     return g.store.Get(player, mod_id, key);
+}
+
+bool Cleared(std::uint8_t player, std::string_view mod_id, std::string_view key) {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.store.Cleared(player, mod_id, key);
 }
 
 std::vector<std::pair<std::uint8_t, std::string>> Players() {

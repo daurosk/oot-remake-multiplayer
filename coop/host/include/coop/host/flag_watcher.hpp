@@ -73,6 +73,10 @@ struct FlagStats {
   // every frame until the hold lets it, which counted ~60 failures a second (events-next-a-11 probe: named
   // 0xb3a4fe84 = HavePlayedEvent.InsideTheDekuTree_Gimmick_FallingLadder, 5561 of 9235 in 90 s).
   std::uint64_t held_retries = 0;
+  // Row 1180 (fix-pickup-key-write-loop-0144): writes our game refused because its table has no such flag at all
+  // (FlagStore::known no: a 64-bit key its list never had). Parked, not tried each frame, not a write failure; tried
+  // again when a load window ends. The first refusal of each key is said once (take_unknown_keys).
+  std::uint64_t unknown_refused = 0;
   // The key with the most write failures so far, how many, and where (events-next-a-11: a log said ~60
   // failures a second after an event without saying which flag). Count 0 = none yet.
   FlagKey top_write_failure{};
@@ -93,6 +97,8 @@ struct FlagStats {
   std::uint64_t down_only_kept = 0;    // a group's 1 not written over our 0 (share_down_only)
   std::uint64_t up_only_kept = 0;      // a group's 0 not written over our 1 (share_up_only)
   std::uint64_t host_resets = 0;       // host: FLAG_RESETs sent after its save load
+  std::uint64_t load_acks_sent = 0;    // player: FLAG_LOADs sent (design-reset-fence-seq-0144)
+  std::uint64_t load_claims_sent = 0;  // player: FLAG_LOADs claiming our number after a reconnect (phase 2)
   std::uint64_t reset_applied = 0;     // player: values written from a FLAG_RESET
   std::uint64_t counts_guarded = 0;    // a guarded count's gain taken back (guard_count)
   std::uint64_t rewards_guarded = 0;   // row 272: a once-per-save reward got twice, put back (guard_reward)
@@ -117,6 +123,15 @@ struct FlagStats {
   std::uint64_t table_waits = 0;       // host: a table asked for inside a load window (the title): sent when it ends
   std::uint64_t table_resets = 0;      // host: of those, sent as the whole table in FLAG_RESET after its save load
   std::uint64_t own_save_kept = 0;     // player: a save load with no group values known yet: our save's values kept
+  std::uint64_t run_frames = 0;        // 1/60 s in a Trial of Courage run (set_run): nothing sent or written
+  std::uint64_t run_dropped = 0;       // flag messages received in a run: dropped (FLAG_ORIGIN, FLAG_SET)
+  // rca-trial-outsider-flags-0144: what others stated meanwhile, kept for the story save (away_) and given to it
+  // once at home through the live paths.
+  std::uint64_t run_kept = 0;          // flag messages received in a run: kept in the away record
+  std::uint64_t away_given = 0;        // ways home that gave the record (also an empty one)
+  std::uint64_t away_entries = 0;      // the last way home: group changes given
+  std::uint64_t away_exact = 0;        // of those: keys a FLAG_RESET named (written exactly)
+  std::uint64_t away_counts = 0;       // of those: count changes the host added
 };
 
 class FlagWatcher {
@@ -273,6 +288,11 @@ class FlagWatcher {
   };
   static constexpr std::uint64_t kFailureSayAt = 60;
   std::vector<KeepsFailing> take_keeps_failing() { return std::exchange(keeps_failing_, {}); }
+  // Row 1180: the keys our game refused as unknown since the last call (FlagStore::known no), each once a session,
+  // for the log. unknown_parked(): how many such values wait now (tried again when a load window ends).
+  std::vector<FlagKey> take_unknown_keys() { return std::exchange(unknown_new_, {}); }
+  std::size_t unknown_parked() const { return unknown_.size(); }
+  static constexpr std::size_t kMaxUnknown = 256;
   // Row 140: a max-rule rise past its cap whose put-back the game refused this often in a row is left (not sent,
   // not fought every frame) until the value changes again. Row 181: put-backs the game undid count too (cap_max).
   static constexpr int kMaxCapTries = 60;
@@ -543,6 +563,9 @@ class FlagWatcher {
   static constexpr int kTitleFrames = 30;
   static constexpr int kSaveLoadMin = 2;
   static constexpr int kSettleFrames = 120;
+  // Row 1716: a no-Link stretch this long (1/60 s) inside a window's settle is a load and starts the settle over;
+  // a shorter one (a frame the reader missed) only holds its own frames (set_loading).
+  static constexpr std::uint64_t kReadMissFrames = 30;
   bool settling() const { return loading_ || settle_left_ > 0; }
   // The frames above (and kOriginFrames) are 1/60 s of this clock, not
   // calls to frame() (issue 106: high refresh calls it up to 165 a second).
@@ -610,6 +633,16 @@ class FlagWatcher {
 
   // A FLAG_SNAPSHOT has started and its last part has not come yet.
   bool holding() const { return holding_; }
+
+  // design-rogue-core P1d: a Trial of Courage run, each game on its own run file. While on, frame() sends nothing
+  // and writes nothing received (a load window without its one-minute line): the host's FLAG_RESET after its run
+  // file's load included. Off again (after the story save's load window): a re-base, the next read is the
+  // baseline, nothing sent for what the run file and the story save differ in. Every game sets it before its trip
+  // to the title (the hook: CoopRogue::FlagsLocal). What other games stated while on is kept (away_), not
+  // written: the first frame home after the baseline (no load window, no held snapshot) hands it to the story save
+  // through the live paths, once (rca-trial-outsider-flags-0144).
+  void set_run(bool on);
+  bool run() const { return run_; }
   // How long (1/60 s) the snapshot has been held, and the load window open; 0 when not.
   std::uint64_t holding_for() const { return holding_ ? frames_ - holding_since_ : 0; }
   std::uint64_t window_for() const { return window_ ? frames_ - window_since_ : 0; }
@@ -633,6 +666,10 @@ class FlagWatcher {
   // and what held them last (never `settle`); 0 / none when no window.
   std::uint64_t window_held_for() const { return window_ ? window_held_at_ - window_since_ : 0; }
   WindowHold window_held_by() const { return window_ ? window_held_by_ : WindowHold::none; }
+  // Row 1716: of this window, the frames (1/60 s) that held our changes (loading) and the stretches they came in;
+  // 0 when no window. A long window with few held frames in many stretches is our Link read with short misses.
+  std::uint64_t window_held_frames() const { return window_ ? window_held_frames_ : 0; }
+  std::uint64_t window_stretches() const { return window_ ? window_stretches_ : 0; }
   // A held snapshot was dropped by kHoldMaxFrames or kHeldStatesMax since the last call (the hook's notice).
   bool take_hold_timeout() { return std::exchange(hold_timed_out_, false); }
   // Local changes sent and not answered yet.
@@ -652,7 +689,7 @@ class FlagWatcher {
 
  private:
   using Incoming = std::variant<protocol::FlagSet, protocol::FlagState, protocol::FlagSnapshot,
-                                protocol::FlagReset, protocol::FlagOrigin>;
+                                protocol::FlagReset, protocol::FlagOrigin, protocol::FlagLoad>;
   using Table = std::map<FlagKey, protocol::FlagEntry>;
 
   void handle(FlagStore& store, Incoming& message, Table& answers);
@@ -694,6 +731,21 @@ class FlagWatcher {
 
   SharedFlags shared_;
   FlagRole role_;
+  // design-reset-fence-seq-0144: the server's room (its FLAG_LOAD at our join), the highest load number of the host's
+  // FLAG_RESETs our game applied, and whether this frame owes the server that number back (FLAG_LOAD, sent before
+  // the frame's FLAG_SET). Not cleared by reset(): phase 2 sends them again after a reconnect.
+  std::uint32_t room_ = 0;
+  std::uint32_t load_ = 0;
+  bool ack_owed_ = false;
+  // Phase 2: reset() (a welcome, a reconnect) owes the server the room and number our game had, sent FIRST in the next
+  // frame, before the pending changes it resends (made from the game as it was then). claim_room_ 0: never told, none.
+  bool claim_owed_ = false;
+  std::uint32_t claim_room_ = 0;
+  std::uint32_t claim_load_ = 0;
+  // The server's FLAG_LOAD at our join: its number is acked once the snapshot after it is applied or dropped.
+  bool join_ack_waiting_ = false;
+  std::uint32_t join_load_ = 0;
+  void join_snapshot_done();
   std::set<FlagKey> pickups_;  // one-way 64-bit keys
   std::set<FlagKey> local_;    // keep_local: never shared again
   std::set<FlagKey> containers_;  // row 218: max-rule ints whose rises add up (share_containers)
@@ -854,6 +906,28 @@ class FlagWatcher {
   std::size_t learned_ = 0;
   bool learn_ = false;
   std::vector<Incoming> queue_;
+  // rca-trial-outsider-flags-0144: the away record. Order-free, one entry per key: the last value of each; a key a
+  // FLAG_RESET named stays exact with its last value; the host's count deltas summed; a whole join snapshot (a
+  // reconnect in the run) replaces it. Kept over set_run(false)'s reset(), cleared by a reconnect's reset().
+  struct Away {
+    bool due = false;                           // home: given by the first frame that may (frame())
+    bool read = false;                          // home: the story save's baseline read (a diff() since)
+    std::optional<protocol::FlagLoad> load;     // the server's join number before the snapshot
+    std::optional<Table> snapshot;              // a whole join snapshot
+    Table parts;                                // one coming in parts
+    std::uint16_t next_part = 0;
+    std::uint16_t part_count = 0;
+    Table exact;                                // FLAG_RESET keys
+    std::uint32_t reset_load = 0;               // the highest FLAG_RESET load number
+    Table states;                               // FLAG_STATE values (not exact)
+    Table deltas;                               // host: count deltas, summed
+    std::uint8_t from = 0;                      // the sender of the last kept FLAG_STATE/FLAG_RESET
+    Table live;                                 // home, before the give: values that came live (newer: they win)
+  };
+  Away away_;
+  void keep_away(Incoming& message);              // in a run: folds one message into away_
+  void give_away(std::vector<Incoming>& queue);   // home: away_ as messages, first in the frame's queue
+  void fold_live();                               // away_.live over the record's older values, then cleared
   // The chat notices (take_received).
   void note_received(const FlagKey& key, const protocol::FlagEntry& before, const protocol::FlagEntry& after);
   std::uint8_t from_ = 0;  // who sent the message being applied
@@ -871,6 +945,13 @@ class FlagWatcher {
   // Row 159: the unwritten_ keys from an exact write (the host's save load, the join snapshot), tried again exact;
   // through write() the max rule kept our higher value, and the lower one was taken as written.
   std::set<FlagKey> unwritten_exact_;
+  // Row 1180: values our game refused as unknown (FlagStore::known no), with whether the write was exact: out of
+  // unwritten_ (no try each frame) until a load window ends (unpark_unknown); unknown_said_ keys are said once.
+  std::map<FlagKey, std::pair<protocol::FlagEntry, bool>> unknown_;
+  std::set<FlagKey> unknown_said_;
+  std::vector<FlagKey> unknown_new_;
+  bool park_unknown(FlagStore& store, const protocol::FlagEntry& entry, bool exact);
+  void unpark_unknown();
   Table unadded_;     // host: count deltas whose write failed; tried again
   Table group_;         // each shared flag as the group last had it (set_loading)
   Table group_before_;  // an Int's value in our game just before group_ took it
@@ -885,6 +966,7 @@ class FlagWatcher {
   int seen_flags_ = 0;           // take_save_load: the sign was taken with these
   int seen_frames_ = 0;
   int no_scene_frames_ = 0;  // frames in this window with no scene loaded
+  bool run_ = false;            // set_run
   bool native_loads_ = false;    // set_native_loads
   bool native_loading_ = false;  // note_save_load_start, until the save is in (or kNativeLoadMaxFrames)
   std::uint64_t native_since_ = 0;
@@ -926,6 +1008,10 @@ class FlagWatcher {
   std::uint64_t window_since_ = 0;   // frames_ when window_ opened
   std::uint64_t window_held_at_ = 0;           // frames_ at this window's last loading frame (window_held_for)
   WindowHold window_held_by_ = WindowHold::none;  // window_hold() then
+  std::uint64_t window_held_frames_ = 0;          // row 1716: loading frames in this window (window_held_frames)
+  std::uint64_t window_stretches_ = 0;            // row 1716: loading stretches in this window (window_stretches)
+  bool frame_loading_ = false;                    // loading_ at the last frame() (a stretch's start)
+  std::uint64_t miss_since_ = 0;                  // frames_ when set_loading's no-Link stretch began
   std::uint16_t snapshot_next_part_ = 0;
   std::uint16_t snapshot_part_count_ = 0;
   Table snapshot_;                        // parts so far

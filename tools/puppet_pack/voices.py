@@ -326,13 +326,57 @@ def silent(files, log=print):
 PROGRESS_S = 30   # row 526: one "N of M done" line per finished archive, at most one per this many seconds
 
 
-def build(files, characters, table=None, log=print, resume=None, clock=time.monotonic):
+GROUP = 12  # archives whose new clips are encoded together (speed-pack-install-0144)
+JOBS_MAX = 8
+BATCH = 64  # clips per encode batch (bwav.encode_adpcm; also the unit sent to a job process)
+
+
+def jobs_default():
+    """Processes for the clips' encode: half the PC's logical CPUs (the game build runs beside the make), 1 to
+    JOBS_MAX. PUPPET_PACK_JOBS=<n> sets it (1: no extra process)."""
+    want = os.environ.get("PUPPET_PACK_JOBS", "").strip()
+    if want.isdigit():
+        return max(1, int(want))
+    return max(1, min(JOBS_MAX, (os.cpu_count() or 2) // 2))
+
+
+def _pool(jobs, log):
+    """A process pool of `jobs` for bwav.encode_adpcm, or None (one process)."""
+    if jobs <= 1:
+        return None
+    try:
+        from concurrent.futures import ProcessPoolExecutor
+        return ProcessPoolExecutor(max_workers=jobs)
+    except (ImportError, OSError, ValueError, NotImplementedError) as e:
+        log(f"voices: encoding in one process ({e.__class__.__name__}: {e})")
+        return None
+
+
+def _encode(pool, clips, log):
+    """bwav.encode_adpcm over the pool in pool[0]; a pool that cannot run (its processes fail to start or die) is
+    dropped with one line and the clips are encoded here: the same bytes either way."""
+    if pool[0] is not None:
+        try:
+            return bwav.encode_adpcm(clips, batch=BATCH, pool=pool[0])
+        except Exception as e:   # BrokenProcessPool, OSError, a pickling error: never a different result
+            log(f"voices: encoding in one process from now on ({e.__class__.__name__}: {e})")
+            try:
+                pool[0].shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            pool[0] = None
+    return bwav.encode_adpcm(clips, batch=BATCH)
+
+
+def build(files, characters, table=None, log=print, resume=None, clock=time.monotonic, jobs=None):
     """The voice files and lists for the characters ({stored number: name}).
 
     files: .bars(rel) -> the unpacked archive or None; .stream(rel) -> a stream file's bytes or None.
     resume: a voice_cache.Partial (row 526: each archive made is kept there at once, and an archive a stopped make
         already kept is read back instead of made), or None. Link() and Voice() still run for every age, so every
         game file is read (Recording.inputs stays whole) and the result equals an uninterrupted make.
+    jobs: processes for the clips' encode (None: jobs_default(); 1: this process only). The bytes are the same for
+        any number.
     -> {"files": {rel: bytes} (archives unpacked, streams as they are), "lists": {age: {number: archive}},
         "clips": [vm.Clip]}. Raises VoiceError or ValueError (a broken rule) when no voice may be written."""
     if np is None:
@@ -364,81 +408,101 @@ def build(files, characters, table=None, log=print, resume=None, clock=time.mono
         if kept_before:
             log(f"voices: {min(kept_before, total)} of {total} kept from the start that was stopped")
     t0 = last = clock()
-    for age in VARIANTS:
-        link = links[age]
-        voices = {}
-        for v in wanted:
-            if (v, link.rate) not in cache:
-                cache[v, link.rate] = Voice(files, v, link.rate)
-            voices[v] = cache[v, link.rate]
-            if voices[v]:
-                built.add(v)
-            if v.startswith(("Enemy_", "Animal_", "NV_Cow")):
-                creatures.add(v)
-        for i, key in enumerate(sorted(keys)):
-            archive = archive_name(age, key[0]) + ("" if sum(k[0] == key[0] for k in keys) == 1 else f"_{i}")
-            got = resume.load(age, i, archive) if resume is not None else None
-            if got is not None:   # (kept by a make that was stopped: the same bytes, read back)
-                out_files.update(got["files"])
-                clips.extend(vm.Clip(**c) for c in got["clips"])
-                for number in keys[key]:
-                    lists[age][number] = archive + ".bars"
-                done += 1
-                continue
-            mine = len(clips)
-            before = set(out_files)
-            code = stream_code(i)
-            chain = [voices[v] for v in key if voices[v]]
-            slots = {}
-            for event, names in link.events.items():
-                cap = vm.cap_s(event, link.longest(event))
-                for name, got in zip(names, choose(event, chain, len(names), cap, link.rate)):
-                    slots[name] = got
-            # Each slot's clip at the gain that meets Link's loudness for the event; one clip at one gain is
-            # encoded once for every archive.
-            order = sorted(slots)
-            todo = []
-            for n in order:
-                voice, _, source, x, level = slots[n]
-                gain = half_db(link.target(vm.event_of(n)) - level)
-                k = (age, voice, source, len(x), gain)
-                if k not in encoded:
-                    encoded[k] = None
-                    todo.append((k, fit(x, gain)))
-            for (k, y), cd in zip(todo, bwav.encode_adpcm([y for _, y in todo]) if todo else ()):
-                encoded[k] = (y, cd)
-            assets, streams = [], {}
-            for n in order:
-                voice, _, source, x, level = slots[n]
-                y, (coefs, data) = encoded[(age, voice, source, len(x),
-                                            half_db(link.target(vm.event_of(n)) - level))]
-                amta, at = link.names[n]
-                head, stream = bwav.clip_bytes(link.data, len(y), coefs, data, at)
-                if stream is not None:
-                    # One stream file for equal clips whose names have the same length (the AMTA keeps its size).
-                    same = zlib.crc32(stream), len(stream), len(n)
-                    sname = streams.get(same)
-                    if sname is None:
-                        sname = streams[same] = "V" + code + n[3:]
-                        out_files[f"{STREAM}/{sname}.bwav"] = stream
-                    amta = bwav.with_amta_name(amta, sname)
-                assets.append((zlib.crc32(n.encode("latin1")), amta, head))
-                ev = vm.event_of(n)
-                clips.append(vm.Clip(archive, age, n, source, len(y) / link.rate, link.longest(ev), rms_db(y),
-                                     link.target(ev)))
-            out_files[f"{RESOURCE}/{archive}.bars"] = bwav.bars_build(assets)
-            for number in keys[key]:
-                lists[age][number] = archive + ".bars"
-            if resume is not None:
-                resume.save(age, i, archive, {r: out_files[r] for r in out_files if r not in before}, clips[mine:])
-            done, made_now = done + 1, made_now + 1
-            now = clock()
-            if now - last >= PROGRESS_S and done < total:   # (row 489 + 526: a long step never looks hung)
-                last = now
-                left = (now - t0) / made_now * (total - done)
-                log(f"voices: {done} of {total} done ({int((now - t0) // 60)} min, about {max(1, round(left / 60))} "
-                    f"min left)")
-        log(f"voices: {age}: {len(keys)} voice archives, {len(link.names)} of Link's clips each")
+    pool = [_pool(jobs_default() if jobs is None else jobs, log) if keys else None]
+    try:
+        for age in VARIANTS:
+            link = links[age]
+            voices = {}
+            for v in wanted:
+                if (v, link.rate) not in cache:
+                    cache[v, link.rate] = Voice(files, v, link.rate)
+                voices[v] = cache[v, link.rate]
+                if voices[v]:
+                    built.add(v)
+                if v.startswith(("Enemy_", "Animal_", "NV_Cow")):
+                    creatures.add(v)
+            ordered = sorted(keys)
+            # speed-pack-install-0144: GROUP archives at a time, every new clip of the group is encoded at once, spread
+            # over the job processes (the encode is ~90% of the voices' time); then the archives are written in order.
+            # Each clip's encode is its own (bwav._encode works row by row), so the bytes equal a one-by-one make.
+            for g in range(0, len(ordered), GROUP):
+                group, todo = [], []
+                for i in range(g, min(g + GROUP, len(ordered))):
+                    key = ordered[i]
+                    archive = archive_name(age, key[0]) + ("" if sum(k[0] == key[0] for k in keys) == 1 else f"_{i}")
+                    got = resume.load(age, i, archive) if resume is not None else None
+                    if got is not None:   # (kept by a make that was stopped: the same bytes, read back)
+                        group.append((i, key, archive, got, None))
+                        continue
+                    chain = [voices[v] for v in key if voices[v]]
+                    slots = {}
+                    for event, names in link.events.items():
+                        cap = vm.cap_s(event, link.longest(event))
+                        for name, picked in zip(names, choose(event, chain, len(names), cap, link.rate)):
+                            slots[name] = picked
+                    # Each slot's clip at the gain that meets Link's loudness for the event; one clip at one gain is
+                    # encoded once for every archive.
+                    order = sorted(slots)
+                    for n in order:
+                        voice, _, source, x, level = slots[n]
+                        gain = half_db(link.target(vm.event_of(n)) - level)
+                        k = (age, voice, source, len(x), gain)
+                        if k not in encoded:
+                            encoded[k] = None
+                            todo.append((k, fit(x, gain)))
+                    group.append((i, key, archive, None, (slots, order)))
+                if todo:
+                    for (k, y), cd in zip(todo, _encode(pool, [y for _, y in todo], log)):
+                        encoded[k] = (y, cd)
+                for i, key, archive, got, made in group:
+                    if got is not None:
+                        out_files.update(got["files"])
+                        clips.extend(vm.Clip(**c) for c in got["clips"])
+                        for number in keys[key]:
+                            lists[age][number] = archive + ".bars"
+                        done += 1
+                        continue
+                    slots, order = made
+                    mine = len(clips)
+                    before = set(out_files)
+                    code = stream_code(i)
+                    assets, streams = [], {}
+                    for n in order:
+                        voice, _, source, x, level = slots[n]
+                        y, (coefs, data) = encoded[(age, voice, source, len(x),
+                                                    half_db(link.target(vm.event_of(n)) - level))]
+                        amta, at = link.names[n]
+                        head, stream = bwav.clip_bytes(link.data, len(y), coefs, data, at)
+                        if stream is not None:
+                            # One stream file for equal clips whose names have the same length (the AMTA keeps its
+                            # size).
+                            same = zlib.crc32(stream), len(stream), len(n)
+                            sname = streams.get(same)
+                            if sname is None:
+                                sname = streams[same] = "V" + code + n[3:]
+                                out_files[f"{STREAM}/{sname}.bwav"] = stream
+                            amta = bwav.with_amta_name(amta, sname)
+                        assets.append((zlib.crc32(n.encode("latin1")), amta, head))
+                        ev = vm.event_of(n)
+                        clips.append(vm.Clip(archive, age, n, source, len(y) / link.rate, link.longest(ev), rms_db(y),
+                                             link.target(ev)))
+                    out_files[f"{RESOURCE}/{archive}.bars"] = bwav.bars_build(assets)
+                    for number in keys[key]:
+                        lists[age][number] = archive + ".bars"
+                    if resume is not None:
+                        resume.save(age, i, archive, {r: out_files[r] for r in out_files if r not in before},
+                                    clips[mine:])
+                    done, made_now = done + 1, made_now + 1
+                    now = clock()
+                    if now - last >= PROGRESS_S and done < total:   # (row 489 + 526: a long step never looks hung)
+                        last = now
+                        left = (now - t0) / made_now * (total - done)
+                        log(f"voices: {done} of {total} done ({int((now - t0) // 60)} min, about "
+                            f"{max(1, round(left / 60))} min left)")
+            log(f"voices: {age}: {len(keys)} voice archives, {len(link.names)} of Link's clips each")
+    finally:
+        if pool[0] is not None:
+            pool[0].shutdown(wait=True, cancel_futures=True)
     link_names = {a: set(links[a].names) for a in VARIANTS}
     vm.check(chars, built, creatures, clips, link_names)
     return {"files": out_files, "lists": lists, "clips": clips}

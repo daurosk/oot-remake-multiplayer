@@ -22,6 +22,8 @@ const char* NameOf(Why why) {
         return "off";
     case Why::hall:
         return "hall";
+    case Why::rogue:
+        return "rogue";
     case Why::copy:
         return "copy";
     case Why::credited:
@@ -79,6 +81,9 @@ Verdict Decide(const Facts& f) {
     }
     if (f.hall) {
         return {Why::hall, false};
+    }
+    if (f.rogue) {
+        return {Why::rogue, false};
     }
     if (f.copy) {
         return {Why::copy, false};

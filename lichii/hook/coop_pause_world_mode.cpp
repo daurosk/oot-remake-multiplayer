@@ -4,6 +4,8 @@
 #include <atomic>
 #include <string>
 
+#include "coop_rogue_run.h"
+
 namespace CoopPauseWorldMode {
 namespace {
 std::atomic<bool> g_choice{true};   // (on unless the host turns it off: owner 2026-11-29)
@@ -43,7 +45,8 @@ void OnLeft() {
     g_in_force.store(false);
 }
 
-bool InForce() { return g_in_force.load(std::memory_order_relaxed); }
+// (design-rogue-core 4.6: forced on in a session's Trial of Courage run, whatever the host's row)
+bool InForce() { return g_in_force.load(std::memory_order_relaxed) || CoopRogue::RunInSession(); }
 
 coop::protocol::ModSetting AsSetting() {
     return coop::protocol::ModSetting{std::string(kModId), std::string(kKey), InForce() ? "on" : "off"};

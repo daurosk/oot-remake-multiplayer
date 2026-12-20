@@ -1,0 +1,571 @@
+coop: v4 PR 12: audio.mix_tap / audio.mic_open / audio.play_pcm for a built-in mod
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0073. Apply with: git apply hookshot/patches-v4/0074-coop-v4-hook-api-12.patch
+
+design-longshot-hook-api r15, section 8 row 12 (built by build-hook-api-prs-0144-2): what co-op's 0023/0009 give the
+module (the final mix, the microphone, its voices mixed in), as a generic API any built-in Rust mod may use.
+- api services/native_audio.rs (all "audio"):
+  - ModApi::audio_mix_tap (claim audio.tap) / audio_mix_tap_read / audio_mix_tap_close: what the player hears, 48 kHz
+    stereo, the game's frame with every mod's sound and PCM in it, before the player's volume; half a second kept.
+  - ModApi::audio_mic_open (claim audio.mic) / audio_mic_read / audio_mic_close: refused (permission) unless the player
+    turned the mod's "uses the microphone" line on (consent_set / consent_given, section 5.2; refused again on a read
+    once it is turned off). 48 kHz mono from the host's own microphone stream.
+  - ModApi::audio_pcm_open(pan, gain) / audio_pcm_push / audio_pcm_place / audio_pcm_close: a mod's 48 kHz mono
+    samples placed and mixed into the game's frame; a second held, 4 a mod, 16 in all.
+  - frame(pcm, channels): the audio thread's side, every 5 ms; nothing open: two atomic loads; never waits on a lock.
+  Everything is given back when the mod stops (the journal and the claims).
+- longshot-game hosts.rs game_audio_mix: after the mods' mixer, native_audio::frame (the PCM, then the tap).
+- host-sys mic.rs: start / read / stop over host/nn_audio_in.c's hos_voice_mic_* (declared in ffi.rs); the stand-in
+  host's microphone for tests (mic::fake::say).
+- Tests (cargo test -p api native_audio): a frame with a PCM stream placed left: the tap reads exactly the mixed frames,
+  once; the PCM's hold limit; the microphone refused without consent (nothing started), read with it, refused once it
+  is taken back; closing stops the stream and the tap.
+Not in this patch: the Mods-tab row that sets the consent (design PR 6, not built: until then no mod's microphone opens).
+The microphone stream is the one co-op's voice reads (one host stream); a mod and co-op's voice do not share it.
+
+diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
+index 529f5eb39..d88caf3bc 100644
+--- a/game/crates/api/src/services/mod.rs
++++ b/game/crates/api/src/services/mod.rs
+@@ -75,6 +75,7 @@ pub mod menu_input;
+ pub mod models;
+ pub mod mods_host;
+ pub mod native;
++pub mod native_audio;
+ pub mod native_hooks;
+ pub mod native_input;
+ pub mod native_players;
+diff --git a/game/crates/api/src/services/native_audio.rs b/game/crates/api/src/services/native_audio.rs
+new file mode 100644
+index 000000000..809670c18
+--- /dev/null
++++ b/game/crates/api/src/services/native_audio.rs
+@@ -0,0 +1,351 @@
++//! Audio for a built-in Rust mod (design-longshot-hook-api PR 12, from co-op's 0023/0009): the final mix tapped
++//! ([`ModApi::audio_mix_tap`]: what the player hears, the game's frame with every mod's sound in it, before the player's
++//! volume), the microphone ([`ModApi::audio_mic_open`]: only after the player turned the mod's "uses the microphone" line
++//! on, [`consent_set`]) and PCM out ([`ModApi::audio_pcm_open`]: a mod's own 48 kHz mono samples, placed by pan and gain,
++//! mixed into the game's frame). All `audio`; the tap and the microphone are one mod's at a time (the claims `audio.tap`,
++//! `audio.mic`); everything is given back when the mod stops. The host's audio thread calls [`frame`] every 5 ms
++//! (longshot-game `game_audio_mix`): with nothing open, two atomic loads; it never waits on a lock (a busy one skips the
++//! frame's tap or PCM, which a mod's read sees as a gap).
++
++use std::collections::{BTreeSet, VecDeque};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
++use std::sync::{Mutex, MutexGuard, PoisonError};
++
++use host_sys::mic;
++
++use crate::bindings::Permission;
++use crate::error::{ApiError, ApiResult, ErrorClass};
++
++use super::ModApi;
++
++/// The output's samples a second (host/nn_audio.c RATE) and the PCM streams' and the microphone's.
++pub const RATE: usize = 48_000;
++/// The tap keeps this many stereo frames (half a second); older are dropped while nobody reads.
++pub const TAP_FRAMES: usize = RATE / 2;
++/// A PCM stream holds at most this many samples not yet played (a second).
++pub const PCM_HELD: usize = RATE;
++/// PCM streams a mod has open at once, and every mod's.
++pub const PCM_PER_MOD: usize = 4;
++/// PCM streams open at once, every mod's.
++pub const PCM_MOST: usize = 16;
++/// The tap's claim.
++pub const TAP_CLAIM: &str = "audio.tap";
++/// The microphone's claim.
++pub const MIC_CLAIM: &str = "audio.mic";
++/// The consent line the microphone needs (the Mods tab's "uses the microphone", design section 5.2).
++pub const MIC_CONSENT: &str = "microphone";
++
++fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
++    m.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++// ---- consent lines ----
++
++static CONSENTS: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
++
++/// The player's answer for a mod's consent line (the Mods tab's, off until turned on; design PR 6 shows them).
++pub fn consent_set(mod_id: &str, line: &str, on: bool) {
++    let mut c = lock(&CONSENTS);
++    let k = (mod_id.to_owned(), line.to_owned());
++    if on {
++        c.insert(k);
++    } else {
++        c.remove(&k);
++    }
++}
++
++/// Whether the player turned a mod's consent line on.
++#[must_use]
++pub fn consent_given(mod_id: &str, line: &str) -> bool {
++    lock(&CONSENTS).contains(&(mod_id.to_owned(), line.to_owned()))
++}
++
++// ---- the audio thread's side ----
++
++static TAP_ON: AtomicBool = AtomicBool::new(false);
++static TAP: Mutex<VecDeque<i16>> = Mutex::new(VecDeque::new());
++static PCM_LIVE: AtomicUsize = AtomicUsize::new(0);
++static PCM_NEXT: AtomicU32 = AtomicU32::new(1);
++
++struct Pcm {
++    id: u32,
++    owner: String,
++    held: VecDeque<i16>,
++    left: f32,
++    right: f32,
++}
++
++static PCM: Mutex<Vec<Pcm>> = Mutex::new(Vec::new());
++
++/// Gains for the left and right of a mono sample placed at `pan` (-1 left .. 1 right) at `gain` (0 .. 1).
++fn place(pan: f32, gain: f32) -> (f32, f32) {
++    let (pan, gain) = (pan.clamp(-1.0, 1.0), gain.clamp(0.0, 1.0));
++    (gain * (1.0 - pan).min(1.0), gain * (1.0 + pan).min(1.0))
++}
++
++/// The host's audio thread, one output frame block (`channels` interleaved 16-bit, the first two left and right),
++/// after the mods' sounds: the PCM streams mixed in, then the tap given the result.
++pub fn frame(pcm: &mut [i16], channels: usize) {
++    if channels < 2 {
++        return;
++    }
++    if PCM_LIVE.load(Ordering::Acquire) != 0 {
++        if let Ok(mut streams) = PCM.try_lock() {
++            for f in pcm.chunks_exact_mut(channels) {
++                let (mut l, mut r) = (f32::from(f[0]), f32::from(f[1]));
++                for s in streams.iter_mut() {
++                    if let Some(v) = s.held.pop_front() {
++                        l += f32::from(v) * s.left;
++                        r += f32::from(v) * s.right;
++                    }
++                }
++                #[allow(clippy::cast_possible_truncation)]
++                {
++                    f[0] = l.clamp(-32768.0, 32767.0) as i16;
++                    f[1] = r.clamp(-32768.0, 32767.0) as i16;
++                }
++            }
++        }
++    }
++    if TAP_ON.load(Ordering::Acquire) {
++        if let Ok(mut tap) = TAP.try_lock() {
++            for f in pcm.chunks_exact(channels) {
++                tap.push_back(f[0]);
++                tap.push_back(f[1]);
++            }
++            let over = tap.len().saturating_sub(TAP_FRAMES * 2);
++            tap.drain(..over);
++        }
++    }
++}
++
++// ---- the mod's side ----
++
++/// The final mix a mod taps ([`ModApi::audio_mix_tap`]).
++#[derive(Debug)]
++#[must_use = "dropping it keeps the tap until the mod stops; keep it to close it sooner"]
++pub struct MixTap {
++    key: crate::journal::LiveKey,
++}
++
++/// The microphone a mod opened ([`ModApi::audio_mic_open`]).
++#[derive(Debug)]
++#[must_use = "dropping it keeps the microphone open until the mod stops; keep it to close it sooner"]
++pub struct MicOpen {
++    key: crate::journal::LiveKey,
++}
++
++/// A PCM stream a mod plays ([`ModApi::audio_pcm_open`]).
++#[derive(Debug)]
++#[must_use = "dropping it keeps the stream until the mod stops; keep it to push to it and close it"]
++pub struct PcmOut {
++    id: u32,
++    key: crate::journal::LiveKey,
++}
++
++fn tap_close() {
++    TAP_ON.store(false, Ordering::Release);
++    lock(&TAP).clear();
++}
++
++fn pcm_close(id: u32) {
++    let mut p = lock(&PCM);
++    let before = p.len();
++    p.retain(|s| s.id != id);
++    if p.len() != before {
++        PCM_LIVE.fetch_sub(1, Ordering::AcqRel);
++    }
++}
++
++impl ModApi<'_> {
++    /// Taps the final mix (`audio`, the claim `audio.tap`): from now on [`Self::audio_mix_tap_read`] gives what the player
++    /// hears, 48 kHz stereo, the game's sounds and every mod's, before the player's volume (half a second kept).
++    pub fn audio_mix_tap(&mut self) -> ApiResult<MixTap> {
++        self.require(Permission::Audio)?;
++        self.claims().take(TAP_CLAIM)?;
++        lock(&TAP).clear();
++        TAP_ON.store(true, Ordering::Release);
++        let id = self.id.clone();
++        let key = self.services.live_add(self.main, self.id, "the mix tap".into(), move |s, main| {
++            tap_close();
++            s.claims.borrow_mut().release(main, id.as_str(), TAP_CLAIM);
++        });
++        Ok(MixTap { key })
++    }
++
++    /// The tapped frames since the last read into `out` (interleaved left, right): the samples written (even).
++    pub fn audio_mix_tap_read(&mut self, _tap: &MixTap, out: &mut [i16]) -> usize {
++        let mut tap = lock(&TAP);
++        let n = tap.len().min(out.len() & !1);
++        for (o, s) in out.iter_mut().zip(tap.drain(..n)) {
++            *o = s;
++        }
++        n
++    }
++
++    /// Closes the tap.
++    pub fn audio_mix_tap_close(&mut self, tap: MixTap) {
++        tap_close();
++        self.claims().release(TAP_CLAIM);
++        self.services.live_end(tap.key);
++    }
++
++    /// Opens the microphone (`audio`, the claim `audio.mic`): refused unless the player turned this mod's "uses the
++    /// microphone" line on ([`consent_set`]). 48 kHz mono, the Insert menu's microphone (silence while that is off).
++    pub fn audio_mic_open(&mut self) -> ApiResult<MicOpen> {
++        self.require(Permission::Audio)?;
++        if !consent_given(self.id.as_str(), MIC_CONSENT) {
++            return Err(ApiError::new(
++                ErrorClass::Permission,
++                "the microphone needs the player's consent (the mod's \"uses the microphone\" line in the Mods tab)",
++            ));
++        }
++        self.claims().take(MIC_CLAIM)?;
++        if !mic::start() {
++            self.claims().release(MIC_CLAIM);
++            return Err(ApiError::new(ErrorClass::Host, "the microphone's stream could not start"));
++        }
++        let id = self.id.clone();
++        let key = self.services.live_add(self.main, self.id, "the microphone".into(), move |s, main| {
++            mic::stop();
++            s.claims.borrow_mut().release(main, id.as_str(), MIC_CLAIM);
++        });
++        Ok(MicOpen { key })
++    }
++
++    /// The microphone's samples since the last read into `out`; refused once the player took the consent back.
++    pub fn audio_mic_read(&mut self, _mic: &MicOpen, out: &mut [i16]) -> ApiResult<usize> {
++        if !consent_given(self.id.as_str(), MIC_CONSENT) {
++            return Err(ApiError::new(ErrorClass::Permission, "the player took the microphone's consent back"));
++        }
++        Ok(mic::read(out))
++    }
++
++    /// Closes the microphone.
++    pub fn audio_mic_close(&mut self, m: MicOpen) {
++        mic::stop();
++        self.claims().release(MIC_CLAIM);
++        self.services.live_end(m.key);
++    }
++
++    /// Opens a PCM stream (`audio`): the mod's 48 kHz mono samples ([`Self::audio_pcm_push`]) mixed into the game's
++    /// output at `pan` (-1 left .. 1 right) and `gain` (0 .. 1). [`PCM_PER_MOD`] a mod, [`PCM_MOST`] in all.
++    pub fn audio_pcm_open(&mut self, pan: f32, gain: f32) -> ApiResult<PcmOut> {
++        self.require(Permission::Audio)?;
++        if !pan.is_finite() || !gain.is_finite() {
++            return Err(ApiError::argument("pan and gain are numbers"));
++        }
++        let id = PCM_NEXT.fetch_add(1, Ordering::Relaxed);
++        {
++            let mut p = lock(&PCM);
++            if p.iter().filter(|s| s.owner == self.id.as_str()).count() >= PCM_PER_MOD || p.len() >= PCM_MOST {
++                return Err(ApiError::new(ErrorClass::Host, format!("PCM streams: {PCM_PER_MOD} a mod, {PCM_MOST} in all")));
++            }
++            let (left, right) = place(pan, gain);
++            p.push(Pcm { id, owner: self.id.as_str().to_owned(), held: VecDeque::new(), left, right });
++            PCM_LIVE.fetch_add(1, Ordering::AcqRel);
++        }
++        let key = self.services.live_add(self.main, self.id, format!("PCM stream {id}"), move |_, _| pcm_close(id));
++        Ok(PcmOut { id, key })
++    }
++
++    /// Queues samples to play: the samples taken (fewer when the stream already holds [`PCM_HELD`] not yet played).
++    pub fn audio_pcm_push(&mut self, out: &PcmOut, samples: &[i16]) -> usize {
++        let mut p = lock(&PCM);
++        let Some(s) = p.iter_mut().find(|s| s.id == out.id) else { return 0 };
++        let n = PCM_HELD.saturating_sub(s.held.len()).min(samples.len());
++        s.held.extend(samples[..n].iter().copied());
++        n
++    }
++
++    /// Moves a stream: its pan and gain from the next frame on.
++    pub fn audio_pcm_place(&mut self, out: &PcmOut, pan: f32, gain: f32) -> ApiResult<()> {
++        if !pan.is_finite() || !gain.is_finite() {
++            return Err(ApiError::argument("pan and gain are numbers"));
++        }
++        if let Some(s) = lock(&PCM).iter_mut().find(|s| s.id == out.id) {
++            (s.left, s.right) = place(pan, gain);
++        }
++        Ok(())
++    }
++
++    /// Closes a stream (what it held is not played).
++    pub fn audio_pcm_close(&mut self, out: PcmOut) {
++        pcm_close(out.id);
++        self.services.live_end(out.key);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++
++    use game_sites::MainThread;
++
++    use crate::call::ModId;
++    use crate::disk::MemDisk;
++    use crate::manifest::{Reader, parse};
++    use crate::perms::Grants;
++    use crate::services::Services;
++
++    use super::*;
++
++    fn start(s: &mut Services, main: &MainThread, id: &ModId) -> Grants {
++        let json = format!("{{\"id\":\"{}\",\"name\":\"A\",\"version\":\"1.0.0\",\"permissions\":[\"audio\"]}}", id.as_str());
++        let m = Arc::new(parse(json.as_bytes(), Reader::System).unwrap());
++        let grants = Grants::from_names(["audio"]);
++        s.mod_starting(main, id, &m, &grants, true);
++        grants
++    }
++
++    #[test]
++    fn the_tap_sees_the_mix_and_the_mic_is_refused_without_consent() {
++        host_sys::fake::reset();
++        let main = MainThread::for_tests();
++        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
++        let id = ModId::new("system/audio-test");
++        let g = start(&mut s, &main, &id);
++        let mut cx = s.cx(&main, &id, g);
++        let api = &mut cx.api;
++
++        // The tap sees the mix: the game's frame, with a mod's PCM placed hard left in it.
++        let tap = api.audio_mix_tap().unwrap();
++        let out = api.audio_pcm_open(-1.0, 0.5).unwrap();
++        assert_eq!(api.audio_pcm_push(&out, &[1000, 1000]), 2);
++        let mut game = [100i16, 200, 0, 0, 7, 8, 9, 10, 11, 12, 13, 14];   // three frames of four channels
++        frame(&mut game, 4);
++        assert_eq!(game[..8], [600, 200, 0, 0, 507, 8, 9, 10], "the PCM is in the frame, left only");
++        let mut heard = [0i16; 16];
++        assert_eq!(api.audio_mix_tap_read(&tap, &mut heard), 6);
++        assert_eq!(heard[..6], [600, 200, 507, 8, 11, 12], "the tap's frames are the mix's, the PCM in them");
++        assert_eq!(api.audio_mix_tap_read(&tap, &mut heard), 0, "each frame once");
++        assert_eq!(api.audio_pcm_push(&out, &vec![0; PCM_HELD + 9]), PCM_HELD, "a second held at most");
++
++        // The mic: refused without the player's consent, opened with it, refused again once it is taken back.
++        assert_eq!(api.audio_mic_open().err().map(|e| e.class), Some(ErrorClass::Permission));
++        assert!(!mic::fake::started(), "nothing opened");
++        consent_set(id.as_str(), MIC_CONSENT, true);
++        let m = api.audio_mic_open().unwrap();
++        mic::fake::say(&[5, 6, 7]);
++        let mut said = [0i16; 8];
++        assert_eq!(api.audio_mic_read(&m, &mut said).unwrap(), 3);
++        assert_eq!(said[..3], [5, 6, 7]);
++        consent_set(id.as_str(), MIC_CONSENT, false);
++        assert_eq!(api.audio_mic_read(&m, &mut said).err().map(|e| e.class), Some(ErrorClass::Permission));
++        api.audio_mic_close(m);
++        assert!(!mic::fake::started());
++        api.audio_mix_tap_close(tap);
++        api.audio_pcm_close(out);
++        assert_eq!(PCM_LIVE.load(Ordering::Acquire), 0);
++        frame(&mut game, 4);
++        assert!(lock(&TAP).is_empty(), "a closed tap keeps nothing");
++    }
++
++    #[test]
++    fn placing() {
++        assert_eq!(place(0.0, 1.0), (1.0, 1.0));
++        assert_eq!(place(-1.0, 1.0), (1.0, 0.0));
++        assert_eq!(place(1.0, 0.5), (0.0, 0.5));
++        assert_eq!(place(9.0, 9.0), (0.0, 1.0));
++    }
++}
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index f067e8d59..f4dc29fed 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -409,6 +409,13 @@ unsafe extern "C" {
+     /// host/nn_fs.c (patches-v4 0073): the account save in `<saves>/save/<uid>-<sub>` from now on, before the game
+     /// mounts it; 1 set, 0 refused (a bad name, or the save already mounted).
+     pub fn hos_fs_save_subroot(sub: *const c_char) -> c_int;
++    /// host/nn_audio_in.c: the microphone's stream of its own (48 kHz mono 16-bit, a quarter second held), on the
++    /// Insert menu's microphone (or the one chosen for the voice) started; 1 when it runs.
++    pub fn hos_voice_mic_start() -> c_int;
++    /// host/nn_audio_in.c: up to max samples heard since the last read; the number read.
++    pub fn hos_voice_mic_read(out: *mut i16, max: c_int) -> c_int;
++    /// host/nn_audio_in.c: the microphone's stream stopped.
++    pub fn hos_voice_mic_stop();
+     /// host/zs.c: the size a host `.zs` file decodes to, as its frame says (4 times its bytes when the frame does not
+     /// say, its bytes when it is no frame); 0 when there is no such file.
+     pub fn hos_zs_content_size(path: *const c_char) -> u64;
+@@ -1259,4 +1266,8 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_music_group_volume(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0073): its host functions
+     pub unsafe extern "C" fn hos_fs_save_subroot(_: *const c_char) -> c_int { 0 }
++    // co-op (patches-v4 0074): its host functions
++    pub unsafe extern "C" fn hos_voice_mic_start() -> c_int { 0 }
++    pub unsafe extern "C" fn hos_voice_mic_read(_: *mut i16, _: c_int) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_voice_mic_stop() {}
+ }
+diff --git a/game/crates/host-sys/src/lib.rs b/game/crates/host-sys/src/lib.rs
+index 550cc5789..dbcec6aba 100644
+--- a/game/crates/host-sys/src/lib.rs
++++ b/game/crates/host-sys/src/lib.rs
+@@ -146,6 +146,7 @@ pub mod input;
+ pub mod input_claim;
+ /// Player roles: the game's own Link and a mod's other players (PR 10).
+ pub mod players;
++pub mod mic;
+ 
+ /// Input recordings (host/input_movie.c, issue 1113): what the game side records and a replay gives back.
+ pub mod movie;
+diff --git a/game/crates/host-sys/src/mic.rs b/game/crates/host-sys/src/mic.rs
+new file mode 100644
+index 000000000..2caf9f912
+--- /dev/null
++++ b/game/crates/host-sys/src/mic.rs
+@@ -0,0 +1,96 @@
++//! The microphone for a built-in mod (design-longshot-hook-api PR 12, `audio.mic_open`): the host's own stream of it
++//! (host/nn_audio_in.c: 48 kHz mono 16-bit, the Insert menu's microphone, silence while that is off; a quarter second
++//! held, older dropped). One reader at a time (the api's claim `audio.mic`); the co-op module's voice reads the same
++//! stream through its own table, so a mod and co-op's voice never read it at once (the claim is taken by both).
++
++/// Samples a second.
++pub const RATE: u32 = 48_000;
++
++/// Starts the stream: true when it runs.
++#[must_use]
++pub fn start() -> bool {
++    #[cfg(not(feature = "fake"))]
++    {
++        // SAFETY: no arguments; the host locks its own lists.
++        unsafe { crate::ffi::hos_voice_mic_start() != 0 }
++    }
++    #[cfg(feature = "fake")]
++    {
++        fake::lock().started = true;
++        true
++    }
++}
++
++/// Up to `out.len()` samples heard since the last read; the number read.
++pub fn read(out: &mut [i16]) -> usize {
++    if out.is_empty() {
++        return 0;
++    }
++    #[cfg(not(feature = "fake"))]
++    {
++        let max = core::ffi::c_int::try_from(out.len()).unwrap_or(core::ffi::c_int::MAX);
++        // SAFETY: out is writable for max samples; the host writes at most that many.
++        let n = unsafe { crate::ffi::hos_voice_mic_read(out.as_mut_ptr(), max) };
++        usize::try_from(n).unwrap_or(0).min(out.len())
++    }
++    #[cfg(feature = "fake")]
++    {
++        let mut f = fake::lock();
++        if !f.started {
++            return 0;
++        }
++        let n = f.heard.len().min(out.len());
++        for (o, s) in out.iter_mut().zip(f.heard.drain(..n)) {
++            *o = s;
++        }
++        n
++    }
++}
++
++/// Stops the stream.
++pub fn stop() {
++    #[cfg(not(feature = "fake"))]
++    {
++        // SAFETY: no arguments; stopping a stopped stream does nothing.
++        unsafe { crate::ffi::hos_voice_mic_stop() };
++    }
++    #[cfg(feature = "fake")]
++    {
++        let mut f = fake::lock();
++        f.started = false;
++        f.heard.clear();
++    }
++}
++
++/// The stand-in microphone: what a test "says" into it, read while started.
++#[cfg(feature = "fake")]
++pub mod fake {
++    use std::collections::VecDeque;
++    use std::sync::{Mutex, MutexGuard, PoisonError};
++
++    #[derive(Default)]
++    pub(crate) struct Mic {
++        pub(crate) started: bool,
++        pub(crate) heard: VecDeque<i16>,
++    }
++
++    static MIC: Mutex<Mic> = Mutex::new(Mic { started: false, heard: VecDeque::new() });
++
++    pub(crate) fn lock() -> MutexGuard<'static, Mic> {
++        MIC.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++
++    /// Samples heard (kept only while the stream is started, as the host's).
++    pub fn say(samples: &[i16]) {
++        let mut m = lock();
++        if m.started {
++            m.heard.extend(samples.iter().copied());
++        }
++    }
++
++    /// Whether the stream is started.
++    #[must_use]
++    pub fn started() -> bool {
++        lock().started
++    }
++}
+diff --git a/game/crates/longshot-game/src/hosts.rs b/game/crates/longshot-game/src/hosts.rs
+index bab864e6b..607902464 100644
+--- a/game/crates/longshot-game/src/hosts.rs
++++ b/game/crates/longshot-game/src/hosts.rs
+@@ -200,22 +200,27 @@ pub fn set_mixer(m: Arc<Mixer>) {
+ }
+ 
+ /// The mods' sounds mixed into the game's output: `frames` frames of `channels` interleaved 16-bit samples (the bus
+-/// goes to the first two), after the game's own frame and before the player's volume. The host's audio thread; with no
+-/// mod playing a sound, nothing is done.
++/// goes to the first two), after the game's own frame and before the player's volume, then a built-in mod's PCM
++/// streams and the final mix's tap (`api::services::native_audio`). The host's audio thread; with no mod playing a
++/// sound and nothing tapped, nothing is done.
+ ///
+ /// # Safety
+ ///
+ /// `pcm` null or writable for `frames * channels` samples.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn game_audio_mix(pcm: *mut i16, frames: usize, channels: core::ffi::c_int) {
+-    let (Some(m), Ok(ch)) = (MIXER.get(), usize::try_from(channels)) else { return };
++    let Ok(ch) = usize::try_from(channels) else { return };
+     if pcm.is_null() || ch < 2 {
+         return;
+     }
+     let Some(n) = frames.checked_mul(ch) else { return };
+     // SAFETY: the caller's contract: n samples at pcm, the audio thread's own buffer for the call.
+     let buf = unsafe { core::slice::from_raw_parts_mut(pcm, n) };
+-    m.mix(buf, ch);
++    if let Some(m) = MIXER.get() {
++        m.mix(buf, ch);
++    }
++    // (patches-v4 0074, design-longshot-hook-api PR 12) the built-in mods' PCM streams, then the final mix's tap
++    api::services::native_audio::frame(buf, ch);
+ }
+ 
+ #[cfg(test)]

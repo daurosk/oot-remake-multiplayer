@@ -186,6 +186,40 @@ TEST_CASE("enemy shots: a copy enemy's own shot is stopped at the game's create 
     CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", {11.0f, 0.0f, 0.5f}));
 }
 
+TEST_CASE("enemy shots: the trail's rolling rocks have one maker, the lowest player on the trail (issue 84)") {
+    CHECK(es::IsTrailRock("Obj_RollingRock_A_02"));
+    CHECK(es::IsTrailRock("Obj_RollingRock_A_03"));
+    CHECK_FALSE(es::IsTrailRock("Obj_RollingRock_A_01"));         // placed: the world sync's movable
+    CHECK_FALSE(es::IsTrailRock("Obj_Kokiri_RollingRock_A_01"));  // the crawlspace boulder
+    CHECK_FALSE(es::IsTrailRock("RollingRockSpawnActor_DeathMountainTrail"));
+    CHECK_FALSE(es::IsEnemyShot("Obj_RollingRock_A_02"));  // its own rule, never an enemy's shot
+    CHECK(es::IsRockScene("DeathMountainTrail_Adult"));
+    CHECK(es::IsRockScene("DeathMountainTrail_Child"));
+    CHECK_FALSE(es::IsRockScene("DeathMountainCrater_Adult"));
+    CHECK(es::DecideRock(1, 1) == Verdict::send);  // ours: sent
+    CHECK(es::DecideRock(2, 1) == Verdict::hide);  // P1's: our own held
+    CHECK(es::DecideRock(2, 0) == Verdict::keep);  // no owner known: each game its own
+    CHECK(es::DecideRock(0, 1) == Verdict::keep);
+    es::NoteRockOwner(2, 1, 20'000'000);
+    CHECK(es::RockOwner(20'500'000) == 1);
+    CHECK(es::RockOwner(20'000'000 + es::kFreshUs + 1) == 0);  // stale
+    CHECK(es::RockOwner(19'000'000) == 0);
+}
+
+TEST_CASE("enemy shots: a trail rock is stopped at the create only where another player owns the rocks") {
+    const std::uint64_t before = es::StoppedAtCreate();
+    es::NoteShooters({}, 30'000'000);  // no shooters: rocks do not need them
+    es::NoteRockOwner(2, 1, 30'000'000);
+    CHECK(es::StopAtCreate("Obj_RollingRock_A_02", {1.0f, 2.0f, 3.0f}));  // P1 owns: ours never made
+    CHECK(es::StopAtCreate("Obj_RollingRock_A_03", {0.0f, 0.0f, 0.0f}));  // place not needed
+    CHECK_FALSE(es::StopAtCreate("Obj_RollingRock_A_01", {1.0f, 2.0f, 3.0f}));
+    es::NoteRockOwner(1, 1, 30'100'000);
+    CHECK_FALSE(es::StopAtCreate("Obj_RollingRock_A_02", {1.0f, 2.0f, 3.0f}));  // ours: made and sent
+    es::NoteRockOwner(2, 0, 30'200'000);
+    CHECK_FALSE(es::StopAtCreate("Obj_RollingRock_A_02", {1.0f, 2.0f, 3.0f}));  // off the trail: each its own
+    CHECK(es::StoppedAtCreate() == before + 2);
+}
+
 TEST_CASE("enemy shots: every enemy *_Bullet_* actor of the game is a known shot, Gohma makes none") {
     // The game's Pack/Actor (romfs dump, 2026-11-24): every actor with _Bullet in its name that an enemy makes.
     // Left out: Bubble_Green_Bullet_Aura (an aura that follows its maker), MirrorShield_Bullet_* and the

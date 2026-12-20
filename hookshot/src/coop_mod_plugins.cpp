@@ -496,6 +496,10 @@ void LabelRefused(Slot* s, const std::string& problem) {
     }
 }
 
+// (API v6) Each label_set / label_set_actor gets a new number: a slot set again is a new label (an actor label's kept
+// actor id starts again).
+std::atomic<std::uint64_t> g_label_serial{0};
+
 int ApiLabelSet(const CoopModApi* self, std::uint32_t slot, const char* text, std::uint32_t rgb, float x, float y,
                 float z) {
     Slot* s = Slot::Of(self);
@@ -520,6 +524,42 @@ int ApiLabelSet(const CoopModApi* self, std::uint32_t slot, const char* text, st
     l.text = text;
     l.rgb = rgb & 0xFFFFFFu;
     l.at = {x, y, z};
+    l.serial = ++g_label_serial;
+    std::lock_guard lock(*s->labels_mutex);
+    s->labels[slot] = std::move(l);
+    return 1;
+}
+
+// (API v6) A label over an actor. Reads nothing: NativeTags checks the actor at its next step (coop_mod_labels.h Follow).
+int ApiLabelSetActor(const CoopModApi* self, std::uint32_t slot, const char* text, std::uint32_t rgb,
+                     std::uint64_t actor, float height) {
+    Slot* s = Slot::Of(self);
+    if (s == nullptr || !s->on || s->labels_mutex == nullptr) {
+        return 0;
+    }
+    std::string problem;
+    if (slot >= COOP_MOD_LABEL_SLOTS) {
+        problem = "a slot is 0 to 7";
+    } else if (problem = LabelTextProblem(text); problem.empty()) {
+        if (actor == 0) {
+            problem = "no actor";
+        } else if (!std::isfinite(height)) {
+            problem = "the height is not finite";
+        }
+    }
+    if (!problem.empty()) {
+        LabelRefused(s, problem);
+        return 0;
+    }
+    Label l;
+    l.mod = s->index;
+    l.mod_id = s->id;
+    l.slot = slot;
+    l.text = text;
+    l.rgb = rgb & 0xFFFFFFu;
+    l.actor = actor;
+    l.height = height;
+    l.serial = ++g_label_serial;
     std::lock_guard lock(*s->labels_mutex);
     s->labels[slot] = std::move(l);
     return 1;
@@ -728,6 +768,7 @@ bool Host::Begin(Slot& s, const CoopMods::Mod& m) {
     api.data_get_text = ApiDataGetText;
     api.label_set = ApiLabelSet;
     api.label_clear = ApiLabelClear;
+    api.label_set_actor = ApiLabelSetActor;
 
     s.starting = true;
     s.on = true;
@@ -1044,9 +1085,10 @@ void Host::DropLabels(const std::string& why) {
     }
 }
 
-void Host::DropLabel(std::size_t mod, std::uint32_t slot, const std::string& why) {
+void Host::DropLabel(std::size_t mod, std::uint32_t slot, const std::string& why, std::uint64_t serial) {
     std::lock_guard lock(labels_mutex_);
-    if (mod >= slots_.size() || slot >= COOP_MOD_LABEL_SLOTS || !slots_[mod]->labels[slot]) {
+    if (mod >= slots_.size() || slot >= COOP_MOD_LABEL_SLOTS || !slots_[mod]->labels[slot] ||
+        (serial != 0 && slots_[mod]->labels[slot]->serial != serial)) {
         return;
     }
     slots_[mod]->labels[slot].reset();

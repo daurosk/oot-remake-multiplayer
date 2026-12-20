@@ -481,12 +481,14 @@ class GameFilesTest(unittest.TestCase):
         self.assertEqual(x, -1330.0)
         self.assertEqual(sorted(n for n, _ in ui_pack.part_layouts(info)), ["Pa_Caption_00", "Pa_Name_00"])
         text = lambda m, label: m[3][m[2][label]].decode("utf-8").rstrip("\0")
-        # row 339b (2b): the Players rows' hearts, hidden parts of the game's file-select heart (PaDataFileBtn_00's) in
-        # the System layout, left of the buttons; that layout's sizes as pause_menu counts them, the whole heart and the
-        # node over it stored hidden (the module shows them), no button pane
+        # row 339b (2b): the Players rows' hearts, parts of the game's file-select heart (PaDataFileBtn_00's) in the
+        # System layout, left of the buttons, stored hidden at their own alpha 0 (fix-charsel-tab-crash-0144: visible they
+        # grew MenuOverlay_00's screen heap 1.4 MB; the module primes them when first lit); that layout's sizes as pause_menu counts them, the whole heart and the node over it as the game stores
+        # them, hidden (the module shows them at the page's set-up), no button pane
         for i in range(pm.HEARTS):
             heart = next(p for p in ui_pack.read_layout(system)[0] if p.name == pm.HEART % i)
-            self.assertEqual(struct.unpack_from("<I", system, heart.record + 0x38)[0] & 1, 0)
+            self.assertEqual(struct.unpack_from("<I", system, heart.record + 0x38)[0] & 1, 0)   # (hidden: MenuOverlay_00's heap)
+            self.assertEqual(ui_pack.pane_alpha(system, heart.record), 0.0)
             self.assertIn((pm.HEART % i, pm.HEART_LAYOUT), ui_pack.part_layouts(system))
         hl = common[pm.HEART_LAYOUT + ".buil"]
         hpanes = {p.name: p for p in ui_pack.read_layout(hl)[0]}

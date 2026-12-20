@@ -34,6 +34,13 @@ CoopPuppet::PlannerSettings Settings(const EnvFn& env, const std::function<bool(
     // puppet. CoopNativePlayerGame::Switch reads it the same way.
     const auto native = env("LICHII_COOP_NATIVE_PLAYER");
     settings.native_player = !(native == "0" || native == "off" || native == "OFF" || native == "Off");
+    // design-native-copies-default-0144 P1 (Planner::PlainMove): on unless 0/off; =0 brings back the row-431 rule.
+    const auto body = env("LICHII_COOP_NATIVE_BODY");
+    settings.native_body = !(body == "0" || body == "off" || body == "OFF" || body == "Off");
+    // design-native-copies-uses-0144 U1 (Planner::LiveUse): on unless 0/off (CoopNativeInput::LiveUsesSwitch reads it
+    // the same way for the words sent and given); =0: every use their look donor's, as before.
+    const auto uses = env("LICHII_COOP_LIVE_USES");
+    settings.live_uses = !(uses == "0" || uses == "off" || uses == "OFF" || uses == "Off");
     bool pack_plain = false;
     if (const auto tunics = env("LICHII_COOP_TUNICS"); tunics == "0" || tunics == "off") {
         settings.tunics = false;
@@ -120,6 +127,7 @@ CoopPuppet::PlannerSettings Settings(const EnvFn& env, const std::function<bool(
 #include "coop_manifest_cache.h"
 #include "coop_pvp_native.h"
 #include "coop_pvp_native_game.h"
+#include "coop_mod_data.h"  // design-custom-models-0145: MOD_DATA coop/skin (our own model)
 
 namespace CoopPuppetConfig {
 namespace {
@@ -547,6 +555,59 @@ void Configure(bool perceived_safe) {
                             "that character's model");
         }
     }
+    // design-custom-models-0145: the custom models this pack has (each coop_puppet.json "skins") and the one we wear
+    // (LICHII_COOP_SKIN, the kit's coop-model.txt), sent as MOD_DATA coop/skin so a player with the same files sees
+    // it. LICHII_COOP_SKINS=0: off (none shown, none sent).
+    {
+        const auto off = Env("LICHII_COOP_SKINS");
+        std::optional<CoopSkins::Value> own;
+        if (off != "0" && off != "off") {
+            for (const auto& text : PackManifests()) {
+                for (auto& s : CoopSkins::PackSkins(text)) settings.skins.push_back(std::move(s));
+            }
+            if (!settings.skins.empty()) {
+                std::string ids;
+                for (const auto& s : settings.skins) ids += (ids.empty() ? "" : ", ") + s.id;
+                lines.push_back("coop: custom models: the puppet pack has " + std::to_string(settings.skins.size()) +
+                                " installed (" + ids + "): a player wearing one of them is shown in it");
+                // Phase 3: their real Player copies (lifted and carried by the game's own lift), the cap of models shown
+                // at once (N2), and the pack-form ones that take no pose copy (N4).
+                for (const auto& text : PackManifests()) {
+                    for (auto& name : CoopNativePlayer::PackNativeSkins(text)) settings.native_skins.push_back(std::move(name));
+                }
+                std::sort(settings.native_skins.begin(), settings.native_skins.end());
+                settings.native_skins.erase(std::unique(settings.native_skins.begin(), settings.native_skins.end()),
+                                            settings.native_skins.end());
+                settings.skins_cap = CoopSkins::CapFrom(Env("LICHII_COOP_SKINS_MAX"));
+                std::size_t posed = 0;
+                for (const auto& s : settings.skins) posed += s.own_skeleton ? 0 : 1;
+                lines.push_back("coop: custom models: " + std::to_string(settings.native_skins.size()) +
+                                " real Player copies (lift and carry), at most " + std::to_string(settings.skins_cap) +
+                                " models shown at once (lowest player numbers first), " + std::to_string(posed) + " of " +
+                                std::to_string(settings.skins.size()) + " with Link's skeleton (posed as Link)");
+            }
+            if (const auto id = Env("LICHII_COOP_SKIN"); !id.empty()) {
+                own = CoopSkins::Own(settings.skins, id);
+                lines.push_back(own ? "coop: custom models: you wear " + own->id + " (files " +
+                                          CoopSkins::HashHead(own->hash) +
+                                          "): players with the same model installed see it"
+                                    : "coop: custom models: you chose " + id + ", which the puppet pack has not "
+                                      "made (its line in the pack's make says why): the others see you as Link");
+            }
+            // Phase 2: "Show others' custom models" Off (LICHII_COOP_OTHERS_MODELS=0): every other player as without a
+            // model; ours is still worn and sent.
+            if (const auto others = Env("LICHII_COOP_OTHERS_MODELS");
+                (others == "0" || others == "off") && !settings.skins.empty()) {
+                settings.skins.clear();
+                lines.push_back("coop: custom models: Show others' custom models is off: every other player as Link");
+            }
+        }
+        const auto bytes = own ? CoopSkins::Encode(*own) : std::vector<std::uint8_t>{};
+        if (const auto r = CoopModData::Set(CoopModData::kCoopModId, CoopModData::kSkinKey, bytes);
+            r != CoopModData::SetResult::done) {
+            lines.push_back(std::string("coop: custom models: not sent (") + CoopModData::Words(r) + ")");
+        }
+    }
     // Row 11 G2: a remote copy is only ever the pack's CoopNative_<Age> (off this game's world), never the plain
     // Player_<Age>: a pack made before them keeps every copy on the puppet.
     if (settings.native_player && !PackNativeCopies()) {
@@ -560,6 +621,23 @@ void Configure(bool perceived_safe) {
     // Row 707 phase 2: copies with their own footstep param get no relayed step names (one source per step).
     const bool own_steps = settings.native_player && PackNativeOwnSteps();
     CoopPuppet::SetNativeOwnSteps(own_steps);
+    // design-native-copies-uses-0144 U1/U2: the harmless gear twins (<item>_CopyGear, every sensor NoHit) a remote
+    // player's real Player wears (Director::WornWant); its sword family plays live only with its twin worn.
+    {
+        std::vector<std::string> gear;
+        if (settings.native_player) {
+            for (const auto& text : PackManifests()) {
+                for (auto& name : CoopNativePlayer::PackNativeGear(text)) gear.push_back(std::move(name));
+            }
+        }
+        if (settings.native_player) {
+            lines.push_back("coop: native player: " + std::to_string(gear.size()) + " harmless gear twins in the pack "
+                            "(native_gear): " + (gear.empty() ? std::string("their copies' sword swings stay on their donor")
+                                                              : std::string("their real Player copies wear them")) +
+                            "; live uses " + (settings.live_uses ? "on" : "off (LICHII_COOP_LIVE_USES=0)"));
+        }
+        CoopPuppet::SetNativeGear(std::move(gear));
+    }
     if (settings.native_player) {
         lines.push_back(own_steps ? "coop: native player: the copies step by themselves (the pack's own footstep "
                                     "param): their player's relayed steps are not started on them"
@@ -585,7 +663,7 @@ void Configure(bool perceived_safe) {
         settings.no_lift_actors = PackNoLiftActors();
         if (!settings.no_lift_actors.empty()) {
             lines.push_back("coop: the puppet pack has " + std::to_string(settings.no_lift_actors.size()) +
-                            " no-lift twins (a young copy the game drops 3x is shown without lifting)");
+                            " no-lift twins (a lifting copy the game drops 3x is shown without lifting)");
         }
         settings.carry_actors = PackCarryActors();
         if (!settings.carry_actors.empty()) {
@@ -612,6 +690,10 @@ void Configure(bool perceived_safe) {
                           [](const std::string& line) { LOG_INFO(Core, "{}", line); });
     // fix-fairy-no-pack-0142: a pack actor's refused create names the missing pack, not a guess.
     CoopPuppet::TheDirector().SetRefusedWhy(CoopPackDir::PackMissingWhy());
+    // design-no-pack-visible-players-0143 rule (a): no puppet pack known at start: other players are the game's own
+    // pause-menu Link (PouchPlayer_<Age>) from their first create, not names only.
+    const std::string missing = CoopPackDir::PackMissingWhy();
+    CoopPuppet::TheDirector().SetStandInPack(!HasPack() || !missing.empty(), missing);
 }
 
 }  // namespace CoopPuppetConfig

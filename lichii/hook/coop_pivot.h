@@ -90,15 +90,23 @@ int GrabPick(const std::vector<std::int64_t>& types, std::optional<std::uint32_t
 //   a key bound elsewhere (16-byte entries [board + 0x98], count [board + 0x90]: s8 +0 or s16 +2 not negative) is
 //   forwarded; else, with [board + 0x118] 0, the value is [[board + 0x28] + 4 i] (count [board + 0x20]). The bools:
 //   binds [board + 0xc8] / [board + 0xc0], values [[board + 0x58] + i] (count [board + 0x50]) (main+0x37a83d0).
-// - From the actor: the AI component [[actor + 0x270] + 0x188] (the actor's update main+0x2c23918); its runners
-//   [ai + 0x1b0] -> {u32 count, entries at +8}; an entry's runner [entry + 0x18] (main+0x2c239a0, 0x2dcb8c0); its state
+// - From the actor: the actor's update (main+0x2c23898) runs two AI components of its table [actor + 0x270], each a
+//   list {u32 count, entries at +8} whose entry's runner is [entry + 0x18]:
+//   . [table + 0x48] (fix-pivot-no-ai-boards, rows 1296/1304: the turning floor's, an object's root AI): its list at
+//     [ai + 0x28], the entry run now at s32 [ai + 0x1c] (main+0x2c238ac..0x2c23cb8, runner update main+0xc7780);
+//   . [table + 0x188], the BSA (an enemy's, coop_boss_native.h kComponentBsa): its list at [ai + 0x1b0], entries
+//     6..8 run (main+0x2c2398c, 0x2c239a0, 0x2dcb8c0; runner update main+0xc2090). The floor has none: only walking
+//     this one found no graph ("not found in its AI's boards (none)").
+//   Both runner updates read the same state ([[runner + 0x20]], main+0xc20e8 / 0xc77f4); its state
 //   [[runner + 0x20]] (main+0xc20e8) lists its graph's nodes at [state + 0x98] (16 bytes each, s32 count
 //   [state + 0x90], main+0xc217c); a node's graph is [node + 8]; a graph's nodes [graph + 0x68] (u32 count +0x60,
 //   main+0xc9a38). A module's graph: the calling node's +0x28 is the module's state (main+0xc8430), and the module
 //   graph's +0xa8 is that calling node (Element_ModuleIF_Child, main+0xc8414 / 0x74e150), checked both ways.
 namespace ai {
 inline constexpr std::uint64_t kActorComponents = 0x270;
-inline constexpr std::uint64_t kComponentAi = 0x188;
+inline constexpr std::uint64_t kComponentObjAi = 0x48;  // an object's AI (the floor's)
+inline constexpr std::uint64_t kObjAiRunners = 0x28;
+inline constexpr std::uint64_t kComponentAi = 0x188;    // the BSA (enemies)
 inline constexpr std::uint64_t kAiRunners = 0x1b0;
 inline constexpr std::uint64_t kRunnersEntries = 0x8;
 inline constexpr std::uint64_t kEntryRunner = 0x18;

@@ -109,9 +109,15 @@
 #include <vector>
 
 #include "coop/net/clock.hpp"
+#include "coop/net/path_pair.hpp"
+#include "coop/net/peer_links.hpp"
 #include "coop/net/path_mark.hpp"
 #include "coop/net/traffic.hpp"
+#include <bitset>
+#include "coop/protocol/codec.hpp"  // protocol::Error (last_check_error)
 #include "coop/protocol/messages.hpp"
+#include "coop/protocol/player_id.hpp"
+#include "coop/protocol/traffic_crypto.hpp"
 
 struct _ENetHost;
 struct _ENetPeer;
@@ -127,6 +133,16 @@ struct ClientConfig {
   // The player's own key (the Lobby, protocol 11): sent sealed in JOIN_PROOF
   // on every connection, so the host's mutes and bans follow this player.
   std::optional<protocol::PlayerKey> player_key;
+  // fix-weak-stored-keys-0144: the key hosts knew this player by before player_key was made anew (game-key.txt); its
+  // proof (PLAYER_ID old_key_tag) moves their old entries to the player id. Unset: player_key's. Never sent itself.
+  std::optional<protocol::PlayerKey> old_player_key;
+  // design-perma-ban-0144: the player's own secret (player-id.txt beside coop.ini). With it, a server that sends a
+  // HOST_ID whose signature checks gets PLAYER_ID (this player's id for that host, signed for this join) and no raw
+  // player_key; an old server (no HOST_ID) still gets the raw key. Unset: never a PLAYER_ID.
+  std::optional<protocol::IdSeed> player_secret;
+  // This PC's id parts for a host (coop::net::this_pc().parts_for), asked only when a PLAYER_ID is made (never in
+  // Solo); unset or empty: none sent.
+  std::function<std::vector<protocol::PcPart>(const protocol::IdPublicKey&)> pc_parts;
   // The join password, for the server's JOIN_CHALLENGE (every session has
   // one). Empty: the server refuses with bad_password.
   std::string join_password;
@@ -187,6 +203,22 @@ struct ClientConfig {
   // The client's clock in microseconds. Empty means std::chrono::steady_clock.
   // It must not go backwards by much: a step back only pauses the timers.
   std::function<std::uint64_t()> now_us;
+
+  // build-sync-net-lanes-0144 P1 (coop/net/lanes.hpp): all this game sends, at most this many bytes a second, the
+  // least needed lanes skipped first; 0: no cap. The kit's LICHII_COOP_NET_SEND_KBS.
+  std::uint32_t send_cap_bytes_per_second = 0;
+  // How often EVENT_RING goes while a ring count moved.
+  std::uint32_t ring_interval_ms = 1000;
+  // build-sync-net-lanes-0144 P2 (sync_switches.hpp): the types a switched-off sync feature neither sends nor takes.
+  std::vector<std::uint16_t> off_types;
+  // Steam guest links (design-steam-relay-0144 phase 5): joined through the Steam link, the guest helper's link port
+  // on 127.0.0.1 (its "OPEN <game port> <link port>"); 0: none, and PEER_OFFERs are ignored.
+  std::uint16_t steam_link_port = 0;
+  // Steam ways (design-direct-connection-0144): how the way this game joined by is called in the "ways" line
+  // ("straight", "room", "LAN"; path_pair.hpp).
+  std::string first_way = "server";
+  // The game's log for the links' lines ("coop: net: Steam link with P3 up"); empty: none.
+  std::function<void(const std::string&)> log;
 };
 
 // ENet flags for a packet on `channel`: 0 to 2 reliable and ordered, 3 and 4
@@ -214,6 +246,16 @@ enum class State : std::uint8_t {
 };
 
 std::string_view to_string(State state);
+
+// Why the last send() / send_on() said false (fix-event-start-not-kept-0144); none after one that went out.
+enum class SendRefusal : std::uint8_t {
+  none,
+  not_connected,  // state() was not connected
+  check,          // the protocol's own check refused it: type/channel/sender, or its body in encode (last_check_error())
+  switched_off,   // its sync switch is off (build-sync-net-lanes-0144 P2)
+  over_budget,    // over the send cap, a sheddable lane waits (P1)
+  link,           // the encoded send itself failed
+};
 
 enum class EventKind : std::uint8_t {
   welcomed,        // the first WELCOME: `welcome` is set
@@ -326,6 +368,7 @@ struct Event {
   protocol::LeaveReason leave_reason{};  // player_left; raw value kept
   std::uint8_t status_flags = 0;      // player_status; unknown bits kept
   std::vector<protocol::FlagEntry> flags;    // flag_state, flag_snapshot
+  std::uint32_t load = 0;                    // flag_reset: the server's load number (FLAG_LOAD, design-reset-fence-seq-0144)
   std::uint16_t request_id = 0;              // join_*
   protocol::JoinTarget join_target;          // join_accepted
   protocol::JoinRefuseReason join_reason{};  // join_refused; raw value kept
@@ -388,12 +431,33 @@ class Client {
   // The join password from the next connection on (the host changed it while
   // this game is in: a reconnect proves the new one). Same thread as service().
   void set_join_password(std::string password) { config_.join_password = std::move(password); }
+  const std::string& join_password() const { return config_.join_password; }
   // A new nickname: every HELLO from now on carries it, and a running session is told (PLAYER_NAME). players()
   // changes when the server's answer is in. False, with nothing changed, for a name no message can carry. A
   // server that does not know PLAYER_NAME says nothing: the others see the new name from the next join.
   // Same thread as service().
   bool set_nickname(const std::string& nickname);
   const std::string& nickname() const { return config_.hello.nickname; }
+  // Steam ways (design-direct-connection-0144 phase 1). This game's Steam member id (its Steam helper's "ME"; 0: its
+  // Steam link is gone): told to the server now and after every WELCOME (STEAM_HERE, sealed). Same thread as service().
+  void set_steam_here(std::uint64_t member);
+  // The host's Steam member id of the newest STEAM_PATH since the last call (0: withdrawn); nullopt: none came.
+  // Same thread as service().
+  std::optional<std::uint64_t> take_steam_host();
+  // The guest helper's "OPEN <game port> <link port>" after its DIAL; 0, 0: that way ended ("NO WAY"). Way probes go
+  // to the game port, Steam guest links to the link port. Same thread as service().
+  void set_steam_way(std::uint16_t game_port, std::uint16_t link_port);
+  // The two ways as the "ways" line says them now; nullopt without a STEAM_PATH.
+  std::optional<std::string> ways_text() const;
+  // ENet's intercept: a datagram on this client's socket from that address (network order); true when it was a way
+  // probe (taken or not), which ENet must never see.
+  bool on_raw(std::uint32_t from_host, std::uint16_t from_port, std::span<const std::uint8_t> data);
+  // ENet's intercept, for any other datagram (phase 2): one from the way the session does not use now (the first way's
+  // address, or the Steam way's port) is ENet's too: the address is set to the peer's, so ENet takes it. Nothing else
+  // changes.
+  void take_other_way(std::uint32_t& from_host, std::uint16_t& from_port, std::span<const std::uint8_t> data) const;
+  // The way the session uses now ("Steam", or the first way's name); empty without a STEAM_PATH. Same thread as service().
+  std::string way_in_use() const;
   // Says goodbye to the server if connected and stops for good.
   void stop();
 
@@ -409,6 +473,9 @@ class Client {
   bool send(const protocol::Message& message);
   // Same, on a channel the message type allows (TEST_PAYLOAD on 0 or 3).
   bool send_on(const protocol::Message& message, std::uint8_t channel);
+  // Why the last send() / send_on() said false (none after one that went out), and the check's error for check.
+  SendRefusal last_send_refusal() const { return last_refusal_; }
+  protocol::Error last_check_error() const { return last_check_error_; }
 
   // Sends CHAT. False for empty text, more than kMaxChatChars characters,
   // text the protocol refuses (bad UTF-8, control characters), or when not
@@ -448,6 +515,13 @@ class Client {
   bool synced() const { return synced_; }
   // Whether this client hosts: connected and named by the last HOST.
   bool is_host() const;
+  // design-official-game-host-rows-0145: the server has no hosting game (LOBBY_BANS lobby_bans::no_host, a dedicated
+  // server): whoever HOST names still holds the session's save (is_host keeps that meaning: saves, flags, time, mod
+  // settings) but no host's powers. Cleared with the session (clear_shared) and on each WELCOME.
+  bool no_host() const { return no_host_; }
+  // Whether this client may use the host's powers (game rules, difficulty, Lobby moderation, Trial): is_host() on a
+  // server that has a hosting game. The one rule every power user asks.
+  bool hosts_rules() const { return is_host() && !no_host_; }
   // The player named by the last HOST; 0 before one (and after a drop).
   std::uint8_t host_number() const { return host_number_; }
   // Flags sent in a FLAG_SET that no FLAG_STATE or snapshot has carried yet.
@@ -494,7 +568,9 @@ class Client {
   std::optional<std::int64_t> clock_offset_us() const { return clock_.offset_us(); }
 
   std::uint64_t now_us() const;
-  // The server's clock now, estimated; the client's clock before any sample.
+  // The server's clock now, estimated; the client's clock before any sample. Never earlier than the last call
+  // since the last WELCOME by more than MonotonicTime::kMaxHoldUs: a new best clock sample may lower the offset, the
+  // time holds instead (a larger drop, after a held join's rough first sample, steps back once).
   std::uint64_t server_now_us() const;
   std::uint64_t to_server_time(std::uint64_t client_time_us) const;
   std::uint64_t to_client_time(std::uint64_t server_time_us) const;
@@ -530,6 +606,13 @@ class Client {
   // received). While on, no world message is sent or taken in; race_dropped() counts them.
   bool race() const { return race_; }
   std::size_t race_dropped() const { return race_dropped_; }
+  // A Trial of Courage run is its own world (coop/protocol/scene_world.hpp, rca-trial-bystander-0144 fix 5): the hook
+  // sets it every frame (its game plays its run file). Scenes go out as the wire has them and come in as this game
+  // holds them (the other world's "~" + name). A TIME_OF_DAY from a player whose newest sample is in the other world
+  // is not taken (fix 5.3); other_world_time_dropped() counts them. Off: every byte and path as before.
+  void set_run_world(bool in_run) { run_world_ = in_run; }
+  bool run_world() const { return run_world_; }
+  std::size_t other_world_time_dropped() const { return other_world_time_dropped_; }
   // What was sent and received by message type, and refused and skipped, since the last call; clears it
   // (design-net-stats-line: the hook layer's 30 s line). Counted in send_packet and on_receive, plain bytes.
   Traffic traffic();
@@ -577,6 +660,8 @@ class Client {
   _ENetHost* host_ = nullptr;
   _ENetPeer* peer_ = nullptr;
   State state_ = State::idle;
+  SendRefusal last_refusal_ = SendRefusal::none;
+  protocol::Error last_check_error_ = protocol::Error::none;
   bool ever_welcomed_ = false;
   std::uint8_t player_number_ = 0;
 
@@ -592,6 +677,9 @@ class Client {
   std::uint64_t hello_sent_us_ = 0;
   // This attempt has answered its JOIN_CHALLENGE: a second one is refused.
   bool challenge_answered_ = false;
+  // This attempt's HOST_ID (design-perma-ban-0144): the first one before the JOIN_CHALLENGE only; checked in
+  // answer_challenge against the shares really sent and got.
+  std::optional<protocol::HostId> host_id_;
   // This attempt's X25519 key pair and HELLO as sent, until the challenge;
   // then the keys (traffic_crypto.hpp) for the rest of the connection.
   std::optional<protocol::KeyPair> key_pair_;
@@ -609,12 +697,33 @@ class Client {
   std::uint64_t name_taken_since_us_ = 0;  // the first "name taken" in a row, 0: none
   std::uint64_t last_receive_us_ = 0;  // last packet from the server, 0: none this attempt
   LinkInfo link_;  // ENet's values, read after each service() with a peer
+  // Steam guest links: the links and our loopback socket to the guest helper (an ENetSocket; -1 none).
+  std::unique_ptr<PeerLinks> peer_links_;
+  std::intptr_t link_socket_ = -1;
+  void open_peer_links();
+  void service_peer_links();
+  // Steam ways: the member to tell the server, the host member news for the module, the helper's game port (0 none)
+  // and the two ways measured (none without a STEAM_PATH of this connection).
+  std::uint64_t steam_here_ = 0;
+  std::optional<std::uint64_t> steam_host_news_;
+  std::uint16_t steam_way_port_ = 0;
+  std::unique_ptr<PathPair> path_pair_;
+  // The address this connection was made to (ENet's form): the first way, where the session goes back to. And whether
+  // the next attempt goes over the Steam way (a rejoin after a drop alternates first way, Steam way: design 4.4).
+  std::uint32_t first_host_ = 0;
+  std::uint16_t first_port_ = 0;
+  bool steam_attempt_ = false;
+  void on_steam_path(const protocol::SteamPath& path);
+  void service_path_pair(std::uint64_t now);
+  // ENet's peer sends on the way the path pair uses (none: the first way); in-flight reliable data goes again at once.
+  void follow_way();
   std::unique_ptr<LateRound> late_round_;  // service(): a late round reads before ENet judges (enet_late_round.hpp)
   std::uint32_t name_taken_retries_ = 0;
   bool small_datagrams_ = false;
   PathMark path_mark_;  // enet_path.hpp
 
   ClockEstimator clock_;
+  mutable MonotonicTime server_now_floor_;  // server_now_us(); reset with clock_ at a WELCOME
   std::vector<Player> players_;  // sorted by number
   std::string hello_name_;              // the nickname the last HELLO carried
   std::deque<std::string> names_asked_;  // PLAYER_NAMEs sent and not yet answered
@@ -624,8 +733,21 @@ class Client {
   TrafficTable received_by_type_;  // traffic(): what reached on_receive
   std::size_t rejected_taken_ = 0;  // rejected_ at the last traffic()
   std::uint64_t skipped_untaken_ = 0;  // unreliable messages skipped since the last traffic()
+  SendBudget budget_;   // lanes.hpp: the send cap
+  std::bitset<TrafficTable::kTypes> off_types_;  // config_.off_types
+  bool switched_off(protocol::MessageType type) const;
+  LaneTable lanes_;     // traffic(): by lane
+  RingCheck rings_;     // the others' EVENT_RINGs against what came
+  std::array<std::uint32_t, protocol::kRingLanes> ring_sent_{};  // ours, since this connection's WELCOME
+  bool ring_moved_ = false;
+  std::uint64_t next_ring_us_ = 0;
+  void send_ring(std::uint64_t now);
   bool race_ = false;
   std::size_t race_dropped_ = 0;
+  bool run_world_ = false;
+  // Each player's world as its newest sample named it on the wire: 0 not known, 1 the story, 2 a run.
+  std::array<std::uint8_t, protocol::kMaxPlayers + 1> world_of_{};
+  std::size_t other_world_time_dropped_ = 0;
 
   std::map<FlagKey, protocol::FlagEntry> flags_;
   std::map<FlagKey, protocol::FlagEntry> pending_;  // our unanswered FLAG_SETs
@@ -635,6 +757,7 @@ class Client {
   std::map<FlagKey, protocol::FlagEntry> kept_deltas_;
   bool kept_snapshot_sent_ = false;  // the snapshot they ride on has gone out
   std::uint8_t host_number_ = 0;
+  bool no_host_ = false;   // the last LOBBY_BANS carried lobby_bans::no_host (this connection)
   struct EarlyMessage {
     protocol::Message message;
     std::uint8_t channel = 0;

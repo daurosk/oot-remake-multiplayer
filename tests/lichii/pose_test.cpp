@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include "coop/presence/presence.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop_form_copies_game.h"
 #include "coop_pose.h"
@@ -1258,6 +1259,7 @@ namespace {
 
 constexpr std::uint32_t kHorseBones = 158;
 constexpr std::string_view kHorseModel = "Animal_Horse_Epona_Adult";
+constexpr std::uint64_t kNoFormPicksHash = 7886744961247681917ull;  // (fix-form-puppet-mirror-0144 (c): the pre-change picks)
 
 // A pose of every bone of the horse, bone 100 lifted by `y`.
 coop::protocol::PlayerPose WholeHorse(std::uint8_t number, float y, std::uint16_t bones = kHorseBones) {
@@ -1277,6 +1279,10 @@ coop::protocol::PlayerPose WholeHorse(std::uint8_t number, float y, std::uint16_
 
 float BoneY(FakeGuest& g, std::uint64_t local, std::uint32_t bone) {
     return g.Get<float>(local + bone * paddr::kLocalStride + 0x54);
+}
+
+float BoneZ(FakeGuest& g, std::uint64_t local, std::uint32_t bone) {
+    return g.Get<float>(local + bone * paddr::kLocalStride + 0x58);
 }
 
 }  // namespace
@@ -1511,6 +1517,184 @@ TEST_CASE("anim-sync-all: Link riding and his Epona stay in the stream's budget,
     }
 }
 
+// fix-form-puppet-mirror-0144 (a, b, d): our live form's body (a 237-bone Iron Knuckle, every bone moving) picks first
+// in its own 3/4 share: with 1 watcher it goes whole beside a moving Link; for 0 to 15 watchers every send stays in
+// the plan; the sender's proof line counts its bones.
+TEST_CASE("form-puppet-mirror: a form's body picks first in 3/4 of a send, every send in the plan, its proof line") {
+    FakeGuest g;
+    const std::uint64_t player = 0x690000000, knuckle = 0x6c0000000;
+    constexpr std::uint32_t kLink = 300, kForm = 237;
+    constexpr std::string_view kFormModel = "Enemy_IronKnuckle_test";
+    const std::uint64_t link = MakeActor(g, player, "Player_Adult", kLink);
+    const std::uint64_t mine = MakeActor(g, knuckle, kFormModel, kForm);
+    MakePlayerChain(g, player);
+    std::vector<std::string> lines;
+    CoopPose::SetLog([&](const std::string& l) { lines.push_back(l); }, false);
+    CoopPose::SetSources(CoopPose::SourceKind::form, {knuckle});
+    const std::uint32_t id = CoopPose::SkeletonId(kForm, kFormModel);
+    auto move = [&](std::uint64_t ms) {  // every bone of both turns (a swing)
+        const float t = static_cast<float>(ms % 100'000) / 1000.0f;
+        for (const auto& [local, count] : {std::pair{link, kLink}, std::pair{mine, kForm}}) {
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const float a = 0.3f * std::sin(9.0f * t + 0.37f * static_cast<float>(i));
+                const CoopPose::Rows r = CoopPose::QuatToRows({std::sin(a / 2), 0, 0, std::cos(a / 2)});
+                for (int row = 0; row < 3; ++row) {
+                    g.Put(local + i * paddr::kLocalStride + 0x20 + row * 16,
+                          CoopPose::Vec3{r[row * 3], r[row * 3 + 1], r[row * 3 + 2]});
+                }
+            }
+        }
+    };
+    std::uint64_t now = 70'000'000;
+    for (std::size_t watchers = 0; watchers <= 15; ++watchers) {
+        INFO("watchers " << watchers);
+        now += 100'000;
+        lines.clear();
+        const CoopPose::StreamPlan plan = CoopPose::PlanFor(watchers);
+        std::size_t form_sends = 0, form_bones_least = SIZE_MAX, link_least = SIZE_MAX;
+        for (int frame = 0; frame < 12 * 60; ++frame) {
+            now += 16;
+            move(now);
+            for (std::size_t n = 1; n <= watchers; ++n) {
+                coop::protocol::PlayerPose m;
+                m.player_number = static_cast<std::uint8_t>(n);
+                m.skeleton = CoopPose::SkeletonId(kLink, "Player_Child");
+                m.bones.resize(1);
+                m.bones[0].rotation = CoopPose::PackRot32({0, 0, 0, 1});
+                CoopPose::Receive(m, now);
+            }
+            CoopPose::OnCalcFrame(g, kMain, {}, now);
+            const auto out = CoopPose::TakeOutgoing(now * 1000, now);
+            if (out.empty() || frame < 60) continue;
+            std::size_t bytes = 0;
+            for (const auto& m : out) {
+                bytes += CoopPose::WireBytes(m);
+                if (m.skeleton == id) {
+                    ++form_sends;
+                    form_bones_least = std::min(form_bones_least, m.bones.size());
+                }
+            }
+            CHECK(bytes <= plan.bytes);  // (b)
+            CHECK(out[0].skeleton != id);  // Link's body first, as before
+            link_least = std::min(link_least, CoopPose::WireBytes(out[0]));
+        }
+        CHECK(form_sends > 0);
+        CHECK(link_least > CoopPose::kPoseHeaderBytes);  // his hidden body still goes (a game that shows Link)
+        if (watchers == 1) {
+            CHECK(form_bones_least >= 200);  // (a): whole, not the pieces' half (~1968 B, capped before)
+        }
+        // (d): one line in the window (12 s), deciding fields first.
+        const auto said = std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+            return l.rfind("pose: form body ", 0) == 0;
+        });
+        CHECK(said == 1);
+        for (const std::string& l : lines) {
+            if (l.rfind("pose: form body ", 0) != 0) continue;
+            INFO(l);
+            CHECK(l.size() < 300);
+            CHECK(l.find(std::string(kFormModel) + ": 237 bones, changed ") != std::string::npos);
+            CHECK(l.find(" a send (max), cap ") != std::string::npos);
+            if (watchers == 1) CHECK(l.find("left out 0 a send") != std::string::npos);
+            if (watchers >= 4) CHECK(l.find("left out 0 a send") == std::string::npos);  // the 864 B floor: capped
+        }
+    }
+    CoopPose::SetSources(CoopPose::SourceKind::form, {});
+}
+
+// fix-form-puppet-mirror-0144: a lean picker (our form's body) leaves out a picked bone's translation and scale while
+// each equals the value last sent (the receiver's Track::Fill keeps them), and sends it whole again past its refresh.
+TEST_CASE("form-puppet-mirror: a lean pick leaves out unchanged parts, whole again after the refresh") {
+    CoopPose::BonePicker picker{CoopPose::kBoneRefreshMs};
+    picker.SetLean(true);
+    auto bone = [](std::uint16_t i, float a, float y) {
+        coop::protocol::PoseBone b;
+        b.bone = i;
+        b.rotation = CoopPose::PackRot32({std::sin(a / 2), 0, 0, std::cos(a / 2)});
+        b.translation = CoopPose::PackUnit({0.0f, y, 0.0f});
+        b.scale = CoopPose::PackUnit({1.0f, 1.0f, 1.0f});
+        return b;
+    };
+    auto first = picker.Pick(7, {bone(0, 0.0f, 0.1f), bone(1, 0.0f, 0.2f)}, 1000);
+    REQUIRE(first.size() == 2);
+    CHECK(first[0].translation.has_value());  // never sent: whole
+    CHECK(first[0].scale.has_value());
+    auto next = picker.Pick(7, {bone(0, 0.3f, 0.1f), bone(1, 0.3f, 0.25f)}, 1033);
+    REQUIRE(next.size() == 2);
+    CHECK(next[0].rotation.has_value());
+    CHECK_FALSE(next[0].translation.has_value());  // unchanged: left out
+    CHECK_FALSE(next[0].scale.has_value());
+    CHECK(next[1].translation.has_value());  // changed: goes
+    CHECK_FALSE(next[1].scale.has_value());
+    CHECK(picker.LastChanged() == 2);
+    CHECK(picker.LastLeftOut() == 0);
+    auto later = picker.Pick(7, {bone(0, 0.6f, 0.1f), bone(1, 0.6f, 0.25f)}, 1000 + CoopPose::kBoneRefreshMs);
+    REQUIRE(later.size() == 2);
+    CHECK(later[0].translation.has_value());  // its last whole send is kBoneRefreshMs old: whole again
+    CHECK(later[0].scale.has_value());
+    // A plain picker (Link, Epona, the pieces) sends every part it is given, as before.
+    CoopPose::BonePicker plain{CoopPose::kBoneRefreshMs};
+    plain.Pick(7, {bone(0, 0.0f, 0.1f)}, 1000);
+    const auto again = plain.Pick(7, {bone(0, 0.3f, 0.1f)}, 1033);
+    REQUIRE(again.size() == 1);
+    CHECK(again[0].translation.has_value());
+}
+
+// fix-form-puppet-mirror-0144 (c): with no form source the send's picks are byte-identical to before the form's
+// own share (Link and his Epona, :1458's ride): a hash of every message's skeleton, bones and packed values over
+// 4 s, for 1 and 3 watchers, taken on the code before the change.
+TEST_CASE("form-puppet-mirror: no form source, the same bones picked as before (Epona ride)") {
+    FakeGuest g;
+    const std::uint64_t player = 0x690000000, horse = 0x680000000;
+    constexpr std::uint32_t kLink = 300;
+    const std::uint64_t link = MakeActor(g, player, "Player_Adult", kLink);
+    const std::uint64_t mine = MakeActor(g, horse, kHorseModel, kHorseBones);
+    MakePlayerChain(g, player);
+    CoopPose::SetLog({}, false);
+    CoopPose::SetSources(CoopPose::SourceKind::horse, {horse});
+    auto move = [&](std::uint64_t ms) {
+        const float t = static_cast<float>(ms % 100'000) / 1000.0f;
+        for (const auto& [local, count] : {std::pair{link, kLink}, std::pair{mine, kHorseBones}}) {
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const float a = 0.3f * std::sin(9.0f * t + 0.37f * static_cast<float>(i));
+                const CoopPose::Rows r = CoopPose::QuatToRows({std::sin(a / 2), 0, 0, std::cos(a / 2)});
+                for (int row = 0; row < 3; ++row) {
+                    g.Put(local + i * paddr::kLocalStride + 0x20 + row * 16,
+                          CoopPose::Vec3{r[row * 3], r[row * 3 + 1], r[row * 3 + 2]});
+                }
+            }
+        }
+    };
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&](std::uint64_t v) { hash = (hash ^ v) * 1099511628211ull; };
+    std::uint64_t now = 60'000'000;
+    for (const std::size_t watchers : {std::size_t{1}, std::size_t{3}}) {
+        now += 100'000;
+        for (int frame = 0; frame < 4 * 60; ++frame) {
+            now += 16;
+            move(now);
+            for (std::size_t n = 1; n <= watchers; ++n) {
+                coop::protocol::PlayerPose m;
+                m.player_number = static_cast<std::uint8_t>(n);
+                m.skeleton = CoopPose::SkeletonId(kLink, "Player_Child");
+                m.bones.resize(1);
+                m.bones[0].rotation = CoopPose::PackRot32({0, 0, 0, 1});
+                CoopPose::Receive(m, now);
+            }
+            CoopPose::OnCalcFrame(g, kMain, {}, now);
+            for (const auto& m : CoopPose::TakeOutgoing(now * 1000, now)) {
+                mix(m.skeleton);
+                mix(m.bones.size());
+                for (const auto& b : m.bones) {
+                    mix(b.bone);
+                    mix(b.rotation.value_or(0));
+                }
+            }
+        }
+    }
+    MESSAGE("form-puppet-mirror picks hash " << hash);
+    CHECK(hash == kNoFormPicksHash);
+}
+
 // anim-sync-all P2 (coord reports/design-anim-sync-all.md "Phase 2: shot poses"): our hookshot tip (its model is the
 // whole chain, 128 bones) goes as a pose of its own skeleton while it lives, by the same source list as the horse.
 TEST_CASE("anim-sync-all P2: our hookshot chain goes as a pose of its own skeleton while the tip lives, none after") {
@@ -1553,6 +1737,91 @@ TEST_CASE("anim-sync-all P2: our hookshot chain goes as a pose of its own skelet
     now += 100;
     CoopPose::OnCalcFrame(g, kMain, {}, now);
     for (const auto& m : CoopPose::TakeOutgoing(now * 1000, now)) CHECK(m.skeleton != id);
+}
+
+// fix-hookshot-chain-puppet-0144 (owner play 12-14, 5 players: "the others see only the hook tip, not the whole
+// chain"): at 4 watchers (the 864 B floor), with Link's body walking and the hookshot's own body in his hand, a chain
+// whose 128 bones all move comes whole on the other game's copy (B3) and drives it within ~400 ms of the shot, and
+// keeps every bone within ~300 ms of fresh while it flies, every send inside the plan.
+TEST_CASE("hookshot chain puppet: at 4 watchers the flying chain drives the others' copy within 400 ms, in budget") {
+    FakeGuest g;
+    constexpr std::uint32_t kChainBones = 128, kLink = 300, kBody = 19;
+    constexpr std::string_view kChainModel = "Item_Hookshot_Chain";
+    const std::uint64_t player = 0x730000000, tip = 0x740000000, hook_body = 0x750000000, copy = 0x760000000;
+    const std::uint64_t mine = MakeActor(g, player, "Player_Adult", kLink);
+    const std::uint64_t chain = MakeActor(g, tip, kChainModel, kChainBones);
+    const std::uint64_t held = MakeActor(g, hook_body, "Item_Hookshot_Body", kBody);
+    const std::uint64_t theirs = MakeActor(g, copy, kChainModel, kChainBones);
+    MakePlayerChain(g, player);
+    Hold(g, player, 1, hook_body);
+    CoopPose::SetLog({}, false);
+    const std::uint32_t id = CoopPose::SkeletonId(kChainBones, kChainModel);
+    constexpr std::uint8_t kShooter = 5;  // our own stream, looped back as the shooter's on the other game
+    const CoopPose::StreamPlan plan = CoopPose::PlanFor(4);
+    auto move = [&](std::uint64_t ms, float out) {
+        const float t = static_cast<float>(ms % 100'000) / 1000.0f;
+        for (std::uint32_t i = 0; i < 120; ++i) {
+            const float a = 0.3f * std::sin(9.0f * t + 0.37f * static_cast<float>(i));
+            const CoopPose::Rows r = CoopPose::QuatToRows({std::sin(a / 2), 0, 0, std::cos(a / 2)});
+            const std::uint64_t bone = mine + i * paddr::kLocalStride;
+            for (int row = 0; row < 3; ++row) {
+                g.Put(bone + 0x20 + row * 16, CoopPose::Vec3{r[row * 3], r[row * 3 + 1], r[row * 3 + 2]});
+            }
+        }
+        for (std::uint32_t i = 0; i < kBody; ++i) {
+            g.Put(held + i * paddr::kLocalStride + 0x50, CoopPose::Vec3{0.0f, 0.05f * std::sin(5.0f * t + i), 0.0f});
+        }
+        for (std::uint32_t i = 0; i < kChainBones; ++i) {  // every link spaced out as the chain extends
+            g.Put(chain + i * paddr::kLocalStride + 0x50, CoopPose::Vec3{0.0f, 0.0f, out / kChainBones});
+        }
+    };
+    std::uint64_t now = 70'000'000;
+    const std::uint64_t shot = now + 1000, back = shot + 1200;  // a 1.2 s flight, as the owner's longer ones
+    std::uint64_t driven_ms = 0;
+    std::size_t fresh_checks = 0, stale = 0;
+    for (int frame = 0; now < back; ++frame) {
+        now += frame % 3 ? 17 : 16;
+        const float out = now < shot ? 0.0f : 8.0f * static_cast<float>(now - shot) / 1200.0f;
+        move(now, out);
+        for (std::uint8_t n = 1; n <= 4; ++n) {
+            proto16::PlayerPose m;
+            m.player_number = n;
+            m.skeleton = CoopPose::SkeletonId(kLink, "Player_Child");
+            m.bones.resize(1);
+            m.bones[0].rotation = CoopPose::PackRot32({0, 0, 0, 1});
+            CoopPose::Receive(m, now);
+        }
+        CoopPose::SetSources(CoopPose::SourceKind::shot, now >= shot ? std::vector<std::uint64_t>{tip}
+                                                                     : std::vector<std::uint64_t>{});
+        CoopPose::OnCalcFrame(g, kMain, {}, now);
+        std::size_t bytes = 0;
+        for (auto m : CoopPose::TakeOutgoing(now * 1000, now)) {
+            bytes += CoopPose::WireBytes(m);
+            if (m.skeleton != id) continue;
+            m.player_number = kShooter;
+            CoopPose::Receive(m, now);
+        }
+        CHECK(bytes <= plan.bytes);
+        if (now < shot) continue;
+        const std::vector<CoopPose::CopyTarget> targets{{kShooter, copy, 1}};
+        CoopPose::WriteCopies(g, targets, now);
+        if (driven_ms == 0 && CoopPose::DrivesCopyActor(copy, now)) driven_ms = now - shot;
+        if (driven_ms != 0 && now - shot >= driven_ms + 100) {
+            // Every link of the copy as the chain was at most ~300 ms (+ the show delay) ago.
+            ++fresh_checks;
+            for (std::uint32_t i = 0; i < kChainBones; ++i) {
+                const float want_min = 8.0f * static_cast<float>(now - shot - std::min<std::uint64_t>(now - shot, 400)) /
+                                       1200.0f;
+                if (BoneZ(g, theirs, i) * kChainBones + 1e-3f < want_min) ++stale;
+            }
+        }
+    }
+    MESSAGE("hookshot chain puppet: copy driven " << driven_ms << " ms after the shot, " << stale
+                                                  << " stale links in " << fresh_checks << " checks");
+    REQUIRE(driven_ms != 0);
+    CHECK(driven_ms <= 400);
+    CHECK(fresh_checks > 30);
+    CHECK(stale == 0);
 }
 
 TEST_CASE("anim-sync-all P2: their chain's poses go on their newest hook copy, which then plays no AS command") {
@@ -2219,4 +2488,145 @@ TEST_CASE("pose: rot32 on a captured pose stream (POSE_CAPTURE=<file of LICHII_C
     CHECK(bone_deg < 0.2);
     CHECK(limb_off < 0.006);
     CHECK(flips_off_zero == 0);
+}
+
+// fix-players-choppy-0144: at 4+ watchers a pose carries ~60 of Link's ~120 moving bones, so a fast bone comes in
+// every 2nd-4th pose. Fill held it between (drawn still for 2-4 intervals, then a jump: the 5-player log's "limbs:
+// uneven 0.3-0.6, jumps 17-220/s"); now it is blended between the poses that carried it. Bone 1 goes in every pose,
+// bone 2 (a limb's swing, 0.8 rad once a second: past idle-twitch's slow ramp) in every 3rd; 15 poses a second, each
+// 120 ms old when it comes; drawn every 16 ms. Before: at the samples' delay (230 ms). After: blended by bone, at the
+// delay that covers the bone's resend gap (338 ms); at 230 ms blending by bone alone is worse (checked).
+TEST_CASE("pose: a fast bone left out of poses is drawn between its own sends, not held and jumped") {
+    auto angle_of = [](const CoopPose::Quat& q) { return 2.0f * std::atan2(q[2], q[3]); };
+    auto quat = [](float a) { return CoopPose::Quat{0.0f, 0.0f, std::sin(a / 2), std::cos(a / 2)}; };
+    struct Out {
+        float worst_step = 0.0f;   // the largest frame step of bone 2 (radians)
+        float worst_error = 0.0f;  // the largest distance from where it really was at the shown time
+        int held_then_jumped = 0;  // frames bone 2 moved after 3+ still frames
+    };
+    auto run = [&](bool tell_sent, std::uint64_t delay_ms) {
+        CoopPose::Track t;
+        const std::uint64_t interval = 66;
+        const std::uint64_t start = 10'000;
+        std::uint64_t made = start;
+        int k = 0;
+        Out o;
+        std::optional<float> last;
+        int still = 0;
+        // Each pose comes 120 ms after it was made; a frame every 16 ms draws now - 230 ms.
+        for (std::uint64_t now = start; now < start + 3'000; now += 16) {
+            for (; made + 120 <= now; made += interval, ++k) {
+                CoopPose::Pose p;
+                p.skeleton = 7;
+                // a limb's swing: 0.8 rad either way, once a second (a run's step)
+                const float a = 0.8f * std::sin(6.2831853f * static_cast<float>(made - start) / 1000.0f);
+                CoopPose::BonePose b1;
+                b1.bone = 1;
+                b1.rotation = quat(a);
+                p.bones.push_back(b1);
+                if (k % 3 == 0) {
+                    CoopPose::BonePose b2;
+                    b2.bone = 2;
+                    b2.rotation = quat(a);
+                    p.bones.push_back(b2);
+                }
+                if (tell_sent) {
+                    t.Add(std::move(p), now, made);
+                } else {
+                    t.Push(t.Fill(std::move(p)), now, made);  // the old way: every bone of the filled pose counts
+                }
+            }
+            if (now < start + 600) continue;  // settled
+            const auto shown = t.At(now, delay_ms);
+            REQUIRE(shown);
+            REQUIRE(shown->bones.size() == 2);
+            const float a = angle_of(*shown->bones[1].rotation);
+            const float truth = 0.8f * std::sin(6.2831853f * static_cast<float>(now - delay_ms - start) / 1000.0f);
+            o.worst_error = std::max(o.worst_error, std::fabs(a - truth));
+            if (last) {
+                const float step = std::fabs(a - *last);
+                o.worst_step = std::max(o.worst_step, step);
+                if (step < 1e-5f) {
+                    ++still;
+                } else {
+                    if (still >= 3) ++o.held_then_jumped;
+                    still = 0;
+                }
+            }
+            last = a;
+        }
+        return o;
+    };
+    const Out before = run(false, 230);
+    const Out after_230 = run(true, 230);
+    // The delay the fix sets for this stream (ShowDelay: 90th percentile age 120 + the bone's resend gap 198 +
+    // kPoseMarginUs 20).
+    const Out after = run(true, 338);
+    MESSAGE("same 230 ms delay, blended by bone: worst step " << after_230.worst_step << " rad, "
+                                                              << after_230.held_then_jumped << " held-then-jumped");
+    MESSAGE("bone sent every 3rd pose: worst frame step " << before.worst_step << " rad, " << before.held_then_jumped
+                                                           << " held-then-jumped, worst error " << before.worst_error
+                                                           << " rad -> " << after.worst_step << " rad, "
+                                                           << after.held_then_jumped << ", " << after.worst_error << " rad");
+    CHECK(before.held_then_jumped > 5);
+    CHECK(after.held_then_jumped == 0);
+    CHECK(after.worst_step < before.worst_step);
+    CHECK(after.worst_error < before.worst_error);
+}
+
+// fix-players-choppy-0144 (review): the delay Presence sets for the stream Link's own picker makes (BonePicker, PlanFor):
+// 300 bones, 120 of them swinging `swing` rad once a second, the rest breathing (0.02 rad every 4 s). Slow bones go
+// every 100-500 ms (their change is under a packed step for long) and are eased by the track: they must not set the
+// delay, or every session's players, and the enemies they own, are drawn later for bones that need none of it.
+TEST_CASE("pose: only bones that really move set the show delay: a small or still session keeps the samples' aim") {
+    auto delay_ms = [](std::size_t watchers, std::uint64_t age_us, float swing) {
+        coop::presence::Presence p;
+        coop::protocol::Welcome w;
+        w.player_number = 1;
+        p.on_welcome(w);
+        coop::protocol::PlayerJoined join;
+        join.player_number = 2;
+        join.nickname = "Zelda";
+        REQUIRE(p.on_joined(join));
+        const CoopPose::StreamPlan plan = CoopPose::PlanFor(watchers);
+        CoopPose::BonePicker picker;
+        std::uint32_t seq = 0;
+        for (std::uint64_t ms = 100'000; ms < 110'000; ms += plan.IntervalMs()) {
+            const float t = static_cast<float>(ms - 100'000) / 1000.0f;
+            coop::protocol::PlayerPose pose;
+            for (std::uint16_t i = 0; i < 300; ++i) {
+                const float breath = 0.02f * std::sin(1.5708f * t + 0.1f * i);
+                const float a = i < 120 && swing > 0.0f ? swing * std::sin(6.2832f * t + 0.3f * i) : breath;
+                coop::protocol::PoseBone b;
+                b.bone = i;
+                b.rotation = CoopPose::PackRot32({0.0f, 0.0f, std::sin(a / 2), std::cos(a / 2)});
+                pose.bones.push_back(b);
+            }
+            pose.bones = picker.Pick(7, pose.bones, ms, plan.bytes - CoopPose::kPoseHeaderBytes);
+            const std::uint64_t made = ms * 1000, now = made + age_us;
+            coop::protocol::PlayerSample s;
+            s.player_number = 2;
+            s.position = coop::protocol::Vec3{0, 0, 0};
+            s.time = {made, ++seq};
+            p.on_sample(s);
+            p.seen(2, made, now);
+            pose.player_number = 2;
+            pose.skeleton = 7;
+            pose.time = {made, seq};
+            p.seen_pose(2, pose, now);
+            p.shown(2, now);
+        }
+        return p.show_delay_us(2) / 1000;
+    };
+    const auto lan_still = delay_ms(1, 5'000, 0.0f), lan_run = delay_ms(1, 5'000, 0.8f);
+    const auto net_still = delay_ms(4, 120'000, 0.0f), net_run = delay_ms(4, 120'000, 0.8f);
+    MESSAGE("delay ms: 2 players still " << lan_still << ", running " << lan_run << "; 5 players still " << net_still
+                                          << ", running " << net_run);
+    CHECK(lan_still <= 100);   // the samples' aim: 5 + 60, or presence's floor
+    CHECK(lan_run <= 100);
+    CHECK(net_still == 180);   // 120 + 60
+    CHECK(net_run > 220);      // a bone in every 2nd-4th pose: its gap is covered
+    CHECK(net_run <= 120 + 250 + 20);
+    static_assert(coop::presence::ShowDelay::kFastRad == CoopPose::kRampRad);
+    static_assert(coop::presence::ShowDelay::kFastUnit == CoopPose::kRampUnit);
 }

@@ -1,0 +1,130 @@
+coop: v4 Windows: every way out ends after the close work with no DLL's detach
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0081. Apply with: git apply hookshot/patches-v4/0083-coop-v4-process-end.patch
+
+Rows 1530, 1562 and 1563 (two installs, Windows, NVIDIA's app): a crash record at the close, 0xc0000005 in
+NvTelemetryBridge64.dll under ExitProcess's DLL detach, after the saves and the log were written. ExitProcess calls every
+loaded DLL's DLL_PROCESS_DETACH, also of DLLs other programs put into the game. host/hos_coop_end.h (the same file as
+hookshot/src/hos_coop_end.h) ends the process as host/windows_stop.c already does when the system ends the game: the open
+streams written out (at most 1 s), then TerminateProcess. Included after windows.h by the host's files with a way out
+(hos_close.c: the window's close, the Insert menu's restart, hos_quit; control.c: the bridge's quit; hos_svc.c: the game's
+own svcExitProcess; display.c: a start that failed; hos_thread.c: hos_fatal, after its record), where it stands in for
+their ExitProcess. Linux: unchanged (its ExitProcess is _exit).
+
+diff --git a/host/control.c b/host/control.c
+index fa63f2ed0..aaea8c89d 100644
+--- a/host/control.c
++++ b/host/control.c
+@@ -41,6 +41,8 @@
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#define HOS_COOP_END_FOR_EXITPROCESS
++#include "hos_coop_end.h"   /* (patch-v4 0083: ExitProcess below ends with no DLL's detach on Windows) */
+ #else
+ #include <dirent.h>
+ #include <fcntl.h>
+diff --git a/host/display.c b/host/display.c
+index 50e5c3f62..b103203f7 100644
+--- a/host/display.c
++++ b/host/display.c
+@@ -21,6 +21,8 @@ void hos_gyro_aim_focus_lost(void);   /* (host/gyro_aim.c: a sample gathered bef
+ #include <string.h>
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#define HOS_COOP_END_FOR_EXITPROCESS
++#include "hos_coop_end.h"   /* (patch-v4 0083: ExitProcess below ends with no DLL's detach on Windows) */
+ #include <imm.h>   /* (longshot: UI's text fields, the input method's composition; imm32.dll loaded when first needed) */
+ #include "hos_paths.h"   /* (hos_game_title: the game's own name, from its folder) */
+ #include "../gpu/render/rx.h"
+diff --git a/host/hos_close.c b/host/hos_close.c
+index f6c91c221..6d703fb8d 100644
+--- a/host/hos_close.c
++++ b/host/hos_close.c
+@@ -6,6 +6,8 @@
+ #include "hos.h"
+ #include "../game/game.h"
+ #include <windows.h>
++#define HOS_COOP_END_FOR_EXITPROCESS
++#include "hos_coop_end.h"   /* (patch-v4 0083: ExitProcess below ends with no DLL's detach on Windows) */
+ 
+ /* (1: the menu asked for a restart, the builder is asked at the window's close; 2: the builder took it already;
+    3: the Windows window asked before closing and the builder did not take it) */
+diff --git a/host/hos_coop_end.h b/host/hos_coop_end.h
+new file mode 100644
+index 000000000..5302f4ddf
+--- /dev/null
++++ b/host/hos_coop_end.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Windows: the process's end once the close work is done, with no DLL's detach run (oot-remake-multiplayer rows 1530,
++   1562 and 1563).
++
++   ExitProcess (and exit, _Exit, a return from main, which all end in it) ends the other threads, then calls every loaded
++   DLL's DLL_PROCESS_DETACH. Some of those DLLs are not the game's: overlays and drivers' helpers put into the process
++   (NVIDIA's NvTelemetryAPI64 / NvTelemetryBridge64 faulted there in three closes of two installs). A fault in one is a
++   crash of the game's: a crash record, and the next start asks for a report, with everything saved long before.
++   TerminateProcess runs no DLL's detach. host/windows_stop.c (the system ending the game) and the renderer's fatal end
++   already end this way; with this file every other way out does.
++
++   What the detach did for us: the C runtime wrote out its open streams (done here first, on a thread of its own and at
++   most HOS_COOP_END_FLUSH_MS, as another thread may sit in a read with its stream locked), and the static destructors
++   ran (none has work left: hookshot/src/coop_exit_thread.h).
++
++   Host: hos_coop_process_end stands in for ExitProcess in every file that includes this one (after windows.h). Linux:
++   nothing here, ExitProcess is host/posix/win32_posix.c's _exit, which runs no library's destructors either.
++
++   The same file is in Longshot's host/ through our patch-v4 0083 and in our repository (hookshot/src): keep them equal
++   (tools/hookshot/tests/test_process_end_v4.py checks it). Plain C, header only. */
++#ifndef HOS_COOP_END_H
++#define HOS_COOP_END_H
++#ifdef _WIN32
++#include <stdio.h>
++#include <windows.h>
++
++#define HOS_COOP_END_FLUSH_MS 1000
++
++static inline DWORD WINAPI hos_coop_end_flush(LPVOID unused) {
++    (void)unused;
++    fflush(NULL);
++    return 0;
++}
++
++__declspec(noreturn) static inline void hos_coop_process_end(UINT code) {
++    const HANDLE flush = CreateThread(NULL, 0, hos_coop_end_flush, NULL, 0, NULL);
++    if (flush) WaitForSingleObject(flush, HOS_COOP_END_FLUSH_MS);
++    TerminateProcess(GetCurrentProcess(), code);
++    ExitProcess(code);   /* (not reached: TerminateProcess of this process does not return) */
++}
++
++#ifdef HOS_COOP_END_FOR_EXITPROCESS   /* (the host's files: their ExitProcess calls from here on) */
++#define ExitProcess(code) hos_coop_process_end(code)
++#endif
++#endif
++#endif
+diff --git a/host/hos_svc.c b/host/hos_svc.c
+index 459fd57a7..4a97c888a 100644
+--- a/host/hos_svc.c
++++ b/host/hos_svc.c
+@@ -11,6 +11,8 @@
+ #endif
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#define HOS_COOP_END_FOR_EXITPROCESS
++#include "hos_coop_end.h"   /* (patch-v4 0083: ExitProcess below ends with no DLL's detach on Windows) */
+ #ifdef TRACY_ENABLE
+ #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
+ #include "hos_tracy.h"
+diff --git a/host/hos_thread.c b/host/hos_thread.c
+index e634dc1ab..bdafa34a1 100644
+--- a/host/hos_thread.c
++++ b/host/hos_thread.c
+@@ -28,6 +28,8 @@
+ #include <stdbool.h>
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#define HOS_COOP_END_FOR_EXITPROCESS
++#include "hos_coop_end.h"   /* (patch-v4 0083: ExitProcess below ends with no DLL's detach on Windows) */
+ #ifdef TRACY_ENABLE
+ #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
+ #include "hos_tracy.h"

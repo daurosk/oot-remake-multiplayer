@@ -135,7 +135,7 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
       queue_flags(watcher_->frame(*flags), out);
       // design-flag-heal-0142: the host's digest every 15 s and its answers to asks (a plain FLAG_STATE); a guest
       // compares the host's and asks for buckets that differ twice (probe: logs only).
-      const bool settled = !watcher_->settling() && !watcher_->holding() && !watcher_->table_owed();
+      const bool settled = !watcher_->settling() && !watcher_->holding() && !watcher_->table_owed() && !watcher_->run();
       FlagHealStep step = heal_.frame(*watcher_, *flags, watcher_->role() == FlagRole::host, settled,
                                       report.server_now_us, report.heal_lines);
       if (!step.answer.empty()) out.emplace_back(FlagChanges{std::move(step.answer)});
@@ -151,6 +151,8 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
     report.window_hold = watcher_->window_hold();
     report.window_held_for = watcher_->window_held_for();
     report.window_held_by = watcher_->window_held_by();
+    report.window_held_frames = watcher_->window_held_frames();
+    report.window_stretches = watcher_->window_stretches();
     report.host_reset = watcher_->take_reset();
     report.table_owed = watcher_->table_owed();
     report.received = watcher_->take_received();
@@ -194,6 +196,11 @@ void Session::queue_flags(const std::vector<Outgoing>& out, std::vector<Outbound
     } else if (auto* reset = std::get_if<protocol::FlagReset>(&message)) {
       // The host's save load: sent as FLAG_RESET, in its own message.
       to.emplace_back(protocol::Message{std::move(*reset)});
+    } else if (auto* load = std::get_if<protocol::FlagLoad>(&message)) {
+      // design-reset-fence-seq-0144: the ack of a host save load, in its place. The changes gathered before it were
+      // made before it, so they go first; the ones after it (the frame's FLAG_SET) follow it.
+      if (!changes.flags.empty()) to.emplace_back(std::exchange(changes, FlagChanges{}));
+      to.emplace_back(protocol::Message{*load});
     } else if (auto* part = std::get_if<protocol::FlagSnapshot>(&message)) {
       // The client splits the table again; it wants it whole.
       table.flags.insert(table.flags.end(), part->flags.begin(), part->flags.end());
@@ -289,6 +296,11 @@ void Session::handle(const net::Event& event) {
         // Report 37: how old another game's sample is here sets how late it is drawn.
         if (const auto* sample = std::get_if<protocol::PlayerSample>(&event.message)) {
           presence_.seen(sample->player_number, sample->time.server_time_us, client_.server_now_us());
+        } else if (const auto* pose = std::get_if<protocol::PlayerPose>(&event.message);
+                   pose != nullptr && pose->time.sequence != 0) {
+          // fix-players-choppy-0144: the limbs are drawn with that delay too (show_delay.hpp seen_pose).
+          // Link's own body pose only (sequence set; a piece's or copy's pose rides the same send with 0).
+          presence_.seen_pose(pose->player_number, *pose, client_.server_now_us());
         }
       }
       // FLAG_STATE comes to the watcher as its flag_state event, which the
@@ -300,6 +312,10 @@ void Session::handle(const net::Event& event) {
       // there by the host.
       if (sharing && (std::holds_alternative<protocol::FlagDigest>(event.message) ||
                       std::holds_alternative<protocol::FlagDigestAsk>(event.message))) {
+        inbox_.emplace_back(event.message);
+      }
+      // design-reset-fence-seq-0144: the server's room and load number at our join, for the watcher's acks.
+      if (sharing && std::holds_alternative<protocol::FlagLoad>(event.message)) {
         inbox_.emplace_back(event.message);
       }
       // Who made a shared change (the chat notices): the server's FLAG_ORIGIN,
@@ -315,7 +331,7 @@ void Session::handle(const net::Event& event) {
       if (sharing) inbox_.emplace_back(protocol::Message{protocol::FlagState{event.player, event.flags}});
       break;
     case EventKind::flag_reset:
-      if (sharing) inbox_.emplace_back(protocol::Message{protocol::FlagReset{event.player, event.flags}});
+      if (sharing) inbox_.emplace_back(protocol::Message{protocol::FlagReset{event.player, event.flags, event.load}});
       break;
     case EventKind::host_changed:
       inbox_.emplace_back(client_.is_host() ? Control::become_host : Control::become_player);

@@ -224,6 +224,15 @@ public:
     // fix-owner5c-u6, present thread, before Tick: the pack has a usable held bombchu stand-in
     // (Director::HeldStandInReady): another player's held bombchu is made as it, else not made (HiddenWhileHeld).
     void SetHeldChuStandIn(bool has) { held_chu_stand_in_ = has; }
+    // Trial of Courage P1b (design-rogue-arsenal 3 "spawn sync of runner bombs"): the addresses of the Effect Runner's
+    // own made actors this walk (Director::RogueAddresses of the director's Live). One of ours that is one of them
+    // is sent with the object_spawn::effect bit and is never taken for a copy of another player's; a bomb or bombchu
+    // of them is removed as exploded however young (it is set off on its first live frame, and GoneReason's
+    // kExplodeMinUs would say gone: every copy deleted with no blast). Empty (the default, no run): as before.
+    void SetRunnerMade(std::set<std::uint64_t> addresses) { runner_made_ = std::move(addresses); }
+    // P1b (design N4): the actors here that are live copies of another player's effect actor (its spawn had the
+    // effect bit). Their hits on our own Link are dropped (CoopRogueMake, PvP off).
+    std::set<std::uint64_t> EffectCopyAddresses() const;
     // Our taken bombs whose fuse ran out this Tick: the director sets their
     // life to 0 (the game's own explosion) if the actor still has `vtable`.
     const std::vector<Doomed>& BlowOwn() const { return blow_own_; }
@@ -245,6 +254,11 @@ public:
     // kDoomWalks walks (so a copy the director just made is never taken
     // for one).
     void SetShooters(std::vector<CoopEnemyShots::Shooter> shooters) { shooters_ = std::move(shooters); }
+    // fix-dmt-rocks-0144: our player number and the trail's rock owner (CoopEnemyShots::RockOwner; 0: none).
+    void SetRockOwner(std::uint8_t self, std::uint8_t owner) {
+        rock_self_ = self;
+        rock_owner_ = owner;
+    }
     void SetHide(bool on) { hide_ = on; }
     static constexpr unsigned kDoomWalks = 2;
     // The enemy shots to delete now (filled by Tick).
@@ -364,6 +378,10 @@ public:
         unsigned bounces = 0;    // turned like a bounce (issue 166)
         Vec3 far_at{};           // where it was farthest (a boomerang's or hookshot's turn: where it hit or held)
         bool turn_seen = false;  // ReturnTurns had its turn while it flew
+        // fix-pvp-copy-drop-line-0144: where it was last seen, and how high that was over our Link's feet (none: no
+        // Link read), so a 'gone' line tells the floor from a body.
+        Vec3 last_at{};
+        std::optional<float> over_feet;
     };
     // The ones that left in the last Tick.
     const std::vector<Flight>& Flights() const { return flights_; }
@@ -414,6 +432,7 @@ private:
         std::uint64_t vtable = 0;
         bool flower = false;  // row 332: a lifted bomb flower fruit (placed: never handed on, never deleted)
         bool touched = false;  // fix-owner5b-u4: our bombchu touched a puppet and was blown (`blown` too)
+        bool rogue_effect = false;  // Trial of Courage P1b: made by our Effect Runner (SetRunnerMade)
     };
     struct Remote {
         std::uint64_t key = 0;
@@ -443,6 +462,7 @@ private:
         std::string effect;           // ... and, in copy mode, the key its copy plays from then on
         std::string sound;            // ... and its landing sound's key (HitSound)
         bool live = false;            // the director had it on the list
+        bool rogue_effect = false;    // Trial of Courage P1b: its spawn had object_spawn::effect
         // Issue 169: in the owner's hands (shown as the held stand-in, along
         // `held_path` kHeldBehindUs late), and the owner's animation.
         bool held = false;
@@ -546,6 +566,8 @@ private:
     };
     std::map<std::uint64_t, Local> local_;
     std::vector<CoopEnemyShots::Shooter> shooters_;
+    std::uint8_t rock_self_ = 0;   // fix-dmt-rocks-0144: SetRockOwner
+    std::uint8_t rock_owner_ = 0;
     std::vector<ReflectAsk> reflect_asks_;
     bool hide_ = true;
     std::vector<Doomed> doom_;
@@ -567,6 +589,7 @@ private:
     CoopBombShare::PouchWatch pouch_;
     CoopBombShare::PouchWatch chu_pouch_;  // fix-owner5b-u4: SetChuPouch
     std::vector<std::pair<std::uint8_t, Vec3>> puppet_places_;  // fix-owner5b-u4: SetPuppetPlaces
+    std::set<std::uint64_t> runner_made_;  // Trial of Courage P1b: SetRunnerMade
     std::set<std::uint64_t> lifted_by_us_;  // SetLiftedByUs
     std::optional<CoopLiftPlayer::GameHeld> our_held_;  // SetOurHeld (row 390)
     std::set<std::uint64_t> held_stand_ins_;  // SetHeldStandIns (row 501 F3a)
@@ -664,7 +687,18 @@ public:
     explicit Director(Log log = {}) : log_(std::move(log)) {}
 
     static constexpr int kMaxCallsPerFrame = 4;
-    static constexpr std::size_t kSlots = 16;
+    // fix-longshot-water-unmade-0144: kSlots was 16, shared by every copy kind. In a scene full of shared enemies
+    // and drops their long-lived copies held all 16 for the whole stay ("16 busy: 0 being made, 16 live", v0.14.3
+    // player logs), so another player's shot (a hookshot tip lives ~1 s) never got one: "seen: shot longshot of p3
+    // drawn 0 ms" for every shot in a Water Temple session. Now kShotSlots of them are kept for the shot lane
+    // (ShotLane: the spawn sync's own copies), and the long-lived kinds keep their 16.
+    static constexpr std::size_t kShotSlots = 4;
+    static constexpr std::size_t kSlots = 16 + kShotSlots;
+    // The shot lane: the spawn sync's copies (shots, thrown bombs, lures, Farore's point, cast fields, hit carriers),
+    // keyed by its own counter with no kind bit. Every other kind (enemies 63, drops 62, rides 61, forms 59, form
+    // copies 58, the run's own 57, rogue enemies 56) has a key bit of 56-63 set; those never take the last
+    // kShotSlots free slots.
+    static constexpr bool ShotLane(std::uint64_t key) { return (key >> 56) == 0; }
     static constexpr std::uint64_t kSlotSize = 0x180;  // arg 0x100, name 0x10, handle 8, text 0x40
     // Issue 169: after the slots, one fixed cell per animation name played
     // on a copy (a played slot may keep the name's pointer, so a cell is
@@ -706,6 +740,8 @@ public:
     // Any thread (Trial of Courage P0a, coop_rogue_effects_game.h): the Effect Runner's own made actors (the game's
     // own Item_Bomb, Copy::real; act explode once made), solo too. Keys have bit 57 set (kRogueKeyBit).
     static constexpr std::uint64_t kRogueKeyBit = 1ull << 57;
+    // P1b: the actors of `live` (Live()) whose key has kRogueKeyBit: the Runner's own made ones (Sync::SetRunnerMade).
+    static std::set<std::uint64_t> RogueAddresses(const std::map<std::uint64_t, std::uint64_t>& live);
     void SetRogue(std::uint64_t main_base, std::vector<Copy> copies);
     // Present thread (row 342 P3, coop_form_copies_game.h): the copies of the other players' forms, the pack's
     // CoopFormCopy_* (Copy::real). Keys have bit 58 set (kFormCopyKeyBit).
@@ -733,6 +769,12 @@ public:
     void SetOurLink(std::uint64_t link) {
         our_link_.store(link, std::memory_order_relaxed);
         link_told_.store(true, std::memory_order_relaxed);
+    }
+    // rca-trial-no-enemies-0144: nobody tells our Link any more (a frame with no session and no Trial run): back to
+    // "never told", so a 0 told at the last load does not shut the create gate for good (solo forms after a run).
+    void ForgetOurLink() {
+        link_told_.store(false, std::memory_order_relaxed);
+        our_link_.store(0, std::memory_order_relaxed);
     }
     // design-copy-giveup-retry-0141 (rule E): the local scene this frame ("" = not known, no scene read). A creating
     // copy asked in one scene and not made before the told scene is another (not empty) one is ended: the load ends
@@ -921,6 +963,8 @@ private:
     std::string last_scene_;                    // the last not-empty scene told (the director's own)
     bool scene_went_empty_ = false;             // phase 0: the scene went "" since last_scene_
     bool was_in_world_ = true;                  // phase 0: InWorld() at the last frame
+    std::uint64_t world_wait_since_ = 0;        // rca-trial-no-enemies-0144: creates due, gate shut since (ms; 0 not)
+    bool world_wait_said_ = false;              // its line said for this shut
     bool held_last_ = false;                    // CoopPuppet::CreatesHeld() at the last frame
     std::atomic<bool> in_event_{false};         // SetInEvent
     std::set<std::uint64_t> given_up_;          // keys given up this round (kept in started_)
@@ -942,6 +986,16 @@ private:
 };
 
 Director& TheDirector();
+// rca-trial-no-enemies-0144: what Glue::Frame tells the director of our Link on a frame it walks no actors: no scene
+// (a load, the title) -> 0; a session -> nothing (its walk tells him); alone (a Trial run) -> the Link CoopObjects'
+// walk noted (stale after its 1.5 s: a load still shuts the gate), else 0.
+inline std::optional<std::uint64_t> LinkToTell(bool scene, bool session, std::optional<std::uint64_t> walk_link) {
+    if (!scene) return std::uint64_t{0};
+    if (session) return std::nullopt;
+    return walk_link.value_or(0);
+}
+// Present thread: a frame with no session and no Trial run (LocalFrameOff): nobody tells our Link (ForgetOurLink).
+void NoTeller();
 // Registers the director with the svc cave once (the spawn sync and the
 // shared enemies' rolled copies both use it).
 void UseDirector();

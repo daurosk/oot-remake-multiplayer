@@ -307,6 +307,40 @@ section 2's first offsets are the starts of the records; the value is the record
   wrong meanwhile: the game's close sequence closes the backdrop screen (`MenuBG_00` / `ShortCutBG_00`), so the hidden
   panes are not drawn.
 
+### What a player sees behind a menu (design-pause-live-world phase 1, 0.14.x)
+
+In a session with "World never pauses" on, every menu and dialog below sits over the sharp, moving game. This replaces
+section 4's `kBackdropPanes`: the blur belongs to a screen, not to the menu that opens it, so the table is by screen
+(`coop_pause_world.h` `kPictureScreens` and `kPicturePanes`, decided by `PicturePlan`, tested in
+`tests/hookshot/pause_world_test.cpp`).
+
+| Screen | When it shows | Hidden while the world runs |
+|---|---|---|
+| `MenuBG_00` | the + and - menus | `P_Capture_00`, `P_Noise_00`, `P_Equipment3DFade_00` |
+| `ShortCutBG_00` | the R item choice, the ocarina's notes | `P_CaptureBG_00`, `P_CaptureClearBG_00`, `P_Grad_00` |
+| `SystemBG_00` | System page dialogs (back to title, reset options) | `P_Capture_00`, `P_Noise_00` |
+| `MessageLog_01` | the message log | `P_Capture_00`, `P_Noise_00` |
+| `EnemyInfo_00` | enemy info | `P_Capture_00` |
+| `PlusMenu_00` | the + menu's pages | `P_Equipment3DFade_00`, `P_3DFade_01`, `P_3DFade_02` (sections 5 and 6) |
+
+- **Kept:** the panels' own art, the dialog backing (`SystemBG_00` `P_Bg_00`) and the capture source panes (`C_*`).
+  `GameOver_00` is not in the table: the death screen stays as the game draws it.
+- **Screens with no menu kind** (`SystemBG_00`, `MessageLog_01`, `EnemyInfo_00`) are touched only when no hold is held
+  and the menu layer reads visible; otherwise they keep the game's picture. While one of them is made live, our Link's
+  input is held off.
+- **Restored** in the same update when the world stops running (row off, session end, another hold, a fallback).
+- **Missing pane:** a menu backdrop's own picture not found falls back to 0.12.0's pause for the session; any other
+  row is skipped and logged once, and the rest work.
+- **Unchanged:** solo, co-op idle and the row off keep the game's pause and blur (solo live menus, the design's
+  phase 3, are not built). No game patch, pack file or wire message.
+- **Log**, one line per open, 200 a session at most: `coop: pause world: <menu | quick | ocarina> up: holds <keys>,
+  released <n>, world_runs <0|1>, layer <a>-><b>, ...` for a menu, and `coop: pause world: <screen> open: kind <k>,
+  world_runs <0|1>, holds <keys>, layer read <0|1|?>, hid <panes>, input_off <0|1>` for a screen with no menu kind
+  (`hid none | kept (<why>)` when it kept the game's picture).
+- **Not proven without a game:** that music and enemy sounds go on behind every menu, and that the 3D model's own
+  scene leaves the world visible on the Equipment page. The steps are in [playtest.md](playtest.md), "Check by hand
+  (live picture behind menus)".
+
 ### 5. The Equipment page (design-pause-live-world phase 2, 0.14.x)
 
 - Phase 1 keyed the live picture on screens (`coop_pause_world.h` `kPictureScreens` / `kPicturePanes`, `PicturePlan`).
@@ -370,6 +404,112 @@ section 2's first offsets are the starts of the records; the value is the record
   (mode 1 one way, every other mode another: view +0x168 -> +0x540, +0x1b70 -> +0x20, +0xd14 bit 1). That is the
   engine's render setup of the model's view, not a 2D pane: no module-level switch found that keeps the model and drops
   only a backdrop. Open as a design question; the probe's render mode per page tells whether System differs.
+
+### 7. Phases 2 and 3 (design-pause-run): the forms swap strip, no dim
+
+- **No dim pane.** Phase 2's dark picture pane was conditional ("only if shots show unreadable text") and owner question
+  1 (dim or clear) was settled by design-pause-live-world's working default Q2 a, fully clear (its C4 table hides the
+  darkening panes `P_Noise_00` and `P_Grad_00` too). So phase 2 took its own fallback, "no dim needed: forms only,
+  module only": no pack change, no patch train.
+- **The forms swap strip** (row 342 P-MENU, `CoopFormSwap_00` on a `UISimpleInfoScreen`, `coop_form_swap_screen.h`) is
+  `MenuKind::kForms`, the last kind at the call site (`hos_coop_game_screen`: item choice, ocarina, + / -, then
+  `CoopEnemyFormsGame::StripOpen()`). It takes no hold, opens no capture and makes no layer call, so:
+  - `MenuLetsGo(kForms)` is false: `GateFor` treats it as no menu kind (a menu hold held under it is the load check's
+    or an event's and is never let go; it starts no PostGamePause tail). `WorldRuns()` stays false under it, so no map
+    change is refused (`RefuseMapChangeUnderMenu`) and the scene flow is as before.
+  - `FormsInputOff(kind, world_free)`: in a session with the option in force and no hold held, our Link's input is
+    held off under the strip (both input-off wraps, through `OurInputOff`), as under the game's menus. Set in Follow,
+    the one place every OnScreen path passes; the drops come with `world_free` false.
+  - Solo / co-op idle: kIdle, nothing changes (the strip runs over a moving world as in 0.14.x; a solo world stop is
+    design-dpad-menu D3, not built).
+  - Picture: as with no menu kind (`BackdropScreens` / `WithScreens` 0, never a layer write).
+- **Log line** (once per strip open in a session, when the world is free):
+  `coop: pause world: forms up: holds none, released 0, world_runs 1, layer 0->0, hid none, menu holds held <keys|none>
+  (the strip takes none)`. The last part is the guess's check: a menu hold that comes with the strip shows there (the
+  world then stays held and nothing is let go). With the world held all the time the strip was open, the same line comes
+  at its close with `world_runs 0`.
+- **Tests:** `tests/hookshot/pause_world_test.cpp` ("the forms swap strip lets nothing go ...": gate, plan, solo,
+  input rows), `tests/hookshot/module_test.cpp` (the call site, `menu_up = MenuLetsGo(menu)`, Follow's store,
+  OurInputOff).
+- **Default:** the host's row "World never pauses" stays on by default (`lichii/hook/coop_pause_world_mode.h`, owner
+  2026-11-29); nothing new to switch.
+
+### System's questions hold the world (fix-title-stuck-session-world-0144, 0.15.0)
+
+**Why.** In a session with "World runs in menus" in force the + menu's hold is let go, so the world ran under System's
+question too. With Link still on the save's load spot, Title Screen -> Title Screen showed the game's load screen and the
+scene was never deleted: black for good (keep-ip29-title T2/T3; the Trial's Start run with both players unmoved). With
+the world held (solo, the same spot) the title came. Which game wait it is is not proven (an actor made and deleted in a
+loop by the running world, or an event asked again under the menu); the fix removes the running world from under the
+question, the state the game was made for ('title: pause as the game does' above, begun at the question instead of at
+the load). Since v0.14.0 (the menu holds let go); a live player bug, silent in auto reports.
+
+**fix-title-stuck-root-0144** (reports/rca-title-stuck-hold-fails-0144.md): the hold above is the right mechanism (engaged
+and 5 s old, the title came 3 of 3) but it failed twice: the module lost its let-go state under the open menu (one
+update that read no menu kind), so there was nothing to take; and our Trial drive answered 0.3 s after the take while
+the game's re-make loop (Npc_Kokiri_006_Child, Npc_Fairy, Npc_Equipment_001 on the start spot) still ran, then the
+30-update guard let the hold go again. Every FAIL had that loop running at the answer; every PASS had it quiet.
+
+**The rule** (`coop_pause_world.h` TitleHold, TakeBack, HoldPending, AnswerLine; `coop_pause_world_module.cpp` OnScreen;
+`coop_hookshot.cpp` gives OnScreen its Reads: our drive's phase, the title up, actors made lately, the strip's reads):
+- Our drive = solo's menu: while a to-title drive of ours is on (`CoopPauseTab::ToTitlePhase` >= 1, from before its
+  + press: Trial kit / again / back to title, a join with a file loaded) the gate lets no menu hold go, so its menu opens
+  held as in solo and nothing needs taking. A drive that gave up with the menu still open: the normal plan lets go again.
+- Latch (TitleHoldNow): on at the System PAGE (`kHoldAtSystemPage`, page 5 with the pages open) or while a System question
+  (UISystemWindowScreen updated in the last 400 ms, QuestionSeen) is up, with the + / - menu in front. Every question
+  counts (Title Screen, Load, Save, Reset). A yes stays latched (the pages in state 3, or no pages update since the
+  question) through the tail. No: the pages update in state 2 at least twice after the question's last update
+  (PagesSayNo); the latch goes and the page asks no more until it is left, so the world behind moves again at once.
+  Leaving the System page, another kind in front, no menu past the tail, or Plan kIdle: off.
+  The page asks only once the menu had its release (PageAsks: not in the update a menu is first seen, and after a hold
+  was let go; an event's menu or our drive as before), so a menu the game reopens straight on System releases first.
+  A question answered No (or a yes whose menu stayed open) is spent (QuestionSpent) through its close fade: only a new
+  question or a new answer press asks again; in its close fade (latch off) an A is not kept (QuestionWaits): it goes to
+  the game, which opens the question anew, and the module re-asks it latched and held.
+  The game's reopen (ReopenSeen): a + menu the game brings back after closing it itself (the stamp: its pages in state
+  3, latch on or off, or the latch gone with the menu; no title, drive or trip end since; within kTripMaxUs) is the
+  SAME menu and game pause, however long kind read none (a Save keeps one pause over close, save screen, reopen; it takes
+  no hold at the reopen): page spent, latch off, our takes back, the let-go state and keys kept (Reopened, not MenuUp).
+  Only the + menu's own pages opening again (state 0 / 1) are the reopen; a kind edge never is: the close fade's kMenu
+  read, early or after the pages went quiet, is the closing menu (a Title Screen yes keeps its latch and takes through
+  it), and while the stamp stands a fresh + menu waits for its pages (no MenuUp). At the reopen the menu counts as let
+  go only if the game took no hold (its Save); a player's new + within 20 s has its hold released first, as usual.
+- Gate: with the latch on (or our drive on) no menu hold goes, PostGamePause's tail included.
+- Take (Plan::kTake): EVERY key this menu let go is kept (LetGo adds, never replaces: the + menu's open hold and the
+  question's) and each one that reads 0 is taken back, one per screen update: count 0 -> 1, then the manager's notify
+  (manager +0x48, vtable slot 0) with (sub, key, 1), every read first; once per latch / question (never 2). Line: `coop:
+  pause world: menu hold N key 0x..: count 0 -> 1 (System's question): taken back`.
+- A "no menu" read under the open menu shorter than the tail (1 s) keeps the let-go state, the keys and the episode;
+  only a menu up after none for longer than the tail starts again. Said once a menu: `coop: pause world: menu kind read
+  none under the open menu (strip state S seen N ms ago, menu_open M, pages state P seen N ms ago): let-go state kept`.
+- Order (fix-title-stuck-quiet-0144): the answer waits, for 2 screen updates in a row, until (1) every key this menu
+  let go reads held, (2) HELD FLOOR: they have all read held without a break for at least 1 s (`kHeldFloorUs`; a break,
+  the latch off or a new menu starts it again; with nothing let go, our drive's menu held from its open, it counts from
+  the latch's first update), and (3) no actor was made in the last 1 s (`CoopObjects::MadeLately(kQuietMs)`). The floor
+  decides (the re-make loop stops at the hold at once); the count only catches "keys held but the world still makes
+  actors". The count is always on: the share scan (`Objects::Collect`, every 2 frames in a session) diffs the live
+  actor list against its last good scan (`coop_made_diff.h`; a first scan, a scan more than 500 ms after the last or
+  in another scene only seeds), so a player's game and a test kit with `LICHII_COOP_DEBUG_OBJECTS` take the same path. Both askers wait: the player's A on System's buttons
+  and on its question (CoopSceneFlow::KeepMenuPick's second reason, hold_pending) and our drive's answer. 8 s at most
+  (`kHoldPendingMaxUs`), then it passes; phase 1's honest cancel and the answered-no-title line stay the net. The
+  drive's wait does not use up its own. Under our drive the menu is held from its open, so its wait is normally 0.
+- Phase 0 line at every answer to System's question (pad or drive), only with the latch on: `coop: pause world: title
+  answer: keys let go K.., held K.., held for N ms, actors made in the last 1 s: N, drive phase P, waited N ms` (and
+  `(the 8 s cap passed: ...)` when it passed unheld).
+- Holds we took are ours until the trip is over (no 30-update guard): the title up (then each one still held is let go),
+  our drive ended with no title (gave up, left with no title, dropped), or, with no drive, 20 s (`kTripMaxUs` = the
+  drive's kAnsweredMaxMs) after the latch and the menu went with no title, only after a yes (its button, or an A whose
+  button was not read), so a cancelled game is playable; with no answer (the game shut the menu) or No: at once when the
+  menu is gone. Line: `coop:
+  pause world: the hold taken back at System's question (key 0x..) is still held, the trip over (...): let go`.
+- Picture and input: under the latch the picture stays as while the world ran (panes hidden, the layer on: a still,
+  sharp world behind the dialog, no blur, no pop); our Link's input stays off. The restore at the menu's close is unchanged.
+- Option off, solo, co-op idle, the 0.12.0 fallback: none of this runs (nothing was let go, no latch, no answer line).
+- The answered-no-title line adds 'actors made in the last 5 s: N' (the object walk's '+' lines) and 'title hold: on/off,
+  taken yes/no'.
+
+**Tester's result:** not yet run (T2, T3, T4 No, T5 solo; keep-title-hold/).
+
 
 ## Events stop only their own cast (design-pause-run-v2, 0.13.2)
 

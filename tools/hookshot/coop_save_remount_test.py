@@ -9,6 +9,11 @@ co-op work copy, still bound to <uid>-coop, took the own folder's saves). Built 
 CI windows job's host_compile_check.ps1 lays them out.
 
     python -I -B coop_save_remount_test.py <patched Longshot source> <llvm-mingw folder>
+
+Longshot 4.2.0's patch-v4 0022 (the same folder switch on v4's save_record) is checked on the patch's text alone, as
+v4's harness is no longer tests/test_fs_save_commit.py:
+
+    python -I -B coop_save_remount_test.py --v4-text
 """
 import ctypes
 import importlib.util
@@ -132,7 +137,52 @@ def worker(src, libpath, root):
           "each folder written only into itself")
 
 
+PATCH_V4 = Path(__file__).resolve().parents[2] / "hookshot" / "patches-v4" / "0022-coop-v4-host-save.patch"
+
+
+def v4_text():
+    """patch-v4 0022's rules for the mods' save data on the module's folder (fix-longshot-v420-p1-answers-0144)"""
+    text = PATCH_V4.read_text(encoding="utf-8")
+    added = "\n".join(l[1:] for l in text.split("\n") if l.startswith("+") and not l.startswith("+++"))
+    # (1) the Save's own id for the module's folder, filled once from its work copy's name: two FNV-1a 64
+    assert "+    char coop_mod_uid[33];" in text, "Save.coop_mod_uid"
+    for part in ("14695981039346656037ull", "0x9e3779b97f4a7c15ull", "1099511628211ull", '"%016llx%016llx"',
+                 "if (!s || s->coop_mod_uid[0]) return;", "coop_mod_uid_fill(s, coop_uid);",
+                 "coop_mod_uid_fill(owner, coop_uid);"):
+        assert part in added, part
+    # (2) save_mount_uid: upstream's direct guard first, then upstream's 32-hex folder, only then the module's folder
+    guard = text.index(" if (!access.serial || (access.mode == MOUNT_DIRECT && !save_guard(access.owner->committed")
+    hexed = text.index("+    if (uid && strlen(uid + 1) == 32 && strspn(uid + 1, \"0123456789abcdef\") == 32) return uid + 1;")
+    own = text.index("access.owner->coop_mod_uid[0] && coop_save_dir[0] && coop_same_dir(access.owner->committed, coop_save_dir)")
+    assert guard < hexed < own, "save_mount_uid's order"
+    # (3) 0.14.x's modstore\save\<folder> moved once to the id: never over an existing one (no replace), never deleted
+    keep = added[added.index("static void coop_mod_store_keep"):]
+    keep = keep[:keep.index("\n}\n")]
+    assert "MoveFileExA(old, now, 0)" in keep and "REPLACE_EXISTING" not in keep, "the move without replace"
+    assert "at != INVALID_FILE_ATTRIBUTES" in keep and "FILE_ATTRIBUTE_DIRECTORY" in keep, "only to a new id, from a folder"
+    assert not any(k in keep for k in ("DeleteFileA", "RemoveDirectoryA", "save_remove")), "never deleted"
+    assert text.index("+        coop_mod_store_keep(committed, s);") < text.index(" int live = 0, direct = s && s->direct;"), \
+        "the move before the mount"
+    # (review-0144-jb 1) the store is the run's base's (<base>\modstore), never a mod's save profile folder
+    assert "hos_saves_root()" not in keep, "the store's base, not hos_saves_root() (profile_dir under a save profile)"
+    assert "*chosen = hos_save_dir_chosen(), *store = chosen ? chosen : hos_user_dir;" in keep, "the store's base"
+    assert keep.count('"%s\\\\modstore\\\\save\\\\%s", store,') == 2, "old and new in the store's base"
+    # (review-0144-jb 2) a folder named as a uid (32 hex) is never moved: that account's own Solo store
+    hexskip = keep.index('if (strlen(base) == 32 && strspn(base, "0123456789abcdef") == 32) {')
+    assert hexskip < keep.index("MoveFileExA(old, now, 0)") and "is named as an account" in keep, "no move for a 32-hex name"
+    # (review-0144-iy) the save root as mounted (v4.1's save_root), under mount_lock alone
+    post = "\n".join(l[1:] for l in text.split("\n") if l[:1] in "+ " and not l.startswith("+++"))
+    root = post[post.index("int hos_coop_fs_save_root(char *out, size_t cap) {"):]
+    root = root[:root.index("\n}\n")]
+    assert "coop_save_root" in root and "save_lock" not in root and "active_save" not in root, "hos_coop_fs_save_root"
+    print("PASS: patch-v4 0022: the module's folder's own id for the mods' save data, upstream's checks first, "
+          "0.14.x's data moved without replace; the save root as mounted")
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--v4-text":
+        v4_text()
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
         worker(*sys.argv[2:5])
         return

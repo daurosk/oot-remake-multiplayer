@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_look_parts.h"
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <string_view>
 
 namespace CoopLookParts {

@@ -224,6 +224,22 @@ inline HeldBy HeldSource(std::optional<std::int32_t> locking_on, bool zl_held) {
 inline std::uint8_t HeldPlayer(const NaviLock& t, std::optional<std::int32_t> locking_on, bool zl_held) {
     return HeldSource(locking_on, zl_held) != HeldBy::none ? t.player : 0;
 }
+// fix-form-player-lockon-0144: in a form Navi's own pick stays none through a whole ZL hold (rca-form-player-lockon-0144:
+// 14 of 14 holds 'navi none', the list 1/1 at the press), so HeldPlayer never named the player beside the form and the
+// Enemy override never went on. The form's hold player (CoopFormAnchor::HoldPlayer: another player's body valid in our
+// hidden Link's lock-on list while the Anchor's ZL hold is on; 0 with no form, the hold off, no session) is held as by
+// ZL when her own pick names no player or that same player. Her pick of ANOTHER player keeps today's rule (HeldPlayer).
+// A live lock on a non-player (LockingOn on, her pick an enemy): none. hold_player 0 (as Link, solo, no hold): exactly
+// HeldPlayer.
+inline std::uint8_t HeldPlayerOrHold(const NaviLock& t, std::optional<std::int32_t> locking_on, bool zl_held,
+                                     std::uint8_t hold_player) {
+    const std::uint8_t held = HeldPlayer(t, locking_on, zl_held);
+    if (held != 0 || hold_player == 0) return held;
+    // A live game lock (LockingOn) on an actor that is no player's body (an enemy): the game took that one; never the
+    // hold (else the Enemy override and the NAVI_STATE target name the player beside the enemy we fight).
+    if (t.player == 0 && t.navi_id != kNoLock && locking_on && *locking_on != 0) return 0;
+    return t.player == 0 || t.player == hold_player ? hold_player : 0;
+}
 template <class Read>
 std::uint8_t NaviTargetPlayer(Read&& read, std::uint64_t main_base, const std::vector<Body>& bodies) {
     return NaviTarget(read, main_base, bodies).player;

@@ -17,6 +17,11 @@
 // the new one (Rebased), key, index and place from the owner (PatchPrepare, PatchShoot). No template yet for a key
 // (this game's AI never reached that node): the shot is counted as missed, nothing is guessed.
 //
+// design-ganon-copy-shots-0144 (Ganon's shockwaves and ground shots not seen on a copy; its shots' own aim): almost all
+// of a block is constant, so the owner also sends what differs (Body, component 39) and a copy builds the block itself
+// (BuildPrepare, BuildShoot): no template needed, and the shot's vector (+0x1964, which the game copies over +0x1948
+// when the shoot starts: main+0x263eb10) is the owner's. No Body (an older owner, another class): the template, as before.
+//
 // This file is the part without game memory (tested: tests/lichii/boss_shooter_test.cpp).
 #pragma once
 
@@ -25,9 +30,10 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/objects.hpp"
 
 namespace CoopBossShooter {
 
@@ -46,7 +52,29 @@ inline constexpr std::size_t kShootSize = 0x1998;
 inline constexpr std::uint64_t kShootKey = 0x1928;    // u32
 inline constexpr std::uint64_t kShootIndex = 0x192c;  // s32
 inline constexpr std::uint64_t kShootTail = 0x1938;   // +0 u8, +1 u8 "that index", +0x10 3 f32, +0x1c f32 (NaN: none)
+// What a block is besides its plain words (read from main for design-ganon-copy-shots-0144: the prepare built at
+// main+0x284fc80 to 0x28500cc, the shoots at main+0x294090c to 0x2940da4 and main+0x29416a4 to 0x2941b9c).
+inline constexpr std::uint64_t kPrepareName = 0x8;     // char*: the bone or socket ("": the tail's place); kept by the record
+inline constexpr std::uint64_t kPrepareList = 0x18;    // the overwrite list
+inline constexpr std::uint64_t kEmptyName = 0x3ee4f8c; // main+: the "" the nodes start with (main+0x284fc94)
+inline constexpr std::uint64_t kShootList = 0x8;       // the overwrite list, after the vtable pointer
+inline constexpr std::uint64_t kShootPlain = 0x1920;   // plain words from here to the class's end
+inline constexpr std::uint64_t kShootTableA = 0x4981588;  // main+: class 1, 0x1980 bytes (OneShotShooterShoot, main+0x2940c9c)
+inline constexpr std::uint64_t kShootTableB = 0x49df468;  // main+: class 2, 0x1998 bytes (the ground shots, main+0x2941a28)
+// The overwrite list (main+0xc218a0 appends one to another): u32 capacity, entries pointer, u32 count, entries inline.
+inline constexpr std::uint64_t kListEntries = 0x8;
+inline constexpr std::uint64_t kListCount = 0x10;
+inline constexpr std::uint64_t kListFirst = 0x18;
+inline constexpr std::uint32_t kListCapacity = 0x20;
+inline constexpr std::uint64_t kEntrySize = 0xc8;      // +0 u32 type, +8 its name's pointer (to +0x14), +0x10 u32 0x80
+inline constexpr std::uint64_t kEntryName = 0x8;
+inline constexpr std::uint64_t kEntryNameRoom = 0x10;
+inline constexpr std::uint64_t kEntryText = 0x14;
+inline constexpr std::uint32_t kEntryTextRoom = 0x80;
+inline constexpr std::uint64_t kEntryValue = 0x98;
 }  // namespace addr
+static_assert(addr::kPrepareList + addr::kListFirst + addr::kListCapacity * addr::kEntrySize == addr::kPrepareTail);
+static_assert(addr::kShootList + addr::kListFirst + addr::kListCapacity * addr::kEntrySize == addr::kShootPlain);
 
 inline constexpr std::size_t kPrepareTailSize = addr::kPrepareSize - addr::kPrepareTail;  // 0x48
 inline constexpr std::size_t kShootTailSize = 0x20;                                       // to +0x1958
@@ -103,6 +131,26 @@ struct Template {
 };
 // The bytes for a copy at `to`: every aligned 8-byte word that points into the old block points into the new one.
 std::vector<std::uint8_t> Rebased(const Template& t, std::uint64_t to);
+// What a copy needs to build the block of one of the owner's calls (component 39).
+using Body = coop::protocol::BossShooterBody;
+using Bodies = coop::protocol::BossShooterBodies;
+static_assert(coop::protocol::ShooterPlainBytes(Kind::shoot, 2) == addr::kShootSize - addr::kShootPlain);
+// A shoot class's vtable (main+; 0: no such class) and the class of a block's vtable pointer (0: none we know).
+std::uint64_t ShootTable(std::uint8_t cls);
+std::uint8_t ShootClass(std::uint64_t vtable, std::uint64_t main_base);
+// The Body of a node's own block (its bytes, read at `at`; `name`: a prepare's string at +8). Nothing when anything is
+// not exactly as above or over the wire's limits (*why says what). Its seq is 0: the caller sets it.
+std::optional<Body> ReadBody(Kind kind, const std::vector<std::uint8_t>& bytes, std::uint64_t at,
+                             const std::string& name, std::uint64_t main_base, std::string* why);
+// The whole params block for our memory at `to`: the constants, the owner's values, our record. `name_at`: where the
+// prepare's name lies (never moved or changed: the game's record keeps the pointer). Empty: the shot and the Body do not
+// belong together.
+std::vector<std::uint8_t> BuildPrepare(const Shot& shot, const Body& body, std::uint64_t to, std::uint64_t name_at);
+std::vector<std::uint8_t> BuildShoot(const Shot& shot, const Body& body, std::uint64_t to, std::uint64_t main_base,
+                                     std::int32_t local_index);
+// The owner's bodies that fit one sample: the newest first, each whole, then in order again.
+Bodies FitBodies(const std::vector<Body>& bodies);
+
 // The owner's shot written over a rebased block. False: the block is too small or the shot is of another kind.
 // PatchPrepare asks the record the owner's caller asked (`asked`), never the owner's answer: each game numbers its
 // own records. PatchShoot takes the record this game's prepare gave (`local_index`).

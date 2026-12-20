@@ -18,6 +18,10 @@
 #include <utility>
 #include <vector>
 
+namespace CoopPuppet {
+class Guest;
+}
+
 namespace CoopModLabels {
 
 // Why a label is not shown (the log's words, "hidden (<why>)"). Hidden, not dropped: it shows again by itself.
@@ -31,6 +35,28 @@ inline constexpr const char* kOverCap = "over the cap";
 inline constexpr const char* kInHud = "in the HUD";
 // Dropped (Host::DropLabels / the gone list): the mod sets it again when it wants it.
 inline constexpr const char* kSceneChange = "scene change";
+inline constexpr const char* kActorGone = "actor gone";   // (API v6) its actor left the game
+
+// (API v6, label_set_actor) The labels that follow an actor. Once a step with at least one: ONE walk of the game's live
+// actor list (CoopFairy::WalkActors); a label's actor must be on it, present (state 4) and, from the first step it was
+// found, keep the actor id read then (actor + 0x18, the id the game's own ActorLink compares). Only then is its place
+// read (actor + 0x31c) and the label put at place + height on y. Any check failing (or never on the list): the label
+// is gone. An actor's memory is never read unless this step's walk found it. The calc thread (or a test).
+class Follow {
+public:
+    // Puts each actor label of `labels` at its actor's place; the labels whose actor is gone are taken out of
+    // `labels` and returned (the caller drops them, kActorGone). Labels with no actor are left as they are.
+    std::vector<CoopModPlugins::Label> Step(CoopPuppet::Guest& guest, std::uint64_t main_base,
+                                            std::vector<CoopModPlugins::Label>& labels);
+    std::size_t kept() const { return kept_.size(); }   // (tests) the actor ids kept
+
+private:
+    struct Kept {
+        std::uint64_t serial = 0;   // the label it was read for (a slot set again starts again)
+        std::uint32_t id = 0;
+    };
+    std::map<std::pair<std::size_t, std::uint32_t>, Kept> kept_;
+};
 
 // One label's state: "" shown, else why it is hidden.
 using State = std::string;

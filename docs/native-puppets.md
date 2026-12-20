@@ -1,46 +1,34 @@
 # Native puppets: other players as real game bodies
 
-Status: design and plan (native-puppets-a, 2026-11-19), plus the test switches `--puppet-body` (phase 1),
-`LICHII_COOP_BOMB_SHARE` (phase 2) and `--puppet-liftable` + `LICHII_COOP_LIFT_PLAYER` (phase 3), each below, and phase 4, PvP on real bodies, `--puppet-pvp` + `LICHII_COOP_PVP_NATIVE` (section 5: the pack, the server and the glue are built; its path B, the victim's own game working out the damage, is not live yet, so today's PvP stays). Nothing here is in a release. Today's puppet ([puppet.md](puppet.md)) and the real-Player test
-([native-player.md](native-player.md)) stay as they are until each phase below is proven in two games.
+Status: shipped in parts since 0.13.0 (bodies, lift and throw, bomb hand-over, PvP on real bodies, Navi); the
+shield block's three phases (design-native-puppets-next) are built and not yet seen in a game. The table below is
+the state; the sections after it are the design and its history.
 
-## STATUS (native-puppets-f, 2026-11-27)
+## STATUS (design-native-puppets-next Part 1, updated by phase 4, 2026-12-14)
 
 Owner 2026-11-27: "native puppets with perfect PvP and interactions like lifting another child Link player and
 throwing them like child Ruto; hit effects when hitting other players; blocking hits with the shield that shows on the
-other person's screen perfectly synced; puppet physics sync and Navi physics sync". Standing rule: only a young Link
-can be lifted (any Link may lift him), with Ruto's lift and carry animations.
+other person's screen perfectly synced; puppet physics sync and Navi physics sync". Standing rule (2026-12-14): every
+Link can lift every other Link, any age, with Ruto's lift and carry animations.
 
-"Proven in 2 games" means a two-game run judged PASS by state and a screenshot of each game. No item has that yet.
-Every switch is off by default except the bomb hand-over (phase 2, on since 0.13.0, row 308); solo and co-op idle have no copy, so none of this runs there.
+The old "Proven in 2 games" column is retired: the owner tests by hand, and the N0-N6 bridge tests once planned here
+were never run and are not planned. "Owner saw it" holds only what is written down (owner logs, COORD-LOG, known-issues).
 
-| Owner item / phase | Built (where) | Proven in 2 games (run) | Missing |
-|---|---|---|---|
-| Bodies (phase 1, `--puppet-body`) | Pack: Link's own shapes, a Free character body, his cloth (build.py). Hook: one rule moves the body (rest, setter, warp; `coop_puppet_body.h`), it gives way to our Link (Yield); host test 11/11 (fable-puppet-body 1effc9493, merged on this branch) | Partly: proof-0116-5 on a487cd77 (COORD-LOG 17:59 UTC 2026-11-19): copies made with bodies, child and adult, 0 CRASH, shots of both games. Walk-into and stand-on NOT judged (the scenario's walk missed). The body rule itself never ran in a game | B1 (A stops at B's copy, A stands on it, no jitter); B2 (the speed field: a walking copy does not carry a rider yet); `Carry` not wired |
-| Lift and throw a young Link like Ruto (phase 3) | Pack `--puppet-liftable`: Ruto's `LiftableRef` on the child copies only, her carried pose `Act_LiftRest_Wait` (asb_carry). Glue `LICHII_COOP_LIFT_PLAYER=1`: `LIFT_ASK` / `LIFT_ANSWER` / `LIFT_PLACE` (535-539), young-only gates on the lifter, the server (`not_young`) and the lifted game; the throw is `LIFT_PLACE flying` (native-puppets-c, -d; in integrate) | No, never ran: proof-0116-3 (COORD-LOG 14:55 UTC 2026-11-19) PACK FAIL `missing Pack/Actor/Npc_Zora_Ruto_Child_001.pack.zs` | That PACK FAIL's root cause, fixed here: a .nup build extracts only `dumpcheck.REQUIRED + OPTIONAL`, and OPTIONAL lacked Ruto's pack and `AS/Player_Child.root.asb` (both are in the .nup: read 2026-11-27). Then the first lift in a game (UNKNOWNs 1, 7, 8) and the throw's landing on both screens |
-| Bomb hand-over (phase 2) | Protocol 530-532, server rules, glue `LICHII_COOP_BOMB_SHARE=1` (native-puppets-b, -b-2) | No: proof-0116 bomb-handover FAIL, no `BOMB_TAKE` (COORD-LOG 15:10 UTC 2026-11-19) | The director replayed the owner's animation on the bomb copy (and put it back at the owner's place) before our walk saw `Lifted` (fable-puppet-body's reading; probe carry-304-182cd53b-3 2026-11-28: no `lifted the copy` note, the copy at its lying place after A's press). Fixed in bomb-lift-308 (row 308): the director leaves a lying copy whose slot 0 plays `Lifted` alone (`CoopBombShare::YieldsToLift`), not seen in a game yet |
-| Hit effects (the game's own spark, sound, flash on a hit player) | The victim's own hit replay with the strike's kind words (`HurtOurLinkNative`); every other game replays a result on its `_Pvp` copy (`CoopObjects::ReplayOnCopy`: flash, sparks, sound on its invincible Life) (native-puppets-e-3) | No: the PvP pack never built: proof-0116-5 `missing Pack/Actor/Enemy_Amos.pack.zs` (COORD-LOG 17:59 UTC 2026-11-19) | The same PACK FAIL cause, fixed here (`Enemy_Amos` added). Then path B live (next row), so a hit lands; the attacker's own spark comes from its own collision with the `_Pvp` copy (U6, unproven) |
-| PvP damage and knockback | Protocol 540-544, server `on_pvp_strike`, `coop_pvp_native.h` (rings; the rewind check fair at 200 ms: fable-puppet-pvp 15c1f45e1, merged on this branch); path B's amount from the victim's own tables | No | The kinds' multipliers (U2/U7) are not filled, so `PathBLive` is false and every native strike is "kept off"; today's `PVP_HIT` (242) still does the damage. Needs the one probe run (U1, U2, U4, U6, U7) |
-| Shield block, synced on both screens | Path B's guard check is the game's rule (pvp-guard, gap 5): EquipmentUser +0x13a0 bit 5 (set by the EquipmentUser's step main+0x20f5e8 from the shield in hand and a guard command in ANY AS slot, so strafing and crouching count), within `GuardableAngleMaxDeg` 120 of the facing, 90 while Z-targeting (`BackwardAtkAngleMinDegForToggle`, `IsGuardFailureAttackerBackward`) | No | `Guarding` from the game's two bits (measured once by the probe); the guard result replayed on the attacker's and every other game's copy (the guard reaction and the clang) |
-| Shield fails where the game says (build-pvp-shield-block-p2b) | No guard break between players: Link's DamageParameters `OnlyAffectedByGuardBreakStrong` true and no player AttackParam row carries `GuardBreakStrong`. The victim's own shield table `ShieldParam.BadConditionAttackGuard` against the strike's condition (fire arrow / Din's Fire = Burning, ice arrow = Frozen, from their AttackParam `DamageElements`): the Deku Shield guards neither, Hylian and Mirror guard both | No | `GuardFails` (coop_pvp_native.h) sets `PathBInput::guard_fails`: a raised Deku Shield takes the hit as `guard_broken`; log `coop: pvp: guard of P<n> fails P<a>'s strike <seq> (...)`. A lit Deku Stick is not told apart on the wire: it holds |
-| Puppet physics sync | The body rule (above); Yield wired; lift Carry wired for every copy (puppet-body-4, "Lift carry" below) | No | B2's speed field (a walking copy carries a rider); a thrown or knocked-back copy follows its owner's path |
-| Navi physics sync | Each copy has a Navi (`CoopFairy`, `Dm_Npc_Navi`) placed from the copy's place plus a fixed shoulder offset and bob (docs/puppet.md "Fairy": "The remote player's real Navi position is not sent") | No | The owner's real Navi place and state (idle, flying to a target, Z-target) sent and shown, so another player's Navi moves as she does in her own game |
+| Owner item | Built (file:function) | On by default | Owner saw it | Missing |
+|---|---|---|---|---|
+| Bodies | pack `--puppet-body` (build.py, on in the kit); rule `coop_puppet_body.h`; a plain-look player is the game's real Player `CoopNative_<Age>[_Pvp]` | yes | native Link back on in 0.13.2 (known-issues "New in 0.13.2"); no owner word on walking into or standing on a copy | B2: a walking copy does not carry a rider |
+| Lift, carry, throw | `coop_lift_player*`, `coop_lift_ride.*`, LIFT 535-538; interactions-smooth P1-P5 | yes (`--puppet-liftable auto`) | yes: 0.13.0 owner play, carries and throws in his logs | open bug, not this table's: Navi stops while you hold a player |
+| Bomb hand-over | BOMB 530-532, `CoopBombShare` | yes, since 0.13.0 | no owner word found | nothing known |
+| Hit effects on a hit player | attacker: the copy's own Life step takes the hit (`CopyLives::Step` / `CopyLifeStep`, LIFE_STEP in coop_hookshot.cpp); third screens: `CoopObjects::ReplayOnCopy`; victim: `HurtOurLinkNative` | yes | yes (known-issues "New in 0.13.0", checked on the final build) | none known; a blocked hit is the shield row |
+| PvP damage + knockback | 540-542, `DecidePathB` / `CountPathB` (coop_pvp_native.h): the amount is the count the attacker's game made on the copy, under our ceiling; knock-down by the strength word (pvp-knockdown-2) | yes (PvP on by default since 0.13.0) | yes: ragdoll fixed by pvp-knockdown-2, in 0.13.0 | none: the kind table (U2/U7) is not needed, the game's own count is used |
+| Shield block, synced | victim: the game's guard bit and angles (`Guarding` / `GuardRing` / `GuardsStrike`, EquipmentUser +0x13a0 bit 5, 120 / 90 deg) -> `PvpOutcome::guarded`. Phase 1: the victim's guard reaches the attacker (sample component 12, `CopyGuards`), which withholds the flinch on a blocked strike (`WithholdsFlinch`, settled by `SettleWithheld`). Phase 2b: no guard break between players; the shield's own `BadConditionAttackGuard` (`GuardFails`: Deku fails fire and ice). Phase 3: the game's guard word, `GuardWords{defender = 3, copy = 4}` on Life +0xf4 / +0xdf for one step (victim's push and clang, attacker's bounce) | yes (with PvP) | not yet: before phase 1 no `guarded` line in any owner log (bit 5 read 0); phases 1-3 built after his last logs | the owner's play of phases 1-3; the victim's clang relayed to third screens (unproven); a force-smash strike on a guarding copy may smash (the game's row 4) |
+| Puppet physics sync | body rule + Yield; throw = `LIFT_PLACE flying`; a hit copy's knockback is the game's own (its Life step) | yes | throw: the "invisible wall" fixed before 0.13.0 | B2 (a rider on a walking copy) |
+| Navi physics sync | NAVI_SAMPLE 545 (0.13.0) + NAVI_STATE 546 (0.13.2) + her effects (LINK_EFFECT piece 9); coop_fairy.cpp | yes | owner 12-10: "Navi animation still choppy in forms" -> fixed on dev | the hold case above |
 
-### Plan for the missing items (native-puppets-f: smallest first, each phase its own two-game bridge test)
-
-Every proof is a pytest bridge test in `tools/autotest/ingame` (docs/ingame-tests.md), judged by state, log lines and a
-screenshot of each game. The pack for it is a test pack (`--pack native`, `ingame/packs/native.py`: the tested sha's
-build.py with the lane pack's own options plus the phase's switch); the glue switch goes by `--env`.
-
-| # | Phase | Built in it | Two-game proof (bridge test) |
-|---|---|---|---|
-| N0 | Base | integrate-0121 + fable-puppet-body + fable-puppet-pvp; the .nup list fix (Ruto, the carry AS, Amos, InterestSpotActor) | Host: `test_nup_files_has_the_stand_in_sources`; one full CI |
-| N1 | Bodies in a game | Test pack `native` (`--puppet-body`); built: `ingame/packs/native.py` (the lane's pack command + the switch, with lane A's Character Select, only the changed files go in), `test_native_body.py`, fake selftest `tests/test_ingame_native_body.py`; run native-body-6cda648e FAIL (A walked through B's copy), probe `test_native_body_probe.py` (A walks into the Kakariko gate guard, then into the copy, same walk) | `test_native_body.py`: B stands; A walks into B's copy and stops short of it (state); A placed over the copy stays on its top (y); B walks away with no jump in the copy's `body:` line; shots of both games; 0 CRASH, 0 `unguarded null read` |
-| N2 | Lift, carry and throw a young Link | `--puppet-liftable` in the test pack, `LICHII_COOP_LIFT_PLAYER=1` | `test_native_lift.py`: young A lifts young B's copy: A plays Ruto's lift and carry, B's game puts its Link in A's hands (log, B's place), B's screen shows A's copy in Ruto's carry, A's screen shows B in `Act_LiftRest_Wait` (shots both); A walks, B follows; A throws: B lands where A's screen showed (under 1 m, both states); adult B: no lift, no message |
-| N3 | Hits: damage, knockback, hit effects | `--puppet-pvp`, `LICHII_COOP_PVP_NATIVE=1`; the one probe run fills U2/U7, then `PathBLive` | `test_native_pvp.py`: PvP on, A's sword hits B: B's life drops by the game's own amount and B is knocked back (state), `PVP_RESULT taken`; A's screen shows the spark and flash on B's copy (shot at the hit frame) and the sound line; PvP off: the sword passes through |
-| N4 | Shield block on both screens | Guard from the game's own bits (U5); the guard result replayed on every copy | `test_native_guard.py`: B holds the shield facing A, A swings: B's life unchanged, B plays the game's guard reaction, both games' shots show the guard and the spark; from behind: the hit is taken |
-| N5 | Puppet physics sync | B2's speed field, `Carry` wired; thrown and knocked-back copies follow the owner's path | `test_native_body.py`, more cases: A rides walking B's copy; a thrown B's copy on A's screen within 0.3 m of B's own place at each sample |
-| N6 | Navi physics sync | The owner's Navi place and state sent (a new message, claimed in COORD-LOG) and shown on the copy's Navi | `test_native_navi.py`: B Z-targets a sign and B's Navi flies to it; on A's screen B's Navi is there within 0.5 m (state and shot); B idles: the same places |
+Removed in phase 4: the U5 / U6 probe log lines (`U5: our Link's main AS at a strike`, `U5 bits at P<n>'s strike`)
+and the attacker's log-only `attacker_recoil` result (its recoil is the game's own since phase 3). The guard's own
+lines stay: `coop: pvp: our guard bit a -> b`, `strike N on P: flinch withheld`, `withheld strike N: P says ...`,
+`guarded strike N of P: main AS ... 500 ms later`.
 
 ## The goal
 
@@ -222,7 +210,15 @@ The plan (phase 2):
 
 ## 4. Lifting another player
 
-**Owner rule (2026-11-19, absolute): only a YOUNG Link can be lifted, carried the way Link carries Ruto.**
+**Owner rule (2026-12-14, build-carry-any-age-0144): every player can carry every other player, whatever either
+age** (young carries adult, adult carries young, adult carries adult, young carries young), each carried the way
+Link carries Ruto. Every puppet copy (child and adult) and the real Player_Child and Player_Adult get Ruto's
+`LiftableRef`; the only age gate left is "age not read yet" (wire name `not_young`, kept). The carried player sits
+where the game's Lifter puts it, Ruto's `LiftPosOffset` from the carrier's own hand bone, so it is over the
+carrier's head for every pair of sizes; adult copies get no carry twin (Ruto's pose is retargeted on the young
+skeleton only). The rest of this section is the 2026-11-19 young-only design it replaces.
+
+**Owner rule (2026-11-19, superseded 2026-12-14): only a YOUNG Link can be lifted, carried the way Link carries Ruto.**
 "You should only be able to grab a young link, like how you grab ruto. You can basically give link the same
 animation." An adult Link is never liftable (no lift reaction in the game, no `LIFT_ASK`, no message); a young
 Link may be lifted by a young or an adult Link (the lifter's age is never a reason to refuse; the game's own
@@ -286,8 +282,7 @@ player within `Planner::kLiftNearM` of our Link (lifting on: connected, and a pa
 donor (the young puppet with Lift), and back to the real Player out of `kLiftLeaveM` after `kNativeBackMs`. (3) A look
 donor's place went to the lifter as slot number `0x40 + n` (no such player, never young, never asked); places, the
 held check and `CopyBusy` now go by `PlayerOf`. And a held player stays a real Player only parked (`NativeShows`), not
-dropped (`NativeKept`), so the donor being carried is not deleted. Only a young Link is lifted (owner rule
-2026-11-19): child or adult lifter on a child, never anyone on an adult.
+dropped (`NativeKept`), so the donor being carried is not deleted. (Young only then; every pair since 2026-12-14.)
 **Row 312, the fourth gate (lift-child-312-3, rc17j: still no prompt beside the liftable donor).** Ruto's Lift client
 has four checks: AreaFan, EachOtherArea, Line and BlackBoard, the last on `IsLiftable`, a bool of her own blackboard
 (her `BlackboardRef`) that her AI sets. A copy has no blackboard and no AI of its own, so that check never passed on
@@ -371,8 +366,8 @@ returns before anything when not connected).
   (0, -0.0022, 0.0501), `WeightForCalcThrowPower` 19, `SpecialDeal` [213340665], `IgnoreLifterOnThrownFrame` 8),
   its in-pack `$parent` chain merged (the game's file has none); own file
   `Component/LiftableParam/<puppet>.game__component__LiftableParam.bgyml`, sized in the size table as hers.
-  Adult puppets get none: the game itself can never lift an adult copy. Off: the pack is byte for byte as
-  before (test `test_pack_liftable`, which also checks the adult pack is the same on and off).
+  Adult puppets get the same since 2026-12-14. Off: the pack is byte for byte as before (test
+  `test_pack_liftable`).
 - **Ruto's carry (owner rule).** The lifter's game picks Link's animations by the liftable's type, and Link's AS
   (Player_Child and Player_Adult, both) has a Ruto set beside the Cucco's: `Lift_Ready_Ruto`, `Lift_Up_Ruto`
   (and `_High`), `Pose_Ruto` / `Pose_Ruto_Run` / `Pose_Ruto_Caution` (the carry), `Lift_Put_Ruto` /
@@ -429,7 +424,7 @@ returns before anything when not connected).
     asks `Crawl`), which plays `Eaten`, and giving our own Link the carry AS only while that verb runs (a new
     probe: whether an actor's AS can be switched at run time); until that is proven, our own screen keeps the
     game's own pose.
-- **Young only, on every side** (native-puppets-d, tests in lift_player_test.cpp and session_test.cpp):
+- **Young only, on every side (superseded 2026-12-14: the same gates now ask only for a known age)** (native-puppets-d, tests in lift_player_test.cpp and session_test.cpp):
   - Lifter: a copy counts only while its player's presence says child (`CopyView::young` from
     `CoopPuppet::Remote::young`, read every frame: the age can change, as at the Master Sword); an adult or an
     unknown age never asks and logs nothing. Asking or carrying when the copy stops being young: the lift ends
@@ -520,7 +515,7 @@ Phase 3 UNKNOWNs (settled by the proof job in reports/native-puppets-c.md, scree
    Ruto's clip at run time (a bad pose, a T-pose, nothing played), no switch turns the carry AS off by itself;
    the cure is a pack built without it (the whole lift is off by default, `--puppet-liftable`). (c) what our own Link plays on its own screen while carried: the log line
    `carried: our own Link plays '<X>'`, and a screenshot of the lifted player's own screen.
-8. That an adult copy really has no lift reaction (no `LiftableRef`: the lifter's button does nothing at it).
+8. (Superseded 2026-12-14: an adult copy is lifted too.)
 
 Proof job checks for the owner rule (add to the job in reports/native-puppets-c.md; screenshots of both games):
 - A (adult, then young) lifts young B: both screens show B in A's hands with A in Ruto's carry pose
@@ -529,8 +524,7 @@ Proof job checks for the owner rule (add to the job in reports/native-puppets-c.
   hands), not Link's Like Like hold; see= B.png: B's own screen (what B's Link plays: B's log line
   `carried: our own Link plays '...'` names it). Both packs built with `--puppet-liftable`; the build log has the
   carry AS line.
-- A tries to lift adult B: nothing happens on either screen (no lift, no message); A's log has no
-  `coop: lift:` line for B; the server's `lifts_not_young` stays 0 (the ask is never sent).
+- A lifts adult B (every pair since 2026-12-14): as young B, B standing over A's head in its own pose.
 - B ages while carried: in the game the age changes only in the Temple of Time's Master Sword event, which
   frees B first (the event gate). So A carries B into the Temple of Time and B takes or puts back the sword:
   B's log `freed itself from P1`, input back, B falls and lands by its own (screenshot B); A's log `landed`,
@@ -599,8 +593,8 @@ screen shows it. No number here is ours where the game has one.
   5.1 only cover the moments between a mode change and the re-make (and a downed player).
 - **With lift (phase 3) in the same pack** (merge of integrate-0116, 2026-11-19): both switches together give
   each young puppet AND its `_Pvp` twin Ruto's `LiftableRef` and the carried pose (`asb_carry`), so a young
-  player stays liftable with PvP on; the adult puppet and its `_Pvp` twin get the PvP pieces only and are never
-  liftable (byte for byte the PvP-only adult copy). Tests: `test_pack_carry_and_pvp_together`,
+  player stays liftable with PvP on; the adult puppet and its `_Pvp` twin get the `LiftableRef` too since
+  2026-12-14, without the carried pose. Tests: `test_pack_carry_and_pvp_together`,
   `test_build_liftable_and_pvp_together` (tools/puppet_pack/tests/test_puppet_pack.py).
 - Glue on but the pack has no `_Pvp` actors (manifest without `"pvp": true`, an old pack): the game says
   `PVP_NATIVE 0` and keeps today's 242/243. A native victim that gets an old `PVP_HIT` (242) from a non-native

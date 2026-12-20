@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop/protocol/join_password.hpp"
 
 namespace coop::protocol::test {
 
@@ -103,6 +104,8 @@ inline std::vector<Message> object_messages() {
   all.push_back(OcarinaBend{0, 0, 0});
   all.push_back(Whisper{0, 2, "meet at the well"});
   all.push_back(Whisper{3, 16, "x"});
+  all.push_back(EventRing{0, {{0, 12}, {1, 0xffffffffu}}});
+  all.push_back(EventRing{4, {{7, 0}}});
   {
     FlagDigest d{3, 0x9e3779b9u, 1200, 0x8000000000000001ull, {}};
     for (std::size_t i = 0; i < d.buckets.size(); ++i) d.buckets[i] = static_cast<std::uint32_t>(i * 0x01010101u);
@@ -111,10 +114,15 @@ inline std::vector<Message> object_messages() {
   all.push_back(FlagDigest{});
   all.push_back(FlagDigestAsk{2, 0x12345678u, {0, 63, 7}});
   all.push_back(FlagDigestAsk{0, 0, {5}});
+  all.push_back(FlagLoad{0x9e3779b9u, 0xfffffffeu});
+  all.push_back(FlagLoad{});
   all.push_back(VoiceFrame{2, 65535, 0, {0xf8, 0xff, 0xfe}});
   all.push_back(VoiceFrame{0, 7, voice::end, {}});
   all.push_back(LinkSound{2, "Pl_Voice_Attack_00"});
   all.push_back(LinkSound{0, "Ocarina_D"});
+  all.push_back(LinkSound{3, "Voice_LockOnEnemy_Hey", kLinkEffectNavi});  // her Navi's voice (build-sync-net-lanes-0144)
+  all.push_back(EnemySound{2, ObjectId{ObjectKind::placed, 0, 0xabcdef}, "Enemy_Keese_Fly"});  // build-sync-net-lanes-0144
+  all.push_back(EnemySound{0, ObjectId{ObjectKind::made, 3, 9}, "Bite"});
   all.push_back(LinkEffect{2, 0, "RotationCut_ChargeFull"});
   all.push_back(LinkEffect{3, 0, "Blur_Default", 1});  // a held piece's key: slot 0's sword
   all.push_back(LinkEffect{0, kLinkEffectEnd, "DinFire"});
@@ -218,6 +226,8 @@ inline std::vector<Message> every_message() {
   all.push_back(NaviSample{3, 0, {}, {0, 0, 0, 1}});
   all.push_back(NaviState{0, kNaviAttentionEnemy, kNaviLockingOn, 0, {}});
   all.push_back(NaviState{2, kNaviAttentionNone, kNaviHidden, 5, {0.1f, 1.9f, -0.4f}});
+  all.push_back(MirrorBody{0, 1, kMirrorOn, "WaterTemple", {-77.9f, 125.5f, -60.0f}, 1.5f, "Wait", 12.5f});
+  all.push_back(MirrorBody{3, 2, 0, "WaterTemple", {}, 0.0f, "", 0.0f});
   all.push_back(PlayerForm{0, 1, true, "Enemy_Stalchild", "HyruleField"});
   all.push_back(PlayerForm{4, 7, false, "", ""});
   {
@@ -227,9 +237,17 @@ inline std::vector<Message> every_message() {
     all.push_back(FormMoves{2, 1, 0, {}});
     all.push_back(KillCredit{0, 2, "Enemy_Stalchild"});
     all.push_back(KillCredit{3, 1, "Enemy_Moblin"});
+    all.push_back(GrabState{0, 2, 5, 1, kGrabOn});
+    all.push_back(GrabState{3, 1, 9, 4, static_cast<std::uint8_t>(static_cast<std::uint8_t>(GrabEnd::holder_gone) << 1)});
     all.push_back(SidePick{kHvSideOther});
     all.push_back(SideSet{3, 1});
     all.push_back(HvScore{{{1, 2, 0}, {3, 0, 4}}});
+    all.push_back(HvReady{3, 0});
+    all.push_back(HvReady{0, 3});
+    all.push_back(HvPreflight{0x05, {{1, 0}, {2, 0x11}}});
+    all.push_back(HvPreflight{});
+    all.push_back(HvSetup{HvStage::started, 7, 1, {}, {}});
+    all.push_back(HvSetup{HvStage::staged, 2, 0, "Spot04", "Entrance"});
     all.push_back(SideState{{SideEntry{1, HvSide::hero, SideReason::taken},
                              SideEntry{2, HvSide::villain, SideReason::taken}}});
     all.push_back(SideState{});
@@ -248,12 +266,26 @@ inline std::vector<Message> every_message() {
   all.push_back(LobbyMutes{1, 0});
   all.push_back(LobbyResult{LobbyActionKind::ban, 4, LobbyResultCode::done});
   all.push_back(LobbyResult{LobbyActionKind::mute_voice, 1, LobbyResultCode::not_host});
+  // Banned players (design-perma-ban-0144 Phase 3).
+  all.push_back(LobbyBans{});
+  all.push_back(LobbyBans{lobby_bans::rules | lobby_bans::admin, 61, 14,
+                          {LobbyBanRow{BanRowKind::ban, 15, 20804, BanWhy::none, 4, 0, "Riley", ""},
+                           LobbyBanRow{BanRowKind::let_in, 16, 20805, BanWhy::none, 1, 0, "Max", ""},
+                           LobbyBanRow{BanRowKind::turned_away, 3, 20805, BanWhy::same_pc, 0, ban_row::can_let_in,
+                                       "A name of thirty-two characters!", "Riley"}}});
+  all.push_back(LobbyBanEdit{LobbyBanOp::show, 7, ""});
+  all.push_back(LobbyBanEdit{LobbyBanOp::unban, 15, "Riley"});
+  all.push_back(LobbyBanEdit{LobbyBanOp::let_in, 3, "Max"});
   // Host approval (protocol 13).
   all.push_back(Refused{RefuseReason::not_let_in});
   all.push_back(JoinKnock{7, 60, join_knock::known, "Riley"});
   all.push_back(JoinKnock{0xFFFF'FFFFu, 0, 0, "Big Goron"});
   all.push_back(JoinAllow{7, true, true});
   all.push_back(JoinAllow{1, false, false});
+  // Player ids (design-perma-ban-0144).
+  all.push_back(HostId{IdPublicKey{1, 2, 3}, IdSignature{4, 5, 6}});
+  all.push_back(PlayerId{std::vector<std::uint8_t>(kMinSealedPlayerIdBytes, 7)});
+  all.push_back(PlayerId{std::vector<std::uint8_t>(kMaxSealedPlayerIdBytes, 9)});
   // Split screen (protocol 11, "Local players").
   all.push_back(LocalJoin{2, "Mido"});
   all.push_back(LocalJoined{1, 5, RefuseReason::server_full});

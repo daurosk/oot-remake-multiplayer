@@ -77,7 +77,7 @@ bool Finite(const std::array<float, N>& v) {
 std::optional<coop::protocol::NaviSample> NaviSender::Tick(const NaviSeen& navi,
                                                            const std::optional<Vec3>& link_position,
                                                            const std::optional<CoopPuppet::Quat>& link_rotation,
-                                                           std::uint64_t now_ms) {
+                                                           std::uint64_t now_ms, std::optional<float> nearest_m) {
     namespace proto = coop::protocol;
     if (!link_position || !Finite(*link_position)) {
         return std::nullopt;
@@ -103,7 +103,7 @@ std::optional<coop::protocol::NaviSample> NaviSender::Tick(const NaviSeen& navi,
     }
     const bool changed = !sent_ || m.flags != last_.flags;
     const bool moved = Distance(*link_position, link_at_) > kStillM || Distance(m.offset, last_.offset) > kStillM;
-    const std::uint64_t every = moved ? kEveryMs : kStillEveryMs;
+    const std::uint64_t every = EveryMs(moved, nearest_m);
     if (!changed && now_ms < last_ms_ + every) {
         return std::nullopt;
     }
@@ -111,6 +111,39 @@ std::optional<coop::protocol::NaviSample> NaviSender::Tick(const NaviSeen& navi,
     last_ms_ = now_ms;
     last_ = m;
     link_at_ = *link_position;
+    return m;
+}
+
+std::uint64_t NaviSender::EveryMs(bool moved, std::optional<float> nearest_m) {
+    const std::uint64_t base = moved ? kEveryMs : kStillEveryMs;
+    if (!nearest_m || !std::isfinite(*nearest_m) || *nearest_m > kFarM) return kFarEveryMs;
+    if (*nearest_m > kMidM) return std::max(base, kStillEveryMs);
+    if (*nearest_m > kNearM) return std::max(base, kMidEveryMs);
+    return base;
+}
+
+std::optional<float> NearestOther(const std::vector<CoopPuppet::Target>& targets, const std::optional<Vec3>& local) {
+    if (!local || !Finite(*local)) return std::nullopt;
+    std::optional<float> best;
+    for (const CoopPuppet::Target& t : targets) {
+        if (t.number == 0 || !Finite(t.position)) continue;  // the debug puppet is nobody's
+        const float d = Distance(t.position, *local);
+        if (!best || d < *best) best = d;
+    }
+    return best;
+}
+
+namespace {
+std::atomic<float> g_nearest_other{-1.0f};  // < 0: none
+}  // namespace
+
+void SetNearestOther(std::optional<float> metres) {
+    g_nearest_other.store(metres ? *metres : -1.0f, std::memory_order_relaxed);
+}
+
+std::optional<float> NearestOtherM() {
+    const float m = g_nearest_other.load(std::memory_order_relaxed);
+    if (m < 0.0f) return std::nullopt;
     return m;
 }
 
@@ -238,11 +271,13 @@ CoopPuppet::Input Follower::Follow(const CoopPuppet::Input& puppets, std::uint64
     CoopPuppet::Input out;
     out.main_base = puppets.main_base;
     out.scene = puppets.scene;
+    SetNearestOther(NearestOther(puppets.targets, local));  // build-sync-net-lanes-0144 P3: ShareNavi's rate
     // The puppets' wait for the drawing after a load: a fairy made during the
     // loading screen is refused or never drawn (issue 93), so she waits too.
     out.camera = puppets.camera;
     out.drawn_since_ms = puppets.drawn_since_ms;
     out.settle_ms = puppets.settle_ms;
+    out.link_gate = puppets.link_gate;   // fix-charsel-black-screen-0144: she waits for our Link as they do
     if (puppets.scene != scene_) {
         scene_ = puppets.scene;
         tracks_.clear();
@@ -801,10 +836,17 @@ struct Glue {
                                                                       : "hide";
             const bool drawn = flags_ok && (flags & kVisibleBits) == kVisibleBits;
             const bool far = at_ok && body && Distance(at, *body) > kProofFarM;
-            LOG_INFO(Core, "fairy coop: P{} fairy at {}, body at {}, drawn {} (visible bits {:#x} of {:#x}, show {}{}){}",
+            // fix-navi-puppet-frozen-0144: her actor's state when the game does not run her (not drawn by the director
+            // then, Director's live step; before, she hung where she was with 'show' here).
+            std::uint32_t state = 0;
+            const bool state_ok = ReadValue(guest, slot.actor + CoopPuppet::addr::kActorState, state);
+            const std::string run = !state_ok                                 ? std::string(", state not read")
+                                    : state != CoopPuppet::addr::kStatePresent ? fmt::format(", not run by the game: state {}", state)
+                                                                               : std::string();
+            LOG_INFO(Core, "fairy coop: P{} fairy at {}, body at {}, drawn {} (visible bits {:#x} of {:#x}, show {}{}{}){}",
                      player, at_ok ? xyz(at) : std::string("(unread)"), body ? xyz(*body) : std::string("(none shown)"),
                      flags_ok ? (drawn ? "yes" : "no") : "unread", flags & kVisibleBits, kVisibleBits, show,
-                     slot.number != player ? fmt::format(", slot {}", slot.number) : std::string(),
+                     slot.number != player ? fmt::format(", slot {}", slot.number) : std::string(), run,
                      far ? fmt::format(": {:.1f} m from the body", Distance(at, *body)) : std::string());
         }
     }
@@ -845,6 +887,7 @@ struct Glue {
         director = std::make_unique<CoopPuppet::Director>(
             [](const std::string& line) { LOG_INFO(Core, "fairy {}", line); },
             EnvOn("LICHII_COOP_DEBUG_PUPPET"));
+        director->SetCreateGate(CoopCreateGate::Shared());  // fix-create-oom-crash-0144: the puppets' gate (one per scene)
         // Navi has a physics body: a plain write of her place is undone.
         director->SetMatrixCall(true);
         director->SetRefusedWhy(pack_missing);  // fix-fairy-no-pack-0142: a refusal names it, no guess
@@ -1219,7 +1262,10 @@ std::uint8_t NaviTargetNow(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     const CoopNaviState::NaviLock t = NaviLockNow(guest, main_base);
     const std::optional<std::int32_t> locking_on = OwnLockingOn();
     const bool zl = OwnZlHeld();
-    const std::uint8_t player = CoopNaviState::HeldPlayer(t, locking_on, zl);
+    // fix-form-player-lockon-0144: in a form with the ZL hold on, the hold player (CoopFormAnchor::HoldPlayer, published
+    // by the forms caller) is held when her own pick names no player (or that one). As Link: none published, today's rule.
+    const std::uint8_t hold = CoopFormAnchor::TheHoldShare().Get();
+    const std::uint8_t player = CoopNaviState::HeldPlayerOrHold(t, locking_on, zl, hold);
     // fix-owner5b-u6: one line each time her own pick of a player's body is or stops being held back (no ZL lock).
     // One caller (coop_objects.cpp NaviOverrideFrame, calc thread).
     static std::uint8_t held_back = 0;
@@ -1231,7 +1277,9 @@ std::uint8_t NaviTargetNow(CoopPuppet::Guest& guest, std::uint64_t main_base) {
                      now_held_back, locking_on ? std::to_string(*locking_on) : std::string("unread"));
         } else {
             const char* why = "she picked something else";
-            if (player != 0) {
+            if (player != 0 && CoopNaviState::HeldPlayer(t, locking_on, zl) == 0) {
+                why = "held by the form's ZL hold";
+            } else if (player != 0) {
                 why = CoopNaviState::HeldSource(locking_on, zl) == CoopNaviState::HeldBy::locking_on ? "held by LockingOn 1"
                                                                                                     : "held by ZL held";
             }
@@ -1306,8 +1354,10 @@ void ShareNaviState(CoopPuppet::Guest& guest, NaviShare& s, coop::host::Session*
     }
     // fix-owner5b-u6: a player only while ZL holds the lock (her LockingOn, read just above, or our ZL held: the one
     // rule of NaviTargetNow), never her own pick.
-    if (const std::uint8_t target = CoopNaviState::HeldPlayer(lock, values[CoopNaviState::kLockingOn],
-                                                              s.own_zl.load(std::memory_order_relaxed));
+    // fix-form-player-lockon-0144: and the form's hold player, as NaviTargetNow.
+    if (const std::uint8_t target = CoopNaviState::HeldPlayerOrHold(lock, values[CoopNaviState::kLockingOn],
+                                                                    s.own_zl.load(std::memory_order_relaxed),
+                                                                    CoopFormAnchor::TheHoldShare().Get());
         target != 0) {
         now = CoopNaviState::WithTarget(now, target, seen.position, BodyPlaceOf(target));
         if (now.target == 0 && s.logged_no_body != target) {
@@ -1412,7 +1462,7 @@ void ShareNavi(Core::System& system, std::uint64_t main_base, coop::host::Sessio
                        guest.Read(s.navi + pa::kActorRotation, seen.rotation.data(), sizeof seen.rotation);
     }
     ShareNaviState(guest, s, session, main_base, seen, now_ms);
-    const auto m = s.sender.Tick(seen, link_position, link_rotation, now_ms);
+    const auto m = s.sender.Tick(seen, link_position, link_rotation, now_ms, NearestOtherM());  // P3: by distance
     if (!m) {
         return;
     }

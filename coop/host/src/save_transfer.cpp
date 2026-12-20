@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -1184,15 +1185,14 @@ std::optional<OwnRecord> load_own_record(const fs::path& records_dir, std::strin
   return parse_own_record(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
 }
 
-bool save_own_record(const fs::path& records_dir, std::string_view id, const OwnRecord& record) {
-  const auto path = own_record_path(records_dir, id);
-  if (!path) return false;
+namespace {
+// A record file written whole: a temp file named with the process id, then renamed over.
+bool write_record_whole(const fs::path& records_dir, const fs::path& path, std::string_view text) {
   std::error_code ec;
   fs::create_directories(records_dir, ec);
   if (ec) return false;
-  const std::string text = own_record_text(record);
   // (the temp file carries the process id: two games sharing a folder by mistake never write one temp file)
-  fs::path tmp = *path;
+  fs::path tmp = path;
   tmp += "." + std::to_string(process_id()) + ".tmp";
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -1204,13 +1204,116 @@ bool save_own_record(const fs::path& records_dir, std::string_view id, const Own
       return false;
     }
   }
-  fs::rename(tmp, *path, ec);
+  fs::rename(tmp, path, ec);
   if (ec) {
     std::error_code rec;
     fs::remove(tmp, rec);
     return false;
   }
   return true;
+}
+
+bool place_name_ok(std::string_view name) {
+  return !name.empty() && name.size() <= 64 &&
+         std::all_of(name.begin(), name.end(), [](char c) { return c > ' ' && c < 0x7f; });
+}
+
+std::string place_float(float v) {
+  char buf[32];
+  const auto r = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, 2);
+  return r.ec == std::errc() ? std::string(buf, r.ptr) : std::string("0");
+}
+
+std::optional<float> parse_place_float(std::string_view s) {
+  float v = 0;
+  const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+  if (r.ec != std::errc() || r.ptr != s.data() + s.size() || !std::isfinite(v)) return std::nullopt;
+  return v;
+}
+}  // namespace
+
+bool save_own_record(const fs::path& records_dir, std::string_view id, const OwnRecord& record) {
+  const auto path = own_record_path(records_dir, id);
+  if (!path) return false;
+  return write_record_whole(records_dir, *path, own_record_text(record));
+}
+
+std::string place_record_text(const PlaceRecord& record) {
+  std::string out = "coop-own-place 1\n";
+  out += "scene " + record.scene + "\n";
+  out += "start " + record.start + "\n";
+  out += "at " + place_float(record.x) + " " + place_float(record.y) + " " + place_float(record.z) + "\n";
+  out += std::string("age ") + (!record.age ? "-" : *record.age == 0 ? "child" : "adult") + "\n";
+  out += "written " + std::to_string(record.written_ms) + "\n";
+  return out;
+}
+
+std::optional<PlaceRecord> parse_place_record(std::string_view text) {
+  std::vector<std::string_view> lines;
+  for (std::size_t at = 0; at < text.size();) {
+    std::size_t end = text.find('\n', at);
+    if (end == std::string_view::npos) end = text.size();
+    std::string_view line = text.substr(at, end - at);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (!line.empty()) lines.push_back(line);
+    at = end + 1;
+  }
+  if (lines.size() != 6 || lines[0] != "coop-own-place 1") return std::nullopt;
+  const auto value = [&](std::size_t i, std::string_view key) -> std::optional<std::string_view> {
+    if (lines[i].size() <= key.size() + 1 || lines[i].substr(0, key.size()) != key || lines[i][key.size()] != ' ') {
+      return std::nullopt;
+    }
+    return lines[i].substr(key.size() + 1);
+  };
+  PlaceRecord r;
+  const auto scene = value(1, "scene");
+  const auto start = value(2, "start");
+  const auto at = value(3, "at");
+  const auto age = value(4, "age");
+  const auto written = value(5, "written");
+  if (!scene || !start || !at || !age || !written || !place_name_ok(*scene) || !place_name_ok(*start)) {
+    return std::nullopt;
+  }
+  r.scene = std::string(*scene);
+  r.start = std::string(*start);
+  const std::size_t s1 = at->find(' ');
+  const std::size_t s2 = s1 == std::string_view::npos ? s1 : at->find(' ', s1 + 1);
+  if (s2 == std::string_view::npos) return std::nullopt;
+  const auto x = parse_place_float(at->substr(0, s1));
+  const auto y = parse_place_float(at->substr(s1 + 1, s2 - s1 - 1));
+  const auto z = parse_place_float(at->substr(s2 + 1));
+  if (!x || !y || !z) return std::nullopt;
+  r.x = *x, r.y = *y, r.z = *z;
+  if (*age == "child") {
+    r.age = 0;
+  } else if (*age == "adult") {
+    r.age = 1;
+  } else if (*age != "-") {
+    return std::nullopt;
+  }
+  const auto w = std::from_chars(written->data(), written->data() + written->size(), r.written_ms);
+  if (w.ec != std::errc() || w.ptr != written->data() + written->size()) return std::nullopt;
+  return r;
+}
+
+std::optional<fs::path> place_record_path(const fs::path& records_dir, std::string_view id) {
+  if (!valid_game_id(id) || records_dir.empty()) return std::nullopt;
+  return records_dir / (id.empty() ? std::string("host-unknown.place.txt") : std::string(id) + ".place.txt");
+}
+
+std::optional<PlaceRecord> load_place_record(const fs::path& records_dir, std::string_view id) {
+  const auto path = place_record_path(records_dir, id);
+  if (!path) return std::nullopt;
+  const auto bytes = read_file(*path);
+  if (!bytes) return std::nullopt;
+  return parse_place_record(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+}
+
+bool save_place_record(const fs::path& records_dir, std::string_view id, const PlaceRecord& record) {
+  if (!place_name_ok(record.scene) || !place_name_ok(record.start)) return false;
+  const auto path = place_record_path(records_dir, id);
+  if (!path) return false;
+  return write_record_whole(records_dir, *path, place_record_text(record));
 }
 
 std::optional<OwnRecord> adopt_own_values(const fs::path& coop_dir, const OwnSource& source) {

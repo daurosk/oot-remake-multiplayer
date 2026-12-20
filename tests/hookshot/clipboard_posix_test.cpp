@@ -463,3 +463,73 @@ TEST_CASE("Linux clipboard: a Take while SDL's thread copies a kept copy waits f
     CHECK(done->ok);
     CHECK(std::string(done->way) == "SDL's clipboard");
 }
+
+TEST_CASE("Linux clipboard: no key: a kept copy gets SDL's turn from the window loop's main-thread call (auto-642ed57c)") {
+    Desktop d("", "");   // (no tool: Steam Deck Game Mode; a pad player in Longshot's menu gives the module no key)
+    const FakeSdl sdl;
+    const std::uint64_t ticket = CoopClipboard::CopyLater("PAD-CODE");
+    JobsDone();
+    std::thread([] { CoopClipboard::MainThreadTurn(); }).join();   // (another thread: no turn)
+    CHECK(g_sdl_calls == 0);
+    CHECK_FALSE(CoopClipboard::Take(ticket).has_value());
+    CoopClipboard::MainThreadTurn();   // (the test's main thread, as Longshot's window loop is the process's)
+    CHECK(g_sdl_calls == 1);
+    CHECK(g_sdl_clip == "PAD-CODE");
+    const auto done = CoopClipboard::Take(ticket);
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+    CHECK(std::string(done->way) == "SDL's clipboard");
+    CHECK(done->why.empty());
+    CoopClipboard::MainThreadTurn();   // (none kept now: SDL is not asked again)
+    CHECK(g_sdl_calls == 1);
+}
+
+TEST_CASE("Linux clipboard: a failed copy says why: no tool and no SDL") {
+    Desktop d("", "");
+    const auto done = Wait(CoopClipboard::CopyLater("NO-WAY"));   // (no FakeSdl: the test has no SDL loaded)
+    REQUIRE(done.has_value());
+    CHECK_FALSE(done->ok);
+    CHECK(done->why.find("no clipboard tool (wl-copy, xclip or xsel)") != std::string::npos);
+    CHECK(done->why.find("no SDL found") != std::string::npos);
+}
+
+TEST_CASE("Linux clipboard: a failed copy says why: no tool and SDL refused on its turn") {
+    Desktop d("", "");
+    const FakeSdl sdl;
+    g_sdl_takes = false;
+    const std::uint64_t ticket = CoopClipboard::CopyLater("REFUSED");
+    JobsDone();
+    CoopClipboard::MainThreadTurn();
+    const auto done = CoopClipboard::Take(ticket);
+    REQUIRE(done.has_value());
+    CHECK_FALSE(done->ok);
+    CHECK(done->why == "no clipboard tool (wl-copy, xclip or xsel) for this desktop; SDL refused");
+}
+
+TEST_CASE("Linux clipboard: a failed copy says why: SDL refused on its thread, then no tool") {
+    Desktop d("", "");
+    const FakeSdl sdl;
+    g_sdl_takes = false;
+    const CoopClipboard::OnSdlThread sdl_thread;
+    const auto done = Wait(CoopClipboard::CopyLater("REFUSED-HERE"));
+    REQUIRE(done.has_value());
+    CHECK_FALSE(done->ok);
+    CHECK(done->why == "no clipboard tool (wl-copy, xclip or xsel) for this desktop; SDL refused");
+}
+
+TEST_CASE("Linux clipboard: a kept copy a newer one drops says so") {
+    Desktop d("", "");
+    const FakeSdl sdl;
+    const std::uint64_t old_one = CoopClipboard::CopyLater("OLD-WHY");
+    JobsDone();
+    const std::uint64_t new_one = CoopClipboard::CopyLater("NEW-WHY");
+    const auto dropped = CoopClipboard::Take(old_one);
+    REQUIRE(dropped.has_value());
+    CHECK_FALSE(dropped->ok);
+    CHECK(dropped->why.find("a newer copy was asked first") != std::string::npos);
+    JobsDone();
+    CoopClipboard::MainThreadTurn();
+    const auto done = CoopClipboard::Take(new_one);
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+}

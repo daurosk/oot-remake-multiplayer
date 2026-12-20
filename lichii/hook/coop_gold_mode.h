@@ -22,6 +22,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -33,7 +34,7 @@
 #include <vector>
 
 #include "coop/host/flags.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 
 namespace CoopGoldMode {
 
@@ -72,6 +73,12 @@ bool Told();
 // only once the session's mode is known to be Not shared: never in the frames before the
 // welcome, where a mode left from an earlier session could still be in force.
 inline bool KeepLocalNow() { return Told() && NotShared(); }
+// fix-items-off-pickups-0144: LICHII_COOP_ITEMS=0 in this game (the hook's Begin sets it): every game keeps its own
+// Gold Skulltulas and tokens on the wire as Not shared does (not on the objects sync, no token owed, not noted as a
+// pickup). No race is kept for it: that stays the host's Not shared mode only.
+inline std::atomic<bool> g_items_own{false};
+inline void SetItemsOwn(bool own) { g_items_own.store(own, std::memory_order_relaxed); }
+inline bool OwnSkulltulas() { return NotShared() || g_items_own.load(std::memory_order_relaxed); }
 
 // Not shared, a guest: the host's save (at join, and at Resync from host) is written with this game's own race with
 // that host (review of f36a8852; KeepRaceIn below). Each placement key in `skulltula_keys` and its twin (gold_skulltula_twin) take the race's

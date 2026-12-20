@@ -829,7 +829,8 @@ class HookshotGames:
         self.say("%s: started pid %d, bridge %s" % (x, self.procs[x].pid, sock))
         if getattr(hk, "place_games", None):   # (its window on the chosen monitor as soon as it is there)
             hk.place_games({x: self.procs[x].pid}, self.display, self.say, wait=30.0)
-        self.bridges[x] = (sock, hk.Bridge.connect(sock, timeout=120))
+        cg = getattr(hk, "connect_game", None)   # (a game that ended fails at once, not after 120 s)
+        self.bridges[x] = (sock, cg(sock, self.procs[x], x) if cg else hk.Bridge.connect(sock, timeout=120))
         if wait:
             (self.wait_ready if idle else self.wait_joined)(x)
 

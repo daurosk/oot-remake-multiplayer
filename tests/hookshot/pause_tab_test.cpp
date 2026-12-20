@@ -1514,6 +1514,35 @@ TEST_CASE("pause tab (#322): the hop to the Characters tab taps L until the stri
     CHECK(CharactersHopNext(slow, true, true, 2, 1000 + kHopMaxMs + 1) == HopStep::kGiveUp);
 }
 
+TEST_CASE("pause tab (rca-f1-lost-press-0144): each hop L is held for kHopTapMs, so a late read of the game still gets it") {
+    using namespace CoopPauseTab;
+    CharactersHop h;
+    CHECK(CharactersHopNext(h, false, true, 2, 1000) == HopStep::kTapL);
+    // The game took no step yet (Map still lit): L held at every read, never "the left edge" meanwhile.
+    for (std::uint64_t now = 1004; now < 1000 + kHopTapMs; now += 4) CHECK(CharactersHopNext(h, false, true, 2, now) == HopStep::kTapL);
+    CHECK(CharactersHopNext(h, false, true, 1, 1000 + kHopTapMs) == HopStep::kWait);   // (let go, then the gap)
+    CHECK(h.taps == 1);
+    CHECK(CharactersHopNext(h, false, true, 1, 1000 + kHopGapMs) == HopStep::kTapL);
+    CHECK(h.taps == 2);
+    // The last tap is held to its end, then the limit.
+    CharactersHop t;
+    std::uint64_t now = 1000;
+    int edges = 0, reads = 0;
+    bool prev = false;
+    for (; now < 1000 + kHopMaxMs; now += 4) {
+        const HopStep s = CharactersHopNext(t, true, true, 2, now);
+        const bool l = s == HopStep::kTapL;
+        edges += (l && !prev) ? 1 : 0, reads += l ? 1 : 0, prev = l;
+        if (s == HopStep::kGiveUp) break;
+    }
+    CHECK(edges == kHopMaxTaps);
+    CHECK(reads == kHopMaxTaps * static_cast<int>(kHopTapMs / 4));
+    // Shut while held: over at once.
+    CharactersHop s;
+    CHECK(CharactersHopNext(s, false, true, 2, 1000) == HopStep::kTapL);
+    CHECK(CharactersHopNext(s, false, false, 2, 1004) == HopStep::kGiveUp);
+}
+
 TEST_CASE("pause tab: the fourth tab's place and fades taken one update ahead, not past where they head") {
     CHECK(Ahead(1023.83f, 1020.12f, 1000.0f) == doctest::Approx(1016.41f));   // (the strip's drop, a run's numbers)
     CHECK(Ahead(1000.48f, 1000.34f, 1000.0f) == doctest::Approx(1000.20f));
@@ -1835,6 +1864,55 @@ TEST_CASE("pause tab (tabs-overhaul-01110 step 2): native mode leaves the Map's 
     REQUIRE(p.MinusTab() == 0);
     p.MinusToMap();
     CHECK(p.MinusTab() == -1);
+}
+
+TEST_CASE("pause tab (rca-mp-tab-after-host-left-0144): the R / ZR that opens ours stays the game's while held, once") {
+    for (const std::uint64_t right : {kPadR, kPadZR}) {
+        Page p = UsablePage();
+        p.SetMinusTabsUsable(true);
+        p.SetMinusNative(true);
+        std::uint64_t now = 1000;
+        p.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), now);
+        // Held for 5 reads (the game reads the pad several times a frame): every read has it, one step only.
+        for (int i = 0; i < 5; ++i) {
+            CHECK((p.OnPad(right, now + 10 + i) & right) != 0);
+            CHECK(p.MinusTab() == 0);
+        }
+        CHECK(p.TakeStripSound() == nullptr);
+        // B, + and - stay the game's beside it; A and the D-pad stay ours.
+        CHECK((p.OnPad(right | kPadB, now + 16) & (right | kPadB)) == (right | kPadB));
+        CHECK((p.OnPad(right | kPadA, now + 17) & kPadA) == 0);
+        CHECK((p.OnPad(right | kPadA, now + 17) & right) != 0);
+        // Let go, then again: a new press is ours (R steps to Lobby, ZR pages), kept from the game.
+        p.OnPad(0, now + 20);
+        CHECK((p.OnPad(right, now + 22) & right) == 0);
+        CHECK(p.MinusTab() == (right == kPadR ? 1 : 0));
+        CHECK((p.OnPad(right, now + 24) & right) == 0);
+        p.OnPad(0, now + 26);
+    }
+    // The module puts the Map back (CoopMenu_00 never came) with R still held: no new step onto ours.
+    Page p = UsablePage();
+    p.SetMinusTabsUsable(true);
+    p.SetMinusNative(true);
+    std::uint64_t now = 1000;
+    p.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), now);
+    p.OnPad(kPadR, now + 10);
+    REQUIRE(p.MinusTab() == 0);
+    p.MinusToMap();
+    for (int i = 0; i < 3; ++i) {
+        p.OnPad(kPadR, now + 12 + i);
+        CHECK(p.MinusTab() == -1);
+    }
+    p.OnPad(0, now + 16);
+    p.OnPad(kPadR, now + 18);
+    CHECK(p.MinusTab() == 0);
+    // Without native mode nothing of this: the R that opens ours is kept from the game as before.
+    Page c = UsablePage();
+    c.SetMinusTabsUsable(true);
+    c.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), now);
+    CHECK((c.OnPad(kPadR, now + 10) & kPadR) == 0);
+    CHECK((c.OnPad(kPadR, now + 11) & kPadR) == 0);
+    CHECK(c.MinusTab() == 0);
 }
 
 TEST_CASE("pause tab (tabs-overhaul-01110 step 2): without native mode the Map's ZR stays the game's and R is kept from it") {
@@ -2909,6 +2987,206 @@ TEST_CASE("pause tab: a sound whose game call could not be made is kept for the 
     CHECK(p.TakeStripSound() == nullptr);
 }
 
+// build-trial-again-reask-0144 (fault 15b): the drive to the title (ToTitleDrive), replayed from the tester's log
+// (keep-ip21-again-title-twice): the question answered, the game's own trip slow, a second ask, the title held by its
+// event, the loads, the arena.
+namespace {
+using Drive = CoopPauseTab::ToTitleDrive;
+Drive::In Walk(std::uint64_t now) {   // (the pause menu up on System, the cursor on Title Screen)
+    Drive::In in;
+    in.now = now;
+    in.seen = in.open = in.on_system = in.on_title_button = true;
+    return in;
+}
+Drive::In Quiet(std::uint64_t now, bool title = false, bool event = false, bool map_change = false) {
+    Drive::In in;
+    in.now = now;
+    in.title = title, in.event = event, in.map_change = map_change, in.underway = map_change;
+    return in;
+}
+// Walked to the question and answered at the end; returns the time.
+std::uint64_t Answer(Drive& d, std::uint64_t now) {
+    for (int i = 0; i < 10 && d.Phase() == 1; ++i, now += 50) d.Step(Walk(now));
+    REQUIRE(d.Phase() == 2);
+    d.Answered(now, true);
+    return now;
+}
+}  // namespace
+
+TEST_CASE("build-trial-again-reask-0144 T1: a slow title after the answer: no second ask, nothing pressed after it") {
+    Drive d;
+    std::uint64_t now = 100000;
+    REQUIRE(d.Ask(now));
+    now = Answer(d, now);
+    CHECK(d.Phase() == 3);
+    for (int i = 0; i < 62; ++i, now += 50) d.Step(Quiet(now));   // 3.1 s: the game's trip, no title yet
+    const bool second = d.Ask(now);   // (the trial's AskTitleAgain: GoingToTitle false before)
+    CHECK_FALSE(second);
+    CHECK(d.Phase() == 3);
+    for (int i = 0; i < 100; ++i, now += 50) d.Step(Quiet(now, true, true));   // the title, its event
+    CHECK(d.Phase() == 0);
+    CHECK(d.End() == CoopPauseTab::ToTitleEnd::arrived);
+    int pressed = 0;
+    for (int i = 0; i < 200; ++i, now += 50) {   // the loads (map changes), then the arena's wave 1
+        if (d.Phase() == 0) continue;
+        const auto out = d.Step(Quiet(now, false, false, i < 100));
+        if (out.tap != Drive::Tap::over && out.tap != Drive::Tap::hold && out.tap != Drive::Tap::none) ++pressed;
+    }
+    CHECK(pressed == 0);
+    CHECK(d.Phase() == 0);
+}
+
+TEST_CASE("build-trial-again-reask-0144 T2: the title up while an event holds: the way there is over") {
+    Drive d;
+    std::uint64_t now = 5000;
+    REQUIRE(d.Ask(now));
+    auto out = d.Step(Quiet(now += 50, false, true));
+    CHECK(out.tap == Drive::Tap::hold);
+    out = d.Step(Quiet(now += 50, true, true));
+    CHECK(out.tap == Drive::Tap::over);
+    CHECK(out.line == Drive::Line::title_up);
+    CHECK(d.Phase() == 0);
+    CHECK(d.End() == CoopPauseTab::ToTitleEnd::arrived);
+    // answered, the title inside 3 s: over at the title, as today
+    REQUIRE(d.Ask(now += 50));
+    now = Answer(d, now);
+    d.Step(Quiet(now += 1000));
+    CHECK(d.Phase() == 3);
+    out = d.Step(Quiet(now += 50, true));
+    CHECK(d.Phase() == 0);
+    CHECK(d.End() == CoopPauseTab::ToTitleEnd::arrived);
+}
+
+TEST_CASE("build-trial-again-reask-0144 T3: Cancel drops a drive on the way to the question, never an answered one") {
+    Drive d;
+    std::uint64_t now = 5000;
+    CHECK_FALSE(d.Cancel());
+    REQUIRE(d.Ask(now));
+    CHECK(d.Cancel());
+    CHECK(d.Phase() == 0);
+    CHECK(d.End() == CoopPauseTab::ToTitleEnd::dropped);
+    REQUIRE(d.Ask(now += 50));
+    d.Step(Walk(now += 50));
+    d.Step(Walk(now += 200));
+    REQUIRE(d.Phase() == 2);
+    CHECK(d.Cancel());
+    CHECK(d.Phase() == 0);
+    REQUIRE(d.Ask(now += 50));
+    now = Answer(d, now);
+    CHECK_FALSE(d.Cancel());
+    CHECK(d.Phase() == 3);
+    CHECK(d.End() == CoopPauseTab::ToTitleEnd::running);
+}
+
+TEST_CASE("build-trial-again-reask-0144 T4: an answer not taken walks again, an answered title that never comes gives up") {
+    Drive d;
+    std::uint64_t now = 5000;
+    REQUIRE(d.Ask(now));
+    for (int i = 0; i < 10 && d.Phase() == 1; ++i, now += 50) d.Step(Walk(now));
+    REQUIRE(d.Phase() == 2);
+    d.Answered(now, false);   // (it did not take it)
+    CHECK(d.Phase() == 1);
+    now = Answer(d, now);
+    REQUIRE(d.Phase() == 3);
+    for (int i = 0; i < 200; ++i, now += 50) d.Step(Quiet(now, false, false, true));   // 10 s of a load: not counted
+    for (int i = 0; i < 380; ++i, now += 50) d.Step(Quiet(now));                       // 19 s
+    CHECK(d.Phase() == 3);
+    Drive::Out out;
+    for (int i = 0; i < 40 && d.Phase() == 3; ++i, now += 50) out = d.Step(Quiet(now));
+    CHECK(d.Phase() == 0);
+    CHECK(out.line == Drive::Line::answered_no_title);
+    CHECK(d.End() == CoopPauseTab::ToTitleEnd::left_no_title);
+}
+
+// fix-trial-title-answered-stuck-0144: gave_up means the game is still in play (a new ask walks the menu again);
+// an answer the game took whose title never comes is left_no_title (the game is leaving: never asked again).
+TEST_CASE("fix-trial-title-answered-stuck-0144: phase 3 over kAnsweredMaxMs ends left_no_title, phases 1-2 end gave_up") {
+    Drive::Out out;
+    {   // phase 1: the menu never comes
+        Drive d;
+        std::uint64_t now = 5000;
+        REQUIRE(d.Ask(now));
+        for (int i = 0; i < 2000 && d.Phase() != 0; ++i, now += 50) out = d.Step(Quiet(now));
+        CHECK(out.line == Drive::Line::given_up);
+        CHECK(d.End() == CoopPauseTab::ToTitleEnd::gave_up);
+    }
+    {   // phase 2: Title Screen pressed, the question never comes
+        Drive d;
+        std::uint64_t now = 5000;
+        REQUIRE(d.Ask(now));
+        for (int i = 0; i < 10 && d.Phase() == 1; ++i, now += 50) d.Step(Walk(now));
+        REQUIRE(d.Phase() == 2);
+        for (int i = 0; i < 2000 && d.Phase() != 0; ++i, now += 50) out = d.Step(Quiet(now));
+        CHECK(out.line == Drive::Line::given_up);
+        CHECK(d.End() == CoopPauseTab::ToTitleEnd::gave_up);
+    }
+    {   // phase 3: answered, the game's own way never ends
+        Drive d;
+        std::uint64_t now = 5000;
+        REQUIRE(d.Ask(now));
+        now = Answer(d, now);
+        const std::uint64_t answered = now;
+        for (int i = 0; i < 2000 && d.Phase() != 0; ++i, now += 50) out = d.Step(Quiet(now));
+        CHECK(out.line == Drive::Line::answered_no_title);
+        CHECK(d.End() == CoopPauseTab::ToTitleEnd::left_no_title);
+        CHECK(now - answered > CoopPauseTab::kAnsweredMaxMs);
+        CHECK(now - answered < CoopPauseTab::kAnsweredMaxMs + 200);
+    }
+}
+
+TEST_CASE("fix-trial-title-answered-stuck-0144 phase 0: the answered-no-title line names the game's state") {
+    CoopPauseTab::AnsweredNoTitleState s;
+    const std::string none = CoopPauseTab::AnsweredNoTitleLine(s);
+    CHECK(none.find("Sequence_IsLoadingBanc off") != std::string::npos);
+    CHECK(none.find("pause pages never seen") != std::string::npos);
+    CHECK(none.find("LoadingFade_00 not read") != std::string::npos);
+    CHECK(none.find("our Link not read") != std::string::npos);
+    s.loading = true, s.event_load_waits = true, s.event = true;
+    s.pages_ago_ms = 120, s.pages_state = 3, s.page = 4;
+    s.menu = "menu", s.world_runs = true;
+    s.link = true, s.scene = "KokiriForest_Child", s.x = -46.2f, s.y = 118.4f, s.z = 15.4f;
+    CHECK(CoopPauseTab::AnsweredNoTitleLine(s) ==
+          "coop: pause tab: back to the title: answered, no title: the game's state: Sequence_IsLoadingBanc on, an "
+          "event's map change waits yes, an event runs yes, pause pages seen 120 ms ago (state 3, page 4), menu in front "
+          "menu, world runs yes, LoadingFade_00 not read, our Link KokiriForest_Child -46.2 118.4 15.4, actors made in "
+          "the last 5 s: not read, title hold: off, taken no");
+    s.made_5s = 163, s.title_hold = true, s.title_taken = true;   // (fix-title-stuck-session-world-0144)
+    CHECK(CoopPauseTab::AnsweredNoTitleLine(s).find(", actors made in the last 5 s: 163, title hold: on, taken yes") !=
+          std::string::npos);
+}
+
+TEST_CASE("ToTitleDrive: no answer while the hold is pending, give-up time not spent (fix-title-stuck-session-world-0144)") {
+    Drive d;
+    REQUIRE(d.Ask(1000));
+    d.Step(Quiet(1000));
+    // the drive got to the question (phase 2) as the module does: A on System's Title Screen
+    std::uint64_t now = 1000;
+    for (int i = 0; i < 400 && d.Phase() != 2; ++i) {
+        now += 16;
+        Drive::In in = Quiet(now);
+        in.seen = in.open = in.on_system = in.on_title_button = true;
+        d.Step(in);
+    }
+    REQUIRE(d.Phase() == 2);
+    // the hold pending for 5 s of the game's clock: held, no tap, the question's 3 s wait and the give-up not spent
+    for (int i = 0; i < 300; ++i) {
+        now += 16;
+        Drive::In in = Quiet(now);
+        in.hold_pending = true;
+        const Drive::Out o = d.Step(in);
+        CHECK(o.tap == Drive::Tap::hold);
+        CHECK(o.hold);
+        CHECK(o.line == Drive::Line::none);
+    }
+    CHECK(d.Phase() == 2);
+    // in force: the question still awaited (phase 2), nothing given up
+    now += 16;
+    const Drive::Out o = d.Step(Quiet(now));
+    CHECK_FALSE(o.hold);
+    CHECK(o.line == Drive::Line::none);
+    CHECK(d.Phase() == 2);
+}
+
 // The Characters hop under CoopNavLock (coop_pause_tab_module.cpp OnPad): its L taps only while it runs; the player's
 // L, B, Minus and A reach the page again the read after it arrives or gives up.
 #include "coop_nav_lock.h"
@@ -2938,4 +3216,20 @@ TEST_CASE("Characters hop: the player's presses wait while it runs, and are thei
     CHECK_FALSE(on);
     CHECK(read(false, 0, 2016) == player);          // (the next read: the player's)
     CHECK_FALSE(lock.Held(2016));
+}
+
+// fix-form-held-rearm-0144 lock-in L3: the stick click held under our - tab stays kept over the menu's close, a B
+// press does not give it back; only letting it go does.
+TEST_CASE("pause tab: a stick click held under our - tab is kept over the close until let go, B does not free it") {
+    constexpr std::uint64_t kLS = 1ull << 4;
+    std::uint64_t now = 2000;
+    Page p = MinusPageOn(now);
+    REQUIRE(p.MinusTab() == 0);
+    CHECK(p.OnPad(kLS, now + 10) == 0);                     // (ours shows: not the game's)
+    p.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode, 3), now + 20);   // the menu closes
+    CHECK(p.OnPad(kLS, now + 30) == 0);                     // still held: still kept
+    CHECK(p.OnPad(kLS | kPadB, now + 40) == kPadB);         // a B press: the game's, LS still kept
+    CHECK(p.OnPad(kLS, now + 50) == 0);
+    CHECK(p.OnPad(0, now + 60) == 0);                       // let go
+    CHECK(p.OnPad(kLS, now + 70) == kLS);                   // a new press: the game's
 }

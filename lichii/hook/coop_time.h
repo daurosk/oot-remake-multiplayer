@@ -52,6 +52,10 @@ void WantDayTimeStamp(std::uint64_t main_base);
 // Present thread: the stamp read since the last WantDayTimeStamp, taken once; nothing while none came.
 std::optional<std::uint32_t> TakeDayTimeStamp();
 
+// Any thread (design-rogue-field-arena F2, the night swap): the game's clock as last read on the present thread
+// (seconds since midnight), read at most once a second in solo too; nothing until one read.
+std::optional<std::uint32_t> ClockSeconds();
+
 // A save was just loaded in this game (issue 159: a guest's load is not sent
 // as a jump; it takes the host's clock again).
 void SaveLoaded(std::uint64_t server_now_us);

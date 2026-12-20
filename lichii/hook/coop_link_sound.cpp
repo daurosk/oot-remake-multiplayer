@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -13,10 +14,11 @@
 #include <tuple>
 #include <utility>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_navi_state.h"  // fix-owner6-nayru: FindIndex, the xlink chain
 #include "coop_ocarina_sound.h"  // design-ocarina-songs-heard: the songs' catch
 #include "coop_puppet.h"
+#include "coop_puppet_sound.h"  // fix-random-sfx-0144: the running list's walk (addr)
 #include "coop_spawn.h"  // design-nayru-puppet: CastFieldStandIn (Din's Fire is never repeated nor carried)
 
 namespace CoopLinkSound {
@@ -45,14 +47,20 @@ static_assert(block::kEffectEnd <= CoopPuppet::block::kSize);
 static_assert(block::kNaviRedText == block::kNaviEnd && block::kNaviRedRequest == block::kNaviRedText + 0x20);
 static_assert(kNaviRedCommand.size() + 1 <= 0x20);
 static_assert(block::kNaviRedEnd == block::kNaviRedRequest + 0x30 && block::kNaviRedEnd <= CoopPuppet::block::kSize);
-static_assert(block::kNaviRedEnd <= CoopPuppet::block::kThirdLink);  // the third-game hold's cells (lift-model-b) follow her Navi's
+static_assert(block::kNaviRedEnd <= CoopPuppet::block::kThirdLink);
+static_assert(block::kNaviVoiceAsset == CoopPuppetSound::block::kLongEnd);  // build-sync-net-lanes-0144: after the long voices
+static_assert(block::kNaviVoiceText == block::kNaviVoiceAsset + 8 && block::kNaviVoiceText + kNameMax + 1 <= block::kNaviVoiceHandle);
+static_assert(block::kNaviVoiceHandle + 8 * block::kHandleSlots == block::kNaviVoiceEnd);
+static_assert(block::kNaviVoiceEnd <= CoopPuppet::block::kSize);  // the third-game hold's cells (lift-model-b) follow her Navi's
 
 namespace {
 
 std::atomic<std::uint64_t> g_our_user{0};
 std::atomic<std::uint64_t> g_our_effect_user{0};
+std::atomic<std::uint64_t> g_our_effect_xlink{0};  // fix-puppet-link-effects-0144: its property names
 std::array<std::atomic<std::uint64_t>, kPieces> g_our_piece_users{};
 std::atomic<std::uint64_t> g_our_navi_user{0};
+std::atomic<std::uint64_t> g_our_navi_sound_user{0};  // build-sync-net-lanes-0144 P3: her voice
 std::atomic<bool> g_probe{false};
 
 std::mutex& CaughtMutex() {
@@ -60,6 +68,10 @@ std::mutex& CaughtMutex() {
     return m;
 }
 std::vector<std::string>& Caught() {  // under CaughtMutex
+    static std::vector<std::string> v;
+    return v;
+}
+std::vector<std::string>& CaughtNavi() {  // under CaughtMutex: our Navi's voice names (build-sync-net-lanes-0144 P3)
     static std::vector<std::string> v;
     return v;
 }
@@ -206,14 +218,12 @@ std::size_t SlotFor(const Player& player, std::string_view name, bool& kill) {
 // owner5c U2 (symptom 1: Nayru's Love not on puppets): the Link effect Player's receiver outcomes, ungated, once per
 // key and outcome on this Player (kReportedMax in all). Until now only "has no effect user" was said; a refused search
 // or a start was said only with the debug switch, so a held key that never showed left no line at all.
-bool LinkEffectCells(const Player& player) {
-    return player.cells.handle == block::kEffectHandle;
-}
 // The key is the name and the whole outcome; only 'detail' (a value that differs each time, as the emit result) is
 // left out of it (owner5c U2 review 1: each refusal reason is its own outcome).
 void ReportEffect(Player& player, const std::string& who, const Say& say, std::string_view name,
                   std::string_view outcome, std::string_view detail = {}) {
-    if (!LinkEffectCells(player) || player.reported.size() >= kReportedMax) {
+    // fix-puppet-link-effects-0144: every effect Player (the Link's, held pieces', Navi's), not the sound one.
+    if (std::string_view(player.cells.what) == "sound" || player.reported.size() >= kReportedMax) {
         return;
     }
     const std::string& label = player.who.empty() ? who : player.who;
@@ -223,7 +233,7 @@ void ReportEffect(Player& player, const std::string& who, const Say& say, std::s
     if (!player.reported.insert(std::move(key)).second) {
         return;
     }
-    say("link effect: '" + std::string(name) + "' of " + label + " " + std::string(outcome) + std::string(detail) +
+    say("link " + std::string(player.cells.what) + ": '" + std::string(name) + "' of " + label + " " + std::string(outcome) + std::string(detail) +
         ", effect user " + Hex(player.user) + " '" + player.user_name + "' (owner5c U2; once per key)");
 }
 // Whether a name a search did not find on this user is looked for again now (kMissingRetryMs).
@@ -241,6 +251,13 @@ struct Counters {
     std::atomic<std::uint64_t> kept{0}, kept_sound{0};
 };
 Counters g_count;
+// fix-puppet-link-effects-0144: the effect cells' counts (EffectCounts), any thread.
+struct EffectCounters {
+    std::atomic<std::uint64_t> started{0}, at_once{0}, never{0}, stale{0}, budget_waits{0};
+    std::atomic<std::uint64_t> killed_by_end{0}, killed_age_sum{0}, killed_age_max{0}, killed_young{0};
+};
+EffectCounters g_effect;
+std::optional<std::string> g_effect_line;  // the frame's thread only: the last window's line, not yet taken
 std::mutex g_kept_event_mutex;  // tried only (the pause wrap never waits)
 std::string g_kept_event;       // under g_kept_event_mutex
 std::array<std::atomic<std::uint64_t>, kCopyUsersMax> g_copy_users{};
@@ -275,6 +292,8 @@ std::optional<CoopPuppet::Call> Emit(Player& player, CoopPuppet::Guest& guest, s
     player.started[slot] = {player.name, now_ms};
     if (SoundCells(player) && g_copy_any.load(std::memory_order_relaxed)) {
         g_count.relayed_started.fetch_add(1, std::memory_order_relaxed);  // design-fix-coop-sfx-dropout: R
+    } else if (!SoundCells(player)) {
+        g_effect.started.fetch_add(1, std::memory_order_relaxed);  // fix-puppet-link-effects-0144
     }
     CoopPuppet::Call c;
     c.function = main_base + addr::kEmit;
@@ -314,7 +333,8 @@ std::uint64_t OurUser() {
     return g_our_user.load(std::memory_order_relaxed);
 }
 
-void SetOurEffectUser(std::uint64_t user) {
+void SetOurEffectUser(std::uint64_t user, std::uint64_t xlink) {
+    g_our_effect_xlink.store(xlink, std::memory_order_relaxed);
     g_our_effect_user.store(user, std::memory_order_relaxed);
 }
 
@@ -338,6 +358,14 @@ void SetOurNaviEffectUser(std::uint64_t user) {
 
 std::uint64_t OurNaviEffectUser() {
     return g_our_navi_user.load(std::memory_order_relaxed);
+}
+
+void SetOurNaviSoundUser(std::uint64_t user) {
+    g_our_navi_sound_user.store(user, std::memory_order_relaxed);
+}
+
+std::uint64_t OurNaviSoundUser() {
+    return g_our_navi_sound_user.load(std::memory_order_relaxed);
 }
 
 void EffectEnds::Started(std::string_view name, std::uint64_t now_ms) {
@@ -425,6 +453,168 @@ void TrackOurEffects(std::string_view playing, std::uint64_t now_ms, std::uint8_
     }
 }
 
+namespace {
+std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_body_users{};
+std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_body_ms{};
+std::atomic<bool> g_body_any{false};  // some body user noted (the one read every emit makes)
+std::atomic<std::uint64_t> g_boom_answered{0};
+std::atomic<bool> g_boom_said{false};
+std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_fall_users{};  // fix-boom-sound-again-0144: parked copies
+std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_fall_ms{};     // ... and when each was last parked / put back
+std::atomic<std::uint64_t> g_fall_answered{0};
+std::atomic<bool> g_fall_said{false};
+std::atomic<bool> g_carry_boom_said{false};
+std::mutex g_body_mutex;  // NoteBodyUser's slot pick (the readers only load)
+std::set<std::string, std::less<>>& BodyNamesSaid() {  // under CaughtMutex: the body emits' names said so far
+    static std::set<std::string, std::less<>> said;
+    return said;
+}
+}  // namespace
+
+void NoteBodyUser(std::uint64_t user, std::uint64_t now_ms) {
+    if (user == 0) return;
+    std::lock_guard lock(g_body_mutex);
+    std::size_t pick = kBodyUsersMax;
+    std::uint64_t oldest = ~std::uint64_t{0};
+    for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
+        const std::uint64_t u = g_body_users[i].load(std::memory_order_relaxed);
+        const std::uint64_t at = g_body_ms[i].load(std::memory_order_relaxed);
+        if (u == user) {
+            pick = i;
+            break;
+        }
+        const std::uint64_t age_at = u == 0 ? 0 : at;  // a free cell first, else the oldest
+        if (age_at < oldest) {
+            oldest = age_at;
+            pick = i;
+        }
+    }
+    g_body_ms[pick].store(now_ms, std::memory_order_relaxed);
+    g_body_users[pick].store(user, std::memory_order_relaxed);
+    g_body_any.store(true, std::memory_order_release);
+}
+
+void NoteParkFall(std::uint64_t user, std::uint64_t now_ms) {
+    if (user == 0) return;
+    NoteBodyUser(user, now_ms);
+    std::lock_guard lock(g_body_mutex);
+    std::size_t pick = kBodyUsersMax;
+    std::uint64_t oldest = ~std::uint64_t{0};
+    for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
+        const std::uint64_t u = g_fall_users[i].load(std::memory_order_relaxed);
+        const std::uint64_t at = g_fall_ms[i].load(std::memory_order_relaxed);
+        if (u == user) {
+            pick = i;
+            break;
+        }
+        const std::uint64_t age_at = u == 0 ? 0 : at;
+        if (age_at < oldest) {
+            oldest = age_at;
+            pick = i;
+        }
+    }
+    g_fall_ms[pick].store(now_ms, std::memory_order_relaxed);
+    g_fall_users[pick].store(user, std::memory_order_relaxed);
+}
+
+namespace {
+bool ParkFalling(std::uint64_t user, std::uint64_t now_ms) {
+    for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
+        if (g_fall_users[i].load(std::memory_order_relaxed) != user) continue;
+        const std::uint64_t at = g_fall_ms[i].load(std::memory_order_relaxed);
+        return now_ms < at || now_ms - at <= kParkFallMs;
+    }
+    return false;
+}
+}  // namespace
+
+std::uint64_t ParkFallsAnswered() {
+    return g_fall_answered.load(std::memory_order_relaxed);
+}
+
+bool AnswerBoomEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read, std::uint64_t now_ms,
+                    bool our_carry) {
+    if (our_carry && user != 0 && user == OurUser()) {
+        if (!BoomKey(NameAt(asset_cell, read))) return false;
+        g_boom_answered.fetch_add(1, std::memory_order_relaxed);
+        if (!g_carry_boom_said.exchange(true, std::memory_order_relaxed)) {
+            std::lock_guard lock(CaughtMutex());
+            ProbeLines().push_back("coop: link sound: the boom key on our Link in a co-op lift answered, not played "
+                                   "(fix-boom-sound-again-0144; first time)");
+        }
+        return true;
+    }
+    if (user == 0 || !g_body_any.load(std::memory_order_acquire) || user == OurUser()) {
+        return false;  // nearly every call (Solo and co-op idle: always): one load
+    }
+    bool body = false;
+    for (std::size_t i = 0; i < kBodyUsersMax && !body; ++i) {
+        if (g_body_users[i].load(std::memory_order_relaxed) != user) continue;
+        const std::uint64_t at = g_body_ms[i].load(std::memory_order_relaxed);
+        body = now_ms < at || now_ms - at < kBodyUserStaleMs;
+    }
+    if (!body) {
+        return false;
+    }
+    const std::string name = NameAt(asset_cell, read);
+    {
+        // review-0144-ku: each name another player's body emits on its own, said once (kBodyNamesSaidMax), so the
+        // owner's log names every key a body still sounds by itself (the one list, kBoomKeys, to extend if needed).
+        std::lock_guard lock(CaughtMutex());
+        auto& said = BodyNamesSaid();
+        if (!name.empty() && said.size() < kBodyNamesSaidMax && said.insert(name).second) {
+            ProbeLines().push_back("coop: link sound: another player's body emitted '" + name +
+                                   "' on its own (first time; " + std::to_string(said.size()) +
+                                   " names so far; fix-throw-boom-sound-0144)");
+        }
+    }
+    if (ParkFallKey(name) && ParkFalling(user, now_ms)) {
+        // fix-boom-sound-again-0144: the landing of a copy just put back from its park, not their player's fall.
+        g_fall_answered.fetch_add(1, std::memory_order_relaxed);
+        if (!g_fall_said.exchange(true, std::memory_order_relaxed)) {
+            std::lock_guard lock(CaughtMutex());
+            ProbeLines().push_back("coop: link sound: '" + name + "' of a real Player copy put back from its park on " +
+                                   "body user " + Hex(user) + " answered, not played (fix-boom-sound-again-0144; " +
+                                   "first time)");
+        }
+        return true;
+    }
+    if (!BoomKey(name)) {
+        return false;
+    }
+    g_boom_answered.fetch_add(1, std::memory_order_relaxed);
+    if (!g_boom_said.exchange(true, std::memory_order_relaxed)) {
+        std::lock_guard lock(CaughtMutex());
+        ProbeLines().push_back("coop: link sound: the boom key '" + name + "' on body user " + Hex(user) +
+                               " answered, not played (fix-throw-boom-sound-0144; first time)");
+    }
+    return true;
+}
+
+std::uint64_t BoomEmitsAnswered() {
+    return g_boom_answered.load(std::memory_order_relaxed);
+}
+
+void ResetBodyUsers() {
+    std::lock_guard lock(g_body_mutex);
+    for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
+        g_body_users[i].store(0, std::memory_order_relaxed);
+        g_body_ms[i].store(0, std::memory_order_relaxed);
+    }
+    g_body_any.store(false, std::memory_order_relaxed);
+    g_boom_answered.store(0, std::memory_order_relaxed);
+    g_boom_said.store(false, std::memory_order_relaxed);
+    for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
+        g_fall_users[i].store(0, std::memory_order_relaxed);
+        g_fall_ms[i].store(0, std::memory_order_relaxed);
+    }
+    g_fall_answered.store(0, std::memory_order_relaxed);
+    g_fall_said.store(false, std::memory_order_relaxed);
+    g_carry_boom_said.store(false, std::memory_order_relaxed);
+    std::lock_guard said_lock(CaughtMutex());
+    BodyNamesSaid().clear();
+}
+
 bool OwnOnly(std::string_view name) {
     static constexpr std::array<std::string_view, 9> kOwn{
         "HeartAlert",        "HeartRecover",     "HeartReduce",
@@ -461,6 +651,176 @@ std::string NameAt(std::uint64_t asset_cell, const Read& read) {
     return {};  // longer than the protocol takes
 }
 
+namespace {
+// fix-random-sfx-0144: phase 0 -> phase 1 of one emit on this thread (nested emits stack, matched by depth).
+struct PendingEmit {
+    int depth = 0;
+    std::uint64_t user = 0;
+    std::uint64_t asset = 0;
+    std::string name;
+    std::vector<std::uint64_t> before;  // the events of the asset our user ran before the game's emit
+    bool navi = false;                  // our Navi's voice (CaughtNavi), not our Link's sound
+};
+thread_local std::vector<PendingEmit> t_pending;
+thread_local int t_depth = 0;
+std::atomic<bool> g_check_on{false};     // a phase 1 was seen: names wait for it
+std::atomic<bool> g_check_aside{false};  // kEmitCheckProof checked, none made: every name goes as before
+EmitCheck& CheckCounts() {  // under CaughtMutex
+    static EmitCheck c;
+    return c;
+}
+std::set<std::string>& UnheardSaid() {  // under CaughtMutex
+    static std::set<std::string> s;
+    return s;
+}
+
+// The events in user's running list (CoopPuppetSound::Events' walk, with a plain Read) whose asset is `asset`.
+std::vector<std::uint64_t> EventsOf(std::uint64_t user, std::uint64_t asset, const Read& read) {
+    namespace sa = CoopPuppetSound::addr;
+    std::vector<std::uint64_t> out;
+    std::int32_t offset = 0;
+    std::uint64_t link = 0;
+    if (user == 0 || asset == 0 || !read(user + sa::kUserLinkOffset, &offset, sizeof offset) ||
+        !read(user + sa::kUserFirstLink, &link, sizeof link)) {
+        return out;
+    }
+    const std::uint64_t head = user + sa::kUserEvents;
+    for (int i = 0; link != 0 && link != head && i < kEmitCheckWalk; ++i) {
+        const std::uint64_t event = link - static_cast<std::uint64_t>(static_cast<std::int64_t>(offset));
+        std::uint64_t a = 0;
+        if (read(event + sa::kEventAsset, &a, sizeof a) && a == asset) {
+            out.push_back(event);
+        }
+        if (!read(link + sa::kLinkNext, &link, sizeof link)) {
+            break;
+        }
+    }
+    return out;
+}
+}  // namespace
+
+// fix-puppet-link-effects-0144: our Link's property values (OnEmit) and the readers.
+namespace {
+std::mutex& OurPropsMutex() {
+    static std::mutex m;
+    return m;
+}
+std::map<std::string, PropSnapshot, std::less<>>& OurPropsMap() {  // under OurPropsMutex
+    static std::map<std::string, PropSnapshot, std::less<>> m;
+    return m;
+}
+struct NamesCache {  // under OurPropsMutex: our xlink's names, read once per xlink
+    std::uint64_t xlink = 0;
+    std::vector<std::string> names;
+};
+NamesCache& OurNames() {
+    static NamesCache c;
+    return c;
+}
+std::vector<std::string> PropNames(const std::function<bool(std::uint64_t, void*, std::size_t)>& read,
+                                   std::uint64_t xlink) {
+    namespace na = CoopNaviState::addr;
+    std::vector<std::string> out;
+    const auto scan = [&](std::uint64_t table, std::uint64_t count_at, std::uint64_t entries_at) {
+        std::int32_t count = 0;
+        std::uint64_t entries = 0;
+        if (table == 0 || !read(table + count_at, &count, sizeof count) || count <= 0 ||
+            !read(table + entries_at, &entries, sizeof entries) || entries == 0) {
+            return;
+        }
+        for (std::int32_t i = 0; i < count && out.size() < kPropsMax; ++i) {
+            std::uint64_t entry = 0, chars = 0;
+            std::int32_t size = 0;
+            std::array<char, 64> text{};
+            if (read(entries + 8u * static_cast<std::uint64_t>(i), &entry, sizeof entry) && entry != 0 &&
+                read(entry + na::kEntryName, &chars, sizeof chars) && chars != 0 &&
+                read(entry + na::kEntrySize, &size, sizeof size) && size > 0) {
+                read(chars, text.data(), std::min<std::size_t>(static_cast<std::size_t>(size), text.size() - 1));
+            }
+            out.emplace_back(text.data());  // (unreadable: "", so the indices stay the game's)
+        }
+    };
+    std::uint64_t first = 0, second = 0;
+    if (xlink == 0 || !read(xlink + na::kNames, &first, sizeof first)) return out;
+    scan(first, na::kNamesCount, na::kNamesEntries);
+    if (read(xlink + na::kNames2, &second, sizeof second)) scan(second, na::kNames2Count, na::kNames2Entries);
+    return out;
+}
+std::vector<std::uint32_t> PropValues(const std::function<bool(std::uint64_t, void*, std::size_t)>& read,
+                                      std::uint64_t user, std::size_t count) {
+    std::uint64_t values = 0;
+    std::vector<std::uint32_t> out(count, 0);
+    if (count == 0 || user == 0 || !read(user + addr::kUserFloats, &values, sizeof values) || values == 0 ||
+        !read(values, out.data(), 4 * count)) {
+        return {};
+    }
+    return out;
+}
+}  // namespace
+
+void EmitBegin() {
+    ++t_depth;
+}
+
+void OnEmitDone(const Read& read) {
+    const int depth = t_depth;
+    if (t_depth > 0) {
+        --t_depth;  // (the first call can be a phase 1 without its phase 0)
+    }
+    g_check_on.store(true, std::memory_order_relaxed);
+    if (t_pending.empty() || t_pending.back().depth != depth) {
+        return;  // nearly every call: not a sound of our Link's
+    }
+    PendingEmit p = std::move(t_pending.back());
+    t_pending.pop_back();
+    const std::vector<std::uint64_t> after = EventsOf(p.user, p.asset, read);
+    const bool made = std::any_of(after.begin(), after.end(), [&p](std::uint64_t e) {
+        return std::find(p.before.begin(), p.before.end(), e) == p.before.end();
+    });
+    std::lock_guard lock(CaughtMutex());
+    auto& c = CheckCounts();
+    ++c.checked;
+    ++(made ? c.made : c.unmade);
+    if (!made && c.made == 0 && c.checked >= kEmitCheckProof &&
+        !g_check_aside.exchange(true, std::memory_order_relaxed)) {
+        ProbeLines().push_back("coop: link sound: the emit check stepped aside (" + std::to_string(c.checked) +
+                               " of our Link's sounds checked, none seen in its running list): every one is sent "
+                               "as before (fix-random-sfx-0144)");
+    }
+    if (!made && !g_check_aside.load(std::memory_order_relaxed)) {
+        if (UnheardSaid().size() < kUnheardSaidMax && UnheardSaid().insert(p.name).second) {
+            ProbeLines().push_back("coop: link sound '" + p.name +
+                                   "' not sent: the game's emit made no sound on our Link (first time; " +
+                                   std::to_string(c.unmade) + " of " + std::to_string(c.checked) +
+                                   " checked so far; fix-random-sfx-0144)");
+        }
+        return;
+    }
+    auto& list = p.navi ? CaughtNavi() : Caught();
+    if (list.size() < kCaughtMax) {
+        list.push_back(std::move(p.name));
+    }
+}
+
+EmitCheck EmitCheckNow() {
+    std::lock_guard lock(CaughtMutex());
+    EmitCheck c = CheckCounts();
+    c.on = g_check_on.load(std::memory_order_relaxed);
+    c.aside = g_check_aside.load(std::memory_order_relaxed);
+    return c;
+}
+
+void ResetEmitCheck() {
+    std::lock_guard lock(CaughtMutex());
+    CheckCounts() = {};
+    UnheardSaid().clear();
+    CaughtNavi().clear();
+    g_check_on.store(false, std::memory_order_relaxed);
+    g_check_aside.store(false, std::memory_order_relaxed);
+    t_pending.clear();
+    t_depth = 0;
+}
+
 bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
     const std::uint64_t ours = OurUser();
     const std::uint64_t our_effects = OurEffectUser();
@@ -490,7 +850,9 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
         g_count.copies.fetch_add(1, std::memory_order_relaxed);  // a copy's own emit (its own action made it)
         if (StepName(NameAt(asset_cell, read))) g_count.copy_steps.fetch_add(1, std::memory_order_relaxed);
     }
-    if (user == 0 || (!probe && user != ours && user != our_effects && piece == 0)) {
+    // build-sync-net-lanes-0144 P3: our own Navi's sound user (her voice), not one of our Link's.
+    const bool navi_sound = user != 0 && user != ours && user != our_effects && piece == 0 && OurNaviSoundUser() == user;
+    if (user == 0 || (!probe && user != ours && user != our_effects && piece == 0 && !navi_sound)) {
         return false;  // nearly every call: not our Link
     }
     if (InSwapBlock(asset_cell)) {
@@ -509,10 +871,27 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
             ProbeLines().push_back("coop: sound probe: user " + Hex(user) +
                                    (user == ours ? " (our Link)" : user == our_effects ? " (our Link's effects)"
                                     : piece == kNaviPiece ? std::string(" (our Navi)")
+                                    : navi_sound ? std::string(" (our Navi's voice)")
                                     : piece != 0 ? " (our Link's held piece " + std::to_string(piece - 1) + ")" : "") +
                                    (owner.empty() ? std::string() : " of '" + owner + "'") + " emits '" +
                                    (name.empty() ? std::string("?") : name) + "'");
         }
+    }
+    if (navi_sound) {
+        // build-sync-net-lanes-0144 P3: her voice only (NaviVoice); with the emit check on, sent once phase 1 saw
+        // the sound made on her user, as our Link's are.
+        if (!NaviVoice(name) || CaughtNavi().size() >= kCaughtMax) {
+            return false;
+        }
+        if (g_check_on.load(std::memory_order_relaxed) && !g_check_aside.load(std::memory_order_relaxed) &&
+            t_pending.size() < 8) {
+            std::uint64_t asset = 0;
+            read(asset_cell, &asset, sizeof asset);
+            t_pending.push_back(PendingEmit{t_depth, user, asset, std::move(name), EventsOf(user, asset, read), true});
+            return true;
+        }
+        CaughtNavi().push_back(std::move(name));
+        return true;
     }
     if ((user == our_effects || piece != 0) && user != ours) {
         // Our Link's effect (row 310), or one of a piece it holds (the sword trail): sent as LINK_EFFECT, and
@@ -522,6 +901,17 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
         }
         NoteFirst(piece, name);
         OurEnds(piece).Started(name, SteadyMs());
+        if (piece == 0 && PropKey(name)) {  // fix-puppet-link-effects-0144: our values, for the receiver's props line
+            const std::uint64_t xlink = g_our_effect_xlink.load(std::memory_order_relaxed);
+            PropSnapshot snap;
+            {
+                std::lock_guard names_lock(OurPropsMutex());
+                if (OurNames().xlink != xlink) OurNames() = NamesCache{xlink, PropNames(read, xlink)};
+                snap.names = OurNames().names;
+            }
+            snap.values = PropValues(read, user, snap.names.size());
+            if (!snap.values.empty()) NoteOurProps(name, std::move(snap));
+        }
         CaughtEffects().push_back(EffectOut{std::move(name), false, piece});
         return true;
     }
@@ -530,12 +920,20 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
             g_lens.store(*lens, std::memory_order_relaxed);
         }
     }
-    if (user != ours || name.empty() || OwnOnly(name)) {
-        return false;  // OwnOnly: only this player hears it (row 163)
+    if (user != ours || name.empty() || OwnOnly(name) || BoomKey(name)) {
+        return false;  // OwnOnly: only this player hears it (row 163); BoomKey: never sent (fix-throw-boom-sound-0144)
     }
     auto& caught = Caught();
     if (caught.size() >= kCaughtMax) {
         return false;
+    }
+    if (g_check_on.load(std::memory_order_relaxed) && !g_check_aside.load(std::memory_order_relaxed) &&
+        t_pending.size() < 8) {
+        // fix-random-sfx-0144: sent at phase 1 only if this emit made an event of the asset on our user.
+        std::uint64_t asset = 0;
+        read(asset_cell, &asset, sizeof asset);
+        t_pending.push_back(PendingEmit{t_depth, user, asset, std::move(name), EventsOf(user, asset, read)});
+        return true;
     }
     caught.push_back(std::move(name));
     return true;
@@ -544,6 +942,11 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
 std::vector<std::string> TakeCaught() {
     std::lock_guard lock(CaughtMutex());
     return std::exchange(Caught(), {});
+}
+
+std::vector<std::string> TakeCaughtNaviVoices() {
+    std::lock_guard lock(CaughtMutex());
+    return std::exchange(CaughtNavi(), {});
 }
 
 void SetProbe(bool on) {
@@ -598,6 +1001,94 @@ std::string SoundCountLine(const SoundCounts& c) {
     return line + "; copy event asks refused " + std::to_string(c.refused) + " ('" + c.refused_event + "')";
 }
 
+std::string EffectCountLine(const EffectCounts& c) {
+    std::string line = "coop: link effect count " + std::to_string(kSoundCountEveryMs / 1000) + " s: started " +
+                       std::to_string(c.started) + " (in its user's list at once " + std::to_string(c.at_once) +
+                       " / never in it " + std::to_string(c.never) + "), dropped stale " + std::to_string(c.stale) +
+                       " (older than " + std::to_string(kHeardStaleMs) + " ms), budget waits " +
+                       std::to_string(c.budget_waits) + ", killed by the sender's end " +
+                       std::to_string(c.killed_by_end);
+    if (c.killed_by_end != 0) {
+        line += " (age avg " + std::to_string(c.killed_age_sum / c.killed_by_end) + " ms, max " +
+                std::to_string(c.killed_age_max) + " ms, under " + std::to_string(kEndAfterMs) + " ms " +
+                std::to_string(c.killed_young) + ")";
+    }
+    return line + " (fix-puppet-link-effects-0144)";
+}
+
+std::optional<std::string> TakeEffectCountLine() {
+    return std::exchange(g_effect_line, std::nullopt);
+}
+
+
+PropSnapshot ReadProps(const std::function<bool(std::uint64_t, void*, std::size_t)>& read, std::uint64_t xlink,
+                       std::uint64_t user) {
+    PropSnapshot s;
+    s.names = PropNames(read, xlink);
+    s.values = PropValues(read, user, s.names.size());
+    if (s.values.empty()) s.names.clear();
+    return s;
+}
+
+std::string PropText(std::uint32_t bits) {
+    if (bits != 0 && bits < 0x10000) return std::to_string(bits);  // an integer (as a float it would be denormal)
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof f);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%g", static_cast<double>(f));
+    return buf;
+}
+
+std::string PropsLine(std::string_view name, std::string_view body, const PropSnapshot& theirs,
+                      const std::optional<PropSnapshot>& ours, bool in_list) {
+    std::string line = "link effect props: '" + std::string(name) + "' of " + std::string(body) +
+                       (in_list ? " (in its list at once): " : " (never in its list): ");
+    if (theirs.values.empty()) return line + "its user's properties not readable (fix-puppet-link-effects-0144)";
+    std::size_t listed = 0, differ = 0;
+    std::string items;
+    const bool compare = ours && ours->names == theirs.names && ours->values.size() == theirs.values.size();
+    for (std::size_t i = 0; i < theirs.values.size(); ++i) {
+        if (compare && ours->values[i] == theirs.values[i]) continue;
+        ++differ;
+        if (listed >= kPropsListMax) continue;
+        ++listed;
+        items += (items.empty() ? "" : ", ") + (theirs.names[i].empty() ? "#" + std::to_string(i) : theirs.names[i]) +
+                 "=" + PropText(theirs.values[i]) + (compare ? " (ours " + PropText(ours->values[i]) + ")" : "");
+    }
+    line += std::to_string(theirs.values.size()) + " properties; ";
+    if (compare) {
+        line += std::to_string(differ) + " differ from ours at our last emit of it" + (differ ? ": " + items : "");
+    } else {
+        line += std::string(ours ? "ours have other names" : "ours not known (we did not emit it yet)") +
+                "; theirs: " + items;
+    }
+    if (differ > listed) line += ", ... (" + std::to_string(differ - listed) + " more)";
+    return line + " (fix-puppet-link-effects-0144; once per key)";
+}
+
+void NoteOurProps(std::string_view name, PropSnapshot snap) {
+    std::lock_guard lock(OurPropsMutex());
+    auto& m = OurPropsMap();
+    if (const auto it = m.find(name); it != m.end()) {
+        it->second = std::move(snap);
+    } else if (m.size() < kPropKeys.size()) {
+        m.emplace(std::string(name), std::move(snap));
+    }
+}
+
+std::optional<PropSnapshot> OurProps(std::string_view name) {
+    std::lock_guard lock(OurPropsMutex());
+    const auto it = OurPropsMap().find(name);
+    if (it == OurPropsMap().end()) return std::nullopt;
+    return it->second;
+}
+
+void ForgetOurProps() {
+    std::lock_guard lock(OurPropsMutex());
+    OurPropsMap().clear();
+    OurNames() = NamesCache{};
+}
+
 std::optional<std::string> SoundCountDue(std::uint64_t now_ms, bool world_runs, const TakeRefused& take_refused) {
     bool any = false;
     for (std::size_t i = 0; i < kCopyUsersMax; ++i) {
@@ -632,6 +1123,19 @@ std::optional<std::string> SoundCountDue(std::uint64_t now_ms, bool world_runs, 
         c.kept_event = std::exchange(g_kept_event, {});
     }
     if (take_refused) std::tie(c.refused, c.refused_event) = take_refused();
+    {  // fix-puppet-link-effects-0144: the effect cells' window (no copy needed: puppets and donors play them too)
+        EffectCounts e;
+        e.started = g_effect.started.exchange(0, std::memory_order_relaxed);
+        e.at_once = g_effect.at_once.exchange(0, std::memory_order_relaxed);
+        e.never = g_effect.never.exchange(0, std::memory_order_relaxed);
+        e.stale = g_effect.stale.exchange(0, std::memory_order_relaxed);
+        e.budget_waits = g_effect.budget_waits.exchange(0, std::memory_order_relaxed);
+        e.killed_by_end = g_effect.killed_by_end.exchange(0, std::memory_order_relaxed);
+        e.killed_age_sum = g_effect.killed_age_sum.exchange(0, std::memory_order_relaxed);
+        e.killed_age_max = g_effect.killed_age_max.exchange(0, std::memory_order_relaxed);
+        e.killed_young = g_effect.killed_young.exchange(0, std::memory_order_relaxed);
+        g_effect_line = e.Any() ? std::optional<std::string>(EffectCountLine(e)) : std::nullopt;
+    }
     if (!g_copy_seen.exchange(any, std::memory_order_relaxed)) return std::nullopt;  // no copy this window: no line
     return SoundCountLine(c);
 }
@@ -644,6 +1148,12 @@ void ResetSoundCounts() {
     g_copy_any.store(false, std::memory_order_relaxed);
     g_copy_seen.store(false, std::memory_order_relaxed);
     g_window_ms = 0;
+    g_effect_line.reset();
+    for (auto* a : {&g_effect.started, &g_effect.at_once, &g_effect.never, &g_effect.stale, &g_effect.budget_waits,
+                    &g_effect.killed_by_end, &g_effect.killed_age_sum, &g_effect.killed_age_max,
+                    &g_effect.killed_young}) {
+        a->store(0, std::memory_order_relaxed);
+    }
     for (auto* a : {&g_count.ours, &g_count.ours_steps, &g_count.copies, &g_count.copy_steps, &g_count.relayed_started,
                     &g_count.relayed_playing, &g_count.relayed_dropped, &g_count.kept, &g_count.kept_sound}) {
         a->store(0, std::memory_order_relaxed);
@@ -955,10 +1465,12 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
             const std::uint64_t now = p.heard.Dropped();
             if (now > before && SoundCells(p) && g_copy_any.load(std::memory_order_relaxed)) {
                 g_count.relayed_dropped.fetch_add(now - before, std::memory_order_relaxed);
+            } else if (now > before && !SoundCells(p)) {
+                g_effect.stale.fetch_add(now - before, std::memory_order_relaxed);  // fix-puppet-link-effects-0144
             }
         }
     } drop_count{player, player.heard.Dropped()};
-    if (LinkEffectCells(player)) player.who = who;
+    if (!SoundCells(player)) player.who = who;
     if (actor != player.actor || user != player.user) {
         // Made again (or its user changed): the assets found belong to the old user.
         player.actor = actor;
@@ -971,6 +1483,7 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
         player.missing_ms.clear();
         player.reported.clear();  // owner5c U2 review 2: a new body (a remake, a scene load) says its outcomes again
         player.verify_ms.clear();
+        player.verify_held_ms.clear();
     }
     if (main_base == 0 || actor == 0 || block == 0) {
         return std::nullopt;
@@ -983,6 +1496,17 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
                 if (debug) {
                     say(who + " " + player.cells.what + " '" + name + "' ended");
                 }
+                if (!SoundCells(player)) {  // fix-puppet-link-effects-0144: a start cut short by the sender's end?
+                    const std::uint64_t age = now_ms >= player.started[i].at_ms ? now_ms - player.started[i].at_ms : 0;
+                    g_effect.killed_by_end.fetch_add(1, std::memory_order_relaxed);
+                    g_effect.killed_age_sum.fetch_add(age, std::memory_order_relaxed);
+                    if (age < kEndAfterMs) g_effect.killed_young.fetch_add(1, std::memory_order_relaxed);
+                    for (std::uint64_t m = g_effect.killed_age_max.load(std::memory_order_relaxed);
+                         age > m && !g_effect.killed_age_max.compare_exchange_weak(m, age, std::memory_order_relaxed);) {
+                    }
+                    ReportEffect(player, who, say, name, "killed by the sender's end",
+                                 " (" + std::to_string(age) + " ms after our emit)");
+                }
                 return Kill(player, main_base, block, i);  // the sender's game no longer plays it
             }
         }
@@ -991,18 +1515,63 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
         ReportEffect(player, who, say, player.started[*old].name, "stopped (no new start for 30 s)");
         return Kill(player, main_base, block, *old);  // not counted in the budget: it starts nothing
     }
-    // owner5c U2 review 3: kRefreshEveryMs after a start, whether this body's effect user lists the key: separates
-    // "the emit made an effect that is not drawn" (playing) from "the emit made nothing" (not playing).
-    if (const auto due = std::find_if(player.verify_ms.begin(), player.verify_ms.end(),
-                                      [now_ms](const auto& v) { return now_ms < v.second ||
-                                                                       now_ms - v.second >= kRefreshEveryMs; });
-        due != player.verify_ms.end()) {
-        const std::string name = due->first;
-        player.verify_ms.erase(due);
-        ReportEffect(player, who, say, name,
-                     AlreadyPlaying(playing(), name)
-                         ? "started and playing 2 s later (the effect runs: if unseen, it is not drawn on this body)"
-                         : "started but not playing 2 s later (the emit made no effect)");
+    // fix-puppet-link-effects-0144 (was owner5c U2 review 3's one read kRefreshEveryMs after the start, by which every
+    // one-shot has ended on any body): each start is read on the first pass kTrackEveryMs after it. Listed then: the
+    // emit made its event; never listed: it made none. Only a held key (Casting) listed then is read again at 2 s.
+    const auto due = [now_ms](const auto& v, std::uint64_t after) {
+        return now_ms < v.second || now_ms - v.second >= after;
+    };
+    if (std::any_of(player.verify_ms.begin(), player.verify_ms.end(),
+                    [&due](const auto& v) { return due(v, kTrackEveryMs); }) ||
+        std::any_of(player.verify_held_ms.begin(), player.verify_held_ms.end(),
+                    [&due](const auto& v) { return due(v, kRefreshEveryMs); })) {
+        const std::string list = playing();
+        std::vector<Cast> held;
+        if (player.cast_of != 0) held = Casting(player.cast_of, now_ms);
+        for (auto it = player.verify_ms.begin(); it != player.verify_ms.end();) {
+            if (!due(*it, kTrackEveryMs)) {
+                ++it;
+                continue;
+            }
+            const std::string name = it->first;
+            const std::uint64_t at = it->second;
+            it = player.verify_ms.erase(it);
+            const bool in = AlreadyPlaying(list, name);
+            (in ? g_effect.at_once : g_effect.never).fetch_add(1, std::memory_order_relaxed);
+            ReportEffect(player, who, say, name,
+                         in ? "in its user's list at once (the emit made its event)"
+                            : "never in its user's list (the emit made no event)",
+                         " (read " + std::to_string(now_ms >= at ? now_ms - at : 0) + " ms after the start)");
+            // review-0144-t: the props line for either outcome (a property-chosen asset may make no event at all).
+            if (PropKey(name) && player.reported.size() < kReportedMax &&
+                player.reported.insert("props|" + name).second) {
+                std::uint64_t holder = 0, xlink = 0;
+                if (guest.Read(actor + CoopNaviState::addr::kActorXLinkRef, &holder, sizeof holder) && holder != 0 &&
+                    guest.Read(holder + CoopNaviState::addr::kXLinkObject, &xlink, sizeof xlink) && xlink != 0) {
+                    const auto snap = ReadProps(
+                        [&guest](std::uint64_t a, void* out, std::size_t n) { return guest.Read(a, out, n); }, xlink,
+                        user);
+                    say(PropsLine(name, player.who.empty() ? who : player.who, snap, OurProps(name), in));
+                }
+            }
+            if (!in) continue;
+            if (std::any_of(held.begin(), held.end(), [&name](const Cast& c) { return c.name == name; }) &&
+                player.verify_held_ms.size() < kReportedMax) {
+                player.verify_held_ms[name] = at;
+            }
+        }
+        for (auto it = player.verify_held_ms.begin(); it != player.verify_held_ms.end();) {
+            if (!due(*it, kRefreshEveryMs)) {
+                ++it;
+                continue;
+            }
+            const std::string name = it->first;
+            it = player.verify_held_ms.erase(it);
+            ReportEffect(player, who, say, name,
+                         AlreadyPlaying(list, name)
+                             ? "held key still playing 2 s later (the effect runs: if unseen, it is not drawn on this body)"
+                             : "held key not playing 2 s later (its user dropped it)");
+        }
     }
     if (player.heard.Empty() && !player.found) {
         return std::nullopt;
@@ -1053,6 +1622,9 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
         return std::nullopt;  // its own animation started it: not twice
     }
     if (!budget.Take(now_ms)) {
+        if (!SoundCells(player) && !std::exchange(sound->waited, true)) {
+            g_effect.budget_waits.fetch_add(1, std::memory_order_relaxed);  // fix-puppet-link-effects-0144
+        }
         player.heard.PushFront(std::move(*sound));  // a later frame, its age kept
         return std::nullopt;
     }
@@ -1383,6 +1955,15 @@ Player NaviEffectPlayer() {
     return p;
 }
 
+Player NaviVoicePlayer() {
+    Player p;  // a sound Player (kLongestMs), on her fairy's sound user
+    p.cells.asset = block::kNaviVoiceAsset;
+    p.cells.text = block::kNaviVoiceText;
+    p.cells.handle = block::kNaviVoiceHandle;
+    p.cells.what = "Navi voice";
+    return p;
+}
+
 Player PieceEffectPlayer() {
     Player p;
     p.cells = EffectCells();
@@ -1517,7 +2098,7 @@ void Finish(Player& player, std::uint64_t result, CoopPuppet::Guest& guest, std:
     }
     if (done == Player::Step::emit) {
         ReportEffect(player, who, say, player.name, "started", " (the game's emit returned " + Hex(result) + ")");
-        if (LinkEffectCells(player) && player.verify_ms.size() < kReportedMax) {
+        if (!SoundCells(player) && player.verify_ms.size() < kReportedMax) {
             for (const auto& st : player.started) {
                 if (st.name == player.name) player.verify_ms[player.name] = st.at_ms;  // (Emit set it)
             }
@@ -1706,6 +2287,7 @@ void NaviRedDropped(NaviRed&) {
 #include "common/logging.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
+#include "coop_enemy_sound.h"        // build-sync-net-lanes-0144 P3: our shared enemies' sounds sent here
 #include "coop_native_guard.h"       // design-fix-coop-sfx-dropout: the copies' refused event asks
 #include "coop_pause_world_mode.h"   // design-fix-coop-sfx-dropout: World runs in force (the kept count's n/a)
 
@@ -1721,6 +2303,7 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms) {
     for (const auto& line : TakeFormLines()) {  // design-form-sound: what our form body and the copies emit
         LOG_INFO(Core, "{}", line);
     }
+    if (const auto line = TakeEffectCountLine()) LOG_INFO(Core, "{}", *line);  // fix-puppet-link-effects-0144
     // design-fix-coop-sfx-dropout phase 1: the count line while co-op is live (a copy listed in the window).
     static bool live = false;  // the frame's thread only
     if (session != nullptr) {
@@ -1737,9 +2320,36 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms) {
     }
     std::vector<std::string> names = TakeCaught();
     std::vector<EffectOut> effects = TakeCaughtEffects();
-    if ((names.empty() && effects.empty()) || session == nullptr) {
+    std::vector<std::string> navi_voices = TakeCaughtNaviVoices();
+    // build-sync-net-lanes-0144 P3: our shared enemies' sounds (ENEMY_SOUND), their replays' notes, a count line.
+    std::vector<CoopEnemySound::Out> enemy = CoopEnemySound::TakeCaught();
+    for (const auto& line : CoopEnemySound::TakeNotes()) {
+        LOG_INFO(Core, "{}", line);
+    }
+    static std::uint64_t enemy_sent = 0;
+    static std::uint64_t enemy_line_ms = 0;
+    if (now_ms - std::min(now_ms, enemy_line_ms) >= 30000) {
+        enemy_line_ms = now_ms;
+        const CoopEnemySound::Counts n = CoopEnemySound::CountsNow();
+        static std::uint64_t said = 0;
+        if (n.caught + n.heard + enemy_sent != said) {
+            said = n.caught + n.heard + enemy_sent;
+            LOG_INFO(Core,
+                     "coop: enemy sounds: caught {}, sent {}, heard {}, played {}, already the copy's own {}, copy's own "
+                     "answered {}, no copy {}, not in its user {}, stale {}, stopped {}",
+                     n.caught, enemy_sent, n.heard, n.played, n.same, n.answered, n.no_copy, n.missing, n.stale,
+                     n.stopped);
+        }
+    }
+    if (session == nullptr) {
+        CoopEnemySound::Reset(true);  // co-op idle: nothing shared, nothing waits (replays playing still stop)
+    }
+    if ((names.empty() && effects.empty() && navi_voices.empty() && enemy.empty()) || session == nullptr) {
         return;
     }
+    static CoopEnemySound::Limiter enemy_limiter;  // the frame's thread only
+    static Limiter navi_limiter;  // the frame's thread only: her voice has its own (a call never takes the Link's)
+    static std::uint64_t navi_sent = 0;
     static Limiter effect_limiter;  // the frame's thread only; an end always goes (one per start)
     static std::uint64_t effects_sent = 0;
     session->with_client([&](coop::net::Client& c) {
@@ -1772,6 +2382,24 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms) {
                          sent, dropped);
             }
             c.send(coop::protocol::LinkSound{coop::protocol::kPlayerSelf, std::move(name)});
+        }
+        for (auto& name : navi_voices) {
+            if (!navi_limiter.Allow(name, now_ms)) {
+                continue;
+            }
+            if (++navi_sent <= 10 || navi_sent % 200 == 0) {
+                LOG_INFO(Core, "coop: navi voice '{}' sent ({} sent)", name, navi_sent);
+            }
+            c.send(coop::protocol::LinkSound{coop::protocol::kPlayerSelf, std::move(name), kNaviPiece});
+        }
+        for (auto& e : enemy) {
+            if (!enemy_limiter.Allow(e, now_ms)) {
+                continue;
+            }
+            if (++enemy_sent <= 10 || enemy_sent % 500 == 0) {
+                LOG_INFO(Core, "coop: enemy sound '{}' sent ({} sent)", e.name, enemy_sent);
+            }
+            c.send(coop::protocol::EnemySound{coop::protocol::kPlayerSelf, e.id, std::move(e.name)});
         }
     });
 }

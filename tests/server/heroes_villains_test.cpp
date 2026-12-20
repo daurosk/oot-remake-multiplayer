@@ -48,6 +48,7 @@ HeroesVillains with(std::uint8_t n, const HvSettings& s) {
   HeroesVillains hv;
   for (std::uint8_t p = 1; p <= n; ++p) hv.join(p, 0);
   hv.set_settings(s, 0);
+  hv.start(0, 0);  // (design-hv-setup-menu-0144: staged, then the host's Start)
   return hv;
 }
 
@@ -90,12 +91,14 @@ TEST_CASE("heroes villains: the host's settings from MOD_SETTINGS, defaults, ran
   // design-hv-villain-world-0143 V3: the phase 3 kinds and the White Wolfos; never a mini-boss, an Iron Knuckle or the
   // Like Like (its Foe swings no attack), nor an enemy with no forms row.
   for (const char* k : {"Enemy_Wolfos_White", "Enemy_TorchSlug", "Enemy_ReDead", "Enemy_Gibdo", "Enemy_Dodongo",
-                        "Enemy_BabyDodongo", "Enemy_Freezard", "Enemy_Tektite_Blue", "Enemy_Tektite_Red"}) {
+                        "Enemy_BabyDodongo", "Enemy_Freezard", "Enemy_Tektite_Blue", "Enemy_Tektite_Red",
+                        // design-form-kinds-families-0143 phases 4-7 (the mini-bosses Dark Link and Meg are not).
+                        "Enemy_Octorok", "Enemy_Dekubaba", "Enemy_Stinger", "Enemy_Skulltula", "Enemy_Poe_Joelle"}) {
     CHECK_MESSAGE(hv_kind(k), k);
   }
   for (const char* k : {"Enemy_MiddleBoss_Lizalfos", "Enemy_MiddleBoss_BigOcto", "Enemy_IronKnuckle_Black",
-                        "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White", "Enemy_LikeLike", "Enemy_Skulltula",
-                        "Enemy_DekuBaba", ""}) {
+                        "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White", "Enemy_LikeLike",
+                        "Enemy_MiddleBoss_DarkLink", "Enemy_MiddleBoss_Poe_Meg", "Enemy_Peahat", "Enemy_DekuBaba", ""}) {
     CHECK_FALSE_MESSAGE(hv_kind(k), k);
   }
 }
@@ -738,4 +741,32 @@ TEST_CASE("heroes villains: a round's score follows its end, and the reward swit
   HvResult quiet;
   hv.round_from(true, 0, 8 * kS, quiet);
   CHECK(all_of<HvScore>(quiet).empty());
+}
+
+TEST_CASE("heroes villains setup: a place is fixed at the Start, its rounds are played there only") {
+  HvSettings s = on(1);
+  s.rounds = true;
+  s.place = "FireTemple";
+  HeroesVillains hv;
+  for (std::uint8_t p = 1; p <= 2; ++p) hv.join(p, 0);
+  hv.set_settings(s, 0);
+  CHECK(hv.kept_place() == "FireTemple");
+  CHECK(hv.place().empty());  // staged: no place yet
+  hv.start(0, 0);
+  CHECK(hv.place() == "FireTemple");
+  hv.pick(2, 1, 0);
+  s.place = "WaterTemple";  // a new place while running counts at the next Start
+  hv.set_settings(s, 0);
+  CHECK(hv.place() == "FireTemple");
+  HvResult r;
+  CHECK_FALSE(hv.round_from(true, 1, 0, r, "DeathMountainCrater_Adult"));  // the host is not there
+  REQUIRE(hv.round_from(true, 1, 0, r, "FireTemple"));
+  CHECK(hv.area() == "FireTemple");
+  hv.stop(0);
+  CHECK(hv.place().empty());
+  hv.start(0, 0);
+  CHECK(hv.place() == "WaterTemple");
+  s.on = false;
+  hv.set_settings(s, 0);
+  CHECK(hv.place().empty());
 }

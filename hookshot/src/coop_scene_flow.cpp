@@ -45,6 +45,10 @@ bool Underway() noexcept {
     return MapChangeUnderway(Flow{g_loading.load(), waits});
 }
 
+Flow FlowNow() noexcept {
+    return Flow{g_loading.load(), g_event_load_waits.load()};
+}
+
 int GuardHits() noexcept {
     const HitsFn fn = Hits();
     return fn != nullptr ? fn() : 0;

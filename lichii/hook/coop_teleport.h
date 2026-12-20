@@ -45,7 +45,7 @@
 #include <variant>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 #include "coop_rooms.h"
 
 namespace CoopBoss {
@@ -94,6 +94,11 @@ std::optional<Vec> StartPlace(std::string_view scene, std::string_view start);
 // it writes a scene into the game (a name the game does not have, such as "Market" for Market_Child, crashed a game
 // worker right after the load began, 2026-11-23). A scene the list lacks is a scene to add there, not to let through.
 bool IsKnownScene(std::string_view scene);
+// design-darklink-black-after-win-0144: a boss rematch stage (the 25 stages + BossRushIntervalRoom of the generated hall
+// list, CoopKillGate::IsHall), where the game's statue flow lends the rematch's gear and gives the player's own back at
+// its end. A co-op trip into or out of one skips that swap (win there = no gear, 0 of 0 life, a black load; out of one =
+// the lent gear kept). EnemyMuseum (the statues' hall) keeps the player's own gear: not one.
+bool LentGearScene(std::string_view scene);
 // The first start point the list has for `scene` (a boss stage has just one, named like the scene): what a warp with no
 // entrance uses. Nothing for a scene the list lacks.
 std::optional<std::string> DefaultStart(std::string_view scene);
@@ -262,6 +267,10 @@ struct Local {
     // reserved scene and waits for it (Event.module runs ChangeBancOnEvent.module). Emptying the reservation then
     // strands that event: black picture, event on, no load, forever (owner's game 2026-12-03).
     bool load_pending = false;
+    // rca-trial-start-warp-0144: our Link's actor exists (PlayerReading::link_actor). The scene and place are read
+    // from the GameUI copy, which outlives Link (issue #341): after a load they come 80-100 frames before he stands,
+    // and a map change event asked then has no Link to bind and is lost.
+    bool link = false;
 };
 
 // Row 329: the game has reserved a scene load that has not begun yet
@@ -366,7 +375,10 @@ public:
     };
 
     // The command: refused (a line, nothing to send) or asked (`ask` set).
-    Actions Start(std::uint8_t number, std::string name, const Local& local, std::uint64_t now_us);
+    // same_scene_only (design-unstuck-row-0143 phase 2, the fall loop's Beside): an answer from another scene ends the
+    // trip with no scene change (nothing loads; the asker takes its own fallback).
+    Actions Start(std::uint8_t number, std::string name, const Local& local, std::uint64_t now_us,
+                  bool same_scene_only = false);
     // That player's answers. Answers from another player than ours are dropped.
     // their_age: the partner's age (their samples), for a scene of both ages.
     Actions Accepted(std::uint8_t number, const coop::protocol::JoinTarget& target, const Local& local,
@@ -392,6 +404,7 @@ private:
     std::uint64_t since_us_ = 0;  // travelling: since the first ask
     std::uint64_t asked_us_ = 0;  // travelling: the last ask
     bool map_event_ = false;      // the game's map change event carries the trip (else a talk or sign)
+    bool same_only_ = false;      // this trip: an answer from another scene ends it (Start's same_scene_only)
     std::uint64_t event_us_ = 0;  // travelling: the last map change event asked
     int event_asks_ = 0;          // travelling: map change events asked in this trip
     bool menu_up_ = false;        // travelling: a game menu was in front at the last tick
@@ -403,6 +416,49 @@ private:
     bool loaded_ = false;         // this trip: a load ran (then the old start name is stale)
     bool requested_ = false;      // our request may still be in the game (asked, not yet emptied)
     std::uint64_t taken_us_ = 0;
+};
+
+// rca-trial-start-warp-0144: one map change asked through MapChange (the play-test warp, the Trial of Courage's arena,
+// Heroes vs Villains' place, the arrival watch's retry), as Trip's map_event does for /teleport.
+// - held: not asked while it cannot be: no game, no Link actor or a load runs (these frames use nothing up, kHoldUs in
+//   all), or an event, a game menu or a reserved load (kBusyFrames of those). Past either cap: failed.
+// - asked: taken once a load runs, Link is gone or the game has reserved our scene. Not taken kAgainUs after the ask or
+//   the last frame of an event: held again, kMaxAsks asks in all, then failed.
+// Drop: nothing more is asked (a run ended or left while its arena ask waits: never fired in the story save).
+class MapAsk {
+public:
+    static constexpr int kBusyFrames = 300;                     // about 5 s of event, menu or reserved-load frames
+    static constexpr std::uint64_t kHoldUs = 60'000'000;        // no Link or a load: at most this long held
+    static constexpr std::uint64_t kAgainUs = Trip::kEventAgainUs;
+    static constexpr int kMaxAsks = Trip::kMaxEventAsks;
+    enum class Phase : std::uint8_t { none, held, asked, taken, failed };
+    enum class Act : std::uint8_t { none, ask, again, failed };
+
+    // A new ask (replaces any other).
+    void Want(std::string scene, std::string start, bool retry, std::uint64_t now_us);
+    void Drop();
+    // One frame (game: the game's main is known). ask: ask the map change event now, then Asked. again: the last
+    // ask was not taken, held again (log only). failed: given up (why()).
+    Act Tick(const Local& local, bool game, std::uint64_t now_us);
+    void Asked(std::uint64_t now_us);
+
+    Phase phase() const { return phase_; }
+    bool active() const { return phase_ == Phase::held || phase_ == Phase::asked; }
+    const std::string& scene() const { return scene_; }
+    const std::string& start() const { return start_; }
+    bool retry() const { return retry_; }
+    int asks() const { return asks_; }
+    const std::string& why() const { return why_; }
+
+private:
+    Phase phase_ = Phase::none;
+    std::string scene_, start_, why_;
+    bool retry_ = false;
+    int asks_ = 0;
+    int busy_left_ = 0;
+    std::uint64_t since_us_ = 0;   // held since
+    std::uint64_t last_us_ = 0;    // asked, or the last frame of an event after it
+    void Fail(std::string why);
 };
 
 // Who asked a Beside / ToEntrance move (fix-hv-barrier): down but not out's respawn or a Heroes vs Villains spirit's hop.
@@ -446,6 +502,8 @@ enum class UnstuckNo : std::uint8_t {
 };
 inline constexpr std::uint64_t kUnstuckCooldownUs = 30'000'000;
 inline constexpr std::uint64_t kUnstuckPvpUs = 15'000'000;  // on the server's clock (CoopPvp::LastHurt)
+// design-unstuck-row-0143 phase 3: a Fall held this long counts as a long fall (case 7 lets it through).
+inline constexpr std::uint64_t kUnstuckLongFallUs = 3'000'000;
 
 struct UnstuckIn {
     Local local;               // scene, place, event, fighting (our boss fight), reserved / loading scene
@@ -463,7 +521,15 @@ struct UnstuckIn {
     std::uint64_t last_move_us = 0;  // the last Unstuck move carried out (0: none)
     const CoopBoss::Room* fight_room = nullptr;  // a fight (intro or fight phase) in our scene (Director::FightRoomIn)
     std::optional<bool> boss_made;   // our game has made that room's boss (CoopObjects::LastBossAlive of AppearBodies)
+    // phase 3: since when main_verb is what it is (0: not known), and the switch (LICHII_COOP_UNSTUCK_SWIM=0: off,
+    // case 7 as phase 1 had it: the design's fallback if a place move is not taken while Link swims or falls).
+    std::uint64_t verb_since_us = 0;
+    bool swim_fall = true;
 };
+
+// Case 7 (phase 3): a ground verb (CoopBoss::MovableVerb), or, with swim_fall on, Swim (84), WaterDive (18) or a Fall
+// (33) held at least kUnstuckLongFallUs. Every other held verb (climb, slide, Ride, PreAbyss, PreEvent ...) refuses.
+bool UnstuckVerbFree(const UnstuckIn& in);
 
 struct UnstuckPlan {
     enum class Kind : std::uint8_t { fight_arrival, entrance };
@@ -508,8 +574,9 @@ private:
     std::optional<std::string> scene_;
 };
 
-// Our Link's void-outs (the game's PreAbyss, verb 156): rising edges counted per scene over kWindowUs. Phase 1 only
-// logs the count (design N2); a scene change empties it.
+// Our Link's void-outs (the game's PreAbyss, verb 156): rising edges counted per scene over kWindowUs; a scene change
+// empties it. Phase 2: the kFalls-th edge within the window makes it due, and it stays due kWindowUs from then (the
+// game's own respawn runs first; a hold-off keeps it that long), until Clear (a placing done, or given up).
 class FallLoop {
 public:
     static constexpr std::int32_t kPreAbyss = 156;
@@ -518,13 +585,100 @@ public:
     // A rising edge of PreAbyss this frame: the falls in the window, this one included; nothing otherwise.
     std::optional<int> Add(std::optional<std::int32_t> main_verb, const std::optional<std::string>& scene,
                            std::uint64_t now_us);
-    bool Due() const { return static_cast<int>(times_.size()) >= kFalls; }
-    void Clear() { times_.clear(); }
+    bool Due() const { return due_us_ != 0; }
+    void Clear() { times_.clear(), due_us_ = 0; }
 
 private:
     bool in_fall_ = false;
+    std::uint64_t due_us_ = 0;  // when it became due; 0 not due
     std::string scene_;
     std::vector<std::uint64_t> times_;
 };
+
+// design-unstuck-row-0143 phase 2: the fall loop's act. Another player standing in our scene (the place stream) is
+// asked first (Beside, same scene only); no partner, a refusal, an answer from another scene or none in kAnswerUs:
+// PlanUnstuck's target (8a-8d), the cooldown ignored. The hook carries out the steps (coop_teleport_game.cpp).
+struct FallOther {
+    std::uint8_t number = 0;
+    std::string name;
+    std::optional<std::string> scene;  // nothing: not known, or loading
+    std::optional<Vec> place;          // their shown place
+};
+// The nearest other player in our scene (coop::protocol::same_place) with a known place; nothing when none.
+std::optional<FallOther> NearestPartner(const Local& local, std::span<const FallOther> others, std::uint8_t self);
+// The fall loop waits (nothing said) while one of these holds: 1 loading, 2 event, 3 round or PvP hit, 4 down,
+// 5 carried / carrying, 7 not on the ground (the game's own respawn not ended yet). The cooldown (6) is ignored.
+bool FallHeld(const UnstuckIn& in);
+// The chat line of the fall loop's placing at a target.
+std::string FallDoneLine(const UnstuckPlan& plan);
+
+class FallRescue {
+public:
+    static constexpr std::uint64_t kAnswerUs = 10'000'000;
+    enum class Kind : std::uint8_t {
+        none,       // not due, or held off, or waiting for the answer
+        ask,        // ask `partner` (Beside, Asker::unstuck, same scene only)
+        beside,     // the partner's answer moved us: done
+        to_target,  // PlanUnstuck's target now (no partner, refused, another scene, no answer in time)
+    };
+    struct Step {
+        Kind kind = Kind::none;
+        std::optional<FallOther> partner;  // ask, beside: who
+    };
+    // due: FallLoop::Due; held: FallHeld; partner: NearestPartner now; moved: TakeRespawnMove(Asker::unstuck).
+    Step Tick(bool due, bool held, const std::optional<FallOther>& partner, std::optional<bool> moved,
+              std::uint64_t now_us);
+    bool Asking() const { return asking_; }
+    void Drop() { asking_ = false; }
+
+private:
+    bool asking_ = false;
+    std::uint64_t asked_us_ = 0;
+    FallOther asked_;
+};
+
+// design-join-load-place-0142 phase 3 (own place): a guest who rejoins comes back where he left. The place record
+// (coop::host::save::PlaceRecord, own-values/<id>.place.txt) is written by the live game while it plays the host's
+// co-op slot; after the first load of that slot after a title (CoopOwnRecord::TakeComeBack) the module makes the
+// teleport's own trip there: the game's map change event to the record's start point, then the place move to the
+// record's place once Link stands there (the same scene: the place move alone). Never a load of anything but a start
+// point of our table; a dungeon (rooms behind locked doors, its boss room) comes back to its entrance start only, a
+// boss stage never. "Come back where I left" (Multiplayer > Settings > Game, LICHII_COOP_COME_BACK=0: off) is on by
+// default. LICHII_COOP_COME_BACK=start is the design's fallback: the start point only, no place move.
+enum class ComeBackNo : std::uint8_t {
+    off,         // the setting is off
+    old,         // the record is over a day old, or from a clock ahead of ours
+    other_age,   // kept as the other age (child / adult) than Link is now
+    no_start,    // a scene with no start point in our table
+    boss_stage,  // a boss stage (no entrance actor): never
+    here,        // already there (the same scene, within kComeBackNear; a dungeon: the load put Link in it)
+};
+inline constexpr std::int64_t kComeBackMaxAgeMs = 24LL * 60 * 60 * 1000;
+inline constexpr std::int64_t kComeBackClockSlackMs = 5LL * 60 * 1000;  // a record this far ahead of our clock: used
+inline constexpr float kComeBackNear = 3.0f;
+struct ComeBackIn {
+    std::string scene;   // the record's
+    std::string start;
+    Vec at{};
+    std::optional<coop::protocol::Age> age;
+    std::int64_t written_ms = 0;
+    std::int64_t now_ms = 0;  // the system clock now
+    bool on = true;
+    bool place_move = true;   // false: LICHII_COOP_COME_BACK=start (the start point only)
+    Local local;              // after the load: scene, place, age
+};
+struct ComeBackPlan {
+    std::string scene;
+    std::string start;          // the start point the map change asks for (also kept for a same-scene move's line)
+    bool map_change = false;    // another scene than ours: the game's map change event to scene / start first
+    std::optional<Vec> place;   // then the place move here (nothing: the start point only)
+    bool dungeon = false;       // the dungeon's entrance start, no place move
+};
+std::variant<ComeBackPlan, ComeBackNo> PlanComeBack(const ComeBackIn& in);
+// A dungeon's entrance start: its first start point in our table whose name does not end in "_Backdoor" (Ice Cavern
+// lists its back door first). Nothing for a scene we have no such start of.
+std::optional<std::string> DungeonEntranceStart(std::string_view scene);
+// The log reason of a refusal.
+std::string_view ComeBackReason(ComeBackNo no);
 
 } // namespace CoopTeleport

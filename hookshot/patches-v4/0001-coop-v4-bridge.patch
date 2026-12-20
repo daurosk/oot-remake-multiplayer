@@ -1,6 +1,6 @@
 coop: v4 P0 host bridge loads hookshot_coop beside the game and logs one line
 
-Base: Longshot v4.1.0 (73526462ec8e38f7a9a5abdb7300331e9cf8d5dc). Apply with: git apply hookshot/patches-v4/0001-coop-v4-bridge.patch
+Base: Longshot v4.2.0 (2843429fdafdd77a169afefc09841704d680a788). Apply with: git apply hookshot/patches-v4/0001-coop-v4-bridge.patch
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 new file mode 100644
 index 000000000..88924ad53
@@ -87,10 +87,10 @@ index 000000000..88924ad53
 +            start, frame, hold, stop);
 +}
 diff --git a/host/hos_main.c b/host/hos_main.c
-index b33c6b10f..3e821da8b 100644
+index 90a9df940..1be8d66d0 100644
 --- a/host/hos_main.c
 +++ b/host/hos_main.c
-@@ -692,6 +692,8 @@ static int game_main(int argc, char **argv) {
+@@ -754,6 +754,8 @@ static int game_main(int argc, char **argv) {
                            review round three)) */
      hos_game_layout_log();
      driver_env_log();

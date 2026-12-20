@@ -5,7 +5,7 @@
 # commit has the same hash and the same receipt: it needs no new gate (-Force runs it anyway).
 #
 # Tiers
-#   fix      incremental build of every target + ctest -j 8 (-TestJobs; tools/dev/dev-build.ps1 -Test, shared sccache);
+#   fix      incremental build of every target + C++ tests -j 8 (-TestJobs; tools/dev/dev-build.ps1 -Test: run_tests.py, bs-1);
 #            python tests for the changed paths (tools/dev/pytools.py --changed <base> when it exists, else build.yml's
 #            python-tools steps whose tools area changed; ALL of them when anything outside tools/ changed or the diff
 #            is unknown); check_content on the changed files; brace-scan --grown when a C/C++ file changed; YAML load of
@@ -158,6 +158,8 @@ try {
         $a = @('-B', $pyt)
         if ($sizes) { $env:COOP_PYTOOLS_MAX_JOBS = [string]$pyJobs } else { $a += @('--jobs', $pyJobs) }
         if ($Tier -eq 'fix' -and $known) { $a += @('--changed', $info.merge_base) }
+        # the release tier runs every python test for real (bs-2 result cache off), as the design asks before a tag
+        if ($Tier -eq 'release' -and (Select-String -LiteralPath $pyt -Pattern '--no-cache' -SimpleMatch -Quiet)) { $a += '--no-cache' }
         Step 'python' ("pytools.py" + $(if ($a -contains '--changed') { " --changed $($info.merge_base.Substring(0, 9))" } else { ' (all)' })) { & $py @a 2>&1 }
     } else {
         $a = @('-B', $ctPy, '--repo', $Worktree, 'pysteps', '--run', '--jobs', $pyJobs, '--json', (Join-Path $work 'python.json'))

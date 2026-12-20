@@ -8,6 +8,7 @@
 // Plus. Not thread-safe: the module guards it with a mutex.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -31,6 +32,12 @@ inline constexpr std::uint32_t kKeyBack = 0x08;
 inline constexpr std::uint32_t kKeyTab = 0x09;
 inline constexpr std::uint32_t kKeyUp = 0x26;
 inline constexpr std::uint32_t kKeyDown = 0x28;
+// fix-chat-scroll-0144 (only with the chat log on, as Up / Down): PageUp / PageDown move the place a page (the box's rows
+// but one: CoopChatLog::kRows - 1, asserted where both headers meet, coop_hookshot.cpp), a wheel notch kWheelRows rows.
+inline constexpr std::uint32_t kKeyPageUp = 0x21;
+inline constexpr std::uint32_t kKeyPageDown = 0x22;
+inline constexpr int kScrollPage = 7;
+inline constexpr int kWheelRows = 3;
 
 // The key that opens the box, from LICHII_COOP_CHAT_KEY (for a player who
 // bound T to a game button in Hookshot's controls): a letter or a digit,
@@ -93,6 +100,14 @@ public:
     std::uint8_t peer() const { return peer_; }
     bool whisper() const { return peer_ != 0; }
     int scroll() const { return scroll_; }
+    // fix-chat-scroll-0144: the mouse wheel over the open box with the chat log on: scroll() kWheelRows rows a notch
+    // (+ older, - newer; never below 0). False (not taken) when the box is closed or the log is off.
+    bool Wheel(int notches);
+    // The glue's write-back: the view clamped the place it read (from) to the history's top or the newest (to); the
+    // box moves by that much, so a key or a notch since the read keeps its own step on top of the clamped place.
+    void HoldScroll(int from, int to) {
+        if (open_) scroll_ = std::max(0, scroll_ + (to - from));
+    }
     // The recipient left: back to All. True when there was one.
     bool DropPeer() { return std::exchange(peer_, std::uint8_t{0}) != 0; }
     // Whether the others may show our typing mark: the box open with text, to everyone (never for a private line).

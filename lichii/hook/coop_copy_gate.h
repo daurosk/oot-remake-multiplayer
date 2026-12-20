@@ -12,13 +12,17 @@
 // Threads: ONE writer, the Mover at the start of each game frame (Update, Clear). Readers: any game thread, loads
 // only (Gated, Refuse); the miss with no copies is one atomic load. Clear from another thread (a scene change) only
 // sets the count to 0 and asks the writer to wipe the slots at its next frame.
+// fix-twinrova-takeover-wait-idle-0144 R1: Lift (any thread, atomics only) takes a copy made ours out at once: its
+// entry stays in the slots until the writer's next Update, but Gated/Refuse answer "not gated" from the lift on, so
+// its own AI's first play as ours (a sister's 'Fly_Start', a busy-until-finished play) runs in the hand-over frame.
 //
-// Kill switch: LICHII_COOP_COPY_BODY=0 (the Mover then never fills it).
+// Always on (enemy-sync phase 7 removed the LICHII_COOP_COPY_BODY kill switch).
 //
 // enemy-sync phase 6: bosses and their parts are gated too. Each entry says which own stun of the copy still plays
 // (Pass): a plain enemy's own plain stun (the N4 fallback), a boss's own stun (row 169: a weak-point hit, the only
 // sign of it, design Changes 2026-12-03 00:30) until 500 ms after its DAMAGE 0 went out with no hand-over, or none.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -65,6 +69,17 @@ public:
     // no longer wished: stale samples, its own-time windows, made ours). A copy that finds no slot within kProbes is
     // not gated (the Mover's corrector keeps it). Returns how many are gated.
     std::size_t Update(const std::vector<GateEntry>& entries) {
+        // R1: the lifts made before this rebuild go once it is written (the writer no longer gates them unless a
+        // newer wish asks it, Handover); a lift made while it runs stays for the next one.
+        std::array<std::uint64_t, kLifts> lifted{};
+        for (std::size_t i = 0; i < kLifts; ++i) {
+            lifted[i] = lifted_[i].load(std::memory_order_acquire);
+        }
+        struct DropLifts {
+            Table& t;
+            const std::array<std::uint64_t, kLifts>& was;
+            ~DropLifts() { t.DropLifts(was); }
+        } drop{*this, lifted};
         if (wipe_.exchange(false, std::memory_order_acq_rel)) {
             Wipe();
             return 0;  // (a scene change: rebuilt from the next frame's wishes)
@@ -96,6 +111,7 @@ public:
                     if (const int i = Find(e.controller); i >= 0) {
                         pass_[static_cast<std::size_t>(i)].store(static_cast<std::uint8_t>(e.pass),
                                                                  std::memory_order_release);
+                        actor_[static_cast<std::size_t>(i)].store(e.address, std::memory_order_release);
                     }
                 }
                 continue;
@@ -107,6 +123,7 @@ public:
                 if (c == kEmpty || c == kGone) {
                     address_[e.controller] = e.address;
                     pass_[(h + p) % kSlots].store(static_cast<std::uint8_t>(e.pass), std::memory_order_release);
+                    actor_[(h + p) % kSlots].store(e.address, std::memory_order_release);
                     s.store(e.controller, std::memory_order_release);
                     dirty_ = true;
                     break;
@@ -129,12 +146,36 @@ public:
         wipe_.store(true, std::memory_order_release);
     }
 
-    // Any game thread: is this controller a gated copy's? Cheap: one load when no copy is gated.
+    // Any thread (R1, Mover::Release): the copy `address` is made ours: from now on its controller is not gated,
+    // though its entry stays until the writer's next Update. False: no room (kLifts lifts wait already): it stays
+    // gated until that Update, as before R1.
+    bool Lift(std::uint64_t address) {
+        if (address <= kGone) {
+            return false;
+        }
+        for (auto& l : lifted_) {
+            if (l.load(std::memory_order_acquire) == address) {
+                return true;
+            }
+        }
+        for (auto& l : lifted_) {
+            std::uint64_t free = 0;
+            if (l.compare_exchange_strong(free, address, std::memory_order_acq_rel)) {
+                lifts_.fetch_add(1, std::memory_order_acq_rel);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Any game thread: is this controller a gated copy's? Cheap: one load when no copy is gated. A lifted copy's
+    // (R1) is not.
     bool Gated(std::uint64_t controller) const {
         if (count_.load(std::memory_order_acquire) == 0 || controller <= kGone) {
             return false;
         }
-        return Find(controller) >= 0;
+        const int i = Find(controller);
+        return i >= 0 && !Lifted(actor_[static_cast<std::size_t>(i)].load(std::memory_order_acquire));
     }
     // Any game thread (phase 6): the own stun a gated copy still plays (Pass::none when not gated).
     Pass PassOf(std::uint64_t controller) const {
@@ -207,18 +248,30 @@ public:
     std::uint64_t RefusedTotal() const { return refused_.load(std::memory_order_relaxed); }
     std::size_t Count() const { return count_.load(std::memory_order_acquire); }
 
-    // LICHII_COOP_COPY_BODY=0 turns the gate off (read once).
-    static bool On() {
-        static const bool on = [] {
-            const char* v = std::getenv("LICHII_COOP_COPY_BODY");
-            return v == nullptr || std::string_view(v) != "0";
-        }();
-        return on;
-    }
-
 private:
     static constexpr std::uint64_t kEmpty = 0;
     static constexpr std::uint64_t kGone = 1;  // a tombstone: probes go on past it (controllers are never 1)
+    static constexpr std::size_t kLifts = 16;   // R1: copies made ours since the writer's last Update
+
+    bool Lifted(std::uint64_t address) const {
+        if (lifts_.load(std::memory_order_acquire) == 0 || address <= kGone) {
+            return false;
+        }
+        for (const auto& l : lifted_) {
+            if (l.load(std::memory_order_acquire) == address) {
+                return true;
+            }
+        }
+        return false;
+    }
+    void DropLifts(const std::array<std::uint64_t, kLifts>& was) {
+        for (std::size_t i = 0; i < kLifts; ++i) {
+            std::uint64_t v = was[i];
+            if (v != 0 && lifted_[i].compare_exchange_strong(v, 0, std::memory_order_acq_rel)) {
+                lifts_.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        }
+    }
 
     static std::size_t Hash(std::uint64_t controller) { return static_cast<std::size_t>(controller >> 4) % kSlots; }
     // The slot holding `controller`, or -1 (loads only: any thread).
@@ -265,6 +318,9 @@ private:
 
     std::array<std::atomic<std::uint64_t>, kSlots> slots_{};
     std::array<std::atomic<std::uint8_t>, kSlots> pass_{};  // (phase 6) each slot's Pass, written before its controller
+    std::array<std::atomic<std::uint64_t>, kSlots> actor_{};  // (R1) each slot's copy, written before its controller
+    std::array<std::atomic<std::uint64_t>, kLifts> lifted_{};  // (R1) copies made ours: Lift, dropped by Update
+    std::atomic<std::size_t> lifts_{0};
     std::atomic<std::size_t> count_{0};
     std::atomic<bool> wipe_{false};
     std::atomic<std::uint64_t> refused_{0};
@@ -274,6 +330,73 @@ private:
     std::unordered_map<std::uint64_t, std::uint64_t> address_;  // controller -> copy
     bool dirty_ = false;                                         // a slot written since the last wipe
     std::uint64_t tail_ = 0;
+};
+
+// fix-twinrova-takeover-wait-idle-0144 (R1 timing, R2): the Mover's record of copies made ours (Release), writer
+// side (under the Mover's lock). R1: a wish list handed in before the release never gates the copy again (kept until a
+// newer list, at most kKeepMs). R2: an ask its own AI made in the frame it became ours, refused before the lift
+// (taken at the next GateFrame), is played once now (the wake path), as the new owner's stream never plays it.
+class Handover {
+public:
+    static constexpr std::uint64_t kKeepMs = 2000;
+
+    // Release: `actor` made ours at `now_ms`; wish lists up to `last_old_list` were made before it.
+    void Released(std::uint64_t actor, std::uint64_t last_old_list, std::uint64_t now_ms) {
+        if (released_.size() >= 256 && !released_.contains(actor)) {
+            return;
+        }
+        released_[actor] = Record{last_old_list, now_ms, true};
+    }
+    // GateFrame: may wish list `list` gate `actor`? False for a list from before its release; a newer one ends
+    // the record (a copy again: gated as any copy).
+    bool MayGate(std::uint64_t actor, std::uint64_t list) {
+        const auto r = released_.find(actor);
+        if (r == released_.end()) {
+            return true;
+        }
+        if (list > r->second.last_old_list) {
+            released_.erase(r);
+            return true;
+        }
+        return false;
+    }
+    // GateFrame: of the refused asks just taken, those of copies made ours since the last frame, one per copy (its
+    // newest), taken out of `asks`. Each is played once (R2).
+    std::vector<RefusedAsk> TakeFresh(std::vector<RefusedAsk>& asks) {
+        std::vector<RefusedAsk> out;
+        for (auto it = asks.rbegin(); it != asks.rend(); ++it) {
+            const auto r = released_.find(it->address);
+            if (r == released_.end() || !r->second.fresh) {
+                continue;
+            }
+            if (std::none_of(out.begin(), out.end(), [&](const RefusedAsk& o) { return o.address == it->address; })) {
+                out.push_back(*it);
+            }
+        }
+        std::erase_if(asks, [&](const RefusedAsk& a) {
+            const auto r = released_.find(a.address);
+            return r != released_.end() && r->second.fresh;
+        });
+        std::reverse(out.begin(), out.end());
+        return out;
+    }
+    // GateFrame's end: the releases are no longer this frame's; records past kKeepMs go.
+    void Frame(std::uint64_t now_ms) {
+        for (auto& [actor, r] : released_) {
+            r.fresh = false;
+        }
+        std::erase_if(released_, [now_ms](const auto& e) { return now_ms > e.second.at_ms + kKeepMs; });
+    }
+    void Clear() { released_.clear(); }
+    std::size_t Size() const { return released_.size(); }
+
+private:
+    struct Record {
+        std::uint64_t last_old_list = 0;
+        std::uint64_t at_ms = 0;
+        bool fresh = true;  // made ours since the last GateFrame
+    };
+    std::unordered_map<std::uint64_t, Record> released_;
 };
 
 // The Mover's note of a refused ask: true when it is the first one for this copy or names another animation (by

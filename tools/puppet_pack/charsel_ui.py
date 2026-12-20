@@ -216,7 +216,7 @@ def build(romfs, out_romfs, dicts, table, write, recompress, log=print, run=None
     run.check(growth)
     run.commit(files, growth)
     for key, size in new:
-        if table.get(key) is None:
+        if (table.get(key) or 0) < size + 0x1000:   # (an entry there may be another file's with the same crc32)
             table.add_new(key, size + 0x1000)
     for rel, data in files.items():
         write(out_romfs, rel, data)

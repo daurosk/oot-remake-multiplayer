@@ -11,7 +11,7 @@
 #include "coop/host/as_vars.hpp"
 #include "coop/host/event_owner.hpp"
 #include "coop/host/game_memory.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 
 namespace coop::host {
 
@@ -59,6 +59,9 @@ struct PlayerReading {
   // stance), sent in PLAYER_SAMPLE component 12; 0 in an event or at Game Over (no guard to judge there); nothing
   // when no Link was found or a read failed.
   std::optional<std::uint8_t> guard_state;
+  // design-enemy-status-looks P2: our shown body's bad condition (our Link, or our form's actor), PLAYER_SAMPLE
+  // component 13. The reader cannot map the game's condition types: the hook sets it (CoopStatus::TheOurStatus).
+  std::optional<protocol::StatusLook> status;
   std::optional<protocol::Equipment> equipment;  // what the player wears
   // PLAYER_STATUS's away bits (docs/protocol.md), which the reader cannot see in one frame of memory: the hook sets
   // them from the game's own state (docs/puppet.md, "Away"). Nothing: not known in this build (kept as 0, never sent).
@@ -102,6 +105,9 @@ class PlayerReader {
   // instead of the one the game's lookup finds; its place is the actor's own,
   // never the GameUI copy (that one is the first Link's). 0: the lookup again.
   void set_actor(std::uint64_t actor) { actor_ = actor; }
+  // Row 1716 (fix-flag-window-no-link-0144): the step at which the last read_position (read) found no place, for
+  // the flags' long-window line; nullptr when it found one.
+  const char* miss() const { return miss_; }
 
   // The parts, for tests and for the emulator's debug overlay.
   std::optional<Vec3> read_position();      // GameUI copy, else the actor's
@@ -140,6 +146,9 @@ class PlayerReader {
   // Bit i set: the piece in drawn slot i burns (its ELink user plays
   // Chemical_Fire; issue 248). Only the bits of `drawn` are looked at.
   std::uint8_t read_lit(std::uint8_t drawn);
+  // design-carry-slot P3a: our Link's current item (Player component +0x358, item object +0x7c0, +0x10); nullopt
+  // when not read.
+  std::optional<std::int32_t> read_item();
   // Whether the actor's ELink user plays a call with this key now.
   bool plays_effect(std::uint64_t actor, std::string_view key);
   // The actor name of the piece in an equipment slot (3: slingshot, bow);
@@ -165,6 +174,7 @@ class PlayerReader {
   DrawnState& drawn_memo_;
   AsVarsMemo* as_vars_memo_ = nullptr;  // nothing: as_vars is not read
   std::uint64_t actor_ = 0;  // set_actor's
+  const char* miss_ = nullptr;  // miss()
 };
 
 // A rotation matrix (row-major, v' = M v) to a unit quaternion with w >= 0.

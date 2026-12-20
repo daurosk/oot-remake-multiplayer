@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/objects.hpp"
 
 namespace CoopProjectiles {
 
@@ -291,6 +291,11 @@ public:
     // our newest nut's made object (the codec's rule: a shot names its object).
     // `keep_us` (design-pvp-nut-stun phase 4, the hook rule's kHookOutUs): a shorter window than kKeepUs.
     std::optional<Shot> NewestOf(std::uint8_t cause, std::uint64_t now_us, std::uint64_t keep_us = kKeepUs) const;
+    // The same for any cause in 'cause_mask' (bit c: cause c): an arrow of every element is one hit word.
+    std::optional<Shot> NewestIn(std::uint32_t cause_mask, std::uint64_t now_us, std::uint64_t keep_us = kKeepUs) const;
+    // rca-frost-real-hit-0144: the address of our newest shot whose cause is in 'cause_mask' (bit c: cause c; made
+    // object or not, never a cast), kept as Find keeps it; 0: none. An arrow's hit names our Link: its MAKE key.
+    std::uint64_t NewestAddress(std::uint32_t cause_mask, std::uint64_t now_us) const;
     void Reset();
 
 private:

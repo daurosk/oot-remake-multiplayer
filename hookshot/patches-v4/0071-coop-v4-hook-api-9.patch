@@ -1,0 +1,527 @@
+coop: v4 PR 9: player.input, pad ownership and the key claim for built-in Rust mods
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0070. Apply with: git apply hookshot/patches-v4/0071-coop-v4-hook-api-9.patch
+
+design-longshot-hook-api r15, section 8 row 9 (built by build-hook-api-prs-0144-2), on PR 8's named hooks (0070).
+- game-sites named.rs: the named hook player.input (a filter at the Player component's pad read, its four sites
+  coop.padButtons / padSticks / padOffButtons / padOffSticks): player (x19, the component), pressed / held / released
+  (w10 / w9 / w8, source 0), move_x / move_y / camera_x / camera_y (s0 / s1 / s12 / s11, source 1), input_off (x9, sources
+  2 and 3); two argument kinds (U64, F32 by its bits; Hit::arg_f32 / set_f32). The layout hash changes with it.
+- host-sys input_claim.rs: the key claim (hos_keys_claimed; a typed character queued for the claimant, 64 kept, older
+  dropped and counted: take_chars) and the pad owners (Npad 0-7 -> player, any thread: pad_owner, pad_of).
+- host/coop_bridge.c: hos_coop_keys_taken answers 1 while a mod holds the keys (the one funnel nn_hid.c's key read, the
+  Insert menu's actions and the mouse capture ask: the game reads no keys or mouse buttons), and hos_coop_char offers a
+  typed character to the claimant before co-op's chat box.
+- api services/native_input.rs: ModApi::keys_claim / keys_typed / keys_release (input.write, the claim input.keys),
+  pad_owner_set / pad_owner_release (input.write, the claim input.pad.<n>), pad_owner (input.read); the journal gives
+  the keys and pads back when the mod stops.
+- Tests (cargo test -p game-sites --features fake named, -p host-sys input_claim, -p api native_input): a fake pad drives a
+  second Player through player.input (player 2's component reads Npad No.2's buttons and stick, player 1's read is the
+  game's own); claimed keys: the funnel says taken, a typed character is the mod's, a second mod is refused the claim,
+  the stop gives keys and pads back.
+No co-op behaviour changes while no built-in mod claims: the byte is 0 and the module's own pad sites, chat box and
+pad split run as before.
+
+diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
+index 0f5b1cc75..38a671a67 100644
+--- a/game/crates/api/src/services/mod.rs
++++ b/game/crates/api/src/services/mod.rs
+@@ -76,6 +76,7 @@ pub mod models;
+ pub mod mods_host;
+ pub mod native;
+ pub mod native_hooks;
++pub mod native_input;
+ pub mod native_reads;
+ pub mod nav;
+ pub mod net;
+diff --git a/game/crates/api/src/services/native_input.rs b/game/crates/api/src/services/native_input.rs
+new file mode 100644
+index 000000000..1d75e0d34
+--- /dev/null
++++ b/game/crates/api/src/services/native_input.rs
+@@ -0,0 +1,211 @@
++//! Input claims for a built-in Rust mod (design-longshot-hook-api PR 9): the keyboard taken from the game
++//! ([`ModApi::keys_claim`]: the claim `input.keys`; the game reads no keys or mouse buttons, the typed characters are the
++//! mod's, [`ModApi::keys_typed`]) and which player each pad drives ([`ModApi::pad_owner_set`]: the claim
++//! `input.pad.<n>`; any thread reads it, `host_sys::input_claim::pad_owner`). With the named hook `player.input` (a
++//! filter at the Player's pad read, PR 9's row of game-sites' named.rs) a mod drives a second Player from the pad it owns.
++//! `input.write` to claim, `input.read` to ask; both are let go when the mod stops (the journal's live effects and
++//! its claims).
++
++use host_sys::input_claim;
++
++use crate::bindings::Permission;
++use crate::error::{ApiError, ApiResult, ErrorClass};
++
++use super::ModApi;
++
++/// The key claim's name.
++pub const KEYS_CLAIM: &str = "input.keys";
++
++/// A pad's claim's name.
++#[must_use]
++pub fn pad_claim(npad: usize) -> String {
++    format!("input.pad.{npad}")
++}
++
++/// The keyboard a mod holds ([`ModApi::keys_claim`]).
++#[derive(Debug)]
++#[must_use = "dropping it keeps the keys claimed until the mod stops; keep it to give them back sooner"]
++pub struct KeysClaim {
++    key: crate::journal::LiveKey,
++}
++
++/// A pad a mod gave a player ([`ModApi::pad_owner_set`]).
++#[derive(Debug)]
++#[must_use = "dropping it keeps the pad's owner until the mod stops; keep it to give the pad back sooner"]
++pub struct PadOwner {
++    npad: usize,
++    key: crate::journal::LiveKey,
++}
++
++impl ModApi<'_> {
++    /// Takes the keyboard from the game (`input.write`, the claim `input.keys`): until it is given back, the game
++    /// reads no keys or mouse buttons and every typed character is the mod's ([`Self::keys_typed`]).
++    pub fn keys_claim(&mut self) -> ApiResult<KeysClaim> {
++        self.require(Permission::InputWrite)?;
++        self.claims().take(KEYS_CLAIM)?;
++        input_claim::set_keys_claimed(true);
++        let id = self.id.clone();
++        let key = self.services.live_add(self.main, self.id, "the key claim".into(), move |s, main| {
++            input_claim::set_keys_claimed(false);
++            s.claims.borrow_mut().release(main, id.as_str(), KEYS_CLAIM);
++        });
++        Ok(KeysClaim { key })
++    }
++
++    /// The characters typed since the last call (the key claim's holder only).
++    pub fn keys_typed(&mut self) -> ApiResult<Vec<char>> {
++        if self.services.claims.borrow().holder(KEYS_CLAIM) != Some(self.id.as_str()) {
++            return Err(ApiError::new(ErrorClass::Claim, "the keys are not claimed by this mod"));
++        }
++        Ok(input_claim::take_chars())
++    }
++
++    /// Gives the keyboard back to the game.
++    pub fn keys_release(&mut self, claim: KeysClaim) {
++        input_claim::set_keys_claimed(false);
++        self.claims().release(KEYS_CLAIM);
++        self.services.live_end(claim.key);
++    }
++
++    /// Npad `npad` (0: No.1, up to 7) drives player `player` (1 the game's own, 2 and up a mod's other players;
++    /// `input.write`, the claim `input.pad.<npad>`). Given back (no owner) when the mod stops.
++    pub fn pad_owner_set(&mut self, npad: usize, player: u8) -> ApiResult<PadOwner> {
++        self.require(Permission::InputWrite)?;
++        if npad >= input_claim::NPADS || player == 0 {
++            return Err(ApiError::argument(format!(
++                "a pad is 0 to {} and a player 1 or more",
++                input_claim::NPADS - 1
++            )));
++        }
++        let claim = pad_claim(npad);
++        self.claims().take(&claim)?;
++        input_claim::set_pad_owner(npad, player);
++        let id = self.id.clone();
++        let key = self.services.live_add(self.main, self.id, format!("the owner of pad {npad}"), move |s, main| {
++            input_claim::set_pad_owner(npad, 0);
++            s.claims.borrow_mut().release(main, id.as_str(), &pad_claim(npad));
++        });
++        Ok(PadOwner { npad, key })
++    }
++
++    /// Gives a pad back (no owner).
++    pub fn pad_owner_release(&mut self, owner: PadOwner) {
++        input_claim::set_pad_owner(owner.npad, 0);
++        self.claims().release(&pad_claim(owner.npad));
++        self.services.live_end(owner.key);
++    }
++
++    /// The player Npad `npad` drives now (0: none set; `input.read`).
++    pub fn pad_owner(&self, npad: usize) -> ApiResult<u8> {
++        self.require(Permission::InputRead)?;
++        Ok(input_claim::pad_owner(npad))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicU32, Ordering};
++
++    use game_sites::named::Hit;
++    use game_sites::{MainThread, SiteId};
++
++    use crate::call::ModId;
++    use crate::disk::MemDisk;
++    use crate::manifest::{Reader, parse};
++    use crate::perms::Grants;
++    use crate::services::Services;
++
++    use super::*;
++
++    const P1: u64 = 0x1000;
++    const P2: u64 = 0x2000;
++    /// The buttons Npad No.2 reads now (the fake pad).
++    static PAD2: AtomicU32 = AtomicU32::new(0);
++
++    fn start(s: &mut Services, main: &MainThread, id: &ModId, perms: &[&str]) -> Grants {
++        let json = format!(
++            "{{\"id\":\"{}\",\"name\":\"I\",\"version\":\"1.0.0\",\"permissions\":[{}]}}",
++            id.as_str(),
++            perms.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(",")
++        );
++        let m = Arc::new(parse(json.as_bytes(), Reader::System).unwrap());
++        let grants = Grants::from_names(perms.iter().copied());
++        s.mod_starting(main, id, &m, &grants, true);
++        grants
++    }
++
++    #[test]
++    fn a_fake_pad_drives_a_second_player_and_claimed_keys_never_reach_the_game() {
++        host_sys::fake::reset();
++        host_sys::fake::set_build("1.0.0", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
++        let main = MainThread::for_tests();
++        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
++        let id = ModId::new("system/players-test");
++        let grants = start(&mut s, &main, &id, &["input.write", "input.read", "hooks.change"]);
++        {
++            let mut cx = s.cx(&main, &id, grants.clone());
++            let _pad = cx.api.pad_owner_set(1, 2).unwrap();
++            assert_eq!(cx.api.pad_owner(1).unwrap(), 2);
++            assert!(cx.api.pad_owner_set(8, 2).is_err());
++            let _l = cx
++                .api
++                .hook("player.input", 0, Arc::new(|hit: &mut Hit<'_, '_>| {
++                    // (player 2's Player reads Npad No.2 when player 2 owns it)
++                    if hit.arg("player") != Some(P2) || input_claim::pad_of(2) != Some(1) {
++                        return None;
++                    }
++                    match hit.source() {
++                        0 => {
++                            let b = u64::from(PAD2.load(Ordering::Relaxed));
++                            hit.set("pressed", b).unwrap();
++                            hit.set("held", b).unwrap();
++                        }
++                        1 => hit.set_f32("move_x", 0.5).unwrap(),
++                        _ => hit.set("input_off", 0).unwrap(),
++                    }
++                    None
++                }))
++                .unwrap();
++            let _keys = cx.api.keys_claim().unwrap();
++        }
++        let buttons = SiteId::by_name("coop.padButtons").unwrap();
++        let sticks = SiteId::by_name("coop.padSticks").unwrap();
++        PAD2.store(0b101, Ordering::Relaxed);
++        let mut c = host_sys::Ctx::zeroed();
++        c.x[19] = P2;
++        c.x[10] = 0xff;
++        game_sites::chain::fake_hit(buttons, &mut c);
++        assert_eq!((c.x[10], c.x[9]), (0b101, 0b101), "player 2's Player reads Npad No.2");
++        game_sites::chain::fake_hit(sticks, &mut c);
++        assert_eq!(guest::GuestCtx::new(&mut c).vreg_f32(0), 0.5);
++        c.x[19] = P1;
++        c.x[10] = 0xff;
++        game_sites::chain::fake_hit(buttons, &mut c);
++        assert_eq!(c.x[10], 0xff, "player 1's own read is the game's");
++        // the keys: claimed, the game's funnel says taken and a typed character is the mod's
++        assert!(input_claim::keys_claimed());
++        assert_eq!(input_claim::hos_keys_claim_char(u32::from('k')), 1);
++        let other = ModId::new("system/other-test");
++        let og = start(&mut s, &main, &other, &["input.write"]);
++        {
++            let mut cx = s.cx(&main, &other, og);
++            assert_eq!(cx.api.keys_claim().err().map(|e| e.class), Some(ErrorClass::Claim), "one holder");
++            assert_eq!(cx.api.keys_typed().err().map(|e| e.class), Some(ErrorClass::Claim));
++            assert_eq!(cx.api.pad_owner(1).err().map(|e| e.class), Some(ErrorClass::Permission));
++        }
++        {
++            let mut cx = s.cx(&main, &id, grants);
++            assert_eq!(cx.api.keys_typed().unwrap(), vec!['k']);
++        }
++        s.mod_stopped(&main, &id);
++        assert!(!input_claim::keys_claimed(), "the stop gives the keys back");
++        assert_eq!(input_claim::hos_keys_claim_char(u32::from('k')), 0);
++        assert_eq!(input_claim::pad_owner(1), 0, "and the pad");
++        assert_eq!(s.claims.borrow().holder(KEYS_CLAIM), None);
++        c.x[19] = P2;
++        c.x[10] = 0xff;
++        game_sites::chain::fake_hit(buttons, &mut c);
++        assert_eq!(c.x[10], 0xff, "no listener left");
++    }
++}
+diff --git a/game/crates/game-sites/src/named.rs b/game/crates/game-sites/src/named.rs
+index bef01ad7b..d253aa4e1 100644
+--- a/game/crates/game-sites/src/named.rs
++++ b/game/crates/game-sites/src/named.rs
+@@ -70,6 +70,10 @@ pub enum Kind {
+     I32,
+     /// 0 or 1 (a w register).
+     Bool,
++    /// A 64-bit value (an x register): a set of bits.
++    U64,
++    /// A float (an s register, the reg its vector register's number): read and set as its bits ([`f32::to_bits`]).
++    F32,
+     /// Which of the hook's sources fired (its index in [`NamedHook::sources`]); read-only.
+     Source,
+ }
+@@ -127,7 +131,7 @@ pub struct NamedHook {
+ }
+ 
+ use Form::{Answer, Filter, Observe, Wrap};
+-use Kind::{Bool, I32, Ptr, Source as Src, U32};
++use Kind::{Bool, F32, I32, Ptr, Source as Src, U32, U64};
+ use Source::{Present, Site, Wrap as W};
+ use Thread::{Any, Present as PresentThread, Serial};
+ 
+@@ -150,6 +154,26 @@ pub static HOOKS: &[NamedHook] = &[
+         sources: &[Present],
+         doc: "every present (nvnQueuePresentTexture), loads and the pause included: keep a connection alive",
+     },
++    NamedHook {
++        name: "player.input",
++        form: Filter,
++        thread: Any,
++        args: &[
++            a("player", Ptr, 19),
++            at("pressed", U32, 10, 0b0001),
++            at("held", U32, 9, 0b0001),
++            at("released", U32, 8, 0b0001),
++            at("move_x", F32, 0, 0b0010),
++            at("move_y", F32, 1, 0b0010),
++            at("camera_x", F32, 12, 0b0010),
++            at("camera_y", F32, 11, 0b0010),
++            at("input_off", U64, 9, 0b1100),
++        ],
++        sources: &[Site("coop.padButtons"), Site("coop.padSticks"), Site("coop.padOffButtons"), Site("coop.padOffSticks")],
++        doc: "the Player component's pad read (player: the component, its actor at +0x18): source 0 its buttons \
++              (pressed, held, released), 1 its sticks, 2 and 3 the input-off set before each (0: none); a filter puts \
++              another pad's input in, or none",
++    },
+     NamedHook {
+         name: "actor.ai_calc",
+         form: Filter,
+@@ -461,10 +485,28 @@ impl Hit<'_, '_> {
+             Ptr => guest.x(r),
+             U32 | Bool => u64::from(guest.w(r)),
+             I32 => i64::from(guest.w(r).cast_signed()).cast_unsigned(),
++            U64 => guest.x(r),
++            F32 => u64::from(guest.vreg_f32(r).to_bits()),
+             Src => unreachable!("read above"),
+         })
+     }
+ 
++    /// A float argument by its name (an `F32`).
++    #[must_use]
++    pub fn arg_f32(&self, name: &str) -> Option<f32> {
++        self.find(name).filter(|g| g.kind == F32)?;
++        self.arg(name).map(|b| f32::from_bits(b as u32))
++    }
++
++    /// Sets a float argument by its name (an `F32`).
++    pub fn set_f32(&mut self, name: &str, value: f32) -> Result<(), HitError> {
++        let hook = HOOKS[self.hook].name;
++        if self.find(name).ok_or(HitError::NoArg(hook))?.kind != F32 {
++            return Err(HitError::NoArg(hook));
++        }
++        self.set(name, u64::from(value.to_bits()))
++    }
++
+     /// Sets an argument by its name: what the core and the game read next. A filter's, an answer's and a wrap's
+     /// phase 0; refused elsewhere, and for a `Source`.
+     pub fn set(&mut self, name: &str, value: u64) -> Result<(), HitError> {
+@@ -476,8 +518,9 @@ impl Hit<'_, '_> {
+         let guest = self.guest.as_deref_mut().ok_or(HitError::NoArg(hook))?;
+         let r = usize::from(g.reg);
+         match g.kind {
+-            Ptr => guest.set_x(r, value),
++            Ptr | U64 => guest.set_x(r, value),
+             U32 | I32 => guest.set_w(r, value as u32),
++            F32 => guest.set_vreg_f32(r, f32::from_bits(value as u32)),
+             Bool => guest.set_w(r, u32::from(value != 0)),
+             Src => unreachable!("refused above"),
+         }
+diff --git a/game/crates/host-sys/src/input_claim.rs b/game/crates/host-sys/src/input_claim.rs
+new file mode 100644
+index 000000000..e3ad45d23
+--- /dev/null
++++ b/game/crates/host-sys/src/input_claim.rs
+@@ -0,0 +1,136 @@
++//! Input a built-in mod claims (design-longshot-hook-api PR 9): the keyboard's keys and typed characters taken from
++//! the game while a mod holds them, and which player each pad (Npad No.1 to No.8) drives.
++//!
++//! - **The key claim**: while [`keys_claimed`], the host's one funnel for "the game reads no keys or mouse buttons now"
++//!   (host/coop_bridge.c `hos_coop_keys_taken`, which nn_hid.c's key read, the Insert menu's actions and the window's mouse
++//!   capture already ask) answers 1, and each character the window is typed ([`hos_keys_claim_char`], before the co-op
++//!   module's chat box) goes to the claimant's queue instead ([`take_chars`], at most [`CHARS`], older ones dropped
++//!   and counted). The api's claim `input.keys` says which mod holds it.
++//! - **The pad owners**: player k (1 the game's own player, 2 and up a mod's other players) for each Npad, read on any
++//!   thread (a `player.input` listener asks it at the Player's pad read). 0: not set (the game's own merged pad).
++//!
++//! Atomics and one short lock; any thread.
++
++use core::ffi::c_int;
++use std::collections::VecDeque;
++use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
++use std::sync::{Mutex, PoisonError};
++
++/// Characters the claimant's queue keeps.
++pub const CHARS: usize = 64;
++
++/// Npads with an owner.
++pub const NPADS: usize = 8;
++
++/// 1 while a mod holds the key claim (host/coop_bridge.c reads it).
++#[unsafe(no_mangle)]
++pub static hos_keys_claimed: AtomicU8 = AtomicU8::new(0);
++
++static TYPED: Mutex<VecDeque<char>> = Mutex::new(VecDeque::new());
++static DROPPED: AtomicU64 = AtomicU64::new(0);
++static OWNERS: [AtomicU8; NPADS] = [const { AtomicU8::new(0) }; NPADS];
++
++/// Turns the key claim on or off; off empties the queue.
++pub fn set_keys_claimed(on: bool) {
++    hos_keys_claimed.store(u8::from(on), Ordering::Release);
++    if !on {
++        TYPED.lock().unwrap_or_else(PoisonError::into_inner).clear();
++    }
++}
++
++/// Whether a mod holds the key claim: the game reads no keys or mouse buttons.
++#[must_use]
++pub fn keys_claimed() -> bool {
++    hos_keys_claimed.load(Ordering::Acquire) != 0
++}
++
++/// A typed character while the keys are claimed: queued for the claimant (1: taken, the game and the co-op module do not
++/// see it); 0 while nothing is claimed.
++pub fn claim_char(ch: u32) -> bool {
++    if !keys_claimed() {
++        return false;
++    }
++    if let Some(c) = char::from_u32(ch) {
++        let mut q = TYPED.lock().unwrap_or_else(PoisonError::into_inner);
++        if q.len() >= CHARS {
++            q.pop_front();
++            DROPPED.fetch_add(1, Ordering::Relaxed);
++        }
++        q.push_back(c);
++    }
++    true
++}
++
++/// The characters typed since the last call, oldest first.
++#[must_use]
++pub fn take_chars() -> Vec<char> {
++    TYPED.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
++}
++
++/// Characters dropped from a full queue since the start.
++#[must_use]
++pub fn chars_dropped() -> u64 {
++    DROPPED.load(Ordering::Relaxed)
++}
++
++/// `hos_keys_claim_char`: the window's typed character, offered to the claimant first (host/coop_bridge.c
++/// `hos_coop_char`): 1 taken.
++#[unsafe(no_mangle)]
++pub extern "C" fn hos_keys_claim_char(ch: u32) -> c_int {
++    c_int::from(claim_char(ch))
++}
++
++/// Sets the player Npad `npad` (0: No.1) drives (0: not set): `false` past [`NPADS`].
++pub fn set_pad_owner(npad: usize, player: u8) -> bool {
++    OWNERS.get(npad).map(|o| o.store(player, Ordering::Release)).is_some()
++}
++
++/// The player Npad `npad` drives (0: not set, or past [`NPADS`]).
++#[must_use]
++pub fn pad_owner(npad: usize) -> u8 {
++    OWNERS.get(npad).map_or(0, |o| o.load(Ordering::Acquire))
++}
++
++/// The first Npad player `player` drives.
++#[must_use]
++pub fn pad_of(player: u8) -> Option<usize> {
++    (player != 0).then(|| OWNERS.iter().position(|o| o.load(Ordering::Acquire) == player)).flatten()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn claimed_keys_queue_the_typed_characters_and_release_empties_them() {
++        set_keys_claimed(false);
++        assert!(!claim_char(u32::from('a')), "nothing claimed: the game's");
++        set_keys_claimed(true);
++        assert!(keys_claimed());
++        for c in "hi!".chars() {
++            assert_eq!(hos_keys_claim_char(u32::from(c)), 1);
++        }
++        assert_eq!(take_chars(), vec!['h', 'i', '!']);
++        for _ in 0..CHARS + 3 {
++            claim_char(u32::from('x'));
++        }
++        assert_eq!(take_chars().len(), CHARS);
++        assert!(chars_dropped() >= 3);
++        claim_char(u32::from('z'));
++        set_keys_claimed(false);
++        assert!(take_chars().is_empty());
++        assert!(!keys_claimed());
++    }
++
++    #[test]
++    fn pad_owners_by_npad() {
++        assert!(set_pad_owner(1, 2));
++        assert_eq!(pad_owner(1), 2);
++        assert_eq!(pad_of(2), Some(1));
++        assert!(!set_pad_owner(NPADS, 1));
++        assert_eq!(pad_owner(NPADS), 0);
++        assert!(set_pad_owner(1, 0));
++        assert_eq!(pad_of(2), None);
++        assert_eq!(pad_of(0), None);
++    }
++}
+diff --git a/game/crates/host-sys/src/lib.rs b/game/crates/host-sys/src/lib.rs
+index b09aa36b1..cb365e356 100644
+--- a/game/crates/host-sys/src/lib.rs
++++ b/game/crates/host-sys/src/lib.rs
+@@ -142,6 +142,8 @@ pub mod options;
+ /// host/pad_sdl.c). The host has buttons by the HID's bits and sticks of -32767 to 32767; [`Pad`] is the API's: its
+ /// buttons in the API's order ([`HID_BITS`] maps them) and its sticks -1 to 1.
+ pub mod input;
++/// Keys and pads a built-in mod claims (PR 9).
++pub mod input_claim;
+ 
+ /// Input recordings (host/input_movie.c, issue 1113): what the game side records and a replay gives back.
+ pub mod movie;
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 98a6d6500..59d577c89 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -517,14 +517,22 @@ int hos_coop_key(unsigned vk, int repeat) {
+     leave();
+     return r != 0;
+ }
++/* (patches-v4 0071, PR 9) a built-in mod's key claim (host-sys input_claim.rs): its typed characters go to the claimant's
++   queue first, never the module's chat box or the game. */
++extern volatile unsigned char hos_keys_claimed;
++int hos_keys_claim_char(uint32_t ch);
+ int hos_coop_char(unsigned ch) {
++    if (hos_keys_claimed && hos_keys_claim_char(ch)) return 1;
+     if (!enter()) return 0;
+     const int r = coop_char ? coop_char(ch) : 0;
+     leave();
+     return r != 0;
+ }
+-/* (patches-v4 0041) any thread, often (nn_hid.c key): the module's chat box has the keyboard, the game reads no keys */
++/* (patches-v4 0041) any thread, often (nn_hid.c key): the module's chat box has the keyboard, the game reads no keys.
++   (patches-v4 0071, PR 9) a built-in mod's key claim too (host-sys input_claim.rs): the one funnel nn_hid.c, the Insert
++   menu's actions and the mouse capture ask. */
+ int hos_coop_keys_taken(void) {
++    if (hos_keys_claimed) return 1;
+     if (!enter()) return 0;
+     const int r = coop_keys_taken ? coop_keys_taken() : 0;
+     leave();

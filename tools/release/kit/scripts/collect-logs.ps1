@@ -76,6 +76,9 @@ $picked += @((Join-Path $kit 'coop-options.ini'), 'coop-options.ini')
 # The last local co-op answer (how many players; local-coop.ps1). Only when there is one: a solo kit has none.
 $lpAnswer = Join-Path $kit 'hookshot\local-players.txt'
 if (Test-Path -LiteralPath $lpAnswer) { $picked += @($lpAnswer, 'local-players.txt') }
+# The last failed puppet pack make's own lines (puppet-pack.ps1 Save-SquadalaPackFailTail, fix-pack-make-crash-0144).
+$packFail = Join-Path $kit 'logs\pack-make-failed.txt'
+if (Test-Path -LiteralPath $packFail) { $picked += @($packFail, 'pack-make-failed.txt') }
 # What Start Squadala's window and the update said, this start and the one before (kit-paths.ps1 Start-KitStartLog,
 # update.ps1 Start-KitUpdateLog; player report 266: a message on the start window was not in the zip).
 foreach ($startLog in 'start-log.txt', 'start-log.1.txt', 'start-log.2.txt') {

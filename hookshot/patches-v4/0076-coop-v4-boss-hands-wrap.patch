@@ -1,0 +1,102 @@
+coop: v4 boss hands wrap (v3 0099): Bongo Bongo's hand and body message handlers to the module (coop.wrap.bossHand 60, bossBody 61)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0069. Apply with: git apply hookshot/patches-v4/0076-coop-v4-boss-hands-wrap.patch
+
+build-boss-rooms-0144-3 (design-boss-part-targets P6b on v4): the body's owner's game decides Bongo Bongo's hand orders and
+each hand's owner's game its answers. Two game functions carry them; each is a wrap site (patches-v4 0014's shape,
+hos_coop_wrap_<id>, host/coop_bridge.c) answered by the module's hos_coop_wrap (hookshot/src/coop_hookshot.cpp, shared with
+v3: the ids and the header hos_coop_boss_hands.h are the module's):
+- 60 coop.wrap.bossHand, main+0x264ecb0 (f_8266ecb0): a hand's AI node handler, the body's orders 0x34260000/3/4;
+- 61 coop.wrap.bossBody, main+0x2650550 (f_82670550): the body's AI node handler, the hands' answers 0x34260001/2/5.
+At phase 0 the module answers 1 (the handler is not run; x0 1, the message taken) for a message another game decides, and
+puts that game's in through the same function; else 0. Solo, co-op with the boss orders off: every handler runs as shipped.
+Bits 60-61 in hos_coop_wrap_mask: the module makes the hands a player each (own_owner) only when both bits are set, so a
+kit without this patch keeps the body's owner for both hands. Each signature is three words, unique in build e0f3ccfa's
+main (checked on its flat image; no relative words). Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 3dda666a5..b40a1a386 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -449,6 +449,8 @@ coop.wrap.bossShield	core
+ coop.wrap.horseLastRidden	core
+ coop.wrap.horseCopyOwned	core
+ coop.wrap.horseRegister	core
++coop.wrap.bossHand	core
++coop.wrap.bossBody	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+ coop.wrap.paneAlias	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index d070e42bb..bd2e00ca8 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -5933,6 +5933,34 @@ signature_offset = 0x34
+ signature = "aa0003f3 910023e1 910043e2"   # (three words, unique in build e0f3ccfa)
+ builds.e0f3ccfa = { fn = "f_82e5d170" }
+ 
++# Co-op boss hands (oot-remake-multiplayer patches-v4 0076 = v3 patch 0099, nx2/coop_world_wraps.py WRAPS ids 60-61;
++# design-boss-part-targets P6b): Bongo Bongo's hand and body message handlers. Each runs inside hos_coop_wrap_<id>
++# (host/coop_bridge.c), as patches-v4 0014's wraps; at phase 0 the module answers 1 (the handler does not run; x0 1, the
++# message taken) for an order or answer another game decides, then puts that game's in through the same function. Solo,
++# co-op with the boss orders off, or a message of no other kind: always 0 (as shipped).
++
++[[site]]
++name = "coop.wrap.bossHand"
++doc = "v3 0099, wrap 60 (main+0x264ecb0): the message handler of a Bongo Bongo hand's AI node ExecuteBongoBongoHnadUtility (vtable main+0x4983c30 slot 39; x0 the node, x1 the message): the body's orders 0x34260000 (StateId + the body's matrix), 0x34260003, 0x34260004. Phase 0: the module answers 1 (not run, x0 1) for an order the body's owner's game decides, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_60"
++shape = "event"
++thread = "worker"
++signature_offset = 0x14
++signature = "910183fd aa0003f4 91010000"   # (add x29, sp, #0x60; mov x20, x0; add x0, x0, #0x40: three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_8266ecb0" }
++
++[[site]]
++name = "coop.wrap.bossBody"
++doc = "v3 0099, wrap 61 (main+0x2650550): the message handler of Bongo Bongo's body's AI node ExecuteBongoBongoUtility (vtable main+0x4984048 slot 39; x0 the node, x1 the message, +0 the sender's actor id): the hands' answers 0x34260001, 0x34260002, 0x34260005. Phase 0: the module answers 1 (not run, x0 1) for an answer a hand owner's game decides, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_61"
++shape = "event"
++thread = "worker"
++signature_offset = 0x18
++signature = "9101c3fd aa0003f4 91010000"   # (add x29, sp, #0x70; mov x20, x0; add x0, x0, #0x40: three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_82670550" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 576f9af68..5ab75952b 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1085,6 +1085,8 @@ COOP_WRAPPER(13)
+ COOP_WRAPPER(48)
+ /* coop.wrap.horse* (patches-v4 0069 = v3 0095): the horse guard, the game's last-ridden link, owned copy and owned register. */
+ COOP_WRAPPER(56) COOP_WRAPPER(57) COOP_WRAPPER(58)
++/* coop.wrap.bossHand / bossBody (patches-v4 0076 = v3 0099): Bongo Bongo's hand and body message handlers. */
++COOP_WRAPPER(60) COOP_WRAPPER(61)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_world.c b/host/coop_world.c
+index 958725f82..df3b89d87 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -35,12 +35,14 @@
+    patches-v4 0033 (v3 0082): coop.poseWorld1..5, the skeletons' world build (entry sites, all five placed in every build).
+    Bit 13 = patches-v4 0037 (v3 0083): coop.wrap.bossShield, Twinrova's battle manager's Mirror Shield query.
+    Bit 48 = patches-v4 0042 (v3 0086): coop.wrap.naviPick, Navi's own pick of our Link's lock-on list.
+-   Bits 56-58 = patches-v4 0069 (v3 0095): coop.wrap.horseLastRidden, horseCopyOwned, horseRegister, the horse guard. */
++   Bits 56-58 = patches-v4 0069 (v3 0095): coop.wrap.horseLastRidden, horseCopyOwned, horseRegister, the horse guard.
++   Bits 60-61 = patches-v4 0076 (v3 0099): coop.wrap.bossHand, bossBody, Bongo Bongo's hand and body message handlers. */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+                                     (1ull << 39) | COOP_BITS(41, 47) | (1ull << 11) | (1ull << 12) |
+-                                    (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58);
++                                    (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58) |
++                                    COOP_BITS(60, 61);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;

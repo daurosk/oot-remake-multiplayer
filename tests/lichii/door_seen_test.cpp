@@ -1,5 +1,5 @@
-// Tests for a door another player opens, seen opening here (lichii/hook/coop_door_seen.cpp,
-// design-door-open-seen-0142 phase 1).
+// Tests for a door another player opens, open here as theirs (lichii/hook/coop_door_seen.cpp,
+// design-door-open-seen-0142 phases 1 + 2, build-sync-world-0144 P1: the opener's open state).
 #include <doctest/doctest.h>
 
 #include <set>
@@ -66,6 +66,19 @@ TEST_CASE("door seen: the table and its commands (romfs: AS/Door and AS/DoorKoki
     CHECK(AsOf("Obj_Kokiri_Door_A_03") == "DoorKokiri");
     CHECK(AsOf("Obj_Kokiri_Door_A_02").empty());  // a door that never opens: no AS
     CHECK(AsOf("Obj_SwitchShutter_A_01").empty());  // a room-flag shutter: follows the flags
+    CHECK(AsOf("Obj_ForestTemple_Door_A_01") == "DoorDungeon");
+    CHECK(AsOf("Obj_FireTemple_Door_A_01") == "DoorDungeonBig");
+    CHECK(AsOf("Obj_Kakariko_Door_A_05") == "Door");
+    CHECK(AsOf("Obj_Graveyard_Door_A_01") == "Door");
+    CHECK(AsOf("Obj_Door_A_05").empty());  // NPC only
+    CHECK(AsOf("Obj_Door_ShopMask") == "Door");  // Market shop doors (restricted)
+    CHECK(AsOf("Obj_Door_NPCHouseA") == "Door");
+    CHECK(AsOf("Obj_Door_PodsRoom") == "Door");
+    CHECK(AsOf("Obj_Door_Shop").empty());  // a prefix is no name
+    CHECK(AsOf("Obj_TimeTemple_Door_A_01").empty());  // a gate with its own AS
+    CHECK(AsOf("Obj_Kakariko_Door_A_09").empty());    // a frame: never opens
+    CHECK(ShuttingOf("Push_L") == "Close_L");
+    CHECK(AtRest(""));
     std::set<std::uint32_t> hashes;
     for (const char* c : {"Close_L", "Close_L_ByNpc", "Close_L_ByPlayer", "Close_R", "Close_R_ByNpc",
                           "Close_R_ByPlayer", "Push_L", "Push_L_ByNpc", "Push_L_ByPlayer", "Push_R", "Push_R_ByNpc",
@@ -95,7 +108,7 @@ TEST_CASE("door seen: our Link's opening is sent once, then its shutting") {
     CHECK(a.sent[0].placement == kHouse);
     CHECK(a.sent[0].command == CommandHash("Push_R_ByPlayer"));
     CHECK(a.Said("opener"));
-    // Held open: nothing more.
+    // Held open: nothing more within kResendUs.
     a.Tick(200 * kMs, {House("Push_R_ByPlayer")});
     a.Tick(900 * kMs, {House("Push_R_ByPlayer")});
     CHECK(a.sent.size() == 1);
@@ -166,7 +179,7 @@ TEST_CASE("door seen: another player's opening is played only over rest, then th
     CHECK(b.Said("watch"));  // slot 0 logged after the plays (proof)
 }
 
-TEST_CASE("door seen: an opening shown once is never played again over the rest it went back to") {
+TEST_CASE("door seen: an opening shown once is not played again over the rest it went back to once the opener is quiet") {
     Game b;
     b.link = kFar;
     b.Tick(0, {House("Wait")});
@@ -177,11 +190,115 @@ TEST_CASE("door seen: an opening shown once is never played again over the rest 
     b.Tick(200 * kMs, {House("Push_R_ByPlayer")});
     REQUIRE(b.seen.Plays().size() == 1);
     CHECK(b.seen.Plays()[0].only_over == "Push_R_ByPlayer");
-    // The door's own graph goes back to rest: left to the door, not played again.
-    b.Tick(1200 * kMs, {House("Wait")});
+    // The door's own graph goes back to rest after the opener's word lapsed: left to the door, not played again.
+    b.Tick(100 * kMs + DoorSeen::kOwnerLiveUs + 1, {House("Wait")});  // its word was taken at the 100 ms tick
     CHECK(b.seen.Plays().empty());
     CHECK(b.Said("took over"));
+    CHECK_FALSE(b.Said("opened again"));
     CHECK(b.sent.empty());
+}
+
+TEST_CASE("door seen: the opener's open state: a door that shuts itself here while theirs stays open is opened again") {
+    Game b;
+    b.link = kFar;
+    b.Tick(0, {House("Wait")});
+    b.seen.Receive(Message("Push_R_ByPlayer"), 0);
+    b.Tick(100 * kMs, {House("Wait")});
+    b.Tick(200 * kMs, {House("Push_R_ByPlayer")});
+    // The opener's door is still open: its opening comes again (kResendUs); only the word is refreshed, no new play.
+    b.seen.Receive(Message("Push_R_ByPlayer"), 1000 * kMs);
+    b.Tick(1000 * kMs, {House("Push_R_ByPlayer")});
+    REQUIRE(b.seen.Plays().size() == 1);
+    CHECK(b.seen.Plays()[0].since_us == 100 * kMs);
+    CHECK(b.seen.Plays()[0].heard_us == 1000 * kMs);
+    // Our door shuts itself (its own AI): the opener's state wins, opened again from its start.
+    b.Tick(1200 * kMs, {House("Close_R")});
+    REQUIRE(b.seen.Plays().size() == 1);
+    CHECK(b.seen.Plays()[0].command == "Push_R_ByPlayer");
+    CHECK(b.seen.Plays()[0].only_over == "Wait|Close_");
+    CHECK(b.seen.Plays()[0].since_us == 1200 * kMs);
+    CHECK(b.seen.Plays()[0].reopens == 1);
+    CHECK(b.Said("opened again (1)"));
+    // It keeps shutting itself: at most kMaxReopens, then left to the door, and the opener's resends stay quiet.
+    std::uint64_t t = 1200 * kMs;
+    for (int i = 1; i < DoorSeen::kMaxReopens; ++i) {
+        t += 100 * kMs;
+        b.Tick(t, {House("Push_R_ByPlayer")});
+        t += 100 * kMs;
+        b.Tick(t, {House("Wait")});
+    }
+    REQUIRE(b.seen.Plays().size() == 1);
+    CHECK(b.seen.Plays()[0].reopens == DoorSeen::kMaxReopens);
+    t += 100 * kMs;
+    b.Tick(t, {House("Push_R_ByPlayer")});
+    t += 100 * kMs;
+    b.Tick(t, {House("Wait")});
+    CHECK(b.seen.Plays().empty());
+    CHECK(b.Said("took over"));
+    const std::size_t notes = b.notes.size();
+    b.seen.Receive(Message("Push_R_ByPlayer"), t + 100 * kMs);
+    b.Tick(t + 200 * kMs, {House("Wait")});
+    CHECK(b.seen.Plays().empty());
+    CHECK(b.notes.size() == notes);  // quiet
+    // The opener's door rests (its shutting): the next opening of theirs is played again.
+    b.seen.Receive(Message("Close_R_ByPlayer"), t + 300 * kMs);
+    b.Tick(t + 300 * kMs, {House("Wait")});
+    CHECK(b.seen.Plays().empty());
+    b.seen.Receive(Message("Push_L_ByPlayer"), t + 400 * kMs);
+    b.Tick(t + 400 * kMs, {House("Wait")});
+    REQUIRE(b.seen.Plays().size() == 1);
+    CHECK(b.seen.Plays()[0].command == "Push_L_ByPlayer");
+    CHECK(b.sent.empty());
+}
+
+TEST_CASE("door seen: the opener sends an open door's opening again, stops for a door that never rests") {
+    Game a;
+    a.Tick(0, {House("Wait")});
+    a.Tick(100 * kMs, {House("Push_R_ByPlayer")});
+    REQUIRE(a.sent.size() == 1);
+    a.Tick(100 * kMs + DoorSeen::kResendUs, {House("Push_R_ByPlayer")});
+    REQUIRE(a.sent.size() == 2);
+    CHECK(a.sent[1].command == CommandHash("Push_R_ByPlayer"));
+    // Not due yet: nothing.
+    a.Tick(200 * kMs + DoorSeen::kResendUs, {House("Push_R_ByPlayer")});
+    CHECK(a.sent.size() == 2);
+    // Never back at rest: after kNeverRestUs no longer sent.
+    std::uint64_t t = 100 * kMs + DoorSeen::kResendUs;
+    while (t < 100 * kMs + DoorSeen::kNeverRestUs + 3 * DoorSeen::kResendUs) {
+        t += DoorSeen::kResendUs;
+        a.Tick(t, {House("Push_R_ByPlayer")});
+    }
+    const std::size_t sent = a.sent.size();
+    CHECK(sent <= DoorSeen::kNeverRestUs / DoorSeen::kResendUs + 1);
+    CHECK(a.Said("no longer sent"));
+    a.Tick(t + DoorSeen::kResendUs, {House("Push_R_ByPlayer")});
+    CHECK(a.sent.size() == sent);
+
+    // Back at rest with no shutting command (the dungeon doors have no Wait): its shutting is sent.
+    Game c;
+    Door dungeon = House("");
+    dungeon.name = "Obj_ForestTemple_Door_A_01";
+    c.Tick(0, {dungeon});
+    dungeon.command = "Push_L";
+    c.Tick(100 * kMs, {dungeon});
+    REQUIRE(c.sent.size() == 1);
+    CHECK(c.sent[0].command == CommandHash("Push_L"));
+    dungeon.command = "";
+    c.Tick(600 * kMs, {dungeon});
+    REQUIRE(c.sent.size() == 2);
+    CHECK(c.sent[1].command == CommandHash("Close_L"));
+    CHECK(c.Said("back at rest with no shutting"));
+
+    // Alone at the opening, a player comes while it stays open: they get its open state at the next resend.
+    Game solo;
+    solo.others.clear();
+    solo.Tick(0, {House("Wait")});
+    solo.Tick(100 * kMs, {House("Push_R_ByPlayer")});
+    CHECK(solo.sent.empty());
+    solo.others = {kFar};
+    solo.Tick(100 * kMs + DoorSeen::kResendUs, {House("Push_R_ByPlayer")});
+    REQUIRE(solo.sent.size() == 1);
+    CHECK(solo.sent[0].command == CommandHash("Push_R_ByPlayer"));
 }
 
 TEST_CASE("door seen: our own opening is never fought") {
@@ -206,7 +323,7 @@ TEST_CASE("door seen: echo guard, a door not loaded here, an unknown command") {
     // kEchoUs with the command we played: still not sent (echo).
     b.Tick(200 * kMs, {House("Push_R_ByPlayer")});
     b.Tick(300 * kMs, {House("Close_R_ByPlayer")});
-    CHECK(b.seen.Plays().empty());  // the door's own command took over: left to it
+    CHECK(b.Said("opened again"));  // the opener's is still open (build-sync-world-0144 P1)
     b.Tick(400 * kMs, {House("Push_R_ByPlayer")});
     CHECK(b.sent.empty());
 
@@ -246,11 +363,11 @@ TEST_CASE("door seen: a play that never shows is given up, and with no shutting 
     c.seen.Receive(Message("Push_L_ByPlayer"), 0);
     c.Tick(0, {House("Wait")});
     c.Tick(100 * kMs, {House("Push_L_ByPlayer")});
-    c.Tick(DoorSeen::kShutAfterUs + 1, {House("Push_L_ByPlayer")});
+    c.Tick(DoorSeen::kOwnerLiveUs + 1, {House("Push_L_ByPlayer")});
     REQUIRE(c.seen.Plays().size() == 1);
     CHECK(c.seen.Plays()[0].command == "Close_L_ByPlayer");
     CHECK(c.seen.Plays()[0].only_over == "Push_L_ByPlayer");
-    c.Tick(DoorSeen::kShutAfterUs + 200 * kMs, {House("Close_L_ByPlayer")});
+    c.Tick(DoorSeen::kOwnerLiveUs + 200 * kMs, {House("Close_L_ByPlayer")});
     CHECK(c.seen.Plays().empty());
     // Unloaded meanwhile: the play goes.
     Game d;

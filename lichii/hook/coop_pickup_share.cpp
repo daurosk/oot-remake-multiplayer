@@ -3,10 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <random>
 
 #include "coop_hv_mode.h"
 #include "coop_race_mode.h"
+#include "coop/protocol/os_random.hpp"
 
 namespace CoopPickupShare {
 namespace {
@@ -245,9 +245,8 @@ std::string SentLine(const Outbox::Sent& sent) {
 }
 
 std::uint32_t NewEpoch() {
-    std::random_device rd;
     std::uint32_t e = 0;
-    while (e == 0) e = rd();
+    while (e == 0) e = coop::protocol::os_random_u32();
     return e;
 }
 

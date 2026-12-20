@@ -1,0 +1,128 @@
+coop: v4 a lost device's report says how long the GPU had finished nothing, and the fault info follows the AMD buffer markers
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0087. Apply with: git apply hookshot/patches-v4/0088-coop-v4-devlost-amd-clock-fault-info.patch
+
+fix-devlost-amd-760m-0144 / rca-devlost-amd-760m-2-0144 (rows 1777, 1782 and four more, AMD Radeon 760M and a Steam Deck):
+'device lost' with patch 0055's AMD buffer markers on, the last finished marker in different work each time (an upload, a
+mesh draw, a frame's last draw). No record could say whether Windows reset the GPU for one long piece of work (its 2 s
+timeout, TDR) or the GPU faulted: with the markers on, checkpoints_report never ran device_fault_report, so neither the
+faulting address nor 0086's map lines were written. Upload chunk sizes are not changed (as v4.2.0).
+- gpu/vk/vk_draw.cpp marker clock (with the AMD buffer markers only: 0055 turns them on for integrated AMD and RDNA 3/3.5):
+  a thread started by buffer_markers_init reads every 100 ms the newest marker whose earlier work all finished and the
+  timeline (a lost device seen there is kept, nothing else done; since when submissions waited with none finishing), and
+  checkpoints_report writes after its 'reading' line: 'vk: device lost: the GPU had finished no marked work for N ms (...)
+  and no submission for K ms with submissions waiting': K at 2000 ms or more is the timeout on one long piece of work; N alone
+  also counts the CPU's own recording (markers are counted when recorded) and upload chunks; both far under 2000 ms a fault.
+  Reads only: no lock, no wait, no Vulkan call but vkGetSemaphoreCounterValue.
+- gpu/vk/vk_draw.cpp checkpoints_report: FaultLast runs device_fault_report when there are no NV checkpoints (or with
+  RX_VK_FAULT_INFO), so also after the AMD buffer-marker report: its marker lines, the watch ring and the clock line come
+  first, then 'vk: device fault: ...' and, with RX_VK_FAULT_MAP=1 (the kits set it after a device-lost record), 0086's map
+  lines. NVIDIA's checkpoints keep the old rule (its fault query may not come back after a fault).
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index ec8f27d0..3979dc56 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8869,6 +8869,72 @@ void checkpoint_present_mark(VkCommandBuffer cmd, const char* name) {
+     checkpoint_mark(cmd, checkpoint_name_index(name), 'P');
+ }
+ 
++namespace {
++// (Squadala, patch 0088, fix-devlost-amd-760m-0144: rows 1777 and 1782, a Radeon 760M lost twice, once in an upload and once in a
++// mesh draw, and no record could say whether Windows reset the GPU for one piece of work that held it past its 2 s timeout (TDR)
++// or the GPU faulted.) The markers' clock: a thread of its own, started with the buffer markers, reads every 100 ms the newest
++// marker whose earlier work all finished (the words the GPU writes into host memory) and the timeline's state, and keeps when
++// the GPU last finished marked work (or had none left to run) and when it first saw the device lost. The loss report says
++// how long the GPU had finished nothing then: about 2000 ms or more is a timeout on one long piece of work, far less a fault.
++// Reads only: no lock, no wait, nothing the GPU sees; the marker ring is read from the newest marker down to the last done one
++std::atomic<int64_t> marker_progress_ns{0}, marker_lost_ns{0}, marker_waiting_ns{0};
++std::atomic<uint32_t> marker_progress_seq{0};
++void marker_clock_start() {
++    static std::atomic<bool> started{false};
++    if (!marker_words || started.exchange(true)) return;
++    marker_progress_ns.store(steady_ns(), std::memory_order_relaxed);
++    thread_stack::thread([] {
++        ub_thread_off();   // (a background thread: see ub_thread_off)
++        uint32_t done = 0;
++        uint64_t seen = 0;
++        int64_t waiting = 0;
++        for (;;) {
++            Sleep(100);
++            const uint32_t n = checkpoint_n.load(std::memory_order_relaxed);
++            const uint32_t low = std::max(done, n > 0xFFFF ? n - 0xFFFF : 0u);   // (the ring holds the last 65536)
++            uint32_t newest = 0;
++            for (uint32_t s = n; s > low; s--)
++                if (marker_words[2 * ((s - 1) & 0xFFFF) + 1] == s) { newest = s; break; }
++            const int64_t now = steady_ns();
++            if (newest > done) done = newest;
++            if (newest || done >= n) {   // (newer work finished, or every marked piece of work had)
++                marker_progress_ns.store(now, std::memory_order_relaxed);
++                marker_progress_seq.store(done, std::memory_order_relaxed);
++            }
++            const VkSemaphore tl = vk_timeline();
++            uint64_t v = 0;
++            const VkResult got = tl ? vkGetSemaphoreCounterValue(dev.device, tl, &v) : VK_NOT_READY;
++            if (got == VK_ERROR_DEVICE_LOST) {
++                marker_lost_ns.store(now, std::memory_order_relaxed);
++                return;   // (the loss itself is handled where it is met, as before)
++            }
++            // (markers are counted when recorded, not when sent: a slow recording on the CPU leaves the GPU idle with markers
++            // not done. The timeline tells that apart: since when submissions were waiting with none finishing, 0 none waiting)
++            if (got == VK_SUCCESS) {
++                if (v != seen || v >= vk_timeline_sent()) waiting = 0;
++                else if (!waiting) waiting = now;
++                seen = v;
++                marker_waiting_ns.store(waiting, std::memory_order_relaxed);
++            }
++        }
++    }).detach();
++}
++/// (Squadala, patch 0088) The loss report's line: how long before the loss the GPU last finished marked work
++void marker_clock_line() {
++    const int64_t at = marker_progress_ns.load(std::memory_order_relaxed);
++    if (!at) return;
++    const int64_t lost = marker_lost_ns.load(std::memory_order_relaxed), now = steady_ns();
++    const int64_t end = lost ? lost : now, stall = (end - at) / 1000000;
++    const int64_t w = marker_waiting_ns.load(std::memory_order_relaxed), waited = w ? (end - w) / 1000000 : 0;
++    logf("vk: device lost: the GPU had finished no marked work for %lld ms (the last at marker %u) and no submission for %lld ms "
++         "with submissions waiting (read every 100 ms; %s): the second at 2000 ms or more is Windows' 2 s timeout on one long "
++         "piece of work (TDR); the first alone also counts the CPU's recording (the 'slow submit' lines) and upload chunks, "
++         "which the timeline does not see; both far under 2000 ms a fault",
++         (long long)stall, marker_progress_seq.load(std::memory_order_relaxed), (long long)waited,
++         lost ? "until the loss was seen on the timeline" : "until this report: the loss not seen on the timeline first");
++}
++} // namespace
++
+ void buffer_markers_init() {
+     if (!vkCmdWriteBufferMarkerAMD) return;
+     const VkDeviceSize size = 8ull << 16;
+@@ -8907,6 +8973,7 @@ void buffer_markers_init() {
+     marker_buffer = buffer;
+     marker_words = (volatile uint32_t*)words;
+     logf("vk: RX_VK_CHECKPOINTS: VK_AMD_buffer_marker, a marker before each draw and dispatch (memory type %u)", type);
++    marker_clock_start();   // (Squadala, patch 0088)
+ }
+ 
+ namespace {
+@@ -8954,6 +9021,7 @@ void checkpoints_report() {
+     logf("vk: device lost: reading %s", dev.checkpoints ? "the checkpoints"
+                                         : marker_words ? "the buffer markers"
+                                                        : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
++    if (marker_words) marker_clock_line();   // (Squadala, patch 0088: a timeout or a fault, by how long the GPU had finished nothing)
+     memory_lost_report();   // (Squadala: the memory side, before the stage lines)
+     {   // (Squadala, fix-devlost-nvidia-dispatch-0144: the driver's budget at the loss: a 4 GB card allowed its whole VRAM, rows
+         // 1553 and 1556; asked of the physical device, which a lost device still answers)
+@@ -8963,7 +9031,11 @@ void checkpoints_report() {
+              (unsigned long long)(vu >> 20), (unsigned long long)(vb >> 20), v ? "" : " (no budget from the driver: ours only)",
+              (unsigned long long)(su >> 20), (unsigned long long)(sb >> 20), sh ? "" : " (unknown)");
+     }
+-    struct FaultLast { ~FaultLast() { if ((!dev.checkpoints && !marker_words) || env_on("RX_VK_FAULT_INFO")) device_fault_report(); } } fault_last;
++    // (Squadala, patch 0088, rca-devlost-amd-760m-2-0144: the fault info last, also after the AMD buffer markers (their lines, the
++    // watch ring and the clock line are all written first): 0055 turns the markers on for every integrated AMD and RDNA 3, and
++    // with them this report never ran there, so a 760M's or a Deck's loss never said its faulting address nor 0086's map lines,
++    // and a fault could not be told from Windows' timeout. NVIDIA's checkpoints keep the old rule: its query may not come back.)
++    struct FaultLast { ~FaultLast() { if (!dev.checkpoints || env_on("RX_VK_FAULT_INFO")) device_fault_report(); } } fault_last;
+     const auto watched = [] {
+         std::lock_guard lk(watch_mu);
+         for (int i = 0; i < 40; i++)

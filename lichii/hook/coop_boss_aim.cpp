@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// design-boss-target-steer-0142 phase 1: the boss aim rules (coop_boss_aim.h).
+#include "coop_boss_aim.h"
+
+#include "coop_core_switches.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <utility>
+
+namespace CoopBossAim {
+namespace proto = coop::protocol;
+
+bool Steered(std::string_view actor, bool all) {
+    // docs/boss-multiplayer.md "Boss target steer", N4 per boss: only the clean rows (phase 1b: kSteeredAllBosses
+    // too; the failed ones are kNotSteered).
+    for (const std::string_view steered : kSteeredBosses) {
+        if (actor == steered) return true;
+    }
+    if (!all) return false;
+    for (const std::string_view steered : kSteeredAllBosses) {
+        if (actor == steered) return true;
+    }
+    return false;
+}
+
+bool Steered(std::string_view actor) {
+    static const bool all = CoopCoreSwitches::BossSteerAll();  // read once, as every switch
+    return Steered(actor, all);
+}
+
+std::optional<std::string_view> NotSteeredWhy(std::string_view actor) {
+    for (const NotSteered& n : kNotSteered) {
+        if (actor == n.actor) return n.why;
+    }
+    return std::nullopt;
+}
+
+Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& seen) {
+    Said said;
+    auto [it, fresh] = state_.try_emplace(boss);
+    State& s = it->second;
+    const bool moved = seen.at && (!s.moved_from || Distance(*seen.at, *s.moved_from) >= kMovedM);
+    if (seen.aimed != s.aimed) {
+        s.aimed = seen.aimed;
+        s.aimed_at = now_us;
+    }
+    // G1: an act (not a walk) at the player of the last idle, once slot 0 has named them kAimSettledUs.
+    if (!fresh && (seen.sign != s.sign || seen.hit) && s.idle_at && seen.aimed == s.idle_at &&
+        now_us - s.aimed_at >= kAimSettledUs) {
+        s.acted_at_idle = true;
+    }
+    if (fresh || seen.sign != s.sign || seen.hit || moved) {
+        s.sign = seen.sign;
+        s.active_at = now_us;
+        if (seen.at) s.moved_from = seen.at;
+    }
+    if (seen.actor_target) {
+        s.held = true;
+        s.lost_at = 0;
+        s.lost_said = false;
+        s.refill_at = 0;
+        if (now_us - s.active_at >= kIdleUs) {
+            said.idle = true;
+            said.avoided = seen.aimed;
+            s.avoid = seen.aimed;
+            // G1: the same copy twice with no act at it: the game's attack permission is likely not its (N2).
+            const bool again = seen.aimed && *seen.aimed != 0 && s.idle_at == seen.aimed && !s.acted_at_idle;
+            s.avoid_until = now_us + (again ? kIdleAvoidLongUs : kIdleAvoidUs);
+            if (again && *seen.aimed < 32 && (s.long_said >> *seen.aimed & 1u) == 0) {
+                s.long_said |= 1u << *seen.aimed;
+                said.avoid_long = true;
+            }
+            s.idle_at = seen.aimed;
+            s.acted_at_idle = false;
+            s.force = true;
+            s.active_at = now_us;  // the next idle is a whole kIdleUs later
+        }
+    } else if (s.held) {
+        if (s.lost_at == 0 || seen.quiet) {
+            s.lost_at = now_us;  // G1: an event or its stun is no loss; the clock starts again after it
+            s.refill_at = 0;
+        } else if (now_us - s.lost_at >= kLostUs) {
+            if (!s.lost_said) {
+                s.lost_said = true;
+                said.lost = true;
+                said.lost_us = now_us - s.lost_at;
+            }
+            // G1: refill now, then every kRefillUs while slot 0 holds no actor.
+            if (s.refill_at == 0 || now_us - s.refill_at >= kRefillUs) {
+                s.refill_at = now_us;
+                said.refill = true;
+            }
+        }
+    }
+    return said;
+}
+
+void Keeper::Filter(std::uint64_t boss, std::uint64_t now_us, std::span<Candidate> candidates) const {
+    const auto it = state_.find(boss);
+    if (it == state_.end() || !it->second.avoid || now_us >= it->second.avoid_until) return;
+    const std::uint8_t avoid = *it->second.avoid;
+    const bool others = std::any_of(candidates.begin(), candidates.end(),
+                                    [avoid](const Candidate& c) { return c.ok && c.player != avoid; });
+    if (!others) return;
+    for (Candidate& c : candidates) {
+        if (c.player == avoid) c.ok = false;
+    }
+}
+
+bool Keeper::TakeForce(std::uint64_t boss) {
+    const auto it = state_.find(boss);
+    return it != state_.end() && std::exchange(it->second.force, false);
+}
+
+void Keeper::Keep(std::span<const std::uint64_t> bosses) {
+    std::erase_if(state_, [&](const auto& e) { return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end(); });
+}
+
+std::optional<std::uint8_t> RefillWho(bool our_link_up, const std::optional<Pick>& pick) {
+    if (our_link_up) return std::uint8_t{0};
+    if (pick) return pick->player;
+    return std::nullopt;
+}
+
+std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id) {
+    std::array<std::uint8_t, kScratchSize> s{};
+    const auto put32 = [&s](std::size_t at, std::uint32_t v) { std::memcpy(&s[at], &v, 4); };
+    const float one = 1.0f;
+    std::uint32_t one_bits = 0;
+    std::memcpy(&one_bits, &one, 4);
+    put32(0x00, actor_id);
+    put32(0x18, 0xffffffffu);  // the link's generation: unbound (ActorLink::Set binds it)
+    for (const std::size_t at : {0xa4u, 0xb4u, 0xc4u}) put32(at, one_bits);
+    for (const std::size_t at : {0xd0u, 0xd4u, 0xd8u}) put32(at, 0xffffffffu);
+    s[0xdd] = 2;
+    s[0xde] = 1;
+    s[0xdf] = 3;   // affiliation: Player
+    s[0x12a] = 2;  // kind: an actor target
+    return s;
+}
+
+void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us) {
+    if (slot == 0 || actor == 0) return;
+    if (ask_ && ask_->linked) return;  // its Set is done: its SetTargetInfo goes first
+    ask_ = AskOf{boss, slot, actor, now_us, false};
+}
+
+std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Read& read,
+                                         const Write& write, std::string* said) {
+    if (pending_ != Step::none) {
+        if (now_us - pending_at_ < kStepUs) return std::nullopt;
+        pending_ = Step::none;  // its call never came back: the step is asked again
+    }
+    if (!ask_ || main == 0) return std::nullopt;
+    if (now_us - ask_->at >= kRefillUs) {
+        ask_.reset();  // the keeper asks again while the loss lasts
+        return std::nullopt;
+    }
+    RefillCall c;
+    if (block_ == 0) {
+        c.function = main + kMalloc;
+        c.x[0] = kScratchSize;
+        pending_ = Step::malloc;
+    } else if (!ask_->linked) {
+        std::uint32_t id = 0;
+        if (!read(ask_->actor + kActorId, &id, 4)) {
+            ask_.reset();
+            return std::nullopt;
+        }
+        const auto image = ScratchImage(id);
+        if (!write(block_, image.data(), image.size())) {
+            ask_.reset();
+            return std::nullopt;
+        }
+        c.function = main + kActorLinkSet;
+        c.x = {block_ + kSlotLink, ask_->actor, 0};
+        pending_ = Step::link;
+    } else {
+        std::uint32_t bound = 0, generation = 0;
+        if (!read(block_ + 0x18, &bound, 4) || !read(ask_->actor + kActorGeneration, &generation, 4) ||
+            bound != generation) {
+            if (said) *said = "its link did not bind (the actor went): asked again";
+            ask_.reset();
+            return std::nullopt;
+        }
+        c.function = main + kSetFromTargetInfo;
+        c.x = {ask_->slot, block_, 0};
+        pending_ = Step::set;
+    }
+    pending_at_ = now_us;
+    return c;
+}
+
+void Refiller::Done(std::uint64_t result) {
+    const Step was = std::exchange(pending_, Step::none);
+    switch (was) {
+        case Step::malloc:
+            block_ = result;  // 0: none; the next ask tries again
+            break;
+        case Step::link:
+            if (ask_) ask_->linked = true;
+            break;
+        case Step::set:
+            ask_.reset();
+            ++refilled_;
+            break;
+        case Step::none:
+            break;
+    }
+}
+
+float Distance(const proto::Vec3& a, const proto::Vec3& b) {
+    const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+std::string_view WhyName(Why why) {
+    switch (why) {
+        case Why::hitter: return "last hitter";
+        case Why::stunned: return "stunned: nearest";
+        case Why::nearest: break;
+    }
+    return "nearest";
+}
+
+std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_at, std::span<const Candidate> candidates,
+                                   const Mood& mood, bool hold) {
+    const Candidate* nearest = nullptr;
+    float nearest_m = 0.0f;
+    const Candidate* kept = nullptr;
+    float kept_m = 0.0f;
+    const Candidate* hitter = nullptr;
+    float hitter_m = 0.0f;
+    const auto now = current_.find(boss);
+    for (const Candidate& c : candidates) {
+        if (!c.ok) continue;
+        const float m = Distance(c.at, boss_at);
+        if (!std::isfinite(m) || m > kAreaM) continue;
+        if (nearest == nullptr || m < nearest_m) {
+            nearest = &c;
+            nearest_m = m;
+        }
+        if (now != current_.end() && now->second == c.player) {
+            kept = &c;
+            kept_m = m;
+        }
+        if (mood.hitter && *mood.hitter == c.player) {
+            hitter = &c;
+            hitter_m = m;
+        }
+    }
+    if (nearest == nullptr) {
+        current_.erase(boss);
+        return std::nullopt;
+    }
+    const Why why = mood.stunned ? Why::stunned : Why::nearest;
+    if (hold && kept != nullptr) return Pick{kept->player, kept_m, false, why};  // C1: within an attack
+    if (!mood.stunned && hitter != nullptr) {
+        const bool changed = now == current_.end() || now->second != hitter->player;
+        current_[boss] = hitter->player;
+        return Pick{hitter->player, hitter_m, changed, Why::hitter};
+    }
+    if (kept != nullptr && kept_m <= nearest_m + kHysteresisM) {
+        return Pick{kept->player, kept_m, false, why};
+    }
+    const bool changed = now == current_.end() || now->second != nearest->player;
+    current_[boss] = nearest->player;
+    return Pick{nearest->player, nearest_m, changed, why};
+}
+
+void Policy::Keep(std::span<const std::uint64_t> bosses) {
+    std::erase_if(current_, [bosses](const auto& e) {
+        return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end();
+    });
+}
+
+bool LandOnly(std::string_view actor) { return actor == kMorpha; }
+
+std::optional<std::string_view> FollowsRoot(std::string_view actor) {
+    if (actor == kMorphaTentacle) return kMorpha;
+    return std::nullopt;
+}
+
+bool KeepsOurLink(std::string_view actor, std::optional<std::int32_t> now_attack) {
+    return (actor == kMorpha || actor == kMorphaTentacle) && now_attack == kMorphaSpin;
+}
+
+void FilterLand(std::span<Candidate> candidates, std::uint32_t in_water) {
+    for (Candidate& c : candidates) {
+        if (c.player != 0 && c.player < 32 && (in_water >> c.player & 1u) != 0) c.ok = false;
+    }
+}
+
+void FilterOurLink(std::span<Candidate> candidates) {
+    for (Candidate& c : candidates) {
+        if (c.player != 0) c.ok = false;
+    }
+}
+
+bool InWaterBits(std::uint32_t as_move_bits) {
+    constexpr auto at = [] {
+        for (std::size_t i = 0; i < proto::kAsVarMoveBools.size(); ++i) {
+            if (proto::kAsVarMoveBools[i] == "InWater") return i;
+        }
+        return proto::kAsVarMoveBools.size();
+    }();
+    static_assert(at < proto::kAsVarMoveBools.size());
+    return (as_move_bits >> at & 1u) != 0;
+}
+
+bool AttackHold::Held(std::uint64_t boss, std::uint64_t now_us, std::optional<std::uint64_t> sign) {
+    if (!sign) {
+        state_.erase(boss);
+        return false;
+    }
+    auto [it, fresh] = state_.try_emplace(boss);
+    State& s = it->second;
+    if (fresh || s.sign != *sign) {
+        s.sign = *sign;
+        s.since = now_us;
+        return false;
+    }
+    const std::uint64_t age = now_us - s.since;
+    return age >= kAttackWindowUs && age < kAttackHoldMaxUs;
+}
+
+void AttackHold::Keep(std::span<const std::uint64_t> bosses) {
+    std::erase_if(state_, [&](const auto& e) { return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end(); });
+}
+
+void Board::SetSelf(std::uint8_t self) {
+    std::lock_guard lock(mutex_);
+    self_ = self;
+}
+
+std::uint8_t Board::Self() const {
+    std::lock_guard lock(mutex_);
+    return self_;
+}
+
+void Board::Own(std::uint64_t boss, std::optional<std::uint8_t> player) {
+    std::lock_guard lock(mutex_);
+    owned_[boss].player = player;
+}
+
+std::uint32_t Board::Hit(std::uint64_t boss, std::uint8_t player, std::int32_t quarters, const proto::Vec3& at,
+                         std::uint64_t now_us) {
+    std::lock_guard lock(mutex_);
+    Owned& o = owned_[boss];
+    proto::BossAimHit h;
+    h.seq = ++next_seq_;
+    o.seq = h.seq;
+    h.player = player;
+    h.quarters = std::clamp<std::int32_t>(quarters, 0, proto::kMaxBossAimQuarters);
+    h.at = at;
+    o.hits.emplace_back(now_us + kHitShowUs, h);
+    while (o.hits.size() > proto::kMaxBossAimHits) o.hits.erase(o.hits.begin());
+    return h.seq;
+}
+
+std::optional<proto::BossAim> Board::Out(std::uint64_t boss, std::uint64_t now_us, bool* fresh) {
+    std::lock_guard lock(mutex_);
+    if (fresh != nullptr) *fresh = false;
+    const auto it = owned_.find(boss);
+    if (it == owned_.end() || self_ == 0) return std::nullopt;
+    Owned& o = it->second;
+    std::erase_if(o.hits, [now_us](const auto& h) { return h.first <= now_us; });
+    if (!o.player && o.hits.empty()) return std::nullopt;
+    proto::BossAim aim;
+    aim.player = o.player ? (*o.player == 0 ? self_ : *o.player) : 0;
+    for (const auto& [until, h] : o.hits) aim.hits.push_back(h);
+    const std::uint64_t key = (std::uint64_t{aim.player} << 32) | (aim.hits.empty() ? 0 : aim.hits.back().seq);
+    if (key != o.sent_key) {
+        o.sent_key = key;
+        if (fresh != nullptr) *fresh = true;
+    }
+    return aim;
+}
+
+void Board::KeepOwned(std::span<const std::uint64_t> bosses) {
+    std::lock_guard lock(mutex_);
+    const auto gone = [bosses](const auto& e) {
+        return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end();
+    };
+    std::erase_if(owned_, gone);
+    std::erase_if(marks_, gone);
+}
+
+void Board::HitBy(std::uint64_t boss, std::uint8_t player, std::uint64_t now_us) {
+    std::lock_guard lock(mutex_);
+    Marks& m = marks_[boss];
+    m.hitter = player;
+    m.hit_at = std::max<std::uint64_t>(now_us, 1);
+}
+
+void Board::Stunned(std::uint64_t boss, bool stunned) {
+    std::lock_guard lock(mutex_);
+    if (!stunned && marks_.find(boss) == marks_.end()) return;
+    marks_[boss].stunned = stunned;
+}
+
+Mood Board::MoodOf(std::uint64_t boss, std::uint64_t now_us) const {
+    std::lock_guard lock(mutex_);
+    Mood mood;
+    const auto it = marks_.find(boss);
+    if (it == marks_.end()) return mood;
+    mood.stunned = it->second.stunned;
+    if (it->second.hit_at != 0 && now_us >= it->second.hit_at && now_us - it->second.hit_at < kHitterUs) {
+        mood.hitter = it->second.hitter;
+    }
+    return mood;
+}
+
+void Board::In(std::uint64_t copy, const proto::BossAim& aim, std::uint8_t self, const proto::Vec3& from,
+              std::uint8_t owner) {
+    std::lock_guard lock(mutex_);
+    self_ = self;
+    Copy& c = copies_[copy];
+    if (c.owner != owner) {  // a hand-over: the new owner's seqs are its own count
+        c.owner = owner;
+        c.seq_in = 0;
+    }
+    c.player = aim.player;
+    for (const proto::BossAimHit& h : aim.hits) {
+        if (h.seq <= c.seq_in) continue;
+        c.seq_in = h.seq;
+        if (self != 0 && h.player == self && h.quarters > 0 && ours_.size() < 16) {
+            ours_.push_back(Given{h.seq, h.quarters, h.at, from});
+        }
+    }
+}
+
+std::optional<std::uint8_t> Board::AimedAt(std::uint64_t copy) const {
+    std::lock_guard lock(mutex_);
+    const auto it = copies_.find(copy);
+    if (it == copies_.end() || it->second.player == 0) return std::nullopt;
+    return it->second.player;
+}
+
+std::vector<Board::Given> Board::TakeOurs() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(ours_, {});
+}
+
+void Board::Forget() {
+    std::lock_guard lock(mutex_);
+    owned_.clear();
+    copies_.clear();
+    ours_.clear();
+    marks_.clear();
+}
+
+Board& TheBoard() {
+    static Board board;
+    return board;
+}
+
+}  // namespace CoopBossAim

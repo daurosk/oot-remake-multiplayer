@@ -423,6 +423,79 @@ class V4Start(unittest.TestCase):
                          (inst["home"], inst["cache"], "pipe-A"))
         self.assertEqual((p.pid, p.image), (41, "C:/build/longshot-game.exe"))
 
+    def test_the_shader_preparing_child_is_never_the_game(self):
+        text = ("40|12|C:/build/longshot-game.exe|\"C:/build/longshot-game.exe\" --prepare-shaders\n"
+                "41|12|C:/build/longshot-game.exe|\"C:/build/longshot-game.exe\" --profile A\n"
+                "junk line\n"
+                "42|12|C:/Program Files/x/longshot-game.exe|\n")
+        self.assertEqual(kd.hookshot.parse_v4_children(text),
+                         [(41, 12, "C:/build/longshot-game.exe"), (42, 12, "C:/Program Files/x/longshot-game.exe")])
+        self.assertEqual(kd.hookshot.parse_v4_children(""), [])
+
+    def test_the_v420_preparation_by_its_folder_and_an_ended_child_are_never_the_game(self):
+        # fix-live-v420-prepare-child-0144 (ingame-proofs-0144-37: live.py took v4.2.0's preparation for game A)
+        prep = "C:/w/build/prepare/longshot-game.exe"
+        text = ("68572|95960|%s|\"%s\" --prepare-shaders --compile-shaders most\n"
+                "68573|95960|%s|\n"                       # (path alone: still the preparation's folder)
+                "68574|95960||\n"                         # (ended, its handle still held: nothing known)
+                "68575|95960|C:/h/builds/710d/longshot-game.exe|\"C:/h/builds/710d/longshot-game.exe\"\n") % (prep, prep, prep)
+        self.assertEqual(kd.hookshot.parse_v4_children(text), [(68575, 95960, "C:/h/builds/710d/longshot-game.exe")])
+        is_game = kd.hookshot.v4_is_game
+        self.assertFalse(is_game("C:\\w\\build\\Prepare\\longshot-game.exe", ""))
+        self.assertFalse(is_game("/w/build/prepare/longshot-game", "/w/build/prepare/longshot-game --compile-shaders most"))
+        self.assertFalse(is_game("/w/build/longshot-game", "/w/build/longshot-game --prepare-shaders"))
+        self.assertFalse(is_game("", None))
+        self.assertTrue(is_game("/w/build/longshot-game", ""))
+        self.assertTrue(is_game("C:/prepared/longshot-game.exe", "x --profile A"))
+
+    def test_the_game_is_picked_past_the_preparation_in_both_forms(self):
+        flag = (50, 40, "C:/build/longshot-game.exe", "C:/build/longshot-game.exe --prepare-shaders")   # v4.1.0
+        path = (51, 40, "C:/w/build/prepare/longshot-game.exe", "")                                    # v4.2.0
+        game = (52, 40, "C:/build/longshot-game.exe", "C:/build/longshot-game.exe")
+
+        def lines(*ps):
+            return kd.hookshot.parse_v4_children("\n".join("%d|%d|%s|%s" % p for p in ps))
+        pick = lambda seq, b=None: kd.hookshot.v4_game(b or FakeBuilder(40), children=lambda: lines(*next(seq)),
+                                                     sleep=lambda s: None)
+        # preparation alive, then preparation alive + game alive: the game
+        self.assertEqual(pick(iter([[flag, path], [flag, path, game]])), (52, "C:/build/longshot-game.exe"))
+        # preparation ended + game alive: the game (the boot goes on)
+        self.assertEqual(pick(iter([[path], [], [game]])), (52, "C:/build/longshot-game.exe"))
+        # the game never comes (only the preparation, then the builder ends): FAILED as before
+        b = FakeBuilder(40)
+        seq = iter([[flag, path], [path]])
+
+        def children():
+            try:
+                return lines(*next(seq))
+            except StopIteration:
+                b.returncode = 1
+                return []
+        with self.assertRaisesRegex(RuntimeError, "ended .exit 1. before it started the game"):
+            kd.hookshot.v4_game(b, children=children, sleep=lambda s: None)
+
+    def test_linux_children_from_proc(self):
+        d = os.path.join(self.d, "proc")
+        exe = kd.hookshot.V4_GAME_EXE
+        made = []
+
+        def add(pid, ppid, path, *args):
+            os.makedirs(os.path.join(d, str(pid)))
+            os.symlink(path, os.path.join(d, str(pid), "exe"))
+            with open(os.path.join(d, str(pid), "stat"), "w") as f:
+                f.write("%d (x y) S %d 1 1\n" % (pid, ppid))
+            with open(os.path.join(d, str(pid), "cmdline"), "wb") as f:
+                f.write(b"".join(a.encode() + b"\0" for a in (path,) + args))
+            made.append(pid)
+        try:
+            add(61, 60, "/w/build/prepare/" + exe, "--prepare-shaders", "--compile-shaders", "most")
+            add(62, 60, "/w/build/" + exe, "--prepare-shaders")
+            add(63, 60, "/h/builds/710d/" + exe)
+            add(64, 60, "/usr/bin/bash")
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        self.assertEqual(kd.hookshot.parse_v4_children(kd.hookshot.proc_v4_children(d)), [(63, 60, "/h/builds/710d/" + exe)])
+
     def test_a_builder_that_ends_first_is_said(self):
         with self.assertRaisesRegex(RuntimeError, "ended .exit 3. before it started the game"):
             kd.hookshot.v4_game(FakeBuilder(40, 3), children=lambda: [], sleep=lambda s: None)
@@ -440,7 +513,7 @@ class V4Start(unittest.TestCase):
                 self.calls.append((pid, image))
                 return True
         job = Job()
-        live.adopt(self.d, job)
+        live.adopt(self.d, live.Jobs(new_job=lambda: job))
         self.assertEqual(job.calls, [(41, "C:/build/longshot-game.exe")])
 
     def test_the_doctor_checks_a_v4_home(self):

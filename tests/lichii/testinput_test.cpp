@@ -1109,6 +1109,20 @@ TEST_CASE("testinput: menu open PAGE opens any page of the tab, nothing pressed 
     CHECK(NotAllowed(Must("menu open find"), ActKinds()).empty());   // (the bridge's act takes it: a menu line)
 }
 
+TEST_CASE("testinput: trialkill is a request done at once, the bridge's act takes it (build-trial-counts-0144 7)") {
+    std::string error;
+    CHECK_FALSE(Parse("trialkill now\n", error));
+    CHECK(error.find("want: trialkill") != std::string::npos);
+    Runner r(Must("TrialKill\ntrialkill\nmark after\n"));
+    std::vector<std::string> log;
+    r.Advance(0.0, std::nullopt, log);
+    const auto requests = r.TakeRequests();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[0].kind == Kind::trialkill);
+    CHECK(std::string(KindWord(Kind::trialkill)) == "trialkill");
+    CHECK(NotAllowed(Must("trialkill"), ActKinds()).empty());  // the bridge's act takes it (a commands file's: Do refuses)
+}
+
 TEST_CASE("testinput: the bridge's act allows only the listed kinds and refuses the whole script otherwise") {
     const auto& allowed = ActKinds();
     CHECK(NotAllowed(Must("kill Enemy_Test\nhit Enemy_Test 2\nhurt 2\nplace 1 2 3\nface 1 2\nchat hello"), allowed).empty());

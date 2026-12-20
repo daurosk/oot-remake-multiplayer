@@ -49,6 +49,39 @@ std::string_view HideName(Hide h) {
     return "?";
 }
 
+bool PlayerName(std::string_view name) {
+    for (const std::string_view p : {"CoopForm", "CoopPuppet_", "CoopNative_"}) {
+        if (name.starts_with(p)) return true;
+    }
+    return false;
+}
+
+std::optional<std::string> Guesses::Kind(std::string_view name, std::int32_t max, int pct) {
+    if (kinds_.size() >= kMaxKinds || max <= 0 ||
+        std::find(kinds_.begin(), kinds_.end(), name) != kinds_.end()) {
+        return std::nullopt;
+    }
+    kinds_.emplace_back(name);
+    const std::int32_t eff = Eff(max, pct);
+    const auto h = HeartsFor(eff, eff);
+    if (!h) return std::nullopt;
+    return "enemy-hp guess: kPointsPerHeart=" + std::to_string(kPointsPerHeart) + ": " + std::string(name) +
+           " max=" + std::to_string(max) + " pct=" + std::to_string(pct <= 0 ? 100 : pct) + " -> " +
+           std::to_string(eff) + " points as " + std::to_string(h->hearts) + " hearts x" + std::to_string(h->per) +
+           " (confirm or overturn: the 'enemy-hp: show " + std::string(name) +
+           " life=N' lines before and after one sword hit; " + std::to_string(kPointsPerHeart) +
+           " points a hit = 1 heart a hit)";
+}
+
+std::optional<std::string> Guesses::Owner(std::string_view name, std::int32_t life) {
+    if (owner_said_) return std::nullopt;
+    owner_said_ = true;
+    return "enemy-hp guess: owner_life fresh within one sample: " + std::string(name) +
+           " src=owner life=" + std::to_string(life) +
+           " (confirm or overturn: the owner's own 'enemy-hp: show " + std::string(name) +
+           " ... src=own' line after the same hit in the same 2-player session, at most one sample apart)";
+}
+
 void Probe::Say(std::vector<std::string>& out, std::string line) {
     if (lines_ >= kMaxLines) return;
     ++lines_;
@@ -63,6 +96,8 @@ void Probe::Clear() {
     id_.reset();
     shown_ = had_actor_ = had_life_ = no_actor_said_ = no_part_said_ = false;
     last_.reset();
+    last_owner_ = false;
+    name_.clear();
     linger_until_.reset();
 }
 
@@ -104,6 +139,7 @@ std::vector<std::string> Probe::Frame(std::uint64_t now_ms, bool menu, std::opti
         return out;
     }
     had_actor_ = true;
+    name_ = l.name;
     if (l.player) {
         Hidden(out, Hide::player);
         Clear();
@@ -125,9 +161,9 @@ std::vector<std::string> Probe::Frame(std::uint64_t now_ms, bool menu, std::opti
         return out;
     }
     const Life now = *l.life;
-    if (!shown_ || !last_ || last_->life != now.life || last_->max != now.max) {
+    if (!shown_ || !last_ || last_->life != now.life || last_->max != now.max || last_owner_ != l.owner) {
         Say(out, "show " + l.name + " life=" + std::to_string(now.life) + " max=" + std::to_string(now.max) +
-                     " src=own");
+                     (l.owner ? " src=owner" : " src=own"));
         shown_ = true;
         if (last_ && last_->life <= 0 && now.life > 0 && linger_until_ && linger_why_ == Hide::dead) {
             linger_until_.reset();  // (a refill: alive again)
@@ -135,6 +171,7 @@ std::vector<std::string> Probe::Frame(std::uint64_t now_ms, bool menu, std::opti
     }
     had_life_ = true;
     last_ = now;
+    last_owner_ = l.owner;
     if (now.life <= 0 && !linger_until_) {
         linger_until_ = now_ms + kLingerMs;
         linger_why_ = Hide::dead;
@@ -145,7 +182,7 @@ std::vector<std::string> Probe::Frame(std::uint64_t now_ms, bool menu, std::opti
 
 std::optional<Probe::Showing> Probe::Shown() const {
     if (!id_ || !shown_ || !had_life_ || !last_) return std::nullopt;
-    return Showing{*id_, *last_};
+    return Showing{*id_, *last_, name_, last_owner_};
 }
 
 void Probe::NoPart(std::vector<std::string>& out, bool no_part) {
@@ -172,11 +209,12 @@ std::optional<Life> ReadLife(CoopPuppet::Guest& guest, std::uint64_t actor) {
         !guest.Read(max_value + kEntryValue, &r.max, sizeof r.max)) {
         return std::nullopt;
     }
+    r.component = component;
     return r;
 }
 
 Look LookAt(CoopPuppet::Guest& guest, std::uint64_t main_base, CoopFairy::IdActor& find, std::uint32_t id,
-            std::uint64_t frame) {
+            std::uint64_t frame, const LookHelp& help) {
     Look l;
     const std::uint64_t actor = find.Find(guest, main_base, id, frame, kFindEveryFrames).actor;
     if (actor == 0 || !CoopFairy::ActorPresent(guest, actor)) return l;  // (a walk takes any state: unload)
@@ -189,7 +227,17 @@ Look LookAt(CoopPuppet::Guest& guest, std::uint64_t main_base, CoopFairy::IdActo
         l.name = name;
     }
     if (l.name.empty()) l.name = "?";
+    if (PlayerName(l.name) || (help.player && help.player(actor))) {
+        l.player = true;  // (phase 2: hide player; its life is never read)
+        return l;
+    }
     l.life = ReadLife(guest, actor);
+    if (l.life && help.owner_life) {
+        if (const auto owner = help.owner_life(l.life->component)) {
+            l.life->life = *owner;  // (a boss copy: its owner's life, never the held copy's)
+            l.owner = true;
+        }
+    }
     return l;
 }
 

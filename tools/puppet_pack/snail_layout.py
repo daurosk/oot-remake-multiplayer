@@ -25,7 +25,9 @@ value objects; their keys are CityHash64 of the name.
 
 Field kinds in SCHEMA:
     ("P", off, type)   pointer to an object of `type` ("leaf" = opaque bytes or a
-                       pool string, decided by where it points)
+                       pool string, decided by where it points; "data" = opaque
+                       bytes wherever they are; any other type is that object
+                       wherever it is)
     ("A", off, type)   {u64 ptr, u32 count, u32 stride 8}: array of pointers
     ("D", off, type)   {keys, values, hashes, u32 count, u32 stride}: name -> object
     ("K", off)         pointer to a 6-byte animation key in the string pool
@@ -59,7 +61,7 @@ SCHEMA = {
         ("D", 0x1A8, "CapTex"),
         ("P", 0x1C8, "leaf"),          # {ptr, count, 16}
         ("P", 0x1D8, "leaf"),          # {ptr, count, 4}
-        ("A", 0x1E8, "leaf"),
+        ("A", 0x1E8, "data"),          # pane alphas: 5 f32s each (a pane's +0x24 indexes it)
         ("P", 0x1F8, "X1f8"),
         ("P", 0x208, "leaf"),          # {ptr, count, 4}: one per material
         ("P", 0x218, "leaf"),          # {ptr, 32, 1}
@@ -241,11 +243,15 @@ class Layout:
         return node
 
     def _target(self, v, t):
+        # The game follows every pointer by its type, never by section: a typed object (or "data") is that object even
+        # when it sits in the StringPool section. ui_pack.clone_parts writes its copies' records, PartX, PartAnim
+        # entries and alpha entries after the string pool (so that no existing offset moves); read as pool strings they
+        # were cut at their first zero byte and rebuilt as strings (fix-pack-pool-buf-0144).
         if v == 0:
             return None
-        if self.pool_start <= v < len(self.d):
+        if t == "leaf" and self.pool_start <= v < len(self.d):
             return self._pool(v)
-        if t == "leaf":
+        if t in ("leaf", "data"):
             node = Node("leaf", b"", 8, v)
             self._claim(v, node)
             self.leaves.append(node)
@@ -313,11 +319,15 @@ class Layout:
         return out
 
     def _size_leaves(self):
-        starts = sorted(set(s for s, _, _ in self._starts()))
+        # (an object after the string pool, as ui_pack writes them, ends at the next object or pool string; one in the
+        # Default section never runs past it)
+        starts = sorted(set(s for s, _, _ in self._starts()) | set(o for o, _ in self.pool_refs))
         import bisect
         for leaf in self.leaves:
             i = bisect.bisect_right(starts, leaf.src)
-            end = starts[i] if i < len(starts) else self.pool_start
+            end = starts[i] if i < len(starts) else len(self.d)
+            if leaf.src < self.pool_start:
+                end = min(end, self.pool_start)
             leaf.buf = bytearray(self.d[leaf.src:end])
             a = leaf.src & -leaf.src
             leaf.align = min(8, a) if leaf.src else 8
@@ -367,9 +377,13 @@ class Layout:
         """Cut the string pool into entries at every referenced offset."""
         offs = sorted(set(o for o, _ in self.pool_refs))
         keys = set(o for o, k in self.pool_refs if k)
+        # (objects ui_pack wrote after the pool end an entry's bytes too: they are read as objects, not kept as its tail)
+        import bisect
+        objs = sorted(s for s, _, _ in self._starts() if s is not None and s >= self.pool_start)
+        cut = lambda o, end: min([end] + objs[bisect.bisect_right(objs, o):][:1])
         self.pool = {}
         for i, o in enumerate(offs):
-            end = offs[i + 1] if i + 1 < len(offs) else len(self.d)
+            end = cut(o, offs[i + 1] if i + 1 < len(offs) else len(self.d))
             raw = self.d[o:end]
             if o in keys:
                 assert len(raw) >= KEY_LEN, (hex(o), raw)
@@ -380,7 +394,7 @@ class Layout:
             self.pool[o] = Pool(ent)
         self.pool_tail = {}           # bytes after an entry that nothing references
         for i, o in enumerate(offs):
-            end = offs[i + 1] if i + 1 < len(offs) else len(self.d)
+            end = cut(o, offs[i + 1] if i + 1 < len(offs) else len(self.d))
             extra = self.d[o + len(self.pool[o]):end]
             if extra:
                 self.pool_tail[o] = extra

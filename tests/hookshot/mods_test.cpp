@@ -92,22 +92,6 @@ std::vector<std::string> ExeOrder(const std::string& list_text, std::vector<std:
     return out;
 }
 
-// The lines a patch adds to a new file, without their '+'.
-std::string NewFile(const std::string& patch, const std::string& path) {
-    const auto start = patch.find("+++ b/" + path + "\n");
-    REQUIRE(start != std::string::npos);
-    auto at = patch.find('\n', patch.find("@@", start)) + 1;
-    std::string out;
-    while (at < patch.size()) {
-        const auto end = patch.find('\n', at);
-        const std::string line = patch.substr(at, end - at);
-        if (line.empty() || line[0] != '+') break;
-        out += line.substr(1) + "\n";
-        at = end + 1;
-    }
-    return out;
-}
-
 const fs::path kRepo = fs::path(COOP_TEST_SOURCE_DIR) / "..";
 
 }  // namespace
@@ -389,18 +373,18 @@ TEST_CASE("mods: a code file must exist inside the mod's folder and want no newe
     }
 }
 
-TEST_CASE("mods: a code mod written for interface 1 to 5 loads, one for 6 waits for a newer co-op") {
+TEST_CASE("mods: a code mod written for interface 1 to 6 loads, one for 7 waits for a newer co-op") {
     TempMods t("coop-mods-api-test");
-    for (const char* v : {"1", "2", "3", "4", "5", "6"}) {
+    for (const char* v : {"1", "2", "3", "4", "5", "6", "7"}) {
         const std::string name = std::string("api") + v;
         t.Json(name, std::string(R"({"code": "m.dll", "api": )") + v + "}");
         Put(t.root / name / "m.dll", "MZ");
     }
     for (const auto& m : Scan(t.root)) {
         INFO(m.name);
-        if (m.name == "api6") {
+        if (m.name == "api7") {
             CHECK(m.code.empty());
-            CHECK(m.problem == "its code needs a newer co-op (plugin interface 6, this one has 5)");
+            CHECK(m.problem == "its code needs a newer co-op (plugin interface 7, this one has 6)");
         } else {
             CHECK_FALSE(m.code.empty());
             CHECK(m.problem.empty());
@@ -512,9 +496,26 @@ TEST_CASE("mods: a \"default off\" list leaves out every mod it does not name (O
     CHECK(ListText(s, mods) == "coop-mods 1\ndefault off\noff a\noff b\non c\n");
 }
 
-TEST_CASE("mods: hos_coop_mods.h is the same file in the module and in patch 0011") {
-    const std::string patch = Slurp(kRepo / "hookshot" / "patches" / "0011-coop-mods.patch");
-    CHECK(NewFile(patch, "host/hos_coop_mods.h") == Slurp(kRepo / "hookshot" / "src" / "hos_coop_mods.h"));
+namespace {
+// No Longshot 4 patch carries a host copy of `header`: on v4 the header is the module's alone.
+bool NoPatchCopies(const std::string& header) {
+    bool none = true;
+    for (const auto& entry : std::filesystem::directory_iterator(kRepo / "hookshot" / "patches-v4")) {
+        if (entry.path().extension() != ".patch") continue;
+        if (Slurp(entry.path()).find("+++ b/host/" + header + "\n") != std::string::npos) {
+            INFO(entry.path().filename().string());
+            none = false;
+        }
+    }
+    return none;
+}
+}  // namespace
+
+TEST_CASE("mods: hos_coop_mods.h is the module's own on Longshot 4, the boot call's merge uses it") {
+    // (v3 0011 carried a host copy; on v4 the start merge is the module's, so one file: no patch copy to drift)
+    CHECK(NoPatchCopies("hos_coop_mods.h"));
+    CHECK(Slurp(kRepo / "hookshot" / "src" / "coop_start_merge_module.cpp").find("#include \"hos_coop_mods.h\"") !=
+          std::string::npos);
 }
 
 TEST_CASE("mods: the kit's merge runs at a restart or a start without the kit (hos_coop_mods_start_merge, report 288)") {
@@ -590,15 +591,16 @@ TEST_CASE("mods: the kit's merge runs at a restart or a start without the kit (h
     char small[24];
     CHECK_FALSE(hos_coop_mods_kit_file("/kit/data", HOS_COOP_MODS_KIT_TOOL, small, sizeof small));   // (does not fit)
 
-    // Patch 0011 holds the three places: the game started again is told so, and the merge runs before the index.
-    const std::string patch = Slurp(kRepo / "hookshot" / "patches" / "0011-coop-mods.patch");
-    CHECK(patch.find("SetEnvironmentVariableW(L\"" HOS_COOP_MODS_RESTART_ENV "\", L\"1\")") != std::string::npos);
-    CHECK(patch.find("static char again[] = \"" HOS_COOP_MODS_RESTART_ENV "=1\"") != std::string::npos);
-    const auto merge = patch.find("+    coop_start_merge(game_dir);");
-    REQUIRE(merge != std::string::npos);
-    CHECK(patch.find("+    coop_mods_rank(root_dir);") < merge);   // (after the list: its "default off")
-    CHECK(patch.find(" --in-game --mods ") != std::string::npos);
-    CHECK(patch.find("\"--in-game\"") != std::string::npos);
+    // Longshot 4 (patches-v4 0026, v3 0011's merge moved into the module): the bridge's one boot call, at every start
+    // (the kit's, by hand, v4's own Restart), before game_init's scan reads the profile's mods list.
+    const std::string patch = Slurp(kRepo / "hookshot" / "patches-v4" / "0026-coop-v4-start-merge-cache.patch");
+    CHECK(patch.find("+    const before_mods_fn before_mods = (before_mods_fn)coop_sym(m, \"hos_coop_before_mods\");") !=
+          std::string::npos);
+    CHECK(patch.find("+        const wchar_t *bm_wprofile = _wgetenv(L\"LONGSHOT_PROFILE\");") != std::string::npos);
+    CHECK(patch.find("+            before_mods(bm_game, bm_profile);") != std::string::npos);
+    CHECK(Slurp(kRepo / "hookshot" / "src" / "coop_start_merge_module.cpp")
+              .find("extern \"C\" COOP_START_MERGE_EXPORT void hos_coop_before_mods(const char* game_dir, const char* profile_dir) {") !=
+          std::string::npos);
 }
 
 TEST_CASE("mods: a code mod is used as the game was built for it (hos_coop_mods_built, hos_coop_mods_as_built)") {

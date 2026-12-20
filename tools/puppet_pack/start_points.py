@@ -27,6 +27,15 @@ after the load (SeqQueryEventSubstituteStarterMgrTryGetActor). The boss stages a
 have none: the game's own entries to them reserve the starter '' (DreamBossStage's
 EventReserveBancChange). The module does the same for a row that says false (issue 289: the
 arrival event never began there and the picture stayed black).
+
+It also writes lichii/hook/coop_arrival_events.inc (--arrivals-out): the arrival event the
+game's own doors ask at each start (their FieldAndDungeonEntranceEventRequestActor's
+NextEventName, the BootEventName of Dm_SY_BancChangeGo), for every start whose arrival is
+not the plain Dm_SY_BancChangeArrive. /teleport asks the same one (fix-arrival-no-event-0144:
+the plain arrival at ZoraFountain_FromInsideJabuJabuBelly and GoronCity_LostWoodSide_after,
+whose doors ask their own, never began and the picture stayed black). Where the game's doors
+to one start disagree and one of them asks the plain event, the plain one is kept (the game
+itself pairs it with that starter).
 """
 import argparse
 import glob
@@ -71,6 +80,47 @@ def scene_placements(romfs):
     return out, entrances
 
 
+PLAIN_ARRIVAL = "Dm_SY_BancChangeArrive"
+
+
+def door_arrivals(romfs):
+    """{(scene, start): {event, ...}}: the arrival events the game's own doors ask at each start."""
+    dicts = zs.Dicts.from_romfs(romfs)
+    out = {}
+    for path in sorted(glob.glob(os.path.join(romfs, "Banc", "*", "*.bcett.byml.zs"))):
+        with open(path, "rb") as f:
+            root = byml.loads(dicts.decompress(f.read()))
+        for actor in root.get("Actors", []) or []:
+            if str(actor.get("Gyaml", "")) != ENTRANCE_ACTOR:
+                continue
+            dyn = actor.get("Dynamic") or {}
+            start, event = str(dyn.get("NextStartPosName", "") or ""), str(dyn.get("NextEventName", "") or "")
+            if not start or not event:
+                continue
+            for key in ("NextBancParamNameChild", "NextBancParamNameAdult", "NextBancParamName"):
+                scene = str(dyn.get(key, "") or "")
+                if scene:
+                    out.setdefault((scene, start), set()).add(event)
+    return out
+
+
+def arrival_of(events):
+    """The one arrival /teleport asks at a start, from the events the game's doors ask there."""
+    if PLAIN_ARRIVAL in events:
+        return PLAIN_ARRIVAL
+    return sorted(events)[0]
+
+
+def arrival_rows(doors):
+    """The table rows: every start whose arrival is not the plain one, sorted."""
+    rows = []
+    for (scene, start), events in sorted(doors.items()):
+        event = arrival_of(events)
+        if event != PLAIN_ARRIVAL:
+            rows.append('    {"%s", "%s", "%s"},\n' % (scene, start, event))
+    return rows
+
+
 def scene_starts(romfs):
     """{scene: [(name, [x, y, z]), ...]} in file order, every StartPos placement."""
     return scene_placements(romfs)[0]
@@ -99,7 +149,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--romfs", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--arrivals-out", help="default: coop_arrival_events.inc beside --out")
     args = ap.parse_args(argv)
+    arrivals_out = args.arrivals_out or os.path.join(os.path.dirname(os.path.abspath(args.out)),
+                                                     "coop_arrival_events.inc")
     rows = []
     placements, entrances = scene_placements(args.romfs)
     for scene, starts in sorted(placements.items()):
@@ -111,6 +164,13 @@ def main(argv=None):
         f.write("// entrance actor: the scene has a FieldAndDungeonEntranceEventRequestActor of the start's name.\n")
         f.writelines(rows)
     print(f"{len(rows)} start points written to {args.out}")
+    arrivals = arrival_rows(door_arrivals(args.romfs))
+    with open(arrivals_out, "w", newline="\n") as f:
+        f.write("// Written by tools/puppet_pack/start_points.py from the game's scene files; do not edit.\n")
+        f.write("// {scene, start point name, arrival event}: the arrival event the game's own doors ask at that start\n")
+        f.write("// (their entrance actor's NextEventName); a start not listed arrives with Dm_SY_BancChangeArrive.\n")
+        f.writelines(arrivals)
+    print(f"{len(arrivals)} arrival events written to {arrivals_out}")
 
 
 if __name__ == "__main__":

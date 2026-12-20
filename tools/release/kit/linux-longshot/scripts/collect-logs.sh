@@ -77,6 +77,8 @@ done
 pick "$coop_ini" game/coop.ini
 pick "$KIT/VERSION.txt" VERSION.txt
 pick "$DATA/coop-options.ini" coop-options.ini
+# the last failed puppet pack make's own lines (longshot-install.sh squadala_pack_fail_tail, fix-pack-make-crash-0144)
+[[ -f $DATA/logs/pack-make-failed.txt ]] && pick "$DATA/logs/pack-make-failed.txt" pack-make-failed.txt
 pick "$GAME/mods/contents/0400486024DEC000/coop-puppet/coop_puppet.json" game/coop_puppet.json
 # OOTRR's output when a randomizer seed failed (masked below like every file)
 [[ -f $GAME/mods/oot-remake-randomizer/last-build.txt ]] && pick "$GAME/mods/oot-remake-randomizer/last-build.txt" game/last-build.txt

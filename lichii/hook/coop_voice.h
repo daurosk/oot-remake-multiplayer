@@ -71,6 +71,9 @@ struct Settings {
     bool deafened = false;      // the others' voices
     std::string mic;            // the microphone by its name ("": the game's, Longshot's Insert menu's)
     Test test = Test::none;     // the start's only: Set keeps it
+    // Open mic's echo cancel (design-voice-echo-cancel-0143): on, the default; LICHII_COOP_VOICE_AEC=off turns it off
+    // (troubleshooting, or an A/B check). The start's only, as test: Set keeps it.
+    bool echo_cancel = true;
     bool operator==(const Settings&) const = default;
 };
 
@@ -79,7 +82,8 @@ struct Settings {
 // letter or digit), LICHII_COOP_VOICE_VOLUME (0 to 200, percent),
 // LICHII_COOP_VOICE_RANGE (metres, 5 to 100), LICHII_COOP_VOICE_MIC (a
 // microphone's name, MicName), LICHII_COOP_VOICE_PAD (none, the default, or one pad button: PadButtonOf),
-// LICHII_COOP_VOICE_TEST (log, tone). `env` gives a variable's value, empty when unset. Anything it
+// LICHII_COOP_VOICE_TEST (log, tone), LICHII_COOP_VOICE_AEC (on, the default, or off). `env` gives a variable's
+// value, empty when unset. Anything it
 // cannot read stays at the default and is named in `errors`.
 Settings SettingsFrom(const std::function<std::string(const char*)>& env,
                       std::vector<std::string>& errors);
@@ -154,8 +158,8 @@ std::string PadButtonName(std::uint64_t bit);
 // pad's buttons now; nullopt: not read). Any other mode: false.
 bool PushToTalkHeld(const Settings& s, bool key_held, std::optional<std::uint64_t> pad_now);
 // The chat's tip when voice chat is turned on (once a run): "Voice chat on:
-// open mic (on speakers use headphones, or push to talk in Settings)" (design-voice-linux P2: open mic's echo is
-// the speakers' sound coming back); "" when off.
+// open mic (change to push to talk in Settings)" (no headphones advice: open
+// mic has its echo cancel); "" when off.
 std::string TurnedOnTip(const Settings& s);
 // Local co-op with one game per player on this PC (design-voice-linux P2, owner question 3: voice only in game 1):
 // player 2 to 9's game has voice off for the run, whatever the kit's coop-options.ini or the settings rows say, so
@@ -218,6 +222,18 @@ void UseTestTone(Backend& backend, std::function<std::uint64_t()> clock_us);
 // "P1 heard at 2.4 m", "P1 not heard (out of range: 24.5 m, range 10 m)",
 // "P1 not heard (quiet, 2.4 m)", "P1 not heard (not shown here)".
 std::string HeardLine(std::uint8_t player, bool heard, std::optional<float> distance_m, float range_m);
+// The echo count's log text (open mic, design-voice-echo-cancel-0143): our
+// microphone frames while the others' voices played here, how many the gate
+// sent, how many times it opened: "heard 250 frames, sent 12 of them (2 opens)".
+std::string EchoLine(std::uint64_t heard, std::uint64_t sent, std::uint64_t opens);
+// What the echo cancel did, appended to that line when it ran: the dB it took off on average per frame with the
+// others' voices in it, how many times it lost its lock, its slowest frame, the clock drift it follows (the
+// microphone's against the speakers'): ", cancel 24.5 dB avg, 0 relocks, 412 us/frame max, drift 31 ppm".
+std::string EchoCancelLine(double cancel_db, std::uint64_t relocks, std::uint32_t us_max, double drift_ppm);
+// The echo cancel's lines when it locks and when it falls back to searching: "locked delay=120 ms",
+// "searching (no gain)".
+std::string EchoLockLine(int delay_ms);
+std::string EchoSearchLine(coop::voice::EchoBreak why);
 
 // --- the game ---
 // The host game's backend, once (any thread; a second is ignored). Voice

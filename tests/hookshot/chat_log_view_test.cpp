@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "coop_chat_log.h"
+#include "coop_chatbox.h"
 
 namespace cl = CoopChatLog;
 namespace ui = CoopNativeUi;
@@ -420,6 +421,8 @@ TEST_CASE("chat log P4: the open box shows the newest 8 rows over the backing, t
     CHECK(few[0].name + " " + few[0].text == "Saria: line 2");   // (the name pane, then the text: phase 5)
     CHECK(few_box.back == 0);
     CHECK(few_box.thumb == doctest::Approx(-cl::kThumbRoom));
+    CHECK_FALSE(few_box.scroll);   // (nothing to scroll: no scroll mark, fix-chat-scroll-0144)
+    CHECK(few_box.backing);
     // No history: the backing alone (the box still opens).
     const auto [none, none_box] = cl::PlanBox({}, 0, true);
     CHECK(none.empty());
@@ -441,6 +444,63 @@ TEST_CASE("chat log P4: a long line is whole in the open box (no ...), notices a
     CHECK(all[all.size() - 2].first == "Link joined");
     CHECK(all[all.size() - 2].second == 0u);   // (a notice in the game's own colour)
     CHECK(all.back().first == "Saria -> you: psst");
+}
+
+TEST_CASE("chat log fix-chat-scroll-0144: the scroll mark only with more rows than the box shows") {
+    CHECK_FALSE(cl::PlanBox(History(cl::kRows), 0, true).second.scroll);
+    CHECK(cl::PlanBox(History(cl::kRows), 0, true).second.backing);
+    CHECK(cl::PlanBox(History(cl::kRows + 1), 0, true).second.scroll);
+    CHECK_FALSE(cl::PlanBox(History(cl::kRows + 1), 0, false).second.scroll);   // (the read view: never)
+}
+
+TEST_CASE("chat log fix-chat-scroll-0144: a page clamps at both ends, the write-back leaves no hidden count") {
+    // The glue's frame (coop_hookshot.cpp NativeStep): the box's place as a delta on the view, then Clamp, then the
+    // clamped place written back to the box (HoldScroll) and kept as last frame's.
+    cl::View v;
+    CoopChatBox::Box b;
+    b.SetChannels(true);
+    REQUIRE(b.Key(CoopChatBox::kKeyOpen, false));
+    int last = 0;
+    const auto h = History(20);   // (12 rows back at most)
+    const auto frame = [&] {
+        const int asked = b.scroll();
+        if (asked == 0) {
+            v.Newest();
+        } else if (asked != last) {
+            v.Scroll(asked - last);
+        }
+        v.Clamp(cl::PlanBox(h, v.back(), true).second.total);
+        const int held = static_cast<int>(v.back());
+        b.HoldScroll(asked, held);
+        last = held;
+    };
+    frame();
+    b.Key(CoopChatBox::kKeyPageUp, false);
+    frame();
+    CHECK(v.back() == 7);
+    b.Key(CoopChatBox::kKeyPageUp, true);
+    frame();
+    CHECK(v.back() == 12);   // (clamped at the oldest)
+    CHECK(b.scroll() == 12); // (written back: no hidden count above)
+    for (int i = 0; i < 30; ++i) b.Key(CoopChatBox::kKeyUp, true);   // (held Up past the oldest)
+    frame();
+    CHECK(v.back() == 12);
+    b.Key(CoopChatBox::kKeyDown, false);   // (one Down moves one row)
+    frame();
+    CHECK(v.back() == 11);
+    b.Wheel(-1);
+    frame();
+    CHECK(v.back() == 8);
+    b.Key(CoopChatBox::kKeyPageDown, false);
+    b.Key(CoopChatBox::kKeyPageDown, true);
+    frame();
+    CHECK(v.back() == 0);   // (clamped at the newest)
+    b.Wheel(5);
+    frame();
+    CHECK(v.back() == 12);
+    b.Wheel(-1);
+    frame();
+    CHECK(v.back() == 9);
 }
 
 TEST_CASE("chat log P4: Up / Down scroll one row, clamp at both ends, the thumb walks its track, a send jumps back") {
@@ -501,7 +561,10 @@ TEST_CASE("chat log P4: the box shows the backing (split lines hidden) and the s
     ui::SetChatLogMark(MarkIn(g));
     cl::Log log;
     std::vector<std::string> said;
-    const auto [rows, box] = cl::PlanBox({}, 0, true);
+    const auto [rows, planned] = cl::PlanBox({}, 0, true);
+    CHECK_FALSE(planned.scroll);   // (no history: nothing to scroll, no mark; fix-chat-scroll-0144)
+    cl::Box box = planned;
+    box.scroll = true;   // (the mark as PlanBox gives it with more than kRows rows: Step draws what it is told)
     log.Step(g, rows, box, 1000, &said);
     REQUIRE(g.opens.size() == 1);   // (opened with no row: the box is up)
     const std::uint64_t bg = g.Pane(kChatLayout, "Pa_CoopChatBg_0");

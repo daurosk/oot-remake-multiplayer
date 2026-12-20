@@ -5,7 +5,7 @@ coop: v4 the game's settings and coop.ini for the module (design-longshot4-insta
   every game, wide on Windows) and logs "coop: settings <path>"; 0022's host_sym table gains game_setting_line
   (game/game.h, the --set run layer over the file, which only the game reads or writes) and hos_coop_ini_path.
 
-Base: Longshot v4.1.0 + patches-v4 0001-0027 (0022's host_sym table, 0027's module home). Apply with: git apply hookshot/patches-v4/0028-coop-v4-settings-home.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0027 (0022's host_sym table, 0027's module home). Apply with: git apply hookshot/patches-v4/0028-coop-v4-settings-home.patch
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index 39a332207..2058a3254 100644

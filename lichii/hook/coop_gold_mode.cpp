@@ -9,10 +9,10 @@
 #include <iterator>
 #include <map>
 #include <mutex>
-#include <random>
 #include <set>
 
 #include "coop/host/game_items.hpp"
+#include "coop/protocol/os_random.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
 
 namespace CoopGoldMode {
@@ -168,8 +168,7 @@ std::optional<std::map<std::string, std::string>> ParsePlaythroughs(std::string_
 }  // namespace
 
 std::string NewPlaythroughId() {
-    std::random_device rd;
-    const std::uint64_t v = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+    const std::uint64_t v = coop::protocol::os_random_u64();
     char out[17];
     std::snprintf(out, sizeof out, "%016llx", static_cast<unsigned long long>(v));
     return out;

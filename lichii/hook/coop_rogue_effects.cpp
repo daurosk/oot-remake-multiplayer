@@ -19,46 +19,103 @@ Runner::Armed Runner::Arm(std::string_view id, int level) {
     if (row == nullptr) {
         return Armed::unknown;
     }
-    if (!row->live || row->block != CoopRogueArsenal::Block::make) {
-        return Armed::not_live;  // (P0a: only make rows the table marks live)
+    if (!(row->live || row->trial) || row->block != CoopRogueArsenal::Block::make) {
+        return Armed::not_live;  // (P0a / P0b: only make rows the table marks live, or trial for their proof)
     }
-    row_ = row;
-    level_ = CoopRogueArsenal::ClampLevel(*row, level);
-    last_.reset();
+    for (Entry& e : armed_) {
+        if (e.row == row) {
+            e.level = CoopRogueArsenal::ClampLevel(*row, level);  // (its timer runs on)
+            return Armed::ok;
+        }
+    }
+    if (armed_.size() >= kMakeSlots) {
+        return Armed::full;
+    }
+    armed_.push_back(Entry{row, CoopRogueArsenal::ClampLevel(*row, level), std::nullopt});
     return Armed::ok;
 }
 
 void Runner::Disarm() {
-    row_ = nullptr;
-    level_ = 1;
-    last_.reset();
+    armed_.clear();
+    next_ = 0;
+}
+
+void Runner::Disarm(std::string_view id) {
+    std::erase_if(armed_, [id](const Entry& e) { return e.row->id == id; });
+    if (next_ >= armed_.size()) {
+        next_ = 0;
+    }
+}
+
+int Runner::Level(std::string_view id) const {
+    for (const Entry& e : armed_) {
+        if (e.row->id == id) {
+            return e.level;
+        }
+    }
+    return 0;
+}
+
+std::string Runner::Show() const {
+    std::string out;
+    for (const Entry& e : armed_) {
+        out += (out.empty() ? "" : ", ") + std::string(e.row->id) + " " + std::to_string(e.level);
+    }
+    return out;
+}
+
+void Runner::Poke() {
+    for (Entry& e : armed_) {
+        if (e.row->on_ward_hit) {
+            e.poked = true;
+        }
+    }
 }
 
 void Runner::Rearm(std::uint64_t now_ms) {
-    if (row_ != nullptr) {
-        last_ = now_ms;
+    for (Entry& e : armed_) {
+        e.last = now_ms;
     }
 }
 
 std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap) {
-    if (row_ == nullptr || hold.Any()) {
-        return std::nullopt;
+    if (armed_.empty() || hold.Any() || live >= cap) {
+        return std::nullopt;  // (over the cap: skipped, every timer kept ready)
     }
-    const std::uint32_t cooldown = CoopRogueArsenal::At(*row_, row_->cooldown_ms, level_);
-    if (last_ && now_ms - *last_ < cooldown) {
-        return std::nullopt;
+    for (std::size_t n = 0; n < armed_.size(); ++n) {
+        const std::size_t i = (next_ + n) % armed_.size();
+        Entry& e = armed_[i];
+        const Row& row = *e.row;
+        const auto cooldown = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(CoopRogueArsenal::At(row, row.cooldown_ms, e.level)) * cooldown_permille_ / 1000);
+        if ((row.on_ward && !ward_) || (row.on_ward_hit && !e.poked) || (e.last && now_ms - *e.last < cooldown) ||
+            hold.Holds(row)) {
+            continue;  // (P2: a ward combo waits on its ward; a poke waits out the least gap; phase C: a row that
+                       // rests in a form; each kept)
+        }
+        e.poked = false;
+        Fire f;
+        f.row = e.row;
+        f.level = e.level;
+        f.count = std::min<std::uint32_t>(CoopRogueArsenal::At(row, row.count, e.level) + extra_,
+                                          static_cast<std::uint32_t>(cap - live));
+        f.pct = CoopRogueArsenal::At(row, row.pct, e.level);
+        e.last = now_ms;
+        next_ = (i + 1) % armed_.size();
+        return f;
     }
-    if (live >= cap) {
-        return std::nullopt;  // over the cap: skipped, the timer kept ready
+    return std::nullopt;
+}
+
+std::optional<From> FireFrom(bool in_form, const Vec3& link, std::optional<float> link_yaw,
+                             const std::optional<Vec3>& form, std::optional<float> form_yaw) {
+    if (!in_form) {
+        return From{link, link_yaw};
     }
-    Fire f;
-    f.row = row_;
-    f.level = level_;
-    f.count = std::min<std::uint32_t>(CoopRogueArsenal::At(*row_, row_->count, level_),
-                                      static_cast<std::uint32_t>(cap - live));
-    f.pct = CoopRogueArsenal::At(*row_, row_->pct, level_);
-    last_ = now_ms;
-    return f;
+    if (!form || !std::isfinite((*form)[0]) || !std::isfinite((*form)[1]) || !std::isfinite((*form)[2])) {
+        return std::nullopt;  // (never our hidden Link's place while formed)
+    }
+    return From{*form, form_yaw};
 }
 
 namespace {
@@ -147,6 +204,68 @@ std::vector<Vec3> Places(const Vec3& link, std::optional<float> facing_yaw, cons
     return out;
 }
 
+std::array<float, 9> YawMatrix(float yaw) {
+    const float s = std::sin(yaw), c = std::cos(yaw);
+    return {c, 0.0f, s, 0.0f, 1.0f, 0.0f, -s, 0.0f, c};
+}
+
+std::vector<MakeOrder> Orders(const Row& row, const Vec3& link, std::optional<float> facing_yaw,
+                          const std::vector<Vec3>& foes, std::uint32_t count) {
+    using CoopRogueArsenal::Aim;
+    const float yaw = facing_yaw && std::isfinite(*facing_yaw) ? *facing_yaw : 0.0f;
+    std::vector<MakeOrder> out(count);
+    switch (row.aim) {
+    case Aim::at_foe: {
+        const auto places = Places(link, facing_yaw, foes, count);
+        const auto targets = Targets(link, foes, count);
+        for (std::uint32_t k = 0; k < count; ++k) {
+            out[k].at = places[k];
+            out[k].target = targets[k];
+        }
+        break;
+    }
+    case Aim::at_link:
+        for (MakeOrder& o : out) {
+            o.at = link;
+        }
+        break;
+    case Aim::ring:
+        for (std::uint32_t k = 0; k < count; ++k) {
+            const float a = yaw + 6.28318530718f * static_cast<float>(k) / static_cast<float>(count);
+            out[k].at = {link[0] + std::sin(a) * kRingM, link[1], link[2] + std::cos(a) * kRingM};
+        }
+        break;
+    case Aim::toward_foe: {
+        const std::vector<int> near = Near(link, foes);
+        for (std::uint32_t k = 0; k < count; ++k) {
+            float dx = std::sin(yaw), dz = std::cos(yaw);
+            std::uint32_t round = k;
+            if (!near.empty()) {
+                const int t = near[k % near.size()];
+                round = static_cast<std::uint32_t>(k / near.size());
+                const Vec3& foe = foes[static_cast<std::size_t>(t)];
+                const float fx = foe[0] - link[0], fz = foe[2] - link[2];
+                const float flat = std::sqrt(fx * fx + fz * fz);
+                if (flat >= 1e-3f) {
+                    dx = fx / flat;
+                    dz = fz / flat;
+                }
+                out[k].target = t;
+            }
+            const float side = Side(round);
+            out[k].at = {link[0] + dx * kOutM + dz * side, link[1], link[2] + dz * kOutM - dx * side};
+            out[k].yaw = std::atan2(dx, dz);
+        }
+        break;
+    }
+    }
+    for (std::uint32_t k = 0; k < count; ++k) {
+        out[k].at[1] += static_cast<float>(row.lift_dm) / 10.0f;
+        out[k].delay_ms = k * row.stagger_ms;
+    }
+    return out;
+}
+
 std::int32_t Scaled(std::int32_t sum, std::uint32_t pct) {
     if (sum <= 0 || pct == 100) {
         return sum;
@@ -156,9 +275,9 @@ std::int32_t Scaled(std::int32_t sum, std::uint32_t pct) {
     return std::max<std::int32_t>(1, static_cast<std::int32_t>(capped));
 }
 
-void Attribution::Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct) {
+void Attribution::Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct) {
     if (actor != 0) {
-        made_[actor] = Entry{fire, pct};
+        made_[actor] = Entry{fire, pct, frozen_pct};
     }
 }
 
@@ -167,7 +286,7 @@ void Attribution::Gone(std::uint64_t actor) {
 }
 
 Judged Attribution::Judge(std::uint64_t life, std::uint64_t attacker, std::int32_t sum, std::uint64_t our_link_life,
-                          bool pvp) const {
+                          bool pvp, bool frozen) const {
     Judged j;
     j.sum = sum;
     if (attacker == 0 || sum <= 0) {
@@ -188,7 +307,8 @@ Judged Attribution::Judge(std::uint64_t life, std::uint64_t attacker, std::int32
         return j;
     }
     j.why = Judged::Why::enemy_hit;
-    j.sum = Scaled(sum, it->second.pct);
+    j.shattered = frozen && it->second.frozen_pct != 0;  // (P2c shatter: a frozen enemy takes the row's frozen_pct)
+    j.sum = Scaled(sum, j.shattered ? it->second.frozen_pct : it->second.pct);
     return j;
 }
 
@@ -219,6 +339,10 @@ std::optional<Command> ParseCommand(std::string_view text) {
         c.kind = Command::Kind::show;
         return c;
     }
+    if (w[1] == "wave" && w.size() == 2) {
+        c.kind = Command::Kind::wave;
+        return c;
+    }
     if (w[1] == "off" && w.size() == 2) {
         c.kind = Command::Kind::off;
         return c;
@@ -245,10 +369,10 @@ std::optional<Command> ParseCommand(std::string_view text) {
 }
 
 std::string Usage() {
-    return "rogue (dev): /rogue effect <id> [level 1-5], /rogue effect off; ids: " + [] {
+    return "rogue (dev): /rogue effect <id> [level 1-5], /rogue effect off, /rogue wave, /rogue pick, /rogue offer <card id>; ids: " + [] {
         std::string ids;
         for (const Row& r : CoopRogueArsenal::kRows) {
-            if (r.live) ids += (ids.empty() ? "" : ", ") + std::string(r.id);
+            if (r.live || r.trial) ids += (ids.empty() ? "" : ", ") + std::string(r.id) + (r.trial ? " (P0b trial)" : "");
         }
         return ids;
     }();

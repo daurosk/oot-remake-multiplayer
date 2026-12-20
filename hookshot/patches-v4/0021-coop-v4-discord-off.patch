@@ -1,6 +1,6 @@
 coop: v4 Discord off (design-longshot4-install I5): Longshot's system/discord is never looked at in a Squadala build; the co-op module sends Squadala's status
 
-Base: Longshot v4.1.0 (touches only game/crates/api/src/system.rs, which no other patches-v4 patch touches). Apply with: git apply hookshot/patches-v4/0021-coop-v4-discord-off.patch
+Base: Longshot v4.2.0 (touches only game/crates/api/src/system.rs, which no other patches-v4 patch touches). Apply with: git apply hookshot/patches-v4/0021-coop-v4-discord-off.patch
 
 diff --git a/game/crates/api/src/system.rs b/game/crates/api/src/system.rs
 index b2d98b774..4277e9ce1 100644

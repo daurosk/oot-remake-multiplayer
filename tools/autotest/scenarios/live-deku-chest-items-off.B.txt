@@ -1,0 +1,24 @@
+# live-deku-chest-items-off B (see the A file): the save into the Deku Tree's entrance room with A, B beside the map
+# chest (7.57 108.9 8.35, scenarios/chest-other.A.txt's beside spot) facing it, items off (LICHII_COOP_ITEMS=0).
+#! noload
+#! start coop: test warp done
+#! switches LICHII_COOP_ITEMS=0,LICHII_COOP_DEBUG_FLAGS=1,LICHII_COOP_DEBUG_OBJECTS=1,LICHII_COOP_CHEATS=1
+#! timeout 600
+mark start
+warp InsideTheDekuTree Entrance
+wait 1200
+mark title
+press A
+wait 180
+press A
+wait 180
+press A
+wait 300
+press A
+loadsave 5400   # smoke-b-in-load: the save load checked (A every 2 s until this game's own load line, else SETUP-FAIL)
+wait 2400
+mark b-landed
+place 7.57 108.9 8.35
+wait 240
+toward 6.51 7.25 10       # face the chest
+mark b-beside-chest

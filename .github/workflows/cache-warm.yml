@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake', 'cmake/speexdsp.cmake') }}
       - name: Fetch libraries (ENet, doctest, Monocypher) at their pinned commits
         shell: bash
         run: |
@@ -77,6 +77,7 @@ jobs:
           fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
           fetch doctest https://github.com/doctest/doctest.git cmake/doctest.cmake
           fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+          fetch speexdsp https://github.com/xiph/speexdsp.git cmake/speexdsp.cmake
       - name: MSVC environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
       - name: sccache
@@ -89,6 +90,7 @@ jobs:
           -DFETCHCONTENT_SOURCE_DIR_ENET="$(pwd -W)/.deps/enet"
           -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$(pwd -W)/.deps/doctest"
           -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher"
+          -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$(pwd -W)/.deps/speexdsp"
       - name: Build
         run: cmake --build build --parallel
       - name: sccache stats
@@ -111,7 +113,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake', 'cmake/speexdsp.cmake') }}
       - name: Fetch libraries (ENet, Monocypher) at their pinned commits
         shell: bash
         run: |
@@ -127,6 +129,7 @@ jobs:
           }
           fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
           fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+          fetch speexdsp https://github.com/xiph/speexdsp.git cmake/speexdsp.cmake
       - name: MSVC environment (Visual Studio 2022, toolset 14.44)
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
         with:
@@ -145,7 +148,8 @@ jobs:
           cmake -S . -B build -G Ninja -DCOOP_BUILD_TESTS=OFF -DCOOP_BUILD_HOOKSHOT=ON -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DFETCHCONTENT_SOURCE_DIR_ENET="$(pwd -W)/.deps/enet" \
-            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher"
+            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher" \
+            -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$(pwd -W)/.deps/speexdsp"
           cmake --build build --target hookshot_coop coop_server --parallel
       - name: sccache stats
         if: always()
@@ -199,7 +203,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake', 'cmake/speexdsp.cmake') }}
       - name: Fetch libraries (ENet, doctest, Monocypher) at their pinned commits
         run: |
           fetch() {  # name, url, cmake file with the GIT_TAG commit
@@ -215,6 +219,7 @@ jobs:
           fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
           fetch doctest https://github.com/doctest/doctest.git cmake/doctest.cmake
           fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+          fetch speexdsp https://github.com/xiph/speexdsp.git cmake/speexdsp.cmake
       - name: Configure
         run: >
           cmake -S . -B build -DCOOP_BUILD_TESTS=ON $COOP_ARGS
@@ -222,6 +227,7 @@ jobs:
           -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet"
           -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$GITHUB_WORKSPACE/.deps/doctest"
           -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher"
+          -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$GITHUB_WORKSPACE/.deps/speexdsp"
       - name: Build
         run: cmake --build build --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
       # The hook module, strict, as Build's gcc job compiles it (g++-13).
@@ -232,7 +238,8 @@ jobs:
           cmake -S . -B build-hook -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_BUILD_TYPE=Release -DCOOP_BUILD_HOOKSHOT=ON -DCOOP_BUILD_TESTS=OFF -DCOOP_HOOK_STRICT=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet" \
-            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher"
+            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher" \
+            -DFETCHCONTENT_SOURCE_DIR_SPEEXDSP="$GITHUB_WORKSPACE/.deps/speexdsp"
           cmake --build build-hook --target hookshot_coop --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
       - name: ccache stats
         run: ccache --show-stats

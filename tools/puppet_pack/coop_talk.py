@@ -16,7 +16,10 @@ reads no input, built from the player's own files at pack time:
   UI/LayoutArchiveCategory: CoopTalk_00 listed under Common (in name order).
   RSDB/UIScreen: the screen's row, Class UISimpleInfoScreen (the banner's class: its slots 96 and 98 do nothing, it
       reads no pad; co-op opens and closes it with slots 5 and 6 as it does the banner), no IsEnableControl (which
-      screen reads the pad does not change), Resident, its sort key SORT_KEY: under every screen of the game's that
+      screen reads the pad does not change), NO LifetimeGroup (fix-charsel-tab-crash-2-0144: as a Resident row its
+      1293 KB screen heap sat in the fixed StaticScreenHeap from boot on and left Character Select's CharacterMenu_00 too
+      small a top block; the game never makes it by itself now, the module makes it when a line is due and unloads it
+      when a menu, event or talk comes, coop_hookshot.cpp talk_life), its sort key SORT_KEY: under every screen of the game's that
       reads the pad (the lowest, the tutorial popup and the A prompt, 3501; the shop 4000), the voice subtitle line
       (3000), the banner (4003), the HUD (6000+), the menus, every system window (8751) and the game's own talk window
       (9000), so the game's own always draws over ours (only the pointer, 1000, is under it).
@@ -50,7 +53,7 @@ SORT_KEY = 2999
 # The one screen that reads the pad and stays under ours: the game's pointer (UIPointerScreen, 1000), under nearly
 # every screen of the game's too.
 UNDER_OURS = ("Pointer_00",)
-ROW = {"ArchiveCategory": ["Common"], "BodyLayoutFile": SCREEN, "Class": CLASS, "LifetimeGroup": "Resident",
+ROW = {"ArchiveCategory": ["Common"], "BodyLayoutFile": SCREEN, "Class": CLASS,
        "Name": SCREEN, "SortKey": SORT_KEY}
 
 

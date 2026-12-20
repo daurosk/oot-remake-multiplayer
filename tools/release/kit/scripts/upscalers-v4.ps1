@@ -1,5 +1,5 @@
 # Upscalers (NVIDIA DLSS, AMD FSR 4, Intel XeSS) on a Longshot 4 kit (design-v4-dlss, phase P1; reports/design-v4-dlss.md).
-# Dot-sourced (hookshot-build.ps1's v4 branch for "NVIDIA DLSS.bat", "AMD FSR 4.bat", "Intel XeSS.bat"; tests): functions only.
+# Dot-sourced (scripts\upscaler.ps1 for "NVIDIA DLSS.bat", "AMD FSR 4.bat", "Intel XeSS.bat"; tests): functions only.
 # Needs kit-paths.ps1, longshot-find.ps1 and longshot-install.ps1 dot-sourced first.
 #
 # The ONE mechanism (design section 2): Squadala's upscaler choice lives in player 1's Squadala profile.json (upscalers +
@@ -9,12 +9,12 @@
 # every local start (local-coop.ps1 Initialize-KitV4LocalProfile): they are followers, never written here.
 # No SDK in the kit: the builder downloads the vendor's files itself (its cache's runtimes\), SHA-256 checked.
 
-# The builder's own words and places at PIN-v4 (hookshot/PIN-v4 commit below, Longshot v4.1.0; runtimes.rs's consts and lines as v4.0.0's):
+# The builder's own words and places at PIN-v4 (hookshot/PIN-v4 commit below, Longshot v4.2.0; runtimes.rs's consts and lines as v4.1.0's and v4.0.0's):
 #   Repo/Pin/LicensePath: builder/crates/build-driver/src/runtimes.rs:46-50 (DLSS_REPO, FSR_REPO, XESS_REPO) and
 #   :101-109 Vendor::license_url; What: :112-125 Vendor::notice; Placed: :280-315 (DLSS in the game's ngx\, dlss_dest;
 #   AMD's and Intel's DLLs beside the game). kit_v4_upscalers_test.ps1 checks the pin against hookshot/PIN-v4 (and the
 #   consts against runtimes.rs when a Longshot source is given), so a PIN-v4 refresh cannot leave stale words here.
-$script:SquadalaUpscalersPin = '73526462ec8e38f7a9a5abdb7300331e9cf8d5dc'
+$script:SquadalaUpscalersPin = '2843429fdafdd77a169afefc09841704d680a788'
 $script:SquadalaUpscalers = [ordered]@{
     dlss = [pscustomobject]@{
         Name = 'dlss'; Label = 'NVIDIA DLSS'; Vendor = 'nvidia'; Company = 'NVIDIA'; Bat = 'NVIDIA DLSS.bat'; Off = '-NoDlss'

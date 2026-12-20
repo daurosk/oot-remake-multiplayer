@@ -14,7 +14,8 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/modes.hpp"
 #include "coop_form_anchor.h"
 
 namespace CoopHvPossess {

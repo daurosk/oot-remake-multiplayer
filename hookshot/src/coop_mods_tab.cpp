@@ -3,6 +3,7 @@
 #include "coop_mods_tab.h"
 
 #include "coop_forms_switch.h"
+#include "coop_mods_rando_editor.h"
 #include "coop_rando.h"
 #include "coop_i18n.h"
 #include "coop_text_fit.h"
@@ -332,7 +333,7 @@ const std::vector<std::string>& Tab::AboutPages(const std::string& text) const {
     return pages_;
 }
 
-Tab::Tab(Sources sources) : src_(std::move(sources)) {}
+Tab::Tab(Sources sources) : src_(std::move(sources)), editor_(src_.rando_tool) {}
 
 void Tab::Say(std::string line) {
     note_ = std::move(line);
@@ -343,6 +344,10 @@ void Tab::Poll() {
     std::string said;
     for (const std::string& line : src_.loader->PollEdits()) said += (said.empty() ? "" : "\n") + line;
     if (!said.empty()) Say(std::move(said));
+    if (editor_.open()) {  // (OOTRR's answers: the schema, a decode, Apply's string)
+        editor_.Poll();
+        FollowEditor();
+    }
 }
 
 void Tab::Show() {
@@ -362,6 +367,8 @@ const std::string* Tab::PendingFor(const CoopMods::SettingRow& s) const {
 
 void Tab::Hide() {
     DropPending();
+    editor_.Close();   // (design 4.2: the draft is dropped when the tab is left or the menu closes)
+    editor_was_open_ = false;
     asking_ = false;
     typing_ = false;
     typed_.clear();
@@ -398,6 +405,22 @@ std::vector<Tab::Line> Tab::Lines() const {
         yes.act = Act::kYes;
         yes.help = help;
         out.push_back(yes);
+        return out;
+    }
+    if (editor_.open() && !mod_.empty()) {   // design-rando-settings-menu-0143 phase 2: the Customize settings pages
+        for (RandoEditor::Line& e : editor_.Lines()) {
+            if (e.row.kind == RowKind::kNote) {   // (a long note is broken into the rows a note is)
+                for (const std::string& line : NoteLines(e.row.name)) note(line, e.row.own_name);
+                continue;
+            }
+            Line l;
+            l.act = e.row.kind == RowKind::kHeading ? Act::kNone : Act::kEdit;
+            l.row = std::move(e.row);
+            l.name = std::move(e.key);
+            l.help = std::move(e.help);
+            l.own_help = e.own_help;
+            out.push_back(std::move(l));
+        }
         return out;
     }
     if (mod_.empty()) {
@@ -529,6 +552,8 @@ std::vector<Tab::Line> Tab::Lines() const {
     // (native-tabs P4: no "Settings" heading row: it took one of the sheet's 7 slots and named nothing to pick; the
     // settings follow the On row, as on co-op's own pages)
     const std::vector<CoopMods::SettingRow> settings = src_.loader->Settings(mod_);
+    // (r3 R2-1: a valid settings string is set: the Settings row reads "Custom", its browse starts from there)
+    const bool rando_custom = m.id == CoopRando::kId && HasSettingsString(settings);
     for (const CoopMods::SettingRow& s : settings) {
         Line l;
         l.act = Act::kSetting;
@@ -553,6 +578,10 @@ std::vector<Tab::Line> Tab::Lines() const {
             l.row = Make(caption, shown, RowKind::kChoice);
             l.row.left = at > 0;
             l.row.right = at + 1 < s.setting.choices.size();
+            if (rando_custom && s.setting.key == "preset" && pending == nullptr) {
+                l.row.value = "Custom";   // (a line of ours: looked up as the row's other words)
+                l.row.left = l.row.right = !s.setting.choices.empty();
+            }
             break;
         }
         case CoopMods::SettingType::Number: {
@@ -612,7 +641,20 @@ std::vector<Tab::Line> Tab::Lines() const {
             l.help = own.empty() ? status : s.locked ? own + "\n" + status : status + "\n" + own;
             l.own_help = true;
         }
+        const bool customize_after = m.id == CoopRando::kId && s.setting.key == "preset" && static_cast<bool>(src_.rando_tool);
         out.push_back(std::move(l));
+        if (customize_after) {
+            // design-rando-settings-menu-0143 phase 2: every setting of OOTRR's website, on its pages (4.2); its value
+            // what the settings are now ("Default", a preset's name, "3 changed"). A guest's opens read only (phase 3).
+            Line c;
+            c.act = Act::kCustomize;
+            c.name = "customize";
+            c.row = Make("Customize settings", CustomizeValue(settings), RowKind::kAction);
+            c.row.own_value = true;
+            c.help = s.locked ? std::string(kHostSetsThis) + ": A shows the host's settings."
+                              : "Every setting of OOTRR's website, page by page. Apply there builds a seed with them.";
+            out.push_back(std::move(c));
+        }
     }
     if (!about_once.empty()) {
         bool taken = false;
@@ -721,6 +763,10 @@ void Tab::Change(const Line& l, int step) {
     case Act::kAbout:
         if (l.pages > 1) about_page_ = (about_page_ + l.pages + static_cast<std::size_t>(step > 0 ? 1 : l.pages - 1)) % l.pages;
         break;
+    case Act::kEdit:
+        editor_.Change(l.name, step);
+        FollowEditor();
+        return;
     case Act::kSetting: {
         const std::string mod = l.mod.empty() ? mod_ : l.mod;   // (Enemy forms' row on the list: its own mod)
         for (const CoopMods::SettingRow& s : loader.Settings(mod)) {
@@ -736,8 +782,14 @@ void Tab::Change(const Line& l, int step) {
             const std::string* pending = PendingFor(s);
             const std::string from = pending != nullptr ? *pending : s.value;
             std::string value = from;
+            // (r3 R2-1: the randomizer's Settings row on "Custom": the first press shows the stored preset, kept as the
+            // browsed value, so A on it leaves Custom for the saved preset)
+            const bool custom = browse && s.setting.key == "preset" && mod == CoopRando::kFolder &&
+                                HasSettingsString(loader.Settings(mod));
             if (s.setting.type == CoopMods::SettingType::Toggle) {
                 value = l.row.on ? "0" : "1";   // (native-tabs P4, D4: Left and Right both flip it)
+            } else if (custom && pending == nullptr) {
+                value = s.value;
             } else if (s.setting.type == CoopMods::SettingType::Choice) {
                 const auto& c = s.setting.choices;
                 auto at = std::find_if(c.begin(), c.end(), [&](const auto& p) { return p.first == from; });
@@ -752,7 +804,7 @@ void Tab::Change(const Line& l, int step) {
                 break;
             }
             if (browse) {
-                if (value == s.value) {
+                if (value == s.value && !custom) {
                     DropPending();   // back on the value set: nothing to confirm
                 } else {
                     pending_mod_ = mod, pending_key_ = l.name, pending_value_ = value, pending_base_ = s.value;
@@ -799,6 +851,13 @@ void Tab::Decide(const Line& l) {
     case Act::kYes:
         Answer(true);
         return;
+    case Act::kCustomize:
+        OpenEditor();
+        return;
+    case Act::kEdit:
+        editor_.Decide(l.name);
+        FollowEditor();
+        return;
     case Act::kSetting:
         if (l.row.fixed) {
             Say(kHostSetsThis);
@@ -812,7 +871,14 @@ void Tab::Decide(const Line& l) {
                 if (const std::string* pending = PendingFor(s)) {
                     const std::string value = *pending;
                     DropPending();
-                    if (!src_.loader->Set(mod_, l.name, value, &problem)) Say(problem);
+                    // (r2 F5: a preset picked over a settings string: the preset FIRST (the string still wins, so this
+                    // Set plans no build), THEN the string cleared: the one change, one build of the preset)
+                    const bool clear = l.name == "preset" && mod_ == CoopRando::kFolder &&
+                                       HasSettingsString(src_.loader->Settings(mod_));
+                    if (!src_.loader->Set(mod_, l.name, value, &problem) ||
+                        (clear && !src_.loader->Set(mod_, "settings", "", &problem))) {
+                        Say(problem);
+                    }
                     return;
                 }
             }
@@ -829,6 +895,77 @@ void Tab::Decide(const Line& l) {
     default:
         return;
     }
+}
+
+bool Tab::HasSettingsString(const std::vector<CoopMods::SettingRow>& settings) {
+    for (const CoopMods::SettingRow& s : settings) {
+        if (s.setting.key == "settings") return !CoopRando::SettingsString(s.value).empty();
+    }
+    return false;
+}
+
+std::string Tab::CustomizeValue(const std::vector<CoopMods::SettingRow>& settings) const {
+    std::string string, preset;
+    for (const CoopMods::SettingRow& s : settings) {
+        if (s.setting.key == "settings") string = CoopRando::SettingsString(s.value);
+        if (s.setting.key != "preset") continue;
+        preset = s.value;
+        for (const auto& [id, name] : s.setting.choices) {
+            if (id == s.value) preset = name.empty() ? id : name;
+        }
+    }
+    if (string.empty()) return preset;   // (a preset: its name, "Default" too)
+    // (a string: its words from OOTRR's decode, "Custom: 3 changed: ..." -> "3 changed"; a preset's name; "Default")
+    std::string words = src_.rando_settings ? src_.rando_settings(string) : std::string();
+    if (const std::size_t at = words.find(". OOTRR:"); at != std::string::npos) words.resize(at);
+    if (words.rfind("Custom: ", 0) == 0) {
+        words = words.substr(8);
+        if (const std::size_t at = words.find(':'); at != std::string::npos) words.resize(at);
+        return words;
+    }
+    // (a preset's name or "Default" is short; OOTRR's reason it could not read the string is not: then "Custom")
+    return words.empty() || words.size() > 32 || words.find("OOTRR") != std::string::npos ? "Custom" : words;
+}
+
+void Tab::OpenEditor() {
+    if (src_.loader == nullptr || !src_.rando_tool) return;
+    DropPending();
+    RandoEditor::Context c;
+    for (const CoopMods::SettingRow& s : src_.loader->Settings(mod_)) {
+        if (s.setting.key == "settings") {
+            c.settings = CoopRando::SettingsString(s.value);
+            c.locked = c.locked || s.locked;
+        } else if (s.setting.key == "preset") {
+            c.preset = s.value;
+            c.locked = c.locked || s.locked;
+            for (const auto& [id, name] : s.setting.choices) c.offered.push_back({id, name.empty() ? id : name});
+        }
+    }
+    c.session = src_.coop_on && src_.coop_on();
+    c.set = [loader = src_.loader, mod = mod_](const std::string& key, const std::string& value, std::string* problem) {
+        return loader->Set(mod, key, value, problem);
+    };
+    editor_.Open(std::move(c));
+    editor_was_open_ = true;
+    FollowEditor();
+}
+
+void Tab::FollowEditor() {
+    if (std::string said = editor_.TakeNote(); !said.empty()) Say(std::move(said));
+    std::optional<std::string> focus = editor_.TakeFocus();
+    if (editor_was_open_ && !editor_.open()) focus = std::string("customize");   // (closed: back on its row)
+    editor_was_open_ = editor_.open();
+    if (!focus) return;
+    const std::vector<Line> lines = Lines();
+    selected_ = 0;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (!focus->empty() && lines[i].name == *focus && Selectable(lines[i])) {
+            selected_ = i;
+            break;
+        }
+    }
+    picked_known_ = false;
+    Clamp();
 }
 
 void Tab::Answer(bool yes) {
@@ -867,6 +1004,15 @@ bool Tab::Press(Input input) {
     if (src_.loader == nullptr) return false;
     const std::vector<Line> lines = Lines();
     Sync(lines);   // (row 355 (d): the press is for the row the player sees picked)
+    if (editor_.typing()) {   // (Excluded locations' search)
+        if (input == Input::kErase) {
+            EraseUtf8(editor_.typed());
+        } else if (input == Input::kDecide || input == Input::kBack) {
+            editor_.EndTyping(input == Input::kDecide);
+            FollowEditor();
+        }
+        return true;
+    }
     if (typing_) {
         if (input == Input::kErase) {
             EraseUtf8(typed_);
@@ -903,6 +1049,11 @@ bool Tab::Press(Input input) {
     case Input::kBack:
         if (mod_.empty()) return false;
         DropPending();
+        if (editor_.open()) {   // (back one page; on its first page with a change: its question first)
+            editor_.Back();
+            FollowEditor();
+            return true;
+        }
         {
             const std::string was = mod_;
             mod_.clear();
@@ -969,6 +1120,29 @@ void Tab::AskPaste(const Line& l) {
     paste_for_ = mod_ + "\n" + l.name;
 }
 
+void Tab::Copied(bool ok) {
+    Say(ok ? "Copied the settings string: paste it on OOTRR's website or send it to a friend."
+           : "The settings string could not be copied: the clipboard is busy. Try again.");
+}
+
+void Tab::OpenMod(const std::string& id) {
+    if (src_.loader == nullptr || id.empty()) return;
+    editor_.Close();
+    editor_was_open_ = false;
+    DropPending();
+    asking_ = false;
+    typing_ = false;
+    typed_.clear();
+    if (mod_ != id) {
+        if (mod_.empty()) list_selected_ = selected_;
+        mod_ = id;
+        about_page_ = 0;
+        selected_ = 0;
+        picked_known_ = false;
+    }
+    Clamp();
+}
+
 bool Tab::TakePasteRequest() {
     return std::exchange(paste_wanted_, false);
 }
@@ -1013,15 +1187,22 @@ void Tab::Paste(const std::optional<std::string>& clip, bool into_typing) {
 }
 
 bool Tab::SetTyped(const std::vector<std::uint32_t>& text) {
-    if (!typing_) return false;
+    if (!typing_ && !editor_.typing()) return false;
     typed_.clear();
+    if (editor_.typing()) editor_.typed().clear();
     for (const std::uint32_t cp : text) Char(cp);
     return true;
 }
 
 bool Tab::Char(std::uint32_t cp) {
-    if (!typing_) return false;
+    if (!typing_ && !editor_.typing()) return false;
     if (cp < 0x20 || cp == 0x7F || cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000)) return true;
+    if (editor_.typing()) {   // (a search: a location's name is short)
+        std::string one;
+        AppendUtf8(one, cp);
+        if (editor_.typed().size() + one.size() <= 64) editor_.typed() += one;
+        return true;
+    }
     const std::vector<Line> lines = Lines();
     Sync(lines);   // (row 355 (d))
     const std::size_t max = selected_ < lines.size() ? MaxLength(lines[selected_].name) : CoopMods::kMaxSettingValue;
@@ -1033,6 +1214,11 @@ bool Tab::Char(std::uint32_t cp) {
 
 std::string Tab::PageTitle() const {
     if (src_.loader == nullptr || mod_.empty() || asking_) return {};
+    if (editor_.open()) {   // (its page's or setting's label: OOTRR's words; "Customize settings": ours)
+        bool own = false;
+        const std::string title = editor_.Title(&own);
+        return own ? title : CoopI18n::Tr(title);
+    }
     for (const CoopMods::Row& m : src_.loader->Rows()) {
         if (m.name != mod_) continue;
         // (the kit's own mods' names have table lines; every other mod's is its author's own, shown as it is)
@@ -1066,7 +1252,11 @@ CoopPauseMenu::View Tab::view() const {
         // (a mod's title, caption and help are its author's own text: not looked up in the table)
         v.help_title = l.row.own_name ? l.row.name : CoopI18n::Tr(l.row.name);
         v.help = l.own_help ? l.help : CoopI18n::Tr(l.help);
-        if (typing_) {
+        if (editor_.typing()) {
+            v.rows[selected].value = TailShown(editor_.typed()) + "_";
+            v.typing = true;
+            v.help = CoopI18n::Tr("Type or Ctrl+V, then Enter. Esc: as it was.");
+        } else if (typing_) {
             v.rows[selected].value = TailShown(typed_) + "_";   // (the end: where the next character goes)
             v.typing = true;
             v.help = CoopI18n::Tr("Type or Ctrl+V, then Enter. Esc: as it was.");   // (a line of the table: keep it whole)
@@ -1076,7 +1266,7 @@ CoopPauseMenu::View Tab::view() const {
                                   " bytes)");
         }
     }
-    if (!typing_) {
+    if (!typing()) {
         // (fix-rc-mods-tab-0141: the list's notice heads the help box; the box shows one page, so the row's own help
         // follows as far as it fits)
         if (const std::string notice = ListNotice(); !notice.empty()) {
@@ -1091,12 +1281,12 @@ CoopPauseMenu::View Tab::view() const {
     }
     const bool on_text = !typing_ && selected < lines.size() && IsText(lines[selected]) && !lines[selected].row.fixed;
     // (the question page: Left / Right do nothing there, so no Switch prompt)
-    v.change = typing_ || asking_ ? "" : CoopI18n::Tr(on_text ? "Paste" : "Switch");
+    v.change = typing() || asking_ ? "" : CoopI18n::Tr(on_text ? "Paste" : "Switch");
     v.title = PageTitle();
-    const bool on_reset = !typing_ && selected < lines.size() && lines[selected].act == Act::kReset;
-    v.confirm = typing_ ? CoopI18n::Tr("Done")
+    const bool on_reset = !typing() && selected < lines.size() && lines[selected].act == Act::kReset;
+    v.confirm = typing() ? CoopI18n::Tr("Done")
                         : CoopI18n::Tr(on_reset ? "Reset" : mod_.empty() && !asking_ ? "Open" : "Choose");
-    v.back = CoopI18n::Tr(mod_.empty() && !typing_ && !asking_ ? "Close" : "Back");
+    v.back = CoopI18n::Tr(mod_.empty() && !typing() && !asking_ ? "Close" : "Back");
     return v;
 }
 

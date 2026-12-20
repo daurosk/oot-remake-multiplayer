@@ -13,6 +13,7 @@
 
 #include "coop/host/flag_watcher.hpp"
 #include "coop/host/game_items.hpp"
+#include "coop/host/lent_pouch.hpp"
 #include "coop/protocol/codec.hpp"
 
 using namespace coop::host;
@@ -38,7 +39,10 @@ class FakeStore : public FlagStore {
   std::set<FlagKey> unreadable;
   std::set<FlagKey> unwritable;
   std::set<FlagKey> no_room;  // refused for room in the game's queue (busy)
+  std::set<FlagKey> not_in_table;  // row 1180: the game's table has no such flag (known: no)
+  bool table_out = false;          // row 1180: the 64-bit key list is not in (known: not_yet)
   int writes = 0;
+  int tries = 0;  // every write asked, refused or not
 
   void set(FlagKey key, std::uint32_t value) { values[key] = entry(key, value); }
   std::uint32_t get(FlagKey key) const { return values.at(key).value; }
@@ -51,12 +55,17 @@ class FakeStore : public FlagStore {
   }
   bool write(const proto::FlagEntry& e) override {
     const FlagKey key = key_of(e);
+    ++tries;
     if (unwritable.contains(key) || no_room.contains(key) || !values.contains(key)) return false;
     ++writes;
     values[key] = e;
     return true;
   }
   bool busy(FlagKey key) override { return no_room.contains(key); }
+  Known known(FlagKey key) override {
+    if (key.kind == FlagKeyKind::key64 && table_out) return Known::not_yet;
+    return not_in_table.contains(key) ? Known::no : Known::yes;
+  }
 };
 
 SharedFlags shared() { return SharedFlags({kChest, kDoor, kKey0, kKey1}); }
@@ -224,6 +233,172 @@ TEST_CASE("flag watcher: a local change is kept until the host answers") {
   CHECK(w.frame(store).empty());
   CHECK(store.get(kChest) == 0);
   CHECK(w.pending() == 0);
+}
+
+// design-reset-fence-seq-0144: the frame that applied a FLAG_RESET sends its FLAG_LOAD and nothing else.
+static bool only_ack(const std::vector<Outgoing>& out) {
+  const auto messages = decode(out);
+  return messages.size() == 1 && std::holds_alternative<proto::FlagLoad>(messages[0]);
+}
+
+TEST_CASE("design-reset-fence-seq-0144: the frame that applies the host's save load acks it before its own changes") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.receive(proto::FlagLoad{0xabcdu, 3});  // the server's room and number at our join
+  w.frame(store);
+  store.set(kChest, 1);
+  w.frame(store);  // sent, pending
+  // Two parts of a host save load come in one frame, and the game changes a flag that same frame.
+  CHECK(w.receive(proto::FlagReset{1, {entry(kDoor, 0)}, 4}));
+  CHECK(w.receive(proto::FlagReset{1, {entry(kChest, 0)}, 5}));
+  store.set(kKey0, 1);
+  auto out = decode(w.frame(store));
+  REQUIRE(out.size() == 2);
+  // One ack, the highest number, FIRST; then the FLAG_SET made from the game with the load.
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 5});
+  CHECK(std::holds_alternative<proto::FlagSet>(out[1]));
+  CHECK(w.stats().load_acks_sent == 1);
+  // The next frame's change goes with no ack (it is after it on the channel).
+  store.set(kDoor, 1);
+  out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::holds_alternative<proto::FlagSet>(out[0]));
+  // A reset with no change of the game that frame is acked alone.
+  CHECK(w.receive(proto::FlagReset{1, {entry(kDoor, 0)}, 6}));
+  out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 6});
+  CHECK(w.stats().load_acks_sent == 2);
+}
+
+TEST_CASE("design-reset-fence-seq-0144: after joining another room, the acks carry that room's numbers") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.receive(proto::FlagLoad{0xabcdu, 0});
+  w.frame(store);
+  CHECK(w.receive(proto::FlagReset{1, {entry(kDoor, 0)}, 7}));
+  auto out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 7});
+  // A reconnect to a server started again: a new room, its loads counted from 0. Its first load is 1, not 7.
+  w.reset();
+  w.receive(proto::FlagLoad{0x1234u, 0});
+  w.frame(store);
+  CHECK(w.receive(proto::FlagReset{1, {entry(kDoor, 1)}, 1}));
+  out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0x1234u, 1});
+  // A rejoin of the same room keeps the number it had (never above the server's).
+  w.reset();
+  w.receive(proto::FlagLoad{0x1234u, 1});
+  w.frame(store);
+  CHECK(w.receive(proto::FlagReset{1, {entry(kDoor, 0)}, 2}));
+  out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0x1234u, 2});
+}
+
+TEST_CASE("design-reset-fence-seq-0144: a host's watcher never acks a save load") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::host);
+  w.receive(proto::FlagLoad{0xabcdu, 0});
+  w.frame(store);
+  CHECK_FALSE(w.receive(proto::FlagReset{1, {entry(kDoor, 0)}, 1}));  // a host sent its own
+  for (const auto& m : decode(w.frame(store))) CHECK_FALSE(std::holds_alternative<proto::FlagLoad>(m));
+  CHECK(w.stats().load_acks_sent == 0);
+}
+
+TEST_CASE("design-reset-fence-seq-0144 p2: a reconnect claims the old number, resends, then acks the join after its snapshot") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  // Our join: the room and number 3, then an empty table (the host had none): the snapshot applied, the join acked.
+  w.receive(proto::FlagLoad{0xabcdu, 3});
+  w.receive(proto::FlagSnapshot{0, 1, {}});
+  CHECK(only_ack(w.frame(store)));
+  CHECK(w.stats().load_acks_sent == 1);
+  store.set(kChest, 1);
+  w.frame(store);  // sent, never answered
+  REQUIRE(w.pending() == 1);
+  // The connection drops; the reconnect's welcome. The server's join (number 5) and its snapshot (two parts) come.
+  w.reset();
+  w.receive(proto::FlagLoad{0xabcdu, 5});
+  w.receive(proto::FlagSnapshot{0, 2, {entry(kDoor, 1)}});
+  auto out = decode(w.frame(store));
+  // Held: the claim of the number our game had goes at once, nothing else yet.
+  REQUIRE(out.size() == 1);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 3});
+  CHECK(w.stats().load_claims_sent == 1);
+  // The last part, and our game changes another flag that frame: the resend (made before the loads), then the join's
+  // ack, then the new change.
+  w.receive(proto::FlagSnapshot{1, 2, {entry(kKey1, 0)}});
+  store.set(kKey0, 1);
+  out = decode(w.frame(store));
+  REQUIRE(out.size() == 3);
+  REQUIRE(std::holds_alternative<proto::FlagSet>(out[0]));
+  CHECK(std::get<proto::FlagSet>(out[0]).flags == std::vector{entry(kChest, 1)});
+  CHECK(std::get<proto::FlagLoad>(out[1]) == proto::FlagLoad{0xabcdu, 5});
+  REQUIRE(std::holds_alternative<proto::FlagSet>(out[2]));
+  CHECK(std::get<proto::FlagSet>(out[2]).flags == std::vector{entry(kKey0, 1)});
+  CHECK(w.stats().load_acks_sent == 2);
+  CHECK(w.stats().load_claims_sent == 1);
+}
+
+TEST_CASE("design-reset-fence-seq-0144 p2: a drop while another room's join snapshot is held claims 0 there") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.receive(proto::FlagLoad{0xabcdu, 3});
+  w.receive(proto::FlagSnapshot{0, 1, {}});
+  w.frame(store);
+  store.set(kChest, 1);
+  w.frame(store);  // sent, never answered
+  REQUIRE(w.pending() == 1);
+  // Another server (room 0x1234, number 5): its snapshot is held when the connection drops again.
+  w.reset();
+  w.receive(proto::FlagLoad{0x1234u, 5});
+  w.receive(proto::FlagSnapshot{0, 2, {entry(kDoor, 1)}});
+  auto out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 3});
+  // The rejoin of that room claims 0 there: our game never had its loads, so the resend is judged by none.
+  w.reset();
+  out = decode(w.frame(store));
+  REQUIRE_FALSE(out.empty());
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0x1234u, 0});
+}
+
+TEST_CASE("design-reset-fence-seq-0144 p2: a resend in the frame that acks a host load goes before the ack") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.receive(proto::FlagLoad{0xabcdu, 0});
+  w.receive(proto::FlagSnapshot{0, 1, {}});
+  w.frame(store);
+  store.set(kChest, 1);
+  w.frame(store);
+  REQUIRE(w.pending() == 1);
+  w.reset();  // no join FLAG_LOAD yet; the host's save load (number 1) comes first
+  CHECK(w.receive(proto::FlagReset{1, {entry(kDoor, 1)}, 1}));
+  const auto out = decode(w.frame(store));
+  REQUIRE(out.size() == 3);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 0});  // the claim
+  REQUIRE(std::holds_alternative<proto::FlagSet>(out[1]));
+  CHECK(std::get<proto::FlagSet>(out[1]).flags == std::vector{entry(kChest, 1)});
+  CHECK(std::get<proto::FlagLoad>(out[2]) == proto::FlagLoad{0xabcdu, 1});  // the ack after it
+}
+
+TEST_CASE("design-reset-fence-seq-0144 p2: no claim when never told a room, none from a host's watcher") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  w.reset();
+  CHECK(w.frame(store).empty());
+  CHECK(w.stats().load_claims_sent == 0);
+  FlagWatcher h(shared(), FlagRole::host);
+  h.receive(proto::FlagLoad{0xabcdu, 2});
+  h.frame(store);
+  h.reset();
+  for (const auto& m : decode(h.frame(store))) CHECK_FALSE(std::holds_alternative<proto::FlagLoad>(m));
+  CHECK(h.stats().load_claims_sent == 0);
+  CHECK(h.stats().load_acks_sent == 0);
 }
 
 TEST_CASE("flag watcher: the server's answer to a change refused after the host's save load puts the value back") {
@@ -537,6 +712,73 @@ TEST_CASE("flag watcher: after a reconnect, unanswered changes are sent again") 
 }
 
 // ------------------------------------------------------- one-time pickups
+
+TEST_CASE("flag watcher: a value our game's table has no flag for is parked, not tried each frame (row 1180)") {
+  // Report 1180: a placed heart's key shared as a pickup, which this game's 64-bit key list did not hold: the write
+  // was refused and tried again every frame ('keeps failing: 60 tries', 161 of 161 write failures).
+  const FlagKey heart = FlagKey::key64_flag(0xa3cec9ac7c7e6ca0ull);
+  FakeStore store = game();
+  store.not_in_table.insert(heart);  // not in values either: the game refuses the write
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  CHECK(w.share_pickup(heart));
+  w.frame(store);
+  w.receive(state({entry(heart, 1)}));  // another player took it
+  for (int i = 0; i < 300; ++i) w.frame(store);
+  CHECK(store.tries == 1);  // asked once, not 300 times
+  CHECK(w.stats().write_failures == 0);
+  CHECK(w.stats().top_write_failure_count == 0);
+  CHECK(w.take_keeps_failing().empty());
+  CHECK(w.stats().unknown_refused == 1);
+  CHECK(w.unknown_parked() == 1);
+  CHECK(w.take_unknown_keys() == std::vector{heart});  // said once
+  CHECK(w.take_unknown_keys().empty());
+  CHECK(w.frame(store).empty());  // nothing sent for it
+
+  // A load window's end tries it once more; still unknown: parked again, not said again.
+  const auto load = [&] {
+    w.set_loading(true);
+    w.frame(store);
+    w.set_loading(false);
+    for (int i = 0; i <= FlagWatcher::kSettleFrames + 5; ++i) w.frame(store);
+  };
+  load();
+  CHECK(store.tries == 2);
+  CHECK(w.stats().unknown_refused == 2);
+  CHECK(w.unknown_parked() == 1);
+  CHECK(w.take_unknown_keys().empty());
+  CHECK(w.stats().write_failures == 0);
+
+  // A table that has it after a load (another list served): the group's value lands.
+  store.not_in_table.erase(heart);
+  store.set(heart, 0);
+  load();
+  CHECK(store.get(heart) == 1);
+  CHECK(w.unknown_parked() == 0);
+  CHECK(w.stats().write_failures == 0);
+}
+
+TEST_CASE("flag watcher: a 64-bit key refused while the game's key list is not in waits, not a failure (row 1180)") {
+  const FlagKey heart = FlagKey::key64_flag(0xa3cec9ac7c7e6ca0ull);
+  FakeStore store = game();
+  store.set(heart, 0);
+  store.unwritable.insert(heart);  // refused while the list is out
+  store.table_out = true;
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  CHECK(w.share_pickup(heart));
+  w.frame(store);
+  w.receive(state({entry(heart, 1)}));
+  for (int i = 0; i < 5; ++i) w.frame(store);
+  CHECK(store.tries >= 5);  // tried each frame: the list comes back by itself
+  CHECK(w.stats().write_failures == 0);
+  CHECK(w.stats().held_retries >= 5);
+  CHECK(w.stats().unknown_refused == 0);
+  store.table_out = false;
+  store.unwritable.clear();
+  w.frame(store);
+  CHECK(store.get(heart) == 1);
+}
 
 TEST_CASE("flag watcher: a pickup key shared at run time goes out once taken, never back to 0") {
   const FlagKey skull = FlagKey::key64_flag(0x8796851d6bbe37cull);
@@ -862,7 +1104,7 @@ TEST_CASE("flag watcher: a guest's save loaded before the host's table keeps its
   // The host's save load: its whole table as FLAG_RESET, written exactly. The same value: no change (no notice);
   // a lower one: the host's save is the truth.
   CHECK(w.receive(proto::FlagReset{1, {entry(kChest, 1), entry(kDoor, 0), entry(kKey0, 1), entry(kKey1, 0)}}));
-  CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));
   CHECK(store.get(kChest) == 1);
   CHECK(store.get(kDoor) == 0);
   CHECK(store.get(kKey0) == 1);
@@ -1183,7 +1425,7 @@ TEST_CASE("flag watcher: a FLAG_RESET is written exactly, 0s and one-way keys in
   CHECK(store.get(kPickup) == 1);
   // ...but the host's save load sets both back.
   CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kDoor, 0), entry(kPickup, 0)}}}));
-  CHECK(w.frame(store).empty());  // nothing is sent back
+  CHECK(only_ack(w.frame(store)));  // only the load's ack: nothing is sent back
   CHECK(store.get(kDoor) == 0);
   CHECK(store.get(kPickup) == 0);
   CHECK(w.stats().reset_applied == 2);
@@ -2048,6 +2290,71 @@ TEST_CASE("flag watcher: a change held by a long load window goes out once our L
   CHECK(w.window_for() == 0);
   CHECK(w.window_hold() == FlagWatcher::WindowHold::none);
   CHECK(w.window_held_for() == 0);
+}
+
+// Row 1716 (fix-flag-window-no-link-0144): our Link read, with the reader missing one frame every second. Each
+// miss restarted the 2 s settle, so one window stayed open the whole session (37 minutes in the report). A short
+// miss holds only its own frame now: the window ends kSettleFrames of read frames after the load; a miss that
+// lasts kReadMissFrames is a load again and starts the settle over.
+TEST_CASE("flag watcher: short reader misses after a load do not keep its window open (row 1716)") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.set_scene(true);
+  w.frame(store);
+  for (int i = 0; i < 90; ++i) {  // a load: 1.5 s without Link
+    w.set_loading(true);
+    w.frame(store);
+  }
+  REQUIRE(w.window_hold() == FlagWatcher::WindowHold::no_link);
+  bool chest_sent = false;
+  int frames = 0;
+  for (; frames < 10 * 60 && w.window_for() != 0; ++frames) {
+    w.set_loading(frames % 60 == 59);  // Link read, one frame a second missed
+    if (frames == 70) store.set(kChest, 1);  // our game's own change between two misses
+    for (const auto& m : decode(w.frame(store))) {
+      if (const auto* set = std::get_if<proto::FlagSet>(&m)) {
+        chest_sent = chest_sent || std::find(set->flags.begin(), set->flags.end(), entry(kChest, 1)) != set->flags.end();
+      }
+    }
+  }
+  CHECK(w.window_for() == 0);  // ended: the misses did not keep it open
+  CHECK(frames <= FlagWatcher::kSettleFrames + 4);
+  CHECK(chest_sent);
+
+  // The same misses with no window open: each opens one that ends 2 s of read frames later, never one minute long.
+  std::uint64_t longest = 0;
+  for (int i = 0; i < 5 * 60 * 60; ++i) {
+    w.set_loading(i % 60 == 59);
+    w.frame(store);
+    longest = (std::max)(longest, w.window_for());
+  }
+  CHECK(longest < 3 * 60);
+  for (int i = 0; i < 10 * 60 && w.window_for() != 0; ++i) {
+    w.set_loading(false);
+    w.frame(store);
+  }
+  REQUIRE(w.window_for() == 0);
+
+  // A miss of kReadMissFrames inside a settle is a load: the settle starts over, its window's counters count it.
+  w.set_loading(true);
+  w.frame(store);
+  w.set_loading(false);
+  for (int i = 0; i < 60; ++i) w.frame(store);
+  for (std::uint64_t i = 0; i <= FlagWatcher::kReadMissFrames; ++i) {
+    w.set_loading(true);
+    w.frame(store);
+  }
+  w.set_loading(false);
+  int settle = 0;
+  for (; settle < 10 * 60 && w.window_for() != 0; ++settle) {
+    w.set_loading(false);
+    w.frame(store);
+    if (settle == 0) {
+      CHECK(w.window_stretches() == 2);
+      CHECK(w.window_held_frames() == FlagWatcher::kReadMissFrames + 2);
+    }
+  }
+  CHECK(settle >= FlagWatcher::kSettleFrames);
 }
 
 TEST_CASE("flag watcher: window_hold names the title menu and the game's own load node (row 645)") {
@@ -3260,7 +3567,7 @@ TEST_CASE("flag watcher: an up-only gate from the host's save load reaches a gue
   CHECK(store.get(kDoor) == 0);
 
   CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kDoor, 1), entry(kChest, 1), entry(kKey0, 1)}}}));
-  CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));
   CHECK(store.get(kDoor) == 1);
   for (int i = 0; i < FlagWatcher::kTitleFrames; ++i) CHECK(w.frame(store).empty());
 
@@ -3677,7 +3984,7 @@ TEST_CASE("flag watcher: the host's older save lowers MaxLife, our game's write-
   CHECK_FALSE(w.reset_lowered(kMaxLife));  // co-op idle and plain play: no hold
   CHECK(w.receive(proto::Message{proto::FlagReset{
       1, {entry(kMaxLife, 12, proto::FlagKind::int32), entry(kMagic, 48, proto::FlagKind::int32)}}}));
-  CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));
   CHECK(game_store.get(kMaxLife) == 12u);
   CHECK(w.reset_lowered(kMaxLife) == 12);
   CHECK(w.reset_lowered(kMagic) == 48);
@@ -3781,10 +4088,10 @@ TEST_CASE("flag watcher: the walk's answer for an earlier, higher hold does not 
   FlagWatcher w(SharedFlags({kMaxLife}), FlagRole::player);
   for (int i = 0; i <= FlagWatcher::kSettleFrames; ++i) w.frame(store);
   CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kMaxLife, 16, proto::FlagKind::int32)}}}));
-  CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));
   CHECK(w.reset_lowered(kMaxLife) == 16);
   CHECK(w.receive(proto::Message{proto::FlagReset{2, {entry(kMaxLife, 12, proto::FlagKind::int32)}}}));
-  CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));
   CHECK(w.reset_lowered(kMaxLife) == 12);
   w.lowered_done(kMaxLife, 16);  // the answer for the 16 hold: Link at 16 is still above 12
   for (int i = 0; i < 3 * FlagWatcher::kResetQuietFrames; ++i) CHECK(w.frame(store).empty());
@@ -3963,7 +4270,7 @@ TEST_CASE("flag watcher: the host's save lowers a quest step a guest holds in a 
   FlagWatcher w(SharedFlags({kQuestStep}), FlagRole::player);
   for (int i = 0; i <= FlagWatcher::kSettleFrames; ++i) w.frame(store);
   CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kQuestStep, 6, proto::FlagKind::int32)}}}));
-  CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));
   CHECK(game_store.get(kQuestStep) == 6u);  // lowered in the dungeon, no wait
   CHECK(w.stats().reset_applied == 1);
   CHECK(w.reset_lowered(kQuestStep) == 6);
@@ -3980,7 +4287,8 @@ TEST_CASE("flag watcher: the host's save raising a held quest step still waits, 
   FlagWatcher w(SharedFlags({kQuestStep}), FlagRole::player);
   for (int i = 0; i <= FlagWatcher::kSettleFrames; ++i) w.frame(store);
   CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kQuestStep, 6, proto::FlagKind::int32)}}}));
-  for (int i = 0; i < 3; ++i) CHECK(w.frame(store).empty());
+  CHECK(only_ack(w.frame(store)));  // the load's FLAG_LOAD (design-reset-fence-seq-0144), nothing else
+  for (int i = 1; i < 3; ++i) CHECK(w.frame(store).empty());
   CHECK(game_store.get(kQuestStep) == 2u);  // a step another game reached waits outside the dungeon, as before
   CHECK(w.stats().write_failures == 0);
   in_dungeon = false;
@@ -3995,7 +4303,8 @@ TEST_CASE("flag watcher: a FLAG_RESET's lower step refused for room is tried aga
   for (int i = 0; i <= FlagWatcher::kSettleFrames; ++i) w.frame(game_store);
   game_store.no_room.insert(kQuestStep);
   CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kQuestStep, 6, proto::FlagKind::int32)}}}));
-  for (int i = 0; i < 3; ++i) CHECK(w.frame(game_store).empty());
+  CHECK(only_ack(w.frame(game_store)));  // the load's FLAG_LOAD (design-reset-fence-seq-0144), nothing else
+  for (int i = 1; i < 3; ++i) CHECK(w.frame(game_store).empty());
   CHECK(game_store.get(kQuestStep) == 9u);
   CHECK(w.reset_lowered(kQuestStep) == 6);  // the hold is armed while the step waits
   game_store.no_room.clear();
@@ -5054,4 +5363,450 @@ TEST_CASE("flag watcher: a refused FLAG_RESET is dropped when we stop hosting") 
   REQUIRE(sent.size() == 1);
   CHECK(std::holds_alternative<proto::FlagSnapshot>(sent[0]));
   CHECK(w.stats().table_resets == 0);
+}
+
+// ---- design-rogue-core P1d: a Trial of Courage run keeps flags local (set_run) ----
+
+TEST_CASE("flag watcher: in a run nothing is sent and nothing received is written, after it a re-base sends nothing") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.run());
+  // The run file's values (the kit, picks) are the game's own: not sent.
+  store.set(kChest, 1);
+  store.set(kKey0, 1);
+  CHECK(w.frame(store).empty());
+  // A group value that comes meanwhile is not written into the run file.
+  CHECK(w.receive(state({entry(kDoor, 1)})));
+  CHECK(w.frame(store).empty());
+  CHECK(store.get(kDoor) == 0);
+  CHECK(w.stats().run_kept == 1);  // rca-trial-outsider-flags-0144: kept for the story save
+  CHECK(w.stats().run_dropped == 0);
+  // Back in the story save (its values differ from the run file's): the re-base, nothing sent.
+  store.set(kChest, 0);
+  store.set(kKey0, 0);
+  store.set(kKey1, 1);
+  w.set_run(false);
+  CHECK_FALSE(w.run());
+  CHECK(w.frame(store).empty());
+  CHECK(w.frame(store).empty());
+  CHECK(store.get(kDoor) == 1);  // the group's door, given to the story save once home (nothing sent)
+  // A change after it goes out as ever.
+  store.set(kChest, 1);
+  CHECK(only<proto::FlagSet>(w.frame(store)) == std::vector{entry(kChest, 1)});
+}
+
+// ---- rca-trial-outsider-flags-0144: what others stated in a run reaches the story save at home ----
+
+TEST_CASE("rca-trial-outsider-flags-0144: a player's group value from the run is written once home, nothing sent") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(state({entry(kDoor, 1)})));
+  CHECK(w.frame(store).empty());
+  CHECK(store.get(kDoor) == 0);  // never into the run file
+  w.set_run(false);
+  CHECK(w.frame(store).empty());  // the story save's baseline
+  CHECK(store.get(kDoor) == 0);
+  CHECK(w.frame(store).empty());  // the away record, through apply_state
+  CHECK(store.get(kDoor) == 1);
+  CHECK(w.stats().away_given == 1);
+  CHECK(w.stats().away_entries == 1);
+  for (int i = 0; i < 5; ++i) CHECK(w.frame(store).empty());  // given once, never sent back
+  CHECK(w.stats().away_given == 1);
+}
+
+TEST_CASE("review-0144-gl: a value that came live at home before the give is not turned back by the record") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(state({token_total(6)})));  // the group's total while we were in the run
+  CHECK(w.frame(store).empty());
+  CHECK(store.tokens() == 5);
+  w.set_run(false);
+  CHECK(w.receive(state({token_total(4)})));  // newer, live: one spent since
+  CHECK(w.frame(store).empty());              // handled live, then the baseline
+  CHECK(store.tokens() == 4);
+  CHECK(w.frame(store).empty());              // the record: 6 is older
+  CHECK(w.stats().away_given == 1);
+  CHECK(store.tokens() == 4);
+  for (int i = 0; i < 3; ++i) CHECK(w.frame(store).empty());
+  CHECK(store.tokens() == 4);
+}
+
+TEST_CASE("review-0144-gl: a second run before the give: its newer value wins over one that came live between") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(state({token_total(6)})));
+  CHECK(w.frame(store).empty());
+  w.set_run(false);
+  CHECK(w.receive(state({token_total(4)})));  // live at home
+  CHECK(w.frame(store).empty());
+  CHECK(store.tokens() == 4);
+  w.set_run(true);                            // a run again before the record was given
+  CHECK(w.receive(state({token_total(7)})));  // newer than both
+  CHECK(w.frame(store).empty());
+  CHECK(store.tokens() == 4);
+  w.set_run(false);
+  CHECK(w.frame(store).empty());  // baseline
+  CHECK(w.frame(store).empty());  // the record
+  CHECK(store.tokens() == 7);
+  CHECK(w.stats().away_given == 1);
+}
+
+TEST_CASE("rca-trial-outsider-flags-0144: host home from a run takes its client's value and adds a guest's count once") {
+  TokenStore store = token_game();
+  FlagWatcher w(SharedFlags({kChest, kDoor, kTokens}), FlagRole::host);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(proto::FlagState{0, {entry(kDoor, 1)}}));  // our client's answer to an outsider's FLAG_SET
+  CHECK(w.receive(proto::FlagState{2, {token_delta(1)}}));   // an outsider's count change, handed to our game
+  CHECK(w.frame(store).empty());
+  CHECK(store.get(kDoor) == 0);
+  CHECK(store.tokens() == 5);
+  w.set_run(false);
+  CHECK(w.frame(store).empty());  // baseline
+  const auto out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  const auto* st = std::get_if<proto::FlagState>(&out[0]);
+  REQUIRE(st);
+  CHECK(st->flags == std::vector{token_total(6)});  // the total, once; the door is the group's already
+  CHECK(store.get(kDoor) == 1);
+  CHECK(store.tokens() == 6);
+  CHECK(w.stats().away_counts == 1);
+  for (int i = 0; i < 5; ++i) CHECK(w.frame(store).empty());
+  CHECK(store.tokens() == 6);
+}
+
+TEST_CASE("rca-trial-outsider-flags-0144: the host's save load in our run is written exact at home and acked first") {
+  constexpr FlagKey kMaxLife{0xfbe01da1u, 0};  // PlayerStatus.MaxLife, max
+  FakeStore game_store;
+  game_store.values[kMaxLife] = entry(kMaxLife, 16, proto::FlagKind::int32);
+  ItemFlagStore store(game_store);
+  FlagWatcher w(SharedFlags({kMaxLife}), FlagRole::player);
+  w.receive(proto::FlagLoad{0xabcdu, 3});
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(proto::FlagReset{1, {entry(kMaxLife, 12, proto::FlagKind::int32)}, 7}));
+  CHECK(w.frame(store).empty());
+  CHECK(game_store.get(kMaxLife) == 16u);
+  w.set_run(false);
+  for (const auto& m : decode(w.frame(store))) CHECK_FALSE(std::holds_alternative<proto::FlagSet>(m));  // baseline
+  const auto out = decode(w.frame(store));
+  REQUIRE_FALSE(out.empty());
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 7});  // before any FLAG_SET
+  CHECK(game_store.get(kMaxLife) == 12u);  // exact: lowered
+  CHECK(w.stats().away_exact == 1);
+  // Our game's own 16 is not progress (the reset hold): nothing sent.
+  for (int i = 0; i < 5; ++i) {
+    for (const auto& m : decode(w.frame(store))) CHECK_FALSE(std::holds_alternative<proto::FlagSet>(m));
+  }
+}
+
+TEST_CASE("rca-trial-outsider-flags-0144: the run file's flags never leave with the record") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  store.set(kChest, 1);  // the run file's chest
+  CHECK(w.receive(state({entry(kDoor, 1)})));
+  CHECK(w.frame(store).empty());
+  store.set(kChest, 0);  // the story save
+  w.set_run(false);
+  std::vector<proto::FlagEntry> sent;
+  for (int i = 0; i < 6; ++i) {
+    const auto e = entries(w.frame(store));
+    sent.insert(sent.end(), e.begin(), e.end());
+  }
+  CHECK(sent.empty());
+  CHECK(store.get(kChest) == 0);
+  CHECK(store.get(kDoor) == 1);
+}
+
+TEST_CASE("rca-trial-outsider-flags-0144: host since a change in the run: its owed table holds the record") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(state({entry(kDoor, 1)})));
+  CHECK(w.frame(store).empty());
+  w.set_role(FlagRole::host);  // the host left in our run
+  w.request_snapshot();        // the server asks for our table
+  CHECK(w.frame(store).empty());
+  w.set_run(false);
+  std::vector<proto::FlagSnapshot> tables;
+  for (int i = 0; i < 4; ++i) {
+    for (auto& m : decode(w.frame(store))) {
+      if (auto* s = std::get_if<proto::FlagSnapshot>(&m)) tables.push_back(*s);
+    }
+  }
+  REQUIRE(tables.size() == 1);
+  CHECK(has(tables[0].flags, entry(kDoor, 1)));
+}
+
+TEST_CASE("rca-trial-outsider-flags-0144: a reconnect in the run: its join snapshot is applied at home, then acked") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.receive(proto::FlagLoad{0xabcdu, 2});
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.receive(state({entry(kChest, 1)})));  // before the drop: the snapshot replaces it
+  w.frame(store);
+  w.reset();  // the reconnect
+  CHECK(w.receive(proto::FlagLoad{0xabcdu, 5}));
+  CHECK(w.receive(proto::FlagSnapshot{0, 1, {entry(kDoor, 1), entry(kChest, 1)}}));
+  CHECK(w.frame(store).empty());
+  CHECK(store.get(kDoor) == 0);
+  w.set_run(false);
+  w.frame(store);  // baseline (the claim of our number goes here)
+  const auto out = decode(w.frame(store));
+  REQUIRE_FALSE(out.empty());
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{0xabcdu, 5});
+  CHECK(store.get(kDoor) == 1);
+  CHECK(store.get(kChest) == 1);
+  CHECK_FALSE(w.holding());
+}
+
+TEST_CASE("rca-trial-outsider-flags-0144: no run, no record: set_run(false) alone changes nothing") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);
+  w.set_run(false);
+  w.request_snapshot();
+  const auto out = decode(w.frame(store));
+  REQUIRE(out.size() == 1);
+  CHECK(std::holds_alternative<proto::FlagSnapshot>(out[0]));  // not held back a frame
+  CHECK(w.stats().away_given == 0);
+  CHECK(w.stats().run_kept == 0);
+}
+
+TEST_CASE("flag watcher, host: the run file's load and the story save's load send no FLAG_RESET") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);
+  store.set(kDoor, 1);
+  w.frame(store);
+  w.set_run(true);   // (before the trip to the title)
+  // The title, the run file loads (the door shut in it, a key given by the kit).
+  w.set_loading(true);
+  w.set_scene(false);
+  w.set_title(true);
+  w.note_save_load_start();
+  for (int i = 0; i < FlagWatcher::kTitleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  store.set(kDoor, 0);
+  store.set(kKey0, 1);
+  w.note_save_loaded();
+  w.set_title(false);
+  w.set_scene(true);
+  w.set_loading(false);
+  for (int i = 0; i <= FlagWatcher::kSettleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  // The arena; then home: the title, the story save (door open, no key).
+  w.set_loading(true);
+  w.set_scene(false);
+  w.set_title(true);
+  w.note_save_load_start();
+  for (int i = 0; i < FlagWatcher::kTitleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  store.set(kDoor, 1);
+  store.set(kKey0, 0);
+  w.note_save_loaded();
+  w.set_title(false);
+  w.set_scene(true);
+  w.set_loading(false);
+  for (int i = 0; i <= FlagWatcher::kSettleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  w.set_run(false);   // (after the story save's load window)
+  for (int i = 0; i < 3; ++i) CHECK(w.frame(store).empty());
+  CHECK(w.stats().host_resets == 0);
+  CHECK_FALSE(w.take_reset());
+}
+
+// design-rush-no-end-0144 P2: the Boss Rush hall's lent pouch (lent_pouch.hpp), through the item store as in the hook.
+namespace {
+
+constexpr FlagKey kRpHoverGet{0x1109c920u, 0};     // IsGet.Armor_Adult_HoverBoot, any
+constexpr FlagKey kRpSilverGlove{0x0012b8c0u, 0};  // PouchData.Armor_Adult_Gauntlet_Silver.StockNum, max
+constexpr FlagKey kRpQuiverMid{0x3bb370e1u, 0};    // PouchData.Item_Quiver_Medium.StockNum, max
+constexpr FlagKey kRpSmallQuiverGet{0x0a550531u, 0};  // IsGet.Item_Quiver_Small, any
+constexpr FlagKey kRpMaxLife{0xfbe01da1u, 0};      // PlayerStatus.MaxLife, max
+constexpr FlagKey kRpTokens{0x04735978u, 0};       // PouchData.Item_Token_Gold.StockNum, count
+
+struct RushHall {
+  FakeStore game;
+  ItemFlagStore items{game};
+  LentPouch pouch;
+  RushHall() {
+    for (FlagKey k : {kRpSilverGlove, kRpQuiverMid, kRpTokens}) game.values[k] = entry(k, 0, proto::FlagKind::int32);
+    for (FlagKey k : {kRpHoverGet, kRpSmallQuiverGet}) game.values[k] = entry(k, 0);
+    game.values[kRpMaxLife] = entry(kRpMaxLife, 12, proto::FlagKind::int32);
+    game.set(kDoor, 0);
+  }
+  RushHall(const RushHall&) = delete;
+  // One frame as the hook runs it: the pouch first, then the watcher through the view.
+  std::vector<Outgoing> frame(FlagWatcher& w, std::optional<bool> hall) {
+    (void)pouch.frame(items, hall);
+    LentPouchStore view(items, pouch);
+    return w.frame(view);
+  }
+  // The rush's swap: its lent pouch in (Hover Boots, Silver Gauntlets, a Medium Quiver, 32 life) or our own back.
+  void lend() {
+    game.set(kRpHoverGet, 1);
+    game.values[kRpSilverGlove] = entry(kRpSilverGlove, 2, proto::FlagKind::int32);
+    game.values[kRpQuiverMid] = entry(kRpQuiverMid, 1, proto::FlagKind::int32);
+    game.values[kRpMaxLife] = entry(kRpMaxLife, 32, proto::FlagKind::int32);
+  }
+  void give_back(std::uint32_t own_glove = 0) {
+    game.set(kRpHoverGet, 0);
+    game.values[kRpSilverGlove] = entry(kRpSilverGlove, own_glove, proto::FlagKind::int32);
+    game.values[kRpQuiverMid] = entry(kRpQuiverMid, 0, proto::FlagKind::int32);
+    game.values[kRpMaxLife] = entry(kRpMaxLife, 12, proto::FlagKind::int32);
+  }
+};
+
+SharedFlags rush_shared() { return SharedFlags({kRpHoverGet, kRpSilverGlove, kRpQuiverMid, kRpSmallQuiverGet, kRpMaxLife, kRpTokens, kDoor}); }
+
+}  // namespace
+
+TEST_CASE("rush pouch (i, k): the lent items are never sent, and our own pouch comes back with none of them") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  CHECK(h.frame(w, false).empty());  // outside: the baseline
+  CHECK(h.frame(w, true).empty());   // EnemyMuseum: our own values taken
+  CHECK(h.pouch.known());
+  h.lend();
+  for (int i = 0; i < 5; ++i) CHECK(h.frame(w, true).empty());
+  CHECK(h.frame(w, std::nullopt).empty());  // a load: still in
+  h.game.set(kDoor, 1);                     // not an item: shared as today
+  CHECK(only<proto::FlagSet>(h.frame(w, true)) == std::vector{entry(kDoor, 1)});
+  h.give_back();  // the game's own pouch back, just before the map load out
+  CHECK(h.frame(w, true).empty());
+  CHECK(h.frame(w, false).empty());
+  CHECK_FALSE(h.pouch.on());
+  for (int i = 0; i < 3; ++i) CHECK(h.frame(w, false).empty());
+  CHECK(h.game.get(kRpHoverGet) == 0);
+  CHECK(h.game.get(kRpSilverGlove) == 0);
+  CHECK(h.game.get(kRpQuiverMid) == 0);
+  CHECK(h.game.get(kRpMaxLife) == 12);
+  CHECK(w.stats().changes_sent == 1);  // the door only
+}
+
+TEST_CASE("rush pouch (i): without the view the lent items go out (the bug it closes)") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  CHECK(w.frame(h.items).empty());
+  h.lend();
+  CHECK_FALSE(w.frame(h.items).empty());
+}
+
+TEST_CASE("rush pouch (j): a friend's real find while we are in the hall is ours once we are out") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  h.game.values[kRpTokens] = entry(kRpTokens, 3, proto::FlagKind::int32);
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, true).empty());
+  h.lend();
+  CHECK(h.frame(w, true).empty());
+  CHECK(w.receive(state({entry(kRpSmallQuiverGet, 1), entry(kRpSilverGlove, 1, proto::FlagKind::int32),
+                         entry(kRpTokens, 4, proto::FlagKind::int32)})));
+  CHECK(h.frame(w, true).empty());
+  CHECK(h.game.get(kRpSmallQuiverGet) == 0);  // not into the lent pouch
+  CHECK(h.game.get(kRpSilverGlove) == 2);
+  CHECK(h.game.get(kRpTokens) == 3);
+  for (int i = 0; i < 3; ++i) CHECK(h.frame(w, true).empty());
+  h.give_back();
+  CHECK(h.frame(w, true).empty());
+  CHECK(h.frame(w, false).empty());  // out: written now, not sent back
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.game.get(kRpSmallQuiverGet) == 1);
+  CHECK(h.game.get(kRpSilverGlove) == 1);
+  CHECK(h.game.get(kRpTokens) == 4);
+  CHECK(h.game.get(kRpHoverGet) == 0);
+  CHECK(w.stats().changes_sent == 0);
+}
+
+TEST_CASE("rush pouch (l): a host in the museum still passes a guest's get on, and takes it once out") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::host);
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, true).empty());
+  h.lend();
+  CHECK(h.frame(w, true).empty());  // the host's lent items: no FLAG_STATE
+  CHECK(w.receive(proto::FlagSet{2, {entry(kRpSmallQuiverGet, 1)}}));
+  CHECK(only<proto::FlagState>(h.frame(w, true)) == std::vector{entry(kRpSmallQuiverGet, 1)});
+  CHECK(h.game.get(kRpSmallQuiverGet) == 0);
+  CHECK(h.frame(w, true).empty());
+  h.give_back();
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.game.get(kRpSmallQuiverGet) == 1);
+  CHECK(h.game.get(kRpHoverGet) == 0);
+}
+
+TEST_CASE("rush pouch: inside the hall with no own values known (join, relaunch, save load), nothing is sent or taken") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  h.lend();                          // the first scene we ever read is a rush stage, lent pouch in
+  CHECK(h.frame(w, true).empty());
+  CHECK(h.pouch.on());
+  CHECK_FALSE(h.pouch.known());
+  CHECK(w.receive(state({entry(kRpSmallQuiverGet, 1)})));
+  CHECK(h.frame(w, true).empty());
+  CHECK(h.game.get(kRpSmallQuiverGet) == 0);
+  h.game.values[kRpSilverGlove] = entry(kRpSilverGlove, 3, proto::FlagKind::int32);  // anything: never read
+  CHECK(h.frame(w, true).empty());
+  h.give_back(1);  // our own: Silver Gauntlets 1
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.game.get(kRpSmallQuiverGet) == 1);
+  CHECK(h.game.get(kRpSilverGlove) == 1);  // our own, not lowered
+  CHECK(h.game.get(kRpHoverGet) == 0);
+  CHECK(w.stats().changes_sent == 0);
+}
+
+TEST_CASE("rush pouch: a save load inside the hall forgets our own values, outside they are known again") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, true).empty());
+  REQUIRE(h.pouch.known());
+  h.lend();
+  h.pouch.forget();  // Try Again, or quit and load inside
+  CHECK(h.frame(w, std::nullopt).empty());
+  CHECK(h.pouch.on());
+  CHECK_FALSE(h.pouch.known());
+  CHECK(h.frame(w, true).empty());
+  h.give_back();
+  CHECK(h.frame(w, false).empty());
+  CHECK_FALSE(h.pouch.on());
+  h.pouch.forget();  // a save load outside: the next outside scene knows them again
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, true).empty());
+  CHECK(h.pouch.known());
+  h.lend();
+  CHECK(h.frame(w, true).empty());
+  CHECK(w.stats().changes_sent == 0);
+}
+
+TEST_CASE("rush pouch: the host's save load inside the hall lands exactly once we are out") {
+  RushHall h;
+  h.game.values[kRpSilverGlove] = entry(kRpSilverGlove, 1, proto::FlagKind::int32);
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, true).empty());
+  h.lend();
+  CHECK(h.frame(w, true).empty());
+  CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kRpSmallQuiverGet, 1), entry(kRpSilverGlove, 1, proto::FlagKind::int32)}}}));
+  (void)h.frame(w, true);  // the load's ack only
+  CHECK(h.game.get(kRpSmallQuiverGet) == 0);
+  CHECK(h.game.get(kRpSilverGlove) == 2);  // the lent pouch is not touched
+  h.give_back(1);
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.frame(w, false).empty());
+  CHECK(h.game.get(kRpSmallQuiverGet) == 1);
+  CHECK(h.game.get(kRpSilverGlove) == 1);
+  CHECK(h.game.get(kRpHoverGet) == 0);
+  CHECK(w.stats().changes_sent == 0);
 }

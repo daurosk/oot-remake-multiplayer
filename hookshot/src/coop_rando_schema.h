@@ -55,8 +55,9 @@ struct ViewOption {
     bool live = true;
 };
 struct View {
-    std::string label, tip, kind;
+    std::string label, tip, kind;  // kind: check, pick, steps (options) or number (a range of the setting's own)
     std::vector<ViewOption> opts;
+    std::optional<double> min, max;  // number / steps: the range the website offers (within the setting's)
 };
 struct Item {
     std::string id;             // empty for a stub

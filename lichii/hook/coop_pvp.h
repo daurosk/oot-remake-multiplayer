@@ -24,7 +24,9 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/world.hpp"
+#include "coop/protocol/messages/modes.hpp"
 
 namespace CoopPvp {
 

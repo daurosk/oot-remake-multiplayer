@@ -14,8 +14,10 @@
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop_hv_mode.h"
+#include "coop_hv_place_game.h"
 #include "coop_hv_side.h"
 #include "coop_link_sound.h"
+#include "coop_rogue_run.h"
 
 namespace CoopHvSideGame {
 namespace {
@@ -51,6 +53,12 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
     const auto command = CoopHvSide::Parse(text);
     if (!command) return false;
     using Kind = CoopHvSide::Command::Kind;
+    if (CoopRogue::RunOn()) {   // (design-rogue-core 4.6: /side and /round refused in a run)
+        Glue& g = TheGlue();
+        std::lock_guard lock(g.mutex);
+        g.Line(CoopRogue::kNotInRunLine);
+        return true;
+    }
     const proto::HvSettings hv = CoopHvMode::InForce();
     Glue& g = TheGlue();
     std::string line;
@@ -117,6 +125,10 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
             if (command->kind == Kind::round_start && !g.book.AnyVillain()) {
                 line = "round: pick a Villain first (/side villain)";
                 return;
+            }
+            if (command->kind == Kind::round_start) {   // (the server drops a round outside the setup's place: say why)
+                line = CoopHvPlaceGame::RoundHeld();
+                if (!line.empty()) return;
             }
             proto::RoundState r;
             r.phase = command->kind == Kind::round_start ? proto::RoundPhase::running : proto::RoundPhase::none;

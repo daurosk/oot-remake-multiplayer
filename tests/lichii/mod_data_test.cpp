@@ -195,3 +195,32 @@ TEST_CASE("mod data store: a send of a connection replaced before MarkSent is se
     s.MarkSent(*next, 10'000, s.connection());
     CHECK_FALSE(s.Next(20'000));
 }
+
+TEST_CASE("fix-trial-host-cancel-wait-0145: a key its player cleared reads apart from a player gone or a new connection") {
+    Store s;
+    s.Welcomed(1);
+    s.Received(proto::ModData{2, "coop", "trial_run", B("run")});
+    CHECK_FALSE(s.Cleared(2, "coop", "trial_run"));                 // a value: not cleared
+    s.Received(proto::ModData{2, "coop", "trial_run", {}});
+    CHECK_FALSE(s.Get(2, "coop", "trial_run"));
+    CHECK(s.Cleared(2, "coop", "trial_run"));                       // its own clear, still here
+    CHECK_FALSE(s.Cleared(2, "coop", "trial_me"));
+    CHECK_FALSE(s.Cleared(3, "coop", "trial_run"));
+    s.Received(proto::ModData{2, "coop", "never", {}});             // a clear of nothing we had: no word
+    CHECK_FALSE(s.Cleared(2, "coop", "never"));
+    s.Received(proto::ModData{2, "coop", "trial_run", B("next")});  // a value again
+    CHECK_FALSE(s.Cleared(2, "coop", "trial_run"));
+    s.Received(proto::ModData{2, "coop", "trial_run", {}});
+    CHECK(s.Cleared(2, "coop", "trial_run"));
+    s.PlayerLeft(2);                                                  // a player gone: no value, not its clear
+    CHECK_FALSE(s.Cleared(2, "coop", "trial_run"));
+    s.Received(proto::ModData{2, "coop", "trial_run", B("run")});
+    s.Received(proto::ModData{2, "coop", "trial_run", {}});
+    CHECK(s.Cleared(2, "coop", "trial_run"));
+    s.Welcomed(1);                                                    // our reconnect: the server sends its values again
+    CHECK_FALSE(s.Cleared(2, "coop", "trial_run"));
+    s.Received(proto::ModData{2, "coop", "trial_run", B("run")});
+    s.Received(proto::ModData{2, "coop", "trial_run", {}});
+    s.Left();                                                         // out of the session
+    CHECK_FALSE(s.Cleared(2, "coop", "trial_run"));
+}

@@ -1,6 +1,6 @@
 coop: v4 integrated GPUs and AMD RDNA 3/3.5: the Render resolution networks take the plain upscale; AMD buffer markers there
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0054. Apply with: git apply hookshot/patches-v4/0055-coop-v4-igpu-fixed-share-stub.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0054. Apply with: git apply hookshot/patches-v4/0055-coop-v4-igpu-fixed-share-stub.patch
 
 fix-igpu-wmma-network-stub-0143 (rows 1064-1066, reports/rca-devlost-amd-igpu-hang-0143; issue 436): an integrated AMD Radeon
 (RDNA 3.5) and a dedicated RX 7900 XTX (RDNA 3) pass the WMMA 16x16x16 test and ran the Render resolution row's fixed-share
@@ -15,13 +15,30 @@ upscale networks on the GPU; the queue stopped finishing work at the first dispa
 - gpu/vk/vk_draw.cpp: the two 'does not translate here' lines say 'or is left out on this card'.
 - gpu/vk/vk_main.cpp: VK_AMD_buffer_marker asked by default on an integrated AMD card and on AMD RDNA 3/3.5 (RX_VK_CHECKPOINTS
   unset; =0 off), so a lost device's 'reading the buffer markers' names the work. NVIDIA's rule (0046) unchanged.
+On Longshot 4.2.0: fixed_share_network already lists the 42% key (19346f9c9299279e, #3742), so it is covered; taau_key reads
+game_upscale_policy::taau_keys_effective now, and integrated_wmma_taau goes in as its software-multiplies input.
+4.2.0's Render resolution row hint (gpu/vk/settings/caps.cpp game_upscale_path, LS_ROW_GAME_UPSCALE_FALLBACK) asks
+coop_network_stubbed(key) (vk_draw.cpp, declared in vk_internal.h; the same two rules, no log line) after its coopmat_ready
+test: on such a card the row says the fallback draws it, as it does.
 A game rebuild.
 
+diff --git a/gpu/vk/settings/caps.cpp b/gpu/vk/settings/caps.cpp
+index a50862fa8..d93565a26 100644
+--- a/gpu/vk/settings/caps.cpp
++++ b/gpu/vk/settings/caps.cpp
+@@ -18,6 +18,7 @@ void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, c
+ game_upscale_policy::Path game_upscale_path() {
+     if (!dev.coopmat_ready.load(std::memory_order_acquire)) return game_upscale_policy::Path::Native;
+     const uint64_t key = game_upscale_policy::gameplay_key_for_resolution(effective_resolution_id());
++    if (coop_network_stubbed(key)) return game_upscale_policy::Path::Fallback;   // (Squadala, patch 0055: the fallback draws it)
+     static const bool no_f16 = env_on("RX_VK_NO_F16");
+     static const char* const env_network_keep = getenv("RX_VK_NETWORK_KEEP");
+     static const char* const env_taau_keys = getenv("RX_VK_TAAU_KEYS");
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index a9fef93a7..edc35d7f0 100644
+index e5565df1d..25e03bfbf 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -12863,6 +12863,28 @@ static bool movie_keep_all_networks() {
+@@ -17410,6 +17410,36 @@ static bool movie_keep_all_networks() {
      return keep;
  }
  
@@ -46,11 +63,19 @@ index a9fef93a7..edc35d7f0 100644
 +    if (on) logf("vk: integrated GPU or AMD RDNA 3: the 75%% gameplay network takes its stand-in (RX_VK_NETWORK_KEEP=all keeps it)");
 +    return on;
 +}
++/// (Squadala, patch 0055) Whether this card draws key's network with the fallback by the two rules above (a fixed share:
++/// integrated_network_stub; the 75% network with RX_VK_TAAU_KEYS unset: integrated_wmma_taau), for the Render resolution row's
++/// hint (settings/caps.cpp game_upscale_path). No log line: a menu row asks it
++bool coop_network_stubbed(uint64_t key) {
++    if (!network_stub_card() || movie_keep_all_networks()) return false;
++    if (fixed_share_network(key)) return true;
++    return key == 0xfd029a317a9a4b94ull && !getenv("RX_VK_TAAU_KEYS") && Shader::Backend::SPIRV::mma_wmma16;
++}
 +
  static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageView output_view,
                            Texture* out, uint32_t level, uint64_t key, const char* keys, bool temporal);
  static bool fixed_share_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageView output_view, const Texture* in,
-@@ -12959,7 +12981,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
+@@ -17506,7 +17536,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
              skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
              static std::atomic<bool> said{false};
              if (!said.exchange(true))
@@ -59,18 +84,20 @@ index a9fef93a7..edc35d7f0 100644
                       (unsigned long long)key);
          }
          return true;
-@@ -13096,8 +13118,8 @@ bool taau_key(uint64_t key) {
+@@ -17661,8 +17691,11 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
+ bool taau_key(uint64_t key) {
      // (the real network where the card runs it as the console does; on the software multiplies it cost most of a frame on AMD's cards, and a
      // locked 60 with this in its place: Longshot issue 52)
-     static const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS")
--                              : Shader::Backend::SPIRV::mma_software || env_on("RX_VK_NO_F16")
--                                    ? "fd029a317a9a4b94" : "-";   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
-+                              : Shader::Backend::SPIRV::mma_software || env_on("RX_VK_NO_F16") || integrated_wmma_taau()
-+                                    ? "fd029a317a9a4b94" : "-";   // (integrated_wmma_taau: patch 0055)   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
-     char hex[24];
-     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
-     bool match = false;
-@@ -13579,7 +13601,7 @@ static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture
++    // (patch 0055: integrated_wmma_taau, asked only when RX_VK_TAAU_KEYS does not decide it, as before)
+     static const char* keys = game_upscale_policy::taau_keys_effective(
+-        getenv("RX_VK_TAAU_KEYS"), Shader::Backend::SPIRV::mma_software, env_on("RX_VK_NO_F16"));   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
++        getenv("RX_VK_TAAU_KEYS"),
++        !getenv("RX_VK_TAAU_KEYS") && (Shader::Backend::SPIRV::mma_software || env_on("RX_VK_NO_F16") || integrated_wmma_taau()),
++        env_on("RX_VK_NO_F16"));   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
+     return game_upscale_policy::key_matches_uint64(keys, key);
+ }
+ /// (longshot) A fixed share's network left out (fixed_share_network), upscale_stub's RGB9E5 input stretched into its packed
+@@ -18135,7 +18168,7 @@ static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture
      static std::unordered_set<uint64_t> seen;
      std::lock_guard lk(mu);
      if (seen.size() < 32 && seen.insert(key).second)
@@ -79,37 +106,50 @@ index a9fef93a7..edc35d7f0 100644
               fsr3 ? "FSR 3.1"
                    : temporal_mode() == upscaler_rows::FSR3 ? "FSR 3.1 (on the temporal chain)" : "the temporal upscaler",
               src->width, src->height, dst->width, dst->height);
-@@ -14137,6 +14159,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
+@@ -18811,6 +18844,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
      bool warming_apart = false;   // (the pass after the translation runs: warm_compute compiles)
      const auto warm_compute = [&](Program& p) {
          if (!warm_cs || taau_key(p.key) || (apart && !warming_apart)) return;
 +        if (!p.stages.empty() && integrated_network_stub(p.key, p.stages[0].info.uses_cooperative_matrix)) return;   // (0055)
          if (!apart && only && !only->count(p.key)) return;
-         ensure_layout(p);
-         // (as a dispatch, a load and the precompile ask for it: the same pin, so the same pipeline in the caches)
-@@ -14471,6 +14494,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
-         program_cache_borrow(computes[i], [&](Program& p) {
-             const BorrowTplGuard tpl_guard{p};
+         if (warm_variant(p, caches.get())) libs++;
+         // (compiled on the worker that translated it: each variant moves the bar, its program's share at most. The pass apart
+@@ -19192,6 +19226,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
+                 return;
+             }
              if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || prepare_stopped() || taau_key(p.key)) return;
 +            if (integrated_network_stub(p.key, p.stages[0].info.uses_cooperative_matrix)) return;   // (patch 0055: never dispatched)
              ensure_layout(p);
              VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (as a dispatch and a load ask for it)
              precompile_compute_quick(ci);
-@@ -15705,7 +15729,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
-                                   movie_networks_slow.load(std::memory_order_relaxed), movie_keep_all_networks(),
-                                   cp->stages[0].info.uses_cooperative_matrix, gameplay_network(cp->key)) ||
+@@ -21170,7 +21205,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+                                   cp->stages[0].info.uses_cooperative_matrix,
+                                   gameplay_network(cp->key) || fixed_share_network(cp->key)) ||
                                 (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
 -                                (force_stub >= 2 || !gameplay_network(cp->key))));
 +                                (force_stub >= 2 || !gameplay_network(cp->key))) ||
 +                               integrated_network_stub(cp->key, cp->stages[0].info.uses_cooperative_matrix));   // (patch 0055)
-     const uint64_t stub_key = (!cp || cp->failed || slow_network) ? compute_code_key(s) : 0;
-     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, stub_key)) {
-         if (stub_picture && stub_input && framegen_on())
+     const bool stub = !cp || cp->failed || slow_network;
+     if (stub && memory_admission_on()) {   // (longshot: what the stand-in may bind, admitted first: upscale_stub_demands)
+         DemandList& dl = demand_scratch();
+diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
+index 4c1213de8..6f827952c 100644
+--- a/gpu/vk/vk_internal.h
++++ b/gpu/vk/vk_internal.h
+@@ -602,6 +602,8 @@ bool checkpoint_markers();
+ /// VK_AMD_buffer_marker's buffer, for RX_VK_CHECKPOINTS on a device without the NV checkpoints (vk_draw.cpp)
+ void buffer_markers_init();
+ void coopmat_init();   // vk_coopmat.cpp (once the device is made)
++/// (Squadala, patch 0055) An integrated GPU or AMD RDNA 3 card draws key's upscale network with the fallback (vk_draw.cpp)
++bool coop_network_stubbed(uint64_t key);
+ /// Whether create_device asks for VK_VALVE_shader_mixed_float_dot_product: where the software multiplies' Dot2 form can be tried,
+ /// by the same rules choose_software_form uses (vk_coopmat.cpp software_unroll_wanted, software_dot2_wanted: RX_VK_MMA_UNROLL,
+ /// RX_VK_MMA_DOT2), as whether they run in software is known only once the device is made
 diff --git a/gpu/vk/vk_main.cpp b/gpu/vk/vk_main.cpp
-index 5a5fe358a..ef204fe5d 100644
+index f9c3221e9..d2d062009 100644
 --- a/gpu/vk/vk_main.cpp
 +++ b/gpu/vk/vk_main.cpp
-@@ -535,7 +535,13 @@ bool create_device() {
+@@ -700,7 +700,13 @@ bool create_device() {
      if (const char* c = getenv("RX_VK_CHECKPOINTS"); !c || strcmp(c, "0") != 0)
          optional(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, dev.checkpoints);
      // (asked for only: a marker written twice a draw, where the NV ones are not there to hide a race)

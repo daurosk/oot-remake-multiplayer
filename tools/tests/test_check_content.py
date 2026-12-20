@@ -67,6 +67,17 @@ class TestNameProblems(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class TestSteamSdkFiles(unittest.TestCase):
+    def test_valve_files_are_refused(self):
+        for path in ("steam_link/steam_api64.dll", "x/libsteam_api.so", "STEAM_API.DLL", "lib/steam_api64.lib",
+                     "sdk/redistributable_bin/win64/anything.txt"):
+            self.assertIn("Steamworks SDK", check_content.problem("/nonexistent", path) or "", path)
+
+    def test_our_own_steam_files_pass(self):
+        for path in ("steam_link/steam_appid.txt", "steam_link/steam_flat.cpp", "tools/release/steam_sdk.ps1"):
+            self.assertIsNone(check_content.problem("/nonexistent", path), path)
+
+
 class TestPlaytestLibrary(unittest.TestCase):
     """tools/playtest holds text about the game only: no pictures, logs, big files, local paths or IP addresses."""
 

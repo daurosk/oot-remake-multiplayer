@@ -160,13 +160,22 @@ TEST_CASE("hearts: guards refuse or wait and write nothing") {
         CHECK(check.Frame(store, false, &list).log.find("refused: a mod's saved values list") != std::string::npos);
         CHECK(game.at(kMax) == 16);
     }
+    SUBCASE("no list, MaxLife at or above the start's: ok, no refusal (fix-one-time-list-missing-0144)") {
+        check.Arm();
+        const auto line = check.Frame(store, false, nullptr).log;
+        CHECK(line.find("-> ok (no one-time list: no raise needed)") != std::string::npos);
+        CHECK(line.find("refused") == std::string::npos);
+        CHECK(game.at(kMax) == 16);
+        CHECK_FALSE(check.Armed());
+    }
     SUBCASE("no list, or an older kit's list without heart lines") {
+        game.put_int(kMax, 8);   // (below the start's 12: only a raise needs the list)
         check.Arm();
         CHECK(check.Frame(store, false, nullptr).log.find("refused: no one-time list") != std::string::npos);
         CoopPickups::OneTime old;
         check.Arm();
         CHECK(check.Frame(store, false, &old).log.find("refused: no one-time list") != std::string::npos);
-        CHECK(game.at(kMax) == 16);
+        CHECK(game.at(kMax) == 8);
         // fix-local-coop-profile-files-0141: the why given replaces the advice
         check.Arm();
         const auto line = check.Frame(store, false, nullptr, "no x.txt; the start merge said: the start merge's last word: cut after 180000 ms").log;

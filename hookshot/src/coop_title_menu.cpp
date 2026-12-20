@@ -3,7 +3,10 @@
 
 #include "coop_difficulty.h"
 
+#include "coop_steam_link.h"   // (IsSteamCode: a Steam code is never a name to look up)
 #include "hos_coop_host.h"
+#include "coop/protocol/join_password.hpp"
+#include "options.hpp"   // (coop::server::host_password_problem)
 #include "session.hpp"   // (coop::server::is_same_network: the server's own rule for a line without the password)
 
 #include <algorithm>
@@ -274,6 +277,32 @@ bool PlayerKey(std::string_view key) {
     return key == "LICHII_COOP_PAD" || key == "LICHII_COOP_KEYBOARD" || key == "color" || key.rfind("look_", 0) == 0;
 }
 
+namespace {
+// The view keys and what no line (or an empty one) means: Options::Read's defaults.
+struct ViewDefault {
+    const char* key;
+    const char* value;
+};
+constexpr ViewDefault kViewKeys[] = {
+    {"LICHII_COOP_HUD", "1"},          {"LICHII_COOP_CHAT_KEY", "T"}, {"LICHII_COOP_SHOW_PLAYERS", "0"},
+    {"LICHII_COOP_MAP", "1"},          {"LICHII_COOP_MAP_NAMES", "1"},    {"LICHII_COOP_OTHERS_MODELS", "1"},
+    {"LICHII_COOP_NAME_TAGS", "1"},
+};
+
+// The value `text` gives a view key: its line's, else the default.
+std::string ViewValue(std::string_view text, const ViewDefault& v) {
+    const auto got = IniGet(text, v.key);
+    return got && !Trim(*got).empty() ? std::string(Trim(*got)) : std::string(v.value);
+}
+}  // namespace
+
+bool ViewKey(std::string_view key) {
+    for (const auto& v : kViewKeys) {
+        if (key == v.key) return true;
+    }
+    return false;
+}
+
 std::string WithPlayerOptions(std::string_view kit, std::string_view player) {
     std::vector<std::string> keys;
     PlayerKeysIn(kit, keys);
@@ -283,6 +312,11 @@ std::string WithPlayerOptions(std::string_view kit, std::string_view player) {
         const auto mine = IniGet(player, k);
         out = mine ? IniSet(out, k, *mine, Spaced(k)) : IniUnset(out, k);
     }
+    for (const auto& v : kViewKeys) {   // (own, else the kit's: no line of the player's leaves the kit's as it is)
+        if (const auto mine = IniGet(player, v.key)) {
+            out = IniSet(out, v.key, *mine, Spaced(v.key));
+        }
+    }
     return out;
 }
 
@@ -291,9 +325,10 @@ void SplitPlayerOptions(std::string_view merged, std::string& kit, std::string& 
     PlayerKeysIn(merged, keys);
     PlayerKeysIn(kit, keys);
     const std::string kit_before = kit;
+    const std::string player_before = player;
     std::string out(merged);
     std::string own =
-        "# This player's own co-op settings (controller, keyboard, look) on a PC where several games share one kit.\r\n"
+        "# This player's own co-op settings (controller, keyboard, look, view) on a PC where several games share one kit.\r\n"
         "# Everything else is in the kit's coop-options.ini. Written by the game.\r\n";
     for (const auto& k : keys) {
         if (const auto mine = IniGet(merged, k)) {
@@ -303,6 +338,16 @@ void SplitPlayerOptions(std::string_view merged, std::string& kit, std::string& 
         const auto theirs = IniGet(kit_before, k);
         const bool kit_had = DropKey(kit_before, k) != kit_before;
         out = theirs ? IniSet(out, k, *theirs, Spaced(k)) : kit_had ? IniUnset(out, k) : DropKey(out, k);
+    }
+    for (const auto& v : kViewKeys) {
+        // this game's own once it has a line or now differs from the kit; the kit keeps its own line for the other games
+        const std::string now = ViewValue(merged, v);
+        if (IniGet(player_before, v.key) || now != ViewValue(kit_before, v)) {
+            own += Line(v.key, now, Spaced(v.key)) + "\r\n";
+        }
+        const auto theirs = IniGet(kit_before, v.key);
+        const bool kit_had = DropKey(kit_before, v.key) != kit_before;
+        out = theirs ? IniSet(out, v.key, *theirs, Spaced(v.key)) : kit_had ? IniUnset(out, v.key) : DropKey(out, v.key);
     }
     kit = out;
     player = own;
@@ -411,6 +456,8 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     o.pvp = !pvp_line || On(pvp_line);
     o.party_wait = !Off(IniGet(options_ini, "party_wait"));   // (on unless turned off: owner 2026-11-29)
     o.approve_joins = On(IniGet(options_ini, "approve_joins"));
+    o.public_approve_joins = !Off(IniGet(options_ini, "public_approve_joins"));
+    o.ask_new_players = !Off(IniGet(options_ini, "ask_new_players"));
     o.local_layout = LocalLayoutWord(IniGet(options_ini, "local_layout"));
     o.local_fit = LocalFitWord(IniGet(options_ini, "local_fit"));
     o.local_split = !longshot4 && LowerWord(IniGet(options_ini, "local_split").value_or(std::string())) == "on";
@@ -419,6 +466,7 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     o.floor_switches = IniGet(options_ini, "floor_switches").value_or("") != "off";
     o.pickups_shared = IniGet(options_ini, "pickups").value_or("") == "shared";
     o.pause_world = !Off(IniGet(options_ini, "pause_world"));   // (on unless turned off: owner 2026-11-29)
+    o.trial_arena = IniGet(options_ini, "trial_arena").value_or("");   // (design-rogue-core 3; "": BarinadeStage)
     {   // Heroes vs Villains: the same keys and values as the host's MOD_SETTINGS (coop/protocol/heroes_villains.hpp)
         std::vector<coop::protocol::ModSetting> hv;
         for (const auto& e : coop::protocol::hv_setting_entries(coop::protocol::HvSettings{.hero_respawns = 0})) {
@@ -439,6 +487,7 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     o.original_game = On(IniGet(options_ini, "original_game"));
     o.list_room = On(IniGet(options_ini, "list_room"));
     o.public_game = On(IniGet(options_ini, "public_game"));
+    o.friends_only = On(IniGet(options_ini, "friends_only"));   // (design-lobby-sections-0144 phase 2: unset = off)
     o.upnp = !Off(IniGet(options_ini, "upnp"));
     if (const auto v = IniGet(options_ini, "server_password"); v && PasswordOk(*v)) {
         o.password = *v;
@@ -468,7 +517,15 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
         }
     }
     o.map_players = !Off(IniGet(options_ini, "LICHII_COOP_MAP"));
+    {
+        const auto come_back = IniGet(options_ini, "LICHII_COOP_COME_BACK");
+        o.come_back = !Off(come_back);
+        o.come_back_start = come_back == std::optional<std::string>("start");
+    }
     o.map_names = !Off(IniGet(options_ini, "LICHII_COOP_MAP_NAMES"));
+    o.name_tags = !Off(IniGet(options_ini, "LICHII_COOP_NAME_TAGS"));   // (on unless 0: player-markers-toggle-0144)
+    o.others_models = !Off(IniGet(options_ini, "LICHII_COOP_OTHERS_MODELS"));   // (on unless 0: design-custom-models-0145)
+    o.enemy_hearts = On(IniGet(options_ini, "LICHII_COOP_ENEMY_HEARTS"));   // (off unless on: design-enemy-health-display)
     // The relay lines Host.bat reads too (coop-options.ini, "Advanced: relay"): the Multiplayer tab's Host uses them
     // the same way. Read only: the menu writes none of them.
     o.relay = std::string(Trim(IniGet(options_ini, "relay").value_or(kDefaultRelay)));
@@ -498,6 +555,38 @@ bool RoomNameOk(std::string_view room) {
     return std::all_of(room.begin(), room.end(), [](unsigned char c) {
         return std::isalnum(c) != 0 || c == '-' || c == '_';
     });
+}
+
+static std::string LowerRoom(std::string_view room) {
+    std::string out(Trim(room));
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+static bool KeepableOk(std::string_view password) {
+    return PasswordOk(password) && coop::server::host_password_problem(password) == nullptr &&
+           !coop::protocol::is_public_join_password(password);
+}
+
+std::string PasswordRoom(const Options& o, bool friends_only) {
+    if (friends_only || o.public_game || !o.password.empty() || o.relay.empty() || o.relay_room.empty() ||
+        !RoomNameOk(o.relay_room)) {
+        return {};
+    }
+    return LowerRoom(o.relay_room);
+}
+
+std::string KeptPassword(std::string_view options_ini, std::string_view room) {
+    if (Trim(room).empty() || LowerRoom(IniGet(options_ini, "kept_password_room").value_or("")) != LowerRoom(room)) {
+        return {};
+    }
+    std::string kept(Trim(IniGet(options_ini, "kept_password").value_or("")));
+    return KeepableOk(kept) ? kept : std::string();
+}
+
+std::string KeepPassword(std::string_view options_ini, std::string_view room, std::string_view password) {
+    if (Trim(room).empty() || !KeepableOk(password)) return std::string(options_ini);
+    return IniSet(IniSet(options_ini, "kept_password", password, true), "kept_password_room", LowerRoom(room), true);
 }
 
 bool RelayOk(std::string_view relay) {
@@ -539,8 +628,12 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
     if (On(IniGet(o, "approve_joins")) != approve_joins) {   // (Co-op settings' Approve joins; unchanged: as written)
         o = approve_joins ? IniSet(o, "approve_joins", "on", true) : IniUnset(o, "approve_joins");
     }
+    o = public_approve_joins ? IniUnset(o, "public_approve_joins") : IniSet(o, "public_approve_joins", "off", true);
+    o = ask_new_players ? IniUnset(o, "ask_new_players") : IniSet(o, "ask_new_players", "off", true);
     o = gold_own ? IniSet(o, "gold_skulltulas", "own", true) : IniUnset(o, "gold_skulltulas");
     o = race ? IniSet(o, "race", "on", true) : IniUnset(o, "race");
+    // (design-rogue-field-arena F1: the menu's Arena row; the first arena, BarinadeStage: no line)
+    o = trial_arena.empty() ? IniUnset(o, "trial_arena") : IniSet(o, "trial_arena", trial_arena, true);
     o = floor_switches ? IniUnset(o, "floor_switches") : IniSet(o, "floor_switches", "off", true);
     o = pickups_shared ? IniSet(o, "pickups", "shared", true) : IniUnset(o, "pickups");   // (not shared: no line)
     o = pause_world ? IniUnset(o, "pause_world") : IniSet(o, "pause_world", "off", true);   // (on, the default: no line)
@@ -566,6 +659,7 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
     o = IniUnset(o, "same_network_open");
     o = list_room ? IniSet(o, "list_room", "on", true) : IniUnset(o, "list_room");
     o = public_game ? IniSet(o, "public_game", "on", true) : IniUnset(o, "public_game");
+    o = friends_only ? IniSet(o, "friends_only", "on", true) : IniUnset(o, "friends_only");
     // (the relay: the kit's default needs no line; a room name, or none)
     // A line whose value did not change is kept as the player wrote it (its spacing and a comment after it).
     if (std::string(Trim(IniGet(o, "relay").value_or(kDefaultRelay))) != relay) {
@@ -586,8 +680,14 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
     const std::uint16_t port = host_port != 0 ? host_port : kDefaultPort;
     o = port == kDefaultPort ? IniUnset(o, "server_port") : IniSet(o, "server_port", std::to_string(port), true);
     o = map_players ? IniUnset(o, "LICHII_COOP_MAP") : IniSet(o, "LICHII_COOP_MAP", "0", false);
+    o = !come_back         ? IniSet(o, "LICHII_COOP_COME_BACK", "0", false)
+        : come_back_start ? IniSet(o, "LICHII_COOP_COME_BACK", "start", false)
+                          : IniUnset(o, "LICHII_COOP_COME_BACK");
     o = IniUnset(o, "LICHII_COOP_HUD_SIZE");   // (0.11.8's "Player list" size, removed: a kit's old line goes)
     o = map_names ? IniUnset(o, "LICHII_COOP_MAP_NAMES") : IniSet(o, "LICHII_COOP_MAP_NAMES", "0", false);
+    o = name_tags ? IniUnset(o, "LICHII_COOP_NAME_TAGS") : IniSet(o, "LICHII_COOP_NAME_TAGS", "0", false);
+    o = others_models ? IniUnset(o, "LICHII_COOP_OTHERS_MODELS") : IniSet(o, "LICHII_COOP_OTHERS_MODELS", "0", false);
+    o = enemy_hearts ? IniSet(o, "LICHII_COOP_ENEMY_HEARTS", "1", false) : IniUnset(o, "LICHII_COOP_ENEMY_HEARTS");
     options_ini = std::move(o);
 }
 
@@ -639,6 +739,10 @@ std::vector<std::pair<std::string, std::string>> Options::Environment() const {
         {"LICHII_COOP_VOICE_MIC", voice_mic},
         {"LICHII_COOP_MAP", map_players ? "" : "0"},
         {"LICHII_COOP_MAP_NAMES", map_names ? "" : "0"},
+        {"LICHII_COOP_NAME_TAGS", name_tags ? "" : "0"},
+        {"LICHII_COOP_OTHERS_MODELS", others_models ? "" : "0"},
+        {"LICHII_COOP_ENEMY_HEARTS", enemy_hearts ? "1" : ""},
+        {"LICHII_COOP_COME_BACK", !come_back ? "0" : come_back_start ? "start" : ""},
     };
 }
 
@@ -726,7 +830,7 @@ bool AddressOk(std::string_view typed) {
 
 bool NeedsNameLookup(std::string_view server) {
     server = Trim(server);
-    if (server.find('@') != std::string_view::npos) {
+    if (server.find('@') != std::string_view::npos || CoopSteamLink::IsSteamCode(server)) {
         return false;
     }
     const std::string_view host = server.substr(0, server.rfind(':'));
@@ -761,12 +865,17 @@ std::string RelayShareLine(std::string_view relay_line, std::string_view passwor
 }
 
 std::string HostShareText(std::string_view relay_room, std::string_view relay_code, std::string_view invite,
-                          std::string_view password, bool copied) {
+                          std::string_view password, bool copied, std::string_view steam_code) {
+    if (const std::string_view steam = Trim(steam_code); !steam.empty()) {
+        return copied && !Trim(password).empty() ? std::string(steam) + " " + std::string(Trim(password))
+                                                 : std::string(steam);
+    }
     const std::string_view line = !Trim(relay_room).empty() ? relay_room : !Trim(relay_code).empty() ? relay_code : invite;
     return copied ? RelayShareLine(line, password) : std::string(Trim(line));
 }
 
-const char* HostShareWords(std::string_view relay_room, std::string_view relay_code) {
+const char* HostShareWords(std::string_view relay_room, std::string_view relay_code, std::string_view steam_code) {
+    if (!Trim(steam_code).empty()) return "Steam code";
     return !Trim(relay_room).empty() ? "room name" : !Trim(relay_code).empty() ? "join code" : "invite code";
 }
 
@@ -1136,8 +1245,8 @@ int ShownState(int state, bool host, bool in_session) {
     return !host && state == HOS_COOP_CONNECTED && !in_session ? HOS_COOP_JOINING : state;
 }
 
-int LauncherState(int state, bool launcher_live, bool self_hosts) {
-    return launcher_live && !self_hosts && state == HOS_COOP_IDLE ? HOS_COOP_CONNECTED : state;
+int LauncherState(int state, bool launcher_live) {
+    return launcher_live && state == HOS_COOP_IDLE ? HOS_COOP_CONNECTED : state;
 }
 
 std::string ShortReason(const std::string& reason) {

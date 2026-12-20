@@ -92,12 +92,16 @@ class GameSizes:
 
     def need(self, path, data):
         """(the smallest entry `path` with these bytes may have, the rule that sets it)."""
+        return self.need_of(path, len(data), _digest(data))
+
+    def need_of(self, path, length, digest):
+        """need() from the bytes' length and _digest only (other_shorts keeps no bytes)."""
         k = kind(path)
-        need, rule = len(data), "its bytes"
-        if k in self.floors and len(data) + self.floors[k] > need:
-            need = len(data) + self.floors[k]
+        need, rule = length, "its bytes"
+        if k in self.floors and length + self.floors[k] > need:
+            need = length + self.floors[k]
             rule = f"kind floor {self.floors[k]} over the bytes ({self.floor_of[k]})"
-        same = self.same.get((k, _digest(data)))
+        same = self.same.get((k, digest))
         if same and same[0] > need:
             need, rule = same[0], f"game file with the same bytes ({same[1]})"
         return need, rule
@@ -163,28 +167,34 @@ def parent_of(path, data):
 def other_shorts(game_packs, game_table, mod_packs, entry_of):
     """[Short] for the members of other mods' actor packs whose entry the game will read is short (row 506).
 
-    `mod_packs`: [(mod name, {actor: {member path: bytes}})]; `entry_of(path)`: the entry the game will read for a
-    path (0/None: none, the game sizes it itself: left out); `game_packs`: an iterable of (actor, {path: bytes}), the
+    `mod_packs`: an iterable of (mod name, packs), packs {actor: {member path: bytes}} or a lazy iterable of
+    (actor, {member path: bytes}) (merge_tables reads one pack at a time: only a small record of each member with an
+    entry is kept, never its bytes, so memory stays bounded by one pack, fix-size-tables-memory-0144);
+    `entry_of(path)`: the entry the game will read for a path (0/None: none, the game sizes it itself: left out); `game_packs`: an iterable of (actor, {path: bytes}), the
     game's own actor packs (read once, and only when some member has an entry); `game_table`: the game's size table.
     - a member whose path the game has (a game pack replaced, or a game file copied in): when it is longer than the
       game's file, entry >= the game's entry + twice what it grew by + MARGIN (`grown`, build.grown_room);
     - a member the game has not: `kind floor` and `game file` (GameSizes.need), and `copied` (its `$parent` above);
     Short.actor is `<mod>: <actor>`."""
-    cands = []
+    cands, parsed = [], {}
     for mod, packs in mod_packs:
-        for actor in sorted(packs):
-            for path, data in sorted(packs[actor].items()):
+        mine = []
+        for actor, members in (packs.items() if isinstance(packs, dict) else packs):
+            for path, data in members.items():
                 entry = entry_of(path)
                 if entry:
-                    cands.append((mod, actor, path, data, entry))
+                    digest = _digest(data)
+                    if (path, digest) not in parsed:
+                        parsed[(path, digest)] = parent_of(path, data)
+                    mine.append((actor, path, len(data), digest, entry))
+        cands += [(mod,) + c for c in sorted(mine, key=lambda c: (c[0], c[1]))]
     if not cands:
         return []
+    parents = {}   # (the first candidate's `$parent` per path, in mod, actor, path order)
+    for _, _, path, _, digest, _ in cands:
+        parents.setdefault(path, parsed[(path, digest)])
     paths = {c[2] for c in cands}
     kinds = {kind(c[2]) for c in cands}
-    parents = {}
-    for _, _, path, data, _ in cands:
-        if path not in parents:
-            parents[path] = parent_of(path, data)
     parent_kinds = {kind(p) for p, par in parents.items() if par}
     lengths, game, best = {}, GameSizes(), {}
     for _, members in game_packs:
@@ -200,20 +210,20 @@ def other_shorts(game_packs, game_table, mod_packs, entry_of):
                 if par and ((k, par) not in best or entry > best[(k, par)][0]):
                     best[(k, par)] = (entry, len(data), path)
     out = []
-    for mod, actor, path, data, entry in cands:
+    for mod, actor, path, length, digest, entry in cands:
         if path in lengths:
             game_entry = game_table.get(path)
-            if not game_entry or len(data) <= lengths[path]:
+            if not game_entry or length <= lengths[path]:
                 continue
-            grown = len(data) - lengths[path]
+            grown = length - lengths[path]
             need = game_entry + 2 * grown + MARGIN
             rule = f"grown by {grown} bytes over the game's {lengths[path]} on its entry {game_entry}"
         else:
-            need, rule = game.need(path, data)
+            need, rule = game.need_of(path, length, digest)
             par = parents.get(path)
             copied = best.get((kind(path), par)) if par else None
             if copied:
-                n = copied[0] + 2 * max(0, len(data) - copied[1]) + MARGIN
+                n = copied[0] + 2 * max(0, length - copied[1]) + MARGIN
                 if n > need:
                     need, rule = n, f"copied: the game's largest entry with $parent {par} ({copied[2]}, {copied[0]})"
         if entry < need:

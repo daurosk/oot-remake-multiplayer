@@ -1,0 +1,28 @@
+# live-deku-awake2 A (boot for live.py start; tester-kit-reach T1.5, enemy-copy-awake (2), kit_awake.py): A loads its save
+# to play, no debug warp (owner-hit rule): the save child-dekutree-ip31 in both games puts them in InsideTheDekuTree's
+# first room (put it in first: live.py relaunch X --save child-dekutree-ip31, or the job's save copy). A then stands
+# on the far ledge, ~32 m from the hanging Skulltula B strikes (build-enemy-copy-awake-p2-0145 (2): '32 m spot of ip28').
+# Then: python -I tools/autotest/kit_awake.py check --session S --hit   (AWAKE-2 PASS / FAIL / NOT RUN: hit not taken)
+#! noload
+#! switches LICHII_COOP_DEBUG_OBJECTS=1,LICHII_COOP_CHEATS=1
+#! timeout 900
+mark start
+wait 1200
+mark title
+press A
+wait 180
+press A
+wait 180
+press A
+wait 300
+press A
+loadsave 5400   # smoke-b-in-load: the save load checked (A every 2 s until this game's own load line, else SETUP-FAIL)
+wait 600
+mark a-in
+# MEASURE A's spot (the first tester run reads it from the game, never guessed): live.py actors --session S A Skulltula
+# lists the hanging Skulltula's pos; stand A on the far ledge ~32 m from it, in view, read A's pos (live.py state A),
+# then put the two lines here in place of this block:  place X Y Z   /   toward SKULLTULA_X SKULLTULA_Z 10
+# (ingame-proofs-0144-33 used A at -24 117.3 1, ~35 m from the Skulltula at 8.8 128.2 -3.6: a hint, not measured here.)
+mark a-at-spot
+# smoke-pause-b-0130: the host's title presses wait for B's own save load (live-kakariko-child.A.txt, the same line).
+#! after title B 7200 coop: save: the game (starts loading a save|loaded a save)

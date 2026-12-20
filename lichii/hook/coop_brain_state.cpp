@@ -122,6 +122,36 @@ std::vector<Key> AskKeysOf(std::string_view boss) {
     return out;
 }
 
+std::vector<Key> MergeKeysOf(std::string_view boss) {
+    std::vector<Key> out;
+    for (const Key& k : kMergeKeys) {
+        if (k.boss == boss) {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
+std::vector<Key> LockKeysOf(std::string_view boss) {
+    std::vector<Key> out;
+    for (const Key& k : kLockKeys) {
+        if (k.boss == boss) {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
+std::vector<Key> SisterStateKeysOf(std::string_view boss) {
+    std::vector<Key> out;
+    for (const Key& k : kSisterStateKeys) {
+        if (k.boss == boss) {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
 std::vector<Key> ReadKeysOf(std::string_view boss) {
     std::vector<Key> out;
     for (const Key& k : kReadKeys) {
@@ -200,17 +230,25 @@ std::vector<BrainValue> Plan(std::span<const Key> keys, const BrainState& theirs
 }
 
 std::vector<BrainValue> CopyPlan(std::span<const Key> keys, const BrainState& theirs, const BrainState& ours,
-                                 std::map<std::uint32_t, std::uint64_t>& differ, std::uint64_t frame) {
+                                 std::map<std::uint32_t, std::uint64_t>& differ, std::uint64_t frame,
+                                 bool follow_move) {
     std::vector<BrainValue> out;
     std::map<std::uint32_t, std::uint64_t> still;
     for (const Key& k : keys) {
-        if (k.kind != Kind::s32 && k.kind != Kind::boolean) {
-            continue;  // (the CCT move state and the target place follow the owner's motion, not put back here)
+        const bool move = k.kind == Kind::cct_move && follow_move;
+        if (k.kind != Kind::s32 && k.kind != Kind::boolean && !move) {
+            // (the target place follows the owner's motion; the CCT move state too, unless follow_move: a boss whose
+            // brain alone changes it, fix-gohma-walls-0144)
+            continue;
         }
         const BrainValue* want = ValueOf(theirs, k.id);
         const BrainValue* have = ValueOf(ours, k.id);
         if (want == nullptr || have == nullptr) {
             continue;
+        }
+        if (move && (have->value < 0 || !CoopMoveState::AtMadeOurs(static_cast<std::uint32_t>(have->value),
+                                                                   static_cast<std::uint32_t>(want->value)))) {
+            continue;  // (the same state, or one the game has no slot for: never asked)
         }
         const std::int32_t value = k.kind == Kind::boolean ? (want->value != 0 ? 1 : 0) : want->value;
         const std::int32_t now = k.kind == Kind::boolean ? (have->value != 0 ? 1 : 0) : have->value;
@@ -239,6 +277,10 @@ void Table::Publish(std::span<const Member> members) {
     std::map<std::uint64_t, Entry> next;
     for (const Member& m : members) {
         auto it = entries_.find(m.actor);
+        if (it != entries_.end() && it->second.lock_only) {
+            entries_.erase(it);  // (fix-boss-takeover-edges-0145: kept past a session's end for a lock clear: none
+            it = entries_.end(); //  of it carries into this listing)
+        }
         const bool seen = it != entries_.end();
         Entry e = seen ? std::move(it->second) : Entry{};
         if (!seen) {
@@ -253,6 +295,15 @@ void Table::Publish(std::span<const Member> members) {
             }
             for (const Key& k : AskKeysOf(m.name)) {
                 e.asks.push_back(Slot{k, 0, 0});  // design-boss-event-flag-0142 P0
+            }
+            for (const Key& k : MergeKeysOf(m.name)) {
+                e.merges.push_back(Slot{k, 0, 0});  // fix-twinrova-merge-0144
+            }
+            for (const Key& k : LockKeysOf(m.name)) {
+                e.locks.push_back(Slot{k, 0, 0});  // build-twinrova-sisters-idle-0144
+            }
+            for (const Key& k : SisterStateKeysOf(m.name)) {
+                e.states.push_back(Slot{k, 0, 0});  // build-twinrova-idle-2-0144 B2
             }
         } else if (e.member.role != m.role) {
             e.todo.clear();
@@ -285,9 +336,17 @@ void Table::Publish(std::span<const Member> members) {
     }
     // design-boss-sync-adult1 r8 (L4): a boss no longer listed (its fight is over): its copy put-backs' summary. (A
     // listed one's entry was moved into `next`.)
-    for (const auto& [actor, e] : entries_) {
+    for (auto& [actor, e] : entries_) {
         if (next.count(actor) == 0) {
-            SayCounts(e);
+            if (!e.lock_only) {
+                SayCounts(e);
+            }
+            if (e.clear_lock && !e.lock_only) {  // (kept once: the next session's first listing drops it)
+                // fix-boss-takeover-edges-0145 (1): the session ended with a sister's lock clear still to make (her
+                // re-choice as ours waits for it): kept for that one write.
+                e.lock_only = true;
+                next.emplace(actor, std::move(e));
+            }
         }
     }
     entries_ = std::move(next);
@@ -524,6 +583,15 @@ bool Table::FindBoard(CoopPuppet::Guest& guest, Entry& e) {
     for (Slot& s : e.asks) {
         s.name_at = 0;
     }
+    for (Slot& s : e.merges) {
+        s.name_at = 0;
+    }
+    for (Slot& s : e.locks) {
+        s.name_at = 0;
+    }
+    for (Slot& s : e.states) {
+        s.name_at = 0;
+    }
     for (const Kind kind : {Kind::s32, Kind::boolean}) {
         const bool is_s32 = kind == Kind::s32;
         std::int32_t names = 0;
@@ -540,7 +608,8 @@ bool Table::FindBoard(CoopPuppet::Guest& guest, Entry& e) {
         if (!guest.Read(names_at, at.data(), at.size() * sizeof(std::uint64_t))) {
             continue;
         }
-        for (std::vector<Slot>* list : {&e.slots, &e.watch, &e.reads, &e.asks}) {  // (adult2 P0: watched; 6a: read; asks)
+        for (std::vector<Slot>* list : {&e.slots, &e.watch, &e.reads, &e.asks, &e.merges, &e.locks,
+                                        &e.states}) {  // (adult2 P0: watched; 6a: read; asks; merge; lock; B2 state)
             for (Slot& s : *list) {
                 if (s.key.kind != kind) {
                     continue;
@@ -625,12 +694,17 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     }
     if (!after_call) {
         ++frame_;
+        // fix-boss-takeover-edges-0145 (1): one kept past the session's end for its lock clear goes once it is made.
+        std::erase_if(entries_, [](const auto& listed) { return listed.second.lock_only && !listed.second.clear_lock; });
         for (auto& [actor, e] : entries_) {
             AskOf(guest, e);  // design-boss-event-flag-0142 P0: one bool per boss with an ask key
+            LockOf(guest, e);  // build-twinrova-sisters-idle-0144: one bool per sister
         }
         if (fight_every_.Due(clock_())) {
             for (auto& [actor, e] : entries_) {
-                FightLineOf(guest, e);
+                if (!e.lock_only) {
+                    FightLineOf(guest, e);
+                }
             }
         }
         malloc_failed_ = false;
@@ -656,7 +730,31 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 e.todo.erase(e.todo.begin());
                 const std::optional<BrainState> now = ReadValues(guest, e);
                 const BrainValue* have = now ? ValueOf(*now, asked.key) : nullptr;
-                if (e.copy_todo) {
+                if (e.copy_todo && asked.key == kCctMoveKey.id) {
+                    // fix-gohma-walls-0144: a copy's body put in its owner's move state (her surface: ceiling, climb,
+                    // ground), by the game's own change.
+                    const bool in = have != nullptr && have->value == asked.value;
+                    if (in) {
+                        ++counts_.copy_back;
+                        ++counts_.moves;
+                        ++e.back_by_key[asked.key];
+                        ++counts_.per_key[asked.key].back;
+                        ++e.key_counts[asked.key].back;
+                    } else {
+                        ++counts_.copy_refused;
+                        ++counts_.per_key[asked.key].refused;
+                        ++e.key_counts[asked.key].refused;
+                        e.left.push_back(asked);  // (asked again once the owner's state changes, Receive)
+                        if (have != nullptr) {
+                            e.left_own[asked.key] = have->value;
+                        }
+                    }
+                    Note(e.member.name + ": a copy: CCT move state " +
+                         (e.copy_own.count(asked.key) != 0 ? std::to_string(e.copy_own[asked.key]) : std::string("?")) +
+                         " -> its owner's " + std::to_string(asked.value) + ": " + (in ? "in" : "NOT in") +
+                         " (fix-gohma-walls-0144)");
+                    e.differ.erase(asked.key);
+                } else if (e.copy_todo) {
                     // boss-copy-sync: a copy's own write put back to its owner's value.
                     const auto own_at = e.copy_own.find(asked.key);
                     const std::optional<std::int32_t> own =
@@ -747,6 +845,37 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 }
             }
             break;
+        case Pending::ask:
+            // design-boss-event-flag-0142 P1: ForceAsk's write; its effect shows as a rise (AskOf) next frame.
+            if (const auto it = entries_.find(pending_actor_); it != entries_.end()) {
+                const std::optional<BrainState> now = ReadValues(guest, it->second, it->second.asks);
+                const BrainValue* v = now && !it->second.asks.empty() ? ValueOf(*now, it->second.asks.front().key.id)
+                                                                     : nullptr;
+                Note(it->second.member.name + ": boss ask: IsRequestEvent set by us: now " +
+                     (v != nullptr ? std::to_string(v->value) : std::string("not read")));
+            }
+            break;
+        case Pending::merge:
+            // fix-twinrova-merge-0144 P1: ForceMerge's write; the merge ask shows as the game's own request.
+            if (const auto it = entries_.find(pending_actor_); it != entries_.end()) {
+                const std::optional<BrainState> now = ReadValues(guest, it->second, it->second.merges);
+                const BrainValue* v = now && !it->second.merges.empty()
+                                          ? ValueOf(*now, it->second.merges.front().key.id)
+                                          : nullptr;
+                Note(it->second.member.name + ": boss merge: DungeonBossKotake_IsDamagedDie set by us: now " +
+                     (v != nullptr ? std::to_string(v->value) : std::string("not read")));
+            }
+            break;
+        case Pending::lock:
+            // build-twinrova-sisters-idle-0144: ClearLock's write.
+            if (const auto it = entries_.find(pending_actor_); it != entries_.end()) {
+                it->second.clear_lock = false;
+                LockOf(guest, it->second);
+                const std::optional<bool> now = it->second.lock_last;
+                Note(it->second.member.name + ": blackboard: IsStateChangeLockedByAnime was 1, cleared by us: now " +
+                     (now ? std::to_string(*now ? 1 : 0) : std::string("not read")));
+            }
+            break;
         case Pending::none:
             break;
         }
@@ -757,7 +886,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     if (block_ == 0 && !allocating_ && !malloc_failed_ &&
         std::any_of(entries_.begin(), entries_.end(), [&guest](const auto& listed) {
             // (an actor with a blackboard key of ours, or a CCT: the others carry nothing, so no block for them)
-            return listed.second.slots.size() > 1 || MoveOf(guest, listed.first).has_value();
+            return listed.second.slots.size() > 1 || listed.second.force_ask || listed.second.force_merge ||
+                   listed.second.clear_lock ||
+                   MoveOf(guest, listed.first).has_value();
         })) {
         // Made while the boss is still a copy, so the values go in the frame it is made ours.
         CoopPuppet::Call c;
@@ -767,7 +898,81 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         pending_ = Pending::malloc;
         return c;
     }
+    // design-boss-event-flag-0142 P1: a forced ask first (one bool through the game's own setter, as a put-back's).
+    if (block_ != 0) {
+        for (auto& [actor, e] : entries_) {
+            if (!std::exchange(e.force_ask, false) || e.lock_only) continue;
+            (void)FindBoard(guest, e);
+            if (e.blackboard == 0 || e.asks.empty() || e.asks.front().name_at == 0) {
+                Note(e.member.name + ": boss ask: IsRequestEvent not found: not set");
+                continue;
+            }
+            std::array<std::uint8_t, addr::kValueBytes> block{};
+            block[0] = 1;
+            if (!guest.Write(block_, block.data(), block.size())) {
+                return std::nullopt;
+            }
+            CoopPuppet::Call c;
+            c.function = main_base + addr::kSetBool;
+            c.x[0] = e.blackboard;
+            c.x[1] = e.asks.front().name_at;
+            c.x[2] = block_;
+            pending_ = Pending::ask;
+            pending_actor_ = actor;
+            return c;
+        }
+        // fix-twinrova-merge-0144 P1: a forced merge flag the same way (its key looked up again: a sister whose brain
+        // is gone or loading, or has no such key, is not set; one note).
+        for (auto& [actor, e] : entries_) {
+            if (!std::exchange(e.force_merge, false) || e.lock_only) continue;
+            (void)FindBoard(guest, e);
+            if (e.blackboard == 0 || e.merges.empty() || e.merges.front().name_at == 0) {
+                Note(e.member.name + ": boss merge: DungeonBossKotake_IsDamagedDie not found: not set");
+                continue;
+            }
+            std::array<std::uint8_t, addr::kValueBytes> block{};
+            block[0] = 1;
+            if (!guest.Write(block_, block.data(), block.size())) {
+                return std::nullopt;
+            }
+            CoopPuppet::Call c;
+            c.function = main_base + addr::kSetBool;
+            c.x[0] = e.blackboard;
+            c.x[1] = e.merges.front().name_at;
+            c.x[2] = block_;
+            pending_ = Pending::merge;
+            pending_actor_ = actor;
+            return c;
+        }
+        // build-twinrova-sisters-idle-0144: a sister's lock flag cleared the same way. Asked again next frame when this
+        // frame could not make the call.
+        for (auto& [actor, e] : entries_) {
+            if (!e.clear_lock) continue;
+            LockOf(guest, e);
+            if (!e.lock_last || !*e.lock_last) {
+                e.clear_lock = false;
+                Note(e.member.name + ": blackboard: IsStateChangeLockedByAnime " +
+                     (e.lock_last ? "is 0: nothing to clear" : "not found: not cleared"));
+                continue;
+            }
+            std::array<std::uint8_t, addr::kValueBytes> block{};
+            if (!guest.Write(block_, block.data(), block.size())) {
+                return std::nullopt;
+            }
+            CoopPuppet::Call c;
+            c.function = main_base + addr::kSetBool;
+            c.x[0] = e.blackboard;
+            c.x[1] = e.locks.front().name_at;
+            c.x[2] = block_;
+            pending_ = Pending::lock;
+            pending_actor_ = actor;
+            return c;
+        }
+    }
     for (auto& [actor, e] : entries_) {
+        if (e.lock_only) {
+            continue;  // (fix-boss-takeover-edges-0145: its lock clear only, above)
+        }
         if (e.member.role != Role::owner) {
             // boss-copy-sync (rows 222, 286, 287): a copy runs on its owner's move state. Its own AI's writes are put
             // back to the owner's newest values (CopyPlan), except while it runs its own changes (runs_own) or
@@ -802,7 +1007,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     return std::none_of(e.left.begin(), e.left.end(),
                                         [&kv](const BrainValue& v) { return v.key == kv.first; });
                 });
-                e.todo = CopyPlan(keys, e.in, *ours, e.differ, frame_);
+                e.todo = CopyPlan(keys, e.in, *ours, e.differ, frame_, CoopMoveState::CopyFollowsOwner(e.member.name));
                 std::erase_if(e.todo, [&e](const BrainValue& v) {
                     return std::find(e.left.begin(), e.left.end(), v) != e.left.end();
                 });
@@ -822,6 +1027,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     if (std::any_of(e.todo.begin(), e.todo.end(), [key](const BrainValue& v) { return v.key == key; })) {
                         e.copy_own[key] = value;
                     }
+                }
+                if (const BrainValue* own = ValueOf(*ours, kCctMoveKey.id);
+                    own != nullptr && std::any_of(e.todo.begin(), e.todo.end(),
+                                                  [](const BrainValue& v) { return v.key == kCctMoveKey.id; })) {
+                    e.copy_own[kCctMoveKey.id] = own->value;  // (fix-gohma-walls-0144: its note's own state)
                 }
                 e.copy_todo = !e.todo.empty();
             }
@@ -960,6 +1170,22 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
 std::optional<CoopPuppet::Call> Table::SetCall(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e,
                                                std::uint64_t main_base) {
     const BrainValue v = e.todo.front();
+    if (v.key == kCctMoveKey.id) {
+        // fix-gohma-walls-0144: a copy's move state, through the game's own change with a node block of ours (as a
+        // hand-over's, row 287).
+        const std::uint64_t node = block_ + addr::kNodeAt;
+        const auto bytes = CoopMoveState::Block(node, actor, static_cast<std::uint32_t>(v.value));
+        if (!bytes || !guest.Write(node, bytes->data(), bytes->size())) {
+            e.todo.erase(e.todo.begin());
+            return std::nullopt;
+        }
+        CoopPuppet::Call c;
+        c.function = main_base + CoopMoveState::kChangeExecute;
+        c.x[0] = node;
+        pending_ = Pending::set;
+        pending_actor_ = actor;
+        return c;
+    }
     const auto slot = std::find_if(e.slots.begin(), e.slots.end(), [&v](const Slot& s) {
         return s.key.id == v.key && s.name_at != 0 && (s.key.kind == Kind::s32 || s.key.kind == Kind::boolean);
     });
@@ -1086,6 +1312,92 @@ void Table::AskOf(CoopPuppet::Guest& guest, Entry& e) {
                                          v->value != 0});
     }
     e.ask_last = v->value;
+}
+
+bool Table::ForceAsk(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end() || it->second.asks.empty()) return false;
+    it->second.force_ask = true;
+    return true;
+}
+
+std::uint64_t Table::ForceMerge(std::string_view name) {
+    std::lock_guard lock(mutex_);
+    Entry* pick = nullptr;
+    std::uint64_t at = 0;
+    for (auto& [actor, e] : entries_) {
+        if (e.member.name != name || e.merges.empty()) continue;
+        if (pick == nullptr || (e.member.role == Role::owner && pick->member.role != Role::owner)) {
+            pick = &e;
+            at = actor;
+        }
+    }
+    if (pick == nullptr) return 0;
+    pick->force_merge = true;
+    return at;
+}
+
+void Table::LockOf(CoopPuppet::Guest& guest, Entry& e) {
+    e.lock_last.reset();
+    e.state_last.assign(e.states.size(), std::nullopt);
+    if (e.locks.empty()) {
+        return;
+    }
+    (void)FindBoard(guest, e);
+    if (e.blackboard == 0) {
+        return;
+    }
+    if (e.locks.front().name_at != 0) {
+        const std::optional<BrainState> read = ReadValues(guest, e, e.locks);
+        if (const BrainValue* v = read ? ValueOf(*read, e.locks.front().key.id) : nullptr; v != nullptr) {
+            e.lock_last = v->value != 0;
+        }
+    }
+    // build-twinrova-idle-2-0144 B2: her state bools, read with the flag (only keys found: one not found stays ?).
+    std::vector<Slot> found;
+    for (const Slot& s : e.states) {
+        if (s.name_at != 0) found.push_back(s);
+    }
+    if (found.empty()) {
+        return;
+    }
+    const std::optional<BrainState> read = ReadValues(guest, e, found);
+    for (std::size_t i = 0; read && i < e.states.size(); ++i) {
+        if (const BrainValue* v = e.states[i].name_at != 0 ? ValueOf(*read, e.states[i].key.id) : nullptr) {
+            e.state_last[i] = v->value != 0;
+        }
+    }
+}
+
+std::string Table::SisterStateRead(std::uint64_t actor) const {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end()) {
+        return "not listed";
+    }
+    const Entry& e = it->second;
+    const auto bit = [](const std::optional<bool>& v) { return std::string(!v ? "?" : *v ? "1" : "0"); };
+    static constexpr std::array<const char*, 4> kNames{"main", "pre", "interval", "start-anime"};
+    std::string out;
+    for (std::size_t i = 0; i < kNames.size(); ++i) {
+        out += std::string(kNames[i]) + "=" + bit(i < e.state_last.size() ? e.state_last[i] : std::nullopt) + " ";
+    }
+    return out + "lock=" + bit(e.lock_last);
+}
+
+bool Table::ClearLock(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end() || it->second.locks.empty()) return false;
+    it->second.clear_lock = true;
+    return true;
+}
+
+std::optional<bool> Table::LockRead(std::uint64_t actor) const {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    return it == entries_.end() ? std::nullopt : it->second.lock_last;
 }
 
 std::vector<std::uint64_t> Table::TakeChanged() {

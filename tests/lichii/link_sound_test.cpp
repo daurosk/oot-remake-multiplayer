@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_form_swap_effect.h"
 #include "coop_link_sound.h"
 #include "coop_puppet.h"
@@ -96,19 +96,23 @@ void Reset() {
     SetOurEffectUser(0);
     SetOurPieceEffectUsers({});
     SetOurNaviEffectUser(0);
+    SetOurNaviSoundUser(0);
     SetProbe(false);
     TakeCaught();
+    TakeCaughtNaviVoices();
     TrackOurEffects("", ~std::uint64_t{0});  // every watched key ends
     for (std::uint8_t piece = 1; piece <= kNaviPiece; ++piece) {
         TrackOurEffects("", ~std::uint64_t{0}, piece);
     }
     TakeCaughtEffects();
     TakeProbeLines();
+    ResetBodyUsers();
     SetFormBody(0, {});
     SetFormCopies({});
     TakeFormLines();
     ResetSoundCounts();
     SetSwapBlock(0, 0);
+    ResetEmitCheck();
 }
 
 struct Clean {  // the catcher is global: each test starts and ends with it empty
@@ -130,6 +134,217 @@ TEST_CASE("link sound: the emit wrap keeps only our own Link's names, read throu
     CHECK_FALSE(OnEmit(kOurUser, 0x90000, g.AsRead()));  // unreadable
     CHECK(TakeCaught() == std::vector<std::string>{"Pl_Voice_Attack_00"});
     CHECK(TakeCaught().empty());
+}
+
+// fix-random-sfx-0144: our user's running list (CoopPuppetSound::Events' layout): each event's asset at +0x30, its
+// link at event + offset, the next link at link + 8, the list's end at user + 0x28.
+void PutEvents(FakeGuest& g, std::uint64_t user, const std::vector<std::pair<std::uint64_t, std::uint64_t>>& events) {
+    namespace sa = CoopPuppetSound::addr;
+    constexpr std::int32_t kOffset = 0x10;
+    g.Put<std::int32_t>(user + sa::kUserLinkOffset, kOffset);
+    std::uint64_t next = user + sa::kUserEvents;  // the head: the end
+    for (auto it = events.rbegin(); it != events.rend(); ++it) {
+        g.Put<std::uint64_t>(it->first + sa::kEventAsset, it->second);
+        g.Put<std::uint64_t>(it->first + kOffset + sa::kLinkNext, next);
+        next = it->first + kOffset;
+    }
+    g.Put<std::uint64_t>(user + sa::kUserFirstLink, next == user + sa::kUserEvents ? 0 : next);
+}
+
+// One wrapped emit of ours: phase 0, the game's function (`made` the events it leaves), phase 1.
+bool WrappedEmit(FakeGuest& g, const std::vector<std::pair<std::uint64_t, std::uint64_t>>& made) {
+    EmitBegin();
+    const bool kept = OnEmit(kOurUser, kCell, g.AsRead());
+    PutEvents(g, kOurUser, made);
+    OnEmitDone(g.AsRead());
+    return kept;
+}
+
+TEST_CASE("fix-random-sfx-0144: a sound our game's emit made no event for is not sent, one it made is") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    PutEvents(g, kOurUser, {});
+    OnEmitDone(g.AsRead());  // the host's first phase 1: the check is on
+    CHECK(EmitCheckNow().on);
+    PutAsset(g, "TurfTrack");
+    CHECK(WrappedEmit(g, {}));  // asked, nothing started on our Link
+    CHECK(TakeCaught().empty());
+    CHECK(WrappedEmit(g, {}));
+    CHECK(TakeCaught().empty());
+    const auto lines = TakeProbeLines();
+    REQUIRE(lines.size() == 1);  // said once per name
+    CHECK(lines[0].find("'TurfTrack' not sent") != std::string::npos);
+    PutAsset(g, "Throw_02");
+    CHECK(WrappedEmit(g, {{0x30000, kAsset}}));  // the game started it
+    CHECK(TakeCaught() == std::vector<std::string>{"Throw_02"});
+    const EmitCheck c = EmitCheckNow();
+    CHECK(c.checked == 3);
+    CHECK(c.made == 1);
+    CHECK(c.unmade == 2);
+    CHECK_FALSE(c.aside);
+}
+
+TEST_CASE("fix-throw-boom-sound-0144: the boom key is never sent, even when our game's emit made its event") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    CHECK(BoomKey("SleepParalysis_Mashing"));
+    CHECK_FALSE(BoomKey("Throw_02"));
+    CHECK_FALSE(BoomKey("FootStep"));
+    PutAsset(g, "SleepParalysis_Mashing");
+    CHECK_FALSE(OnEmit(kOurUser, kCell, g.AsRead()));  // check off (no phase 1 yet): still not kept
+    OnEmitDone(g.AsRead());                             // the check on
+    CHECK_FALSE(WrappedEmit(g, {{0x30000, kAsset}}));   // made on our Link: still never sent
+    CHECK(TakeCaught().empty());
+    PutAsset(g, "Throw_02");
+    CHECK(WrappedEmit(g, {{0x30000, kAsset}, {0x31000, kAsset}}));
+    CHECK(TakeCaught() == std::vector<std::string>{"Throw_02"});
+}
+
+TEST_CASE("fix-throw-boom-sound-0144: the boom key on another player's body is answered, our Link's and others' run") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    constexpr std::uint64_t kBody = 0x50000, kEnemy = 0x51000;
+    PutAsset(g, "SleepParalysis_Mashing");
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1000));  // no body noted (Solo, co-op idle)
+    NoteBodyUser(0, 1000);
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1000));
+    NoteBodyUser(kBody, 1000);
+    NoteBodyUser(kBody, 1100);  // the same body again: one cell
+    NoteBodyUser(kOurUser, 1100);  // (never happens; our Link's own emit still runs)
+    CHECK(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1200));
+    CHECK(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1300));
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1300));  // our real properties: kept
+    CHECK_FALSE(AnswerBoomEmit(kEnemy, kCell, g.AsRead(), 1300));    // not a player's body
+    CHECK_FALSE(AnswerBoomEmit(0, kCell, g.AsRead(), 1300));
+    CHECK(BoomEmitsAnswered() == 2);
+    const auto lines = TakeProbeLines();
+    REQUIRE(lines.size() == 2);  // the body's name, then the answer: each said once
+    CHECK(lines[0].find("body emitted 'SleepParalysis_Mashing' on its own (first time; 1 names") != std::string::npos);
+    CHECK(lines[1].find("boom key 'SleepParalysis_Mashing'") != std::string::npos);
+    // Its other sounds run: the swing, the step (each name said once; our Link's and an enemy's never).
+    PutAsset(g, "Throw_02");
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1300));
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1300));
+    CHECK_FALSE(AnswerBoomEmit(kEnemy, kCell, g.AsRead(), 1300));
+    PutAsset(g, "FootStep");
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1300));
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1300));
+    const auto names = TakeProbeLines();
+    REQUIRE(names.size() == 2);
+    CHECK(names[0].find("'Throw_02' on its own (first time; 2 names") != std::string::npos);
+    CHECK(names[1].find("'FootStep' on its own (first time; 3 names") != std::string::npos);
+    // A body gone (not noted for kBodyUserStaleMs): its address is no longer taken for a body.
+    PutAsset(g, "SleepParalysis_Mashing");
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1100 + kBodyUserStaleMs));
+    // More bodies than cells: the oldest goes, the newest is answered.
+    for (std::uint64_t i = 0; i < kBodyUsersMax + 1; ++i) NoteBodyUser(0x60000 + i * 0x100, 20000 + i);
+    CHECK(AnswerBoomEmit(0x60000 + kBodyUsersMax * 0x100, kCell, g.AsRead(), 20100));
+    CHECK_FALSE(AnswerBoomEmit(0x60000, kCell, g.AsRead(), 20100));
+}
+
+TEST_CASE("fix-boom-sound-again-0144: a parked copy's landing once put back is answered, a real fall is not") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    constexpr std::uint64_t kCopy = 0x70000, kDonor = 0x71000;
+    CHECK(ParkFallKey("FallDamage"));
+    CHECK(ParkFallKey("Falling_Wind"));
+    CHECK_FALSE(ParkFallKey("FootStep_Land"));
+    PutAsset(g, "FallDamage");
+    NoteBodyUser(kCopy, 1000);
+    NoteBodyUser(kDonor, 1000);
+    CHECK_FALSE(AnswerBoomEmit(kCopy, kCell, g.AsRead(), 1000));  // never parked: its own fall runs
+    NoteParkFall(0, 1000);                                        // no user: nothing
+    NoteParkFall(kCopy, 2000);                                    // parked frames
+    NoteParkFall(kCopy, 3000);                                    // the put-back
+    CHECK(AnswerBoomEmit(kCopy, kCell, g.AsRead(), 3016));
+    PutAsset(g, "Falling_Wind");
+    CHECK(AnswerBoomEmit(kCopy, kCell, g.AsRead(), 3000 + kParkFallMs));
+    CHECK(ParkFallsAnswered() == 2);
+    CHECK_FALSE(AnswerBoomEmit(kDonor, kCell, g.AsRead(), 3100));        // the donor shown: a relayed real fall runs
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 3100));      // our Link's own fall runs
+    PutAsset(g, "FootStep_Land");
+    CHECK_FALSE(AnswerBoomEmit(kCopy, kCell, g.AsRead(), 3100));         // its other landing keys run
+    PutAsset(g, "FallDamage");
+    NoteBodyUser(kCopy, 3000 + kParkFallMs + 1);
+    CHECK_FALSE(AnswerBoomEmit(kCopy, kCell, g.AsRead(), 3000 + kParkFallMs + 1));  // later: a real fall of it runs
+    CHECK(ParkFallsAnswered() == 2);
+    const auto lines = TakeProbeLines();
+    CHECK(std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+              return l.find("put back from its park") != std::string::npos;
+          }) == 1);  // said once
+}
+
+TEST_CASE("fix-boom-sound-again-0144: the boom key on our Link is answered only in a co-op lift") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    PutAsset(g, "SleepParalysis_Mashing");
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1000));              // Solo / no lift: runs
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1000, false));
+    CHECK(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1000, true));              // lifting or lifted: answered
+    CHECK_FALSE(AnswerBoomEmit(0x52000, kCell, g.AsRead(), 1000, true));         // not ours, no body noted
+    PutAsset(g, "Throw_02");
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1000, true));        // the throw's own sound runs
+    CHECK(BoomEmitsAnswered() == 1);
+}
+
+TEST_CASE("fix-random-sfx-0144: an event of the same asset already running is not this emit's, a new one is") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    OnEmitDone(g.AsRead());
+    PutAsset(g, "FootStep");
+    PutEvents(g, kOurUser, {{0x30000, kAsset}, {0x31000, 0x77000}});  // a step still sounding, another key
+    CHECK(WrappedEmit(g, {{0x30000, kAsset}, {0x31000, 0x77000}}));
+    CHECK(TakeCaught().empty());  // the list is as before: this emit made nothing
+    CHECK(WrappedEmit(g, {{0x30000, kAsset}, {0x32000, kAsset}, {0x31000, 0x77000}}));
+    CHECK(TakeCaught() == std::vector<std::string>{"FootStep"});
+}
+
+TEST_CASE("fix-random-sfx-0144: another user's emit inside ours does not take our check, before any phase 1 all go") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    PutAsset(g, "Jump");
+    CHECK(OnEmit(kOurUser, kCell, g.AsRead()));  // no phase 1 seen yet: as before
+    CHECK(TakeCaught() == std::vector<std::string>{"Jump"});
+    OnEmitDone(g.AsRead());
+    PutEvents(g, kOurUser, {});
+    EmitBegin();
+    CHECK(OnEmit(kOurUser, kCell, g.AsRead()));
+    EmitBegin();  // a nested emit on another user
+    CHECK_FALSE(OnEmit(kOurUser + 8, kCell, g.AsRead()));
+    OnEmitDone(g.AsRead());
+    CHECK(TakeCaught().empty());  // ours still waits for its own phase 1
+    PutEvents(g, kOurUser, {{0x30000, kAsset}});
+    OnEmitDone(g.AsRead());
+    CHECK(TakeCaught() == std::vector<std::string>{"Jump"});
+}
+
+TEST_CASE("fix-random-sfx-0144: kEmitCheckProof sounds checked and none made: the check steps aside, said once") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    OnEmitDone(g.AsRead());
+    PutAsset(g, "FootStep");
+    for (std::size_t i = 0; i + 1 < kEmitCheckProof; ++i) {
+        WrappedEmit(g, {});
+    }
+    CHECK(TakeCaught().empty());
+    CHECK_FALSE(EmitCheckNow().aside);
+    WrappedEmit(g, {});  // the proof's last: sent, and the check is aside
+    CHECK(EmitCheckNow().aside);
+    CHECK(TakeCaught() == std::vector<std::string>{"FootStep"});
+    WrappedEmit(g, {});
+    CHECK(TakeCaught() == std::vector<std::string>{"FootStep"});
+    const auto lines = TakeProbeLines();
+    CHECK(std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+              return l.find("stepped aside") != std::string::npos;
+          }) == 1);
 }
 
 TEST_CASE("link sound: names the protocol refuses are not kept") {
@@ -578,10 +793,14 @@ TEST_CASE("link effect: a puppet plays a key in the effect cells on its effect u
     CHECK(said == std::vector<std::string>{"P2 effect 'DinFire'",
                                            "link effect: 'DinFire' of P2 started (the game's emit returned 0x1), "
                                            "effect user 0x50000 '' (owner5c U2; once per key)",
-                                           // owner5c U2 round 2: 2 s later its user did not list it (this fake plays nothing)
-                                           "link effect: 'DinFire' of P2 started but not playing 2 s later (the emit made "
-                                           "no effect), effect user 0x50000 '' (owner5c U2; once per key)",
-                                           "P2 effect 'DinFire' ended"});
+                                           // fix-puppet-link-effects-0144: read on the first pass after the start
+                                           // (this fake plays nothing)
+                                           "link effect: 'DinFire' of P2 never in its user's list (the emit made no "
+                                           "event) (read 3000 ms after the start), effect user 0x50000 '' (owner5c U2; "
+                                           "once per key)",
+                                           "P2 effect 'DinFire' ended",
+                                           "link effect: 'DinFire' of P2 killed by the sender's end (3000 ms after our "
+                                           "emit), effect user 0x50000 '' (owner5c U2; once per key)"});
 }
 
 TEST_CASE("link effect: an end for a key still waiting drops it, and one without an end stops at kEffectLongestMs") {
@@ -710,7 +929,10 @@ TEST_CASE("link effect: the Navi Player plays on the fairy's user in its own cel
     CHECK(c->function == kMain + addr::kEmit);
     CHECK(c->x[2] == kBlock + block::kNaviHandle);
     Finish(p, 1, g, kBlock, "P2", say, true);
-    CHECK(said == std::vector<std::string>{"P2 Navi effect 'Talk'"});
+    // fix-puppet-link-effects-0144: the Navi Player says its outcomes too (once per key)
+    CHECK(said == std::vector<std::string>{"P2 Navi effect 'Talk'",
+                                           "link Navi effect: 'Talk' of P2 started (the game's emit returned 0x1), "
+                                           "effect user 0x50000 '' (owner5c U2; once per key)"});
     // A new fairy (another actor): the old one's handles and assets are forgotten, nothing is killed on it.
     End(p, "Talk");
     c = Next(p, b, g, kMain, kActor + 0x1000, kUser, kBlock, 1002, none, "P2", say, true);
@@ -772,7 +994,10 @@ TEST_CASE("link effect: the piece Player plays on the piece's user in its own ce
     CHECK(c->function == kMain + addr::kEmit);
     CHECK(c->x[2] == kBlock + block::kPieceHandle);
     Finish(p, 1, g, kBlock, "P2", say, true);
-    CHECK(said == std::vector<std::string>{"P2 piece effect 'Blur_Default'"});
+    // fix-puppet-link-effects-0144: the piece Player says its outcomes too (once per key)
+    CHECK(said == std::vector<std::string>{"P2 piece effect 'Blur_Default'",
+                                           "link piece effect: 'Blur_Default' of P2 started (the game's emit returned "
+                                           "0x1), effect user 0x50000 '' (owner5c U2; once per key)"});
 }
 
 TEST_CASE("link effect: a full received queue drops the oldest non-end, never an effect's end (review-mod-153)") {
@@ -975,6 +1200,43 @@ TEST_CASE("navi red: a fairy of the game's own file (no commands) is never asked
     CHECK(red.unable == kRedFairy);
     CHECK_FALSE(NaviRedNext(red, g, kRedMain, kRedFairy, kRedBlock, 1100).has_value());
     CHECK_FALSE(red.shown);
+}
+
+TEST_CASE("navi voice: her call on her own sound user is caught apart from our Link's, her other sounds are not (build-sync-net-lanes-0144 P3)") {
+    Clean clean;
+    FakeGuest g;
+    constexpr std::uint64_t kOurSounds = 0x10000;
+    constexpr std::uint64_t kNaviSounds = 0x14000;
+    SetOurUser(kOurSounds);
+    PutAsset(g, "Voice_LockOnEnemy_Hey");
+    CHECK_FALSE(OnEmit(kNaviSounds, kCell, g.AsRead()));  // her user not known (she is not out): not ours
+    CHECK(TakeCaughtNaviVoices().empty());
+    SetOurNaviSoundUser(kNaviSounds);
+    CHECK(OurNaviSoundUser() == kNaviSounds);
+    REQUIRE(OnEmit(kNaviSounds, kCell, g.AsRead()));
+    CHECK(TakeCaughtNaviVoices() == std::vector<std::string>{"Voice_LockOnEnemy_Hey"});
+    CHECK(TakeCaught().empty());           // not our Link's sound
+    CHECK(TakeCaughtEffects().empty());    // nor an effect key
+    PutAsset(g, "Fly_Loop");               // her wings: each screen's fairy makes its own
+    CHECK_FALSE(OnEmit(kNaviSounds, kCell, g.AsRead()));
+    CHECK(TakeCaughtNaviVoices().empty());
+    PutAsset(g, "Pl_Voice_Attack");        // our Link's voice stays our Link's
+    REQUIRE(OnEmit(kOurSounds, kCell, g.AsRead()));
+    CHECK(TakeCaught() == std::vector<std::string>{"Pl_Voice_Attack"});
+    CHECK(TakeCaughtNaviVoices().empty());
+    CHECK(NaviVoice("Voice_Listen"));
+    CHECK_FALSE(NaviVoice("Voice_"));
+    CHECK_FALSE(NaviVoice("LockOn_St"));
+}
+
+TEST_CASE("navi voice: its Player has its own cells at the end of the puppet's block (build-sync-net-lanes-0144 P3)") {
+    const Player p = NaviVoicePlayer();
+    CHECK(p.cells.asset == block::kNaviVoiceAsset);
+    CHECK(p.cells.text == block::kNaviVoiceText);
+    CHECK(p.cells.handle == block::kNaviVoiceHandle);
+    CHECK(p.cells.longest_ms == kLongestMs);
+    CHECK(block::kNaviVoiceAsset >= block::kNaviRedEnd);
+    CHECK(block::kNaviVoiceEnd == CoopPuppet::block::kSize);
 }
 
 TEST_CASE("navi red: its cells sit after the Navi's effect cells, inside the puppet's block") {
@@ -1344,7 +1606,7 @@ TEST_CASE("link effect: owner5c U2: each receiver outcome is said once, ungated,
                      "'Player' (owner5c U2; once per key)");
 }
 
-TEST_CASE("link effect: owner5c U2: no effect user is said per key, and sounds and pieces say no outcome lines") {
+TEST_CASE("link effect: owner5c U2: no effect user is said per key, sounds say no outcome lines, pieces do") {
     FakeGuest g = Puppet();
     Player p = EffectPlayer();
     Budget b;
@@ -1364,7 +1626,9 @@ TEST_CASE("link effect: owner5c U2: no effect user is said per key, and sounds a
         REQUIRE(Next(*q, b, g, kMain, kActor, kUser, kBlock, 1000, none, "P2", say, false));
         Finish(*q, 0, g, kBlock, "P2", say, false);
     }
-    CHECK(said.empty());
+    // fix-puppet-link-effects-0144: the piece Player says its refusal (as the Link's does); the sound Player nothing
+    REQUIRE(said.size() == 1);
+    CHECK(said[0].starts_with("link piece effect: 'Missing' of P2 not started (not in this body's effect user"));
 }
 
 TEST_CASE("link effect: owner5c U2 round 2: each refusal reason is its own line, and a body made again says them again") {
@@ -1439,6 +1703,9 @@ TEST_CASE("link effect: owner5c U2 round 2: 2 s after a start the body says whet
     const auto list = [&playing] { return playing; };
     for (const bool plays : {true, false}) {
         Player p = EffectPlayer();
+        p.cast_of = 2;  // fix-puppet-link-effects-0144: P2 holds NayruLove: listed at once, it is read again at 2 s
+        ForgetPlayer(2);
+        NoteEffect(2, "NayruLove", false, 1000);
         Budget b;
         said.clear();
         p.heard.Push("NayruLove", 1000);
@@ -1450,18 +1717,27 @@ TEST_CASE("link effect: owner5c U2 round 2: 2 s after a start the body says whet
         CHECK(c->function == kMain + addr::kEmit);
         Finish(p, 1, g, kBlock, "P66", say, false);
         REQUIRE(said.size() == 1);
-        CHECK(Next(p, b, g, kMain, kActor, kUser, kBlock, 2000, list, "P2 on P66", say, false) == std::nullopt);
-        CHECK(said.size() == 1);  // not yet due
+        CHECK(Next(p, b, g, kMain, kActor, kUser, kBlock, 1050, list, "P2 on P66", say, false) == std::nullopt);
+        CHECK(said.size() == 1);  // not yet due (kTrackEveryMs)
         playing = plays ? "Other, NayruLove" : "Other";
-        CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 3001, list, "P2 on P66", say, false));
+        CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1001 + kTrackEveryMs, list, "P2 on P66", say, false));
         REQUIRE(said.size() == 2);
-        CHECK(said[1].find(plays ? "'NayruLove' of P2 on P66 started and playing 2 s later"
-                                 : "'NayruLove' of P2 on P66 started but not playing 2 s later (the emit made no effect)") !=
+        CHECK(said[1].find(plays ? "'NayruLove' of P2 on P66 in its user's list at once (the emit made its event) "
+                                   "(read 100 ms after the start)"
+                                 : "'NayruLove' of P2 on P66 never in its user's list (the emit made no event)") !=
               std::string::npos);
         CHECK(p.verify_ms.empty());
+        CHECK(p.verify_held_ms.size() == (plays ? 1u : 0u));  // only a held key listed at once is read again
+        CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 2000, list, "P2 on P66", say, false));
+        CHECK(said.size() == 2);  // the held read is not due before kRefreshEveryMs
+        CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1001 + kRefreshEveryMs, list, "P2 on P66", say, false));
+        REQUIRE(said.size() == (plays ? 3u : 2u));
+        if (plays) CHECK(said[2].find("'NayruLove' of P2 on P66 held key still playing 2 s later") != std::string::npos);
+        CHECK(p.verify_held_ms.empty());
         CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 9000, list, "P2 on P66", say, false));
-        CHECK(said.size() == 2);  // once
+        CHECK(said.size() == (plays ? 3u : 2u));  // once
         playing.clear();
+        ForgetPlayer(2);
     }
 }
 
@@ -1940,4 +2216,144 @@ TEST_CASE("form swap effect: the starter's game calls (malloc, search, emit effe
     CHECK(c->function == l.kMain + CoopPuppetSound::addr::kKill);
     CHECK_FALSE(st.Next(g, true, 0, 20000, l.kMain, 0, say));
     CHECK(said.back().find("our Link is not known") != std::string::npos);
+}
+
+// --- fix-puppet-link-effects-0144 phase 1 ------------------------------------------------------------------------
+namespace {
+std::uint32_t Bits(float f) {
+    std::uint32_t b = 0;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+}  // namespace
+
+TEST_CASE("link effect: fix-puppet-link-effects-0144: a value is a float, or an integer when its bits are a small one") {
+    CHECK(PropText(Bits(1.5f)) == "1.5");
+    CHECK(PropText(Bits(-1.0f)) == "-1");
+    CHECK(PropText(3) == "3");
+    CHECK(PropText(0) == "0");
+}
+
+TEST_CASE("link effect: fix-puppet-link-effects-0144: the props line lists what differs from ours, or all when ours is unknown") {
+    FakeGuest g;
+    PutNayruBody(g, 1);  // names: other0, the Nayru time
+    g.Put<float>(kNValues, 2.0f);
+    g.Put<float>(kNValues + 4, -1.0f);
+    const auto snap = ReadProps([&g](std::uint64_t a, void* out, std::size_t n) { return g.Read(a, out, n); },
+                                kNXLink, kNUser);
+    REQUIRE(snap.names.size() == 2);
+    CHECK(snap.names[0] == "other0");
+    CHECK(snap.names[1] == kNayruTimeProp);
+    REQUIRE(snap.values.size() == 2);
+    CHECK(snap.values[0] == Bits(2.0f));
+    CHECK(PropsLine("Jump", "P2 on P2", snap, std::nullopt) ==
+          "link effect props: 'Jump' of P2 on P2 (in its list at once): 2 properties; ours not known (we did not emit "
+          "it yet); theirs: other0=2, " + std::string(kNayruTimeProp) + "=-1 (fix-puppet-link-effects-0144; once per key)");
+    const PropSnapshot ours{snap.names, {Bits(5.0f), Bits(-1.0f)}};
+    CHECK(PropsLine("Jump", "P2 on P2", snap, ours) ==
+          "link effect props: 'Jump' of P2 on P2 (in its list at once): 2 properties; 1 differ from ours at our last "
+          "emit of it: other0=2 (ours 5) (fix-puppet-link-effects-0144; once per key)");
+    CHECK(PropsLine("Jump", "P2", PropSnapshot{}, ours).find("not readable") != std::string::npos);
+    CHECK(ReadProps([](std::uint64_t, void*, std::size_t) { return false; }, kNXLink, kNUser).names.empty());
+}
+
+TEST_CASE("link effect: fix-puppet-link-effects-0144: a start is read on the first pass after it, a ground key says its props") {
+    FakeGuest g = Puppet();
+    PutNayruBody(g, 1);
+    g.Put<float>(kNValues, 2.0f);
+    g.Put<float>(kNValues + 4, -1.0f);
+    ForgetOurProps();
+    NoteOurProps("LandGround", PropSnapshot{{"other0", std::string(kNayruTimeProp)}, {Bits(5.0f), Bits(-1.0f)}});
+    for (const bool piece : {false, true}) {
+        Player p = piece ? PieceEffectPlayer() : EffectPlayer();
+        Budget b;
+        std::vector<std::string> said;
+        const auto say = [&said](const std::string& s) { said.push_back(s); };
+        std::string playing;
+        const auto list = [&playing] { return playing; };
+        CHECK_FALSE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000, list, "P2 on P2", say, false));  // (known)
+        p.assets["LandGround"] = 0xa11;
+        p.heard.Push("LandGround", 1000);
+        auto c = Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000, list, "P2 on P2", say, false);
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kEmit);
+        Finish(p, 1, g, kBlock, "P2 on P2", say, false);
+        REQUIRE(said.size() == 1);
+        CHECK_FALSE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000 + kTrackEveryMs - 1, list, "P2 on P2", say, false));
+        CHECK(said.size() == 1);  // not before kTrackEveryMs
+        playing = "Other, LandGround";
+        CHECK_FALSE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000 + kTrackEveryMs, list, "P2 on P2", say, false));
+        REQUIRE(said.size() == 3);
+        CHECK(said[1] == std::string("link ") + (piece ? "piece effect" : "effect") +
+                             ": 'LandGround' of P2 on P2 in its user's list at once (the emit made its event) (read 100 "
+                             "ms after the start), effect user 0x46000 '' (owner5c U2; once per key)");
+        CHECK(said[2] == "link effect props: 'LandGround' of P2 on P2 (in its list at once): 2 properties; 1 differ "
+                         "from ours at our last emit of it: other0=2 (ours 5) (fix-puppet-link-effects-0144; once per key)");
+        CHECK(p.verify_ms.empty());
+        CHECK(p.verify_held_ms.empty());  // not a held key: no 2 s read
+        CHECK_FALSE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 5000, list, "P2 on P2", say, false));
+        CHECK(said.size() == 3);
+    }
+    {  // review-0144-t: never listed: the props line too (an asset that chose no child by its properties)
+        Player p = EffectPlayer();
+        Budget b;
+        std::vector<std::string> said;
+        const auto say = [&said](const std::string& s) { said.push_back(s); };
+        const auto list = [] { return std::string("Other"); };
+        CHECK_FALSE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000, list, "P2 on P2", say, false));
+        p.assets["LandGround"] = 0xa11;
+        p.heard.Push("LandGround", 1000);
+        REQUIRE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000, list, "P2 on P2", say, false));
+        Finish(p, 1, g, kBlock, "P2 on P2", say, false);
+        CHECK_FALSE(Next(p, b, g, kMain, kNActor, kNUser, kBlock, 1000 + kTrackEveryMs, list, "P2 on P2", say, false));
+        REQUIRE(said.size() == 3);
+        CHECK(said[1].find("never in its user's list (the emit made no event)") != std::string::npos);
+        CHECK(said[2] == "link effect props: 'LandGround' of P2 on P2 (never in its list): 2 properties; 1 differ "
+                         "from ours at our last emit of it: other0=2 (ours 5) (fix-puppet-link-effects-0144; once per key)");
+        CHECK(p.verify_held_ms.empty());
+    }
+    ForgetOurProps();
+}
+
+TEST_CASE("link effect: fix-puppet-link-effects-0144: the effect count line counts stale drops, budget waits and kills by the end") {
+    ResetSoundCounts();
+    CHECK_FALSE(SoundCountDue(1, true, kNoRefused));  // the window starts
+    FakeGuest g = Puppet();
+    Player p = EffectPlayer();
+    Budget b;
+    std::vector<std::string> said;
+    const auto say = [&said](const std::string& s) { said.push_back(s); };
+    const auto none = [] { return std::string(); };
+    CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1000, none, "P2", say, false));  // (the body is known)
+    p.assets["Jump"] = 0xa11;
+    p.heard.Push("Old", 1000);
+    CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1000 + kHeardStaleMs + 1, none, "P2", say, false));
+    Budget full;
+    for (std::uint32_t i = 0; i < kPlayPerSecond; ++i) REQUIRE(full.Take(2000));
+    p.heard.Push("Jump", 2000);
+    CHECK_FALSE(Next(p, full, g, kMain, kActor, kUser, kBlock, 2000, none, "P2", say, false));
+    CHECK_FALSE(Next(p, full, g, kMain, kActor, kUser, kBlock, 2001, none, "P2", say, false));  // again: counted once
+    auto c = Next(p, b, g, kMain, kActor, kUser, kBlock, 2002, none, "P2", say, false);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kEmit);
+    Finish(p, 1, g, kBlock, "P2", say, false);
+    End(p, "Jump");
+    c = Next(p, b, g, kMain, kActor, kUser, kBlock, 2052, none, "P2", say, false);
+    REQUIRE(c);
+    CHECK(c->function == kMain + CoopPuppetSound::addr::kKill);
+    Finish(p, 0, g, kBlock, "P2", say, false);
+    CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 2102, none, "P2", say, false));  // its read: never listed
+    CHECK(std::find(said.begin(), said.end(),
+                    "link effect: 'Jump' of P2 killed by the sender's end (50 ms after our emit), effect user 0x50000 '' "
+                    "(owner5c U2; once per key)") != said.end());
+    CHECK_FALSE(SoundCountDue(1 + kSoundCountEveryMs, true, kNoRefused));  // no copy listed: no sound line
+    const auto line = TakeEffectCountLine();
+    REQUIRE(line);
+    CHECK(*line == "coop: link effect count 60 s: started 1 (in its user's list at once 0 / never in it 1), dropped "
+                   "stale 1 (older than 400 ms), budget waits 1, killed by the sender's end 1 (age avg 50 ms, max 50 "
+                   "ms, under 300 ms 1) (fix-puppet-link-effects-0144)");
+    CHECK_FALSE(TakeEffectCountLine());  // once
+    CHECK_FALSE(SoundCountDue(1 + 2 * kSoundCountEveryMs, true, kNoRefused));
+    CHECK_FALSE(TakeEffectCountLine());  // nothing counted in that window: no line
+    ResetSoundCounts();
 }

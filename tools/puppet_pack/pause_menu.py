@@ -15,7 +15,7 @@ Writes into the puppet mod's romfs:
           game's caption text (PaActorCaption_00) below the rows: the - page's help (add_help); Pa_CoopDeco_00 the game's list separator
           (PaSlideListSeparator_00) under the list's heading (add_deco); P_CoopColumn_00 a copy of PlusMenu_00's P_SystemBg_00,
           the System page's column panel, behind the buttons (add_column, optional). Pa_CoopHeart_00..03 the game's file-select
-          heart (PaDataFileHeart_00) left of the buttons: the Players rows' hearts (add_hearts). Stored hidden, so the System page never shows them; the module
+          heart (PaDataFileHeart_00) left of the buttons: the Players rows' hearts (add_hearts). Stored hidden at alpha 0 (fix-charsel-tab-crash-0144), so the System page never shows them; the module
           shows the list on ours (its copy of the controller picture is hidden) and the buttons on
           System's
   Mals/<language>.Product.110.sarc.zs
@@ -386,7 +386,14 @@ HEART_DX = -(BUTTON_WIDTH / 2.0 + HEART_GAP + HEART_GLOW / 2.0)   # (from a butt
 
 def add_hearts(d):
     """PaSystemMenu_00.buil with HEARTS parts of HEART_LAYOUT (the game's file-select heart), each HEART_DX left of the
-    page's button of its number (same parent and y), stored hidden."""
+    page's button of its number (same parent and y), stored HIDDEN at its own alpha 0. fix-charsel-tab-crash-0144: stored
+    visible (row 434 P2, 24e11f482) these four parts are copied into the tab strip's Resident MenuOverlay_00 (row 374,
+    Character Select) and its screen heap grew 1521 -> 2985 KB at boot (owner logs v0.14.3 vs rc-0144-4/7), which left
+    StaticScreenHeap's top block 2830 KB for Character Select's CharacterMenu_00 (2991 KB): its layout build wrote through
+    a NULL alloc (the Characters tab crash). Stored hidden the module primes each once, the first time it is lit
+    (coop_pause_tab_module.cpp LightHeart: made visible at alpha 0, lit from the next present; never drawn
+    uncalculated), as with the 0.14.3 pack. The part layout's own N_InOut_00 and P_HeartNormal_00 stay as the game
+    stores them (hidden: the game's file select uses that layout too); the module shows them at the page's set-up."""
     panes, _ = ui_pack.read_layout(d)
     names = [p.name for p in panes]
     buttons = ["Pa_Button_%02d" % i for i in range(HEARTS)]
@@ -399,7 +406,7 @@ def add_hearts(d):
         x = _xy(d, name)[0] + ui_pack.frame_offset(d, name, TAB_ROOT)[0] + HEART_DX
         if x - HEART_GLOW / 2.0 < SCREEN_LEFT:
             raise PauseMenuError("a heart left of %s would be off the screen" % name)
-    copies = [ui_pack.Copy(b, HEART % i, (HEART_DX, 0.0), hidden=True, part_layout=HEART_LAYOUT, size=HEART_SIZE)
+    copies = [ui_pack.Copy(b, HEART % i, (HEART_DX, 0.0), alpha=0.0, hidden=True, part_layout=HEART_LAYOUT, size=HEART_SIZE)
               for i, b in enumerate(buttons)]
     return ui_pack.clone_parts(d, copies, new_id=_new_id)
 

@@ -10,6 +10,7 @@
 
 #include "coop_boss.h"
 #include "coop_boss_beaten.h"
+#include "coop_live_events.h"
 
 namespace proto = coop::protocol;
 using CoopBoss::Actions;
@@ -1484,4 +1485,183 @@ TEST_CASE("fix-boss-entry-giveup-0143: a Link in the water, the air, on Epona or
     CHECK_FALSE(CoopBoss::MovableVerb(234));     // Crawl (downed)
     CHECK_FALSE(CoopBoss::MovableVerb(70));      // Climb
     CHECK(CoopBoss::BossName(*CoopBoss::RoomOfScene("WaterTemple")) == "Morpha");
+}
+
+TEST_CASE("bsc-scenes-fix-close-0144: a defeat heard while we fight ends our fight too, and we say so once") {
+    // Our copy dies after its owner's: the owner's defeat comes first. Our BOSS_ROOM defeated tells the server's
+    // ledger that the fight ended in our game too (reports 892/896: "missing beaten" from a game that ran the death).
+    Sync s;
+    ToFight(s);
+    s.Receive(From(1, Forest(), proto::BossState::defeated));
+    auto a = s.Tick(Alive(Forest().arrive, false, true), 30 * kS);
+    CHECK(Has(a, proto::BossState::defeated));
+    CHECK(s.phase() == Sync::Phase::done);
+    a = s.Tick(Alive(Forest().arrive, false, true), 40 * kS);
+    CHECK_FALSE(Has(a, proto::BossState::defeated));
+    CHECK_FALSE(a.beaten_here);  // no death of ours is claimed
+}
+
+TEST_CASE("boss: with boss pull-in off we are never pulled in, and it is said once (build-sync-net-lanes-0144 P2)") {
+    Sync s;
+    s.SetPullIn(false);
+    s.Tick(Held(), 1 * kS);
+    s.Receive(From(1, Forest(), proto::BossState::intro_end));
+    auto a = s.Tick(Held(), 2 * kS);
+    CHECK_FALSE(a.pull);
+    const auto said = [](const auto& out) {
+        return std::count_if(out.log.begin(), out.log.end(), [](const std::string& l) {
+            return l.find("LICHII_COOP_SYNC_BOSS_PULL=0") != std::string::npos;
+        });
+    };
+    CHECK(said(a) == 1);
+    for (int t = 3; t < 40; ++t) {
+        const auto b = s.Tick(Held(), static_cast<std::uint64_t>(t) * kS);
+        CHECK_FALSE(b.pull);
+        CHECK(said(b) == 0);
+        s.Receive(From(1, Forest(), proto::BossState::intro_end));
+    }
+    // On again (the default): pulled as before.
+    Sync on;
+    on.Tick(Held(), 1 * kS);
+    on.Receive(From(1, Forest(), proto::BossState::intro_end));
+    CHECK(on.Tick(Held(), 2 * kS).pull);
+}
+
+TEST_CASE("boss: T1: Twinrova's merge is a stage change, never her death or a long event, the fused one at 0 is") {
+    const CoopBoss::Room& spirit = *CoopBoss::RoomOfScene("SpiritTemple");
+    Sync s;
+    s.Tick(At("SpiritTemple", spirit.arrive), 1 * kS);
+    s.Tick(At("SpiritTemple", spirit.arrive, true), 2 * kS);
+    s.Tick(At("SpiritTemple", spirit.arrive, false), 20 * kS);
+    REQUIRE(s.phase() == Sync::Phase::fight);
+    const auto here = [&](bool event, bool stage, std::optional<bool> alive, bool read_dead) {
+        Local l = At("SpiritTemple", spirit.arrive, event);
+        l.boss_alive = alive;
+        l.boss_hurt = true;
+        l.boss_read_dead = read_dead;
+        l.stage_scene = stage;
+        return l;
+    };
+    // The merge's event rises a tick before the area rules see our game's ask of it: waiting to see, then the fight.
+    auto a = s.Tick(here(true, false, true, false), 60 * kS);
+    CHECK(a.beaten_here == nullptr);
+    a = s.Tick(here(true, true, true, false), 60 * kS + kS / 10);
+    CHECK(s.phase() == Sync::Phase::fight);
+    // 60 s of merge with the boss hurt: no guess, no death.
+    for (std::uint64_t t = 61; t <= 120; t += 5) {
+        a = s.Tick(here(true, true, true, false), t * kS);
+        CHECK_FALSE(Has(a, proto::BossState::defeated));
+        CHECK(a.beaten_here == nullptr);
+    }
+    CHECK(s.phase() == Sync::Phase::fight);
+    s.Tick(here(false, false, true, false), 121 * kS);
+    // Unread when it rose (the walk stale): the gone wait is dropped too once it reads as the stage change.
+    s.Tick(here(true, false, std::nullopt, false), 140 * kS);
+    a = s.Tick(here(true, true, std::nullopt, false), 140 * kS + kS / 10);
+    CHECK(s.phase() == Sync::Phase::fight);
+    a = s.Tick(here(false, false, true, false), 150 * kS);
+    a = s.Tick(here(false, false, true, false), 170 * kS);
+    CHECK_FALSE(Has(a, proto::BossState::defeated));
+    // A stage change seen as it rises: the fight goes on at once.
+    s.Tick(here(true, true, true, false), 180 * kS);
+    CHECK(s.phase() == Sync::Phase::fight);
+    s.Tick(here(false, false, true, false), 190 * kS);
+    // The fused Twinrova read at life 0: her death, once.
+    a = s.Tick(here(true, false, false, true), 200 * kS);
+    CHECK(a.beaten_here == &spirit);
+    int beaten = a.beaten_here != nullptr ? 1 : 0;
+    for (std::uint64_t t = 201; t <= 230; t += 5) {
+        beaten += s.Tick(here(true, false, false, true), t * kS).beaten_here != nullptr ? 1 : 0;
+    }
+    CHECK(beaten == 1);
+}
+
+// build-boss-morpha-room-0144 (design-boss-darklink-morpha-0144 A1): Morpha's room is a square (walls at +-20.4 from
+// the centre), its walkway's corners up to ~28 m out of the 20 m circle. A Link there "left" and was pulled to an
+// island. Now one who was in leaves only through the boss door.
+namespace {
+
+const CoopBoss::Room& Morpha() {
+    return *CoopBoss::RoomOfScene("WaterTemple");
+}
+
+Vec FromMorpha(float dx, float y, float dz) {
+    return {Morpha().centre_x + dx, y, Morpha().centre_z + dz};
+}
+
+} // namespace
+
+TEST_CASE("boss: A1: a corner of Morpha's square room is still the room for a Link who was in") {
+    Sync s;
+    s.Tick(At("WaterTemple", FromMorpha(0.0f, 131.4f, 0.0f), false, 2), 1 * kS);
+    s.Receive(From(1, Morpha(), proto::BossState::intro_end));
+    s.Tick(At("WaterTemple", FromMorpha(0.0f, 131.4f, 0.0f), false, 2), 2 * kS);
+    REQUIRE(s.phase() != Sync::Phase::none);
+    std::uint64_t t = 3 * kS;
+    // A walkway place from the logs (20.5 m out) and the four corners (+-19, +-19: ~26.9 m out).
+    const Vec corners[] = {FromMorpha(16.3f, 131.7f, 12.4f), FromMorpha(19.0f, 131.4f, 19.0f),
+                           FromMorpha(19.0f, 131.4f, -19.0f), FromMorpha(-19.0f, 131.4f, 19.0f),
+                           FromMorpha(-19.0f, 131.4f, -19.0f)};
+    bool logged = false;
+    for (const Vec& p : corners) {
+        REQUIRE_FALSE(CoopBoss::Inside(Morpha(), p));  // outside the circle: the old 'left'
+        CHECK(CoopBoss::StillInside(Morpha(), p));
+        for (int i = 0; i < 40; ++i, t += kS / 2) {
+            const Actions a = s.Tick(At("WaterTemple", p, false, 2), t);
+            CHECK_FALSE(Has(a, proto::BossState::left));
+            CHECK_FALSE(a.pull);
+            logged = logged || std::any_of(a.log.begin(), a.log.end(), [](const std::string& l) {
+                         return l.find("still past the door: in the room") != std::string::npos;
+                     });
+        }
+        CHECK(s.phase() != Sync::Phase::none);  // no new visit (a false 'left' starts one at none)
+    }
+    CHECK(logged);
+    s.Receive(From(1, Morpha(), proto::BossState::intro_end));  // player 1 still fights (its heartbeat)
+    // Past the boss door (it is at z -71.2, the room on its -z side): left, and pulled back as before.
+    const Actions out = s.Tick(At("WaterTemple", Vec{-4.5f, 131.4f, -70.0f}, false, 2), t);
+    CHECK(Has(out, proto::BossState::left));
+    CHECK(out.pull);
+}
+
+TEST_CASE("boss: A1: a Link never in Morpha's room is not in it before the door, and is pulled") {
+    Sync s;
+    s.Receive(From(1, Morpha(), proto::BossState::intro_end));
+    const Actions a = s.Tick(At("WaterTemple", Vec{-4.5f, 131.4f, -66.0f}, false, 2), 1 * kS);
+    CHECK(s.phase() == Sync::Phase::none);
+    CHECK(a.pull);
+    CHECK_FALSE(CoopBoss::StillInside(Morpha(), Vec{-4.5f, 131.4f, -66.0f}));
+}
+
+TEST_CASE("boss: A1: King Dodongo's door forward points out of his room: still in or out, by the plane") {
+    const CoopBoss::Room& kd = *CoopBoss::RoomOfScene("DodongoCavern");
+    // The door at x 10.3 faces -x; the room (centre x 24) is on its +x side.
+    CHECK(CoopBoss::StillInside(kd, Vec{24.0f + 30.0f, 80.0f, -63.0f}));   // 30 m out, the room's side
+    CHECK_FALSE(CoopBoss::StillInside(kd, Vec{5.0f, 80.0f, -77.9f}));      // behind the door
+    CHECK_FALSE(CoopBoss::StillInside(kd, Vec{24.0f + 37.0f, 80.0f, -63.0f}));  // past the grown circle
+    CHECK_FALSE(CoopBoss::StillInside(kd, Vec{24.0f + 30.0f, 69.0f - 7.0f, -63.0f}));  // under the grown band
+}
+
+TEST_CASE("boss: A1: every room's centre and arrival point are on the room's side of its door") {
+    for (const CoopBoss::Room& room : CoopBoss::Rooms()) {
+        CAPTURE(room.scene);
+        const CoopLiveEvents::BossDoor* door = CoopLiveEvents::BossDoorOf(room.index);
+        REQUIRE(door != nullptr);
+        float fx = door->forward_x, fz = door->forward_z;
+        if ((room.centre_x - door->x) * fx + (room.centre_z - door->z) * fz < 0.0f) {
+            fx = -fx;
+            fz = -fz;
+        }
+        for (std::uint8_t n = 1; n <= 16; ++n) {
+            const Vec p = CoopBoss::ArrivalFor(room, n);
+            CHECK((p.x - door->x) * fx + (p.z - door->z) * fz > 0.0f);
+            CHECK(CoopBoss::StillInside(room, p));
+        }
+        const Vec centre{room.centre_x, (room.y_low + room.y_high) / 2.0f, room.centre_z};
+        CHECK(CoopBoss::StillInside(room, centre));
+        // Just out of the door (2 m on its other side): not inside, unless the circle itself takes in that way
+        // (King Dodongo's, Jabu-Jabu's, Bongo Bongo's doors are in their circles: entering is the circle, as before).
+        const Vec out{door->x - fx * 2.0f, (room.y_low + room.y_high) / 2.0f, door->z - fz * 2.0f};
+        CHECK(CoopBoss::StillInside(room, out) == CoopBoss::Inside(room, out));
+    }
 }

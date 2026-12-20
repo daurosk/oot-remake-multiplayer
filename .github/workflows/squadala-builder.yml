@@ -9,6 +9,9 @@
 #   - on Windows: the kit's own zstd.exe (PIN-v4's zstd-windows-x64) and scripts/longshot-delta.ps1 turn the real stock
 #     program, made windowed as Longshot's fetch installs it, into ours (tools/release/tests/longshot_delta_test.ps1);
 #   - on Linux: the Linux kit's own fetch (scripts/longshot-install.sh) turns the real stock program into ours;
+#   - (row bs-14) the delta from each of the last SQ_PRIOR_RELEASES published Squadala programs (base squadala-<version>,
+#     tools/release/squadala_builder.py prior), so a player updating Squadala downloads only what changed; best effort:
+#     a release it cannot read gives no delta, never a red build. UNDO: SQ_PRIOR_RELEASES "0" (today's list);
 #   - on a v* tag: the files uploaded to the release builders-<version> (a prerelease, never latest, made here when the
 #     coordinator's publish has not made it; the v* release itself holds only the kits), only when that release has none: the kits carry the list of the files published with it, and a second build's
 #     bytes need not be the same, so a release's file is never replaced (a set that does not match its list fails).
@@ -19,6 +22,13 @@
 # with the newest integrate-*) touches no builder input (ci_scope.BUILDER_INPUTS) builds nothing and says so in its
 # summary. Tags, pushes to squadala-builder/*, manual runs on main / integrate-* / release-* and input full_run=true
 # always build.
+# REUSE BY PATCH TRAIN (row bs-6, design-build-seconds-0144 3.6, owner check 1 yes 12-13): the program carries no
+# Squadala version (LONGSHOT_VERSION = <PIN tag>-squadala-<src[:12]>, src = what the program is made of), and job reuse
+# looks for a set already built from the same train (train = src + squadala_builder.py + this workflow: the build recipe):
+# first on the builders-* releases, then in the last green runs' artifacts. A hit is checked file by file, renamed to
+# this run's version (squadala_builder.py relist) and handed on as the build job's artifacts, so rc-1, rc-2 and the tag of
+# one train are one build and players whose program has that SHA-256 update co-op files only. UNDO: input full_run=true
+# (this run builds from scratch) or repo variable SQB_REUSE=off (every run, tags too).
 name: Squadala builder
 
 on:
@@ -42,6 +52,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # (row bs-14) deltas from the last N published Squadala programs; "0" = none (the undo switch)
+  SQ_PRIOR_RELEASES: "2"
+
 concurrency:
   group: squadala-builder-${{ github.ref }}
   cancel-in-progress: true
@@ -51,11 +65,32 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       builder: ${{ steps.scope.outputs.builder }}
+      version: ${{ steps.keys.outputs.version }}
+      src: ${{ steps.keys.outputs.src }}
+      train: ${{ steps.keys.outputs.train }}
     steps:
+      # (TREELESS, row tooling-ci-checkout-shallow-0144: tools/ci_scope.py below needs history, commits only; tree:0
+      # skips every tree of all history (blob:none fetched them); git fetches the trees of the commits it diffs on demand.
+      # The other jobs here are fetch-depth 1, the action's default.)
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
+      # (src: the program's inputs, also the cache key; train: src + the recipe, the reuse key of row bs-6)
+      - id: keys
+        name: Version and patch-train keys
+        env:
+          IN_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"
+          elif [ -n "$IN_VERSION" ]; then v="$IN_VERSION"
+          else v="dev-${GITHUB_SHA::8}"; fi
+          case "$v" in *[!A-Za-z0-9._-]*|"") echo "::error::version '$v' is not [A-Za-z0-9._-]"; exit 1;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "src=${{ hashFiles('hookshot/PIN-v4', 'hookshot/patches-v4/**', 'tools/squadala_ui_mod.py', 'mods/squadala-ui/**') }}" >> "$GITHUB_OUTPUT"
+          echo "train=${{ hashFiles('hookshot/PIN-v4', 'hookshot/patches-v4/**', 'tools/squadala_ui_mod.py', 'mods/squadala-ui/**', 'tools/release/squadala_builder.py', '.github/workflows/squadala-builder.yml') }}" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
       - id: scope
         name: Did a builder input change?
         env:
@@ -73,10 +108,98 @@ jobs:
           sed 's/^scope: /builder scope: /' scope.err >> "$GITHUB_STEP_SUMMARY"
           grep '^builder=' scope.txt >> "$GITHUB_OUTPUT"
 
-  build:
-    name: build (${{ matrix.platform }})
+  # Row bs-6: a set already built from this train, under this run's version. Any failure here = no hit: build runs.
+  reuse:
+    name: reuse a set of the same patch train
     needs: scope
     if: needs.scope.outputs.builder == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      hit: ${{ steps.find.outputs.hit }}
+    env:
+      W: /mnt/squadala
+      TRAIN: ${{ needs.scope.outputs.train }}
+      SQ_VERSION: ${{ needs.scope.outputs.version }}
+      FULL_RUN: ${{ inputs.full_run && 'true' || 'false' }}
+      SQB_REUSE: ${{ vars.SQB_REUSE }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - id: find
+        name: Find, check and rename a set of this train (releases builders-*, then green runs)
+        run: |
+          set -eu
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          if [ "$FULL_RUN" = true ] || [ "$SQB_REUSE" = off ]; then
+            say "builder reuse: off (full_run or SQB_REUSE=off): builds from scratch"
+            echo "hit=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
+          train_of() { python3 -I tools/release/squadala_builder.py train-of --list "$1" 2>/dev/null || true; }
+          found=
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt,isDraft \
+            --jq '[.[] | select(.isDraft | not) | select(.tagName | startswith("builders-"))] | sort_by(.createdAt) | reverse | .[].tagName' \
+            > "$W/rels.txt" || : > "$W/rels.txt"
+          while read -r rel; do
+            rm -rf "$W/cand" && mkdir -p "$W/cand"
+            gh release download "$rel" --repo "$GITHUB_REPOSITORY" --pattern squadala-builders.json --dir "$W/cand" || continue
+            [ "$(train_of "$W/cand/squadala-builders.json")" = "$TRAIN" ] || continue
+            gh release download "$rel" --repo "$GITHUB_REPOSITORY" --pattern 'squadala-builder-*' --dir "$W/cand" || continue
+            found="release $rel"; break
+          done < "$W/rels.txt"
+          if [ -z "$found" ]; then
+            gh run list --repo "$GITHUB_REPOSITORY" --workflow squadala-builder.yml --status success --limit 30 \
+              --json databaseId --jq '.[].databaseId' > "$W/runs.txt" || : > "$W/runs.txt"
+            while read -r id; do
+              [ "$id" != "$GITHUB_RUN_ID" ] || continue
+              rm -rf "$W/cand" && mkdir -p "$W/cand"
+              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name squadala-builders --dir "$W/cand" 2>/dev/null || continue
+              [ "$(train_of "$W/cand/squadala-builders.json")" = "$TRAIN" ] || continue
+              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name squadala-builder-windows-x64 --dir "$W/cand/w" || continue
+              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name squadala-builder-linux-x64 --dir "$W/cand/l" || continue
+              # (the per-platform lists stay behind: the merged one is the truth)
+              mv "$W"/cand/w/squadala-builder-* "$W"/cand/l/squadala-builder-* "$W/cand/" || continue
+              found="run $id"; break
+            done < "$W/runs.txt"
+          fi
+          if [ -z "$found" ]; then
+            say "builder reuse: no set of train ${TRAIN::12} on a builders-* release or a green run: builds"
+            echo "hit=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if python3 -I tools/release/squadala_builder.py relist --list "$W/cand/squadala-builders.json" --files "$W/cand" \
+              --pin hookshot/PIN-v4 --train "$TRAIN" --version "$SQ_VERSION" \
+              --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/builders-$SQ_VERSION" --out "$W/out"; then
+            say "builder reuse: train ${TRAIN::12} from $found, files renamed for $SQ_VERSION (bytes as built and tested there)"
+            cat "$W/out/windows-x64/squadala-builders.json" "$W/out/linux-x64/squadala-builders.json"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::builder reuse: the set from $found failed its checks: builds from scratch"
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.find.outputs.hit == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: squadala-builder-windows-x64
+          path: ${{ env.W }}/out/windows-x64/
+          compression-level: 0
+          retention-days: 14
+      - if: steps.find.outputs.hit == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: squadala-builder-linux-x64
+          path: ${{ env.W }}/out/linux-x64/
+          compression-level: 0
+          retention-days: 14
+
+  build:
+    name: build (${{ matrix.platform }})
+    needs: [scope, reuse]
+    # (no hit, or the reuse job itself failed: build as before)
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.builder == 'true' && needs.reuse.outputs.hit != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -86,32 +209,35 @@ jobs:
     env:
       PLATFORM: ${{ matrix.platform }}
       W: /mnt/squadala
+      SQ_V: ${{ needs.scope.outputs.version }}
+      SRC: ${{ needs.scope.outputs.src }}
+      TRAIN: ${{ needs.scope.outputs.train }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Names
         run: |
           set -eu
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then v="${GITHUB_REF_NAME#v}"; tag="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.version }}" ]; then v="${{ inputs.version }}"; tag="v$v"
-          else v="dev-${GITHUB_SHA::8}"; tag="v$v"; fi
+          # (the version: job scope; never compiled in, row bs-6: the program's own version text is the train's src)
+          v="$SQ_V"; tag="v$v"
           case "$v" in *[!A-Za-z0-9._-]*|"") echo "::error::version '$v' is not [A-Za-z0-9._-]"; exit 1;; esac
+          [[ $SRC =~ ^[0-9a-f]{64}$ ]] || { echo "::error::src key '$SRC' is no SHA-256 (job scope)"; exit 1; }
           lstag=$(sed -n 's/^tag=//p' hookshot/PIN-v4)
           echo "SQ_VERSION=$v" >> "$GITHUB_ENV"
           # The builder files live on their own release, builders-<version> (a prerelease, never latest), not on v<version>:
           # a player on the v<version> page sees only the kits (row tooling-release-builders-hidden-0141). The kit reads this
           # url from its squadala-builders.json; lists up to 0.14.0 name the v-tag release, whose files stay where they are.
           echo "SQ_RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/download/builders-$v" >> "$GITHUB_ENV"
-          echo "LONGSHOT_VERSION=$lstag-squadala-$v" >> "$GITHUB_ENV"
+          echo "LONGSHOT_VERSION=$lstag-squadala-${SRC::12}" >> "$GITHUB_ENV"
           echo "LS_COMMIT=$(sed -n 's/^commit=//p' hookshot/PIN-v4)" >> "$GITHUB_ENV"
           sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
           mkdir -p "$W/out" "$W/bin"
-          echo "Squadala $v ($tag); builder version $lstag-squadala-$v; files for release builders-$v"
+          echo "Squadala $v ($tag); builder version $lstag-squadala-${SRC::12}; train ${TRAIN::12}; files for release builders-$v"
 
       # Builder caches (design-dev-speed row 8; PATCH TRAIN unchanged): the pinned Rust's and the crates' downloads
       # (checked by SHA-256 on every use), the cargo target folders (program + packager, and the game's Rust) and the
       # packager itself, keyed by PIN-v4 and patches-v4. Saved by a run on dev, main or integrate-* only (row
-      # dev-speed-9: integrate-* until dev exists); tags restore nothing, so a release is always built from scratch (Longshot's own rule for its releases). Crates.io crates are fingerprinted by
+      # dev-speed-9: integrate-* until dev exists); tags restore nothing, so a release that builds builds from scratch (Longshot's own rule for its releases; row bs-6: a tag whose train has a set already reuses that set's bytes, job reuse). Crates.io crates are fingerprinted by
       # version, so a patches-v4 change recompiles only Longshot's own crates. The target folders fall back only to an
       # entry of the same PIN-v4 (key pin-src, restore-key pin-): a new pin starts clean, so no old rustc's output piles up.
       - name: Builder cache keys
@@ -119,7 +245,7 @@ jobs:
         run: |
           set -eu
           echo "pin=${{ hashFiles('hookshot/PIN-v4') }}" >> "$GITHUB_OUTPUT"
-          echo "src=${{ hashFiles('hookshot/PIN-v4', 'hookshot/patches-v4/**', 'tools/squadala_ui_mod.py', 'mods/squadala-ui/**') }}" >> "$GITHUB_OUTPUT"
+          echo "src=$SRC" >> "$GITHUB_OUTPUT"
       - name: Builder cache, downloads
         id: sqb-dl
         if: github.ref_type != 'tag'
@@ -204,6 +330,15 @@ jobs:
           cd "$W/longshot"
           python3 -I scripts/longshot_builder.py packager --cache "$W/rust" --out "$W/bin/longshot-packager"
 
+      # (fix-builder-program-system-mods-0144: the stock tree and its compiled shaders BEFORE the program, so Longshot's
+      # api/build.rs finds the system mods' effects (crt, colour-vision, colour-adjust) and keeps them in the program's
+      # manifest table; with them missing it leaves them out with one warning. No glslang: the stock release's copies.)
+      - name: The stock tree and the compiled shaders
+        run: |
+          set -eu
+          "$W/bin/longshot-packager" release unpack "$W/stock.pack" "$W/stock-tree"
+          python3 -I "$GITHUB_WORKSPACE/tools/release/squadala_builder.py" shaders --from "$W/stock-tree" --to "$W/longshot"
+
       - name: llvm-mingw
         if: matrix.platform == 'windows-x64'
         run: |
@@ -224,29 +359,37 @@ jobs:
 
       - name: The program (dist profile, stripped; Linux)
         if: matrix.platform == 'linux-x64'
+        env:
+          LONGSHOT_REQUIRE_SHADERS: '1'
         run: |
-          set -eu
+          set -euo pipefail
           cd "$W/longshot"
           python3 -I scripts/longshot_builder.py build --target linux --linker "$LONGSHOT_LLVM/bin/clang" \
             --sysroot "$LONGSHOT_SYSROOT" --cache "$W/rust" --out "$W/bin/longshot-builder" \
-            --symbols "$W/out/longshot-builder.debug"
+            --symbols "$W/out/longshot-builder.debug" 2>&1 | tee "$W/program-build.log"
+          if grep -q "left out of the table" "$W/program-build.log"; then
+            echo "::error::The program (Linux): a system mod was left out of the program's manifest table"; exit 1; fi
           python3 -I scripts/longshot_builder.py check "$W/bin/longshot-builder" --target linux
           echo "PROGRAM=$W/bin/longshot-builder" >> "$GITHUB_ENV"
 
       - name: The program (dist profile, cross-built for Windows, stripped)
         if: matrix.platform == 'windows-x64'
+        env:
+          LONGSHOT_REQUIRE_SHADERS: '1'
         run: |
-          set -eu
+          set -euo pipefail
           cd "$W/longshot"
           python3 -I scripts/longshot_builder.py build --target windows --llvm-mingw "$LONGSHOT_MINGW" \
-            --cache "$W/rust" --out "$W/bin/longshot-builder.exe" --symbols "$W/out/longshot-builder.exe.debug"
+            --cache "$W/rust" --out "$W/bin/longshot-builder.exe" --symbols "$W/out/longshot-builder.exe.debug" \
+            2>&1 | tee "$W/program-build.log"
+          if grep -q "left out of the table" "$W/program-build.log"; then
+            echo "::error::The program (Windows): a system mod was left out of the program's manifest table"; exit 1; fi
           python3 -I scripts/longshot_builder.py check "$W/bin/longshot-builder.exe" --target windows
           echo "PROGRAM=$W/bin/longshot-builder.exe" >> "$GITHUB_ENV"
 
-      - name: The stock tree, the tools, the compiled shaders
+      - name: The tools
         run: |
           set -eu
-          "$W/bin/longshot-packager" release unpack "$W/stock.pack" "$W/stock-tree"
           if [ "$PLATFORM" = windows-x64 ]; then compiler=llvm-mingw; only="llvm-mingw ffmpeg sdl headers"
           else compiler=llvm; only="llvm sysroot ffmpeg sdl headers"; fi
           "$W/bin/longshot-packager" tools install "$W/tools" --lock "$W/longshot/tools.lock" --system "$PLATFORM" \
@@ -254,7 +397,18 @@ jobs:
           d=$(dirname "$(find "$W/tools" -maxdepth 3 -type d -name "$compiler" | head -1)")
           ls "$d"
           echo "TOOLS=$d" >> "$GITHUB_ENV"
-          python3 -I "$GITHUB_WORKSPACE/tools/release/squadala_builder.py" shaders --from "$W/stock-tree" --to "$W/longshot"
+
+      # (fix-v420-game-build-nvn-native-0144: the host C a player's first start compiles, and the renderer's own gpu/vk
+      # C++ (patches-v4 changes headers they share), syntax only, on the patched tree with the release's compiler and flags (Longshot's plan.rs): a patch
+      # that no longer compiles on this pin stops here, not at a player's first start. Host ~5 s, gpu/vk ~1 min.
+      # On Linux no --cxx: tools.lock's llvm has no bin/clang++; the script takes clang --driver-mode=g++ as toolchain.rs does.)
+      - name: The patched host and renderer compile (syntax only)
+        run: |
+          set -eu
+          if [ "$PLATFORM" = windows-x64 ]; then cc=(--target windows --cc "$LONGSHOT_MINGW/bin/clang" --cxx "$LONGSHOT_MINGW/bin/clang++")
+          else cc=(--target linux --cc "$LONGSHOT_LLVM/bin/clang" --sysroot "$LONGSHOT_SYSROOT"); fi
+          python3 -I -B tools/hookshot/host_compile_check_v4.py "$W/longshot" "${cc[@]}" \
+            --include "$TOOLS/ffmpeg/include" --headers "$TOOLS/headers" --patches hookshot/patches-v4
 
       - name: Third-party objects (the stock set's objects taken by their keys)
         env:
@@ -286,15 +440,32 @@ jobs:
           echo "FULL=$W/out/$full" >> "$GITHUB_ENV"
 
       - name: Deltas, manifest, sizes (N1)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           python3 -I tools/release/squadala_builder.py bases --pin hookshot/PIN-v4 --platform "$PLATFORM" | while read -r p tag sha file; do
             python3 -I tools/release/squadala_builder.py delta --base "$W/bases/$file" --full "$FULL" \
               --out "$W/out/squadala-builder-$SQ_VERSION-$PLATFORM-from-$tag.zst"
           done
+          # (bs-14) the last SQ_PRIOR_RELEASES Squadala programs: a delta from each (best effort, never red)
+          mkdir -p "$W/prior" && : > "$W/prior/prior.txt"
+          if [ "$SQ_PRIOR_RELEASES" -gt 0 ]; then
+            python3 -I tools/release/squadala_builder.py prior --repo "$GITHUB_REPOSITORY" --platform "$PLATFORM" \
+              --last "$SQ_PRIOR_RELEASES" --not-version "$SQ_VERSION" --out "$W/prior" ||
+              { echo "::warning::prior failed: no deltas from earlier Squadala programs"; : > "$W/prior/prior.txt"; }
+          fi
+          full_sha=$(sha256sum "$FULL" | cut -d' ' -f1)
+          while read -r p tag sha file; do
+            [ "$sha" != "$full_sha" ] || { echo "$tag: the same program, no delta"; continue; }
+            python3 -I tools/release/squadala_builder.py delta --base "$W/prior/$file" --full "$FULL" \
+              --out "$W/out/squadala-builder-$SQ_VERSION-$PLATFORM-from-$tag.zst" < /dev/null ||
+              { echo "::warning::no delta from $tag"; rm -f "$W/out/squadala-builder-$SQ_VERSION-$PLATFORM-from-$tag.zst"; }
+          done < "$W/prior/prior.txt"
           python3 -I tools/release/squadala_builder.py manifest --pin hookshot/PIN-v4 --version "$SQ_VERSION" \
             --platform "$PLATFORM" --full "$FULL" --deltas "$W/out" --release-url "$SQ_RELEASE_URL" \
-            --out "$W/out/squadala-builders.json" --squadala-ui "$(python3 -I tools/squadala_ui_mod.py --stamp)"
+            --out "$W/out/squadala-builders.json" --squadala-ui "$(python3 -I tools/squadala_ui_mod.py --stamp)" --train "$TRAIN" \
+            --extra-bases "$W/prior/prior.txt"
           cat "$W/out/squadala-builders.json"
           ls -l "$STOCK" "$W/out"
           { echo "### Squadala builder $SQ_VERSION ($PLATFORM)"; echo '```'; ls -l "$STOCK" "$W/out"; tail -3 "$W/sources.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -310,6 +481,14 @@ jobs:
           OOT_COOP_FETCH_LOCAL=1 squadala_fetch_builder "$W/local-builders.json" "$W/kit-made" "$STOCK" "$base_sha"
           echo "made $SQUADALA_PROGRAM by $SQUADALA_VIA"
           [ "$SQUADALA_VIA" = delta ]
+          # (bs-14) each earlier Squadala program the list has a delta from, as the kit finds it in its version folder
+          while read -r p tag sha file; do
+            grep -q "\"$sha\"" "$W/local-builders.json" || { echo "$tag: no delta listed"; continue; }
+            rm -rf "$W/kit-prior" && mkdir -p "$W/kit-prior" && cp "$W/prior/$file" "$W/kit-prior/Longshot"
+            OOT_COOP_FETCH_LOCAL=1 squadala_fetch_builder "$W/local-builders.json" "$W/kit-prior" < /dev/null
+            echo "$tag: made $SQUADALA_PROGRAM by $SQUADALA_VIA"
+            [ "$SQUADALA_VIA" = delta ]
+          done < "$W/prior/prior.txt"
 
       # (dev, main and integrate-* only, after a good build, each cache once per key; the target folders without cargo's
       # incremental files. integrate-* is today's integration branch: a cache saved there is read by later runs on it)
@@ -354,7 +533,8 @@ jobs:
 
   kit-decode:
     name: kit decode (windows-x64)
-    needs: build
+    needs: [reuse, build]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.reuse.outputs.hit == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -365,6 +545,8 @@ jobs:
           path: files
       - name: The kit's zstd.exe and the stock release
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $z = (python -I tools/release/squadala_builder.py zstd-pin --pin hookshot/PIN-v4 --platform windows-x64).Split(' ')
@@ -374,17 +556,26 @@ jobs:
           "ZSTD=$((Resolve-Path (Join-Path zstd $z[2])).Path)" >> $env:GITHUB_ENV
           python -I tools/release/squadala_builder.py fetch-base --pin hookshot/PIN-v4 --platform windows-x64 --out bases
           if ($LASTEXITCODE) { throw 'fetch-base failed' }
+          # (bs-14) the earlier Squadala programs, as the build took them (best effort: none = those checks are skipped)
+          New-Item -ItemType Directory -Force -Path prior | Out-Null
+          Set-Content -LiteralPath prior/prior.txt -Value '' -NoNewline
+          if ([int]$env:SQ_PRIOR_RELEASES -gt 0) {
+            $v = (Get-Content -LiteralPath files/squadala-builders.json -Raw | ConvertFrom-Json).version
+            python -I tools/release/squadala_builder.py prior --repo $env:GITHUB_REPOSITORY --platform windows-x64 --last $env:SQ_PRIOR_RELEASES --not-version $v --out prior
+            if ($LASTEXITCODE) { Write-Host '::warning::prior failed: the earlier-program checks are skipped'; $global:LASTEXITCODE = 0 }
+          }
       - name: Stock program (made windowed) -> ours by the delta, with the kit's zstd and longshot-delta.ps1
         shell: powershell
         run: |
           $stock = (Get-ChildItem bases -Filter 'longshot-builder-*-windows-x64.exe' | Select-Object -First 1).FullName
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\tests\longshot_delta_test.ps1 -Zstd $env:ZSTD `
-            -Stock $stock -Manifest files\squadala-builders.json -Files files
+            -Stock $stock -Manifest files\squadala-builders.json -Files files -Prior prior
           if ($LASTEXITCODE) { exit 1 }
 
   manifest:
     name: one list with both platforms
-    needs: build
+    needs: [reuse, build]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.reuse.outputs.hit == 'true')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
@@ -401,9 +592,10 @@ jobs:
           import json
           lists = [json.load(open(p + "/squadala-builders.json", encoding="utf-8")) for p in ("windows", "linux")]
           m, other = lists
-          for key in ("v", "version", "url", "longshot", "decode", "squadala_ui"):
+          for key in ("v", "version", "url", "longshot", "decode", "squadala_ui", "train", "built_as"):
               assert m.get(key) == other.get(key), "the two lists differ in " + key
           assert m.get("squadala_ui"), "no squadala_ui stamp: the builder has no Squadala window (tools/squadala_ui_mod.py)"
+          assert m.get("train"), "no train key (row bs-6): a later run could not reuse this set"
           m["platforms"].update(other["platforms"])
           assert sorted(m["platforms"]) == ["linux-x64", "windows-x64"]
           with open("squadala-builders.json", "w", encoding="utf-8", newline="\n") as f:
@@ -419,7 +611,7 @@ jobs:
 
   publish:
     name: upload to the tag's release
-    if: github.ref_type == 'tag'
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.kit-decode.result == 'success' && needs.manifest.result == 'success' }}
     needs: [build, kit-decode, manifest]
     runs-on: ubuntu-24.04
     permissions:

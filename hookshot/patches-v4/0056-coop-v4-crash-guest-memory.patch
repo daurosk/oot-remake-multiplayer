@@ -1,6 +1,6 @@
 coop: a crash record holds the guest memory its registers and stack slots point at
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0054. Apply with: git apply hookshot/patches-v4/0056-coop-v4-crash-guest-memory.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0054. Apply with: git apply hookshot/patches-v4/0056-coop-v4-crash-guest-memory.patch
 
 A record named an address but not what was there (row 1098: which screen layout was missing). The builder, which already
 reads the game's stacks, now also reads 48 bytes at each register and each of the first 128 guest stack slots that holds a
@@ -10,7 +10,7 @@ where printable (ASCII and UTF-16, so the kit's masking sees it; a text holding 
 change only: no game rebuild.
 
 diff --git a/builder/crates/build-core/src/crash_block.rs b/builder/crates/build-core/src/crash_block.rs
-index f66ee3032..cab861e65 100644
+index 74a0b1794..03f823e29 100644
 --- a/builder/crates/build-core/src/crash_block.rs
 +++ b/builder/crates/build-core/src/crash_block.rs
 @@ -235,6 +235,18 @@ impl Seen {
@@ -74,7 +74,7 @@ index f66ee3032..cab861e65 100644
  /// How a run's block ended: read once the game has ended.
  #[derive(Clone, Debug, Default)]
  pub struct End {
-@@ -450,6 +497,18 @@ fn look(pid: u32, block: Vec<u8>, h: &Head) -> Seen {
+@@ -474,6 +521,18 @@ fn look(pid: u32, block: Vec<u8>, h: &Head) -> Seen {
      } else {
          Source::None
      };
@@ -93,7 +93,7 @@ index f66ee3032..cab861e65 100644
      Seen { block, maps, memory, frames: None, source, when: now(), dump: None }
  }
  
-@@ -715,6 +774,13 @@ mod win {
+@@ -739,6 +798,13 @@ mod win {
              }
          }
          let source = if frames.is_some() || !memory.is_empty() { Source::Process } else { Source::None };

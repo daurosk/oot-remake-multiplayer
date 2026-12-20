@@ -41,7 +41,8 @@
 #include <variant>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/messages/objects.hpp"
 #include "coop_caller_orders.h"
 #include "coop_every.h"
 #include "coop_move_state.h"
@@ -451,6 +452,42 @@ inline constexpr std::array kAskKeys{
     MakeKey("Enemy_MiddleBoss_IronKnuckle_Nabooru", "IsRequestEvent", Kind::boolean),
 };
 
+// fix-twinrova-merge-0144 (rca-twinrova-no-merge-0144 (3) P1): Koume's and Kotake's "died from a real hit" bool (both
+// run Kotake's AI files: action.root node 15 sets it in InterruptDie when QueryDamageCalculatorGetDamage says yes; the
+// utility root's MiddleDemo StartEvent asks SageOfSpirit_BossChange on it). A death given to the Life step (a test
+// kill, our fallbacks) takes life with no hit read, so neither sister asks the merge. Never carried, read or put back:
+// set true only by Table::ForceMerge, through the game's own bool setter (main+0xd6cb40: finds the key by name,
+// leaves a locked one alone; a blackboard without the key is left as it is).
+inline constexpr std::array kMergeKeys{
+    MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsDamagedDie", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsDamagedDie", Kind::boolean),
+};
+
+// build-twinrova-sisters-idle-0144 (rca-twinrova-sisters-idle-0144): the flag a sister's circling move (runprovoke) sets
+// and clears again. While one is set, the sisters' battle manager does not count down to its next attack order
+// (main+0x27211d8 looks this key's id up in her blackboard, main+0x272125c reads the bool). A sister made ours in that
+// move never runs its end here, so the flag stayed on and no order came any more. Never carried or put back: set false
+// only by Table::ClearLock, through the game's own setter, as the merge key above.
+inline constexpr std::array kLockKeys{
+    MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsStateChangeLockedByAnime", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsStateChangeLockedByAnime", Kind::boolean),
+};
+static_assert(kLockKeys[0].id == 0xab766980u);  // (the id the manager asks for, read in the game's code)
+
+// build-twinrova-idle-2-0144 B2 (rca-twinrova-idle-2-0144 (2)): the sisters' own state bools the idle net's line names
+// (both run Kotake's AI files and blackboard table: BlackboardParamTable_Enemy_DungeonBoss_Kotake). Read only: never
+// carried, put back or set.
+inline constexpr std::array kSisterStateKeys{
+    MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsMainMove", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsPreMainMove", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsUnderIntervalThreshold", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsStartAttackAnime", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsMainMove", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsPreMainMove", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsUnderIntervalThreshold", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsStartAttackAnime", Kind::boolean),
+};
+
 // An ask key is a blackboard bool, one per actor, and no row, watched or read key of its actor.
 constexpr bool AskFits() {
     for (std::size_t i = 0; i < kAskKeys.size(); ++i) {
@@ -536,6 +573,12 @@ std::vector<Key> KeysOf(std::string_view boss);
 std::vector<Key> WatchKeysOf(std::string_view boss);
 // design-boss-event-flag-0142 phase 0: the actor's ask key of kAskKeys (none, or one).
 std::vector<Key> AskKeysOf(std::string_view boss);
+// fix-twinrova-merge-0144: the actor's merge key of kMergeKeys (none, or one).
+std::vector<Key> MergeKeysOf(std::string_view boss);
+// build-twinrova-sisters-idle-0144: the actor's lock key of kLockKeys (none, or one).
+std::vector<Key> LockKeysOf(std::string_view boss);
+// build-twinrova-idle-2-0144 B2: the actor's state keys of kSisterStateKeys (none, or four), in that order.
+std::vector<Key> SisterStateKeysOf(std::string_view boss);
 // 6a: the keys of kReadKeys of one actor.
 std::vector<Key> ReadKeysOf(std::string_view boss);
 
@@ -626,8 +669,11 @@ constexpr bool CopyWatched(std::uint32_t key) {
     }
     return false;
 }
+// fix-gohma-walls-0144: follow_move (CoopMoveState::CopyFollowsOwner) puts the CCT move state back to the owner's
+// too, by the same frames (only a state the game has a slot for, CoopMoveState::AtMadeOurs' rule).
 std::vector<BrainValue> CopyPlan(std::span<const Key> keys, const BrainState& theirs, const BrainState& ours,
-                                 std::map<std::uint32_t, std::uint64_t>& differ, std::uint64_t frame);
+                                 std::map<std::uint32_t, std::uint64_t>& differ, std::uint64_t frame,
+                                 bool follow_move = false);
 
 // design-boss-sync-adult2 P0: one boss's fight line, every kFightLineUs while it is walked (owner and copy alike):
 // "<actor> <owner|copy> p<owner>: rows <key>=<value>...; watch <key>=<value>...; back <key>=<count>..."
@@ -680,6 +726,23 @@ public:
     std::vector<std::string> TakeFightLines();
     // design-boss-event-flag-0142 phase 0: the ask flags' changes since the last take (oldest first, 64 at most).
     std::vector<AskChange> TakeAskRises();
+    // design-boss-event-flag-0142 P1: set this boss's own ask flag (IsRequestEvent) true through the game's own
+    // setter at the next Step, so its own StartEvent asks its scene (coop_boss_ask.h Due). False: not listed, or it has
+    // no ask key.
+    bool ForceAsk(std::uint64_t actor);
+    // fix-twinrova-merge-0144 P1: set the merge key (kMergeKeys) true on one listed actor named `name` (our owned one
+    // first, else a copy) through the game's own bool setter at the next Step, so its own AI asks the merge. Returns
+    // the actor, or 0: none listed by that name, or it has no merge key (nothing set).
+    std::uint64_t ForceMerge(std::string_view name);
+    // build-twinrova-sisters-idle-0144: set this sister's lock flag (kLockKeys) false at the next Step, before the boss
+    // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
+    // False: not listed, or an actor with no lock key.
+    bool ClearLock(std::uint64_t actor);
+    // ... and the flag as the last Step read it (nothing: not read).
+    std::optional<bool> LockRead(std::uint64_t actor) const;
+    // build-twinrova-idle-2-0144 B2: "main=1 pre=0 interval=? start-anime=0 lock=1" as the last Step read them (?: not
+    // read or not found); "not listed" for an actor not on the list.
+    std::string SisterStateRead(std::uint64_t actor) const;
     // The steady clock the fight lines are timed by (tests: their own).
     void SetClock(std::uint64_t (*now_us)()) { clock_ = now_us; }
     // Bosses of ours whose hand-over put in at least one value that differed from ours (since the last call): their AI
@@ -705,6 +768,17 @@ private:
         std::vector<Slot> reads;         // 6a: its read keys (ReadKeysOf), found in `blackboard` as `slots` are
         std::vector<Slot> asks;          // design-boss-event-flag-0142 P0: its ask key (AskKeysOf), found as `slots` are
         std::int32_t ask_last = -1;      // its ask flag as last read (-1: not read yet)
+        bool force_ask = false;          // design-boss-event-flag-0142 P1: ForceAsk, set at the next Step
+        std::vector<Slot> merges;        // fix-twinrova-merge-0144: its merge key (MergeKeysOf), found as `slots` are
+        bool force_merge = false;        // fix-twinrova-merge-0144: ForceMerge, set at the next Step
+        std::vector<Slot> locks;         // build-twinrova-sisters-idle-0144: her lock key (LockKeysOf), found as `slots`
+        bool clear_lock = false;         // ... ClearLock, kept until the call is made
+        // fix-boss-takeover-edges-0145 (1): no longer listed (the session ended: Publish({})) with clear_lock still to
+        // make: kept for that write only (Step does nothing else for it), then forgotten. Listed again: a new entry.
+        bool lock_only = false;
+        std::optional<bool> lock_last;   // ... the flag as last read
+        std::vector<Slot> states;        // build-twinrova-idle-2-0144 B2: her state keys (SisterStateKeysOf), found as `slots`
+        std::vector<std::optional<bool>> state_last;  // ... as last read (LockOf), one per key
         std::optional<BrainState> read_mine;  // 6a: ours: their values as last read
         std::uint32_t put = 0;           // this hand-over's counts, for its note
         std::uint32_t same = 0;
@@ -775,6 +849,7 @@ private:
     std::vector<AskChange> ask_changes_;             // (TakeAskRises)
     // design-boss-event-flag-0142 P0: the entry's ask flag read; a change is kept (mutex_ held).
     void AskOf(CoopPuppet::Guest& guest, Entry& e);
+    void LockOf(CoopPuppet::Guest& guest, Entry& e);  // build-twinrova-sisters-idle-0144: lock_last (mutex_ held)
     CoopEvery::Every fight_every_{kFightLineUs};     // design-boss-sync-adult2 P0
     std::uint64_t (*clock_)() = CoopEvery::NowUs;
     std::vector<std::uint64_t> changed_;  // (TakeChanged)
@@ -782,7 +857,7 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;
-    enum class Pending : std::uint8_t { none, malloc, set } pending_ = Pending::none;
+    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of
@@ -792,5 +867,21 @@ private:
 };
 
 Table& TheTable();
+
+// design-boss-owner-model-0144 P2: the player a fight line (Table::TakeFightLines: "<name> owner pN:" in the owner's
+// game, "<name> copy pN:" in a copy's, N the boss's owner) names as the boss's owner; 0 when it names none.
+inline int FightLineOwner(std::string_view line) {
+    for (const std::string_view role : {std::string_view(" owner p"), std::string_view(" copy p")}) {
+        if (const auto at = line.find(role); at != std::string_view::npos) {
+            int n = 0;
+            std::size_t i = at + role.size();
+            for (; i < line.size() && line[i] >= '0' && line[i] <= '9' && n < 1000; ++i) {
+                n = n * 10 + (line[i] - '0');
+            }
+            return i < line.size() && line[i] == ':' ? n : 0;
+        }
+    }
+    return 0;
+}
 
 }  // namespace CoopBrainState

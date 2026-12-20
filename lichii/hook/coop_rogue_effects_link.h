@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Trial of Courage (code prefix rogue), phase P1a (design-rogue-arsenal "Phase P1a", appendix A2 / A3): the Link-side
+// rows of the ONE table (coop_rogue_arsenal.h) as pure rules. No emulator code: tests/lichii/rogue_effects_link_test.cpp.
+// The game's side is coop_rogue_effects_link_game.h.
+//
+// - Loadout: the key / scale / vitals rows our Link owns, each at its level (the make rows are the Runner's,
+//   coop_rogue_effects.h). Each Step says what to do now (Orders): a ward up or down, life / max / magic to write,
+//   one-shot looks (keys) to start on our Link's own effect user.
+//     nayrus_ward      every cooldown (x Haste) a ward is up for amount ms: the game's NayruLove look, and while it is
+//                      up our Link takes pct (0) of every hit (the Life step, LinkTakes).
+//     fairys_favor     every cooldown (x Haste) amount quarter hearts mended (Healing_HP, Healing_HP_Full when it
+//                      fills). At full life it waits, its timer kept ready.
+//     great_fairys_gift at each new wave (Wave): magic given back, amount percent of the most (Healing_MP_Full,
+//                      Dm_FairyFountain_Power_Up), and a ward for ward_ms when the level has one.
+//     might / fortitude percent of our hits on an enemy / of an enemy's hit on our Link (Mods; the Life step).
+//     haste / bloom    the timers' cooldowns and the make rows' count (Mods; the Runner's Tune).
+//     heart_vessel     amount hearts more, filled on the pick; taken back when the row goes (the dev command's off).
+//     magic_font       amount percent of the most magic back every cooldown_ms (not a fired effect: no Haste).
+// - Holds (design 4.1): nothing fires while our Link is downed, in an event, in a menu, in a load or in an enemy
+//   form; a timer due then is kept ready, a wave's gift and a Heart Vessel wait. A ward up ends on its time even then.
+// - Taken: a percent of a hit with the parts carried to the next hit (as CoopDifficulty::LinkTakes), so a 55%
+//   Fortitude also counts on quarter-heart hits.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "coop_rogue_arsenal.h"
+#include "coop_rogue_effects.h"
+
+namespace CoopRogueEffectsLink {
+
+using Row = CoopRogueArsenal::Row;
+using Hold = CoopRogueEffects::Hold;
+
+inline constexpr std::int32_t kMostQuarters = 80;   // CHOICE: 20 hearts, the game's own most
+inline constexpr std::int32_t kLeastQuarters = 4;   // CHOICE: a Heart Vessel taken back never leaves less than 1 heart
+inline constexpr std::string_view kWardKey = "NayruLove";              // design fact 7
+inline constexpr std::string_view kHealKey = "Healing_HP";             // design fact 7
+inline constexpr std::string_view kHealFullKey = "Healing_HP_Full";    // design fact 7
+inline constexpr std::string_view kMagicFullKey = "Healing_MP_Full";   // design fact 7
+inline constexpr std::string_view kGiftKey = "Dm_FairyFountain_Power_Up";  // design fact 7
+
+// What the owned upgrades make of the run's numbers (appendix A3).
+struct Mods {
+    std::uint32_t might_pct = 100;       // our hits on an enemy
+    std::uint32_t fortitude_pct = 100;   // an enemy's hit on our Link
+    std::uint32_t haste_permille = 1000; // every effect timer's cooldown
+    std::uint32_t bloom_permille = 1000; // the make rows' cooldown
+    std::uint32_t bloom_extra = 0;       // the make rows: this many more a fire
+    std::int32_t vessel_quarters = 0;    // hearts added, in quarters
+    std::uint32_t font_pct = 0;          // magic back every font_every_ms, percent of the most
+    std::uint32_t font_every_ms = 0;
+    // P2: iron_hide's every nth enemy hit dropped (0: none); embrace owned; magnet's reach (decimetres, 0: none) and
+    // swiftness' percent (100: none), both N5 guesses (trial rows).
+    std::uint32_t iron_every = 0;
+    bool embrace = false;
+    std::uint32_t magnet_dm = 0;
+    std::uint32_t stride_pct = 100;
+    // P2c shatter's partner ice_arrow: our Link's own hits on a frozen enemy (100: none; the Life step, with Might).
+    std::uint32_t frost_pct = 100;
+    // A timed Link row's cooldown with Haste.
+    std::uint32_t Cooldown(std::uint32_t ms) const;
+    // The Runner's make rows: Haste x Bloom, in thousandths.
+    std::uint32_t MakePermille() const;
+};
+
+// Our Link's life and magic as read this frame (quarter hearts; magic in the game's own units).
+struct Vitals {
+    std::int32_t life = 0;
+    std::int32_t max = 0;
+    std::optional<std::int32_t> mp;      // none: no magic record found
+    std::optional<std::int32_t> mp_max;  // none: not known
+};
+
+struct Orders {
+    std::optional<std::uint32_t> ward_up_ms;  // a ward (re)started: up this long from now
+    bool ward_end = false;                    // the ward is down now
+    std::optional<std::int32_t> life;         // writes into our Link's records
+    std::optional<std::int32_t> max;
+    std::optional<std::int32_t> mp;
+    std::vector<std::string_view> keys;       // one-shot looks on our Link's effect user
+    std::vector<std::string> lines;           // what happened (logged by the caller)
+    bool Any() const { return ward_up_ms || ward_end || life || max || mp || !keys.empty(); }
+};
+
+class Loadout {
+public:
+    enum class Armed : std::uint8_t { ok, unknown, not_live, make };
+    // Owns `id` at `level` (clamped to the row's levels); owned already: the new level. A make row is the Runner's.
+    Armed Arm(std::string_view id, int level);
+    // Every row goes; a ward that is up ends at the next Step, the hearts of a Heart Vessel are taken back then.
+    void Disarm();
+    void Disarm(std::string_view id);  // one row (P2: a combo replaces its partners)
+    bool On() const { return !owned_.empty(); }
+    // Still something to do: rows owned, a ward to end, hearts to take back.
+    bool Busy() const { return On() || ward_on_ || vessel_target_ != 0; }
+    int Level(std::string_view id) const;  // 0: not owned
+    Mods mods() const;
+    std::string Show() const;              // "nayrus_ward 2, might 1" (none: empty)
+    // A new wave began (the hordes' director; the dev command /rogue wave).
+    void Wave() { wave_ = true; }
+    bool WavePending() const { return wave_; }
+    // A scene swap (design 4.4): every timer at a full cooldown from `now_ms`, a ward up ends.
+    void Rearm(std::uint64_t now_ms);
+    bool WardOn() const { return ward_on_; }
+    // P2b embrace: true once each time it becomes ready (its pick, a new wave); the Life step then holds it until a
+    // killing blow is turned (Embraced: the ward and the fill come at the next Step).
+    bool TakeEmbraceReady() { return std::exchange(embrace_new_, false); }
+    void Embraced() { embraced_ = true; }
+    std::uint64_t WardUntil() const { return ward_until_; }
+    // What is due at `now_ms`. `vitals`: none while our Link's records cannot be read (no heal, gift or vessel then).
+    Orders Step(std::uint64_t now_ms, const Hold& hold, const std::optional<Vitals>& vitals);
+
+private:
+    struct Owned {
+        const Row* row = nullptr;
+        int level = 1;
+        std::optional<std::uint64_t> last;  // the last fire (or re-arm); none: ready
+    };
+    Owned* Find(std::string_view id);
+    const Owned* Find(std::string_view id) const;
+    bool Due(const Owned& o, std::uint64_t now_ms, std::uint32_t cooldown) const;
+    void StartWard(Orders& out, std::uint64_t now_ms, std::uint32_t ms);
+
+    std::vector<Owned> owned_;
+    bool ward_on_ = false;
+    std::uint64_t ward_until_ = 0;
+    bool wave_ = false;
+    std::int32_t vessel_ = 0;         // quarters of max we added and still hold
+    std::int32_t vessel_target_ = 0;  // the Heart Vessel's quarters last put in force
+    std::optional<std::uint64_t> font_last_;
+    bool embrace_new_ = false;
+    bool embraced_ = false;
+};
+
+// `pct` percent of a hit `sum`, the parts of a point carried in `carry` (hundredths, below 100) to the next hit.
+// A heal (0 or less) and 100 percent pass as they are.
+std::int32_t Taken(std::int32_t sum, std::uint32_t pct, std::int32_t& carry);
+
+}  // namespace CoopRogueEffectsLink

@@ -222,6 +222,116 @@ class OtherShortsTest(unittest.TestCase):
                                                  lambda p: 0), [])
 
 
+def _old_other_shorts(game_packs, game_table, mod_packs, entry_of):
+    """other_shorts as it was before fix-size-tables-memory-0144 (every member's bytes held): the reference."""
+    kind, parent_of, MARGIN = size_guard.kind, size_guard.parent_of, size_guard.MARGIN
+    cands = []
+    for mod, packs in mod_packs:
+        for actor in sorted(packs):
+            for path, data in sorted(packs[actor].items()):
+                entry = entry_of(path)
+                if entry:
+                    cands.append((mod, actor, path, data, entry))
+    if not cands:
+        return []
+    paths = {c[2] for c in cands}
+    kinds = {kind(c[2]) for c in cands}
+    parents = {}
+    for _, _, path, data, _ in cands:
+        if path not in parents:
+            parents[path] = parent_of(path, data)
+    parent_kinds = {kind(p) for p, par in parents.items() if par}
+    lengths, game, best = {}, size_guard.GameSizes(), {}
+    for _, members in game_packs:
+        for path, data in members.items():
+            if path in paths:
+                lengths[path] = min(lengths.get(path, len(data)), len(data))
+            k = kind(path)
+            if k in kinds:
+                game.add(path, data, game_table.get(path))
+            if k in parent_kinds:
+                entry = game_table.get(path)
+                par = parent_of(path, data) if entry else None
+                if par and ((k, par) not in best or entry > best[(k, par)][0]):
+                    best[(k, par)] = (entry, len(data), path)
+    out = []
+    for mod, actor, path, data, entry in cands:
+        if path in lengths:
+            game_entry = game_table.get(path)
+            if not game_entry or len(data) <= lengths[path]:
+                continue
+            grown = len(data) - lengths[path]
+            need = game_entry + 2 * grown + MARGIN
+            rule = f"grown by {grown} bytes over the game's {lengths[path]} on its entry {game_entry}"
+        else:
+            need, rule = game.need(path, data)
+            par = parents.get(path)
+            copied = best.get((kind(path), par)) if par else None
+            if copied:
+                n = copied[0] + 2 * max(0, len(data) - copied[1]) + MARGIN
+                if n > need:
+                    need, rule = n, f"copied: the game's largest entry with $parent {par} ({copied[2]}, {copied[0]})"
+        if entry < need:
+            out.append(size_guard.Short(f"{mod}: {actor}", path, entry, need, rule))
+    return out
+
+
+class OtherShortsStreamTest(unittest.TestCase):
+    """fix-size-tables-memory-0144 (row 1236, MemoryError): other mods' actor packs are read one at a time and only a
+    small record of each member with an entry is kept; the result is the one the old all-in-memory read gave."""
+
+    O = OtherShortsTest
+
+    def fixture(self):
+        o = self.O
+        ap = o.ap(o, 9)
+        game_packs = {"Obj_BrokenRock_A_01": {o.GAME_AP: ap, o.WALL_AP: doc(300), o.ELINK: doc(20)},
+                      "WallCrack": {o.WALL_AP: doc(280), "Sound/W.bnk": b"s" * 50}}
+        game_table = Table({o.GAME_AP: 6728, o.WALL_AP: 9592, o.ELINK: 5160, "Sound/W.bnk": 5200})
+        other_parent = byml.dumps({"$parent": "Work/Actor/Other.engine__actor__ActorParam.gyml"})
+        mods = [
+            ("zz_A", {"Obj_Rando_B": {o.RANDO_AP: o.ap(o, 11), o.ELINK: doc(60), "Sound/W.bnk": b"t" * 90},
+                      "Obj_Rando_A": {"Actor/New.engine__actor__ActorParam.bgyml": o.ap(o, 14), "x/none.bin": b"z"}}),
+            ("zz_B", {"Obj-Rando": {o.RANDO_AP: other_parent, o.ELINK: doc(20)},
+                      "Obj": {"Sound/W.bnk": b"s" * 50}}),
+        ]
+        rows = dict(game_table.rows)
+        rows.update({o.RANDO_AP: 6728, "Actor/New.engine__actor__ActorParam.bgyml": 7000, o.ELINK: 5160})
+        return game_packs, game_table, mods, rows.get
+
+    def test_the_result_is_the_old_one(self):
+        game_packs, game_table, mods, entry_of = self.fixture()
+        want = _old_other_shorts(game_packs.items(), game_table, mods, entry_of)
+        self.assertTrue(want)
+        self.assertEqual(size_guard.other_shorts(game_packs.items(), game_table, mods, entry_of), want)
+        # (lazy: packs in the order a folder lists its files, not sorted; the same shorts in the same order)
+        lazy = ((m, iter(sorted(packs.items(), reverse=True))) for m, packs in mods)
+        self.assertEqual(size_guard.other_shorts(iter(game_packs.items()), game_table, lazy, entry_of), want)
+
+    def test_many_large_packs_keep_memory_bounded(self):
+        import tracemalloc
+        size, count = 1 << 20, 40   # (40 MB of members in all; one pack is 1 MB)
+        o = self.O
+        game_packs = [("Obj_BrokenRock_A_01", {o.ELINK: doc(20)})]
+        game_table = Table({o.ELINK: 5160})
+
+        def packs(mod):
+            for i in range(count):
+                yield f"Obj_{i:03}", {o.ELINK: doc(60), f"Model/{mod}_{i}.bfres": bytes(size)}
+
+        def entry_of(path):
+            return 5160 if path == o.ELINK else (size + 10 if path.endswith(".bfres") else 0)
+
+        tracemalloc.start()
+        try:
+            got = size_guard.other_shorts(game_packs, game_table, ((m, packs(m)) for m in ("zz_A", "zz_B")), entry_of)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(len(got), 2 * count)   # (the grown ELink of every pack)
+        self.assertLess(peak, 4 * size)
+
+
 class _Plain:
     @staticmethod
     def decompress(data):

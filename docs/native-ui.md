@@ -31,7 +31,7 @@ scroll mark; `hookshot/src/coop_chat_log.*`, `coop_chatbox.*`).
 |---|---|
 | A line to everyone (`CHAT`) | a row bottom left: the name (`Pa_CoopChatName_N`) in the speaker's colour, what was said right after it (`Pa_CoopChatText_N`) in the game's own; 5 rows, a line wraps to 3, 10 s then a 0.5 s fade |
 | A private line to you (`WHISPER`) | the talk window `CoopTalk_00`, the sender on the name plate, as all chat was in 0.14.2 |
-| What you type (T) | the open box: 8 rows over the backing, the scroll mark, the typing line `All: hello_` / `To Saria: hello_` |
+| What you type (T) | the open box: 8 rows over the backing, the scroll mark (only with more than 8 rows to scroll), the typing line `All: hello_` / `To Saria: hello_` |
 | H | the same 8 rows without a typing line, for 10 s; no key taken |
 | A room notice, the held line | the banner, as below |
 

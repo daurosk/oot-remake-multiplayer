@@ -14,6 +14,7 @@
 #include "coop_hallway.h"
 #include "coop_hv_side_game.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -28,7 +29,9 @@
 #include "coop/net/client.hpp"
 #include "coop_actor_events.h"
 #include "coop_boss.h"
+#include "coop_core_switches.h"  // design-boss-owner-model-0144 P5: the boss_down_spectate key
 #include "coop_dbno_body.h"
+#include "coop_dbno_seats.h"   // design-trial-seats-0145: RosterNumber
 #include "coop_emote_body.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
@@ -42,6 +45,9 @@
 #include "coop_teleport.h"
 #include "coop_teleport_game.h"
 #include "coop_pad_claims.h"  // design-form-buttons-0143 R3-R5a
+#include "coop_rogue_run.h"   // design-rogue-core P1c: the run's rules
+#include "coop_mod_data.h"    // audit-trial-run-0144 F8: each player's trial_me
+#include "coop_local_net.h"   // design-trial-seats-0145 S3: our seats' numbers and envelopes
 
 namespace CoopDbno {
 namespace {
@@ -73,10 +79,12 @@ struct Glue {
     std::mutex mutex;  // everything below that is not atomic
     Rules rules;       // the server's DBNO_MODE; off until it says
     bool heard = false;  // this connection has had its DBNO_MODE
+    bool run_said = false;  // design-rogue-core P1c: the run's rules were logged (once a run)
     Roster roster;     // the others' DBNO_STATE
     struct HoldIn {
         std::uint8_t from;
         bool holding;
+        std::uint8_t target;  // design-trial-seats-0145 S3: ours, or a seat of ours (RouteHold)
     };
     std::vector<HoldIn> holds;        // network thread -> frame
     struct ThreatIn {
@@ -101,6 +109,7 @@ struct Glue {
     bool was_button = false;  // A last frame (the spectator's switch)
     std::uint64_t game_overs = 0;  // row 350: CoopSave::GameOverSaves as the last frame saw it
     bool move_refused = false;  // the respawn's move could not even be asked
+    bool seat_move_done = false;  // design-trial-seats-0145 S1: a move beside a seat of ours (one room): done next frame
 
     // The game's threads.
     LifeGuard guard;
@@ -114,6 +123,8 @@ struct Glue {
     std::atomic<PadMode> pad_mode{PadMode::game};
     std::atomic<bool> button{false};  // A as the player holds it (before we take it): spectating's next player
     std::atomic<bool> revive_button{false};  // pad::revive (B, row 317) as the player holds it: the Reviver
+    // fix-ganon-p2-starter-0144 P2: downed or spectating while our Link is in an event of our own (Frame -> OnPad).
+    std::atomic<bool> own_event_pad{false};
     std::atomic<bool> ocarina_down{false};   // U13: downed or spectating with our free Ocarina out (Frame)
     std::atomic<std::uint32_t> ocarina_reads{0};  // U13: pad reads since then (DownedOcarinaPad's B pulse)
     std::atomic<bool> enemies_near{false};  // the objects walk
@@ -183,7 +194,7 @@ bool Change(const proto::DbnoMode& want) {
     proto::DbnoMode ask = want;
     ask.set_by = 0;
     return session->with_client([&](coop::net::Client& client) {
-        return client.state() == coop::net::State::connected && client.is_host() && client.send(ask);
+        return client.state() == coop::net::State::connected && client.hosts_rules() && client.send(ask);
     });
 }
 
@@ -208,13 +219,13 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
         switch (command->kind) {
         case Command::Kind::show:
             line = RulesLine(now, client.player_number(), NameOf(client, now.set_by)) +
-                   (client.is_host() ? ". /dbno on, off, time 60, hold 3, hearts 3 change it" : "");
+                   (client.hosts_rules() ? ". /dbno on, off, time 60, hold 3, hearts 3 change it" : "");
             return;
         case Command::Kind::bad:
             line = "dbno: /dbno on, /dbno off, /dbno time 60, /dbno hold 3, /dbno hearts 3, or /dbno alone";
             return;
         case Command::Kind::change:
-            if (!client.is_host()) {
+            if (!client.hosts_rules()) {
                 line = "dbno: only the host can change it";
                 return;
             }
@@ -305,7 +316,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     } else if (const auto* r = std::get_if<proto::DbnoRevive>(&event.message)) {
         std::lock_guard lock(g.mutex);
         if (g.holds.size() < 64) {
-            g.holds.push_back({r->player_number, r->holding});
+            g.holds.push_back({r->player_number, r->holding, r->target});
         }
     }
 }
@@ -346,9 +357,34 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Issue 423: each player's Heroes vs Villains side, read before our lock (the side book has its own). A Villain is
     // in the team as one who never counts as up (CoopDbno::Standing), and is no fallen player to revive.
     std::array<bool, proto::kMaxPlayers + 1> villain_of{};
+    // audit-trial-run-0144 F8: in a run only the players whose trial_me says in_arena count as up (read before our
+    // lock too; the mod data has its own). One still on the way or left outside never keeps our fall from being the
+    // run's all down, and is never watched or come up beside (out of the arena).
+    // rca-trial-bystander-0144 fix 5.2: the run's rules only for a game that plays its run file. One outside it (a
+    // refused or cancelled guest, a joiner before its trip, a failed trip, the Trial switch off) keeps the story's.
+    const bool run_on = CoopDbno::RunRulesHere(CoopRogue::RunOn(), CoopSave::TrialOn());
+    std::array<bool, proto::kMaxPlayers + 1> out_of_run{};
+    // design-trial-seats-0145 S3 (4): a seat of another PC has no trial_me of its own: it is in the run while its
+    // game's trial_seats lists it and that game is in the arena. No game lists one: as before.
+    std::vector<std::pair<CoopRogue::MeInfo, std::vector<std::uint8_t>>> seat_lists;
     for (const auto& r : remotes) {
         if (r.number <= proto::kMaxPlayers) {
             villain_of[r.number] = CoopHvSideGame::SideOf(r.number) == proto::HvSide::villain;
+            if (run_on) {
+                const auto b = CoopModData::Get(r.number, CoopModData::kCoopModId, "trial_me");
+                const auto me = b ? CoopRogue::UnpackMe(*b) : std::nullopt;
+                out_of_run[r.number] = !me || me->phase != CoopRogue::Phase::in_arena;
+                const auto sb = me ? CoopModData::Get(r.number, CoopModData::kCoopModId, "trial_seats") : std::nullopt;
+                if (auto seats = sb ? CoopRogue::UnpackSeats(*sb) : std::nullopt; seats && !seats->empty()) {
+                    seat_lists.emplace_back(*me, std::move(*seats));
+                }
+            }
+        }
+    }
+    for (const auto& r : remotes) {
+        if (r.number > proto::kMaxPlayers || !out_of_run[r.number]) continue;
+        for (const auto& [parent, seats] : seat_lists) {
+            if (CoopRogue::SeatInArena(r.number, parent, seats)) out_of_run[r.number] = false;
         }
     }
     {
@@ -372,6 +408,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             }
             t.here = reading.has_value() && ShownHere(scene, reading->position, t);
             t.villain = r.number <= proto::kMaxPlayers && villain_of[r.number];
+            t.out_of_run = r.number <= proto::kMaxPlayers && out_of_run[r.number];
             const bool villain = t.villain;
             team.push_back(std::move(t));
             if (!villain && g.roster.Downed(r.number)) {
@@ -381,7 +418,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     }
     CoopPuppet::SetDownedPlayers(downed_bits);
 
+    // design-trial-seats-0145 S3 (3): a revive aimed at a seat of ours is that Seat's (none in play: nobody counts it);
+    // any other is player 1's, as before S3.
+    const std::vector<std::uint8_t> our_seats = holds.empty() ? std::vector<std::uint8_t>{} : CoopLocalNet::SeatNumbers();
     for (const auto& h : holds) {
+        if (RouteHold(h.target, our_seats) == HoldFor::seat) {
+            HoldSeat(h.target, h.from, h.holding, now_us);
+            continue;
+        }
         g.machine.Hold(h.from, h.holding, now_us);
     }
     // Row 317: carried by another player (coop_lift_player_game.h), no revive: every hold is let go.
@@ -389,13 +433,31 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     if (carried) {
         g.machine.DropHolds();
     }
-    if (g.tell_again.exchange(false)) {
+    const bool tell_again = g.tell_again.exchange(false);
+    if (tell_again) {
         g.machine.TellAgain();
     }
 
     Input in;
     in.now_us = now_us;
     in.rules = rules;
+    // design-rogue-core 4.4 (P1c): in a Trial of Courage run the rules are the run's, also with no session.
+    if (run_on) {
+        in.rules = RunRules(rules, connected && heard);
+        in.run.on = true;
+        in.run.wave_start = CoopRogue::TakeWaveStart();
+        in.run.revive_all = CoopRogue::ReviveAll();
+        if (!g.run_said) {
+            g.run_said = true;
+            // (Not proven 3, the probable answer from the code: this frame runs solo too and the guard is live)
+            LOG_INFO(Core, "coop: dbno: run rules on (bleed {} s, {} quarter hearts; session {}, guard {})",
+                     in.rules.bleed_s, in.rules.revive_life, connected ? "yes" : "no",
+                     GuardLive() ? "live" : "NOT live: the game's Game Over ends the run");
+        }
+    } else {
+        g.run_said = false;
+        CoopRogue::TakeWaveStart();   // (fix 5.2: a run's wave start outside it is no one's: never kept for later)
+    }
     // Not until this connection has its DBNO_MODE: before it, a downed
     // Link neither gets up (mode looks off) nor counts as alone.
     in.connected = connected && heard;
@@ -410,7 +472,9 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     in.position = reading ? reading->position : Vec3{};
     in.team = team;
     // Spectating: A (as the player pressed it) watches the next player.
-    const bool button = g.button.load();
+    // fix-ganon-p2-starter-0144 P2: not while our own event has the whole pad: its A is the event's (the Draw prompt),
+    // never the next player nor the downed give-up hold.
+    const bool button = g.button.load() && !g.own_event_pad.load(std::memory_order_acquire);
     in.next = g.machine.Now() == State::spectating && button && !g.was_button;
     in.give_up = g.machine.Now() == State::downed && button;  // row 330: hold A to give up
     g.was_button = button;
@@ -427,7 +491,70 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     in.game_over = game_overs != std::exchange(g.game_overs, game_overs);
     // design-dbno-boss-revive-grow-0142: our boss fight runs (present thread, as CoopBoss::Frame before us).
     in.boss_fight = CoopBoss::Fighting();
+    // design-boss-owner-model-0144 P5: downed players spectate until the boss falls (key boss_down_spectate).
+    static const bool boss_down_spectate = CoopCoreSwitches::EnvOnUnlessOff("LICHII_COOP_BOSS_DOWN_SPECTATE");
+    in.boss_spectate = in.boss_fight && boss_down_spectate;
+    // design-trial-seats-0145 S1: this PC's split-screen seats in a run, each its own Seat (coop_dbno_seats_game.cpp),
+    // stepped with this frame's one wave start / revive-all. Player 1's team gains them, and with a teammate on this PC
+    // the run's rules are a team's (a bleed-out, someone up) also with no session. No run or no seat: as before.
+    std::vector<Teammate> with_seats;
+    std::vector<std::uint8_t> seat_numbers;
+    SeatsOut seats_out;
+    {
+        SeatsFrameIn s;
+        s.now_us = now_us;
+        s.run = run_on;
+        s.connected = connected;
+        s.self = self;
+        s.rules = RunRules(connected && heard ? rules : Rules{}, true);
+        s.guard_live = in.guard_live;
+        s.scene = scene;
+        if (reading) s.first = reading->position;
+        s.first_state = g.machine.Now();
+        s.max_life = in.max_life;
+        s.remotes = team;
+        s.run_now = in.run;
+        s.adult = g.adult.load(std::memory_order_acquire);
+        s.remote_fallen = fallen;   // (the session's downed players; ours are added below)
+        s.tell_again = tell_again;
+        seats_out = SeatsFrame(s);
+        const std::vector<Teammate>& seats = seats_out.team;
+        if (!seats.empty()) {
+            for (const Teammate& t : seats) seat_numbers.push_back(t.number);
+            // (a seat in the session is also in the session's list under its number: one Teammate each, its Seat's)
+            for (const Teammate& t : team) {
+                if (std::find(seat_numbers.begin(), seat_numbers.end(), t.number) == seat_numbers.end()) {
+                    with_seats.push_back(t);
+                }
+            }
+            with_seats.insert(with_seats.end(), seats.begin(), seats.end());
+            in.team = with_seats;
+            in.rules = s.rules;
+            in.connected = true;
+            // design-trial-seats-0145 S2 (2): a seat's hold on player 1 is player 1's Machine::Hold (no message; not
+            // while carried, row 317), and a downed seat is one player 1 may revive.
+            for (const auto& [from, holding] : seats_out.first_holds) {
+                if (!carried) g.machine.Hold(from, holding, now_us);
+            }
+            for (const Teammate& t : seats) {
+                if (t.state == State::downed && t.position) fallen.push_back(Fallen{t.number, scene, *t.position});
+            }
+        }
+    }
+    const bool local_team = !seat_numbers.empty();
+    const std::uint8_t first_number = RosterNumber(connected, self, 0, std::nullopt);
+    if (std::exchange(g.seat_move_done, false) && in.moved == Moved::none) {
+        in.moved = Moved::done;
+    }
     const Output out = g.machine.Frame(in);
+    // A move beside a seat of ours (the wave start's, a run): one sealed room, no trip: up in place the next frame.
+    const bool beside_seat = out.move_beside != 0 && std::find(seat_numbers.begin(), seat_numbers.end(),
+                                                               out.move_beside) != seat_numbers.end();
+    if (beside_seat) {
+        g.seat_move_done = true;
+        LOG_INFO(Core, "coop: dbno: respawn: beside local P{} (one room: no trip)", out.move_beside);
+    }
+    if (out.all_down) CoopRogue::NoteAllDown();   // (design-rogue-core 4.4: nobody standing = the run's over)
     g.own_number.store(self, std::memory_order_relaxed);
     g.own_state.store(static_cast<std::uint8_t>(g.machine.Now()), std::memory_order_relaxed);
     g.guard.Set(out.guard);
@@ -515,9 +642,11 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         CoopEventShield::NoteEventRunning(running);
         const bool held = reading && coop::host::our_link_in_event(running, reading->event_whose);
         const std::uint64_t now_ms = now_us / 1000;
+        // rca-trial-guest-again-0144 F1: and in a run's safe window (its result, its way home, our trip to the title).
         body.shielded = tail.Frame(CoopEventShield::LinkShielded(CoopPauseWorldMode::InForce(),
                                                                   CoopEventShield::GateLive().load(std::memory_order_relaxed),
-                                                                  held),
+                                                                  held) ||
+                                       CoopRogue::TripSafe(),
                                    now_ms);
         CoopEventShield::ShieldOn().store(body.shielded, std::memory_order_relaxed);
     }
@@ -565,16 +694,32 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                                                                   reading->event_whose);
     // Row 317: not while our Link carries a player (the director left a copy to the game's lifter).
     // Issue 423: a Villain revives nobody (docs/heroes-villains.md "Down but not out with Villains").
-    const bool able = connected && rules.on && out.state == State::up && reading.has_value() && !event &&
-                      CoopPuppet::GameHolds() == 0 && !in.villain;
-    const Reviver::Out rev =
-        g.reviver.Frame(now_us, able, g.revive_button.load(), in.position, scene, fallen);
+    // design-trial-seats-0145 S2: with seats of ours in a run, also with no session (the run's rules are a team's).
+    const bool able = ((connected && rules.on) || local_team) && out.state == State::up && reading.has_value() &&
+                      !event && CoopPuppet::GameHolds() == 0 && !in.villain;
+    Reviver::Out rev = g.reviver.Frame(now_us, able, g.revive_button.load(), in.position, scene, fallen);
+    // S2 (2): a hold on a seat of ours is that Seat's Machine::Hold, never a message.
+    if (rev.send && std::find(seat_numbers.begin(), seat_numbers.end(), rev.send->target) != seat_numbers.end()) {
+        HoldSeat(rev.send->target, first_number, rev.send->holding, now_us);
+        rev.send.reset();
+    }
     // design-form-buttons-0143 R3 / R4: the revive hold counts: the forms button is not armed and a form stands still.
     CoopPadClaims::SetReviveHeld(rev.holding);
     g.pad_mode.store(out.state == State::downed       ? PadMode::downed
                      : out.state == State::spectating ? PadMode::spectating
                      : g.reviver.TakesButton()        ? PadMode::reviver
                                                       : PadMode::game);
+    // fix-ganon-p2-starter-0144 P2: downed or spectating in an event of OUR game (not another player's, not the free
+    // Ocarina): the game gets the whole pad (the event's prompts) and the spectate camera lets go, until it ends.
+    const bool own_event_pad =
+        (out.state == State::downed || out.state == State::spectating) && reading &&
+        coop::host::our_link_in_event(reading->event_running.value_or(false), reading->event_whose);
+    if (g.own_event_pad.exchange(own_event_pad, std::memory_order_acq_rel) != own_event_pad) {
+        LOG_INFO(Core, "coop: dbno: {}",
+                 own_event_pad ? "our Link is in our own event while down or watching: the game gets the whole pad "
+                                 "(its prompts) until the event ends"
+                               : "our own event's whole pad is over: the down's / watch's pad again");
+    }
 
     // Enemies near our Link, for those who spectate (told only while we are up).
     // With PvP on, another player up beside us is a threat too: a player
@@ -597,8 +742,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // where they are: our scene, and in a dungeon our room (rooms load one at
     // a time: coop_teleport.h CheckMove; the camera moves, Link does not, so his room stays the one loaded).
     std::optional<Vec3> offset;
-    if (out.state == State::spectating && reading && scene) {
-        for (const Teammate& t : team) {
+    if (out.state == State::spectating && reading && scene && !own_event_pad) {
+        for (const Teammate& t : in.team) {   // (design-trial-seats-0145 P5: our seats too, where they stand)
             if (t.number == out.watching && t.here) {
                 offset = Vec3{(*t.position)[0] - in.position[0], (*t.position)[1] - in.position[1],
                               (*t.position)[2] - in.position[2]};
@@ -610,42 +755,58 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     std::vector<std::string> lines;
     std::optional<View> view;
     std::optional<std::pair<std::uint8_t, std::string>> move_beside;
-    if (session != nullptr && (out.send || rev.send || threat || !out.events.empty() ||
-                               out.state == State::downed || out.state == State::spectating || rev.target != 0)) {
-        session->with_client([&](coop::net::Client& client) {
-            if (connected && out.send) {
-                client.send(*out.send);
+    // design-trial-seats-0145 S2: a seat of ours by its own name (the menu's), with or without a session.
+    const auto name_of = [&](const coop::net::Client* client, std::uint8_t number) -> std::string {
+        for (const SeatShown& st : seats_out.seats) {
+            if (number != 0 && st.number == number) return st.name;
+        }
+        return client != nullptr ? NameOf(*client, number) : number == 0 ? std::string() : "P" + std::to_string(number);
+    };
+    if ((session != nullptr || local_team) &&
+        (out.send || rev.send || threat || !out.events.empty() || out.state == State::downed ||
+         out.state == State::spectating || rev.target != 0)) {
+        const auto show = [&](coop::net::Client* client) {
+            if (client != nullptr && connected && out.send) {
+                client->send(*out.send);
             }
-            if (connected && rev.send) {
-                client.send(*rev.send);
+            if (client != nullptr && connected && rev.send) {
+                client->send(*rev.send);
             }
-            if (connected && threat) {
-                client.send(*threat);
+            if (client != nullptr && connected && threat) {
+                client->send(*threat);
             }
             for (const Event e : out.events) {
-                if (auto line = OwnLine(e, NameOf(client, out.by))) {
+                if (auto line = OwnLine(e, name_of(client, out.by))) {
                     lines.push_back(std::move(*line));
                 }
                 LOG_INFO(Core, "coop: dbno: our Link: event {} (by P{})", static_cast<int>(e), out.by);
             }
-            if (out.move_beside != 0) {
-                move_beside = std::make_pair(out.move_beside, NameOf(client, out.move_beside));
+            if (out.move_beside != 0 && !beside_seat) {
+                move_beside = std::make_pair(out.move_beside, name_of(client, out.move_beside));
             }
             if (out.state == State::downed) {
                 // Row 404: the share as told the reviver (ten times a second), the same value and pace as its line.
-                view = View{View::Kind::downed, NameOf(client, out.reviver), out.left_us,
+                view = View{View::Kind::downed, name_of(client, out.reviver), out.left_us,
                             g.machine.ToldProgress().value_or(out.progress), false};
                 view->can_give_up = out.can_give_up;
                 view->give_up = out.give_up;
             } else if (out.state == State::spectating) {
-                view = View{View::Kind::spectating, NameOf(client, out.watching), 0, 0.0f, false};
+                view = View{View::Kind::spectating, name_of(client, out.watching), 0, 0.0f, false};
                 view->elsewhere = out.watching != 0 && !watched_here;
             } else if (rev.target != 0) {
-                View v{View::Kind::reviving, NameOf(client, rev.target), 0, 0.0f, rev.holding};
+                View v{View::Kind::reviving, name_of(client, rev.target), 0, 0.0f, rev.holding};
                 float told = 0.0f;
                 std::uint64_t told_at_us = 0;
                 std::uint64_t hold_us = rules.ReviveUs();
-                {
+                const auto local = std::find_if(seats_out.seats.begin(), seats_out.seats.end(),
+                                                [&](const SeatShown& st) { return st.number == rev.target; });
+                if (local != seats_out.seats.end()) {
+                    // design-trial-seats-0145 S2: a seat of ours: its own Machine's clock and share, this frame's.
+                    hold_us = in.rules.ReviveUs();
+                    v.left_us = local->left_us;
+                    told_at_us = now_us;
+                    if (local->reviver == first_number) told = local->progress;
+                } else {
                     std::lock_guard lock(g.mutex);
                     const auto e = g.roster.Downed(rev.target);
                     // design-dbno-boss-revive-grow-0142: the downed game's hold (longer in a boss fight) is our pace.
@@ -661,6 +822,20 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 // P4: the ring fills from our press, pulled to the downed game's value (coop_dbno.h ReviveRing).
                 v.progress = g.ring.Frame(now_us, rev.target, rev.holding, hold_us, told, told_at_us);
                 view = std::move(v);
+            }
+        };
+        if (session != nullptr) {
+            session->with_client([&](coop::net::Client& client) { show(&client); });
+        } else {
+            show(nullptr);
+        }
+    }
+    // design-trial-seats-0145 S3 (3): each seat's DBNO_STATE and its hold on another PC's player, in the seat's own
+    // envelope (a seat not in the session has none). An older server drops them; nothing waits on an answer.
+    if (session != nullptr && connected && !seats_out.wire.empty()) {
+        session->with_client([&](coop::net::Client& client) {
+            for (const auto& [seat, message] : seats_out.wire) {
+                if (const auto envelope = CoopLocalNet::Wrap(seat, message)) client.send(*envelope);
             }
         });
     }
@@ -754,8 +929,11 @@ std::uint64_t OurLifeComponent() {
 
 std::int32_t LifeStep(std::uint64_t component, std::int32_t life, std::int32_t sum) {
     Glue& g = TheGlue();
-    if (component == 0 || component != g.life_component.load(std::memory_order_acquire)) {
+    if (component == 0) {
         return sum;
+    }
+    if (component != g.life_component.load(std::memory_order_acquire)) {
+        return SeatLifeStep(component, life, sum);  // (design-trial-seats-0145 S1: a seat's in a run; else the game's)
     }
     sum = g.guard.Step(life, sum);
     sum = Lowered(life, sum, g.take_to.Take());
@@ -784,15 +962,33 @@ std::optional<std::int32_t> TakeLifeWrite() {
     return want;
 }
 
-Pad OnPad(const Pad& in) {
+Pad OnPad(const Pad& in, bool menu) {
     Glue& g = TheGlue();
-    g.button.store((in.buttons & pad::a) != 0, std::memory_order_relaxed);
+    const PadMode mode = g.pad_mode.load(std::memory_order_relaxed);
+    // fix-menu-while-down-0144 (RC fault 18): downed or spectating under a game menu, the menu's buttons are the menu's:
+    // A on a row is never next player or give up, B never a revive, and one held over the menu's close is no new press
+    // until let go (MenuPress). With no menu (or up / reviving) the buttons as they are held, as before.
+    const bool menu_down = menu && (mode == PadMode::downed || mode == PadMode::spectating);
+    static MenuPress a_press, b_press;  // (pad thread only)
+    g.button.store(a_press.Step((in.buttons & pad::a) != 0, menu_down), std::memory_order_relaxed);
     // design-form-buttons-0143 R5a: with the forms' swap strip open, B is its cancel: no revive, ReviverPad not applied.
     const bool strip_open = CoopPadClaims::StripOpen();
     // (a B begun with the strip open is the strip's until let go: the cancel's press never starts the ring)
     static CoopPadClaims::ReviveGate gate;  // (pad thread only)
-    g.revive_button.store(gate.Step((in.buttons & pad::revive) != 0, strip_open), std::memory_order_relaxed);
-    const PadMode mode = g.pad_mode.load(std::memory_order_relaxed);
+    g.revive_button.store(gate.Step(b_press.Step((in.buttons & pad::revive) != 0, menu_down), strip_open),
+                          std::memory_order_relaxed);
+    if (menu_down) {
+        // The whole read to the game (the - menu's R reaches the Map's sequence, + menu rows move); no crawl from the
+        // stick that moves the menu's cursor. Before the U13 Ocarina pulse: no put-away B into a menu.
+        if (mode == PadMode::downed) {
+            Body::TheCrawl().NoteStick(0.0f, 0.0f,
+                                       static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                                      std::chrono::steady_clock::now().time_since_epoch())
+                                                                      .count()));
+        }
+        return DownOrWatchPad(mode == PadMode::downed ? State::downed : State::spectating,
+                              g.own_event_pad.load(std::memory_order_acquire), in, false, true);
+    }
     if ((mode == PadMode::downed || mode == PadMode::spectating) && g.ocarina_down.load(std::memory_order_acquire)) {
         // U13: the game's B puts the free Ocarina away (its event ends); then the down's own pad.
         return DownedOcarinaPad(in, g.ocarina_reads.fetch_add(1, std::memory_order_relaxed));
@@ -806,12 +1002,13 @@ Pad OnPad(const Pad& in) {
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())
                                            .count()));
-        return DownedPad(in, Body::TheCrawl().GameCrawl());
+        return DownOrWatchPad(State::downed, g.own_event_pad.load(std::memory_order_acquire), in,
+                              Body::TheCrawl().GameCrawl());
     }
     case PadMode::reviver:
         return ReviverPadFor(in, strip_open);
     case PadMode::spectating:
-        return SpectatorPad(in);
+        return DownOrWatchPad(State::spectating, g.own_event_pad.load(std::memory_order_acquire), in);
     case PadMode::game:
         break;
     }

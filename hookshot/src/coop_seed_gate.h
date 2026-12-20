@@ -10,7 +10,8 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop_rando_schema.h"
 
 namespace CoopSeedGate {
 
@@ -35,12 +36,21 @@ struct Offer {
     // folder they make (CoopRando::FolderFor), the host's own.
     std::string seed, preset, settings;
     std::string folder;
+    // design-rando-settings-menu-0143 phase 3: what the host's settings string holds (FillSummary, from this game's
+    // OOTRR's decode, done on the tool's worker: never waited for here). summary: the Settings line's words
+    // ("Custom (12 changed)" or a preset's name); changed: View settings' lines ("Kokiri Forest: Open"). Empty until
+    // known, and when the decode failed: the line of today.
+    std::string summary;
+    std::vector<std::string> changed;
 };
+void FillSummary(Offer& offer, const CoopRandoSchema::Schema& schema, const CoopRandoSchema::Values& values);
 
 // The offer for a refused join. `world`: the refusal's; `mine`: this game's seeds as its HELLO named them
-// (CoopModShare::HelloSeeds); `own_release`: this game's co-op release (coop_release of its build id), "" not known.
+// (CoopModShare::HelloSeeds); `own_release`: this game's co-op release (coop_release of its build id), "" not known;
+// `by_hand`: OOTRR-* folders on in this game (CoopRando::IsOotrrFolder, put in by hand): the question says the first
+// does not count and that Yes switches it off (fix-seed-builds-old-one-0144).
 Offer Plan(const coop::protocol::JoinWorld& world, const std::vector<coop::protocol::ModEntry>& mine,
-           const std::string& own_release);
+           const std::string& own_release, const std::vector<std::string>& by_hand = {});
 
 // The pages after a Yes, each line <= kLineBytes: the build under way (the seed and its settings, cut to fit; what is
 // happening in the help line under them, kBuildingHelp), done (the game closes on Okay or Back), and failed (`why` goes

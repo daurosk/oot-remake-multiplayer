@@ -40,15 +40,17 @@
 // - The adult's pose (row 190, adult). Crawl's clips (Tunnel_*) are in the
 //   child's banks only, so an adult in Crawl stood upright and his puppet
 //   copied that. The game's own adult AS has the lying start of its own
-//   stand-up: the AS command DamageLStand (the adult AS root's command 61; its
-//   tree plays Damage_Down_{F,B,L,R,Half}_StandUp per weapon and slope, the
-//   clips the game's LDamageStandUp (85) and the fairy's revival
-//   (Player.event.action.revivalfairystandup) play). While our adult Link is
-//   in our Crawl, that command is played on his AS slot 0 at rate 0 through
+//   stand-up: the AS command DamageLStandStartPose (kLyingPose, command 62:
+//   one clip, Damage_Down_Half_StandUp; the stand-up itself, DamageLStand,
+//   command 61, is the one the game's LDamageStandUp (85) and the fairy's
+//   revival (Player.event.action.revivalfairystandup) play, its clip picked
+//   by the hit's direction, the slope and the item in hand: fix-dbno-adult-
+//   pose-0144, at kLyingPose). While our adult Link is
+//   in our Crawl, kLyingPose is played on his AS slot 0 at rate 0 through
 //   the game's own play call (main+0x2022a0, the puppets' kPlayAs): frame 0
 //   is him lying, held. Slot 0 is read every frame and played again when the
-//   game played another command on it. Getting up: the held command is played
-//   again at rate 1 (the game's stand-up from that pose), and the game's own
+//   game played another command on it. Getting up: kStandUpPose (DamageLStand)
+//   is played at rate 1 (the game's stand-up from that pose), and the game's own
 //   LDamageStandUp (85) is asked, the game's getting up from lying (the
 //   game's own requests on our slot are skipped until it is taken, as for the
 //   crawl, at most kMaxAsks frames; refused: the game's own Wait stands him
@@ -238,16 +240,27 @@ struct WorldCheck {
 inline constexpr std::array<WorldCheck, 3> kWorldChecks{WorldCheck{addr::kWantsSwim, verb::kSwim},
                                                         WorldCheck{addr::kWantsFall, verb::kFall},
                                                         WorldCheck{addr::kWantsSlide, verb::kSlide}};
-// The adult's lying pose: the game's own AS command, held at frame 0. Every leaf of its tree
-// (Damage_Down_{F,B,L,R,Half}_StandUp, per weapon and slope) has Link lying at frame 0 (the clips'
-// base frame in Player_Adult_01_Animation: Skl_Root turned 90 degrees, 0.15-0.4 m up; standing is
-// about 0.85 m). It is played with no fade-in (CoopPuppet::addr::FadeInFrames): at rate 0 the
-// game's default fade from the pose before never finishes, and the adult knelt half way (rc17j).
-inline constexpr std::string_view kLyingPose = "DamageLStand";
+// The adult's lying pose: the game's own AS command, held at frame 0, with no fade-in (CoopPuppet::addr::FadeInFrames:
+// at rate 0 the game's default fade from the pose before never finishes, and the adult knelt half way, rc17j).
+// fix-dbno-adult-pose-0144 (owner 12-14: "stays in a random pose"): it was DamageLStand, whose tree picks its clip from
+// the game's own AS variables (AS/Player_Adult.root.asb, version 0x41b; node table at 0x58d0, 0x24 a node): its root
+// (node 0x1ff1) is a tag switch, "Restart" -> Damage_Down_Half_StandUp, else node 0x1fe5's tree, in which node 0x1fdd
+// picks by the float DamageStandAngle (blackboard float 24, the direction of the hit that knocked him down: [-45, 45]
+// B on his back, [-135, -45] L, [45, 135] R, beyond 135 F face down) and the next ones by the slope (+-30 degrees:
+// _U30 / _D30) and the item in hand (_Sword, _Shield, _Bow, _Hook, _Hammer, _Bottle, _LSword). We set none of them,
+// so frame 0 was face down, on his back or on a side as the last hit and the ground had it, and a play of the same
+// command again (each "held again") took the Restart branch: the Half pose. DamageLStandStartPose (command 62, the
+// lying start of that same stand-up) is one clip, Damage_Down_Half_StandUp (node 0x1fef), no selector: the same pose
+// every down, on any ground, with any item, on every screen (Character Select puppets play the command by name).
+inline constexpr std::string_view kLyingPose = "DamageLStandStartPose";
+// Getting up from it: the game's own stand-up command, played on at kPlayRate. The game's LDamageStandUp (85) plays
+// this command with skip-if-same, so its node goes on with ours.
+inline constexpr std::string_view kStandUpPose = "DamageLStand";
+// Whether an AS command is the adult's held lying pose or the stand-up played from it.
+constexpr bool AdultLyingCommand(std::string_view command) { return command == kLyingPose || command == kStandUpPose; }
 inline constexpr float kHeldRate = 0.0f;
 inline constexpr float kPlayRate = 1.0f;
-// Plays at kPlayRate on getting up (the first, and again if the game's own
-// LDamageStandUp asked the command with skip-if-same and kept it held).
+// kStandUpPose plays at kPlayRate on getting up (the first, and again while slot 0 still shows a held one).
 inline constexpr int kMaxReleases = 3;
 // Whether our Link is laid down by kLyingPose now: an adult, lying, not in
 // an event, in our Crawl (taken), not on a horse.
@@ -439,6 +452,35 @@ public:
     // Any thread (row 177): player n's puppet is unseen in our game now (Wanted::unseen_puppets).
     bool PuppetUnseen(std::uint8_t number) const;
 
+    // design-trial-seats-0145 S2: a split-screen seat's downed body, in a list beside our Link (not a second Crawl):
+    // the lying pose by age held on its AS slot 0 (an adult's kLyingPose at kHeldRate, a child's kChildLyingPose: the
+    // game's own plays of anything else on that slot are skipped, SkipPlay / SkipSlotPlay), the game's named
+    // invincibility and our PerceptionEmitter key, as our Link's (Step). No crawl, no CrawlAnchor, no camera bit, no
+    // steer. Up: an adult's held pose is played on as the game's stand-up (kStandUpPose, the clip LDamageStandUp
+    // plays; the verb itself needs the seat's own asking node, which only our Link's requests teach); a child's is let
+    // go (the game's own plays from that frame). The seats' frame (calc thread) names every seat in play each frame; a
+    // seat no longer named left play (its Player and its components are gone with it).
+    static constexpr int kMostSeatBodies = 3;   // (CoopLocalInput::kMostExtra)
+    struct SeatBody {
+        int seat = 0;                // 1 to kMostSeatBodies
+        std::uint8_t number = 0;     // its roster number (the log)
+        std::uint64_t actor = 0;     // its Player (0: none read)
+        std::uint64_t life = 0;      // its Life component (0: none)
+        std::uint64_t emitter = 0;   // its PerceptionEmitter component (0: none)
+        bool adult = false;
+        bool lying = false;          // downed or spectating
+    };
+    void WantSeats(const std::vector<SeatBody>& seats);
+    // A seat is still held by us: lying, posed, or one of our keys still on its components (the seats' frame names it
+    // up until this is false, also after the run).
+    bool SeatsHeld() const;
+    // The Player whose slot-0 plays are skipped for seat k now (0: none). For tests and the log.
+    std::uint64_t SeatHeldActor(int seat) const noexcept {
+        return seat >= 1 && seat <= kMostSeatBodies
+                   ? seat_held_actor_[static_cast<std::size_t>(seat - 1)].load(std::memory_order_acquire)
+                   : 0;
+    }
+
     // A request the game makes on any BSA; true: skip it (our downed Link in
     // the game's Crawl, any verb but Crawl and kPassVerbs, not our own call).
     // Learns our Link's own asking node.
@@ -488,6 +530,8 @@ public:
         std::uint64_t up_holds = 0;       // row 329: holds of ours found still set after up (and let go)
         std::uint64_t world_checks = 0;   // downed-ledge-0122: the game's own Swim / Fall / Slide checks called
         std::uint64_t world_moves = 0;    // ... a yes, its verb asked for our crawling Link and taken
+        std::uint64_t seat_poses = 0;     // design-trial-seats-0145 S2: a seat's lying pose played (again: another play)
+        std::uint64_t seat_plays_skipped = 0;  // ... the game's own slot-0 plays skipped on a seat held lying
         std::vector<std::int32_t> skipped_verbs;  // the first distinct ones (the log)
     };
     Counts Totals() const;
@@ -703,7 +747,8 @@ public:
     bool UpWatching() const;
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, crawl, stand, shield, unseen, puppet, pose, steer, world, world_ask };
+    enum class Pending : std::uint8_t { none, malloc, crawl, stand, shield, unseen, puppet, pose, steer, world, world_ask,
+                                        seat };
     // downed-ledge-0122 (the lock is held): while our Crawl is his action (crawling_, either age), the game's own
     // Swim / Fall / Slide checks (kWorldChecks) once a frame, in its order, up to the first yes; a yes asks that
     // verb on his slot (Ask), and taken it is handled as a kPassVerbs verb the game let through (Skip): the crawl
@@ -735,6 +780,8 @@ private:
     void StepOffer(CoopPuppet::Guest& guest);  // (the lock is held) once a frame: awaits_offer_
     std::optional<CoopPuppet::Call> Play(CoopPuppet::Guest& guest, std::string_view command, float rate,
                                          std::uint64_t main_base);
+    std::optional<CoopPuppet::Call> PlayOn(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view command,
+                                           float rate, std::uint64_t main_base);
     void LieDown(std::string why);  // (the lock is held) lie_ on, noted once a down
     // (the lock is held; the block exists) Row 329: the after-up watch's step this frame (kUpWatchReads).
     std::optional<CoopPuppet::Call> UpWatch(CoopPuppet::Guest& guest, std::uint64_t main_base);
@@ -788,6 +835,13 @@ private:
     std::uint16_t flags_ = 0;
     bool learnt_ = false;
     bool crawling_ = false;      // our Crawl was taken (until up, an event or a pass verb)
+    // fix-dbno-world-check-no-work-0144: want_.actor read at this frame's start with no component table or no player
+    // work ([actor+0x270], its +0x358: a Link torn down or remade by a scene load, the title, Character Select's
+    // Customize screen, a save load). No guest call of ours is made that frame; the down's holds on it end
+    // (EndGoneLink). gone_actor_: the last such actor noted (one line per actor).
+    bool link_gone_ = false;
+    std::uint64_t gone_actor_ = 0;
+    void EndGoneLink(CoopPuppet::Guest& guest, std::uint64_t main_base);  // (the lock is held)
     // The caller's (calc thread).
     bool was_lying_ = false;
     std::int32_t asked_verb_ = 0;  // the verb of the action ask in flight (the log)
@@ -861,6 +915,29 @@ private:
     Hold shield_;
     Hold unseen_;
     std::map<std::uint8_t, Hold> puppets_;  // by player number: their puppet's emitter
+    // fix-puppet-menu-stuck-0144: why each puppet held unseen was said to be (its off note), so a new reason while it
+    // stays unseen is said too (one held "in a menu" for minutes then named only that first reason).
+    std::map<std::uint8_t, std::string> unseen_said_;
+    // design-trial-seats-0145 S2 (WantSeats): each seat in play, by seat (the lock).
+    struct SeatHold {
+        SeatBody want;
+        Hold shield, unseen;
+        bool pose_tried = false;   // this frame's pose step done
+        bool posed = false;        // its lying pose was played in this down (an adult's stand-up is due at the up)
+        int releases_left = 0;     // ... the stand-ups still to play (kMaxReleases)
+    };
+    std::map<int, SeatHold> seats_;
+    std::optional<CoopPuppet::Call> StepSeats(CoopPuppet::Guest& guest, std::uint64_t main_base);
+    void SetSeatHeld(CoopPuppet::Guest* guest, int seat, std::uint64_t actor, bool child);  // (the lock is held)
+    // Lock-free (the slot play wraps): a seat held lying owns this controller / actor, and `command` is not its pose.
+    bool SeatSkips(std::uint64_t controller, std::uint64_t actor, std::string_view command) noexcept;
+    std::array<std::atomic<std::uint64_t>, kMostSeatBodies> seat_held_actor_{};
+    std::array<std::atomic<std::uint64_t>, kMostSeatBodies> seat_held_controller_{};
+    std::array<std::atomic<bool>, kMostSeatBodies> seat_held_child_{};
+    std::atomic<bool> seats_held_{false};   // any of seat_held_actor_ set (the wraps' one load)
+    std::atomic<std::uint64_t> seat_plays_skipped_{0};
+    int pending_seat_ = 0;                  // the seat call in flight (Pending::seat) ...
+    Pending pending_seat_kind_ = Pending::none;   // ... and what it is: shield, unseen or pose
     PuppetActor puppet_actor_;
     ActorLive actor_live_;
     GroundOf ground_of_;

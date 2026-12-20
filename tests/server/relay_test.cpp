@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <span>
 #include <string>
@@ -18,10 +19,13 @@
 
 #include <enet/enet.h>
 
+#include "../test_temp.h"
+
 #include "bind_host.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
+#include "coop/protocol/difficulty.hpp"
 #include "enet_server.hpp"
 #include "host_service.hpp"
 #include "relay.hpp"
@@ -77,9 +81,11 @@ const Endpoint kGuest{0x0200000Au, 50000};
 
 struct Fixture {
   std::uint64_t next_random = 12345;
+  std::vector<std::string> said;  // (the relay's journal lines)
   Relay relay{[this] {
     RelayConfig c;
     c.random = [this] { return next_random++ * 0x9E3779B97F4A7C15ull; };
+    c.log = [this](const std::string& line) { said.push_back(line); };
     return c;
   }()};
 
@@ -111,6 +117,16 @@ struct Fixture {
     return static_cast<LookupResult>(m.status);
   }
 };
+
+// A join code that is not `code`, different for each i (0 to 1023): design-relay-lockout-shared-address-0145 counts
+// different wrong codes, so the tests need many.
+std::string other_code(const std::string& code, int i) {
+  std::string w = code;
+  w[0] = kCodeLetters[static_cast<std::size_t>(i) % 32];
+  w[1] = kCodeLetters[static_cast<std::size_t>(i) / 32 % 32];
+  if (w == code) w[2] = w[2] == 'A' ? 'B' : 'A';
+  return w;
+}
 
 }  // namespace
 
@@ -216,7 +232,7 @@ TEST_CASE("relay: a host holds a room name and a guest joins with it in any case
   CHECK(f.lookup_room("forest-gang") == LookupResult::kOk);
   const std::vector<std::uint8_t> enet_datagram = {0x80, 0x00, 0x12, 0x34};
   auto out = f.relay.received(kGuest, enet_datagram, 10);
-  REQUIRE(out.size() == 1);
+  REQUIRE(out.size() == 2);  // the data, then the guest's source tag (kGuestSource)
   CHECK(out[0].to == kHost);
   CHECK(decoded(out[0]).payload == enet_datagram);
   CHECK(f.lookup_room("  FOREST-GANG ", Endpoint{0x0600000Au, 1}) == LookupResult::kOk);
@@ -268,20 +284,51 @@ TEST_CASE("relay: a room name is one host's until it stops, and bad names are re
   CHECK(f.register_room(4, "lake-gang", Endpoint{0x0A00000Au, 1}, 31'000).kind == Kind::kRegisteredName);
 }
 
-TEST_CASE("relay: wrong room names count with wrong codes against one limit (issue 261)") {
+TEST_CASE("relay: wrong room names count with wrong codes in one window, a right one still gets in (issue 261, 0145)") {
   Fixture f;
   const std::string code = f.register_room(1, "forest-gang").code;
-  std::string wrong = code;
-  wrong[0] = wrong[0] == 'A' ? 'B' : 'A';
   for (int i = 0; i < 5; ++i) CHECK(f.lookup_room("lake-gang-" + std::to_string(i), kGuest, 100) == LookupResult::kUnknown);
-  for (int i = 0; i < 4; ++i) CHECK(f.lookup(wrong, kGuest, 100) == LookupResult::kUnknown);
+  for (int i = 0; i < 4; ++i) CHECK(f.lookup(other_code(code, i), kGuest, 100) == LookupResult::kUnknown);
   // Not a room name at all counts too.
   CHECK(f.lookup_room("x", kGuest, 100) == LookupResult::kUnknown);
   CHECK(f.relay.stats().lookups_wrong == 10);
-  // Ten wrong: even the right name or code waits.
-  CHECK(f.lookup_room("forest-gang", kGuest, 200) == LookupResult::kSlowDown);
-  CHECK(f.lookup(code, kGuest, 200) == LookupResult::kSlowDown);
+  // Ten different wrong: an 11th wrong one waits, the right name and code do not (design-relay-lockout-shared-address-0145).
+  CHECK(f.lookup_room("lake-gang-9", kGuest, 200) == LookupResult::kSlowDown);
+  CHECK(f.lookup(other_code(code, 9), kGuest, 200) == LookupResult::kSlowDown);
+  CHECK(f.lookup_room("forest-gang", kGuest, 200) == LookupResult::kOk);
+  CHECK(f.lookup(code, kGuest, 200) == LookupResult::kOk);
   CHECK(f.lookup_room("forest-gang", Endpoint{0x0300000Au, 1}, 200) == LookupResult::kOk);
+}
+
+// design-relay-lockout-shared-address-0145: the relay judges the answer, not the ask.
+TEST_CASE("relay: a right code and a right room get in while their address is over the limit of wrong codes") {
+  Fixture f;
+  std::vector<std::string>& said = f.said;
+  const std::string code = f.register_room(1, "forest-gang").code;
+  for (int i = 0; i < 10; ++i) CHECK(f.lookup(other_code(code, i), kGuest, 100) == LookupResult::kUnknown);
+  CHECK(f.lookup(other_code(code, 10), kGuest, 100) == LookupResult::kSlowDown);
+  CHECK(f.lookup(code, kGuest, 110) == LookupResult::kOk);
+  CHECK(f.lookup_room("forest-gang", kGuest, 120) == LookupResult::kOk);
+  CHECK(f.relay.stats().lookups_ok_over_limit == 2);
+  CHECK(std::count_if(said.begin(), said.end(), [](const std::string& l) {
+          return l.find("while over the limit of wrong codes") != std::string::npos;
+        }) == 2);
+}
+
+TEST_CASE("relay: the same wrong code asked 23 times counts once") {
+  Fixture f;
+  std::vector<std::string>& said = f.said;
+  const std::string code = f.register_host(1);
+  said.clear();
+  for (int i = 0; i < 23; ++i) CHECK(f.lookup(other_code(code, 0), kGuest, 100 + static_cast<std::uint64_t>(i)) == LookupResult::kUnknown);
+  CHECK(said.size() == 1);
+  CHECK(f.relay.stats().lookups_wrong == 1);
+  CHECK(f.relay.stats().lookups_repeat == 22);
+  // Nine other wrong ones are still answered "no host has it": the repeats took none of the window.
+  for (int i = 1; i < 10; ++i) CHECK(f.lookup(other_code(code, i), kGuest, 200) == LookupResult::kUnknown);
+  CHECK(f.relay.stats().lookups_limited == 0);
+  // A code also asked as a room (a typed code is both): 2 targets once, not 2 for each Join.
+  for (int i = 0; i < 5; ++i) CHECK(f.lookup_room("abcd-efgh", Endpoint{0x0300000Au, 1}, 300) == LookupResult::kUnknown);
 }
 
 TEST_CASE("relay: a failed lookup is said with its reason, never with a wrong code, and counted (private-lobby-fix)") {
@@ -321,12 +368,15 @@ TEST_CASE("relay: a failed lookup is said with its reason, never with a wrong co
   CHECK(ask(lookup_room_message("drumstick"), Endpoint{0x0400000Au, 1}, 20) == LookupResult::kFull);
   CHECK(relay.stats().lookups_full == 1);
   CHECK(said_with("the most it takes") == 1);
-  // Over the limit: said once a window, however many asks follow.
+  // At 10 different wrong ones: said once a window, however many wrong asks follow; the 11th on are not said one by one.
   for (int i = 0; i < 7; ++i) ask(lookup_room_message("nope-" + std::to_string(i)), kGuest, 30);
+  CHECK(said_with("10 different wrong codes and room names in 10 minutes") == 1);
   said.clear();
-  for (int i = 0; i < 5; ++i) CHECK(ask(lookup_room_message("drumstick"), kGuest, 40) == LookupResult::kSlowDown);
-  CHECK(said_with("over the limit") == 1);
+  for (int i = 0; i < 5; ++i) CHECK(ask(lookup_room_message("nope-x" + std::to_string(i)), kGuest, 40) == LookupResult::kSlowDown);
+  CHECK(said.empty());
   CHECK(relay.stats().lookups_limited == 5);
+  // The right room is judged by the host's own limits, not the wrong ones: this host takes one guest address.
+  CHECK(ask(lookup_room_message("drumstick"), kGuest, 40) == LookupResult::kFull);
 }
 
 TEST_CASE("relay join text: a code or a room name with its relay, as Join.bat reads it (issue 261)") {
@@ -380,6 +430,14 @@ TEST_CASE("relay join text: a code or a room name with its relay, as Join.bat re
   both.code = "LAKEGANG";
   CHECK(lookup_text(LookupResult::kUnknown, both).find("no join code or room \"forest-gang\"") != std::string::npos);
   CHECK(lookup_text(LookupResult::kOk, code).find("connecting") != std::string::npos);
+  // design-relay-lockout-shared-address-0145: the lockout says what to do, names the shared address, fits the status'
+  // 256 bytes, and holds "wrong" (a report picks the line).
+  const std::string locked = lookup_text(LookupResult::kSlowDown, both);
+  CHECK(locked.size() < 256);
+  CHECK(locked.find("your whole network counts") != std::string::npos);
+  CHECK(locked.find("Check the code with the host and Join again") != std::string::npos);
+  CHECK(locked.find("wait 10 minutes") != std::string::npos);
+  CHECK(locked.find("wrong") != std::string::npos);
 }
 
 TEST_CASE("relay: a host gets a code, and a guest with it reaches the host and back") {
@@ -397,8 +455,9 @@ TEST_CASE("relay: a host gets a code, and a guest with it reaches the host and b
 
   CHECK(f.lookup(code) == LookupResult::kOk);
   auto out = f.relay.received(kGuest, enet_datagram, 20);
-  REQUIRE(out.size() == 1);
+  REQUIRE(out.size() == 2);  // the data, then the guest's source tag (kGuestSource)
   CHECK(out[0].to == kHost);
+  CHECK(decoded(out[1]).kind == Kind::kGuestSource);
   Message to_host = decoded(out[0]);
   CHECK(to_host.kind == Kind::kRelayData);
   CHECK(to_host.payload == enet_datagram);
@@ -417,7 +476,7 @@ TEST_CASE("relay: a host gets a code, and a guest with it reaches the host and b
   // A second game from the same address (another port) is another flow.
   const Endpoint second{kGuest.host, 50001};
   out = f.relay.received(second, enet_datagram, 40);
-  REQUIRE(out.size() == 1);
+  REQUIRE(out.size() == 2);  // (+ its kGuestSource: the same address's tag)
   CHECK(decoded(out[0]).flow != to_host.flow);
   CHECK(f.relay.flows() == 2);
 
@@ -428,15 +487,16 @@ TEST_CASE("relay: a host gets a code, and a guest with it reaches the host and b
   CHECK(decoded(out[0]).kind == Kind::kRefused);
 }
 
-TEST_CASE("relay: wrong codes are counted and then refused for a while") {
+TEST_CASE("relay: 30 different wrong codes shut the address until the window ends (design-relay-lockout-shared-address-0145)") {
   Fixture f;
   const std::string code = f.register_host(1);
-  std::string wrong = code;
-  wrong[0] = wrong[0] == 'A' ? 'B' : 'A';
-  for (int i = 0; i < 10; ++i) CHECK(f.lookup(wrong, kGuest, 100) == LookupResult::kUnknown);
-  // Over the limit: even the right code waits.
+  for (int i = 0; i < 10; ++i) CHECK(f.lookup(other_code(code, i), kGuest, 100) == LookupResult::kUnknown);
+  for (int i = 10; i < 30; ++i) CHECK(f.lookup(other_code(code, i), kGuest, 100) == LookupResult::kSlowDown);
+  CHECK(f.relay.stats().lookups_limited == 20);
+  // Turned away: even the right code waits (nothing is looked up, so a guesser learns nothing).
   CHECK(f.lookup(code, kGuest, 200) == LookupResult::kSlowDown);
-  CHECK(f.relay.stats().lookups_limited == 1);
+  CHECK(f.lookup(other_code(code, 0), kGuest, 200) == LookupResult::kSlowDown);
+  CHECK(f.relay.stats().lookups_limited == 22);
   // Another address is not held up.
   CHECK(f.lookup(code, Endpoint{0x0300000Au, 1}, 200) == LookupResult::kOk);
   // After the window (10 minutes); the host kept its code with a keepalive.
@@ -452,7 +512,7 @@ TEST_CASE("relay: a quiet host's code ends, and keepalives keep it and follow a 
   Fixture f;
   const std::string code = f.register_host(5);
   CHECK(f.lookup(code) == LookupResult::kOk);
-  CHECK(f.relay.received(kGuest, std::vector<std::uint8_t>{0x80, 1}, 0).size() == 1);
+  CHECK(f.relay.received(kGuest, std::vector<std::uint8_t>{0x80, 1}, 0).size() == 2);  // + kGuestSource
 
   // The host's router gave it another port: the token says it is the same.
   const Endpoint moved{kHost.host, 40001};
@@ -463,7 +523,7 @@ TEST_CASE("relay: a quiet host's code ends, and keepalives keep it and follow a 
   REQUIRE(out.size() == 1);
   CHECK(decoded(out[0]).code == code);
   out = f.relay.received(kGuest, std::vector<std::uint8_t>{0x80, 2}, 20'000);
-  REQUIRE(out.size() == 1);
+  REQUIRE(out.size() == 2);  // (+ kGuestSource: the flow's second datagram)
   CHECK(out[0].to == moved);
 
   // The guest went quiet for a minute: its flow closes and the host hears it.
@@ -1355,7 +1415,70 @@ TEST_CASE("public game: listed with the public bit, relay only, a guest joins wi
   REQUIRE(right.connected);
   CHECK(join_with(right, coop::protocol::public_join_password("forest-4821"), [&] { pump(); right.pump(); },
                   [&] { return host.session()->player_count() == 1; }));
+  // (fix-public-join-guard-0144) A stranger with the room's public password is held for the host's answer: the first
+  // player in (the host) asks about them and they are no player until it says yes.
+  Guest stranger;
+  stranger.connect(host.port());
+  for (int i = 0; i < 200 && !stranger.connected; ++i) {
+    pump();
+    stranger.pump();
+  }
+  REQUIRE(stranger.connected);
+  CHECK_FALSE(join_with(stranger, coop::protocol::public_join_password("forest-4821"),
+                        [&] { pump(); stranger.pump(); right.pump(); },
+                        [&] { return host.session()->player_count() == 2; }));
   host.stop();
+}
+
+TEST_CASE("same network open: closed when the game is also open online (a relay), kept for this network alone") {
+  EnetLife enet;
+  RelayServer relay_server(0, 0x7F000001u, RelayConfig{});
+  REQUIRE(relay_server.start());
+  for (int online = 0; online < 2; ++online) {
+    std::vector<std::string> said;
+    HostServiceConfig c;
+    c.port = 0;
+    c.bind = 0x7F000001u;
+    c.helper_bind = 0x7F000001u;
+    c.session.join_password = "friends-only";
+    c.session.same_network_open = true;
+    if (online) c.relay_via = "127.0.0.1:" + std::to_string(relay_server.port());
+    c.log = [&](const std::string& line) { said.push_back(line); };
+    HostService host(c);
+    std::string error;
+    REQUIRE(host.start(error));
+    const auto has = [&](const std::string& start) {
+      return std::any_of(said.begin(), said.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0; });
+    };
+    CHECK(has("players from a private address (this network) join without the join password") == !online);
+    CHECK(has("players on this network need the join password too") == (online == 1));
+    host.stop();
+  }
+}
+
+TEST_CASE("public game: new joiners wait for the host by default, open joins and a dedicated server let them in") {
+  EnetLife enet;
+  RelayServer relay_server(0, 0x7F000001u, RelayConfig{});
+  REQUIRE(relay_server.start());
+  for (int kind = 0; kind < 3; ++kind) {   // 0 the default, 1 public_open_joins, 2 dedicated
+    std::vector<std::string> said;
+    HostServiceConfig c;
+    c.port = 0;
+    c.public_game = true;
+    c.relay_via = "127.0.0.1:" + std::to_string(relay_server.port());
+    c.relay_room = "lake-1234";
+    c.helper_bind = 0x7F000001u;
+    c.public_open_joins = kind == 1;
+    c.session.dedicated = kind == 2;
+    c.log = [&](const std::string& line) { said.push_back(line); };
+    HostService host(c);
+    std::string error;
+    REQUIRE(host.start(error));
+    const bool asks = std::find(said.begin(), said.end(),
+                                "each new player waits until the host lets them in (/allow or /deny)") != said.end();
+    CHECK(asks == (kind == 0));
+    host.stop();
+  }
 }
 
 // (a named namespace with using-declarations, as room_list_tests: the using-directive for coop::protocol in an
@@ -1622,11 +1745,18 @@ TEST_CASE("relay: the direct way's wrong rooms count with the lookups', and its 
     CHECK(decoded(out[0]).status == static_cast<std::uint8_t>(LookupResult::kUnknown));
   }
   CHECK(f.lookup_room("wrong", kGuest, 20) == LookupResult::kUnknown);  // (the 10th wrong one, same window)
-  auto out = f.relay.received(kGuest, encode(direct_message("forest")), 30);
+  auto out = f.relay.received(kGuest, encode(direct_message("nope-x")), 25);
   REQUIRE(out.size() == 1);
-  CHECK(out[0].to == kGuest);  // (even the right room waits: not passed to the host)
-  CHECK(decoded(out[0]).status == static_cast<std::uint8_t>(LookupResult::kSlowDown));
-  CHECK(f.relay.stats().directs_passed == 0);
+  CHECK(decoded(out[0]).status == static_cast<std::uint8_t>(LookupResult::kSlowDown));  // (an 11th wrong one waits)
+  // A right room still goes to its host (design-relay-lockout-shared-address-0145); another host's, so "forest"'s
+  // places below stay free.
+  REQUIRE(f.register_room(2, "lake", host_at(2)).kind == Kind::kRegisteredName);
+  out = f.relay.received(kGuest, encode(direct_message("lake")), 30);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].to == host_at(2));
+  CHECK(decoded(out[0]).kind == Kind::kDirectAnswer);
+  CHECK(f.relay.stats().directs_passed == 1);
+  CHECK(f.relay.stats().lookups_ok_over_limit == 1);
 
   // At most 8 answer codes wait for one host; then "full" until they are answered or time out.
   const Endpoint other{0x0900000Au, 1};
@@ -1662,6 +1792,62 @@ TEST_CASE("relay: the direct way's wrong rooms count with the lookups', and its 
   }
   CHECK(passed == 10);
   CHECK(f.relay.stats().directs_limited >= 10);
+}
+
+// design-relay-lockout-shared-address-0145: the direct way, judged by the answer as the lookups.
+TEST_CASE("relay: the direct way's repeated wrong room counts once, and a right one alone opens no window") {
+  Fixture f;
+  REQUIRE(f.register_room(1, "forest", host_at(1)).kind == Kind::kRegisteredName);
+  for (int i = 0; i < 15; ++i) {   // (a Join's 3 re-sends, pressed 5 times)
+    auto out = f.relay.received(kGuest, encode(direct_message("nope")), static_cast<std::uint64_t>(10 + i));
+    REQUIRE(out.size() == 1);
+    CHECK(decoded(out[0]).status == static_cast<std::uint8_t>(LookupResult::kUnknown));
+  }
+  CHECK(f.relay.stats().lookups_wrong == 1);
+  for (int i = 0; i < 9; ++i) CHECK(f.lookup_room("nope-" + std::to_string(i), kGuest, 30) == LookupResult::kUnknown);
+  CHECK(f.lookup_room("nope-9", kGuest, 30) == LookupResult::kSlowDown);
+  // Over the limit, the direct way to a right room still reaches the host.
+  auto out = f.relay.received(kGuest, encode(direct_message("forest")), 40);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].to == host_at(1));
+  CHECK(decoded(out[0]).kind == Kind::kDirectAnswer);
+
+  // Right asks alone, however many: no window, so 10 wrong ones after them are all answered.
+  Fixture g;
+  const std::string code = g.register_host(1);
+  for (int i = 0; i < 40; ++i) CHECK(g.lookup(code, kGuest, 100) == LookupResult::kOk);
+  for (int i = 0; i < 10; ++i) CHECK(g.lookup(other_code(code, i), kGuest, 200) == LookupResult::kUnknown);
+  CHECK(g.relay.stats().lookups_limited == 0);
+}
+
+// design-room-direct-way-0144 (relay.cpp direct): a guest resends its ask while the host waits for its own address.
+// The resends keep the guest's one ticket, so three guests x three sends are 3 tickets, and nobody is told "full".
+TEST_CASE("relay: a guest's resends keep its one ticket, so guests waiting for a host are not told full") {
+  Fixture f;
+  REQUIRE(f.register_room(1, "forest", host_at(1)).kind == Kind::kRegisteredName);
+  std::vector<std::uint32_t> tickets[3];
+  for (int send = 0; send < 3; ++send) {
+    for (int g = 0; g < 3; ++g) {
+      const Endpoint guest{0x0900000Au, static_cast<std::uint16_t>(200 + g)};
+      auto out = f.relay.received(guest, encode(direct_message("forest")),
+                                  static_cast<std::uint64_t>(10 + send * 1000 + g));
+      REQUIRE(out.size() == 1);
+      CHECK(out[0].to == host_at(1));
+      const Message pass = decoded(out[0]);
+      REQUIRE(pass.kind == Kind::kDirectAnswer);  // (passed on again: never "full")
+      tickets[g].push_back(pass.ticket);
+    }
+  }
+  for (const auto& t : tickets) CHECK((t.size() == 3 && t[0] == t[1] && t[1] == t[2]));
+  CHECK(tickets[0][0] != tickets[1][0]);
+  CHECK(tickets[1][0] != tickets[2][0]);
+  CHECK(f.relay.directs_waiting() == 3);
+  CHECK(f.relay.stats().directs_limited == 0);
+  // The host's one reply for a ticket goes to that guest only.
+  auto out = f.relay.received(host_at(1), encode(reply_message(1, tickets[1][0], 0xCB007105u, 27510)), 2100);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].to == Endpoint{0x0900000Au, 201});
+  CHECK(f.relay.directs_waiting() == 2);
 }
 
 TEST_CASE("relay: a host that stops takes its waiting answer codes with it") {
@@ -1854,7 +2040,7 @@ TEST_CASE("relay: a host with the most guest flows takes no new one, says so onc
   CHECK(static_cast<LookupResult>(decoded(out[0]).status) == LookupResult::kOk);
 
   const std::vector<std::uint8_t> enet_datagram = {0x80, 0x00, 0x12, 0x34, 0x56};
-  CHECK(relay.received(kGuest, enet_datagram, 10).size() == 1);
+  CHECK(relay.received(kGuest, enet_datagram, 10).size() == 2);  // + kGuestSource
   const Endpoint other_port{kGuest.host, 50001};
   CHECK(relay.received(other_port, enet_datagram, 20).empty());
   CHECK(relay.received(other_port, enet_datagram, 30).empty());
@@ -1938,3 +2124,332 @@ TEST_CASE("relay loopback: a host link full of guests says so once and counts th
   CHECK(full_lines == 1);
   link.stop();
 }
+
+namespace guest_source_tests {
+using coop::server::relay::decode;
+using coop::server::relay::encode;
+using Message = coop::server::relay::Message;
+
+TEST_CASE("relay: each guest's source tag goes to the host with its flow's first datagrams (fix-public-kick-ban-0144)") {
+  Fixture f;
+  const std::string code = f.register_host(9);
+  CHECK(f.lookup(code) == LookupResult::kOk);
+  const std::vector<std::uint8_t> d = {0x80, 0x00, 0x12, 0x34};
+  std::optional<GuestSource> first;
+  for (int i = 0; i < 6; ++i) {
+    auto out = f.relay.received(kGuest, d, 10 + static_cast<std::uint64_t>(i));
+    REQUIRE(out.size() == (i < kGuestSourceRepeats ? 2u : 1u));
+    CHECK(decoded(out[0]).kind == Kind::kRelayData);
+    if (out.size() == 2) {
+      CHECK(out[1].to == kHost);
+      const Message tag = decoded(out[1]);
+      CHECK(tag.kind == Kind::kGuestSource);
+      CHECK(tag.flow == decoded(out[0]).flow);
+      if (first) {
+        CHECK(tag.source == *first);
+      } else {
+        first = tag.source;
+      }
+    }
+  }
+  REQUIRE(first);
+  // The same address from another port (a new flow): the same tag. Another address: another one.
+  const Endpoint same{kGuest.host, 50002};
+  auto out = f.relay.received(same, d, 30);
+  REQUIRE(out.size() == 2);
+  CHECK(decoded(out[1]).source == *first);
+  const Endpoint other{0x0700000Au, 1};
+  CHECK(f.lookup(code, other) == LookupResult::kOk);
+  out = f.relay.received(other, d, 40);
+  REQUIRE(out.size() == 2);
+  CHECK(decoded(out[1]).source != *first);
+  // Another relay (another secret): another tag for the same address.
+  Fixture g;
+  const std::string code2 = g.register_host(9);
+  CHECK(g.lookup(code2) == LookupResult::kOk);
+  out = g.relay.received(kGuest, d, 10);
+  REQUIRE(out.size() == 2);
+  CHECK(decoded(out[1]).source != *first);
+}
+
+TEST_CASE("relay wire: kGuestSource round trip, a short one is not a message") {
+  Message m;
+  m.kind = Kind::kGuestSource;
+  m.flow = 513;
+  for (std::size_t i = 0; i < m.source.size(); ++i) m.source[i] = static_cast<std::uint8_t>(i * 7 + 1);
+  const auto bytes = encode(m);
+  const auto back = decode(bytes);
+  REQUIRE(back);
+  CHECK(back->kind == Kind::kGuestSource);
+  CHECK(back->flow == 513);
+  CHECK(back->source == m.source);
+  CHECK_FALSE(decode(std::span<const std::uint8_t>(bytes.data(), bytes.size() - 1)));
+}
+
+}  // namespace guest_source_tests
+
+TEST_CASE("relay: --source-key-file keeps the source-tag secret over restarts (design-perma-ban-0144)") {
+  const auto dir = ModTestDir("relay-source-key");
+  const std::string path = (dir / "source.key").string();
+  std::string note;
+  const auto first = coop::server::relay::load_or_make_source_key(path, note);
+  REQUIRE(first);
+  CHECK(note == "a new source key was made");
+  note.clear();
+  const auto again = coop::server::relay::load_or_make_source_key(path, note);
+  REQUIRE(again);
+  CHECK(*again == *first);
+  CHECK(note.empty());
+}
+
+// design-bot-flood-0144 A: the connections one address may have (a bot script joined a public game with four made-up
+// players at a time from one address, each from its own port).
+namespace flood_tests {
+
+using RelayMessage = coop::server::relay::Message;
+
+Endpoint at(std::uint8_t last, std::uint16_t port, std::uint8_t first = 198) {
+  const std::uint8_t b[4] = {first, static_cast<std::uint8_t>(first == 198 ? 51 : 168), 100, last};
+  Endpoint e;
+  std::memcpy(&e.host, b, 4);
+  e.port = port;
+  return e;
+}
+
+const std::vector<std::uint8_t> kDatagram = {0x80, 0x00, 0x12, 0x34, 0x56};
+const Endpoint kRoomHost = at(1, 40000);
+
+struct Flood {
+  std::vector<std::string> said;
+  std::uint64_t next_random = 1;
+  Relay relay;
+  std::string code;
+
+  explicit Flood(bool listed, std::size_t per_address = 0)
+      : relay([&] {
+          RelayConfig c;
+          if (per_address != 0) allow_sessions_per_address(c, per_address);
+          c.log = [this](const std::string& text) { said.push_back(text); };
+          c.random = [this] { return next_random++ * 0x9E3779B97F4A7C15ull; };
+          return c;
+        }()) {
+    auto out = relay.received(kRoomHost, encode(register_room_message(5, "field-day")), 0);
+    REQUIRE(out.size() == 1);
+    REQUIRE(decoded(out[0]).kind == Kind::kRegisteredName);
+    code = decoded(out[0]).code;
+    if (listed) list(0);
+  }
+  void list(std::uint64_t now) {
+    RelayMessage m;
+    m.kind = Kind::kListRoom;
+    m.token = 5;
+    m.listed = true;
+    m.entry.host = "Host";
+    m.entry.players = 1;
+    m.entry.max_players = 16;
+    relay.received(kRoomHost, encode(m), now);
+    REQUIRE(relay.listed() == 1);
+  }
+  LookupResult lookup(Endpoint from, std::uint64_t now) {
+    auto out = relay.received(from, encode(lookup_room_message("field-day")), now);
+    REQUIRE(out.size() == 1);
+    return static_cast<LookupResult>(decoded(out[0]).status);
+  }
+  // True: the datagram went on to the host.
+  bool send(Endpoint from, std::uint64_t now) {
+    const auto out = relay.received(from, kDatagram, now);
+    return !out.empty() && out[0].to == kRoomHost;
+  }
+  // As a host's keepalives and the server's loop do, so the room stays while the clock goes on.
+  void tick(std::uint64_t now) {
+    RelayMessage keep;
+    keep.kind = Kind::kKeepalive;
+    keep.token = 5;
+    relay.received(kRoomHost, encode(keep), now);
+    relay.tick(now);
+  }
+  std::size_t lines() const {
+    return static_cast<std::size_t>(std::count_if(said.begin(), said.end(), [](const std::string& s) {
+      return s.find("gets no more connections") != std::string::npos;
+    }));
+  }
+};
+
+TEST_CASE("relay: one address has at most 4 live connections into a listed room (bot flood)") {
+  Flood f(true);
+  REQUIRE(f.lookup(at(7, 1), 0) == LookupResult::kOk);
+  for (std::uint16_t p = 1; p <= 4; ++p) CHECK(f.send(at(7, p), 100));
+  for (int i = 0; i < 20; ++i) CHECK_FALSE(f.send(at(7, 5), 200));
+  CHECK(f.relay.flows() == 4);
+  CHECK(f.relay.stats().flows_per_address_refused == 20);
+  CHECK(f.relay.stats().flows_full == 0);
+  // A lookup hears it at once, as a full host's; the four go on.
+  CHECK(f.lookup(at(7, 6), 300) == LookupResult::kFull);
+  for (std::uint16_t p = 1; p <= 4; ++p) CHECK(f.send(at(7, p), 400));
+  // Another address still gets in.
+  CHECK(f.lookup(at(8, 1), 500) == LookupResult::kOk);
+  CHECK(f.send(at(8, 1), 500));
+  // One line for the address and window, with the room and the count; a new one after the window.
+  REQUIRE(f.lines() == 1);
+  const auto line = std::find_if(f.said.begin(), f.said.end(), [](const std::string& s) {
+    return s.find("gets no more connections") != std::string::npos;
+  });
+  CHECK(line->find("198.51.100.7 ") != std::string::npos);
+  CHECK(line->find("room \"field-day\"") != std::string::npos);
+  CHECK(line->find("it has 4 there") != std::string::npos);
+  for (std::uint64_t t = 5'000; t <= 65'000; t += 5'000) {
+    f.tick(t);
+    for (std::uint16_t p = 1; p <= 4; ++p) CHECK(f.send(at(7, p), t));
+    for (int i = 0; i < 3; ++i) CHECK_FALSE(f.send(at(7, 5), t));
+  }
+  CHECK(f.lines() == 2);
+}
+
+TEST_CASE("relay: a room not on the list keeps its limits, but for 12 new connections a minute from one address") {
+  Flood f(false);
+  REQUIRE(f.lookup(at(7, 1), 0) == LookupResult::kOk);
+  for (std::uint16_t p = 1; p <= 12; ++p) CHECK(f.send(at(7, p), 1'000u * p));
+  CHECK_FALSE(f.send(at(7, 13), 13'000));
+  CHECK(f.lookup(at(7, 13), 13'000) == LookupResult::kFull);
+  CHECK(f.relay.flows() == 12);
+  // (the first came at 1 s: its window ends at 61 s)
+  f.tick(25'000);
+  f.tick(50'000);
+  CHECK_FALSE(f.send(at(7, 13), 60'999));
+  CHECK(f.send(at(7, 13), 61'000));
+  CHECK(f.relay.stats().flows_per_address_refused == 3);
+}
+
+TEST_CASE("relay: 4 live connections count for each listed room, 12 new ones a minute for all rooms together") {
+  Flood f(true);
+  const Endpoint other_host = at(2, 40000);
+  REQUIRE(f.relay.received(other_host, encode(register_room_message(6, "other-room")), 0).size() == 1);
+  RelayMessage m;
+  m.kind = Kind::kListRoom;
+  m.token = 6;
+  m.listed = true;
+  m.entry.host = "Other";
+  m.entry.players = 1;
+  m.entry.max_players = 16;
+  f.relay.received(other_host, encode(m), 0);
+  REQUIRE(f.relay.listed() == 2);
+  auto to_other = [&](std::uint16_t port, std::uint64_t now) {
+    const auto out = f.relay.received(at(7, port), kDatagram, now);
+    return !out.empty() && out[0].to == other_host;
+  };
+  REQUIRE(f.lookup(at(7, 1), 0) == LookupResult::kOk);
+  for (std::uint16_t p = 1; p <= 4; ++p) CHECK(f.send(at(7, p), 100));
+  const auto found = f.relay.received(at(7, 1), encode(lookup_room_message("other-room")), 200);
+  REQUIRE(found.size() == 1);
+  CHECK(static_cast<LookupResult>(decoded(found[0]).status) == LookupResult::kOk);
+  for (std::uint16_t p = 5; p <= 8; ++p) CHECK(to_other(p, 200));
+  CHECK_FALSE(to_other(9, 200));
+  CHECK(f.send(at(7, 1), 300));   // (the first room's go on)
+  for (std::uint16_t p = 9; p <= 12; ++p) CHECK(to_other(p, 16'000));
+  CHECK_FALSE(to_other(13, 32'000));   // (a place is free there, but it is the 13th in the minute)
+  CHECK(to_other(13, 60'100));
+}
+
+TEST_CASE("relay: a connection quiet for 15 s frees its place, one sending every 6 s does not (bot flood)") {
+  Flood f(true);
+  REQUIRE(f.lookup(at(7, 1), 0) == LookupResult::kOk);
+  for (std::uint16_t p = 1; p <= 4; ++p) CHECK(f.send(at(7, p), 0));
+  for (std::uint64_t t = 6'000; t <= 12'000; t += 6'000) {
+    for (std::uint16_t p = 1; p <= 3; ++p) CHECK(f.send(at(7, p), t));
+  }
+  CHECK_FALSE(f.send(at(7, 5), 14'999));
+  CHECK(f.send(at(7, 5), 15'000));
+  // The quiet one has no place to come back to, until another goes quiet.
+  CHECK_FALSE(f.send(at(7, 4), 15'100));
+  CHECK_FALSE(f.send(at(7, 6), 15'100));
+  CHECK(f.send(at(7, 1), 18'000));
+  CHECK(f.send(at(7, 2), 18'000));
+  CHECK(f.send(at(7, 4), 27'000));   // (3 went quiet at 12 s)
+  CHECK_FALSE(f.send(at(7, 3), 27'000));
+}
+
+TEST_CASE("relay: private addresses and this PC's own are not counted (a relay run at home)") {
+  Endpoint own = at(7, 1);
+  const std::uint8_t loopback[4] = {127, 0, 0, 1};
+  std::memcpy(&own.host, loopback, 4);
+  for (const Endpoint& from : {at(7, 1, 192), own}) {
+    Flood f(true);
+    REQUIRE(f.lookup(from, 0) == LookupResult::kOk);
+    for (std::uint16_t p = 1; p <= 20; ++p) CHECK(f.send(Endpoint{from.host, p}, 100));
+    CHECK(f.lookup(from, 200) == LookupResult::kOk);
+    CHECK(f.relay.stats().flows_per_address_refused == 0);
+  }
+}
+
+TEST_CASE("relay: --relay-max-per-address 9 raises the connections of one address too") {
+  Flood f(true, 9);
+  REQUIRE(f.lookup(at(7, 1), 0) == LookupResult::kOk);
+  for (std::uint16_t p = 1; p <= 9; ++p) CHECK(f.send(at(7, p), 100));
+  CHECK_FALSE(f.send(at(7, 10), 100));
+  RelayConfig raised;
+  allow_sessions_per_address(raised, 9);
+  CHECK(raised.new_flows_per_window == 27);
+  RelayConfig low;
+  allow_sessions_per_address(low, 1);   // (never lowers them)
+  CHECK(low.max_listed_flows_per_address == 4);
+  CHECK(low.new_flows_per_window == 12);
+}
+
+TEST_CASE("relay: a household of three that drops together gets back in, with no player's help") {
+  // The router gives all three new ports at 60 s: the games go on sending from them until they time out (10 s, or 30 s
+  // in a loading screen), join again from new ports 5 s later, and once more each 15 s while that fails (hookshot's
+  // auto-rejoin).
+  for (const std::uint64_t timeout : {10'000u, 30'000u}) {
+    CAPTURE(timeout);
+    Flood f(true);
+    REQUIRE(f.lookup(at(7, 1), 0) == LookupResult::kOk);
+    for (std::uint64_t t = 0; t < 60'000; t += 500) {
+      if (t % 5'000 == 0) f.tick(t);
+      for (std::uint16_t p = 1; p <= 3; ++p) REQUIRE(f.send(at(7, p), t));
+    }
+    const std::uint64_t gone = 60'000 + timeout;
+    for (std::uint64_t t = 60'000; t < gone; t += 500) {
+      if (t % 5'000 == 0) f.tick(t);
+      for (std::uint16_t p = 11; p <= 13; ++p) f.send(at(7, p), t);
+    }
+    bool in[3] = {};
+    std::uint16_t port = 20;
+    for (std::uint64_t t = gone + 5'000; t <= gone + 35'000; t += 15'000) {
+      f.tick(t);
+      for (int i = 0; i < 3; ++i) {
+        if (in[i]) {
+          CHECK(f.send(at(7, static_cast<std::uint16_t>(100 + i)), t));
+          continue;
+        }
+        if (f.lookup(at(7, ++port), t) != LookupResult::kOk) continue;
+        in[i] = f.send(at(7, static_cast<std::uint16_t>(100 + i)), t);
+      }
+      for (std::uint64_t k = t + 500; k < t + 15'000; k += 500) {
+        for (int i = 0; i < 3; ++i) {
+          if (in[i]) CHECK(f.send(at(7, static_cast<std::uint16_t>(100 + i)), k));
+        }
+      }
+      if (t == gone + 20'000) CHECK((in[0] && in[1] && in[2]));   // (the second try at the latest)
+    }
+  }
+}
+
+TEST_CASE("relay: a host's own link is no guest, also with guests at its address") {
+  Flood f(true);
+  // The host's link sends from its address all the time; four guests in the same house still fit.
+  for (std::uint64_t t = 0; t < 10'000; t += 100) f.tick(t);
+  REQUIRE(f.lookup(at(1, 1), 10'000) == LookupResult::kOk);
+  for (std::uint16_t p = 1; p <= 4; ++p) CHECK(f.send(at(1, p), 10'000));
+  CHECK_FALSE(f.send(at(1, 5), 10'000));
+  f.tick(10'100);
+  CHECK(f.relay.sessions() == 1);
+  // What the host answers still goes out to its guests.
+  RelayMessage data;
+  data.kind = Kind::kLinkData;
+  data.token = 5;
+  data.flow = 1;
+  data.payload = kDatagram;
+  CHECK(f.relay.received(kRoomHost, encode(data), 10'200).size() == 1);
+}
+
+}  // namespace flood_tests

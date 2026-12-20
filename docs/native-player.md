@@ -250,6 +250,12 @@ Updating from an older kit: Update.bat adds the kit's `LICHII_COOP_NATIVE_PLAYER
 `LICHII_COOP_NATIVE_PLAYER=0`/`off` line written before the `options_migrated = 0121` marker becomes `=1` once
 (as `pvp = off`), so turning it off again afterwards stays off.
 
+`LICHII_COOP_COPY_CTX_REFUSE` (on unless `0`; the kit's line `=1`, design-native-copies-default-0144 P2): a copy's
+update is a copy context on both runtimes (v3 patches 0089 / 0096 / 0098, patches-v4 0077-0079): its save writes are
+refused (the setter given hash 0), its rumble, camera shake and HUD notice requests are skipped with each function's
+own "nothing" answer, and its selected item read answers their item. `0` only logs (`coop: copy ctx:` lines), as
+before 0.15.0.
+
 `LICHII_COOP_PUPPET_ACTOR` still overrides the actor name.
 
 ## Looks on the real Player (native-look-0121)
@@ -364,6 +370,24 @@ code picks its animation every frame from its own state, so a played command wou
   while drawn (`PoseNumberOf`, `Director::PoseFrame`), as their plain puppet does: the pose tracks are kept per
   player number, and looked up by the donor's own number it found none and played the bare "Move" command, a blend
   on the Player's own speed variables that a puppet with no input leaves at 0 (it slid with no walk cycle).
+- Riding (rca-epona-seat-rider-floats-0144, `LICHII_COOP_HORSE_SEAT=1` only, default off): a real Player the game's
+  ride seats on their horse copy (`Director::HorseRideCall`) is the one exception to "only the move stick": the bare
+  ride call seats its Rider, but its Player stays in the on-foot Wait (main verb 40), so it stood on the seat point.
+  While it is mounted, `Director::HorsePoseCall` plays its player's sampled horse command (`CoopDbno::Body::Riding`:
+  `Horse*`, `AimHorse*`, `Rideon*`, `RideOn*`, `DismountHorse`) on its AS slot 0 with Animate's own steps
+  (`Director::PlayFollow`: the game's play call main+0x2022a0, then the frame). A sample that is no riding name keeps
+  the last one. Its own Wait played over it is played again the next frame (line `horse seat: P<n>'s copy plays its
+  own '<A>': '<B>' played again (n so far)`, once per 60). It is drawn only once its own slot 0 has played a riding
+  command (`Director::HorseSeatFrame`); until then their donor stays drawn at the same place. One line every 60 frames
+  for the whole ride: `horse seat: P<n>'s copy at the seat: copy (x,y,z), their sample (x,y,z), apart D m, horse
+  copy (x,y,z), own AS 'A', theirs 'B', main verb V, rider state S`. No place or turn of ours while mounted (the game's
+  attach carries it). Not run in a game yet.
+- Riding probe (build-epona-seat-ride-verb-b0-0144, design-epona-seat-ride-verb-0144 B0, same switch; reads only,
+  `coop_ride_probe.h`): the rider's own game logs `coop: ride: probe ours: main verb V, link 6d8 id X, link 710 id Y,
+  flag b0 Z, rider state S, horse D m` while an Animal_Epona_Adult is within 6 m or it rides, on any change, else every
+  60 frames. The watcher's seat line and its ride-call line gain `link 6d8 id X, link 710 id Y, flag b0 Z`, and its
+  copy's ground-first wait says `horse seat: P<n>'s copy waits beside their horse copy: ...` every 30 frames. Links
+  are Player work +0x6d8 / +0x710 (id at +0x10, -1 empty), the flag work +0xe58 bit 0. For Q1 + Q2 only.
 - To the puppet at once (the action is never missed); back to the real Player once they have moved for
   `kNativeBackMs` (0.5 s) without another action.
 - Show/hide only, never a delete or a create (review-c123-27 on df80c980e: deleting the real Player on each action

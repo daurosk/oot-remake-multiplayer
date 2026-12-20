@@ -4,8 +4,10 @@
 # -Zstd: the zstd that applies deltas (the kit's; default: SQUADALA_TEST_ZSTD, else zstd on the PATH; none: the delta
 # cases are skipped and said). -Stock/-Manifest/-Files: CI's real files (the squadala-builder workflow): the stock
 # release program, made windowed as Longshot's fetch installs it, turned into ours by the manifest's delta, whose
-# result must be the manifest's full file. Exits 1 when a check fails.
-param([string]$Zstd = '', [string]$Stock = '', [string]$Manifest = '', [string]$Files = '')
+# result must be the manifest's full file. -Prior: the folder squadala_builder.py prior filled (prior.txt + the earlier
+# Squadala programs, row bs-14): each one the manifest has a delta from, put in a version folder windowed as the kit left
+# it, must become ours by that delta. Exits 1 when a check fails.
+param([string]$Zstd = '', [string]$Stock = '', [string]$Manifest = '', [string]$Files = '', [string]$Prior = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'kit\scripts\longshot-delta.ps1')
 
@@ -148,6 +150,60 @@ try {
         Check $threw 'a download that fails everywhere stops with a plain error'
         Check (([System.IO.File]::ReadAllBytes((Join-Path $out6 'Longshot.exe')) -join ',') -eq '1,2,3') 'the program that was there is not replaced by a failed install'
 
+        # --- Row bs-14: a delta from the program Squadala installed before (its version folder), tried first.
+        $prevBytes = [byte[]]$stockBytes.Clone()
+        for ($i = 200000; $i -lt 200064; $i++) { $prevBytes[$i] = 0x50 }
+        $prevSha = Get-SquadalaBytesSha256 $prevBytes
+        $prevFile = Join-Path $tmp 'prev-released.exe'
+        [System.IO.File]::WriteAllBytes($prevFile, $prevBytes)
+        $ownName = 'squadala-builder-0.14.0-windows-x64-from-squadala-0.13.9.zst'
+        & $Zstd -19 --long=31 -q -f "--patch-from=$prevFile" (Join-Path $script:server $fullName) -o (Join-Path $script:server $ownName)
+        Check ($LASTEXITCODE -eq 0) 'the fake delta from an earlier Squadala program is made'
+        $ownFile = Join-Path $script:server $ownName
+        $m2 = $m | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+        $m2.platforms.'windows-x64'.deltas | Add-Member -NotePropertyName $prevSha -NotePropertyValue ([pscustomobject]@{ base = 'squadala-0.13.9'; name = $ownName; size = (Get-Item $ownFile).Length; sha256 = (Get-FileSha $ownFile) })
+        $pw = [byte[]]$prevBytes.Clone(); [void](Set-SquadalaPeSubsystem $pw 2)
+
+        # 7. The earlier Squadala program (windowed, as the kit left it) in the version folder: its delta, not the stock one.
+        $out7 = Join-Path $tmp 'home7\longshot-4.0.0'
+        New-Item -ItemType Directory -Force -Path $out7 | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $out7 'Longshot.exe'), $pw)
+        $script:said = @()
+        $r = Install-SquadalaBuilder -Manifest $m2 -OutDir $out7 -Zstd $Zstd -Base $theirs -BaseSha256 $stockSha -Platform 'windows-x64' -Download $fetch -Say $quiet
+        Check ($r.Via -eq 'delta' -and $r.BaseTag -eq 'squadala-0.13.9') 'an update from an earlier Squadala program is made from it (bs-14)'
+        Check ($r.Downloaded -eq (Get-Item $ownFile).Length) "the download is that delta's size ($($r.Downloaded) bytes)"
+        Check ($null -ne (Get-SquadalaReleasedBytes (Join-Path $out7 'Longshot.exe') $oursSha)) 'the result is ours, windowed'
+        Check ($null -ne (Get-SquadalaReleasedBytes (Join-Path $out7 'Longshot.exe.previous') $prevSha)) 'the earlier program is kept as .previous'
+        Check (($script:said -join ' ') -match 'made from your Squadala 0\.13\.9') 'the player is told it is made from their Squadala'
+        Check ((Get-FileSha $theirs) -eq $theirsBefore) "the player's Longshot program is byte for byte as it was"
+
+        # 8. Only <program>.previous is an earlier Squadala program (the program itself is damaged): its delta.
+        $out8 = Join-Path $tmp 'home8'
+        New-Item -ItemType Directory -Force -Path $out8 | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $out8 'Longshot.exe'), [byte[]](1, 2, 3))
+        [System.IO.File]::WriteAllBytes((Join-Path $out8 'Longshot.exe.previous'), $pw)
+        $r = Install-SquadalaBuilder -Manifest $m2 -OutDir $out8 -Zstd $Zstd -Platform 'windows-x64' -Download $fetch -Say $quiet
+        Check ($r.Via -eq 'delta' -and $r.BaseTag -eq 'squadala-0.13.9') 'the program a game was last built with (.previous) is a base too'
+
+        # 9. The earlier program's delta fails (wrong file listed): the stock delta, as today.
+        $m3 = $m2 | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+        $m3.platforms.'windows-x64'.deltas.$prevSha.name = 'other.zst'
+        $m3.platforms.'windows-x64'.deltas.$prevSha.sha256 = Get-FileSha $badDelta
+        $out9 = Join-Path $tmp 'home9'
+        New-Item -ItemType Directory -Force -Path $out9 | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $out9 'Longshot.exe'), $pw)
+        $script:said = @()
+        $r = Install-SquadalaBuilder -Manifest $m3 -OutDir $out9 -Zstd $Zstd -Base $theirs -BaseSha256 $stockSha -Platform 'windows-x64' -Download $fetch -Say $quiet
+        Check ($r.Via -eq 'delta' -and $r.BaseTag -eq 'v4.0.0' -and $null -ne (Get-SquadalaReleasedBytes (Join-Path $out9 'Longshot.exe') $oursSha)) 'a failed delta from the earlier program goes on to the stock delta'
+        Check (($script:said -join ' ') -match 'did not work') 'the player is told the first small download did not work'
+
+        # 10. The same without a Longshot: the whole file.
+        $out10 = Join-Path $tmp 'home10'
+        New-Item -ItemType Directory -Force -Path $out10 | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $out10 'Longshot.exe'), $pw)
+        $r = Install-SquadalaBuilder -Manifest $m3 -OutDir $out10 -Zstd $Zstd -Platform 'windows-x64' -Download $fetch -Say $quiet
+        Check ($r.Via -eq 'full' -and $null -ne (Get-SquadalaReleasedBytes (Join-Path $out10 'Longshot.exe') $oursSha)) 'a failed delta from the earlier program and no Longshot: the whole file'
+
         # --- CI: the real stock program and our release files.
         if ($Stock -and $Manifest -and $Files) {
             $rm = Read-SquadalaBuilders $Manifest
@@ -162,6 +218,21 @@ try {
             $r = Install-SquadalaBuilder -Manifest $rm -OutDir $outR -Zstd $Zstd -Base $real -BaseSha256 $realSha -Platform 'windows-x64' -Download $fetch -Say { param($l) Write-Host "  said: $l" }
             Check ($r.Via -eq 'delta') "the real stock program (PIN-v4's first base) becomes ours by the delta ($([Math]::Round($r.Downloaded / 1MB, 1)) MB of $([Math]::Round($rp.full.size / 1MB, 1)) MB)"
             Check ($null -ne (Get-SquadalaReleasedBytes (Join-Path $outR 'Longshot.exe') $rp.full.sha256)) 'the result is the released Squadala builder (made windowed)'
+            # (bs-14) each earlier Squadala program the list has a delta from, windowed in a version folder
+            $pl = if ($Prior) { Join-Path $Prior 'prior.txt' } else { '' }
+            if ($pl -and (Test-Path -LiteralPath $pl)) {
+                foreach ($line in @(Get-Content -LiteralPath $pl | Where-Object { $_ -match '^windows-x64 ' })) {
+                    $f = -split $line
+                    if (-not (Find-SquadalaDelta $rm 'windows-x64' $f[2])) { Write-Host "skip $($f[1]): the list has no delta from it"; continue }
+                    $outP = Join-Path $tmp "prior-$($f[1])\longshot-4.1.0"
+                    New-Item -ItemType Directory -Force -Path $outP | Out-Null
+                    $pb = [System.IO.File]::ReadAllBytes((Join-Path $Prior $f[3])); [void](Set-SquadalaPeSubsystem $pb 2)
+                    [System.IO.File]::WriteAllBytes((Join-Path $outP 'Longshot.exe'), $pb); $pb = $null
+                    $r = Install-SquadalaBuilder -Manifest $rm -OutDir $outP -Zstd $Zstd -Platform 'windows-x64' -Download $fetch -Say { param($l) Write-Host "  said: $l" }
+                    Check ($r.Via -eq 'delta' -and $r.BaseTag -eq $f[1]) "Squadala $($f[1]) in its version folder becomes ours by its delta ($([Math]::Round($r.Downloaded / 1MB, 1)) MB of $([Math]::Round($rp.full.size / 1MB, 1)) MB)"
+                    Check ($null -ne (Get-SquadalaReleasedBytes (Join-Path $outP 'Longshot.exe') $rp.full.sha256)) "from $($f[1]): the released Squadala builder"
+                }
+            }
         }
     }
 } finally {

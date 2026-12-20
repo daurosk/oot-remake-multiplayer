@@ -5,13 +5,17 @@
 
 #include <array>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "coop_fairy.h"
+#include "coop_form_anchor.h"
 #include "coop_mod_labels.h"
 #include "coop_mod_plugins.h"
 #include "coop_native_tags.h"
+#include "coop_puppet.h"
 
 namespace {
 
@@ -160,4 +164,169 @@ TEST_CASE("mod labels: label_set's text check is Clean's: refused exactly when n
     CHECK(CoopModPlugins::LabelTextProblem(nullptr) == "no text");
     CHECK(CoopModPlugins::LabelTextProblem(std::string(48, 'x').c_str()).empty());
     CHECK(CoopModPlugins::LabelTextProblem(std::string(49, 'x').c_str()) == "longer than 48 bytes");
+}
+
+// ---- API v6: labels over actors (Follow) ----
+
+namespace {
+
+// A fake game memory with the live actor list (coop_fairy.h addr). A read that touches a forbidden actor's memory
+// fails the test: a gone actor is never read.
+class FakeGame final : public CoopPuppet::Guest {
+public:
+    static constexpr std::uint64_t kMain = 0x100000000ull;
+    static constexpr std::uint64_t kManager = 0x200000000ull;
+    static constexpr std::uint64_t kLists = 0x300000000ull;
+
+    FakeGame() {
+        Put(kMain + CoopFairy::addr::kManagerPtr, kManager);
+        Put(kManager + CoopFairy::addr::kLists, kLists);
+        List({});
+    }
+    // An actor at `a` with its id, state and place (on the list only through List).
+    void Actor(std::uint64_t a, std::uint32_t id, std::array<float, 3> place, std::uint32_t state = 4) {
+        Put(a + CoopFormAnchor::addr::kActorId, id);
+        Put(a + CoopFairy::addr::kActorState, state);
+        Put(a + CoopPuppet::addr::kActorPosition, place);
+    }
+    // The list (a ring from the head) holds exactly these actors, in this order.
+    void List(const std::vector<std::uint64_t>& actors) {
+        const std::uint64_t head = kLists + CoopFairy::addr::kListHead;
+        std::uint64_t prev = head;
+        for (const std::uint64_t a : actors) {
+            const std::uint64_t node = a + CoopFairy::addr::kActorNode;
+            Put(node + CoopFairy::addr::kNodeOwner, a);
+            Put(prev, node);
+            prev = node;
+        }
+        Put(prev, head);
+    }
+    void Forbid(std::uint64_t a) { forbidden_.push_back(a); }
+    int reads = 0;
+
+    bool Read(std::uint64_t address, void* out, std::size_t size) override {
+        for (const std::uint64_t a : forbidden_) {
+            // (the actor's own memory; its list node at + kActorNode is the list's, read by the walk only when listed)
+            if (address < a + CoopFairy::addr::kActorNode && address + size > a) {
+                FAIL("read of a gone actor's memory at 0x" << std::hex << address);
+            }
+        }
+        ++reads;
+        for (std::size_t i = 0; i < size; ++i) {
+            const auto it = mem_.find(address + i);
+            if (it == mem_.end()) return false;
+            static_cast<unsigned char*>(out)[i] = it->second;
+        }
+        return true;
+    }
+    bool Write(std::uint64_t, const void*, std::size_t) override { return false; }
+
+private:
+    template <typename T>
+    void Put(std::uint64_t address, const T& value) {
+        const auto* p = reinterpret_cast<const unsigned char*>(&value);
+        for (std::size_t i = 0; i < sizeof value; ++i) mem_[address + i] = p[i];
+    }
+    std::map<std::uint64_t, unsigned char> mem_;
+    std::vector<std::uint64_t> forbidden_;
+};
+
+constexpr std::uint64_t kDeku = 0x500000000ull;
+constexpr std::uint64_t kSkull = 0x600000000ull;
+
+Label OnActor(std::uint32_t slot, std::uint64_t actor, float height, std::uint64_t serial) {
+    Label l = Make(0, slot, "creature", 0xFFC040);
+    l.actor = actor;
+    l.height = height;
+    l.serial = serial;
+    return l;
+}
+
+}  // namespace
+
+TEST_CASE("mod labels v6: an actor label follows its actor (place + height on y), a fixed label is left alone") {
+    FakeGame game;
+    game.Actor(kDeku, 41, {10.0f, 2.0f, -3.0f});
+    game.Actor(kSkull, 42, {0.0f, 0.0f, 0.0f});
+    game.List({kSkull, kDeku});
+    Label fixed = Make(1, 0, "here");
+    fixed.at = {7.0f, 8.0f, 9.0f};
+    std::vector<Label> labels = List(OnActor(0, kDeku, 1.0f, 1), fixed);
+    L::Follow follow;
+    auto gone = follow.Step(game, FakeGame::kMain, labels);
+    CHECK(gone.empty());
+    REQUIRE(labels.size() == 2);
+    CHECK(labels[0].at == std::array<float, 3>{10.0f, 3.0f, -3.0f});
+    CHECK(labels[1].at == std::array<float, 3>{7.0f, 8.0f, 9.0f});
+    CHECK(follow.kept() == 1);
+    // it moves: the label goes with it
+    game.Actor(kDeku, 41, {11.0f, 2.5f, -4.0f});
+    labels = List(OnActor(0, kDeku, 1.0f, 1));
+    gone = follow.Step(game, FakeGame::kMain, labels);
+    CHECK(gone.empty());
+    REQUIRE(labels.size() == 1);
+    CHECK(labels[0].at == std::array<float, 3>{11.0f, 3.5f, -4.0f});
+}
+
+TEST_CASE("mod labels v6: off the list -> gone, its memory never read") {
+    FakeGame game;
+    game.Actor(kDeku, 41, {10.0f, 2.0f, -3.0f});
+    game.Actor(kSkull, 42, {0.0f, 0.0f, 0.0f});
+    game.List({kSkull, kDeku});
+    std::vector<Label> labels = List(OnActor(0, kDeku, 1.0f, 1));
+    L::Follow follow;
+    CHECK(follow.Step(game, FakeGame::kMain, labels).empty());
+    game.List({kSkull});   // the deku left the game
+    game.Forbid(kDeku);
+    labels = List(OnActor(0, kDeku, 1.0f, 1));
+    const auto gone = follow.Step(game, FakeGame::kMain, labels);
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].actor == kDeku);
+    CHECK(labels.empty());
+    CHECK(follow.kept() == 0);
+}
+
+TEST_CASE("mod labels v6: another actor id at the same address -> gone") {
+    FakeGame game;
+    game.Actor(kDeku, 41, {10.0f, 2.0f, -3.0f});
+    game.List({kDeku});
+    std::vector<Label> labels = List(OnActor(3, kDeku, 1.0f, 7));
+    L::Follow follow;
+    CHECK(follow.Step(game, FakeGame::kMain, labels).empty());
+    game.Actor(kDeku, 99, {10.0f, 2.0f, -3.0f});   // a new actor in the same memory
+    labels = List(OnActor(3, kDeku, 1.0f, 7));
+    const auto gone = follow.Step(game, FakeGame::kMain, labels);
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].slot == 3);
+    CHECK(labels.empty());
+    // the mod sets the slot again for it (a new serial): followed, its id read anew
+    labels = List(OnActor(3, kDeku, 1.0f, 8));
+    CHECK(follow.Step(game, FakeGame::kMain, labels).empty());
+    CHECK(labels.size() == 1);
+}
+
+TEST_CASE("mod labels v6: not present -> gone, never on the list -> gone at the first step, never read") {
+    FakeGame game;
+    game.Actor(kDeku, 41, {10.0f, 2.0f, -3.0f}, 2);   // on the list, not present (state 2)
+    game.Actor(kSkull, 42, {0.0f, 0.0f, 0.0f});
+    game.List({kDeku});
+    game.Forbid(kSkull);
+    std::vector<Label> labels = List(OnActor(0, kDeku, 1.0f, 1), OnActor(1, kSkull, 1.0f, 2));
+    L::Follow follow;
+    const auto gone = follow.Step(game, FakeGame::kMain, labels);
+    REQUIRE(gone.size() == 2);
+    CHECK(gone[0].slot == 0);
+    CHECK(gone[1].slot == 1);
+    CHECK(labels.empty());
+}
+
+TEST_CASE("mod labels v6: no actor label, no walk (nothing read)") {
+    FakeGame game;
+    game.Actor(kDeku, 41, {10.0f, 2.0f, -3.0f});
+    game.List({kDeku});
+    std::vector<Label> labels = List(Make(0, 0, "here"));
+    L::Follow follow;
+    CHECK(follow.Step(game, FakeGame::kMain, labels).empty());
+    CHECK(labels.size() == 1);
+    CHECK(game.reads == 0);
 }

@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "coop/net/client.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 #include "enet_server.hpp"
 
 namespace proto = coop::protocol;

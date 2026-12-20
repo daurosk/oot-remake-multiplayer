@@ -187,6 +187,10 @@ TEST_CASE("profile mods: no pack where the game reads it is said as that, with t
     std::ofstream(profile / "mods" / "coop-puppet" / "coop_puppet.json") << "{}";
     CHECK(CoopProfileMods::PackPresent(game));
     CHECK(CoopProfileMods::PackMissingLine(game).empty());
+    // design-no-pack-visible-players-0143 phase 2: the waiting pack on its own (the "pack is ready" line's look).
+    CHECK(CoopProfileMods::PackWaiting(game));
+    std::filesystem::remove(profile / "mods" / "_coop-puppet.new" / "coop_puppet.json");
+    CHECK_FALSE(CoopProfileMods::PackWaiting(game));
     SetEnvVar(CoopProfileMods::kPackWhyEnv, nullptr);
     std::filesystem::remove_all(root);
 }

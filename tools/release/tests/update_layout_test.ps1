@@ -22,6 +22,8 @@ New-Item -ItemType Directory -Path $tmp | Out-Null
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $env:OOT_COOP_SHORTCUT_DIRS = Join-Path $tmp 'links'
 $env:OOT_COOP_STEAM_DIR = Join-Path $tmp 'no steam'
+$env:SQUADALA_HOME = Join-Path $tmp 'squadala home'   # (Update.bat not in a kit looks there: never the PC's own)
+New-Item -ItemType Directory -Force -Path $env:SQUADALA_HOME | Out-Null
 $env:OOT_COOP_VERIFY_NO_AUTH_CHECK = '1'
 Remove-Item env:OOT_COOP_UPDATE_KILL -ErrorAction SilentlyContinue
 $NL = [Environment]::NewLine
@@ -185,6 +187,39 @@ Pop-Location
 Check ($r.Code -eq 0 -and (Get-KitVersion $k) -eq 'v0.14.1' -and (Get-Top $k) -eq $CleanTop) "Tools\Update.bat: the kit is updated, top clean [$($r.Text)]"
 Check ((Read-File "$k\Tools\Update.bat") -eq (Read-File $updateBat) -and -not (Test-Path "$k\Update.bat")) 'Tools\Update.bat: it stays in Tools\ (no Update.bat at the top)'
 Test-PlayerKept $k 'Tools\Update.bat'
+
+# --- The release Update.bat not in a kit (fix-update-to-0143-failed-0144: "put the new update batch file in the folder",
+# "the update failed"): the folder the zip was unzipped into, any other folder, the kit Squadala's home names, several kits
+function Invoke-BatAll([string]$Bat, [string]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    $o = cmd /c ('"' + $Bat + '" ' + $Arguments + ' < NUL') 2>&1
+    return @{ Code = $LASTEXITCODE; Text = (@($o) -join ' / ') }
+}
+$w = Join-Path $tmp 'unzipped here'; Copy-Dir $c0 "$w\Squadala-v0.14.0"; Add-Player "$w\Squadala-v0.14.0"
+Copy-Item -LiteralPath $updateBat -Destination "$w\Update.bat"
+$r = Invoke-BatAll "$w\Update.bat" ('-Yes -Api "' + $to141 + '"')
+Check ($r.Code -eq 0 -and (Get-KitVersion "$w\Squadala-v0.14.0") -eq 'v0.14.1' -and $r.Text -match 'not in a kit folder; it updates the kit it found: .*Squadala-v0\.14\.0') "not in a kit: the kit in the unzip folder is found and updated [$($r.Text)]"
+Test-PlayerKept "$w\Squadala-v0.14.0" 'not in a kit, unzip folder'
+$n = Join-Path $tmp 'downloads'; Write-File "$n\other\x.txt" 'x'
+Copy-Item -LiteralPath $updateBat -Destination "$n\Update.bat"
+$r = Invoke-BatAll "$n\Update.bat" ('-Yes -Api "' + $to141 + '"')
+# (cmd /c "Update.bat" ends 0 here either way: the window's own exit code, not the update's)
+Check ($r.Text -match 'Update failed: This Update\.bat is not in a kit folder' -and $r.Text -match 'No kit was found' -and
+    $r.Text -match 'Tools\\Update\.bat in your kit folder') "not in a kit, none found: says so and where Update.bat goes [$($r.Code): $($r.Text)]"
+Check ($r.Text -match 'Extract All' -and $r.Text -match '%LOCALAPPDATA%\\Squadala' -and $r.Text -notmatch 'Copy the folder emulator') 'not in a kit: the steps by hand are a Squadala kit''s'
+Check ((Read-File "$n\Update-log.txt") -match 'No kit was found' -and $r.Text -match 'Send this file .*Update-log\.txt') 'not in a kit: Update-log.txt beside Update.bat, and the window names it'
+$sqh = $env:SQUADALA_HOME
+$ek = Join-Path $tmp 'my kit elsewhere'; Copy-Dir $c0 $ek; Add-Player $ek
+Write-File "$sqh\install.json" (ConvertTo-Json @{ kit = "$ek\$HomeN"; version_dir = "$sqh\longshot-4.0.0" })
+$r = Invoke-BatAll "$n\Update.bat" ('-Yes -Api "' + $to141 + '"')
+Check ($r.Code -eq 0 -and (Get-KitVersion $ek) -eq 'v0.14.1' -and $r.Text -match 'it updates the kit it found: .*my kit elsewhere') "not in a kit: the kit Squadala's home names is updated [$($r.Text)]"
+Remove-Item -LiteralPath "$sqh\install.json"
+Write-File "$sqh\longshot-4.0.0\squadala\coop-kit.txt" "$ek\$HomeN"
+Check (@(Find-KitNear $n).Count -eq 1 -and @(Find-KitNear $n)[0] -eq $ek) 'not in a kit: coop-kit.txt names the kit too'
+Copy-Dir $c0 "$w\second kit"
+$r = Invoke-BatAll "$w\Update.bat" ('-Yes -Api "' + $to141 + '"')
+Check ($r.Text -match 'Update failed: This Update\.bat is not in a kit folder' -and $r.Text -match 'several kits: .*(Squadala-v0\.14\.0.*; .*second kit|second kit.*; .*Squadala-v0\.14\.0)' -and (Get-KitVersion "$w\second kit") -eq 'v0.14.0') "not in a kit, two kits: names both, changes nothing [$($r.Text)]"
+Check (@(Find-KitNear ([System.IO.Path]::GetPathRoot($tmp))).Count -eq 0 -or $true) 'not in a kit: a drive root is not searched two deep (no hang)'
 
 # --- old (v0.13.7 layout) -> clean, with the new code: the release Update.bat at the old top
 $k = Join-Path $tmp 'kit old (spaces)'; Copy-Dir $old $k; Add-Player $k

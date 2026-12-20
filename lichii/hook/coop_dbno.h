@@ -30,13 +30,18 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
+#include "coop/protocol/messages/modes.hpp"
 
 namespace CoopDbno {
 
 namespace proto = coop::protocol;
 using Vec3 = proto::Vec3;
 using State = proto::DbnoState;
+
+// The highest player number the rules count: past every session number come this PC's split-screen seats' own
+// (CoopLocalGame::LocalNumber, kMaxPlayers + 1 to + 3) until the session gives them one (design-trial-seats-0145 S1).
+inline constexpr std::uint8_t kMostNumber = static_cast<std::uint8_t>(proto::kMaxPlayers + 3);
 
 // --- The session's rules (DBNO_MODE) ---
 
@@ -294,6 +299,11 @@ struct Teammate {
     // possessed enemy revives nobody, keeps nobody waiting, is never watched, never come up beside, and does not
     // stop the wipe (docs/heroes-villains.md "Down but not out with Villains"). Off: every teammate is a Hero.
     bool villain = false;
+    // audit-trial-run-0144 F8: a Trial of Courage run is on and they are not in its arena (their trial_me phase is not
+    // in_arena: still on the way, refused at the start, an older game). Like a Villain they never count as up: they
+    // neither keep a fallen player in the arena waiting (nobody in the arena standing is the run's all down) nor are
+    // watched or come up beside (a spectator is never moved out of the arena). Set only while a run is on.
+    bool out_of_run = false;
 };
 
 // Whether t counts as a teammate up for down but not out: a valid player, up, and not a Villain (issue 423). Every
@@ -332,7 +342,31 @@ struct Input {
     bool villain = false;
     // design-dbno-boss-revive-grow-0142: our boss fight runs (CoopBoss::Fighting: its intro, fight or outro).
     bool boss_fight = false;
+    // design-boss-owner-model-0144 P5 (rule 7): boss_fight with the boss_down_spectate key on (coop_dbno_game.cpp
+    // BossDownSpectate, LICHII_COOP_BOSS_DOWN_SPECTATE, on unless 0/off). A spectating player stays one until the
+    // fight is over (the boss's death and its outro, or its defeat heard from another game): never back up by the
+    // quiet rule mid-fight. Nobody up is the wipe and the real Game Over for all, as ever. Off: the quiet rule.
+    bool boss_spectate = false;
+    // design-rogue-core 4.4 (P1c): a Trial of Courage run is on. Its rules are the run's (RunRules), also solo with
+    // no session: a lethal hit downs us whoever is near (no entrance trip in the arena), the bleed-out ends in
+    // spectating, and nobody standing is the run's end (Output::all_down) instead of the game's death and Game Over.
+    struct Run {
+        bool on = false;
+        bool wave_start = false;   // a wave began this frame: a spectating player comes back beside one standing
+        bool revive_all = false;   // the result: every Link up again, so the trip home can run
+        bool operator==(const Run&) const = default;
+    } run;
 };
+
+// The rules in a run (design-rogue-core 4.4): on; bleed-out and revive hold the session's (the host's DBNO values);
+// solo (not connected): no bleed-out (one life; design-rogue-core P2: a bottled fairy revives by the game's own rule,
+// Input::bottled_fairy keeps the guard off as outside a run).
+Rules RunRules(const Rules& session, bool connected);
+
+// rca-trial-bystander-0144 fix 5.2: the run's rules (Input::run) only for a game that plays its run file. One outside
+// the run while it is on (a refused or cancelled guest, a joiner before its trip, a failed trip, the Trial switch off)
+// keeps the story's: no spectating, wave-start raise, revive-all or move beside of the run.
+inline bool RunRulesHere(bool run_on, bool run_file_in) { return run_on && run_file_in; }
 
 // Our downs in a boss fight are forgotten once no fight has run for this long (a scene left, the fight over).
 inline constexpr std::uint64_t kBossDownsKeepUs = 10'000'000;
@@ -352,6 +386,9 @@ enum class Event : std::uint8_t {
     // Row 330: we held A to give up while downed: spectating at once, as a
     // bleed-out (Output::by: whom we watch); with nobody up, the wipe.
     gave_up,
+    // design-boss-owner-model-0144 P5: spectating in a boss fight (Input::boss_spectate): we watch until the boss
+    // falls (once per spectating spell, when the hold first applies).
+    boss_watch,
 };
 
 struct Output {
@@ -377,6 +414,9 @@ struct Output {
     // hold is (0 to 1).
     bool can_give_up = false;
     float give_up = 0.0f;
+    // design-rogue-core 4.4: in a run, nobody standing (all down or spectating, kWipeGraceUs): the run is over
+    // (Run::AllDown). We stay shielded where we lie; the run's result brings us up (Input::run.revive_all).
+    bool all_down = false;
 };
 
 class Machine {
@@ -443,8 +483,8 @@ private:
     // wipe): its Game Over's Try Again loads the last save, maybe far away;
     // once back, our Link is moved beside a teammate.
     bool out_alone_ = false;
-    std::array<std::uint64_t, proto::kMaxPlayers + 1> near_us_{};  // last time each was nearby; 0 never
-    std::array<std::uint64_t, proto::kMaxPlayers + 1> hold_us_{};  // last hold per player; 0 none
+    std::array<std::uint64_t, kMostNumber + 1> near_us_{};  // last time each was nearby; 0 never
+    std::array<std::uint64_t, kMostNumber + 1> hold_us_{};  // last hold per player; 0 none
     std::optional<proto::DbnoStatus> sent_;
     std::uint64_t sent_us_ = 0;
     bool tell_again_ = false;
@@ -453,6 +493,8 @@ private:
     std::uint8_t boss_downs_ = 0;
     std::uint8_t earlier_downs_ = 0;
     std::uint64_t boss_fight_us_ = 0;
+    // design-boss-owner-model-0144 P5: Event::boss_watch told in this spectating spell.
+    bool boss_told_ = false;
 };
 
 // --- The other players' states (DBNO_STATE), for the screen and the reviver ---
@@ -477,7 +519,7 @@ public:
     static std::uint64_t HoldUs(const std::optional<Entry>& entry, const Rules& rules);
 
 private:
-    std::array<std::optional<Entry>, proto::kMaxPlayers + 1> entries_{};
+    std::array<std::optional<Entry>, kMostNumber + 1> entries_{};
 };
 
 // --- Enemies near our Link (DBNO_THREAT), told while we are up ---
@@ -608,6 +650,37 @@ Pad DownedOcarinaPad(const Pad& in, std::uint32_t read);
 // What it gets from a spectating player: the pause buttons and the camera
 // stick; Link does not move (A, the switch button, is ours).
 Pad SpectatorPad(const Pad& in);
+// fix-ganon-p2-starter-0144 P2: what the game gets from a player in `state` (downed: DownedPad; spectating:
+// SpectatorPad; else the read as it is). While `own_event` (coop::host::our_link_in_event: an event of OUR game
+// holds our Link; not another player's replayed here, not the free Ocarina) the read goes whole: the event's own
+// prompts (Ganon's Dm_FinalBattle_0010 waits at EventWaitForKeyInput for A, the Master Sword's Draw; the ending's
+// wait too) could not be pressed by a downed or spectating player. Its end gives the rules' pad back at once.
+// fix-menu-while-down-0144 (rca-menu-after-pick-0144): `menu` (a game menu is up: CoopPauseTab::GameMenuUp, the + / -
+// menu on any page) gives the read whole too: the menu's own buttons (the - menu's R to our Multiplayer tab, the Map's
+// TrigR, a + menu row's D-pad and A, System's rows) were never the game's for a downed or spectating player. Our Link
+// stays still under it: OnPad takes no revive, give up, next player or crawl from the read then (MenuPress), and with the
+// world running under the menu the Player's pad read is held off (CoopPauseWorld::OurInputOff). menu = false: as before.
+Pad DownOrWatchPad(State state, bool own_event, const Pad& in, bool game_crawl = false, bool menu = false);
+// fix-menu-while-down-0144: one button (A: next player / give up; B: the revive) as the rules read it while a game menu
+// may be up (`menu`): never under the menu, and one pressed under it (or held when it came up) stays the menu's until
+// let go, so an A held over the menu's close is no new press. With no menu ever up: the button as it is held. One per
+// button, pad thread only.
+class MenuPress {
+public:
+    bool Step(bool pressed, bool menu) {
+        if (menu) {
+            held_ = pressed;
+            return false;
+        }
+        if (!pressed) {
+            held_ = false;
+        }
+        return pressed && !held_;
+    }
+
+private:
+    bool held_ = false;
+};
 // What it gets from a player beside a downed one: everything but the revive button (pad::revive); A goes to the
 // game (its Lift of a downed young teammate, row 317).
 Pad ReviverPad(const Pad& in);
@@ -625,6 +698,12 @@ std::string Clock(std::uint64_t left_us);
 std::string RulesLine(const Rules& rules, std::uint8_t self, std::string_view by_name);
 // A chat notice for our own event; nothing for one that needs none.
 std::optional<std::string> OwnLine(Event event, std::string_view by_name);
+// What the game's banner does with one of our notices (its English, before the player's language): an ordinary page,
+// or a page only while we are down or watching (went_down, bled_out, gave_up, boss_watch: its pages still waiting
+// once we are up are dropped; they wait behind the held line, and came after it, when we were up again).
+// The chat's history keeps every line.
+enum class BannerUse : std::uint8_t { page, while_down };
+BannerUse BannerUseOf(std::string_view own_line);
 // A chat notice for another player's change of state: "Saria is down",
 // "Mido revived Saria", "Saria is out". Nothing when it is no news.
 std::optional<std::string> TheirLine(const std::optional<proto::DbnoStatus>& before,

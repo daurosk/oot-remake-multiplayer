@@ -36,6 +36,11 @@ const Sample kTitle{true, false, false, false};
 const Sample kLoading{false, true, false, false};
 const Sample kPlay{false, false, true, false};
 const Sample kNoLink{false, false, false, false};   // a cutscene without Link, a movie, the staff roll
+// fix-stuck-load-title-subscreen-0144: a page of the title (Options): its step stops (the menu is not up), its screen
+// stays, and the boot's Sequence_IsLoadingBanc is still on.
+const Sample kTitlePage{false, true, false, false, true};
+// A file picked at the title: the screen is gone (CloseTitle.module) and the load runs.
+const Sample kPickLoad{false, true, false, false, false};
 
 }  // namespace
 
@@ -341,6 +346,64 @@ TEST_CASE("load window line: minutes at the title before the opening warn as bef
     CHECK(l.opening == 1);
 }
 
+// fix-stuck-load-title-subscreen-0144 (rows 1287 1297 1336 1343 1348): a page of the boot title held minutes is no load.
+TEST_CASE("stuck load: the title's Options page held 10 minutes with the boot's load flag on is not stuck") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(10 * 60'000, kTitlePage);
+    CHECK(r.stuck == 0);
+    CHECK(r.unclear == 0);
+    CHECK(r.w.LoadMs() == 0);
+    CHECK(r.w.MenuGoneMs() == 0);   // (still on the title)
+    r.For(2'000, kTitle);           // (back from Options: nothing was marked, nothing left)
+    CHECK(r.left == 0);
+    CHECK_FALSE(r.w.Recorded());
+    r.For(3'000, kPickLoad);        // (Continue: the screen goes, the load counts from here)
+    r.For(20'000, kPlay);
+    CHECK(r.stuck == 0);
+}
+
+TEST_CASE("stuck load: a file picked (the title screen gone, the load on) for 120 s is still stuck") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(30'000, kTitlePage);   // (Options first)
+    r.For(2'000, kTitle);
+    r.For(kStuckMs - kFrame * 2, kPickLoad);
+    CHECK(r.stuck == 0);
+    r.For(2'000, kPickLoad);
+    REQUIRE(r.stuck == 1);
+    CHECK(r.w.BeganAt() == Began::boot_title);
+    CHECK(r.w.MenuGoneMs() >= kStuckMs);   // (from the screen's going, not from the Options page's opening)
+    CHECK(r.w.MenuGoneMs() <= kStuckMs + 2'100);
+}
+
+TEST_CASE("stuck load: a marked load, then the title's screen back (set up before its step): left once") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(kStuckMs + 1'000, kPickLoad);
+    REQUIRE(r.stuck == 1);
+    r.For(500, kTitlePage);   // (a new title screen, its menu not up yet)
+    CHECK(r.left == 1);
+    r.For(2'000, kTitle);
+    CHECK(r.left == 1);
+    CHECK(r.w.Recorded());
+}
+
+TEST_CASE("stuck load: New Game picked after Options still has the opening's movie on top") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(60'000, kTitlePage);
+    r.For(1'000, kTitle);
+    Sample opening = kPickLoad;
+    opening.opening = true;
+    r.For(kFrame, opening);
+    r.For(kStuckMs + 30'000, kPickLoad);
+    CHECK(r.stuck == 0);
+    CHECK(r.w.LimitMs() == kStuckMs + kOpeningMs);
+    r.For(kOpeningMs, kPickLoad);
+    CHECK(r.stuck == 1);
+}
+
 // tooling-stuck-load-record-0143 (rows 927 950 952): what the load was, and how it was left.
 TEST_CASE("stuck load record: a first load from the boot title says so, with the time since the menu went away") {
     Run r;
@@ -415,10 +478,16 @@ TEST_CASE("stuck load record: the record's lines") {
     a.free_mb = 572;
     const std::string t = AboutText(a);
     CHECK(t == "began in play (last map: spot00), 125 s after the title's menu went away; co-op guest, host's save "
-               "coming: yes, session live: no; opening: no; free memory: 572 MB");
+               "coming: yes, session live: no; opening: no; free memory: 572 MB; title screen: gone, focus none");
     About b;
     CHECK(AboutText(b) == "began at the boot title, 0 s after the title's menu went away; solo, host's save coming: no, "
-                          "session live: no; opening: no; free memory: not read");
+                          "session live: no; opening: no; free memory: not read; title screen: gone, focus none");
+    About c;
+    c.title = TitleState::page;
+    c.title_focus = 2;
+    CHECK(AboutText(c).find("; title screen: a page (screen still there), focus on button 2") != std::string::npos);
+    c.title = TitleState::up;
+    CHECK(AboutText(c).find("; title screen: up, focus on button 2") != std::string::npos);
     CHECK(t.size() < 200);   // (a kit's problem line is cut at 250)
     CHECK(LeftLine(181'900, false) == "left with the load on after 181 s (title)");
     CHECK(LeftLine(400'000, true) == "left with the load on after 400 s (exit)");

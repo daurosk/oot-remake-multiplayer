@@ -1,6 +1,6 @@
 coop: v4 Insert menu takes the pads the game would, whichever window is in front (v3 0039 on Longshot 4)
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0057. Apply with: git apply hookshot/patches-v4/0058-coop-v4-menu-pads-behind.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0057. Apply with: git apply hookshot/patches-v4/0058-coop-v4-menu-pads-behind.patch
 
 rc-0143-2 owner hand test: "the longshot shortcut isnt working. the - and + one. only the in game longshot options tab
 works but when i do that the game still is getting controlled while i navigate the longshot menu." In local co-op one
@@ -21,15 +21,18 @@ Now:
   keys keep theirs. Tests: the_pads_work_the_menu_with_the_window_behind.
 Solo: in front the same path bit for bit (player_used only in front, as before); behind with no picked pad and
 Controller in background off, nothing to the game or the menu (pad_raw_now 0 instead of the last front read).
+On Longshot 4.2.0: upstream's hos_pad_raw_player (#4089) is the mods' chords' word, not what the menu reads (hos_pad_raw),
+so the nn_hid.c half stays whole; pads_to_game also sets that word (PAD_PLAYER_PADS) as 4.2.0's two pad blocks did, and
+read_input keeps 4.2.0's input_source (HS_SOURCE_BEHIND / FRONT) and pads_touch_buttons() in front and behind.
 Host and api crate only: rebuilds the exe, no game site.
 
 diff --git a/game/crates/api/src/services/menu_input.rs b/game/crates/api/src/services/menu_input.rs
-index dcc89ec05..762175a1f 100644
+index 45a247859..e91dc4702 100644
 --- a/game/crates/api/src/services/menu_input.rs
 +++ b/game/crates/api/src/services/menu_input.rs
-@@ -540,7 +540,11 @@ impl Menu {
+@@ -634,7 +634,11 @@ impl Menu {
          self.list_keys = list_keys;
-         shell.keys_used = f1 || insert || esc || list_pressed;
+         shell.keys_used = f1 || insert || esc || palette || list_pressed;
  
 -        let pads = if i.front { i.pad } else { 0 };
 +        // (oot-remake-multiplayer, patch-v4 0058) the pads with no focus test: the host gives only the pads that are this
@@ -39,30 +42,60 @@ index dcc89ec05..762175a1f 100644
 +        let pads = i.pad;
          let pressed = pads & !self.pad_begin;
          let chord = 1u32 << pad::BACK | 1 << pad::START;
-         let chord_now = pads & chord == chord && self.pad_begin & chord != chord;
+         // (not while a pad Keybind listens: Minus with Plus, a paddle, are buttons it takes)
+@@ -654,11 +658,12 @@ impl Menu {
+             self.pad_alone = (one, HeldAlone { held: begin_was & one != 0, alone: false });
+         }
+         // (another button pressed meanwhile, the press that made Select with Start or the palette's chord, or a chord
+-        //  that took it (pad_taken): a stick turning is no button. A present behind, or the first back in front, drops
+-        //  the press: leaving is no let-go, and a press made or held behind is no tap)
++        //  that took it (pad_taken): a stick turning is no button. A present that changed front drops the press:
++        //  leaving is no let-go. Behind, as in front, a tap is one: the host gives only the pads that are this game's
++        //  (oot-remake-multiplayer, patch-v4 0058))
+         let taken = std::mem::take(&mut self.pad_taken);
+         let other = pressed & !one & binds::chord::INPUTS != 0 || chord_now || palette || taken;
+-        let one_let_go = self.pad_alone.1.tick(pads & one != 0, pad_free && i.front && was_front, other);
++        let one_let_go = self.pad_alone.1.tick(pads & one != 0, pad_free && i.front == was_front, other);
+         let mut toggle = f1 || insert || (one == 0 && chord_hit(menu_pad)) || one_let_go || chord_now || palette;
+         let (confirm_button, back_button) = confirm_back(i.bound.0, i.bound.1);
+         let mut back = self.open && hit(back_button);
 diff --git a/game/crates/api/src/services/menu_input/tests.rs b/game/crates/api/src/services/menu_input/tests.rs
-index 6c0d8af8a..720474dcc 100644
+index 34ad9fe99..2f7355b2d 100644
 --- a/game/crates/api/src/services/menu_input/tests.rs
 +++ b/game/crates/api/src/services/menu_input/tests.rs
-@@ -131,6 +131,37 @@ fn the_controller_s_button_the_chord_and_the_touchpad() {
-     assert!(!r.tick(), "Home opens nothing with the row Off");
+@@ -162,6 +162,55 @@ fn the_controller_s_button_the_chord_and_the_touchpad() {
+     assert!(r.tick(), "then R3: pressed");
  }
  
 +#[test]
 +fn the_pads_work_the_menu_with_the_window_behind() {
 +    // (oot-remake-multiplayer, patch-v4 0058: in local co-op one game is always behind the other and its picked pad
 +    // plays it; the host gives the pads only while they are this game's, so the menu takes them with no focus test)
-+    for (row, held) in [(0, 1u32 << pad::BACK | 1 << pad::START), (1, 1 << pad::GUIDE)] {
++    // (Longshot v4.2.0, #4153: a one-button Open menu shortcut acts as it is let go alone, a chord as it is pressed;
++    // Select with Start always opens it)
++    for (menu_pad, held) in [(0, 1u32 << pad::BACK | 1 << pad::START), (1u32 << pad::GUIDE, 1 << pad::GUIDE)] {
++        let one = menu_pad.count_ones() == 1;
 +        let mut r = Rig::new();
 +        r.at.front = false;
-+        r.at.menu_button = row;
++        r.at.menu_pad = menu_pad;
++        assert!(!r.tick(), "behind, nothing held");
 +        r.at.pad = held;
-+        assert!(r.tick(), "behind: row {row} held {held:#x} opens it");
++        assert_eq!(r.tick(), !one, "behind: {held:#x} pressed");
 +        r.at.pad = 0;
-+        assert!(r.tick());
++        assert!(r.tick(), "behind: {held:#x} opens it");
 +        r.at.pad = held;
-+        assert!(!r.tick(), "behind: row {row} held {held:#x} closes it");
++        assert_eq!(r.tick(), one, "behind: {held:#x} pressed again");
++        r.at.pad = 0;
++        assert!(!r.tick(), "behind: {held:#x} closes it");
 +    }
++    // (a press held as the window went behind is no tap: leaving is no let-go)
++    let mut r = Rig::new();
++    r.at.menu_pad = 1 << pad::GUIDE;
++    r.at.pad = 1 << pad::GUIDE;
++    assert!(!r.tick());
++    r.at.front = false;
++    r.at.pad = 0;
++    assert!(!r.tick(), "let go behind after a press in front: nothing");
 +    let mut r = Rig::new();
 +    r.at.front = false;
 +    r.at.pad = 1 << pad::BACK | 1 << pad::START;
@@ -70,8 +103,12 @@ index 6c0d8af8a..720474dcc 100644
 +    r.at.pad = 0;
 +    assert!(r.tick());
 +    let (_, back) = confirm_back(r.at.bound.0, r.at.bound.1);
++    // (Longshot v4.1.0: the open menu is always the hosted page (Menu::hosted_page), so Back is the page's: the UI
++    // reads the pad and answers it in Menu::presented, which closes the menu behind as in front)
 +    r.at.pad = 1 << back;
-+    assert!(!r.tick(), "behind: Back closes it");
++    r.begin();
++    r.frame(0, true);
++    assert!(!r.m.is_open(), "behind: Back closes it");
 +    // (the keys keep their focus test: a window press behind is nobody's)
 +    let mut r = Rig::new();
 +    r.at.front = false;
@@ -83,10 +120,10 @@ index 6c0d8af8a..720474dcc 100644
  fn the_touchpad_opens_it_only_as_the_controller_s_button() {
      // (#2623: a DualShock 4's or DualSense's touchpad click opened the menu at None and Home too)
 diff --git a/host/nn_hid.c b/host/nn_hid.c
-index 75ae4ad7b..64579db7a 100644
+index 32793f089..6fa09a3f5 100644
 --- a/host/nn_hid.c
 +++ b/host/nn_hid.c
-@@ -1434,6 +1434,38 @@ static void keys_behind(uint64_t *buttons, int32_t stick[4]) {
+@@ -1625,6 +1625,39 @@ static void keys_behind(uint64_t *buttons, int32_t stick[4]) {
      stick_max(stick, keys);
  }
  
@@ -101,6 +138,7 @@ index 75ae4ad7b..64579db7a 100644
 +    uint64_t pb = 0;
 +    int32_t ps[4] = {0};
 +    pads_read(&pb, ps, deck_builtin_input);
++    pad_raw_player_set((uint32_t)pad_raw_now, PAD_PLAYER_PADS);   /* (the mods' chords: the pads are the game's source) */
 +    static int menu_was;
 +    const int menu = hos_input_held();
 +    uint64_t next_after = __atomic_load_n(&pad_after_menu, __ATOMIC_RELAXED);
@@ -123,25 +161,27 @@ index 75ae4ad7b..64579db7a 100644
 +}
 +
  /* *taps: the host's own presses (hos_hid_tap), apart from the rest */
- static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
-     *buttons = *taps = 0;
-@@ -1504,19 +1536,17 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
+ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int *reorder) {
+     static int pause_chord_held;
+@@ -1694,21 +1727,19 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int
          static int looked;
          if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
          /* (patch 0015) a pad chosen for this game is its own, in front or not; the keys too when asked */
--        if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING) || hos_input_pad_pick() > 0) {
++        /* (patch-v4 0058) the Insert menu's while it is open, as in front; a scripted or bridge tilt already in stick
++           stays as it is (pads_stick_in) */
+         if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING) || hos_input_pad_pick() > 0) {
 -            uint64_t pb = 0;
 -            int32_t ps[4] = {0};
 -            pads_read(&pb, ps, NULL);
--            *buttons |= pb;
+-            pad_raw_player_set((uint32_t)pad_raw_now, PAD_PLAYER_PADS);
++            pads_to_game(buttons, stick, NULL, 0);
+             input_source = HS_SOURCE_BEHIND;
+-            *buttons |= pb | pads_touch_buttons();
 -            pads_stick_in(stick, ps);   /* (as in front: a scripted or bridge tilt already in stick stays as it is) */
 -            sprint_now = pad_sprint_down();
 -        }
-+        /* (patch-v4 0058) the Insert menu's while it is open, as in front; a scripted or bridge tilt already in stick
-+           stays as it is (pads_stick_in) */
-+        if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING) || hos_input_pad_pick() > 0)
-+            pads_to_game(buttons, stick, NULL, 0);
-+        else InterlockedExchange(&pad_raw_now, 0);   /* (the pads are not this game's: not the Insert menu's either) */
++            *buttons |= pads_touch_buttons();
++        } else InterlockedExchange(&pad_raw_now, 0);   /* (the pads are not this game's: not the Insert menu's either) */
          hud_shortcut(0, 0);
          memset(mouse_counts, 0, sizeof mouse_counts);   /* (behind: a held press stops counting; the click that brings the window back is nobody's) */
          memset(mouse_armed, 0, sizeof mouse_armed);
@@ -152,10 +192,10 @@ index 75ae4ad7b..64579db7a 100644
          /* (patch 0015) behind other windows the mouse is never this game's, in any keyboard mode: the camera is the
             game's and the pads' (a Mouse camera on Native, with its last free look, would put its angles back over them) */
          hos_mouse_native_stick(1);
-@@ -1525,33 +1555,9 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
-     }
+@@ -1727,34 +1758,9 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int
      int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
      uint64_t down = 0;   /* (the pads' buttons and the bound keys down at this read) */
+     input_source = HS_SOURCE_FRONT;   /* (longshot) in front: the pads read for the game just below, and the keys */
 -    {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
 -           closed each input it had waits until it is let go (the press that closed it never reaches the game); the
 -           others and the sticks count again at once, so one input that stays down (a worn trigger, a second pad)
@@ -163,6 +203,7 @@ index 75ae4ad7b..64579db7a 100644
 -        uint64_t pb = 0;
 -        int32_t ps[4] = {0};
 -        pads_read(&pb, ps, &deck_builtin_input);
+-        pad_raw_player_set((uint32_t)pad_raw_now, PAD_PLAYER_PADS);
 -        down = pb;
 -        static int menu_was;
 -        const int menu = hos_input_held();
@@ -186,10 +227,10 @@ index 75ae4ad7b..64579db7a 100644
 +    /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()): pads_to_game, the same
 +       behind other windows (oot-remake-multiplayer, patch-v4 0058) */
 +    down = pads_to_game(buttons, stick, &deck_builtin_input, 1);
+     *buttons |= pads_touch_buttons();   /* (longshot) the touchpad's Map and Pause, from the pads' reading just above */
      if (hos_input_keyboard_mode() == 2) {   /* (patch 0015) no keyboard or mouse in this game (display.c lets the mouse
                                                 go): the camera is the game's and its pad's, its own follow included */
-         memset(mouse_counts, 0, sizeof mouse_counts);   /* (as behind: no click of the mouse is this game's) */
-@@ -1730,11 +1736,11 @@ static void npad_states(Ctx *c) {
+@@ -1945,11 +1951,11 @@ static void npad_states(Ctx *c) {
          static const char *env;
          static int looked;
          if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
@@ -200,6 +241,6 @@ index 75ae4ad7b..64579db7a 100644
              pads_read(&menu_buttons, menu_stick, NULL);
 -        }
 +        } else InterlockedExchange(&pad_raw_now, 0);   /* (patch-v4 0058: not this game's pads, not the Insert menu's) */
-     }
-     if (connected && !played) {
-         read_input(&buttons, &taps, stick);
+         /* (longshot) the Hookshot's assist sees none of a replay's frames: what it had under way is forgotten at each
+            frame given, and the first live read after them starts it again rather than read a held ZR's end as a let-go.
+            Not at a frame's later reads (MOVIE_REPEAT_PAD), which a recording's are too: the assist goes on there */

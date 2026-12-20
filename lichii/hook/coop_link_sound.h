@@ -88,6 +88,12 @@ inline constexpr std::uint64_t kNaviEnd = 0xa10;
 inline constexpr std::uint64_t kNaviRedText = 0xa10;     // 0x20 bytes ("Mat_Status_Red" and the 0)
 inline constexpr std::uint64_t kNaviRedRequest = 0xa30;  // 0x30 bytes (CoopPuppet::block::kPlayRequest's layout)
 inline constexpr std::uint64_t kNaviRedEnd = 0xa60;
+// build-sync-net-lanes-0144 P3: her Navi's voice (LINK_SOUND piece kNaviPiece) on her player's fairy's sound user, after
+// CoopPuppetSound::block::kLongEnd (the block grew by 0x80 to end with these).
+inline constexpr std::uint64_t kNaviVoiceAsset = 0xbe0;   // 8 bytes
+inline constexpr std::uint64_t kNaviVoiceText = 0xbe8;    // kNameMax + 1 bytes
+inline constexpr std::uint64_t kNaviVoiceHandle = 0xc20;  // kHandleSlots handles of 8 bytes
+inline constexpr std::uint64_t kNaviVoiceEnd = 0xc60;
 }  // namespace block
 
 // Limits (one place, so the tests and docs/puppet.md say the same).
@@ -139,7 +145,8 @@ bool LensOn();
 void SetOurUser(std::uint64_t user);
 std::uint64_t OurUser();
 // Our Link's effect (ELink) user, the same way (row 310).
-void SetOurEffectUser(std::uint64_t user);
+// fix-puppet-link-effects-0144: `xlink` the Link's xlink2 object (the user's property names), for the props line.
+void SetOurEffectUser(std::uint64_t user, std::uint64_t xlink = 0);
 std::uint64_t OurEffectUser();
 // The ELink users of the pieces our Link holds, by equipment slot (0: none): a held piece's own keys (the sword
 // trail `Blur_Default` is the sword's user's, not the Link's: romfs ELink2 table) go out as LINK_EFFECT piece
@@ -153,6 +160,16 @@ std::uint64_t OurPieceEffectUser(std::size_t slot);
 inline constexpr std::uint8_t kNaviPiece = static_cast<std::uint8_t>(kPieces + 1);  // = coop::protocol::kLinkEffectNavi
 void SetOurNaviEffectUser(std::uint64_t user);
 std::uint64_t OurNaviEffectUser();
+// build-sync-net-lanes-0144 P3: our own Navi's sound (SLink) user ([[[navi + 0x270] + 0x68] + kXLinkSoundUser]; 0: she
+// is not out). Her voice (the game's call when the player calls her, "Hey!", "Listen!": names NaviVoice takes) goes out
+// as LINK_SOUND piece kNaviPiece, and each other game starts it on our fairy's own sound user (NaviVoicePlayer). Only
+// her voice: her other sounds (her wings) are her fairy's own on each screen, so they are not sent twice.
+void SetOurNaviSoundUser(std::uint64_t user);
+std::uint64_t OurNaviSoundUser();
+inline constexpr std::string_view kNaviVoicePrefix = "Voice_";
+inline bool NaviVoice(std::string_view name) {
+    return name.size() > kNaviVoicePrefix.size() && name.starts_with(kNaviVoicePrefix);
+}
 
 // Reads guest memory; false when it cannot.
 using Read = std::function<bool(std::uint64_t address, void* out, std::size_t size)>;
@@ -161,8 +178,73 @@ using Read = std::function<bool(std::uint64_t address, void* out, std::size_t si
 // x1 the asset cell. Keeps the name when the user is ours and the name is one
 // the protocol takes. Returns whether it kept one.
 bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read);
+// fix-throw-boom-sound-0144 (owner rc-0144-3: "that sound that plays when you throw someone ... like a boom ... when I
+// run near another player or when they are running. Get rid of this sound entirely"): a Link key whose sound the
+// player's XLink properties pick, and that only a real paralysis (InterruptSleepParalysis 239) should sound. Every
+// body here that shows another player (puppet, look donor, twin, their real Player copy) has those properties at
+// their defaults (docs/puppet.md "Sound"), so there it plays the default: the boom (heard at throws, lifts, jumps
+// and runs: owner 0140-14 log.4 3317 'lifting_02,SleepParalysis_Mashing,Throw_02,LiftThrow'). fix-random-sfx-0144
+// stopped only the relayed copy of it; the bodies' own AS events still emitted it. So it is never sent, never
+// started from a relayed name, and the game's own emit of it on such a body is answered (x0 = 0, not run). Our own
+// Link keeps its emit (its properties are real: silent unless it really is paralysed).
+inline constexpr std::array<std::string_view, 1> kBoomKeys{"SleepParalysis_Mashing"};
+inline bool BoomKey(std::string_view name) {
+    return std::find(kBoomKeys.begin(), kBoomKeys.end(), name) != kBoomKeys.end();
+}
+inline constexpr std::size_t kBodyUsersMax = 48;          // shown bodies at once (players, donors, twins)
+inline constexpr std::uint64_t kBodyUserStaleMs = 5000;  // a body user not noted again for this long is gone
+inline constexpr std::size_t kBodyNamesSaidMax = 64;     // a body's own emit names said once each, at most
+// The Director, each pass over a shown body of another player: its sound user (0: nothing). Any thread.
+void NoteBodyUser(std::uint64_t user, std::uint64_t now_ms);
+// The emit wrap's phase 0: true when `user` is a noted body's (not our Link's) and the asset is a BoomKey; the
+// caller then answers the call (x0 = 0). Reads the name only for a noted body's user. The first answer is said once.
+// fix-boom-sound-again-0144: our_carry = our Link lifts or is lifted by another player now (CoopLiftPlayerGame):
+// then the boom key on our own Link is answered too (no real paralysis in a co-op carry; owner: "when I lift or
+// throw a player"). Off (Solo, co-op idle): our Link's own emit runs as before.
+bool AnswerBoomEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read, std::uint64_t now_ms,
+                    bool our_carry = false);
+std::uint64_t BoomEmitsAnswered();
+void ResetBodyUsers();  // tests, and nothing else
+// fix-boom-sound-again-0144 (owner rc-0144-7: "Boom sound still happens"): another player's real Player copy is
+// parked kNativeParkLift (500 m) above their place while their look donor stands in (within lift reach of our Link,
+// a throw, an action), and put back on their place when it is shown again (Director, coop_puppet.cpp). Up there it is
+// in the game's fall, so once back it lands as from 500 m and its own AS emits the hard-landing keys: rc-0144-7
+// A 2082 'P2 real Player back on their place' -> 2084 'Falling_Wind', 2085 'FallDamage'; B 2097 -> 2111/2112 (the
+// boom heard at throws and when running beside another player: each lift-reach park ends in a put-back). Their
+// player never fell; a real fall of theirs is relayed from their own Link onto the body shown then. So these keys,
+// emitted on such a copy's own user while it is parked or for kParkFallMs after its put-back, are answered too.
+inline constexpr std::array<std::string_view, 2> kParkFallKeys{"Falling_Wind", "FallDamage"};
+inline bool ParkFallKey(std::string_view name) {
+    return std::find(kParkFallKeys.begin(), kParkFallKeys.end(), name) != kParkFallKeys.end();
+}
+inline constexpr std::uint64_t kParkFallMs = 2000;  // after the put-back: it lands at once (one frame on the ground)
+// The Director: a real Player copy's sound user each frame it is parked, and at its put-back (also notes the body).
+void NoteParkFall(std::uint64_t user, std::uint64_t now_ms);
+std::uint64_t ParkFallsAnswered();
+// fix-random-sfx-0144 (owner 12-14: a random "boom" like the throw sound while players only run): our Link's sound
+// user is asked for keys whose sound is chosen by the player's XLink properties (docs/puppet.md "Sound": the puppet
+// has no such table, so there they take the user's default). 'SleepParalysis_Mashing' was ~1 in 10 of all sent
+// names (owner log 1214 'link sound ... sent' samples) at jumps, equips, a dismount, with nobody paralysed: our game
+// starts nothing for it, each other game started the default on our puppet. So a sound name kept by phase 0 is sent
+// only when that very emit added an event of its asset to our sound user's running list (phase 1, same thread, right
+// after the game's searchAndEmit). EmitBegin: the wrap's phase 0, first thing (also when phase 0 answers the call);
+// OnEmitDone: the wrap's phase 1. The check is on from the first phase 1 seen (a host with no phase 1 sends as
+// before); after kEmitCheckProof checked sounds with none made, it steps aside (said once) and every name goes out.
+inline constexpr std::size_t kEmitCheckProof = 40;
+inline constexpr int kEmitCheckWalk = 64;          // events of our user walked per look (the list's real length)
+inline constexpr std::size_t kUnheardSaidMax = 32;  // names said once as "not sent"
+void EmitBegin();
+void OnEmitDone(const Read& read);
+struct EmitCheck {
+    std::uint64_t checked = 0, made = 0, unmade = 0;
+    bool on = false, aside = false;
+};
+EmitCheck EmitCheckNow();
+void ResetEmitCheck();  // tests, and nothing else
 // The names kept since the last call, oldest first.
 std::vector<std::string> TakeCaught();
+// build-sync-net-lanes-0144 P3: our Navi's voice names kept since the last call (sent as LINK_SOUND piece kNaviPiece).
+std::vector<std::string> TakeCaughtNaviVoices();
 
 // design-fix-coop-sfx-dropout phase 1 (row 707): one count line every kSoundCountEveryMs while co-op is live and
 // another player's real Player copy was listed in that window. It counts what our Link's sound user emitted (the
@@ -199,6 +281,23 @@ using TakeRefused = std::function<std::pair<std::uint64_t, std::string>()>;
 std::optional<std::string> SoundCountDue(std::uint64_t now_ms, bool world_runs, const TakeRefused& take_refused);
 // Zeroes the counts, the copy list and the window (tests; a session's end).
 void ResetSoundCounts();
+// fix-puppet-link-effects-0144 phase 1: what the relayed effect starts did (effect, piece and Navi cells), counted
+// whenever a body plays one (no copy needed); one line per kSoundCountEveryMs window that counted anything.
+struct EffectCounts {
+    std::uint64_t started = 0;           // emits made
+    std::uint64_t at_once = 0, never = 0;  // its user listed the key on the first read after it / did not
+    std::uint64_t stale = 0;             // starts dropped by Heard::Pop (older than kHeardStaleMs)
+    std::uint64_t budget_waits = 0;      // starts that waited on the shared effect budget (each once)
+    std::uint64_t killed_by_end = 0;     // starts killed by the sender's end
+    std::uint64_t killed_age_sum = 0, killed_age_max = 0;  // their age at the kill (ms since our emit)
+    std::uint64_t killed_young = 0;      // of them, killed under kEndAfterMs after our emit
+    bool Any() const {
+        return started || at_once || never || stale || budget_waits || killed_by_end;
+    }
+};
+std::string EffectCountLine(const EffectCounts& c);
+// The line of the window SoundCountDue closed last, once (the frame's thread).
+std::optional<std::string> TakeEffectCountLine();
 // An effect key to send: a start, or with `end` the end of one sent before.
 struct EffectOut {
     std::string name;
@@ -312,7 +411,9 @@ struct Sound {
     std::uint64_t at_ms = 0;  // received (steady ms)
     bool effect = false;      // a LINK_EFFECT key (row 310), not a sound
     bool end = false;         // with effect: its end
-    std::uint8_t piece = 0;   // with effect: 0 the Link's user, slot + 1 a held piece's
+    std::uint8_t piece = 0;   // with effect: 0 the Link's user, slot + 1 a held piece's; kNaviPiece (also a sound:
+                              // her Navi's voice, build-sync-net-lanes-0144) her Navi's
+    bool waited = false;      // fix-puppet-link-effects-0144: it waited on the budget once (counted once)
 };
 
 // One player's sounds waiting to be played on their puppet.
@@ -391,7 +492,40 @@ struct Player {
     std::string who;  // the label Next was last given (Finish's lines use it too)
     // owner5c U2 review 3: keys started (emit made) and when: Next says kRefreshEveryMs later whether the user plays them.
     std::map<std::string, std::uint64_t, std::less<>> verify_ms;
+    // fix-puppet-link-effects-0144: each start is checked on the first read kTrackEveryMs after it (verify_ms); a held
+    // key (Casting of player cast_of) listed then is read again kRefreshEveryMs after its start (verify_held_ms).
+    std::map<std::string, std::uint64_t, std::less<>> verify_held_ms;
+    std::uint8_t cast_of = 0;  // the player whose held keys this body plays (set by the caller; 0: none)
 };
+
+// fix-puppet-link-effects-0144 phase 1: the ground / water keys whose assets are chosen by the user's properties.
+inline constexpr std::array<std::string_view, 8> kPropKeys{"FootEffect",   "LandGround",    "Jump",
+                                                            "Rolling",      "BrakeInWater",  "JumpInWater",
+                                                            "JumpLandInWater", "SideJump"};
+inline bool PropKey(std::string_view name) {
+    return std::find(kPropKeys.begin(), kPropKeys.end(), name) != kPropKeys.end();
+}
+inline constexpr std::size_t kPropsMax = 256;      // property names read per xlink
+inline constexpr std::size_t kPropsListMax = 24;   // values written in one line
+// An ELink user's property values with their names (the xlink's tables, CoopNaviState::FindIndex's order).
+struct PropSnapshot {
+    std::vector<std::string> names;
+    std::vector<std::uint32_t> values;  // the 4-byte values at [user + addr::kUserFloats], by index
+};
+PropSnapshot ReadProps(const std::function<bool(std::uint64_t, void*, std::size_t)>& read, std::uint64_t xlink,
+                       std::uint64_t user);
+// A value as text: a float, or a small integer when its bits are one.
+std::string PropText(std::uint32_t bits);
+// The line for a key in a body's list at once: its values next to ours at our last emit of the key (the ones that
+// differ), or all of them when we never emitted it.
+// review-0144-t: also for a start never listed (an asset that chose no child by its properties makes no event), so
+// "in_list" says which of the two first reads it was.
+std::string PropsLine(std::string_view name, std::string_view body, const PropSnapshot& theirs,
+                      const std::optional<PropSnapshot>& ours, bool in_list = true);
+// Our Link's values at our last emit of a PropKey (the emit wrap keeps them; any thread).
+void NoteOurProps(std::string_view name, PropSnapshot snap);
+std::optional<PropSnapshot> OurProps(std::string_view name);
+void ForgetOurProps();  // tests
 
 using Say = std::function<void(const std::string&)>;
 
@@ -512,6 +646,8 @@ Player::Cells EffectCells();
 Player EffectPlayer();
 // Row 316: her Navi's effect Player (one per puppet slot, its own cells block::kNavi*), played on her player's fairy.
 Player NaviEffectPlayer();
+// build-sync-net-lanes-0144 P3: her Navi's voice Player (one per puppet slot, block::kNaviVoice*), on her fairy's sound user.
+Player NaviVoicePlayer();
 // The held pieces' effect Player (one per puppet, on the piece in `slot`: a key for another slot moves it there).
 Player PieceEffectPlayer();
 // The piece Player's move to `want` (review-c123-22): while the old piece (still on the puppet) has a key started,

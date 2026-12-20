@@ -1,9 +1,11 @@
 #include "coop_settings.h"
 
 #include "coop_colors.h"
+#include "coop/protocol/join_password.hpp"
+#include "coop/protocol/os_random.hpp"
+#include "coop/protocol/player_id.hpp"
 
 #include <cstdlib>
-#include <random>
 #include <fstream>
 #include <sstream>
 
@@ -228,30 +230,116 @@ std::string PlayerKeyText(const std::array<std::uint8_t, 16>& key) {
     return out;
 }
 
-std::array<std::uint8_t, 16> LoadPlayerKey(const std::filesystem::path& file, std::string& note) {
+namespace {
+// The key in a file whose other lines are # comments (game-key.txt); nothing when missing or broken.
+std::optional<std::array<std::uint8_t, 16>> ReadKeyLines(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    while (in && std::getline(in, line)) {
+        const std::string_view text = Trim(line);
+        if (text.empty() || text[0] == '#') continue;
+        return ParsePlayerKey(text);
+    }
+    return std::nullopt;
+}
+
+// `text` into `file` whole: a new file beside it, then moved over it (never half a key, never no file).
+bool WriteWhole(const std::filesystem::path& file, const std::string& text) {
     std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::filesystem::path part = file;
+    part += ".new";
+    {
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(part, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(part, file, ec);
+    if (ec) std::filesystem::remove(part, ec);
+    return !ec;
+}
+}  // namespace
+
+std::array<std::uint8_t, 16> LoadPlayerKey(const std::filesystem::path& file, std::string& note,
+                                           std::optional<std::array<std::uint8_t, 16>>* game_key, bool renew_weak) {
+    std::error_code ec;
+    const std::filesystem::path game_file = file.parent_path() / "game-key.txt";
     if (std::filesystem::is_regular_file(file, ec)) {
         std::ifstream in(file, std::ios::binary);
         std::ostringstream text;
         text << in.rdbuf();
+        in.close();
         if (const auto key = ParsePlayerKey(text.str())) {
+            std::optional<std::array<std::uint8_t, 16>> kept = ReadKeyLines(game_file);
+            if (renew_weak && coop::protocol::zero_draw(*key)) {
+                // fix-weak-stored-keys-0144: made by the old faulty source. The old key goes to game-key.txt first (kept if
+                // there already), so this PC's game ids (the host's race ids, the guests' saves for its games) stay.
+                if (!kept) {
+                    if (!WriteWhole(game_file, "# The old player key (fix-weak-stored-keys-0144): keeps this PC's game ids. "
+                                               "Never share it.\n" + PlayerKeyText(*key) + "\n")) {
+                        note = "the player key was made by a faulty random source, but " + game_file.string() +
+                               " could not be written: the key is kept this run";
+                        if (game_key) *game_key = std::nullopt;
+                        return *key;
+                    }
+                    kept = key;
+                }
+                std::array<std::uint8_t, 16> fresh{};
+                coop::protocol::os_random(fresh);
+                if (game_key) *game_key = kept;
+                if (!WriteWhole(file, PlayerKeyText(fresh) + "\n")) {
+                    note = "the player key was made by a faulty random source, but " + file.string() +
+                           " could not be written: the key is kept this run";
+                    return *key;
+                }
+                note = "the player key was made by a faulty random source: a new one is in " + file.string() +
+                       " (game ids kept by game-key.txt)";
+                return fresh;
+            }
+            if (game_key) *game_key = kept;
             return *key;
         }
     }
-    std::random_device random;
+    if (game_key) *game_key = ReadKeyLines(game_file);
     std::array<std::uint8_t, 16> key{};
-    for (std::size_t i = 0; i < key.size(); i += 4) {
-        const std::uint32_t r = random();
-        for (std::size_t j = 0; j < 4; ++j) {
-            key[i + j] = static_cast<std::uint8_t>(r >> (8 * j));
-        }
-    }
+    coop::protocol::os_random(key);
     std::filesystem::create_directories(file.parent_path(), ec);
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out << PlayerKeyText(key) << "\n";
     note = out.good() ? "a new player key was made in " + file.string()
                       : "the player key could not be written to " + file.string() + ": it holds for this run only";
     return key;
+}
+
+std::array<std::uint8_t, 32> LoadPlayerSecret(const std::filesystem::path& file, std::string& note) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(file, ec)) {
+        std::ifstream in(file, std::ios::binary);
+        std::string line;
+        while (std::getline(in, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            if (line.size() != 64 || line.find_first_not_of("0123456789abcdef") != std::string::npos) break;
+            std::array<std::uint8_t, 32> secret{};
+            for (std::size_t i = 0; i < secret.size(); ++i) {
+                secret[i] = static_cast<std::uint8_t>(std::stoi(line.substr(2 * i, 2), nullptr, 16));
+            }
+            return secret;
+        }
+    }
+    const std::array<std::uint8_t, 32> secret = coop::protocol::random_nonce();
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << "# This game's own player secret (design-perma-ban-0144). Each host sees another id made from it; never share it.\n"
+        << coop::protocol::id_hex(secret) << "\n";
+    note = out.good() ? "a new player id was made in " + file.string()
+                      : "the player id could not be written to " + file.string() + ": it holds for this run only";
+    return secret;
 }
 
 Settings LoadSettings(const std::filesystem::path& ini, std::vector<std::string>& errors) {

@@ -1,6 +1,6 @@
 coop: v4 texture paintings in host_sym (fix-donor-tunic-flash-0142): hos_coop_texture_paint
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0047. Apply with: git apply hookshot/patches-v4/0048-coop-v4-texture-paint.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0047. Apply with: git apply hookshot/patches-v4/0048-coop-v4-texture-paint.patch
 
 host/coop_texture.c (0024, v3 0020) has a third module function since fix-donor-tunic-flash-0142,
 hos_coop_texture_paint(from, to, n): every texture whose storage starts with `from` is drawn with `to`, laid by

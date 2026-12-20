@@ -69,6 +69,7 @@ struct Event;
 
 namespace CoopPuppet {
 class Guest;
+struct Call;  // design-boss-target-steer-0142 P1: AimFrame's Set
 }
 
 namespace CoopBoss {
@@ -131,10 +132,38 @@ std::string_view ShutInFlag(const Room& room);
 // The eight boss rooms, by index: 0 to 2 child, 3 to 7 adult.
 std::span<const Room> Rooms();
 const Room* RoomByIndex(std::uint8_t index);
+
+// build-boss-ganondorf-end-0144 (design-boss-softlocks-0144 1a/P1): the boss of a scene for the glue's "is it ours /
+// alive" readings and the dying list: the 8 rooms as Rooms() (bodies = Bodies, appear = AppearBodies), plus the two
+// bosses with no room, in their own death scenes (CoopBossBeaten::DeathScene): InsideGanonCastle = row 8, Ganondorf;
+// FinalBattleField = row 9, Ganon, whose second half (Enemy_DungeonBoss_Ganon_SecondHalfBattle) is `later`: once it
+// is seen, its readings are the boss's (the first half is gone or offstage by then; BossDie_2 is the second half's).
+// Not in kRooms: that table also drives doors, pull-in, arenas and MayMoveIn. Nothing for any other scene.
+struct SceneBoss {
+    std::uint8_t row = 0;                            // CoopBossScenes::Bosses() index (rooms: the room index)
+    std::span<const std::string_view> bodies;        // the boss (the first half for Ganon)
+    std::span<const std::string_view> later;         // a later half that replaces `bodies` once seen; empty: none
+    std::span<const std::string_view> appear;        // AppearBodies (rooms); empty for rows 8 and 9
+    const Room* room = nullptr;                      // the room, or null for rows 8 and 9
+};
+std::optional<SceneBoss> BossOfScene(std::string_view scene);
+// Every body of a SceneBoss (bodies + later), for the dying list.
+std::vector<std::string_view> AllBodies(const SceneBoss& boss);
 // The boss room of a dungeon scene, or null.
 const Room* RoomOfScene(std::string_view scene);
 // Whether a point of that room's scene is in the room.
 bool Inside(const Room& room, const Vec& p);
+// The room before the door, around the room's circle (CoopBossScenes' area), and its height band's growth.
+inline constexpr float kAnteGrow = 14.0f;
+inline constexpr float kAnteHigh = 6.0f;
+inline constexpr float kDoorSlack = 1.0f;  // StillInside: this far out past the boss door's plane still counts
+// build-boss-morpha-room-0144 (design-boss-darklink-morpha-0144 A1): whether a Link who was in the room is still in
+// it. The circle is only a guess at the walls: Morpha's room is a square (walls at +-20.4 from the centre), its
+// corners ~28 m out of a 20 m circle, so a Link on its walkway "left" and was pulled to an island. Still inside:
+// within the circle grown by kAnteGrow and the room's height band grown by kAnteHigh, AND on the room's side of its
+// boss door's plane (CoopLiveEvents::BossDoorOf; the forward turned to the side the centre is on, kDoorSlack of
+// slack). Leaving is only through the boss door. A room with no door row: Inside, as before. Entering stays Inside.
+bool StillInside(const Room& room, const Vec& p);
 // The room `p` is in, in scene `scene`, or null.
 const Room* RoomAt(std::string_view scene, const Vec& p);
 // Where player `number` (1 to 16) is put in a room: the room's arrival point,
@@ -185,6 +214,9 @@ struct Local {
     // Whether boss_alive's false is a reading of its death (a body read at life 0 this scene,
     // CoopObjects::LastBossReadDead). Gone without it (never read here) is no proof: only a guess.
     bool boss_read_dead = false;
+    // T1 (design-boss-twinrova-ganondorf-0144): our game plays a mid-fight stage change of a boss now (CoopBossScenes::
+    // Director::StageChangePlaying: Twinrova's sisters merge). Its event is never the boss's death, nor a long one.
+    bool stage_scene = false;
     // ShutInFlag(room) of the scene's boss room as the game has it: nothing
     // when the room has no such flag or it cannot be read (issue 148).
     std::optional<bool> shut_in;
@@ -217,6 +249,9 @@ std::string_view BossName(const Room& room);
 
 class Sync {
 public:
+    // build-sync-net-lanes-0144 P2: LICHII_COOP_SYNC_BOSS_PULL=0: never pulled into another player's boss fight
+    // (walk in through the boss door). On by default.
+    void SetPullIn(bool on) { pull_in_ = on; }
     static constexpr std::uint64_t kSendEveryUs = 2'000'000;
     static constexpr std::uint64_t kFightQuietUs = 6'000'000;   // no in_room for this long: over
     static constexpr std::uint64_t kPullEveryUs = 3'000'000;
@@ -340,6 +375,8 @@ private:
     std::vector<Leaving> leaving_;        // leave notices waiting (#50)
     std::vector<std::uint32_t> told_;     // notices given in this scene: player | room << 8 | warp << 16
     // Pulling.
+    bool pull_in_ = true;  // SetPullIn
+    bool pull_off_said_ = false;
     unsigned pulls_ = 0;
     std::uint64_t pulled_at_ = 0;
     bool gave_up_ = false;
@@ -348,6 +385,7 @@ private:
     std::optional<std::uint64_t> movable_since_;  // our Link movable since (Local::movable), nothing: not now
     bool giveup_said_ = false;                    // the give-up chat line, once per fight
     bool unmade_said_ = false;  // row 361: the no-pull line, once per fight
+    bool outside_said_ = false;  // A1: "outside the circle, still past the door" logged for this stretch
     void ForgetPulls();         // a new fight's pulls: round 1, nothing given up or said
 
     std::map<std::uint8_t, Remote> remotes_;  // by player number
@@ -443,8 +481,12 @@ const Room* FightRoomIn(std::string_view scene);
 // design-boss-target-steer-0142 phase 0 (proof N1-N3): the calc thread, once a frame (coop_objects.cpp, beside the
 // _Pvp Life publish): reads Target slot 0 of every boss this game owns while another player's body is here, publishes
 // those bodies' Life components for the Life step's N2 note, and logs the aim watch's lines ("boss aim: ...").
-// Read only. Nothing while no shared walk names a boss of ours (solo: never).
-void AimFrame(CoopPuppet::Guest& guest);
+// Nothing while no shared walk names a boss of ours (solo: never). Phase 1 (coop_boss_aim.h): a steered boss's slot 0
+// is set to the player it goes at, on the owner and on each copy (the owner's pick): the one game call of this frame
+// (ActorLink::Set) is returned for the cave; the hits it landed on another player's copy go to that player's game.
+std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t main_base);
+// design-boss-twinrova-ganondorf-0144 G1: the call AimFrame returned came back with x0 = result (the refill's steps).
+void AimCallDone(std::uint64_t result);
 // - the game's scene change, as the pull into a boss room asks it (taken
 //   only while an event runs); an empty `start` is the scene's own start, an
 //   empty `scene` clears an earlier request;
@@ -454,6 +496,9 @@ bool AskSceneChange(Core::System& system, std::uint64_t main_base, std::string_v
 bool MoveLink(Core::System& system, std::uint64_t main_base, const Vec& to);
 // - test only (`face X Z`): our Link turned on the spot to face the world point (x, z).
 bool FaceLink(Core::System& system, std::uint64_t main_base, float x, float z);
+// - test only (the play-test state's `facing`, fix-tooling-facing-0144): our Link's actor rotation (+0x328, rows of 3,
+//   row-major; the matrix FaceLink writes and the forms read his forward from). Nothing: no Link actor or not read.
+std::optional<std::array<float, 9>> LinkRotation(Core::System& system, std::uint64_t main_base);
 
 // The game's own skip of the event that runs now (SeqOneShotEventRequestForceSkip's call, made from the cave on the
 // game's calc thread): the boss intros' skip, shared with the shared story cutscenes (story-skip-together,
@@ -479,6 +524,15 @@ std::optional<std::int32_t> TakeMaxLifeWrite();
 std::optional<std::int32_t> MaxLifeCap();
 // - boss events to ask our game for by name (the live-event requester);
 std::vector<std::string> TakeWantedEvents();
+// design-boss-door-entry-0142: a boss door's own event for our game, with its starter actor (our Link or the door),
+// for the live-event requester's WantOwn (per player: never the shared played-event path). Present thread.
+std::vector<std::pair<std::string, std::uint64_t>> TakeDoorAsks();
+// build-rush-end-p1-0144: a boss rush stage's end for our game alone (coop_rush_end.h), for the requester's WantOwn
+// (no starter, CoopRushEnd::kMaxAgeUs). Present thread.
+std::vector<std::string> TakeRushEndAsks();
+// fix-ganon-p2-starter-0144 P1: (event, body) pairs for the requester's WantByBody: Ganon's settings, asked through
+// our own body's performer (CoopBossScenes::StarterBody), never by name alone. Present thread.
+std::vector<std::pair<std::string, std::string>> TakeBodyAsks();
 // - test only (the autotest's `event NAME`, coop_testinput.cpp): one more event for that requester.
 void WantEvent(std::string name);
 // - lines for the chat box ("<name> entered the boss room of ...").

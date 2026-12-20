@@ -11,6 +11,8 @@
 #include <string>
 #include <string_view>
 
+#include "coop/protocol/scene_world.hpp"
+
 namespace CoopHudPlaces {
 
 using Places = std::map<std::string, std::string, std::less<>>;
@@ -203,6 +205,7 @@ inline std::string Readable(std::string_view scene) {
 // The place name the HUD shows for `scene` (as PLAYER_SAMPLE has it): the
 // game's own name when places has it, else the readable scene name.
 inline std::string Name(const Places& places, std::string_view scene) {
+    scene = coop::protocol::bare_scene(scene);   // (rca-trial-bystander-0144 fix 5.1: "~" + name, the other world's)
     if (const auto it = places.find(scene); it != places.end()) {
         return it->second;
     }

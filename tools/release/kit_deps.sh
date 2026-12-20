@@ -19,14 +19,15 @@ kit_dep_source() {
     printf '%s\n' "$base/$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')-src"
 }
 
-# kit_dep_license <name> <build dir>...: the first LICENSE* file of that dependency in the first build that has one ("" if none)
+# kit_dep_license <name> <build dir>...: the first LICENSE* file (KIT_DEP_GLOB, if set: SpeexDSP's is COPYING) of that
+# dependency in the first build that has one ("" if none)
 kit_dep_license() {
     local name=$1 build src f
     shift
     for build in "$@"; do
         [[ -n $build && -d $build ]] || continue
         src=$(kit_dep_source "$build" "$name")
-        f=$(find "$src" -maxdepth 1 -name 'LICENSE*' -type f 2>/dev/null | sort | head -n1 || true)   # (pipefail: no folder)
+        f=$(find "$src" -maxdepth 1 -name "${KIT_DEP_GLOB:-LICENSE*}" -type f 2>/dev/null | sort | head -n1 || true)   # (pipefail: no folder)
         if [[ -n $f ]]; then printf '%s\n' "$f"; return; fi
     done
     printf '\n'

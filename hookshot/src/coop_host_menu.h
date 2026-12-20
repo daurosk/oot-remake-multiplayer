@@ -22,6 +22,7 @@
 
 #include "hos_coop_host.h"
 #include "nat_codes.hpp"
+#include "coop/protocol/difficulty.hpp"
 
 namespace coop::protocol {
 struct DifficultyChoice;
@@ -41,6 +42,13 @@ struct Target {
     // Our own server (this game hosts): its first player, never checked by the seed gate, so its client does not wait
     // for the mods' hashes (docs/seed-gate.md).
     bool own = false;
+    // Joined through the Steam link: the guest helper's link port for Steam guest links (design-steam-relay-0144
+    // phase 5); 0 none.
+    std::uint16_t steam_link_port = 0;
+    // Steam ways (design-direct-connection-0144): joined with a Steam code (the Steam way is its only way: no second
+    // helper beside it), and how the way it joined by is called in the "ways" line ("straight", "room", "LAN").
+    bool by_steam = false;
+    std::string first_way = "server";
 };
 
 struct Hooks {
@@ -66,10 +74,18 @@ struct Hooks {
     // the same helper nonce and port each time (RejoinIds). Empty: random.
     std::function<std::string()> client_id;
     std::uint64_t direct_ms = 3000;
+    // Tests: a room's direct way counts as dead after this long with nothing back (design-room-direct-way-0144 C).
+    // 0: the game client's own limits (ClientConfig timeout_ms while connecting, link_timeout_ms once in).
+    std::uint64_t direct_silence_ms = 0;
     // (Navi) This game's New Game+ level (coop_ngplus.h), told to our server each round for everyone. Empty: 0.
     std::function<std::uint8_t()> ngplus_level;
     // The host changed the join password while hosting: this game's own client takes it for its reconnects.
     std::function<void(const std::string&)> password_changed;
+    // The Steam link program (CoopSteamLink::HelperFile: squadala-steam-link next to the module), or "" for none:
+    // Host then gives no Steam code and Join refuses one. Empty: none.
+    std::function<std::string()> steam_helper;
+    // Tests: starts a fake Steam link instead of the program (CoopSteamLink::Spawn). Empty: the real program.
+    std::function<bool(const std::vector<std::string>& args, std::string& why)> steam_spawn;
 };
 
 // Most players at once for a server the title menu's Host starts: the options' number (1 to 16, more taken as 16),
@@ -87,6 +103,24 @@ coop::protocol::DifficultyChoice HostDifficulty(std::uint8_t code, std::uint16_t
                                                 std::uint16_t enemies, bool no_scale = false,
                                                 std::uint16_t boss_life = 0, std::uint16_t boss_damage = 0);
 
+// design-relay-lockout-shared-address-0145: this game's own wrong asks to a relay (its kUnknown answers), kept for
+// window_ms, so a lockout answer (kSlowDown) can say in the log how many of the address's wrong asks were this game's.
+class RelayWrongAsks {
+public:
+    static constexpr std::uint64_t kWindowMs = 10 * 60'000;   // (the relay's window_ms)
+    // A kUnknown answer at `now_ms` for a join of `code` and/or `room`: each one given was asked (the code first, then
+    // the room: relay_link's lookup_on_relay and direct_on_relay).
+    void Add(std::uint64_t now_ms, const std::string& code, const std::string& room);
+    // "relay lockout: this game sent N wrong asks (M different) in the last 10 minutes" (N = 0: the address is shared
+    // with other games, or this game started again since).
+    std::string LockoutLine(std::uint64_t now_ms);
+
+private:
+    void Prune(std::uint64_t now_ms);
+    std::mutex mutex_;
+    std::deque<std::pair<std::uint64_t, std::string>> asks_;   // (time, 'c' + code or 'r' + room key)
+};
+
 class Menu {
 public:
     explicit Menu(Hooks hooks);
@@ -98,7 +132,9 @@ public:
     // The next HostStart only (local co-op's game 1, CoopPause's LocalHostStep): its listener on 127.0.0.1 alone, the
     // session of this PC's games. A later Host from the menu in the same run is a usual host again.
     void LoopbackNextHost() { loopback_next_ = true; }
-    int Join(const HosCoopJoinOptions* options);
+    // `asker`: who asked (the player's Join, or auto-rejoin with its reason), said with the relay's answer in the
+    // log, so a report tells the player's own retries from an automatic ask (row 1218).
+    int Join(const HosCoopJoinOptions* options, const std::string& asker = "the menu's Join");
     // A join refused before it starts (CoopPause's Join: an address by a name this PC did not find, looked up off the
     // game's threads): co-op stops and the status says `why` with `problem`, as Join's own refusals do. Always 0.
     int Refuse(const std::string& why, int problem);
@@ -134,7 +170,10 @@ private:
         std::uint8_t max_players = 0;  // HostMaxPlayers'
         std::uint32_t pose_upload_kbps = 0;
         bool public_game = false;   // (HosCoopHostOptions::public_game)
+        bool open_joins = false;    // (HosCoopHostOptions::open_joins: a public game's joiners not held)
+        bool friends_only = false;  // (HosCoopHostOptions::friends_only: Steam friends only)
         std::string bans_file;      // (HosCoopHostOptions::bans_file)
+        bool ask_new_players = true;   // (HosCoopHostOptions::new_players_open: 0, every older caller: on)
         bool loopback = false;      // (LoopbackNextHost: listen on 127.0.0.1 only)
         // (HosCoopHostOptions::difficulty and its custom values, as given: the server's start choice, RunHost)
         std::uint8_t difficulty = 0;
@@ -153,6 +192,11 @@ private:
         std::string name, password;
         std::string code, room, relay_host;
         std::uint16_t relay_port = 0;
+        std::string asker;
+    };
+    // "S-<13>": through the Steam link (design-steam-relay-0144); the game connects to the link's 127.0.0.1 port.
+    struct SteamJoinJob {
+        std::string name, password, code, program;
     };
     bool Busy(const char* what);
     void StopThread();  // with calls_ held: asks the running session to stop; its thread goes to retired_
@@ -165,12 +209,18 @@ private:
     void RunHost(HostJob job, const std::atomic<bool>& stop);
     void RunJoin(JoinJob job, const std::atomic<bool>& stop);
     void RunRelayJoin(RelayJoinJob job, const std::atomic<bool>& stop);
+    void RunSteamJoin(SteamJoinJob job, const std::atomic<bool>& stop);
+    // A line from the host's Steam link (READY, FAIL, PEER, PING, RELAY): the status and the log. False: it ended.
+    bool SteamHostLine(const std::string& line);
     // The direct way first (issue 261): the relay passes this game's answer code to the host, whose address comes
     // back only when the host took it; then the join helper's way through both routers. True: joined that way and
     // served until Leave (or stopped). False: no direct way, the caller goes through the relay as before.
     // `relay_host` / `relay_port`: the relay as ENet keeps it.
     bool TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std::uint16_t relay_port,
                         const std::atomic<bool>& stop);
+    // A relay's answer to this game's join of `code` / `room` (lookup or direct way): a kUnknown (`unknown`) is kept in
+    // wrong_asks_, a kSlowDown (`locked_out`) says the lockout's line in the log.
+    void NoteWrongAsk(bool unknown, bool locked_out, const std::string& code, const std::string& room);
     std::vector<coop::server::nat::Addr> StunServers() const;
     std::string NameOr(const char* given) const;
 
@@ -181,6 +231,7 @@ private:
     std::uint64_t session_ = 0;                 // (under mutex_) counts starts, so an ended session's Settle knows
     std::atomic<bool> loopback_next_{false};   // (LoopbackNextHost)
     std::atomic<std::uint32_t> relay_no_game_{0};   // (RelayNoGame)
+    RelayWrongAsks wrong_asks_;   // (the lockout's log line)
     bool direct_connected_ = false;  // a plain address: the client only, no thread
     std::mutex calls_;  // one start, join or leave at a time (the menu and the game's exit)
     mutable std::mutex mutex_;

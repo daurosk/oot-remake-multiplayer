@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// design-door-open-seen-0142 phase 1: a door another player opens is seen opening and shutting here.
+// design-door-open-seen-0142 phase 1 + 2, build-sync-world-0144 P1: a door another player opens is open here too, as
+// that player's door (the opener's game owns the door's open state while it is open).
 //
 // The opener's game watches the doors within kNearM of its own Link. When one leaves its rest for an opening command
 // (Push_*), or an opening it sent goes on to its shutting command (Close_*), it sends DOOR_PLAY (placement hash,
@@ -9,11 +10,20 @@
 //
 // The door table is read from the romfs (reports/design-door-open-seen-0142-appendix.md): the actor's ASRef names
 // AS/Door or AS/DoorKokiri, whose 13 commands are Wait (rest), Push_L/_R and Close_L/_R, each also _ByNpc and
-// _ByPlayer. Phase 1: the Kokiri Forest doors that open (Obj_Kokiri_Door_A_01, Obj_Kokiri_Door_A_03). The Deku Tree
-// has no door a player opens by hand (only room-flag shutters and a gate: appendix), so it adds none.
+// _ByPlayer; AS/DoorDungeon(Big) has Push_L/_R and Close_L/_R only, no Wait (its rest is a finished Close_* or nothing).
+// The table: every door a player opens by hand whose AS is one of those (appendix): the Kokiri, Kakariko, Lake, Lon Lon
+// Ranch and Graveyard doors and the Forest, Shadow and Fire Temple and Market shop dungeon doors. Never a room-flag
+// shutter (*_SwitchShutter_*: it follows the shared flags), a gate with its own AS, or an NPC-only door.
+//
+// Owner state (build-sync-world-0144 P1): while its door stays open, the opener's game sends its opening again every
+// kResendUs, so the opener's open state is what the others hold. A door that shuts itself here while the opener's is
+// still open (its opening heard within kOwnerLiveUs) is opened again, at most kMaxReopens times a play; then it is left
+// to the door until the opener's door has been at rest. The opener stops resending a door that never comes back to
+// rest within kNeverRestUs (the others then shut theirs when its word lapses). The door's collision is its kinematic
+// body (Ptm_KinematicDoor_01), moved by the same command's animation: nothing is written to its logic, lock or body.
 //
 // Pure logic: the glue (coop_objects.cpp) gives it the doors it walked and takes its messages and plays.
-// LICHII_COOP_DOOR_SEEN: off unless 1 until the owner's hand check (design section 2, phase 1).
+// LICHII_COOP_DOOR_SEEN=0 turns it off (on by default since build-sync-world-0144 P1, design phase 2).
 #pragma once
 
 #include <cstdint>
@@ -24,7 +34,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/world.hpp"
 
 namespace CoopDoorSeen {
 
@@ -61,6 +71,8 @@ struct Play {
     std::string only_over;
     std::uint64_t since_us = 0;  // also the PlayWish's sample: one play, never framed again
     bool shown = false;          // the door showed it once
+    std::uint64_t heard_us = 0;  // the opener's latest word for this door (its opening sent again while open)
+    int reopens = 0;             // times the door shut itself here while the opener's stayed open
 };
 
 class DoorSeen {
@@ -70,7 +82,10 @@ public:
     static constexpr std::uint64_t kSendWindowUs = 1'000'000;    // at most kSendsPerWindow sends in this window
     static constexpr std::size_t kSendsPerWindow = 2;
     static constexpr std::uint64_t kTakeUs = 1'000'000;          // a play not shown within this is given up
-    static constexpr std::uint64_t kShutAfterUs = 5'000'000;     // an opening with no shutting after this: shut here
+    static constexpr std::uint64_t kResendUs = 1'000'000;        // the opener sends an open door's opening again
+    static constexpr std::uint64_t kOwnerLiveUs = 2'500'000;     // no word from the opener this long: its door is shut
+    static constexpr std::uint64_t kNeverRestUs = 10'000'000;    // an opening not back at rest by then: no longer sent
+    static constexpr int kMaxReopens = 3;                        // a door that shuts itself here: opened again at most
     static constexpr std::uint64_t kPendingUs = 2'000'000;       // a message for a door not loaded is kept this long
     static constexpr std::uint64_t kWatchUs = 5'000'000;         // slot 0 logged this long after each play (proof)
     static constexpr std::size_t kMaxPending = 32;
@@ -114,7 +129,15 @@ private:
 
     std::deque<Pending> pending_;
     std::map<std::uint64_t, std::string> last_;               // placement -> command at the last tick
-    std::map<std::uint64_t, std::string> sent_open_;          // placement -> the opening we sent (until it shuts)
+    struct Opened {
+        std::string command;     // the opening we sent (until it shuts)
+        std::uint64_t since_us = 0;
+        std::uint64_t sent_us = 0;
+        bool quiet = false;      // never came back to rest: no longer sent
+    };
+    std::map<std::uint64_t, Opened> sent_open_;               // placement -> our open door
+    std::map<std::uint64_t, std::uint64_t> left_;             // placement -> the opener's last word, for a door left
+                                                              // to itself here (it kept shutting, never took, or ours)
     std::map<std::uint64_t, std::pair<std::string, std::uint64_t>> echo_;  // placement -> command we played, when
     std::map<std::uint64_t, Watch> watch_;
     std::deque<std::uint64_t> sends_;                          // times of the last sends

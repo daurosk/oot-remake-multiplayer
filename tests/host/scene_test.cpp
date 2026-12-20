@@ -9,7 +9,7 @@
 #include "coop/host/event_owner.hpp"
 #include "coop/host/sampler.hpp"
 #include "coop/host/scene.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 
 using coop::host::in_cutscene;
 using coop::host::same_scene;

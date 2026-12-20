@@ -129,10 +129,16 @@ class ReaderAnswers(unittest.TestCase):
 class AgainstTheCode(unittest.TestCase):
     def test_bosses_match_coop_boss_scenes(self):
         text = read("coop_boss_scenes.cpp")
+        # design-boss-event-flag-0142 P3: a death the boss asks itself is not in outro_asks but in coop_boss_watch.h's
+        # kAskScenes, read by the row's actor (kBossActors), never a setting that is some row's intro.
+        actors = re.findall(r'"(\w*)"', text[text.index("kBossActors{"):].split("};")[0])
+        asked = re.findall(r'AskScene\{"(\w+)", "(\w+)", "(\w+)"\}', read("coop_boss_watch.h"))
+        intros = set(re.findall(r'\{"[^"]+", "(\w+)", "\w*", -?\d+,', text))
         for room, name, death, boss_in, boss_out in bb.BOSSES:
-            m = re.search(r'\{"' + re.escape(name) + r'", "(\w+)", "(\w+)", (-?\d+),\s*\{[^}]*\},\s*\{"(\w+)"', text)
+            m = re.search(r'\{"' + re.escape(name) + r'", "(\w+)", "(\w+)", (-?\d+),\s*\{[^}]*\},\s*\{(?:"(\w+)")?', text)
             self.assertIsNotNone(m, name)
-            self.assertEqual(m.groups(), (boss_in, boss_out, str(room if room < 8 else -1), death), name)
+            got = m.group(4) or next((s for a, k, s in asked if a == actors[room] and k == "Die" and s not in intros), None)
+            self.assertEqual((m.group(1), m.group(2), m.group(3), got), (boss_in, boss_out, str(room if room < 8 else -1), death), name)
         self.assertEqual([b[0] for b in bb.BOSSES], list(range(10)))  # BOSS_SCENE's boss index, kBosses' order
 
     def test_not_shared_matches_coop_dungeon(self):

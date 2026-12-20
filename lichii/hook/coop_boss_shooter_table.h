@@ -53,6 +53,12 @@
 //   record its node still holds is kept awake as an orphan (boss-3p G3: the owner's prepare of that key takes it, else
 //   it goes back). Untracked, it stayed awake for good (our AI's own sleep is not run from then on) and used up the
 //   key's records. A refused call's note says the asked record, the game's answer and what of the key is held.
+// - design-ganon-copy-shots-0144: the owner also sends what differs in each prepare's and shoot's params (Body,
+//   component 39, for kBodyMs). A copy that has it builds the whole block itself: our AI need not have reached that
+//   node (no template, no kWaitMs), and the shot goes the owner's way (a template's own vector was our AI's last). A
+//   shoot our own AI carries gets the owner's plain words when its node's class is the same. Without one (an older
+//   owner, a class we do not know, LICHII_COOP_BOSS_SHOT_BODY=0): the template path above.
+//   A prepare's name is kept by the game's record, so it lies in our block's name area, written once, never changed.
 // Solo, or a maker that is no synced boss part: nothing is read, kept or skipped.
 #pragma once
 
@@ -82,8 +88,12 @@ inline constexpr std::uint64_t kComponentShooter = 0x3d8;   // (coop_shooter_pro
 inline constexpr std::uint64_t kShooterOwner = 0x18;        // the shooter's actor (main+0x2eb1ef4)
 }  // namespace addr
 
-// Our block in guest memory (the game's malloc, once): the prepare params, then the shoot params.
-inline constexpr std::size_t kBlockSize = addr::kPrepareSize + addr::kShootSize;
+// Our block in guest memory (the game's malloc, once; the game only reads it and never frees it): the prepare params,
+// the shoot params (room for the larger class), then the prepares' names.
+inline constexpr std::size_t kNameRoom = coop::protocol::kMaxShooterBodyName + 1;
+inline constexpr std::size_t kMaxNames = 16;
+inline constexpr std::size_t kNamesAt = addr::kPrepareSize + addr::kShootSize;
+inline constexpr std::size_t kBlockSize = kNamesAt + kMaxNames * kNameRoom;
 
 // Guest memory on the wrap's thread; false: not read / not written.
 using Reader = std::function<bool(std::uint64_t address, void* out, std::size_t size)>;
@@ -123,6 +133,8 @@ struct Counts {
     std::uint64_t orphan_taken = 0;   // boss-3p G3: an owner's prepare that took such a record (no call made)
     std::uint64_t orphan_put_back = 0;  // boss-3p G3: such a record put back (our AI asked again, or unclaimed)
     std::uint64_t before_list_kept = 0;  // a copy's own record from before the owner's list, kept awake as an orphan
+    std::uint64_t body_made = 0;      // of `made`: built from the owner's body (component 39)
+    std::uint64_t body_carried = 0;   // of `own_carried`: with the owner's plain words (its way)
 };
 
 // A game's own call as phase 0 saw it, for phase 1 (same thread).
@@ -140,6 +152,9 @@ struct Seen {
     bool before_list = false;
     Shot owner{};
     std::int32_t local = -1;
+    std::optional<Body> body;  // the owner's: what its copies need to build this block (component 39)
+    std::string no_body;       // the owner's: why there is none
+    bool carry_body = false;   // a carried shoot got the owner's plain words too
 };
 
 class Table {
@@ -147,11 +162,14 @@ public:
     static constexpr int kCallerOrder = CoopCallerOrders::kBossShooter;
     static constexpr std::size_t kMaxQueued = 16;
     static constexpr std::uint64_t kKeepMs = 3000;  // an owner's shot stays in its list this long
+    static constexpr std::uint64_t kBodyMs = 400;   // a shot's body is sent this long (component 39)
     static constexpr std::uint64_t kWaitMs = 1500;  // a copy waits this long for its own AI's block
     static constexpr std::uint64_t kOrphanMs = 5000;  // boss-3p G3: an orphan waits this long for the owner's prepare
 
     void SetOn(bool on);
     bool On() const;
+    // LICHII_COOP_BOSS_SHOT_BODY=0: no body is read, sent or used (the template path only).
+    void SetBodies(bool on);
 
     // now_ms: when (a kept record's prepare put in our first list is timed by it).
     void Publish(std::span<const Member> members, std::uint64_t now_ms = 0);
@@ -166,15 +184,19 @@ public:
     // x0 is the shooter. `module_call`: the thread runs one of the module's game calls. skip: the game's function
     // does not run and answers x0. `seen` is for OnDone when the function runs. `write` (a copy's shoot that
     // carries the owner's) writes the owner's fields into the node's own params at x1; empty: never carried.
+    // `main_base`: names a shoot's class by its vtable (0: no bodies of shoots).
     Answer OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint64_t x1, std::uint64_t x2,
-                  bool module_call, Seen* seen, const Writer& write = {});
+                  bool module_call, Seen* seen, const Writer& write = {}, std::uint64_t main_base = 0);
     // Phase 1: what the game answered a call that ran.
     void OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms);
 
     // Ours: the part's list for its samples (nothing: not ours). A list with seq 0 is sent too.
     std::optional<Shots> OwnerShots(std::uint64_t actor, std::uint64_t now_ms) const;
-    // A copy's: the owner's list from its samples.
+    // Ours: the bodies of its newest shots (nothing: none to send).
+    std::optional<Bodies> OwnerBodies(std::uint64_t actor, std::uint64_t now_ms) const;
+    // A copy's: the owner's list from its samples, then the bodies that came (joined by seq, in any order).
     void Receive(std::uint64_t actor, const Shots& shots);
+    void ReceiveBodies(std::uint64_t actor, const Bodies& bodies);
 
     // The caller (coop_callers.h contract).
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -190,6 +212,7 @@ private:
         bool put_back = false;      // our own sleep of a record prepared for an old owner (local is the record)
         std::int32_t local = -1;
         std::uint64_t since_ms = 0;  // waiting for a template since (0: not yet)
+        bool by_body = false;        // our caller's call was built from the owner's body
     };
     struct Kept {
         Template block;
@@ -212,6 +235,8 @@ private:
         Member member;
         Shots mine;                           // ours
         std::deque<std::uint64_t> mine_at;    // when each of mine.recent was taken
+        std::deque<std::pair<std::uint64_t, Body>> mine_bodies;  // ours: when taken, what copies need to build it
+        std::map<std::uint32_t, Body> bodies;  // a copy: the owner's, by seq
         bool started = false;                 // a copy: the owner's list has come
         std::uint32_t planned = 0;            // a copy: the newest owner seq queued
         std::deque<Todo> queue;
@@ -234,9 +259,16 @@ private:
     void TakeOrphans(Entry& e, std::uint64_t now_ms);
     void PutBackOrphan(Entry& e, const Orphan& o);
     void DropGame();               // (mutex_ held)
+    const Body* BodyOf(const Entry& e, const Shot& shot) const;  // (mutex_ held)
+    // Where a prepare's name lies: main's own "" or our name area (written once). 0: the area is full (mutex_ held).
+    std::uint64_t NameAt(CoopPuppet::Guest& guest, std::uint64_t main_base, const std::string& name);
 
     mutable std::mutex mutex_;
     bool on_ = false;
+    bool bodies_on_ = true;
+    std::vector<std::string> names_;                        // in the name area, in order
+    bool names_full_ = false;                               // said once
+    std::set<std::pair<Kind, std::uint32_t>> no_body_said_;  // ours: calls with no body, noted once each
     std::map<std::uint64_t, Entry> entries_;  // by actor
     Counts counts_{};
     std::vector<std::string> notes_;

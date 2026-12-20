@@ -208,6 +208,58 @@ TEST_CASE("pickups: what the start merge said (fix-local-coop-profile-files-0141
     CHECK(CoopPickups::MergeSaidOf("", "One-time pickups:").empty());
 }
 
+TEST_CASE("pickups: the merged Player_Child the lift line names, as merged or changed (fix-lift-rando-seed-pack-0144)") {
+    const std::filesystem::path mods = ModTestDir("pickups-merged-file-now");
+    const std::string rel = "Pack/Actor/Player_Child.pack.zs";
+    const std::string merged = "merged pack bytes";
+    WriteFile(mods / "randomizer-WTZNH2QT" / "romfs" / "Pack" / "Actor" / "Player_Child.pack.zs", merged);
+    WriteFile(mods / "randomizer-WTZNH2QT" / "_coop-archives" / "Pack" / "Actor" / "Player_Child.pack.zs.txt",
+              "coop-members 5\r\nout randomizer-WTZNH2QT/romfs/Pack/Actor/Player_Child.pack.zs " +
+                  std::to_string(merged.size()) + " " + CoopPickups::Fnv64Hex(merged) +
+                  "\r\nin coop-puppet/romfs/Pack/Actor/Player_Child.pack.zs 3 0000000000000000\r\n");
+    // the v0.14.2 words (rows 1149 1150), the dev verdict line, and a fresh merge's line
+    const std::string held = "Actor packs: randomizer-WTZNH2QT's Pack/Actor/Player_Child.pack.zs has the puppet pack's "
+                             "members already (merged at an earlier start).; the start merge's last word: ended 0";
+    CHECK(CoopPickups::MergedFileNow(mods, held, rel) == "served randomizer-WTZNH2QT's as merged");
+    CHECK(CoopPickups::MergedFileNow(mods, "Actor packs: randomizer-WTZNH2QT's Player_Child gives Link his Liftable "
+                                           "(checked).", rel) == "served randomizer-WTZNH2QT's as merged");
+    CHECK(CoopPickups::MergedFileNow(mods, "Actor packs: the game reads randomizer-WTZNH2QT's " + rel + "; merged in",
+                                     rel) == "served randomizer-WTZNH2QT's as merged");
+    // something rewrote it after the merge (the seed's own copy put back): said with both lengths
+    WriteFile(mods / "randomizer-WTZNH2QT" / "romfs" / "Pack" / "Actor" / "Player_Child.pack.zs", "own");
+    CHECK(CoopPickups::MergedFileNow(mods, held, rel) ==
+          "randomizer-WTZNH2QT's changed since the merge (3 bytes, merged " + std::to_string(merged.size()) + ")");
+    // a mod folder name with spaces; no stamp; nothing named
+    WriteFile(mods / "OoT Character Select" / "romfs" / "Pack" / "Actor" / "Player_Child.pack.zs", merged);
+    CHECK(CoopPickups::MergedFileNow(mods, "Actor packs: OoT Character Select's " + rel + " has", rel) ==
+          "OoT Character Select's has no merge stamp");
+    WriteFile(mods / "OoT Character Select" / "_coop-archives" / "Pack" / "Actor" / "Player_Child.pack.zs.txt",
+              "out OoT Character Select/romfs/Pack/Actor/Player_Child.pack.zs " + std::to_string(merged.size()) + " " +
+                  CoopPickups::Fnv64Hex(merged) + "\n");
+    CHECK(CoopPickups::MergedFileNow(mods, "Actor packs: OoT Character Select's " + rel + " has", rel) ==
+          "served OoT Character Select's as merged");
+    CHECK(CoopPickups::MergedFileNow(mods, "the start merge's last word: ended 0", rel).empty());
+    std::filesystem::remove_all(mods);
+}
+
+TEST_CASE("pickups: only keys our game's 64-bit key list holds are shared as flags (row 1180)") {
+    const std::vector<std::uint64_t> keys{0x11, 0xa3cec9ac7c7e6ca0ull, 0x33, 0x44};
+    // 0xa3cec9ac7c7e6ca0 is not in the list; 0x44's answer is nothing (the list not in): stop there.
+    const auto split = CoopPickups::SplitByList(keys, [](std::uint64_t k) -> std::optional<bool> {
+        if (k == 0x44) return std::nullopt;
+        return k != 0xa3cec9ac7c7e6ca0ull;
+    });
+    CHECK(split.share == std::vector<std::uint64_t>{0x11, 0x33});
+    CHECK(split.not_listed == std::vector<std::uint64_t>{0xa3cec9ac7c7e6ca0ull});
+    CHECK(split.taken == 3);  // 0x44 is asked again next frame
+    const auto none = CoopPickups::SplitByList(keys, [](std::uint64_t) -> std::optional<bool> { return std::nullopt; });
+    CHECK(none.taken == 0);
+    CHECK(none.share.empty());
+    const auto all = CoopPickups::SplitByList(keys, [](std::uint64_t) -> std::optional<bool> { return true; });
+    CHECK(all.share == keys);  // Solo and every list that holds them: as before
+    CHECK(all.taken == keys.size());
+}
+
 TEST_CASE("pickups: the start merge's why lines ride along (fix-start-merge-essentials-0142)") {
     const std::string text =
         "Game files: 8668 of the game's files taken out of OoT.nup for the merge (once, kept in x)\n"

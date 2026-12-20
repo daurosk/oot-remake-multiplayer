@@ -424,7 +424,7 @@ TEST_CASE("rando tool: the real OOTRR through RunProgram - schema, fixture reque
     REQUIRE_MESSAGE(t.Schema() != nullptr, t.Problem());
     CHECK(t.Schema()->settings.size() == 144);
     std::uint64_t gen = 0;
-    for (const char* preset : {"open", "open_fast", "full_open"}) {
+    for (const char* preset : {"open", "open_fast", "full_open", "dungeons_hard"}) {
         const std::string kit = CoopRando::OwnPresetString(preset);
         REQUIRE(!kit.empty());
         t.Decode(kit, ++gen);

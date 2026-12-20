@@ -298,6 +298,24 @@ void Game::PadRead(int player) const {
     if (HasController(manager, CoopLocalInput::ControllerFor(player))) redirected.store(true, std::memory_order_relaxed);
 }
 
+std::uint64_t Game::HeldButtons(int player) const {
+    if (player < 1 || player > CoopLocalInput::kMostExtra || !deps_.main_base || !deps_.read) return 0;
+    std::uint64_t manager = 0, controller = 0;
+    std::uint32_t held = 0;
+    if (!deps_.read(deps_.main_base() + CoopLocalInput::addr::kControllerManager, &manager, 8) || manager == 0 ||
+        !deps_.read(manager + CoopLocalInput::ControllerSlot(CoopLocalInput::ControllerFor(player)), &controller, 8) ||
+        controller == 0 || !deps_.read(controller + CoopPlayerInput::addr::kPadHeld, &held, sizeof held))
+        return 0;
+    return NpadOfHeld(held);
+}
+
+void Game::SetStill(int player, bool still) {
+    if (player < 1 || player > CoopLocalInput::kMostExtra) return;
+    if (still_[Index(player)].exchange(still, std::memory_order_relaxed) != still)
+        Say("player " + std::to_string(player + 1) + (still ? ": down in the run: its Link gets no input until it is up"
+                                                             : ": up: its pad drives its Link again"));
+}
+
 int Game::Wrap(std::uint32_t id, int phase, std::uint64_t* x) const {
     thread_local CoopLocalInput::Thread thread;
     thread_local bool held_off = false;   // (wrap 18: this call was answered "input off")
@@ -309,7 +327,12 @@ int Game::Wrap(std::uint32_t id, int phase, std::uint64_t* x) const {
             return 0;
         }
         const int player = players_.Any() ? players_.Of(ReadingActor(x[19])) : 0;
-        if (player == 0 || !deps_.main_base) return 0;
+        if (player == 0) return 0;
+        if (still_[Index(player)].load(std::memory_order_relaxed)) {
+            held_off = true;   // (design-trial-seats-0145 S1: downed in a run: its Link stays where it lies)
+            return 1;
+        }
+        if (!deps_.main_base) return 0;
         std::uint64_t manager = 0;
         deps_.read(deps_.main_base() + CoopLocalInput::addr::kControllerManager, &manager, 8);
         if (HasController(manager, CoopLocalInput::ControllerFor(player))) return 0;
@@ -463,6 +486,15 @@ std::vector<SeatNow> Seats() {
 bool HasSeats() {
     Game* game = Installed();
     return game != nullptr && game->HasSeats();
+}
+
+void SetStill(int player, bool still) {
+    if (Game* game = Installed()) game->SetStill(player, still);
+}
+
+std::uint64_t HeldButtons(int player) {
+    const Game* game = Installed();
+    return game ? game->HeldButtons(player) : 0;
 }
 
 }  // namespace CoopLocalGame

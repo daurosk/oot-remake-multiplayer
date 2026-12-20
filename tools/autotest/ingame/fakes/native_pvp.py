@@ -6,7 +6,7 @@ and only in the probe's scene.
   :232).
 - A pressing the sword (Y), the jump (A) or the item (ZR) with ZL, within 3 m of B: A logs the copy's U2 record and its
   strike 4 frames later, B its outcome 6 frames after that: kept_off (6, PathBLive false on this base), or guarded
-  (1) with its U5 line when B pressed ZL (the shield) in the last 12 frames. One strike per press (2-frame
+  (1) when B pressed ZL (the shield) in the last 12 frames. One strike per press (2-frame
   feeds of one press are one swing).
 Selftest switch BT_FAKE_PVP_BUG (tests/test_ingame_native_pvp.py): nostrike -> A never strikes (no record, no
 strike line); nopack -> both games say the pack has no _Pvp copies.
@@ -77,11 +77,6 @@ def press(game, buttons):
 
     def answer():
         guard = b.frame - b.pvp["guard_at"] <= GUARD_FRAMES
-        if guard:
-            b.say("coop: pvp native: U5: our Link's main AS at a strike: GuardWait (guard yes)")
-        b.say("coop: pvp native: U5 bits at P1's strike %d: player +0x32 %#04x (bit 4 %d), EquipmentUser +0x13a0 "
-              "0x00000000 (bit 5 0), AS guard %s" % (seq, 0x10 if guard else 0, 1 if guard else 0,
-                                                       "yes" if guard else "no"))
         b.say("coop: pvp native: P1's strike %d: outcome %d, take 0 (attacker said 4), life 12"
               % (seq, 1 if guard else 6))
     game.later(10, answer)

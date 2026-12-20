@@ -27,12 +27,13 @@ MENU_PARTS.update({"Pa_Gauge_00": ("PaGauge_00", []), "Pa_Guide_00": ("PaGuide_0
 MENU_ENDS = [12, 9, 7, 4, 5, 6, 7, 9, 9, 12, 11, 12]
 
 
-def make_layout(tree=MENU, parts=MENU_PARTS, overrides=(), props=()):
+def make_layout(tree=MENU, parts=MENU_PARTS, overrides=(), props=(), alphas=((0.0, 0.0, 0.0, 0.0, 1.0),)):
     """A Layout2 layout built here: header, Default and StringPool sections, the UIL root with its
     pane and part dictionaries (its other dictionaries left empty), pane records in pre-order, part
     records each followed by its parameters and its properties list, and the strings at the end.
     tree: [(name, parent index)]; parts: {pane: (part layout, [(parameter, value)])}; the parts
-    named in `overrides` get an override list (+0x08), those in `props` a properties list."""
+    named in `overrides` get an override list (+0x08), those in `props` a properties list; `alphas`: the pane alpha
+    table's entries (5 f32s each, the fifth the alpha; every pane names the first), none: no table."""
     n = len(tree)
     ends = [i + 1 for i in range(n)]
     for i in reversed(range(n)):
@@ -100,6 +101,13 @@ def make_layout(tree=MENU, parts=MENU_PARTS, overrides=(), props=()):
         struct.pack_into("<Q", body, rec + 0x38, plist)
         struct.pack_into("<Q", body, rec + 0x40, names.index(name))
     struct.pack_into("<QQQII", body, ROOT + 0xb8, pkeys, pvals, pids, m, 8)
+    if alphas:
+        arr = alloc(8 * len(alphas))
+        for k, a in enumerate(alphas):
+            e = alloc(24)
+            struct.pack_into("<5f", body, e, *a)
+            struct.pack_into("<Q", body, arr + 8 * k, e)
+        struct.pack_into("<QII", body, ROOT + 0x1e0, arr, len(alphas), 8)
     while len(body) % 8:
         body.append(0)
     pool_off = len(body)
@@ -358,6 +366,36 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(word(shown), PART_KIND)                    # (the source's: bit 0 set)
         self.assertEqual(word(hidden), PART_KIND & ~1)              # only bit 0 cleared
         self.assert_rest_unchanged(d, hidden, bumped=(0, 9))
+
+    def test_a_copy_stored_with_its_own_alpha(self):
+        # row 434 (design-heart-ring-434 P2): visible at alpha 0; the entry keeps the source's first four f32s, an equal
+        # entry is reused, a new one goes at the table's end and no existing entry or pane moves
+        d = make_layout(alphas=((1.0, 2.0, 3.0, 4.0, 1.0), (1.0, 2.0, 3.0, 4.0, 0.5)))
+        self.assertEqual(up.alpha_table(d), [struct.pack("<5f", 1.0, 2.0, 3.0, 4.0, a) for a in (1.0, 0.5)])
+        n = up.clone_parts(d, [Copy("Pa_Guide_01", "Pa_Guide_02", alpha=0.0), Copy("Pa_Tab_03", "Pa_Tab_04", alpha=0.5),
+                               Copy("Pa_Tab_02", "Pa_Tab_05", alpha=0.0), Copy("Pa_Tab_01", "Pa_Tab_06")],
+                           out_of_order=True)
+        panes = up.read_layout(n)[0]
+        table = up.alpha_table(n)
+        self.assertEqual(table, up.alpha_table(d) + [struct.pack("<5f", 1.0, 2.0, 3.0, 4.0, 0.0)])
+        self.assertEqual([u32(n, p.record + 0x24) for p in panes[-4:]], [2, 1, 2, 0])
+        self.assertEqual([up.pane_alpha(n, p.record) for p in panes[-4:]], [0.0, 0.5, 0.0, 1.0])
+        self.assertEqual(u32(n, panes[-4].record + 0x38), PART_KIND)   # (visible: hidden is not implied)
+        off = up.clone_parts(d, [Copy("Pa_Guide_01", "Pa_Guide_02", hidden=True)])
+        on = up.clone_parts(off, [Copy("Pa_Guide_02", "Pa_Guide_03", alpha=0.0)])
+        self.assertEqual(u32(on, up.read_layout(on)[0][-1].record + 0x38), PART_KIND)   # (a hidden source: stored visible)
+        both = up.clone_parts(d, [Copy("Pa_Guide_01", "Pa_Guide_02", hidden=True, alpha=0.0)])
+        self.assertEqual(u32(both, up.read_layout(both)[0][-1].record + 0x38), PART_KIND & ~1)
+        for p in up.read_layout(d)[0]:
+            self.assertEqual(up.pane_alpha(n, p.record), 1.0)
+        self.assertEqual(up.clone_parts(d, [Copy("Pa_Guide_01", "Pa_Guide_02", alpha=0.5)])[0x1e0 + 0x100:0x1f0 + 0x100],
+                         d[0x1e0 + 0x100:0x1f0 + 0x100])               # (an entry it has: the table is not grown)
+        for bad in (-0.1, 1.5, True, "0", float("nan")):
+            with self.assertRaises(UiPackError):
+                up.clone_parts(d, [Copy("Pa_Guide_01", "Pa_Guide_02", alpha=bad)])
+        with self.assertRaises(UiPackError):   # (no table: no alpha to store)
+            up.clone_parts(make_layout(alphas=()), [Copy("Pa_Guide_01", "Pa_Guide_02", alpha=0.0)])
+        self.assertEqual(up.clone_parts(make_layout(alphas=()), [Copy("Pa_Guide_01", "Pa_Guide_02")])[:4], b"BFFH")
 
     def test_move_panes(self):
         d = make_layout()

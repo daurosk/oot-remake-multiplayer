@@ -407,6 +407,36 @@ void Requester::WantWith(std::string name, std::vector<Arg> args, std::uint64_t 
     wanted_.back().starter = starter;
 }
 
+void Requester::WantOwn(std::string name, std::string scene, std::uint64_t at_us, std::uint64_t max_age_us,
+                        std::uint64_t starter) {
+    const std::string key = name;
+    Want(std::move(name), std::move(scene), at_us, max_age_us);
+    for (Wanted& w : wanted_) {
+        if (w.name == key) {
+            w.args.clear();
+            w.starter = starter;
+            w.own = true;
+        }
+    }
+}
+
+void Requester::WantByBody(std::string name, std::string scene, std::uint64_t at_us, std::uint64_t max_age_us,
+                           std::string body) {
+    const std::string key = name;
+    Want(std::move(name), std::move(scene), at_us, max_age_us);
+    for (Wanted& w : wanted_) {
+        if (w.name == key) {
+            w.args.clear();
+            w.starter = 0;
+            w.room_asker = false;
+            w.body = body;
+            // fix-twinrova-merge-0144 P2: never dropped as played (Ganon's settings in a save that has beaten him, the
+            // sisters' merge in one that has seen it: the follower's ask by body was dropped and its screen stayed black).
+            w.own = true;
+        }
+    }
+}
+
 bool Requester::WriteArgs(CoopPuppet::Guest& guest) {
     std::uint32_t capacity = 0, count = 0;
     std::uint64_t entries = 0;
@@ -557,8 +587,14 @@ std::optional<CoopPuppet::Call> Requester::Step(CoopPuppet::Guest& guest, bool a
         case Next::link:
             return Ask(guest, main);
         case Next::own_request:
-            notes_.push_back("live event " + current_ + " asked by our room's asker itself (result " +
-                             std::to_string(result & 0xff) + ")");
+            if (!current_body_.empty()) {  // fix-ganon-p2-starter-0144 P1
+                notes_.push_back("live event " + current_ + " asked by its starter " + current_body_ +
+                                 " itself (result " + std::to_string(result & 0xff) + ")");
+            } else {
+                notes_.push_back("live event " + current_ + " asked by our room's asker itself (result " +
+                                 std::to_string(result & 0xff) + ")");
+            }
+            current_body_.clear();
             if ((result & 0xff) != 0 && on_taken_) {
                 on_taken_(current_);
             }
@@ -618,6 +654,54 @@ std::optional<CoopPuppet::Call> Requester::Step(CoopPuppet::Guest& guest, bool a
     }
     if (EventRunning(guest, main)) {
         return std::nullopt;  // an event began since it was asked: wait, it stays queued
+    }
+    if (current_.empty() && !pick->body.empty()) {
+        // fix-ganon-p2-starter-0144 P1: through our own body's performer, or not at all (WantByBody).
+        const std::string body = pick->body;
+        std::uint64_t actor = 0;
+        CoopFairy::WalkActors(guest, main, [&](std::uint64_t a) {
+            if (CoopFairy::ActorPresent(guest, a) && CoopFairy::ActorNamed(guest, a, body)) {
+                actor = a;
+                return true;
+            }
+            return false;
+        });
+        const std::uint64_t performer = actor != 0 ? PerformerOf(guest, actor) : 0;
+        if (performer == 0) {
+            notes_.push_back("live event " + pick->name + ": its starter " + body +
+                             (actor == 0 ? " is not here (gone, or not made in our game)"
+                                         : " has no event performer we know") +
+                             ": not asked (by name alone its flow waits for the starter's anchor: black)");
+            wanted_.erase(pick);
+            return std::nullopt;
+        }
+        std::uint32_t state = 0;
+        guest.Read(performer + addr::kPerformerState, &state, 4);
+        if (state == 3) {
+            if (!std::exchange(pick->busy_noted, true)) {
+                notes_.push_back("live event " + pick->name + ": its starter " + body +
+                                 " is busy (state 3): asked once it is free");
+            }
+            return std::nullopt;  // kept: tried again next Step (Expire drops it at its max age)
+        }
+        const std::uint64_t at = block_ + addr::kArgStrings;  // [char*][the name], in our own block
+        const std::size_t n = std::min<std::size_t>(pick->name.size(), addr::kStringsSize - 9);
+        std::string text = pick->name.substr(0, n);
+        text.push_back('\0');
+        const std::uint64_t text_at = at + 8;
+        if (!guest.Write(at, &text_at, 8) || !guest.Write(text_at, text.data(), text.size())) {
+            notes_.push_back("live event " + pick->name + ": its name was not written for " + body + ": not asked");
+            wanted_.erase(pick);
+            return std::nullopt;
+        }
+        current_ = std::move(pick->name);
+        current_body_ = body;
+        wanted_.erase(pick);
+        c.function = main + addr::kPerformerRequest;
+        c.x[0] = performer;
+        c.x[1] = at;
+        next_ = Next::own_request;
+        return c;
     }
     if (current_.empty()) {
         current_ = std::move(pick->name);

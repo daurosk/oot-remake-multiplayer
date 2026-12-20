@@ -22,6 +22,14 @@ the PC with a higher or uncapped cap and leave the others uneven. A game alone k
 Insert menu keeps showing it. `LICHII_COOP_LOCAL_PACE=off` keeps a game's own cap. A PC that cannot hold
 60 in every window still gives the windows behind uneven frames: `local_fps = 30` (coop-options.ini).
 
+## Music with one game per player
+
+Only game 1 plays the game's music (field, battle, boss, fanfares, song jingles, cutscene music); every game plays
+its own sound effects. `local_music = all` in `coop-options.ini` (in `Squadala files`) gives every game its music, as
+before 0.15.0; `one` (the default) or any other value: game 1 alone. Games 2..N start with `LICHII_COOP_MUSIC=off`
+for that run (patch-v4 0064), and their log says `coop: local co-op: LICHII_COOP_MUSIC=off: music off in this game`.
+Split screen in one game, a game started alone, online play: the music as always.
+
 ## Choosing the layout
 
 Where each player's game goes is set in the kit's `coop-options.ini` (in `Squadala files`). The **setup window** writes it
@@ -65,6 +73,12 @@ changes: the main monitor, side by side for 2 players, quarters for 3-4.
   start says why). The start says "your own place" for such a window. **Place the windows** puts every game
   back in the setup's places and forgets the remembered ones, so they stay there at the next start. A game
   started alone is never affected.
+- Monitors are known by their identity, not only by their number: the setup window saves each chosen monitor's
+  identity (`local_monitor_ids`, written by the window beside `local_monitors`; not to be typed), so a monitor
+  that Windows numbers again after it is unplugged and plugged back keeps its player, and its remembered window
+  place. A monitor that is unplugged is a Problem and its player plays on another monitor; when it is back, the
+  next start puts the player there again, at their own place. A remembered place on a monitor that moved comes
+  along with it; on a monitor that changed size it is not used (the start says so).
 - The start says the plan (and writes it to `logs\local-coop.log`): Notes (the start goes on), Problems
   (a monitor in `local_monitors` that is gone, fewer monitors than players for `monitors`). The start
   still goes on with a Problem: the shared or other monitor it says.
@@ -176,7 +190,15 @@ hosts on this PC) and, once it runs, games 2-4 (controllers 2-4, mouse camera of
   links: no extra space on the same disk).
 - On an X11 desktop or XWayland each window goes to its place of the layout (its part of a monitor, or its own monitor,
   full screen where `local_full` says so) and its picture has that shape. Without X, your desktop places them.
+- Window memory (as on Windows): on X11 (or XWayland) a game you moved, resized or put full screen comes back there at
+  the next start, and after Longshot's own restart of that game; the plan line says "your own place". The game writes
+  `profileB/squadala/window-now.txt`, the start keeps it in `window-places.txt` per layout slot. A monitor is known by
+  its X name (DP-1, HDMI-1); unplugged, the layout's place is used and the remembered one kept for when it is back.
+  Move a window back to its place to forget it (Place the windows does not move running games on Linux). A game on
+  Wayland without XWayland has no window position: nothing is remembered there (its log says so).
 - `local_fps = 30` or `60` in `coop-options.ini` caps every game, as on Windows.
+- Only game 1 plays the music (every game its sound effects); `local_music = all` gives every game its music, as on
+  Windows.
 - The kit's log: `Squadala files/data/logs/local-coop.log`; each game's output: `data/logs/game-output-player<N>.log`
   (`bash start-squadala.sh --logs` takes them).
 - Steam Deck: Desktop Mode only. Game Mode shows one window at a time, so there the start says so and opens one game.

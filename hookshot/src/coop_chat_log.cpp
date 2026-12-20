@@ -239,7 +239,7 @@ std::pair<std::vector<Row>, Box> PlanBox(const std::vector<Line>& history, std::
     // The open box always has its backing (the player types in it); the read view with no line shows nothing (H in a
     // quiet session or solo: no empty panel).
     box.backing = scroll_mark || !history.empty();
-    box.scroll = scroll_mark;
+    box.scroll = scroll_mark && all.size() > kRows;   // (the mark only with something to scroll: fix-chat-scroll-0144)
     box.total = all.size();
     const std::size_t most = all.size() > kRows ? all.size() - kRows : 0;
     box.back = std::min(back, most);

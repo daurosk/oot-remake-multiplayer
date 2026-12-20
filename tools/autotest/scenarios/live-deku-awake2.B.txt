@@ -1,0 +1,24 @@
+# live-deku-awake2 B (see the A file): B loads its save to play (child-dekutree-ip31: InsideTheDekuTree's first room, no
+# debug warp) and stands on the ledge BESIDE the hanging Skulltula, so B's own game steps its Life (design-tester-kit-
+# reach-0144 (i): ip33's B stood under it, 17.5-21 m below, and its Life never stepped: 'has not run'). B is its owner and
+# strikes it: kit_awake.py check --session S --hit sends 'hit Enemy_Skulltula 1' to B.
+#! noload
+#! switches LICHII_COOP_DEBUG_OBJECTS=1,LICHII_COOP_CHEATS=1
+#! timeout 900
+mark start
+wait 1200
+mark title
+press A
+wait 180
+press A
+wait 180
+press A
+wait 300
+press A
+loadsave 5400   # smoke-b-in-load: the save load checked (A every 2 s until this game's own load line, else SETUP-FAIL)
+wait 600
+mark b-in
+# MEASURE B's spot (the first tester run reads it from the game, never guessed): live.py actors --session S B Skulltula
+# lists the hanging Skulltula's pos; walk B onto the ledge beside it (within a few metres, same height), read B's pos
+# (live.py state B), then put the two lines here in place of this block:  place X Y Z   /   toward SKULLTULA_X SKULLTULA_Z 10
+mark b-at-spot

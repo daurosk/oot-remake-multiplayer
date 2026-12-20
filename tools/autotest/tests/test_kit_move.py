@@ -9,6 +9,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import kit_move as km  # noqa: E402
+import playtest_helpers as ph  # noqa: E402
 import mcp_playtest  # noqa: E402
 
 
@@ -376,6 +377,46 @@ class Shoot(unittest.TestCase):
         self.assertEqual(g.wrote_yaw, 0)
         self.assertGreater(r["turn"]["rounds"], 1)
         self.assertLess(r["turn"]["moved_m"], 0.5)
+
+    def test_faces_the_target_closely_before_the_lock_on(self):
+        g = Sim(actors=[eye()])
+        g.facing = 60.0
+        walk, calls = g._walk, [0]
+
+        def skewed(yaw, strength):                    # the first push leaves Link 7 degrees off (inside TURN_TOL)
+            walk(yaw, strength)
+            calls[0] += 1
+            if calls[0] <= 2:
+                g.facing = (g.facing + 7.0) % 360
+        g._walk = skewed
+        r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye")
+        self.assertEqual(r["result"], "hit", r)
+        self.assertTrue(r["turn"]["turned"])
+        self.assertGreater(abs(r["turn"]["off"]), ph.LOCK_TOL)     # the coarse turn stopped 7 off ...
+        self.assertTrue(r["lock_turn"]["turned"], r["lock_turn"])  # ... and the lock turn closed it before ZL
+        self.assertLessEqual(abs(r["lock_turn"]["off"]), ph.LOCK_TOL)
+        self.assertGreater(r["lock_turn"]["frames"], 0)
+        self.assertEqual(g.wrote_yaw, 0)
+
+    def test_a_lock_turn_that_does_not_close_still_fires(self):
+        g = Sim(actors=[eye()])
+        g.facing = 60.0
+        walk = g._walk
+
+        def skewed(yaw, strength):                    # every push leaves Link 7 degrees off
+            walk(yaw, strength)
+            g.facing = (g.facing + 7.0) % 360
+        g._walk = skewed
+        r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye")
+        self.assertFalse(r["lock_turn"]["turned"])
+        self.assertEqual(r["lock_turn"]["rounds"], ph.LOCK_ROUNDS)
+        self.assertNotEqual(r["result"], "not fired", r)
+        self.assertEqual(g.inv["PouchData.Item_DekuSeed.StockNum"], 4)
+
+    def test_no_lock_turn_when_already_facing_it(self):
+        g = Sim(actors=[eye()])
+        r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye")
+        self.assertEqual((r["lock_turn"]["frames"], r["lock_turn"]["rounds"]), (0, 0))
 
     def test_a_turn_that_never_comes_is_not_fired(self):
         g = Sim(actors=[eye()])

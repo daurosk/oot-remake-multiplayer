@@ -52,4 +52,36 @@ private:
     Session* due_ = nullptr;
 };
 
+// rca-mp-tab-after-host-left-0144: the parts are told `disconnected` exactly once for every way a welcomed session
+// ends. The client tells a lost link itself; a REFUSED after the welcome (the host ended it, kicked, banned) and an
+// own Leave are told by the network thread's end (Run), which used to tell them only while still connected, so after a
+// REFUSED nothing was told (the pause-world and Heroes vs Villains modes stayed in force in solo). Network thread only.
+class LeaveTold {
+public:
+    enum class Seen { welcomed, refused, disconnected, other };   // (reconnected is welcomed)
+    void Note(Seen s) {
+        if (s == Seen::welcomed) {
+            owed_ = true, refused_ = false;
+        } else if (s == Seen::disconnected) {
+            owed_ = false;
+        } else if (s == Seen::refused) {
+            refused_ = true;
+        }
+    }
+    struct End {
+        bool tell = false;            // tell the parts `disconnected` now
+        bool after_refused = false;   // after a REFUSED: the Lobby keeps the refusal it was told (the menu's note)
+    };
+    // The session's end (Run's end, after the client's last events): once.
+    End Take() {
+        End e{owed_, owed_ && refused_};
+        owed_ = refused_ = false;
+        return e;
+    }
+
+private:
+    bool owed_ = false;     // welcomed, and no `disconnected` told since
+    bool refused_ = false;  // a REFUSED came since the welcome
+};
+
 }  // namespace CoopSessionEnd

@@ -211,6 +211,39 @@ class StoryRequestsTest(unittest.TestCase):
         self.assertFalse(sr.carries("Get_StoneOfFireX_Meet", "Get_StoneOfFire"))
         self.assertFalse(sr.carries("GoronCity_SecretHole_AppearTreasureBox", "Get_StoneOfFire"))
 
+    def test_npc_ai_wait_is_not_shared(self):
+        # fix-ruto-cutscene-black-0144: Get_StoneOfWater_MeetRuto fades out, then waits (IsWaitEnd) for Ruto's own AI
+        # schedule warp; a game that joined it from outside never has her AI at that step: black screen for good.
+        settings = sr.event_settings([
+            setting("Get_StoneOfWater_MeetRuto", "Get_StoneOfWater", "StoneOfWater_MeetRuto",
+                    comp="FlowchartWithIgnoreDissentPlay"),
+            setting("Get_StoneOfWater_TalkWithImpa", "Get_StoneOfWater", "StoneOfWater_TalkWithImpa"),
+            setting("Get_StoneOfWater_RutoGetStone", "Get_StoneOfWater", "StoneOfWater_RutoGetStone"),
+            setting("Check_RutoDoor", "Get_StoneOfWater", "Check_RutoDoor"),
+        ])
+        warp = ("Npc_Zora_Ruto_Child_001", "EventAIScheduleWarpToAnchor", {"AnchorType": 2, "IsWaitEnd": True})
+        runs = {
+            "StoneOfWater_MeetRuto": [("EventSystemActor", "EventTransition", {"EventName": "Dm_InsideJabu_Jabu_0010"}),
+                                      warp, ("UISystemActor", "EventEventFadeIn", {"IsWaitEnd": True})],
+            # the same node not waited for, and an NPC's own event node that is not its AI schedule: still shared
+            "StoneOfWater_TalkWithImpa": [("Npc_Hylia_Impa_Child", "EventAIScheduleWarpToAnchor", {"IsWaitEnd": False}),
+                                          ("Npc_Hylia_Impa_Child", "EventTalk", {"IsWaitEnd": True})],
+            "StoneOfWater_RutoGetStone": [("Npc_Zora_Ruto_Child_001", "EventTriggerParticipateEvent", {}),
+                                          (sr.QUERY, "EventQueryAIScheduleCheckActorActionAll", {"IsWaitEnd": True})],
+            "Check_RutoDoor": [warp],  # no story name in it: stays "never" (the npc rule is for story settings)
+        }
+        rows = {r[0]: (r[2], r[3]) for r in sr.table(settings, {"Get_StoneOfWater"}, set(),
+                                                     lambda flow, entry: runs.get(entry, []))}
+        self.assertEqual(rows["Get_StoneOfWater_MeetRuto"][0], "npc")
+        self.assertIn("Npc_Zora_Ruto_Child_001's own AI (EventAIScheduleWarpToAnchor)",
+                      rows["Get_StoneOfWater_MeetRuto"][1])
+        self.assertEqual(rows["Get_StoneOfWater_TalkWithImpa"][0], "story")
+        self.assertEqual(rows["Get_StoneOfWater_RutoGetStone"][0], "story")
+        self.assertEqual(rows["Check_RutoDoor"][0], "never")
+        text = sr.render(sr.table(settings, {"Get_StoneOfWater"}, set(), lambda flow, entry: runs.get(entry, [])), [])
+        self.assertNotIn('{"Get_StoneOfWater_MeetRuto", "Get_StoneOfWater"},', text)
+        self.assertIn("//   npc     Get_StoneOfWater_MeetRuto (Get_StoneOfWater): waits for", text)
+
     def test_render(self):
         text = sr.render([("KokiriForest_Meet_DekuTree_MeetDekuTree_01", "Meet_DekuTree", "story", ""),
                           ("Get_StoneOfForest_GetSword", "Get_StoneOfForest", "own", "an item each player gets")],

@@ -17,6 +17,51 @@ function Get-KitTop([string]$Kit) {
     return (Resolve-KitTop $Kit)
 }
 
+# A zip unpacked into $Dest with .NET's ZipFile only (fix-kit-no-tar-exe-0144: a PC without System32\tar.exe, removed or
+# an edition without it, threw 'not recognized' at the start and made no puppet pack; .NET's zip is on every PC, so every
+# PC gets the same result). -Member: only the entries under that folder ('a/b'); -Strip: the first n parts of each name
+# dropped (tar's --strip-components). '/' and '\' names alike (Compress-Archive writes '\'). An entry that would land
+# outside $Dest ('..', a drive, a rooted name) fails the whole unpack before anything is written. $Dest must be a fresh
+# folder (absent or empty): files of the zip overwrite only each other there. Returns '' or why.
+# (update.ps1 has a copy of these two functions, as it runs alone: kit_zip_test.ps1 keeps the two the same)
+function Get-KitZipError($Err) {
+    $x = $Err.Exception
+    while ($x.InnerException) { $x = $x.InnerException }
+    return "$($x.Message)".Trim()
+}
+
+function Expand-KitZip([string]$Zip, [string]$Dest, [string]$Member = '', [int]$Strip = 0) {
+    try { Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem -ErrorAction Stop } catch { return "this PC has no .NET zip ($($_.Exception.Message))" }
+    if ((Test-Path -LiteralPath $Dest) -and @(Get-ChildItem -LiteralPath $Dest -Force -ErrorAction SilentlyContinue).Count) { return "$Dest is not empty" }
+    $root = [System.IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\'
+    $m = $Member.Replace('\', '/').Trim('/')
+    try { $z = [System.IO.Compression.ZipFile]::OpenRead($Zip) } catch { return "$(Split-Path -Leaf $Zip) is not a readable zip ($(Get-KitZipError $_))" }
+    try {
+        $todo = New-Object System.Collections.Generic.List[object]
+        foreach ($e in $z.Entries) {
+            $name = $e.FullName.Replace('\', '/')
+            if ($m -and $name -ne $m -and -not $name.StartsWith("$m/", [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($name.StartsWith('/') -or $name -match '(^|/)\.\.(/|$)|:') { return "$(Split-Path -Leaf $Zip) has an entry outside its folder ($($e.FullName))" }
+            $parts = @($name.Split('/') | Where-Object { $_ -ne '' -and $_ -ne '.' })
+            if ($parts.Count -le $Strip) { continue }
+            $rel = ($parts[$Strip..($parts.Count - 1)]) -join '\'
+            $full = [System.IO.Path]::GetFullPath((Join-Path $root $rel))
+            if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { return "$(Split-Path -Leaf $Zip) has an entry outside its folder ($($e.FullName))" }
+            $todo.Add(@($e, $full, $name.EndsWith('/')))
+        }
+        if ($m -and -not $todo.Count) { return "$(Split-Path -Leaf $Zip) has no $m/" }
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        foreach ($t in $todo) {
+            if ($t[2]) { [void][System.IO.Directory]::CreateDirectory($t[1]); continue }
+            [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($t[1]))
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($t[0], $t[1], $true)
+        }
+        return ''
+    } catch {
+        return "unpacking $(Split-Path -Leaf $Zip) failed ($(Get-KitZipError $_))"
+    } finally { $z.Dispose() }
+}
+
 function Repair-KitPaths([string]$User) {
     $ini = Join-Path $User 'config\qt-config.ini'
     if (-not (Test-Path -LiteralPath $ini)) { return @() }
@@ -280,7 +325,7 @@ function Read-KitOptions([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $values }
     foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
         $t = $line.Trim()
-        if (-not $t -or $t.StartsWith('#') -or $t.StartsWith(';') -or $t -match '^(auto_update|verify_signature|server_allow|server_bind|server_port|server_password|max_players|public_address_lookup|upnp|invite|stun_servers|relay|relay_key|relay_room|approve_joins|pvp|character_select|options_migrated|options_migrated_native|options_native_on|reconnect)\s*=') { continue }
+        if (-not $t -or $t.StartsWith('#') -or $t.StartsWith(';') -or $t -match '^(auto_update|verify_signature|server_allow|server_bind|server_port|server_password|kept_password|kept_password_room|max_players|public_address_lookup|upnp|invite|stun_servers|relay|relay_key|relay_room|approve_joins|public_approve_joins|pvp|character_select|options_migrated|options_migrated_native|options_native_on|reconnect)\s*=') { continue }
         if ($t -match '^color\s*=\s*(.*?)\s*$') {
             $c = $Matches[1] -replace '\s+[#;].*$', ''  # a comment after it: 'color = blue  # mine'
             if (-not $c) { continue }  # none chosen: the player number's colour
@@ -346,10 +391,13 @@ function Read-KitHostSession([string]$Kit, $Servers) {
 # $true for 'approve_joins = on': each new player waits for the host's /allow or /deny (issue 261). Pvp: $true
 # without a pvp line (row 309: PvP is on by default, as the game's own Host) or for 'pvp = on' (or yes, 1, true);
 # any other value on a pvp line is off. PartyWait: $true (wait for the party, docs/party-wait.md, on as the game's own
-# Host) unless 'party_wait = off' (or no, false, 0). Relay: the project's own
+# Host) unless 'party_wait = off' (or no, false, 0). BossOneOwner: $true (one owner per boss for the whole fight,
+# coop_server --boss-one-owner) unless 'boss_one_owner = off' (or no, false, 0): the way back. BossPartsFollowRoot: the same for a boss's own parts
+# (coop_server --boss-parts-follow-root, 'boss_parts_follow_root = off'). Relay: the project's own
 # ($script:KitDefaultRelay, as the game's CoopTitleMenu::kDefaultRelay) without a relay line, or with an empty one: it is
 # never removed. SameNetworkOpen: players on this network join without the password, unless 'same_network_password =
-# on' (docs/protocol.md, "Same network").
+# on' (docs/protocol.md, "Same network"). PublicApproveJoins: a public game holds each new player for the host's /allow
+# or /deny unless 'public_approve_joins = off' (its password is public: coop_server --open-joins turns the hold off).
 $script:KitDefaultRelay = '159.54.182.85:27530'
 # A public game (coop-options.ini public_game = on, the in-game Host page's Game row): anyone with the room name joins
 # with no password (coop_server --public; the traffic is still encrypted). Its join password is made from the room,
@@ -366,12 +414,14 @@ function Get-KitPublicRoom($Access, [string]$Override = '') {
     return '{0}-{1}' -f ($words | Get-Random), (Get-Random -Minimum 1000 -Maximum 10000)
 }
 function Read-KitServerAccess([string]$Path) {
-    $access = [ordered]@{ Allow = ''; Bind = ''; Password = $null; Upnp = $true; Invite = $true; Stun = ''; Relay = $script:KitDefaultRelay; RelayKey = ''; RelayRoom = ''; ApproveJoins = $false; Pvp = $true; PartyWait = $true; SameNetworkOpen = $true; PublicGame = $false }
+    $access = [ordered]@{ Allow = ''; Bind = ''; Password = $null; Upnp = $true; Invite = $true; Stun = ''; Relay = $script:KitDefaultRelay; RelayKey = ''; RelayRoom = ''; ApproveJoins = $false; PublicApproveJoins = $true; Pvp = $true; PartyWait = $true; BossOneOwner = $true; BossPartsFollowRoot = $true; SameNetworkOpen = $true; PublicGame = $false; FriendsOnly = $false; KeptPassword = ''; KeptPasswordRoom = '' }
     if (-not (Test-Path -LiteralPath $Path)) { return $access }
     foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
         if ($line -match '^\s*server_allow\s*=\s*(.*?)\s*$') { $access.Allow = $Matches[1] }
         elseif ($line -match '^\s*server_bind\s*=\s*(.*?)\s*$') { $access.Bind = $Matches[1] }
         elseif ($line -match '^\s*server_password\s*=\s*(.*?)\s*$') { if ($Matches[1]) { $access.Password = $Matches[1] } }
+        elseif ($line -match '^\s*kept_password\s*=\s*(.*?)\s*$') { $access.KeptPassword = $Matches[1] }
+        elseif ($line -match '^\s*kept_password_room\s*=\s*(.*?)\s*$') { $access.KeptPasswordRoom = $Matches[1] }
         elseif ($line -match '^\s*upnp\s*=\s*(.*?)\s*$') { $access.Upnp = $Matches[1] -notmatch '^(no|off|false|0)$' }
         elseif ($line -match '^\s*invite\s*=\s*(.*?)\s*$') { $access.Invite = $Matches[1] -notmatch '^(no|off|false|0)$' }
         elseif ($line -match '^\s*stun_servers\s*=\s*(.*?)\s*$') { $access.Stun = $Matches[1] }
@@ -380,11 +430,50 @@ function Read-KitServerAccess([string]$Path) {
         elseif ($line -match '^\s*relay_key\s*=\s*(.*?)\s*$') { $access.RelayKey = $Matches[1] }
         elseif ($line -match '^\s*relay_room\s*=\s*(.*?)\s*$') { $access.RelayRoom = $Matches[1] }
         elseif ($line -match '^\s*approve_joins\s*=\s*(.*?)\s*$') { $access.ApproveJoins = $Matches[1] -match '^(on|yes|1|true)$' }
+        elseif ($line -match '^\s*public_approve_joins\s*=\s*(.*?)\s*$') { $access.PublicApproveJoins = $Matches[1] -notmatch '^(off|no|false|0)$' }
         elseif ($line -match '^\s*pvp\s*=\s*(.*?)\s*$') { $access.Pvp = $Matches[1] -match '^(on|yes|1|true)$' }
         elseif ($line -match '^\s*party_wait\s*=\s*(.*?)\s*$') { $access.PartyWait = $Matches[1] -notmatch '^(off|no|false|0)$' }
+        elseif ($line -match '^\s*boss_one_owner\s*=\s*(.*?)\s*$') { $access.BossOneOwner = $Matches[1] -notmatch '^(off|no|false|0)$' }
+        elseif ($line -match '^\s*boss_parts_follow_root\s*=\s*(.*?)\s*$') { $access.BossPartsFollowRoot = $Matches[1] -notmatch '^(off|no|false|0)$' }
         elseif ($line -match '^\s*public_game\s*=\s*(.*?)\s*$') { $access.PublicGame = $Matches[1] -match '^(on|yes|1|true)$' }
+        # Steam friends only (the game's Who can join, design-lobby-sections-0144): the kit's host has no Steam link
+        elseif ($line -match '^\s*friends_only\s*=\s*(.*?)\s*$') { $access.FriendsOnly = $Matches[1] -match '^(on|yes|1|true)$' }
     }
     return $access
+}
+
+# The join password Host.bat makes is kept with the room name it was made for (kept_password, kept_password_room in
+# coop-options.ini), as the game's own Host keeps it (CoopTitleMenu::PasswordRoom, KeptPassword): a friend who joins
+# again after the host starts again still has the right one.
+# The room name it is kept with, in lower case; '': none is kept (server_password set, a public game, Steam friends
+# only, no room name).
+function Get-KitPasswordRoom($Access) {
+    if ($Access.Password -or $Access.PublicGame -or $Access.FriendsOnly -or -not $Access.Relay) { return '' }
+    if ("$($Access.RelayRoom)" -notmatch '^[A-Za-z0-9_-]{3,24}$') { return '' }
+    return "$($Access.RelayRoom)".ToLowerInvariant()
+}
+# The password kept for that room name; '' when there is none (or a line edited into one no host may use).
+function Get-KitKeptPassword($Access) {
+    $room = Get-KitPasswordRoom $Access
+    $kept = "$($Access.KeptPassword)"
+    if (-not $room -or "$($Access.KeptPasswordRoom)".ToLowerInvariant() -ne $room) { return '' }
+    if ($kept -notmatch '^[^\s\x00-\x1f\x7f]{6,128}$' -or $kept.StartsWith('squadala-public-game:')) { return '' }
+    return $kept
+}
+# Keeps $Password for $Access's room name in coop-options.ini (nothing without one). A file that cannot be written: the
+# password counts for this session only, as before.
+function Save-KitKeptPassword([string]$Path, $Access, [string]$Password) {
+    $room = Get-KitPasswordRoom $Access
+    if (-not $room) { return }
+    try {
+        $lines = @()
+        if (Test-Path -LiteralPath $Path) { $lines = @([System.IO.File]::ReadAllLines($Path)) }
+        $lines = @($lines | Where-Object { $_ -notmatch '^\s*kept_password(_room)?\s*=' })
+        $lines += "kept_password = $Password", "kept_password_room = $room"
+        [System.IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Host 'coop-options.ini could not be written: the join password is for this session only.'
+    }
 }
 
 # Saves the join password in coop-options.ini as 'server_password = ...' ('' to go back to a
@@ -660,6 +749,7 @@ function Use-KitPuppetPack([string]$Manifest, [string]$ToolDir, [string[]]$Missi
             }
         }
         elseif ($env:LICHII_COOP_SELF_TUNIC) { Remove-Item env:LICHII_COOP_SELF_TUNIC }
+        [void](Set-KitCoopModelEnv (Get-KitPackProfileDir (Split-Path -Parent $Manifest)) (Split-Path -Parent $Manifest))   # (design-custom-models-0145)
         if ($want -and -not $self -and (Get-KitTunic $want) -ne 'green') {
             Write-Host "Your Link stays green: the puppet pack has no tunic of your colour. $script:KitPackRemake"
         }
@@ -668,40 +758,8 @@ function Use-KitPuppetPack([string]$Manifest, [string]$ToolDir, [string[]]$Missi
     foreach ($line in $Missing) { Write-Host $line }
     if ($env:LICHII_COOP_PUPPET) { Remove-Item env:LICHII_COOP_PUPPET; Write-Host 'Option: LICHII_COOP_PUPPET off (no pack)' }
     if ($env:LICHII_COOP_SELF_TUNIC) { Remove-Item env:LICHII_COOP_SELF_TUNIC }
+    if ($env:LICHII_COOP_SKIN) { Remove-Item env:LICHII_COOP_SKIN }
     return $false
-}
-
-# Why the puppet pack cannot be made now, in plain words (player report: a player saw the others' names but no
-# Links, and only longshot_log.txt said why). $Remembered: the game file hookshot\game-files.txt names ('' when
-# none). The pack is made from that file (the .nup), so a file moved, renamed or on a drive not plugged in is the
-# usual cause. Lines for the window; the last one says what happens without the pack.
-function Get-KitPackSourceText([string]$Remembered) {
-    $out = @()
-    if (-not $Remembered) {
-        $out += 'Puppet pack: not made. It is made from your game file (the .nup), and this kit does not know where it is'
-        $out += '  (hookshot\game-files.txt is missing).'
-    } else {
-        $out += "Puppet pack: not made. Your game file is not at $Remembered any more"
-        $out += '  (hookshot\game-files.txt names it): it was moved, renamed or deleted, or its drive is not plugged in.'
-        $out += '  Put it back there, or give its new place below.'
-    }
-    $out += '  Without the pack the other players show as names only (no Link). Every start tries again.'
-    return $out
-}
-
-# The drag prompt for the game file is asked once, not at every start (a player away from the window waited 2 minutes
-# each time): the key is the game file named ('' for none) and the pack tool's hash, so a new game file or a new tool
-# asks again. Test-KitPackAsked: the note at $Note holds that key.
-function Get-KitPackAskKey([string]$Remembered, [string]$ToolDir) {
-    $tool = ''
-    try { $tool = "$(Get-PuppetToolHash $ToolDir)" } catch { }
-    return "$Remembered|$tool"
-}
-function Test-KitPackAsked([string]$Note, [string]$Key) {
-    try {
-        if (-not (Test-Path -LiteralPath $Note -PathType Leaf)) { return $false }
-        return ([System.IO.File]::ReadAllText($Note).Trim() -eq $Key.Trim())
-    } catch { return $false }
 }
 
 # --- The game file (.nup) found on the PC before anyone is asked (owner 12-10, 0.14.1) ---
@@ -1067,7 +1125,7 @@ function Get-KitHookshotGame([string]$Kit) {
         $g = "$(Get-Content -LiteralPath $where -TotalCount 1)".Trim()
         if ($g -and -not [System.IO.Path]::IsPathRooted($g)) { return (Join-Path $Kit $g) }
         # (row 505: a -Out game on a drive that is not there now, e.g. an unplugged USB drive E:, is not followed: every
-        # Join-Path on it would stop the start. Get-KitHookshotNeed says 'moved' and names it: Get-KitHookshotGameOffDrive)
+        # Join-Path on it would stop the start; the 0.13 build said 'moved' and named it)
         if ($g -and -not (Test-KitOtherKitGame $Kit $g) -and (Test-KitPathDrive $g)) { return $g }
     }
     return $own
@@ -1097,15 +1155,6 @@ function Join-KitPath([string]$Base, [string]$Child) {
 function Join-Path([string[]]$Path, [string]$ChildPath) {
     if ($null -eq $Path -or $Path.Count -eq 0) { throw "Join-Path: the folder to join to is empty" }
     foreach ($p in $Path) { Join-KitPath $p $ChildPath }
-}
-# The full -Out game folder hookshot\game-folder.txt names when its drive is not there now (Get-KitHookshotGame then
-# uses the kit's own folder), else ''.
-function Get-KitHookshotGameOffDrive([string]$Kit) {
-    $where = Join-Path $Kit 'hookshot\game-folder.txt'
-    if (-not (Test-Path -LiteralPath $where)) { return '' }
-    $g = "$(Get-Content -LiteralPath $where -TotalCount 1)".Trim()
-    if ($g -and [System.IO.Path]::IsPathRooted($g) -and -not (Test-KitPathDrive $g) -and -not (Test-KitOtherKitGame $Kit $g)) { return $g }
-    return ''
 }
 
 # A folder removed or moved while something may still hold a file in it for a moment: antivirus scanning a fresh
@@ -1143,95 +1192,7 @@ function Move-KitFolderRetry([string]$From, [string]$To, [int]$Seconds = 30, [in
     Remove-KitFolderRetry $From 2 $WaitMs | Out-Null
     return ''
 }
-# The cloud-sync client whose synced folder holds $Folder (OneDrive, Google Drive, Dropbox, iCloud...: the sync roots
-# Windows knows, HKLM ...\Explorer\SyncRootManager), or ''. A sync client opens each new file to upload it.
-function Get-KitSyncRoot([string]$Folder) {
-    try { $full = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\' } catch { return '' }
-    $base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager'
-    foreach ($k in @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue)) {
-        $roots = Get-ItemProperty -LiteralPath (Join-Path $k.PSPath 'UserSyncRoots') -ErrorAction SilentlyContinue
-        if (-not $roots) { continue }
-        foreach ($p in $roots.PSObject.Properties) {
-            if ($p.Name -like 'PS*' -or -not ($p.Value -is [string]) -or -not $p.Value) { continue }
-            $r = $p.Value.TrimEnd('\') + '\'
-            if ($full.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { return ($k.PSChildName -split '!')[0] }
-        }
-    }
-    return ''
-}
 
-# Who holds files in $Folder: programs running from it (a python.exe of the build still ending), and, for the files in it
-# no one else may open now (at most $MaxFiles looked at, the first 16 held asked about), the programs Windows' Restart
-# Manager names (an antivirus, Explorer, the search indexer, a sync client). Names only, '' parts left out.
-function Get-KitFolderHolders([string]$Folder, [int]$MaxFiles = 40000) {
-    $out = @()
-    try { $full = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\' } catch { return @() }
-    if (-not (Test-Path -LiteralPath $Folder)) { return @() }
-    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) })) {
-        $out += "$($p.ProcessName).exe (process $($p.Id), started from this folder)"
-    }
-    $held = @()
-    foreach ($f in @(Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First $MaxFiles)) {
-        try { ([System.IO.File]::Open($f.FullName, 'Open', 'Read', 'None')).Dispose() } catch { $held += $f.FullName; if ($held.Count -ge 16) { break } }
-    }
-    if ($held) {
-        try {
-            if (-not ('KitRestartManager' -as [type])) {
-                Add-Type -ErrorAction Stop -TypeDefinition @'
-using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
-public static class KitRestartManager {
-    [StructLayout(LayoutKind.Sequential)] struct RM_UNIQUE_PROCESS { public int dwProcessId; public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime; }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct RM_PROCESS_INFO {
-        public RM_UNIQUE_PROCESS Process;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
-        public int ApplicationType; public uint AppStatus; public uint TSSessionId; [MarshalAs(UnmanagedType.Bool)] public bool bRestartable; }
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint h, int flags, StringBuilder key);
-    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint h);
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint h, uint nFiles, string[] files, uint nApps, RM_UNIQUE_PROCESS[] apps, uint nSvc, string[] svcs);
-    [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint h, out uint needed, ref uint n, [In, Out] RM_PROCESS_INFO[] info, ref uint reasons);
-    public static string[] Holders(string[] files) {
-        var names = new List<string>();
-        uint h; var key = new StringBuilder(64);
-        if (RmStartSession(out h, 0, key) != 0) return names.ToArray();
-        try {
-            if (RmRegisterResources(h, (uint)files.Length, files, 0, null, 0, null) != 0) return names.ToArray();
-            uint needed, n = 0, reasons = 0;
-            int r = RmGetList(h, out needed, ref n, null, ref reasons);
-            if (r == 234 && needed > 0) {
-                var info = new RM_PROCESS_INFO[needed]; n = needed;
-                if (RmGetList(h, out needed, ref n, info, ref reasons) == 0)
-                    for (int i = 0; i < n; i++) names.Add(info[i].strAppName + " (process " + info[i].Process.dwProcessId + ")");
-            }
-        } finally { RmEndSession(h); }
-        return names.ToArray();
-    }
-}
-'@
-            }
-            $out += @([KitRestartManager]::Holders([string[]]$held))
-        } catch { }
-        if (-not $out) { $out += "a program Windows would not name (it holds $(Split-Path -Leaf $held[0]) and $($held.Count - 1) more)" }
-    }
-    @($out | Where-Object { $_ } | Select-Object -Unique)
-}
-
-# What to say when a folder of the build stays held ($Why: Remove- or Move-KitFolderRetry's answer). $Holders: who
-# holds it (Get-KitFolderHolders, worked out here when not given); $Sync: the sync client of its folder (Get-KitSyncRoot).
-function Get-KitHeldFolderText([string]$Folder, [string]$Why, [string[]]$Holders = $null, [string]$Sync = $null) {
-    if ($null -eq $Holders) { try { $Holders = @(Get-KitFolderHolders $Folder) } catch { $Holders = @() } }
-    if ($null -eq $Sync) { $Sync = Get-KitSyncRoot $Folder }
-    $text = "Windows would not let the build move or delete $Folder ($Why). Something still has a file in it open"
-    $text += $(if ($Holders) { ': ' + ($Holders -join ', ') + '.' } else { '.' })
-    if ($Sync) {
-        $text += " This folder is in a cloud-sync folder ($Sync), and the sync client opens every new file to upload it: move the kit out of it, to a short folder such as C:\Squadala, and start it there."
-        return $text
-    }
-    $text += (' Most often it is the antivirus scanning the files just unpacked, or an Explorer window or the search indexer. ' +
-        'Close Explorer windows on this kit''s folder; in Windows Security > Virus & threat protection > Manage settings > ' +
-        'Exclusions > Add an exclusion > Folder, add this kit''s folder (another antivirus: its own exclusions); then start it again (what was downloaded is kept).')
-    return $text
-}
 # Is $Game the default game folder of a kit other than $Kit (<that kit>\hookshot\game)?
 function Test-KitOtherKitGame([string]$Kit, [string]$Game) {
     try {
@@ -1240,159 +1201,6 @@ function Test-KitOtherKitGame([string]$Kit, [string]$Game) {
     } catch { return $false }
     if ($full -ieq $mine) { return $false }
     return ((Split-Path -Leaf $full) -ieq 'game') -and ((Split-Path -Leaf (Split-Path -Parent $full)) -ieq 'hookshot')
-}
-
-# A built game another kit on this PC has, made from the same release, pin and patches as $Kit wants
-# ($Stamp: Get-KitHookshotStamp), so a second kit (unzipped twice or copied) copies it instead of a 10 to 45
-# minute build. $Others: the other kit folders (kits.txt and the kit game-folder.txt names). $Dlss: this kit's NVIDIA
-# DLSS choice (hookshot\dlss.txt); only a game with DLSS as chosen is taken (Test-KitHookshotDlss), so a kit never
-# gets NVIDIA's files without its own opt-in, nor a game without them that it would build again at once. Returns the
-# game folder, or ''.
-# $Fsr4: this kit's AMD FSR 4 choice (hookshot\fsr4.txt), the same way (Test-KitHookshotFsr4).
-function Find-KitHookshotGameToCopy([string]$Kit, [string]$Stamp, [string[]]$Others, [bool]$Dlss = $false, [bool]$Fsr4 = $false) {
-    if (-not $Stamp) { return '' }
-    $mine = [System.IO.Path]::GetFullPath($Kit).TrimEnd('\')
-    foreach ($o in @($Others | Where-Object { $_ } | Sort-Object -Unique)) {
-        try { $of = [System.IO.Path]::GetFullPath($o).TrimEnd('\') } catch { continue }
-        if ($of -ieq $mine) { continue }
-        # (row 505: a kit on a drive that is gone, or one that cannot be read now, is skipped, never stops the build)
-        if (-not (Test-KitPathDrive $of)) { continue }
-        try {
-            $g = Join-KitPath $of 'hookshot\game'
-            if (-not (Get-KitHookshotExe $g)) { continue }
-            $s = Join-KitPath $g 'coop-built-from.txt'
-            if ((Test-KitHookshotDlss $g) -ne $Dlss) { continue }
-            if ((Test-KitHookshotFsr4 $g) -ne $Fsr4) { continue }
-            if ((Test-Path -LiteralPath $s) -and [System.IO.File]::ReadAllText($s) -eq $Stamp) {
-                if (@(Get-KitGameBuildMismatch $g).Count) { continue }   # (kit-harden: never copy a game whose files are of two builds)
-                return $g
-            }
-        } catch { continue }
-    }
-    return ''
-}
-
-# The co-op game cache of the 0.13 kits on this PC: OOT_COOP_HS_CACHE or %LOCALAPPDATA%\oot-coop\hs-cache ('' when
-# neither can be named). tools/hookshot/hs.py fills it (test lanes, dev PCs; it holds junctions); no player kit does, and
-# nothing in the kit removes it.
-function Get-KitV3CacheRoot {
-    if ($env:OOT_COOP_HS_CACHE) { return $env:OOT_COOP_HS_CACHE }
-    if ($env:LOCALAPPDATA) { return (Join-Path $env:LOCALAPPDATA 'oot-coop\hs-cache') }
-    return ''
-}
-
-# A built game in the co-op game cache on this PC made from $Stamp (Get-KitHookshotStamp): <cache>\<key>\game, where
-# <cache> is OOT_COOP_HS_CACHE or %LOCALAPPDATA%\oot-coop\hs-cache (tools/hookshot/hs.py fills it; it keeps the last 3
-# builds). Its game folders hold nothing of a player's. $Dlss, $Fsr4: as Find-KitHookshotGameToCopy's. Returns the game
-# folder, or ''.
-function Find-KitHookshotCachedGame([string]$Stamp, [string]$Root = '', [bool]$Dlss = $false, [bool]$Fsr4 = $false) {
-    if (-not $Stamp) { return '' }
-    if (-not $Root) { $Root = Get-KitV3CacheRoot }
-    if (-not $Root -or -not (Test-Path -LiteralPath $Root -PathType Container)) { return '' }
-    # (as hs.py's key_of: line endings and trailing space do not count)
-    $norm = { param($t) (@(("$t" -replace "`r", '').Trim() -split "`n") | ForEach-Object { $_.TrimEnd() }) -join "`n" }
-    $want = & $norm $Stamp
-    foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[0-9a-f]{20}$' })) {
-        $s = Join-Path $d.FullName 'stamp.txt'
-        $g = Join-Path $d.FullName 'game'
-        if (-not (Test-Path -LiteralPath $s -PathType Leaf) -or -not (Get-KitHookshotExe $g)) { continue }
-        if ((Test-KitHookshotDlss $g) -ne $Dlss) { continue }
-        if ((Test-KitHookshotFsr4 $g) -ne $Fsr4) { continue }
-        if ((& $norm ([System.IO.File]::ReadAllText($s))) -eq $want) {
-            if (@(Get-KitGameBuildMismatch $g).Count) { continue }   # (kit-harden)
-            return $g
-        }
-    }
-    return ''
-}
-
-# A game folder built with NVIDIA DLSS (#234): make_game.py's place_ngx_runtime puts DLSS's runtime in its ngx folder
-# when the build had NVIDIA's SDK, and removes it when a build had none.
-function Test-KitHookshotDlss([string]$Game) {
-    return [bool]($Game -and (Test-Path -LiteralPath (Join-KitPath $Game 'ngx\nvngx_dlss.dll')))
-}
-
-# A game folder built with AMD FSR 4 (#326): make_game.py --fsr leaves its mark .longshot_fsr in the game folder (FSR_MARK)
-# and a build without --fsr removes it. AMD's runtime (amd_fidelityfx_*_vk.dll, --fetch-fsr-runtime) goes beside it.
-function Test-KitHookshotFsr4([string]$Game) {
-    return [bool]($Game -and (Test-Path -LiteralPath (Join-KitPath $Game '.longshot_fsr') -PathType Leaf))
-}
-
-# A vendor's pinned commit in the pinned Longshot's tools: scripts\fetch.py's <Name>_COMMIT (DLSS_COMMIT, FSR_COMMIT; v3.2.0
-# and later), else the older scripts\ngx_sdk.py's COMMIT for NVIDIA's (before v3.2.0). '' without those tools.
-function Get-KitVendorCommit([string]$Tools, [string]$Name) {
-    if (-not $Tools) { return '' }
-    $tries = @(, @((Join-Path $Tools 'scripts\fetch.py'), "^$($Name)_COMMIT"))
-    if ($Name -eq 'DLSS') { $tries += , @((Join-Path $Tools 'scripts\ngx_sdk.py'), '^COMMIT') }
-    foreach ($t in $tries) {
-        if (-not (Test-Path -LiteralPath $t[0])) { continue }
-        $m = Select-String -LiteralPath $t[0] -Pattern ($t[1] + '\s*=\s*"([0-9a-f]{40})"') | Select-Object -First 1
-        if ($m) { return $m.Matches[0].Groups[1].Value }
-    }
-    return ''
-}
-
-# NVIDIA's DLSS license at the commit the pinned Longshot fetches (Get-KitVendorCommit), so a pin that moves NVIDIA's
-# commit moves the link too. Without those tools: the license in NVIDIA's repository.
-function Get-KitNgxLicenseUrl([string]$Tools) {
-    $c = Get-KitVendorCommit $Tools 'DLSS'
-    return "https://github.com/NVIDIA/DLSS/blob/$(if ($c) { $c } else { 'main' })/LICENSE.txt"
-}
-
-# AMD's FSR SDK license at the commit the pinned Longshot fetches AMD's FSR 4 runtime from (fetch.py FSR_COMMIT and its
-# license_path), as Get-KitNgxLicenseUrl.
-function Get-KitFfxLicenseUrl([string]$Tools) {
-    $c = Get-KitVendorCommit $Tools 'FSR'
-    return "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/$(if ($c) { $c } else { 'main' })/Kits/FidelityFX/docs/license.md"
-}
-
-# Intel XeSS (#326, owner 2026-11-25): every Windows build of Longshot v3.2.0 has it (gpu/vk/vk_xess.cpp, no build flag);
-# it runs once Intel's libxess.dll is beside longshot.exe. Longshot's own fetch (scripts\fetch.py xess, each file SHA-256
-# checked) saves Intel's license beside it as LICENSE-INTEL-XESS-SDK.txt: that file says the library is the kit's fetch,
-# not a libxess.dll the player put there alone (theirs: never touched).
-function Test-KitHookshotXess([string]$ExeDir) {
-    return [bool]($ExeDir -and (Test-Path -LiteralPath (Join-Path $ExeDir 'libxess.dll') -PathType Leaf))
-}
-
-# Intel's XeSS license at the commit the pinned Longshot fetches libxess.dll from (fetch.py XESS_COMMIT), as Get-KitNgxLicenseUrl.
-function Get-KitXessLicenseUrl([string]$Tools) {
-    $c = Get-KitVendorCommit $Tools 'XESS'
-    return "https://github.com/intel/xess/blob/$(if ($c) { $c } else { 'main' })/LICENSE.txt"
-}
-
-# Intel's XeSS library in or out of the game folder ($ExeDir, beside longshot.exe) as the kit's choice ($Want, hookshot\xess.txt)
-# says. In: the pinned Longshot's fetch.py downloads it into $Folder once (later runs keep each file whose SHA-256 is the pinned
-# one) and copies it beside the game; nothing is built. Out: only the files that fetch put there go. Every game the kit puts in
-# place (built, copied from another kit or the cache, a kept build put back) passes here, so it always matches the choice.
-# Returns the lines to show ($null when nothing changed); a failed download is a warning, never a stop (XeSS just stays off).
-function Sync-KitHookshotXess([string]$ExeDir, [bool]$Want, [string]$Python, [string]$Tools, [string]$Folder) {
-    $intel = @('libxess.dll', 'LICENSE-INTEL-XESS-SDK.txt', 'THIRD-PARTY-INTEL-XESS-SDK.txt')
-    $fetched = Test-Path -LiteralPath (Join-Path $ExeDir $intel[1]) -PathType Leaf
-    if (-not $Want) {
-        if (-not $fetched) { return $null }
-        foreach ($n in $intel) { Remove-Item -LiteralPath (Join-Path $ExeDir $n) -Force -ErrorAction SilentlyContinue }
-        return "  Intel XeSS off: Intel's library taken out of the game."
-    }
-    if (Test-KitHookshotXess $ExeDir) {
-        if ($fetched) { return $null }
-        return "  Intel XeSS: the libxess.dll in $ExeDir is your own (no Intel license file beside it): left as it is."
-    }
-    $fetch = if ($Tools) { Join-Path $Tools 'scripts\fetch.py' } else { '' }
-    if (-not $Python -or -not (Test-Path -LiteralPath $Python) -or -not $fetch -or -not (Test-Path -LiteralPath $fetch)) {
-        return "  Intel XeSS: Longshot's tools (scripts\fetch.py) are not in $Tools yet, so Intel's library is not in the game. ""Start Squadala.bat"" gets them; then ""Intel XeSS.bat"" again."
-    }
-    $lines = @("  Intel XeSS: getting Intel's library (libxess.dll, about 78 MB the first time) into the game ...")
-    $eap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $said = @(& $Python -I $fetch xess --accept-intel-license --game $ExeDir $Folder 2>&1 | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $eap }
-    if ($code -eq 0 -and (Test-KitHookshotXess $ExeDir)) {
-        return $lines + "  Intel XeSS: Intel's libxess.dll is beside the game (Intel's, under Intel's license, saved beside it)."
-    }
-    $last = @($said | Where-Object { $_ -match '\S' } | Select-Object -Last 2)
-    return $lines + @($last | ForEach-Object { "    $_" }) + "  Intel XeSS: Intel's library could not be downloaded (exit $code; offline?). The game works without it; ""Intel XeSS.bat"" tries again, ""Intel XeSS.bat"" -NoXess turns it off."
 }
 
 # longshot.exe of a game folder (a builder's game folder has it in bin\), or $null. -Old: also an older game's
@@ -1498,30 +1306,6 @@ function Get-KitGameCrashFiles([string]$Dir, [switch]$WithDumps) {
     }
 }
 
-# The mods' code patches the game in $Game would be built with (patches 0034/0035: <game>\mods\...\exefs\*.ips and
-# *.pchtxt, folders starting with '-', '_' or '.' left out, up to four deep), as one more stamp line:
-# "`nexefs=<mod path>/exefs/<file>:<sha256>,...;list=<sha256 of coop-mods.list's rows for those mods>" (the Mods
-# tab's switches and order decide which go in; Get-KitCodeModsListHash), or '' when no mod has one: a game without code mods keeps the stamp it had.
-function Get-KitExefsStampLine([string]$Game, [string]$Mods = '') {
-    # (the mods folder: -Mods, else HOS_MODS, the game's own name for it (nx2/exefs_patches.py builds from it: hs.py
-    # points a test pair's build there), else the game folder's mods)
-    $mods = if ($Mods) { $Mods } elseif ($env:HOS_MODS) { $env:HOS_MODS } elseif ($Game) { Join-Path $Game 'mods' } else { '' }
-    if (-not $mods -or -not (Test-Path -LiteralPath $mods -PathType Container)) { return '' }
-    $root = ([System.IO.Path]::GetFullPath($mods)).TrimEnd('\') + '\'
-    $rows = @()
-    $codeMods = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($f in @(Get-ChildItem -LiteralPath $mods -Recurse -Depth 5 -File -Include '*.ips', '*.pchtxt' -ErrorAction SilentlyContinue)) {
-        $rel = $f.FullName.Substring($root.Length) -replace '\\', '/'
-        $parts = @($rel -split '/')
-        if ($parts.Count -lt 3 -or $parts[-2] -ine 'exefs') { continue }
-        if (@($parts[0..($parts.Count - 3)] | Where-Object { $_ -match '^[-_.]' }).Count) { continue }
-        $rows += "${rel}:$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
-        [void]$codeMods.Add((ConvertTo-KitModFold ($parts[0..($parts.Count - 3)] -join '/')))
-    }
-    if (-not $rows.Count) { return '' }
-    return "`nexefs=$((@($rows | Sort-Object -CaseSensitive) -join ','));list=$(Get-KitCodeModsListHash (Join-Path $mods 'coop-mods.list') $codeMods)"
-}
-
 # A mod's name as patch 0011's host/mods.c (hos_coop_mods.h) compares them: ASCII letters without case, '\' as '/'.
 function ConvertTo-KitModFold([string]$Name) {
     $chars = $Name.Replace('\', '/').ToCharArray()
@@ -1531,73 +1315,6 @@ function ConvertTo-KitModFold([string]$Name) {
     return [string]::new($chars)
 }
 
-# The SHA-256 of the Mods tab's rows (coop-mods.list) that name a mod with code patches ($CodeMods: folded names), as
-# "on|off <folded name>" in the list's order, each name's first row only (as the game reads it), or 'none' (no list, not "coop-mods 1", or no
-# such row). Switching or moving a mod without code patches leaves it alone: the game is not built again for it.
-function Get-KitCodeModsListHash([string]$List, $CodeMods) {
-    if (-not (Test-Path -LiteralPath $List -PathType Leaf)) { return 'none' }
-    $lines = @(([System.IO.File]::ReadAllText($List, [System.Text.UTF8Encoding]::new($false))) -split "`n")
-    if ($lines[0].TrimEnd("`r") -cne 'coop-mods 1') { return 'none' }
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $kept = @()
-    $defaultOff = $false
-    foreach ($line in @($lines | Select-Object -Skip 1)) {
-        $line = $line.TrimEnd("`r")
-        if ($line -ceq 'default off') { $defaultOff = $true; continue }
-        if (-not ($line -cmatch '^(on|off) (.+)$')) { continue }
-        $fold = ConvertTo-KitModFold $Matches[2]
-        if (-not $seen.Add($fold)) { continue }
-        if ($CodeMods.Contains($fold)) { $kept += "$($Matches[1]) $fold" }
-    }
-    # "default off" (Original game, hos_coop_mods.h): a code mod the list does not name is off too, so one put into the
-    # folder later is built out, as the game leaves its files out (player report 266).
-    if ($defaultOff) {
-        $unnamed = [string[]]@($CodeMods | Where-Object { -not $seen.Contains($_) })
-        [Array]::Sort($unnamed, [StringComparer]::Ordinal)
-        foreach ($fold in $unnamed) { $kept += "off $fold" }
-    }
-    if (-not $kept.Count) { return 'none' }
-    # Rows that change nothing are no change (player report 210): the game puts the mods the list does not name under the
-    # named ones, by folded name, on; so rows that are all "on" in that same order (Character Select switched off and on
-    # again leaves "on <it>") read as no list, and the build made before the switch is the one wanted.
-    $sorted = [string[]]@($CodeMods)
-    [Array]::Sort($sorted, [StringComparer]::Ordinal)
-    $same = $true
-    for ($i = 0; $i -lt $kept.Count; $i++) { if ($kept[$i] -cne "on $($sorted[$i])") { $same = $false; break } }
-    if ($same) { return 'none' }
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try { $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($kept -join "`n"))) } finally { $sha.Dispose() }
-    return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
-}
-
-# The stamp the kit's hookshot-build.ps1 writes to the game's coop-built-from.txt: release, pin, patches, and the
-# mods' code patches when there are any (Get-KitExefsStampLine; $Game: the kit's game, Get-KitHookshotGame).
-function Get-KitHookshotStamp([string]$Kit, [string]$Game = '') {
-    $hs = Join-Path $Kit 'hookshot'
-    $keys = @{}
-    foreach ($f in 'PIN', 'TOOLS.txt') {
-        foreach ($line in @(Get-Content -LiteralPath (Join-Path $hs $f) -ErrorAction SilentlyContinue)) {
-            if ($line -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$') { $keys[$Matches[1]] = $Matches[2] }
-        }
-    }
-    if (-not $keys.release -or -not $keys.commit) { return '' }
-    $patches = @(Get-ChildItem -LiteralPath (Join-Path $hs 'patches') -Filter '*.patch' -File -ErrorAction SilentlyContinue | Sort-Object Name)
-    $hash = (($patches | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }) -join ',')
-    if (-not $Game) { $Game = Get-KitHookshotGame $Kit }
-    return "release=$($keys.release)`ncommit=$($keys.commit)`npatches=$hash$(Get-KitExefsStampLine $Game)"
-}
-
-# --- The game builds kept per stamp (player report 210: "how long it takes just to reopen the game after changing a mod") ---
-# A mod with code patches (patches 0034/0035: Character Select) switched on or off on the Mods tab is built into the
-# game's code, so the game is built again (5 to 25 minutes). The build it replaces was thrown away, so switching the mod
-# back built it once more. Now, before anything replaces the game's code, its build-made files (the ones Longshot's
-# finish copies in: .longshot_installed.json's list, image.bin, exefs_patches.txt) go into hookshot\game-variants\<key>
-# with the stamp they were built from (coop-built-from.txt); a start that wants a stamp kept there copies them back
-# (seconds). Copies, never hard links: robocopy and other copies write over a file in place, which would change the kept
-# one too. Only the newest $Keep are kept (about 650 MB each). Nothing of the player's is in them (saves, user\, mods\,
-# coop.ini and the options stay in the game folder).
-function Get-KitGameVariantRoot([string]$Kit) { return (Join-Path $Kit 'hookshot\game-variants') }
-
 # Rows 239/240 (black-join-0119): a game whose build-made files were being written when the window closed (a build, a
 # kept build put back, a copy from the game cache) still had the coop-built-from.txt of the build before it, so the next
 # start took the mixed files for that build: it kept them as that build for later and started them, and the world never
@@ -1605,32 +1322,6 @@ function Get-KitGameVariantRoot([string]$Kit) { return (Join-Path $Kit 'hookshot
 # the new coop-built-from.txt is written: while it is there the game is never ready, never kept, and the module says so
 # on the title when the game is started some other way (coop_hookshot.cpp, kGameUnfinishedFile).
 $KitGameUnfinishedFile = 'coop-build-unfinished.txt'
-function Test-KitGameUnfinished([string]$Game) {
-    return [bool]$Game -and (Test-Path -LiteralPath (Join-Path $Game $KitGameUnfinishedFile))
-}
-# Before the game's build-made files are written ($What: what writes them, for the log and the next start's line).
-function Start-KitGameWrite([string]$Game, [string]$What) {
-    if (-not $Game) { return }
-    New-Item -ItemType Directory -Force -Path $Game | Out-Null
-    # (C2-3: every write of the game, a build, a copy or a put back, puts Longshot's own files back; a player's own swapped
-    # SDL or renhdrum is kept first as <file>.yours, never overwritten silently)
-    foreach ($l in @(Save-KitGameExtras $Game)) { Write-Host $l -ForegroundColor Yellow }
-    [System.IO.File]::WriteAllText((Join-Path $Game $KitGameUnfinishedFile),
-        "The co-op game was being written here ($What) and that did not finish. Start Squadala finishes it.`r`n")
-}
-# After the new coop-built-from.txt is written.
-function Complete-KitGameWrite([string]$Game) {
-    if (-not $Game) { return }
-    Remove-Item -LiteralPath (Join-Path $Game $KitGameUnfinishedFile) -Force -ErrorAction SilentlyContinue
-}
-
-# The stamp text as compared: line endings and trailing space do not count, plus the game's DLSS state (a game with
-# NVIDIA's runtime is kept apart: Test-KitHookshotDlss) and, only when on, its AMD FSR 4 state (Test-KitHookshotFsr4: a
-# renderer built with --fsr is another build; the builds kept before #326 keep their keys).
-function ConvertTo-KitVariantStamp([string]$Stamp, [bool]$Dlss, [bool]$Fsr4 = $false) {
-    $lines = @(("$Stamp" -replace "`r", '').Trim() -split "`n" | ForEach-Object { $_.TrimEnd() })
-    return (($lines -join "`n") + "`ndlss=$(if ($Dlss) { 1 } else { 0 })" + $(if ($Fsr4) { "`nfsr4=1" } else { '' }))
-}
 
 function Get-KitVariantKey([string]$Text) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -1638,388 +1329,6 @@ function Get-KitVariantKey([string]$Text) {
     return ((($bytes | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 20))
 }
 
-# The files of $Game a build makes (paths relative to it, '\'): those Longshot's finish noted (.longshot_installed.json:
-# the exe, its renderer and SDL libraries, image.bin, in bin\ for a builder's layout), else the usual ones that are
-# there, and exefs_patches.txt (which code patches it holds: the Mods tab reads it). @() without a game.
-function Get-KitGameVariantFiles([string]$Game) {
-    $exe = Get-KitHookshotExe $Game
-    if (-not $exe) { return @() }
-    $names = @()
-    $note = Join-Path $Game '.longshot_installed.json'
-    if (Test-Path -LiteralPath $note) {
-        try { $names = @(([System.IO.File]::ReadAllText($note) | ConvertFrom-Json -ErrorAction Stop).PSObject.Properties.Name) } catch { $names = @() }
-    }
-    if (-not $names) {
-        $dir = (Split-Path -Parent $exe).Substring(([System.IO.Path]::GetFullPath($Game)).TrimEnd('\').Length).TrimStart('\')
-        $names = @('longshot.exe', 'longshot_vk.dll', 'SDL2.dll', 'SDL3.dll' | ForEach-Object { if ($dir) { "$dir\$_" } else { $_ } }) + @('image.bin')
-        if ($dir) { $names += 'longshot.exe' }   # (the builder's launcher on top)
-    }
-    # (and Longshot's note itself: a build kept after a put back still knows the files Longshot copied in)
-    $names += 'exefs_patches.txt', '.longshot_installed.json'
-    $out = @()
-    foreach ($n in @($names | Sort-Object -Unique)) {
-        $rel = "$n" -replace '/', '\'
-        if ($rel -match '(^|\\)\.\.(\\|$)' -or [System.IO.Path]::IsPathRooted($rel)) { continue }
-        if (Test-Path -LiteralPath (Join-Path $Game $rel) -PathType Leaf) { $out += $rel }
-    }
-    return $out
-}
-
-# --- Build files that belong together (kit-harden, 2026-11-23) ---
-# Longshot's finish notes every build file it copied in (.longshot_installed.json: name -> sha1 and stat). A game whose
-# files are from two builds (one file copied over, or one set put back that held only some of them: the lane game ran
-# an exe, an image.bin and a renderer from different builds for hours) must never start and never be kept as a build.
-# $Root: a game folder, or a kept build's files\ folder (its note is kept beside them). Returns one plain line per file
-# that is missing or is not the one the note names; @() when all match. A folder with no note, or a note that lists no
-# sha1 (a fresh install, a game before its first build, an older Longshot), cannot be checked and gives @(): the start
-# and the build go on as before.
-# C2-3 (owner, 0.12.0): only the CORE build stops a start. The core is the files our patches are built into, listed
-# once in scripts\game-core-files.txt (each name with its source). Everything else the note lists (SDL2.dll, SDL3.dll,
-# renhdrum.dll, licenses\) is Longshot's as it comes: one a player swapped is a warning (Get-KitGameExtrasText), never
-# a stop, and a write of the game keeps it (Save-KitGameExtras) before it puts Longshot's back. Without the list (a
-# damaged kit) every noted file counts as core: the check is never weaker than before.
-function Get-KitGameCoreNames {
-    $file = Join-Path $PSScriptRoot 'game-core-files.txt'
-    try { return @([System.IO.File]::ReadAllLines($file) | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { $_.ToLowerInvariant() }) } catch { return $null }
-}
-$script:KitGameCoreNames = Get-KitGameCoreNames
-function Test-KitGameCoreFile([string]$Rel) {
-    if ($null -eq $script:KitGameCoreNames) { return $true }
-    return ($script:KitGameCoreNames -contains (Split-Path -Leaf $Rel).ToLowerInvariant())
-}
-
-# The check of every file the note lists: objects Rel, Core, Text, one per file that is missing or not the one the note
-# names. No full hash on every start: a file whose size and time are the note's own stat (make_game.py installed_stat:
-# st_size, st_mtime_ns; Longshot's finish trusts the same stat) is the file Longshot put there and is not read. Only a
-# file whose stat changed is hashed, once: its hash is kept in coop-build-checked.txt beside it (rel|size|mtime_ns|sha1),
-# so the next start reads it from there while the file stays as it is.
-function Get-KitGameBuildCheck([string]$Root) {
-    $note = Join-Path $Root '.longshot_installed.json'
-    if (-not (Test-Path -LiteralPath $note -PathType Leaf)) { return @() }
-    try { $j = [System.IO.File]::ReadAllText($note) | ConvertFrom-Json -ErrorAction Stop } catch { return @() }
-    if ($j -isnot [pscustomobject]) { return @() }
-    $cacheFile = Join-Path $Root 'coop-build-checked.txt'
-    $cache = @{}
-    try { if (Test-Path -LiteralPath $cacheFile) { foreach ($l in [System.IO.File]::ReadAllLines($cacheFile)) { $f = $l -split '\|'; if ($f.Count -eq 4) { $cache[$f[0]] = $l } } } } catch { }
-    $newCache = @{}
-    $out = @()
-    foreach ($p in @($j.PSObject.Properties)) {
-        $want = if ($p.Value -and $p.Value.PSObject.Properties['sha1']) { "$($p.Value.sha1)".ToLowerInvariant() } else { '' }
-        if ($want -notmatch '^[0-9a-f]{40}$') { continue }
-        $rel = "$($p.Name)" -replace '/', '\'
-        if ($rel -match '(^|\\)\.\.(\\|$)' -or [System.IO.Path]::IsPathRooted($rel)) { continue }
-        $core = Test-KitGameCoreFile $rel
-        $path = Join-Path $Root $rel
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            $out += [pscustomobject]@{ Rel = $rel; Core = $core; Text = "$rel is missing (Longshot's note lists it)" }; continue
-        }
-        $fi = Get-Item -LiteralPath $path
-        $mtimeNs = ([long]$fi.LastWriteTimeUtc.Ticks - 621355968000000000) * 100
-        $stat = @($p.Value.PSObject.Properties['stat'].Value)
-        if ($stat.Count -ge 2 -and "$($stat[0])" -eq "$($fi.Length)" -and "$($stat[1])" -eq "$mtimeNs") { continue }
-        $key = "$rel|$($fi.Length)|$mtimeNs"
-        $have = ''
-        if ($cache.ContainsKey($rel) -and $cache[$rel].StartsWith("$key|")) { $have = $cache[$rel].Substring($key.Length + 1) }
-        else { $have = (Get-FileHash -LiteralPath $path -Algorithm SHA1).Hash.ToLowerInvariant() }
-        $newCache[$rel] = "$key|$have"
-        if ($have -ne $want) { $out += [pscustomobject]@{ Rel = $rel; Core = $core; Text = "$rel is not the file Longshot put into this game (its note says $($want.Substring(0, 8)), the file is $($have.Substring(0, 8)))" } }
-    }
-    $lines = @($newCache.Keys | Sort-Object | ForEach-Object { $newCache[$_] })
-    $old = @($cache.Keys | Sort-Object | ForEach-Object { $cache[$_] })
-    if (($lines -join "`n") -ne ($old -join "`n")) {
-        try {
-            if ($lines.Count) { [System.IO.File]::WriteAllText($cacheFile, (($lines -join "`r`n") + "`r`n")) }
-            else { Remove-Item -LiteralPath $cacheFile -Force -ErrorAction SilentlyContinue }
-        } catch { }
-    }
-    return $out
-}
-
-# The core files that are missing or not the note's (one line each, the start's 'mixed'); @() when the core is whole.
-function Get-KitGameBuildMismatch([string]$Root) {
-    return @(Get-KitGameBuildCheck $Root | Where-Object { $_.Core } | ForEach-Object { $_.Text })
-}
-
-# The other files of the note a player swapped or took out (SDL, renhdrum, licenses): one line each; they never stop a start.
-function Get-KitGameBuildExtras([string]$Root) {
-    return @(Get-KitGameBuildCheck $Root | Where-Object { -not $_.Core } | ForEach-Object { $_.Text })
-}
-
-# The one warning line of a start whose game has swapped extra files ($Extras: Get-KitGameBuildExtras), '' without.
-function Get-KitGameExtrasText([string[]]$Extras) {
-    $names = @(@($Extras) | Where-Object { $_ } | ForEach-Object { ($_ -split ' ', 2)[0] })
-    if (-not $names) { return '' }
-    $one = $names.Count -eq 1
-    return "Note: $($names -join ', ') in the game folder $(if ($one) { 'is not the file' } else { 'are not the files' }) Longshot installed (your own, or from another build). The game starts anyway. When the game is built again, yours $(if ($one) { 'is' } else { 'are' }) kept as <name>.yours."
-}
-
-# Before a game build: each swapped extra file ($Root: the game) is copied to <file>.yours (the build puts Longshot's own
-# back), so a player's own file is never overwritten silently. The lines to say; @() when there was nothing to keep.
-function Save-KitGameExtras([string]$Root) {
-    $out = @()
-    foreach ($c in @(Get-KitGameBuildCheck $Root | Where-Object { -not $_.Core })) {
-        $p = Join-Path $Root $c.Rel
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
-        try {
-            Copy-Item -LiteralPath $p -Destination "$p.yours" -Force
-            $out += "  $($c.Rel) was not Longshot's own: kept as $($c.Rel).yours (the build puts Longshot's back; copy yours over it to use it again)."
-        } catch { $out += "  $($c.Rel) was not Longshot's own and could not be kept as $($c.Rel).yours: $($_.Exception.Message)" }
-    }
-    return $out
-}
-
-# The line said when the game's files are from different builds ($Bad: Get-KitGameBuildMismatch). $Fix: what builds it
-# again on purpose (the Linux kit's words are its own).
-# $Fix is how the player gets the build, as the start of a sentence: a Longshot-only kit (Start Squadala.bat) has no
-# Build-Hookshot-Coop.bat, there the start asks.
-function Get-KitGameMixedText([string[]]$Bad, [string]$Fix = 'Build-Hookshot-Coop.bat -Rebuild builds the game again') {
-    return ("The co-op game's files are not from one build, so the game is not started (a mixed game shows the wrong characters or texts, or crashes):`n" +
-        ((@($Bad) | ForEach-Object { "  - $_" }) -join "`n") + "`n" +
-        "Nothing was changed. This happens when one file was copied over or put back from another build. $Fix (5 to 45 minutes); your saves and settings stay.")
-}
-
-# A test kit that must keep the game it has (kit-harden): hookshot\hold-game.txt in the kit says so. Normal kits never
-# have it: an update, Revert.bat or a mod switched on the Mods tab change the patches on purpose and the game is built
-# again. A held kit never builds the game for patches or a pin other than the ones its game was built from.
-function Get-KitHoldGameFile([string]$Kit) { return (Join-Path $Kit 'hookshot\hold-game.txt') }
-# The line to say when $Kit is held and its game was built from other patches or another Hookshot pin than the kit has
-# now (coop-built-from.txt: release, commit, patches; the mods' code patches line is a mod switch, not this), else ''.
-function Get-KitHoldGameText([string]$Kit, [string]$Game = '') {
-    if (-not (Test-Path -LiteralPath (Get-KitHoldGameFile $Kit))) { return '' }
-    if (-not $Game) { $Game = Get-KitHookshotGame $Kit }
-    $stampFile = Join-Path $Game 'coop-built-from.txt'
-    if (-not (Get-KitHookshotExe $Game) -or -not (Test-Path -LiteralPath $stampFile)) { return '' }   # (no game yet: the first build)
-    $want = Get-KitHookshotStamp $Kit $Game
-    if (-not $want) { return '' }
-    $core = { param($s) (@("$s" -replace "`r", '' -split "`n") | Where-Object { $_ -match '^(release|commit|patches)=' } | ForEach-Object { $_.TrimEnd() }) -join "`n" }
-    $have = & $core ([System.IO.File]::ReadAllText($stampFile))
-    $kitCore = & $core $want
-    if ($have -eq $kitCore) { return '' }
-    $names = @()
-    foreach ($k in 'release', 'commit', 'patches') {
-        $a = (@($have -split "`n") | Where-Object { $_ -like "$k=*" }) -join ''
-        $b = (@($kitCore -split "`n") | Where-Object { $_ -like "$k=*" }) -join ''
-        if ($a -ne $b) { $names += $k }
-    }
-    return ("This kit is a test kit (hookshot\hold-game.txt): its game is never built again for other patches or another pin.`n" +
-        "  The game was built from other $($names -join ' and ') than this kit has now (hookshot\patches and hookshot\PIN of this kit are not the ones its game was built from).`n" +
-        "  Nothing was changed. To go on: copy the kit's hookshot\patches, PIN and TOOLS.txt from the build the game came from, or, to build it again on purpose, delete hookshot\hold-game.txt.")
-}
-
-# Keeps the build in $Game (its coop-built-from.txt) in the kit's game-variants, unless it is there already. The line
-# to show, or '' when there was nothing to keep. $Keep: how many builds stay (the newest used).
-function Save-KitGameVariant([string]$Kit, [string]$Game, [int]$Keep = 3) {
-    $stampFile = Join-Path $Game 'coop-built-from.txt'
-    if (-not (Test-Path -LiteralPath $stampFile) -or -not (Get-KitHookshotExe $Game)) { return '' }
-    # (a write that did not finish: these files are not the build its stamp names, never kept as it)
-    if (Test-KitGameUnfinished $Game) { return '' }
-    $files = @(Get-KitGameVariantFiles $Game)
-    if (-not ($files | Where-Object { $_ -like '*longshot.exe' }) -or -not ($files -contains 'image.bin')) { return '' }
-    # (files of two builds are never kept as the build their stamp names: kit-harden)
-    $bad = @(Get-KitGameBuildMismatch $Game)
-    if ($bad.Count) { return "  (this build is not kept for later: its files are not from one build: $($bad[0]))" }
-    $text = ConvertTo-KitVariantStamp ([System.IO.File]::ReadAllText($stampFile)) (Test-KitHookshotDlss $Game) (Test-KitHookshotFsr4 $Game)
-    $root = Get-KitGameVariantRoot $Kit
-    $dir = Join-Path $root (Get-KitVariantKey $text)
-    $kept = Join-Path $dir 'stamp.txt'
-    if ((Test-Path -LiteralPath $kept) -and [System.IO.File]::ReadAllText($kept) -eq $text) {
-        try { (Get-Item -LiteralPath $kept).LastWriteTimeUtc = [DateTime]::UtcNow } catch { }
-        return ''
-    }
-    $bytes = [long]0
-    foreach ($f in $files) { $bytes += (Get-Item -LiteralPath (Join-Path $Game $f)).Length }
-    try {
-        New-Item -ItemType Directory -Force -Path $root | Out-Null
-        $free = (New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($root)))).AvailableFreeSpace
-        if ($free -lt ($bytes + 5GB)) { return "  (this build is not kept for later: only $([int]($free / 1GB)) GB free)" }
-    } catch { }
-    $part = "$dir.part"
-    try {
-        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
-        foreach ($f in $files) {
-            $to = Join-Path $part "files\$f"
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-            [System.IO.File]::Copy((Join-Path $Game $f), $to, $true)
-        }
-        Copy-Item -LiteralPath $stampFile -Destination (Join-Path $part 'built-from.txt')
-        # (the stamp last: a copy stopped half way is a .part folder, never taken)
-        [System.IO.File]::WriteAllText((Join-Path $part 'stamp.txt'), $text)
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-        Move-Item -LiteralPath $part -Destination $dir
-    } catch {
-        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
-        return "  (this build is not kept for later: $($_.Exception.Message))"
-    }
-    # (the newest $Keep, by when each was last kept or used; leftovers of a stopped copy go too)
-    Get-ChildItem -LiteralPath $root -Directory -Filter '*.part' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    $all = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'stamp.txt') } |
-        Sort-Object { (Get-Item -LiteralPath (Join-Path $_.FullName 'stamp.txt')).LastWriteTimeUtc } -Descending)
-    $all | Select-Object -Skip ([Math]::Max(1, $Keep)) | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    return "  The game as it was built ($([int]($bytes / 1MB)) MB of it) is kept, so going back to these mods takes seconds."
-}
-
-# Why the game is built now and about how long, from the stamp the game has ($Have, '' when none) and the one wanted.
-function Get-KitBuildWhyText([string]$Have, [string]$Want) {
-    $h = "$Have" -replace "`r", ''
-    $w = "$Want" -replace "`r", ''
-    if (-not $h) { return 'the first build of the co-op game (10 to 45 minutes, once).' }
-    $base = { param($s) (@($s -split "`n") | Where-Object { $_ -match '^(release|commit)=' }) -join "`n" }
-    if ((& $base $h) -ne (& $base $w)) { return 'another Longshot version than the game was built for (about 15 to 45 minutes).' }
-    $codeless = { param($s) (@($s -split "`n") | Where-Object { $_ -notmatch '^exefs=' }) -join "`n" }
-    if ((& $codeless $h) -eq (& $codeless $w)) {
-        return 'the mods'' code patches changed (a mod with an exefs folder, such as Character Select, put in, changed, or switched on the Mods tab), about 5 to 25 minutes. This build is kept: switching back later takes seconds.'
-    }
-    if ($h -eq $w) { return 'built again as asked (5 to 45 minutes).' }
-    return 'this update changes the co-op game''s code (about 5 to 20 minutes).'
-}
-
-# The kept build for $Stamp (as hookshot-build.ps1's gameWant) with DLSS as $Dlss and AMD FSR 4 as $Fsr4, or ''.
-function Find-KitGameVariant([string]$Kit, [string]$Stamp, [bool]$Dlss, [bool]$Fsr4 = $false) {
-    if (-not $Stamp) { return '' }
-    $text = ConvertTo-KitVariantStamp $Stamp $Dlss $Fsr4
-    $dir = Join-Path (Get-KitGameVariantRoot $Kit) (Get-KitVariantKey $text)
-    $kept = Join-Path $dir 'stamp.txt'
-    if (-not (Test-Path -LiteralPath $kept) -or [System.IO.File]::ReadAllText($kept) -ne $text) { return '' }
-    if (-not (Test-Path -LiteralPath (Join-Path $dir 'files\image.bin')) -or -not (Test-Path -LiteralPath (Join-Path $dir 'built-from.txt'))) { return '' }
-    if (-not (Get-ChildItem -LiteralPath (Join-Path $dir 'files') -Recurse -File -Filter 'longshot.exe' -ErrorAction SilentlyContinue)) { return '' }
-    # (a build kept before kit-harden may hold files of two builds: it is never put back)
-    if (@(Get-KitGameBuildMismatch (Join-Path $dir 'files')).Count) { return '' }
-    return $dir
-}
-
-# The kept build $Dir copied back into $Game: every file staged as <name>.new first, then swapped in (a copy that stops
-# leaves the game as it was), exefs_patches.txt gone when that build had none, Longshot's note of what it copied in
-# put back with them, and coop-built-from.txt last. $true when done.
-function Restore-KitGameVariant([string]$Dir, [string]$Game) {
-    $from = Join-Path $Dir 'files'
-    $base = ([System.IO.Path]::GetFullPath($from)).TrimEnd('\') + '\'
-    $files = @(Get-ChildItem -LiteralPath $from -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($base.Length) })
-    if (-not $files) { return $false }
-    if (@(Get-KitGameBuildMismatch $from).Count) { return $false }   # (kit-harden: never put files of two builds into the game)
-    $staged = @()
-    try {
-        foreach ($f in $files) {
-            $to = Join-Path $Game $f
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-            [System.IO.File]::Copy((Join-Path $from $f), "$to.new", $true)
-            $staged += $to
-        }
-        foreach ($to in $staged) {
-            if (Test-Path -LiteralPath $to) { [System.IO.File]::Delete($to) }
-            [System.IO.File]::Move("$to.new", $to)
-        }
-    } catch {
-        foreach ($to in $staged) { Remove-Item -LiteralPath "$to.new" -Force -ErrorAction SilentlyContinue }
-        return $false
-    }
-    if ($files -notcontains 'exefs_patches.txt') { Remove-Item -LiteralPath (Join-Path $Game 'exefs_patches.txt') -Force -ErrorAction SilentlyContinue }
-    # (Longshot's note comes back with them: its file list for the next keep; its stats differ from the copies, so its
-    # next build copies those files again, as after any copy)
-    if ($files -notcontains '.longshot_installed.json') { Remove-Item -LiteralPath (Join-Path $Game '.longshot_installed.json') -Force -ErrorAction SilentlyContinue }
-    # (coop-built-from.txt as that build wrote it)
-    Copy-Item -LiteralPath (Join-Path $Dir 'built-from.txt') -Destination (Join-Path $Game 'coop-built-from.txt') -Force
-    try { (Get-Item -LiteralPath (Join-Path $Dir 'stamp.txt')).LastWriteTimeUtc = [DateTime]::UtcNow } catch { }
-    return $true
-}
-
-# What the kit's Hookshot game needs before it starts:
-#   'mixed'   (kit-harden) the game's build files are not the ones Longshot's note names (files of two builds): the start
-#             stops and names the file; Build-Hookshot-Coop.bat -Rebuild builds the game again
-#   'held'    (kit-harden) a test kit (hookshot\hold-game.txt) whose patches or pin are not the ones its game was built
-#             from: the start stops; nothing is built
-#   'quarantine' the co-op module is in neither the kit nor the game (antivirus took it, as a false alarm):
-#             a build cannot help, the player restores it (Get-KitHookshotQuarantineText)
-#   'game'    no game built yet (the first build, 10 to 45 minutes)
-#   'moved'   game-folder.txt names a game that is not there any more (moved or deleted): built again,
-#             or found with Build-Hookshot-Coop.bat -Out <its new folder>
-#   'pin'     the kit moved to another Hookshot release or pin (a full game build, about 15 minutes)
-#   'patches' the co-op patches changed (the game built again, only what changed: a few minutes)
-#   'mods'    a mod's code patches changed: put in, changed, removed, or switched or moved on the Mods tab (the game
-#             built again with them: patches 0034/0035, Get-KitExefsStampLine)
-#   'module'  the co-op module changed, or the puppet pack is missing or stale (co-op and the pack put in
-#             again: seconds to a minute; without a pack the other players cannot be shown), or the kit's
-#             randomizer (hookshot\OOTRR.txt) is not in the game yet
-#   'offline' only the kit's randomizer is missing and this PC has no internet: the game starts as it is
-#             (play.ps1 says one line), the next start with internet puts it in
-#   ''        nothing: start the game
-function Get-KitHookshotNeed([string]$Kit) {
-    $game = Get-KitHookshotGame $Kit
-    $exe = Get-KitHookshotExe $game
-    # (a kit always carries hookshot\hookshot_coop.dll; with the game's copy gone too, nothing can put co-op in)
-    $gameHas = $exe -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) 'hookshot_coop.dll'))
-    # (only a kit with the Hookshot part: one made without it has no module to lose and no game to start)
-    if (-not $gameHas -and (Test-Path -LiteralPath (Join-Path $Kit 'hookshot\PIN')) -and
-        -not (Test-Path -LiteralPath (Join-Path $Kit 'hookshot\hookshot_coop.dll'))) { return 'quarantine' }
-    if (-not $exe) {
-        if ($game -ine (Join-Path $Kit 'hookshot\game')) { return 'moved' }
-        if (Get-KitHookshotGameOffDrive $Kit) { return 'moved' }   # (row 505: its -Out game's drive is not there now)
-        return 'game'
-    }
-    $stampFile = Join-Path $game 'coop-built-from.txt'
-    $have = if (Test-Path -LiteralPath $stampFile) { [System.IO.File]::ReadAllText($stampFile) } else { '' }
-    # (co-op's own Characters tab's code patch in or out first, as hookshot-build.ps1 does before its stamp: a kit
-    # update that brings it, or Character Select put in or taken out, then asks for the build that takes it)
-    [void](Sync-KitCharselNativePatch $Kit (Join-Path $game 'mods\contents\0400486024DEC000\coop-puppet'))
-    $want = Get-KitHookshotStamp $Kit
-    if (-not $want) { return '' }   # (a kit without hookshot\PIN or TOOLS.txt cannot build: nothing to do here)
-    # (kit-harden: a test kit that keeps its game never goes to other patches or pin; see Get-KitHoldGameText)
-    if (Get-KitHoldGameText $Kit $game) { return 'held' }
-    if (Test-KitGameUnfinished $game) {
-        # (rows 239/240: a build, put back or copy stopped half way; a kept build of exactly this stamp still goes back)
-        $wantDlss = Test-Path -LiteralPath (Join-Path $Kit 'hookshot\dlss.txt')
-        $wantFsr4 = Test-Path -LiteralPath (Join-Path $Kit 'hookshot\fsr4.txt')
-        if (Find-KitGameVariant $Kit $want $wantDlss $wantFsr4) { return 'variant' }
-        return 'unfinished'
-    }
-    # (kit-harden: files of two builds, e.g. one copied over from another build: the game never starts like that)
-    if (@(Get-KitGameBuildMismatch $game).Count) { return 'mixed' }
-    if ($have -ne $want) {
-        # (row 210: a build of exactly this stamp kept from before, e.g. a code mod switched back: put back in seconds)
-        $wantDlss = Test-Path -LiteralPath (Join-Path $Kit 'hookshot\dlss.txt')
-        $wantFsr4 = Test-Path -LiteralPath (Join-Path $Kit 'hookshot\fsr4.txt')
-        if ($wantDlss -eq (Test-KitHookshotDlss $game) -and $wantFsr4 -eq (Test-KitHookshotFsr4 $game) -and
-            (Find-KitGameVariant $Kit $want $wantDlss $wantFsr4)) { return 'variant' }
-        $base = { param($s) (@($s -split "`n") | Where-Object { $_ -match '^(release|commit)=' }) -join "`n" }
-        if ((& $base $have) -ne (& $base $want)) { return 'pin' }
-        $codeless = { param($s) (@($s -split "`n") | Where-Object { $_ -notmatch '^exefs=' }) -join "`n" }
-        if ((& $codeless $have) -eq (& $codeless $want)) { return 'mods' }   # (only the mods' code patches: Get-KitExefsStampLine)
-        return 'patches'
-    }
-    $exeDir = Split-Path -Parent $exe
-    $kitModule = Join-Path $Kit 'hookshot\hookshot_coop.dll'
-    $gameModule = Join-Path $exeDir 'hookshot_coop.dll'
-    if (Test-Path -LiteralPath $kitModule) {
-        if (-not (Test-Path -LiteralPath $gameModule)) { return 'module' }
-        if ((Get-FileHash -LiteralPath $kitModule -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $gameModule -Algorithm SHA256).Hash) {
-            return 'module'
-        }
-    }
-    $manifest = Join-Path $exeDir 'mods\contents\0400486024DEC000\coop-puppet\coop_puppet.json'
-    if (Test-KitPuppetPackStale $manifest (Join-Path $Kit 'tools\puppet_pack')) { return 'module' }
-    if (Get-KitStaleRandoSeeds $exeDir) { return 'module' }   # (a seed built before the puppet pack: it would abort)
-    if (Test-KitOotrrStale $Kit $exeDir) {
-        # (an offline player: the module step would only try the OOTRR download again, on every start. Everything
-        # else is current and checked above, so the game starts as it is; a zip already downloaded and matching its
-        # pinned SHA-256 needs no network, so that one still goes in)
-        if (-not (Test-KitOotrrZipReady $Kit) -and (Test-KitOffline)) { return 'offline' }
-        return 'module'
-    }
-    return ''
-}
-
-# The kit's OOTRR zip (hookshot\OOTRR.txt) is in hookshot\downloads already and matches its pinned SHA-256.
-function Test-KitOotrrZipReady([string]$Kit) {
-    $pin = Join-Path $Kit 'hookshot\OOTRR.txt'
-    if (-not (Test-Path -LiteralPath $pin)) { return $false }
-    $keys = @{}
-    foreach ($line in @(Get-Content -LiteralPath $pin -ErrorAction SilentlyContinue)) {
-        if ($line -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$') { $keys[$Matches[1]] = $Matches[2] }
-    }
-    if ($keys.windows -notmatch '^[A-Za-z0-9._-]+$' -or -not $keys.windows_sha256) { return $false }
-    $zip = Join-Path $Kit "hookshot\downloads\$($keys.windows)"
-    if (-not (Test-Path -LiteralPath $zip)) { return $false }
-    return (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $keys.windows_sha256.ToUpperInvariant()
-}
 
 # No internet on this PC: no network adapter up, or github.com (where the kit's downloads are) cannot be reached
 # in a few seconds. OOT_COOP_OFFLINE=1 says offline and =0 online, with no probe (tests). Behind a proxy it is never
@@ -2047,23 +1356,6 @@ function Test-KitProxied($Proxy = $null) {
         $u = [uri]'https://github.com'
         return (-not $Proxy.IsBypassed($u)) -and ($Proxy.GetProxy($u) -ne $u)
     } catch { return $true }
-}
-
-# The randomizer the kit brings (hookshot\OOTRR.txt) is not in the game's tools\ootrr yet, or another release is:
-# the module step (hookshot-build.ps1) puts it in. A kit without OOTRR.txt brings none.
-function Test-KitOotrrStale([string]$Kit, [string]$ExeDir) {
-    $pin = Join-Path $Kit 'hookshot\OOTRR.txt'
-    if (-not (Test-Path -LiteralPath $pin)) { return $false }
-    $keys = @{}
-    foreach ($line in @(Get-Content -LiteralPath $pin -ErrorAction SilentlyContinue)) {
-        if ($line -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$') { $keys[$Matches[1]] = $Matches[2] }
-    }
-    if (-not $keys.release -or -not $keys.windows_sha256) { return $false }
-    $dir = Join-Path $ExeDir 'tools\ootrr'
-    if (-not (Test-Path -LiteralPath (Join-Path $dir 'ootrr.exe'))) { return $true }
-    $stamp = Join-Path $dir 'coop-ootrr.txt'
-    $have = if (Test-Path -LiteralPath $stamp) { (Get-Content -LiteralPath $stamp -TotalCount 1).Trim() } else { '' }
-    return $have -ne "$($keys.release) $($keys.windows_sha256)"
 }
 
 # Where the last OOTRR setup said how it went, beside the game's tools\ootrr: 'ok <release>' or 'failed <release>: <why>'
@@ -2159,8 +1451,8 @@ function Install-KitOotrr([string]$Kit, [string]$ExeDir, [string]$Downloads = ''
             if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction Stop }
             New-Item -ItemType Directory -Force -Path $new | Out-Null
             # (the zip holds one folder, OOTRR-<version>-windows-x64\, since 0.8.1 ...-windows-x64-portable\: ootrr.exe, LICENSE, NOTICE, README.md)
-            & "$env:SystemRoot\System32\tar.exe" -x -f $zip -C $new --strip-components=1 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) { $why = "unpacking $($op.windows) failed (tar $LASTEXITCODE)" }
+            $why = Expand-KitZip $zip $new '' 1
+            if ($why) { $why = "unpacking $($op.windows) failed ($why)" }
             else { $why = Test-KitOotrrRuns (Join-Path $new 'ootrr.exe') }
         }
         if (-not $why) {
@@ -2732,8 +2024,8 @@ function Invoke-KitCharacterSelectTool([string]$Kit, [string]$Zip, $Op, [string]
     if (Test-Path -LiteralPath $tool) { Remove-Item -LiteralPath $tool -Recurse -Force -ErrorAction Stop }
     New-Item -ItemType Directory -Force -Path $tool | Out-Null
     $depth = @($Op.tool_folder -split '/').Count
-    & "$env:SystemRoot\System32\tar.exe" -x -f $Zip -C $tool "--strip-components=$depth" "$($Op.tool_folder)" 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $tool 'player.py'))) { return "$($Op.zip) has no $($Op.tool_folder)/player.py" }
+    $uz = Expand-KitZip $Zip $tool $Op.tool_folder $depth
+    if ($uz -or -not (Test-Path -LiteralPath (Join-Path $tool 'player.py'))) { return "$($Op.zip) has no $($Op.tool_folder)/player.py$(if ($uz) { " ($uz)" })" }
     # (-I drops PYTHON* variables and the current folder; player.py puts its own folder and lib\ on sys.path itself (checked: it runs under -I
     # from another folder), so nothing else is needed)
     # (-u: each line reaches the output file at once, so the idle limit sees the tool's progress)
@@ -2839,8 +2131,8 @@ function Install-KitCharacterSelect([string]$Kit, [string]$ModsDir, [string]$Dow
                 New-Item -ItemType Directory -Force -Path $new | Out-Null
                 # (the zip: <release>/mods/OoT Character Select/{romfs,exefs}, INSTALL.txt, SHA256SUMS.txt, patch-listings)
                 $depth = @($op.zip_folder -split '/').Count
-                & "$env:SystemRoot\System32\tar.exe" -x -f $zip -C $new "--strip-components=$depth" "$($op.zip_folder)" 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { $why = "unpacking $($op.zip) failed (tar $LASTEXITCODE)" }
+                $why = Expand-KitZip $zip $new $op.zip_folder $depth
+                if ($why) { $why = "unpacking $($op.zip) failed ($why)" }
                 elseif (-not (Test-Path -LiteralPath (Join-Path $new 'romfs'))) { $why = "$($op.zip) has no $($op.zip_folder)/romfs" }
                 elseif ($op.tool_folder) { $why = Invoke-KitCharacterSelectTool $Kit $zip $op $new $ModsDir $Downloads $Part $Tools }
                 else { [void](Invoke-KitPartCheck $Kit 'list' $new @() $Tools) }
@@ -2925,70 +2217,6 @@ function Confirm-KitCharacterSelect([string]$Kit, [string]$ModsDir) {
     if (-not $op) { return }
     Remove-Item -LiteralPath (Join-Path $ModsDir "_$($op.folder).prev") -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $ModsDir "_$($op.folder).none") -Force -ErrorAction SilentlyContinue
-}
-
-# Original game (coop-options.ini original_game; hookshot/src/coop_original.h): the game's mods list in step with the
-# switch before the game starts, as the module's CoopOriginal::Sync does at its start (that one is a start late:
-# Longshot reads the list first). On: the list that names every mod in the folder off with "default off" (OffList, byte
-# for byte), the player's list kept once as coop-mods.list.before-original (none: an empty file; a list of ours is
-# never kept as the player's); off: the kept list back (or none). A list an older kit wrote had no "default off", and
-# the switch set or taken out by hand wrote nothing: mods put in later loaded (player report 266). The line said, or ''.
-function Sync-KitOriginalMods([string]$ModsDir, [bool]$On) {
-    if (-not $ModsDir -or -not (Test-Path -LiteralPath $ModsDir -PathType Container)) { return '' }
-    $list = Join-Path $ModsDir 'coop-mods.list'
-    $kept = Join-Path $ModsDir 'coop-mods.list.before-original'
-    $enc = New-Object System.Text.UTF8Encoding($false)
-    $write = {
-        param([string]$Path, [string]$Text)
-        $tmp = "$Path.new"
-        [System.IO.File]::WriteAllText($tmp, $Text, $enc)
-        Move-Item -LiteralPath $tmp -Destination $Path -Force
-    }
-    try {
-        if (-not $On) {
-            if (-not (Test-Path -LiteralPath $kept -PathType Leaf)) {
-                # (no kept file, but a list of ours left behind (the kept file lost, an older kit's): it would leave
-                # every mod off with the switch off, so it goes, as CoopOriginal::ApplyMods)
-                $now = if (Test-Path -LiteralPath $list -PathType Leaf) { [System.IO.File]::ReadAllText($list) } else { '' }
-                if ($now -notmatch "^[^`n]*`n# Original game") { return '' }
-                Remove-Item -LiteralPath $list -Force
-                return 'Original game is off: the mods list it left is gone, every mod is back.'
-            }
-            $before = [System.IO.File]::ReadAllText($kept)
-            if ($before -eq '') { Remove-Item -LiteralPath $list -Force -ErrorAction SilentlyContinue }
-            else { & $write $list $before }
-            Remove-Item -LiteralPath $kept -Force
-            return 'Original game is off: the mods list you had is back.'
-        }
-        # The mods Longshot would load (CoopOriginal::ModNames): each folder at the top but contents, each one under
-        # contents\<title id>\; none starting with '_' or '-'. Sorted by their bytes (std::sort).
-        $names = New-Object System.Collections.Generic.List[string]
-        foreach ($top in @(Get-ChildItem -LiteralPath $ModsDir -Directory -Force -ErrorAction SilentlyContinue)) {
-            if ($top.Name -match '^[_-]') { continue }
-            if ($top.Name -cne 'contents') { $names.Add($top.Name); continue }
-            foreach ($title in @(Get-ChildItem -LiteralPath $top.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
-                foreach ($mod in @(Get-ChildItem -LiteralPath $title.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
-                    if ($mod.Name -notmatch '^[_-]') { $names.Add("contents/$($title.Name)/$($mod.Name)") }
-                }
-            }
-        }
-        $sorted = $names.ToArray()
-        [Array]::Sort($sorted, [StringComparer]::Ordinal)
-        $text = "coop-mods 1`n# Original game (co-op's Co-op settings): every mod left out. The list before is in " +
-            "coop-mods.list.before-original; it comes back when the switch is turned off.`ndefault off`n"
-        foreach ($n in $sorted) { $text += "off $n`n" }
-        $now = if (Test-Path -LiteralPath $list -PathType Leaf) { [System.IO.File]::ReadAllText($list) } else { $null }
-        $haveKept = Test-Path -LiteralPath $kept -PathType Leaf
-        if ($haveKept -and $now -ceq $text) { return '' }
-        if (-not $haveKept) {
-            $before = if ($null -eq $now -or $now -match "^[^`n]*`n# Original game") { '' } else { $now }
-            & $write $kept $before
-        }
-        & $write $list $text
-        return 'Original game is on: the mods list leaves every mod out (one put in later too).'
-    } catch {
-        return "Original game: the mods list could not be put in step ($($_.Exception.Message))."
-    }
 }
 
 # ---- Original game on Longshot v4 (design-longshot4-p4 2.9 P-B "Kit Original game on v4") ----
@@ -3364,55 +2592,6 @@ function Test-KitCharselNative([string]$Manifest) {
         Where-Object { $_.Extension -in '.ips', '.pchtxt' }).Count
 }
 
-# Whether the tab's files (coop_puppet.json "charsel_native") are kept aside in <pack>\_coop-menus (merge_tables.py
-# guard_menus / park_menus, Move-KitMenuFilesAside: the size table the game reads cannot hold them) and not in the
-# pack's romfs. merge_tables.py charsel_native_parked says the same for the Linux kit. $Mod: the pack folder.
-function Test-KitCharselNativeParked([string]$Mod) {
-    $manifest = Join-Path $Mod 'coop_puppet.json'
-    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return $false }
-    try { $json = [System.IO.File]::ReadAllText($manifest) | ConvertFrom-Json -ErrorAction Stop } catch { return $false }
-    if (-not $json.PSObject.Properties['charsel_native']) { return $false }
-    foreach ($rel in @($json.charsel_native)) {
-        if (-not ($rel -is [string]) -or -not $rel) { continue }
-        $r = $rel.Replace('/', '\')
-        if ((Test-Path -LiteralPath (Join-Path $Mod ('_coop-menus\' + $r)) -PathType Leaf) -and
-            -not (Test-Path -LiteralPath (Join-Path $Mod ('romfs\' + $r)) -PathType Leaf)) { return $true }
-    }
-    return $false
-}
-
-# The code patch put in or taken out of the pack folder $Mod (<exe dir>\mods\contents\0400486024DEC000\coop-puppet)
-# before the game's build reads the mods' code patches (hookshot-build.ps1, before Get-KitExefsStampLine): in when
-# Test-KitCharselNative says so and the pack there did not leave the tab out (its coop_puppet.json's "charsel_native"
-# empty: the pack tool could not make the tab for this game; else the next start would build the game again, and
-# again). The pack tool writes the same bytes into the pack it makes. Returns 'in', 'out' or '' (no change).
-# Out too while the tab's files are parked (Test-KitCharselNativeParked): code and files never split (the tab's code
-# over the game's own menu files: MsgNotFound on slot 0, no Map tab, L dead). The start parks or puts them back
-# (Invoke-KitSizeTableMerge) BEFORE this runs (play.ps1), so the game is built for the menus it will read.
-function Sync-KitCharselNativePatch([string]$Kit, [string]$Mod) {
-    $src = Join-Path $Kit 'tools\puppet_pack\charsel\data\charsel-native.ips'
-    $dst = Join-Path $Mod 'exefs\E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips'
-    $manifest = Join-Path $Mod 'coop_puppet.json'
-    $want = (Test-Path -LiteralPath $src -PathType Leaf) -and (Test-KitCharselNative $manifest)
-    if ($want -and (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-        try {
-            $json = [System.IO.File]::ReadAllText($manifest) | ConvertFrom-Json -ErrorAction Stop
-            if ($json.PSObject.Properties['charsel_native'] -and -not @($json.charsel_native).Count) { $want = $false }
-        } catch { }
-    }
-    if ($want -and (Test-KitCharselNativeParked $Mod)) { $want = $false }
-    $have = Test-Path -LiteralPath $dst -PathType Leaf
-    if ($want) {
-        if ($have -and (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash) { return '' }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-        Copy-Item -LiteralPath $src -Destination $dst -Force
-        return 'in'
-    }
-    if (-not $have) { return '' }
-    Remove-Item -LiteralPath $dst -Force
-    return 'out'
-}
-
 # The SHA-256 (lower case) of $Rel (a romfs path) in the Character Select folder $Mod, looked for where
 # Get-KitCharacterSelectSeen looks (beside the pack, and in mods for the contents layout); '' when it is not there.
 function Get-KitCharacterSelectFileHash([string]$Manifest, [string]$Mod, [string]$Rel) {
@@ -3424,10 +2603,28 @@ function Get-KitCharacterSelectFileHash([string]$Manifest, [string]$Mod, [string
     foreach ($root in $roots) {
         $file = Join-Path (Join-Path (Join-Path $root $Mod) 'romfs') $Rel
         if (Test-Path -LiteralPath $file -PathType Leaf) {
-            return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            return (Get-FileHash -LiteralPath (Get-KitModOwnFile $root $Mod $Rel $file) -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     }
     return ''
+}
+
+# fix-puppet-voices-0144: the mod's file as it shipped it. merge_tables.py merges the puppet pack's sound lists into
+# Character Select's BarslistPack (merge_barslist) and keeps his own in <mod>\_coop-archives\<rel>, with a stamp
+# (<rel>.txt) whose out/prev line ends with the written file's length and hash (merge_tables mod_original). Hashing the
+# merged file would make the pack again at every start; the kept copy counts while the stamp's length is the file's.
+function Get-KitModOwnFile([string]$Root, [string]$Mod, [string]$Rel, [string]$File) {
+    try {
+        $kept = Join-Path (Join-Path (Join-Path $Root $Mod) '_coop-archives') $Rel
+        $stamp = "$kept.txt"
+        if ((Test-Path -LiteralPath $kept -PathType Leaf) -and (Test-Path -LiteralPath $stamp -PathType Leaf)) {
+            $len = (Get-Item -LiteralPath $File).Length
+            foreach ($line in [System.IO.File]::ReadAllLines($stamp)) {
+                if (($line.StartsWith('out ') -or $line.StartsWith('prev ')) -and $line -match " $len [0-9a-f]+$") { return $kept }
+            }
+        }
+    } catch { }
+    return $File
 }
 
 # What a pack's coop_puppet.json records of its characters, in Get-KitCharacterSelectSeen's form ('' for none).
@@ -3867,19 +3064,6 @@ function Get-KitSeedWord([string]$SeedDir) {
     return (Split-Path -Leaf $SeedDir)
 }
 
-# After a size-table merge that ran: every EMPTY kept note gets the tables it is now kept beside, so the next start
-# does not try it again until one of them changes. With original_game on (no merge) or no Python the note stays empty:
-# that seed stays kept and is never tried again (accepted, design-fix-474 review note), never removed.
-function Complete-KitSeedKeptNotes([string]$ModsDir) {
-    $tables = $null
-    foreach ($d in @(Get-ChildItem -LiteralPath $ModsDir -Directory -Filter 'randomizer-*' -ErrorAction SilentlyContinue)) {
-        $kept = Join-Path $d.FullName $script:KitSeedKeptFile
-        if (-not (Test-Path -LiteralPath $kept) -or (Get-Item -LiteralPath $kept).Length -ne 0) { continue }
-        if ($null -eq $tables) { $tables = Get-KitSeedTablesText $ModsDir }
-        try { [System.IO.File]::WriteAllText($kept, $tables) } catch { }
-    }
-}
-
 # The top-level "settings" value of an OOTRR seed file (coop_rando.cpp SeedSettings), or ''.
 function Get-KitSeedFileSettings([string]$SeedFile) {
     try { $text = [System.IO.File]::ReadAllText($SeedFile) } catch { return '' }
@@ -4154,7 +3338,8 @@ function Exit-KitModsMergeLock($Lock) {
 # from and the pack before back in (no pack lost; $script:KitPackSwitchRejected).
 $script:KitPackSwitchMerging = $false
 $script:KitPackSwitchRejected = $false
-function Switch-KitPuppetPack([string]$Kit, [string]$Mod, [string]$From, [string]$KeepRoot = '', [scriptblock]$Accept = $null) {
+# -NoKeep (Longshot 4, design-pack-parts-0144 phase 5): the one aside is removed, never kept (its parts are in the store).
+function Switch-KitPuppetPack([string]$Kit, [string]$Mod, [string]$From, [string]$KeepRoot = '', [scriptblock]$Accept = $null, [switch]$NoKeep) {
     $script:KitPackSwitchMerging = $false
     $script:KitPackSwitchRejected = $false
     $lock = Enter-KitModsMergeLock (Get-KitModsRootOf $Mod)
@@ -4178,7 +3363,7 @@ function Switch-KitPuppetPack([string]$Kit, [string]$Mod, [string]$From, [string
             return $false
         }
         if ($had) {
-            [void](Save-KitPuppetPack $Kit $aside 2 $KeepRoot -NoLock)
+            if (-not $NoKeep) { [void](Save-KitPuppetPack $Kit $aside 2 $KeepRoot -NoLock) }
             if (Test-Path -LiteralPath $aside) { Remove-Item -LiteralPath $aside -Recurse -Force -ErrorAction SilentlyContinue }
         }
         return $true
@@ -4212,143 +3397,12 @@ function Save-KitPuppetPack([string]$Kit, [string]$Mod, [int]$Keep = 2, [string]
     return $dir
 }
 
-# Row 526: a pack make that was stopped (the window closed during the ~20 min first voice make, a kill) never reached
-# its own put-back, so the game was left with no pack. hookshot-build.ps1 names the pack it moved aside in
-# $Hs\pack-making.txt until the make ends; when that note is there and $Mod has no whole pack (no coop_puppet.json),
-# the pack from before goes back in. Returns the line to show, or ''. Never throws.
-function Restore-KitPuppetPackAfterStop([string]$Hs, [string]$Mod) {
-    $note = Join-Path $Hs 'pack-making.txt'
-    try {
-        if (-not (Test-Path -LiteralPath $note)) { return '' }
-        $kept = "$(Get-Content -LiteralPath $note -TotalCount 1)".Trim()
-        Remove-Item -LiteralPath $note -Force -ErrorAction SilentlyContinue
-        if (-not $kept -or (Test-Path -LiteralPath (Join-Path $Mod 'coop_puppet.json'))) { return '' }
-        $from = Join-Path $kept 'coop-puppet'
-        if (-not (Test-Path -LiteralPath (Join-Path $from 'coop_puppet.json'))) { return '' }
-        if (Test-Path -LiteralPath $Mod) { Remove-Item -LiteralPath $Mod -Recurse -Force -ErrorAction Stop }
-        if (-not (Move-KitFolder $from $Mod)) { return '' }
-        Remove-Item -LiteralPath $kept -Recurse -Force -ErrorAction SilentlyContinue
-        return '  The puppet pack''s make was stopped last time: the pack from before is back in (the voices made so far are kept and carry on).'
-    } catch { return '' }
-}
-
-# The pack kept for what $Mod's pack would be made for now (this pack tool, Character Select's characters as
-# Get-KitCharacterSelectSeen finds them), moved back into $Mod. A pack there (made for something else) is kept first.
-# The line to show, or '' when none was kept (the pack is made then). Its size tables get this time as their date:
-# a randomizer seed built beside another pack's tables is then built again (Get-KitStaleRandoSeeds).
-function Restore-KitPuppetPack([string]$Kit, [string]$Mod, [string]$ToolDir, [string]$KeepRoot = '') {
-    $manifest = Join-Path $Mod 'coop_puppet.json'
-    $dir = Get-KitPuppetPackKept $Kit $Mod $ToolDir $KeepRoot
-    if (-not $dir) { return '' }
-    # (its key goes first, so Save-KitPuppetPack's keep-2 count of the pack put aside does not count this emptied one;
-    # back when the pack could not go in)
-    $key = Join-Path $dir 'key.txt'
-    $keyText = [System.IO.File]::ReadAllText($key)
-    Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue
-    # (fix-merge-pack-gone-0143: the kept pack is checked where the game reads it, inside the swap; one that falls short
-    # goes back out and the pack before stays in place. Was: switched in, then the pack in mods deleted, so the start, and
-    # a game merging beside it, had no pack at all until a make ended.)
-    $accept = { -not (Get-PuppetPackHint $manifest $ToolDir) }.GetNewClosure()
-    if (-not (Switch-KitPuppetPack $Kit $Mod (Join-Path $dir 'coop-puppet') $KeepRoot $accept)) {
-        if ($script:KitPackSwitchRejected) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
-        elseif (Test-Path -LiteralPath (Join-Path $dir 'coop-puppet\coop_puppet.json')) { [System.IO.File]::WriteAllText($key, $keyText) }
-        return ''
-    }
-    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-    $now = [DateTime]::UtcNow
-    Get-ChildItem -LiteralPath (Join-Path $Mod 'romfs\System\Resource') -File -Filter '*.rsizetable.zs' -ErrorAction SilentlyContinue |
-        ForEach-Object { try { $_.LastWriteTimeUtc = $now } catch { } }
-    return '  puppet pack: the one made before for these characters is put back (seconds, instead of making it again)'
-}
-
-# The keep folder of the pack kept for what $Mod's pack would be made for now (Restore-KitPuppetPack), or ''.
-function Get-KitPuppetPackKept([string]$Kit, [string]$Mod, [string]$ToolDir, [string]$KeepRoot = '') {
-    $manifest = Join-Path $Mod 'coop_puppet.json'
-    $cs = Get-KitCharacterSelectSeen $manifest
-    $tool = Get-PuppetToolHash $ToolDir
-    if ($null -eq $cs -or -not $tool) { return '' }
-    # (row 530: the one kept for the tab it would be made for now; else one kept before packs said their tab, which
-    # Restore-KitPuppetPack checks with Get-PuppetPackHint once it is back)
-    $tab = Get-KitWantedNativeTab $manifest
-    foreach ($text in @($(if ($tab) { Get-KitPackKeepText $tool $cs $tab }), (Get-KitPackKeepText $tool $cs))) {
-        if (-not $text) { continue }
-        $dir = Join-Path $(if ($KeepRoot) { $KeepRoot } else { Get-KitPackKeepRoot $Kit }) (Get-KitVariantKey $text)
-        $key = Join-Path $dir 'key.txt'
-        if ((Test-Path -LiteralPath $key) -and [System.IO.File]::ReadAllText($key) -eq $text -and
-            (Test-Path -LiteralPath (Join-Path $dir 'coop-puppet\coop_puppet.json'))) { return $dir }
-    }
-    return ''
-}
-
 # A puppet pack to make (again) before the game starts: none there, or one Get-PuppetPackHint calls old (no sound,
 # no tunics, another pack tool). Without it the other players cannot be shown (a player report: "in game but we
 # can't see each other"), so the launchers make it themselves, for the emulator and Hookshot alike.
 function Test-KitPuppetPackStale([string]$Manifest, [string]$ToolDir) {
     if (-not (Test-Path -LiteralPath $Manifest)) { return $true }
     return [bool](Get-PuppetPackHint $Manifest $ToolDir)
-}
-
-# The line said before Build-Hookshot-Coop runs for that need ('game', 'moved' and 'pin' ask first:
-# Get-KitHookshotNeedQuestion). A tester read the old "No co-op Hookshot game" as "couldn't find Hookshot"
-# and stopped: these say what is missing and that the kit sets it up.
-# $HsOnly: a Hookshot-only kit ("Start Squadala.bat"), which has no emulator and no Build-Hookshot-Coop.bat.
-function Get-KitHookshotNeedText([string]$Need, [string]$Game = '', [bool]$HsOnly = $false, [string]$Kit = '') {
-    # (kit-friction: players who had built Longshot asked whether it could be used, or moved it into the kit; one asked
-    # where 60 GB goes. Sizes measured on a built kit, 2026-11-14)
-    if ($HsOnly -and $Need -eq 'game') {
-        return ('The game isn''t set up yet. The kit builds the co-op game on this PC from your own game file, once (about 20 to 40 minutes; the PC stays usable).' + "`n" +
-            'It is Longshot with co-op built into its source, so a Longshot you built yourself is never used as it is, and moving one into this folder does nothing (the setup can copy your saves from it).' + "`n" +
-            'Disk: about 60 GB free while it builds; about 37 GB stay (the game 35 GB, 24 GB of it your game''s unpacked files; 2 GB of build files that keep updates quick).')
-    }
-    # (row 505: an -Out game on a drive that is not there now is named, not the kit's own folder used in its place)
-    $offDrive = $(if ($Need -eq 'moved' -and $Kit) { Get-KitHookshotGameOffDrive $Kit } else { '' })
-    if ($offDrive) {
-        $Game = $offDrive
-        if ($HsOnly) { return "The co-op game this kit built is in $Game, and that drive is not there now (unplugged?). Answer n, plug it in, then start again. Otherwise it is built again in this kit (about 20 to 40 minutes)." }
-        return "The co-op Hookshot game this kit built is in $Game, and that drive is not there now (unplugged?). Answer n, plug it in, then start again. Otherwise it is built again in this kit (about 20 to 40 minutes)."
-    }
-    if ($HsOnly -and $Need -eq 'moved') { return "The co-op game this kit built is not in $Game any more (moved or deleted). Moved it? Answer n, move it back there, then start again. Otherwise it is built again (about 20 to 40 minutes)." }
-    switch ($Need) {
-        # (the tester behind this was an emulator player joining a Hookshot host with Join-Hookshot.bat)
-        'game' { 'Playing on the emulator? Use Join.bat (or Host.bat): emulator and Hookshot players can be in the same game.' + "`n" + 'Hookshot isn''t set up yet. The kit builds the co-op Hookshot game on this PC from your own game, once (about 20 to 40 minutes; the PC stays usable).' }
-        'moved' { "The co-op Hookshot game this kit built is not in $Game any more (moved or deleted). Moved it? Answer n, then run Build-Hookshot-Coop.bat -Out ""<its new folder>"" (seconds). Otherwise it is built again (about 20 to 40 minutes)." }
-        'pin' { 'Your co-op game was built for another game version than this kit uses: it is built again (about 15 minutes; the PC stays usable).' }
-        'patches' { 'This update changes the co-op game a little: updating it (a few minutes).' }
-        'mods' { 'A mod''s code patches changed (a mod with an exefs folder put in, changed or taken out, or switched on the Mods tab): the co-op game is built again with them, about 5 to 25 minutes (the PC stays usable). This build is kept, and so is the one before it: switching that mod back later takes seconds.' }
-        'unfinished' { 'The last build of the co-op game was stopped before it finished (its window was closed), so the game would start with half of its files and could show only a black screen. It is finished now (about 5 to 45 minutes; the PC stays usable).' }
-        'variant' { 'The co-op game was built before with the mods'' code patches as they are now (a mod with an exefs folder switched back on the Mods tab): that build is put back (seconds, no build).' }
-        'module' { 'Putting the updated co-op and the puppet pack into the co-op game (seconds to a minute; when the puppet pack must be made, a few minutes, and about 20 minutes the first time with the Character Select mod).' }
-        'quarantine' { Get-KitHookshotQuarantineText }
-        'mixed' { if ($HsOnly) { Get-KitGameMixedText @(Get-KitGameBuildMismatch $Game) 'Start Squadala.bat asks whether to build the game again, and does it on yes' } else { Get-KitGameMixedText @(Get-KitGameBuildMismatch $Game) } }
-        'held' { Get-KitHoldGameText $Kit $Game }
-        default { '' }
-    }
-}
-
-# The question before a long build ('' = none: short steps just run, and 'quarantine' cannot be built away).
-function Get-KitHookshotNeedQuestion([string]$Need) {
-    switch ($Need) {
-        'game' { 'Set it up now?' }
-        'moved' { 'Build it again now?' }
-        'pin' { 'Update it now?' }
-        'unfinished' { 'Finish it now?' }
-        'mixed' { 'Build the game again now?' }
-        default { '' }
-    }
-}
-
-# The co-op module gone with the game there (or the kit's copy gone too): almost always antivirus, which
-# takes a new unsigned DLL away as a false alarm. Rebuilding cannot fix it; restoring it does.
-function Get-KitHookshotQuarantineText {
-    @(
-        'The co-op module hookshot_coop.dll is missing, so co-op cannot start.',
-        'Antivirus most likely took it away as a false alarm. To get it back (SETUP.md, "Antivirus took hookshot_coop.dll"):',
-        '  1. Windows Security > Virus & threat protection > Protection history: the hookshot_coop.dll entry > Actions > Restore.',
-        '  2. Add an exclusion so it stays: Virus & threat protection settings > Exclusions > Add or remove exclusions >',
-        '     Add an exclusion > Folder: this kit''s folder (and the co-op game''s folder if it is elsewhere).',
-        '  Another antivirus: restore it from its quarantine and allow the kit folder the same way, or unzip the kit again.',
-        'Then start this again.'
-    ) -join "`n"
 }
 
 # The UDP port check-hosting.cmd checks: the one this kit's server listens on when it is running (Host.bat or
@@ -4374,6 +3428,9 @@ function Get-KitHostPort([string]$Kit, [int[]]$Listening, [int]$Default) {
 # How to make the puppet pack again. A Hookshot-only kit has no make-puppet-pack.cmd: its launcher's build step
 # makes the pack (play.ps1 sets this there).
 $script:KitPackRemake = 'Run make-puppet-pack.cmd again.'
+# Your own Link's green tile copy every tunic pack has (tools/puppet_pack build.py write_tunics); the module looks for it
+# (hookshot/src/coop_look_live.cpp, "older than this module"). Linux: longshot-install.sh squadala_pack_gap.
+$script:KitPackOwnGreen = 'coop_self\green.Angin_Tile_S_Alb.bntx.zs'
 
 # The files a puppet pack's manifest ($Json, coop_puppet.json read) names that are not there: look_files (beside the
 # manifest: coop_look\<colour>.bin, coop_look\gear.bin) and each tunic's files (in its romfs\). Relative paths, the
@@ -4463,6 +3520,11 @@ function Get-PuppetPackHint([string]$Manifest, [string]$ToolDir) {
         if ($json.liftable -eq $true -and -not (@(Get-KitPackArgs '' '' '') -like '--puppet-liftable*')) {
             return "Puppet pack: made with lifting on, so other players' young Link did not show. $script:KitPackRemake"
         }
+        # design-custom-models-0145: a model put into, changed in or taken out of <profile>\coop-models since.
+        $models = Get-KitCoopModelsKey (Get-KitPackProfileDir (Split-Path -Parent $Manifest))
+        if ("$($json.models_key)" -ne $models) {
+            return "Puppet pack: made with other custom models than the ones in coop-models now. $script:KitPackRemake"
+        }
         $tool = Get-PuppetToolHash $ToolDir
         if ($tool -and $json.tool_sha256 -and $json.tool_sha256 -ne $tool) {
             return "Puppet pack: made by another version of the pack tool. $script:KitPackRemake (for the latest puppet fixes)"
@@ -4470,6 +3532,12 @@ function Get-PuppetPackHint([string]$Manifest, [string]$ToolDir) {
         # (a pack from before the tool hash: made by an older tool, so without the newer fixes, e.g. 0.11.1's colours)
         if ($tool -and -not $json.tool_sha256) {
             return "Puppet pack: made by an older version of the pack tool. $script:KitPackRemake (for the latest puppet fixes)"
+        }
+        # fix-pack-stale-why-0144: a tunic pack without your own Link's green copies (packs before npc-colour) is one the
+        # module calls "older than this module": your tunic colour never changes in the game. Made again, with or without the tool.
+        # Only when the pack has a green tunic: the tool writes the own green copy with it, so a pack made without green never loops.
+        if ($json.tunics -and $json.tunics.PSObject.Properties['green'] -and -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Manifest) $script:KitPackOwnGreen) -PathType Leaf)) {
+            return "Puppet pack: older than this module (no own green tunic copies, $script:KitPackOwnGreen). $script:KitPackRemake"
         }
     } catch {
         return "Puppet pack: coop_puppet.json could not be read. $script:KitPackRemake"
@@ -4492,87 +3560,6 @@ function Get-KitLongshotImageDir([string]$Folder) {
         if (Test-Path -LiteralPath (Join-KitPath $d 'image.bin')) { return $d }
     }
     return ''
-}
-
-# What longshot_version.txt in a game folder says: @{ version = 'v3.0.0-rc.3' (or a nightly's name); home = the builder's
-# home ('' when not named) }. $null when there is none.
-function Get-KitLongshotGameInfo([string]$Folder) {
-    if (-not $Folder -or -not (Test-KitPathDrive $Folder)) { return $null }   # (row 505)
-    foreach ($f in (Join-KitPath $Folder 'longshot_version.txt'), (Join-KitPath $Folder 'bin\longshot_version.txt')) {
-        if (-not (Test-Path -LiteralPath $f)) { continue }
-        $info = @{ version = ''; home = '' }
-        foreach ($line in Get-Content -LiteralPath $f) {
-            if ($line -match '^\s*version\s*=\s*(.+?)\s*$') { $info.version = $Matches[1] }
-            # (builder=<home>\versions\<tag>\LongshotBuilder\LongshotBuilder.exe: the home is above versions\)
-            elseif ($line -match '^\s*builder\s*=\s*(.+?)\\versions\\[^\\]+\\') { $info.home = $Matches[1] }
-        }
-        return $info
-    }
-    return $null
-}
-
-# Longshot Builder homes on this PC: the one the game folder names, LONGSHOT_SETUP_BASE, %LOCALAPPDATA%\LongshotBuilder.
-# Each @{ path; version (versions\current.txt, '' when unknown) }, only the ones that have downloads\ or objcache\.
-function Get-KitLongshotHomes([string]$Named = '', [string]$LocalAppData = $env:LOCALAPPDATA) {
-    $seen = @()
-    $homes = @()
-    foreach ($h in @($Named, $env:LONGSHOT_SETUP_BASE, $(if ($LocalAppData) { Join-Path $LocalAppData 'LongshotBuilder' }))) {
-        if (-not $h) { continue }
-        if (-not (Test-KitPathDrive $h)) { continue }   # row 505: a home on a drive that is gone now is not there
-        $full = [System.IO.Path]::GetFullPath($h).TrimEnd('\')
-        if ($seen -contains $full.ToLowerInvariant()) { continue }
-        $seen += $full.ToLowerInvariant()
-        if (-not ((Test-Path -LiteralPath (Join-Path $full 'downloads')) -or (Test-Path -LiteralPath (Join-Path $full 'objcache')))) { continue }
-        $cur = Join-Path $full 'versions\current.txt'
-        $v = if (Test-Path -LiteralPath $cur) { "$(Get-Content -LiteralPath $cur -TotalCount 1)".Trim() } else { '' }
-        $homes += @{ path = $full; version = $v }
-    }
-    $homes
-}
-
-# A tool zip Longshot's setup already downloaded (downloads\<sha256>.zip in a home), copied to $To when $To is not there:
-# its SHA-256 is its name, and Get-Download checks it again. Returns the home it came from, or ''.
-function Copy-KitLongshotDownload([object[]]$Homes, [string]$Sha256, [string]$To) {
-    if (Test-Path -LiteralPath $To) { return '' }
-    foreach ($h in $Homes) {
-        $from = Join-Path $h.path "downloads\$($Sha256.ToLowerInvariant()).zip"
-        if (-not (Test-Path -LiteralPath $from)) { continue }
-        try {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $To) | Out-Null
-            Copy-Item -LiteralPath $from -Destination "$To.part" -Force
-            Move-Item -LiteralPath "$To.part" -Destination $To -Force
-            return $h.path
-        } catch { Remove-Item -LiteralPath "$To.part" -Force -ErrorAction SilentlyContinue }
-    }
-    return ''
-}
-
-# The saves of a Longshot game (user\save\<account>\slot_NN, account.sav, option.sav beside its image.bin) copied into
-# the co-op game's. A slot or file the co-op game has already is never overwritten (said, and left). The co-op guest
-# folders (<account>-coop) are not copied. Returns the lines to say.
-# (The account folder's name is the same in every Longshot: its one user's id is a constant, host/nn_applet.c user_uid,
-# 5a3c9e1f0b7d2468 0000000000000001, which no co-op patch touches; the test kits' games use that folder. Still on the
-# in-game check list: the copied slots show on the title.)
-function Copy-KitLongshotSaves([string]$FromImageDir, [string]$ToImageDir) {
-    $from = Join-Path $FromImageDir 'user\save'
-    if (-not (Test-Path -LiteralPath $from)) { return @("No saves in $FromImageDir\user\save: nothing to copy.") }
-    $copied = @(); $kept = @()
-    foreach ($acct in @(Get-ChildItem -LiteralPath $from -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*-coop' })) {
-        $to = Join-Path $ToImageDir "user\save\$($acct.Name)"
-        foreach ($e in @(Get-ChildItem -LiteralPath $acct.FullName -Force -ErrorAction SilentlyContinue)) {
-            if (-not ($e.Name -like 'slot_*' -or $e.Name -in @('account.sav', 'option.sav'))) { continue }
-            $dest = Join-Path $to $e.Name
-            if (Test-Path -LiteralPath $dest) { $kept += $e.Name; continue }
-            New-Item -ItemType Directory -Force -Path $to | Out-Null
-            Copy-Item -LiteralPath $e.FullName -Destination $dest -Recurse -Force
-            if ($e.Name -like 'slot_*') { $copied += $e.Name }
-        }
-    }
-    $say = @()
-    if ($copied) { $say += "Copied your Longshot save slot(s) $($copied -join ', ') into the co-op game (your Longshot's own saves are not changed)." }
-    else { $say += 'No save slots copied.' }
-    if ($kept) { $say += "  Already in the co-op game, so left as they are: $($kept -join ', ')." }
-    $say
 }
 
 # --- Downloads with retries, curl.exe and the co-op mirror (kit-mirror, 0.11.1) ------------------------------------
@@ -4750,23 +3737,174 @@ function Get-KitDownload([string[]]$Urls, [string]$To, [string]$Sha256, [string[
     return ($failed -join '; ')
 }
 
-# What a player reads when a download failed everywhere: which hosts failed and why, that the mirror was tried, the
-# usual causes on the PC's side, and a URL to try in a browser.
-function Get-KitDownloadFailText([string]$File, [string]$Why, [string]$TestUrl, [bool]$HadMirror) {
-    $tried = if ($HadMirror) { "Longshot's servers and the co-op mirror on GitHub" } else { "Longshot's servers (this kit has no mirror for it)" }
-    @(
-        "The download of $File failed. The kit tried $tried, each several times and with curl.exe:"
-        "  $Why"
-        'This is nearly always something on this PC or network: an antivirus that scans HTTPS/web traffic (Avast, AVG,'
-        'Kaspersky, ESET, Bitdefender, Norton: turn its web shield or HTTPS scanning off for the build), a VPN or proxy,'
-        'or a firewall. Test: open this in your browser:'
-        "  $TestUrl"
-        'If the browser downloads it but this script cannot, the antivirus or a proxy blocks PowerShell. Start again: what was'
-        'downloaded is kept. Still stuck: scripts\collect-logs.cmd, and attach its zip to /bugreport on the Discord.'
-    ) -join "`n"
+# design-custom-models-0145 phase 1: installed custom models. One folder = one model in <profile>\coop-models (never in
+# mods: there it would replace Link for everyone). Each becomes a skin of the pack, made on this PC (build.py --skin
+# ID=FOLDER; the checks K1-K10 are the pack tool's, tools\puppet_pack\coop_models.py, and a refused model is left out
+# alone with its line). The id: coop-model.json's "id" when it is 1-20 letters/digits, else the folder's name cut to
+# them. At most $script:KitCoopModelsMax, by id; a second folder with an id already taken is left out. Nothing is ever
+# downloaded: another player's model shows only when this PC has the same files (the same hash).
+$script:KitCoopModelsMax = 8
+function Get-KitCoopModelsDir([string]$ProfileDir) {
+    if (-not $ProfileDir) { return '' }
+    return (Join-Path $ProfileDir 'coop-models')
 }
 
-# The kit's puppet pack command, one place for every caller (hookshot-build.ps1's pack step, make-puppet-pack.cmd, the
+function Get-KitCoopModelId([string]$Folder) {
+    $meta = Join-Path $Folder 'coop-model.json'
+    if (Test-Path -LiteralPath $meta -PathType Leaf) {
+        try {
+            $id = "$(([System.IO.File]::ReadAllText($meta) | ConvertFrom-Json -ErrorAction Stop).id)"
+            if ($id -cmatch '^[A-Za-z0-9]{1,20}$') { return $id }
+        } catch { }
+    }
+    $id = ((Split-Path -Leaf $Folder) -replace '[^A-Za-z0-9]', '')
+    if ($id.Length -gt 20) { $id = $id.Substring(0, 20) }
+    return $id
+}
+
+# [{ Id; Folder }] of the installed models, sorted by id (case-blind), at most $script:KitCoopModelsMax.
+function Get-KitCoopModels([string]$ProfileDir) {
+    $dir = Get-KitCoopModelsDir $ProfileDir
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
+    $seen = @{}
+    $out = @()
+    $folders = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $_.Name -notlike '_*' })
+    $rows = @(foreach ($f in $folders) { [pscustomobject]@{ Id = (Get-KitCoopModelId $f.FullName); Folder = $f.FullName } })
+    foreach ($r in @($rows | Where-Object { $_.Id } | Sort-Object { $_.Id.ToLowerInvariant() }, Folder)) {
+        $k = $r.Id.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $out += $r
+        if ($out.Count -ge $script:KitCoopModelsMax) { break }
+    }
+    return $out
+}
+
+# The installed models' key (each id, file path, size and write time): another key makes the pack again
+# (Get-PuppetPackHint, coop_puppet.json "models_key"). '' with none.
+function Get-KitCoopModelsKey([string]$ProfileDir) {
+    $models = @(Get-KitCoopModels $ProfileDir)
+    if (-not $models) { return '' }
+    $lines = foreach ($m in $models) {
+        "model|$($m.Id)"
+        foreach ($f in @(Get-ChildItem -LiteralPath $m.Folder -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+            "$($f.FullName.Substring($m.Folder.Length).ToLowerInvariant())|$($f.Length)|$($f.LastWriteTimeUtc.Ticks)"
+        }
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($lines -join "`n")))
+        return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally { $sha.Dispose() }
+}
+
+# The profile folder of a pack folder (<profile>\mods\coop-puppet or _coop-puppet.new): '' when that is no folder.
+function Get-KitPackProfileDir([string]$PackDir) {
+    if (-not $PackDir) { return '' }
+    $mods = Split-Path -Parent $PackDir
+    if (-not $mods -or (Split-Path -Leaf $mods) -ne 'mods') { return '' }
+    return (Split-Path -Parent $mods)
+}
+
+# The pack command's model arguments: --skin ID=FOLDER per installed model and --models-key; none without models.
+function Get-KitCoopModelArgs([string]$ProfileDir) {
+    $models = @(Get-KitCoopModels $ProfileDir)
+    if (-not $models) { return @() }
+    $a = @()
+    foreach ($m in $models) { $a += @('--skin', "$($m.Id)=$($m.Folder)") }
+    return ($a + @('--models-key', (Get-KitCoopModelsKey $ProfileDir)))
+}
+
+# design-custom-models-0145 phase 2: your own Link in the model you wear. The pack made each model's own Player pack
+# per age (coop_puppet.json skins[].self_files: {romfs path: file beside the pack}); the one you wear is put over
+# romfs\Pack\Actor\Player_<Age>.pack.zs for you only, as your own tunic is (Set-KitSelfTunic). What was there before
+# (the pack's own liftable Player_Child, or nothing) is kept in coop_skin_self\_base and put back when you wear Link
+# again. Phase 3: a model's tunics too (self_files Pack/Actor/Armor_<Age>_<name>.pack.zs, the game's tunic naming the
+# model's), kept and put back the same way. Returns the files put in.
+function Set-KitSelfModel([string]$PackDir, [string]$Id) {
+    $romfs = Join-Path $PackDir 'romfs'
+    $base = Join-Path $PackDir 'coop_skin_self\_base'
+    $put = [ordered]@{}
+    if ($Id) {
+        try {
+            $json = [System.IO.File]::ReadAllText((Join-Path $PackDir 'coop_puppet.json')) | ConvertFrom-Json -ErrorAction Stop
+            foreach ($s in @($json.skins)) {
+                if ("$($s.id)" -ine $Id -or -not $s.self_files) { continue }
+                foreach ($f in $s.self_files.PSObject.Properties) {
+                    if ($f.Name -match '^Pack/Actor/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
+                        $src = Join-Path $PackDir $f.Value
+                        if (Test-Path -LiteralPath $src -PathType Leaf) { $put[$f.Name] = $src }
+                    }
+                }
+            }
+        } catch { $put = [ordered]@{} }
+    }
+    # Every name worn now or kept from before (a tunic of the model worn last time is put back too).
+    $names = [ordered]@{ 'Player_Adult' = $true; 'Player_Child' = $true }
+    foreach ($k in $put.Keys) { $names[[System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileNameWithoutExtension($k))] = $true }
+    if (Test-Path -LiteralPath $base -PathType Container) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $base -File -ErrorAction SilentlyContinue)) {
+            if ($f.Name -match '^(Armor_(Adult|Child)_[A-Za-z0-9_]+)\.(pack\.zs|none)$') { $names[$Matches[1]] = $true }
+        }
+    }
+    foreach ($n in @($names.Keys)) {
+        $rel = "Pack/Actor/$n.pack.zs"
+        $dst = Join-Path $romfs $rel
+        $keep = Join-Path $base "$n.pack.zs"
+        $none = Join-Path $base "$n.none"
+        if ($put.Contains($rel)) {
+            # (the pack's own file kept once: a second start in a model never keeps the model's copy as the base)
+            if (-not (Test-Path -LiteralPath $keep) -and -not (Test-Path -LiteralPath $none)) {
+                New-Item -ItemType Directory -Force -Path $base | Out-Null
+                if (Test-Path -LiteralPath $dst -PathType Leaf) { Copy-Item -LiteralPath $dst -Destination $keep -Force }
+                else { [System.IO.File]::WriteAllText($none, '') }
+            }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            Copy-Item -LiteralPath $put[$rel] -Destination $dst -Force
+        } elseif (Test-Path -LiteralPath $keep) {
+            Copy-Item -LiteralPath $keep -Destination $dst -Force
+            Remove-Item -LiteralPath $keep -Force
+        } elseif (Test-Path -LiteralPath $none) {
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
+            Remove-Item -LiteralPath $none -Force
+        }
+    }
+    return @($put.Keys)
+}
+
+# The model you wear: <profile>\coop-model.txt (its first line, an installed model's id; empty or no file: Link). The
+# game gets it as LICHII_COOP_SKIN (CoopPuppetConfig: it sends that model's hash as MOD_DATA coop/skin). Returns the id
+# or ''. LICHII_COOP_SKINS=0: off (nothing worn, nothing sent, nobody shown in a model).
+function Set-KitCoopModelEnv([string]$ProfileDir, [string]$PackDir = '') {
+    $id = ''
+    $file = if ($ProfileDir) { Join-Path $ProfileDir 'coop-model.txt' } else { '' }
+    if ($env:LICHII_COOP_SKINS -notmatch '^(0|off)$' -and $file -and (Test-Path -LiteralPath $file -PathType Leaf)) {
+        $first = "$(@(Get-Content -LiteralPath $file -TotalCount 1 -ErrorAction SilentlyContinue))".Trim()
+        $known = @(Get-KitCoopModels $ProfileDir | Where-Object { $_.Id -ieq $first })
+        if ($first -and $known) { $id = $known[0].Id }
+        elseif ($first) { Write-Host "Your Link: coop-model.txt names '$first', which is no model in coop-models: you stay Link." }
+    }
+    if (-not $PackDir -and $ProfileDir) { $PackDir = Join-Path $ProfileDir 'mods\coop-puppet' }
+    # Phase 2: your own Link in it (its Player packs over the pack's), or back to the pack's own.
+    $own = if ($PackDir -and (Test-Path -LiteralPath (Join-Path $PackDir 'coop_puppet.json'))) { @(Set-KitSelfModel $PackDir $id) } else { @() }
+    if ($id -and -not $own.Count) { Write-Host "Your model: $id is not in the puppet pack yet (it is made at the next pack make): you stay Link for now." }
+    if ($id) { $env:LICHII_COOP_SKIN = $id; Write-Host "Your model: $id (the others see it when they have the same model installed)." }
+    elseif ($env:LICHII_COOP_SKIN) { Remove-Item env:LICHII_COOP_SKIN }
+    # Phase 2: the menu's Model row: the models the pack has (LICHII_COOP_MODELS, "A,B") and the file its choice goes to.
+    $ids = @()
+    if ($env:LICHII_COOP_SKINS -notmatch '^(0|off)$' -and $PackDir) {
+        try {
+            $json = [System.IO.File]::ReadAllText((Join-Path $PackDir 'coop_puppet.json')) | ConvertFrom-Json -ErrorAction Stop
+            $ids = @(@($json.skins) | ForEach-Object { "$($_.id)" } | Where-Object { $_ -cmatch '^[A-Za-z0-9]{1,20}$' })
+        } catch { $ids = @() }
+    }
+    if ($ids.Count) { $env:LICHII_COOP_MODELS = $ids -join ',' } elseif ($env:LICHII_COOP_MODELS) { Remove-Item env:LICHII_COOP_MODELS }
+    if ($file) { $env:LICHII_COOP_MODEL_FILE = $file } elseif ($env:LICHII_COOP_MODEL_FILE) { Remove-Item env:LICHII_COOP_MODEL_FILE }
+    return $id
+}
+
+# The kit's puppet pack command, one place for every caller (puppet-pack.ps1, make-puppet-pack.cmd, the
 # test kits' jobs): python's arguments for tools\puppet_pack\build.py from the game file $From into the pack folder $Mod.
 # --title-rows / --pause-tab: the title's Host, Join and Co-op Settings rows and the pause menu's Multiplayer tab. They
 # make the pack replace three files the game reads at boot (each language's Mals archive, the Title and Common layout
@@ -4797,108 +3935,16 @@ function Get-KitFormsPackArgs([string]$HookshotDir) {
 
 # $VoiceCache (row 490): the kit's voice cache folder (hookshot\voice-cache, outside every MANIFEST so an update keeps it);
 # the Character Select voices made once are put back from it instead of made again (~20 min). Empty: no cache (lanes).
-function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod, [string]$VoiceCache = '') {
+# $PartsStore (speed-pack-install-0144, design-pack-parts-0144): the pack's parts store (<Squadala home>\pack\parts, outside
+# every MANIFEST): each part whose key still holds after an update (its code, the game, its flags) is linked back from it
+# instead of made again (parts.py). Empty: every part is made (lanes, hand builds).
+function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod, [string]$VoiceCache = '', [string]$PartsStore = '') {
     $a = @('-I', '-B', '-u', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--enemy-forms', '--puppet-carry')
     if ($VoiceCache) { $a += @('--voice-cache', $VoiceCache) }
+    if ($PartsStore) { $a += @('--parts-store', $PartsStore) }
+    # design-custom-models-0145: the models installed in <profile>\coop-models (the pack folder's profile)
+    $a += @(Get-KitCoopModelArgs (Get-KitPackProfileDir $Mod))
     return $a
-}
-
-# Row 235: the no-Python start. The puppet pack's menu files (coop_puppet.json "title_menu" and "pause_menu": larger copies
-# of files the game reads at boot) are only safe while the size table the game reads holds their sizes, which only
-# merge_tables.py can check. Without it, move them to <pack>\_coop-menus (the game never reads them there), where
-# merge_tables.py guard_menus keeps them too; its next run puts them back. Returns how many files it moved.
-function Move-KitMenuFilesAside([string]$Mods) {
-    $moved = 0
-    $packs = @(Get-ChildItem -LiteralPath (Join-Path $Mods 'contents') -Directory -ErrorAction SilentlyContinue |
-        ForEach-Object { Join-Path $_.FullName 'coop-puppet' } | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'coop_puppet.json') })
-    foreach ($pack in $packs) {
-        # Only where another mod could win a size table the pack has (a same-name table in another mod folder; folders
-        # starting with _ are skipped as Longshot does): when the pack's own table is the only one, its menus are safe.
-        $tables = @(Get-ChildItem -LiteralPath (Join-Path $pack 'romfs\System\Resource') -Filter '*.rsizetable.zs' -File -ErrorAction SilentlyContinue | ForEach-Object Name)
-        $others = $false
-        foreach ($t in $tables) {
-            $hit = Get-ChildItem -LiteralPath $Mods -Recurse -Filter $t -File -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -notlike "$pack\*" -and $_.FullName -like '*\romfs\System\Resource\*' -and $_.FullName -and $_.FullName.Substring($Mods.TrimEnd('\').Length) -notmatch '\\_[^\\]*\\' } | Select-Object -First 1
-            if ($hit) { $others = $true; break }
-        }
-        if (-not $others) { continue }
-        try {
-            $m = Get-Content -LiteralPath (Join-Path $pack 'coop_puppet.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-            # (the pack's own list, coop_puppet.json "menu_keys" = puppet_pack ui_pack.MENU_KEYS, as merge_tables.py
-            # reads it; a pack without it: the two old keys. charsel_native, co-op's Characters tab, goes with them)
-            $keys = @($m.menu_keys | Where-Object { $_ -is [string] -and $_ })
-            if ($keys.Count -eq 0) { $keys = @('title_menu', 'pause_menu') }
-            foreach ($key in $keys) {
-                foreach ($rel in @($m.$key)) {
-                    if (-not ($rel -is [string]) -or -not $rel) { continue }
-                    $src = Join-Path $pack ('romfs\' + $rel.Replace('/', '\'))
-                    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
-                    $dst = Join-Path $pack ('_coop-menus\' + $rel.Replace('/', '\'))
-                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-                    Move-Item -LiteralPath $src -Destination $dst -Force
-                    $moved++
-                }
-            }
-        } catch { }
-    }
-    return $moved
-}
-
-# #48: Longshot serves ONE resource size table, the winning mod's. A seed made on OOTRR's website (its folder put into
-# mods by hand) has its own, made without the puppet pack's entries, so the others could not be shown. Before the game
-# starts, tools\puppet_pack\merge_tables.py writes ONE table where the game reads it: that mod's entries and every
-# other mod's that is on (the pack's too), keeping its own in <mod>\_coop-size-table (undo: merge_tables.py --undo).
-# Last it writes <mod>\coop-merged.txt, which the module checks (MergedByKit) to keep the puppets on. Never stops the start. The lines it says, for the window.
-function Invoke-KitSizeTableMerge([string]$Kit, [string]$ExeDir, [string]$Python = '') {
-    $python = if ($Python) { $Python } else { Join-Path $Kit 'hookshot\tools\python\python.exe' }
-    $tool = Join-Path $Kit 'tools\puppet_pack\merge_tables.py'
-    $mods = Join-Path $ExeDir 'mods'
-    if (-not (Test-Path -LiteralPath $tool) -or -not (Test-Path -LiteralPath $mods)) { return @() }
-    if (-not (Test-Path -LiteralPath $python)) {
-        # Row 235: without the merge nobody checks that the size table the game reads holds the pack's menu files, and a
-        # mod whose table wins (Character Select) crashed both games at the title. So park them, as merge_tables.py's
-        # guard_menus does (the game keeps its own menus, co-op works from the Minus menu).
-        $parked = Move-KitMenuFilesAside $mods
-        $msg = "Size tables: not merged (no Python in $(Split-Path -Parent $python)): with a mod that has its own size table, the other players can't be shown."
-        if ($parked) { $msg += " The title's co-op rows and the pause menu's Multiplayer tab are off this start ($parked files kept aside); the next start with Python puts them back." }
-        return @($msg)
-    }
-    $romfs = @((Join-Path $ExeDir 'romfs'), (Join-Path (Split-Path -Parent $ExeDir) 'romfs')) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Pack') } | Select-Object -First 1
-    $pyArgs = @('-I', '-B', $tool, '--mods', $mods)
-    if ($romfs) { $pyArgs += @('--romfs', $romfs) }
-    $before = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $failed = $false
-    try {
-        $out = @(& $python @pyArgs 2>&1 | ForEach-Object { "$_" })
-        # Python died before main() (an import error, a Traceback) without saying either of its own lines: unchecked.
-        if ($LASTEXITCODE -ne 0 -and -not ($out | Where-Object { $_ -match '^\s*(Size tables|Menus):' })) { $failed = $true }
-        # (row 474: the seeds kept this start get the tables as merged now; see Complete-KitSeedKeptNotes for when a
-        # note stays empty)
-        if (-not $failed) { Complete-KitSeedKeptNotes $mods }
-    } catch { $out = @("Size tables: not merged ($($_.Exception.Message))."); $failed = $true }
-    $ErrorActionPreference = $before
-    if ($failed) {
-        $parked = Move-KitMenuFilesAside $mods
-        if ($parked) { $out += "Menus: the merge did not run ($parked of the puppet pack's menu files kept aside; the title's co-op rows and the pause menu's Multiplayer tab are off this start)." }
-    }
-    return $out
-}
-
-# The Discord status (docs/setup.md, "Discord"): Squadala!'s Discord application and this kit's release in the game's
-# longshot_options.ini (discord_app_id=, discord_details=, discord_state=), scripts\discord_status.py. A line the player
-# changed stays theirs; the Insert menu's "Discord status" row turns it off. Never stops the start. The lines it says.
-function Invoke-KitDiscordStatus([string]$Kit, [string]$ExeDir) {
-    $python = Join-Path $Kit 'hookshot\tools\python\python.exe'
-    $tool = Join-Path $Kit 'scripts\discord_status.py'
-    if (-not (Test-Path -LiteralPath $tool) -or -not (Test-Path -LiteralPath $python)) { return @() }
-    $before = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $out = @(& $python -I -B $tool --options (Join-Path $ExeDir 'longshot_options.ini') --version-file (Join-Path $Kit 'VERSION.txt') 2>&1 | ForEach-Object { "$_" })
-    } catch { $out = @("Discord status: not set ($($_.Exception.Message)).") }
-    $ErrorActionPreference = $before
-    return $out
 }
 
 # ---- v4 kit paths: ONE layout source (design-longshot4-install section 3, appendix A2/A3; phase I1b) ----
@@ -5114,6 +4160,55 @@ function Get-KitV4KeepBase([string[]]$Entries, [string]$SettingsPath) {
 # in the profile's run log; the run before's is kept as squadala-run.1.log. Returns the builder's process.
 # $script:KitV4PlayRun (tests): a scriptblock (program, arguments, run log) -> a process-like object.
 $script:KitV4PlayRun = $null
+# fix-local-games-vram-over-allowance-0144 (row 1542: two games on an 8 GB card, each over the driver's allowance, both
+# 'device lost'): the share a local game starts with (local-coop.ps1 Set-KitLocalEnvironment) is read once, at its start, so a game that runs already when the session grows
+# (game 1 started alone, then Start the games / Start missing games) kept the whole card. Every game the kit starts on
+# Longshot 4 therefore reads its share of the card from its profile's squadala\vram-share.txt too: Longshot's own
+# RX_VK_TEST_ALLOWED_FILE (gpu/vk/vk_vma.cpp vram_usage: the file's MB bound the driver's allowance, read again once a
+# second; 0 or no file = the driver's), which every rule that gives memory back reads (texture budget, compaction, shadows,
+# mirrors). One game: 0. A local session writes its share there for every game it starts and every game that runs
+# (local-coop.ps1 Add-KitLocalCoopV4), so a running game shrinks in play. The player's own RX_VK_TEST_ALLOWED_FILE (the
+# environment, unless it is a kit file inherited from a game, or the first longshot_env.txt the game reads) is kept.
+$script:KitV4VramFileName = 'vram-share.txt'
+$script:KitV4VramFileAtLoad = $env:RX_VK_TEST_ALLOWED_FILE
+if ($script:KitV4VramFileAtLoad -and ([System.IO.Path]::GetFileName($script:KitV4VramFileAtLoad) -eq $script:KitV4VramFileName)) { $script:KitV4VramFileAtLoad = $null }
+# (the share in MB of the next Start-KitV4Play, set by local-coop.ps1 Set-KitLocalEnvironment; taken and put back to 0)
+$script:KitV4VramShareMB = 0
+function Get-KitV4VramFile([string]$ProfileDir) { return (Join-Path (Join-Path $ProfileDir 'squadala') $script:KitV4VramFileName) }
+# True when the first of $Files that is there sets $Name (a line <name>=<value>, not a note).
+function Test-KitEnvFileSets([string[]]$Files, [string]$Name) {
+    foreach ($f in @($Files | Where-Object { $_ })) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+        $t = ''
+        try { $t = [System.IO.File]::ReadAllText($f) } catch { }
+        return ($t -match ('(?m)^[\uFEFF\s]*' + [regex]::Escape($Name) + '[ \t]*=[ \t]*[^\s#]'))
+    }
+    return $false
+}
+# The switch files a Longshot 4 game of $ProfileDir reads, the first there is taken (build-core game_env.rs file_of).
+function Get-KitV4EnvFiles([string]$ProfileDir, [string]$GameDir) {
+    if ($env:HOS_ENV_FILE) { return @($env:HOS_ENV_FILE) }
+    $f = @()
+    if ($ProfileDir) { $f += (Join-Path $ProfileDir 'longshot_env.txt') }
+    if ($GameDir) { $f += @((Join-Path $GameDir 'config\longshot_env.txt'), (Join-Path $GameDir 'longshot_env.txt')) }
+    return $f
+}
+# Whether the games of $ProfileDir read the kit's share file (false: the player's own RX_VK_TEST_ALLOWED_FILE).
+function Test-KitV4VramFileOurs([string]$ProfileDir, [string]$GameDir) {
+    if ($script:KitV4VramFileAtLoad) { return $false }
+    return (-not (Test-KitEnvFileSets (Get-KitV4EnvFiles $ProfileDir $GameDir) 'RX_VK_TEST_ALLOWED_FILE'))
+}
+# Writes $MB (0: the driver's allowance) to the profile's share file; true when written.
+function Set-KitV4VramShare([string]$ProfileDir, [int]$MB) {
+    if (-not $ProfileDir) { return $false }
+    $f = Get-KitV4VramFile $ProfileDir
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        [System.IO.File]::WriteAllText($f, "$([math]::Max(0, $MB))`r`n")
+        return $true
+    } catch { return $false }
+}
+
 # Run values outlive Longshot's own restart (fix-v4-restart-runset, patch-v4 0032): the builder starts the game again
 # without LONGSHOT_SET (build-driver play.rs ONE_OFF_VARS), so the whole run list (LONGSHOT_SET's and $Set's, $Set winning)
 # also goes in LONGSHOT_KEEP, with LONGSHOT_KEEP_BASE from the profile's settings.toml (Get-KitV4KeepBase), for this start's
@@ -5145,7 +4240,14 @@ function Start-KitV4Play($Layout, [string[]]$Set = @()) {
     $a = @('play', '--profile', $Layout.Profile)
     foreach ($s in $Set) { $a += @('--set', $s) }
     $a += @('--output', 'user')
-    $had = @{ LONGSHOT_CACHE = $env:LONGSHOT_CACHE; LONGSHOT_KEEP = $env:LONGSHOT_KEEP; LONGSHOT_KEEP_BASE = $env:LONGSHOT_KEEP_BASE }
+    $had = @{ LONGSHOT_CACHE = $env:LONGSHOT_CACHE; LONGSHOT_KEEP = $env:LONGSHOT_KEEP; LONGSHOT_KEEP_BASE = $env:LONGSHOT_KEEP_BASE
+        RX_VK_TEST_ALLOWED_FILE = $env:RX_VK_TEST_ALLOWED_FILE }
+    # (fix-local-games-vram-over-allowance-0144: the game's share of the card, read again in play; one game: 0)
+    $share = $script:KitV4VramShareMB
+    $script:KitV4VramShareMB = 0
+    if ($Layout -and $Layout.Profile -and (Test-KitV4VramFileOurs $Layout.Profile $Layout.GameDir) -and (Set-KitV4VramShare $Layout.Profile $share)) {
+        $env:RX_VK_TEST_ALLOWED_FILE = Get-KitV4VramFile $Layout.Profile
+    }
     try {
         if ($keepList.Count) {
             $env:LONGSHOT_KEEP = $keepList -join ','
@@ -5162,12 +4264,32 @@ function Start-KitV4Play($Layout, [string[]]$Set = @()) {
     }
 }
 
-# The game program a builder process started (longshot-game.exe, its child), waited for up to $Seconds; $null if none.
+# Whether a longshot-game.exe process (its program's path, its command line; '' when not known) is the game itself and
+# not its builder's shader preparation, a short child of the builder too that fills the shader cache and ends (exit 0)
+# at a profile's first start: Longshot starts it as "<exe> --prepare-shaders ...", and from v4.2.0 that exe is its own
+# link in a folder named prepare (<builder cache>\work\<build>\build\prepare\longshot-game.exe). A process that has
+# ended while its builder still holds it is listed with neither: not the game either. (Taken for game 1, its end read
+# as "game 1 closed at its start": no other seat started. The test tools have the same rule: hookshot.py v4_is_game.)
+function Test-KitV4GameProgram([string]$Path, [string]$CommandLine) {
+    if (-not $Path -and -not $CommandLine) { return $false }
+    $parts = @(($Path -replace '/', '\').TrimEnd('\').Split('\'))
+    if ($parts.Count -ge 2 -and $parts[$parts.Count - 2] -ieq 'prepare') { return $false }
+    return -not (@(-split $CommandLine) -contains '--prepare-shaders')
+}
+
+# The game program a builder process started (longshot-game.exe, its child, never its shader preparation:
+# Test-KitV4GameProgram), waited for up to $Seconds after its preparation (if any) ended; $null if none.
 function Get-KitV4GameProcess($Builder, [int]$Seconds = 120) {
     $until = (Get-Date).AddSeconds($Seconds)
     while ($true) {
-        $c = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Builder.Id) AND Name = 'longshot-game.exe'" -ErrorAction SilentlyContinue)
+        $all = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Builder.Id) AND Name = 'longshot-game.exe'" -ErrorAction SilentlyContinue)
+        $c = @($all | Where-Object { Test-KitV4GameProgram "$($_.ExecutablePath)" "$($_.CommandLine)" })
         if ($c) { try { return (Get-Process -Id $c[0].ProcessId -ErrorAction Stop) } catch { } }
+        # (its shader preparation still running (path or command line known): minutes on some cards, 126 s on a test PC,
+        # before the game starts; that time is not the game's, so the wait counts again from its end)
+        if (@($all | Where-Object { ($_.ExecutablePath -or $_.CommandLine) -and -not (Test-KitV4GameProgram "$($_.ExecutablePath)" "$($_.CommandLine)") }).Count) {
+            $until = (Get-Date).AddSeconds($Seconds)
+        }
         if ($Builder.HasExited -or (Get-Date) -ge $until) { return $null }
         Start-Sleep -Milliseconds 500
     }
@@ -5176,7 +4298,7 @@ function Get-KitV4GameProcess($Builder, [int]$Seconds = 120) {
 # Games (longshot-game.exe) running from $GameDir.
 function Get-KitV4RunningGames([string]$GameDir) {
     if (-not $GameDir) { return @() }
-    @(Get-Process longshot-game -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith(($GameDir.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase) })
+    @(Get-Process longshot-game -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith(($GameDir.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase) -and (Test-KitV4GameProgram $_.Path '') })
 }
 
 # ---- v3 places local-coop.ps1 still needs for the v3 start (until I6) ----
@@ -5187,7 +4309,7 @@ $script:KitLocalCopied = @('longshot_options.ini', 'language.txt', 'longshot_pip
     'longshot_computes.bin', 'longshot_module_ids.bin', 'mkw_vk_pipelines.stamp', 'longshot_prepared.bin', 'longshot_pipelines.bin.built')
 # The player's own files in a 0.13 game folder (longshot-install.ps1 Test-SquadalaV3Keep: never removed by the 0.14 disk clean-up).
 $script:KitV3PlayerFiles = @('coop.ini', 'coop-options.ini', 'coop-player.ini', 'player-key.txt', 'longshot_options.ini',
-    'language.txt', 'control.json', 'game-files.txt')
+    'language.txt', 'control.json', 'game-files.txt', 'player-id.txt', 'coop-host-key.txt', 'coop-banlist.txt', 'coop-known.txt')
 function Get-KitV3OptionsFile([string]$Folder) { return (Join-Path $Folder 'longshot_options.ini') }
 function Get-KitV3GameLog([string]$Folder) { return (Join-Path $Folder 'logs\longshot_log.txt') }
 
@@ -5246,15 +4368,29 @@ function Get-KitNucleusErrorFiles([string[]]$Dirs, [int]$Max = 3) {
 # HardwareInformation.qwMemorySize (Win32_VideoController.AdapterRAM stops at 4 GB). @() when unreadable; never
 # throws. $script:KitGpuMemoryOf: tests (a scriptblock returning @{ Name; GB } items).
 $script:KitGpuMemoryOf = $null
+# Whether a display class entry (its MatchingDeviceId, e.g. pci\ven_1002&dev_7312) is an adapter of $Present (the PNP
+# device ids Windows lists now). Nothing listed, or an entry with no id: true (as before: never a card less).
+function Test-KitGpuPresent([string]$MatchingId, [string[]]$Present) {
+    $Present = @($Present | Where-Object { $_ })
+    if (-not $MatchingId -or -not $Present.Count) { return $true }
+    foreach ($d in $Present) { if ($d.StartsWith($MatchingId, [System.StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
 function Get-KitGpuMemory {
     if ($script:KitGpuMemoryOf) { return @(& $script:KitGpuMemoryOf) }
     $out = @()
+    # (fix-local-games-vram-over-allowance-0144: the class key keeps the entries of cards no longer in the PC; one of them, larger
+    # than the card there is, would give each local game a share over its half. Only the adapters Windows has now, when it
+    # says which: Test-KitGpuPresent)
+    $present = @()
+    try { $present = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { "$($_.PNPDeviceID)" } | Where-Object { $_ }) } catch { }
     try {
         $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
         # (SilentlyContinue: the class's Properties key refuses a plain user; Stop would end the whole list there)
         foreach ($key in @(Get-ChildItem -LiteralPath $class -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' })) {
             $p = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
             if (-not $p -or -not $p.DriverDesc) { continue }
+            if (-not (Test-KitGpuPresent "$($p.MatchingDeviceId)" $present)) { continue }
             $m = $p.'HardwareInformation.qwMemorySize'
             if ($null -eq $m) { $m = $p.'HardwareInformation.MemorySize' }
             if ($m -is [byte[]]) { $m = if ($m.Length -ge 8) { [BitConverter]::ToUInt64($m, 0) } elseif ($m.Length -ge 4) { [BitConverter]::ToUInt32($m, 0) } else { 0 } }
@@ -5265,7 +4401,6 @@ function Get-KitGpuMemory {
     } catch { }
     return @($out)
 }
-
 
 # ---- The start window's lines in a file (player report 266: what the start and the update said was not in the logs) ----
 # Start Squadala's window is copied into <kit>\hookshot\logs\start-log.txt (collect-logs.ps1 zips it, and the one

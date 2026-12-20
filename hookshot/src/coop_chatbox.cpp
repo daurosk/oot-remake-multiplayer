@@ -75,6 +75,12 @@ std::optional<std::uint32_t> ParseOpenKey(std::string_view text) {
     return std::nullopt;
 }
 
+bool Box::Wheel(int notches) {
+    if (!open_ || !channels_) return false;
+    scroll_ = std::max(0, scroll_ + kWheelRows * notches);
+    return true;
+}
+
 bool Box::Key(std::uint32_t vk, bool repeat) {
     if (!open_) {
         if (open_key_ != 0 && vk == open_key_ && !repeat && !hidden_) {
@@ -101,9 +107,11 @@ bool Box::Key(std::uint32_t vk, bool repeat) {
         }
         return true;
     }
-    if (channels_ && (vk == kKeyUp || vk == kKeyDown)) {
+    if (channels_ && (vk == kKeyUp || vk == kKeyDown || vk == kKeyPageUp || vk == kKeyPageDown)) {
         skip_open_char_ = false;
-        scroll_ = vk == kKeyUp ? scroll_ + 1 : std::max(0, scroll_ - 1);   // (phase 4 holds it to the history's top)
+        const int step = vk == kKeyUp || vk == kKeyDown ? 1 : kScrollPage;
+        // (older or newer, again on each repeat; the glue holds it to the history's top: HoldScroll)
+        scroll_ = vk == kKeyUp || vk == kKeyPageUp ? scroll_ + step : std::max(0, scroll_ - step);
         return true;
     }
     skip_open_char_ = false;

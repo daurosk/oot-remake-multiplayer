@@ -1,6 +1,6 @@
 coop: v4 load scene guard (v3 0090, rows 860 890): coop.scene.loadNoMap, the game's RequestLoadCurrentScene with no map takes its own exit
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0049. Apply with: git apply hookshot/patches-v4/0051-coop-v4-load-scene-no-map.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0049. Apply with: git apply hookshot/patches-v4/0051-coop-v4-load-scene-no-map.patch
 
 patches/0090-coop-load-scene-no-map on v4: one `jump` site before `ldr x8, [x19, #0x38]` at f_8114b3b0 +0x30
 (main+0x112b3e0, SeqExecuteBancBasedResourceMgrRequestLoadCurrentScene's step). host/coop_bridge.c
@@ -11,19 +11,19 @@ shipped. Without it the step reads [0+0x150] (rows 860 890, ModuleSystemWorker2)
 main (e0f3ccfa): the same words as v3.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 2aa59327d..5db5119f4 100644
+index fe29904bf..26e8a2801 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -439,3 +439,4 @@ coop.status.partFlag	core
+@@ -507,3 +507,4 @@ coop.status.partFlag	core
  coop.screens.charselFree	core
  coop.screens.savePicture	core
  coop.boss.jellyfishUnstick	core
 +coop.scene.loadNoMap	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 416202106..daa3231e5 100644
+index 46a7f3b44..646a53dfd 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -161,6 +161,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -170,6 +170,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.screens.charselFree", handler: Handler::C(host_sys::sites::coop_charsel_free()) },
          EngineCallback { site: "coop.screens.savePicture", handler: Handler::C(host_sys::sites::coop_save_picture()) },
          EngineCallback { site: "coop.boss.jellyfishUnstick", handler: Handler::C(host_sys::sites::coop_jellyfish_unstick()) },
@@ -32,10 +32,10 @@ index 416202106..daa3231e5 100644
          EngineCallback { site: "coop.padButtons", handler: Handler::C(host_sys::sites::coop_pad_buttons()) },
          EngineCallback { site: "coop.padOffSticks", handler: Handler::C(host_sys::sites::coop_pad_off_sticks()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 8f4dba42a..d670dfed5 100644
+index 01b457578..fd297ff59 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -189,6 +189,9 @@ unsafe extern "C" {
+@@ -207,6 +207,9 @@ unsafe extern "C" {
      /// host/coop_bridge.c: `coop.boss.jellyfishUnstick`, 1 (past the unstick, to its return) when the actor a jellyfish's
      /// Unstick reaches has no ModelBind.
      pub fn hos_coop_site_jellyfish_unstick(c: *mut Ctx) -> c_int;
@@ -45,11 +45,18 @@ index 8f4dba42a..d670dfed5 100644
      /// host/coop_bridge.c: `coop.padOffButtons`, the Player's pad read handed to the co-op module (pad site 22); 0.
      pub fn hos_coop_site_pad_off_buttons(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.padButtons`, the Player's pad read handed to the co-op module (pad site 20); 0.
+@@ -1241,4 +1244,6 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_save_picture(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0050): its host functions
+     pub unsafe extern "C" fn hos_coop_site_jellyfish_unstick(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0051): its host functions
++    pub unsafe extern "C" fn hos_coop_site_load_scene_no_map(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index b90b5dcbd..b862ba17b 100644
+index 3e95a4960..20ad6039c 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -85,6 +85,8 @@ site_fns! {
+@@ -76,6 +76,8 @@ site_fns! {
      coop_save_picture => hos_coop_site_save_picture;
      /// `coop.boss.jellyfishUnstick`: an Unstick that reaches an actor with no ModelBind is not run on it (host/coop_bridge.c).
      coop_jellyfish_unstick => hos_coop_site_jellyfish_unstick;
@@ -59,10 +66,10 @@ index b90b5dcbd..b862ba17b 100644
      coop_pad_off_buttons => hos_coop_site_pad_off_buttons;
      /// `coop.padButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 13f012a33..55f839035 100644
+index 74b1f1e94..c9fdb899e 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5665,3 +5665,25 @@ offset = 0x38
+@@ -6511,3 +6511,25 @@ offset = 0x38
  to = 0xe0
  at = "jump"
  builds.e0f3ccfa = { fn = "f_82657340" }
@@ -137,10 +144,10 @@ index 624530fe0..dce555f52 100644
 +    return 1;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index 21455ef0c..4d39e3ae7 100644
+index 86c8fd18b..b0af75987 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -234,6 +234,7 @@ int hos_coop_site_status_part_flag(Ctx *c);
+@@ -255,6 +255,7 @@ int hos_coop_site_status_part_flag(Ctx *c);
  int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Character Select's closed screens let go) */
  int hos_coop_site_save_picture(Ctx *c);       /* (coop.screens.savePicture: 1 when a save slot's picture has no decode heap) */
  int hos_coop_site_jellyfish_unstick(Ctx *c);  /* (coop.boss.jellyfishUnstick: 1 when the unstuck actor has no ModelBind) */

@@ -6,7 +6,6 @@
 
 #include "coop_event_refused.h"
 
-using CoopEventRefused::BossEventHolds;
 using CoopEventRefused::Forgetter;
 using CoopEventRefused::Set;
 
@@ -47,12 +46,3 @@ TEST_CASE("event refused: forgotten when the event word falls, a load begins or 
     CHECK(f.Frame(true, false, false));
 }
 
-TEST_CASE("event refused: a boss gets its own time in our event unless every boss actor of ours was refused") {
-    CHECK_FALSE(BossEventHolds(false, 0, 0));  // no event
-    CHECK_FALSE(BossEventHolds(false, 2, 0));
-    CHECK(BossEventHolds(true, 0, 0));         // an event, no boss actor known: as before
-    CHECK(BossEventHolds(true, 2, 0));         // none refused (the intro, the death, solo): as before
-    CHECK(BossEventHolds(true, 2, 1));         // one part is cast
-    CHECK_FALSE(BossEventHolds(true, 2, 2));   // a sign or Navi in the boss room: the fight goes on
-    CHECK_FALSE(BossEventHolds(true, 1, 1));
-}

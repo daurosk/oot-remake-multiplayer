@@ -11,20 +11,28 @@
 //  - opened (vtable slot 5, the banner's mode) when the strip opens, closed (slot 6) when it closes; never a screen
 //    not ours (found by its class's vtable AND its layout having Pa_SlideListB_00, which SimpleInfo_00 and the chat
 //    window CoopTalk_00 do not);
-//  - each slot shown when SwapView::slots has an entry for it, hidden past either end of the list; its picture
-//    (N_ReplaceIcon_00) and count (N_Num_00) hidden: P-ICONS (forms-icons-342) shows the picture in Pa_ReplaceIcon_00;
+//  - each slot shown when SwapView::slots has an entry for it, hidden past either end of the list; its count
+//    (N_Num_00) hidden; its picture (N_ReplaceIcon_00, fix-form-swap-screen-0144) shown for a slot with a picture: the game's
+//    own picture object (coop_native_icon.h) on the slot's Pa_ReplaceIcon_00/P_ReplaceIcon_00, named the entry's form
+//    actor (SwapView::actors, the pack's UI/Tex/Icon/CoopForm_<X>, tools/puppet_pack/form_icons.py), set again only
+//    when a slot's name changes; Link's slot shows the game's icon of his tunic (CoopEnemyFormsUi::LinkPicture); no
+//    name (an older glue) and an object the game did not make: hidden;
 //  - the name under the cursor in Pa_SlideListB_00/T_Text_00 (SwapView::names, the game's own enemy names); the arrows
 //    N_Arrow_00 / N_Arrow_01 shown while there is more to that side.
 // A pack without the screen: Present is false and nothing is called (the glue keeps P1's hold toggle).
+// CanShow (any thread): the screen is there and its last open did not fail; the banner holds the strip's old line
+// (top of the screen) only while it is false (CoopNativeUi::StripOnBanner).
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "coop_enemy_forms_ui.h"
+#include "coop_native_icon.h"
 #include "coop_native_ui.h"
 
 namespace CoopFormSwapScreen {
@@ -45,6 +53,7 @@ inline constexpr std::uint64_t kPaneSetMsg = 0x439520;  // (text pane, &{text, b
 inline constexpr std::uint64_t kPaneMsgAttrs = 0x10;    // text pane+: its message attributes (coop_party_hud.h)
 inline constexpr std::uint64_t kPaneFlags = 0xa8;       // pane+: u32, bits 22..25 the kind (coop_party_hud.h)
 inline constexpr std::uint32_t kTextPaneKind = 2;
+inline constexpr std::uint64_t kPaneAlphaAll = 0x78;   // pane+: float, its alpha with its parents' (CoopMapPage::kPaneAlpha)
 }  // namespace addr
 
 // The pane paths, as the pack names them (form_swap_ui.py SLOT_NAME, LIST_PART; the game's PaItemBtn_00 and
@@ -56,12 +65,15 @@ inline constexpr const char* kArrowLeftPath = "Pa_SlideListB_00/N_Arrow_00";
 inline constexpr const char* kArrowRightPath = "Pa_SlideListB_00/N_Arrow_01";
 inline constexpr const char* kSlotPicture = "N_ReplaceIcon_00";
 inline constexpr const char* kSlotCount = "N_Num_00";
+// The picture pane inside the slot's picture part (the layout the game's picture object is made on: kPathFind's out).
+inline constexpr const char* kSlotPicturePart = "Pa_ReplaceIcon_00/P_ReplaceIcon_00";
 
 // What one frame writes, from the view and what is shown (pure, tested).
 struct Shown {
     std::array<bool, CoopEnemyFormsUi::kSwapSlots> slots{};   // each slot shown
     bool left = false, right = false;                         // the arrows
     std::string name;                                         // under the cursor
+    std::array<std::string, CoopEnemyFormsUi::kSwapSlots> pictures;   // each slot's texture ("": none)
     bool operator==(const Shown&) const = default;
 };
 Shown ShownFor(const CoopEnemyFormsUi::SwapView& v);
@@ -70,7 +82,12 @@ Shown ShownFor(const CoopEnemyFormsUi::SwapView& v);
 class Screen {
 public:
     // Each frame: `view` the open strip, none when closed. Opens, fills and closes the screen.
-    void Step(CoopNativeUi::Game& game, const std::optional<CoopEnemyFormsUi::SwapView>& view);
+    // now_ms: for the pictures' second log line (~1 s after the first Set; the load is async).
+    void Step(CoopNativeUi::Game& game, const std::optional<CoopEnemyFormsUi::SwapView>& view, std::uint64_t now_ms = 0);
+    // Each frame before Step: CanShow = Present and no failed open since the last good one.
+    void Publish(CoopNativeUi::Game& game, std::uint64_t now_ms);
+    bool can_show() const { return can_show_.load(); }
+    static bool CanShow();   // TheScreen()'s, from any thread
     // Whether the pack's screen is there now (looked up at most once a second while not found; any thread's frame).
     bool Present(CoopNativeUi::Game& game, std::uint64_t now_ms);
     // Lines for the module's log (the first failure of each kind, opens and closes), taken once.
@@ -84,11 +101,16 @@ public:
     static constexpr std::size_t kTextsAt = kPathBytes + 16;
     static constexpr std::size_t kTextBytes = 128;
     static constexpr std::size_t kTexts = 8;
-    static constexpr std::size_t kBlockBytes = kTextsAt + kTexts * (sizeof(CoopNativeUi::Ref) + kTextBytes);
+    // Then the picture objects' scratch (CoopNativeIcon: the pane name, a char* slot, one name).
+    static constexpr std::size_t kIconAt = kTextsAt + kTexts * (sizeof(CoopNativeUi::Ref) + kTextBytes);
+    static constexpr std::size_t kBlockBytes = kIconAt + CoopNativeIcon::kScratchBytes;
 
 private:
     std::uint64_t Find(CoopNativeUi::Game& game);
     std::uint64_t Path(CoopNativeUi::Game& game, std::uint64_t layout, const std::string& path);
+    std::uint64_t PartLayout(CoopNativeUi::Game& game, std::uint64_t layout, const std::string& path,
+                             std::uint64_t* name = nullptr);
+    void SayPictures(CoopNativeUi::Game& game, const char* when);
     bool Fill(CoopNativeUi::Game& game, std::uint64_t screen, const Shown& s, bool all);
     bool SetName(CoopNativeUi::Game& game, std::uint64_t pane, const std::string& name);
     void Say(const std::string& line);
@@ -96,6 +118,14 @@ private:
     std::uint64_t block_ = 0;
     std::uint64_t layout_ = 0;    // the layout the panes below were found in
     std::array<std::uint64_t, CoopEnemyFormsUi::kSwapSlots> slot_{}, picture_{}, count_{};
+    std::array<std::uint64_t, CoopEnemyFormsUi::kSwapSlots> icon_{};   // the picture objects (0: none)
+    std::array<std::string, CoopEnemyFormsUi::kSwapSlots> set_;        // the name last set on each (reset on close)
+    std::size_t icon_layouts_ = 0;   // layouts picture objects were made on
+    bool pictures_said_ = false, pictures_later_ = false;   // the pictures' log line, and its second one due
+    std::uint64_t pictures_ms_ = 0, now_ms_ = 0;
+    std::size_t pictures_slot_ = 0;   // the slot of the first Set
+    bool failed_ = false;             // an open failed (or its layout was not readable) since the last good one
+    std::atomic<bool> can_show_{false};
     std::uint64_t name_ = 0, left_ = 0, right_ = 0;
     bool open_ = false;           // ours is open (we opened it and have not closed it)
     std::optional<Shown> shown_;  // what it shows

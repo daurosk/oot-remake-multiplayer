@@ -163,8 +163,9 @@ private:
         std::uint64_t table = 0;
         if (!guest.Read(t.actor + kActorComponents, &table, sizeof table) || table == 0 ||
             !guest.Read(table + kComponentBsa, &t.bsa, sizeof t.bsa) || t.bsa == 0 ||
-            !guest.Read(t.bsa + kBsaBrainVerb, &t.old_verb, sizeof t.old_verb)) {
-            Say("touch " + t.name + " " + Hex(t.actor) + ": no BSA or brain verb read: not taken");
+            !guest.Read(t.bsa + kBsaBrainVerb, &t.old_verb, sizeof t.old_verb) ||
+            !bn::addr::BrainVerbSettable(t.old_verb)) {  // rca-brain-root-null-c9a58-0144: Resume puts it back
+            Say("touch " + t.name + " " + Hex(t.actor) + ": no BSA or brain verb read (or verb 0): not taken");
             quiet_until_ms_ = now + kAfterMs;
             return std::nullopt;
         }

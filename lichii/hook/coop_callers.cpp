@@ -99,6 +99,12 @@ std::optional<std::uint64_t> Invoke(CoopPuppet::Guest& guest, const CoopPuppet::
     return raw(call);
 }
 
+int CurrentOrder() {
+    Callers& c = The();
+    std::lock_guard lock(c.mutex);
+    return c.current == 0 || c.current > c.list.size() ? 0 : c.list[c.current - 1].first;
+}
+
 void ResetForTest(Caller first) {
     Callers& c = The();
     std::lock_guard lock(c.mutex);

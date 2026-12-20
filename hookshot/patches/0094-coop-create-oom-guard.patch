@@ -1,0 +1,197 @@
+From dce2b555ac6f7ee823e953ebd3ebe0b7dc79cff6 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Tue, 15 Dec 2026 15:20:00 -0900
+Subject: [PATCH] Co-op create memory guard: an actor's effect-user array the
+ game could not make: no write at guest 0
+
+main+0x8719c0 makes two arrays for an actor's effect user while the
+actor is created (the game's BaseProcCreateAndDeleteThread). When the
+heap given is full (tryAlloc 0 at main+0x871a40 / main+0x871b34) the
+game skips storing the array but still calls the binder (main+0x32b6d0
+at main+0x871adc), which writes each entry into the array it never
+made: a write at guest 0 (crash lr 0x8034b858), seen with several co-op
+players in Castle Town Market.
+
+nx2/coop_create_oom_guard.py: Lifter.unless (patch 0023) at the
+function's own labels main+0x871ab8 and main+0x871ac8: an array with a
+count that was not made is asked once of the heap the game itself uses
+when it is given none ([HeapMgr + 8], main+0x871b74), through the
+game's own tryAlloc calls (labels main+0x871a34 / main+0x871b28); still
+not made, the bind is skipped by the function's epilogue (no write, no
+'bound' byte). One log line each time (at most 8 per site): size, heap,
+its class and the two callers. Build e0f3ccfa only, words checked.
+Called from nx2/coop_hooks.py install().
+---
+ nx2/coop_create_oom_guard.py | 146 +++++++++++++++++++++++++++++++++++
+ nx2/coop_hooks.py            |   2 +
+ 2 files changed, 148 insertions(+)
+ create mode 100644 nx2/coop_create_oom_guard.py
+
+diff --git a/nx2/coop_create_oom_guard.py b/nx2/coop_create_oom_guard.py
+new file mode 100644
+index 000000000..8a830b6b8
+--- /dev/null
++++ b/nx2/coop_create_oom_guard.py
+@@ -0,0 +1,146 @@
++"""Co-op's guard for an actor whose effect-user array the game could not make (oot-remake-multiplayer's patch 0094, its
++docs/hookshot.md "Create memory guard"; fix-create-oom-crash-0144, reports/rca-crash-create-8034b858-0144-2.md).
++
++main+0x8719c0 (x0 the effect user's property set, w1 the index, x2 a heap) makes two arrays for an actor's effect user
++while the actor is created (main+0x3bcdd78 -> main+0x8715c0 -> bl main+0x8719c0 at main+0x871680; the game's
++BaseProcCreateAndDeleteThread). Each is asked of the heap given (vtable +0x30, tryAlloc(size, 8), main+0x871a40 and
++main+0x871b34). When the heap is full (Castle Town Market with several co-op players) tryAlloc returns 0: the game skips
++storing the array (cbz x0 at main+0x871a44 -> main+0x871ab8; cbz x0 at main+0x871b38 -> main+0x871ac8) but still calls
++the binder (vtable +0x50 at main+0x871adc, main+0x32b6d0), which writes each entry into the array it never made:
++`stp x8, x9, [x27]` at main+0x32b85c, x27 = 0 + index * 16, a write at guest 0 (crash lr 0x8034b858).
++
++The guard (Lifter.unless, patch 0023; plain instructions at the function's own labels):
++- main+0x871ab8 (`ldr w22, [x25, #0x10]`, where both the first array's failure and its success go): with x0 = 0 and the
++  count w24 >= 1 the first array was not made. Asked once more of the heap the game itself uses when it is given none
++  (main+0x871b74: [HeapMgr + 8], HeapMgr in x19 from main+0x871a20): x0 = that heap, x1 = w24 * 16, to main+0x871a34 (the
++  game's own tryAlloc call, the label its cbnz at main+0x871b8c uses), x19 = 0 marking the second try. Made: on as
++  shipped. Not made (or no such heap, or it is the heap given): the replaced load, then the bind is skipped below.
++- main+0x871ac8 (`ldr x8, [x21]`, the bind's first instruction, where every path meets): when an array with a count
++  >= 1 is missing ([entry + 8] for w24, [entry + 0x18] for w22; the entry x27): the second array is asked once of that
++  heap the same way (to main+0x871b28, the label of the game's second tryAlloc). Else the bind is skipped: the function's
++  epilogue (main+0x871ae4..0x871b04: x19..x30 from the frame of its prologue, sp + 0x70, return) without the bind and
++  without its 'bound' byte ([entry + 0x20] stays as it was). The effect user then has no property values (an empty
++  array: count 0, no pointer), as for a resource with none; the actor is made and the game goes on.
++
++One log line each time (at most 8 a run per site): the size asked, the heap (x26), its class (vtable, main-relative),
++what the guard did and the return addresses of this function's caller and the caller's caller (the saved x30 of the two
++frames). The co-op module (Director, lichii/hook/coop_create_gate.h) stops asking for new actors in a scene where the
++game drops creates, so this is the last line of defence, not the way the Market is handled.
++
++The words are checked and the build id; another game version leaves the guard out.
++"""
++
++MAIN = 0x80020000
++BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
++FIRST = 0x871ab8           # ldr w22, [x25, #0x10]: after the first tryAlloc (made, not made, or count < 1)
++BIND = 0x871ac8            # ldr x8, [x21]: the bind's first instruction
++FIRST_ALLOC = 0x871a34     # ldr x8, [x0]: the first tryAlloc (x0 the heap, x1 the size)
++SECOND_ALLOC = 0x871b28    # ldr x8, [x0]: the second tryAlloc
++WORDS = ((0x8719c4, 0xd101c3ff),   # sub sp, sp, #0x70: the frame the epilogue below gives back
++         (0x8719c8, 0xa9017bfd),   # stp x29, x30, [sp, #0x10]
++         (0x8719cc, 0xa9026ffc),   # stp x28, x27, [sp, #0x20]
++         (0x8719d0, 0xa90367fa),   # stp x26, x25, [sp, #0x30]
++         (0x8719d4, 0xa9045ff8),   # stp x24, x23, [sp, #0x40]
++         (0x8719d8, 0xa90557f6),   # stp x22, x21, [sp, #0x50]
++         (0x8719dc, 0xa9064ff4),   # stp x20, x19, [sp, #0x60]
++         (0x871a1c, 0x540004eb),   # b.lt main+0x871ab8: count w24 < 1, no array
++         (0x871a20, 0xf94002f3),   # ldr x19, [x23]: the HeapMgr
++         (0x871a34, 0xf9400008),   # ldr x8, [x0]: the first tryAlloc (FIRST_ALLOC)
++         (0x871a38, 0x52800102),   # mov w2, #8
++         (0x871a3c, 0xf9401908),   # ldr x8, [x8, #0x30]
++         (0x871a40, 0xd63f0100),   # blr x8
++         (0x871a44, 0xb40003a0),   # cbz x0, main+0x871ab8: not made -> FIRST, nothing stored
++         (0x871a98, 0xb9000338),   # str w24, [x25]: the first array's count ...
++         (0x871a9c, 0xf9000720),   # str x0, [x25, #8]: ... and pointer (x25 = the entry, x27 after)
++         (0x871ab8, 0xb9401336),   # ldr w22, [x25, #0x10] (FIRST): the second count
++         (0x871ac8, 0xf94002a8),   # ldr x8, [x21] (BIND)
++         (0x871ad8, 0xf9402908),   # ldr x8, [x8, #0x50]
++         (0x871adc, 0xd63f0100),   # blr x8: the binder (main+0x32b6d0), which writes into the arrays
++         (0x871ae0, 0x52800028),   # mov w8, #1
++         (0x871ae4, 0xa9464ff4),   # ldp x20, x19, [sp, #0x60]
++         (0x871ae8, 0xa94557f6),   # ldp x22, x21, [sp, #0x50]
++         (0x871aec, 0x39008368),   # strb w8, [x27, #0x20]: 'bound'
++         (0x871af0, 0xa9445ff8),   # ldp x24, x23, [sp, #0x40]
++         (0x871af4, 0xa94367fa),   # ldp x26, x25, [sp, #0x30]
++         (0x871af8, 0xa9426ffc),   # ldp x28, x27, [sp, #0x20]
++         (0x871afc, 0xa9417bfd),   # ldp x29, x30, [sp, #0x10]
++         (0x871b00, 0x9101c3ff),   # add sp, sp, #0x70
++         (0x871b04, 0xd65f0fff),   # retab
++         (0x871b14, 0xf94002f3),   # ldr x19, [x23]: the HeapMgr again
++         (0x871b28, 0xf9400008),   # ldr x8, [x0]: the second tryAlloc (SECOND_ALLOC)
++         (0x871b30, 0xf9401908),   # ldr x8, [x8, #0x30]
++         (0x871b34, 0xd63f0100),   # blr x8
++         (0x871b38, 0xb4fffc80),   # cbz x0, main+0x871ac8: not made -> BIND, nothing stored
++         (0x871b50, 0xb9001376),   # str w22, [x27, #0x10]: the second array's count ...
++         (0x871b54, 0xf9000f60),   # str x0, [x27, #0x18]: ... and pointer
++         (0x871b74, 0x91002268),   # add x8, x19, #8: the game's own heap when given none ...
++         (0x871b88, 0xf9400100),   # ldr x0, [x8]: ... [HeapMgr + 8]
++         (0x871b8c, 0xb5fff540),   # cbnz x0, main+0x871a34: ... asked at FIRST_ALLOC
++         (0x871bd4, 0x17ffffd5))   # b main+0x871b28: the second tryAlloc's label
++
++# (both texts) a log line, at most 8 a run per site: the size, the heap, its class, what was done, the two callers.
++# (Joined, never %-formatted: the C format's own % signs stay as they are.)
++def _log(size):
++    return ("if (said++ < 8) { uint64_t coop_f = c->x[29], coop_l1 = 0, coop_l2 = 0, coop_vt = 0; "
++            "if (coop_f) { coop_l1 = *(uint64_t *)A64_PTR(coop_f + 8) & 0xffffffffffull; "
++            "coop_f = *(uint64_t *)A64_PTR(coop_f); "
++            "if (coop_f) coop_l2 = *(uint64_t *)A64_PTR(coop_f + 8) & 0xffffffffffull; } "
++            "if (c->x[26]) coop_vt = *(uint64_t *)A64_PTR(c->x[26]) - " + "0x%xull" % MAIN + "; "
++            "hos_log(\"coop: create: an actor's effect-user array (%llu bytes) not made in heap %#llx (class main+%#llx, "
++            "caller lr %#llx, %#llx): %s (nx2/coop_create_oom_guard.py)\", (unsigned long long)(" + size + "), "
++            "(unsigned long long)c->x[26], (unsigned long long)coop_vt, (unsigned long long)coop_l1, "
++            "(unsigned long long)coop_l2, coop_what); } ")
++
++
++_ROOT = ("uint64_t coop_root = c->x[19] ? *(uint64_t *)A64_PTR(c->x[19] + 8) : 0; "
++         "int coop_again = coop_root != 0 && coop_root != c->x[26]; ")
++_WHAT = ("const char *coop_what = coop_again ? \"asked once of the game's own default heap\" : "
++         "\"its bind is skipped\"; ")
++FIRST_COND = "c->x[0] == 0 && (int32_t)(uint32_t)c->x[24] >= 1"
++FIRST_TEXT = ("{ extern void hos_log(const char *fmt, ...); static volatile long said; " + _ROOT + _WHAT +
++              _log("(uint64_t)(uint32_t)c->x[24] * 16") +
++              "if (coop_again) { c->x[19] = 0; c->x[0] = coop_root; c->x[1] = (uint64_t)(uint32_t)c->x[24] << 4; " +
++              "goto L_%08x; } " % (MAIN + FIRST_ALLOC) +
++              "c->x[22] = *(uint32_t *)A64_PTR(c->x[25] + 0x10); }   /* (nx2/coop_create_oom_guard.py) */")
++_FIRST_MISSING = "((int32_t)(uint32_t)c->x[24] >= 1 && *(uint64_t *)A64_PTR(c->x[27] + 8) == 0)"
++_SECOND_MISSING = "((int32_t)(uint32_t)c->x[22] >= 1 && *(uint64_t *)A64_PTR(c->x[27] + 0x18) == 0)"
++BIND_COND = _FIRST_MISSING + " || " + _SECOND_MISSING
++_EPILOGUE = ("{ uint64_t coop_sp = c->x[31]; "
++             "c->x[20] = *(uint64_t *)A64_PTR(coop_sp + 0x60); c->x[19] = *(uint64_t *)A64_PTR(coop_sp + 0x68); "
++             "c->x[22] = *(uint64_t *)A64_PTR(coop_sp + 0x50); c->x[21] = *(uint64_t *)A64_PTR(coop_sp + 0x58); "
++             "c->x[24] = *(uint64_t *)A64_PTR(coop_sp + 0x40); c->x[23] = *(uint64_t *)A64_PTR(coop_sp + 0x48); "
++             "c->x[26] = *(uint64_t *)A64_PTR(coop_sp + 0x30); c->x[25] = *(uint64_t *)A64_PTR(coop_sp + 0x38); "
++             "c->x[28] = *(uint64_t *)A64_PTR(coop_sp + 0x20); c->x[27] = *(uint64_t *)A64_PTR(coop_sp + 0x28); "
++             "c->x[29] = *(uint64_t *)A64_PTR(coop_sp + 0x10); c->x[30] = *(uint64_t *)A64_PTR(coop_sp + 0x18); "
++             "c->x[31] = coop_sp + 0x70; } ")
++BIND_TEXT = ("{ extern void hos_log(const char *fmt, ...); static volatile long said; " + _ROOT +
++             "int coop_first = " + _FIRST_MISSING + "; "
++             "if (coop_first) coop_again = 0; " + _WHAT +
++             _log("coop_first ? (uint64_t)(uint32_t)c->x[24] * 16 : (uint64_t)(uint32_t)c->x[22] * 8") +
++             "if (coop_again) { c->x[19] = 0; c->x[0] = coop_root; c->x[1] = (uint64_t)(uint32_t)c->x[22] << 3; " +
++             "goto L_%08x; } " % (MAIN + SECOND_ALLOC) +
++             _EPILOGUE + "return; }   /* (nx2/coop_create_oom_guard.py: the epilogue, no bind) */")
++
++def install(lifter, img, build_id):
++    """The two guards into lifter.unless (patch 0023); nothing when the build or a word differs. Returns 1 when in."""
++    if build_id != BUILD_ID:
++        print("co-op create memory guard: build %s is not %s: left out" % (build_id or "?", BUILD_ID))
++        return 0
++    for off, want in WORDS:
++        try:
++            have = img.word(MAIN + off)
++        except Exception:
++            have = None
++        if have != want:
++            print("co-op create memory guard: main+%#x holds %s, not %08x: left out" % (
++                off, "?" if have is None else "%08x" % have, want))
++            return 0
++    for site in (FIRST, BIND):
++        if MAIN + site in lifter.unless:
++            print("co-op create memory guard: main+%#x is guarded already: left out" % site)
++            return 0
++    lifter.unless[MAIN + FIRST] = (FIRST_COND, FIRST_TEXT)
++    lifter.unless[MAIN + BIND] = (BIND_COND, BIND_TEXT)
++    print("co-op create memory guard: at main+%#x and main+%#x (an effect-user array not made: the game's default heap "
++          "once, else no bind)" % (FIRST, BIND))
++    return 1
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index 8e713608b..659d07c5a 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -75,6 +75,8 @@ def install(lifter, img, build_id):
+     coop_puppet_bow_guard.install(lifter, img, build_id)
+     import coop_heap_null_guard   # (patch 0076: a pool heap the game could not make takes the game's null return)
+     coop_heap_null_guard.install(lifter, img, build_id)
++    import coop_create_oom_guard   # (patch 0094: an actor's effect-user array the game could not make: no write at guest 0)
++    coop_create_oom_guard.install(lifter, img, build_id)
+     import coop_loading_fade_keep   # (patch 0079: the loading screen made once and never unloaded)
+     coop_loading_fade_keep.install(lifter, img, build_id)
+     import coop_charsel_screens_free   # (patch 0087: Character Select's closed menu let go before another screen is made)
+-- 
+2.56.0.windows.4
+

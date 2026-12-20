@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,6 +35,62 @@ inline const char* DropText(Drop why) {
     case Drop::scene_left: return "we left its scene";
     }
     return "";
+}
+
+// fix-event-start-not-kept-0144: where our session is when a start of ours is not sent. joining: Host/Join still
+// connecting before this session's first WELCOME; reconnecting: welcomed once and connecting again; out: no session
+// (co-op idle, stopped, refused).
+enum class Link { connected, joining, reconnecting, out };
+// Why the client said no (coop::net::SendRefusal, same order; the hook maps it).
+enum class Refusal { none, not_connected, check, switched_off, over_budget, link };
+
+struct Verdict {
+    bool keep = false;  // kept and sent once it can (Keeper rules)
+    bool warn = false;  // a refusal only a bug of ours makes: logged as a warning
+    std::string reason;  // why, for any "not sent" line: "joining", "not in a room: stopped", ...
+    std::string text;    // the start's line: "not sent (<reason>)" plus what happens to it
+};
+
+// A start of ours that send() refused: kept only for a passing reason (a join or reconnect under way, a link error or
+// the send cap while connected); never with no session, nor when our own check or its sync switch refused it.
+inline Verdict NotSent(Link link, Refusal why, std::string_view state, std::string_view check_error) {
+    Verdict v;
+    switch (link) {
+    case Link::reconnecting:
+        v.keep = true;
+        v.reason = "reconnecting";
+        v.text = "not sent (reconnecting): kept until we are back";  // fix-event-start-lost-0143's line, unchanged
+        return v;
+    case Link::joining:
+        v.keep = true;
+        v.reason = "joining";
+        v.text = "not sent (joining: kept until we are in)";
+        return v;
+    case Link::out:
+        v.reason = "not in a room: " + std::string(state);
+        break;
+    case Link::connected:
+        switch (why) {
+        case Refusal::check:
+            v.warn = true;
+            v.reason = "our own check refused it: " + std::string(check_error);
+            break;
+        case Refusal::switched_off:
+            v.reason = "its sync switch is off";
+            break;
+        case Refusal::over_budget:
+            v.keep = true;
+            v.reason = "over the send cap";
+            break;
+        default:  // link (or a state change between the send and this read): passing
+            v.keep = true;
+            v.reason = "link error";
+            break;
+        }
+        break;
+    }
+    v.text = "not sent (" + v.reason + ")" + (v.keep ? ": kept" : "");
+    return v;
 }
 
 // Starts our game made that could not be sent (not connected). Game frame only.

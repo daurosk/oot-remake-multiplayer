@@ -43,4 +43,8 @@ std::optional<std::uint32_t> BattleState(std::string_view boss) {
     return std::nullopt;
 }
 
+bool CopyFollowsOwner(std::string_view boss) {
+    return boss == "Enemy_DungeonBoss_Gohma";
+}
+
 }  // namespace CoopMoveState

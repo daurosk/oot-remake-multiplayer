@@ -391,13 +391,19 @@ TEST_CASE("a story cutscene asked by its event setting is sent and joined by tha
     CHECK_FALSE(StoryOfRequest("Npc_Kokiri_Mido_Child").has_value());                     // a talk
     CHECK_FALSE(StoryOfRequest("GoronCity_SecretHole_AppearTreasureBox").has_value());    // a gimmick
     CHECK_FALSE(StoryOfRequest("Get_StoneOfFire_AppearBoss").has_value());                // a boss event
-    // The key is the setting: Ruto's meeting and her taking the stone are two shared settings of
-    // Get_StoneOfWater in InsideJabuJabuBelly, not one flow name.
-    CHECK(IsStorySetting("Get_StoneOfWater_MeetRuto"));
+    // The key is the setting: Ruto taking the stone is a shared setting of Get_StoneOfWater in
+    // InsideJabuJabuBelly, not the flow name.
     CHECK(IsStorySetting("Get_StoneOfWater_RutoGetStone"));
+    // fix-ruto-cutscene-black-0144: a setting that waits (IsWaitEnd) for an NPC's own AI schedule step is not
+    // shared: a game that joined Ruto's meeting faded out and then waited for her warp for good (her AI there was
+    // in 'Act_Sulk_Wait'): a black screen the skip could not pass. The same for Impa's and the Goron child's.
+    for (const std::string_view n : {"Get_StoneOfWater_MeetRuto", "Get_StoneOfWater_TalkWithImpa",
+                                     "Get_StoneOfFire_DodongoCavernOpne"}) {
+        CHECK_MESSAGE(!IsStory(n), std::string(n));
+        CHECK_MESSAGE(!StoryOfRequest(n).has_value(), std::string(n));
+    }
     // Every named setting of a story flow is classified from the game's data (story_requests.py): shared ones
-    // whether placed or asked another way (Impa at the castle, the Fire Temple's Gorons) ...
-    CHECK(IsStorySetting("Get_StoneOfWater_TalkWithImpa"));
+    // whether placed or asked another way (the Fire Temple's Gorons) ...
     CHECK(StoryOfRequest("Dm_FireTemple_0015") == std::optional<std::string_view>("Dm_FireTemple_0020"));
     // ... and not: a boss event, a dungeon gimmick, the player's own talk, a room event, and the ones whose flow
     // changes what is the player's own (read from the flow: the letter shown from a bottle, the fish given from

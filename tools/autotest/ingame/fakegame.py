@@ -22,7 +22,7 @@ A hook reacts only where its row is (its scene, its switch, its BT_FAKE_* selfte
 B #149 (banner-steady-0121, chartab-0121): a hook never answers every call nor writes a shared state key for other
 rows. Two guards: (1) a state key (st['menu'], st['banner'], ...) set by one module's hook and then replaced by another
 module's in the same state is a 'fake-guard:' line (module log + <fake>/fake-guard.txt, tests/test_ingame.py fails on
-it); (2) tests/test_ingame.py FakeIsolation: each test file's result alone == its result in the whole fake suite.
+it); (2) tests/test_ingame_zz_fake_isolation.py FakeIsolation: each test file's result alone == its result in the whole fake suite.
 """
 import importlib.util
 import json

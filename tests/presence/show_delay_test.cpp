@@ -4,7 +4,10 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <algorithm>
 #include <random>
+#include <string>
+#include <vector>
 
 #include "coop/presence/presence.hpp"
 #include "coop/presence/show_delay.hpp"
@@ -158,4 +161,160 @@ TEST_CASE("show delay: Presence draws each player with its own delay") {
   REQUIRE(pose);
   CHECK(pose->how == coop::presence::How::interpolated);
   CHECK(pose->at_us == now - 310'000);
+}
+
+// fix-players-choppy-0144: a replay of the owner's 5-player play (2026-12-14): the net lines' "late" per player
+// (P1 p50 109 / p90 262 ms, P3 165 / 341, P5 247 / 383: a sample's age plus the time since it came) as a one-way age
+// of base + uniform jitter; place samples every frame (30 a second), Link's pose at the 4-watcher floor (15 a
+// second) or, past near_distance, every 3rd of those. Each 16 ms frame the delay steps and the limbs are drawn at
+// now - delay: held (and jumped at the next pose) when that is past the newest pose come. Before: the delay from the
+// samples alone; after: seen_pose too.
+namespace {
+
+struct Replay {
+  double held = 0.0;  // the frames whose shown time was past the newest pose come
+  double jumps_per_s = 0.0;  // held -> moving again
+  std::uint64_t delay_us = 0;
+};
+
+Replay replay(bool poses_seen, std::uint64_t base_us, std::uint64_t jitter_us, std::uint64_t pose_every_us,
+              std::uint32_t seed) {
+  ShowDelay d;
+  std::mt19937 rng(seed);
+  std::uniform_int_distribution<std::uint64_t> jitter(0, jitter_us);
+  struct Msg {
+    std::uint64_t made, at;
+    bool pose;
+  };
+  std::vector<Msg> msgs;
+  const std::uint64_t start = kStart, end = kStart + 30'000'000;
+  for (std::uint64_t t = start; t < end; t += 33'333) msgs.push_back({t, t + base_us + jitter(rng), false});
+  for (std::uint64_t t = start; t < end; t += pose_every_us) msgs.push_back({t, t + base_us + jitter(rng), true});
+  std::sort(msgs.begin(), msgs.end(), [](const Msg& a, const Msg& b) { return a.at < b.at; });
+  std::size_t next = 0;
+  std::uint64_t newest_pose = 0;
+  int frames = 0, held = 0, jumps = 0;
+  bool was_held = false;
+  for (std::uint64_t now = start; now < end; now += 16'000) {
+    for (; next < msgs.size() && msgs[next].at <= now; ++next) {
+      const Msg& m = msgs[next];
+      if (m.pose) {
+        newest_pose = (std::max)(newest_pose, m.made);
+        if (poses_seen) d.seen_pose(m.made, now, pose_every_us);
+      } else {
+        d.seen(m.made, now);
+      }
+    }
+    const std::uint64_t delay = d.step(now, coop::presence::kLanFloorUs);
+    if (now < start + 5'000'000) continue;  // settled
+    ++frames;
+    const bool h = newest_pose == 0 || now - delay > newest_pose;
+    held += h ? 1 : 0;
+    if (was_held && !h) ++jumps;
+    was_held = h;
+  }
+  return {static_cast<double>(held) / frames, jumps / 25.0, d.current_us()};
+}
+
+}  // namespace
+
+TEST_CASE("show delay: the 5-player replay draws the limbs between two poses (fix-players-choppy-0144)") {
+  struct Case {
+    const char* who;
+    std::uint64_t base_us, jitter_us, pose_every_us;
+  };
+  const Case cases[] = {
+      {"P1 (late p50 109 ms)", 60'000, 120'000, 66'000},
+      {"P3 (late p50 165 ms)", 110'000, 140'000, 66'000},
+      {"P5 (late p50 247 ms)", 190'000, 110'000, 66'000},
+      {"P3, far (every 3rd pose)", 110'000, 140'000, 198'000},
+  };
+  std::uint32_t seed = 7;
+  for (const Case& c : cases) {
+    const Replay before = replay(false, c.base_us, c.jitter_us, c.pose_every_us, seed);
+    const Replay after = replay(true, c.base_us, c.jitter_us, c.pose_every_us, seed);
+    ++seed;
+    MESSAGE(std::string(c.who) << ": limbs held " << before.held * 100 << "% of frames, " << before.jumps_per_s
+                  << " jumps/s, delay " << before.delay_us / 1000 << " ms -> held " << after.held * 100 << "%, "
+                  << after.jumps_per_s << " jumps/s, delay " << after.delay_us / 1000 << " ms");
+    // Near (15 a second) the samples' aim already covered the poses (before: under 1 % held); far (every 3rd
+    // pose, 5 a second) it did not (before: ~40 % held, ~5 jumps/s). After: none held in either.
+    CHECK(after.held <= before.held);
+    CHECK(after.held < 0.01);
+    if (c.pose_every_us > 100'000) {
+      CHECK(before.held > 0.20);
+      CHECK(after.jumps_per_s < before.jumps_per_s / 10);
+    }
+    CHECK(after.delay_us <= ShowDelay::kMaxUs);
+  }
+}
+
+TEST_CASE("show delay: poses only raise the aim while they come, by their age and their bones' resend gap") {
+  ShowDelay d;
+  std::uint64_t now = kStart;
+  // Samples 100 ms old: the aim is 160 ms.
+  for (int i = 0; i < 32; ++i, now += 33'000) d.seen(now - 100'000, now);
+  CHECK(d.target(kFloor) == 160'000);
+  // Poses 100 ms old every 66 ms: 100 + 66 + 20 = 186 ms.
+  for (int i = 0; i < 32; ++i, now += 66'000) {
+    d.seen_pose(now - 100'000, now, 66'000);
+    d.seen_pose(now - 100'000, now, 0);  // a pose with no bone sent before: no gap
+  }
+  CHECK(d.target(kFloor) == 186'000);
+  // A pause longer than kMaxPoseGapUs is not the stream's rate.
+  d.seen_pose(now + 2'000'000 - 100'000, now + 2'000'000, 2'000'000);
+  CHECK(d.target(kFloor) == 186'000);
+  // No pose for kPoseStaleUs: the samples' aim alone again.
+  now += 2'000'000 + ShowDelay::kPoseStaleUs + 1;
+  for (int i = 0; i < 32; ++i, now += 33'000) d.seen(now - 100'000, now);
+  CHECK(d.target(kFloor) == 160'000);
+  // Times of 0 are left out.
+  ShowDelay e;
+  for (int i = 0; i < 40; ++i) e.seen_pose(0, now, 66'000);
+  CHECK(e.target(kFloor) == kFloor);
+}
+
+// fix-players-choppy-0144: Presence measures a pose's gap as the longest time since one of its bones was last sent:
+// a bone in every 3rd pose (15 a second) is a 198 ms gap, so the delay covers it; a bone in every pose, 66 ms.
+TEST_CASE("show delay: Presence takes the gap of the bone the budget sends least often") {
+  auto delay_with = [](int every) {
+    coop::presence::Presence p;
+    proto::Welcome w;
+    w.player_number = 1;
+    p.on_welcome(w);
+    proto::PlayerJoined join;
+    join.player_number = 2;
+    join.nickname = "Zelda";
+    REQUIRE(p.on_joined(join));
+    std::uint64_t now = kStart;
+    proto::PlayerSample s;
+    s.player_number = 2;
+    s.position = proto::Vec3{0, 0, 0};
+    for (int k = 0; k < 60; ++k, now += 66'000) {
+      s.time = {now - 100'000, static_cast<std::uint32_t>(k + 1)};
+      p.on_sample(s);
+      p.seen(2, now - 100'000, now);
+      proto::PlayerPose pose;
+      pose.player_number = 2;
+      pose.time = {now - 100'000, static_cast<std::uint32_t>(k + 1)};
+      pose.skeleton = 7;
+      // A rotation that swings 0.28 rad between one send and the next (packed: w left out, x 0 or 0.14).
+      const auto bone = [](std::uint16_t n, bool out) {
+        proto::PoseBone b;
+        b.bone = n;
+        b.rotation = (3u << 30) | ((out ? 611u : 511u) << 20) | (511u << 10) | 511u;
+        return b;
+      };
+      pose.bones.push_back(bone(1, k % 2 == 0));
+      if (k % every == 0) pose.bones.push_back(bone(2, k / every % 2 == 0));
+      p.seen_pose(2, pose, now);
+      p.shown(2, now);
+    }
+    return p.show_delay_us(2);
+  };
+  const std::uint64_t each = delay_with(1);
+  const std::uint64_t third = delay_with(3);
+  MESSAGE("bone in every pose: delay " << each / 1000 << " ms; in every 3rd: " << third / 1000 << " ms");
+  CHECK(each == 100'000 + 66'000 + ShowDelay::kPoseMarginUs);
+  CHECK(third == 100'000 + 198'000 + ShowDelay::kPoseMarginUs);
 }

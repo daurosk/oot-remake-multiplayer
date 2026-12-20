@@ -18,6 +18,7 @@
 #include "coop_dbno.h"
 #include "coop_difficulty.h"
 #include "coop_emote.h"
+#include "coop_hv_setup.h"
 #include "coop_hv_side.h"
 #include "coop_lobby.h"
 #include "coop_party_wait.h"
@@ -78,6 +79,9 @@ bool Taken(const std::string& text) {
     if (const auto c = CoopHvSide::Parse(text)) {
         return c->kind != CoopHvSide::Command::Kind::side_bad && c->kind != CoopHvSide::Command::Kind::round_bad;
     }
+    if (const auto c = CoopHvSetup::ParseCommand(text)) {
+        return *c != CoopHvSetup::Command::bad;
+    }
     if (const auto c = CoopPartyWait::Parse(text)) {
         return *c != CoopPartyWait::Command::bad;
     }
@@ -115,6 +119,7 @@ TEST_CASE("chat commands: every command the game handles is on the Commands page
         {"Dbno", "lichii/hook/coop_dbno.cpp"},         {"Difficulty", "lichii/hook/coop_difficulty.cpp"},
         {"Lobby", "lichii/hook/coop_lobby.cpp"},       {"Emote", "lichii/hook/coop_emote.cpp"},
         {"PartyWait", "lichii/hook/coop_party_wait.cpp"}, {"HvSideGame", "lichii/hook/coop_hv_side.cpp"},
+        {"HvSetupGame", "lichii/hook/coop_hv_setup.cpp"},
     };
     const std::string hook = Code(ReadSource("lichii/hook/coop_hook.cpp"));
     const auto begin = hook.find("bool SendChat(const std::string& text) {");

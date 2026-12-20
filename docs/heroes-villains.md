@@ -1,10 +1,28 @@
 # Heroes vs Villains (in Squadala!, unfinished)
 
-Status (2026-12-13): a host option since 0.14.1. It is covered by unit tests only and has not been proven in a game.
-It is off unless the host turns it on. Points marked **[game]** below can only be proven by a game run.
+Status (2026-12-13): a host option since 0.14.1; from 0.15.0 it starts from one setup page with a checklist. It is
+covered by unit tests only and has not been proven in a game. It is off unless the host turns it on. Points marked
+**[game]** below can only be proven by a game run.
 
-**Turning it on:** Host a game (or Your game in a session) > Game rules > Game modes > Heroes vs Villains. It cannot be
-on together with Race mode.
+**Turning it on (0.15.0):** the title's Host a game > Heroes vs Villains, or Game rules > Game modes > Heroes vs Villains
+in a session. One page, three parts turned by its Page row:
+
+- **The setup:** the mode (Off / Ready to start / Running), Place (the whole world, or a dungeon this save has entered:
+  on Start everyone goes to its entrance), the level, Rules (Casual, Hunt, Match or Custom; More rules holds every value)
+  and **Start**. Turning the mode on only gets it ready: nothing changes in the game until the host presses Start. Start
+  stays grey, with the first reason as its help, until every check passes; then it puts the mode in force for everyone at
+  once and every log and chat gets one `hv setup:` line with every value. Running, the row is Stop. Alone, Test alone
+  starts it anyway.
+- **The players:** Sides (Players pick or Host assigns) and each player's Hero or Villain.
+- **The checklist:** what the server checks for each player: the puppet pack (the spirit and every kind it can take),
+  the mods (the same as the host's), the randomizer seed and the co-op release, and for the game Race mode off and at
+  least one Hero and one Villain. Your own lines come first and say what to change ("Your mods differ: open the Mods
+  tab", "Your puppet pack is older: run Update"); the chat says each once too. A red line never removes anyone.
+  **Copy setup** (last row) puts the `hv setup:` line on the clipboard: paste it with a report, so the setup can be
+  played again the same way.
+
+It cannot be on together with Race mode. A guest sees the same page with the host's values, fixed. Solo play never
+needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv stop`.
 
 **What a player can do** (the spirit's climbing and text boxes, the hidden Link and the longer kind list are in from
 0.14.3):
@@ -12,16 +30,18 @@ on together with Race mode.
 - Pick a side with the Your side row on that page or `/side villain` / `/side hero`, unless the host assigns sides.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
-- Take 14 kinds (more than five from 0.14.3): Stalchild, Moblin, Stalfos, Wolfos, White Wolfos, Dinolfos, Torch Slug,
-  ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, and the blue and red Tektite.
+- Take 37 kinds (five up to 0.14.2, 14 in 0.14.3, 37 from 0.15.0; `kHvKinds`): Stalchild, Moblin, club Moblin, Stalfos,
+  Wolfos, White Wolfos, Dinolfos, Torch Slug, ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
+  Keese (plain, fire and ice), Guay, Bubble (blue, white, red and green), Poe, the Poe sisters Amy, Beth and Joelle,
+  Biri, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
 - As a spirit, climb ladders, vines and crawlspaces and close text boxes; picking a side with a Hero in the scene moves
   nobody.
 - Play free or in rounds (`/round` says the time left or who won), with the host's values on the Game modes pages.
 
 **Open:**
 
-- A Villain is meant to collect nothing; this is not yet so in every case.
-- Mini-bosses, bosses, Iron Knuckles, Like Like and the other enemy kinds cannot be taken.
+- Bosses, mini-bosses (the Lizalfos and Big Octo ones too), Iron Knuckles, Like Like and the other enemy kinds cannot
+  be taken.
 - The enemy's life is not handed to the form and back, so the Bonus life option does nothing.
 - Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
 - A spirit cannot fly through a boss door, even with a Hero already in the boss room.
@@ -253,7 +273,7 @@ game's normal camera, on its hidden Link.
 
 The possessable kinds (`kHvKinds`, coop/protocol heroes_villains.hpp) are the forms kinds whose Foe copy in the pack
 swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses and the Iron
-Knuckles: 14 since 0.14.3 (design-hv-villain-world-0143 V3; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
+Knuckles: 37 from 0.15.0 (design-hv-villain-world-0143 V3; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
 in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
 kind a Villain takes)", once per enemy per 5 s.
 
@@ -266,17 +286,12 @@ kind a Villain takes)", once per enemy per 5 s.
 
 Hard or not possible now, and why:
 
-- **Deku Baba, Skulltula, Octorok, Deku Scrub**: no walk verb their own AI asks (stationary or on a thread), so
-  `check_form` refuses them; they need a "turret" driver (aim and shoot from one place). A ceiling Skulltula also has
-  its own owner rule (objects.md). Phase 3 at the earliest.
-- **Keese, Guay, Peahat, flying**: forms phase 4 (flying families) is not built.
-- **Like Like**: its Foe swings no attack (`FOE_ATTACK_OFF`: where its swallow keeps the shield / tunic is not read), so
-  it could not reach a Hero.
+- **Deku Scrub, Peahat** and any other kind not in `kHvKinds`: not takeable.
+- **Like Like**: not in `kHvKinds`. It was left out while its Foe swung no attack; its Foe swallows again since
+  design-form-grab phase 3, but the list has not taken it yet.
 - **Bosses and mini-bosses**: groups with parts, the boss room move (`BOSS_ROOM`), boss native sync, intros and
   cutscenes, and the dungeon's own flags. Never in the MVP; mini-bosses (two are form kinds) only behind a host
   setting later.
-- **Split and spawned enemies** (Floormaster, Gohma's larvae): their death is special (objects.md "Split enemies");
-  refused.
 - **Gerudo Thief and any kind whose AI writes the save or starts an event**: left out of the pack already (review-a105-6).
 
 ## Rules

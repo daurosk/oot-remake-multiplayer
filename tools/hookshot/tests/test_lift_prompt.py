@@ -1,11 +1,11 @@
-"""Tests for hookshot/patches 0062 (row 312, the lifted player): patch 0060's guard on main+0x2e73d84
-(nx2/coop_copy_prompt.py) also reads the module's lift word (host/coop_lift_prompt.c, hos_coop_lift_prompt): a
-carried Link goes to the clear (no action prompt); otherwise the step runs as shipped.
+"""Tests for patches-v4 0015 (coop.prompt.lift, host/coop_bridge.c hos_coop_site_prompt_lift, host/coop_lift_prompt.c; row 312,
+the lifted player): the replaced load `ldr w9, [x19, #0x1c2c]` of the Player step (f_82e93160 +0xc24, the site
+coop.prompt.copySkip jumps from) also reads the module's lift word (host/coop_lift_prompt.c, hos_coop_lift_prompt): a
+carried Link gets no action prompt (w8 0, [x19+0x1854] 0, w9 0); otherwise the step runs as shipped.
 
-The test takes 0060's new file out of its patch, applies 0062 on it with `git apply` (so 0062 is proven to apply on
-0060), and runs the result alone (no Longshot source, no game): the install, the header against the module's copy
-(hookshot/src/hos_coop_lift_prompt.h), the mode values against lichii/hook/coop_lift_prompt.h, and, where a C
-compiler is found, the guard's C in a small harness frame by frame, and host/coop_lift_prompt.c built with -Werror.
+Reads hookshot/patches-v4 only (no v3 folder, no Longshot source, no game): the site, the header against the module's copy
+(hookshot/src/hos_coop_lift_prompt.h), the mode values against lichii/hook/coop_lift_prompt.h, and, where a C compiler is
+found, the handler's C in a small harness frame by frame, and host/coop_lift_prompt.c built with -Werror.
 
     python tools/hookshot/tests/test_lift_prompt.py
 """
@@ -13,46 +13,128 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
-import types
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-PATCHES = os.path.join(REPO, "hookshot", "patches")
-sys.path.insert(0, HERE)
-import test_copy_prompt as t60  # noqa: E402  (0060's file out of its patch)
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+PATCHES_V4 = os.path.join(REPO, "hookshot", "patches-v4")
+
+def read_patch(prefix):
+    name = next(n for n in sorted(os.listdir(PATCHES_V4)) if n.startswith(prefix + "-"))
+    with open(os.path.join(PATCHES_V4, name), encoding="utf-8") as f:
+        return name, f.read()
 
 
-def patch_path():
-    name = next(n for n in sorted(os.listdir(PATCHES)) if n.startswith("0062-"))
-    return os.path.join(PATCHES, name)
+def added(text, path):
+    """The lines the patch adds to path (all its hunks), as text."""
+    out, on = [], False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            on = line.endswith(" b/" + path)
+            continue
+        if on and line.startswith("+") and not line.startswith("+++"):
+            out.append(line[1:])
+    return "\n".join(out) + "\n"
 
 
-def applied():
-    """{path: text} of 0060's nx2/coop_copy_prompt.py with 0062 applied, plus 0062's new files."""
-    _, text60 = t60.patch_text()
-    d = tempfile.mkdtemp(prefix="lift_prompt_")
+def site_rows(text):
+    """The [[site]] blocks the patch adds to game/sites/sites.toml, each as {key: value as written (a # comment cut)}."""
+    rows = []
+    for block in added(text, "game/sites/sites.toml").split("[[site]]")[1:]:
+        row = {}
+        for line in block.split("\n"):
+            m = re.match(r'^([\w.]+) = ("(?:[^"\\]|\\.)*")', line) or re.match(r"^([\w.]+) = (.*)$", line)
+            if not m:
+                continue
+            value = m.group(2)
+            if not value.startswith('"'):
+                value = re.split(r"\s+#", value)[0].strip()
+            row[m.group(1)] = value
+        rows.append(row)
+    return rows
+
+
+def words_of(sig):
+    return [int(w, 16) for w in sig.strip('"').split()]
+
+def check_wired(tc, text, rows, owner="core"):
+    """Each site is wired the way every co-op site is: site_owners, engine.rs, ffi.rs, sites.rs, game_host.h."""
+    owners = added(text, "builder/crates/sites/tests/site_owners.txt").split("\n")
+    engine = added(text, "game/crates/game-core/src/engine.rs")
+    ffi = added(text, "game/crates/host-sys/src/ffi.rs")
+    rs = added(text, "game/crates/host-sys/src/sites.rs")
+    header = added(text, "host/game_host.h")
+    for row in rows:
+        name, eng = row["name"].strip('"'), row["engine"].strip('"')
+        tc.assertIn("%s\t%s" % (name, owner), owners)
+        tc.assertIn('site: "%s"' % name, engine)
+        tc.assertIn("pub fn %s(c: *mut Ctx) -> c_int;" % eng, ffi)
+        tc.assertIn("=> %s;" % eng, rs)
+        tc.assertIn("int %s(Ctx *c);" % eng, header)
+
+def find_cc():
+    for name in ("cc", "gcc", "clang"):
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
+
+
+def build_run(src_text, prefix, std="gnu11"):
+    """Compile src_text with -Wall -Wextra -Werror, run it, return its stdout lines."""
+    d = tempfile.mkdtemp(prefix=prefix)
     try:
-        os.makedirs(os.path.join(d, "nx2"))
-        with open(os.path.join(d, t60.FILE), "w", encoding="utf-8", newline="\n") as f:
-            f.write(t60.new_file(text60, t60.FILE))
-        subprocess.run(["git", "apply", "--whitespace=nowarn", patch_path()], cwd=d, check=True,
-                       capture_output=True)
-        out = {}
-        for rel in (t60.FILE, "host/coop_lift_prompt.c", "host/hos_coop_lift_prompt.h"):
-            with open(os.path.join(d, rel), encoding="utf-8") as f:
-                out[rel] = f.read()
-        return out
+        src = os.path.join(d, "t.c")
+        exe = os.path.join(d, "t.exe" if os.name == "nt" else "t")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(src_text)
+        subprocess.run([find_cc(), "-std=" + std, "-Wall", "-Wextra", "-Werror", "-o", exe, src], check=True)
+        return subprocess.run([exe], check=True, capture_output=True, text=True).stdout.strip().split("\n")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
-def load(files):
-    mod = types.ModuleType("coop_copy_prompt")
-    exec(compile(files[t60.FILE], "coop_copy_prompt.py", "exec"), mod.__dict__)
-    return mod
+HEAD = r"""
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32]; } Ctx;
+static uint8_t mem[0x400000];
+#define A64_PTR(a) (mem + (uint32_t)(a))
+#define HOS_WRITTEN(p, n) do { (void)(p); wrote += (n); } while (0)
+static int logged, wrote, module_on = 1, events, last_event;
+static unsigned mode;
+static uint64_t listed;
+static long last_long;
+static void hos_log(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    if (strstr(fmt, "LoadingFade_00")) last_long = va_arg(ap, long);
+    va_end(ap); logged++;
+}
+int hos_coop_native_copy(uint64_t table) { return table != 0 && table == listed; }
+static int enter(void) { return module_on; }
+static void leave(void) {}
+unsigned hos_coop_lift_prompt(void) { return mode; }
+static int form;
+void hos_coop_world_event(uint32_t event, uint64_t a, uint64_t b) {
+    events++;
+    last_event = (int)event;
+    if ((event != 17u && event != 18u) || !form) return;
+    *(int32_t *)(uintptr_t)a = 9;
+    *(int32_t *)(uintptr_t)b = 9;
+}
+%s
+__attribute__((unused)) static void put64(uint32_t a, uint64_t v) { memcpy(mem + a, &v, 8); }
+__attribute__((unused)) static void put32(uint32_t a, uint32_t v) { memcpy(mem + a, &v, 4); }
+__attribute__((unused)) static uint32_t get32(uint32_t a) { uint32_t v; memcpy(&v, mem + a, 4); return v; }
+"""
+
+
+def bridge_block(text):
+    """The part 2 block 0015 adds to host/coop_bridge.c (its handlers, whole)."""
+    c = added(text, "host/coop_bridge.c")
+    return c[c.index("/* Co-op world sync, part 2"):]
 
 
 def read(rel):
@@ -60,84 +142,56 @@ def read(rel):
         return f.read()
 
 
-def cc():
-    return shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-
-
-@unittest.skipUnless(shutil.which("git"), "no git")
 class PatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.files = applied()
-        cls.g = load(cls.files)
+        _, cls.text = read_patch("0015")
+        cls.header = added(cls.text, "host/hos_coop_lift_prompt.h")
+        cls.host = added(cls.text, "host/coop_lift_prompt.c")
 
-    def test_installs_as_0060_did(self):
-        lifter = t60.Lifter()
-        self.assertEqual(self.g.install(lifter, t60.image_of(self.g), self.g.BUILD_ID), 1)
-        cond, instead = lifter.unless[self.g.MAIN + self.g.SITE]
-        self.assertEqual(cond, "c->x[19] >= 0x100000ULL")
-        self.assertIn("goto L_%08x;" % (self.g.MAIN + self.g.SKIP), instead)
-        self.assertIn("hos_coop_lift_prompt()", instead)
-        # the copy check stays first: a listed copy never reads the lift word
-        self.assertLess(instead.index("hos_coop_native_copy(coop_t)"), instead.index("hos_coop_lift_prompt()"))
+    def test_the_site_replaces_the_load_of_the_flags_word(self):
+        r = next(r for r in site_rows(self.text) if r["name"] == '"coop.prompt.lift"')
+        self.assertEqual((r["at"], r["engine"], r["builds.e0f3ccfa"]), ('"replace"', '"hos_coop_site_prompt_lift"', '{ fn = "f_82e93160" }'))
+        sig = words_of(r["signature"])
+        self.assertEqual(int(r["offset"], 16), int(r["signature_offset"], 16))
+        self.assertEqual(sig[0], 0xB9400000 | ((0x1C2C // 4) << 10) | (19 << 5) | 9)   # ldr w9, [x19, #0x1c2c]
+        check_wired(self, self.text, [r])
 
-    def test_other_build_still_left_out(self):
-        self.assertEqual(self.g.install(t60.Lifter(), t60.image_of(self.g), "0" * 40), 0)
+    def test_the_copy_check_is_the_jump_before_the_lift_word(self):
+        # a listed copy never reaches this site: coop.prompt.copySkip jumps past it (0015's other prompt site)
+        rows = {r["name"].strip('"'): r for r in site_rows(self.text)}
+        self.assertEqual(rows["coop.prompt.copySkip"]["offset"], rows["coop.prompt.lift"]["offset"])
+        self.assertEqual(rows["coop.prompt.copySkip"]["at"], '"jump"')
 
     def test_header_is_the_modules_copy(self):
-        self.assertEqual(self.files["host/hos_coop_lift_prompt.h"], read("hookshot/src/hos_coop_lift_prompt.h"))
+        self.assertEqual(self.header, read("hookshot/src/hos_coop_lift_prompt.h"))
 
     def test_mode_values_agree(self):
-        h = self.files["host/hos_coop_lift_prompt.h"]
-        defs = {k: int(v) for k, v in re.findall(r"#define HOS_COOP_LIFT_PROMPT_(\w+) (\d+)u", h)}
+        defs = {k: int(v) for k, v in re.findall(r"#define HOS_COOP_LIFT_PROMPT_(\w+) (\d+)u", self.header)}
         self.assertEqual(defs, {"NONE": 0, "CARRIED": 1})
-        self.assertEqual(self.g.CARRIED, defs["CARRIED"])
+        self.assertIn("if (mode == 1u) {   /* HOS_COOP_LIFT_PROMPT_CARRIED */", added(self.text, "host/coop_bridge.c"))
         cpp = read("lichii/hook/coop_lift_prompt.h")
         enum = dict(re.findall(r"^\s+(none|carried) = (\d+),", cpp, re.M))
         self.assertEqual({k: int(v) for k, v in enum.items()}, {"none": 0, "carried": 1})
 
     def test_the_export_names_agree(self):
-        c = self.files["host/coop_lift_prompt.c"]
-        self.assertIn('"hos_coop_lift_prompt_word"', c)
-        self.assertIn("unsigned hos_coop_lift_prompt(void)", c)
+        self.assertIn('"hos_coop_lift_prompt_word"', self.host)
+        self.assertIn("unsigned hos_coop_lift_prompt(void)", self.host)
         src = read("hookshot/src/coop_hookshot.cpp")
         self.assertIn("COOP_HOOKSHOT_EXPORT const uint32_t* hos_coop_lift_prompt_word(void)", src)
 
 
-HARNESS = r"""
-#include <stdint.h>
-#include <stdio.h>
-typedef struct { uint64_t x[32]; } Ctx;
-static uint8_t mem[0x400000];
-#define A64_PTR(a) (mem + (uint32_t)(a))
-static int logged;
-void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
-static uint64_t listed;
-int hos_coop_native_copy(uint64_t table) { return table != 0 && table == listed; }
-static unsigned mode;
-unsigned hos_coop_lift_prompt(void) { return mode; }
-static int run(Ctx *c) {
-    if (%s) { %s } else { c->x[9] = 0xdead; }
-    return 0;
-L_%08x:
-    return 1;
-}
-static void put64(uint32_t a, uint64_t v) { *(uint64_t *)A64_PTR(a) = v; }
-static void put32(uint32_t a, uint32_t v) { *(uint32_t *)A64_PTR(a) = v; }
-static uint32_t get32(uint32_t a) { return *(uint32_t *)A64_PTR(a); }
-/* one step: mode m, the picker's action w8 (also in +0x1854 as the game stored it): prints skip/w8/+0x1854/w9 */
+HARNESS_MAIN = r"""
+/* one step: mode m, the picker's action w8 (also in +0x1854 as the game stored it): prints ret:w8:+0x1854:w9 */
 static void frame(Ctx *c, unsigned m, uint32_t w8) {
     mode = m;
     c->x[8] = w8; c->x[9] = 0x77;
     put32(0x200000 + 0x1854, w8);
-    int skip = run(c);
-    printf("%%d:%%llx:%%x:%%llx ", skip, (unsigned long long)c->x[8], get32(0x200000 + 0x1854),
-           (unsigned long long)c->x[9]);
+    int r = hos_coop_site_prompt_lift(c);
+    printf("%d:%llx:%x:%llx ", r, (unsigned long long)c->x[8], get32(0x200000 + 0x1854), (unsigned long long)c->x[9]);
 }
 int main(void) {
-    Ctx c = {{0}};
-    put64(0x200000 + 0x18, 0x210000);     /* the component's actor */
-    put64(0x210000 + 0x270, 0x220000);    /* the actor's component table */
+    Ctx c; memset(&c, 0, sizeof c);
     put32(0x200000 + 0x1c2c, 0x30);       /* the step's flags word */
     c.x[19] = 0x200000;
     frame(&c, 0, 0x18);   /* none: as shipped */
@@ -146,10 +200,9 @@ int main(void) {
     frame(&c, 1, 0x18);   /* carried: the clear, flags not loaded */
     frame(&c, 1, 0);
     frame(&c, 0, 0x18);   /* carried no more: as shipped */
-    listed = 0x220000;    /* a copy: the skip, whatever the mode */
-    frame(&c, 1, 0x18);
-    frame(&c, 0, 0);
-    printf("%%d\n", logged);
+    module_on = 0;
+    frame(&c, 1, 0x18);   /* the module off: as shipped */
+    printf("%d\n", logged);
     return 0;
 }
 """
@@ -163,43 +216,34 @@ int main(void) { printf("%u\n", hos_coop_lift_prompt()); return 0; }
 """
 
 
-@unittest.skipUnless(shutil.which("git") and cc(), "no git or no C compiler")
-class GuardCTest(unittest.TestCase):
-    def build_run(self, sources, extra=()):
-        d = tempfile.mkdtemp(prefix="lift_prompt_c_")
-        try:
-            paths = []
-            for name, text in sources.items():
-                p = os.path.join(d, name)
-                with open(p, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(text)
-                if name.endswith(".c"):
-                    paths.append(p)
-            exe = os.path.join(d, "t.exe" if os.name == "nt" else "t")
-            subprocess.run([cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", d, "-o", exe, *paths, *extra],
-                           check=True)
-            return subprocess.run([exe], check=True, capture_output=True, text=True).stdout.split()
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-
+@unittest.skipUnless(find_cc(), "no C compiler")
+class CTest(unittest.TestCase):
     def test_frames(self):
-        g = load(applied())
-        cond, instead = g.text()
-        out = self.build_run({"t.c": HARNESS % (cond, instead, g.MAIN + g.SKIP)})
+        _, text = read_patch("0015")
+        out = build_run((HEAD % bridge_block(text)) + HARNESS_MAIN, "lift_prompt_")[0].split()
         self.assertEqual(out, [
             "0:18:18:30", "0:0:0:30", "0:7:7:30",      # none (and an unknown word): the game's action, flags loaded
             "0:0:0:0", "0:0:0:0",                      # carried: w8, +0x1854 and w9 are 0 (the clear)
             "0:18:18:30",                              # carried no more: the game's
-            "1:18:18:77", "1:0:0:77",                  # a copy: the skip (0060), the word not read
-            "4",                                       # logs: 2 carried + 2 copy
+            "0:18:18:30",                              # the module off: the game's, whatever the word says
+            "2",                                       # logs: 2 carried
         ])
 
     def test_host_lookup_builds_and_gives_none_without_the_module(self):
-        files = applied()
-        out = self.build_run({"coop_lift_prompt.c": files["host/coop_lift_prompt.c"],
-                              "hos_coop_lift_prompt.h": files["host/hos_coop_lift_prompt.h"],
-                              "main.c": HOST_MAIN},
-                             () if os.name == "nt" else ("-ldl",))
+        _, text = read_patch("0015")
+        d = tempfile.mkdtemp(prefix="lift_prompt_host_")
+        try:
+            for name, body in (("coop_lift_prompt.c", added(text, "host/coop_lift_prompt.c")),
+                               ("hos_coop_lift_prompt.h", added(text, "host/hos_coop_lift_prompt.h")), ("main.c", HOST_MAIN)):
+                with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(body)
+            exe = os.path.join(d, "t.exe" if os.name == "nt" else "t")
+            extra = [] if os.name == "nt" else ["-ldl"]
+            subprocess.run([find_cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", d, "-o", exe,
+                            os.path.join(d, "coop_lift_prompt.c"), os.path.join(d, "main.c")] + extra, check=True)
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.split()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
         self.assertEqual(out, ["0"])
 
 

@@ -1670,3 +1670,56 @@ TEST_CASE("save transfer: a guest that leaves is back on its own saves at once, 
   g.frame(true, true, false);
   CHECK(g.remounts == 0);
 }
+
+TEST_CASE("save transfer: a guest's place record (design-join-load-place-0142 phase 3) is written whole and read back") {
+  save::PlaceRecord r;
+  r.scene = "DeathMountainCrater_Adult";
+  r.start = "Crater_GoronCitySide";
+  r.x = -50.25f, r.y = 121.5f, r.z = -18.0f;
+  r.age = 1;
+  r.written_ms = 1'800'000'000'123;
+  const std::string text = save::place_record_text(r);
+  CHECK(text.rfind("coop-own-place 1\n", 0) == 0);
+  const auto back = save::parse_place_record(text);
+  REQUIRE(back);
+  CHECK(*back == r);
+  // CRLF and no age read
+  save::PlaceRecord n = r;
+  n.age.reset();
+  std::string crlf;
+  for (const char c : save::place_record_text(n)) {
+    if (c == '\n') crlf += '\r';
+    crlf += c;
+  }
+  CHECK(save::parse_place_record(crlf) == std::optional<save::PlaceRecord>(n));
+  // refused: another head, a line missing, a damaged number, a name with a space, an unknown age
+  CHECK_FALSE(save::parse_place_record("coop-own-place 2\n" + text.substr(text.find('\n') + 1)));
+  CHECK_FALSE(save::parse_place_record(text.substr(0, text.rfind("written"))));
+  std::string bad = text;
+  bad.replace(bad.find("-50.25"), 6, "-5x.25");
+  CHECK_FALSE(save::parse_place_record(bad));
+  bad = text;
+  bad.replace(bad.find("Crater_GoronCitySide"), 6, "Crater Goron");
+  CHECK_FALSE(save::parse_place_record(bad));
+  bad = text;
+  bad.replace(bad.find("age adult"), 9, "age elder");
+  CHECK_FALSE(save::parse_place_record(bad));
+  CHECK_FALSE(save::parse_place_record(""));
+  // files: per game id beside the own values, refused ids, a name that cannot be written
+  const fs::path dir = ModTestDir("coop_tests_place_record") / "own-values";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  CHECK(save::place_record_path(dir, "0123456789abcdef") == dir / "0123456789abcdef.place.txt");
+  CHECK(save::place_record_path(dir, "") == dir / "host-unknown.place.txt");
+  CHECK_FALSE(save::place_record_path(dir, "../evil"));
+  CHECK_FALSE(save::load_place_record(dir, "0123456789abcdef"));
+  REQUIRE(save::save_place_record(dir, "0123456789abcdef", r));
+  CHECK(save::load_place_record(dir, "0123456789abcdef") == std::optional<save::PlaceRecord>(r));
+  CHECK_FALSE(save::load_place_record(dir, "fedcba9876543210"));  // another host's game: its own record
+  CHECK_FALSE(save::save_place_record(dir, "nothex", r));
+  save::PlaceRecord empty = r;
+  empty.start.clear();
+  CHECK_FALSE(save::save_place_record(dir, "0123456789abcdef", empty));
+  CHECK(save::load_place_record(dir, "0123456789abcdef") == std::optional<save::PlaceRecord>(r));  // kept as it was
+  fs::remove_all(dir, ec);
+}

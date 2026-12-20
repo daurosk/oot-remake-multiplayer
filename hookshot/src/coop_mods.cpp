@@ -114,37 +114,65 @@ void FolderRows(const CoopProfileMods::List& list, const std::vector<Mod>& mods,
     }
 }
 
-// Longshot v4 loads co-op's own packs (the puppet pack) where profile.json lists them, like any other mod: the last
-// entry wins a file two mods have. The state never names them (Normalize: internal), so IndexOrder ranks them under
-// every listed mod, or (profile.json with mods_recorded: default off) leaves them out; with "OoT Character Select"
-// listed BEFORE coop-puppet the module then took Character Select's size and actor tables as the ones the game reads,
-// while the game read coop-puppet's (the kit merged into it, merge_tables.py profile_order) and every puppet was refused
-// (lane-v4, mod order). Each own pack the game sees and the list names goes to its entry's place: after every mod
-// listed before it; one it lists off is not indexed. One it does not name keeps IndexOrder's place.
-std::vector<std::string> PlaceOwnPacks(std::vector<std::string> order, const CoopProfileMods::List& list,
+// Longshot v4's order of the mods that load (loader/mod.rs read_state; the RomFS layers' order, the LAST one wins a file
+// two mods have): the rows profile.json names, in its order (an id's first entry places it), then every other row by its
+// id, ASCII case folded (local/<folder> for a plain folder). `order` is IndexOrder's: the mods this state loads; only
+// their order is Longshot's here. IndexOrder ranks a folder the list does not name UNDER every listed one (Normalize:
+// Hookshot's rule), so a plain folder dropped into mods/ after the list was written (not recorded, so on) lost to a
+// listed one here while the game served its file (row 1224: the kit merged the puppet rows into the unnamed
+// MajorasMask-v1.0.2/MajorasMask-v1.0.2/MajorasMask's ActorInfo, as merge_tables.py profile_order orders, and the module
+// said the game read the listed 'Fierce Deity Mask - OG''s, without them: everyone a fairy). Co-op's own packs (the
+// puppet pack) are rows like any other (the state never names them, Normalize: internal): one the list names goes to
+// its entry's place, one it lists off is not indexed (lane-v4, mod order: "OoT Character Select" listed before
+// coop-puppet). A list that cannot be read: every row by id, as v4 orders them with no list.
+std::vector<std::string> LongshotOrder(std::vector<std::string> order, const CoopProfileMods::List& list,
                                        const std::vector<Mod>& mods) {
-    const auto entry_of = [&](const std::string& name) -> std::ptrdiff_t {
+    const auto id_of = [&](const std::string& name) -> std::string {
         for (const Mod& m : mods) {
-            if (!NameSame(m.name, name)) continue;
-            const std::string id = m.toml_id.empty() ? "local/" + m.name : m.toml_id;
-            for (std::size_t i = 0; i < list.entries.size(); ++i) {
-                if (list.entries[i].id == id) return static_cast<std::ptrdiff_t>(i);   // (the first entry counts)
-            }
-            return -1;
+            if (NameSame(m.name, name)) return m.toml_id.empty() ? "local/" + m.name : m.toml_id;
+        }
+        return name;
+    };
+    const auto entry_of = [&](const std::string& id) -> std::ptrdiff_t {
+        if (!list.ok) return -1;
+        for (std::size_t i = 0; i < list.entries.size(); ++i) {
+            if (list.entries[i].id == id) return static_cast<std::ptrdiff_t>(i);   // (the first entry counts)
         }
         return -1;
     };
+    // (an own pack is never in the state, so IndexOrder ranks it as a folder no list names: left out once the list is
+    // recorded; the game loads it where its entry says, so its entry decides)
     for (const Mod& m : mods) {
         if (!m.internal || m.folder_off || !(m.has_romfs || m.has_exefs)) continue;   // (IndexOrder: the game sees it)
-        const std::ptrdiff_t at = entry_of(m.name);
+        const std::ptrdiff_t at = entry_of(id_of(m.name));
         if (at < 0) continue;
         order.erase(std::remove_if(order.begin(), order.end(), [&](const std::string& n) { return NameSame(n, m.name); }),
                     order.end());
-        if (!list.entries[static_cast<std::size_t>(at)].on) continue;
-        auto pos = std::find_if(order.begin(), order.end(), [&](const std::string& n) { return entry_of(n) > at; });
-        order.insert(pos, m.name);
+        if (list.entries[static_cast<std::size_t>(at)].on) order.push_back(m.name);
     }
-    return order;
+    struct Placed {
+        std::ptrdiff_t entry;   // -1: not named
+        std::string key;        // its id, ASCII case folded
+        std::string name;
+    };
+    std::vector<Placed> placed;
+    for (std::string& name : order) {
+        const std::string id = id_of(name);
+        const std::ptrdiff_t at = entry_of(id);
+        if (at >= 0 && !list.entries[static_cast<std::size_t>(at)].on) continue;   // (off by its entry)
+        std::string key = id;
+        for (char& c : key) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        placed.push_back({at, std::move(key), std::move(name)});
+    }
+    std::stable_sort(placed.begin(), placed.end(), [](const Placed& a, const Placed& b) {
+        if ((a.entry < 0) != (b.entry < 0)) return a.entry >= 0;   // (the named rows first: the unnamed ones win)
+        return a.entry >= 0 ? a.entry < b.entry : a.key < b.key;
+    });
+    std::vector<std::string> out;
+    for (Placed& p : placed) out.push_back(std::move(p.name));
+    return out;
 }
 
 std::string RestartKey(const Mod& m, const Setting& s) {
@@ -348,8 +376,7 @@ void Loader::Start() {
             } else {
                 b = list_;
             }
-            files_now_ = IndexOrder(mods_, boot);
-            if (b->ok) files_now_ = PlaceOwnPacks(std::move(files_now_), *b, mods_);
+            files_now_ = LongshotOrder(IndexOrder(mods_, boot), *b, mods_);
         } else if (exe_reads_list_) {
             for (const auto& [name, files] : applied.on) {
                 files_now_.push_back(name);
@@ -639,6 +666,23 @@ bool Loader::SetOn(std::string_view name, bool on, std::string* problem) {
         state_.off.push_back(m->name);
     }
     return SaveLocked(problem);
+}
+
+std::optional<CoopProfileMods::Switch> Loader::SwitchOf(std::string_view name) const {
+    if (!v4_) return std::nullopt;
+    const std::lock_guard lock(mutex_);
+    const Mod* m = Find(name);
+    if (m == nullptr || !m->listable || m->folder_off || ModuleOnlyLocked(*m)) return std::nullopt;
+    const std::string id = IdOf(m->name);
+    // (as saved: the profile's entry; a folder with no entry is on unless the list records folders off)
+    bool on = !list_.recorded;
+    for (const CoopProfileMods::Entry& e : list_.entries) {
+        if (e.id == id) {
+            on = e.on;   // (an id twice: its first entry counts, list.rs)
+            break;
+        }
+    }
+    return CoopProfileMods::Switch{id, "mods/" + ToUtf8(m->folder.filename()), on};
 }
 
 bool Loader::AskOn(std::string_view name, bool on, std::string* problem) {
@@ -985,7 +1029,7 @@ Restart Loader::RestartNeeded() const {
     std::vector<std::string> next;
     if (exe_reads_list_) {
         next = IndexOrder(mods_, state_);
-        if (v4_ && list_.ok) next = PlaceOwnPacks(std::move(next), list_, mods_);
+        if (v4_) next = LongshotOrder(std::move(next), list_, mods_);
     } else {
         for (const Mod& m : mods_) {
             if (GameSees(m)) {

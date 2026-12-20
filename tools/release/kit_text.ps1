@@ -2,7 +2,7 @@
 # @PORT@ filled in with the kit's default port. Dot-sourced by make_kit_hookshot.ps1 and by
 # tests/launch_test.ps1, so the test kits are copied the same way as a built kit.
 #
-# coop.ini.template keeps @PORT@ (and its other @TOKEN@s) for play.ps1 and hookshot-build.ps1,
+# coop.ini.template keeps @PORT@ (and its other @TOKEN@s) for play.ps1 (and the 0.13 build),
 # which fill it per player with Write-CoopIni (an invite-code join writes 27512, the join
 # helper's port). coop-ini.ps1 keeps it too: Write-CoopIni looks for the token itself. Filling
 # both with the kit's port happened to work (it then looked for "27510"), but replaced that

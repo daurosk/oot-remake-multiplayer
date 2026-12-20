@@ -63,6 +63,9 @@ Check ($got -eq "[coop]`r`nserver = <hamachi-1>`r`npassword = (removed)`r`n") "c
 $got = Mask "server_password=s3cret`nserver_allow = 81.2.3.4`nserver_password =`n"
 Check ($got -eq "server_password= (removed)`nserver_allow = <public-1>`nserver_password =`n") "coop-options.ini server_password removed, empty kept (got '$got')"
 
+$got = Mask "kept_password = ABCDEFGHJKLMNPQRSTUV`nkept_password_room = forest-gang`nkept_password=abc123`n"
+Check ($got -eq "kept_password = (removed)`nkept_password_room = (removed)`nkept_password= (removed)`n") "coop-options.ini kept_password removed (got '$got')"
+
 $got = Mask "Password : abc`n--password hunter2 --port 27510`n-password=xyz"
 Check ($got -eq "Password : (removed)`n--password (removed) --port 27510`n-password (removed)") "other password forms removed (got '$got')"
 

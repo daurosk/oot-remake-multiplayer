@@ -498,9 +498,8 @@ bool PlatformSync::WatchOnly(std::string_view name) {
     return name.find("FloatFloor") != std::string_view::npos;
 }
 
-bool PlatformSync::FreeRunFloor(std::string_view scene, std::string_view name) {
-    return scene == "FireTemple" &&
-           (name == "Obj_FireTemple_MoveFloor_A_01" || name == "Obj_FireTemple_MoveFloor_A_02");
+bool PlatformSync::FreeRunFloor(std::string_view /*scene*/, std::string_view name) {
+    return name.starts_with("Obj_MoveSpike_");  // design-looping-movers-phase-0143 P3 (the Fire floors: CounterSync)
 }
 
 namespace {
@@ -576,6 +575,12 @@ void PlatformSync::FloorTick(const Driver& d, State& s, std::uint8_t self, std::
                       static_cast<double>(at[2]),
                       f.follow_first ? ": another game's runs already, lined up with it first" : "");
         out.notes.emplace_back(text);
+        std::snprintf(text, sizeof text,
+                      "spikes guess: %016llx %s: one put of its place through the Mover holds on its ExecuteRailMove "
+                      "(P0 found no rail node to write): 'our put held' confirms, 'its place does not hold' overturns "
+                      "(then it runs per game)",
+                      hash, d.name.c_str());
+        out.notes.emplace_back(text);
     }
     if (std::exchange(f.check, false) && f.put && f.axis >= 0) {
         // The look after our write: kept (where the write put it, carried on at our speed) or put back on its own run.
@@ -633,10 +638,14 @@ void PlatformSync::FloorTick(const Driver& d, State& s, std::uint8_t self, std::
             f.axis = axis;
             if (f.last_speed != 0.0f && (f.last_speed > 0.0f) != (speed > 0.0f)) {
                 // It turned between the two looks: that end of the track.
+                // The farthest turn seen: a spike reflected mid-track (a guarded hit, a pushed block: TempReverse)
+                // turns short of its rail's end, and that turn must not become the end (P3).
+                const float hi = std::max(at[ua], (*f.at)[ua]);
+                const float lo = std::min(at[ua], (*f.at)[ua]);
                 if (f.last_speed > 0.0f) {
-                    f.end_high = std::max(at[ua], (*f.at)[ua]);
+                    f.end_high = f.end_high ? std::max(*f.end_high, hi) : hi;
                 } else {
-                    f.end_low = std::min(at[ua], (*f.at)[ua]);
+                    f.end_low = f.end_low ? std::min(*f.end_low, lo) : lo;
                 }
             }
             f.last_speed = speed;
@@ -984,7 +993,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
             continue;
         }
         s.last_look_us = steady_us;
-        if (FreeRunFloor(scene, d->name)) {
+        if (spikes_ && FreeRunFloor(scene, d->name)) {
             FloorTick(*d, s, self, steady_us, server_us, words, ridden, probe_only, message, out);
             continue;  // floor-place: its place, not a clock word
         }

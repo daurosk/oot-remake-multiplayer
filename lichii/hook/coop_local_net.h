@@ -78,6 +78,10 @@ private:
     std::array<State, coop::protocol::kMaxLocalSeats> seats_{};
 };
 
+// A seat's reading gets the game's shared state from the first Link's (one game, one screen): its scene, age, event,
+// menus and whether the world runs under them (fix-puppet-menu-stuck-0144). Its own body is its own.
+void ShareGameState(coop::host::PlayerReading& seat, const coop::host::PlayerReading& own);
+
 // One seat's own samples: the game's own sampler over a reading of its
 // Player (PlayerReader::set_actor), with the first Link's scene, age and
 // event (one game, one scene) and the seat's colour.
@@ -104,5 +108,10 @@ void Online(coop::host::GameMemory& memory, const std::optional<coop::host::Play
 // The session numbers of this game's split-screen seats in the session (none while no seat is in). Any thread:
 // a private line to one of them is refused (they share our screen; design-chat-global-private-0143).
 std::vector<std::uint8_t> SeatNumbers();
+// Seat `seat`'s session number; nothing while it is not in (design-trial-seats-0145 S1: its DBNO roster number). Any thread.
+std::optional<std::uint8_t> SeatNumber(int seat);
+// Seat `seat`'s own message in its envelope (Seats::Wrap of this game's seats): design-trial-seats-0145 S3, a seat's
+// DBNO_STATE and DBNO_REVIVE. Nothing while the seat is not in. Any thread.
+std::optional<coop::protocol::Message> Wrap(int seat, const coop::protocol::Message& own);
 
 }  // namespace CoopLocalNet

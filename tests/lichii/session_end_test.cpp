@@ -42,3 +42,46 @@ TEST_CASE("session end: a new session before the last frame, and a code mod, giv
     last.Note(nullptr);
     CHECK(last.Take(&b, true) == nullptr);        // a code mod: that frame would write to the game
 }
+
+TEST_CASE("session end (rca-mp-tab-after-host-left-0144): 'disconnected' told exactly once however a session ends") {
+    using CoopSessionEnd::LeaveTold;
+    using Seen = LeaveTold::Seen;
+    {   // own Leave while connected: told at the end, the Lobby told too
+        LeaveTold t;
+        t.Note(Seen::welcomed), t.Note(Seen::other);
+        const auto e = t.Take();
+        CHECK(e.tell);
+        CHECK_FALSE(e.after_refused);
+        CHECK_FALSE(t.Take().tell);   // (once)
+    }
+    {   // the host ended it / kicked / banned (a REFUSED after the welcome): told at the end, the refusal kept
+        LeaveTold t;
+        t.Note(Seen::welcomed), t.Note(Seen::refused);
+        const auto e = t.Take();
+        CHECK(e.tell);
+        CHECK(e.after_refused);
+    }
+    {   // refused before any welcome (wrong password, mods differ, full): nothing to tell
+        LeaveTold t;
+        t.Note(Seen::refused);
+        CHECK_FALSE(t.Take().tell);
+    }
+    {   // a lost link: the client told it; the Leave after it tells nothing more
+        LeaveTold t;
+        t.Note(Seen::welcomed), t.Note(Seen::disconnected);
+        CHECK_FALSE(t.Take().tell);
+    }
+    {   // lost, then refused on the way back (the host ended it meanwhile): told once, by the client
+        LeaveTold t;
+        t.Note(Seen::welcomed), t.Note(Seen::disconnected), t.Note(Seen::refused);
+        CHECK_FALSE(t.Take().tell);
+    }
+    {   // lost, back in (reconnected), then the host ended it: told again for that welcome, once
+        LeaveTold t;
+        t.Note(Seen::welcomed), t.Note(Seen::disconnected), t.Note(Seen::welcomed), t.Note(Seen::refused);
+        const auto e = t.Take();
+        CHECK(e.tell);
+        CHECK(e.after_refused);
+        CHECK_FALSE(t.Take().tell);
+    }
+}

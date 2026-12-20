@@ -75,6 +75,15 @@ _PACKED_10_10_10_2_SNORM = 0x0E02  # normals (dump romfs Enemy_Stalchild _n0)
 ANIM_BASE_SCALE, ANIM_BASE_ROTATE, ANIM_BASE_TRANSLATE = 0x08, 0x10, 0x20
 RENDER_STATES = ("opaque", "mask", "translucent")
 CURVE_STEP_INT = 4
+# A material's shader parameters (Bfres.material_colours, design-trial-pictures-0145): material +0x10 its shader info,
+# whose +0x00 is the shader assign: +0x20 its parameters (24 bytes each: +0x08 the u64 key, the name's hash, u16 byte
+# offset at +0x10, u16 kind at +0x12), +0x28 their dictionary (u32 0, s32 count); material +0x58 the values. Keys are
+# hashes, so the one read here is named by what it holds: the first float4 of the model shader (offset 432 in every
+# model checked), the material's own colour constant. Dump romfs: Obj_Heart_Container Mt_Heart_Container
+# (0.57, 0, 0, 1), the only red in the heart container (its textures are grey); Enemy_Stalchild all (1, 1, 1, 1);
+# Obj_Heart (0.041, 0.001, 0.002, 1) over a red _Alb: not a plain albedo factor, so only a pick that asks reads it.
+COLOUR_PARAM = 0x68E131E72BCD91AD
+PARAM_FLOAT4 = 15
 _CODE = {(1, UNORM): "B", (1, SNORM): "b", (1, UINT): "B", (1, SINT): "b", (2, UNORM): "H", (2, SNORM): "h",
          (2, UINT): "H", (2, SINT): "h", (2, FLOAT): "e", (4, UNORM): "I", (4, SNORM): "i", (4, UINT): "I",
          (4, SINT): "i", (4, FLOAT): "f"}
@@ -264,6 +273,31 @@ class Bfres:
             return "", ()
         k = vals.index("add") if "add" in vals else len(vals)
         return states[0], tuple(vals[k + 1:k + 3]) if k + 2 < len(vals) else ()
+
+    def material_colours(self):
+        """{material name: (r, g, b, a)} of the first model's materials whose shader parameters hold COLOUR_PARAM as a
+        float4 (pick icons, design-trial-pictures-0145 not-proven 1; see COLOUR_PARAM). A material laid out otherwise is
+        left out: this never fails on a model it can read."""
+        out = {}
+        fmdl = self._q(0x28)
+        mats = self._q(fmdl + 0x38)
+        for k in range(self._u16(fmdl + 0x6C)):
+            m = mats + 0xB0 * k
+            try:
+                name = self._str(self._q(m + 8))
+                assign = self._q(self._q(m + 0x10))
+                params, dic, values = self._q(assign + 0x20), self._q(assign + 0x28), self._q(m + 0x58)
+                if not (params and dic and values):
+                    continue
+                count = struct.unpack_from("<i", self.data, self._at(dic + 4, 4))[0]
+                for j in range(min(max(count, 0), 0x400)):
+                    key, offset, kind = struct.unpack_from("<QHH", self.data, self._at(params + 24 * j + 8, 12))
+                    if key == COLOUR_PARAM and kind == PARAM_FLOAT4:
+                        out[name] = struct.unpack_from("<4f", self.data, self._at(values + offset, 16))
+                        break
+            except (BfresError, struct.error):
+                continue
+        return out
 
     def skeleton(self):
         """The first model's bones in their rest pose, in bone order ([Bone])."""

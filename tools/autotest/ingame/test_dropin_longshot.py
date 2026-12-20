@@ -42,7 +42,7 @@ import pair as P
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 DROPIN = os.path.join(REPO, "hookshot", "dropin")
-PIN_V4 = os.path.join(REPO, "hookshot", "PIN-v4")   # the Longshot release co-op ships on (v4.1.0)
+PIN_V4 = os.path.join(REPO, "hookshot", "PIN-v4")   # the Longshot release co-op ships on (v4.2.0)
 PIN_OLD = os.path.join(REPO, "hookshot", "PIN")      # the old pin: used only when PIN-v4 is absent
 ROOT_ENV = "BT_DROPIN_ROOT"
 EXPECT_ENV = "BT_DROPIN_EXPECT"          # else --expect-commit: the sha THIS checkout must be at (no lane here, so it pins the tree)

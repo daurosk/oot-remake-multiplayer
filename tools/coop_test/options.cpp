@@ -100,6 +100,8 @@ std::optional<Options> parse_options(const std::vector<std::string>& args,
         }
       }
       options.name = text;
+    } else if (arg == "--player-id") {
+      options.player_id = true;
     } else {
       error = "unknown option " + arg;
       return std::nullopt;
@@ -136,6 +138,8 @@ const char* usage() {
          "  --name TEXT          nickname prefix, 1 to 15 characters (default test)\n"
          "  --password TEXT      the join password (default coop-test; with --connect,\n"
          "                       the server's)\n"
+         "  --player-id          send a fresh player id and this PC's id parts (PLAYER_ID)\n"
+         "                       as a game does; without it, an older game to the server\n"
          "  --help               this text\n"
          "\n"
          "Exits 1 if a reliable message was lost, a client was refused or dropped,\n"

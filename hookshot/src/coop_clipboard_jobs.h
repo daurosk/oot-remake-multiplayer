@@ -29,6 +29,9 @@ struct Done {
     std::optional<std::string> text;
     // A Linux copy: the way that took it, for the log ("SDL's clipboard", "a clipboard tool"); "" none (and Windows).
     const char* way = "";
+    // A Linux copy none took: why, each way's answer, for the log ("no clipboard tool (wl-copy, xclip, xsel); SDL
+    // refused: <SDL_GetError>"); "" when it was taken (and Windows). Fixed words and SDL's own text: never the copied text.
+    std::string why;
 };
 
 class Jobs {

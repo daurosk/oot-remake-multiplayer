@@ -589,3 +589,63 @@ TEST_CASE("player input: an extra local co-op player's Player reads its own cont
     CHECK((Sticks(r) == std::array<float, 4>{0.25f, 0.5f, 0.0f, -0.5f}));
     CHECK(w.TakeLocal().empty());
 }
+
+
+// design-native-copies-uses-0144 U1: the gate (SetGive) is the one way a button reaches a copy, at the real pad read
+// and at the wrapped read; never the camera stick, never to a parked copy; unset: no button, as before.
+TEST_CASE("player input: U1 a copy's buttons come only through its gate (SetGive)") {
+    using namespace pad;
+    Memory m;
+    Wraps w;
+    m.Set(kLocalComp + addr::kComponentActor, kLocal);
+    m.Set(kRemoteComp + addr::kComponentActor, kRemote);
+    w.SetLocal(kLocal);
+    w.SetRemote(2, kRemote);
+    Frame f;
+    f.pressed = 0x5;
+    f.held = 0x5;
+    f.released = 0x2;
+    f.sticks = {0.5f, 0.0f, 1.0f, 1.0f};
+    w.Receive(2, {f});
+    Regs r = Read(w, m, kRemoteComp, 0xff, 0xff, 0xff, {0.0f, 0.0f, 1.0f, 1.0f});
+    CHECK(r.x[10] == 0);   // no gate: no button
+    CHECK(r.x[9] == 0);
+    CHECK(r.x[8] == 0);
+    w.SetGive(+[](std::uint8_t number, const Frame& raw) {
+        Frame g = raw;     // (a gate that confirmed bit 0 of player 2)
+        g.pressed = number == 2 ? raw.pressed & 0x1 : 0;
+        g.held = number == 2 ? raw.held & 0x1 : 0;
+        g.released = 0;
+        g.sticks[2] = 1.0f;  // (even a gate's camera stick never reaches the copy)
+        return g;
+    });
+    w.Receive(2, {f});
+    r = Read(w, m, kRemoteComp, 0xff, 0xff, 0xff, {0.0f, 0.0f, 1.0f, 1.0f});
+    CHECK(r.x[10] == 0x1);
+    CHECK(r.x[9] == 0x1);
+    CHECK(r.x[8] == 0);
+    CHECK((Sticks(r) == std::array<float, 4>{0.5f, 0.0f, 0.0f, 0.0f}));
+    // Parked: a still pad, gate or not.
+    w.SetParked(2, true);
+    w.Receive(2, {f});
+    r = Read(w, m, kRemoteComp, 0xff, 0xff, 0xff, {0.0f, 0.0f, 1.0f, 1.0f});
+    CHECK(r.x[10] == 0);
+    CHECK(r.x[9] == 0);
+    w.SetParked(2, false);
+    // Our Link: the game's own read, kept as it was.
+    r = Read(w, m, kLocalComp, 0x7, 0x7, 0x1, {0.1f, 0.2f, 0.3f, 0.4f});
+    CHECK(r.x[10] == 0x7);
+    CHECK(r.x[9] == 0x7);
+    // The wrapped read (ids 16/17) passes the same gate.
+    m.Node(kRemoteNode, kRemote);
+    w.Receive(2, {f});
+    const auto never = []() -> std::uint64_t { return 0; };
+    m.Zero(kOut, 0x20);
+    CHECK(Call(w, m, CoopPlayerInput::kWrapButtons, kRemoteNode, 0, never) == 1);
+    CHECK(m.Get<std::uint16_t>(kOut + addr::kOutPressed) == 0x1);
+    CHECK(m.Get<std::uint16_t>(kOut + addr::kOutHeld) == 0x1);
+    CHECK(m.Get<std::uint8_t>(kOut + addr::kOutReleased) == 0);
+    CHECK(Call(w, m, CoopPlayerInput::kWrapSticks, kRemoteNode, 0, never) == 1);
+    CHECK((m.Get<std::array<float, 4>>(kOut) == std::array<float, 4>{0.5f, 0.0f, 0.0f, 0.0f}));
+    w.SetGive(nullptr);
+}

@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_ocarina.h"
 #include "coop_pose.h"
 

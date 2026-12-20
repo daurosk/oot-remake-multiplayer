@@ -2,8 +2,8 @@
 // read on the game's thread and LOGGED only (nothing drawn, nothing sent, no protocol change), so the owner's rc log
 // says which actor Navi's id names on each enemy, boss and part, whether it has a Life value and how many life points
 // a hit takes (the design's Not-proven 1 and 2). At most kMaxLines lines a session.
-// Phase 1: on only with env COOP_ENEMY_HEARTS=1 (off: no read, no call at all); the probe's state then feeds the party
-// HUD's foe block (Shown, HeartQuarters) every frame, after the line cap too (the cap stops lines, not reads).
+// Phase 3: on only with Settings > Game > Enemy hearts (LICHII_COOP_ENEMY_HEARTS=1; off: no read, no call at all); the
+// probe's state then feeds the party HUD's foe block (Shown, HeartQuarters) every frame, after the line cap too (the cap stops lines, not reads).
 //
 // Lines (`enemy-hp: ` first):
 //   show <actor name> life=N max=N src=own    a new target, or the life / max of the one shown changed
@@ -17,7 +17,11 @@
 //   hide player    the target is a player's body (phase 2 names them; phase 0 never does)
 //   hide menu      a game menu came up (at once)
 //   hide no-part   phase 1: no free pack slot (NoPart; once a target)
-// src=owner (a boss copy's owner_life) is phase 2's; phase 0 says own or none only.
+//   show <actor name> life=N max=N src=owner  phase 2: a boss copy, its life its owner's (Sync owner_life through
+//                                             CoopObjects::OwnerLives); a switch own <-> owner (hand-over) says it again
+// Phase 2 (guess lines, owner 12-08 guess rule; `enemy-hp guess: ` first, once each, Guesses):
+//   kPointsPerHeart=4: <name> max=N pct=P -> E points as H hearts xPer (confirm or overturn: ...)   once per enemy kind
+//   owner_life fresh: <name> src=owner life=N (confirm or overturn: ...)                           once a session
 //
 // Life -> hearts (section 2, the ONE rule): Eff and HeartsFor; phase 1 draws them, phase 0 only tests them.
 #pragma once
@@ -54,6 +58,7 @@ inline constexpr std::uint64_t kEntryValue = 8;
 struct Life {
     std::int32_t life = 0;
     std::int32_t max = 0;
+    std::uint64_t component = 0;  // the Life component read (phase 2: PctFor, OwnerLives); 0 not known
 };
 
 // ceil(raw x pct / 100); pct <= 0 counts as 100 (no Kind). raw <= 0 -> raw.
@@ -77,9 +82,30 @@ std::string_view HideName(Hide h);
 // What the glue found for one actor id this frame.
 struct Look {
     bool found = false;          // an actor with that id is on the list (and present)
-    bool player = false;         // it is a player's body (phase 2)
+    bool player = false;         // it is a player's body, form, Foe copy or puppet (phase 2: hide player)
+    bool owner = false;          // phase 2: life is its owner's (a boss copy's owner_life), not the local read
     std::string name;            // its name ("?" unread)
     std::optional<Life> life;    // its life and max; none: no Life component / value entry
+};
+
+// Phase 2: an actor name that is a player's, never an enemy's: a form (CoopForm_, its copies CoopFormCopy_, Foe copies
+// CoopFormFoe_, CoopFormVillain_) or a pack puppet (CoopPuppet_, CoopNative_). The glue adds the live player bodies
+// (NaviTarget's player) and CoopFormCopiesGame::FoeCopyOf.
+bool PlayerName(std::string_view name);
+
+// Phase 2 guess lines (owner 12-08 guess rule: a phase waiting for a game log is built on its probable version, each
+// guess logged with the line that would confirm or overturn it). kPointsPerHeart = 4 is the design's default (its
+// Not-proven 2; no "enemy-hp: show" lines in the owner's logs yet): one line per enemy kind (name) a session, at most
+// kMaxKinds. owner_life fresh within one sample (Not-proven 3): one line the first time a boss copy shows src=owner.
+class Guesses {
+public:
+    static constexpr std::size_t kMaxKinds = 40;
+    std::optional<std::string> Kind(std::string_view name, std::int32_t max, int pct);
+    std::optional<std::string> Owner(std::string_view name, std::int32_t life);
+
+private:
+    std::vector<std::string> kinds_;
+    bool owner_said_ = false;
 };
 
 // The pure probe: which id is the target this frame (the live lock; else the last one, kept kLingerMs), what it says.
@@ -94,6 +120,8 @@ public:
     struct Showing {
         std::uint32_t id = 0;
         Life life;
+        std::string name;    // phase 2: for the guess lines
+        bool owner = false;  // phase 2: src=owner
     };
     std::optional<Showing> Shown() const;
     // Phase 1: the HUD had no free pack slot for the shown target: `hide no-part` once a target.
@@ -113,6 +141,8 @@ private:
     bool no_actor_said_ = false;       // hide no-actor said for id_
     bool no_part_said_ = false;        // hide no-part said for id_
     std::optional<Life> last_;         // the life last said
+    bool last_owner_ = false;          // phase 2: the src last said was owner
+    std::string name_;                 // phase 2: id_'s name
     std::optional<std::uint64_t> linger_until_;
     Hide linger_why_ = Hide::unlock;
     std::optional<std::uint32_t> gone_;  // the id whose hide was said while the lock stayed on it (no new show)
@@ -121,8 +151,14 @@ private:
 
 // Glue (the game's thread): the Life read of `actor` (none: no component, no value entry, unread).
 std::optional<Life> ReadLife(CoopPuppet::Guest& guest, std::uint64_t actor);
+// Phase 2 glue helpers (empty: none; the tests' fakes): `player` says the actor is a player's (bodies, Foe copies;
+// PlayerName is checked first), `owner_life` gives a boss copy's owner life by Life component (OwnerLives).
+struct LookHelp {
+    std::function<bool(std::uint64_t actor)> player;
+    std::function<std::optional<std::int32_t>(std::uint64_t component)> owner_life;
+};
 // Glue: id -> Look through the shared find (CoopFairy::IdActor), its name and its Life.
 Look LookAt(CoopPuppet::Guest& guest, std::uint64_t main_base, CoopFairy::IdActor& find, std::uint32_t id,
-            std::uint64_t frame);
+            std::uint64_t frame, const LookHelp& help = {});
 
 }  // namespace CoopEnemyHp

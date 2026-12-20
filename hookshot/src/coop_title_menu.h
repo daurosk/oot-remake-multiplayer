@@ -56,12 +56,23 @@ std::string IniUnset(std::string_view text, std::string_view key);
 std::filesystem::path PlayerOptionsDir(const std::filesystem::path& game_dir, const std::filesystem::path& profile);
 // Whether `key` is one of them: the controller, the keyboard, the look.
 bool PlayerKey(std::string_view key);
+// Whether `key` is one of this game's own view options, "own, else the kit's"
+// (design-local-coop-remember-0143 phase 3): the HUD look, the chat key, the
+// players list, the map's players and names. Each is read only by this game's
+// own picture and input (the module's env at start, coop_hud, coop_hookshot).
+// LICHII_COOP_TUNICS is not one: the kit's scripts read it too (kit-paths.ps1
+// Your own Link's colour), so it stays the kit's, shared.
+bool ViewKey(std::string_view key);
 // The kit's text with the player's lines over it: each player key as
-// coop-player.ini has it, or unset (the kit's value is another player's).
+// coop-player.ini has it, or unset (the kit's value is another player's);
+// each view key as coop-player.ini has it, else the kit's line as it is.
 std::string WithPlayerOptions(std::string_view kit, std::string_view player);
 // `merged` (WithPlayerOptions' text after an edit) back into the two files:
-// `kit` (in: the kit's text before) gets every other line, its own player keys
-// kept as they were; `player` the player keys `merged` sets.
+// `kit` (in: the kit's text before) gets every other line, its own player and
+// view keys kept as they were; `player` (in: coop-player.ini's text before, may
+// be empty) the player keys `merged` sets, and each view key it had already or
+// that `merged` now gives another value than the kit's (none: the kit's, so a
+// game that never changed one keeps following the kit).
 void SplitPlayerOptions(std::string_view merged, std::string& kit, std::string& player);
 
 // ---------------------------------------------------------------------------
@@ -114,16 +125,29 @@ struct Options {
                                    // Longshot 4 it is off whatever the line says (Read's longshot4; local-coop.ps1
                                    // Get-KitLocalSetupPlan -V4 starts no split screen there)
     bool approve_joins = false;    // approve_joins (the host's: each new player waits for /allow or /deny); read only
+    // public_approve_joins = off (the host's, for a public game: Approve joins there; no line: on, as its password is
+    // public and the room is on the open list, so a stranger waits for the host's answer: HostServiceConfig)
+    bool public_approve_joins = true;
+    // ask_new_players = off (design-perma-ban-0144 Phase 2; the host's: after a ban, players it has not played with
+    // join without asking; no line: on, they wait for the host's answer)
+    bool ask_new_players = true;
     bool gold_own = false;         // gold_skulltulas = own (the host's: Gold Skulltulas not shared; no line: shared)
     bool race = false;             // race = on (the host's race mode, coop_race_mode.h; no line: off)
     bool floor_switches = true;    // floor_switches = off (the host's: coop_switch_stand_mode.h; no line: on)
     bool pickups_shared = false;   // pickups = shared (the host's item pickup rule: coop_pickup_share.h; no line: not)
     bool pause_world = true;       // pause_world = off (the host's: coop_pause_world_mode.h; no line: on)
+    // trial_arena = <scene> (design-rogue-core 3: Trial of Courage's arena; no line: BarinadeStage). From
+    // design-rogue-field-arena F1 the Arena row writes it: HyruleField, or no line.
+    std::string trial_arena;
     coop::protocol::HvSettings hv;   // heroes_villains, hv_* (the host's Heroes vs Villains: coop_hv_mode.h; no line:
                                      // the default)
     bool same_network_open = true;    // the host's: on, the default, players from a private address join without
                                       // the join password; off (same_network_password = on), they need it too
     bool auto_rejoin = false;      // auto_rejoin (join the last friend's game again by itself: coop_auto_rejoin.h)
+    // LICHII_COOP_COME_BACK (design-join-load-place-0142 phase 3, "Come back where I left"): on unless 0; "start" (a
+    // hand-set line, the design's fallback: the start point only, no place move) is kept as it is while on.
+    bool come_back = true;
+    bool come_back_start = false;
     int damage_taken = 100;        // damage_taken (our own "Damage taken", percent: coop_difficulty.h)
     bool reconnect = true;         // reconnect = off (a dropped friend's game tried again even with auto_rejoin off:
                                    // on by default, defaults-0130; no menu row, the ini line only; never written)
@@ -133,8 +157,12 @@ struct Options {
     // through the relay only, listed in Public games; HosCoopHostOptions::public_game); off, the default, a
     // private game (friends with the password).
     bool public_game = false;
+    // friends_only (design-lobby-sections-0144 phase 2; the third Who can join value, only with the Steam link): on, Steam
+    // friends only (only the host's Steam friends see and join it; HosCoopHostOptions::friends_only); off, the default.
+    // Wins over public_game.
+    bool friends_only = false;
     bool upnp = true;              // upnp (the host's router forward)
-    std::string password;          // server_password ("": a new one each session)
+    std::string password;          // server_password ("": a made one, kept with the room name: PasswordRoom)
     bool debug_panel = false;      // LICHII_COOP_DEBUG_PANEL
     bool cheats = false;           // LICHII_COOP_CHEATS
     int max_players = 4;           // max_players (the host's: 2 to kMaxPlayers)
@@ -145,6 +173,12 @@ struct Options {
     std::string voice_mic;         // LICHII_COOP_VOICE_MIC: the voice's microphone by its name ("": the game's)
     bool map_players = true;       // LICHII_COOP_MAP (0: no other players on the minimap and the pause map)
     bool map_names = true;         // LICHII_COOP_MAP_NAMES (0: their icons without names)
+    bool name_tags = true;         // LICHII_COOP_NAME_TAGS (0: no other player's name tag or edge arrow on this screen)
+    // LICHII_COOP_OTHERS_MODELS (design-custom-models-0145 phase 2, "Show others' custom models"; 0: every other player as
+    // without a model, ours still worn and sent; from the next start). On by default: it shows only files this PC has.
+    bool others_models = true;
+    bool enemy_hearts = false;     // LICHII_COOP_ENEMY_HEARTS (1: the Z-targeted enemy's hearts at the top middle of the
+                                   // HUD, design-enemy-health-display; off by default)
     std::string relay = kDefaultRelay;   // relay (host and join rooms through it, Host.bat's too; kDefaultRelay without a
                                    // line; Co-op Settings' Relay row writes it)
     std::string relay_key;         // relay_key (that relay's host key; read only)
@@ -175,6 +209,18 @@ struct Options {
     // LICHII_COOP_VOICE's value while voice is on: "ptt" for push to talk, else "open" (open mic).
     std::string VoiceMode() const;
 };
+
+// The join password Host makes when the host gives none (no server_password) is kept with the room name it was made for,
+// so a friend's Join again still works after the host starts again: coop-options.ini kept_password and
+// kept_password_room (Host.bat keeps the same two lines, kit-paths.ps1).
+// The room name a private game's made password is kept with, in lower case as the relay has it; "": none is kept (a
+// password of the host's own, a public game, Steam friends only, no relay or room name): a new one each time.
+std::string PasswordRoom(const Options& o, bool friends_only);
+// The password kept for `room` (PasswordRoom's), or "": none, another room's, or not one a host may use.
+std::string KeptPassword(std::string_view options_ini, std::string_view room);
+// coop-options.ini's text with `password` kept for `room` (one room's at a time); as it was for no room or a password
+// no host may use.
+std::string KeepPassword(std::string_view options_ini, std::string_view room, std::string_view password);
 
 // coop.ini with what joining a server needs: server ("host:port"), name and
 // the join password (an empty one: the line commented out).
@@ -232,12 +278,14 @@ std::string RelayShareLine(std::string_view relay_line, std::string_view passwor
 // The code a host gives its friends: its relay room line, else the relay's join code line, else the invite code (which
 // holds its password); "" none yet. `copied` (the clipboard) puts the join password after a relay line
 // (RelayShareLine); shown (the Host page's Code row) it is bare: the password is shown only when the player asks.
+// The host's Steam code (hos_coop_host.h steam_code, design-steam-relay-0144) comes first when there is one (owner,
+// 12-16: "Steam code first on the Host screen when Steam runs"), with the join password after it when copied.
 std::string HostShareText(std::string_view relay_room, std::string_view relay_code, std::string_view invite,
-                          std::string_view password, bool copied);
+                          std::string_view password, bool copied, std::string_view steam_code = {});
 // What HostShareText's line is, for the note after a copy: "room name", "join code" or "invite code". Every Copy row
 // of the host's code takes its text from HostShareText and its words from here, so the clipboard always holds the
 // code the row shows (fix-copy-code-wrong-0143: one row showed the relay's code and copied the invite code).
-const char* HostShareWords(std::string_view relay_room, std::string_view relay_code);
+const char* HostShareWords(std::string_view relay_room, std::string_view relay_code, std::string_view steam_code = {});
 // A Join line that names a relay room or join code ("<room or code>@<relay>") but no join password after it: the line
 // an older host copied. Join cannot use it alone; the guest types the host's password.
 bool RelayLineWithoutPassword(std::string_view join_line);
@@ -273,9 +321,10 @@ std::optional<std::string> LocalSeatJoinLine(std::string_view coop_ini);
 int ShownState(int state, bool host, bool in_session);
 // Co-op that came with the game's start (coop.ini's server line: a launcher's or a test kit's Join): the menu started
 // nothing, so its own state stays idle. A guest the session took in is joined; its Your game page said only
-// "Connecting..." for ever (kit2 lanes, 2026-12-11). The launcher's host keeps the menu's state (its page is the
-// launcher's).
-int LauncherState(int state, bool launcher_live, bool self_hosts);
+// "Connecting..." for ever (kit2 lanes, 2026-12-11). Its host is the same: the server lives outside this game, so it
+// is a joined game the server named host (host_now), whether it hosts from the start or after a hand-over
+// (fix-handover-host-page-0145: an idle state left it "Connecting..." with no Game rules).
+int LauncherState(int state, bool launcher_live);
 // A refusal reason for one menu row: the part before its first ':' (the full text is in the chat and the log).
 std::string ShortReason(const std::string& reason);
 // The menus' line for a refusal: "Your friend's game turned this one away: <ShortReason>."

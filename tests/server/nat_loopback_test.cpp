@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -20,6 +21,7 @@
 #include <enet/enet.h>
 
 #include "coop/protocol/codec.hpp"
+#include "coop/protocol/traffic_crypto.hpp"
 #include "enet_server.hpp"
 #include "host_service.hpp"
 #include "join_helper.hpp"
@@ -50,6 +52,9 @@ std::uint64_t ms_now() {
 struct FakeStun {
   ENetSocket socket = ENET_SOCKET_NULL;
   int answered = 0;
+  // fix-room-direct-way-0144: nothing is answered before this time (the requests wait in the socket), as a slow STUN
+  // round; a time far ahead: it never answers.
+  std::chrono::steady_clock::time_point answer_from{};
   FakeStun() {
     socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
     ENetAddress local = to_enet(Addr{0x7F000001u, 0});
@@ -63,6 +68,7 @@ struct FakeStun {
     return Addr{0x7F000001u, a.port};
   }
   void pump() {
+    if (std::chrono::steady_clock::now() < answer_from) return;
     std::uint8_t data[512];
     for (;;) {
       ENetAddress from{};
@@ -134,6 +140,7 @@ struct World {
   Game game;
   std::string answer;
   std::vector<std::string> host_log;
+  std::vector<std::string> helper_log;
 
   // invite_host: the address the invite code names (nullopt: the server's
   // own 127.0.0.1 one); nearby: JoinConfig::nearby (nullopt: only the host).
@@ -170,6 +177,7 @@ struct World {
     jc.direct_ms = probe ? 3000 : 0;
     jc.probe = probe;
     jc.on_answer = [this](const std::string& code) { answer = code; };
+    jc.log = [this](const std::string& s) { helper_log.push_back(s); };
     helper = std::make_unique<JoinHelper>(jc);
     std::string why;
     REQUIRE(helper->start(why));
@@ -269,6 +277,30 @@ TEST_CASE("nat loopback: a host on this PC is reached on 127.0.0.1 when its inte
   REQUIRE(w.pump_until([&] { return w.game.connected; }, 8000));
   w.say_hello();
   REQUIRE(w.pump_until([&] { return w.game.find<JoinChallenge>() != nullptr; }));
+}
+
+// Fault B (design-room-direct-way-0144): a room's direct way starts with no host address; the host's reply names an
+// internet address nobody answers on (a router that does not loop back), the server listens on this PC. set_host
+// fills the nearby list by the constructor's own rule, so the helper opens on 127.0.0.1, and says no address.
+TEST_CASE("nat loopback: same house: the room's reply address does not answer, the nearby list opens the way") {
+  World w("pw-house", "pw-house", true, Addr{}, std::nullopt);   // (a short password: 127.0.0.1 only, no LAN probe)
+  CHECK_FALSE(w.helper->host_known());
+  const Addr unreachable{0xC0000201u, w.server->port()};  // 192.0.2.1 (TEST-NET-1) at the server's port
+  w.helper->set_host(unreachable);
+  REQUIRE(w.pump_until([&] { return w.helper->state() == JoinState::kOpen; }));
+  CHECK(w.helper->direct());
+  CHECK(w.helper->nearby_peer());
+  CHECK(w.helper->peer() == Addr{0x7F000001u, w.server->port()});
+  w.game.connect(w.helper->game_port());
+  REQUIRE(w.pump_until([&] { return w.game.connected; }, 8000));
+  w.say_hello();
+  REQUIRE(w.pump_until([&] { return w.game.find<JoinChallenge>() != nullptr; }));
+  CHECK_FALSE(w.helper_log.empty());
+  for (const std::string& line : w.helper_log) {
+    CAPTURE(line);
+    CHECK(line.find("127.0.0.1") == std::string::npos);
+    CHECK(line.find("192.0.2.1") == std::string::npos);
+  }
 }
 
 TEST_CASE("nat loopback: a nearby server with another password does not open the way") {
@@ -403,13 +435,19 @@ namespace {
 struct DirectWorld {
   EnetLife enet;
   FakeStun stun;
+  FakeStun guest_stun;  // the guest's own (the host's may answer late)
+  std::mutex log_mutex;
+  std::vector<std::string> log;
   coop::server::relay::RelayServer relay{0, 0x7F000001u, coop::server::relay::RelayConfig{}};
   std::unique_ptr<HostService> host;
   ENetAddress relay_at{};
   std::string pw = make_password();
 
-  explicit DirectWorld(bool invite) {
+  // stun_late: the host's STUN answers that long after the start (the room shows first; fault A of
+  // design-room-direct-way-0144).
+  explicit DirectWorld(bool invite, std::chrono::milliseconds stun_late = std::chrono::milliseconds(0)) {
     REQUIRE(relay.start());
+    if (stun_late.count() > 0) stun.answer_from = std::chrono::steady_clock::now() + stun_late;
     HostServiceConfig c;
     c.port = 0;
     c.bind = 0x7F000001u;
@@ -420,11 +458,15 @@ struct DirectWorld {
     c.stun_allow_private = true;  // 127.0.0.1 is not an internet address
     c.relay_via = "127.0.0.1:" + std::to_string(relay.port());
     c.relay_room = "Forest-Gang";
+    c.log = [this](const std::string& line) {
+      std::lock_guard lock(log_mutex);
+      log.push_back(line);
+    };
     host = std::make_unique<HostService>(c);
     std::string why;
     REQUIRE(host->start(why));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while ((host->status().relay_room.empty() || (invite && !host->status().invite_done)) &&
+    while ((host->status().relay_room.empty() || (invite && stun_late.count() == 0 && !host->status().invite_done)) &&
            std::chrono::steady_clock::now() < deadline) {
       host->service(0);
       relay.service(1);
@@ -434,6 +476,21 @@ struct DirectWorld {
     relay_at = to_enet(Addr{0x7F000001u, relay.port()});
   }
   const std::string& password() const { return pw; }
+  // The host's log lines holding "part"; and whether a punch line names a 127.0.0.1 address (the room's lines
+  // never carry one).
+  int lines_with(const std::string& part) {
+    std::lock_guard lock(log_mutex);
+    int n = 0;
+    for (const std::string& line : log) n += line.find(part) != std::string::npos ? 1 : 0;
+    return n;
+  }
+  bool any_address() {
+    std::lock_guard lock(log_mutex);
+    for (const std::string& line : log) {
+      if (line.find("punch:") != std::string::npos && line.find("127.0.0.1") != std::string::npos) return true;
+    }
+    return false;
+  }
 };
 
 // The host's side (server, relay, STUN) on a thread of its own while `body` runs, as two PCs would.
@@ -444,6 +501,7 @@ void with_host(DirectWorld& w, const std::function<void()>& body) {
       w.relay.service(1);
       w.host->service(0);
       w.stun.pump();
+      w.guest_stun.pump();
     }
   });
   try {
@@ -461,7 +519,7 @@ std::unique_ptr<JoinHelper> unknown_host_helper(DirectWorld& w, const std::strin
   JoinConfig jc;
   jc.host = Addr{};  // (the relay's reply gives it)
   jc.password = password;
-  jc.stun_servers = {w.stun.address()};
+  jc.stun_servers = {w.guest_stun.address()};
   jc.game_port = 0;
   jc.bind = 0x7F000001u;
   jc.direct_ms = 0;
@@ -535,6 +593,39 @@ TEST_CASE("direct way: the relay passes the answer code, the host's address come
   w.host->stop();
 }
 
+// Fault A (design-room-direct-way-0144): the room shows before the host's STUN round ends. A guest who asks at once
+// waits for the host's address (it is not refused) and then gets it and opens.
+TEST_CASE("direct way: a guest who asks before the host knows its address gets it once it does") {
+  DirectWorld w(true, std::chrono::milliseconds(1500));
+  CHECK_FALSE(w.host->status().invite_done);
+  std::string answer;
+  auto helper = unknown_host_helper(w, w.password(), answer);
+  with_host(w, [&] {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (answer.empty() && std::chrono::steady_clock::now() < until) helper->service(1);
+    REQUIRE_FALSE(answer.empty());
+    coop::server::relay::RelayJoin join;
+    join.room = "forest-gang";
+    join.relay_host = "127.0.0.1";
+    join.relay_port = w.relay.port();
+    const auto asked = std::chrono::steady_clock::now();
+    const auto r = coop::server::relay::direct_on_relay(w.relay_at, join, answer, {}, 6000, 0x7F000001u);
+    REQUIRE(r.found == coop::server::relay::LookupResult::kOk);
+    REQUIRE(r.host.has_value());
+    CHECK(std::chrono::steady_clock::now() - asked >= std::chrono::milliseconds(500));  // (it waited)
+    CHECK(r.host->port == w.host->port());
+    helper->set_host(Addr{r.host->ip, r.host->port});
+    const auto open_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (helper->state() != JoinState::kOpen && std::chrono::steady_clock::now() < open_until) helper->service(1);
+    CHECK(helper->state() == JoinState::kOpen);
+  });
+  CHECK(w.lines_with("direct way: guest let through, after ") == 1);
+  CHECK(w.lines_with("direct way: no,") == 0);
+  CHECK_FALSE(w.any_address());   // (the room's punch lines carry no address)
+  CHECK(w.relay.relay().stats().directs_limited == 0);
+  w.host->stop();
+}
+
 TEST_CASE("direct way: another join password, or a host without an invite code, gives no address back") {
   coop::server::relay::RelayJoin join;
   join.room = "Forest-Gang";
@@ -552,6 +643,27 @@ TEST_CASE("direct way: another join password, or a host without an invite code, 
       CHECK(r.found == coop::server::relay::LookupResult::kOk);
       CHECK_FALSE(r.host.has_value());
     });
+    // The host's line says why (design-room-direct-way-0144 D), in the room's words, with no address.
+    CHECK(w.lines_with("direct way: no, another join password") == 1);
+    // The same code pasted on the host page keeps the pasted words.
+    CHECK(w.host->add_answer(answer) == CodeError::kBadSignature);
+    CHECK(w.lines_with("answer code not used: the answer code was not made with this server's invite code") == 1);
+    w.host->stop();
+  }
+  SUBCASE("the host's STUN never answers: no address back, and the host says it has none") {
+    DirectWorld w(true, std::chrono::hours(1));
+    join.relay_port = w.relay.port();
+    std::string answer;
+    auto helper = unknown_host_helper(w, w.password(), answer);
+    with_host(w, [&] {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      while (answer.empty() && std::chrono::steady_clock::now() < until) helper->service(1);
+      REQUIRE_FALSE(answer.empty());
+      const auto r = coop::server::relay::direct_on_relay(w.relay_at, join, answer, {}, 6000, 0x7F000001u);
+      CHECK(r.found == coop::server::relay::LookupResult::kOk);
+      CHECK_FALSE(r.host.has_value());
+    });
+    CHECK(w.lines_with("direct way: no, no internet address here") == 1);
     w.host->stop();
   }
   SUBCASE("no invite code on the host (as a public game): no direct way") {

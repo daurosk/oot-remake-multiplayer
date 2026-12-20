@@ -14,7 +14,7 @@
 #include <string_view>
 
 #include "coop/host/game_memory.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 
 namespace coop::host {
 

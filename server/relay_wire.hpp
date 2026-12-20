@@ -61,6 +61,10 @@ inline constexpr std::size_t kListRequestBytes = 512;
 // than it sent.
 inline constexpr std::size_t kMinAnswerBytes = 16;
 inline constexpr std::size_t kMaxAnswerBytes = 96;
+// kGuestSource: the tag's length, and how many of a new flow's first datagrams carry it (one lost still leaves some).
+inline constexpr std::size_t kGuestSourceBytes = 16;
+inline constexpr std::uint8_t kGuestSourceRepeats = 4;
+using GuestSource = std::array<std::uint8_t, kGuestSourceBytes>;
 
 enum class Kind : std::uint8_t {
   // Host link -> relay. All carry the session token the link chose.
@@ -107,6 +111,13 @@ enum class Kind : std::uint8_t {
   kRegisteredName = 0x85,  // token, code, name length u8, name: the room is this host's
   kDirectAnswer = 0x86,    // token, ticket u32, answer length u8, answer code: a
                            // guest's (kDirect); answer with kDirectReply
+  kGuestSource = 0x87,     // flow u16, kGuestSourceBytes: that guest's source tag
+                           // (fix-public-kick-ban-0144): a keyed hash of the
+                           // guest's address with the relay's own secret, never
+                           // the address. Sent with a new flow's first datagrams,
+                           // so the host's server can ban or hold out that guest
+                           // whatever key or name it comes back with. A link
+                           // before 0.15.0 drops it (unknown kind).
   // Relay -> guest.
   kFound = 0x90,     // LookupResult u8
   kRoomList = 0x91,  // total u8, start u8, count u8, then count entries: room
@@ -133,7 +144,7 @@ enum class Refusal : std::uint8_t {
 enum class LookupResult : std::uint8_t {
   kOk = 0,
   kUnknown = 1,   // no host has this code (mistyped, or the host stopped)
-  kSlowDown = 2,  // too many wrong codes from this address: wait 10 minutes
+  kSlowDown = 2,  // 10 different wrong codes or rooms from this address (or 30: right ones too) in 10 minutes
   kFull = 3,      // this host already has the most guest addresses it takes
 };
 
@@ -204,6 +215,7 @@ struct Message {
   std::uint32_t ticket = 0; // kDirectAnswer, kDirectReply: which guest's (the relay's number)
   std::uint32_t ip = 0;     // kDirectReply, kDirectFound: the host's internet address; 0 none
   std::uint16_t port = 0;
+  GuestSource source{};           // kGuestSource
   RoomTag tag;                    // kRoomTag (room unused)
   std::vector<RoomTag> tags;      // kRoomTags
 };

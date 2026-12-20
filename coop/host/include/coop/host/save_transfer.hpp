@@ -27,7 +27,8 @@
 #include <system_error>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
+#include "coop/protocol/messages/flags.hpp"
 
 namespace coop::host::save {
 
@@ -773,6 +774,29 @@ std::optional<std::filesystem::path> own_record_path(const std::filesystem::path
 std::optional<OwnRecord> load_own_record(const std::filesystem::path& records_dir, std::string_view id);
 // Written whole (a temp file named with the process id, then renamed over). False for a refused id or a failed write.
 bool save_own_record(const std::filesystem::path& records_dir, std::string_view id, const OwnRecord& record);
+
+// design-join-load-place-0142 phase 3 (own place): where a guest last was in one game, kept on its own PC beside its own
+// values (own-values/<id>.place.txt), written by the live game while it plays that game's co-op slot
+// (coop_teleport_game.cpp), read after the first load of that slot after a title: a rejoin comes back there
+// (CoopTeleport::PlanComeBack). Keyed by the game id, as the own values are (the host's playthrough, not his name).
+struct PlaceRecord {
+  std::string scene;                // the game's scene name
+  std::string start;                // the start point of scene nearest the place when written ("-": none known)
+  float x = 0, y = 0, z = 0;        // our Link's place
+  std::optional<std::uint8_t> age;  // 0 child, 1 adult (coop::protocol::Age); nothing: not read
+  std::int64_t written_ms = 0;      // the system clock at the write (ms since 1970)
+  bool operator==(const PlaceRecord&) const = default;
+};
+// "coop-own-place 1", then "scene <name>", "start <name>", "at <x> <y> <z>", "age child|adult|-", "written <ms>".
+std::string place_record_text(const PlaceRecord& record);
+// Nothing for another head, a line missing or damaged, or a scene or start that is empty, over 64 characters or holds a
+// space or a control character.
+std::optional<PlaceRecord> parse_place_record(std::string_view text);
+// <records_dir>/<id>.place.txt (host-unknown.place.txt for ""); nothing for an id valid_game_id refuses.
+std::optional<std::filesystem::path> place_record_path(const std::filesystem::path& records_dir, std::string_view id);
+std::optional<PlaceRecord> load_place_record(const std::filesystem::path& records_dir, std::string_view id);
+// Written whole, as save_own_record. False for a refused id or a failed write.
+bool save_place_record(const std::filesystem::path& records_dir, std::string_view id, const PlaceRecord& record);
 inline constexpr std::string_view kOwnValuesAdopted = "coop-own-values.adopted.txt";
 // Once per co-op folder (no kOwnValuesAdopted there yet): the values an older version kept (keep_own_values from its
 // newest slot, else kOwnValuesFile) become this game's record when it has none (no caps); kOwnValuesFile is then

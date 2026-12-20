@@ -1,0 +1,499 @@
+"""design-custom-models-0145 phase 1: installed models (coop_models.py, skin.py's model-only form, write_skins).
+Synthetic data only: tiny made-up model, texture and pack files made here; no game or mod files.
+
+    python -m pytest tools/puppet_pack/tests/test_coop_models.py
+"""
+import hashlib
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from puppet_pack import build, byml, coop_models, rstb, sarc, skin, zs  # noqa: E402
+
+try:
+    import zstandard
+except ImportError:  # pragma: no cover
+    zstandard = None
+
+BONES = [("Root", -1), ("Spine", 0), ("Head", 1), ("Hand_L", 1), ("Hand_R", 1)]
+MATERIALS = [("Mt_Body", ["Mt_Body_Game_Alb"]), ("Mt_Hair", ["Mt_Hair_Game_Alb"])]
+SHAPES = [("Body", 0, 4), ("Hair", 1, 1)]
+# A tunic: a cloth bone of its own and Link's spine (it binds to Link's bones by name), its vest texture.
+TUNIC = {"bones": [("Root", -1), ("Spine", 0), ("Ph_Cloth", 1)], "materials": [("Mt_Vest", ["Mt_Vest_TagA_Alb"])],
+         "shapes": [("Vest", 0, 4)], "matrix": (0, 1, 2)}
+
+
+def fake_model(name="Player_Adult", bones=BONES, materials=MATERIALS, shapes=SHAPES, matrix=(0, 1, 2), pad=0):
+    """A model file bfres.Bfres reads: header, one FMDL with its FSKL (bones, skin table), FMATs (texture names) and
+    FSHPs (each with an FVTX, no meshes), strings at the end. 'pad' grows it (a bigger model)."""
+    raw = bytearray(0x100)
+    raw[:8] = b"FRES    "
+    struct.pack_into("<I", raw, 8, 0x000A0400)
+    strings = {}
+
+    def string(text):
+        if text not in strings:
+            strings[text] = None
+        return text
+
+    def put(data, align=8):
+        while len(raw) % align:
+            raw.append(0)
+        at = len(raw)
+        raw.extend(data)
+        return at
+    fixups = []   # (at, string): u64 string offsets filled once the strings are placed
+
+    def ref(at, text):
+        fixups.append((at, string(text)))
+    model_dict = put(struct.pack("<iI", 0, 1) + bytes(16))
+    blank = put(bytes(16))
+    fmdl = put(bytes(0x70))
+    raw[fmdl:fmdl + 4] = b"FMDL"
+    ref(fmdl + 8, name)
+    fskl = put(bytes(0x40))
+    raw[fskl:fskl + 4] = b"FSKL"
+    bones_at = put(bytes(0x58 * len(bones)))
+    for k, (bone, parent) in enumerate(bones):
+        b = bones_at + 0x58 * k
+        ref(b, bone)
+        struct.pack_into("<HH", raw, b + 0x20, k, 0xFFFF if parent < 0 else parent)
+        struct.pack_into("<10f", raw, b + 0x30, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0)
+    table = put(struct.pack(f"<{len(matrix)}H", *matrix)) if matrix else 0
+    struct.pack_into("<QQ", raw, fskl + 0x10, bones_at, table)
+    struct.pack_into("<HHH", raw, fskl + 0x38, len(bones), len(matrix), 0)
+    mats = put(bytes(0xB0 * len(materials)))
+    for k, (mat, texs) in enumerate(materials):
+        m = mats + 0xB0 * k
+        raw[m:m + 4] = b"FMAT"
+        ref(m + 8, mat)
+        names = put(bytes(8 * len(texs)))
+        for t, tex in enumerate(texs):
+            ref(names + 8 * t, tex)
+        struct.pack_into("<Q", raw, m + 0x20, names)
+        raw[m + 0xA3] = len(texs)
+    shp = put(bytes(0x60 * len(shapes)))
+    for k, (shape, mat, skin_count) in enumerate(shapes):
+        s = shp + 0x60 * k
+        raw[s:s + 4] = b"FSHP"
+        ref(s + 8, shape)
+        fvtx = put(b"FVTX" + bytes(0x20))
+        struct.pack_into("<QQ", raw, s + 0x10, fvtx, 0)
+        struct.pack_into("<HH", raw, s + 0x52, mat, 0)
+        raw[s + 0x5A] = skin_count
+    struct.pack_into("<QQQ", raw, fmdl + 0x18, fskl, 0, shp)
+    struct.pack_into("<Q", raw, fmdl + 0x38, mats)
+    struct.pack_into("<HH", raw, fmdl + 0x6A, len(shapes), len(materials))
+    placed = {}
+    for text in strings:
+        placed[text] = put(struct.pack("<H", len(text)) + text.encode() + b"\0", 2)
+    for at, text in fixups:
+        struct.pack_into("<Q", raw, at, placed[text])
+    struct.pack_into("<QQ", raw, 0x28, fmdl, model_dict)
+    struct.pack_into("<Q", raw, 0xB0, blank)
+    raw.extend(bytes(pad))
+    return bytes(raw)
+
+
+def fake_tex(tag=b"\x01"):
+    return b"BNTX" + bytes(28) + tag * 64
+
+
+def player_pack(variant):
+    """A player pack with the shape skin.py and coop_models read: its ActorParam (a $parent) and ModelInfo."""
+    base = {"Components": {"ModelInfoRef": "?Component/ModelInfo/Base.engine__component__ModelInfo.bgyml",
+                           "ASRef": f"?AS/Player_{variant}.root.asb"}}
+    child = {"$parent": "Work/Actor/Player_Base.engine__actor__ActorParam.gyml",
+             "Components": {"ModelInfoRef": f"?Component/ModelInfo/{variant}.engine__component__ModelInfo.bgyml"}}
+    return {
+        "Actor/Player_Base.engine__actor__ActorParam.bgyml": byml.dumps(base),
+        f"Actor/Player_{variant}.engine__actor__ActorParam.bgyml": byml.dumps(child),
+        "Component/ModelInfo/Base.engine__component__ModelInfo.bgyml": byml.dumps({"FmdbName": "Base"}),
+        f"Component/ModelInfo/{variant}.engine__component__ModelInfo.bgyml": byml.dumps(
+            {"FmdbName": f"Player_{variant}", "ModelProjectName": f"Player_{variant}"}),
+    }
+
+
+@unittest.skipIf(zstandard is None, "needs zstandard")
+class CoopModelsTest(unittest.TestCase):
+    """A made-up game (dictionaries, player packs, player models, a size table) and model folders beside it."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="coop_models_test_")
+        self.romfs = os.path.join(self.dir, "game")
+        samples = [(f"Model/Player_Adult Mt_Body {i} " * 20).encode() for i in range(300)]
+        self.zsdic = {"zs.zsdic": zstandard.train_dictionary(2048, samples, dict_id=1).as_bytes(),
+                      "pack.zsdic": zstandard.train_dictionary(2048, samples, dict_id=4).as_bytes()}
+        self.put(self.romfs, "Pack/ZsDic.pack.zs", zstandard.ZstdCompressor().compress(sarc.write(self.zsdic)))
+        self.dicts = zs.Dicts.from_romfs(self.romfs)
+        t = rstb.Rstb()
+        for v in ("Child", "Adult"):
+            self.put(self.romfs, f"Pack/Actor/Player_{v}.pack.zs", self.dicts.compress(sarc.write(player_pack(v)),
+                                                                                    "pack.zsdic"))
+            self.put(self.romfs, coop_models.player_model(v), self.plain(fake_model(f"Player_{v}")))
+            t.set(f"Model/Player_{v}.Player_{v}.bfres", 300000)
+            t.set(f"Actor/Player_{v}.engine__actor__ActorParam.bgyml", 8000)
+            t.set(f"Pack/Actor/Player_{v}.pack", 40000)
+        self.put(self.romfs, "Tex/Mt_Body_Game_Alb.bntx.zs", self.plain(fake_tex()))
+        self.put(self.romfs, "Tex/Mt_Hair_Game_Alb.bntx.zs", self.plain(fake_tex()))
+        t.set("Tex/Mt_Body_Game_Alb.bntx", 1000)
+        self.table = t
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    @staticmethod
+    def plain(data):
+        return zstandard.ZstdCompressor(write_content_size=True).compress(data)
+
+    @staticmethod
+    def put(root, rel, data):
+        p = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+
+    def model(self, name="ss", materials=None, texes=None, pad=1000, child=False, **kw):
+        """A model-only folder: romfs/Model/Player_Adult.Player_Adult.bfres.zs (+ the child's) naming textures of its
+        own (Mt_Body_SSOld_Alb), the game's hair; romfs/Tex with its own; a notes file and coop-model.json on top."""
+        root = os.path.join(self.dir, name)
+        mats = materials or [("Mt_Body", ["Mt_Body_SSOld_Alb"]), ("Mt_Hair", ["Mt_Hair_Game_Alb"])]
+        self.put(root, "romfs/" + coop_models.player_model("Adult"), self.plain(fake_model(materials=mats, pad=pad,
+                                                                                          **kw)))
+        if child:
+            self.put(root, "romfs/" + coop_models.player_model("Child"),
+                     self.plain(fake_model("Player_Child", materials=mats, pad=pad)))
+        for tex, data in (texes if texes is not None else {"Mt_Body_SSOld_Alb": fake_tex()}).items():
+            self.put(root, f"romfs/Tex/{tex}.bntx.zs", self.plain(data))
+        self.put(root, "notes for the player.md", b"# my model\n")
+        self.put(root, "coop-model.json", b'{"id": "SSLink", "name": "SS Link", "version": "1"}')
+        return root
+
+    def skins(self, skins, self_dir=None):
+        said = []
+        out_romfs = os.path.join(self.dir, "out", "romfs")
+        made = build.write_skins(self.romfs, out_romfs, self.dicts, self.table, skins, log=said.append,
+                                 self_dir=self_dir)
+        return made, said, out_romfs
+
+    def left_out(self, folder, words, skin_id="SS"):
+        made, said, _ = self.skins([(skin_id, folder)])
+        self.assertEqual(made, [], said)
+        self.assertTrue(any(f"skin {skin_id}: left out" in s and words in s for s in said), said)
+
+    # ---- the model-only form, built ----
+
+    def test_model_only_builds(self):
+        folder = self.model()
+        made, said, out = self.skins([("SS", folder)], self_dir=os.path.join(self.dir, "out", "self"))
+        [(sk, _, entry)] = made
+        self.assertEqual(entry["form"], "model")
+        self.assertEqual(entry["variants"], ["Adult"])
+        self.assertEqual(entry["models"], {"Adult": "CoopSkin_SS_Adult"})
+        self.assertEqual(entry["actors"], {"Adult": "CoopPuppet_Adult_Skin_SS"})
+        self.assertEqual(sorted(entry["files"]), ["Model/CoopSkin_SS_Adult.Player_Adult.bfres.zs",
+                                                  "Tex/Mt_Body_SSOld_Alb.bntx.zs"])
+        # The mod's model under the skin's project name, byte for byte; the drop-in path is never written.
+        with open(os.path.join(folder, "romfs", *coop_models.player_model("Adult").split("/")), "rb") as f:
+            mine = f.read()
+        with open(os.path.join(out, "Model", "CoopSkin_SS_Adult.Player_Adult.bfres.zs"), "rb") as f:
+            self.assertEqual(f.read(), mine)
+        self.assertFalse(os.path.exists(os.path.join(out, "Model", "Player_Adult.Player_Adult.bfres.zs")))
+        # K10: the game's entry + what the model grew, rounded up to 0x1000 (not raw + 0x1000).
+        game_raw = len(fake_model("Player_Adult"))
+        mod_raw = len(self.dicts.decompress(mine))
+        want = coop_models.round_up(300000 + mod_raw - game_raw)
+        self.assertEqual(self.table.get("Model/CoopSkin_SS_Adult.Player_Adult.bfres"), want)
+        self.assertEqual(want % 0x1000, 0)
+        self.assertEqual(self.table.get("Tex/Mt_Body_SSOld_Alb.bntx"), len(fake_tex()) + coop_models.TEX_MARGIN)
+        # The skin's player pack: the game's, its ActorParam on a ModelInfo of its own; the game's ModelInfo unchanged.
+        ap = byml.loads(sk.members["Adult"]["Actor/Player_Adult.engine__actor__ActorParam.bgyml"])
+        self.assertEqual(ap["Components"]["ModelInfoRef"], "?" + coop_models.model_info_path("SS", "Adult"))
+        self.assertEqual(byml.loads(sk.members["Adult"][coop_models.model_info_path("SS", "Adult")]),
+                         {"FmdbName": "Player_Adult", "ModelProjectName": "CoopSkin_SS_Adult"})
+        self.assertEqual(sk.members["Adult"]["Component/ModelInfo/Adult.engine__component__ModelInfo.bgyml"],
+                         player_pack("Adult")["Component/ModelInfo/Adult.engine__component__ModelInfo.bgyml"])
+        # The hash is the folder's (r2.5), and the self pack is written for the wearer.
+        files = coop_models.romfs_files(os.path.join(folder, "romfs"))
+        self.assertEqual(entry["sha256"], coop_models.folder_hash(os.path.join(folder, "romfs"), files, build.read))
+        self.assertEqual(entry["self_files"], {"Pack/Actor/Player_Adult.pack.zs": "coop_skin_self/SS/Player_Adult.pack.zs"})
+        self.assertIsNotNone(self.table.get(coop_models.model_info_path("SS", "Adult")))
+
+    def test_both_ages(self):
+        made, said, _ = self.skins([("SS", self.model(child=True))])
+        self.assertEqual(made[0][2]["variants"], ["Child", "Adult"], said)
+        self.assertEqual(made[0][2]["models"], {"Child": "CoopSkin_SS_Child", "Adult": "CoopSkin_SS_Adult"})
+
+    # ---- N1 / r2.5: the hash ----
+
+    def test_hash_same_on_every_pc(self):
+        """The same folder copied elsewhere, built with other models beside it, in another order: the same hash."""
+        a = self.model("pc1")
+        b = shutil.copytree(a, os.path.join(self.dir, "pc2"))
+        other = self.model("other", texes={"Mt_Body_SSOther_Alb": fake_tex(b"\x02")},
+                           materials=[("Mt_Body", ["Mt_Body_SSOther_Alb"]), ("Mt_Hair", ["Mt_Hair_Game_Alb"])])
+        h1 = self.skins([("SS", a)])[0][0][2]["sha256"]
+        self.setUp_table_again()
+        h2 = {e["id"]: e["sha256"] for _, _, e in self.skins([("Other", other), ("SS", b)])[0]}["SS"]
+        self.assertEqual(h1, h2)
+        # One changed byte in any file: another hash.
+        self.put(b, "romfs/Tex/Mt_Body_SSOld_Alb.bntx.zs", self.plain(fake_tex(b"\x09")))
+        self.setUp_table_again()
+        self.assertNotEqual(self.skins([("SS", b)])[0][0][2]["sha256"], h1)
+
+    def setUp_table_again(self):
+        t = rstb.Rstb()
+        for v in ("Child", "Adult"):
+            t.set(f"Model/Player_{v}.Player_{v}.bfres", 300000)
+            t.set(f"Actor/Player_{v}.engine__actor__ActorParam.bgyml", 8000)
+        t.set("Tex/Mt_Body_Game_Alb.bntx", 1000)
+        self.table = t
+
+    def test_hash_rule(self):
+        root = os.path.join(self.dir, "h")
+        self.put(root, "Tex/b.bntx.zs", b"two")
+        self.put(root, "Model/A.bfres.zs", b"one")
+        files = ["Tex/b.bntx.zs", "Model/A.bfres.zs"]
+        h = hashlib.sha256(b"coop-model/1\0")
+        for rel, data in (("Model/A.bfres.zs", b"one"), ("Tex/b.bntx.zs", b"two")):
+            h.update(rel.encode() + b"\0" + hashlib.sha256(data).digest())
+        self.assertEqual(coop_models.folder_hash(root, files, build.read), h.hexdigest())
+
+    # ---- the checks: a refused folder is left out alone, with a plain line ----
+
+    def test_k1_layout_and_code(self):
+        folder = self.model("k1a")
+        self.put(folder, "romfs/Model/Extra.bfres.zs", self.plain(b"FRES"))
+        self.left_out(folder, "not a model's file")
+        folder = self.model("k1b")
+        self.put(folder, "tools/run.dll", b"MZ")
+        self.left_out(folder, "code or a script")
+        folder = self.model("k1c")
+        os.makedirs(os.path.join(folder, "exefs"))
+        self.left_out(folder, "exefs")
+
+    def test_k2_caps(self):
+        with mock.patch.object(coop_models, "MAX_MODEL_RAW", 100):
+            self.left_out(self.model("k2a"), "more than 100")
+        with mock.patch.object(coop_models, "MAX_FILES", 2):
+            self.left_out(self.model("k2b"), "more than 2 files")
+
+    def test_k3_dictionary_and_size(self):
+        folder = self.model("k3")
+        samples = [(f"BNTX texture {i} " * 20).encode() for i in range(300)]
+        unknown = zstandard.train_dictionary(2048, samples, dict_id=99)
+        raw = zstandard.ZstdCompressor(dict_data=unknown, write_dict_id=True).compress(fake_tex())
+        self.assertEqual(zs.frame_dict_id(raw), 99)
+        self.put(folder, "romfs/Tex/Mt_Body_SSOld_Alb.bntx.zs", raw)
+        self.left_out(folder, "dictionary the game does not have")
+        folder = self.model("k3b")
+        self.put(folder, "romfs/Tex/Mt_Body_SSOld_Alb.bntx.zs",
+                 zstandard.ZstdCompressor(write_content_size=False).compressobj().compress(fake_tex())
+                 + zstandard.ZstdCompressor(write_content_size=False).compressobj().flush())
+        self.left_out(folder, "gives no size")
+
+    def test_frame_content_size(self):
+        for n in (0, 1, 255, 256, 300, 65791, 70000):
+            raw = zstandard.ZstdCompressor(write_content_size=True).compress(bytes(n))
+            self.assertEqual(coop_models.frame_content_size(raw), n)
+
+    def test_k4_k5_model(self):
+        self.left_out(self.model_named("k4", "Npc_Other"), "is named")
+        self.left_out(self.model("k5a", bones=BONES[:3] + [("Toe_L", 1)] + BONES[4:]), "skeleton is not Link's")
+        self.left_out(self.model("k5b", bones=[BONES[0], ("Spine", 0), ("Head", 0)] + BONES[3:]), "skeleton")
+        self.left_out(self.model("k5c", matrix=(0, 9)), "skin index")
+        self.left_out(self.model("k5d", shapes=SHAPES[:1]), "shapes")
+        self.left_out(self.model("k5e", shapes=[("Body", 0, 9), ("Hair", 1, 1)]), "skin indices per vertex")
+        self.left_out(self.model("k5f", materials=[("Mt_Skin", ["Mt_Body_SSOld_Alb"]), ("Mt_Hair", [])]),
+                      "material names")
+        folder = self.model("k4b")
+        self.put(folder, "romfs/" + coop_models.player_model("Adult"), self.plain(b"FRES    broken"))
+        self.left_out(folder, "not a model the game reads")
+
+    def model_named(self, name, model_name):
+        root = self.model(name)
+        mats = [("Mt_Body", ["Mt_Body_SSOld_Alb"]), ("Mt_Hair", ["Mt_Hair_Game_Alb"])]
+        self.put(root, "romfs/" + coop_models.player_model("Adult"), self.plain(fake_model(model_name, materials=mats)))
+        return root
+
+    def test_k6_no_vanilla_texture(self):
+        folder = self.model("k6", texes={"Mt_Body_SSOld_Alb": fake_tex(), "Mt_Hair_Game_Alb": fake_tex(b"\x05")})
+        self.left_out(folder, "the game has a texture of that name")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "out", "romfs", "Tex", "Mt_Hair_Game_Alb.bntx.zs")))
+
+    def test_k7_texture_refs(self):
+        mats = [("Mt_Body", ["Mt_Body_SSOld_Alb", "Mt_Vest_OtherMod_Ac1_Alb"]), ("Mt_Hair", ["Mt_Hair_Game_Alb"])]
+        self.left_out(self.model("k7", materials=mats), "1 textures are in neither the model nor the game")
+
+    def test_k8_bntx(self):
+        self.left_out(self.model("k8", texes={"Mt_Body_SSOld_Alb": b"PNG not a texture"}), "not a texture (BNTX)")
+
+    def test_k9_two_models_one_texture_name(self):
+        a = self.model("k9a")
+        b = self.model("k9b", texes={"Mt_Body_SSOld_Alb": fake_tex(b"\x07")})
+        made, said, _ = self.skins([("A", a), ("B", b)])
+        self.assertEqual([e["id"] for _, _, e in made], ["A"])
+        self.assertTrue(any("skin B: left out" in s and "also in skin A" in s for s in said), said)
+        # The same bytes under one name: shared, both built.
+        self.setUp_table_again()
+        c = self.model("k9c")
+        made, said, _ = self.skins([("A", a), ("C", c)])
+        self.assertEqual([e["id"] for _, _, e in made], ["A", "C"], said)
+
+    def test_refused_costs_only_itself(self):
+        good = self.model("good")
+        bad = self.model("bad", texes={"Mt_Body_SSOld_Alb": b"nope"})
+        made, said, out = self.skins([("Bad", bad), ("Good", good)])
+        self.assertEqual([e["id"] for _, _, e in made], ["Good"])
+        self.assertFalse(os.path.exists(os.path.join(out, "Model", "CoopSkin_Bad_Adult.Player_Adult.bfres.zs")))
+        self.assertIsNone(self.table.get("Model/CoopSkin_Bad_Adult.Player_Adult.bfres"))
+
+    def test_link_is_refused(self):
+        root = os.path.join(self.dir, "linky")
+        self.model("linky")
+        try:
+            os.symlink(os.path.join(root, "romfs", "Tex"), os.path.join(root, "romfs", "Tex2"))
+        except (OSError, NotImplementedError):
+            self.skipTest("this system makes no symlinks")
+        self.left_out(root, "is a link")
+
+    def test_tunic_only_said_as_later(self):
+        root = os.path.join(self.dir, "tunic")
+        self.put(root, "romfs/Model/Armor_Adult_Zora.Armor_Adult_Zora.bfres.zs", self.plain(fake_model("Armor_Adult_Zora")))
+        self.put(root, "romfs/Tex/Mt_Armor_SSKai_Alb.bntx.zs", self.plain(fake_tex()))
+        self.left_out(root, "goes into the folder of the model it is made for")
+
+    # ---- phase 3 (r2.3): a tunic made for the model, beside its body ----
+
+    def game_tunic(self, item="Armor_Adult_Zora"):
+        """The game's tunic: its pack (ActorParam, ModelInfo), its model (a cloth bone Link has not) and its texture."""
+        ap = f"Actor/{item}.engine__actor__ActorParam.bgyml"
+        info = f"Component/ModelInfo/{item}.engine__component__ModelInfo.bgyml"
+        members = {ap: byml.dumps({"Components": {"ModelInfoRef": "?" + info}}),
+                   info: byml.dumps({"FmdbName": item, "ModelProjectName": item})}
+        self.put(self.romfs, f"Pack/Actor/{item}.pack.zs", self.dicts.compress(sarc.write(members), "pack.zsdic"))
+        self.put(self.romfs, f"Model/{item}.{item}.bfres.zs", self.plain(fake_model(item, **TUNIC)))
+        self.put(self.romfs, "Tex/Mt_Vest_Armor_Adult_Zora_Alb.bntx.zs", self.plain(fake_tex()))
+        self.table.set(f"Model/{item}.{item}.bfres", 200000)
+        self.table.set(ap, 3000)
+        self.table.set(info, 900)
+        self.table.set(f"Pack/Actor/{item}.pack", 20000)
+        return members
+
+    def tunic(self, root, item="Armor_Adult_Zora", texes=None, **kw):
+        """A tunic in a model folder: its model naming its own texture (Mt_Vest_TagA_Alb) and the game's other one."""
+        tunic = dict(TUNIC, **kw)
+        self.put(root, f"romfs/Model/{item}.{item}.bfres.zs", self.plain(fake_model(item, pad=500, **tunic)))
+        for tex, data in (texes if texes is not None else {"Mt_Vest_TagA_Alb": fake_tex(b"\x02")}).items():
+            self.put(root, f"romfs/Tex/{tex}.bntx.zs", self.plain(data))
+
+    def tunic_skins(self, folder, self_dir=None):
+        said = []
+        out_romfs = os.path.join(self.dir, "out", "romfs")
+        rows = {"Armor_Adult_Zora": {"__RowId": "Armor_Adult_Zora", "ModelProjectName": "Armor_Adult_Zora"}}
+        new_ai = []
+        made = build.write_skins(self.romfs, out_romfs, self.dicts, self.table, [("SS", folder)], ai_rows=rows,
+                                 new_ai=new_ai, log=said.append, self_dir=self_dir)
+        return made, said, out_romfs, new_ai
+
+    def test_tunic_builds(self):
+        game = self.game_tunic()
+        body_only = self.model("bodyonly")
+        folder = self.model()
+        self.tunic(folder)
+        self_dir = os.path.join(self.dir, "out", "self")
+        made, said, out, new_ai = self.tunic_skins(folder, self_dir)
+        [(sk, _, entry)] = made
+        self.assertEqual(entry["gear"], {"Armor_Adult_Zora": "Armor_Adult_Zora_Skin_SS"}, said)
+        model = "Model/CoopSkin_SS_Armor_Adult_Zora.Armor_Adult_Zora.bfres.zs"
+        self.assertIn(model, entry["files"])
+        # The tunic under the skin's own project, byte for byte; the game's tunic path is never written.
+        with open(os.path.join(folder, "romfs", "Model", "Armor_Adult_Zora.Armor_Adult_Zora.bfres.zs"), "rb") as f:
+            mine = f.read()
+        with open(os.path.join(out, *model.split("/")), "rb") as f:
+            self.assertEqual(f.read(), mine)
+        self.assertFalse(os.path.exists(os.path.join(out, "Model", "Armor_Adult_Zora.Armor_Adult_Zora.bfres.zs")))
+        self.assertFalse(os.path.exists(os.path.join(out, "Pack", "Actor", "Armor_Adult_Zora.pack.zs")))
+        # K10: the game's entry and what it grew, rounded up.
+        grown = len(self.dicts.decompress(mine)) - len(fake_model("Armor_Adult_Zora", **TUNIC))
+        self.assertEqual(self.table.get(model[:-3]), coop_models.round_up(200000 + grown))
+        # The copy the puppet wears: the game's pack, its ActorParam under its own name, a ModelInfo naming the tunic.
+        with open(os.path.join(out, "Pack", "Actor", "Armor_Adult_Zora_Skin_SS.pack.zs"), "rb") as f:
+            copy = sarc.read(self.dicts.decompress(f.read()))
+        ap = byml.loads(copy["Actor/Armor_Adult_Zora_Skin_SS.engine__actor__ActorParam.bgyml"])
+        info = byml.loads(copy[ap["Components"]["ModelInfoRef"][1:]])
+        self.assertEqual(info, {"FmdbName": "Armor_Adult_Zora", "ModelProjectName": "CoopSkin_SS_Armor_Adult_Zora"})
+        self.assertEqual([r["__RowId"] for r in new_ai], ["Armor_Adult_Zora_Skin_SS"])
+        self.assertEqual(new_ai[0]["ModelProjectName"], "CoopSkin_SS_Armor_Adult_Zora")
+        # Your own Link's tunic: the game's pack naming the tunic, beside the pack (the kit puts it in for the wearer).
+        self.assertEqual(entry["self_files"]["Pack/Actor/Armor_Adult_Zora.pack.zs"],
+                         "coop_skin_self/SS/Armor_Adult_Zora.pack.zs")
+        with open(os.path.join(self_dir, "SS", "Armor_Adult_Zora.pack.zs"), "rb") as f:
+            own = sarc.read(self.dicts.decompress(f.read()))
+        ap = byml.loads(own["Actor/Armor_Adult_Zora.engine__actor__ActorParam.bgyml"])
+        self.assertEqual(ap["Components"]["ModelInfoRef"], "?" + coop_models.gear_info_path("SS", "Armor_Adult_Zora"))
+        self.assertEqual(own["Component/ModelInfo/Armor_Adult_Zora.engine__component__ModelInfo.bgyml"],
+                         game["Component/ModelInfo/Armor_Adult_Zora.engine__component__ModelInfo.bgyml"])
+        self.assertIsNotNone(self.table.get(coop_models.gear_info_path("SS", "Armor_Adult_Zora")))
+        # One folder, one hash: the tunic counts (a player with the body alone has another model).
+        self.setUp_table_again()
+        self.game_tunic()
+        [(_, _, alone)] = self.skins([("SS", body_only)])[0]
+        self.assertNotEqual(alone["sha256"], entry["sha256"])
+
+    def test_tunic_refused(self):
+        self.game_tunic()
+        cases = [
+            ({"bones": TUNIC["bones"] + [("Tail", 0)]}, None, "bone Tail is neither"),
+            ({"materials": [("Mt_Vest", ["Mt_Vest_Other_Alb"])]}, None, "textures are in neither"),
+            ({}, {"Mt_Vest_TagA_Alb": fake_tex(), "Mt_Vest_Armor_Adult_Zora_Alb": fake_tex()},
+             "the game has a texture of that name"),
+            ({"matrix": (0, 9)}, None, "a skin index names a bone"),
+        ]
+        for i, (kw, texes, words) in enumerate(cases):
+            with self.subTest(words=words):
+                folder = self.model(f"t{i}")
+                self.tunic(folder, texes=texes, **kw)
+                self.left_out(folder, words)
+        folder = self.model("named")
+        self.put(folder, "romfs/Model/Armor_Adult_Zora.Armor_Adult_Zora.bfres.zs",
+                 self.plain(fake_model("Armor_Adult_Goron", **TUNIC)))
+        self.put(folder, "romfs/Tex/Mt_Vest_TagA_Alb.bntx.zs", self.plain(fake_tex()))
+        self.left_out(folder, "its model is named Armor_Adult_Goron")
+        folder = self.model("unknown")
+        self.tunic(folder, item="Armor_Adult_Kaiju")
+        self.left_out(folder, "the game has no such tunic model")
+
+    def test_heaps_from_bones(self):
+        row = {"InstanceHeapSize": 100000, "PreActorRenderInfoHeapSize": 30000, "Other": 5}
+        self.assertEqual(build.skin_heaps(dict(row), 327, 327), {})
+        self.assertEqual(build.skin_heaps(dict(row), 200, 327), {})
+        grown = dict(row)
+        got = build.skin_heaps(grown, 654, 327)
+        self.assertEqual(got, {"InstanceHeapSize": 200704, "PreActorRenderInfoHeapSize": 61440})
+        self.assertEqual(int(grown["InstanceHeapSize"]), 200704)
+        self.assertEqual(grown["Other"], 5)
+
+    def test_native_copy_names(self):
+        from puppet_pack import native_copy
+        self.assertEqual(native_copy.native_name("Adult", skin="SS"), "CoopNative_Adult_Skin_SS")
+        self.assertEqual(native_copy.native_name("Child", skin="SS", pvp=True), "CoopNative_Child_Skin_SS_Pvp")
+        row = native_copy.native_info_row({"__RowId": "Player_Adult", "ActorName": "x", "InstanceHeapSize": 9}, "Adult",
+                                          project="CoopSkin_SS_Adult", skin="SS")
+        self.assertEqual(row["__RowId"], "CoopNative_Adult_Skin_SS")
+        self.assertEqual(row["ModelProjectName"], "CoopSkin_SS_Adult")
+        self.assertEqual(row["InstanceHeapSize"], 9)   # (Link's skeleton: the player's heaps)
+
+    def test_meta(self):
+        self.assertEqual(coop_models.read_meta(self.model())["id"], "SSLink")
+        self.assertEqual(coop_models.read_meta(self.dir), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

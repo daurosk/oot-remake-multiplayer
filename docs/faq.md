@@ -53,7 +53,7 @@ Yes: `Revert.bat` in the kit's `Tools` folder (`bash revert.sh` on Linux) puts b
 
 ## Is it safe to share the invite code?
 
-Share it only with the people you play with. It holds your internet address, the port and the join password, so anyone who has it can join while your server window is open. It stops working when you stop hosting, and each Host makes a new password (unless you set `server_password`). More in [SECURITY.md](../SECURITY.md).
+Share it only with the people you play with. It holds your internet address, the port and the join password, so anyone who has it can join while your server window is open. It stops working when you stop hosting, and each Host makes a new password (unless you set `server_password` or host with a room name, whose password is kept: [change it](play-online.md) to shut an old code out). More in [SECURITY.md](../SECURITY.md).
 
 ## Emulator or Longshot?
 
@@ -61,7 +61,7 @@ Releases from 0.10.1 on are Longshot only: no emulator, but it needs a graphics 
 
 ## Is my game traffic encrypted?
 
-Yes, always. Every session has a join password, which Host makes by itself each time (or the host sets with `server_password`), and the traffic is encrypted with it. The co-op panel's first line ends in `, encrypted`. There is no plain mode: the server does not start without a password, and the game does not join a server that does not encrypt.
+Yes, always. Every session has a join password, which Host makes by itself (each time, or once for your room name; or the host sets it with `server_password`), and the traffic is encrypted with it. The co-op panel's first line ends in `, encrypted`. There is no plain mode: the server does not start without a password, and the game does not join a server that does not encrypt.
 
 ## The other players are all green, or my colours do not show
 

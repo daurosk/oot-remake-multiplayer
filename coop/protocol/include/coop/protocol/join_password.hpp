@@ -13,10 +13,10 @@
 #include <string>
 #include <string_view>
 
+#include "coop/protocol/key_bytes.hpp"
+
 namespace coop::protocol {
 
-inline constexpr std::size_t kJoinNonceBytes = 32;
-inline constexpr std::size_t kJoinProofBytes = 32;
 // Longest password, in bytes. HMAC takes any length; this only keeps
 // coop-options.ini and the command line sane.
 inline constexpr std::size_t kMaxJoinPasswordBytes = 128;
@@ -48,8 +48,6 @@ std::string public_join_password(std::string_view room);
 bool is_public_join_password(std::string_view password);
 
 using Sha256Digest = std::array<std::uint8_t, 32>;
-using JoinNonce = std::array<std::uint8_t, kJoinNonceBytes>;
-using JoinProofBytes = std::array<std::uint8_t, kJoinProofBytes>;
 
 // SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104).
 Sha256Digest sha256(std::span<const std::uint8_t> data);
@@ -71,9 +69,9 @@ JoinProofBytes join_proof(std::string_view password, const JoinNonce& nonce,
 // Compares two proofs in a time that does not depend on where they differ.
 bool same_proof(const JoinProofBytes& a, const JoinProofBytes& b);
 
-// 32 fresh bytes from the OS's cryptographic random source, called directly
-// (BCryptGenRandom, getrandom, arc4random_buf): nonces, rejoin tokens and the
-// X25519 secrets (traffic_crypto.hpp). Stops the program if there is none.
+// 32 fresh bytes from the OS's cryptographic random source (os_random.hpp):
+// nonces, rejoin tokens and the X25519 secrets (traffic_crypto.hpp). Stops the
+// program if there is none.
 JoinNonce random_nonce();
 
 }  // namespace coop::protocol

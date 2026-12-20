@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "coop_settings.h"
+#include "coop/protocol/os_random.hpp"
+#include "coop/protocol/player_id.hpp"
 #include "../test_temp.h"
 
 using CoopHook::ApplyEnvironment;
@@ -335,5 +337,80 @@ TEST_CASE("settings: the player key is 32 hex digits, kept in its own file and m
     const auto again = LoadPlayerKey(file, note);
     CHECK(again != made);  // a broken file gets a new one (16 random bytes: never the same)
     CHECK(note.find("a new player key was made") == 0);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("settings: a player key the faulty source made is made anew once, game-key.txt keeps the old one") {
+    using CoopHook::LoadPlayerKey;
+    using CoopHook::PlayerKeyText;
+    const auto dir = ModTestDir("coop-weak-key-test");
+    const auto file = dir / "player-key.txt";
+    const auto game_file = dir / "game-key.txt";
+    std::filesystem::create_directories(dir);
+    const std::string weak = "00000000a1b2c3d4000000005e6f7081";   // two zero draws
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << weak << "\n";
+    }
+    std::string note;
+    std::optional<std::array<std::uint8_t, 16>> game;
+    // Windows, Wine, Switch (renew_weak false): the file stays byte for byte, no game key.
+    CHECK(PlayerKeyText(LoadPlayerKey(file, note, &game, false)) == weak);
+    CHECK(note.empty());
+    CHECK_FALSE(game);
+    CHECK_FALSE(std::filesystem::exists(game_file));
+    // Linux: made anew, the old one kept for the game ids, one note without either key.
+    const auto fresh = LoadPlayerKey(file, note, &game, true);
+    CHECK(PlayerKeyText(fresh) != weak);
+    CHECK_FALSE(coop::protocol::zero_draw(fresh));
+    REQUIRE(game);
+    CHECK(PlayerKeyText(*game) == weak);
+    CHECK(note.find("faulty random source: a new one is in") != std::string::npos);
+    CHECK(note.find(weak) == std::string::npos);
+    CHECK(note.find(PlayerKeyText(fresh)) == std::string::npos);
+    // Next start: the new key and the same game key, nothing renewed again.
+    note.clear();
+    game.reset();
+    CHECK(LoadPlayerKey(file, note, &game, true) == fresh);
+    CHECK(note.empty());
+    REQUIRE(game);
+    CHECK(PlayerKeyText(*game) == weak);
+    // A game-key.txt already there (an earlier start stopped before player-key.txt was written) is never replaced.
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "00000000111111112222222233333334\n";
+    }
+    CHECK(PlayerKeyText(LoadPlayerKey(file, note, &game, true)) != "00000000111111112222222233333334");
+    REQUIRE(game);
+    CHECK(PlayerKeyText(*game) == weak);
+    // A good key is never touched.
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "11111111222222223333333344444444\n";
+    }
+    note.clear();
+    CHECK(PlayerKeyText(LoadPlayerKey(file, note, &game, true)) == "11111111222222223333333344444444");
+    CHECK(note.empty());
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("settings: the player id secret is kept in player-id.txt, made once, never in the note") {
+    using CoopHook::LoadPlayerSecret;
+    const auto dir = ModTestDir("coop-player-id-test");
+    std::filesystem::remove_all(dir);
+    const auto file = dir / "player-id.txt";
+    std::string note;
+    const auto made = LoadPlayerSecret(file, note);
+    CHECK(note.find("a new player id was made") == 0);
+    CHECK(note.find(coop::protocol::id_hex(made)) == std::string::npos);
+    REQUIRE(std::filesystem::is_regular_file(file));
+    note.clear();
+    CHECK(LoadPlayerSecret(file, note) == made);
+    CHECK(note.empty());
+    {
+        std::ofstream broken(file, std::ios::binary | std::ios::trunc);
+        broken << "# a comment\nnot a secret\n";
+    }
+    CHECK(LoadPlayerSecret(file, note) != made);
     std::filesystem::remove_all(dir);
 }

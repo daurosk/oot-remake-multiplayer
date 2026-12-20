@@ -193,6 +193,13 @@ function Get-ServerHostingArgs($Access, [string]$Password, [string]$Allow) {
         if ($Access.RelayKey) { $list += @('--relay-key-env', 'OOT_COOP_RELAY_KEY') }
         $notes += "Public game: room '$($Access.RelayRoom)' on the relay's list (Public games). Players join it with one press;"
         $notes += 'no router forward, invite code or same-network line is used, so nobody sees your internet address.'
+        if ($Access.PublicApproveJoins -eq $false) {
+            $list += '--open-joins'
+            $notes += 'public_approve_joins = off: new players join at once, without your answer.'
+        }
+        else {
+            $notes += 'Each new player waits until you type /allow or /deny in your game''s chat (public_approve_joins = off: no asking).'
+        }
         return @{ Args = $list; Notes = $notes }
     }
     if ($Access.Upnp) {

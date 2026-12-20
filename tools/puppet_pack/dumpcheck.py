@@ -64,6 +64,11 @@ OPTIONAL = (
     "Pack/Actor/Item_Bomb.pack.zs",
     "Pack/Actor/Item_Bombchu.pack.zs",  # fix-owner5c-u6: CoopShot_Bombchu (held bombchu stand-in)
     "Pack/Actor/Weapon_Boomerang.pack.zs",
+    # design-native-copies-uses-0144 U2: the native copies' gear twins (native_copy.GEAR; the swords and shields are
+    # look_items.ITEMS, extracted with the looks) and the shared collection the shields name (native_copy.GEAR_SHARED_PACK).
+    "Pack/Actor/Weapon_Hammer.pack.zs",
+    "Pack/Actor/Weapon_DekuStick.pack.zs",
+    "Pack/ResidentCommon.pack.zs",
     # Issue 199: the horse another player rides (build.py STAND_INS, CoopRide_Epona).
     "Pack/Actor/Animal_Epona_Adult.pack.zs",
     # Issue 166: the AI the impact actors are made from (build.py IMPACT_SOURCE).

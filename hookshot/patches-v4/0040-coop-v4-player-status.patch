@@ -1,6 +1,6 @@
 coop: v4 player status (v3 0085, root of fix-owner6-nayru-4): coop.status.* replace sites, another player's Player never writes our PlayerStatus
 
-Base: Longshot v4.1.0 + patches-v4 0001-0039. Apply with: git apply hookshot/patches-v4/0040-coop-v4-player-status.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0039. Apply with: git apply hookshot/patches-v4/0040-coop-v4-player-status.patch
 
 patches/0085-coop-player-status on v4: 11 `replace` sites on the movk that makes a PlayerStatus member hash right before
 its accessor call (NayruTime 0xd59b0d24 in the Player update f_82e93160 +0x3698, Nayru start f_82e97f90 +0x78, stop
@@ -10,10 +10,10 @@ f_82e98050 +0x68 and Player make f_82e90950 +0x16e8; 0x56390f26 / 0xf1b4a5cc in 
 (other_player of the part's actor [part+0x18]), else the game's own movk. 0006's handlers are unchanged.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index c7f28d5ed..4060b5a42 100644
+index 35ad3528f..5f5b7eac7 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -424,3 +424,14 @@ coop.poseWorld2	core
+@@ -492,3 +492,14 @@ coop.poseWorld2	core
  coop.poseWorld3	core
  coop.poseWorld4	core
  coop.poseWorld5	core
@@ -29,10 +29,10 @@ index c7f28d5ed..4060b5a42 100644
 +coop.status.makeZero	core
 +coop.status.partFlag	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index bdad09784..500ef76f2 100644
+index c8cfc36be..bb37d9557 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -126,6 +126,38 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -135,6 +135,38 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.playerLifeSlot", handler: Handler::C(host_sys::sites::coop_player_life_slot()) },
          EngineCallback { site: "coop.playerIdSlot", handler: Handler::C(host_sys::sites::coop_player_id_slot()) },
          EngineCallback { site: "coop.playerIdClear", handler: Handler::C(host_sys::sites::coop_player_id_clear()) },
@@ -72,10 +72,10 @@ index bdad09784..500ef76f2 100644
          EngineCallback { site: "coop.padButtons", handler: Handler::C(host_sys::sites::coop_pad_buttons()) },
          EngineCallback { site: "coop.padOffSticks", handler: Handler::C(host_sys::sites::coop_pad_off_sticks()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 5eaaac545..fbf8cd02d 100644
+index 00cdb8917..d2355bb89 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -158,6 +158,28 @@ unsafe extern "C" {
+@@ -176,6 +176,28 @@ unsafe extern "C" {
      /// host/coop_bridge.c: `coop.playerIdClear`, the Player teardown's player id clear (skipped for another player's
      /// Player).
      pub fn hos_coop_site_player_id_clear(c: *mut Ctx) -> c_int;
@@ -104,11 +104,28 @@ index 5eaaac545..fbf8cd02d 100644
      /// host/coop_bridge.c: `coop.padOffButtons`, the Player's pad read handed to the co-op module (pad site 22); 0.
      pub fn hos_coop_site_pad_off_buttons(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.padButtons`, the Player's pad read handed to the co-op module (pad site 20); 0.
+@@ -1192,4 +1214,16 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_pose_world5(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0038): its host functions
+     pub unsafe extern "C" fn hos_coop_site_player_id_clear(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0040): its host functions
++    pub unsafe extern "C" fn hos_coop_site_status_tick_nayru(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_start_nayru(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_stop_nayru(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_make_nayru(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_step_flag(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_step_decay(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_step_water(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_tick_req(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_tick_req_clear(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_make_zero(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_status_part_flag(_: *mut Ctx) -> c_int { 0 }
+ }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index 734163502..eceaa82fe 100644
+index 9f39178b1..c8eb179ef 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
-@@ -57,6 +57,28 @@ site_fns! {
+@@ -48,6 +48,28 @@ site_fns! {
      coop_player_id_slot => hos_coop_site_player_id_slot;
      /// `coop.playerIdClear`: only our Link's teardown empties the game's player id slots (host/coop_bridge.c).
      coop_player_id_clear => hos_coop_site_player_id_clear;
@@ -138,10 +155,10 @@ index 734163502..eceaa82fe 100644
      coop_pad_off_buttons => hos_coop_site_pad_off_buttons;
      /// `coop.padButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 1e9304408..c324a0380 100644
+index c65747222..8162ebc69 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5430,3 +5430,157 @@ signature_offset = 0x23c
+@@ -6276,3 +6276,157 @@ signature_offset = 0x23c
  offset = 0x240
  at = "replace"
  builds.e0f3ccfa = { fn = "f_80b4efc0" }
@@ -381,10 +398,10 @@ index 87f526e2c..bdf68d6c8 100644
 +    return 0;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index a70f20ec7..b38365e44 100644
+index cde87c8ff..7c18e1fa8 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -220,6 +220,17 @@ int hos_coop_site_player_slot(Ctx *c);
+@@ -241,6 +241,17 @@ int hos_coop_site_player_slot(Ctx *c);
  int hos_coop_site_player_life_slot(Ctx *c);   /* (coop.playerLifeSlot/IdSlot: only our Link's setup writes M+0x468/0x480) */
  int hos_coop_site_player_id_slot(Ctx *c);
  int hos_coop_site_player_id_clear(Ctx *c);   /* (coop.playerIdClear: a copy's teardown leaves M+0x468/0x480 ours) */

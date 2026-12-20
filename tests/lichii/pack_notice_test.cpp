@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <string>
+#include <vector>
 
 #include "coop_pack_notice.h"
 
@@ -57,4 +58,72 @@ TEST_CASE("pack notice: the title's hint line (solo, no chat box) follows the sa
     CHECK(std::string(CoopPackNotice::kDirectHint).find("Start Squadala") != std::string::npos);
     CHECK(std::string(CoopPackNotice::kDirectHint).size() <= 159);   // the hint line's placeholder holds 159 bytes
     CoopPackNotice::EnableDirect(false);
+}
+
+TEST_CASE("pack notice: the stand-in line once when one is made, the names-only line only after rung 4") {
+    using CoopPackNotice::Bodies;
+    CoopPackNotice::detail::ResetForTests();
+    CoopPackNotice::EnableDirect(false);
+    CoopPackNotice::Enable(true);  // (a manifest, rule (b): the stand-in line still speaks)
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{false, false, false}).empty());  // nothing made yet
+    CHECK(CoopPackNotice::TakeLines(false, Bodies{true, false, false}).empty());  // solo: nothing
+    auto lines = CoopPackNotice::TakeLines(true, Bodies{true, false, false});
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == CoopPackNotice::kTextStandIn);
+    CHECK(lines[0].find("plain Link") != std::string::npos);
+#ifdef _WIN32
+    CHECK(lines[0].find("Start Squadala.bat") != std::string::npos);
+#else
+    CHECK(lines[0].find("start-squadala.sh") != std::string::npos);
+#endif
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, false, false}).empty());  // once
+    CoopPackNotice::Enable(false);
+    lines = CoopPackNotice::TakeLines(true, Bodies{true, true, false});
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == CoopPackNotice::kText);
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, true, false}).empty());  // at most these two in a run
+}
+
+namespace {
+bool g_waiting = false;
+int g_looks = 0;
+bool FakeWaiting() {
+    ++g_looks;
+    return g_waiting;
+}
+}  // namespace
+
+TEST_CASE("pack notice phase 2: the pack is ready line once, only while a stand-in shows, looked for every 10 s") {
+    using CoopPackNotice::Bodies;
+    CoopPackNotice::detail::ResetForTests();
+    CoopPackNotice::EnableDirect(false);
+    CoopPackNotice::Enable(false);
+    g_waiting = true;
+    g_looks = 0;
+    // No look set (the emulator): never said.
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, false, false, true}, 1000) ==
+          std::vector<std::string>{CoopPackNotice::kTextStandIn});
+    CoopPackNotice::SetPackWaiting(&FakeWaiting);
+    CHECK(CoopPackNotice::TakeLines(false, Bodies{true, false, false, true}, 1000).empty());  // solo: never
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, false, false, false}, 1000).empty());  // no stand-in shown
+    CHECK(g_looks == 0);
+    g_waiting = false;
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, false, false, true}, 1000).empty());  // nothing waits yet
+    CHECK(g_looks == 1);
+    g_waiting = true;
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, false, false, true}, 5000).empty());  // not looked again yet
+    CHECK(g_looks == 1);
+    const auto lines = CoopPackNotice::TakeLines(true, Bodies{true, false, false, true}, 1000 + CoopPackNotice::kReadyLookMs);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == CoopPackNotice::kTextReady);
+    CHECK(lines[0].find("puppet pack is ready") != std::string::npos);
+#ifdef _WIN32
+    CHECK(lines[0].find("Start Squadala.bat") != std::string::npos);
+#else
+    CHECK(lines[0].find("start-squadala.sh") != std::string::npos);
+#endif
+    CHECK(CoopPackNotice::TakeLines(true, Bodies{true, false, false, true}, 99000).empty());  // once per run
+    CHECK(g_looks == 2);
+    CoopPackNotice::SetPackWaiting(nullptr);
+    CoopPackNotice::detail::ResetForTests();
 }

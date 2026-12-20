@@ -1,118 +1,132 @@
-"""Every function our Longshot patches' lift-time hook texts call must exist in the lifted C they are spliced into.
+"""Every co-op function the host C of our Longshot 4 patches calls must be declared or defined by the patches' own text.
 
-The C text a patch's nx2/*.py puts into lifter.after (or any other hook of the lift) lands inside a lifted guest function
-in gen/code_NNN.c, whose only include is a64.h (Longshot's runtime header, nx2/rtgen.py): it gives A64_PTR / A64_MARK
-for guest memory and nothing else of ours. Those files are compiled with -Wno-everything, so a call to a name the TU
-does not have (an implicit declaration) compiles and only the game's link fails, long after CI: release-0133's first
-text of patch 0074 called rd32()/wr32() (file-static helpers of host/prompts.c, zs.c, restbl.c, oot_sprint.c, not
-visible there): "ld.lld: error: undefined symbol: rd32 / wr32" in the kit's game build (2026-12-05). CI has no game, so
-it never lifts or links it; this test reads the patches alone.
-
-The rule: a name called in a hook text (a string literal of an added nx2/*.py line holding C) is either declared
-`extern` in the same patch's C texts, or one a64.h gives (ALLOWED), or a C keyword / compiler builtin.
+On Longshot 3 the hook texts were C strings spliced into a lifted guest function, whose only include was a64.h; a name the
+text did not declare (rd32/wr32, file-static helpers of other files, 2026-12-05) compiled with -Wno-everything and only the
+game's link failed, long after CI. On Longshot 4 the handlers are ordinary host C (host/coop_bridge.c and the like), built
+by the Squadala builder and checked by tools/hookshot/host_compile_check_v4.py on a patched tree; this test is the cheap
+text form of the same rule, run on the patches alone (no tree, no compiler): a call of a co-op name (hos_coop_*, coop_*)
+in a patch's added host C is declared, defined or #defined by that patch or an earlier one (the series applies in order).
+Comments and string literals are not code.
 
     python tools/hookshot/tests/test_lift_hook_names.py
 """
-import ast
-import io
 import os
 import re
-import tokenize
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-PATCHES = os.path.join(REPO, "hookshot", "patches")
+PATCHES_V4 = os.path.join(REPO, "hookshot", "patches-v4")
 
-# What the lifted TU has besides externs the text declares: a64.h's guest memory macros (nx2/rtgen.py defines
-# A64_PTR and A64_MARK in it; the lifted loads and stores of nx2/insn.py use exactly these), and the functions the same
-# a64.h gives every lifted function: nx2/rtgen.py writes it from a64-kit rt/a64.h, which defines recomp_load8/16/32/64
-# (A64_INLINE, over A64_PTR) and declares a64_icall (BLR, the indirect call). Longshot's own hook texts call them too
-# (nx2/oot_patches.py: recomp_load32), and patch 0087 (Character Select's screens freed) calls a64_icall + recomp_load*.
-ALLOWED = {"A64_PTR", "A64_MARK", "recomp_load8", "recomp_load16", "recomp_load32", "recomp_load64", "a64_icall"}
-KEYWORDS = {"if", "while", "for", "switch", "return", "sizeof", "defined", "_Static_assert"}
-BUILTIN = re.compile(r"__(atomic|builtin|sync)_\w+$")
-CALL = re.compile(r"(?<![\w.>])([A-Za-z_]\w*)\(")
-EXTERN = re.compile(r"\bextern\b[^;{}]*?\b([A-Za-z_]\w*)\s*\(")
-C_TEXT = re.compile(r"c->|\bextern\b|A64_|;")
+CALL = re.compile(r"(?<![\w.>])((?:hos_coop|coop)_\w+)\s*\(")
+# a declaration or definition: type words (any macros of the export or the calling convention among them) before the name,
+# at the start of a (stripped) line; or a function pointer variable `T (*name)(...)` / `static typedef_fn name;`
+DECL = re.compile(r"^\s*(?:__declspec\([^)]*\)\s*)?(?:[A-Za-z_]\w*[\s\*]+)+\**((?:hos_coop|coop)_\w+)\s*\(")
+DECL_VAR = re.compile(r"^\s*(?:[A-Za-z_]\w*[\s\*]+)+\**((?:hos_coop|coop)_\w+)\s*[;=,]")
+DECL_PTR = re.compile(r"\(\s*\*\s*((?:hos_coop|coop)_\w+)\s*\)\s*\(")
+DEFINE = re.compile(r"^\s*#\s*define\s+((?:hos_coop|coop)_\w+)")
+NOT_A_TYPE = ("return", "else", "case", "goto", "sizeof", "if", "while", "for")
 
 
-def added_strings(patch):
-    """{nx2 file: [string literals of its added lines]} of one patch's text."""
-    out, cur = {}, None
-    for line in patch.splitlines():
-        if line.startswith("+++ "):
-            path = line[4:].strip()
-            path = path[2:] if path.startswith("b/") else path
-            cur = path if path.startswith("nx2/") and path.endswith(".py") else None
+def strip_c(text):
+    """The code of a C text: comments, string and char literals blanked (their line breaks kept)."""
+    text = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    text = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', text)
+    return re.sub(r"'(?:[^'\\\n]|\\.)*'", "''", text)
+
+
+def added_host_c(patch):
+    """The lines a patch adds to host/*.c and host/*.h, as one text (a hunk's lines kept in order)."""
+    out, on = [], False
+    for line in patch.split("\n"):
+        if line.startswith("diff --git "):
+            path = line.rsplit(" b/", 1)[-1]
+            on = path.startswith("host/") and path.endswith((".c", ".h"))
             continue
-        if cur is None or not line.startswith("+"):
+        if on and line.startswith("+") and not line.startswith("+++"):
+            out.append(line[1:])
+    return "\n".join(out) + "\n"
+
+
+def declared_names(code):
+    names = set()
+    for line in code.split("\n"):
+        m = DEFINE.match(line)
+        if m:
+            names.add(m.group(1))
             continue
-        try:
-            for t in tokenize.generate_tokens(io.StringIO(line[1:]).readline):
-                if t.type == tokenize.STRING:
-                    try:
-                        s = ast.literal_eval(t.string)
-                    except (ValueError, SyntaxError):
-                        continue
-                    if isinstance(s, str):
-                        out.setdefault(cur, []).append(s)
-        except (tokenize.TokenError, IndentationError, SyntaxError):
-            continue   # a docstring or comment line (not code): its words are not hook text
-    return out
+        names.update(DECL_PTR.findall(line))
+        m = DECL_VAR.match(line)
+        if m and line.split()[0] not in NOT_A_TYPE:
+            names.add(m.group(1))
+        m = DECL.match(line)
+        if m and line.split()[0] not in NOT_A_TYPE:
+            names.add(m.group(1))
+    return names
 
 
-def unknown_calls(patch):
-    """Names a patch's hook texts call that the lifted TU does not have: {name: [nx2 files]}."""
-    files = added_strings(patch)
-    texts = {f: "\n".join(s for s in strs if C_TEXT.search(s)) for f, strs in files.items()}
-    declared = set()
-    for t in texts.values():
-        declared |= set(EXTERN.findall(t))
+def unknown_calls(patch, known):
+    """Co-op names the patch's added host C calls that neither it nor the earlier ones (known) declare: {name: count}."""
+    code = strip_c(added_host_c(patch))
+    known = known | declared_names(code)
     bad = {}
-    for f, t in texts.items():
-        for name in CALL.findall(t):
-            if name in declared or name in ALLOWED or name in KEYWORDS or BUILTIN.match(name):
-                continue
-            bad.setdefault(name, [])
-            if f not in bad[name]:
-                bad[name].append(f)
+    for name in CALL.findall(code):
+        if name not in known:
+            bad[name] = bad.get(name, 0) + 1
     return bad
 
 
+def series():
+    out = []
+    for n in sorted(os.listdir(PATCHES_V4)):
+        if n.endswith(".patch"):
+            with open(os.path.join(PATCHES_V4, n), encoding="utf-8") as f:
+                out.append((n, f.read()))
+    return out
+
+
 class LiftHookNamesTest(unittest.TestCase):
-    def test_every_patch_calls_only_what_the_lifted_c_has(self):
-        names = sorted(n for n in os.listdir(PATCHES) if n.endswith(".patch"))
-        self.assertTrue(names)
-        bad = {}
-        for n in names:
-            with open(os.path.join(PATCHES, n), encoding="utf-8") as f:
-                u = unknown_calls(f.read())
+    def test_every_patch_calls_only_co_op_names_the_series_declares(self):
+        known, bad = set(), {}
+        patches = series()
+        self.assertTrue(patches)
+        for n, text in patches:
+            u = unknown_calls(text, known)
             if u:
                 bad[n] = u
-        self.assertEqual(bad, {}, "hook text calls a name the lifted C (a64.h + its own externs) does not have")
+            known |= declared_names(strip_c(added_host_c(text)))
+        self.assertEqual(bad, {}, "host C calls a co-op name no patch declares (the builder's compile would stop on it)")
 
-    def test_the_hooks_are_seen(self):
-        # the scan finds the hook texts at all: patch 0038's bow guard reads guest memory with A64_PTR and declares hos_log
-        name = next(n for n in sorted(os.listdir(PATCHES)) if n.startswith("0038-"))
-        with open(os.path.join(PATCHES, name), encoding="utf-8") as f:
-            strs = [s for v in added_strings(f.read()).values() for s in v]
-        text = "\n".join(strs)
-        self.assertIn("A64_PTR(", text)
-        self.assertIn("hos_log", EXTERN.findall(text))
+    def test_the_handlers_are_seen(self):
+        # the scan finds the host C at all: 0005's native_load calls hos_coop_native_copy, which the same patch declares
+        text = dict(series())["0005-coop-v4-native-guard.patch"]
+        code = strip_c(added_host_c(text))
+        self.assertIn("hos_coop_native_copy", CALL.findall(code))
+        self.assertIn("hos_coop_native_copy", declared_names(code))
 
-    def test_release_0133_first_0074_text_is_caught(self):
-        # the text that broke the kit's link (2026-12-05): rd32/wr32 are not in the lifted C
-        old = ('+++ b/nx2/coop_gauge_lift.py\n'
-               '+EVENT = "extern void hos_coop_world_event(uint32_t event, uint64_t a, uint64_t b); "\n'
-               '+ON_STACK = ("{ int32_t coop_life = (int32_t)rd32(c->x[29] + 28ULL); " +\n'
-               '+            EVENT + "hos_coop_world_event(18u, 0, 0); wr32(c->x[29] + 28ULL, (uint32_t)coop_life); }")\n')
-        self.assertEqual(sorted(unknown_calls(old)), ["rd32", "wr32"])
+    def test_an_undeclared_helper_is_caught(self):
+        # the shape that broke the kit's link on v3 (2026-12-05): a helper another file keeps static, called here
+        p = ("diff --git a/host/coop_bridge.c b/host/coop_bridge.c\n"
+             "+++ b/host/coop_bridge.c\n"
+             "+int hos_coop_site_x(Ctx *c) {\n"
+             "+    int32_t life = (int32_t)coop_rd32(c->x[29] + 28ULL);\n"
+             "+    return life;\n"
+             "+}\n")
+        self.assertEqual(unknown_calls(p, set()), {"coop_rd32": 1})
+        self.assertEqual(unknown_calls(p, {"coop_rd32"}), {})
 
-    def test_prose_is_not_hook_text(self):
-        p = ('+++ b/nx2/x.py\n'
-             '+    print("co-op thing: %d hooks (world hook, events 17 and 18)" % n)\n'
-             '+"""A docstring line that mentions rd32(c->x[29]) in words, it\'s prose\n')
-        self.assertEqual(unknown_calls(p), {})
+    def test_prose_and_strings_are_not_code(self):
+        p = ("diff --git a/host/coop_bridge.c b/host/coop_bridge.c\n"
+             "+++ b/host/coop_bridge.c\n"
+             "+/* a comment naming hos_coop_gone(1) and coop_other(2) in words */\n"
+             '+static void f(void) { hos_log("coop_msg(%d) is a word", 1); } // coop_tail(3)\n')
+        self.assertEqual(unknown_calls(p, set()), {})
+
+    def test_only_host_files_are_scanned(self):
+        p = ("diff --git a/hookshot/src/coop_x.cpp b/hookshot/src/coop_x.cpp\n"
+             "+++ b/hookshot/src/coop_x.cpp\n"
+             "+void g() { coop_unknown(1); }\n")
+        self.assertEqual(unknown_calls(p, set()), {})
 
 
 if __name__ == "__main__":

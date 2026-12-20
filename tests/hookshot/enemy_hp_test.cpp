@@ -348,3 +348,104 @@ TEST_CASE("enemy hp: LookAt finds the id's actor once, keeps it, looks again eve
     CHECK(got.actor == kActor);  // (the walk itself takes any actor with the id, as LockPlace's did)
     CHECK_FALSE(hp::LookAt(g, kMain, find, 77, 34).found);  // (LookAt: not present = gone, the probe's unload)
 }
+
+TEST_CASE("enemy hp P2: a boss copy shows src=owner, a hand-over to us says src=own again") {
+    Run r;
+    hp::Look boss = Enemy(40, 48);
+    boss.name = "Enemy_DungeonBoss_Goma";
+    boss.owner = true;
+    CHECK(r.At(0, 77u, boss) == V{"enemy-hp: show Enemy_DungeonBoss_Goma life=40 max=48 src=owner"});
+    CHECK(r.At(10, 77u, boss).empty());
+    auto shown = r.probe.Shown();
+    REQUIRE(shown);
+    CHECK(shown->owner);
+    CHECK(shown->name == "Enemy_DungeonBoss_Goma");
+    boss.owner = false;  // (the boss turned ours: OwnerLives no longer has it; same life read here)
+    CHECK(r.At(20, 77u, boss) == V{"enemy-hp: show Enemy_DungeonBoss_Goma life=40 max=48 src=own"});
+    shown = r.probe.Shown();
+    REQUIRE(shown);
+    CHECK_FALSE(shown->owner);
+}
+
+TEST_CASE("enemy hp P2: player names are forms, form copies, Foe copies and puppets") {
+    CHECK(hp::PlayerName("CoopForm_Stalfos"));
+    CHECK(hp::PlayerName("CoopFormCopy_Stalfos"));
+    CHECK(hp::PlayerName("CoopFormFoe_Stalfos"));
+    CHECK(hp::PlayerName("CoopFormVillain_Stalchild"));
+    CHECK(hp::PlayerName("CoopPuppet_Child_Red_Carry"));
+    CHECK(hp::PlayerName("CoopNative_Adult"));
+    CHECK_FALSE(hp::PlayerName("Enemy_Stalfos"));
+    CHECK_FALSE(hp::PlayerName("Enemy_DungeonBoss_Goma"));
+    CHECK_FALSE(hp::PlayerName("?"));
+}
+
+TEST_CASE("enemy hp P2: LookAt hides players, takes a boss copy's owner life by component") {
+    FakeGuest g;
+    OneActor(g, 77);
+    GiveLife(g, 1, 48);  // (a held boss copy: life 1+)
+    CoopFairy::IdActor find;
+    hp::Look l = hp::LookAt(g, kMain, find, 77, 1);
+    REQUIRE(l.life);
+    CHECK(l.life->component == kLife);
+    CHECK_FALSE(l.owner);
+    hp::LookHelp help;
+    std::uint64_t asked = 0;
+    help.owner_life = [&](std::uint64_t component) -> std::optional<std::int32_t> {
+        asked = component;
+        return 30;
+    };
+    l = hp::LookAt(g, kMain, find, 77, 2, help);
+    CHECK(asked == kLife);
+    REQUIRE(l.life);
+    CHECK(l.life->life == 30);
+    CHECK(l.life->max == 48);
+    CHECK(l.owner);
+    help.owner_life = [](std::uint64_t) -> std::optional<std::int32_t> { return std::nullopt; };  // ours / not a copy
+    l = hp::LookAt(g, kMain, find, 77, 3, help);
+    CHECK(l.life->life == 1);
+    CHECK_FALSE(l.owner);
+    help.player = [](std::uint64_t actor) { return actor == kActor; };  // a player's body / Foe copy
+    l = hp::LookAt(g, kMain, find, 77, 4, help);
+    CHECK(l.found);
+    CHECK(l.player);
+    CHECK_FALSE(l.life);
+}
+
+TEST_CASE("enemy hp P2: one kPointsPerHeart guess line per enemy kind, one owner_life guess a session") {
+    hp::Guesses g;
+    auto line = g.Kind("Enemy_Stalfos", 48, 200);
+    REQUIRE(line);
+    CHECK(line->starts_with("enemy-hp guess: kPointsPerHeart=4: Enemy_Stalfos max=48 pct=200 -> 96 points as 12 hearts x2 ("));
+    CHECK(line->find("'enemy-hp: show Enemy_Stalfos life=N'") != std::string::npos);
+    CHECK_FALSE(g.Kind("Enemy_Stalfos", 48, 300));  // the same kind: once
+    line = g.Kind("Enemy_Keese", 2, 0);
+    REQUIRE(line);
+    CHECK(line->starts_with("enemy-hp guess: kPointsPerHeart=4: Enemy_Keese max=2 pct=100 -> 2 points as 1 hearts x1"));
+    CHECK_FALSE(g.Kind("Enemy_Nothing", 0, 100));  // no max: no line
+    for (std::size_t i = 0; i < hp::Guesses::kMaxKinds; ++i) g.Kind("Enemy_K" + std::to_string(i), 8, 100);
+    CHECK_FALSE(g.Kind("Enemy_Late", 8, 100));  // at most kMaxKinds kinds
+    line = g.Owner("Enemy_DungeonBoss_Goma", 30);
+    REQUIRE(line);
+    CHECK(line->starts_with("enemy-hp guess: owner_life fresh within one sample: Enemy_DungeonBoss_Goma src=owner life=30"));
+    CHECK_FALSE(g.Owner("Enemy_DungeonBoss_Goma", 20));
+}
+
+TEST_CASE("enemy hp P2: Hard 200% shows twice the hearts, a hit takes the same bite, a 1600% boss fits 20") {
+    // (Eff/HeartsFor with the Life step's own percent, Kinds::PctFor)
+    const auto normal = hp::HeartsFor(hp::Eff(16, 100), hp::Eff(16, 100));
+    const auto hard = hp::HeartsFor(hp::Eff(16, 200), hp::Eff(16, 200));
+    REQUIRE(normal);
+    REQUIRE(hard);
+    CHECK(hard->hearts == 2 * normal->hearts);
+    // A 2-point hit: Normal takes 2 of 16, Hard's Life step takes 1 of 16 (2 x 100 / 200): the same 2 quarters gone.
+    const auto normal_hit = hp::HeartsFor(hp::Eff(14, 100), hp::Eff(16, 100));
+    const auto hard_hit = hp::HeartsFor(hp::Eff(15, 200), hp::Eff(16, 200));
+    REQUIRE(normal_hit);
+    REQUIRE(hard_hit);
+    CHECK(normal->quarters - normal_hit->quarters == 2);
+    CHECK(hard->quarters - hard_hit->quarters == 2);
+    const auto boss = hp::HeartsFor(hp::Eff(80, 1600), hp::Eff(80, 1600));
+    REQUIRE(boss);
+    CHECK(boss->hearts == 20);
+    CHECK(boss->per == 16);
+}

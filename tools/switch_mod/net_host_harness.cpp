@@ -26,10 +26,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <random>
 #include <thread>
 
 #include "../../switch/net/coop_join.h"
+#include "coop/protocol/os_random.hpp"
 
 // ---- the platform the net code asks for ----
 extern "C" void coop_plat_log(const char* text, size_t len) {
@@ -41,9 +41,7 @@ extern "C" uint64_t coop_plat_ms() {
     return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 extern "C" void coop_plat_random(void* out, size_t len) {
-    std::random_device rd;
-    auto* p = static_cast<unsigned char*>(out);
-    for (size_t i = 0; i < len; ++i) p[i] = static_cast<unsigned char>(rd());
+    coop::protocol::os_random({static_cast<unsigned char*>(out), len});
 }
 
 // ---- nn::socket on the PC (only the int forms enet_nx.cpp uses) ----
@@ -219,10 +217,10 @@ int join(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
     const auto s = coopnet::join_status();
-    std::printf("join: state %s, player %u, others seen %u, pings answered %u, MOD_LIST %s, skipped %u, refused %u\n",
+    std::printf("join: state %s, player %u, others seen %u, pings answered %u, MOD_LIST %s, skipped %u, refused %u, host id %s\n",
                 coopnet::to_string(s.state), s.player_number, s.players_seen, s.pings_answered,
                 s.mod_list_sent ? "sent" : "not sent", static_cast<unsigned>(s.others_skipped),
-                static_cast<unsigned>(s.refuse_reason));
+                static_cast<unsigned>(s.refuse_reason), s.host_id_seen ? "seen" : "none");
     coopnet::join_stop();
     return s.state == coopnet::JoinState::welcomed && s.players_seen >= want_others && s.mod_list_sent ? 0 : 1;
 }

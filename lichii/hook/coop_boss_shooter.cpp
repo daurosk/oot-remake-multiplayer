@@ -4,6 +4,7 @@
 #include "coop_boss_shooter.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace CoopBossShooter {
@@ -133,6 +134,156 @@ bool PatchShoot(std::vector<std::uint8_t>& block, const Shot& shot, std::int32_t
     std::memcpy(block.data() + addr::kShootIndex, &local_index, 4);
     std::memcpy(block.data() + addr::kShootTail, shot.tail.data(), kShootTailSize);
     return true;
+}
+
+namespace {
+
+template <typename T>
+T Get(const std::vector<std::uint8_t>& b, std::uint64_t at) {
+    T v{};
+    std::memcpy(&v, b.data() + at, sizeof v);
+    return v;
+}
+
+template <typename T>
+void Put(std::vector<std::uint8_t>& b, std::uint64_t at, T v) {
+    std::memcpy(b.data() + at, &v, sizeof v);
+}
+
+// The list at `list` of a block: false when it is not the node's own inline one, or over the wire's limits.
+bool ReadList(const std::vector<std::uint8_t>& b, std::uint64_t at, std::uint64_t list,
+              std::vector<coop::protocol::ShooterValue>& out) {
+    const auto count = Get<std::uint32_t>(b, list + addr::kListCount);
+    if (Get<std::uint32_t>(b, list) != addr::kListCapacity || count > coop::protocol::kMaxShooterBodyValues ||
+        Get<std::uint64_t>(b, list + addr::kListEntries) != at + list + addr::kListFirst) {
+        return false;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint64_t entry = list + addr::kListFirst + i * addr::kEntrySize;
+        const auto type = Get<std::uint32_t>(b, entry);
+        if (type < 2 || type > 5 || Get<std::uint64_t>(b, entry + addr::kEntryName) != at + entry + addr::kEntryText ||
+            Get<std::uint32_t>(b, entry + addr::kEntryNameRoom) != addr::kEntryTextRoom) {
+            return false;
+        }
+        coop::protocol::ShooterValue v;
+        v.type = static_cast<coop::protocol::ShooterValueType>(type);
+        const char* text = reinterpret_cast<const char*>(b.data() + entry + addr::kEntryText);
+        const char* end = std::find(text, text + addr::kEntryTextRoom, '\0');
+        v.name.assign(text, end);
+        std::memcpy(v.value.data(), b.data() + entry + addr::kEntryValue, coop::protocol::ShooterValueBytes(v.type));
+        out.push_back(std::move(v));
+    }
+    return true;
+}
+
+// The list as the nodes set it up: 32 entries, each pointing at its own name buffer, then the owner's values.
+void PutList(std::vector<std::uint8_t>& b, std::uint64_t to, std::uint64_t list,
+             const std::vector<coop::protocol::ShooterValue>& values) {
+    Put<std::uint32_t>(b, list, addr::kListCapacity);
+    Put<std::uint64_t>(b, list + addr::kListEntries, to + list + addr::kListFirst);
+    Put<std::uint32_t>(b, list + addr::kListCount, static_cast<std::uint32_t>(values.size()));
+    for (std::uint32_t i = 0; i < addr::kListCapacity; ++i) {
+        const std::uint64_t entry = list + addr::kListFirst + i * addr::kEntrySize;
+        Put<std::uint64_t>(b, entry + addr::kEntryName, to + entry + addr::kEntryText);
+        Put<std::uint32_t>(b, entry + addr::kEntryNameRoom, addr::kEntryTextRoom);
+        if (i < values.size()) {
+            const coop::protocol::ShooterValue& v = values[i];
+            Put<std::uint32_t>(b, entry, static_cast<std::uint32_t>(v.type));
+            std::memcpy(b.data() + entry + addr::kEntryText, v.name.data(), v.name.size());  // (valid: shorter, 0 after)
+            std::memcpy(b.data() + entry + addr::kEntryValue, v.value.data(), coop::protocol::ShooterValueBytes(v.type));
+        }
+    }
+}
+
+}  // namespace
+
+std::uint64_t ShootTable(std::uint8_t cls) {
+    return cls == 1 ? addr::kShootTableA : cls == 2 ? addr::kShootTableB : 0;
+}
+
+std::uint8_t ShootClass(std::uint64_t vtable, std::uint64_t main_base) {
+    if (main_base == 0) {
+        return 0;
+    }
+    return vtable == main_base + addr::kShootTableA ? 1 : vtable == main_base + addr::kShootTableB ? 2 : 0;
+}
+
+std::optional<Body> ReadBody(Kind kind, const std::vector<std::uint8_t>& bytes, std::uint64_t at,
+                             const std::string& name, std::uint64_t main_base, std::string* why) {
+    Body body;
+    body.kind = kind;
+    body.seq = 1;  // (for the check)
+    if (kind == Kind::prepare && bytes.size() >= addr::kPrepareSize) {
+        body.name = name;
+        if (!ReadList(bytes, at, addr::kPrepareList, body.list)) {
+            *why = "its value list is not one we know";
+            return std::nullopt;
+        }
+    } else if (kind == Kind::shoot && bytes.size() >= addr::kShootSize) {
+        const auto vtable = Get<std::uint64_t>(bytes, 0);
+        body.cls = ShootClass(vtable, main_base);
+        if (body.cls == 0) {
+            char text[64];
+            std::snprintf(text, sizeof text, "its class main+0x%llx is not one we know",
+                          static_cast<unsigned long long>(vtable - main_base));
+            *why = text;
+            return std::nullopt;
+        }
+        if (!ReadList(bytes, at, addr::kShootList, body.list)) {
+            *why = "its value list is not one we know";
+            return std::nullopt;
+        }
+        const auto from = bytes.begin() + static_cast<std::ptrdiff_t>(addr::kShootPlain);
+        body.plain.assign(from, from + static_cast<std::ptrdiff_t>(*coop::protocol::ShooterPlainBytes(kind, body.cls)));
+    } else {
+        *why = "its block was not read";
+        return std::nullopt;
+    }
+    if (!coop::protocol::ValidShooterBody(body)) {
+        *why = "a name or value is over the limits";
+        return std::nullopt;
+    }
+    body.seq = 0;
+    return body;
+}
+
+std::vector<std::uint8_t> BuildPrepare(const Shot& shot, const Body& body, std::uint64_t to, std::uint64_t name_at) {
+    if (shot.kind != Kind::prepare || body.kind != Kind::prepare || body.seq != shot.seq ||
+        !coop::protocol::ValidShooterBody(body)) {
+        return {};
+    }
+    std::vector<std::uint8_t> b(addr::kPrepareSize);
+    Put<std::uint64_t>(b, addr::kPrepareName, name_at);
+    PutList(b, to, addr::kPrepareList, body.list);
+    return PatchPrepare(b, shot) ? b : std::vector<std::uint8_t>{};
+}
+
+std::vector<std::uint8_t> BuildShoot(const Shot& shot, const Body& body, std::uint64_t to, std::uint64_t main_base,
+                                     std::int32_t local_index) {
+    if (shot.kind != Kind::shoot || body.kind != Kind::shoot || body.seq != shot.seq || main_base == 0 ||
+        !coop::protocol::ValidShooterBody(body)) {
+        return {};
+    }
+    std::vector<std::uint8_t> b(addr::kShootPlain + body.plain.size());
+    Put<std::uint64_t>(b, 0, main_base + ShootTable(body.cls));
+    PutList(b, to, addr::kShootList, body.list);
+    std::memcpy(b.data() + addr::kShootPlain, body.plain.data(), body.plain.size());
+    return PatchShoot(b, shot, local_index) ? b : std::vector<std::uint8_t>{};
+}
+
+Bodies FitBodies(const std::vector<Body>& bodies) {
+    Bodies out;
+    std::size_t bytes = 1;
+    for (auto b = bodies.rbegin(); b != bodies.rend() && out.recent.size() < kMaxShots; ++b) {
+        const std::size_t more = coop::protocol::ShooterBodyBytes(*b);
+        if (bytes + more > coop::protocol::kMaxShooterBodyBytes) {
+            break;
+        }
+        bytes += more;
+        out.recent.push_back(*b);
+    }
+    std::reverse(out.recent.begin(), out.recent.end());
+    return out;
 }
 
 void IndexMap::Took(std::uint32_t key, std::int32_t owner_index, std::int32_t local_index) {

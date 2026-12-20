@@ -23,12 +23,13 @@ function Get-KitDepSource([string]$BuildDir, [string]$Name) {
     return [System.IO.Path]::GetFullPath((Join-Path $base "$($Name.ToLowerInvariant())-src"))
 }
 
-# The first LICENSE* file of that dependency in the first of $BuildDirs that has one; $null when none has.
-function Find-KitDepLicense([string[]]$BuildDirs, [string]$Name) {
+# The first LICENSE* file (or $Filter: SpeexDSP's is COPYING) of that dependency in the first of $BuildDirs that has one;
+# $null when none has.
+function Find-KitDepLicense([string[]]$BuildDirs, [string]$Name, [string]$Filter = 'LICENSE*') {
     foreach ($b in $BuildDirs) {
         if (-not $b) { continue }
         $src = Get-KitDepSource $b $Name
-        $f = Get-ChildItem -LiteralPath $src -Filter 'LICENSE*' -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+        $f = Get-ChildItem -LiteralPath $src -Filter $Filter -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
         if ($f) { return $f.FullName }
     }
     return $null

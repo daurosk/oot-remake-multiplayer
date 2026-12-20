@@ -7,8 +7,9 @@
 //
 // Open mic also guards against echo: while the others' voices play here
 // (set_hearing), a player on speakers would send them back, so the level must
-// then be hearing_raise_db louder to count as speech (no echo cancellation in
-// Opus: headphones are still best).
+// then be hearing_raise_db louder to count as speech. It runs after the echo
+// cancel (echo.hpp), on the cleaned frame: it takes what the canceller leaves
+// and is the whole guard while the canceller is still searching.
 #pragma once
 
 #include <cstdint>

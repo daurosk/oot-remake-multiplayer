@@ -176,6 +176,63 @@ std::vector<EntityOff::Set> EntityOff::Back(const std::vector<Body>& now) {
     return calls;
 }
 
+TgtOpen::Do TgtOpen::Step(const std::optional<EntityOff::Body>& tgt) {
+    Do d;
+    switch (st_) {
+    case St::none:
+        if (tgt && tgt->body != 0 && tgt->settled && (tgt->mask & kSensorAttackBits) != 0) {
+            Ask(*tgt);
+            d.set = EntityOff::Set{body_, want_};
+        }
+        return d;
+    case St::asked:
+        if (tgt && tgt->body == body_ && tgt->settled && tgt->mask == want_) {
+            st_ = St::open;  // (read back: from this frame on no attack layer is on the body, its no-hit may go)
+            d.no_hit = false;
+            return d;
+        }
+        if (++wait_ >= addr::kReadBackFrames) st_ = St::failed;
+        return d;
+    case St::open:
+        if (!tgt || tgt->body != body_) {
+            st_ = St::failed;  // (the body went: nothing of ours to judge, no-hit again)
+            return d;
+        }
+        if (tgt->settled && (tgt->mask & kSensorAttackBits) != 0) {
+            // The game put an attack layer back (its own mask write): no-hit again this frame, masked again.
+            if (++reasks_ > kMaxReasks) {
+                st_ = St::failed;
+                return d;
+            }
+            Ask(*tgt);
+            d.set = EntityOff::Set{body_, want_};
+            return d;
+        }
+        d.no_hit = false;
+        return d;
+    case St::failed:
+        return d;
+    }
+    return d;
+}
+
+std::optional<EntityOff::Set> TgtOpen::Back(const std::optional<EntityOff::Body>& tgt) {
+    std::optional<EntityOff::Set> out;
+    if (body_ != 0 && tgt && tgt->body == body_ && tgt->mask == want_) {
+        out = EntityOff::Set{body_, kept_};  // (a mask the game set itself in between is the game's: kept)
+    }
+    const bool failed = st_ == St::failed;
+    *this = TgtOpen{};
+    if (failed) st_ = St::failed;  // (the session's fallback sticks: no-hit as before on every later form)
+    return out;
+}
+
+bool TgtOpen::Fail() {
+    if (st_ != St::open) return false;
+    st_ = St::failed;
+    return true;
+}
+
 MoveState::Do MoveState::Step(bool in_form, std::optional<std::int32_t> now) {
     if (!now) {
         return Do::none;
@@ -223,12 +280,21 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     calls_.clear();
     lock_.reset();
     const std::optional<std::uint32_t> live_lock = std::exchange(live_lock_, std::nullopt);  // (this Begin's only)
+    tgt_open_ = std::exchange(tgt_open_set_, false);  // (design-form-world-parity-0143 phase 3: this Begin's only)
+    const bool form_no_hit = std::exchange(form_no_hit_set_, false);  // (phase 4: this Begin's only)
     const bool zl = std::exchange(zl_set_, false);           // (design-forms-known-issues-0141: this Begin's only)
     target_at_ = std::exchange(target_set_, std::nullopt);
-    const std::vector<NearPlayer> near_players = std::exchange(near_set_, {});  // (fix-form-target-player-0142)
+    std::vector<NearPlayer> near_players = std::exchange(near_set_, {});  // (fix-form-target-player-0142)
+    std::optional<std::vector<NearPlayer>> enemies_now = std::exchange(enemies_set_, std::nullopt);  // (0143 phase 3)
     // design-form-lockon-enemies-0143 phase 1 (this Begin's only)
     const bool lead_pass = std::exchange(lead_pass_set_, false), lead_by_ms = std::exchange(lead_by_ms_set_, false);
     const std::optional<GameLock> game_lock = std::exchange(game_lock_set_, std::nullopt);
+    // fix-form-player-lockon-0144 (this Begin's only)
+    const int lead_override = std::exchange(lead_override_set_, 0);
+    const std::uint8_t hold_player = std::exchange(hold_player_set_, 0);
+    const std::optional<std::array<float, 3>> face_at = std::exchange(face_set_, std::nullopt);
+    const std::optional<float> view_yaw = std::exchange(view_set_, std::nullopt);
+    face_at_.reset();
     nearest_due_ = false;
     near_.reset();
     const bool placed_last = std::exchange(placed_, false);
@@ -286,6 +352,10 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         link_layers_said_ = false;  // owner8 P3: Link's sensor layers line again for the next spell
         switch_body_ = 0;      // design-fix-492 F1b: the new form's body is asked afresh (nothing given back: deleted)
         switch_wait_ = 0;
+        // design-form-world-parity-0143 phase 4: the old form's bodies went with it (nothing given back: deleted).
+        form_no_hit_.Reset();
+        form_direct_.clear();
+        form_game_bit_.reset();
     }
     if (link_ == 0) {
         return;
@@ -293,6 +363,7 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     if (form_ != 0) {
         ++formed_;
         Hide(guest);
+        FormNoHit(guest, form_no_hit);  // (design-form-world-parity-0143 phase 4: hit spacing on the form)
         CheckSelfLock(guest, live_lock);
         // design-forms-known-issues-0141 phase 1: the ZL hold (ZL up: off the same frame, Link at kLeadM again).
         if (zl && !hold_.on) {
@@ -301,11 +372,21 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
             hold_.from = formed_;
             if (++hold_serial_ == 0) ++hold_serial_;  // (design-form-lockon-enemies-0143: 0 is 'no hold')
             hold_.id = hold_serial_;
+            hold_.rows0 = form_rows_;  // (fix-form-player-lockon-0144: Link's rows with no target, HoldRows)
         } else if (!zl && hold_.on) {
             HoldEnd("zl up");
         }
         if (hold_.on) {
             ++hold_.frames;
+            if (enemies_now) hold_.enemies = std::move(*enemies_now);  // (0143 phase 3: kept for the hold)
+            // design-form-lockon-enemies-0143 phase 2: Link stood out last frame (out_): did his area sensors hold the
+            // no-hit (Hide's read this frame)? The worst frame (most not set) is kept for the line.
+            if (out_ && area_held_ != 0) {
+                const std::size_t miss = area_held_ - area_set_;
+                if (!hold_.area_nohit || miss > hold_.area_nohit->second - hold_.area_nohit->first) {
+                    hold_.area_nohit = std::make_pair(area_set_, area_held_);
+                }
+            }
             // design-form-lockon-enemies-0143 phase 1: the line's fields. The list as the game left it last frame:
             // at the hold's first frame that is the press (Link still inside the body), at the pass, and the last.
             const std::optional<LockList> list = LockListOf(guest, link_);
@@ -313,6 +394,7 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
             if (lead_pass && !hold_.lead) {
                 hold_.lead = true;
                 hold_.lead_by_ms = lead_by_ms;
+                hold_.override_at_pass = lead_override;
                 hold_.lead_frames = hold_.out_frames;
                 hold_.at_pass = list;
                 nearest_due_ = true;
@@ -321,6 +403,16 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
             }
             hold_.at_end = list;
             if (game_lock) hold_.game = game_lock;
+            // fix-form-player-lockon-0144: the hold player, the target Link faces, the view's turn per hold frame.
+            if (hold_player != 0) hold_.player = hold_player;
+            face_at_ = face_at;
+            if (view_yaw && std::isfinite(*view_yaw)) {
+                if (hold_.view_last) {
+                    const float turn = ViewTurnDeg(*hold_.view_last, *view_yaw);
+                    hold_.view_max = std::max(hold_.view_max.value_or(0.0f), turn);
+                }
+                hold_.view_last = view_yaw;
+            }
             if (std::uint32_t id = 0; guest.Read(link_ + addr::kActorId, &id, sizeof id)) hold_.link_id = id;
         }
         // The slope under the form: its height change per metre over its last 0.5 m walked (log only).
@@ -353,7 +445,10 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         }
         // fix-form-target-player-0142: ZL held with no live lock: the nearest player up close ahead of the form.
         if (hold_.on && !lock_) {
-            near_ = NearPlayerAhead(form_at_, form_rows_, reach_.r, near_players);
+            // (design-form-lockon-enemies-0143 phase 3: one list for players and enemies, the nearest wins)
+            near_players.insert(near_players.end(), hold_.enemies.begin(), hold_.enemies.end());
+            // (fix-form-swap-camera-again-0144: "ahead" of the hold's first facing, the way the view looks)
+            near_ = NearPlayerAhead(form_at_, HoldPlaceRows(hold_.rows0, form_rows_), reach_.r, near_players);
             if (near_ && (!hold_.near || near_->flat_m < hold_.near->flat_m)) hold_.near = near_;
         }
         place_at_ = PlaceNow(aim);
@@ -505,10 +600,14 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
         // setter (as ExecuteActorForceSetMtx): he keeps the camera, the loading zones and the attention there.
         // fix-form-control-0140: kLeadM ahead along the form's facing (LeadPlace), so the kinds' attacks aim forward.
         if (guest.Write(link_ + kActorPosition, place_at_.data(), sizeof place_at_)) {
-            if (form_rows_) {
-                // The form's rotation rows as read (no maths of ours): Link faces as the form does, so the camera's
-                // re-centre (a ZL tap with no target) goes behind the form.
-                guest.Write(link_ + CoopPuppet::addr::kActorRotation, form_rows_->data(), sizeof *form_rows_);
+            // The form's rotation rows as read (no maths of ours): Link faces as the form does, so the camera's
+            // re-centre (a ZL tap with no target) goes behind the form. fix-form-player-lockon-0144: while the hold is
+            // on, the game's lock camera stays behind Link's facing, so he faces the live lock's target, else keeps the
+            // form's rows of the hold's first frame (HoldRows; fix-form-swap-camera-again-0144: never the hold
+            // player's bearing with no live lock, which flipped the view as the form ran past them).
+            if (const auto rows = HoldRows(hold_.on, form_at_, form_rows_, hold_.rows0,
+                                           HoldFaceTarget(lock_.has_value(), target_at_))) {
+                guest.Write(link_ + CoopPuppet::addr::kActorRotation, rows->data(), sizeof *rows);
             }
             CoopPuppet::Call c;
             c.function = main_ + CoopPuppet::addr::kSetMatrix;
@@ -572,7 +671,7 @@ std::optional<NearPick> NearPlayerAhead(const std::array<float, 3>& at, const st
         const float flat = std::sqrt(dx * dx + dz * dz);
         // (ahead of the form, but short of where Link stands r out; within reach)
         if (!(ahead > 0.0f) || !(ahead < r) || !(flat <= kNearReachFactor * r)) continue;
-        if (!best || flat < best->flat_m) best = NearPick{p.number, p.at, ahead, flat};
+        if (!best || flat < best->flat_m) best = NearPick{p.number, p.at, ahead, flat, p.name};
     }
     return best;
 }
@@ -580,8 +679,11 @@ std::optional<NearPick> NearPlayerAhead(const std::array<float, 3>& at, const st
 std::array<float, 3> Anchor::PlaceNow(std::optional<float> aim) const {
     if (hold_.on) {
         // fix-form-target-player-0142: no live lock yet: the nearest player up close ahead (NearPlayerAhead), if any.
-        return LockPlace(form_at_, form_rows_, reach_.r,
-                         lock_ ? target_at_ : near_ ? std::optional<std::array<float, 3>>(near_->at) : std::nullopt);
+        // fix-form-swap-camera-again-0144: else the hold player / ZL foe; no target: along the hold's first facing.
+        return LockPlace(form_at_, HoldPlaceRows(hold_.rows0, form_rows_), reach_.r,
+                         HoldPlaceTarget(lock_.has_value(), target_at_,
+                                         near_ ? std::optional<std::array<float, 3>>(near_->at) : std::nullopt,
+                                         face_at_));
     }
     return aim && std::isfinite(*aim) ? AimPlace(form_at_, *aim) : LeadPlace(form_at_, form_rows_);
 }
@@ -597,13 +699,29 @@ std::string Anchor::HoldLine(const std::string& head) const {
                   static_cast<double>(reach_.r), static_cast<double>(reach_.kind_m), reach_.capped ? "yes" : "no",
                   static_cast<double>(hold_.dy), read, slope);
     // fix-form-target-player-0142: whether a player up close ahead was offered (Link half-way to them) this hold.
+    // design-form-lockon-enemies-0143 phase 3: or an enemy (not proven 2's check: an enemy offered and then 'target').
     std::string near = "; no player ahead within R";
-    if (hold_.near) {
+    if (hold_.near && !hold_.near->name.empty()) {
+        char text[96];
+        std::snprintf(text, sizeof text, " %.2f m ahead (%.2f m away): Link half-way to it",
+                      static_cast<double>(hold_.near->ahead_m), static_cast<double>(hold_.near->flat_m));
+        near = "; enemy " + hold_.near->name + text;
+    } else if (hold_.near) {
         char text[96];
         std::snprintf(text, sizeof text, "; player P%u %.2f m ahead (%.2f m away): Link half-way to them",
                       static_cast<unsigned>(hold_.near->number), static_cast<double>(hold_.near->ahead_m),
                       static_cast<double>(hold_.near->flat_m));
         near = text;
+    }
+    // design-form-lockon-enemies-0143 phase 2 (not proven 4, taken from code: Player_ForArea is on sensor layer Player,
+    // so SensorNoHit keeps it no-hit the whole spell and nothing fires while Link stands out). Its check: the worst
+    // frame out; 'not all set' = an area sensor could hit while out (phase 2's no-hit is owed: DESIGN QUESTION).
+    if (hold_.area_nohit) {
+        const auto [set, held] = *hold_.area_nohit;
+        near += "; area sensors no-hit " + std::to_string(set) + "/" + std::to_string(held) + " while out" +
+                (set == held ? "" : " (not all set)");
+    } else {
+        near += "; area sensors n/a";
     }
     // design-form-lockon-enemies-0143 phase 1: when the game got our ZL, Link's list then, what the game did, and
     // the nearest enemy (section 6, 'Reading the line').
@@ -625,6 +743,20 @@ std::string Anchor::HoldLine(const std::string& head) const {
     };
     lead += hold_.nearest_read ? "; nearest " + nearest(hold_.nearest_pass) + ", at end " + nearest(hold_.nearest_end)
                                : std::string("; nearest n/a");
+    // fix-form-player-lockon-0144: the hold player, whether the Navi override was on before the game got ZL, the last
+    // press's aim, and the view's largest turn in one hold frame.
+    lead += "; hold player " + (hold_.player != 0 ? "P" + std::to_string(hold_.player) : std::string("none")) +
+            ", override " +
+            (hold_.override_at_pass > 0 ? std::to_string(hold_.override_at_pass) + " frames before pass"
+                                        : std::string("not on")) +
+            ", aim " + hold_.aim + ", view max ";
+    if (hold_.view_max) {
+        char view[24];
+        std::snprintf(view, sizeof view, "%.2f deg/frame", static_cast<double>(*hold_.view_max));
+        lead += view;
+    } else {
+        lead += "n/a";
+    }
     return "anchor lock: zl f" + std::to_string(hold_.from) + ": " + head + tail +
            HoldVerdict(reach_.capped, hold_.dy, hold_.read_off, slope_) + near + lead;
 }
@@ -657,6 +789,16 @@ std::optional<LockList> LockListOf(CoopPuppet::Guest& guest, std::uint64_t link)
         }
     }
     return l;
+}
+
+std::vector<CoopNaviPos::PickEntry> LockEntriesOf(CoopPuppet::Guest& guest, std::uint64_t link) {
+    std::uint64_t parts = 0, recv = 0;
+    if (link == 0 || !guest.Read(link + kActorComponents, &parts, sizeof parts) || parts == 0 ||
+        !guest.Read(parts + attn::kReceiver, &recv, sizeof recv) || recv == 0) {
+        return {};
+    }
+    return CoopNaviPos::ReadLockOnList(
+        [&guest](std::uint64_t a, void* out, std::size_t n) { return guest.Read(a, out, n); }, recv);
 }
 
 std::string GameLockText(const std::optional<GameLock>& g, std::optional<std::uint32_t> link_id) {
@@ -727,6 +869,7 @@ CoopCharColours::Game Anchor::GameOf(CoopPuppet::Guest& guest) const {
 // no-hit, his entity bodies off the Character layer, his gear pieces. Done each frame: the game may change any of
 // them itself.
 void Anchor::Hide(CoopPuppet::Guest& guest) {
+    area_held_ = area_set_ = 0;  // (design-form-lockon-enemies-0143 phase 2: none read unless the walk below runs)
     std::uint32_t before = 0;
     if (!guest.Fetch32(link_ + kActorFlags, 0, ef::BodyHide::kBits, &before)) {
         Failed(kFailFlags, "his actor flags (nothing hidden this frame)");
@@ -758,7 +901,11 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
     }
     std::string layer_text;
     std::vector<std::optional<std::uint32_t>> layers;  // (design-form-lockon-enemies-0143: SensorsLine)
-    std::size_t kept = 0, held = 0;
+    std::size_t kept = 0, held = 0, area_set = 0;
+    // design-form-world-parity-0143 phase 3: his Tgt sensor open for pickups (only with a live form the caller allows;
+    // otherwise the no-hit stays on it, and a step already made is left as it is for the next allowed frame).
+    TgtOpen::Do tgt_do;
+    if (form_ != 0 && tgt_open_) tgt_do = TgtStep(guest);
     for (const Slot& slot : slots) {
         if (slot.entity) {
             continue;  // (EntityNoHit below)
@@ -772,7 +919,29 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
             ++kept;
             continue;
         }
+        if (!tgt_do.no_hit && slot.body == tgt_.Body()) {
+            // design-form-world-parity-0143 phase 3: his Tgt read back without any attack layer: our no-hit off it
+            // (the setter only when our bit was all that held it, as Show; a game requester's bit stays).
+            ++kept;
+            std::uint32_t before = 0;
+            if (no_hit_.Ours(slot.body) && guest.Fetch32(slot.value_at, 0, ef::NoHit::kOurBit, &before)) {
+                no_hit_.Forget(slot.body);
+                if (ef::NoHit::Unmarked(before)) {
+                    CoopPuppet::Call c;
+                    c.function = main_ + addr::kNoHitSetter;
+                    c.x[0] = slot.body;
+                    c.x[1] = 0;
+                    calls_.push_back(c);
+                }
+            }
+            continue;
+        }
         ++held;
+        // (design-form-lockon-enemies-0143 phase 2: the flag as it stands, for the hold line)
+        if (std::uint64_t flags = 0;
+            guest.Read(slot.body + addr::kBodyFlags, &flags, sizeof flags) && (flags & addr::kBodyNoHitBit) != 0) {
+            ++area_set;
+        }
         std::uint32_t was = 0;
         if (guest.Fetch32(slot.value_at, ef::NoHit::kOurBit, 0, &was) && no_hit_.Marked(slot.body, was)) {
             CoopPuppet::Call c;
@@ -782,12 +951,21 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
             calls_.push_back(c);
         }
     }
+    area_held_ = held;
+    area_set_ = area_set;
     if (!link_layers_said_ && held + kept != 0) {
         link_layers_said_ = true;
         say_("anchor: Link's sensor layers:" + layer_text + " (no-hit on " + std::to_string(held) +
              " on Player or unread, " + std::to_string(kept) +
              " kept hitting: the attention receiver's, owner8 P3; its `all` field on the attn gate lines)");
         say_(SensorsLine(layers));  // (design-form-lockon-enemies-0143 phase 1, not proven 4)
+    }
+    if (tgt_do.set) {
+        CoopPuppet::Call c;  // (design-form-world-parity-0143 phase 3: his Tgt's mask without the attack layers)
+        c.function = main_ + addr::kLayerMaskSetter;
+        c.x[0] = tgt_do.set->first;
+        c.x[1] = tgt_do.set->second;
+        calls_.push_back(c);
     }
     // design-fix-492 F1: his entity bodies no-hit too (their no-hit calls before the layer-mask calls below; the
     // Character-bit step and F4 stay: they cost nothing and cover the frames before the flag lands).
@@ -959,6 +1137,23 @@ void Anchor::Show(CoopPuppet::Guest& guest) {
         }
     }
     no_hit_.Reset();
+    // design-form-world-parity-0143 phase 3: his Tgt's kept mask back (only while it still reads ours).
+    bool tgt_back = false;
+    if (tgt_.Body() != 0) {
+        const auto sensors = SensorBodiesOf(guest, link_);
+        std::optional<EntityOff::Body> b;
+        if (std::find(sensors.begin(), sensors.end(), tgt_.Body()) != sensors.end()) b = BodyRead(guest, tgt_.Body());
+        if (const auto set = tgt_.Back(b)) {
+            tgt_back = true;
+            CoopPuppet::Call c;
+            c.function = main_ + addr::kLayerMaskSetter;
+            c.x[0] = set->first;
+            c.x[1] = set->second;
+            calls_.push_back(c);
+        }
+    } else {
+        tgt_.Back(std::nullopt);
+    }
     const std::size_t kept = entities_.Kept();
     const auto back = entities_.Back(entities_now);
     form_entities_.Reset();  // (design-forms-0433 F4: nothing given back to the form, which is deleted)
@@ -982,7 +1177,7 @@ void Anchor::Show(CoopPuppet::Guest& guest) {
          (state_.Ours() ? "back to the ground next" : "not ours, left") + ", our no-hit bit off " +
          std::to_string(cleared) + " of " + std::to_string(ours) + " sensors, " + std::to_string(shown) +
          " gear pieces shown, model bits set again by the game on " + std::to_string(std::exchange(reshown_, 0)) +
-         " frames)");
+         " frames" + (tgt_back ? ", Tgt sensor mask given back" : "") + ")");
 }
 
 // design-fix-492 F1: Link's entity bodies no-hit while hidden. A body that is a key of his no-hit map goes through the
@@ -1199,6 +1394,10 @@ void Anchor::Failed(std::uint32_t bit, const char* what) {
 
 void Anchor::Drop() {
     failed_ = 0;
+    tgt_.Forget();  // (design-form-world-parity-0143 phase 3: another Link or game, nothing of ours on his bodies)
+    form_no_hit_.Reset();  // (phase 4: never a call on an old form's bodies)
+    form_direct_.clear();
+    form_game_bit_.reset();
     no_hit_.Reset();
     entity_no_hit_.Reset();
     entity_direct_.clear();
@@ -1338,6 +1537,167 @@ std::optional<std::int32_t> Anchor::StateNow(CoopPuppet::Guest& guest) const {
         return std::nullopt;
     }
     return now;
+}
+
+// design-form-world-parity-0143 phase 3: a body's mask and settled flag as the layer-mask node reads them (the rule of
+// Entities above); none when a read fails.
+std::optional<EntityOff::Body> Anchor::BodyRead(CoopPuppet::Guest& guest, std::uint64_t body) {
+    EntityOff::Body b;
+    b.body = body;
+    std::uint64_t a = 0, pending = 0, flags = 0;
+    if (body == 0 || !guest.Read(body + addr::kBodyMask, &b.mask, sizeof b.mask) ||
+        !guest.Read(body + addr::kBodyPendingA, &a, sizeof a) ||
+        !guest.Read(body + addr::kBodyPendingB, &pending, sizeof pending)) {
+        return std::nullopt;
+    }
+    if (pending != 0 && !guest.Read(pending + addr::kBodyPendingFlags, &flags, sizeof flags)) {
+        return std::nullopt;
+    }
+    b.settled = a == 0 && (flags & addr::kBodyPendingBit) == 0;
+    return b;
+}
+
+TgtOpen::Do Anchor::TgtStep(CoopPuppet::Guest& guest) {
+    const std::vector<std::uint64_t> bodies = SensorBodiesOf(guest, link_);
+    std::optional<EntityOff::Body> tgt;
+    std::size_t at = 0;
+    if (tgt_.Body() != 0) {
+        if (std::find(bodies.begin(), bodies.end(), tgt_.Body()) != bodies.end()) tgt = BodyRead(guest, tgt_.Body());
+    } else if (tgt_.State() == TgtOpen::St::none) {
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            std::optional<std::uint32_t> layer;
+            if (const auto l = SensorLayers(guest, {bodies[i]}); l && l->size() == 1) layer = l->front();
+            const auto b = BodyRead(guest, bodies[i]);
+            if (b && b->settled && IsTgtSensor(layer, b->mask)) {
+                tgt = b;
+                at = i + 1;
+                break;
+            }
+        }
+        if (!tgt && formed_ == addr::kReadBackFrames) {
+            TgtSay("anchor: no Tgt sensor among Link's " + std::to_string(bodies.size()) +
+                   " sensor bodies (none on layer Player with an attack layer in its mask, settled): pickups under the "
+                   "form stay as before (world-parity phase 3 guess)");
+        }
+    }
+    const TgtOpen::St was = tgt_.State();
+    const int waited = tgt_.Waited();
+    const TgtOpen::Do d = tgt_.Step(tgt);
+    const TgtOpen::St now = tgt_.State();
+    using St = TgtOpen::St;
+    if (was == St::none && now == St::asked) {
+        // (the guess's line, design N5: which body, its layer and mask; Object kept or not)
+        TgtSay("anchor: Link's Tgt sensor (sensor body " + std::to_string(at) + " of " + std::to_string(bodies.size()) +
+               ", layer Player, mask " + Hex(tgt_.Kept()) + ") kept for pickups: attack layers off -> " +
+               Hex(tgt_.Want()) + ((tgt_.Want() & kSensorObjectBit) != 0 ? ", Object on" : ", Object NOT in its mask") +
+               "; its no-hit comes off once the mask reads back (world-parity phase 3)");
+    } else if (was == St::open && now == St::asked) {
+        TgtSay("anchor: the game put an attack layer back on Link's Tgt sensor (mask " + Hex(tgt_.Kept()) +
+               "): no-hit again until it reads " + Hex(tgt_.Want()) + " (" + std::to_string(tgt_.Reasks()) + " of " +
+               std::to_string(TgtOpen::kMaxReasks) + ")");
+    } else if (was == St::asked && now == St::open) {
+        TgtSay("anchor: Link's Tgt sensor mask " + Hex(tgt_.Want()) + " read back after " + std::to_string(waited + 1) +
+               " frames: its no-hit off, pickups under the form touch Link (world-parity phase 3)");
+    } else if (was == St::asked && now == St::failed) {
+        TgtSay("anchor: Link's Tgt sensor mask did not read back " + Hex(tgt_.Want()) + " in " +
+               std::to_string(addr::kReadBackFrames) + " frames (now " +
+               (tgt ? Hex(tgt->mask) + (tgt->settled ? "" : " pending") : std::string("unread")) +
+               "): no-hit kept for the session, pickups under a form stay as before (phase 3 fallback)");
+    } else if (was == St::open && now == St::failed) {
+        TgtSay(tgt_.Reasks() > TgtOpen::kMaxReasks
+                   ? "anchor: the game put an attack layer back on Link's Tgt sensor more than " +
+                         std::to_string(TgtOpen::kMaxReasks) + " times: no-hit for the session (phase 3 fallback)"
+                   : std::string("anchor: Link's Tgt sensor body is gone from his sensor list: no-hit for the session "
+                                 "(phase 3 fallback)"));
+    }
+    return d;
+}
+
+bool Anchor::TgtLoss(std::int32_t lost) {
+    if (!tgt_.Fail()) return false;
+    TgtSay("anchor: hidden Link lost " + std::to_string(lost) +
+           " while his Tgt sensor was open: no-hit again for the session (phase 3 fallback: an attack may have reached "
+           "him)");
+    return true;
+}
+
+// design-form-world-parity-0143 phase 4: our no-hit bit on the live form's hurt sensors (layer Player) while 'on'; off:
+// ours taken off. Keys of the form's no-hit map ([[form+0x270]+0x240], ef::NoHit) go through the map's bookkeeping, as
+// Link's sensors in Hide (the setter only when a value leaves 0 / comes back to 0: a game requester's bit is never
+// cleared by us); a hurt sensor that is no key is set and cleared directly. Each pass notes whether a keyed hurt sensor
+// held a bit other than ours (FormGameBit: the game's own spacing).
+void Anchor::FormNoHit(CoopPuppet::Guest& guest, bool on) {
+    const std::vector<std::uint64_t> bodies = SensorBodiesOf(guest, form_);
+    std::vector<std::uint64_t> hurt;
+    for (const std::uint64_t b : bodies) {
+        if (const auto l = SensorLayers(guest, {b}); l && l->size() == 1 && l->front() == addr::kLayerPlayer) {
+            hurt.push_back(b);
+        }
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> keyed;  // (body, its value's address)
+    std::uint64_t table = 0, map = 0, keys = 0, values = 0;
+    std::int32_t slots = 0;
+    if (form_ != 0 && guest.Read(form_ + kActorComponents, &table, sizeof table) && table != 0 &&
+        guest.Read(table + bn::addr::kComponentNoHit, &map, sizeof map) && map != 0 &&
+        guest.Read(map + bn::addr::kNoHitKeys, &keys, sizeof keys) && keys != 0 &&
+        guest.Read(map + bn::addr::kNoHitValues, &values, sizeof values) && values != 0 &&
+        guest.Read(map + bn::addr::kNoHitSlots, &slots, sizeof slots) && slots > 0 &&
+        slots <= bn::addr::kNoHitMaxSlots) {
+        for (std::int32_t i = 0; i < slots; ++i) {
+            std::uint64_t key = 0;
+            if (guest.Read(keys + 8 * static_cast<std::uint64_t>(i), &key, sizeof key) && key != 0 &&
+                std::find(hurt.begin(), hurt.end(), key) != hurt.end()) {
+                keyed.emplace_back(key, values + 4 * static_cast<std::uint64_t>(i));
+            }
+        }
+    }
+    const auto call = [&](std::uint64_t body, std::uint64_t flag) {
+        CoopPuppet::Call c;
+        c.function = main_ + addr::kNoHitSetter;
+        c.x[0] = body;
+        c.x[1] = flag;
+        calls_.push_back(c);
+    };
+    std::optional<bool> game;
+    for (const auto& [body, value_at] : keyed) {
+        std::uint32_t was = 0;
+        if (on) {
+            if (!guest.Fetch32(value_at, ef::NoHit::kOurBit, 0, &was)) continue;
+            if (form_no_hit_.Marked(body, was)) call(body, 1);
+        } else if (form_no_hit_.Ours(body)) {
+            if (!guest.Fetch32(value_at, 0, ef::NoHit::kOurBit, &was)) continue;  // (still ours: tried next frame)
+            form_no_hit_.Forget(body);
+            if (ef::NoHit::Unmarked(was)) call(body, 0);
+        } else if (!guest.Read(value_at, &was, sizeof was)) {
+            continue;
+        }
+        game = game.value_or(false) || (was & ~ef::NoHit::kOurBit) != 0;
+    }
+    if (game) form_game_bit_ = game;
+    if (!on) {
+        // A body of ours that is no key now has no value of ours left to clear; a key whose clear failed stays ours,
+        // so a missed read never leaves our bit on the form for good (review-build-form-world-p3-0143).
+        const std::vector<std::uint64_t> ours = form_no_hit_.Bodies();
+        for (const std::uint64_t body : ours) {
+            if (std::none_of(keyed.begin(), keyed.end(), [&](const auto& k) { return k.first == body; })) {
+                form_no_hit_.Forget(body);
+            }
+        }
+    }
+    for (const std::uint64_t body : hurt) {
+        const bool is_key = std::any_of(keyed.begin(), keyed.end(), [&](const auto& k) { return k.first == body; });
+        const bool direct = std::find(form_direct_.begin(), form_direct_.end(), body) != form_direct_.end();
+        if (on && !is_key && !direct) {
+            call(body, 1);
+            form_direct_.push_back(body);
+        }
+    }
+    if (!on) {
+        for (const std::uint64_t body : form_direct_) {
+            if (std::find(bodies.begin(), bodies.end(), body) != bodies.end()) call(body, 0);
+        }
+        form_direct_.clear();
+    }
 }
 
 }  // namespace CoopFormAnchor

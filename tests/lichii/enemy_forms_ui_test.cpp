@@ -819,6 +819,40 @@ TEST_CASE("unlock counts: Link, the unlocked kinds, the kinds on the way, then t
     CHECK(StripEntries(kKinds, {"CoopForm_Stalfos"}, Killed({}), Counts({{"Enemy_Stalchild", {3, 50}}})).size() == 1);
 }
 
+TEST_CASE("build-forms-link-slot-picture-0145: Link's slot's picture is the game's icon of his tunic") {
+    const std::set<std::string_view> icons{"Obj_Armor_Child_Normal", "Armor_Adult_Normal", "Armor_Adult_Goron",
+                                           "Armor_Adult_Zora"};
+    // a child: the child tunic's icon, whatever the reading says he wears
+    for (const std::optional<std::string_view> armor :
+         {std::optional<std::string_view>{}, std::optional<std::string_view>{""},
+          std::optional<std::string_view>{"Armor_Adult_Goron"}, std::optional<std::string_view>{"Obj_Armor_Child_Normal"}}) {
+        CHECK(LinkPicture(true, armor) == "Obj_Armor_Child_Normal");
+    }
+    // an adult: the worn tunic's icon (its actor name), Kokiri when the name is none or unknown
+    CHECK(LinkPicture(false, "Armor_Adult_Normal") == "Armor_Adult_Normal");
+    CHECK(LinkPicture(false, "Armor_Adult_Goron") == "Armor_Adult_Goron");
+    CHECK(LinkPicture(false, "Armor_Adult_Zora") == "Armor_Adult_Zora");
+    CHECK(LinkPicture(false, std::nullopt) == "Armor_Adult_Normal");
+    CHECK(LinkPicture(false, "") == "Armor_Adult_Normal");
+    CHECK(LinkPicture(false, "Armor_Something_Else") == "Armor_Adult_Normal");
+    for (const bool child : {true, false}) {
+        for (const char* armor : {"", "Armor_Adult_Normal", "Armor_Adult_Goron", "Armor_Adult_Zora", "x"}) {
+            const auto p = LinkPicture(child, armor);
+            CHECK_FALSE(p.empty());
+            CHECK(icons.contains(p));
+        }
+        CHECK(icons.contains(LinkPicture(child, std::nullopt)));
+    }
+    // the swap view: Link's entry carries it, the enemies' entries their form actors as before
+    const std::vector<Entry> e{Entry{}, kKinds[0], kKinds[2]};
+    const SwapView v = MakeSwapView(e, 0, nullptr, {}, "en-US", LinkPicture(false, "Armor_Adult_Zora"));
+    CHECK(v.actors == std::vector<std::string>{"Armor_Adult_Zora", "CoopForm_Stalchild", "CoopForm_Stalfos"});
+    CHECK(v.names[0] == "Link");
+    // (no picture given: Link's stays empty, the enemies' unchanged)
+    CHECK(MakeSwapView(e, 0, nullptr, {}, "en-US").actors ==
+          std::vector<std::string>{"", "CoopForm_Stalchild", "CoopForm_Stalfos"});
+}
+
 TEST_CASE("unlock counts: a slot's name carries 'kills/needed' while not reached, the game's name too") {
     const Entry wolfos("Enemy_Wolfos", "CoopForm_Wolfos", true, 2, 8);
     CHECK(SlotName(wolfos, nullptr, {}, "en-US") == "Wolfos  2/8");
@@ -1031,4 +1065,43 @@ TEST_CASE("fix-owner8-swap-camera: not armed or the game's hold (R3): the right 
     q.stick_rx = 0.9f;
     CHECK_FALSE(r.Step(q, 0, true, 4, false, 0).keep_right);
     CHECK_FALSE(r.Step(q, Strip::kOpenMs, true, 4, false, 0).keep_right);
+}
+
+// fix-form-held-rearm-0144 lock-in (the tester's FIND): a forms button held in from under a menu is never armed again
+// by B presses; only letting that very button go arms it (a pad tool that lets go between two calls opens it).
+namespace {
+// L1's reads: 200 under a menu (not armed), then 200 armed with B pressed at read 10 and 60; true if it ever opened.
+bool HeldOverMenuWithB(Strip& s, std::uint64_t& t) {
+    bool ever = false;
+    for (int i = 0; i < 200; ++i, t += 16) {
+        const auto o = s.Step(Hold(), t, false, 2, true, 1);
+        ever = ever || o.open || o.pick.has_value();
+    }
+    for (int i = 0; i < 200; ++i, t += 16) {
+        StripPad p = Hold();
+        p.cancel = (i == 10 || i == 60);
+        const auto o = s.Step(p, t, true, 2, true, 1);
+        ever = ever || o.open || o.pick.has_value();
+        CHECK(StickToGame(o));   // (the hold stays the game's)
+    }
+    return ever;
+}
+}  // namespace
+
+TEST_CASE("form held rearm lock-in L1: held from under a menu, B presses after it: never opened, the hold the game's") {
+    Strip s;
+    std::uint64_t t = 1000;
+    CHECK_FALSE(HeldOverMenuWithB(s, t));
+}
+
+TEST_CASE("form held rearm lock-in L2: one read with the button let go arms it, then a 500 ms hold opens") {
+    Strip s;
+    std::uint64_t t = 1000;
+    REQUIRE_FALSE(HeldOverMenuWithB(s, t));
+    s.Step({}, t, true, 2, true, 1);   // (the tool's gap: one read with no press)
+    t += 16;
+    const std::uint64_t from = t;
+    bool opened = false;
+    for (; t <= from + Strip::kOpenMs + 16 && !opened; t += 16) opened = s.Step(Hold(), t, true, 2, true, 1).opened;
+    CHECK(opened);
 }

@@ -96,6 +96,10 @@ jobs:
           if [ -f "Squadala-$TAG-linux.zip" ] && [ -f "oot-coop-$TAG-linux.zip" ]; then
             cmp -s "oot-coop-$TAG-linux.zip" "Squadala-$TAG-linux.zip" || { echo "::error::oot-coop-$TAG-linux.zip and Squadala-$TAG-linux.zip differ"; exit 1; }
           fi
+          # The changed-files updates (design-build-seconds-0144 3.11, row bs-13), when the release has them:
+          # Squadala-<tag>-windows-from-<prev>.zip and Squadala-<tag>-linux-from-<prev>.zip, each with its <name>.sha256.
+          fetch_if_listed "Squadala-$TAG-windows-from-*.zip" "Squadala-$TAG-windows-from-*.sha256" \
+            "Squadala-$TAG-linux-from-*.zip" "Squadala-$TAG-linux-from-*.sha256"
           # Every kit asset is named here, so a kit is never signed by accident or left out: the
           # updaters (update.ps1 + verify_kit.ps1, both Linux update.sh) check a download by its
           # SHA-256 and then by `gh attestation verify` on that same file, so each kit file a
@@ -111,6 +115,13 @@ jobs:
             if [ ! -f "$sum" ] && [ -f "${f%.zip}.sha256" ]; then sum="${f%.zip}.sha256"; fi
             if [ ! -f "$sum" ]; then echo "::error::release $TAG has $f but no $f.sha256 nor ${f%.zip}.sha256"; exit 1; fi
             sha256sum -c "$sum"
+            subjects+=("$PWD/$f")
+          done
+          for f in Squadala-"$TAG"-windows-from-*.zip Squadala-"$TAG"-linux-from-*.zip; do
+            if [ ! -f "$f" ]; then continue; fi
+            # (the updaters never take one without its .sha256: sign none without one either)
+            if [ ! -f "${f%.zip}.sha256" ]; then echo "::error::release $TAG has $f but no ${f%.zip}.sha256"; exit 1; fi
+            sha256sum -c "${f%.zip}.sha256"
             subjects+=("$PWD/$f")
           done
           if [ -f Update.bat ]; then subjects+=("$PWD/Update.bat"); fi

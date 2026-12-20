@@ -28,6 +28,7 @@ log has them in order with its own lines (groups.py grades that log); a warp is 
 """
 import argparse
 import base64
+import contextlib
 import json
 import math
 import os
@@ -83,7 +84,7 @@ MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main")
 MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customize", "find",
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",
-              "find-options", "custom-difficulty")
+              "find-options", "custom-difficulty", "hv-setup", "hv-rules", "trial")
 MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 
@@ -635,6 +636,22 @@ def open_transport(path, timeout=10.0):
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.2)
+
+
+def connect_game(sock, proc, x="", timeout=120.0, step=2.0, clock=time.monotonic):
+    """The bridge of a game this run started (proc: its Popen / PidProcess), waited for only while that game lives: a
+    game that ended (a quit, a crash at boot) fails at once, not after the whole wait (fix-v420-relaunch-boot-stuck-0144:
+    a relaunched game gone 3 s in still cost 150 s at its pipe)."""
+    end = clock() + timeout
+    while True:
+        try:
+            return Bridge.connect(sock, timeout=max(0.0, min(step, end - clock())))
+        except OSError:
+            code = proc.poll()
+            if code is not None:
+                raise RuntimeError("game %s ended (exit code %s) before its bridge %s answered" % (x, code, sock))
+            if clock() >= end:
+                raise
 
 
 class Bridge:
@@ -1532,6 +1549,44 @@ def host_in_game_env(port, password):
     return {"LICHII_COOP_TEST_HOST": "%d:%s" % (port, password), "LICHII_COOP_NAME": "A"}
 
 
+# tester-kit-reach T1.1: `live.py relaunch --solo` starts one game of a session with co-op off: no
+# LICHII_COOP_SERVER / LICHII_COOP_PASSWORD (from the session, an --env, a script switch or this process's own
+# environment); its name is kept. A game with no server in its env and none in its coop.ini starts co-op off.
+SOLO_DROPPED = ("LICHII_COOP_SERVER", "LICHII_COOP_PASSWORD",
+                # (review: the other ways a start goes co-op: the in-game test host and local co-op host
+                # (coop_host_menu.h kTestHostEnv, hos_coop_restart.h), a test relay room, a kit join's password)
+                "LICHII_COOP_TEST_HOST", "OOT_COOP_LOCAL_HOST", "LICHII_COOP_TEST_RELAY", "LICHII_COOP_TEST_RELAY_ROOM",
+                "OOT_COOP_JOIN_PASSWORD")
+
+
+def solo_env(env):
+    for k in SOLO_DROPPED:
+        env.pop(k, None)
+    return env
+
+
+def join_env(a, x, env):
+    """Game x's co-op start in env: the session's server (--server, or --only: a live.py relaunch joins the session's
+    server), the in-game host (--host-in-game), co-op off for a menu join (--b-joins-in-game) or --solo."""
+    b_pastes = a.host_in_game and x == "B" and getattr(a, "b_joins_in_game", False)
+    if getattr(a, "solo", False):
+        solo_env(env)
+        env["LICHII_COOP_NAME"] = x
+    elif b_pastes:
+        # private-lobby-fix: B also starts with co-op off and joins through its own Multiplayer page (its
+        # script's `menu paste`: the code A's host put on this PC's clipboard), as a friend's paste does.
+        env["LICHII_COOP_NAME"] = x
+    elif a.server or getattr(a, "only", None) or (a.host_in_game and x != "A"):   # (--only: the session's server)
+        env["LICHII_COOP_SERVER"] = "127.0.0.1:%d" % a.port
+        env["LICHII_COOP_NAME"] = x   # "A", "B": the scripts type /teleport A, /teleport B
+        env["LICHII_COOP_PASSWORD"] = a.password
+    elif a.host_in_game:
+        # Row 260: A starts with co-op off and hosts through its own Multiplayer > Host (its script's
+        # `menu host`), the in-process server players use; B joins it (it retries until A hosts).
+        env.update(host_in_game_env(a.port, a.password))
+    return env
+
+
 # (HOS_LOG_ALL: Longshot patch 0084 / v4 0039 write every log line, the digest's included, as before: a release game's
 # log holds back repeated statistics)
 TEST_GAME_DEFAULTS = (("LICHII_COOP_TEST_OWN_SAVE", "1"), ("LICHII_COOP_PROBLEM_ASK", "0"), ("HOS_LOG_ALL", "1"))
@@ -1602,6 +1657,54 @@ def exe_dir(game):
     return os.path.join(game, "bin") if os.path.isfile(os.path.join(game, "bin", "longshot.exe")) else game
 
 
+# ------------------------------------------------------------------------------- the session folder's json files
+# session.json and pids.json are written by more than one process (two live.py commands, the runner inside them).
+LOCK_LIMIT = 15.0   # s a writer waits for the lock
+LOCK_STALE = 5.0    # s after which a lock is a dead writer's (a write takes milliseconds)
+
+
+@contextlib.contextmanager
+def json_lock(folder, limit=LOCK_LIMIT, stale=LOCK_STALE):
+    """The session folder's one writer lock (session.lock), held for a read-change-write of its json files."""
+    path = os.path.join(folder, "session.lock")
+    end = time.monotonic() + limit
+    while True:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except (FileExistsError, PermissionError):   # (PermissionError: Windows, the lock just being removed)
+            try:
+                if time.time() - os.path.getmtime(path) > stale:
+                    os.remove(path)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= end:
+                raise TimeoutError("%s held for over %g s" % (path, limit))
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def write_json_atomic(path, data):
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())   # (never another writer's temp file)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    for i in range(20):   # (Windows: a reader holding the old file a moment refuses the replace)
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
 # ------------------------------------------------------------------------------- Longshot 4 (the v4 layout)
 # A v4 game is a Squadala home (the kit's install, or a lane copy such as oot-test-v4\A): install.json names the
 # version folder that holds Longshot.exe (the builder) and the co-op module (squadala\), and player 1's profile is
@@ -1644,20 +1747,81 @@ def v4_env(inst, env):
     return env
 
 
-def v4_children():
-    """[(pid, parent pid, exe path)] of every running longshot-game (Windows; elsewhere none known)."""
-    if not WINDOWS:
-        return []
-    r = lanes.hs.run_quiet(["powershell", "-NoProfile", "-Command",
-                            "Get-CimInstance Win32_Process -Filter \"Name = '%s'\" | ForEach-Object { '{0} {1} {2}' -f "
-                            "$_.ProcessId, $_.ParentProcessId, $_.ExecutablePath }" % V4_GAME_EXE],
-                           capture_output=True, text=True)
+# The builder's first start runs the shader preparation, a short longshot-game child of the builder too (it fills the
+# shader cache and ends, exit 0), before the game itself; it is never taken for the game. Longshot's builder
+# (build-driver shaders.rs run_once) starts it as "<exe> --prepare-shaders --compile-shaders <level>", and from v4.2.0
+# that exe is its own link in a folder named prepare (build-compile lib.rs link_prepare: <work>\build\prepare\
+# longshot-game.exe). A process that has ended while its builder still holds its handle stays listed with no path and
+# no command line: not the game either (ingame-proofs-0144-2: v4c1 "closed before its renderer started";
+# ingame-proofs-0144-37: v4.2.0 first start, live.py took the preparation for game A and quit the real one).
+# The kit has the same rule: kit-paths.ps1 Test-KitV4GameProgram, local-coop.sh local_coop_game_pid, local_place.py.
+V4_SHADER_FLAG = "--prepare-shaders"
+V4_PREPARE_DIR = "prepare"
+
+
+def v4_is_game(exe, cmdline):
+    """Whether a longshot-game process (its exe path and command line, "" or None when not known) is the game itself,
+    not the builder's shader preparation (V4_SHADER_FLAG in its command line, or its exe in a V4_PREPARE_DIR folder)
+    nor a process that has ended (neither known)."""
+    exe = (exe or "").strip().replace("\\", "/").rstrip("/")
+    cmd = (cmdline or "").strip()
+    if not exe and not cmd:
+        return False
+    if exe.lower().split("/")[-2:-1] == [V4_PREPARE_DIR]:
+        return False
+    return V4_SHADER_FLAG not in cmd.split()
+
+
+def parse_v4_children(text):
+    """[(pid, parent pid, exe path)] of v4_children's lines '<pid>|<parent>|<exe>|<command line>' that are a game
+    (v4_is_game: never the shader preparation)."""
     out = []
-    for ln in (r.stdout or "").splitlines():
-        f = ln.strip().split(" ", 2)
-        if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
-            out.append((int(f[0]), int(f[1]), f[2] if len(f) > 2 else ""))
+    for ln in (text or "").splitlines():
+        f = ln.strip().split("|", 3)
+        if len(f) < 2 or not f[0].isdigit() or not f[1].isdigit():
+            continue
+        exe = f[2] if len(f) > 2 else ""
+        if not v4_is_game(exe, f[3] if len(f) > 3 else ""):
+            continue
+        out.append((int(f[0]), int(f[1]), exe))
     return out
+
+
+def proc_v4_children(proc="/proc"):
+    """parse_v4_children's lines from a /proc tree (Linux): every process whose program is V4_GAME_EXE."""
+    lines = []
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return ""
+    for d in names:
+        if not d.isdigit():
+            continue
+        try:
+            exe = os.readlink(os.path.join(proc, d, "exe"))
+            if os.path.basename(exe) != V4_GAME_EXE:
+                continue
+            with open(os.path.join(proc, d, "stat")) as f:
+                st = f.read()
+            ppid = int(st[st.rindex(")") + 2:].split()[1])
+            with open(os.path.join(proc, d, "cmdline"), "rb") as f:
+                cmd = " ".join(a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a)
+        except (OSError, ValueError, IndexError):
+            continue   # (ended, or not ours to read)
+        lines.append("%s|%d|%s|%s" % (d, ppid, exe, cmd.replace("\n", " ")))
+    return "\n".join(lines)
+
+
+def v4_children(proc="/proc"):
+    """[(pid, parent pid, exe path)] of every running longshot-game that is a game (v4_is_game), on Windows from
+    Win32_Process, elsewhere from /proc."""
+    if not WINDOWS:
+        return parse_v4_children(proc_v4_children(proc))
+    r = lanes.hs.run_quiet(["powershell", "-NoProfile", "-Command",
+                            "Get-CimInstance Win32_Process -Filter \"Name = '%s'\" | ForEach-Object { '{0}|{1}|{2}|{3}' -f "
+                            "$_.ProcessId, $_.ParentProcessId, $_.ExecutablePath, $_.CommandLine }" % V4_GAME_EXE],
+                           capture_output=True, text=True)
+    return parse_v4_children(r.stdout)
 
 
 def v4_start(inst, env, log, say, popen=subprocess.Popen, game=None):
@@ -1670,6 +1834,7 @@ def v4_start(inst, env, log, say, popen=subprocess.Popen, game=None):
     pid, image = (game or v4_game)(builder)
     p = PidProcess(pid)   # (the game itself: quit, kill and the watchdog's job act on it, not the builder)
     p.image = image
+    p.builder = [builder.pid, lanes.hs.pid_started(builder.pid)]   # (it stays after the game: live.py ends it)
     return p
 
 
@@ -2059,18 +2224,21 @@ def run(a):
             return
         try:
             pids = {"games": {x: p.pid for x, p in procs.items()}, "server": server.pid if server else None,
-                    "images": {x: p.image for x, p in procs.items() if getattr(p, "image", None)}}
-            if getattr(a, "only", None):   # the session's other game and its server stay as they are
-                try:
-                    with open(os.path.join(out, "pids.json"), encoding="utf-8") as f:
-                        old = json.load(f)
-                except (OSError, ValueError):
-                    old = {}
-                pids = {"games": dict(old.get("games") or {}, **pids["games"]),
-                        "server": pids["server"] or old.get("server"),
-                        "images": dict(old.get("images") or {}, **pids["images"])}
-            with open(os.path.join(out, "pids.json"), "w", encoding="utf-8") as f:
-                json.dump(pids, f)
+                    "images": {x: p.image for x, p in procs.items() if getattr(p, "image", None)},
+                    "builders": {x: p.builder for x, p in procs.items() if getattr(p, "builder", None)}}
+            path = os.path.join(out, "pids.json")
+            with json_lock(out):
+                if getattr(a, "only", None):   # the session's other game, its server and clients stay as they are
+                    try:
+                        with open(path, encoding="utf-8") as f:
+                            old = json.load(f)
+                    except (OSError, ValueError):
+                        old = {}
+                    pids = dict(old, games=dict(old.get("games") or {}, **pids["games"]),
+                                server=pids["server"] or old.get("server"),
+                                images=dict(old.get("images") or {}, **pids["images"]),
+                                builders=dict(old.get("builders") or {}, **pids["builders"]))
+                write_json_atomic(path, pids)
         except OSError as e:
             say("pids.json not written: %s" % e)
 
@@ -2106,19 +2274,7 @@ def run(a):
             open(commands[x], "w").close()
             env = dict(os.environ, OOT_COOP_KIT_START="1", HOS_CONTROL=sock, HOS_CONTROL_MEM="ro", LICHII_COOP_TEST_COMMANDS=commands[x])
             test_game_defaults(env)   # its own save, no crash ask on the title (TEST_GAME_DEFAULTS): a switch can undo it
-            b_pastes = a.host_in_game and x == "B" and getattr(a, "b_joins_in_game", False)
-            if b_pastes:
-                # private-lobby-fix: B also starts with co-op off and joins through its own Multiplayer page (its
-                # script's `menu paste`: the code A's host put on this PC's clipboard), as a friend's paste does.
-                env["LICHII_COOP_NAME"] = x
-            elif a.server or getattr(a, "only", None) or (a.host_in_game and x != "A"):   # (--only: the session's server)
-                env["LICHII_COOP_SERVER"] = "127.0.0.1:%d" % a.port
-                env["LICHII_COOP_NAME"] = x   # "A", "B": the scripts type /teleport A, /teleport B
-                env["LICHII_COOP_PASSWORD"] = a.password
-            elif a.host_in_game:
-                # Row 260: A starts with co-op off and hosts through its own Multiplayer > Host (its script's
-                # `menu host`), the in-process server players use; B joins it (it retries until A hosts).
-                env.update(host_in_game_env(a.port, a.password))
+            join_env(a, x, env)   # (co-op on or off at its start: the session's server, the in-game host, or --solo)
             if a.playtest_ports:
                 # the play-test bridge (docs/playtest.md "Bridge protocol"): off unless its port is given
                 env["LICHII_COOP_PLAYTEST_PORT"] = str(a.playtest_ports + "AB".index(x) + 1)   # (A p1, B p2, also alone or --only)
@@ -2133,6 +2289,8 @@ def run(a):
                         continue
                     k = k[2:]
                 env[k] = v
+            if getattr(a, "solo", False):
+                solo_env(env)   # (no switch, --env or caller's environment turns co-op back on for a --solo start)
             exe = os.path.join(exe_dir(g), "longshot.exe" if WINDOWS else "longshot")
             started[x] = time.time()
             seed_layout(g, env, lambda line, x=x: say("%s: %s" % (x, line)))   # (row 288's test seed, or none: kit and v4 too)
@@ -2152,7 +2310,7 @@ def run(a):
             say("%s: started pid %d, bridge %s" % (x, procs[x].pid, sock))
             place_games({x: procs[x].pid}, a.display, say, wait=30.0)   # (its window as soon as it is there)
             keep_pids()
-            bridges[x] = (sock, Bridge.connect(sock, timeout=120))
+            bridges[x] = (sock, connect_game(sock, procs[x], x))
             if i == 0:
                 time.sleep(3)
         def game_log(x):
@@ -2412,6 +2570,9 @@ def main(argv=None):
     r.add_argument("--only", choices=["A", "B"],
                    help="start only this game, into a live session's folder (--out; live.py relaunch): its pids are "
                         "added to the folder's pids.json")
+    r.add_argument("--solo", action="store_true",
+                   help="with --only: the game starts with co-op off (no LICHII_COOP_SERVER / _PASSWORD; live.py "
+                        "relaunch --solo)")
     r.add_argument("--display", help="the monitor the game windows go to, by device name (default $%s, else %s): "
                                      "tools/autotest/placement.py" % (placement.ENV, placement.DEFAULT_DISPLAY))
     r.add_argument("--env", action="append", default=[], help="NAME=VALUE (or A:NAME=VALUE) for the games")
@@ -2463,6 +2624,8 @@ def main(argv=None):
             p.error("--env NAME=VALUE")
     if a.what == "run" and not a.script_a and not a.only:
         p.error("--script-a (or --only B)")
+    if a.what == "run" and getattr(a, "solo", False) and not a.only:
+        p.error("--solo is for one game started into a live session: give --only A|B")
     if getattr(a, "host_in_game", False):
         if a.server:
             p.error("--host-in-game hosts in game A: no --server")

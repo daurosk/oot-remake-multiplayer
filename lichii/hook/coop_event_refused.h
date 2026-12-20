@@ -2,7 +2,7 @@
 // run's gate REFUSED in the event running now (hookshot/src/coop_event_run_module.cpp Wrap). The game's non-member
 // walk (f_80f66e20) asks that pause only for an actor that is in no event and has no opt-out, so a refused actor is
 // "not our event's": it follows its owner at once (CoopGuard::Local::follows), is never guessed into our event
-// (Sync::EventPartnerWhy own_ai / townsperson) and gives a boss no own time (BossEventHolds).
+// (Sync::EventPartnerWhy own_ai / townsperson) and gives a boss no own time (CoopBossNative::Table::SetEvent's keeps_running, per actor).
 //
 // Header only, as coop_event_shield.h: the module adds on each refusal, lichii/hook reads. The emulator builds
 // lichii/hook without hookshot/src; there nothing is ever added and every rule stays as before (softlock-safe: an
@@ -84,14 +84,5 @@ private:
     bool was_event_ = false;
     bool was_loading_ = false;
 };
-
-// Boss rule (D2.3): our event gives the bosses their own time (CoopBossNative::Table::SetEvent) unless every boss
-// actor our game has was refused (the boss is no cast of it: a sign, Navi, a text in the boss room; the fight goes
-// on). No event: false. An event and no boss actor known: true (as before).
-constexpr bool BossEventHolds(bool event_running, std::size_t boss_actors, std::size_t refused_boss_actors) {
-    if (!event_running) return false;
-    if (boss_actors == 0) return true;
-    return refused_boss_actors < boss_actors;
-}
 
 }  // namespace CoopEventRefused

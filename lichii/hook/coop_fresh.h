@@ -15,7 +15,7 @@
 
 namespace CoopFresh {
 
-// Presents so far: ticked once a present by the hook's Frame (CoopHook, every host).
+// Presents so far: ticked once a present by the hook's OnFrame (CoopHook, every host, solo too).
 inline std::atomic<std::uint64_t> g_presents{0};
 inline void Present() { g_presents.fetch_add(1, std::memory_order_relaxed); }
 inline std::uint64_t Presents() { return g_presents.load(std::memory_order_relaxed); }

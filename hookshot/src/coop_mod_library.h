@@ -22,12 +22,12 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 
 namespace CoopMods {
 
 // The plugin interface this loader serves (coop_mod_api.h COOP_MOD_API_VERSION).
-inline constexpr int kApiVersion = 5;   // (static_assert in coop_mod_plugins.cpp: the two stay equal)
+inline constexpr int kApiVersion = 6;   // (static_assert in coop_mod_plugins.cpp: the two stay equal)
 
 inline constexpr std::size_t kMaxId = 48;
 inline constexpr std::size_t kMaxManifestId = 128;  // mod.json's "id" as written, "<namespace>/" included

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "coop/protocol/heroes_villains.hpp"
 #include "coop/protocol/mod_world.hpp"
 
 namespace proto = coop::protocol;
@@ -134,3 +135,108 @@ TEST_CASE("seed gate: join_check lets in only the host's seeds exactly, and wait
   CHECK(seed_entries(seeded) == std::vector<ModEntry>{abc_hello});
 }
 }  // namespace
+
+// design-hv-setup-menu-0144: mods_same is the game's Compare rule (a hash not known yet is no difference), and the
+// server's Heroes vs Villains preflight built on it.
+TEST_CASE("mod world: mods_same and the Heroes vs Villains preflight") {
+  const proto::ModList host{0, {entry("a", 1, true), entry("b", 2, true)}};
+  CHECK(proto::mods_same(host, host));
+  CHECK(proto::mods_same(host, proto::ModList{0, {entry("b", 2, true), entry("a", 1, true)}}));  // order not compared
+  CHECK(proto::mods_same(host, proto::ModList{0, {entry("a", 0), entry("b", 2, true)}}));  // not hashed yet
+  CHECK_FALSE(proto::mods_same(host, proto::ModList{0, {entry("a", 1, true)}}));            // missing
+  CHECK_FALSE(proto::mods_same(host, proto::ModList{0, {entry("a", 1, true), entry("b", 3, true)}}));  // files
+  CHECK_FALSE(proto::mods_same(host, proto::ModList{0, {entry("a", 1, true), entry("b", 2), entry("c", 1)}}));
+  CHECK_FALSE(proto::mods_same(host, proto::ModList{0, {entry("a", 1), entry("b", 2, true)}}));  // another kit
+  REQUIRE(proto::mod_diffs(host, proto::ModList{0, {entry("a", 1), entry("b", 2)}}).size() == 1);  // one kit line
+
+  proto::HvPlayerFacts h{1, true, proto::HvReady{proto::kHvReadySpirit | proto::kHvReadyKinds, 0}, &host, "0.15.0"};
+  proto::HvPlayerFacts g{2, false, proto::HvReady{proto::kHvReadySpirit | proto::kHvReadyKinds, 0}, &host, "0.15.0"};
+  CHECK(proto::hv_start_ok(proto::hv_preflight({h, g}, false, 1, 1), 0));
+  CHECK_FALSE(proto::hv_start_ok(proto::hv_preflight({h, g}, true, 1, 1), 0));  // race
+  CHECK(proto::hv_preflight({h, g}, false, 2, 0).session == proto::kHvSessionSides);
+  CHECK(proto::hv_preflight({h}, false, 1, 0).session == proto::kHvSessionAlone);
+  CHECK(proto::hv_start_ok(proto::hv_preflight({h}, false, 1, 0), proto::kHvSetupTestAlone));
+  const proto::ModList early{0, {entry("a", 0), entry("b", 0)}};  // coop_mods_runtime's first list: zero hashes
+  g.mods = &early;
+  CHECK(proto::hv_player_checks(g, &host, "0.15.0") == proto::kHvCheckModsPending);  // never "differ"
+  const proto::ModList more{0, {entry("a", 1, true), entry("b", 2, true), entry("c", 3, true)}};
+  g.mods = &more;
+  CHECK(proto::hv_player_checks(g, &host, "0.15.0") == proto::kHvCheckModsDiffer);
+  g.mods = &host;
+  g.release = "0.14.3";
+  CHECK(proto::hv_player_checks(g, &host, "0.15.0") == proto::kHvCheckRelease);
+  g.release.clear();
+  CHECK(proto::hv_player_checks(g, &host, "0.15.0") == proto::kHvCheckRelease);  // not known
+  g.release = "0.15.0";
+  g.ready.reset();
+  CHECK(proto::hv_player_checks(g, &host, "0.15.0") == proto::kHvCheckNoReady);
+  g.ready = proto::HvReady{proto::kHvReadySpirit, 3};
+  CHECK(proto::hv_player_checks(g, &host, "0.15.0") == proto::kHvCheckKinds);
+  CHECK(proto::hv_first_bit(0x30) == 0x10);
+  CHECK(proto::hv_check_line(proto::kHvCheckModsDiffer, "Mika", false) == "Mika: mods differ from yours (Mods tab says which)");
+  CHECK(proto::hv_check_line(proto::kHvCheckModsDiffer, "Mika", true) == "Your mods differ: open the Mods tab");
+  // Phase 3: a player's own lines and the session's lines are the setup checklist's rows: each fits a title row.
+  for (std::uint16_t bit = 1; bit <= proto::kHvCheckAll; bit = static_cast<std::uint16_t>(bit << 1)) {
+    CHECK(proto::hv_check_line(bit, "", true).size() <= 40);
+  }
+  for (std::uint8_t bit = 1; bit != 0 && bit <= proto::kHvSessionPlace; bit = static_cast<std::uint8_t>(bit << 1)) {
+    CHECK(proto::hv_session_line(bit).size() <= 40);
+  }
+}
+
+TEST_CASE("mod world: the setup's place (hv_place): read, written, kept by a preset, checked by the preflight") {
+  using namespace coop::protocol;
+  HvSettings s;
+  CHECK(s.place.empty());
+  bool listed = false;
+  for (const ModSetting& e : hv_setting_entries(s)) listed = listed || e.key == "hv_place";
+  CHECK(listed);  // (every key: the ini reads it by this list)
+  s.on = true;
+  for (const ModSetting& e : hv_wire_entries(s)) CHECK(e.key != "hv_place");  // the whole world: nothing sent
+  s.place = "ShadowTemple";
+  bool sent = false;
+  for (const ModSetting& e : hv_wire_entries(s)) sent = sent || (e.key == "hv_place" && e.value == "ShadowTemple");
+  CHECK(sent);
+  CHECK(hv_settings_of(hv_wire_entries(s)).place == "ShadowTemple");
+  CHECK(hv_preset(2, s).place == "ShadowTemple");
+  CHECK(hv_preset_of(s) == 0);  // (a place is no rule: still Casual)
+  HvPlayerFacts host;
+  host.host = true;
+  CHECK((hv_preflight({host}, false, 1, 0, "ShadowTemple").session & kHvSessionPlace) == 0);
+  CHECK((hv_preflight({host}, false, 1, 0, "").session & kHvSessionPlace) == 0);
+  CHECK((hv_preflight({host}, false, 1, 0, "Market_Child").session & kHvSessionPlace) != 0);
+}
+
+
+TEST_CASE("mod world: match the host (design-mods-match-host-0144): what a guest switches, tells, and never touches") {
+  using namespace coop::protocol;
+  const ModList host{1, {entry("hud", 7, true), entry("chests", 3, true), entry("gone", 1, true),
+                         entry("randomizer-abc", 5, true), entry(kRandoModId, 0)}};
+  std::vector<InstalledMod> installed{{"hud", "", true},  {"chests", "", false}, {"extra", "", true},
+                                      {"idle", "", false}, {"randomizer-xyz", "", true}};
+  MatchPlan p = match_plan(host, installed, nullptr);
+  CHECK(p.off == std::vector<std::string>{"extra"});    // on here, the host lacks it
+  CHECK(p.on == std::vector<std::string>{"chests"});    // installed and off here, the host runs it
+  REQUIRE(p.missing.size() == 1);
+  CHECK(p.missing[0].id == "gone");                     // told, not switched
+  CHECK(p.switches());
+  // Seeds and the randomizer's control mod are the seed gate's: never switched, never missing.
+  for (const auto& id : p.off) CHECK_FALSE(is_seed_id(id));
+  // Another version: told, left as it is.
+  installed[1] = {"chests", "2", false};
+  p = match_plan(host, installed, nullptr);
+  CHECK(p.on.empty());
+  REQUIRE(p.other_version.size() == 1);
+  CHECK(p.other_version[0].id == "chests");
+  // Same version, other files (both hashed the same way): told only; a hash not known yet is no difference.
+  installed[1] = {"chests", "", true};
+  ModList mine{0, {entry("hud", 8, true), entry("chests", 0)}};
+  p = match_plan(host, installed, &mine);
+  REQUIRE(p.other_files.size() == 1);
+  CHECK(p.other_files[0].id == "hud");
+  // The host's own list against itself: nothing to do.
+  std::vector<InstalledMod> same{{"hud", "", true}, {"chests", "", true}, {"gone", "", true}};
+  CHECK(match_plan(host, same, &host).empty());
+  // A host with no mods: every needed-alike mod on here goes off, off ones stay off.
+  CHECK(match_plan(ModList{}, same, nullptr).off.size() == 3);
+}

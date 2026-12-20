@@ -1,6 +1,6 @@
 coop: v4 binding read: the player's controls for the Forms button help (hos_coop_binding)
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0053. Apply with: git apply hookshot/patches-v4/0054-coop-v4-binding-read.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0053. Apply with: git apply hookshot/patches-v4/0054-coop-v4-binding-read.patch
 
 design-form-buttons-0143 phase 4 (v3 patch 0093): the co-op module's Mods > Enemy forms > Forms button row names the
 real keys and gamepad inputs of the sticks' presses, says when Longshot's Sprint row holds the pad's left stick press,

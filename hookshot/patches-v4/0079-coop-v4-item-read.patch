@@ -1,0 +1,195 @@
+coop: v4 item read (v3 0098): the save's selected item read answered for another player's real Player in their update (coop.itemRead, wrap 59)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0078. Apply with: git apply hookshot/patches-v4/0079-coop-v4-item-read.patch
+
+build-native-copies-default-0144-p2 (design-native-copies-default-0144 P2, design-carry-slot P3b on v4): main+0x17b6e0
+gives the save's selected item; two of its readers decide a Player's aim/hold pose inside the actor update pair (0077),
+so another player's real Player read OUR item there. One wrap site, 59 coop.itemRead (hos_coop_wrap_59,
+host/coop_bridge.c). host/coop_world.c calls the module for it only while a copy context note is open
+(host/coop_item_read.c, v3 0098's C: 0077's "open" word); at phase 0 the module answers their item (1, w0) only for
+another player's real Player whose item it knows; else the game's read runs as shipped. host/hos_coop_item_read.h is
+the module's file. Bit 59 in hos_coop_wrap_mask. The signature is three words, unique in build e0f3ccfa's main.
+Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index d417f5521..862646760 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -472,6 +472,7 @@ coop.copyCtx.setFlagW1	core
+ coop.feel.rumble	core
+ coop.feel.shake	core
+ coop.feel.notice	core
++coop.itemRead	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+ coop.wrap.paneAlias	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 2b844a6f7..93df29740 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6207,6 +6207,21 @@ signature_offset = 0x2c
+ signature = "aa0003f3 aa0103f6 528e4ce1"   # (three words, unique in build e0f3ccfa)
+ builds.e0f3ccfa = { fn = "f_804d4180" }
+ 
++# Co-op item read (oot-remake-multiplayer patches-v4 0079 = v3 patch 0098, nx2/coop_item_read.py ROWS id 59;
++# design-carry-slot P3b, design-native-copies-default-0144 P2): the save's selected item read runs inside
++# hos_coop_wrap_59 (host/coop_bridge.c); another player's real Player reads their item, not ours, in their update.
++
++[[site]]
++name = "coop.itemRead"
++doc = "v3 0098, wrap 59 (main+0x17b6e0): HOS_COOP_WRAP_ITEM_READ: the save's selected item read (x0 the GameData manager, w1 child/adult, w2 0; 29 callers). host/coop_world.c calls the module only while a copy context note is open; phase 0 answers 1 (w0 their item, not run) only for another player's real Player whose item it knows, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_59"
++shape = "event"
++thread = "worker"
++signature_offset = 0x1c
++signature = "a9044ff4 910043fd f9400528"   # (three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_8019b6e0" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 9fc76b978..f2013227f 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1091,6 +1091,8 @@ COOP_WRAPPER(60) COOP_WRAPPER(61)
+ COOP_WRAPPER(49) COOP_WRAPPER(50) COOP_WRAPPER(51) COOP_WRAPPER(52)
+ /* coop.feel.* (patches-v4 0078 = v3 0092 + 0096): the rumble, camera shake and HUD notice requests. */
+ COOP_WRAPPER(53) COOP_WRAPPER(54) COOP_WRAPPER(55)
++/* coop.itemRead (patches-v4 0079 = v3 0098): the save's selected item read. */
++COOP_WRAPPER(59)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_item_read.c b/host/coop_item_read.c
+new file mode 100644
+index 000000000..8c810f177
+--- /dev/null
++++ b/host/coop_item_read.c
+@@ -0,0 +1,49 @@
++/* Co-op (oot-remake-multiplayer, GPL-3.0; its design-carry-slot P3b, v3 patch 0098 = patches-v4 0079): the saved selected item read
++   (main+0x17b6e0, hos_coop_item_read.h) goes to the module only while a copy context note is open.
++
++   The module's copy context (hos_coop_copy_ctx.h, v3 patch 0089 = patches-v4 0077) counts the guest contexts with a note open now (its
++   "open" word): while it is 0, no other player's actor is in its update and host/coop_world.c runs the game's read
++   with no module call. The export hos_coop_copy_ctx is looked up once, after the module said it is on (host/coop_world.c
++   hos_coop_world_on), as host/coop_native_guard.c does; without the module or the export every read is the game's
++   own, as shipped. */
++#if !defined(_WIN32) && !defined(_GNU_SOURCE)
++#define _GNU_SOURCE   /* (RTLD_DEFAULT) */
++#endif
++#include "hos_coop_copy_ctx.h"
++#include "hos_coop_item_read.h"
++#include <stddef.h>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#else
++#include <dlfcn.h>
++#endif
++
++extern int hos_coop_world_on(void);   /* host/coop_world.c (patch 0053) */
++
++static const HosCoopCopyCtx *ctx_table;   /* (atomic) the module's copy context, once looked up */
++static int looked;                        /* (atomic) 1 once the lookup was made with the module on */
++
++static const HosCoopCopyCtx *find(void) {
++    if (__atomic_load_n(&looked, __ATOMIC_ACQUIRE)) return __atomic_load_n(&ctx_table, __ATOMIC_RELAXED);
++    if (!hos_coop_world_on()) return NULL;
++#ifdef _WIN32
++    HMODULE m = GetModuleHandleA("hookshot_coop.dll");
++    hos_coop_copy_ctx_fn f = m ? (hos_coop_copy_ctx_fn)(void *)GetProcAddress(m, "hos_coop_copy_ctx") : NULL;
++#else
++    void *m = dlopen("hookshot_coop.so", RTLD_NOW | RTLD_NOLOAD);
++    hos_coop_copy_ctx_fn f = (hos_coop_copy_ctx_fn)(m ? dlsym(m, "hos_coop_copy_ctx")
++                                                      : dlsym(RTLD_DEFAULT, "hos_coop_copy_ctx"));
++#endif
++    const HosCoopCopyCtx *w = f ? f() : NULL;
++    __atomic_store_n(&ctx_table, w, __ATOMIC_RELAXED);
++    __atomic_store_n(&looked, 1, __ATOMIC_RELEASE);
++    return w;
++}
++
++/* 1 while the copy context is on and a note is open on some guest context (host/coop_world.c: the module's wrap for
++   HOS_COOP_WRAP_ITEM_READ is called only then). */
++int hos_coop_item_read_open(void) {
++    const HosCoopCopyCtx *m = find();
++    return m && __atomic_load_n(&m->on, __ATOMIC_RELAXED) && __atomic_load_n(&m->open, __ATOMIC_RELAXED);
++}
+diff --git a/host/coop_world.c b/host/coop_world.c
+index ba542f6a5..9dedbc9ea 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -17,6 +17,7 @@
+ #include "hos_coop_world.h"
+ #include "hos_coop_copy_ctx.h"   /* (patches-v4 0077 = v3 0089) */
+ #include "hos_coop_copy_feel.h"   /* (patches-v4 0078 = v3 0092 + 0096) */
++#include "hos_coop_item_read.h"   /* (patches-v4 0079 = v3 0098) */
+ #include <stddef.h>
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+@@ -40,14 +41,15 @@
+    Bits 56-58 = patches-v4 0069 (v3 0095): coop.wrap.horseLastRidden, horseCopyOwned, horseRegister, the horse guard.
+    Bits 60-61 = patches-v4 0076 (v3 0099): coop.wrap.bossHand, bossBody, Bongo Bongo's hand and body message handlers.
+    Bits 49-52 = patches-v4 0077 (v3 0089): coop.copyCtx.*, the actor update pair and the save setters (the copy context).
+-   Bits 53-55 = patches-v4 0078 (v3 0092 + 0096): coop.feel.*, the rumble, camera shake and HUD notice requests. */
++   Bits 53-55 = patches-v4 0078 (v3 0092 + 0096): coop.feel.*, the rumble, camera shake and HUD notice requests.
++   Bit 59 = patches-v4 0079 (v3 0098): coop.itemRead, the save's selected item read. */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+                                     (1ull << 39) | COOP_BITS(41, 47) | (1ull << 11) | (1ull << 12) |
+                                     (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58) |
+                                     COOP_BITS(60, 61) | COOP_BITS(49, 52) |
+-                                    COOP_BITS(53, 55);
++                                    COOP_BITS(53, 55) | (1ull << 59);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;
+@@ -84,12 +86,15 @@ void hos_coop_world_event(uint32_t event, uint64_t a, uint64_t b) {
+ }
+ 
+ int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c);   /* (patches-v4 0077 = v3 0089, host/coop_native_guard.c) */
++int hos_coop_item_read_open(void);   /* (patches-v4 0079 = v3 0098, host/coop_item_read.c) */
+ 
+ int hos_coop_wrap(uint32_t id, int phase, Ctx *A64_NOESC c) {
+     /* (patches-v4 0077) the copy context's wraps: filtered in C first, the module only for another player's update */
+     if (id >= HOS_COOP_WRAP_COPY_UPDATE && id <= HOS_COOP_WRAP_SAVE_SET_W1) return hos_coop_copy_ctx_wrap(id, phase, c);
+     /* (patches-v4 0078) the feel requests: the same filter (the module only while a note is open), its refusal taken */
+     if (id >= HOS_COOP_WRAP_FEEL_FIRST && id <= HOS_COOP_WRAP_FEEL_LAST) return hos_coop_copy_ctx_wrap(id, phase, c);
++    /* (patches-v4 0079) the saved selected item read: the module only while a copy context note is open */
++    if (id == HOS_COOP_WRAP_ITEM_READ && !hos_coop_item_read_open()) return 0;
+     if (!find()) return 0;
+     hos_coop_wrap_fn p = __atomic_load_n(&wrap, __ATOMIC_RELAXED);
+     return p ? p(id, phase, c->x, c) : 0;
+diff --git a/host/hos_coop_item_read.h b/host/hos_coop_item_read.h
+new file mode 100644
+index 000000000..674567911
+--- /dev/null
++++ b/host/hos_coop_item_read.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The saved selected item read, on Hookshot (oot-remake-multiplayer, design-carry-slot P3b: another player's real
++   Player's item state is theirs; its patch 0098, after 0089's copy context).
++
++   One wrapped game function more in the one wrap table (patch 0005's nx2/coop_world_wraps.py install; the row in
++   nx2/coop_item_read.py, the id in the one wrap space of hos_coop_world.h). Hookshot announces it in
++   HOS_COOP_WORLD_HELLO's bits only when the function's first words match. The row:
++     (59, 0x17b6e0, (0xf95de009, 0xb4001c69, 0xd503237f, 0xd10143ff, 0xa9017bfd, 0xf90013f7)),
++   Plain C; Hookshot's host/hos_coop_item_read.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_ITEM_READ_H
++#define HOS_COOP_ITEM_READ_H
++
++/* main+0x17b6e0: the save's selected item (x0 the GameData manager, w1 child/adult, w2 0; returns it in w0; 29
++   callers, none with an actor). Every Player reads it for itself: the item aim/hold tests main+0xc03ab0 (in
++   main+0x4b7190, under the update main+0x2c1e190) and main+0x5ea5dc (in main+0x5e9d00, under main+0x2c20b08) run inside
++   the game's actor update pair that patch 0089 wraps, so for another player's real Player they read OUR item.
++   host/coop_world.c calls the module for it only while a copy context note is open (the "open" word, host/
++   coop_item_read.c): solo, or with no other player's actor in its update, a call costs a load or two. At phase 0 the
++   module answers (return 1, w0 their item; the game's function not run) only when the note's actor is another
++   player's real Player whose item it knows (PLAYER_EQUIP item, CoopPuppet::Director::ItemOf); else 0 and the game's
++   read runs as shipped (our Link, a local co-op seat, a puppet, an older peer). */
++#define HOS_COOP_WRAP_ITEM_READ 59u
++
++#endif

@@ -17,13 +17,10 @@ constexpr StorySetting kStorySettings[] = {
     {"Dm_InsideGanonCastle_0203", "Dm_InsideGanonCastle_0005"},
     {"Dm_InsideGanonCastle_0204", "Dm_InsideGanonCastle_0005"},
     {"Dm_LostWood_0000_GoronCity", "Dm_LostWood_0000"},
-    {"Get_StoneOfFire_DodongoCavernOpne", "Get_StoneOfFire"},
     {"Get_StoneOfFire_MeetDarnia", "Get_StoneOfFire"},
     {"Get_StoneOfWater_DiscoveryStone", "Get_StoneOfWater"},
-    {"Get_StoneOfWater_MeetRuto", "Get_StoneOfWater"},
     {"Get_StoneOfWater_RutoGetStone", "Get_StoneOfWater"},
     {"Get_StoneOfWater_TalkKaepora_ZoraRiver", "Get_StoneOfWater"},
-    {"Get_StoneOfWater_TalkWithImpa", "Get_StoneOfWater"},
     {"KokiriForest_Meet_DekuTree_MeetDekuTree_01", "Meet_DekuTree"},
 };
 // Not shared (a request of one is another event: the story search's find is refused):
@@ -31,6 +28,7 @@ constexpr StorySetting kStorySettings[] = {
 //   never   Check_DaruniaDoor (Get_StoneOfFire): no story name in it: a room or object event
 //   boss    Get_StoneOfFire_AppearBoss (Get_StoneOfFire): a boss event: the boss scenes have it
 //   boss    Get_StoneOfFire_DefeatBoss (Get_StoneOfFire): a boss event: the boss scenes have it
+//   npc     Get_StoneOfFire_DodongoCavernOpne (Get_StoneOfFire): waits for Npc_Goron_007_Child's own AI (EventAIScheduleWarpToAnchor): only the game whose NPC started it gets past it
 //   own     Get_StoneOfFire_GetBombBag (Get_StoneOfFire): changes the player's own things: goes on to Dm_SY_Treasurebox (a chest the player opens)
 //   own     GoronCity_PlayZeldasLullaby_OpenDaruniaRoom (Get_StoneOfFire): changes the player's own things: runs GameSystemActor EventWaitOcarinaInputForSequence (the player's ocarina)
 //   never   GoronCity_SecretHole_AppearTreasureBox (Get_StoneOfFire): no story name in it: a room or object event
@@ -53,7 +51,9 @@ constexpr StorySetting kStorySettings[] = {
 //   boss    Get_StoneOfWater_BossAppear (Get_StoneOfWater): a boss event: the boss scenes have it
 //   boss    Get_StoneOfWater_DestroyBoss (Get_StoneOfWater): a boss event: the boss scenes have it
 //   own     Get_StoneOfWater_JabuJabuEat (Get_StoneOfWater): changes the player's own things: runs Player_Event EventPlayerDrawnBottleFull (a bottle's contents)
+//   npc     Get_StoneOfWater_MeetRuto (Get_StoneOfWater): waits for Npc_Zora_Ruto_Child_001's own AI (EventAIScheduleWarpToAnchor): only the game whose NPC started it gets past it
 //   own     Get_StoneOfWater_ShowLetter (Get_StoneOfWater): changes the player's own things: runs PouchSystemActor EventTriggerRemoveFromSpecificBottle (a bottle's contents)
+//   npc     Get_StoneOfWater_TalkWithImpa (Get_StoneOfWater): waits for Npc_Hylia_Impa_Child's own AI (EventAIScheduleWarpToAnchor): only the game whose NPC started it gets past it
 //   own     Get_StoneOfWater_WaterfallSplit (Get_StoneOfWater): changes the player's own things: runs GameSystemActor EventWaitOcarinaInputForSequence (the player's ocarina)
 //   gimmick StoneOfWater_ElevatedFloor (Get_StoneOfWater): a dungeon live event
 //   never   StoneOfWater_ElevatedFloor_NaviTalk (Get_StoneOfWater): no story name in it: a room or object event

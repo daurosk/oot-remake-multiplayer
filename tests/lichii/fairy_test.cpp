@@ -1141,3 +1141,48 @@ TEST_CASE("fairy (fix-fairy-no-pack-0142): copies the game will not make: the ga
     for (const auto& line : log) said += line.find("P2's fairy is the game's own Dm_Npc_Navi") != std::string::npos;
     CHECK(said == 1);
 }
+
+TEST_CASE("navi sender: the rate falls with the nearest other player in our place (build-sync-net-lanes-0144 P3)") {
+    using S = NaviSender;
+    CHECK(S::EveryMs(true, 0.0f) == S::kEveryMs);
+    CHECK(S::EveryMs(false, 0.0f) == S::kStillEveryMs);
+    CHECK(S::EveryMs(true, S::kNearM) == S::kEveryMs);
+    CHECK(S::EveryMs(true, S::kNearM + 1.0f) == S::kMidEveryMs);
+    CHECK(S::EveryMs(false, S::kNearM + 1.0f) == S::kStillEveryMs);  // never faster than still
+    CHECK(S::EveryMs(true, S::kMidM + 1.0f) == S::kStillEveryMs);
+    CHECK(S::EveryMs(true, S::kFarM + 1.0f) == S::kFarEveryMs);
+    CHECK(S::EveryMs(true, std::nullopt) == S::kFarEveryMs);  // nobody here
+    // Always under the others' stale time: their copy never falls back to its guess.
+    CHECK(S::kFarEveryMs < NaviSamples::kStaleMs);
+    // In a Tick: nobody here, moving, sent every kFarEveryMs; out/not out still at once.
+    NaviSender s;
+    NaviSeen seen;
+    seen.present = true;
+    seen.position = {10.0f, 1.0f, 4.0f};
+    REQUIRE(s.Tick(seen, CoopPuppet::Vec3{10, 0, 5}, std::nullopt, 0, std::nullopt));
+    CHECK_FALSE(s.Tick(seen, CoopPuppet::Vec3{11, 0, 5}, std::nullopt, S::kEveryMs, std::nullopt));
+    CHECK_FALSE(s.Tick(seen, CoopPuppet::Vec3{12, 0, 5}, std::nullopt, S::kFarEveryMs - 1, std::nullopt));
+    CHECK(s.Tick(seen, CoopPuppet::Vec3{13, 0, 5}, std::nullopt, S::kFarEveryMs, std::nullopt));
+    seen.present = false;
+    CHECK(s.Tick(seen, CoopPuppet::Vec3{13, 0, 5}, std::nullopt, S::kFarEveryMs + 1, std::nullopt));
+}
+
+TEST_CASE("navi: the nearest other player's copy from our Link, none when nobody is here (build-sync-net-lanes-0144 P3)") {
+    std::vector<CoopPuppet::Target> targets(3);
+    targets[0].number = 0;  // the debug puppet: nobody's
+    targets[0].position = {1, 0, 0};
+    targets[1].number = 2;
+    targets[1].position = {0, 0, 30};
+    targets[2].number = 3;
+    targets[2].position = {0, 0, 12};
+    const auto d = CoopFairy::NearestOther(targets, CoopPuppet::Vec3{0, 0, 0});
+    REQUIRE(d);
+    CHECK(*d == doctest::Approx(12.0f));
+    CHECK_FALSE(CoopFairy::NearestOther({}, CoopPuppet::Vec3{0, 0, 0}));
+    CHECK_FALSE(CoopFairy::NearestOther(targets, std::nullopt));
+    CoopFairy::SetNearestOther(5.0f);
+    REQUIRE(CoopFairy::NearestOtherM());
+    CHECK(*CoopFairy::NearestOtherM() == doctest::Approx(5.0f));
+    CoopFairy::SetNearestOther(std::nullopt);
+    CHECK_FALSE(CoopFairy::NearestOtherM());
+}

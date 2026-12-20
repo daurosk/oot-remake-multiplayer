@@ -74,6 +74,13 @@ constexpr bool WorldVerb(std::int32_t v) {
     return false;
 }
 static_assert(WorldVerb(CoopEnemyForms::verb::kInterruptSmallHit) && WorldVerb(CoopEnemyForms::verb::kInterruptDie));
+// fix-torch-slug-glide-stuck-0144 F1: a reaction (ef::Slot::reaction): every kInterruptVerbs verb; Land / Fall are world
+// verbs a jump move meets by design, never a reaction.
+constexpr bool ReactionVerb(std::int32_t v) {
+    return v != 32 && v != 33 && WorldVerb(v);
+}
+static_assert(ReactionVerb(CoopEnemyForms::verb::kInterruptRepelled) && !ReactionVerb(32) && !ReactionVerb(33) &&
+              !ReactionVerb(40));
 // The asks OnRequest leaves to the game for a form of `kind`: every WorldVerb, but InterruptDrown only when the kind's
 // action root has that move (Kind::drowns). Asked of a root without it, the Drown stayed in slot 0 with nothing to play
 // (AS command Wait, result 4/2) and every Walk asked under it was refused (the Moblin in a 1.6 m stream).
@@ -107,8 +114,10 @@ inline constexpr float kStickMax = 32767.0f;       // (the play-test bridge's Mo
 // row 456: he keeps locking on; the camera, Navi and the form's aim follow his lock-on). Not the left stick
 // (design-form-move P1 (2): it steers the enemy, which walks itself; OnPad also gives Link stick 0) and not its click
 // (L3: the forms button's, branch forms-l3-button), which this whitelist never passes either.
-constexpr std::uint64_t LinkInForm(std::uint64_t buttons) {
-    return buttons & (plus | minus | stick_r_dirs | zl);
+// rca-form-menu-tab-0144 (fix 1): under a menu or an event (`menu`) the pad is the game's as it came (its pages, the
+// Map cursor, our tab's R, a talk's A); the forms button's bit is already off by then (OnPad).
+constexpr std::uint64_t LinkInForm(std::uint64_t buttons, bool menu = false) {
+    return menu ? buttons : buttons & (plus | minus | stick_r_dirs | zl);
 }
 // design-pvp-nut-stun phase 2: a stunned form gets no input: of LinkInForm only the camera stick, ZL and the pause
 // buttons stay (the left stick, which steers the form (design-form-move P1), is zeroed by OnPad too, its Driver copy
@@ -232,8 +241,9 @@ std::string_view ChosenKind() noexcept;
 
 // The module frame (present thread), every frame, co-op on or off. main_base 0: no game.
 // `adult`: the player reading's age (none: not read); its life comes from CoopObjects::OurLinkLife (a session's walk).
+// `armor`: the tunic the reading says Link wears (Equipment::armor; none: not read): Link's slot's picture.
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu,
-           std::optional<bool> adult, std::uint64_t now_ms);
+           std::optional<bool> adult, std::uint64_t now_ms, std::optional<std::string> armor = std::nullopt);
 
 bool IsForm(std::uint64_t bsa) noexcept;
 // design-forms-pvp-hit P1 (any thread): our own enemy form is live (the caller's form_live: made, found, on Link's
@@ -270,6 +280,15 @@ bool TakeHeldRefusal() noexcept;
 // the body's small-hit reaction is asked at the caller's next move (ef::Pad::hit), streamed to the others' copies
 // by FORM_MOVES once taken. Nothing while no form is live.
 void AskReaction() noexcept;
+// fix-torch-slug-glide-stuck-0144 F3 (any thread): the victim's game said it guarded our form's swing (PVP_HURT
+// guarded): the body's Repelled is asked at the caller's next move (ef::Pad::repel), once, unless the kind's root
+// refused it. Nothing while no form is live.
+void AskRepelled() noexcept;
+// fix-torch-slug-glide-stuck-0144 F3 (the game thread's Life step of a player copy): our form's contact on that copy was
+// set to 0 this frame (the victim judges). A Repelled the game asks of our form within kZeroedRepelFrames of it is
+// answered taken and not run (OnRequest): the victim's word asks it (AskRepelled) when it really guarded.
+void NoteZeroedContact() noexcept;
+inline constexpr std::uint64_t kZeroedRepelFrames = 2;
 // The action verb wrap (any game thread): true when the request is not ours (our caller's, `own`) and is answered
 // `*answer` (taken) without the game: only the pad asks the form's moves (row 342 P-AI), but for the world's verbs
 // (WorldVerb: landing, falling and its body's own reactions, every Interrupt* verb). The form's brain verb is never changed by us and never refused (no AI to hold).
@@ -282,8 +301,17 @@ bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool o
 std::optional<float> CameraRadius() noexcept;
 std::string_view CameraKind() noexcept;
 bool CameraEvent() noexcept;
+// design-forms-camera-458 Phase 2: our form holds a live lock-on (ZL on a target) this frame.
+bool CameraLock() noexcept;
 // design-form-move P1 (6): the live form's actor and our Link's while a form is live (the view hook reads both places
 // and moves the game's view onto the body, CoopFormCamera::ShiftOnto); none: no form.
 std::optional<std::pair<std::uint64_t, std::uint64_t>> ViewActors() noexcept;
+// fix-form-lockon-camera-0144: our form's live lock-on target's actor this frame (0: none, no form); the view hook reads
+// its place and turns the game's lock-on view onto the body's bearing to it (CoopFormCamera::TurnOnto).
+std::uint64_t ViewLock() noexcept;
+// fix-form-swap-camera-again-0144: the lead our hidden Link was put at from the form's place this frame (his place - the
+// body place he was put from), with no ZL hold; none in a hold, with no form, or before a put. The view hook shifts from
+// Link's place less this (CoopFormCamera::FollowRef).
+std::optional<std::array<float, 3>> ViewLead() noexcept;
 
 }  // namespace CoopEnemyFormsGame

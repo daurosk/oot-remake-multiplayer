@@ -1,0 +1,251 @@
+coop: crash evidence: 0x200 bytes at the heap registers, and a crash record for abort() and std::terminate on Windows
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0065. Apply with: git apply hookshot/patches-v4/0067-coop-v4-crash-evidence.patch
+
+fix-crash-evidence-0144 (coord reports/rca-crash-create-80692278-0144-2.md). Two gaps the owner's crashes of 12-14/12-15 hit:
+- Row 1362: an actor delete read a delegate at Ridable+0x180 whose high word was overwritten; the record held 48 bytes at
+  x19 (the Ridable), so the bad word was not in it. The builder now reads 0x200 bytes (HEAP_POINTER_BYTES) at an address
+  one of x19..x28 holds (the callee-saved registers a function keeps its object in; crash_block::pointer_bytes), 48 at
+  the others, in both the Linux and the Windows read and in the record's guest_memory lines.
+- Table 6: abort() on Windows (ucrtbase, c0000409, fast fail 7 = FAST_FAIL_FATAL_APP_EXIT) ends the process with no
+  handler run: no crash record, no CRASH lines. host/mkw_glue.c hos_commit_init now sets _set_abort_behavior (no dialog,
+  no fast fail), signal(SIGABRT) and std::set_terminate (llvm-mingw: libc++abi's; the MSVC target: the UCRT's).
+  Both go to report_abort: the same record as an exception (reason "abort" / "terminate": HOS_CRASH_REASON_ABORT 6 and
+  _TERMINATE 7, the thread, the host backtrace from the abort's own frame, the guest registers and backtrace) and the
+  CRASH lines through report_crash, then exit code 3 as hos_fatal. HOS_CRASH_TEST=abort calls abort() at the start.
+A game rebuild (host/) and a builder change; no renderer (gpu/) change.
+On Longshot 4.2.0: the tests/test_crash_record.py hunk is dropped (upstream's tests/ folder is gone).
+
+diff --git a/builder/crates/build-core/src/crash_block.rs b/builder/crates/build-core/src/crash_block.rs
+index 03f823e29..934f02fe2 100644
+--- a/builder/crates/build-core/src/crash_block.rs
++++ b/builder/crates/build-core/src/crash_block.rs
+@@ -273,6 +273,16 @@ impl Seen {
+ 
+ /// Bytes of guest memory a record holds at a pointer.
+ pub const POINTER_BYTES: usize = 48;
++/// (coop-crash-evidence) Bytes held at a guest-heap register x19..x28: the callee-saved registers a crashing function
++/// keeps its object in (row 1362: the Ridable at x19, its corrupt delegate at +0x180, past the 48 bytes).
++pub const HEAP_POINTER_BYTES: usize = 0x200;
++
++/// How many bytes a record holds at guest address `g`: [`HEAP_POINTER_BYTES`] when one of x19..x28 holds it (also
++/// when a lower register named it first), else [`POINTER_BYTES`].
++#[must_use]
++pub fn pointer_bytes(h: &Head, g: u64) -> usize {
++    if h.flags & F_GUEST != 0 && h.guest[19..=28].contains(&g) { HEAP_POINTER_BYTES } else { POINTER_BYTES }
++}
+ /// The guest stack's 8-byte slots looked at for pointers, from x31 up.
+ pub const POINTER_SLOTS: u64 = 128;
+ /// The most pointers a record follows.
+@@ -524,7 +534,7 @@ fn look(pid: u32, block: Vec<u8>, h: &Head) -> Seen {
+     if source == Source::Process {
+         for (_, g) in guest_pointers(h, &memory) {
+             let at = h.guest_base.wrapping_add(g);
+-            let n = within(&maps, at, POINTER_BYTES);
++            let n = within(&maps, at, pointer_bytes(h, g));
+             if n == 0 {
+                 continue;
+             }
+@@ -800,7 +810,7 @@ mod win {
+         let source = if frames.is_some() || !memory.is_empty() { Source::Process } else { Source::None };
+         for (_, g) in guest_pointers(&h, &memory) {
+             let at = h.guest_base.wrapping_add(g);
+-            let b = read(game, at, POINTER_BYTES);
++            let b = read(game, at, pointer_bytes(&h, g));
+             if !b.is_empty() {
+                 memory.push((at, b));
+             }
+diff --git a/builder/crates/crash/src/record.rs b/builder/crates/crash/src/record.rs
+index 3f437bcdc..1524d224c 100644
+--- a/builder/crates/crash/src/record.rs
++++ b/builder/crates/crash/src/record.rs
+@@ -8,7 +8,7 @@
+ 
+ use crate::names;
+ use crate::redact::Who;
+-use build_core::crash_block::{F_FILTER, F_GUEST, Head, Map, POINTER_BYTES, Seen, guest_pointers};
++use build_core::crash_block::{F_FILTER, F_GUEST, Head, Map, Seen, guest_pointers, pointer_bytes};
+ 
+ /// The most host frames a record lists.
+ const FRAMES: usize = 32;
+@@ -102,6 +102,8 @@ pub fn reason(index: u32) -> &'static str {
+         3 => "hos_fatal",
+         4 => "device lost",
+         5 => "Vulkan fatal",
++        6 => "abort",     // (coop-crash-evidence: abort() on Windows, host/mkw_glue.c report_abort)
++        7 => "terminate", // (std::terminate: an uncaught C++ exception)
+         _ => "unknown",
+     }
+ }
+@@ -262,7 +264,7 @@ pub fn crash(seen: &Seen, run: &RunFacts, who: &Who, host: &str) -> String {
+             fp = next;
+         }
+         for (name, g) in guest_pointers(&h, &seen.memory) {
+-            if let Some(b) = seen.upto(h.guest_base.wrapping_add(g), POINTER_BYTES) {
++            if let Some(b) = seen.upto(h.guest_base.wrapping_add(g), pointer_bytes(&h, g)) {
+                 o.put("guest_memory", format!("{name} 0x{g:x}{}", guest_bytes(b, who, host)));
+             }
+         }
+@@ -484,6 +486,35 @@ mod tests {
+         );
+     }
+ 
++    /// (coop-crash-evidence) abort() and std::terminate have their own reasons
++    #[test]
++    fn abort_and_terminate_reasons() {
++        assert_eq!((reason(6), reason(7), reason(8)), ("abort", "terminate", "unknown"));
++        let mut s = canned();
++        s.block[24] = 6;
++        let text = crash(&s, &RunFacts::default(), &who(), "private-host");
++        assert!(text.contains("reason: abort\n"), "{text}");
++        s.block[24] = 7;
++        let text = crash(&s, &RunFacts::default(), &who(), "private-host");
++        assert!(text.contains("reason: terminate\n"), "{text}");
++    }
++
++    /// (coop-crash-evidence) a guest-heap register x19..x28 gets 0x200 bytes, the others 48
++    #[test]
++    fn heap_registers_get_0x200_bytes() {
++        let mut s = canned();
++        s.block[96 + 19 * 8..96 + 20 * 8].copy_from_slice(&0x3000u64.to_le_bytes()); // x19
++        let mut heap = vec![0u8; 0x200];
++        heap[0x180..0x188].copy_from_slice(&0x0000_00b4_84b6_ef08u64.to_le_bytes()); // (row 1362's word)
++        s.memory.push((0x10_3000, heap));
++        s.memory[2].1.resize(0x200, 0x11); // (x0's object is longer than 48 bytes too)
++        let text = crash(&s, &RunFacts::default(), &who(), "private-host");
++        let line = |name: &str| text.lines().find(|l| l.starts_with(&format!("guest_memory: {name} "))).unwrap().to_owned();
++        assert!(line("x19").contains("08efb684b4000000"), "{text}");
++        assert!(line("x19").len() > 2 * 0x180, "{}", line("x19"));
++        assert!(!line("x0").contains(&"1".repeat(60)), "{}", line("x0")); // (48 bytes: at most 22 of the 0x11s)
++    }
++
+     /// (a hostile block: every address near the top of the space, its walks end, never an overflow)
+     #[test]
+     fn addresses_at_the_top_of_the_space_end_the_walks() {
+diff --git a/host/hos_crash_record.h b/host/hos_crash_record.h
+index 9cc07e6ab..850c9ba98 100644
+--- a/host/hos_crash_record.h
++++ b/host/hos_crash_record.h
+@@ -53,6 +53,7 @@ typedef struct HosCrashBlock {
+ enum {
+     HOS_CRASH_REASON_UNKNOWN = 0, HOS_CRASH_REASON_EXCEPTION = 1, HOS_CRASH_REASON_SIGNAL = 2, HOS_CRASH_REASON_FATAL = 3,
+     HOS_CRASH_REASON_DEVICE_LOST = 4, HOS_CRASH_REASON_VULKAN = 5,
++    HOS_CRASH_REASON_ABORT = 6, HOS_CRASH_REASON_TERMINATE = 7,   /* (coop-crash-evidence: Windows abort() and terminate) */
+ };
+ enum {
+     HOS_CRASH_F_GUEST = 1,      /* guest[] holds the thread's guest registers */
+diff --git a/host/hos_crash_test.c b/host/hos_crash_test.c
+index c8090ab63..8c27e4707 100644
+--- a/host/hos_crash_test.c
++++ b/host/hos_crash_test.c
+@@ -46,6 +46,11 @@ void hos_crash_test_arm(void) {
+     const char *e = getenv("HOS_CRASH_TEST");
+     if (!e || !*e) return;
+     if (!strcmp(e, "start")) crash_now();
++    if (!strcmp(e, "abort")) {   /* (coop-crash-evidence: abort()'s record, host/mkw_glue.c report_abort) */
++        hos_log("crash test: abort() now (HOS_CRASH_TEST=abort)");
++        hos_log_flush();
++        abort();
++    }
+     const int seconds = atoi(e);
+     if (seconds <= 0) return;
+ #ifdef _WIN32
+diff --git a/host/mkw_glue.c b/host/mkw_glue.c
+index 18a3b7790..4b94b8a3c 100644
+--- a/host/mkw_glue.c
++++ b/host/mkw_glue.c
+@@ -10,6 +10,7 @@
+ #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+ #include "../gpu/vk/compat/longshot_env.h"
+ #endif
++#include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -325,6 +326,11 @@ static uint64_t peek_guest(uint64_t a) {
+     return G64(a);
+ }
+ 
++/* (coop-crash-evidence) Set by report_abort before it hands report_crash its own context: abort() or std::terminate
++   (HOS_CRASH_REASON_ABORT / _TERMINATE) and its words for the CRASH line. 0 / NULL: a real exception. */
++static int abort_reason;
++static const char *abort_what;
++
+ /* The builder's record first (host/hos_crash_record.h: the numbers into its block, then the builder reads them), before the
+    CRASH lines below: those are the log's, still useful when they can run. */
+ static void record_exception(EXCEPTION_POINTERS *info) {
+@@ -332,7 +338,7 @@ static void record_exception(EXCEPTION_POINTERS *info) {
+     HosThread *thread = hos_self();
+     const EXCEPTION_RECORD *rec = info->ExceptionRecord;
+     HosCrashContext context = {0};
+-    context.reason = HOS_CRASH_REASON_EXCEPTION;
++    context.reason = abort_reason ? abort_reason : HOS_CRASH_REASON_EXCEPTION;
+     context.thread = thread ? hos_thread_name(thread) : "host";
+     context.code = rec->ExceptionCode;
+     context.pc = (uintptr_t)info->ContextRecord->Rip;
+@@ -453,6 +459,11 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
+         GetModuleFileNameA(mod, name, MAX_PATH);
+     const char *base = strrchr(name, '\\');
+     const uint64_t addr = rec->NumberParameters > 1 ? rec->ExceptionInformation[1] : 0;
++    if (abort_what) {   /* (coop-crash-evidence: no exception; the host backtrace below names abort's caller) */
++        HosThread *self = hos_self();
++        hos_log("CRASH: %s on thread %s at %s+%#llx: the process ends here", abort_what,
++                self ? hos_thread_name(self) : "host", base ? base + 1 : name, (unsigned long long)(rip - (uint64_t)mod));
++    } else
+     hos_log("CRASH: exception %#lx (%s %#llx, guest %#llx) at %s+%#llx", rec->ExceptionCode,
+             rec->NumberParameters > 1 && rec->ExceptionInformation[0] == 1 ? "write" : "read",
+             (unsigned long long)addr, (unsigned long long)(addr - (uint64_t)A64_MEM), base ? base + 1 : name,
+@@ -566,8 +577,53 @@ static LONG CALLBACK report_fatal(EXCEPTION_POINTERS *info) {
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
+ 
++#ifdef _WIN32
++/* (coop-crash-evidence, rca-crash-create-80692278-0144-2 table 6) abort() on Windows raises SIGABRT, then ends the process by
++   __fastfail(FAST_FAIL_FATAL_APP_EXIT) (c0000409, P9 7 in the event log), which no handler sees: no crash record and no
++   CRASH lines, only a log that stops. abort() (a host assert, the module's, the CRT's) and std::terminate (an uncaught C++
++   exception; libc++'s and the CRT's default handler call abort()) now write the same crash record as an exception (reason
++   "abort" / "terminate", the thread, the host backtrace from the abort's own frame, the guest state) and the CRASH lines,
++   then end the process with exit code 3, as hos_fatal does. */
++typedef void (*hos_terminate_fn)(void);
++#if defined(__MINGW32__)
++hos_terminate_fn _ZSt13set_terminatePFvvE(hos_terminate_fn);   /* (llvm-mingw: libc++abi's std::set_terminate, linked in) */
++#define hos_set_terminate _ZSt13set_terminatePFvvE
++#else
++hos_terminate_fn __cdecl set_terminate(hos_terminate_fn);   /* (the MSVC target: the UCRT's, which std::set_terminate is) */
++#define hos_set_terminate set_terminate
++#endif
++
++static void report_abort(int reason, const char *what) {
++    static volatile LONG once;
++    if (InterlockedExchange(&once, 1)) TerminateProcess(GetCurrentProcess(), 3);   /* (an abort inside the report) */
++    abort_reason = reason;
++    abort_what = what;
++    CONTEXT ctx;
++    RtlCaptureContext(&ctx);
++    EXCEPTION_RECORD rec = {0};
++    rec.ExceptionCode = 0x40000015;   /* (STATUS_FATAL_APP_EXIT: what Windows' abort ends with) */
++    rec.ExceptionAddress = (void *)(uintptr_t)ctx.Rip;
++    EXCEPTION_POINTERS info = {&rec, &ctx};
++    report_crash(&info);
++    hos_log_flush();
++    TerminateProcess(GetCurrentProcess(), 3);
++}
++
++static void on_abort_signal(int sig) {
++    (void)sig;
++    report_abort(HOS_CRASH_REASON_ABORT, "abort()");
++}
++
++static void on_terminate(void) { report_abort(HOS_CRASH_REASON_TERMINATE, "std::terminate (an uncaught C++ exception)"); }
++#endif
++
+ void hos_commit_init(void) {
+     hos_log_crash_init();
++#ifdef _WIN32
++    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);   /* (coop-crash-evidence: no dialog, no fast fail) */
++    signal(SIGABRT, on_abort_signal);
++    hos_set_terminate(on_terminate);
++#endif
+     AddVectoredExceptionHandler(1, commit_on_touch);
+ #ifdef _WIN32
+     stack_spare = VirtualAlloc(NULL, STACK_SPARE, MEM_COMMIT, PAGE_READWRITE);

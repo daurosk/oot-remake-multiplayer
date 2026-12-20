@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "coop_colors.h"
 #include "coop_puppet.h"
 

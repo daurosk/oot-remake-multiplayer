@@ -122,6 +122,21 @@ std::set<std::string> ParseAnimations(std::string_view text) {
     return out;
 }
 
+bool Ready::Update(std::optional<bool> battle, std::uint64_t now_us) {
+    if (!battle || *battle) {
+        ready_ = true;
+        false_since_ = 0;
+        return ready_;
+    }
+    if (false_since_ == 0) {
+        false_since_ = std::max<std::uint64_t>(now_us, 1);
+    }
+    if (now_us >= false_since_ && now_us - false_since_ >= kHoldUs) {
+        ready_ = false;
+    }
+    return ready_;
+}
+
 void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
                   const std::optional<proto::Vec3>& player, std::uint64_t now_us, Out& out) {
     if (scene != scene_) {
@@ -129,6 +144,7 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
         first_seen_us_ = 0;
         animation_.clear();
         echo_until_.clear();
+        given_.clear();
         solved_.clear();
         solve_due_.clear();
         if (!pending_.empty()) {
@@ -175,7 +191,12 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
                 if (echo != echo_until_.end() && now_us < echo->second) {
                     out.notes.push_back("scrubs: " + Label(*b) +
                                         " hit by another game's hit given here: not sent back");
+                } else if (s.copy && !s.own_hit) {
+                    // design-deku-scrubs-231-0144: its owner's stun shown on our copy; the owner's game sends it.
+                    out.notes.push_back("scrubs: " + Label(*b) + " stunned in its owner P" + std::to_string(s.owner) +
+                                        "'s game: shown here, not sent");
                 } else {
+                    given_[b->hash] = now_us;  // our own hit: our manager took it itself
                     proto::WorldHit h;
                     h.scene = scene;
                     h.hash = b->hash;
@@ -190,6 +211,7 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
         animation[s.address] = s.animation.empty() ? before : s.animation;
     }
     animation_ = std::move(animation);
+    CatchUp(seen, now_us, out);
     // Issue 243: the solve flags of a manager solved here, once our Link is in no event.
     if (!solve_due_.empty() && !in_event_) {
         for (const std::uint64_t m : solve_due_) {
@@ -211,6 +233,42 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
     look_us_ = now_us;
 }
 
+void Puzzle::CatchUp(const std::vector<Seen>& seen, std::uint64_t now_us, Out& out) {
+    if (first_seen_us_ == 0 || now_us < first_seen_us_ + kSettleUs) {
+        return;  // (a kept hit of an earlier try is no catch-up either)
+    }
+    std::set<std::uint64_t> stunned;  // managers with a brother stunned now
+    std::vector<std::pair<const Brother*, std::uint8_t>> due;
+    for (const Seen& s : seen) {
+        const Brother* b = FindBrother(s.hash);
+        if (b == nullptr || !IsStunned(s.animation)) {
+            continue;
+        }
+        stunned.insert(b->manager);
+        if (s.copy && !given_.contains(b->hash) && !solved_.contains(b->manager)) {
+            due.emplace_back(b, s.owner);
+        }
+    }
+    for (auto it = given_.begin(); it != given_.end();) {
+        const Brother* b = FindBrother(it->first);
+        const bool over = b == nullptr || (!stunned.contains(b->manager) && now_us >= it->second + kEchoUs);
+        it = over ? given_.erase(it) : std::next(it);
+    }
+    if (due.empty()) {
+        return;
+    }
+    std::sort(due.begin(), due.end(), [](const auto& a, const auto& b) { return a.first->order < b.first->order; });
+    std::string which;
+    for (const auto& [b, owner] : due) {
+        pending_.push_back(Want{b->hash, owner, now_us});
+        given_[b->hash] = now_us;
+        echo_until_[b->hash] = now_us + kEchoUs;
+        which += (which.empty() ? "" : ", ") + std::string(b->name);
+    }
+    out.notes.push_back("scrubs: caught up with " + std::to_string(due.size()) + " hits (" + which +
+                        "): stunned in their owner's game, never given to our manager");
+}
+
 bool Puzzle::Receive(const proto::WorldHit& h, std::uint64_t now_us) {
     const Brother* b = FindBrother(h.hash);
     if (b == nullptr) {
@@ -225,7 +283,10 @@ bool Puzzle::Receive(const proto::WorldHit& h, std::uint64_t now_us) {
         notes_.push_back("scrubs: " + from + " dropped: our brothers are not loaded");
     } else if (now_us < first_seen_us_ + kSettleUs) {
         notes_.push_back("scrubs: " + from + " dropped: we just came (a kept hit of an earlier try)");
+    } else if (given_.contains(b->hash)) {
+        notes_.push_back("scrubs: " + from + " dropped: given to our manager this try already (caught up)");
     } else {
+        given_[b->hash] = now_us;
         pending_.push_back(Want{b->hash, h.player_number, now_us});
         echo_until_[b->hash] = now_us + kEchoUs;
         notes_.push_back("scrubs: " + from + " (order " + std::to_string(b->order) + ") to give here");
@@ -353,6 +414,7 @@ void Puzzle::Reset() {
     here_.clear();
     animation_.clear();
     echo_until_.clear();
+    given_.clear();
     solved_.clear();
     solve_due_.clear();
     solve_waited_ = false;

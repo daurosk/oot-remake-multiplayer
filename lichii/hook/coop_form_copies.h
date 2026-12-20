@@ -21,6 +21,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -121,8 +122,8 @@ inline bool ClearsSensors(bool is_foe) {
 // kHoldLongFrames (the game's longest hold is the kind's MaxRestraintFrame, ReDead 360): said once, the copy stays
 // (no forced delete, no ride call of ours).
 struct RiderView {
-    bool rides_this = false;  // [rider+0x190] != -1 and the ridden actor ([[rider+0x188]+0x40]) is this copy
-    bool rides_any = false;   // [rider+0x190] != -1
+    bool rides_this = false;  // rides_any and the ridden actor ([[rider+0x28]+0x40]) is this copy
+    bool rides_any = false;   // [rider+0x38] 1 and [rider+0x30] != -1 (CoopPuppet::ReadRider)
     bool idle = false;        // [rider+0x38] == 0
 };
 struct Hold {
@@ -157,6 +158,15 @@ bool SentReaction(std::int32_t verb);
 // The game's world-verb asks of our form as OnRequest counts them: (count << 32) | the newest asked verb.
 inline constexpr std::uint64_t PackAsk(std::uint32_t count, std::int32_t verb) {
     return (std::uint64_t{count} << 32) | static_cast<std::uint32_t>(verb);
+}
+// One more ask of verb in word (PackAsk): count + 1 and verb the newest, in one compare-exchange, so two asks at the
+// same moment from two game threads each add their 1 (a load then a store lost one: design-thread-audit-part2 F1).
+// No lock, no wait.
+inline void CountAsk(std::atomic<std::uint64_t>& word, std::int32_t verb) noexcept {
+    std::uint64_t before = word.load(std::memory_order_relaxed);
+    while (!word.compare_exchange_weak(before, PackAsk(static_cast<std::uint32_t>(before >> 32) + 1, verb),
+                                       std::memory_order_acq_rel, std::memory_order_relaxed)) {
+    }
 }
 // Once a frame the form's main slot is read (its verb: slot), after it the asks so far (asks, PackAsk: the game's
 // ask runs our OnRequest before it stores the slot, so the ask that put a verb there is already counted). left:
@@ -451,6 +461,30 @@ public:
         bool changed = false;
     };
     static std::optional<Ask> AskNow(bool live, const std::vector<proto::FormMove>& moves, std::uint32_t done);
+    // fix-form-puppet-mirror-0144: AskNow's move waits for the body shown. The copy's body (its pose track) and place
+    // (its sample) are shown CoopShowDelay::Us(player) late, but a FORM_MOVES move was asked the frame it came, so the
+    // swing's sound, effect and Foe hit led the swing seen by 2-4 frames. AskClock stamps each move the frame it is
+    // first seen (Copies::After's moves; a new epoch or a copy started again forgets the stamps, so a copy starting
+    // from the newest move waits once too); a move is due once AskWaitMs (that delay, at most kAskWaitCapMs) has
+    // passed since its stamp. Order kept and one a frame as before (the second of two moves that came in one frame
+    // was stamped with the first: it goes the frame after it, not a delay later); until then the previous move's
+    // each-frame repeat runs on (RepeatNow). Not held: the grab path (coop_form_grab.h, Copies::HoldBack), HoldDelete;
+    // SkipSentReaction is judged at the ask. Reactions wait the same (their body shows as late).
+    static constexpr std::uint64_t kAskWaitCapMs = 250;
+    static std::uint64_t AskWaitMs(std::uint64_t show_delay_us);
+    class AskClock {
+    public:
+        // Each frame, before AskNow: the moves Copies::After gave, the copy's epoch and its newest move asked (done).
+        void See(std::uint32_t epoch, std::uint32_t done, const std::vector<proto::FormMove>& moves, std::uint64_t now_ms);
+        // Whether move seq may be asked now (wait_ms: AskWaitMs). A seq not seen yet is stamped now.
+        bool Due(std::uint32_t seq, std::uint64_t now_ms, std::uint64_t wait_ms);
+        // How long seq has waited since its stamp (0: not stamped).
+        std::uint64_t WaitedMs(std::uint32_t seq, std::uint64_t now_ms) const;
+
+    private:
+        std::uint32_t epoch_ = 0, done_ = 0;
+        std::map<std::uint32_t, std::uint64_t> seen_ms_;
+    };
     // design-form-move round 5 P2 (2): the copy repeats the verb as the game's own AI asks (fact 1-2). A received
     // locomotion verb (the kind's walk or run; not a hop kind's, whose move is one whole hop, fact 19) is asked once by
     // AskNow, then again EVERY frame until the next FORM_MOVES verb, with changed 0, no start-over flag and the place

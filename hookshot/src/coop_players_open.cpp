@@ -9,6 +9,7 @@ void Run::Start(std::uint64_t now_ms, bool menu_up) {
     opened_late_ = false;
     presses_ = 0, taps_ = 0;
     started_ms_ = now_ms, press_ms_ = 0, next_ms_ = now_ms;
+    tap_ = Step::kWait, tap_until_ms_ = 0;
 }
 
 Step Run::Next(const Seen& seen, std::uint64_t now_ms) {
@@ -38,6 +39,7 @@ Step Run::Next(const Seen& seen, std::uint64_t now_ms) {
         next_ms_ = now_ms + kTapGapMs;
         return Step::kWait;
     }
+    if (now_ms < tap_until_ms_) return tap_;   // (the tap still held: the game's Map step may read it later than our page)
     if (seen.our_tab == 0) return end(Step::kShowPlayers);
     if (now_ms < next_ms_) return Step::kWait;
     if (seen.tabs == Tabs::kNo) return end(Step::kNoTabs);   // (this opening's lookup ran and found none)
@@ -46,7 +48,9 @@ Step Run::Next(const Seen& seen, std::uint64_t now_ms) {
     ++taps_;
     next_ms_ = now_ms + kTapGapMs;
     // Our tabs are right of the game's Map, Multiplayer first: from Lobby or Mods, L; from a game tab, R.
-    return seen.our_tab > 0 ? Step::kTapL : Step::kTapR;
+    tap_ = seen.our_tab > 0 ? Step::kTapL : Step::kTapR;
+    tap_until_ms_ = now_ms + kTapMs;
+    return tap_;
 }
 
 }  // namespace CoopPlayersOpen

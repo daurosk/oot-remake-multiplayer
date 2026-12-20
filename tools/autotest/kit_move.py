@@ -406,6 +406,9 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
     if not t["turned"]:
         return _out(out, "stopped" if "refused" in t["reason"] else "not fired", "the turn: " + t["reason"],
                     _st(client))
+    lock = ph.face_for_lock(client, point[0], point[2])   # ZL takes what is nearest his facing: the named one
+    out["lock_turn"] = lock
+    out["frames"] += lock["frames"]
     client.input(None, ["ZL"], 2)     # the camera goes behind Link, so the draw (which turns him to it) keeps the way
     client.step(8)
     out["frames"] += 10

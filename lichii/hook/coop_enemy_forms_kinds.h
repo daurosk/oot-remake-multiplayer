@@ -24,7 +24,8 @@
 // - Stalfos: 3, 4, 8, 9, 13, 22, 40, 78, 80, 95, 112 (AI.Global Enemy_Stalfos_LandBattle.actionseq.root, 14 ask
 //   nodes). No Walk: the stick runs.
 // - Wolfos: 1, 4, 9, 10, 13, 22, 31, 40, 80, 95, 112, 174, 188, 202 (AI.Global Enemy_Wolfos_LandBattle, 19 nodes).
-// - Not a kind: the Moblin with club (Enemy_Moblin_Club): its AI asks only 40, 73, 112, no Walk or Run.
+// - Not a kind: the Moblin with club (Enemy_Moblin_Club): its AI asks only 40, 73, 112, no Walk or Run (a turret
+//   since design-form-kinds-families-0143 phase 4: its stick turns it, below).
 // P4 (forms-kinds-p4, the dump romfs read 2026-11-30; each passes check_form, with this many ask nodes in its fight
 // AI): the moves its own AI asks that its action root has as a plain command (reports/forms-kinds-342-p4-tools
 // p4-scan.txt); the rows map only a walk, an attack and at most two more of them.
@@ -33,8 +34,8 @@
 // - Like Like (3): Walk, BasicAttack (also Flee). Torch Slug (2): Walk, Run, BasicAttack (also Flee, Summon, Turn).
 // - ReDead, Gibdo (15 each): Walk, BasicAttack (also Crouch, Sit, Stand, Tired, TurnAround; no Run asked).
 // - Not kinds (yet): Lizalfos (Enemy_Lizalfos has no Enemy_Lizalfos_Name label in ActorMsg/Enemy.msbt and no
-//   museum entry, so the strip has no game name for it); Tektite (no attack verb), Keese/Bubble/Peahat (flying),
-//   Octorok/Deku Baba/Freezard/Amos/Scrub/Skulltula (no Walk or Run asked), Leever (no attack), Beamos (no BSA).
+//   museum entry, so the strip has no game name for it); Tektite (no attack verb), Bubble/Peahat (see the families
+//   below), Octorok/Deku Baba/Freezard/Amos/Scrub/Skulltula (no Walk or Run asked), Leever (no attack), Beamos (no BSA).
 // P5 (forms-kinds-p5, the dump romfs read 2026-11-30, the same scan): 93 Dive, 117 SpinAttack (verbnames.json).
 // - Iron Knuckle silver, white (8 each): the black one's moves. White Wolfos (19): the Wolfos' moves.
 // - Dodongo (13): Walk, BasicAttack, SpinAttack (also Discover, Eat, Turn; no Run asked).
@@ -42,7 +43,7 @@
 // - Not kinds (P5): Big Leever (asks Run, RushAttack, Disappear, Appear, but none of its AI asks Wait, the move
 //   the driver asks when the stick is let go: check_form fails), Stalfos_Weak (the game names it "Stalfos" and it
 //   asks the Stalfos' moves: a second Stalfos slot), Stalfos_ForChild and Stalchild_Big (no _Name label; their
-//   kills count as Stalfos / Stalchild), Biri and Poe (floating: the flying camera rule), Floormaster and Gohma
+//   kills count as Stalfos / Stalchild), Biri and Poe (floaters: design-form-kinds-families phase 2), Floormaster and Gohma
 //   Larva (no attack asked), Dead Hand (no Walk or Run), Stinger and Shell Blade (water), Bari, Skullwalltula, Tentacle (no ask node), Anubis, Spike, Shabom, Tailpasaran,
 //   Flying Pot (no BSA), the mid-bosses (after P4 in the design).
 // P6 (forms-kinds-p6, the dump romfs read 2026-11-29: the scan of all 341 Enemy_* packs, then check_form on the
@@ -56,7 +57,8 @@
 // - Not kinds (P6): Gerudo Thief (Run, BasicAttack, JumpAttack, but none of its AI asks Wait: check_form fails), Iron
 //   Knuckle (Nabooru) (the black one's moves; a fourth "Iron Knuckle" slot, with no _Name label in EUde), Big Octo
 //   (Walk, SpinAttack, Jump; 5.5 m and bound to its water arena), Dark Link and Flare Dancer (no attack asked), Poe
-//   Meg and the other Poes, Bubbles, Keese, Guay (floating: the flying camera rule), Stinger (water), the bosses.
+//   Meg and the other Poes, Bubbles (design-form-kinds-families-0143 phases 2, 7; Keese and Guay are phase 1's rows
+//   below), Stinger (water), the bosses.
 // P7 (forms-kinds-p7, the dump romfs read 2026-11-30: P5/P6's left-out kinds again; coord
 // reports/forms-kinds-342-p7-tools p7scan.py, p7names.py, p7model.py, p7verbfiles.py, p7risky.py): 117 SpinAttack.
 // - Big Octo (3): Walk, SpinAttack, Jump (also TurnAround, Warp). Its arena's water is not its move: its Walk is the
@@ -69,11 +71,68 @@
 // - Still not kinds (P7): Big Leever (asks only Run, RushAttack, Disappear, Appear: no stand-still move to ask on
 //   let go), Dark Link (no attack asked: its swings come from mirroring Link, no AI asks them), Flare Dancer (no
 //   attack asked; its fire is the second actor _FireBody, whose RideFireBody_* moves no AI asks), Poe Meg (no Walk
-//   or Run asked), the floaters that do pass (Poe, Keese, Bubbles, Guay: Walk, BasicAttack, Wait) and the water
-//   ones (Stinger: Walk, BasicAttack, Wait): Link is put on the form's own place every frame
-//   (coop_enemy_forms_game.cpp, the setter), so a hovering form holds Link in the air and a water form puts him in
-//   deep water (a form ends there); they wait for a cited ground/water rule for Link's place. Biri (no Wait asked),
+//   or Run asked), the water ones (Stinger: Walk, BasicAttack, Wait: a water form puts Link in deep water, design-form-
+//   kinds-families-0143 phase 5, N6). Biri (no Wait asked),
 //   Peahat (no attack), Shell Blade (Swim only), Octorok/Skulltula/Amos/Deku Baba (no Walk or Run asked).
+//   (These lists are history: design-form-kinds-families-0143 phases 1-7 made most of them rows by its later rules
+//   (root_only, turrets, shots, guesses); each phase's note below says which, and why the rest stay out.)
+// design-form-kinds-families-0143 phase 1 (coord reports/design-form-kinds-families-0143.md + appendix A; the dump
+// romfs read 2026-12-13): the flyers Keese, Fire Keese, Ice Keese, Guay. Their own AI asks Walk 1, BasicAttack 112 and
+// Wait 40; their Walk module flies them (ExecutePhysicsSetForwardDirY; the Keese's also SetMoveUpDir) and Wait hovers,
+// so nothing of ours sets a height: the stick's place is asked at the body's own height (Driver::Lead), and the carried
+// Link is in the game's Free move state at the body's place (coop_form_anchor.h), so a flyer needs no rule of its own
+// (the old "Link held in the air" reason no longer holds). Not mapped: Land 32 (a world verb), Fly 7, the Fire
+// Keese's Metamorphose 201 (none of the kept AI asks it: left to the game), Guay's Disappear 96 (its module deletes
+// the actor: enemy_forms.py FORM_FATAL_NODES). Camera radius: each Enemy_<X>_Dictionary (Keese x3 1.3, Guay 1.5).
+// design-form-kinds-families-0143 phase 2 (appendix B; the dump romfs read 2026-12-13): the floaters Blue, White and
+// Red Bubble, Poe, Biri. Walk 1 is asked by each one's AI and its module keeps the body at its own height
+// (ExecuteFloatingMovement, ExecuteFloatingUpAndDown, ExecuteEnemyBiriMove). Asked (asked_verbs): Bubble Blue / White
+// 1, 40, 112, 169 (Dash:Patrol); Red 1, 40, 114, 169 (no BasicAttack asked); Poe 1, 40, 100, 112; Biri 1, 13, 112,
+// Wait only in its root (REST_ROOT_ONLY). Their reactions (InterruptAbyssFall 156,
+// InterruptSpecialAction01 47, ...) are all in kInterruptVerbs already (check_form names none unknown). Not mapped:
+// Vanish 101 (Bubbles and Poe: the Poe's reaches OneShotDeathRequestDeath), Fly 7, Appear 95 (asked by the Bubbles'
+// and Biri's AI: the Appear ask of new rows is design-form-swap-effect's). Camera radius: each Enemy_<X>_Dictionary
+// (Bubble Blue / White 1.4, Red 1.5 and Biri 1.4 through $parent, Poe 1.8). Bari is left out (it splits into Biris on
+// death, an ActorHolder of its own).
+// design-form-kinds-families-0143 phase 3 (appendix C; the dump romfs read 2026-12-13): the ground kinds the old rules
+// left out, reached by root_only moves (design F3: in the action root, asked by none of the kind's AI). Asked
+// (asked_verbs): Floormaster Walk 1, Run 4, Wait 40, Hide 92, Appear 95; Gohma Larva Walk 1, Wait 40; Armos Wait 40,
+// Rest 262, GetUp 90. Root only: Floormaster RushAttack 116, Gohma Larva BasicAttack 112 (its leap,
+// ExecuteJumpToTarget), Armos BattleRun 203 (its hop, ExecuteAmosJumpAction) and BasicAttack 112. The Armos' Rest
+// (the statue, OneShotBSAChangeForm) is its L pose, left by its GetUp. Floormaster has NO hide pair: its Hide reaches
+// OneShotDeathRequestDeath (its divide into small hands; enemy_forms.py FORM_FATAL_NODES refuses it). Leever and Big
+// Leever are left out: check_form refuses them (no EnemyAttack body sensor: their ControllerSet has only Tgt and
+// Chemical sensors), and their Disappear ends the actor (OneShotActorSleepThis). Camera radius: each
+// Enemy_<X>_Dictionary (Floormaster 1.9, Gohma Larva 1.7, Armos 2.0).
+// design-form-kinds-families-0143 phase 4 (appendix D; the dump romfs read 2026-12-16): the shooters and turrets.
+// Asked (asked_verbs): Octorok 112, 92, 40, 90, 38; Moblin with club 112, 73, 40; Green Bubble 1, 112, 169, 40; Deku
+// Baba 22, 112, 93, 40. Root only: the Octorok's and the club's Turn 22 (their stick: a turret never walks, design Q3).
+// Shots (Shooter, enemy_forms.py FORM_SHOTS, R3): Octorok_Bullet (AttackAll: kept), Enemy_MoblinClub_ShockWave and
+// Bubble_Green_Bullet_Aura (EnemyAttack -> PlayerAttack). Peahat is left out: check_form refuses it (no EnemyAttack
+// body sensor, as the Leevers); Skull Kid stays a candidate (no Walk asked). Camera radius: each Enemy_<X>_Dictionary
+// (Octorok 2.1, club 3.6, Green Bubble 1.4, Deku Baba 2.0).
+// design-form-kinds-families-0143 phase 5 (appendix E; the dump romfs read 2026-12-16): the water kinds. Asked: Stinger
+// Walk 1, BasicAttack 112, Dive 93, JumpOut 91, WaterJump 168, Wait 40; Shell Blade Swim 84, BasicAttack 112, Wait 40.
+// Both pass check_form; no mapped move reaches a node that ends the actor (R2). Not read (N6): either made on land and
+// its carried Link under water; built by the guess rule (owner 12-08), each logs kWaterGuess once per form. The
+// Stinger's A is its hide pair Dive / JumpOut (both asked). Camera radius: Enemy_<X>_Dictionary (Stinger 1.5, Shell
+// Blade 1.9).
+// design-form-kinds-families-0143 phase 6 (appendix F; the dump romfs read 2026-12-16): the wall and thread kinds.
+// Asked: Skullwalltula BasicAttack 112, Flee 11, LockOnWait 65, Struggle 183, Wait 40; Skulltula BasicAttack 112,
+// GetOff 28, LockOnWait 65, StandUp 85, Wait 40. Neither asks a walk: as turrets (design Q3) the stick asks the
+// root's Turn 22 (root only), L its LockOnWait. Both pass check_form. Not read (N5): their attack and turn modules
+// (ExecuteSkullwalltulaAttackMove, QuerySkullwalltulaFrontWallCheck) work on a body made at Link's feet, off its wall
+// or thread; built by the guess rule, each logs kWallGuess once per form. Camera radius: Enemy_<X>_Dictionary
+// (Skullwalltula 1.3, Skulltula 2.2).
+// design-form-kinds-families-0143 phase 7 (appendix G; the dump romfs read 2026-12-16): the mini-bosses. Dark Link
+// asks Walk 1, Dash 169, Rolling 99, LockOnMove 66, Wait 40, Hide 92, Appear 95; its swings are root only (no AI asks
+// them: it mirrors Link): BasicAttack 112, Charge 67, JumpAttack 114, SideStep 8, BackFlip 10. Its sword and shield
+// come with its own EquipmentUser (kept by the form). Poe Meg asks BasicAttack, Appear, Disappear, Provoke 80, Cower
+// 89, Wait; Walk is root only. Her Disappear is not mapped: it splits her into MegDummy copies (her ActorHolder),
+// which would exist on the owner's game only. Amy, Beth, Joelle ask Walk, BasicAttack, Transform 100, Wait: the Poe's
+// row. All pass check_form. Not read: that a root-only swing or walk plays when asked (phase 7's read; the game code
+// is not on this PC); built by the guess rule, Dark Link and Meg log kRootGuess once per form. Camera radius:
+// Enemy_<X>_Dictionary (Dark Link 1.5, Meg 1.5, Amy 1.4, Beth 1.5, Joelle 1.5).
 // Every kind is held in the fight brain verb LandBattle (860217336, kDrivenBrainVerb), whose AI names the node our
 // moves are asked with. Every ask node passes a TargetPos (the node's input of that name, same files): the moves get
 // a place ahead of the form (`places`), where the enemy's AI puts its foe.
@@ -185,6 +244,13 @@ struct Kind {
     // Knuckles, Lizalfos) the ask sat in the slot with nothing to play and the game refused every Walk under it, so
     // the form stood still in a stream. OnRequest answers that ask as a stray when false (LeftToGame).
     bool drowns = false;
+    // design-form-kinds-families-0143 phase 1: a flyer (its own module keeps it off the ground). Log only: the caller's
+    // "form air:" line (N1's check); nothing is driven by it.
+    bool air = false;
+    // design-form-kinds-families-0143 phases 4-7 (guess rule, owner 12-08): the row rests on a game fact not read
+    // (design N4-N6, phase 7): the caller logs this once per form ("form <family> guess: ..., confirmed by <line>,
+    // overturned by <line>"); empty: nothing guessed. Log only.
+    std::string_view guess{};
     constexpr bool Hides() const { return sink != 0; }
     constexpr std::size_t PoseCount() const {
         std::size_t n = 0;
@@ -198,7 +264,36 @@ struct Kind {
 // The rows (tools/puppet_pack/enemy_forms.py KINDS, the same asks: tests/test_enemy_forms.py). Row 0 is the default
 // kind (P1's Stalchild, unchanged); the others are made only once a kind is chosen (CoopEnemyFormsGame::ChooseKind).
 // The asks: coord reports/design-form-actions-all-appendix.md T1, one row each, in its column order.
-inline constexpr std::array<Kind, 20> kKinds{{
+// design-form-kinds-families-0143 phase 4 (N4, not read: the generated main is not on this PC): a shooter's attack
+// asked with no target actor (ZL free: the place ahead only) still shoots (OneShotShooterShoot), and its Shooter makes
+// the shot the pack names (CoopFormShot_<X>). Confirmed by "form move: slot B verb 112 asked and taken" with the shot seen leaving
+// the body; overturned by the move ending with no shot (then: needs_target on the attack, a row change).
+inline constexpr std::string_view kShotGuess =
+    "form shot guess: verb 112 asked blind shoots the pack's CoopFormShot (N4); confirmed by 'form move: slot B verb "
+    "112 asked and taken' with a shot seen, overturned by no shot (then the attack needs a ZL target)";
+
+// design-form-kinds-families-0143 phase 5 (N6, not read): a water kind made on land (at Link's feet) still moves by its
+// own Walk / Swim. Confirmed by "form loco:" lines with a body speed above 0; overturned by "form loco: STALLED" or a
+// body speed of 0 (then: the kind is made only in water, design-form-world-parity's rule, a row change).
+inline constexpr std::string_view kWaterGuess =
+    "form water guess: a water kind made on land moves by its own Walk / Swim (N6); confirmed by 'form loco:' with "
+    "body speed above 0, overturned by 'form loco: STALLED' or speed 0 (then it is made only in water)";
+
+// design-form-kinds-families-0143 phase 6 (N5, not read): a wall / thread body made on the ground (at Link's feet) still
+// turns and bites. Confirmed by "form move: slot B verb 112 asked and taken" and the bite seen; overturned by the ask
+// refused or the body falling or stalling (then: not kinds, said here, design phase 6's fallback).
+inline constexpr std::string_view kWallGuess =
+    "form wall guess: a wall / thread body made on the ground turns and bites (N5); confirmed by 'form move: slot B "
+    "verb 112 asked and taken' with a bite seen, overturned by it refused or the body falling (then not kinds)";
+
+// design-form-kinds-families-0143 phase 7 (not read): a root-only move no AI of the kind asks (Dark Link's swings, Poe
+// Meg's Walk) plays when we ask it. Confirmed by "form move: slot B verb 112 asked and taken" with the swing seen;
+// overturned by it refused or ending at once (then: the row is out, design phase 7's fallback).
+inline constexpr std::string_view kRootGuess =
+    "form root guess: a root-only move no AI asks plays when asked (phase 7); confirmed by 'form move: slot B verb "
+    "112 asked and taken' with the swing seen, overturned by it refused or ending at once (then the row is out)";
+
+inline constexpr std::array<Kind, 45> kKinds{{
     // design-form-move P1 (3) R1: run 0 (its AS has no Run clip, design-form-kinds-a R1).
     {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 0,
      .attack = {.verb = 112}, .sink = 96, .rise = 95,
@@ -326,6 +421,149 @@ inline constexpr std::array<Kind, 20> kKinds{{
      .poses = {{{.ask = {.verb = 21}}}},
      .places = true, .reach_m = 4.0f, .camera_radius_m = 5.5f, .appear = 0,
      .attack_frames = 108, .a_frames = 90, .r_frames = 0, .head_off = true},
+    // design-form-kinds-families-0143 phase 1: the flyers (appendix A). The stick asks Walk (its module flies it), Y / B
+    // the swoop (BasicAttack, asked with a place); no A, X, ZR, R or L (Guay's PreparatoryOperation01 only if the owner
+    // asks for it). Move times: the game's own, 90 frames when unread (a CHOICE, as the rows above).
+    {.enemy = "Enemy_Keese", .actor = "CoopForm_Keese", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.3f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .air = true},
+    {.enemy = "Enemy_Keese_Fire", .actor = "CoopForm_Keese_Fire", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.3f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .air = true},
+    {.enemy = "Enemy_Keese_Ice", .actor = "CoopForm_Keese_Ice", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.3f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .air = true},
+    {.enemy = "Enemy_Guay", .actor = "CoopForm_Guay", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .air = true},
+    // design-form-kinds-families-0143 phase 2: the floaters (appendix B). The stick asks Walk (its module keeps the
+    // body at its own floating height); no A on a Bubble, ZR its Dash:Patrol (the dash that hurts). Not air rows (no
+    // "form air:" line: N1 is the flyers' check). Move times: 90 frames when unread (a CHOICE, as the rows above).
+    {.enemy = "Enemy_Bubble_Blue", .actor = "CoopForm_Bubble_Blue", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .special = {.verb = 169, .variant = "Patrol"},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.4f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0},
+    {.enemy = "Enemy_Bubble_White", .actor = "CoopForm_Bubble_White", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .special = {.verb = 169, .variant = "Patrol"},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.4f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0},
+    // Red Bubble: JumpAttack 114 is the only attack its AI asks (no BasicAttack asked); also on A (owner 12-09: every
+    // jump attack is on the jump button, fix-owner8-form-attacks).
+    {.enemy = "Enemy_Bubble_Red", .actor = "CoopForm_Bubble_Red", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 114}, .special = {.verb = 169, .variant = "Patrol"}, .jump = {.verb = 114},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    // Poe: A = Transform 100 (its fade, invincible while faded: ExecutePoeBaseEnableInvincible). Never Vanish 101: its
+    // tree reaches OneShotDeathRequestDeath (enemy_forms.py FORM_FATAL_NODES). Its lantern (ActorHolder,
+    // Weapon_PoeCantera) is a component the form keeps.
+    {.enemy = "Enemy_Poe", .actor = "CoopForm_Poe", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.8f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    // Biri: none of its AI asks Wait, the rest move: its root has it (enemy_forms.py REST_ROOT_ONLY, R1). A = Jump 13.
+    {.enemy = "Enemy_Biri", .actor = "CoopForm_Biri", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 13},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.4f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    // design-form-kinds-families-0143 phase 3: the ground kinds the old rules left out (appendix C), each attack a
+    // root_only command. No A on any of them (Floormaster's Hide ends the actor). Move times: 90 frames when unread (a
+    // CHOICE, as the rows above).
+    {.enemy = "Enemy_Floormaster", .actor = "CoopForm_Floormaster", .age = Age::any, .walk = 1, .run = 4,
+     .attack = {.verb = 116, .root_only = true},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.9f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0},
+    {.enemy = "Enemy_Gohma_Larva", .actor = "CoopForm_Gohma_Larva", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112, .root_only = true},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.7f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0},
+    // Armos: the stick asks BattleRun 203 (root only; its hop, ExecuteAmosAdvancedMove + ExecuteAmosJumpAction), asked
+    // every frame as any walk (a CHOICE: no `hop`, which is the Tektite's one-hop-per-ask Run, design-form-move fact
+    // 19; unread for the Armos). L: Rest 262 (the statue), left by GetUp 90 (both asked by its AI).
+    {.enemy = "Enemy_Amos", .actor = "CoopForm_Amos", .age = Age::any, .walk = 203, .run = 0,
+     .attack = {.verb = 112, .root_only = true},
+     .poses = {{{.ask = {.verb = 262}, .leave = {.verb = 90}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.0f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0},
+    // design-form-kinds-families-0143 phase 4: the shooters and turrets (appendix D). A turret's stick asks its own Turn
+    // 22 (it never walks: design Q3; root-only on the Octorok and the Moblin with club, enemy_forms.py KINDS). The
+    // Octorok's, the club's and the Green Bubble's attack is a shot their Shooter makes: the pack names the form's own
+    // shot (enemy_forms.py FORM_SHOTS, R3), nothing here. Move times: 90 frames when unread (a CHOICE, as above).
+    // Octorok: A hides (Hide 92) and, hidden, A rises it (Wait 40: its root has no Appear; appendix D).
+    {.enemy = "Enemy_Octorok", .actor = "CoopForm_Octorok", .age = Age::any, .walk = 22, .run = 0,
+     .attack = {.verb = 112}, .sink = 92, .rise = 40,
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.1f, .appear = 0,
+     .attack_frames = 90, .a_frames = 72, .r_frames = 0, .guess = kShotGuess},
+    // Moblin with club: L its Search 73 (asked by its AI); Y / B the club's slam and its shock wave.
+    {.enemy = "Enemy_Moblin_Club", .actor = "CoopForm_Moblin_Club", .age = Age::any, .walk = 22, .run = 0,
+     .attack = {.verb = 112},
+     .poses = {{{.ask = {.verb = 73}}}},
+     .places = true, .reach_m = 4.0f, .camera_radius_m = 3.6f, .appear = 0,
+     .attack_frames = 108, .a_frames = 0, .r_frames = 0, .guess = kShotGuess},
+    // Green Bubble: as the Blue and White ones (Walk, ZR Dash:Patrol); Y / B its aura shot.
+    {.enemy = "Enemy_Bubble_Green", .actor = "CoopForm_Bubble_Green", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .special = {.verb = 169, .variant = "Patrol"},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.4f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .guess = kShotGuess},
+    // Deku Baba: its bite is a body sensor (no shot); A its Dive 93 (asked; ExecuteInvincible).
+    {.enemy = "Enemy_Dekubaba", .actor = "CoopForm_Dekubaba", .age = Age::any, .walk = 22, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 93},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.0f, .appear = 0,
+     .attack_frames = 90, .a_frames = 72, .r_frames = 0},
+    // design-form-kinds-families-0143 phase 5: the water kinds (appendix E; N6 guessed, kWaterGuess). Stinger: Walk, Y
+    // BasicAttack, A its hide pair Dive 93 / JumpOut 91. Shell Blade: its stick is its own Swim 84 (asked; no Walk).
+    {.enemy = "Enemy_Stinger", .actor = "CoopForm_Stinger", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .sink = 93, .rise = 91,
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 72, .r_frames = 0, .guess = kWaterGuess},
+    {.enemy = "Enemy_ShellBlade", .actor = "CoopForm_ShellBlade", .age = Age::any, .walk = 84, .run = 0,
+     .attack = {.verb = 112},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.9f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .guess = kWaterGuess},
+    // design-form-kinds-families-0143 phase 6: the wall and thread kinds (appendix F; N5 guessed, kWallGuess). Turrets:
+    // the stick their root's Turn 22, Y / B BasicAttack, L LockOnWait 65 (asked).
+    {.enemy = "Enemy_Skullwalltula", .actor = "CoopForm_Skullwalltula", .age = Age::any, .walk = 22, .run = 0,
+     .attack = {.verb = 112},
+     .poses = {{{.ask = {.verb = 65}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.3f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .guess = kWallGuess},
+    {.enemy = "Enemy_Skulltula", .actor = "CoopForm_Skulltula", .age = Age::any, .walk = 22, .run = 0,
+     .attack = {.verb = 112},
+     .poses = {{{.ask = {.verb = 65}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .guess = kWallGuess},
+    // design-form-kinds-families-0143 phase 7: the mini-bosses (appendix G). Dark Link: Walk, ZR Dash (asked); Y / B
+    // BasicAttack, X Charge, A JumpAttack (every jump attack on A), R BackFlip at rest or back, SideStep:Left / :Right
+    // (all root only, kRootGuess), R forward its Rolling (asked).
+    {.enemy = "Enemy_MiddleBoss_DarkLink", .actor = "CoopForm_MiddleBoss_DarkLink", .age = Age::any, .walk = 1,
+     .run = 0, .attack = {.verb = 112, .root_only = true}, .attack2 = {.verb = 67, .root_only = true},
+     .special = {.verb = 169}, .jump = {.verb = 114, .root_only = true},
+     .evade = {.verb = 10, .root_only = true}, .evade_left = {.verb = 8, .variant = "Left", .root_only = true},
+     .evade_right = {.verb = 8, .variant = "Right", .root_only = true}, .evade_fwd = {.verb = 99},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 60, .guess = kRootGuess},
+    // Poe Meg: Walk root only (kRootGuess), Y / B BasicAttack, L Provoke, Cower. No A: her Disappear makes her dummies.
+    {.enemy = "Enemy_MiddleBoss_Poe_Meg", .actor = "CoopForm_MiddleBoss_Poe_Meg", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112},
+     .poses = {{{.ask = {.verb = 80}}, {.ask = {.verb = 89}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 0, .guess = kRootGuess},
+    // Amy, Beth, Joelle: the Poe's row (Walk, BasicAttack, A Transform: the fade), all asked.
+    {.enemy = "Enemy_Poe_Amy", .actor = "CoopForm_Poe_Amy", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.4f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    {.enemy = "Enemy_Poe_Beth", .actor = "CoopForm_Poe_Beth", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    {.enemy = "Enemy_Poe_Joelle", .actor = "CoopForm_Poe_Joelle", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
 }};
 
 // The row of form actor `actor` (none: not a kind).

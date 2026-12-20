@@ -13,7 +13,12 @@
 // Tree, the staff roll, the title demo, the collapse, warp cutscenes) are not a scene load, so they never count. One
 // exception: the opening's movie plays inside New Game's load, so that load gets the movie's time on top (kOpeningMs).
 // The time only counts once the title has been up this run (the boot before the first title is the game's own
-// start: shader caches made on a fresh install can take minutes there), and the title being up stops it.
+// start: shader caches made on a fresh install can take minutes there), and the title stops it.
+// fix-stuck-load-title-subscreen-0144 (rows 1287 1297 1336 1343 1348): Sequence_IsLoadingBanc stays on from the boot
+// through the whole boot title, and a page of the title (Options) stops the title's step (its menu is not "up") while
+// its screen stays. So "the title" is its menu up OR its screen still there (Sample::title_screen): only once the
+// screen is gone (a file's load starts: CloseTitle.module unloads it) does a load count. Two minutes on Options was
+// a "stuck load" before.
 // "No Link, not loading, not the title" for kStuckMs is only logged (Unclear), never asked about: it tells a log
 // reader whether a black screen had the loading flag on or not.
 // Time is the game's running time, not the wall clock (review-01111-a-2): each sample adds the time since the one
@@ -54,6 +59,7 @@ struct Sample {
     bool loading = false;    // Sequence_IsLoadingBanc
     bool link = false;       // our Link was read this frame
     bool opening = false;    // the game took its request for a new file's opening since the last sample
+    bool title_screen = false;   // the title's screen lives: its menu up or a page of it open (CoopSave::TitleScreen)
 };
 
 enum class Step {
@@ -80,8 +86,8 @@ public:
         }
         sampled_ = true, last_wall_ = wall_ms;
         const std::uint64_t now_ms = run_ms_;
-        if (s.title_up) {
-            const bool left = marked_ && loading_;
+        if (s.title_up || s.title_screen) {   // (on the title: its menu, or a page of it such as Options)
+            const bool left = marked_ && loading_;   // (a marked load only begins with the screen gone: a new title)
             if (left) left_ms_ = LoadMs();
             title_seen_ = title_up_ = true;
             link_since_title_ = false;
@@ -146,7 +152,7 @@ public:
     bool Recorded() const { return recorded_; }
     // Where the current (or last) load began.
     Began BeganAt() const { return began_; }
-    // The game's running time since the title's menu last went away (0: the title is up or was never seen).
+    // The game's running time since the title (its menu and its screen) last went away (0: on the title, or never seen).
     std::uint64_t MenuGoneMs() const { return title_seen_ && !title_up_ ? run_ms_ - title_gone_at_ : 0; }
     // The load's time when Step::left was given.
     std::uint64_t LeftMs() const { return left_ms_; }
@@ -161,12 +167,12 @@ private:
     bool recorded_ = false;   // a stuck record was made this run and not taken back
     bool unclear_said_ = false;
     bool opening_ = false;    // a new file's opening was asked for in this load (or just before it)
-    bool title_up_ = false;          // the last sample had the title up
+    bool title_up_ = false;          // the last sample was on the title (its menu up or its screen still there)
     bool link_ever_ = false;         // our Link was in the world this run (after a title)
     bool link_since_title_ = false;  // ... since the title last went away
     bool still_said_ = false;        // Step::still given for the current load
     Began began_ = Began::boot_title;
-    std::uint64_t title_gone_at_ = 0;   // run_ms_ when the title's menu last went away
+    std::uint64_t title_gone_at_ = 0;   // run_ms_ when the title (its screen) last went away
     std::uint64_t left_ms_ = 0;
     std::uint64_t load_since_ = 0;
     std::uint64_t unclear_since_ = 0;
@@ -174,6 +180,8 @@ private:
 
 // What a stuck load was, for its record and log line (tooling-stuck-load-record-0143). Filled by StuckLoadFrame.
 enum class CoopState { solo, host, guest };
+// fix-stuck-load-title-subscreen-0144: the title at the mark (CoopSave::TitleUp / TitleScreen).
+enum class TitleState { up, page, gone };
 struct About {
     Began began = Began::boot_title;
     std::string map;                     // Began::play: the last map our Link was read in ("" not read)
@@ -183,6 +191,8 @@ struct About {
     bool session_live = false;           // CoopSave::SessionLive: a session's save folder chosen and connected
     bool opening = false;                // Watch::Opening
     std::optional<std::uint64_t> free_mb;   // the PC's free memory, as 'memory: low' reads it (CommitFreeMb)
+    TitleState title = TitleState::gone;   // the title screen: its menu up, a page of it (screen still there), gone
+    int title_focus = -1;                  // the title's last focused button (CoopSave::TitleFocus; -1 none)
 };
 
 inline std::string AboutText(const About& a) {
@@ -198,6 +208,9 @@ inline std::string AboutText(const About& a) {
     t += std::string(", session live: ") + (a.session_live ? "yes" : "no");
     t += std::string("; opening: ") + (a.opening ? "yes" : "no");
     t += "; free memory: " + (a.free_mb ? std::to_string(*a.free_mb) + " MB" : std::string("not read"));
+    t += std::string("; title screen: ") +
+         (a.title == TitleState::up ? "up" : a.title == TitleState::page ? "a page (screen still there)" : "gone");
+    t += ", focus " + (a.title_focus < 0 ? std::string("none") : "on button " + std::to_string(a.title_focus));
     return t;
 }
 

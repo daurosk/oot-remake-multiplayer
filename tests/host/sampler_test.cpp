@@ -675,11 +675,18 @@ TEST_CASE("host sampler: issue #341, the title stay sends no samples until a liv
   CHECK(up.statuses[0].flags == st::loading);
   CHECK(s.title_stay());
   // A minute on the title: no sample, no keep-alive (the others' presence fades the pose out and drops the puppet).
+  // The status alone goes again once a second, unchanged (fix-puppet-menu-stuck-0144): still loading.
+  int statuses = 0;
   for (int i = 0; i < 60 * 60; ++i) {
     const auto d = step(copy, true);
     REQUIRE(d.samples.empty());
-    REQUIRE(d.statuses.empty());
+    for (const auto& x : d.statuses) {
+      CHECK(x.flags == st::loading);
+      ++statuses;
+    }
   }
+  CHECK(statuses >= 55);
+  CHECK(statuses <= 61);
   CHECK_FALSE(s.hold(now + 10'000'000).has_value());  // nor from a bridge hold
 
   // Continue: the menu goes down while the save loads; the copy is still the old spot: the stay holds.
@@ -705,6 +712,35 @@ TEST_CASE("host sampler: issue #341, the title stay sends no samples until a liv
   CHECK(s.title_stay());
   CHECK(step(back, true).samples.empty());
   CHECK(step(back, false).samples.size() == 1);
+}
+
+TEST_CASE("host sampler: the status goes again every second unchanged, not only on a change (fix-puppet-menu-stuck-0144)") {
+  namespace st = proto::status;
+  Sampler s;
+  std::uint64_t now = kStart;
+  PlayerReading r = at(1.0f, false);
+  auto statuses = [&](const PlayerReading& reading) { return decode(s.frame(reading, now += kFrameUs)).statuses; };
+  REQUIRE(statuses(r).size() == 1);
+  r.in_menu = true;  // a menu opens
+  REQUIRE(statuses(r).size() == 1);
+  r.in_menu = false;  // and closes: this one may be missed by the others (the stuck "in a menu")
+  const auto closed = statuses(r);
+  REQUIRE(closed.size() == 1);
+  CHECK(closed[0].flags == 0);
+  const std::uint64_t sent = now;
+  int again = 0;
+  while (now - sent < 3 * Sampler::kStatusRefreshUs) {
+    for (const auto& x : statuses(r)) {
+      CHECK(x.flags == 0);  // the same state, playing
+      ++again;
+    }
+  }
+  CHECK(again >= 2);   // goes again: a missed close cannot stick
+  CHECK(again <= 3);   // and not every frame
+  SUBCASE("a clock gone back sends at once") {
+    now = kStart;
+    CHECK(statuses(r).size() == 1);
+  }
 }
 
 TEST_CASE("host sampler: status on every change") {

@@ -1,6 +1,6 @@
 coop: v4 Twinrova's Mirror Shield query wrap (v3 0083): coop.wrap.bossShield, wrap 13, hos_coop_wrap_13 phase 0/1 as 0014's
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0034. Apply with: git apply hookshot/patches-v4/0037-coop-v4-boss-shield-wrap.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0034. Apply with: git apply hookshot/patches-v4/0037-coop-v4-boss-shield-wrap.patch
 
 fix-twinrova-0140 (oot-remake-multiplayer lichii/hook/coop_boss_shield.h): main+0x3062350 (f_83082350), an actor's Mirror
 Shield state, is called only by the calc of the AI query QueryKotakeKoumeGetBattleTargetMirrorShieldState
@@ -11,10 +11,10 @@ one site after coop.wrap.bossOrder in sites.toml and site_owners.txt, one COOP_W
 hos_coop_wrap_mask. Signature at +0x14 (the link read and its resolve call), unique in build e0f3ccfa. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 64dd74528..81efa0a39 100644
+index 762a19d16..d1e0c955e 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -376,6 +376,7 @@ coop.wrap.saveLoadStart	core
+@@ -444,6 +444,7 @@ coop.wrap.saveLoadStart	core
  coop.wrap.tempLoadStart	core
  coop.wrap.gameOverSave	core
  coop.wrap.bossOrder	core
@@ -23,10 +23,10 @@ index 64dd74528..81efa0a39 100644
  coop.wrap.paneBody	core
  coop.wrap.paneAlias	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 7c8e4c31d..faebfd42b 100644
+index 6b88ad281..40b8a7b01 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -4801,6 +4801,20 @@ signature_offset = 0x18
+@@ -5647,6 +5647,20 @@ signature_offset = 0x18
  signature = "91010000 aa0103f4 9422010c"
  builds.e0f3ccfa = { fn = "f_82743f80" }
  

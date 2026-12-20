@@ -4,8 +4,7 @@
 #        play.cmd -Server 192.168.1.20 -Name Saria [-Port 27510]   no questions
 #        Host.bat (play.ps1 host)  starts this kit's server too and plays on it (127.0.0.1)
 #        Join.bat (play.ps1 join)  asks for the host's address each time
-#        Host-Hookshot.bat, Join-Hookshot.bat (play.ps1 host|join -Hookshot)  the same with the
-#                                  Longshot game Build-Hookshot-Coop.bat built (coop.ini beside its longshot.exe)
+#        Start Squadala.bat (play.ps1 choose -Hookshot)  Squadala on Longshot 4 (longshot-install.ps1 Invoke-SquadalaV4Start)
 # On every start it looks for a newer co-op release and, as auto_update in coop-options.ini
 # says, updates the kit (emulator included) and starts the new kit's play.ps1 with -NoUpdate.
 # Every later play.ps1 must accept -NoUpdate.
@@ -33,6 +32,9 @@ $env:OOT_COOP_KIT_START = '1'
 . (Join-Path $PSScriptRoot 'hosting.ps1')
 . (Join-Path $PSScriptRoot 'relay-join.ps1')
 . (Join-Path $PSScriptRoot 'invite.ps1')
+# Squadala.exe's hidden console: Read-Host (here and in every script this one runs with &) shows it (console-mode.ps1).
+$consoleMode = Join-Path $PSScriptRoot 'console-mode.ps1'
+if (Test-Path -LiteralPath $consoleMode) { . $consoleMode }
 $kit = Split-Path -Parent $PSScriptRoot
 # (Start Squadala's start log: this script's lines too, when start.ps1 began one, kit-paths.ps1 Start-KitStartLog)
 [void](Start-KitStartLog $kit)
@@ -40,9 +42,8 @@ $emu = Join-Path $kit 'emulator'
 $exe = Join-Path $emu 'lichii.exe'
 $ini = Join-Path $emu 'user\config\coop.ini'
 $template = Join-Path $PSScriptRoot 'coop.ini.template'
-# Play-OoT-Coop.bat (play.ps1 choose -Hookshot): the game starts with no session (mode 'title' below);
-# Host and Join are on its title screen. A session started here (a server in coop.ini) would make the
-# title's Host and Join answer "Co-op is on already in this game".
+# Start Squadala.bat (play.ps1 choose -Hookshot): Squadala on Longshot 4 below, which starts with no session
+# (Host and Join are on its title screen); no host-or-join question.
 if ($Mode -eq 'choose' -and $Hookshot) { $Mode = 'title' }
 # play.ps1 choose without -Hookshot: asks host or join, the last answer first.
 if ($Mode -eq 'choose') {
@@ -55,19 +56,7 @@ if ($Mode -eq 'choose') {
     $Mode = if ($answer.StartsWith('J')) { 'join' } else { 'host' }
     try { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lastMode) | Out-Null; [System.IO.File]::WriteAllText($lastMode, "$Mode`n") } catch { }
 }
-if ($Hookshot) {
-    # The game Build-Hookshot-Coop.bat built (hookshot-build.ps1 notes where, for -Out); its module
-    # reads coop.ini beside longshot.exe. The emulator's own steps below are skipped for it. A game not
-    # built yet, or one an update left behind, is brought up to date after the update check below.
-    $hsGame = Get-KitHookshotGame $kit
-    $exe = Get-KitHookshotExe $hsGame
-    if ($exe) { $emu = Split-Path -Parent $exe; $ini = Join-Path $emu 'coop.ini' }
-}
 if (-not $Hookshot -and -not (Test-Path $exe)) { Write-Host "Not found: $exe"; exit 1 }
-# A Hookshot-only kit (make_kit_hookshot.ps1) has one launcher and no Build-Hookshot-Coop.bat or Host/Join .bat files.
-$hsOnly = Test-Path -LiteralPath (Join-Path (Get-KitTop $kit) 'Start Squadala.bat')
-$hsRetry = if ($hsOnly) { 'Start "Start Squadala.bat" again' } else { 'Run Build-Hookshot-Coop.bat' }
-if ($hsOnly) { $script:KitPackRemake = 'Start "Start Squadala.bat" again: it makes the pack again.' }
 
 # Yes or no, yes when no key comes in $Seconds (an unattended start still updates).
 function Clear-KeysTypedAhead {
@@ -75,6 +64,7 @@ function Clear-KeysTypedAhead {
     [void](Clear-KitKeysAhead)   # (kit-paths.ps1: a local co-op digit is kept, row 302)
 }
 function Read-YesNo([string]$Question, [int]$Seconds) {
+    if (Get-Command Show-KitConsole -ErrorAction SilentlyContinue) { [void](Show-KitConsole) }   # (Squadala.exe's hidden console)
     $redirected = $true
     try { $redirected = [Console]::IsInputRedirected } catch { }
     if ($redirected) {
@@ -194,125 +184,18 @@ if ($Hookshot) {
     foreach ($f in 'longshot-find.ps1', 'longshot-install.ps1') { if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $f)) { . (Join-Path $PSScriptRoot $f) } }
     $v4 = if (Get-Command Get-SquadalaProgramSource -ErrorAction SilentlyContinue) { Get-SquadalaProgramSource $kit } else { $null }
     if ($v4) {
+        [void](Update-KitNucleusHandler $kit)   # (Nucleus's copy of the split-screen handler is the kit's; hookshot-build.ps1 did it up to 0.14.3)
         $code = 1
         # (local co-op asked as the 0.13 start does below: never in the autotest's kit mode, never at a restart from the game's menu)
         try { $code = Invoke-SquadalaV4Start $kit $v4 -Repair:$Repair -AskLocal:(-not $env:OOT_COOP_TEST_KIT -and $RestartOf -le 0) -Restart:($RestartOf -gt 0) -ChooseGame:$ChooseGame } catch { Write-Host "Squadala could not be set up: $($_.Exception.Message)" -ForegroundColor Yellow }
         exit $code
     }
-    if ($ChooseGame) { Write-Host 'Choose Game File is for Squadala on Longshot 4: this kit builds the 0.13 game, which asks for a new game file at its next build (Build-Hookshot-Coop.bat -Game <your .nup>).' -ForegroundColor Yellow }
+    # Longshot 4 only (design-longshot4-install I6): a kit without Squadala's program (scripts\squadala-builders.json or
+    # longshot4\) is broken; the 0.13 game build is gone.
+    Write-Host 'This kit has no Squadala Longshot 4 program (scripts\squadala-builders.json is missing). Get the newest kit: https://github.com/daurosk/oot-remake-multiplayer/releases' -ForegroundColor Yellow
+    exit 1
 }
 
-# Hookshot: the game as this kit wants it, with no step of the player's. Build-Hookshot-Coop runs by
-# itself: co-op only (seconds) when the Hookshot pin is the same, the game built again when the update moved it,
-# and the first build when there is no game yet (the game files are asked for once and remembered). The long
-# builds (no game, a moved game, another pin) ask Y/n first; a module antivirus took is said, not built.
-if ($Hookshot) {
-    # OoT Character Select by Snail (hookshot\CHARACTER-SELECT.txt; owner, 0.11.8): asked once, downloaded from his
-    # own release onto this PC and put in the game's mods folder before the check below, so the game build that check
-    # asks for takes in his code patch (our patches 0034/0035) and the pack its characters. A first start has no game
-    # yet: the step runs after the first build, and the second pass builds the mod's code in (a few minutes).
-    $csDone = $false
-    $csMods = ''
-    # The size-table merge (Invoke-KitSizeTableMerge: parks the pack's menu files in <pack>\_coop-menus or puts them
-    # back) BEFORE every build-need check, not only before the game starts: the need check puts co-op's Characters
-    # tab's code patch in or out by whether its files are parked (Sync-KitCharselNativePatch), so the game is built
-    # for the menus it will read. The tab's code over parked (the game's own) menu files said MsgNotFound on slot 0,
-    # lost the Map tab and left L dead. After a build (its pack step may make the pack again) the loop merges and
-    # checks once more. The start's own merge after the self-tunic step (Use-KitPuppetPack) still runs: merge_self_models
-    # needs your tunic tile there (row 265). The original game (coop-options.ini original_game) touches no size table.
-    $originalGame = @(Get-Content (Join-Path $kit 'coop-options.ini') -ErrorAction SilentlyContinue |
-        Where-Object { $_ -match '^\s*original_game\s*=\s*(on|1|yes|true)\s*$' }).Count -gt 0
-    # The game's mods list in step with that switch before any build check reads it (row 266: a list an older kit
-    # wrote, the switch set or taken out by hand; kit-paths.ps1 Sync-KitOriginalMods, the module's CoopOriginal::Sync).
-    if ($exe) {
-        $l = Sync-KitOriginalMods (Join-Path (Split-Path -Parent $exe) 'mods') $originalGame
-        if ($l) { Write-Host $l }
-    }
-    function Invoke-KitStartMerge {
-        if (-not $exe -or $originalGame) { return }
-        foreach ($l in @(Invoke-KitSizeTableMerge $kit (Split-Path -Parent $exe))) { Write-Host $l }
-    }
-    # A failed or declined build after the step changed the mods folder (review-geno-0118): the folder goes back to what
-    # the game was built with (Undo-KitCharacterSelect), and when that leaves nothing to build the game starts as it
-    # was. $true: start it. The player's answer stays, so the next start tries again.
-    function Restore-KitCharacterSelectStart {
-        if (-not $csMods) { return $false }
-        try { if (-not (Undo-KitCharacterSelect $kit $csMods)) { return $false } } catch { return $false }
-        Write-Host 'Character Select: the game could not be built with it, so it is taken back out for now and the game starts as it was (the next start tries again).' -ForegroundColor Yellow
-        Invoke-KitStartMerge   # (his size table gone: the menus may come back, and the tab's code with them)
-        $n = Get-KitHookshotNeed $kit
-        return (-not $n -or $n -eq 'offline')
-    }
-    # (passes: the first build when there is no game; Character Select's step and its build; a merge and need check
-    # after each build, until one needs no build)
-    for ($pass = 1; $pass -le 4; $pass++) {
-    $builtNow = $false
-    if (-not $csDone -and $exe) {
-        $csDone = $true
-        $csMods = Join-Path (Split-Path -Parent $exe) 'mods'
-        try { [void](Invoke-KitCharacterSelectStep $kit (Split-Path -Parent $exe)) }
-        catch { Write-Host "Character Select was not installed: $($_.Exception.Message). The game starts without it." -ForegroundColor Yellow }
-    }
-    Invoke-KitStartMerge
-    $need = Get-KitHookshotNeed $kit
-    if ($need -eq 'offline') {
-        # (no internet and only the randomizer's download left: the module step is not run again on every start)
-        Write-Host 'offline: using the tools already here (the randomizer is set up at the next start with internet)'
-        $need = ''
-    }
-    if ($need -eq 'quarantine') {
-        Write-Host (Get-KitHookshotNeedText $need) -ForegroundColor Yellow
-        exit 1
-    }
-    # (kit-harden) Files of two builds, or a test kit whose patches are not its game's: never started, never built here.
-    if ($need -eq 'held') {
-        Write-Host (Get-KitHookshotNeedText $need $hsGame $hsOnly $kit) -ForegroundColor Yellow
-        Wait-AnyKey 60
-        exit 1
-    }
-    # ('mixed' goes on below: the start names the file, asks, and builds the game again with -Rebuild on yes. The game is
-    # never started in any other case: a no, or a build that failed, ends the start here.)
-    $built = $true
-    if ($need) {
-        Write-Host (Get-KitHookshotNeedText $need $hsGame $hsOnly $kit)
-        # The long builds ask first (yes by itself after a minute, so an unattended start still builds).
-        $question = Get-KitHookshotNeedQuestion $need
-        if ($question -and -not (Read-YesNo "$question (then the game starts; closing this window cancels)" 60)) {
-            if ($need -ne 'mixed' -and (Restore-KitCharacterSelectStart)) { $built = $false }
-            else {
-                Write-Host $(if ($need -eq 'mixed') { 'Not now. The game is not started with files of two builds; start again and answer yes to build it again.' } elseif ($hsOnly) { 'Not now. Start "Start Squadala.bat" again when you want to set it up.' } else { 'Not now. Build-Hookshot-Coop.bat sets it up (SETUP.md, "Play on Hookshot"); then start this again.' })
-                exit 1
-            }
-        } else {
-            $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-            $buildArgs = if ($need -eq 'mixed') { @('-Rebuild') } else { @() }
-            & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'hookshot-build.ps1') @buildArgs
-            $builtNow = $LASTEXITCODE -eq 0
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "The co-op game could not be brought up to date (above: why). $hsRetry to try again."
-                if ($need -ne 'mixed' -and (Restore-KitCharacterSelectStart)) { $built = $false }
-                else { Wait-AnyKey 60; exit 1 }
-            }
-            $hsGame = Get-KitHookshotGame $kit
-            $exe = Get-KitHookshotExe $hsGame
-        }
-    }
-    # (the game is built with the mods folder as it is now: the state kept for an undo goes)
-    if ($built -and $csMods) { try { Confirm-KitCharacterSelect $kit $csMods } catch { } }
-    if (-not $exe -or ($csDone -and -not $builtNow)) { break }
-    }
-    if (-not $exe) {
-        Write-Host "The co-op game isn't set up yet: none in $hsGame. $(if ($hsOnly) { 'Start ""Start Squadala.bat"" again and let it finish (SETUP.md).' } else { 'Run Build-Hookshot-Coop.bat and let it finish (SETUP.md, ""Play on Hookshot"").' })"
-        exit 1
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) 'hookshot_coop.dll'))) {
-        # The build put it there a moment ago (or the game was ready): gone again means antivirus.
-        Write-Host (Get-KitHookshotQuarantineText) -ForegroundColor Yellow
-        exit 1
-    }
-    $emu = Split-Path -Parent $exe
-    $ini = Join-Path $emu 'coop.ini'
-}
 # The autotest's kit mode only (OOT_COOP_TEST_KIT): starts the game with its window shown WITHOUT activation
 # (STARTF_USESHOWWINDOW, SW_SHOWNOACTIVATE), as tools/autotest/placement.py does for the games it starts itself, so a
 # test game opening does not take the focus from the window being worked in. Start-Process cannot do that. The
@@ -379,44 +262,6 @@ function Set-KitOptionVariables {
         Write-Host "Option: $key=$value$tunicNote"
     }
     Save-KitOptionKeys @($options.Keys)
-}
-if ($Mode -eq 'title') {
-    if (-not $Hookshot) { Write-Host 'play.ps1 title is for the Longshot game (Play-OoT-Coop.bat).'; exit 1 }
-    $running = Get-Process longshot, hookshot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
-    if ($running) { Write-Host 'The co-op game is already running. Host and Join are in its menu, first tab Multiplayer (controller: Minus and Plus together, or Home; keyboard: F1).'; exit 1 }
-    # No session from this start: no server and no join password in coop.ini (the name, the colour and the
-    # last invite code stay), and none in the variables an earlier start in this window may have left.
-    Clear-CoopIniSession $template $ini
-    # coop-options.ini first, as every other start: before 0.11.1 this start never read it, so your colour was
-    # not known to the pack step and your own Link's tunic files were put back to green (v0.11.0 player logs:
-    # "the puppet pack's tunic files are green, your colour is orange"); the module then took the switches
-    # itself ("started without the kit's launcher"). The session's variables go after it all the same.
-    Set-KitOptionVariables
-    # (OOT_COOP_TEST_KIT, the autotest's kit mode, tools/autotest/hookshot.py --kit-a: its test server and join
-    # password stay, as the title menu's Join would set them, and the game's process id goes into that file)
-    $testKit = "$env:OOT_COOP_TEST_KIT"
-    foreach ($v in 'LICHII_COOP_SERVER', 'LICHII_COOP_PASSWORD', 'OOT_COOP_SESSION_PASSWORD', 'OOT_COOP_JOIN_PASSWORD', 'LICHII_COOP_HOST_SAVE') {
-        if ($testKit -and $v -in 'LICHII_COOP_SERVER', 'LICHII_COOP_PASSWORD') { continue }
-        Remove-Item -Path "env:$v" -ErrorAction SilentlyContinue
-    }
-    # -Painted: the module paints your exact tunic colour on green's files (coop_look_live.cpp).
-    [void](Use-KitPuppetPack (Join-Path $emu 'mods\contents\0400486024DEC000\coop-puppet\coop_puppet.json') (Join-Path $kit 'tools\puppet_pack') @(
-        'Puppet pack: not in the co-op game, so the other players show as names only (the game''s chat says so too).',
-        $(if ($hsOnly) { '  It is made from your game file (the one hookshot\game-files.txt names): put that file back, then start again.' } else { '  Run Build-Hookshot-Coop.bat -Game <your .nup> again (SETUP.md, "Play on Hookshot").' })) -Painted)
-    foreach ($l in @(Invoke-KitSizeTableMerge $kit $emu)) { Write-Host $l }   # (#48: a seed from OOTRR's website; after the self-tunic step: row 265)
-    foreach ($l in @(Invoke-KitDiscordStatus $kit $emu)) { Write-Host $l }   # ('Playing Squadala!' on Discord)
-    foreach ($l in @(Get-KitSteamInputHint)) { Write-Host $l -ForegroundColor Yellow }   # (player report 202: a Steam Controller outside Steam)
-    if ($testKit) {   # (the autotest's kit mode: no window activation, Start-KitTestGame above)
-        $game = Get-Process -Id (Start-KitTestGame $exe (Split-Path -Parent $exe))
-    } else {
-        $game = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
-    }
-    if ($game) { try { & (Join-Path $PSScriptRoot 'problem-send.ps1') -Watch $game.Id } catch { } }   # (sending on: after it closes)
-    if ($testKit -and $game) { [System.IO.File]::WriteAllText($testKit, "$($game.Id)`n") }
-    Write-Host 'Game started. Host or Join in the game''s menu, first tab Multiplayer (controller: Minus and Plus together, or Home;'
-    Write-Host 'keyboard: F1; on the title screen Minus alone). Same house: Host, then "Same network". On a VPN: Host, then "VPN".'
-    if (-not $hsOnly) { Write-Host 'Host-Hookshot.bat and Join-Hookshot.bat still host or join from a window like this one instead.' }
-    exit 0
 }
 
 $current = Read-CoopIni $ini
@@ -503,7 +348,7 @@ if ($Port -notmatch '^\d{1,5}$' -or [int]$Port -lt 1 -or [int]$Port -gt 65535) {
 
 # The join password (protocol 9; every session has one, and it encrypts the traffic).
 # Host.bat: server_password in coop-options.ini, or with none (no line or an empty one) a new
-# random one for this session; this game uses the same one. Join.bat and play.cmd change:
+# random one for this session (with a room name: made once and kept for it, kit-paths.ps1); this game uses the same one. Join.bat and play.cmd change:
 # asked each time (the invite code holds it), Enter keeps the saved one.
 $optionsFile = Join-Path $kit 'coop-options.ini'
 $Password = $current.password
@@ -519,6 +364,11 @@ elseif ($relayJoin -and $relayJoin.Password) {
 elseif ($Mode -eq 'host') {
     $hostAccess = Read-KitServerAccess $optionsFile
     $Password = $hostAccess.Password
+    if ($hostAccess.FriendsOnly) {
+        # Steam friends only (friends_only = on): only the game's own Host has the Steam link; never an open game instead.
+        Write-Host "Steam friends only: host from the game's Multiplayer menu (Host a game). Host.bat does not host it."
+        exit 1
+    }
     if ($hostAccess.PublicGame) {
         # A public game: the password is the room's (nobody types it); start-server.ps1 takes the same room.
         $publicRoom = Get-KitPublicRoom $hostAccess $env:OOT_COOP_PUBLIC_ROOM
@@ -544,7 +394,7 @@ elseif ($Mode -eq 'host') {
         $session = Read-KitHostSession $kit $kitServers
         if (-not $session) {
             Write-Host 'A co-op window of this kit (a server or a join helper) is still open, and its join password is not known here.'
-            Write-Host "Close that window, then start $(if ($Hookshot) { 'Host-Hookshot.bat' } else { 'Host.bat' }) again (closing a server disconnects the friends on it)."
+            Write-Host "Close that window, then start Host.bat again (closing a server disconnects the friends on it)."
             exit 1
         }
         $Password = $session.Password
@@ -553,14 +403,25 @@ elseif ($Mode -eq 'host') {
         Write-Host "Your server is still running: joining that session again as the host (same join password and invite code, UDP port $Port). Your friends stay connected."
     }
     elseif ($null -eq $Password) {
-        # No server_password line: a new random password for this session only, put in the
-        # invite code by the server (start-server.ps1 gets it in OOT_COOP_SESSION_PASSWORD).
-        $Password = New-JoinPassword
+        # No server_password line: the one made before for this room name (relay_room), else a new random one, put in
+        # the invite code by the server (start-server.ps1 gets it in OOT_COOP_SESSION_PASSWORD).
+        $Password = Get-KitKeptPassword $hostAccess
+        if ($Password) {
+            Write-Host 'Join password: the one kept for your room name (delete the kept_password line in coop-options.ini for a new one).'
+        } else {
+            $Password = New-JoinPassword
+            Save-KitKeptPassword $optionsFile $hostAccess $Password
+            Write-Host 'Join password: a new random one for this session (it is inside the invite code; nobody types it).'
+            if (Get-KitPasswordRoom $hostAccess) { Write-Host 'It is kept for your room name: the next start uses it again.' }
+        }
         $env:OOT_COOP_SESSION_PASSWORD = $Password
-        Write-Host 'Join password: a new random one for this session (it is inside the invite code; nobody types it).'
     }
     elseif (-not (Test-CoopPassword $Password)) {
         Write-Host 'coop-options.ini: server_password has a space or is longer than 128 characters; the server was not started.'
+        exit 1
+    }
+    elseif (-not (Test-CoopHostPassword $Password)) {
+        Write-Host 'coop-options.ini: server_password is shorter than 6 characters; the server was not started.'
         exit 1
     }
 }
@@ -586,11 +447,7 @@ Write-CoopIni $template $ini $Server $Port $Name $Password
 Write-Host "Co-op: server $Server, port $Port, name $Name, join password $(if ($Password) { 'set' } else { 'not set: the server will refuse' })   (play.cmd change to change the name)"
 
 $user = Join-Path $emu 'user'
-if ($Hookshot) {
-    $running = Get-Process longshot, hookshot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
-    if ($running) { Write-Host 'The co-op game is already running; close it first to use new settings.'; exit 1 }
-}
-elseif (-not (Get-ChildItem (Join-Path $user 'keys') -Filter '*.keys' -ErrorAction SilentlyContinue)) {
+if (-not (Get-ChildItem (Join-Path $user 'keys') -Filter '*.keys' -ErrorAction SilentlyContinue)) {
     Write-Host "No keys in $user\keys yet. SETUP.md says what goes where."
 }
 if (-not $Hookshot) {
@@ -663,73 +520,6 @@ if (-not $Hookshot -and -not $env:LICHII_COOP_HOST_SAVE) {
 # No colour chosen: the colour of the player number you will most likely get, for your own Link too
 # (kit-paths.ps1). Before the pack step, which puts that tunic over the game's.
 [void](Set-KitDefaultColor $Mode $Server)
-if ($Hookshot) {
-    # Original game (Co-op settings, coop-options.ini original_game = on; hookshot/src/coop_original.h): the game as it
-    # came. The module stays off and Longshot loads no mod (the game's mods list says so), so nothing of the pack, the
-    # size tables or Discord is touched here either.
-    # (C2-3: an SDL or renhdrum the player swapped is one warning line, never a stop: kit-paths.ps1 Get-KitGameBuildCheck)
-    $extrasText = Get-KitGameExtrasText @(Get-KitGameBuildExtras (Get-KitHookshotGame $kit))
-    if ($extrasText) { Write-Host $extrasText -ForegroundColor Yellow }
-    $optionsFile = Join-Path $kit 'coop-options.ini'
-    if ((Test-Path $optionsFile) -and @(Get-Content $optionsFile -ErrorAction SilentlyContinue |
-            Where-Object { $_ -match '^\s*original_game\s*=\s*(on|1|yes|true)\s*$' }).Count -gt 0) {
-        foreach ($l in @(Get-KitSteamInputHint)) { Write-Host $l -ForegroundColor Yellow }   # (player report 202: a Steam Controller outside Steam)
-        if ($RestartOf -le 0) { try { . (Join-Path $PSScriptRoot 'start-checks.ps1'); Show-KitMemoryProblem 1 } catch { } }
-        Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) | Out-Null
-        Write-Host 'Original game is on (Co-op settings): the game started as it came, with no co-op and no mods.'
-        Write-Host '  To have them back: the F1 menu''s "Original game" tab, then start the game again.'
-        exit 0
-    }
-    # As the emulator below (kit-paths.ps1 Use-KitPuppetPack): the pack hints, your own tunic (#202), the
-    # puppets off without a pack. The pack is in mods\contents (Build-Hookshot-Coop.bat installs it), and
-    # Hookshot indexes its mod files once at start: this runs before Start-Process.
-    # -Painted: the module paints your exact tunic colour on green's files (coop_look_live.cpp).
-    [void](Use-KitPuppetPack (Join-Path $emu 'mods\contents\0400486024DEC000\coop-puppet\coop_puppet.json') (Join-Path $kit 'tools\puppet_pack') @(
-        'Puppet pack: not in the co-op game, so the other players show as names only (the game''s chat says so too).',
-        $(if ($hsOnly) { '  It is made from your game file (the one hookshot\game-files.txt names): put that file back, then start again.' } else { '  Run Build-Hookshot-Coop.bat -Game <your .nup> again (SETUP.md, "Play on Hookshot").' })) -Painted)
-    foreach ($l in @(Invoke-KitSizeTableMerge $kit $emu)) { Write-Host $l }   # (#48: a seed from OOTRR's website; after the self-tunic step: row 265)
-    foreach ($l in @(Invoke-KitDiscordStatus $kit $emu)) { Write-Host $l }   # ('Playing Squadala!' on Discord)
-    $started = Get-Date
-    foreach ($l in @(Get-KitSteamInputHint)) { Write-Host $l -ForegroundColor Yellow }   # (player report 202: a Steam Controller outside Steam)
-    # Local co-op (scripts\local-coop.ps1): 2 to 4 players on this PC, one game each, game 1 hosts, the others join it.
-    # Asked only for the kit's own start (title mode), never in the autotest's kit mode.
-    $localPlayers = 1
-    # (not at a restart from the game's menu: one game restarts, design-restart-472)
-    if ($Mode -eq 'title' -and -not $env:OOT_COOP_TEST_KIT -and $RestartOf -le 0) {
-        . (Join-Path $PSScriptRoot 'local-coop.ps1')
-        $localPlayers = Read-KitLocalPlayers $kit
-    }
-    if ($RestartOf -le 0) {   # (too little free memory for the games about to start: one line; split screen is one game)
-        try {
-            . (Join-Path $PSScriptRoot 'start-checks.ps1')
-            Show-KitMemoryProblem $(if ($localPlayers -gt 1 -and (Get-KitLocalSplitWanted $kit)) { 1 } else { $localPlayers })
-        } catch { }
-    }
-    if ($localPlayers -gt 1) {
-        $games = @(Start-KitLocalCoop $kit $exe $localPlayers)
-        if (-not $games) { exit 1 }
-        foreach ($g in $games) { try { & (Join-Path $PSScriptRoot 'problem-send.ps1') -Watch $g.Id } catch { } }
-        if ($games.Count -eq 1) {   # (split screen: one game for every player, local-coop.ps1 Start-KitLocalSplit)
-            Write-Host "Game started. Its log ($(Get-KitGameLogName) in the game's logs folder) says 'local co-op: split screen: ...'."
-        } else {
-            Write-Host "Games started. Each one's log: $(Get-KitGameLogName) in its logs folder (game 2 to $localPlayers`: $(Join-Path (Split-Path -Parent $exe) 'local-players')); collect-logs.cmd takes them all."
-        }
-        # (row 508: a game closed right after its start: the red lines above stay on the screen; a good start closes at once)
-        if (@($script:KitLocalClosed).Count) {
-            Write-Host "Local co-op: $(@($script:KitLocalClosed).Count) game(s) closed. Read the red lines above; collect-logs.cmd makes the zip to send." -ForegroundColor Red
-            Wait-AnyKey 60
-        }
-        exit 0
-    }
-    if ($Mode -in 'host', 'join', 'change') {   # (a session from this start: Longshot v4's Skip title screen waits, 0028)
-        . (Join-Path $PSScriptRoot 'local-coop.ps1')
-        Set-KitSessionLists
-    }
-    $game = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
-    if ($game) { try { & (Join-Path $PSScriptRoot 'problem-send.ps1') -Watch $game.Id } catch { } }   # (sending on: after it closes)
-    Write-Host "Game started. Its log ($(Get-KitGameLogName) in the game's logs folder) says 'coop: module loaded', then 'coop: connected'."
-    exit 0
-}
 # AMD cards: shader libraries off unless the player chose (kit-paths.ps1, issue 118).
 $cardList = $null
 try { $cardList = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 -ErrorAction Stop) } catch { }

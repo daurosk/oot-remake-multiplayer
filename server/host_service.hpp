@@ -20,8 +20,10 @@
 #include <string>
 #include <vector>
 
+#include "ban_list.hpp"
 #include "coop/protocol/official_mark.hpp"
 #include "enet_server.hpp"
+#include "player_id.hpp"
 #include "nat_codes.hpp"
 
 namespace coop::server {
@@ -76,6 +78,13 @@ struct HostServiceConfig {
   // same-network door, and the game port listens on 127.0.0.1 only, so nobody reaches it but through the relay
   // and no player learns the host's address. A private game (false) may not use a password of the public shape.
   bool public_game = false;
+  // A public game holds each new player for the host's answer (SessionConfig::approve_joins is set on by start()):
+  // the room is on the relay's open list and its password is public, so without it a stranger is in with no host step.
+  // true: the host chose to let them in at once (coop_server --open-joins, HosCoopHostOptions::open_joins). A
+  // dedicated session (no host to answer, docs/official-game.md) is never held.
+  bool public_open_joins = false;
+  // A public game's SessionConfig::max_guest_seats: one split-screen player besides each guest's own.
+  static constexpr std::uint8_t kPublicGuestSeats = 1;
   // The official game's key (coop_server --official-key-file, docs/official-game.md): with a public game, each
   // listing goes with a fresh signed proof (protocol::official_sign: room, listing version, time), so kits show the
   // room as the official public game. Never logged.
@@ -150,6 +159,14 @@ class HostService {
   // (Navi) New Game+: the hosting game's level (Session::set_ngplus). Between
   // service() calls, on the same thread.
   void set_ngplus(std::uint8_t level);
+  // The host's Steam helper's "PEER <n> in <port> <member>" / "out" (Session::set_steam_member; member 0 forgets).
+  // Between service() calls, on the same thread.
+  void set_steam_member(std::uint16_t port, std::uint64_t member);
+  // Steam ways (design-direct-connection-0144): the host helper's "ME" (Session::set_steam_host; 0: the helper is
+  // gone), and the EXPECT / FORGET lines its helper must be told (Session::take_steam_orders). Between service()
+  // calls, on the same thread.
+  void set_steam_host(std::uint64_t member);
+  std::vector<Session::SteamOrder> take_steam_orders();
   // The host changes the join password while hosting: new joins need the new
   // one (players already in stay in), answer codes and punches are signed with
   // it, and the invite code is made again with it. False (and `error` says why)
@@ -191,8 +208,6 @@ class HostService {
 
 // "1.2.3.4" for an IPv4 address held first dotted part highest.
 std::string show_ipv4(std::uint32_t ip);
-// The host's kept bans file (one lobby id of a player key, "k:" and hex, a line; comments and anything else skipped):
-// read sorted, written whole. The game's Host (coop-bans.txt) and coop_server --bans-file use it.
 // Row 260: what the in-process server holds, for the host's memory line every 30 s (coop_host_menu.cpp):
 // "server: <n> connections, deferred <n> (<bytes> B), ... ; enet: <n> peers, out <bytes> B (largest <bytes>), ...".
 std::string host_memory_line(const Session::Sizes& sizes, const EnetServer::Queues& queues);
@@ -201,7 +216,33 @@ std::string host_memory_line(const Session::Sizes& sizes, const EnetServer::Queu
 // rejoin 1" (fix-net-silent-drops-0143). A problem line (problem-report.ps1: "could not").
 std::string refused_sends_line(const EnetServer::RefusedSends& refused, std::size_t most = 4);
 
-std::vector<std::string> read_ban_file(const std::string& path);
-void write_ban_file(const std::string& path, const std::vector<std::string>& bans);
+// design-perma-ban-0144: the host's kept bans, beside the old bans file (the game's Host: coop-bans.txt beside coop.ini;
+// coop_server --bans-file: the official game's bans.txt): coop-host-key.txt (the host's id, made once) and
+// coop-banlist.txt (the list). The old file is read ONCE, when there is no coop-banlist.txt yet (each "k:" key becomes
+// an earlier ban by its hk), and then left alone, so an older release still finds its bans. `note`: what happened,
+// never an id. An empty old_bans_file: a key and list for this run only.
+struct KeptBans {
+  std::shared_ptr<const HostIdentity> identity;
+  std::shared_ptr<BanList> list;
+  std::string list_path;
+  std::uint64_t written = 0;   // the list's version() last written
+  std::uint64_t failed = 0;    // the version a write failed for (read-only file, full disk): tried again once it changes
+  std::string note;
+  // Phase 2: coop-known.txt beside it (the players this host knows: SessionConfig::known_players); made "since" today
+  // when there is none (no older file tells who the host played with).
+  std::shared_ptr<KnownPlayers> known;
+  std::string known_path;
+  std::uint64_t known_written = 0;
+  std::uint64_t known_failed = 0;   // (as failed, for coop-known.txt)
+};
+KeptBans open_kept_bans(const std::string& old_bans_file, std::int32_t today);
+// Writes the list (and the known players) when it changed since the last write (KeptBans::written, known_written).
+void save_kept_bans(KeptBans& bans);
+// The known players alone (save_kept_bans does it too): when they changed since the last write.
+void save_known_players(KeptBans& bans);
+// The old file's raw keys ("k:" and 32 hex digits a line), for the one-time read.
+std::vector<protocol::PlayerKey> read_old_ban_keys(const std::string& path);
+// Today in days since 1970, UTC.
+std::int32_t today_utc();
 
 }  // namespace coop::server

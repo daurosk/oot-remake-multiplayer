@@ -2,12 +2,12 @@
 bottom left corner, in the game's own HUD text, fading after 10 s (the owner, 2026-12-12: "a global chat ... easy to
 read and works like other multiplayer games ... in the bottom left ... uses native textures").
 
-Made as co-op's chat window CoopTalk_00 is (coop_talk.py, row 340): the talk window's layout MessageDialog_00 on a
-screen of the banner's class UISimpleInfoScreen (reads no pad; opened and closed by co-op with slots 5 and 6), built from
-the player's own files at pack time, under its own name, with:
+A screen of the banner's class UISimpleInfoScreen (reads no pad; opened and closed by co-op with slots 5 and 6), built
+from the player's own files at pack time, under its own name, on the game's smallest layout with one part, BASE
+PlayerStatus3D_00 (RootPane, N_Pos_00, its part Pa_DiveGauge_00: 1.8 KB, a 20 KB screen heap), with:
 
-  - N_Pos_00 (pane 1: the whole dialog, frame, name plate and text) stored hidden: nothing of the talk window shows;
-  - PARTS copies of the layout's part Pa_ABtn_00 appended under RootPane, each stored hidden and each another of
+  - N_Pos_00 (the dive gauge) stored hidden: nothing of that layout shows;
+  - PARTS copies of the layout's part Pa_DiveGauge_00 appended under RootPane, each stored hidden and each another of
     Common's own part layouts (ui_pack.Copy part_layout, its overrides left off):
       Pa_CoopChatBg_0      PaMessageLogSplitBg_00, the dialogue log's own row backing (the open box's panel; phase 4)
       Pa_CoopChatScroll_0  PaScrollBar_00, the dialogue log's scroll mark (phase 4)
@@ -17,12 +17,18 @@ the player's own files at pack time, under its own name, with:
     in that order, so the backing is drawn first, under everything. The co-op module (hookshot/src/coop_chat_log.h)
     places, fills, tints and fades them with the party HUD's pane calls.
 
+  NOT the talk window's layout (fix-crash-screen-alloc-null-0144): 0.14.3 built this on MessageDialog_00 with the whole
+  dialog stored hidden, and a hidden pane is built all the same: a Resident 1624 KB screen heap (the talk window's
+  1295 KB + the parts) at the bottom of the fixed 29244 KB StaticScreenHeap, which left Character Select's
+  CharacterMenu_00 (2991 KB, made on demand in the heap's top free block) too little room: its layout build wrote
+  through a NULL alloc (reports/rca-crash-screen-alloc-null-0144.md). On BASE the screen is the parts and ~20 KB.
+
   UI/Layout2Archive/Common: CoopChat_00.buil, COPIES copies as the game's layouts.
   UI/LayoutArchiveCategory: CoopChat_00 listed under Common (in name order).
   RSDB/UIScreen: the screen's row, Class UISimpleInfoScreen, Resident, SORT_KEY 2998: one under the talk window's
       (CoopTalk_00, 2999), so every screen of the game's and co-op's chat window draw over it.
   Mals/*: LayoutMsg/CoopChat_00.msbt, a copy of MessageDialog_00's messages (a layout's text panes read their layout's
-      file); co-op sets the texts itself.
+      file; as 0.14.3, BASE has no messages file); co-op sets the texts itself.
 
 All or nothing: any file not as expected is a CoopChatError (or the reader's UiPackError) and the pack leaves the
 screen out; the module then keeps chat as 0.14.2 (its FLAG RULE: no CoopChat_00 found = the talk window path).
@@ -30,7 +36,9 @@ screen out; the module then keeps chat as 0.14.2 (its FLAG RULE: no CoopChat_00 
 from . import coop_menu, coop_talk, pause_menu, ui_pack
 
 SCREEN = "CoopChat_00"                 # the screen's and its layout's name (coop_chat_log.h kChatLayoutName)
-SOURCE = coop_talk.SOURCE              # MessageDialog_00, the game's talk window
+SOURCE = coop_talk.SOURCE              # MessageDialog_00, the game's talk window (its row, its messages)
+BASE = "PlayerStatus3D_00"             # the layout the screen is built on (RootPane, N_Pos_00, Pa_DiveGauge_00)
+BASE_PANES = ("RootPane", "N_Pos_00", "Pa_DiveGauge_00")
 SOURCE_CLASS = coop_talk.SOURCE_CLASS
 CLASS = coop_talk.CLASS                # UISimpleInfoScreen: no pad, nothing in its step
 BANNER = coop_talk.BANNER
@@ -44,8 +52,8 @@ SORT_KEY = 2998                        # under CoopTalk_00's 2999 (coop_talk.SOR
 UNDER_OURS = coop_talk.UNDER_OURS
 ROW = {"ArchiveCategory": ["Common"], "BodyLayoutFile": SCREEN, "Class": CLASS, "LifetimeGroup": "Resident",
        "Name": SCREEN, "SortKey": SORT_KEY}
-HIDE = ("N_Pos_00",)                   # the whole dialog (MessageDialog_00 pane 1)
-PART_SOURCE = "Pa_ABtn_00"             # the part copied: a part of the talk window's own, without child panes
+HIDE = ("N_Pos_00",)                   # the dive gauge (BASE pane 1; the module hides N_Pos_00 again after each open)
+PART_SOURCE = "Pa_DiveGauge_00"        # the part copied: BASE's own, without child panes
 ROWS = 8                               # rows of the open box (the passive log shows up to 5 of them)
 LABEL = "PaEnemyLocation_00"           # a line of the game's text (T_Text_00, T_Text_01): party_hud.LABEL
 LABEL_SIZE = (1000.0, 76.0)            # party_hud.LABEL_SIZE
@@ -103,16 +111,16 @@ def _copy(n):
 
 
 def make_layout(source):
-    """CoopChat_00.buil from the talk window's layout (see the notes)."""
+    """CoopChat_00.buil from BASE's layout (see the notes). BASE must be the game's as read: its three panes only, so
+    nothing else (a mod's grown copy) is built on every boot."""
     panes, _ = ui_pack.read_layout(source)
-    have = {p.name for p in panes}
-    if coop_menu.layout_name(source) != SOURCE:
-        raise CoopChatError("the layout is not %s" % SOURCE)
-    for n in ("RootPane",) + HIDE + (PART_SOURCE,):
-        if n not in have:
-            raise CoopChatError("%s has no %s" % (SOURCE, n))
+    have = [p.name for p in panes]
+    if coop_menu.layout_name(source) != BASE:
+        raise CoopChatError("the layout is not %s" % BASE)
     if any(n in have for n in names()):
-        raise CoopChatError("%s has co-op's chat rows already" % SOURCE)
+        raise CoopChatError("%s has co-op's chat rows already" % BASE)
+    if tuple(have) != BASE_PANES:
+        raise CoopChatError("%s is not the game's (panes %s)" % (BASE, ", ".join(have[:8])))
     try:
         d = coop_menu.hide(coop_menu.rename(source, SCREEN), HIDE)
         return ui_pack.clone_parts(d, [_copy(n) for n in names()])
@@ -164,14 +172,14 @@ def make(reader, dicts, recompress):
     plain = dicts.decompress(raw)
     entries = sarc.read_entries(plain)
     have = dict(entries)
-    if SOURCE + ".buil" not in have:
-        raise CoopChatError("%s has no %s" % (COMMON_ARCHIVE, SOURCE + ".buil"))
+    if BASE + ".buil" not in have:
+        raise CoopChatError("%s has no %s" % (COMMON_ARCHIVE, BASE + ".buil"))
     if SCREEN + ".buil" in have:
         raise CoopChatError("%s has %s already" % (COMMON_ARCHIVE, SCREEN + ".buil"))
     for layout in part_layouts():
         if layout + ".buil" not in have:
             raise CoopChatError("%s has no %s" % (COMMON_ARCHIVE, layout + ".buil"))
-    ours = make_layout(have[SOURCE + ".buil"])
+    ours = make_layout(have[BASE + ".buil"])
     ui_pack.check_own_parts(entries, entries + [(SCREEN + ".buil", ours)], COMMON_ARCHIVE)
     entries = entries + [(SCREEN + ".buil", ours)] * COPIES
     archive = sarc.write(entries, data_align=16)
@@ -212,8 +220,8 @@ def build(romfs, out_romfs, dicts, table, write, recompress, log=print, run=None
     run.commit(files, growth)
     for rel, data in files.items():
         write(out_romfs, rel, data)
-    log("co-op's chat log: %s, the talk window's layout with %d rows of the game's HUD text (%d files)"
-        % (SCREEN, len(names()), len(files)))
+    log("co-op's chat log: %s, %s's layout with %d rows of the game's HUD text (%d files)"
+        % (SCREEN, BASE, len(names()), len(files)))
     return list(files)
 
 

@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
@@ -82,6 +83,7 @@ struct Sample {
   std::optional<Vec3> velocity;
   std::optional<Quat> rotation;
   std::optional<std::uint8_t> guard_state;  // PLAYER_SAMPLE component 12 (build-pvp-shield-block-p1)
+  std::optional<protocol::StatusLook> status;  // PLAYER_SAMPLE component 13 (design-enemy-status-looks P2)
 };
 
 // What happened to a PLAYER_SAMPLE handed to Presence.
@@ -141,6 +143,8 @@ class Player {
   std::deque<Sample> samples_;
   std::optional<std::uint64_t> last_shown_us_;
   ShowDelay delay_;  // report 37: how late this player is drawn
+  // fix-players-choppy-0144: per bone of Link's pose, its last made time and value.
+  std::vector<std::pair<std::uint64_t, protocol::PoseBone>> bone_sent_;
 };
 
 class Presence {
@@ -181,6 +185,10 @@ class Presence {
   // receiver's estimate of the server clock): its age sets how late that
   // player is drawn (show_delay.hpp).
   void seen(std::uint8_t number, std::uint64_t sample_us, std::uint64_t server_now_us);
+  // fix-players-choppy-0144: the same for a PLAYER_POSE of `number`: its limbs are drawn with
+  // the same delay, so it must cover their age and interval too (ShowDelay::seen_pose).
+  // Its gap is the longest time since one of the moving bones it carries was last sent (the bone budget's resend).
+  void seen_pose(std::uint8_t number, const protocol::PlayerPose& pose, std::uint64_t server_now_us);
   // How late `number` is drawn now (at least Settings::show_delay_us); the
   // floor for a player not known.
   std::uint64_t show_delay_us(std::uint8_t number) const;

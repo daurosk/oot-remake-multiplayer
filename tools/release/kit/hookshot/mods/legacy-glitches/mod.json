@@ -1,0 +1,8 @@
+{
+  "id": "legacy-glitches",
+  "name": "Legacy Glitches",
+  "version": "1.0.0",
+  "author": "Layz",
+  "description": "Native HSS (hookshot storage) as in the older game: one instruction of the game's code made a no-op. Each player's own choice; switching it takes a restart.",
+  "coop": "own"
+}

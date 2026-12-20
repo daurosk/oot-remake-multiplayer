@@ -59,9 +59,23 @@ void SetSaveRequests(bool on);
 // `autosave` (AskOwnAutoSave); none when no file is played.
 enum class SaveRequest { none, guests, test };
 SaveRequest TakeSaveRequest();
-// The test commands' `autosave` (rejoin-host-273-2): our game asked for its own autosave with the same call, at the
-// game-thread step. False when it cannot be: no file played, or a runtime with no such call (the emulator).
+// The test commands' `autosave` (rejoin-host-273-2) and a Trial of Courage Start: our game asked for its own autosave
+// with the same call, at the game-thread step. False when it cannot be: on the title, or a runtime with no such call (the
+// emulator). Also solo, with co-op off and after a session (it goes by the title, not by a session's frames).
 bool AskOwnAutoSave();
+// build-trial-start-cooldown-0144 (rca-trial-no-enemies-0144 fault 2): how our own ask stands at Hookshot's game-thread
+// step (RequestHostAutoSave notes it; each AskOwnAutoSave starts it anew), for a Trial Start's wait (KitSaving).
+// waiting: no answer yet (or none noted: the emulator); cooldown / off / other: the gate's step at its last refusal
+// (its cooldown after a save; the game's autosave-off Bool, for good; anything else); taken: the gate took it, the
+// game saves at its next step; ended: the ask's window ended refused. left_us: the cooldown still lasts about this
+// long, at the rate it fell between two refusals (none: not measured yet, or it does not fall: the pause menu).
+struct OwnAutoSave {
+    enum class Gate : std::uint8_t { waiting, cooldown, off, other, taken, ended };
+    Gate gate = Gate::waiting;
+    std::optional<std::uint64_t> left_us;
+};
+void NoteOwnAutoSave(OwnAutoSave::Gate gate, std::optional<std::uint64_t> left_us = std::nullopt);
+OwnAutoSave OwnAutoSaveWait();
 // row 583: our game refused the guests' autosave ask for its cooldown after its own save, and that cooldown outlasts
 // the round's window (Hookshot measured it): the round ends at once with our save on disk (save::Planner's
 // end_round_cooldown), so the guests do not wait the whole window for nothing.
@@ -117,6 +131,18 @@ bool PlaysRaceSave();
 void NoteTitle(bool title_up);
 // What NoteTitle last said (false on the emulator, which has no title module).
 bool TitleUp();
+// fix-stuck-load-title-subscreen-0144: Hookshot's title module, from the title screen's own calls (CoopTitle OnTitle):
+// the game's UITitleScreen lives, from its set-up to its deleting destructor (HOS_COOP_TITLE_GONE). A page of the title
+// (Options) only hides it (NormalTitle.module: SeqOneShotSetScreenVisible Title_00 false) and stops its step, so
+// TitleUp is false there while this stays true; a file pick (Continue, New Game, a host's save) unloads it
+// (CloseTitle.module: SeqExecuteCloseAndUnloadScreen Title_00) as its load starts. False on the emulator.
+void NoteTitleScreen(bool lives);
+bool TitleScreen();
+// On the title: its menu up or a page of it open over it (TitleUp || TitleScreen). Not on the title: play or a load.
+bool OnTitle();
+// The title's focused button as its step last saw it (-1: none yet this run), for the stuck-load record.
+void NoteTitleFocus(int button);
+int TitleFocus();
 // Player report 124: true once after each switch of the save folder (every switch: a join's host's save, Resync from
 // host, back to the player's own folder for a new session). Hookshot's title step then has the game re-read its save
 // list (its caption manager: Continue and Load), as the game itself does at boot.
@@ -178,9 +204,16 @@ void ResumePendingSwitch();
 // (save::trial_dir_of), so no save of the run can reach the story folder. Hookshot only (the folder switch); on the
 // title's menu with no file loaded only. SetTrial(true): the trial folder is mounted (its run file written BEFORE, while
 // it is not mounted: Longshot plays a work copy made at the mount); a run holds it, so HomeFrame leaves it. false: back
-// to today's choice (the own folder, or the co-op folder of a guest that chose it). False when it could not be done
-// (not on the title, a file loaded, no switch, the remount refused). Any thread.
-bool SetTrial(bool want);
+// to exactly the folder the trip left (the own folder; the co-op folder of a guest, or of a host on the group's save),
+// whatever the session is now. False when it could not be done (not on the title, a file loaded, no switch, the remount
+// refused). `story_slot`: the slot the run file was made from, which a guest that joins during the run gets (empty: the
+// newest of the folder left). Any thread.
+bool SetTrial(bool want, const std::string& story_slot = {});
+// trial-saves-trips-0144: from here to the title and until the way home's file is loading, only SetTrial switches the
+// save folder: a role change, a reconnect, a host that left or the host's save coming in waits for the next title, as
+// with a file loaded. False when `story_dir` is not the folder mounted now. DropTripHold: the trip ended before SetTrial.
+bool HoldForTrip(const std::string& story_dir);
+void DropTripHold();
 // A run holds the trial folder (SetTrial(true) and no SetTrial(false) since).
 bool TrialOn();
 // The folder SetTrial last asked for is mounted, on the title's menu with no file loaded: for a run, the trial folder

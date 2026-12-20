@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <ostream>
 #include <optional>
 #include <set>
@@ -526,15 +527,21 @@ TEST_CASE("boss scenes: another's death is asked as the boss's own death setting
         b.Receive(death);
         CHECK(b.Tick(At(kInRoom, 2), {}, 1'000'000).play == std::optional<std::string>("Dm_Deku_BossOut"));
     }
-    SUBCASE("the boss rush and Ganondorf: the death flow, as before") {
+    SUBCASE("the boss rush: the death flow, as before, and Ganondorf in his castle: his own death setting") {
         Director b;
         const Vec starter{0.0f, 0.0f, 0.0f};
         b.Receive(Scene(1, kGohma, proto::BossSceneKind::outro_start, starter, "GohmaStage"));
         CHECK(b.Tick(with_boss(At(Vec{10.0f, 0.0f, 0.0f}, 2, false, "GohmaStage")), {}, 1'000'000).play ==
               std::optional<std::string>("Dm_Deku_BossOut"));
+        // fix-ganondorf-end-black-0144: the flow alone ended black with no collapse in every game but the owner's.
         Director g;
         g.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, starter, "InsideGanonCastle"));
         CHECK(g.Tick(with_boss(At(Vec{10.0f, 0.0f, 0.0f}, 2, false, "InsideGanonCastle")), {}, 1'000'000).play ==
+              std::optional<std::string>("InsideGanonCastle_Dungeon_BossDie_1"));
+        // Ganondorf in a boss rush stage (not his death scene): the death flow, as before.
+        Director r;
+        r.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, starter, "GanondorfStage"));
+        CHECK(r.Tick(with_boss(At(Vec{10.0f, 0.0f, 0.0f}, 2, false, "GanondorfStage")), {}, 1'000'000).play ==
               std::optional<std::string>("Dm_InsideGanonCastle_BossOut"));
     }
 }
@@ -674,6 +681,7 @@ TEST_CASE("boss scenes: row 361: nobody is moved past the door of a boss their g
 
     SUBCASE("during the intro: a joiner before the door gets a chat line, no intro, and walks in itself") {
         Director c;
+        c.SetDoorEntry(false);  // design-boss-door-entry-0142 off: today's rule (boss_door_test: the door entry)
         c.Receive(start);
         Actions out = c.Tick(at(before_door, 3), {}, 1'100'000);
         CHECK_FALSE(out.play);  // fix-boss-intro-unmade-0143: no intro without the boss
@@ -685,6 +693,7 @@ TEST_CASE("boss scenes: row 361: nobody is moved past the door of a boss their g
     }
     SUBCASE("in the fight: a late arrival before the door is not moved, through the door its intro is skipped") {
         Director c;
+        c.SetDoorEntry(false);  // design-boss-door-entry-0142 off: today's rule (boss_door_test: the door entry)
         c.Receive(start);
         c.Tick(Local{}, {}, 1'100'000);  // loading elsewhere
         proto::BossScene end = Scene(1, kBarinade, proto::BossSceneKind::intro_end, in_room, jabu);
@@ -701,6 +710,7 @@ TEST_CASE("boss scenes: row 361: nobody is moved past the door of a boss their g
     }
     SUBCASE("a game that has her (out of the room, then back before the door) is moved in as before") {
         Director c;
+        c.SetDoorEntry(false);  // design-boss-door-entry-0142 off: today's rule (boss_door_test: the door entry)
         c.Receive(start);
         c.Receive(Scene(1, kBarinade, proto::BossSceneKind::intro_end, in_room, jabu));
         c.Tick(Local{}, {}, 20'000'000);
@@ -730,8 +740,9 @@ TEST_CASE("boss scenes: fix-boss-intro-unmade-0143: no intro where our game has 
     proto::BossScene start = first.send[0];
     start.player_number = 1;
 
-    SUBCASE("boss not made (unread or read gone): no intro, one chat line naming the starter") {
+    SUBCASE("boss not made, door entry off (unread or read gone): no intro, one chat line naming the starter") {
         Director c;
+        c.SetDoorEntry(false);  // build-boss-rooms-0144: every event-appear room takes the door entry when on
         c.Receive(start);
         Actions out = c.Tick(at(2), {}, 1'100'000);
         CHECK_FALSE(out.play);
@@ -741,12 +752,23 @@ TEST_CASE("boss scenes: fix-boss-intro-unmade-0143: no intro where our game has 
         CHECK(c.phase(kVolvagia) == Phase::intro);
         CHECK(c.Tick(at(2), {}, 1'200'000).chat.empty());  // once per fight
         Director d;
+        d.SetDoorEntry(false);
         d.Receive(start);
         Local gone = at(3);
         gone.boss_made = false;
         Actions out3 = d.Tick(gone, {}, 1'100'000);
         CHECK_FALSE(out3.play);
         CHECK(out3.chat.size() == 1);
+    }
+    SUBCASE("boss not made, door entry on (phase 2, build-boss-rooms-0144): no intro, no chat, the door entry instead") {
+        Director c;
+        c.Receive(start);
+        Actions out = c.Tick(at(2), {}, 1'100'000);
+        CHECK_FALSE(out.play);
+        CHECK(out.chat.empty());
+        bool door = false;
+        for (const auto& line : out.log) door = door || line.find("door entry instead") != std::string::npos;
+        CHECK(door);
     }
     SUBCASE("boss made: the intro plays here as today") {
         Director c;
@@ -1020,4 +1042,787 @@ TEST_CASE("fix-boss-entry-giveup-0143: a move that worked starts the move tries 
         moves += b.Tick(At(corridor, 2), {}, t).move_to ? 1 : 0;
     }
     CHECK(moves == Director::kMoveRounds + Director::kMoveTries);
+}
+
+TEST_CASE("bsc-scenes-fix-close-0144: a fight first heard at its death is late, one heard from its start is not") {
+    Director heard, late;
+    heard.Receive(Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+    heard.Tick(At(kInRoom, 2), {}, 100'000'000);
+    CHECK_FALSE(heard.DeathBegun(kGohma));
+    CHECK_FALSE(late.DeathBegun(kGohma));
+    const proto::BossScene death = Scene(1, kGohma, proto::BossSceneKind::outro_start, kInRoom);
+    heard.Receive(death);
+    late.Receive(death);  // joined (or rejoined: Reset) mid-fight: its start never came here
+    heard.Tick(At(kInRoom, 2), {}, 200'000'000);
+    late.Tick(At(kInRoom, 3), {}, 200'000'000);
+    CHECK(heard.DeathBegun(kGohma));
+    CHECK(late.DeathBegun(kGohma));
+    CHECK_FALSE(heard.Late(kGohma));
+    CHECK(late.Late(kGohma));
+    SUBCASE("a new intro is a new fight: late no more") {
+        late.Receive(Scene(1, kGohma, proto::BossSceneKind::outro_end, kInRoom));
+        late.Tick(At(kInRoom, 3), {}, 250'000'000);
+        REQUIRE(late.phase(kGohma) == Phase::done);
+        late.Tick(At(kInRoom, 3, true), Took("Dm_Deku_BossIn"), 300'000'000);
+        CHECK_FALSE(late.Late(kGohma));
+        CHECK_FALSE(late.DeathBegun(kGohma));
+    }
+}
+
+TEST_CASE("design-boss-event-flag-0142 P3: the boss-asked settings come from the boss's own table, not the name list") {
+    using CoopBossScenes::Kind;
+    using CoopBossScenes::OfEvent;
+    CHECK(OfEvent("InsideTheDekuTree_BossAppear") == std::optional(std::pair<std::uint8_t, Kind>{0, Kind::intro}));
+    CHECK(OfEvent("InsideTheDekuTree_BossDie") == std::optional(std::pair<std::uint8_t, Kind>{0, Kind::outro}));
+    CHECK(OfEvent("InsideTheDekuTree_BossDie_DreamWorld") == std::optional(std::pair<std::uint8_t, Kind>{0, Kind::outro}));
+    CHECK(OfEvent("Get_StoneOfFire_DefeatBoss") == std::optional(std::pair<std::uint8_t, Kind>{1, Kind::outro}));
+    CHECK(OfEvent("Get_StoneOfFire_AppearBoss") == std::optional(std::pair<std::uint8_t, Kind>{1, Kind::intro}));  // listed
+    CHECK(OfEvent("SageOfSpirit_BossEnd") == std::optional(std::pair<std::uint8_t, Kind>{7, Kind::outro}));
+    CHECK(OfEvent("InsideGanonCastle_Dungeon_BossDie_1") == std::optional(std::pair<std::uint8_t, Kind>{8, Kind::outro}));
+    CHECK(OfEvent("InsideGanonCastle_Dungeon_BossDie_2") == std::optional(std::pair<std::uint8_t, Kind>{9, Kind::outro}));
+    // Ganon's sword moment is its own row's intro, never his death; the sisters' merge and his bind theirs.
+    CHECK(OfEvent("InsideGanonCastle_Dungeon_Boss_GetMasterSword") ==
+          std::optional(std::pair<std::uint8_t, Kind>{11, Kind::intro}));
+    CHECK(OfEvent("SageOfSpirit_BossChange") == std::optional(std::pair<std::uint8_t, Kind>{10, Kind::intro}));
+    CHECK(OfEvent("InsideGanonCastle_Dungeon_BossBind0") == std::optional(std::pair<std::uint8_t, Kind>{12, Kind::intro}));
+    // Mini-bosses have no row.
+    CHECK_FALSE(OfEvent("SageOfSpirit_MiddleBossEnd"));
+}
+
+TEST_CASE("fix-ganon-p2-black-0144: a mid-fight stage change is never skipped (Ganon's Master Sword moment)") {
+    constexpr std::uint8_t kSword = 11;
+    REQUIRE(CoopBossScenes::Bosses()[kSword].intro == "InsideGanonCastle_Dungeon_Boss_GetMasterSword");
+    const std::string field = "FinalBattleField";
+    const Vec at{27.2f, 100.0f, -0.3f};
+    SUBCASE("a follower's is not skipped when the starter's ends (the host's 240 s black screen)") {
+        Director b;
+        b.Receive(Scene(2, kSword, proto::BossSceneKind::intro_start, at, field));
+        Actions out = b.Tick(At(at, 1, false, field), {}, 1'000'000);
+        REQUIRE(out.play == std::optional<std::string>("InsideGanonCastle_Dungeon_Boss_GetMasterSword"));
+        b.Tick(At(at, 1, true, field), Took("InsideGanonCastle_Dungeon_Boss_GetMasterSword"), 1'200'000);
+        b.Receive(Scene(2, kSword, proto::BossSceneKind::intro_end, at, field));
+        out = b.Tick(At(at, 1, true, field), {}, 50'000'000);
+        CHECK_FALSE(out.skip);
+        CHECK(b.phase(kSword) == Phase::fight);
+        CHECK_FALSE(b.Tick(At(at, 1, true, field), {}, 50'600'000).skip);
+        CHECK_FALSE(b.Tick(At(at, 1, true, field), {}, 51'200'000).skip);
+    }
+    SUBCASE("a game whose own Ganon reaches it after the first one's ended plays it too (player 3)") {
+        Director c;
+        c.Receive(Scene(2, kSword, proto::BossSceneKind::intro_start, at, field));
+        c.Tick(At(Vec{200.0f, 100.0f, 0.0f}, 3, false, field), {}, 1'000'000);  // too far: not played
+        c.Receive(Scene(2, kSword, proto::BossSceneKind::intro_end, at, field));
+        c.Tick(At(Vec{200.0f, 100.0f, 0.0f}, 3, false, field), {}, 50'000'000);
+        REQUIRE(c.phase(kSword) == Phase::fight);
+        CHECK_FALSE(c.Tick(At(at, 3, true, field), Took("InsideGanonCastle_Dungeon_Boss_GetMasterSword"), 90'000'000).skip);
+        CHECK_FALSE(c.Tick(At(at, 3, true, field), {}, 90'600'000).skip);
+    }
+    SUBCASE("Twinrova's merge and Zelda's bind: the same") {
+        for (const std::uint8_t stage : {std::uint8_t{10}, std::uint8_t{12}}) {
+            const std::string name(CoopBossScenes::Bosses()[stage].intro);
+            Director d;
+            d.Receive(Scene(2, stage, proto::BossSceneKind::intro_start, at, field));
+            d.Tick(At(at, 1, false, field), {}, 1'000'000);
+            d.Tick(At(at, 1, true, field), Took(name.c_str()), 1'200'000);
+            d.Receive(Scene(2, stage, proto::BossSceneKind::intro_end, at, field));
+            CHECK_FALSE(d.Tick(At(at, 1, true, field), {}, 20'000'000).skip);
+        }
+    }
+    SUBCASE("a boss's intro flow is still skipped as before") {
+        Director b;
+        b.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+        b.Tick(At(kInRoom, 1), {}, 1'000'000);
+        b.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'200'000);
+        b.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
+        CHECK(b.Tick(At(kInRoom, 1, true), {}, 20'000'000).skip);
+    }
+}
+
+TEST_CASE("fix-ganondorf-end-black-0144: every game asks Ganondorf's and Ganon's own death setting, never the flow alone") {
+    // Owner 12-16: after Ganondorf's defeat the cutscene played and every game but the final hitter's went black.
+    // The followers got Dm_InsideGanonCastle_BossOut alone (a timeline, no stage change: guest log 12-15 142472 'playing
+    // it here too'); the collapse comes from the boss's own death setting InsideGanonCastle_Dungeon_BossDie_1, which
+    // their copy's late ask could not start (refused once the flow played: 142619 'its death cutscene played here
+    // already'), or held by the copy ask gate (design-boss-event-flag-0142) until it was too late.
+    const Vec owner_at{0.0f, 0.0f, 0.0f};
+    const Vec near{12.0f, 0.0f, 0.0f};
+    const auto said = [](const Actions& out, const char* text) {
+        return std::any_of(out.log.begin(), out.log.end(),
+                           [&](const std::string& l) { return l.find(text) != std::string::npos; });
+    };
+    const auto copy = [](Local l, std::optional<bool> lives) {
+        l.boss_ours = false;
+        l.boss_alive = lives;
+        return l;
+    };
+    const std::string die1 = "InsideGanonCastle_Dungeon_BossDie_1";
+    const std::string castle = "InsideGanonCastle";
+    SUBCASE("2 to 5 players: each follower waits for its copy to die, then asks the setting") {
+        for (std::uint8_t players = 2; players <= 5; ++players) {
+            for (std::uint8_t self = 2; self <= players; ++self) {
+                Director d;
+                d.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+                Actions out = d.Tick(copy(At(near, self, false, castle), true), {}, 1'000'000);
+                CHECK_FALSE(out.play);
+                CHECK(said(out, "waiting for it to die here"));
+                out = d.Tick(copy(At(near, self, false, castle), false), {}, 1'300'000);
+                CHECK(out.play == std::optional<std::string>(die1));
+                out = d.Tick(copy(At(near, self, true, castle), false), Took(die1.c_str()), 1'400'000);
+                CHECK_FALSE(out.play);
+                CHECK(d.phase(kGanondorf) == Phase::outro);
+                CHECK(out.refuse_deaths == 0);
+            }
+        }
+    }
+    SUBCASE("the copy's own ask held by the gate meanwhile: no flow alone, the setting once it reads dead") {
+        Director d;
+        d.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+        d.Tick(copy(At(near, 2, false, castle), true), {}, 1'000'000);
+        // (the same tick our copy reads dead: the setting, asked by us, so the gate lets it through)
+        Actions out = d.Tick(copy(At(near, 2, false, castle), false), {Request{die1, false}}, 1'100'000);
+        CHECK(out.play == std::optional<std::string>(die1));
+        CHECK(out.refuse_deaths == 0);  // nothing played here yet: never refused
+        out = d.Tick(copy(At(near, 2, true, castle), false), Took(die1.c_str()), 1'200'000);
+        CHECK_FALSE(out.play);
+        CHECK(d.phase(kGanondorf) == Phase::outro);
+    }
+    SUBCASE("our ask refused: asked again (10 s at most), never the flow alone") {
+        Director d;
+        d.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+        CHECK(d.Tick(copy(At(near, 2, false, castle), false), {}, 1'000'000).play == std::optional<std::string>(die1));
+        std::uint64_t t = 1'100'000;
+        for (; t < 1'000'000 + Director::kStageAskForUs; t += 100'000) {
+            Actions out = d.Tick(copy(At(near, 2, false, castle), false), {Request{die1, false}}, t);
+            CHECK(out.play == std::optional<std::string>(die1));
+        }
+        Actions out = d.Tick(copy(At(near, 2, false, castle), false), {Request{die1, false}}, t + 200'000);
+        CHECK_FALSE(out.play);
+        CHECK(said(out, "nothing more asked"));
+        // Taken in time (another try): played, one death here.
+        Director e;
+        e.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+        e.Tick(copy(At(near, 3, false, castle), false), {}, 1'000'000);
+        e.Tick(copy(At(near, 3, false, castle), false), {Request{die1, false}}, 1'100'000);
+        out = e.Tick(copy(At(near, 3, true, castle), false), Took(die1.c_str()), 1'200'000);
+        CHECK_FALSE(out.play);
+        CHECK(e.phase(kGanondorf) == Phase::outro);
+    }
+    SUBCASE("the copy still alive: a longer wait, then the setting anyway (never the flow alone)") {
+        Director d;
+        d.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+        d.Tick(copy(At(near, 2, false, castle), true), {}, 1'000'000);
+        CHECK_FALSE(d.Tick(copy(At(near, 2, false, castle), true), {}, 1'000'000 + Director::kCopyWaitUs).play);
+        CHECK_FALSE(d.Tick(copy(At(near, 2, false, castle), true), {}, 1'000'000 + Director::kStageDeathWaitUs - 1).play);
+        Actions out = d.Tick(copy(At(near, 2, false, castle), true), {}, 1'000'000 + Director::kStageDeathWaitUs);
+        CHECK(out.play == std::optional<std::string>(die1));
+        CHECK(said(out, "asking its own death anyway"));
+    }
+    SUBCASE("the owner (host or guest, the final hitter) runs its own death, a hand-over in flight asks the setting") {
+        Director o;
+        Local owner = At(near, 1, true, castle);
+        owner.boss_ours = true;
+        Actions out = o.Tick(owner, Took(die1.c_str()), 1'000'000);
+        CHECK(o.phase(kGanondorf) == Phase::outro);
+        CHECK_FALSE(out.send.empty());  // its outro_start goes to the others
+        Director h;
+        h.Receive(Scene(3, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+        Local mine = At(near, 1, false, castle);
+        mine.boss_ours = true;
+        mine.boss_alive = true;
+        CHECK(h.Tick(mine, {}, 1'000'000).play == std::optional<std::string>(die1));
+    }
+    SUBCASE("Ganon's end in his field: BossDie_2, the Master Sword moment stays its own row") {
+        Director g;
+        g.Receive(Scene(1, 9, proto::BossSceneKind::outro_start, owner_at, "FinalBattleField"));
+        CHECK(g.Tick(copy(At(near, 2, false, "FinalBattleField"), false), {}, 1'000'000).play ==
+              std::optional<std::string>("InsideGanonCastle_Dungeon_BossDie_2"));
+        const auto sword = CoopBossScenes::OfEvent("InsideGanonCastle_Dungeon_Boss_GetMasterSword");
+        REQUIRE(sword);
+        CHECK(sword->first != 9);
+    }
+    SUBCASE("far from the death (another room): a chat line, nothing played") {
+        Director d;
+        d.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, castle));
+        CHECK_FALSE(d.Tick(copy(At(near, 2, false, "Kakariko"), false), {}, 1'000'000).play);
+    }
+}
+
+TEST_CASE("build-boss-ganondorf-end-0144: Ganondorf's and Ganon's death scenes have their boss (BossOfScene), rooms unchanged") {
+    // design-boss-softlocks-0144 1a: the glue read boss_ours / boss_alive only in the 8 rooms' scenes, so in
+    // InsideGanonCastle and FinalBattleField they were never known and Join played the death flow alone.
+    const auto castle = CoopBoss::BossOfScene("InsideGanonCastle");
+    REQUIRE(castle);
+    CHECK(castle->row == kGanondorf);
+    CHECK(castle->room == nullptr);
+    REQUIRE(castle->bodies.size() == 1);
+    CHECK(castle->bodies[0] == "Enemy_DungeonBoss_Ganondorf");
+    CHECK(castle->later.empty());
+    CHECK(castle->appear.empty());
+    const auto field = CoopBoss::BossOfScene("FinalBattleField");
+    REQUIRE(field);
+    CHECK(field->row == 9);
+    CHECK(field->room == nullptr);
+    REQUIRE(field->bodies.size() == 1);
+    CHECK(field->bodies[0] == "Enemy_DungeonBoss_Ganon");
+    REQUIRE(field->later.size() == 1);
+    CHECK(field->later[0] == "Enemy_DungeonBoss_Ganon_SecondHalfBattle");
+    const auto all = CoopBoss::AllBodies(*field);
+    CHECK(all.size() == 2);
+    // The 8 rooms as Rooms(), Bodies() and AppearBodies(); kRooms itself is not grown (doors, pull-in, arenas).
+    CHECK(CoopBoss::Rooms().size() == 8);
+    for (const auto& room : CoopBoss::Rooms()) {
+        const auto sb = CoopBoss::BossOfScene(room.scene);
+        REQUIRE(sb);
+        CHECK(sb->row == room.index);
+        CHECK(sb->room == &room);
+        CHECK(sb->bodies.size() == CoopBoss::Bodies(room).size());
+        CHECK(sb->appear.size() == CoopBoss::AppearBodies(room).size());
+        CHECK(sb->later.empty());
+    }
+    CHECK_FALSE(CoopBoss::BossOfScene("Kakariko"));
+    CHECK_FALSE(CoopBoss::BossOfScene("GanondorfStage"));
+}
+
+TEST_CASE("build-boss-ganondorf-end-0144: a stage death with the owner unknown asks the setting, never the flow alone") {
+    // dev 655a12201 had no effect in a real game: boss_ours was always unknown there (nullopt) and Join picked
+    // Dm_InsideGanonCastle_BossOut alone (bubba run.1.log:39238 'playing it here too'), which ends black.
+    const Vec owner_at{0.0f, 0.0f, 0.0f};
+    const Vec near{12.0f, 0.0f, 0.0f};
+    const auto with = [](Local l, std::optional<bool> ours, std::optional<bool> lives) {
+        l.boss_ours = ours;
+        l.boss_alive = lives;
+        return l;
+    };
+    const std::string die1 = "InsideGanonCastle_Dungeon_BossDie_1";
+    const std::string die2 = "InsideGanonCastle_Dungeon_BossDie_2";
+    struct Row {
+        std::uint8_t boss;
+        std::string scene;
+        std::string setting;
+    };
+    for (const Row& row : {Row{kGanondorf, "InsideGanonCastle", die1}, Row{9, "FinalBattleField", die2}}) {
+        CAPTURE(row.scene);
+        SUBCASE("owner and life unknown: the setting at once") {
+            Director d;
+            d.Receive(Scene(1, row.boss, proto::BossSceneKind::outro_start, owner_at, row.scene));
+            const Actions out = d.Tick(with(At(near, 2, false, row.scene), std::nullopt, std::nullopt), {}, 1'000'000);
+            CHECK(out.play == std::optional<std::string>(row.setting));
+            CHECK_FALSE(out.play == std::optional<std::string>(std::string(CoopBossScenes::Bosses()[row.boss].outro)));
+        }
+        SUBCASE("owner unknown, body read dead: the setting") {
+            Director d;
+            d.Receive(Scene(1, row.boss, proto::BossSceneKind::outro_start, owner_at, row.scene));
+            CHECK(d.Tick(with(At(near, 2, false, row.scene), std::nullopt, false), {}, 1'000'000).play ==
+                  std::optional<std::string>(row.setting));
+        }
+        SUBCASE("owner unknown, body alive: waits as a copy, then the setting (never the flow alone)") {
+            Director d;
+            d.Receive(Scene(1, row.boss, proto::BossSceneKind::outro_start, owner_at, row.scene));
+            CHECK_FALSE(d.Tick(with(At(near, 2, false, row.scene), std::nullopt, true), {}, 1'000'000).play);
+            CHECK_FALSE(
+                d.Tick(with(At(near, 2, false, row.scene), std::nullopt, true), {}, 1'000'000 + Director::kCopyWaitUs).play);
+            const Actions out = d.Tick(with(At(near, 2, false, row.scene), std::nullopt, true), {},
+                                       1'000'000 + Director::kStageDeathWaitUs);
+            CHECK(out.play == std::optional<std::string>(row.setting));
+        }
+        SUBCASE("a copy read dead: the setting, a live copy: waits") {
+            Director d;
+            d.Receive(Scene(1, row.boss, proto::BossSceneKind::outro_start, owner_at, row.scene));
+            CHECK(d.Tick(with(At(near, 2, false, row.scene), false, false), {}, 1'000'000).play ==
+                  std::optional<std::string>(row.setting));
+            Director e;
+            e.Receive(Scene(1, row.boss, proto::BossSceneKind::outro_start, owner_at, row.scene));
+            CHECK_FALSE(e.Tick(with(At(near, 3, false, row.scene), false, true), {}, 1'000'000).play);
+        }
+    }
+    SUBCASE("a boss rush stage (not the death scene) keeps the death flow, as before") {
+        Director d;
+        d.Receive(Scene(1, kGanondorf, proto::BossSceneKind::outro_start, owner_at, "GanondorfStage"));
+        CHECK(d.Tick(with(At(near, 2, false, "GanondorfStage"), std::nullopt, std::nullopt), {}, 1'000'000).play ==
+              std::optional<std::string>("Dm_InsideGanonCastle_BossOut"));
+    }
+    SUBCASE("a dungeon boss with the owner unknown keeps the death flow, as before (rooms unchanged)") {
+        Director d;
+        d.Receive(Scene(1, kGohma, proto::BossSceneKind::outro_start, kInRoom));
+        CHECK(d.Tick(At(kInRoom, 2), {}, 1'000'000).play == std::optional<std::string>("Dm_Deku_BossOut"));
+    }
+}
+
+TEST_CASE("boss scenes: T1: two games each owning a sister: the merge starts no death, her real death one") {
+    constexpr std::uint8_t kTwinrova = 7;
+    const std::string spirit = "SpiritTemple";
+    const Vec in_room{0.0f, 140.0f, -157.8f};
+    const auto outro_starts = [](const Actions& out) {
+        return std::count_if(out.send.begin(), out.send.end(), [](const proto::BossScene& m) {
+            return m.kind == proto::BossSceneKind::outro_start;
+        });
+    };
+    Director a, b;
+    CHECK_FALSE(a.StageChangePlaying());
+    // Both games' sisters die: each game's own logic asks the merge.
+    Actions out = a.Tick(At(in_room, 1, true, spirit), Took("SageOfSpirit_BossChange"), 1'000'000);
+    CHECK(outro_starts(out) == 0);
+    out = b.Tick(At(in_room, 2, true, spirit), Took("SageOfSpirit_BossChange"), 1'000'000);
+    CHECK(outro_starts(out) == 0);
+    out = a.Tick(At(in_room, 1, true, spirit), {}, 2'000'000);
+    CHECK(outro_starts(out) == 0);
+    CHECK(a.StageChangePlaying());
+    CHECK(b.StageChangePlaying());
+    CHECK(a.phase(kTwinrova) == Phase::none);
+    // The merge over: no stage change plays; the fused Twinrova dies in A's game: one death.
+    a.Tick(At(in_room, 1, false, spirit), {}, 30'000'000);
+    CHECK_FALSE(a.StageChangePlaying());
+    out = a.Tick(At(in_room, 1, true, spirit), Took("Dm_SpiritTemple_BossOut"), 90'000'000);
+    CHECK(outro_starts(out) == 1);
+    CHECK_FALSE(a.StageChangePlaying());
+}
+
+// build-boss-morpha-room-0144 (A1): a Link who was in Morpha's room and stands in a corner of its square walkway
+// (outside the 20 m circle) is not moved to the room's start (an island); one past the boss door is.
+namespace {
+
+constexpr std::uint8_t kMorphaBoss = 5;
+const std::string kWater = "WaterTemple";
+
+Local AtWater(const Vec& p) {
+    Local l = At(p, 2, false, kWater);
+    l.boss_made = true;
+    return l;
+}
+
+} // namespace
+
+TEST_CASE("build-boss-morpha-room-0144: a corner of Morpha's room is no reason to move, the door is") {
+    const auto* room = CoopBoss::RoomByIndex(kMorphaBoss);
+    REQUIRE(room != nullptr);
+    const Vec centre{room->centre_x, 131.4f, room->centre_z};
+    const Vec corner{room->centre_x + 19.0f, 131.4f, room->centre_z + 19.0f};
+    const Vec walkway{room->centre_x + 16.3f, 131.7f, room->centre_z + 12.4f};
+    const Vec out_door{-4.5f, 131.4f, -70.0f};
+    Director b;
+    b.Receive(Scene(1, kMorphaBoss, proto::BossSceneKind::intro_start, centre, kWater));
+    b.Receive(Scene(1, kMorphaBoss, proto::BossSceneKind::intro_end, centre, kWater));
+    std::uint64_t t = 1'000'000;
+    b.Tick(AtWater(centre), {}, t);
+    REQUIRE(b.phase(kMorphaBoss) == Phase::fight);
+    for (const Vec& p : {corner, walkway}) {
+        for (int i = 0; i < 10; ++i) {
+            t += 3'100'000;
+            CHECK_FALSE(b.Tick(AtWater(p), {}, t).move_to);
+        }
+    }
+    {
+        // A frame without a position (a load, a menu) keeps was_in: the corner again is still no reason to move.
+        Local none = AtWater(corner);
+        none.position.reset();
+        t += 3'100'000;
+        b.Tick(none, {}, t);
+        t += 3'100'000;
+        CHECK_FALSE(b.Tick(AtWater(corner), {}, t).move_to);
+    }
+    t += 3'100'000;
+    CHECK(b.Tick(AtWater(out_door), {}, t).move_to);  // out of the door: brought back
+    // Once out of the door, a corner is reached only through it again: until back in, it moves as before.
+    Director c;
+    c.Receive(Scene(1, kMorphaBoss, proto::BossSceneKind::intro_start, centre, kWater));
+    c.Receive(Scene(1, kMorphaBoss, proto::BossSceneKind::intro_end, centre, kWater));
+    CHECK(c.Tick(AtWater(Vec{-4.5f, 131.4f, -66.0f}), {}, 1'000'000).move_to);  // never in, before the door
+}
+
+TEST_CASE("fix-twinrova-join-stage2-0144: a game that comes in during Twinrova's stage 2 asks the sisters' merge itself") {
+    constexpr std::uint8_t kTwinrova = 7;
+    constexpr std::uint8_t kMerge = 10;
+    const std::string spirit = "SpiritTemple";
+    const Vec in_room{0.0f, 140.0f, -157.8f};
+    const std::optional<std::string> merge("SageOfSpirit_BossChange");
+    // made: CoopObjects::LastBossAlive of Koume and Kotake as the glue reads it (true: the sisters live here).
+    const auto at = [&](std::uint8_t self, bool event, std::optional<bool> made, std::string scene = "SpiritTemple") {
+        Local l = At(in_room, self, event, std::move(scene));
+        l.boss_made = made;
+        return l;
+    };
+    const auto from = [](proto::BossScene m, std::uint8_t player) {
+        m.player_number = player;
+        return m;
+    };
+    // A game in the fight from its start: its intro (the door event made the sisters), then, with merge, the
+    // sisters' merge its own logic asked (stage 2: the sisters are gone). What it sent, as the others hear it.
+    const auto fought = [&](Director& d, std::uint8_t self, bool with_merge) {
+        std::vector<proto::BossScene> sent;
+        const auto keep = [&](const Actions& o) {
+            for (const auto& m : o.send) sent.push_back(from(m, self));
+        };
+        keep(d.Tick(at(self, true, true), Took("Dm_SpiritTemple_BossIn"), 1'000'000));
+        keep(d.Tick(at(self, true, true), {}, 2'000'000));
+        keep(d.Tick(at(self, false, true), {}, 20'000'000));
+        if (with_merge) {
+            keep(d.Tick(at(self, true, false), Took("SageOfSpirit_BossChange"), 30'000'000));
+            keep(d.Tick(at(self, true, false), {}, 31'000'000));
+            keep(d.Tick(at(self, false, false), {}, 45'000'000));
+        }
+        return sent;
+    };
+    // A game that never heard the fight: its own door event makes the sisters and starts the intro; what it sends.
+    const auto late_start = [&](Director& l, std::uint8_t self, std::uint64_t t) {
+        const Actions o = l.Tick(at(self, true, true), Took("Dm_SpiritTemple_BossIn"), t);
+        REQUIRE(o.send.size() == 1);
+        return from(o.send[0], self);
+    };
+    const auto answer = [&](Director& d, std::uint8_t self, const proto::BossScene& start, std::uint64_t t,
+                            bool event = false, std::optional<bool> made = false) {
+        d.Receive(start);
+        std::vector<proto::BossScene> out;
+        for (const auto& m : d.Tick(at(self, event, made), {}, t).send) out.push_back(from(m, self));
+        return out;
+    };
+    const auto merges_asked = [&](Director& l, std::uint8_t self, std::uint64_t from_t, std::uint64_t to_t) {
+        int n = 0;
+        for (std::uint64_t t = from_t; t <= to_t; t += 500'000) n += l.Tick(at(self, false, true), {}, t).play == merge;
+        return n;
+    };
+
+    SUBCASE("joins in stage 2: told of the merge, asks it once its intro is over, then never again") {
+        Director a, late;
+        fought(a, 1, true);
+        const auto told = answer(a, 1, late_start(late, 2, 60'000'000), 60'100'000);
+        REQUIRE(told.size() == 2);
+        CHECK(told[0].boss == kTwinrova);
+        CHECK(told[1].boss == kMerge);
+        CHECK(told[1].kind == proto::BossSceneKind::intro_end);
+        for (const auto& m : told) late.Receive(m);
+        Actions out = late.Tick(at(2, true, true), {}, 60'200'000);
+        CHECK(out.skip);              // its intro: the fight is on
+        CHECK_FALSE(out.play);        // not while its event runs
+        CHECK(late.phase(kMerge) == Phase::fight);
+        out = late.Tick(at(2, false, true), {}, 61'000'000);
+        CHECK(out.play == merge);     // the game's own merge event: its flow makes the fused Twinrova here
+        CHECK(out.send.empty());      // nothing told: the others are past it
+        out = late.Tick(at(2, true, true), Took("SageOfSpirit_BossChange"), 61'100'000);
+        CHECK_FALSE(out.skip);        // a stage change plays out
+        CHECK(out.send.empty());
+        CHECK(late.StageChangePlaying());
+        late.Tick(at(2, false, false), {}, 80'000'000);
+        CHECK(merges_asked(late, 2, 81'000'000, 120'000'000) == 0);
+        CHECK(late.phase(kTwinrova) == Phase::fight);
+    }
+    SUBCASE("comes back (a rejoin resets what it knew): the same") {
+        Director a, late;
+        fought(a, 1, true);
+        fought(late, 2, true);
+        late.Reset();
+        for (const auto& m : answer(a, 1, late_start(late, 2, 60'000'000), 60'100'000)) late.Receive(m);
+        late.Tick(at(2, true, true), {}, 60'200'000);
+        CHECK(merges_asked(late, 2, 61'000'000, 61'000'000) == 1);
+    }
+    SUBCASE("joins at the merge (it plays in the others' games): told, asks it when free") {
+        Director a, late;
+        fought(a, 1, false);
+        a.Tick(at(1, true, false), Took("SageOfSpirit_BossChange"), 30'000'000);
+        a.Tick(at(1, true, false), {}, 31'000'000);
+        const auto told = answer(a, 1, late_start(late, 2, 32'000'000), 32'100'000, true, false);
+        REQUIRE(told.size() == 2);
+        for (const auto& m : told) late.Receive(m);
+        late.Tick(at(2, true, true), {}, 32'200'000);
+        CHECK(merges_asked(late, 2, 33'000'000, 33'000'000) == 1);
+    }
+    SUBCASE("joins in stage 1: nothing told of the merge, nothing asked") {
+        Director a, late;
+        fought(a, 1, false);
+        const auto told = answer(a, 1, late_start(late, 2, 25'000'000), 25'100'000, false, true);
+        REQUIRE(told.size() == 1);
+        CHECK(told[0].boss == kTwinrova);
+        for (const auto& m : told) late.Receive(m);
+        late.Tick(at(2, true, true), {}, 25'200'000);
+        CHECK(merges_asked(late, 2, 26'000'000, 40'000'000) == 0);
+        CHECK(late.phase(kMerge) == Phase::none);
+    }
+    SUBCASE("after her death: nothing told of the merge, nothing asked") {
+        Director a, late;
+        fought(a, 1, true);
+        a.Tick(at(1, true, false), Took("Dm_SpiritTemple_BossOut"), 50'000'000);
+        const auto told = answer(a, 1, late_start(late, 2, 52'000'000), 52'100'000, true, false);
+        CHECK(std::none_of(told.begin(), told.end(), [](const proto::BossScene& m) { return m.boss == kMerge; }));
+        for (const auto& m : told) late.Receive(m);
+        late.Tick(at(2, true, true), {}, 52'200'000);
+        CHECK(merges_asked(late, 2, 53'000'000, 70'000'000) == 0);
+    }
+    SUBCASE("in the session but away during the merge, walks in later: asks it then") {
+        Director a, late;
+        for (const auto& m : fought(a, 1, true)) late.Receive(m);
+        late.Tick(at(2, false, std::nullopt, "Kakariko"), {}, 46'000'000);  // away: nothing played
+        CHECK(late.phase(kMerge) == Phase::fight);
+        const Actions out = late.Tick(at(2, true, true), Took("Dm_SpiritTemple_BossIn"), 60'000'000);
+        CHECK(out.skip);
+        CHECK(merges_asked(late, 2, 61'000'000, 61'000'000) == 1);
+    }
+    SUBCASE("2 to 5 players: every game past it answers, the late one asks once a round, at most 5 tries") {
+        std::array<Director, 4> others;
+        Director late;
+        const proto::BossScene start = late_start(late, 5, 60'000'000);
+        for (std::size_t i = 0; i < others.size(); ++i) {
+            fought(others[i], static_cast<std::uint8_t>(i + 1), true);
+            for (const auto& m : answer(others[i], static_cast<std::uint8_t>(i + 1), start, 60'100'000)) {
+                late.Receive(m);
+            }
+        }
+        late.Tick(at(5, true, true), {}, 60'200'000);
+        CHECK(late.Tick(at(5, false, true), {}, 61'000'000).play == merge);
+        CHECK_FALSE(late.Tick(at(5, false, true), {}, 61'500'000).play);  // one ask a round
+        // Not taken (another event of ours held the manager): asked again, 5 tries in all.
+        late.Tick(at(5, false, true), {Request{"SageOfSpirit_BossChange", false}}, 61'600'000);
+        CHECK(merges_asked(late, 5, 63'000'000, 80'000'000) == 4);
+    }
+    SUBCASE("a game whose sisters are dead or gone asks nothing (its own logic asks the merge)") {
+        Director a, late;
+        fought(a, 1, true);
+        for (const auto& m : answer(a, 1, late_start(late, 2, 60'000'000), 60'100'000)) late.Receive(m);
+        late.Tick(at(2, true, true), {}, 60'200'000);
+        CHECK_FALSE(late.Tick(at(2, false, false), {}, 61'000'000).play);
+        CHECK_FALSE(late.Tick(at(2, false, std::nullopt), {}, 62'000'000).play);
+    }
+    SUBCASE("a wipe: our game made the sisters again after its own merge: asks nothing, tells nothing") {
+        Director a, late;
+        fought(a, 1, true);
+        CHECK(a.Tick(at(1, true, true), Took("Dm_SpiritTemple_BossIn"), 100'000'000).skip);
+        CHECK(merges_asked(a, 1, 120'000'000, 140'000'000) == 0);
+        CHECK(a.phase(kMerge) == Phase::none);
+        const auto told = answer(a, 1, late_start(late, 2, 150'000'000), 150'100'000, false, true);
+        CHECK(std::none_of(told.begin(), told.end(), [](const proto::BossScene& m) { return m.boss == kMerge; }));
+    }
+    SUBCASE("solo: its own merge, nothing asked again") {
+        Director a;
+        fought(a, 1, true);
+        CHECK(merges_asked(a, 1, 50'000'000, 80'000'000) == 0);
+        Director b;
+        fought(b, 1, false);
+        CHECK(merges_asked(b, 1, 21'000'000, 80'000'000) == 0);
+    }
+}
+
+TEST_CASE("fix-boss-end-hold-0144: in a stage with the boss here, another's death lets our boss's own end through, no cutscene alone") {
+    // rca-twinrova-downed-end-0144: in TwinrovaStage the cutscene alone was asked (and dropped as played), while our
+    // copy's own SageOfSpirit_BossEnd was held 90 s by the ask gate. Now its own Die settings are let through.
+    const std::array<std::vector<std::string>, 8> kDie{{
+        {"InsideTheDekuTree_BossDie", "InsideTheDekuTree_BossDie_DreamWorld"},
+        {"Get_StoneOfFire_DefeatBoss"},
+        {"Get_StoneOfWater_DestroyBoss"},
+        {"ForestTemple_SageOfForest_PhantomGanonDefeat"},
+        {"SageOfFire_DefeatBoss"},
+        {"Demo_SageOfWater_BossDefeat"},
+        {"ShadowTemple_BossWin"},
+        {"SageOfSpirit_BossEnd"},
+    }};
+    const Vec starter{0.0f, 0.0f, 0.0f};
+    const Vec near{10.0f, 0.0f, 0.0f};
+    for (std::uint8_t row = 0; row < kDie.size(); ++row) {
+        CAPTURE(int(row));
+        const std::string stage = "RematchStage" + std::to_string(row);
+        Local l = At(near, 2, false, stage);
+        l.boss_walked = static_cast<std::uint16_t>(1u << row);
+        Director d;
+        d.Receive(Scene(1, row, proto::BossSceneKind::outro_start, starter, stage));
+        Actions out = d.Tick(l, {}, 1'000'000);
+        CHECK_FALSE(out.play);  // never the cutscene alone at once
+        CHECK(out.let_ask == kDie[row]);
+        // Our copy's own ask is taken: nothing more asked, nothing let through any more.
+        const std::string own = kDie[row][0];
+        out = d.Tick(l, Took(own.c_str()), 1'100'000);
+        CHECK_FALSE(out.play);
+        CHECK(out.let_ask.empty());
+        l.event = true;
+        CHECK_FALSE(d.Tick(l, {}, 1'200'000).play);
+        l.event = false;
+        CHECK_FALSE(d.Tick(l, {}, 1'300'000 + Director::kOwnAskWaitUs).play);
+    }
+    SUBCASE("no own ask taken within 6 s: the death flow alone, once") {
+        Local l = At(near, 2, false, "TwinrovaStage");
+        l.boss_walked = 1u << 7;
+        Director d;
+        d.Receive(Scene(1, 7, proto::BossSceneKind::outro_start, starter, "TwinrovaStage"));
+        CHECK_FALSE(d.Tick(l, {}, 1'000'000).play);
+        CHECK_FALSE(d.Tick(l, {}, 1'000'000 + Director::kOwnAskWaitUs - 1).play);
+        Actions out = d.Tick(l, {}, 1'000'000 + Director::kOwnAskWaitUs);
+        CHECK(out.play == std::optional<std::string>(std::string(CoopBossScenes::Bosses()[7].outro)));
+        for (std::uint64_t t = 1'000'000 + Director::kOwnAskWaitUs + 100'000; t < 30'000'000; t += 100'000) {
+            CHECK_FALSE(d.Tick(l, {Request{"SageOfSpirit_BossEnd", false}}, t).play);
+        }
+    }
+    SUBCASE("the boss not in our walk: the death flow, as before") {
+        Director d;
+        d.Receive(Scene(1, 7, proto::BossSceneKind::outro_start, starter, "TwinrovaStage"));
+        CHECK(d.Tick(At(near, 2, false, "TwinrovaStage"), {}, 1'000'000).play ==
+              std::optional<std::string>(std::string(CoopBossScenes::Bosses()[7].outro)));
+    }
+}
+
+TEST_CASE("fix-boss-end-hold-0144: 300 refused asks of a held end: at most one cutscene ask, at most 3 lines") {
+    const Vec starter{0.0f, 0.0f, 0.0f};
+    const Vec near{10.0f, 0.0f, 0.0f};
+    for (const bool walked : {true, false}) {
+        CAPTURE(walked);
+        Local l = At(near, 2, false, "TwinrovaStage");
+        l.boss_walked = walked ? (1u << 7) : 0u;
+        Director d;
+        d.Receive(Scene(1, 7, proto::BossSceneKind::outro_start, starter, "TwinrovaStage"));
+        const std::string flow(CoopBossScenes::Bosses()[7].outro);
+        Actions first = d.Tick(l, {}, 1'000'000);
+        int cutscene = first.play == std::optional<std::string>(flow) ? 1 : 0;
+        std::size_t lines = 0;
+        for (int i = 1; i <= 300; ++i) {
+            Actions out = d.Tick(l, {Request{"SageOfSpirit_BossEnd", false}}, 1'000'000 + std::uint64_t(i) * 16'000);
+            if (out.play == std::optional<std::string>(flow)) ++cutscene;
+            lines += out.log.size();
+        }
+        // The walked game asks none (its copy's own end is let through); the other asks its first and, after the
+        // refusal, the fallback once: never one per refusal.
+        CHECK(cutscene <= (walked ? 0 : 2));
+        CHECK(lines <= (walked ? 3u : 4u));  // (+1: the other game's fallback line)
+    }
+}
+
+TEST_CASE("fix-boss-end-hold-0144: an intro another game started lets our boss's own Appear through until ours runs") {
+    Director d;
+    d.Receive(Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+    Local l = At(kInRoom, 2);
+    Actions out = d.Tick(l, {}, 1'000'000);
+    CHECK(std::find(out.let_ask.begin(), out.let_ask.end(), "InsideTheDekuTree_BossAppear") != out.let_ask.end());
+    CHECK(d.Tick(At(kFar, 2), {}, 1'100'000).let_ask.empty());  // out of its area: nothing
+    out = d.Tick(l, Took("InsideTheDekuTree_BossAppear"), 1'200'000);
+    CHECK(out.let_ask.empty());
+}
+
+TEST_CASE("fix-ganon-p2-starter-0144 P1: Ganon's settings name the body whose performer asks them, others none") {
+    CHECK(CoopBossScenes::StarterBody("InsideGanonCastle_Dungeon_Boss_GetMasterSword") == "Enemy_DungeonBoss_Ganon");
+    CHECK(CoopBossScenes::StarterBody("InsideGanonCastle_Dungeon_BossDie_2") == "Enemy_DungeonBoss_Ganon_SecondHalfBattle");
+    CHECK(CoopBossScenes::StarterBody("InsideGanonCastle_Dungeon_BossBind0") == "Enemy_DungeonBoss_Ganon_SecondHalfBattle");
+    for (const char* s : {"SageOfSpirit_BossChange", "SageOfSpirit_BossEnd", "InsideGanonCastle_Dungeon_BossDie_1",
+                          "Dm_FinalBattle_BossOut", "Dm_FinalBattle_BossIn", "InsideTheDekuTree_BossDie", ""}) {
+        CHECK(CoopBossScenes::StarterBody(s).empty());
+    }
+}
+
+// fix-twinrova-merge-0144 (rca-twinrova-no-merge-0144 (3)): both sisters dead with no hit read (a test kill, a death
+// given to the Life step): no game asked the merge. The owner's game sets a sister's own merge flag after 1 s.
+namespace {
+const Vec kSpiritRoom{0.0f, 140.0f, -157.8f};
+constexpr std::uint8_t kMergeRow = 10;
+const std::optional<std::string> kKotakeBody("Enemy_DungeonBoss_Kotake");
+Local Sisters(std::uint8_t self, bool dead, bool ours, bool event = false) {
+    Local l = At(kSpiritRoom, self, event, "SpiritTemple");
+    l.sisters_dead = dead;
+    l.sisters_alive = !dead;
+    l.sisters_ours = ours;
+    l.sister_body = *kKotakeBody;
+    return l;
+}
+bool Logged(const Actions& a, const std::string& what) {
+    return std::any_of(a.log.begin(), a.log.end(), [&](const std::string& l) { return l.find(what) != std::string::npos; });
+}
+}  // namespace
+
+TEST_CASE("fix-twinrova-merge-0144: both sisters dead, no merge for 1 s: the owner's game sets one sister's merge flag") {
+    Director d;
+    d.Tick(Sisters(1, false, true), {}, 1'000'000);
+    SUBCASE("set after 1 s, 3 s apart, 3 at most, the ask through her performer once at 10 s") {
+        CHECK_FALSE(d.Tick(Sisters(1, true, true), {}, 10'000'000).merge_flag);
+        CHECK_FALSE(d.Tick(Sisters(1, true, true), {}, 10'900'000).merge_flag);
+        Actions out = d.Tick(Sisters(1, true, true), {}, 11'000'000);
+        CHECK(out.merge_flag == kKotakeBody);
+        CHECK(Logged(out, "the sisters died with no hit read: Kotake's own merge flag set (1 of 3)"));
+        int sets = 1, body = 0;
+        for (std::uint64_t t = 11'500'000; t <= 60'000'000; t += 500'000) {
+            const Actions o = d.Tick(Sisters(1, true, true), {}, t);
+            sets += o.merge_flag ? 1 : 0;
+            if (o.body_ask) {
+                ++body;
+                CHECK(o.body_ask->first == "SageOfSpirit_BossChange");
+                CHECK(o.body_ask->second == *kKotakeBody);
+                CHECK(t >= 20'000'000);
+            }
+            CHECK_FALSE(o.play);
+        }
+        CHECK(sets == 3);
+        CHECK(body == 1);
+    }
+    SUBCASE("a merge taken before that: nothing set, nothing asked") {
+        d.Tick(Sisters(1, true, true), {}, 10'000'000);
+        d.Tick(Sisters(1, true, true, true), Took("SageOfSpirit_BossChange"), 10'500'000);
+        for (std::uint64_t t = 11'000'000; t <= 40'000'000; t += 500'000) {
+            const Actions o = d.Tick(Sisters(1, true, true, t < 20'000'000), {}, t);
+            CHECK_FALSE(o.merge_flag);
+            CHECK_FALSE(o.body_ask);
+        }
+    }
+    SUBCASE("the fused Twinrova here, an event running, or a sister alive: nothing") {
+        for (std::uint64_t t = 10'000'000; t <= 40'000'000; t += 500'000) {
+            Local l = Sisters(1, true, true);
+            l.twinrova_walked = t < 20'000'000;
+            l.event = t >= 20'000'000 && t < 30'000'000;
+            if (t >= 30'000'000) {
+                l.sisters_dead = false;
+                l.sisters_alive = true;
+            }
+            const Actions o = d.Tick(l, {}, t);
+            CHECK_FALSE(o.merge_flag);
+            CHECK_FALSE(o.body_ask);
+        }
+    }
+    SUBCASE("Solo / no session: the glue reads no sisters, nothing is ever set") {
+        for (std::uint64_t t = 10'000'000; t <= 40'000'000; t += 500'000) {
+            Local l = At(kSpiritRoom, 1, false, "SpiritTemple");
+            const Actions o = d.Tick(l, {}, t);
+            CHECK_FALSE(o.merge_flag);
+            CHECK_FALSE(o.body_ask);
+        }
+    }
+}
+
+TEST_CASE("fix-twinrova-merge-0144: a copy's game waits for the owner's merge start, or 6 s, 3 sets at most") {
+    SUBCASE("no start heard: 6 s, then the ask through her performer at 15 s") {
+        Director c;
+        c.Tick(Sisters(2, false, false), {}, 1'000'000);
+        int sets = 0, body = 0;
+        std::uint64_t first = 0, asked = 0;
+        for (std::uint64_t t = 10'000'000; t <= 60'000'000; t += 500'000) {
+            const Actions o = c.Tick(Sisters(2, true, false), {}, t);
+            if (o.merge_flag && first == 0) first = t;
+            sets += o.merge_flag ? 1 : 0;
+            if (o.body_ask) {
+                ++body;
+                asked = t;
+            }
+        }
+        CHECK(first == 16'000'000);
+        CHECK(sets == 3);
+        CHECK(body == 1);
+        CHECK(asked == 25'000'000);
+    }
+    SUBCASE("the owner's start heard: 1 s, its merge asked by name and not taken in 3 s: once by her body") {
+        Director c;
+        c.Tick(Sisters(2, false, false), {}, 1'000'000);
+        c.Tick(Sisters(2, true, false), {}, 10'000'000);
+        c.Receive(Scene(1, kMergeRow, proto::BossSceneKind::intro_start, kSpiritRoom, "SpiritTemple"));
+        Actions out = c.Tick(Sisters(2, true, false), {}, 10'500'000);
+        CHECK(out.play == std::optional<std::string>("SageOfSpirit_BossChange"));  // Join, by name (as before)
+        CHECK_FALSE(out.merge_flag);
+        out = c.Tick(Sisters(2, true, false), {}, 11'000'000);
+        CHECK(out.merge_flag == kKotakeBody);
+        int body = 0;
+        for (std::uint64_t t = 11'500'000; t <= 14'000'000; t += 500'000) {
+            const Actions o = c.Tick(Sisters(2, true, false), {}, t);
+            if (o.body_ask) {
+                ++body;
+                CHECK(t == 13'500'000);
+                CHECK(Logged(o, "not taken here: asking it through our Enemy_DungeonBoss_Kotake's performer"));
+            }
+        }
+        CHECK(body == 1);
+        // Taken now: never another set or ask.
+        c.Tick(Sisters(2, true, false, true), Took("SageOfSpirit_BossChange"), 14'500'000);
+        for (std::uint64_t t = 15'000'000; t <= 40'000'000; t += 500'000) {
+            const Actions o = c.Tick(Sisters(2, true, false), {}, t);
+            CHECK_FALSE(o.merge_flag);
+            CHECK_FALSE(o.body_ask);
+        }
+    }
 }

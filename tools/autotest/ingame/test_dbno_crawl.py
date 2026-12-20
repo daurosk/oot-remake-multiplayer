@@ -47,7 +47,7 @@ CRAWL_MIN_M = 0.1
 # The downed Link's own lines (lichii/hook/coop_dbno_body.cpp, logged as "coop: dbno: <note>", coop_dbno_game.cpp:453)
 LYING_CHILD = (r"coop: dbno: our downed Link: (the game's own crawl runs \('|.*: the game's AS 'Crouch' \(Tunnel_Wait, "
                r"its lying wait\) is held on slot 0 for the rest of this down)")           # :477 / :207
-LYING_ADULT = r"coop: dbno: our downed adult Link: the game's AS 'DamageLStand' held at frame 0"   # :660
+LYING_ADULT = r"coop: dbno: our downed adult Link: the game's AS 'DamageLStandStartPose' held at frame 0"   # :660
 CRAWL_REFUSED = r"coop: dbno: our downed Link: Crawl \(234\) refused"                           # :701
 UP_LINE = r"coop: dbno: our Link up: "                                                          # :668 :707 :719 :839
 UP_REFUSED = r"coop: dbno: our Link up: .* refused"                                             # :712

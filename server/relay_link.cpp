@@ -1,12 +1,11 @@
 #include "relay_link.hpp"
 
 #include <chrono>
-#include <memory>
-#include <random>
 #include <utility>
 #include <vector>
 
 #include "bind_host.hpp"
+#include "coop/protocol/os_random.hpp"
 
 namespace coop::server::relay {
 
@@ -300,7 +299,11 @@ std::string lookup_text(std::optional<LookupResult> result, const RelayJoin& joi
       return "the relay does not know this join code: it changes each time the host starts, and ends when the "
              "host stops";
     case LookupResult::kSlowDown:
-      return "the relay had too many wrong codes or room names from your address: wait 10 minutes";
+      // design-relay-lockout-shared-address-0145 (fits HosCoopStatus::message's 256): true for a relay of the new rule
+      // (a right code still gets in, wrong ones wait) and an older one (all wait).
+      return "the relay did not let this code or room name in: too many wrong ones came from your internet address "
+             "(your whole network counts) in the last 10 minutes. Check the code with the host and Join again; if it "
+             "is right and you still see this, wait 10 minutes";
     case LookupResult::kFull:
       return "that host already has the most players the relay lets in";
   }
@@ -308,12 +311,7 @@ std::string lookup_text(std::optional<LookupResult> result, const RelayJoin& joi
 }
 
 RelayLink::RelayLink(RelayLinkConfig config) : config_(std::move(config)) {
-  if (!config_.random) {
-    auto device = std::make_shared<std::random_device>();
-    config_.random = [device] {
-      return (static_cast<std::uint64_t>((*device)()) << 32) ^ static_cast<std::uint64_t>((*device)());
-    };
-  }
+  if (!config_.random) config_.random = protocol::os_random_u64;
   started_ms_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                std::chrono::steady_clock::now().time_since_epoch())
                                                .count());
@@ -367,6 +365,14 @@ bool RelayLink::start(std::string& error) {
   } while (token_ == 0);
   first_try_ms_ = now_ms();
   return true;
+}
+
+std::optional<GuestSource> RelayLink::source_of_port(std::uint16_t port) const {
+  if (port == 0) return std::nullopt;
+  for (const auto& [id, flow] : flows_) {
+    if (flow.port == port) return flow.source;
+  }
+  return std::nullopt;
 }
 
 void RelayLink::send_relay(const Message& m) {
@@ -464,6 +470,7 @@ void RelayLink::handle(const Message& m, std::uint64_t now) {
           return;
         }
         enet_socket_set_option(flow.socket, ENET_SOCKOPT_NONBLOCK, 1);
+        if (ENetAddress local{}; enet_socket_get_address(flow.socket, &local) == 0) flow.port = local.port;
         it = flows_.emplace(m.flow, flow).first;
         say("a guest came in through the relay (" + std::to_string(flows_.size()) + " now)");
       }
@@ -478,29 +485,48 @@ void RelayLink::handle(const Message& m, std::uint64_t now) {
       last_heard_ms_ = now;
       close_flow(m.flow, false);
       return;
+    case Kind::kGuestSource:
+      // (the relay sends it after the flow's data, so the flow is open; a full link has none to keep it for)
+      if (auto it = flows_.find(m.flow); it != flows_.end()) it->second.source = m.source;
+      return;
     case Kind::kDirectAnswer: {
       // A guest's answer code (the direct way): the host's server checks it; only a code made with the join
-      // password gets this host's address back.
+      // password gets this host's address back. The host's server says the outcome in its own words.
       if (m.token != token_) return;
       last_heard_ms_ = now;
-      Message reply;
-      reply.kind = Kind::kDirectReply;
-      reply.token = token_;
-      reply.ticket = m.ticket;
-      if (config_.direct) {
-        if (const auto at = config_.direct(m.answer)) {
-          reply.ip = at->ip;
-          reply.port = at->port;
+      // The relay passes a guest's resend again with the same ticket: one answer, one punch run.
+      for (WaitingDirect& w : directs_waiting_) {
+        if (w.ticket == m.ticket) {
+          w.answer = m.answer;
+          return;
         }
       }
-      say(reply.ip != 0 ? "a guest asked for the direct way: answer code taken, punching toward them"
-                        : "a guest asked for the direct way: not taken, they come through the relay");
-      send_relay(reply);
+      const bool full = directs_waiting_.size() >= kMaxDirectsWaiting;
+      if (!answer_direct(m.ticket, m.answer, now, now, full)) directs_waiting_.push_back({m.ticket, m.answer, now});
       return;
     }
     default:
       return;
   }
+}
+
+bool RelayLink::answer_direct(std::uint32_t ticket, const std::string& answer, std::uint64_t since_ms,
+                              std::uint64_t now, bool last) {
+  const std::uint64_t waited = now - since_ms;
+  last = last || waited >= kDirectWaitMs;
+  DirectOutcome outcome;
+  if (config_.direct) outcome = config_.direct(answer, waited, last);
+  if (outcome.is == DirectOutcome::Is::kWait && !last) return false;
+  Message reply;
+  reply.kind = Kind::kDirectReply;
+  reply.token = token_;
+  reply.ticket = ticket;
+  if (outcome.is == DirectOutcome::Is::kTaken) {
+    reply.ip = outcome.at.ip;
+    reply.port = outcome.at.port;
+  }
+  send_relay(reply);
+  return true;
 }
 
 void RelayLink::service() {
@@ -545,6 +571,10 @@ void RelayLink::service() {
   for (const std::uint16_t id : idle) close_flow(id, true);
 
   now = now_ms();
+  // Answer codes waiting for this host's own address: asked again each round (design-room-direct-way-0144 A).
+  if (!registered_) directs_waiting_.clear();
+  std::erase_if(directs_waiting_,
+                [&](const WaitingDirect& w) { return answer_direct(w.ticket, w.answer, w.since_ms, now, false); });
   if (!registered_) {
     const std::uint64_t every = refused_hard_ ? kRefusedRetryMs : kRegisterEveryMs;
     if (last_register_ms_ == 0 || now - last_register_ms_ >= every) {
@@ -624,6 +654,7 @@ void RelayLink::service() {
 }
 
 void RelayLink::stop() {
+  directs_waiting_.clear();
   if (socket_ == ENET_SOCKET_NULL || code_.empty()) return;
   Message m;
   m.kind = Kind::kBye;

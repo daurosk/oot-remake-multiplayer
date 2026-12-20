@@ -2,6 +2,7 @@
 // Host and Join.
 #include "coop_host_menu.h"
 #include "coop_off_frame.h"
+#include "coop_steam_link.h"
 
 #include <algorithm>
 #include <array>
@@ -19,9 +20,10 @@
 
 #include "coop/net/bind_guard.hpp"
 #include "coop/net/client.hpp"
+#include "coop/net/pc_id.hpp"
 #include "coop/protocol/difficulty.hpp"
 #include "coop/protocol/join_password.hpp"
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 #include "host_service.hpp"
 #include "join_helper.hpp"
 #include "nat_net.hpp"
@@ -386,6 +388,8 @@ int Menu::HostStart(const HosCoopHostOptions* o) {
         job.difficulty_no_scale = o->difficulty_no_scale == 1;
     }
     job.approve_joins = COOP_HAS(o, HosCoopHostOptions, approve_joins) && o->approve_joins != 0;
+    // design-perma-ban-0144 Phase 2: on unless the host turned it off (0, every older caller: on).
+    job.ask_new_players = !(COOP_HAS(o, HosCoopHostOptions, new_players_open) && o->new_players_open != 0);
     job.same_network_open = COOP_HAS(o, HosCoopHostOptions, same_network_open) && o->same_network_open != 0;
     job.relay_via = Trim(COOP_HAS(o, HosCoopHostOptions, relay_via) ? Text(o->relay_via) : std::string());
     job.relay_key = COOP_HAS(o, HosCoopHostOptions, relay_key) ? Text(o->relay_key) : std::string();
@@ -400,7 +404,24 @@ int Menu::HostStart(const HosCoopHostOptions* o) {
         return 0;
     }
     job.public_game = COOP_HAS(o, HosCoopHostOptions, public_game) && o->public_game != 0;
+    job.open_joins = job.public_game && COOP_HAS(o, HosCoopHostOptions, open_joins) && o->open_joins != 0;
     job.bans_file = COOP_HAS(o, HosCoopHostOptions, bans_file) ? Text(o->bans_file) : std::string();
+    // Steam friends only (design-lobby-sections-0144 phase 2): the Steam link's lobby is the one door, so this PC's
+    // other doors stay shut (RunHost binds 127.0.0.1). Local co-op's game 1 stays this-PC-only whatever it says.
+    job.friends_only = !loopback && COOP_HAS(o, HosCoopHostOptions, friends_only) && o->friends_only != 0;
+    if (job.friends_only) {
+        if (!hooks_.steam_helper || hooks_.steam_helper().empty()) {
+            Fail("Steam friends only needs the Steam link (squadala-steam-link next to the co-op module, steam = on)",
+                 HOS_COOP_PROBLEM_STEAM);
+            return 0;
+        }
+        job.public_game = false;   // (it wins over a public game: never listed, never the room's password)
+        job.upnp = job.invite = job.same_network_open = false;
+        job.relay_via.clear();
+        job.relay_key.clear();
+        job.relay_room.clear();
+        job.relay_list.clear();
+    }
     if (job.public_game) {
         // (HostServiceConfig::public_game: the relay only, the password the room's)
         if (job.relay_via.empty() || job.relay_room.empty()) {
@@ -414,9 +435,14 @@ int Menu::HostStart(const HosCoopHostOptions* o) {
         Fail("that join password is kept for public games; choose another one", HOS_COOP_PROBLEM_BAD_PASSWORD);
         return 0;
     }
+    if (job.same_network_open && (job.upnp || job.invite || !job.relay_via.empty())) {
+        // (as HostService::start: open online too, so this network's players need the password as well, audit B4;
+        // the status says so, so the network line carries the password)
+        job.same_network_open = false;
+    }
     if (job.password.empty()) {
         job.password = nat::make_password();  // every session has one; the invite code carries it
-    } else if (const char* why = coop::server::password_problem(job.password)) {
+    } else if (const char* why = coop::server::host_password_problem(job.password)) {
         Fail(std::string("the join password is ") + why, HOS_COOP_PROBLEM_BAD_PASSWORD);
         return 0;
     } else if (job.password.find(' ') != std::string::npos) {
@@ -475,18 +501,38 @@ void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
         config.relay_room = job.relay_via.empty() ? std::string() : job.relay_room;
         config.relay_list = config.relay_room.empty() ? std::string() : job.relay_list;   // (the public list: opt-in)
         config.public_game = job.public_game;
-        // The host's kept bans (player keys; HosCoopHostOptions::bans_file): in force from the start.
-        std::vector<std::string> bans = coop::server::read_ban_file(job.bans_file);
-        config.session.kept_bans = bans;
+        config.public_open_joins = job.open_joins;   // (else start() holds a public game's joiners for the host)
+        // design-perma-ban-0144: the host's id and kept ban list beside coop.ini (HosCoopHostOptions::bans_file names
+        // the old coop-bans.txt there, read once): in force from the start. This PC's id is read here, at Host only.
+        coop::server::KeptBans bans = coop::server::open_kept_bans(job.bans_file, coop::server::today_utc());
+        if (!bans.note.empty()) Say("coop: host: bans: " + bans.note);
+        coop::server::save_kept_bans(bans);
+        config.session.host_identity = bans.identity;
+        config.session.ban_list = bans.list;
+        config.session.known_players = bans.known;   // (Phase 2: coop-known.txt beside it)
+        config.session.ask_new_players = job.ask_new_players;
+        config.session.own_pc = coop::net::this_pc().parts_for(bans.identity->public_key());
+        Say("coop: host: PC id: " + std::to_string(config.session.own_pc.size()) + " parts; ban list: " +
+            std::to_string(bans.list->bans()) + " kept");
         config.counts = false;  // the game's log need not have them every 5 s
         config.log_invite = false;  // it holds the join password; the menu shows it
         config.log = [this](const std::string& text) { Say("coop: host: " + text); };
+        bool local_only = false;   // (no Steam link: only this PC's games join)
+        if (job.friends_only) {
+            // Steam friends only: 127.0.0.1, so only this PC's programs reach the server: its own games (split screen)
+            // and the Steam link, whose door lets in the host's Steam friends alone. The link still starts (not local_only).
+            config.bind = 0x7F000001u;
+            config.helper_bind = 0x7F000001u;
+            Say("coop: host: Steam friends only: listening on 127.0.0.1; friends come in through Steam");
+        }
         if (const char* test = std::getenv(kTestHostEnv); test != nullptr && ParseTestHost(test)) {
             // The autotest's in-game host (ParseTestHost): its listener on 127.0.0.1 only, as every test listener.
+            local_only = true;
             config.bind = 0x7F000001u;
             Say("coop: host: test host (LICHII_COOP_TEST_HOST): listening on 127.0.0.1 only");
         } else if (job.loopback) {
             // Local co-op's game 1 (kLocalHostEnv, LoopbackNextHost): the games of this PC only, this host alone.
+            local_only = true;
             config.bind = 0x7F000001u;
             Say("coop: host: local co-op (OOT_COOP_LOCAL_HOST): listening on 127.0.0.1 only, for this PC's games");
         }
@@ -512,15 +558,45 @@ void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
                          "the server runs, but this game's co-op did not start (see the log)");
             }
         }
+        // The Steam link (design-steam-relay-0144): a Steam code for friends with Steam, beside the other ways in.
+        // Each Steam player reaches this server from its own 127.0.0.1 port of the link, as relay guests do.
+        std::unique_ptr<CoopSteamLink::Helper> steam;
+        const bool friends_only = job.friends_only && !local_only;   // (a test host stays this PC's)
+        std::string stop_why;   // (Steam friends only whose link failed before READY: hosting ends with this)
+        if (!local_only && hooks_.steam_helper) {
+            if (std::string program = hooks_.steam_helper(); !program.empty()) {
+                steam = std::make_unique<CoopSteamLink::Helper>(std::move(program), hooks_.steam_spawn);
+                std::string why;
+                const bool started = steam->Start(why);
+                if (started) {
+                    // (design-lobby-sections-0144: a public game's room in its lobby, so a Steam friend joins it from
+                    // Friends with the room's public password, never typed; "-" for any other game)
+                    const bool room = job.public_game && !job.relay_room.empty() &&
+                                      job.relay_room.find(' ') == std::string::npos;
+                    steam->Send("HOST " + std::to_string(port) +
+                                (friends_only ? " friendsonly " : job.public_game ? " public " : " friends ") +
+                                std::to_string(coop::protocol::kProtocolVersion) + " " +
+                                (room ? job.relay_room : std::string("-")) + " " + job.name);
+                } else {
+                    Say("coop: host: Steam: off (" + why + ")");
+                    steam.reset();
+                    if (friends_only) stop_why = "Steam: " + why;
+                }
+                std::lock_guard lock(mutex_);
+                status_.steam_state = static_cast<std::uint8_t>(started ? HOS_COOP_STEAM_STARTING : HOS_COOP_STEAM_FAILED);
+            }
+        }
         // Row 544: the server never waits behind the game's own threads (coop::net::raise_network_thread_priority), and
         // a round that began a second or more late is logged: the players' "nothing heard" drops then name this thread.
         if (coop::net::raise_network_thread_priority()) {
             Say("coop: host: the server's thread is at the game's highest thread priority");
         }
+        if (friends_only && !steam && stop_why.empty()) stop_why = "Steam friends only needs the Steam link";
+        bool steam_ready = false;
         auto round_at = std::chrono::steady_clock::now();
         auto memory_said = std::chrono::steady_clock::now();
         CoopOffFrame::Slot memory_read;   // row 292: the process's memory read off the service loop (counters only)
-        while (!stop) {
+        while (!stop && stop_why.empty()) {
             {
                 const auto now = std::chrono::steady_clock::now();
                 const auto late =
@@ -546,13 +622,7 @@ void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
                     Say("coop: host: memory: " + ProcessMemoryText() + "; " + server);
                 });
             }
-            if (!job.bans_file.empty() && host.session() != nullptr) {   // (a new ban by key: kept for next time)
-                std::vector<std::string> now = host.session()->key_bans();
-                if (now != bans) {
-                    coop::server::write_ban_file(job.bans_file, now);
-                    bans = std::move(now);
-                }
-            }
+            coop::server::save_kept_bans(bans);   // (a ban made, linked or lifted: kept for next time)
             std::deque<std::string> pasted;
             std::optional<std::string> new_password;
             {
@@ -586,6 +656,37 @@ void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
                          e == nat::CodeError::kOk ? std::string("answer code taken: connecting to your friend")
                                                   : "answer code not used: " + nat::explain(e));
             }
+            if (steam) {
+                for (const std::string& line : steam->Service(0)) {
+                    // Steam guest links (design-steam-relay-0144 phase 5): which 127.0.0.1 port is which Steam player.
+                    std::uint16_t peer_port = 0;
+                    std::uint64_t member = 0;
+                    if (CoopSteamLink::ParsePeerLine(line, peer_port, member)) host.set_steam_member(peer_port, member);
+                    // Steam ways (design-direct-connection-0144): the host's own Steam id, for the guests' STEAM_PATH.
+                    if (line.rfind("ME ", 0) == 0) host.set_steam_host(std::strtoull(line.c_str() + 3, nullptr, 10));
+                    if (line.rfind("READY ", 0) == 0) steam_ready = true;
+                    if (!SteamHostLine(line)) {
+                        host.set_steam_member(0, 0);   // (its ports are nobody's now; Steam guest links end)
+                        host.set_steam_host(0);        // (every Steam way withdrawn)
+                        steam.reset();
+                        if (friends_only && !steam_ready) {
+                            // (before READY: no door was ever open; hosting stops with the link's reason)
+                            stop_why = "Steam: " + (line.rfind("FAIL ", 0) == 0 ? line.substr(5)
+                                                                                 : std::string("the Steam link ended"));
+                        } else if (friends_only) {
+                            // (after READY: the game goes on for those in it; the one door is shut)
+                            std::lock_guard lock(mutex_);
+                            CopyText(status_.message, sizeof status_.message,
+                                     "Steam stopped: host again to let friends in");
+                        }
+                        break;
+                    }
+                }
+            }
+            // Steam ways: who the host's helper takes without its lobby (players in the server who said STEAM_HERE).
+            for (const auto& order : host.take_steam_orders()) {
+                if (steam) steam->Send((order.expect ? "EXPECT " : "FORGET ") + std::to_string(order.member));
+            }
             const coop::server::HostStatus s = host.status();
             std::lock_guard lock(mutex_);
             status_.players = static_cast<std::uint16_t>(s.players);
@@ -608,13 +709,15 @@ void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
                 host.service(kRoundMs);
             }
         }
+        steam.reset();   // (QUIT: its lobby closes, its Steam guests are told)
         host.stop();
+        if (!stop_why.empty()) Fail(stop_why, HOS_COOP_PROBLEM_STEAM);
     } catch (const std::exception& e) {
         Fail(std::string("the co-op host stopped: ") + e.what(), HOS_COOP_PROBLEM_INTERNAL);
     }
 }
 
-int Menu::Join(const HosCoopJoinOptions* o) {
+int Menu::Join(const HosCoopJoinOptions* o, const std::string& asker) {
     if (o == nullptr || o->size < sizeof(std::uint32_t)) {
         return 0;
     }
@@ -640,6 +743,26 @@ int Menu::Join(const HosCoopJoinOptions* o) {
         status_.size = sizeof status_;
         status_.state = HOS_COOP_STARTING;
     }
+    // A Steam code (design-steam-relay-0144): the Steam link enters the host's lobby; the game connects to its port.
+    if (CoopSteamLink::IsSteamCode(target)) {
+        if (password.empty()) {
+            Fail("type the join password the host sent you (every session has one)", HOS_COOP_PROBLEM_NO_PASSWORD);
+            return 0;
+        }
+        if (const char* why = coop::server::password_problem(password)) {
+            Fail(std::string("the join password is ") + why, HOS_COOP_PROBLEM_BAD_PASSWORD);
+            return 0;
+        }
+        std::string program = hooks_.steam_helper ? hooks_.steam_helper() : std::string();
+        if (program.empty()) {
+            Fail("a Steam code needs the Steam link (squadala-steam-link next to the co-op module, steam = on)",
+                 HOS_COOP_PROBLEM_STEAM);
+            return 0;
+        }
+        SteamJoinJob job{name, password, target, std::move(program)};
+        Launch([this, job = std::move(job)](const std::atomic<bool>& stop) mutable { RunSteamJoin(std::move(job), stop); });
+        return 1;
+    }
     const nat::InviteRead invite = nat::read_invite(target);
     // Tests host on 127.0.0.1, which an invite code never holds otherwise.
     const bool loopback_ok = hooks_.allow_private && invite.error == nat::CodeError::kNotPublic;
@@ -664,7 +787,7 @@ int Menu::Join(const HosCoopJoinOptions* o) {
             return 0;
         }
         RelayJoinJob job{name, password, std::move(relay_join->code), std::move(relay_join->room),
-                         std::move(relay_join->relay_host), relay_join->relay_port};
+                         std::move(relay_join->relay_host), relay_join->relay_port, asker};
         Launch([this, job = std::move(job)](const std::atomic<bool>& stop) mutable {
             RunRelayJoin(std::move(job), stop);
         });
@@ -700,7 +823,9 @@ int Menu::Join(const HosCoopJoinOptions* o) {
     // goodbye would stop the client this connect starts. Only a switch from a session straight to a plain address
     // waits here, for what is left of the old one's goodbye.
     Reap();
-    if (!hooks_.connect || !hooks_.connect(Target{host, where->port, name, password})) {
+    Target direct{host, where->port, name, password};
+    direct.first_way = coop::server::is_same_network(where->ip) ? "LAN" : "straight";   // (Steam ways' line)
+    if (!hooks_.connect || !hooks_.connect(direct)) {
         Fail("this game's co-op did not start (see the log)", HOS_COOP_PROBLEM_CLIENT_FAILED);
         return 0;
     }
@@ -761,8 +886,9 @@ void Menu::RunJoin(JoinJob job, const std::atomic<bool>& stop) {
             const nat::JoinState state = helper.state();
             if (state == nat::JoinState::kOpen && !connected) {
                 connected = true;
-                const bool ok = hooks_.connect &&
-                                hooks_.connect(Target{"127.0.0.1", helper.game_port(), job.name, job.password});
+                Target target{"127.0.0.1", helper.game_port(), job.name, job.password};
+                target.first_way = helper.direct() ? "straight" : "punched";   // (Steam ways' line)
+                const bool ok = hooks_.connect && hooks_.connect(target);
                 std::lock_guard lock(mutex_);
                 status_.state = ok ? HOS_COOP_CONNECTED : HOS_COOP_FAILED;
                 status_.problem = ok ? HOS_COOP_PROBLEM_NONE : HOS_COOP_PROBLEM_CLIENT_FAILED;
@@ -806,6 +932,36 @@ void Menu::RunJoin(JoinJob job, const std::atomic<bool>& stop) {
     }
 }
 
+void RelayWrongAsks::Prune(std::uint64_t now_ms) {
+    while (!asks_.empty() && now_ms - asks_.front().first >= kWindowMs) asks_.pop_front();
+}
+
+void RelayWrongAsks::Add(std::uint64_t now_ms, const std::string& code, const std::string& room) {
+    std::lock_guard lock(mutex_);
+    Prune(now_ms);
+    if (!code.empty()) asks_.emplace_back(now_ms, "c" + code);
+    if (!room.empty()) asks_.emplace_back(now_ms, "r" + coop::server::relay::room_key(room));
+}
+
+std::string RelayWrongAsks::LockoutLine(std::uint64_t now_ms) {
+    std::lock_guard lock(mutex_);
+    Prune(now_ms);
+    std::vector<std::string> different;
+    for (const auto& ask : asks_) {
+        if (std::find(different.begin(), different.end(), ask.second) == different.end()) different.push_back(ask.second);
+    }
+    return "relay lockout: this game sent " + std::to_string(asks_.size()) + " wrong asks (" +
+           std::to_string(different.size()) + " different) in the last 10 minutes";
+}
+
+void Menu::NoteWrongAsk(bool unknown, bool locked_out, const std::string& code, const std::string& room) {
+    const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                       std::chrono::steady_clock::now().time_since_epoch())
+                                                       .count());
+    if (unknown) wrong_asks_.Add(now_ms, code, room);
+    if (locked_out) Say("coop: join: " + wrong_asks_.LockoutLine(now_ms));
+}
+
 void Menu::RunRelayJoin(RelayJoinJob job_in, const std::atomic<bool>& stop) {
     namespace relay = coop::server::relay;
     struct {
@@ -835,7 +991,7 @@ void Menu::RunRelayJoin(RelayJoinJob job_in, const std::atomic<bool>& stop) {
         }
         at.port = job.join.relay_port;
         if (TryRelayDirect(RelayJoinJob{job.name, job.password, job.join.code, job.join.room, job.join.relay_host,
-                                        job.join.relay_port},
+                                        job.join.relay_port, job_in.asker},
                            at.host, at.port, stop) ||
             stop) {
             return;
@@ -848,14 +1004,17 @@ void Menu::RunRelayJoin(RelayJoinJob job_in, const std::atomic<bool>& stop) {
         if (stop) {
             return;
         }
-        Say("coop: join: " + relay::lookup_text(result, job.join));
+        Say("coop: join: " + relay::lookup_text(result, job.join) + " (asked by " + job_in.asker + ")");
+        NoteWrongAsk(result == relay::LookupResult::kUnknown, result == relay::LookupResult::kSlowDown, job.join.code,
+                     job.join.room);
         if (result != relay::LookupResult::kOk) {
             if (result == relay::LookupResult::kUnknown || result == relay::LookupResult::kSlowDown) ++relay_no_game_;
             Fail(relay::lookup_text(result, job.join), HOS_COOP_PROBLEM_RELAY_JOIN);
             return;
         }
-        const bool ok = hooks_.connect &&
-                        hooks_.connect(Target{relay::address_text(at.host), at.port, job.name, job.password});
+        Target target{relay::address_text(at.host), at.port, job.name, job.password};
+        target.first_way = "room";   // (Steam ways' line)
+        const bool ok = hooks_.connect && hooks_.connect(target);
         {
             std::lock_guard lock(mutex_);
             status_.state = ok ? HOS_COOP_CONNECTED : HOS_COOP_FAILED;
@@ -876,6 +1035,110 @@ void Menu::RunRelayJoin(RelayJoinJob job_in, const std::atomic<bool>& stop) {
         }
     } catch (const std::exception& e) {
         Fail(std::string("the relay join stopped: ") + e.what(), HOS_COOP_PROBLEM_INTERNAL);
+    }
+}
+
+bool Menu::SteamHostLine(const std::string& line) {
+    const std::size_t space = line.find(' ');
+    const std::string head = line.substr(0, space);
+    const std::string rest = space == std::string::npos ? std::string() : line.substr(space + 1);
+    if (head == "READY") {
+        {
+            std::lock_guard lock(mutex_);
+            CopyText(status_.steam_code, sizeof status_.steam_code, rest);
+            status_.steam_state = HOS_COOP_STEAM_READY;
+        }
+        Say("coop: host: Steam: ready; friends with Steam join with the Steam code (no address is shared)");
+    } else if (head == "FAIL" || head == "BYE") {
+        {
+            std::lock_guard lock(mutex_);
+            CopyText(status_.steam_code, sizeof status_.steam_code, "");
+            status_.steam_state = HOS_COOP_STEAM_FAILED;
+        }
+        Say("coop: host: Steam: off (" + (rest.empty() ? std::string("the Steam link ended") : rest) + ")");
+        return false;
+    } else if (head == "PEER") {
+        // "<n> in|out" only: the port and the Steam member id stay out of the log.
+        const std::size_t second = rest.find(' ');
+        const std::size_t third = second == std::string::npos ? std::string::npos : rest.find(' ', second + 1);
+        Say("coop: host: Steam: player link " + rest.substr(0, third));
+    } else if (head == "PING") {
+        Say("coop: host: Steam: round trip to Steam player " + rest + " ms");
+    } else if (head == "RELAY") {
+        Say("coop: host: Steam relays: " + rest);
+    }
+    return true;
+}
+
+void Menu::RunSteamJoin(SteamJoinJob job, const std::atomic<bool>& stop) {
+    // Row 544: as RunJoin, this thread's helper carries the session's packets (here through another process).
+    coop::net::raise_network_thread_priority();
+    try {
+        if (enet_initialize() != 0) {
+            Fail("the network did not start (ENet)", HOS_COOP_PROBLEM_NETWORK);
+            return;
+        }
+        struct EnetLife {
+            ~EnetLife() { enet_deinitialize(); }
+        } enet_life;
+        CoopSteamLink::Helper steam(job.program, hooks_.steam_spawn);
+        std::string why;
+        if (!steam.Start(why)) {
+            Fail("Steam: " + why, HOS_COOP_PROBLEM_STEAM);
+            return;
+        }
+        steam.Send("JOIN " + job.code + " " + std::to_string(coop::protocol::kProtocolVersion));
+        {
+            std::lock_guard lock(mutex_);
+            status_.state = HOS_COOP_JOINING;
+            CopyText(status_.message, sizeof status_.message, "asking the host's game through Steam");
+        }
+        Say("coop: join: through Steam (no address is shared)");
+        bool connected = false;
+        while (!stop) {
+            for (const std::string& line : steam.Service(kRoundMs)) {
+                std::uint16_t port = 0, link_port = 0;
+                if (!connected && CoopSteamLink::ParseOpenLine(line, port, link_port)) {
+                    Target target{"127.0.0.1", port, job.name, job.password};
+                    target.steam_link_port = link_port;   // (Steam guest links; 0: an older helper)
+                    target.by_steam = true;               // (Steam ways: its only way; no second helper)
+                    target.first_way = "Steam";
+                    const bool ok = hooks_.connect && hooks_.connect(target);
+                    if (!ok) {
+                        Fail("this game's co-op did not start (see the log)", HOS_COOP_PROBLEM_CLIENT_FAILED);
+                        return;
+                    }
+                    connected = true;
+                    std::lock_guard lock(mutex_);
+                    status_.state = HOS_COOP_CONNECTED;
+                    status_.problem = HOS_COOP_PROBLEM_NONE;
+                    status_.port = static_cast<std::uint16_t>(port);
+                    CopyText(status_.message, sizeof status_.message, "joined through Steam: connecting");
+                } else if (line.rfind("FAIL ", 0) == 0 || line == "BYE") {
+                    if (connected && hooks_.disconnect) {
+                        hooks_.disconnect();
+                    }
+                    Fail("Steam: " + (line == "BYE" ? std::string("the Steam link ended") : line.substr(5)),
+                         HOS_COOP_PROBLEM_STEAM);
+                    return;
+                } else if (line.rfind("PING host ", 0) == 0) {
+                    Say("coop: join: Steam: round trip to the host " + line.substr(10) + " ms");
+                } else if (line.rfind("RELAY ", 0) == 0) {
+                    Say("coop: join: Steam relays: " + line.substr(6));
+                }
+            }
+        }
+        if (connected && hooks_.disconnect) {
+            hooks_.disconnect();
+            // The goodbye goes out through the link: a few more rounds before it is told to quit.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+            while (std::chrono::steady_clock::now() < until) {
+                steam.Service(kRoundMs);
+            }
+        }
+        steam.Stop();
+    } catch (const std::exception& e) {
+        Fail(std::string("the Steam link stopped: ") + e.what(), HOS_COOP_PROBLEM_INTERNAL);
     }
 }
 
@@ -911,6 +1174,12 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
     }
     // Each wait short, so a host with no direct way costs a few seconds at most before the relay way.
     const auto started = std::chrono::steady_clock::now();
+    // design-room-direct-way-0144: one outcome line for every room join that got this far (problem reports keep it in
+    // "Ways to the host"); never an address.
+    const auto result = [&](const std::string& what) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+        Say("coop: join: direct way: result " + what + ", " + std::to_string(ms.count()) + " ms");
+    };
     std::optional<std::chrono::steady_clock::time_point> asked;
     while (!stop) {
         helper.service(kRoundMs);
@@ -921,7 +1190,8 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
         if (!asked) {
             if (helper.state() == nat::JoinState::kWaitingForHost) {
                 if (helper.answer_code().empty()) {
-                    return false;   // (no STUN answer: the helper said why)
+                    result("none: no STUN server answered, so this PC's internet address is not known");
+                    return false;
                 }
                 const relay::DirectResult r =
                     relay::direct_on_relay(at, join, helper.answer_code(), [&stop] { return stop.load(); }, 6000,
@@ -929,32 +1199,38 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
                 if (r.found == relay::LookupResult::kUnknown || r.found == relay::LookupResult::kSlowDown) {
                     // (the relay way would only be refused the same, and count one more wrong name)
                     ++relay_no_game_;   // (before Fail: the status' failure and this count are seen together)
-                    Say("coop: join: " + relay::lookup_text(r.found, join));
+                    Say("coop: join: direct way: " + relay::lookup_text(r.found, join) + " (asked by " + job.asker + ")");
+                    NoteWrongAsk(r.found == relay::LookupResult::kUnknown, r.found == relay::LookupResult::kSlowDown,
+                                 join.code, join.room);
                     Fail(relay::lookup_text(r.found, join), HOS_COOP_PROBLEM_RELAY_JOIN);
                     return true;
                 }
                 if (!r.host) {
-                    Say(std::string("coop: join: direct way: ") +
-                        (!r.found ? "the relay or the host does not know the direct way (an older version)"
-                         : *r.found != relay::LookupResult::kOk ? relay::lookup_text(r.found, join)
-                                                                 : "the host did not take it (no invite code there, or another join password)") +
-                        "; through the relay");
+                    result(std::string("none: ") +
+                           (!r.found ? "the relay or the host is an older version without the direct way"
+                            : *r.found != relay::LookupResult::kOk
+                                ? relay::lookup_text(r.found, join)
+                                : "the host gave no address (no invite code there, or another join password)"));
                     return false;
                 }
                 helper.set_host(nat::Addr{r.host->ip, r.host->port});
                 asked = std::chrono::steady_clock::now();
             } else if (now - started > std::chrono::seconds(5)) {
+                result("none: this PC's internet address was not found in 5 s");
                 return false;
             }
         } else if (now - *asked > std::chrono::seconds(8)) {
-            Say("coop: join: direct way: no way through both routers in 8 s; through the relay");
+            result("none: no way through both routers in 8 s");
             return false;
         }
     }
     if (stop) {
         return true;
     }
-    const bool ok = hooks_.connect && hooks_.connect(Target{"127.0.0.1", helper.game_port(), job.name, job.password});
+    result(helper.direct() ? "straight" : "punched");
+    Target target{"127.0.0.1", helper.game_port(), job.name, job.password};
+    target.first_way = "straight";   // (a room's direct way; Steam ways' line)
+    const bool ok = hooks_.connect && hooks_.connect(target);
     {
         std::lock_guard lock(mutex_);
         status_.state = ok ? HOS_COOP_CONNECTED : HOS_COOP_FAILED;
@@ -964,14 +1240,47 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
                  ok ? std::string("the host answered directly (the relay found them): connecting")
                     : std::string("this game's co-op did not start (see the log)"));
     }
-    Say(std::string("coop: join: direct way open (") + (helper.direct() ? "the host answered" : "through both routers") +
-        "): the game's traffic goes to the host, not through the relay");
     if (!ok) {
         return true;
     }
-    // Joined: the helper carries the game's traffic until Leave.
+    // Joined: the helper carries the game's traffic until Leave. design-room-direct-way-0144 fault C: a direct way
+    // that goes silent for as long as the game's client waits before it calls the link lost (ClientConfig timeout_ms
+    // while connecting, link_timeout_ms once the host's traffic has come back) moves to the relay: the relay lets this
+    // PC in (LOOKUP, as the relay way's join), and the helper sends to the relay from then on. The game keeps its
+    // 127.0.0.1 port, so its client reconnects by itself as after any drop, and Steam ways (path_pair) see no change.
+    const coop::net::ClientConfig client_limits;
+    const std::uint64_t connect_silence =
+        hooks_.direct_silence_ms != 0 ? hooks_.direct_silence_ms : client_limits.timeout_ms;
+    const std::uint64_t link_silence =
+        hooks_.direct_silence_ms != 0 ? hooks_.direct_silence_ms : coop::net::link_timeout_ms(client_limits);
+    std::chrono::steady_clock::time_point next_ask{};
     while (!stop) {
         helper.service(kRoundMs);
+        if (helper.on_relay()) {
+            continue;
+        }
+        const std::uint64_t silent = helper.unanswered_ms();
+        if (silent < (helper.heard_game() ? link_silence : connect_silence) ||
+            std::chrono::steady_clock::now() < next_ask) {
+            continue;
+        }
+        const auto found = relay::lookup_on_relay(at, join, [&stop] { return stop.load(); }, coop::net::test_bind());
+        if (stop) {
+            break;
+        }
+        const std::string seconds = std::to_string((silent + 500) / 1000);
+        if (found != relay::LookupResult::kOk) {
+            // (the host left the relay, or it does not answer: the client's own drop says the rest; ask again after
+            // one more silence time)
+            Say("coop: join: direct way: silent " + seconds + " s, the relay way: " + relay::lookup_text(found, join));
+            NoteWrongAsk(found == relay::LookupResult::kUnknown, false, join.code, join.room);
+            next_ask = std::chrono::steady_clock::now() + std::chrono::milliseconds(link_silence);
+            continue;
+        }
+        helper.use_relay(nat::from_enet(at));
+        Say("coop: join: direct way: silent " + seconds + " s, now through the relay");
+        std::lock_guard lock(mutex_);
+        status_.port = at.port;
     }
     if (hooks_.disconnect) {
         hooks_.disconnect();
@@ -1008,7 +1317,7 @@ int Menu::SetPassword(const char* password) {
     const char* why = status_.state != HOS_COOP_HOSTING ? "the join password changes only while hosting"
                       : text.empty()                    ? "type the new join password first"
                       : text.find(' ') != std::string::npos ? "the join password has a space; use one without"
-                                                            : coop::server::password_problem(text);
+                                                            : coop::server::host_password_problem(text);
     if (why != nullptr) {
         status_.problem = HOS_COOP_PROBLEM_BAD_PASSWORD;
         CopyText(status_.message, sizeof status_.message,

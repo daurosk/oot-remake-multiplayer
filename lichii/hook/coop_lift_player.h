@@ -4,13 +4,17 @@
 // "Lifting another player"; docs/protocol.md, "Player lift"). The rules only, without any game or network
 // code (tests/lichii/lift_player_test.cpp); coop_lift_player_game.cpp is the glue.
 //
-// - Owner rule (2026-11-19): only a YOUNG (child) Link can be lifted, carried as Link carries Ruto in Jabu-Jabu;
-//   any lifter age may lift him (the game's own lift rules decide; no lifter-age code here). Gated on every side:
-//   the pack gives only the child copies (CoopPuppet_Child*) a LiftableRef, the Lifter asks only for a copy whose
-//   player presence says child (CopyView::young, re-checked every frame), the server refuses an ask to a player
-//   whose last sample is not child (not_young), and the lifted game refuses (Local::young) and, lifted, frees
-//   itself the moment its Link is not child any more (not_young): its Link is its own again and falls by its own
-//   character controller, the game's own drop.
+// - Owner rule (2026-12-14, build-carry-any-age-0144; was young-only since 2026-11-19): every player carries every
+//   other player, whatever either age: young carries adult, adult carries young, adult carries adult, young carries
+//   young, each as Link carries Ruto in Jabu-Jabu. No age code decides a pair: the pack gives every copy, child
+//   and adult (CoopPuppet_Child*, CoopPuppet_Adult*), and the real Player_Child and Player_Adult the same
+//   LiftableRef, the Lifter asks for a copy whose player's age is known (CopyView::aged, re-read every frame), and
+//   the lifted game refuses only while its own age is not read (Local::aged; not_young on the wire, kept for older
+//   builds, now means 'age not read') and frees itself once it is not read for a frame (its Link falls by its own
+//   character controller, the game's own drop). The carried Link sits where the game's own Lifter puts the
+//   Liftable: Ruto's LiftPosOffset from the lifter's own hand bone, so a carried player's feet are in the
+//   carrier's raised hands and its body over the carrier's head for every pair of sizes (the bone moves with the
+//   carrier's size; the carried size only adds height above it).
 // - The lift itself is the game's own: the child copy built with the pack switch --puppet-liftable has a
 //   LiftableRef, Ruto's (Npc_Zora_Ruto_Child_001's LiftableParam: her LiftableType, offsets and weight), so our
 //   Link's own lifter picks it up, carries it and throws or sets it down with the game's Ruto set (Player AS:
@@ -52,6 +56,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -61,7 +66,7 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/player.hpp"
 
 namespace CoopLiftPlayer {
 
@@ -182,11 +187,13 @@ inline const char* LiftText(OurLift l) {
     }
     return "no lift";
 }
-// Whether a copy's actor can be lifted by the game at all: the pack gives Ruto's LiftableRef only to the young
-// copies (CoopPuppet_Child*), never to their no-lift twins (build.py nolift_name: "_NoLift") nor to a real Player
-// stand-in. Only those are left to the game's lift (LiftYield); any other copy is placed as always.
+// Whether a copy's actor can be lifted by the game at all: the pack gives Ruto's LiftableRef to every puppet copy,
+// young and adult (CoopPuppet_Child*, CoopPuppet_Adult*; build-carry-any-age-0144), never to their no-lift twins
+// (build.py nolift_name: "_NoLift") nor to a real Player stand-in. Only those are left to the game's lift
+// (LiftYield); any other copy is placed as always.
 inline bool LiftableCopy(std::string_view actor) {
-    return actor.starts_with("CoopPuppet_Child") && actor.find("_NoLift") == std::string_view::npos;
+    return (actor.starts_with("CoopPuppet_Child") || actor.starts_with("CoopPuppet_Adult")) &&
+           actor.find("_NoLift") == std::string_view::npos;
 }
 // Row 312 round 8 (rc17q: standing lift overhead ~0.4 s then dropped, NO 'asking' line in any try): the place
 // record the Lifter reads (CoopPuppet::GamePlaces, one per player) and the hold (SetGameHolds, by player) belong
@@ -563,6 +570,23 @@ inline constexpr std::uint32_t kTakeLogFrames = 15;
 inline bool CarrierReady(bool native, bool parked, std::uint32_t live_frames) {
     return !native || (!parked && live_frames >= kCarrierReadyFrames);
 }
+// fix-carry-npc-horizontal-0144-3 (dauro: "the player is in the player's right hand and just floating there
+// horizontally"): the game's Lifter pins the held body at Ruto's offset from the CARRIER's hand bone (Weapon_R),
+// with that hand's orientation; overhead and upright only while the carrier's arms are in Pose_Ruto. A Character
+// Select carrier's real Player (or a character puppet) takes no bones (Director::HolderTakesPose / PoseFrame: none
+// of its player's poses come, design-fix-501 2.4, and its skeleton is the character's), so its arms come ONLY from
+// the game's own AS: 'CommonUpper' with its player's carry variables (CarrierPoseCall). Those were asked only once
+// the Lifter held (third_last_held), so the bind and lift ran on a carrier with its arms down: the body on the right
+// hand, lying. Row 501 F1 (object_hold::ArmsReady) is now the player carry's too for such a carrier: ARMING (the
+// carry variables written, 'CommonUpper' asked) before the bind, which waits (no try spent) until the arms show and
+// the variables read back, or object_hold::kArmsFirstFrames passed. Every screen calls this one path: the held
+// player's (our Link, kSelf) and a third game's (a donor). A Link carrier is unchanged (its player's poses come).
+inline bool CarrierArmsFirst(bool character) { return character; }
+// Whether this frame's bind waits for the arms: wanted, not held yet, the carrier ready (else 'busy' waits anyway),
+// arms first for it, and not yet ready ('arms_ready': object_hold::ArmsReady's answer), and no link cell bound.
+inline bool ArmsWait(bool want, bool held, bool busy, bool arms_first, bool arms_ready, bool bound) {
+    return want && !held && !busy && arms_first && !arms_ready && !bound;
+}
 }  // namespace third_hold
 
 // throw-c (owner on rc0130-cand 988aa6111: "throw still does not work ... an invisible wall blocking the player from
@@ -695,6 +719,79 @@ inline bool LinkGateOk(std::uint64_t actor, std::uint64_t record_actor, std::uin
     return actor != 0 && record_actor == actor && record_generation == actor_generation &&
            actor_generation != 0xffffffffu;
 }
+// What the link gate read of one actor, and why it fails when it does (fix-carry-gate-line-0145: the line said only
+// "the link gate failed", also for a vtable not read). `vtables`: both link vtables came from the GOT; `read`: the
+// actor's record and both generations were read.
+struct LinkGate {
+    bool vtables = false;
+    bool read = false;
+    std::uint64_t actor = 0, record_actor = 0;
+    std::uint32_t record_generation = 0, actor_generation = 0;
+
+    bool Ok() const {
+        return vtables && read && LinkGateOk(actor, record_actor, record_generation, actor_generation);
+    }
+    // "" when it passes. Always with the word 'failed': a lasting one is a problem line of the report.
+    std::string Why() const {
+        if (Ok()) return {};
+        const std::string failed = "the link gate failed: ";
+        if (!vtables) return failed + "the link vtables not read";
+        if (actor == 0) return failed + "no actor";
+        if (!read) return failed + "its record not read";
+        if (record_actor != actor) {
+            char at[24];
+            std::snprintf(at, sizeof(at), "%#llx", static_cast<unsigned long long>(record_actor));
+            return failed + "its record names " + (record_actor == 0 ? "no actor" : std::string("another actor ") + at);
+        }
+        if (actor_generation == 0xffffffffu) return failed + "the actor has no generation (gone)";
+        return failed + "its record has generation " + std::to_string(record_generation) + ", the actor " +
+               std::to_string(actor_generation);
+    }
+};
+// When a hold or ride that cannot be made is said (fix-carry-gate-line-0145). It was said on its first bad frame, so one
+// frame of a donor just made or replaced said a fallback that was over the next frame; and a player carry's 'said' mark
+// was cleared by the same frame's end (nothing bound), so a lasting one was said every frame. Now: once a carry (`key`:
+// who or what is carried, 0 none), when it has failed for `lasts` director frames in a row; once more when it can be
+// made after that. `waiting`: neither (the donor is going, the old one is let go first): the count starts again.
+enum class HoldState : std::uint8_t { waiting, ok, failing };
+inline constexpr int kFallbackFrames = 60;     // about 1 s
+inline constexpr int kOurFallbackFrames = 30;  // our own Link: said before the Victim frees it (kNoHoldUs), at 30 fps too
+class FallbackWatch {
+public:
+    enum class Say : std::uint8_t { nothing, failed, recovered };
+    // `frame`: the director's frame number (asked several times in one frame, it counts once).
+    Say Frame(std::uint64_t frame, std::uint64_t key, HoldState state, int lasts = kFallbackFrames) {
+        if (key != key_) {
+            *this = FallbackWatch{};
+            key_ = key;
+        }
+        if (key == 0) return Say::nothing;
+        if (state != HoldState::failing) {
+            if (!said_) frames_ = 0;
+            if (state == HoldState::waiting || !said_ || recovered_) return Say::nothing;
+            recovered_ = true;
+            return Say::recovered;
+        }
+        if (recovered_ || (frames_ > 0 && frame == last_)) return Say::nothing;
+        last_ = frame;
+        if (frames_ < std::numeric_limits<int>::max()) ++frames_;  // (a failure kept for a whole session: no overflow)
+        if (said_ || frames_ < lasts) return Say::nothing;
+        said_ = true;
+        return Say::failed;
+    }
+    int Frames() const { return frames_; }  // failing frames in a row (kept once said: the recovered line's number)
+
+private:
+    std::uint64_t key_ = 0, last_ = 0;
+    int frames_ = 0;
+    bool said_ = false, recovered_ = false;
+};
+// A player carry's frame (Director::ThirdHoldCall): a donor going (to be deleted or parked, let go first on purpose) is
+// no failure, nor is the old one let go before a new one is taken (`same` false).
+inline HoldState ThirdHoldState(bool same, bool going, bool lifter_read, bool gate) {
+    if (!same || going) return HoldState::waiting;
+    return lifter_read && gate ? HoldState::ok : HoldState::failing;
+}
 class ThirdHold {
 public:
     enum class Do : std::uint8_t {
@@ -768,10 +865,11 @@ private:
 // clean: one place, Director::Frame's slot loop, for every slot not live (never per caller). The link cell is ours
 // (the slot block) and the unbind only writes generation -1 (a weak link, no count kept), so a bound cell forgotten
 // owes the game nothing; the next bind writes it whole.
-inline void ForgetThirdCarry(ThirdHold& hold, std::uint8_t& carried, bool& gate_said, bool& last_held, bool& going) {
+inline void ForgetThirdCarry(ThirdHold& hold, std::uint8_t& carried, FallbackWatch& gate_watch, bool& last_held,
+                             bool& going) {
     hold = ThirdHold{};
     carried = 0;
-    gate_said = false;
+    gate_watch = FallbackWatch{};
     last_held = false;
     going = false;
 }
@@ -952,7 +1050,7 @@ struct CopyView {
     std::uint8_t number = 0;
     Vec3 drawn{};
     std::optional<Vec3> game{};
-    bool young = false;  // its player's presence says child now; not known: no (only a young Link is lifted)
+    bool aged = false;  // its player's presence says child or adult now; not known: no (never asked then)
     // Row 312 round 6: the director left it to the game on its last frame (LiftYield or the Lifter's hold). Only
     // such a copy is asked for: LiftYield's checks (PickUpStarts, MovedTowardUs, NearestCopy) run on the director's
     // own frame, the same frame as the copy's place and our Link's verbs; the glue runs on another thread.
@@ -1025,18 +1123,18 @@ public:
             Watch(our_link, copies, now_us, out);
             break;
         case State::asking:
-            if (now_us - since_us_ >= kAnswerWaitUs || mine == nullptr || !mine->young) {
-                Drop();  // no answer, the copy is gone, or it is not young now: the director places it again
+            if (now_us - since_us_ >= kAnswerWaitUs || mine == nullptr || !mine->aged) {
+                Drop();  // no answer, the copy is gone, or its age is not known now: the director places it again
             }
             break;
         case State::holding:
         case State::flying:
-            if (mine == nullptr || !mine->game || !mine->young) {
-                // Not young any more (grown up while carried; the lifted game frees itself too): let go there.
+            if (mine == nullptr || !mine->game || !mine->aged) {
+                // Its age not known any more (the lifted game frees itself too): let go there.
                 // The copy is gone (they left, a load): the last place we had ends the lift.
                 // Row 402 (rc7 A 9020-9091, lift 2: 'P2 landed at -119.00 97.83 58.68' = the hands, while our verbs
                 // said carrying and our Lifter still held the copy (A 9086)): a frame with no copy, no game place or
-                // no young word (the glue's list is empty on a frame with no reading or scene) ended a real carry, and
+                // no age word (the glue's list is empty on a frame with no reading or scene) ended a real carry, and
                 // the carried player was let go at the hands, straight down through us. Only kLostUs running ends it.
                 if (lost_us_ == 0) lost_us_ = now_us == 0 ? 1 : now_us;
                 if (now_us - lost_us_ < kLostUs) break;
@@ -1148,9 +1246,9 @@ private:
         if (!OurLinkLiftsNow()) skip_said_.clear();  // a new lift says its skips again
         for (const auto& c : copies) {
             int& n = rising_[c.number];
-            if (!c.young) {
-                n = 0;  // an adult (or age not known) is never lifted: no ask, no probe line
-                Skip(c, "not a young Link by its presence (age not known, or adult)", out);
+            if (!c.aged) {
+                n = 0;  // age not known (a join, first samples): no ask, no probe line
+                Skip(c, "its age not known by its presence", out);
                 continue;
             }
             // Row 312 round 5: moved by the game (any direction: the standing press moved it across into the hands,
@@ -1490,11 +1588,10 @@ private:
 };
 
 // interactions-smooth P3 (design-interactions-smooth Phase 3, r2 C4): what the lifter's game already KNOWS of one
-// player whose young copy our Link's lift may take. Only a KNOWN value refuses; anything not known yet (a join, first
+// player whose copy our Link's lift may take. Only a KNOWN value refuses; anything not known yet (a join, first
 // samples, a game that never answered) is today's path: asked, and put back on a refusal.
 inline constexpr std::uint64_t kKnownNotSharingUs = 5'000'000;  // a not_sharing answer counts this long (LIFT_SHARE's period)
 struct KnownOfCopy {
-    std::optional<bool> young;           // its presence's age: true child, false adult; nothing: not known
     std::optional<std::uint8_t> status;  // its presence's PLAYER_STATUS flags; nothing: not known
     bool dbno_out = false;               // its DBNO state is out or watching (downed is liftable, row 317)
     bool dbno_downed = false;            // its DBNO state is downed (its dead bit is that down then, not a death)
@@ -1504,7 +1601,6 @@ struct KnownOfCopy {
 };
 // The refusal Victim::Ask (or the server) would give, in Victim::Ask's order, from known values only; none: ask.
 inline proto::LiftRefusal KnownRefusal(const KnownOfCopy& k, std::uint64_t now_us) {
-    if (k.young.has_value() && !*k.young) return proto::LiftRefusal::not_young;
     if (k.not_sharing_us != 0 && now_us >= k.not_sharing_us && now_us - k.not_sharing_us < kKnownNotSharingUs) {
         return proto::LiftRefusal::not_sharing;
     }
@@ -1518,7 +1614,7 @@ inline proto::LiftRefusal KnownRefusal(const KnownOfCopy& k, std::uint64_t now_u
 }
 inline const char* KnownRefusalText(proto::LiftRefusal r) {
     switch (r) {
-    case proto::LiftRefusal::not_young: return "an adult by its presence";
+    case proto::LiftRefusal::not_young: return "its age not read";
     case proto::LiftRefusal::not_sharing: return "its game answered: cannot be carried";
     case proto::LiftRefusal::down: return "down by its DBNO state or status";
     case proto::LiftRefusal::event: return "in an event, a load, a menu or paused by its status";
@@ -1662,31 +1758,44 @@ inline const char* ReleaseLeftText(ReleaseLeft::End e) {
 //   The Player's own ReactionEaten action (main+0x27f7358) calls the same function the same way.
 // - It returns 0 unless the link resolves to an actor with a Ridable at [[actor+0x270]+0x3a0] (slot 116): the
 //   puppet pack's RidableRef (tools/puppet_pack/build.py add_carry_seat), bone Weapon_R, the Lifter's own bind bone.
-// - Its 2nd int is a mode: the Rider's message handler main+0x2e9fa60 maps three message kinds to modes 1, 2, 3;
-//   mode 3 only acts while riding ([rider+0x190] != -1): the get-off.
-// - While riding, the rider's own link cell is at rider+0x180: [rider+0x188] the record (+0x40 the ridden actor),
-//   [rider+0x190] its generation (-1: none).
+//   fix-crash-evidence-0144: only a pack made with --puppet-carry-seat has it (the probe's); the kit's pack has none.
+// - Its 2nd int is a mode: the Rider's message handler main+0x2e9fa60 maps three message kinds to modes 1, 2, 3.
+//   Mode 1 (the one we use) copies the ridable's link into rider+0x20 (main+0x2e9d880-888), sets the state
+//   [rider+0x38] = 1 (0x2e9e1d0 -> 0x2ea0170), the seat [+0x3c] and the mode [+0x44], and returns 1: the ride is
+//   taken IN the call. Mode 3 is a third ride kind (it needs the other link at rider+0x180, else returns 0 at
+//   0x2e9d604-614), never a get-off (fix-epona-seat-p3-drop-0144: the old reads took it for one).
+// - The game's own "is riding" (main+0x11dc770, also 0x2ea0420): state [rider+0x38] == 1 AND the link at rider+0x20
+//   valid: [rider+0x28] the record (+0x40 the ridden actor), [rider+0x30] its generation (-1: none). Nothing of
+//   mode 1 writes rider+0x180..0x190 (those were read before: a ride never showed, 'pending' for ever).
+// - The game's get-off: main+0x11de7d0(rider, 1, 1) (17 of its 26 callers pass 1, 1): with state 1 it frees the seat
+//   (0x11e05c4), clears rider+0x20 and sets state 0 (0x11e05d8).
 namespace seat {
 inline constexpr std::uint64_t kRide = 0x2e9d5c0;         // (Rider*, link*, int mode, int seat, x4 = [kRideArgGot])
 inline constexpr std::uint64_t kRideArgGot = 0x4c7e618;   // every caller loads x4 from this cell
 inline constexpr std::uint64_t kComponentRider = 0x3a8;   // [actor+0x270]+0x3a8
 inline constexpr std::uint64_t kComponentRidable = 0x3a0; // [actor+0x270]+0x3a0 (checked by kRide)
-inline constexpr std::uint64_t kRiderRecord = 0x188;      // the ridden actor's record (+0x40 the actor)
-inline constexpr std::uint64_t kRiderGeneration = 0x190;  // u32, -1: riding nothing
+inline constexpr std::uint64_t kRiderRecord = 0x28;       // the ridden link (rider+0x20): its record (+0x40 the actor)
+inline constexpr std::uint64_t kRiderGeneration = 0x30;   // the ridden link's generation, u32, -1: riding nothing
 inline constexpr std::uint64_t kRecordActor = 0x40;
 inline constexpr std::uint32_t kNoGeneration = 0xffffffffu;
 inline constexpr std::int32_t kModeRide = 1;
-inline constexpr std::int32_t kModeOff = 3;
+inline constexpr std::uint64_t kGetOff = 0x11de7d0;  // the game's get-off: (Rider*, 1, 1)
+inline constexpr std::uint64_t kGetOffArg = 1;
 inline constexpr std::int32_t kSeat = 0;    // the pack's seat 0 (Morpha's tentacle type); seat 1: the Like Like's
-inline constexpr std::uint64_t kRiderState = 0x38;  // u32: 0 idle, 1 after a taken ride call (P0: the mount pending)
+inline constexpr std::uint64_t kRiderState = 0x38;  // u32: 0 rides nothing, 1 riding (set by a taken ride call)
+inline constexpr std::uint32_t kRiderRiding = 1;
 inline constexpr int kRideTries = 4;        // ride calls a carry, each only while the Rider is idle (state 0)
-inline constexpr int kRideWaitFrames = 120; // a taken call's mount is waited for this long (P0: not within 3 frames)
+inline constexpr int kRideWaitFrames = 3;   // state 1 without the host ridden: said after this many frames
+// The game's own "is riding" (main+0x11dc770): state 1 and the ridden link's generation valid.
+inline constexpr bool RidesAny(std::uint32_t state, std::uint32_t generation) {
+    return state == kRiderRiding && generation != kNoGeneration;
+}
 inline constexpr int kEndWaitFrames = 300;  // the copy's delete waits this long for a Rider that is not idle
 inline constexpr int kOffEveryFrames = 30;  // the get-off is asked again this often while still riding ...
 inline constexpr int kOffTries = 4;         // ... this many times; then said once (the game keeps it)
 
 // KILL SWITCH (P0b, 2026-12-02 22:10 UTC, offline/carry-seat-p0/seat0-215955 game-out-A 3973-4050): ONE ride call
-// on the pack's seat, no unbind, crashed the game ~1 s later with the Rider pending (0xC0000005, write of guest
+// on the pack's seat, no unbind, crashed the game ~1 s later with the Rider riding (read as 'pending' then; 0xC0000005, write of guest
 // 0x3d). So the ride call itself is not safe as built, and the seat ride is OFF: no ride call is ever made, and a
 // player lift is the row-419 hold again (ThirdHoldCall's self path, the carrier shown by their real Player).
 // LICHII_COOP_CARRY_SEAT=0 or 1 turns it on with that seat, for the probe runs only. Unset or anything else: off.
@@ -1698,18 +1807,20 @@ inline std::optional<std::int32_t> SeatOfEnv(const char* v) {
 
 // The steps of one seat ride, one Frame() a game frame of the director, on the slot of the carrier's copy.
 // `want`: our Link's carry is held now and the host is a live copy with a Ridable; `riding_host` / `riding_any`: our
-// Rider rides the host / anything now (the game's own state, [rider+0x190]); `idle`: the Rider's state
-// ([rider+0x38]) is 0; `busy`: no first call this frame.
-// P0 (carry-seat-p0 seat 0, 2026-12-02 21:22 UTC, game A 7038-7042 then 0xC0000005): the ride call is TAKEN (rider
-// state 0 -> 1 after the first call) but the mount is ASYNCHRONOUS: [rider+0x190] did not name the host in the next 3
-// frames. The probe called again on each of them, gave up after 4 frames and unbound the link cell while the Rider
-// was still in state 1; the game crashed. So:
-// - ONE ride call, then wait while the Rider is not idle (state 1: the mount is on its way), up to kRideWaitFrames;
-// - a new call only when the Rider is idle again (the game refused or dropped the ride), kRideTries calls a carry;
-// - the cell is NEVER unbound while the Rider is not idle (pending or riding): a carry that ends meanwhile waits
-//   for the mount to land, asks the game's get-off (again every kOffEveryFrames, kOffTries times), and unbinds only
-//   once the Rider is idle and rides nothing.
-// bind -> ride -> [pending] -> [held] -> get_off -> unbind.
+// Rider rides the host / anything now (seat::RidesAny: state 1 and the link at rider+0x20 valid; riding_host: that
+// link names the host); `idle`: the Rider's state ([rider+0x38]) is 0; `busy`: no first call this frame.
+// fix-epona-seat-p3-drop-0144 (rca-epona-seat-p3-drop-0144): the ride call seats IN the call (state 1 and the link at
+// rider+0x20 the same frame). P0's "asynchronous mount" (carry-seat-p0, 2026-12-02) and P3's 121 'pending' frames were
+// the wrong field read ([rider+0x190]): the Rider rode all along. P0 then called again at state 1 (the call's entry
+// 0x2e9d5f0 takes another path then) and unbound the cell under a riding Rider; the game crashed. So:
+// - no pending state: after ONE ride call the Rider rides the host the next frame (mounted);
+// - state 1 without the host ridden: rides another actor (or our call took another way): no call of ours, ever, while
+//   the state is 1; said once after kRideWaitFrames;
+// - state 0 after a call: refused, called again while kRideTries last;
+// - the cell is NEVER unbound while the Rider is not idle after a call of ours: the ride's end asks the game's get-off
+//   (main+0x11de7d0, again every kOffEveryFrames, kOffTries times) and unbinds only at state 0, riding nothing.
+//   A cell no call of ours used (RideTries 0) is unbound at once: the Rider never had it.
+// bind -> ride -> [held] -> get_off -> unbind.
 class SeatRide {
 public:
     enum class Do : std::uint8_t {
@@ -1718,7 +1829,7 @@ public:
         ride,
         get_off,
         unbind,
-        ride_gave_up,  // no mount after kRideTries calls or kRideWaitFrames pending: said once (Victim: kNoHoldUs)
+        ride_gave_up,  // refused kRideTries times, or state 1 on another ride for kRideWaitFrames: said once
         off_gave_up,   // kOffTries get-off calls and it still rides: said once
     };
 
@@ -1732,6 +1843,7 @@ public:
             if (riding_host) {
                 mounted_ = !rode_;
                 rode_ = true;
+                wait_frames_ = 0;
                 return Do::nothing;
             }
             if (!bound_) {
@@ -1740,12 +1852,13 @@ public:
                 return Do::bind;
             }
             if (!idle) {
-                // Pending (or riding another actor): no call of ours; said once when the wait runs out.
-                if (ride_tries_ > 0 && ++wait_frames_ > seat::kRideWaitFrames) {
+                // State 1, the host not ridden: another ride (never a call of ours while it lasts); said once.
+                if (++wait_frames_ > seat::kRideWaitFrames) {
                     return std::exchange(ride_said_, true) ? Do::nothing : Do::ride_gave_up;
                 }
                 return Do::nothing;
             }
+            wait_frames_ = 0;
             if (ride_tries_ >= seat::kRideTries) {
                 return std::exchange(ride_said_, true) ? Do::nothing : Do::ride_gave_up;
             }
@@ -1768,8 +1881,8 @@ public:
             *this = SeatRide{};
             return Do::nothing;
         }
-        // Never unbound while the Rider is not idle: a pending mount is waited for (it lands: the get-off above; the
-        // game drops it: idle), a ride the game keeps after our get-off calls keeps the cell.
+        // Never unbound while the Rider is not idle after a call of ours: the get-off above is waited for, a ride the
+        // game keeps after our get-off calls keeps the cell.
         if (ride_tries_ > 0 && (!idle || riding_any)) {
             ++end_wait_frames_;
             return Do::nothing;
@@ -1784,7 +1897,7 @@ public:
     bool Rode() const { return rode_; }  // our Rider rode the host in this carry
     int RideTries() const { return ride_tries_; }
     int OffTries() const { return off_tries_; }
-    int WaitFrames() const { return wait_frames_; }  // frames pending since the last ride call
+    int WaitFrames() const { return wait_frames_; }  // frames at state 1 with the host not ridden
     // The copy's delete or re-make waits for the unbind, but not for ever (a Rider that never goes idle).
     bool HoldsDelete() const { return bound_ && end_wait_frames_ < seat::kEndWaitFrames; }
     // Read after Frame(): this frame our Rider first rode the host / the ride that had held is over (the unbind).
@@ -1803,9 +1916,9 @@ struct Local {
     bool event = false;     // our Link in an event, a load or a menu (PLAYER_STATUS away bits but dead)
     bool down = false;      // dead, life 0, out or watching (spectating): never lifted. Row 317: NOT a Link
                             // down but not out (`downed`): that one may be lifted and carried to safety
-    bool downed = false;    // down but not out (row 317): lifted like any young Link, struggles free too (row 312)
+    bool downed = false;    // down but not out (row 317): lifted like any Link, struggles free too (row 312)
     bool lifting = false;   // our Link holds another player's copy (Lifter::Held)
-    bool young = false;     // our Link is child now (PlayerReading::age); not read: no
+    bool aged = false;      // our Link's age is read now, child or adult (PlayerReading::age); not read: no
     std::optional<Vec3> our_link;
     std::optional<std::int32_t> main_verb;  // row 419: our Link's own main action verb (Fall in the air); not read: none
     // carry-edge-0121: whether the carrier copy's own Lifter holds our real Link now (CoopPuppet::OurLinkLifterHeld);
@@ -1847,16 +1960,22 @@ enum class HoldBlock : std::uint8_t {
     bodies_held,        // no real Player of the carrier because the module holds player bodies (SetCreatesHeld)
     no_carrier,         // no live real Player of the carrier here (only a look donor, or none yet)
     carrier_no_lifter,  // its real Player's Lifter does not read
-    no_liftable,        // our Link has no Liftable (a mod's Player_Child pack without the LiftableRef)
+    no_liftable,        // our Link has no Liftable (a mod's Player_Child or Player_Adult pack without the LiftableRef)
+    carrier_failed,     // the carrier's real Player (Link's or its character's) failed here: its puppet stands in for now
 };
 
 // The rule. `seat`: the carry seat ride is on (needs neither the Lifter nor the Liftable). `liftable` unset: not read
 // yet (solo, tests): no check, as before.
+// fix-carry-refused-custom-models-0144: `carrier_failed` (CoopPuppet::NativeFailWhy has words for the carrier): with no
+// real Player of the carrier here, the refusal says that one failed (and the log why), not 'no real Player'.
 inline HoldBlock CanHold(bool native_on, CarrierHere carrier, bool bodies_held, std::optional<bool> liftable,
-                         bool seat) {
+                         bool seat, bool carrier_failed = false) {
     if (seat) return HoldBlock::none;
     if (!native_on) return HoldBlock::native_off;
-    if (carrier == CarrierHere::none) return bodies_held ? HoldBlock::bodies_held : HoldBlock::no_carrier;
+    if (carrier == CarrierHere::none) {
+        if (bodies_held) return HoldBlock::bodies_held;
+        return carrier_failed ? HoldBlock::carrier_failed : HoldBlock::no_carrier;
+    }
     if (carrier == CarrierHere::no_lifter) return HoldBlock::carrier_no_lifter;
     if (liftable.has_value() && !*liftable) return HoldBlock::no_liftable;
     return HoldBlock::none;
@@ -1870,7 +1989,9 @@ inline const char* HoldBlockText(HoldBlock b) {
     case HoldBlock::bodies_held: return "our game holds player bodies (restart the game)";
     case HoldBlock::no_carrier: return "our game has no real Player of the carrier";
     case HoldBlock::carrier_no_lifter: return "the carrier's real Player here has no Lifter read";
-    case HoldBlock::no_liftable: return "our Link has no Liftable (a mod's Player_Child pack)";
+    case HoldBlock::no_liftable: return "our Link has no Liftable (a mod's Player_Child or Player_Adult pack)";
+    case HoldBlock::carrier_failed:
+        return "the carrier's real Player failed in our game, so its puppet stands in (tried again at our next zone load)";
     }
     return "?";
 }
@@ -1915,8 +2036,8 @@ public:
             a.refusal = proto::LiftRefusal::busy;  // not for us (the server names us; kept for safety)
         } else if (local.formed) {
             a.refusal = proto::LiftRefusal::busy;  // carry-form: our player is an enemy form (owner 12-04)
-        } else if (!local.young) {
-            a.refusal = proto::LiftRefusal::not_young;  // only a young Link is lifted (owner rule)
+        } else if (!local.aged) {
+            a.refusal = proto::LiftRefusal::not_young;  // our age not read (any age is lifted: owner 2026-12-14)
         } else if (local.can_hold.has_value() && !*local.can_hold) {
             a.refusal = proto::LiftRefusal::not_sharing;  // row 438: nothing here can hold our Link
         } else if (by_ != 0 && by_ != m.player_number && !thrown_) {
@@ -2006,9 +2127,9 @@ public:
         }
         if (thrown_) {
             // Row 419: the game's own throw flies our Link. It ends on the game's own landing: our Link's main verb
-            // was Fall and is now another (Land, Wait, Swim, ...). A down, an event, grown up or kThrownMaxUs (a guard
+            // was Fall and is now another (Land, Wait, Swim, ...). A down, an event, age not read or kThrownMaxUs (a guard
             // only) end it where it is. No answer either way (the carrier let go already).
-            if (now_us - thrown_us_ >= kThrownMaxUs || !local.young || local.down || local.event || !local.our_link) {
+            if (now_us - thrown_us_ >= kThrownMaxUs || !local.aged || local.down || local.event || !local.our_link) {
                 End();
                 return s;
             }
@@ -2067,8 +2188,8 @@ public:
             s.held_after_us = now_us >= ask_us_ ? now_us - ask_us_ : 0;
         }
         proto::LiftRefusal why = proto::LiftRefusal::none;
-        if (!local.young) {
-            why = proto::LiftRefusal::not_young;  // grown up while lifted: free, our Link falls by its own
+        if (!local.aged) {
+            why = proto::LiftRefusal::not_young;  // our age not read while lifted: free, our Link falls by its own
         } else if (local.down || local.event || !local.our_link) {
             why = proto::LiftRefusal::freed;
         } else if (now_us - place_us_ >= kPlaceWaitUs) {
@@ -2165,7 +2286,7 @@ private:
 // lift-model-b (third games): a game that neither lifts nor is lifted sees another pair's lift by the server's
 // copies of its places and its end (server on_lift). Per lifted player: who holds them, since the first held place,
 // until the lift ends: a landed place, an answer that ends it (freed or any refusal), no place for kPlaceWaitUs, either
-// player gone or not a young Link now (Forget), our own Link in it (that game's Lifter/Victim decide), the scene
+// player gone or its age not known now (Forget), our own Link in it (that game's Lifter/Victim decide), the scene
 // changed or the connection reset (Reset). A newer lift number replaces an older one; an older one's late place is
 // ignored (SameLift).
 class Watcher {
@@ -2223,7 +2344,7 @@ public:
         });
     }
 
-    // A player left, changed scene, or is not a young Link now: every lift they are in ends.
+    // A player left, changed scene, or its age is not known now: every lift they are in ends.
     void Forget(std::uint8_t player) {
         std::erase_if(carries_, [&](const Carry& k) { return k.lifter == player || k.lifted == player; });
     }
@@ -2474,6 +2595,14 @@ inline constexpr HeldPad PadWhileOff(bool menu_off, bool flight_buttons, bool he
     // throw-fable-2: thrown and out of the hands, the buttons reach it (the game's own jump attack out of Fall)
     return HeldPad{!flight_buttons, true, true};
 }
+// fix-quickswitch-camera-0144: what the pad site zeroes for our Link: PadWhileOff's answer while its input is off
+// (`ours_off`), nothing otherwise; the camera stick also while a game screen reads that stick for itself
+// (`camera_off`: CoopPauseWorld::CameraInputOff, the R item choice), so the camera does not turn with its cursor.
+inline constexpr HeldPad PadSiteOff(bool ours_off, HeldPad while_off, bool camera_off) {
+    HeldPad p = ours_off ? while_off : HeldPad{false, false, false};
+    p.camera_stick = p.camera_stick || camera_off;
+    return p;
+}
 // Break free (Victim::Struggle): the pad bits that count as struggle presses (hos_coop_pad's bits, coop_pause_tab.h:
 // A 0, B 1, X 2, Y 3, stick left 16, up 17, right 18, down 19; coop_hookshot.cpp static_asserts them). Held free: the
 // move stick only (the buttons are the items now), and none while the aim fallback lets the stick aim (review B1).
@@ -2700,5 +2829,78 @@ inline bool FreshSwapNow(bool copy_live, bool spare_live_parked, std::uint32_t p
 inline bool OurLinkInLift(const Victim& v, const Victim::Step& s) {
     return v.By() != 0 || v.Carried() || s.input_off || s.flying;
 }
+
+
+// fix-carry-npc-horizontal-0144 (dauro 12-16: "when someone pickups a npc character, the person getting held looks
+// completely horizontal"). Not reproduced from code: a Link copy and a Character Select character's copy take the same
+// lift (Ruto's LiftableParam: LiftPosOffset/PutPosOffset, LiftRotationFrame 5, no bone or rotation of the held body's
+// own), and while carried neither takes bones (CoopPose::AsShown: its AS plays its player's sampled command, 'Wait'
+// held). What differs for a character copy is its model (Snail's NPC rig, IsRetarget sets) and that the director writes
+// its player's AS variables on it (row 307: InAir, InWater, LiftableType ...), which a Link copy never takes. The probe
+// says which one tips the body: the body's matrix (a tilt here, the game's or our write) or its pose (no tilt, the AS).
+namespace held_probe {
+inline constexpr float kPi = 3.14159265358979f;
+inline constexpr float kLeanDeg = 15.0f;  // the body's up axis this far off world up: leaning
+inline constexpr float kFlatDeg = 60.0f;  // ... this far: lying (the owner's "completely horizontal")
+inline std::optional<float> TiltOfUp(float x, float y, float z) {
+    const float len = std::sqrt(x * x + y * y + z * z);
+    if (!std::isfinite(len) || len < 1e-3f) return std::nullopt;
+    return std::acos(std::clamp(y / len, -1.0f, 1.0f)) * 180.0f / kPi;
+}
+// An actor's tilt from its rotation rows (+0x328, row-major 3x3 as the Mover writes it): its up axis is column 1.
+inline std::optional<float> TiltOfRows(const std::array<float, 9>& m) { return TiltOfUp(m[1], m[4], m[7]); }
+// The same from a rotation quaternion (x, y, z, w; PlayerReading::rotation): (0, 1, 0) turned by it.
+inline std::optional<float> TiltOfQuat(const std::array<float, 4>& q) {
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    return TiltOfUp(2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x));
+}
+inline const char* TiltWord(std::optional<float> deg) {
+    if (!deg) return "tilt not read";
+    return *deg >= kFlatDeg ? "lying (its matrix is tipped)" : *deg >= kLeanDeg ? "leaning" : "upright";
+}
+// When a probe line is due: the hold starting, the tilt word or the AS command changing (at most one a kGapMs), and
+// once when it ends. Pure (tests).
+class Watch {
+public:
+    static constexpr std::uint64_t kGapMs = 250;
+    enum class Say : std::uint8_t { nothing, start, change, end };
+    Say Frame(bool held, std::optional<float> tilt, std::string_view slot0, std::uint64_t now_ms) {
+        if (!held) {
+            const bool was = held_;
+            held_ = false;
+            return was ? Say::end : Say::nothing;
+        }
+        const std::string key = std::string(TiltWord(tilt)) + "|" + std::string(slot0);
+        if (!held_) {
+            held_ = true;
+            key_ = key;
+            said_ms_ = now_ms;
+            return Say::start;
+        }
+        if (key == key_ || now_ms - std::min(now_ms, said_ms_) < kGapMs) return Say::nothing;
+        key_ = key;
+        said_ms_ = now_ms;
+        return Say::change;
+    }
+
+private:
+    bool held_ = false;
+    std::string key_;
+    std::uint64_t said_ms_ = 0;
+};
+// fix-carry-npc-horizontal-0144-2 (round 2, the owner bug loop's probable cause; the probe above stays to tell it):
+// whether a copy's AS takes its player's sampled AS variables (row 307 Writer) now. A Link copy never does (its pose
+// copy shows its player's blend). A Character Select character's copy does, EXCEPT while carried
+// (CoopPose::AsShown): then, as its bones already are not, nothing of ours drives its AS but its player's command, so
+// it shows the carried stand exactly as a Link copy does. Why (Player_Child.root.asb, the AS both copies run, walked
+// node by node): the carried player's own game samples its Link held off the ground, so InAir is expected to arrive 1
+// (and LinearVelXZ the carrier's walk) for the whole hold (the probe line prints it), and the commands a carried player plays read it: WeaponEquipOn /
+// Off (+Upper), GuardNayru / GuardBreak, DamageS, DamageLStand, Knockback, WallOff, GrabEd and more pick their AIR
+// variants on InAir; Move, Land, Rolling, SlippingDown pick swim/water ones on InWater; 'Wait' itself reads neither
+// InAir nor a lying clip (1618 nodes: InWater only picks a Wait_Service_LookAround variant, LiftableType 8 the
+// empty-handed stand). A Link copy keeps its ground values there. Once the carry ends its writes go on from its
+// player's samples (the Writer writes what differs), so nothing is left behind.
+inline bool CopyTakesAsVars(bool character_copy, bool carried) { return character_copy && !carried; }
+}  // namespace held_probe
 
 } // namespace CoopLiftPlayer

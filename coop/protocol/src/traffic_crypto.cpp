@@ -36,6 +36,8 @@ std::array<std::uint8_t, 32> expand(const std::array<std::uint8_t, 32>& prk, con
 }
 
 constexpr char kPlayerKeyLabel[] = "oot-coop player key v1";
+// PLAYER_ID's own subkey (review 12-17): never two seals under one key and nonce (seal_player_key's nonce is fixed too).
+constexpr char kPlayerIdLabel[] = "oot-coop player id v1";
 
 void nonce_for(std::uint8_t channel, std::uint64_t counter, std::uint8_t (&nonce)[24]) {
   std::memset(nonce, 0, sizeof nonce);
@@ -91,6 +93,30 @@ std::optional<PlayerKey> open_player_key(const std::array<std::uint8_t, 32>& cli
   return key;
 }
 
+std::vector<std::uint8_t> seal_player_id(const std::array<std::uint8_t, 32>& client_to_server,
+                                         std::span<const std::uint8_t> plain) {
+  std::array<std::uint8_t, 32> own = expand(client_to_server, kPlayerIdLabel);
+  const std::uint8_t nonce[24] = {};
+  std::vector<std::uint8_t> sealed(plain.size() + 16);
+  crypto_aead_lock(sealed.data(), sealed.data() + plain.size(), own.data(), nonce, nullptr, 0, plain.data(),
+                   plain.size());
+  crypto_wipe(own.data(), own.size());
+  return sealed;
+}
+
+std::optional<std::vector<std::uint8_t>> open_player_id(const std::array<std::uint8_t, 32>& client_to_server,
+                                                        std::span<const std::uint8_t> sealed) {
+  if (sealed.size() < 16) return std::nullopt;
+  std::array<std::uint8_t, 32> own = expand(client_to_server, kPlayerIdLabel);
+  const std::uint8_t nonce[24] = {};
+  std::vector<std::uint8_t> plain(sealed.size() - 16);
+  const int bad = crypto_aead_unlock(plain.data(), sealed.data() + plain.size(), own.data(), nonce, nullptr, 0,
+                                     sealed.data(), plain.size());
+  crypto_wipe(own.data(), own.size());
+  if (bad != 0) return std::nullopt;
+  return plain;
+}
+
 std::array<std::uint8_t, 8> player_key_tag(const PlayerKey& key, std::string_view label) {
   std::array<std::uint8_t, 8> tag{};
   crypto_blake2b_keyed(tag.data(), tag.size(), key.data(), key.size(),
@@ -139,6 +165,24 @@ std::optional<TrafficKeys> derive_traffic_keys(const KeyPair& own, const KeyShar
   crypto_wipe(prk.data(), prk.size());
   keys.send = is_server ? s2c : c2s;
   keys.receive = is_server ? c2s : s2c;
+  return keys;
+}
+
+TrafficKeys derive_peer_keys(const std::array<std::uint8_t, 32>& pair_key, bool lower) {
+  static constexpr char kPeerContext[] = "oot-coop peer link v1";
+  static constexpr char kLowerToHigher[] = "lower to higher";
+  static constexpr char kHigherToLower[] = "higher to lower";
+  std::array<std::uint8_t, 32> prk{};
+  crypto_blake2b_ctx ctx;
+  crypto_blake2b_keyed_init(&ctx, prk.size(), pair_key.data(), pair_key.size());
+  update(ctx, bytes_of(kPeerContext));
+  crypto_blake2b_final(&ctx, prk.data());
+  TrafficKeys keys;
+  const auto up = expand(prk, kLowerToHigher);
+  const auto down = expand(prk, kHigherToLower);
+  crypto_wipe(prk.data(), prk.size());
+  keys.send = lower ? up : down;
+  keys.receive = lower ? down : up;
   return keys;
 }
 

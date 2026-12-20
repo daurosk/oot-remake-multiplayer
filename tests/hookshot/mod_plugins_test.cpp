@@ -833,13 +833,12 @@ TEST_CASE("mod plugins v4: without the game's data channel the calls answer as a
 TEST_CASE("mod plugins v5: version 5, the label calls appended after version 4's table, the loader's version the same") {
     Run r;
     const CoopModApi* a = g.api[0];
-    CHECK(COOP_MOD_API_VERSION == 5u);
-    CHECK(a->version == 5u);
+    CHECK(COOP_MOD_API_VERSION >= 5u);
+    CHECK(a->version == COOP_MOD_API_VERSION);
     CHECK(CoopMods::kApiVersion == static_cast<int>(COOP_MOD_API_VERSION));
     // version 4's table ended with data_get_text: label_set starts where it ended, label_clear after it
     CHECK(offsetof(CoopModApi, label_set) == offsetof(CoopModApi, data_get_text) + sizeof(void*));
     CHECK(offsetof(CoopModApi, label_clear) == offsetof(CoopModApi, label_set) + sizeof(void*));
-    CHECK(sizeof(CoopModApi) == offsetof(CoopModApi, label_clear) + sizeof(void*));
     CHECK(a->size == sizeof(CoopModApi));
     CHECK(a->label_set != nullptr);
     CHECK(a->label_clear != nullptr);
@@ -847,14 +846,82 @@ TEST_CASE("mod plugins v5: version 5, the label calls appended after version 4's
     CHECK(COOP_MOD_LABEL_MAX_BYTES == 48u);
 }
 
-TEST_CASE("mod plugins v5: a mod.json asking a newer api than this table is refused, 5 loads") {
+TEST_CASE("mod plugins v6: a mod.json asking a newer api than this table is refused, 5 and 6 load") {
     Run r([](Run& run) {
         run.folder.Code("3-five", "five", "b.dll", R"(, "api": 5)");
         run.folder.Code("2-six", "six", "a.dll", R"(, "api": 6)");
+        run.folder.Code("1-seven", "seven", "a.dll", R"(, "api": 7)");
     });
     const auto running = r.host->Running();
     CHECK(std::find(running.begin(), running.end(), "five") != running.end());
-    CHECK(std::find(running.begin(), running.end(), "six") == running.end());
+    CHECK(std::find(running.begin(), running.end(), "six") != running.end());
+    CHECK(std::find(running.begin(), running.end(), "seven") == running.end());
+}
+
+// ---- API v6: a label over an actor (design-mod-balloon-text-api phase 2) ----
+
+TEST_CASE("mod plugins v6: version 6, label_set_actor appended after label_clear, the loader's version the same") {
+    Run r;
+    const CoopModApi* a = g.api[0];
+    CHECK(COOP_MOD_API_VERSION == 6u);
+    CHECK(a->version == 6u);
+    CHECK(CoopMods::kApiVersion == 6);
+    // version 5's table ended with label_clear: label_set_actor starts where it ended
+    CHECK(offsetof(CoopModApi, label_set_actor) == offsetof(CoopModApi, label_clear) + sizeof(void*));
+    CHECK(sizeof(CoopModApi) == offsetof(CoopModApi, label_set_actor) + sizeof(void*));
+    CHECK(a->size == sizeof(CoopModApi));
+    CHECK(a->label_set_actor != nullptr);
+}
+
+TEST_CASE("mod plugins v6: label_set_actor keeps the actor and height, a new serial each set, bad calls answer 0") {
+    Run r;
+    const CoopModApi* a = g.api[0];
+    CHECK(a->label_set_actor(a, 2, "deku", 0xFFFFC040u, 0x1234000ull, 1.5f) == 1);
+    auto snap = r.host->Labels();
+    REQUIRE(snap.labels.size() == 1);
+    CHECK(snap.labels[0].slot == 2);
+    CHECK(snap.labels[0].text == "deku");
+    CHECK(snap.labels[0].rgb == 0xFFC040u);
+    CHECK(snap.labels[0].actor == 0x1234000ull);
+    CHECK(snap.labels[0].height == 1.5f);
+    const std::uint64_t first = snap.labels[0].serial;
+    CHECK(first != 0);
+    // set again (same actor): a new label, a new serial; label_set on the slot makes it a fixed point again
+    CHECK(a->label_set_actor(a, 2, "deku", 0xFFC040u, 0x1234000ull, 1.5f) == 1);
+    snap = r.host->Labels();
+    CHECK(snap.labels[0].serial != first);
+    CHECK(a->label_set(a, 2, "here", 0, 1.0f, 2.0f, 3.0f) == 1);
+    snap = r.host->Labels();
+    CHECK(snap.labels[0].actor == 0);
+    // refused: 0, one line per reason
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(a->label_set_actor(a, 8, "x", 0, 0x10ull, 1.0f) == 0);
+    CHECK(a->label_set_actor(a, 1, nullptr, 0, 0x10ull, 1.0f) == 0);
+    CHECK(a->label_set_actor(a, 1, "x", 0, 0, 1.0f) == 0);
+    CHECK(a->label_set_actor(a, 1, "x", 0, 0, 1.0f) == 0);
+    CHECK(a->label_set_actor(a, 1, "x", 0, 0x10ull, nan) == 0);
+    CHECK(a->label_set_actor(a, 1, std::string(49, 'x').c_str(), 0, 0x10ull, 1.0f) == 0);
+    CHECK(r.Count("mod alpha: label_set refused: no actor (said once)") == 1);
+    CHECK(r.Count("mod alpha: label_set refused: the height is not finite") == 1);
+    CHECK(r.host->Labels().labels.size() == 1);
+}
+
+TEST_CASE("mod plugins v6: DropLabel with a serial drops only that very label (not one the mod set again since)") {
+    Run r;
+    const CoopModApi* a = g.api[0];
+    CHECK(a->label_set_actor(a, 0, "old", 0, 0x10ull, 1.0f) == 1);
+    const std::uint64_t old = r.host->Labels().labels.at(0).serial;
+    CHECK(a->label_set_actor(a, 0, "new", 0, 0x20ull, 1.0f) == 1);
+    r.host->DropLabel(0, 0, "actor gone", old);
+    auto snap = r.host->Labels();
+    REQUIRE(snap.labels.size() == 1);
+    CHECK(snap.labels[0].text == "new");
+    CHECK(snap.gone.empty());
+    r.host->DropLabel(0, 0, "actor gone", snap.labels[0].serial);
+    snap = r.host->Labels();
+    CHECK(snap.labels.empty());
+    REQUIRE(snap.gone.size() == 1);
+    CHECK(snap.gone[0].why == "actor gone");
 }
 
 TEST_CASE("mod plugins v5: label_set keeps a label per slot, replaced when set again, bad calls answer 0, said once") {

@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "coop_form_swap_screen.h"
+#include "coop_native_icon.h"
+#include "coop_ui_heap.h"
 
 namespace fs = CoopFormSwapScreen;
 namespace nui = CoopNativeUi;
@@ -44,6 +46,8 @@ struct FakeGame final : nui::Game {
     };
     std::vector<Made> calls;
     bool has_list = true;   // the screen's layout has Pa_SlideListB_00 (the pack made CoopFormSwap_00)
+    bool icon_fail = false;   // the picture object's ctor makes no texture holder
+    std::uint64_t next_obj = 0x9a000000;
     std::string last_path;
 
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
@@ -91,6 +95,15 @@ struct FakeGame final : nui::Game {
         } else if (f == At(fs::addr::kTablePane)) {
             r = PaneOf(last_path);
             m.text = last_path;
+        } else if (f == At(CoopNativeIcon::addr::kNew)) {
+            r = next_obj;
+            next_obj += 0x100;
+            Put<std::uint8_t>(r + CoopNativeIcon::addr::kFlags, 0x80);
+            Put<std::uint32_t>(r + CoopNativeIcon::addr::kType, 7);
+        } else if (f == At(CoopNativeIcon::addr::kSet)) {
+            std::uint64_t p = 0;
+            Read(x[1], &p, sizeof p);
+            m.text = Text(p);
         } else if (f == kOpenFn) {
             Put<std::uint8_t>(kSwap + nui::addr::kScreenState, nui::addr::kStateOpen);
         } else if (f == kCloseFn) {
@@ -99,7 +112,52 @@ struct FakeGame final : nui::Game {
         calls.push_back(m);
         return r;
     }
+    std::optional<std::uint64_t> CallWide(std::uint64_t f, const std::array<std::uint64_t, 8>& x) override {
+        Made m{f, {x[0], x[1], x[2], x[3], x[4]}, {}};
+        if (f == At(CoopNativeIcon::addr::kCtor)) {
+            std::uint64_t p = 0;
+            Read(x[2], &p, sizeof p);
+            m.text = Text(p);
+            wide.push_back(x);
+            Put<std::uint64_t>(x[0] + CoopNativeIcon::addr::kPane, x[0] + 0x10000);
+            Put<std::uint64_t>(x[0] + CoopNativeIcon::addr::kHolder, icon_fail ? 0 : x[0] + 0x20000);
+            Put<std::uint32_t>(x[0] + CoopNativeIcon::addr::kLoadState, 3);
+            Put<float>(x[0] + 0x10000 + fs::addr::kPaneAlphaAll, 1.0f);
+        }
+        calls.push_back(m);
+        return 0;
+    }
+    std::vector<std::array<std::uint64_t, 8>> wide;
+    // fault 9: the UI screens' parent heap (coop_ui_heap.h), a frame heap with 'largest' bytes free
+    static constexpr std::uint64_t kUiHeap = 0x70300000;
+    std::uint64_t ui_manager = 0;   // (the slot is the screens' manager's GOT slot: an existing chain is followed)
+    void PutUiHeap(std::uint64_t largest) {
+        std::uint64_t global = 0;
+        if (!Read(At(CoopUiHeap::kUiScreensSlot), &global, sizeof global)) {
+            global = 0x70000000;
+            Put<std::uint64_t>(At(CoopUiHeap::kUiScreensSlot), global);
+            Put<std::uint64_t>(global, 0x70100000);
+        }
+        Read(global, &ui_manager, sizeof ui_manager);
+        Put<std::uint64_t>(ui_manager + CoopUiHeap::kMakerOffset, 0x70200000);
+        Put<std::uint64_t>(0x70200000 + CoopUiHeap::kParentOffset, kUiHeap);
+        Put<std::uint64_t>(kUiHeap, At(CoopUiHeap::kVtFrame));
+        Put<std::uint64_t>(kUiHeap + 0x20, 0x70400000);
+        Write(0x70400000, "StaticScreenHeap", 17);
+        Put<std::uint64_t>(kUiHeap + 0x28, 0x60000000);
+        Put<std::uint64_t>(kUiHeap + 0x30, 29ull << 20);
+        Put<std::uint64_t>(kUiHeap + 0xb0, 0x60000000);
+        Put<std::uint64_t>(kUiHeap + 0xb8, 0x60000000 + largest);
+    }
+    void NoUiHeap() {
+        for (std::uint64_t i = 0; i < 8; ++i) mem.erase(ui_manager + CoopUiHeap::kMakerOffset + i);
+    }
     std::uint64_t Main() const override { return kMain; }
+    std::vector<std::string> Sets() const {
+        std::vector<std::string> out;
+        for (const auto& c : To(At(CoopNativeIcon::addr::kSet))) out.push_back(c.text);
+        return out;
+    }
     std::vector<Made> To(std::uint64_t f) const {
         std::vector<Made> out;
         for (const auto& c : calls) {
@@ -128,6 +186,7 @@ struct FakeGame final : nui::Game {
         Put<std::uint8_t>(kSwap + nui::addr::kScreenState, 0);
         Put<std::int8_t>(kSwap + nui::addr::kScreenRequest, 0);
         Put<std::uint32_t>(PaneOf(fs::kNamePath) + fs::addr::kPaneFlags, 2u << 22);   // (a text pane)
+        PutUiHeap(8ull << 20);
         Put<std::uint64_t>(PaneOf(fs::kNamePath) + fs::addr::kPaneMsgAttrs, 0x1234);
     }
     std::string LastName() {
@@ -150,6 +209,20 @@ eui::SwapView View(std::size_t cursor, std::vector<std::string> names) {
     return v;
 }
 
+// Link, a Stalchild and a Moblin, each enemy with its form actor (the picture's texture name).
+eui::SwapView Forms(std::size_t cursor) {
+    eui::SwapView v = View(cursor, {"Link", "Stalchild", "Moblin"});
+    v.actors = {"", "CoopForm_Stalchild", "CoopForm_Moblin"};
+    return v;
+}
+
+bool Has(const std::vector<std::string>& lines, const std::string& part) {
+    for (const auto& l : lines) {
+        if (l.find(part) != std::string::npos) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 TEST_CASE("P-MENU swap screen: opens on the strip, its slots, name and arrows set, closes with it") {
@@ -164,7 +237,7 @@ TEST_CASE("P-MENU swap screen: opens on the strip, its slots, name and arrows se
     CHECK(g.LastName() == "Link");
     for (std::size_t i = 0; i < eui::kSwapSlots; ++i) {
         CHECK(g.Visible(fs::SlotPath(i)) == (i >= 3 && i <= 5));
-        CHECK(g.Visible(fs::SlotPanePath(i, fs::kSlotPicture)) == false);   // (P-ICONS' picture)
+        CHECK(g.Visible(fs::SlotPanePath(i, fs::kSlotPicture)) == false);   // (no form actor: no picture)
         CHECK(g.Visible(fs::SlotPanePath(i, fs::kSlotCount)) == false);
     }
     CHECK(g.Visible(fs::kArrowLeftPath) == false);
@@ -197,6 +270,11 @@ TEST_CASE("P-MENU swap screen: a pack without CoopFormSwap_00 opens nothing and 
     CHECK(g.To(At(fs::addr::kSetVisible)).empty());
     CHECK(g.To(At(fs::addr::kPaneSetMsg)).empty());
     CHECK_FALSE(s.Present(g, 0));
+    s.Publish(g, 0);
+    CHECK_FALSE(s.can_show());   // (the banner keeps the strip's line)
+    CHECK(g.To(At(CoopNativeIcon::addr::kNew)).empty());
+    CHECK(g.To(At(CoopNativeIcon::addr::kCtor)).empty());
+    CHECK(g.To(At(CoopNativeIcon::addr::kSet)).empty());
     const auto lines = s.TakeLines();
     REQUIRE(lines.size() == 1);
     CHECK(lines[0].find("not found") != std::string::npos);
@@ -215,4 +293,136 @@ TEST_CASE("P-MENU swap screen: what a view shows") {
     CHECK(b.slots == std::array<bool, eui::kSwapSlots>{false, true, true, true, true, false, false});
     CHECK(fs::SlotPath(3) == "Pa_FormSlot_03");
     CHECK(fs::SlotPanePath(6, fs::kSlotPicture) == "Pa_FormSlot_06/N_ReplaceIcon_00");
+}
+
+TEST_CASE("fix-form-swap-screen-0144: each enemy slot shows its picture, set through the game's picture object") {
+    FakeGame g;
+    g.Setup();
+    fs::Screen s;
+    s.Step(g, Forms(0), 100);   // (slots 3 Link, 4 Stalchild, 5 Moblin)
+    // one object per slot, made on the slot's picture part as the game's part make makes it
+    REQUIRE(g.wide.size() == eui::kSwapSlots);
+    for (const auto& c : g.To(At(CoopNativeIcon::addr::kCtor))) CHECK(c.text == "P_ReplaceIcon_00");
+    CHECK(g.wide[0][1] == kPart);
+    CHECK(g.wide[0][3] == FakeGame::kUiHeap);   // (fault 9c: the name buffer and holder from the UI heap, never 0)
+    CHECK(g.wide[0][5] == 0x40);
+    CHECK(g.wide[0][6] == 2);
+    const std::uint64_t obj = g.wide[4][0];
+    std::uint64_t vtable = 0;
+    std::uint8_t flags = 0;
+    std::uint32_t type = 9;
+    g.Read(obj, &vtable, sizeof vtable);
+    g.Read(obj + CoopNativeIcon::addr::kFlags, &flags, sizeof flags);
+    g.Read(obj + CoopNativeIcon::addr::kType, &type, sizeof type);
+    CHECK(vtable == At(CoopNativeIcon::addr::kVtable));
+    CHECK(flags == 0x81);
+    CHECK(type == 0);
+    bool path_seen = false;
+    for (const auto& c : g.To(At(fs::addr::kPathFind))) {
+        path_seen |= c.text == "Pa_FormSlot_04/Pa_ReplaceIcon_00/P_ReplaceIcon_00";
+    }
+    CHECK(path_seen);
+    CHECK(g.Sets() == std::vector<std::string>{"CoopForm_Stalchild", "CoopForm_Moblin"});
+    const auto sets = g.To(At(CoopNativeIcon::addr::kSet));
+    CHECK(sets[0].x[0] == obj);
+    CHECK(sets[0].x[2] == 1);   // (hidden until the texture is in)
+    CHECK(g.Visible(fs::SlotPanePath(3, fs::kSlotPicture)) == false);   // (no name for Link: an older glue)
+    CHECK(g.Visible(fs::SlotPanePath(4, fs::kSlotPicture)) == true);
+    CHECK(g.Visible(fs::SlotPanePath(5, fs::kSlotPicture)) == true);
+    CHECK(g.Visible(fs::SlotPanePath(6, fs::kSlotPicture)) == false);   // (past the list's end)
+    CHECK(g.Visible(fs::SlotPanePath(4, fs::kSlotCount)) == false);
+    auto lines = s.TakeLines();
+    CHECK(Has(lines, "pictures: 2 set, first CoopForm_Stalchild, load state 3, pane alpha 1.00"));
+    // a move: only the slots whose picture changed are set (3 Link -> Stalchild, 4 Stalchild -> Moblin)
+    s.Step(g, Forms(1), 600);
+    CHECK(g.Sets().size() == 4);
+    CHECK(g.Sets()[2] == "CoopForm_Stalchild");
+    CHECK(g.To(At(CoopNativeIcon::addr::kSet))[2].x[0] == g.wide[3][0]);
+    CHECK(g.Sets()[3] == "CoopForm_Moblin");
+    CHECK(g.Visible(fs::SlotPanePath(2, fs::kSlotPicture)) == false);
+    CHECK(g.Visible(fs::SlotPanePath(3, fs::kSlotPicture)) == true);
+    CHECK(g.Visible(fs::SlotPanePath(5, fs::kSlotPicture)) == false);
+    CHECK(s.TakeLines().empty());
+    s.Step(g, Forms(1), 1200);   // (the same view: nothing set again; the second pictures line)
+    CHECK(g.Sets().size() == 4);
+    lines = s.TakeLines();
+    CHECK(Has(lines, "pictures 1 s later: "));
+    CHECK(g.To(At(CoopNativeIcon::addr::kCtor)).size() == eui::kSwapSlots);   // (made once per layout)
+    // closed and opened again: every picture set again, no new objects
+    s.Step(g, std::nullopt, 1300);
+    s.Step(g, Forms(1), 1400);
+    CHECK(g.Sets().size() == 6);
+    CHECK(g.To(At(CoopNativeIcon::addr::kCtor)).size() == eui::kSwapSlots);
+}
+
+TEST_CASE("build-forms-link-slot-picture-0145: Link's slot shows his tunic's icon, counted in the pictures line") {
+    FakeGame g;
+    g.Setup();
+    fs::Screen s;
+    eui::SwapView v = Forms(0);   // (slots 3 Link, 4 Stalchild, 5 Moblin)
+    v.actors[0] = "Obj_Armor_Child_Normal";
+    s.Step(g, v, 100);
+    CHECK(g.Sets() == std::vector<std::string>{"Obj_Armor_Child_Normal", "CoopForm_Stalchild", "CoopForm_Moblin"});
+    CHECK(g.Visible(fs::SlotPanePath(3, fs::kSlotPicture)) == true);
+    CHECK(g.Visible(fs::SlotPanePath(4, fs::kSlotPicture)) == true);
+    CHECK(g.Visible(fs::SlotPanePath(5, fs::kSlotPicture)) == true);
+    CHECK(Has(s.TakeLines(), "pictures: 3 set, first Obj_Armor_Child_Normal"));
+    const auto shown = fs::ShownFor(v);
+    CHECK(shown.pictures[3] == "Obj_Armor_Child_Normal");
+    CHECK(shown.pictures[4] == "CoopForm_Stalchild");
+}
+
+TEST_CASE("build-forms-link-slot-picture-0145: an older glue's shorter actors list: no picture, no crash") {
+    eui::SwapView v = View(0, {"Link", "Stalchild", "Moblin"});
+    v.actors = {"Obj_Armor_Child_Normal"};   // (shorter than names)
+    const auto shown = fs::ShownFor(v);
+    CHECK(shown.pictures[3] == "Obj_Armor_Child_Normal");
+    CHECK(shown.pictures[4].empty());
+    CHECK(shown.pictures[5].empty());
+    v.actors.clear();
+    CHECK(fs::ShownFor(v).pictures[3].empty());
+    FakeGame g;
+    g.Setup();
+    fs::Screen s;
+    s.Step(g, v, 100);
+    CHECK(g.Sets().empty());
+    CHECK(g.LastName() == "Link");
+}
+
+TEST_CASE("fix-form-swap-screen-0144: no picture object made: said once, names and arrows as before") {
+    FakeGame g;
+    g.Setup();
+    g.icon_fail = true;
+    fs::Screen s;
+    s.Step(g, Forms(0));
+    CHECK(g.Sets().empty());
+    CHECK(g.LastName() == "Link");
+    CHECK(g.Visible(fs::kArrowRightPath) == true);
+    for (std::size_t i = 0; i < eui::kSwapSlots; ++i) {
+        CHECK(g.Visible(fs::SlotPanePath(i, fs::kSlotPicture)) == false);
+    }
+    auto lines = s.TakeLines();
+    CHECK(Has(lines, "picture object not made (slot 4)"));
+    s.Step(g, std::nullopt);
+    s.Step(g, Forms(1));
+    lines = s.TakeLines();
+    CHECK_FALSE(Has(lines, "picture object not made"));
+    CHECK(g.LastName() == "Stalchild");
+}
+
+TEST_CASE("fix-form-swap-screen-0144: CanShow (the banner's strip line off) while the screen is there and opens") {
+    FakeGame g;
+    g.Setup();
+    fs::Screen s;
+    s.Publish(g, 0);
+    CHECK(s.can_show());
+    g.Put<std::uint64_t>(At(nui::addr::kInfoVtable) + nui::addr::kSlotOpen * 8ull, 0);   // (its open fails)
+    s.Step(g, Forms(0));
+    CHECK_FALSE(s.can_show());
+    s.Publish(g, 10);
+    CHECK_FALSE(s.can_show());   // (until the next good open)
+    g.Put<std::uint64_t>(At(nui::addr::kInfoVtable) + nui::addr::kSlotOpen * 8ull, kOpenFn);
+    s.Step(g, Forms(0));
+    s.Publish(g, 20);
+    CHECK(s.can_show());
 }

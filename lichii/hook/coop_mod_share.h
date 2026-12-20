@@ -18,7 +18,7 @@
 #include <string_view>
 #include <vector>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 #include "coop/protocol/mod_world.hpp"
 
 namespace coop::host {
@@ -92,6 +92,13 @@ std::optional<std::vector<coop::protocol::ModEntry>> HelloSeeds();
 // The host's world from the last join refused for its seed (REFUSED wrong_world), once; kept from the network thread
 // until the menu takes it (coop_seed_gate.h).
 std::optional<coop::protocol::JoinWorld> TakeRefusal();
+// Mods gate (public games, design-mods-match-host-0144): the host's list and name as they were when this game was
+// refused with mods_differ, once; so the game can still match the host at the title after it was closed.
+struct ModsRefusal {
+    coop::protocol::ModList host;
+    std::string host_name;
+};
+std::optional<ModsRefusal> TakeModsRefusal();
 
 struct Provider {
     // This game's list (any thread, often: cheap): its mods from the start, all hashes zero ("not known") until
@@ -129,6 +136,11 @@ struct View {
     bool host_list_known = false;
     std::vector<std::string> differences;  // this game's against the host's (guest), empty when the same
     std::vector<std::string> guests_differ;  // host: "Player 2 (Zelda): 1 mod differs"
+    std::size_t mods = 0;  // this game's shared mods (its MOD_LIST)
+    std::string seed;      // the randomizer seed word it plays, "" none
+    // A guest's: the host's MOD_LIST once it came, and the host's name (design-mods-match-host-0144). Empty otherwise.
+    std::optional<coop::protocol::ModList> host_list;
+    std::string host_name;
 };
 View Now();
 

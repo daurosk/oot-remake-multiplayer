@@ -1,6 +1,9 @@
 #include "coop/net/client.hpp"
 
+#include "coop/protocol/player_id.hpp"
+
 #include "coop/protocol/race.hpp"
+#include "coop/protocol/scene_world.hpp"
 
 // ENet pulls in windows.h on Windows; keep its min and max macros out.
 #ifndef NOMINMAX
@@ -24,12 +27,26 @@
 #include "coop/net/enet_waiting.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
+#include "coop/protocol/traffic_crypto.hpp"
 
 namespace coop::net {
 
 namespace proto = coop::protocol;
 
 namespace {
+
+// The client whose service() runs (Steam ways): ENet's intercept has no pointer of its own.
+thread_local Client* t_client = nullptr;
+
+int ENET_CALLBACK client_intercept(ENetHost* host, ENetEvent*) {
+  if (t_client == nullptr || host->receivedData == nullptr) return 0;
+  const std::span<const std::uint8_t> data(host->receivedData, host->receivedDataLength);
+  if (t_client->on_raw(host->receivedAddress.host, host->receivedAddress.port, data)) return 1;
+  t_client->take_other_way(host->receivedAddress.host, host->receivedAddress.port, data);   // (Steam ways: both are ENet's)
+  return 0;
+}
+
+const std::uint32_t kLoopback = ENET_HOST_TO_NET_32(0x7f000001u);
 
 bool is_delta(const proto::FlagEntry& flag) { return flag.kind == proto::FlagKind::count_delta; }
 
@@ -168,16 +185,21 @@ std::string_view refuse_reason_text(proto::RefuseReason reason) {
     case proto::RefuseReason::kicked:
       return "the host took you out of the game: you can join again";
     case proto::RefuseReason::banned:
-      return "the host banned you from this game: you cannot join it again until the host "
-             "stops hosting";
+      return "the host banned you from this game";   // (kept or this session's: the server decides)
     case proto::RefuseReason::not_let_in:
-      return "the host did not let you in (they said no, did not answer in time, or left): "
-             "ask them, then join again";
+      return "the host did not let you in (they said no, did not answer in time, or left; the official game may let in "
+             "only players who played there before, for a while): ask them, or try again later";
     case proto::RefuseReason::wrong_world:
       return "the host plays another randomizer seed than this game (or none, or this game plays one the host "
              "does not): only games on the host's seed join";
+    case proto::RefuseReason::mods_differ:
+      return "your mods differ from the host's (a public game): your game switches them to match at the title, "
+             "then join again";
     case proto::RefuseReason::world_not_ready:
       return "the host's game is still checking its randomizer seed: join again in a moment";
+    case proto::RefuseReason::no_player_key:
+      return "public games need this game's player key (player-key.txt in the kit), and it sent none: "
+             "start the game again so it makes one, then join again";
     case proto::RefuseReason::wrong_coop_version:
       return "another co-op version: this game and the host's are different releases; "
              "run Update.bat in the older kit so both have the newest";
@@ -203,10 +225,21 @@ std::string_view refuse_text(const Event& event) {
   return refuse_reason_text(event.refuse_reason);
 }
 
-Client::Client(ClientConfig config) : config_(sanitised(std::move(config))) {}
+Client::Client(ClientConfig config)
+    : config_(sanitised(std::move(config))), budget_(config_.send_cap_bytes_per_second) {
+  for (const std::uint16_t t : config_.off_types) {
+    if (t < off_types_.size()) off_types_.set(t);
+  }
+}
+
+bool Client::switched_off(proto::MessageType type) const {
+  const auto t = static_cast<std::size_t>(type);
+  return t < off_types_.size() && off_types_.test(t);
+}
 
 Client::~Client() {
   stop();
+  if (link_socket_ != -1) enet_socket_destroy(static_cast<ENetSocket>(link_socket_));
   if (host_ != nullptr) enet_host_destroy(host_);
   if (enet_started_) enet_deinitialize();
 }
@@ -215,7 +248,7 @@ std::uint64_t Client::now_us() const {
   return config_.now_us ? config_.now_us() : steady_now_us();
 }
 
-std::uint64_t Client::server_now_us() const { return to_server_time(now_us()); }
+std::uint64_t Client::server_now_us() const { return server_now_floor_.read(to_server_time(now_us())); }
 
 std::uint64_t Client::to_server_time(std::uint64_t client_time_us) const {
   return apply_offset(client_time_us, clock_.offset_us().value_or(0));
@@ -238,16 +271,173 @@ bool Client::start() {
   host_->maximumWaitingData = config_.max_waiting_bytes;
   host_->mtu = std::clamp<std::uint32_t>(config_.mtu, ENET_PROTOCOL_MINIMUM_MTU,
                                          ENET_PROTOCOL_MAXIMUM_MTU);  // issue 143
+  host_->intercept = client_intercept;   // (Steam ways: way probes never reach ENet)
+  if (config_.steam_link_port != 0) open_peer_links();
   begin_attempt();
   return true;
 }
 
+// Steam guest links (design-steam-relay-0144 phase 5; coop/net/peer_links.hpp): a socket on 127.0.0.1 toward the
+// guest helper's link port. Not opened: the links stay off and every stream goes through the server, as before.
+void Client::open_peer_links() {
+  const ENetSocket s = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+  if (s == ENET_SOCKET_NULL) return;
+  ENetAddress local{};
+  local.host = ENET_HOST_TO_NET_32(0x7f000001u);
+  local.port = 0;
+  if (enet_socket_bind(s, &local) != 0 || enet_socket_set_option(s, ENET_SOCKOPT_NONBLOCK, 1) != 0) {
+    enet_socket_destroy(s);
+    return;
+  }
+  link_socket_ = static_cast<std::intptr_t>(s);
+  PeerLinksConfig c;
+  c.to_helper = [this](std::span<const std::uint8_t> frame) {
+    ENetAddress helper{};
+    helper.host = ENET_HOST_TO_NET_32(0x7f000001u);
+    helper.port = config_.steam_link_port;
+    ENetBuffer buffer{};
+    buffer.data = const_cast<std::uint8_t*>(frame.data());
+    buffer.dataLength = frame.size();
+    enet_socket_send(static_cast<ENetSocket>(link_socket_), &helper, &buffer, 1);
+  };
+  c.to_server = [this](const proto::PeerLink& link) {
+    if (state_ == State::connected) send_raw(link, proto::kChannelSession);
+  };
+  c.log = config_.log;
+  c.server_now_us = [this]() -> std::uint64_t { return state_ == State::connected ? server_now_us() : 0; };
+  peer_links_ = std::make_unique<PeerLinks>(std::move(c));
+}
+
+void Client::service_peer_links() {
+  if (!peer_links_ || link_socket_ == -1) return;
+  std::uint8_t data[4096];
+  for (int n = 0; n < 256; ++n) {
+    ENetAddress from{};
+    ENetBuffer buffer{};
+    buffer.data = data;
+    buffer.dataLength = sizeof data;
+    const int size = enet_socket_receive(static_cast<ENetSocket>(link_socket_), &from, &buffer, 1);
+    if (size <= 0) break;
+    // Only the helper that let us in, on this PC.
+    if (from.host != ENET_HOST_TO_NET_32(0x7f000001u) || from.port != config_.steam_link_port) continue;
+    auto message = peer_links_->receive(std::span<const std::uint8_t>(data, static_cast<std::size_t>(size)), now_us());
+    if (message && state_ == State::connected) on_connected_message(std::move(*message), proto::kChannelPlayerSamples);
+  }
+  peer_links_->tick(now_us());
+}
+
+// Steam ways (design-direct-connection-0144 phase 1; path_pair.hpp).
+void Client::set_steam_here(std::uint64_t member) {
+  if (member == steam_here_) return;
+  steam_here_ = member;
+  if (member == 0) {
+    path_pair_.reset();
+    steam_way_port_ = 0;
+    follow_way();   // (back on the first way)
+  }
+  if (state_ == State::connected) send_raw(proto::SteamHere{member}, proto::kChannelSession);
+}
+
+std::optional<std::uint64_t> Client::take_steam_host() { return std::exchange(steam_host_news_, std::nullopt); }
+
+void Client::set_steam_way(std::uint16_t game_port, std::uint16_t link_port) {
+  steam_way_port_ = game_port;
+  if (path_pair_) path_pair_->set_steam(game_port != 0, now_us());
+  follow_way();   // (a Steam way that closed: the first way at once)
+  config_.steam_link_port = link_port;   // (guest links follow the helper's newest link port; 0: none until a new OPEN)
+  if (link_port != 0 && link_socket_ == -1) open_peer_links();
+  if (config_.log) config_.log(game_port != 0 ? "coop: net: Steam way open beside the " + config_.first_way + " way"
+                                              : "coop: net: Steam way closed; the session stays on the " + config_.first_way + " way");
+}
+
+std::optional<std::string> Client::ways_text() const {
+  if (!path_pair_) return std::nullopt;
+  return path_pair_->text();
+}
+
+void Client::on_steam_path(const proto::SteamPath& path) {
+  steam_host_news_ = path.member;
+  if (path.member == 0) {
+    path_pair_.reset();
+    follow_way();   // (the server sends on the first way again: so do we)
+    if (config_.log) config_.log("coop: net: the host's Steam link is gone; the session stays on the " + config_.first_way + " way");
+    return;
+  }
+  const std::uint64_t now = now_us();
+  path_pair_ = std::make_unique<PathPair>(path.path, path.key, config_.first_way, now);
+  path_pair_->set_steam(steam_way_port_ != 0, now);
+  if (config_.log) config_.log("coop: net: the host's server offered a Steam way");
+}
+
+void Client::service_path_pair(std::uint64_t now) {
+  if (!path_pair_ || peer_ == nullptr) return;
+  for (const PathPair::Probe& p : path_pair_->tick(now)) {
+    ENetAddress to{};
+    to.host = first_host_;
+    to.port = first_port_;
+    if (p.way == PathPair::Way::steam) {
+      if (steam_way_port_ == 0) continue;
+      to.host = kLoopback;
+      to.port = steam_way_port_;
+    }
+    ENetBuffer buffer{};
+    buffer.data = const_cast<std::uint8_t*>(p.bytes.data());
+    buffer.dataLength = p.bytes.size();
+    enet_socket_send(host_->socket, &to, &buffer, 1);
+  }
+  follow_way();   // (a way given up on: back where it was)
+  if (const auto line = path_pair_->line(now); line && config_.log) config_.log(*line);
+}
+
+void Client::follow_way() {
+  if (peer_ == nullptr) return;
+  ENetAddress want{};
+  want.host = first_host_;
+  want.port = first_port_;
+  if (path_pair_ && path_pair_->using_way() == PathPair::Way::steam && steam_way_port_ != 0) {
+    want.host = kLoopback;
+    want.port = steam_way_port_;
+  }
+  if (peer_->address.host == want.host && peer_->address.port == want.port) return;
+  peer_->address = want;
+  resend_in_flight(*peer_, host_->serviceTime);   // (what the old way held goes at once, not after its backoff)
+  if (config_.log) config_.log(path_pair_ ? path_pair_->text() : "coop: net: ways: back on the " + config_.first_way + " way");
+}
+
+void Client::take_other_way(std::uint32_t& from_host, std::uint16_t& from_port, std::span<const std::uint8_t> data) const {
+  if (peer_ == nullptr || steam_way_port_ == 0 || !addressed_to(*peer_, data)) return;
+  const bool first = from_host == first_host_ && from_port == first_port_;
+  const bool steam = from_host == kLoopback && from_port == steam_way_port_;
+  if (!first && !steam) return;
+  from_host = peer_->address.host;
+  from_port = peer_->address.port;
+}
+
+std::string Client::way_in_use() const {
+  if (!path_pair_) return {};
+  return path_pair_->using_way() == PathPair::Way::steam ? "Steam" : config_.first_way;
+}
+
+bool Client::on_raw(std::uint32_t from_host, std::uint16_t from_port, std::span<const std::uint8_t> data) {
+  if (!proto::looks_like_probe(data)) return false;
+  if (!path_pair_) return true;
+  if (steam_way_port_ != 0 && from_host == kLoopback && from_port == steam_way_port_) {
+    path_pair_->receive(PathPair::Way::steam, data, now_us());
+  } else if (peer_ != nullptr && from_host == first_host_ && from_port == first_port_) {
+    path_pair_->receive(PathPair::Way::first, data, now_us());
+  }
+  follow_way();   // (a "moved": ENet sends on that way from now on)
+  return true;
+}
+
 void Client::stop() {
+  path_pair_.reset();
   if (peer_ != nullptr) {
     // Sends the goodbye at once and forgets the peer; no reply is awaited.
     enet_peer_disconnect_now(peer_, 0);
     peer_ = nullptr;
   }
+  if (peer_links_) peer_links_->clear();
   if (state_ != State::idle) state_ = State::stopped;
   players_.clear();
   clear_shared();
@@ -293,6 +483,13 @@ void Client::begin_attempt() {
     address_known_ = true;
   }
   address.host = address_host_;
+  if (PathPair::kMoveOn && steam_attempt_ && steam_way_port_ != 0) {   // (Steam ways: a rejoin over the Steam way, as a Steam code guest joins)
+    address.host = kLoopback;
+    address.port = steam_way_port_;
+    if (config_.log) config_.log("coop: net: trying to join again over the Steam way");
+  }
+  first_host_ = address.host;
+  first_port_ = address.port;
   peer_ = enet_host_connect(host_, &address, proto::kChannelCount, 0);
   if (peer_ == nullptr) {
     state_ = State::connecting;
@@ -308,7 +505,11 @@ void Client::end_attempt(DropReason reason) {
     enet_peer_disconnect_now(peer_, 0);
     peer_ = nullptr;
   }
+  if (peer_links_) peer_links_->clear();   // (Steam guest links: none outside the session)
+  path_pair_.reset();   // (Steam ways: the server forgot this connection's path; a rejoin's STEAM_HERE gets a new one)
   const bool was_connected = state_ == State::connected;
+  // Steam ways: after a drop the first way first, then the two in turn while the Steam way is open.
+  steam_attempt_ = !was_connected && steam_way_port_ != 0 && !steam_attempt_;
   // Only a REFUSED name taken keeps the retry window going; any other end
   // of an attempt closes it, so a later name taken gets its full window.
   name_taken_since_us_ = 0;
@@ -362,6 +563,10 @@ void Client::service(std::uint32_t wait_ms) {
 
   // fix-net-stall-drop-0143: a round that began late reads the socket before ENet judges the link (ENet checks its
   // time-outs first in enet_host_service); the time-outs go back when the round ends, however it ends.
+  struct Serving {   // (Steam ways: client_intercept finds this client)
+    explicit Serving(Client* c) { t_client = c; }
+    ~Serving() { t_client = nullptr; }
+  } serving{this};
   if (!late_round_) late_round_ = std::make_unique<LateRound>();
   late_round_->begin(host_, enet_time_get());
   struct RoundEnd {
@@ -402,6 +607,7 @@ void Client::service(std::uint32_t wait_ms) {
             hello_sent_us_ = now_us();
             hello_name_ = hello.nickname;
             challenge_answered_ = false;
+            host_id_.reset();
             state_ = State::handshaking;
           } else {
             end_attempt(DropReason::connection_lost);
@@ -478,6 +684,9 @@ void Client::service(std::uint32_t wait_ms) {
         next_ping_us_ = now + ms_to_us(config_.ping_interval_ms);
       }
       check_join_timeouts(now);
+      if (ring_moved_ && now >= next_ring_us_) send_ring(now);
+      service_peer_links();
+      service_path_pair(now);
       break;
     case State::waiting_retry:
       if (now >= retry_at_us_) begin_attempt();
@@ -491,6 +700,7 @@ void Client::service(std::uint32_t wait_ms) {
     // ENet forgets to take thrown-away fragments off its count; past the cap
     // it would refuse (and never acknowledge) the server's packets.
     link_.mended_bytes += mend_waiting_data(*peer_);
+    cap_resend_waits(*peer_, host_->serviceTime);
     link_.waiting_bytes = static_cast<std::uint32_t>(
         std::min<std::size_t>(peer_->totalWaitingData, 0xffffffffu));
     link_.round_trip_ms = peer_->roundTripTime;
@@ -530,6 +740,7 @@ LinkInfo Client::link() const {
 void Client::on_receive(const std::uint8_t* data, std::size_t size,
                         std::uint8_t channel) {
   received_by_type_.add(std::span<const std::uint8_t>(data, size));
+  lanes_.received(lane_of_type(size >= 2 ? static_cast<std::uint16_t>(data[0] | (data[1] << 8)) : 0), size);
   proto::Message message;
   if (proto::decode(std::span<const std::uint8_t>(data, size), message) !=
           proto::Error::none ||
@@ -563,6 +774,13 @@ void Client::on_receive(const std::uint8_t* data, std::size_t size,
         return;
       }
       on_welcome(*welcome);
+    } else if (const auto* host_id = std::get_if<proto::HostId>(&message)) {
+      // design-perma-ban-0144: one HOST_ID per attempt, before its JOIN_CHALLENGE only; checked when that comes.
+      if (host_id_ || challenge_answered_) {
+        ++rejected_;
+        return;
+      }
+      host_id_ = *host_id;
     } else if (const auto* challenge = std::get_if<proto::JoinChallenge>(&message)) {
       // One answer per connection: the proof is for this nonce only.
       if (challenge_answered_) {
@@ -636,16 +854,68 @@ void Client::on_receive(const std::uint8_t* data, std::size_t size,
     ++rejected_;
     return;
   }
+  if (peer_links_) peer_links_->heard(message);   // (Steam guest links: the server path's lateness, link check)
   on_connected_message(std::move(message), channel);
 }
 
 void Client::on_connected_message(proto::Message message, std::uint8_t channel) {
+  // Steam guest links (peer_links.hpp): offers and ends are the links' own; a stream a link gave already is a double.
+  if (const auto* offer = std::get_if<proto::PeerOffer>(&message)) {
+    if (peer_links_) peer_links_->offer(*offer, player_number_);
+    return;
+  }
+  if (const auto* end = std::get_if<proto::PeerEnd>(&message)) {
+    if (peer_links_) peer_links_->end(*end);
+    return;
+  }
+  if (const auto* path = std::get_if<proto::SteamPath>(&message)) {   // (Steam ways: the client's own)
+    on_steam_path(*path);
+    return;
+  }
+  if (peer_links_ && !peer_links_->fresh(message)) return;
+  // rca-trial-bystander-0144 fix 5.1 + 5.3 (coop/protocol/scene_world.hpp): each sender's world as its sample names it
+  // on the wire; its clock is not taken across worlds; then every scene as this game holds it ("~" + the other's).
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
+      sample != nullptr && sample->scene && !sample->scene->empty() && sample->player_number <= proto::kMaxPlayers) {
+    world_of_[sample->player_number] = sample->scene->starts_with(proto::kRunWorldPrefix) ? 2 : 1;
+  }
+  if (const auto* time = std::get_if<proto::TimeOfDay>(&message);
+      time != nullptr && time->player_number <= proto::kMaxPlayers && world_of_[time->player_number] != 0 &&
+      (world_of_[time->player_number] == 2) != run_world_) {
+    ++other_world_time_dropped_;
+    return;
+  }
+  proto::scenes_from_wire(message, run_world_);
   // Race mode (coop/protocol/race.hpp): the host's setting, as the server relays it; the world stays ours.
   if (const auto* mods = std::get_if<proto::ModSettings>(&message)) {
     if (const auto race = proto::race_of(mods->settings)) race_ = *race;
   }
+  // design-official-game-host-rows-0145: every LOBBY_BANS says whether this server has a hosting game (the game
+  // still gets the page as before).
+  if (const auto* bans = std::get_if<proto::LobbyBans>(&message)) {
+    no_host_ = (bans->flags & proto::lobby_bans::no_host) != 0;
+  }
   if (race_ && proto::race_private(message)) {
     ++race_dropped_;
+    return;
+  }
+  // build-sync-net-lanes-0144 P1: ring lanes counted by sender; a ring says what never came (the lane lines' lost).
+  if (const auto* ring = std::get_if<proto::EventRing>(&message)) {
+    const auto lost = rings_.ring(*ring);
+    for (std::size_t i = 0; i < lost.size(); ++i) {
+      if (lost[i] != 0) lanes_.lost(lane_of_ring(static_cast<proto::RingLane>(i)), lost[i]);
+    }
+    return;
+  }
+  if (const auto ring_lane = proto::ring_lane_of(proto::type_of(message))) {
+    if (const auto from = proto::sender_of(message)) rings_.received(*from, *ring_lane);
+  }
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message); sample != nullptr && sample->scene) {
+    rings_.scene(sample->player_number, *sample->scene);
+  }
+  // P2: its sync switch is off here (after the ring count: it came, so it is no loss).
+  if (switched_off(proto::type_of(message))) {
+    lanes_.off(lane_of(proto::type_of(message)));
     return;
   }
   if (const auto* pong = std::get_if<proto::Pong>(&message)) {
@@ -769,6 +1039,8 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
     event.nickname = known->nickname;
     event.leave_reason = left->reason;
     std::erase_if(players_, [&](const Player& p) { return p.number == left->player_number; });
+    rings_.forget(left->player_number);
+    if (left->player_number <= proto::kMaxPlayers) world_of_[left->player_number] = 0;
     std::erase_if(their_joins_, [&](const OpenJoin& j) { return j.player == left->player_number; });
   } else if (const auto* status = std::get_if<proto::PlayerStatus>(&message)) {
     Player* known = player_entry(status->player_number);
@@ -801,8 +1073,9 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
       if (names_asked_.empty()) config_.hello.nickname = name->nickname;  // the next join asks for this one
     }
   } else if (const auto* chat = std::get_if<proto::Chat>(&message)) {
+    // (player 0: the server's own line, a vote or a kick: fix-public-automod-0144)
     const Player* known = find_player(chat->player_number);
-    if (known == nullptr || known->self) return false;
+    if (chat->player_number != proto::kPlayerSelf && (known == nullptr || known->self)) return false;
     event.kind = EventKind::chat;
     event.player = chat->player_number;
     event.text = chat->text;
@@ -830,6 +1103,11 @@ void Client::on_welcome(const proto::Welcome& welcome) {
 
   players_.clear();
   clear_shared();
+  rings_.clear();  // a new connection: the server counts our ring and its drops anew
+  ring_sent_ = {};
+  if (steam_here_ != 0) send_raw(proto::SteamHere{steam_here_}, proto::kChannelSession);   // (Steam ways: each connection)
+  ring_moved_ = false;
+  next_ring_us_ = now + ms_to_us(config_.ring_interval_ms);
   Player self;
   self.number = welcome.player_number;
   self.nickname = hello_name_;
@@ -848,6 +1126,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // HELLO out and WELCOME back are a first round trip: a rough first sample
   // until the PINGs give better ones.
   clock_.reset();
+  server_now_floor_.reset();  // a new estimate: maybe another server's clock, earlier than the last read
   if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }
@@ -882,14 +1161,45 @@ bool Client::send(const proto::Message& message) {
 }
 
 bool Client::send_on(const proto::Message& message, std::uint8_t channel) {
-  if (state_ != State::connected) return false;
-  // The same check the server makes on what it receives: a client may send
-  // this type, on this channel, with 0 in its player field.
-  if (proto::check_received(message, proto::Sender::client, channel) !=
-      proto::Error::none) {
+  // fix-event-start-not-kept-0144: each false says why (last_send_refusal), so a caller can keep or explain it.
+  last_check_error_ = proto::Error::none;
+  if (state_ != State::connected) {
+    last_refusal_ = SendRefusal::not_connected;
     return false;
   }
-  if (!send_raw(message, channel)) return false;
+  // The same check the server makes on what it receives: a client may send
+  // this type, on this channel, with 0 in its player field.
+  if (const auto error = proto::check_received(message, proto::Sender::client, channel);
+      error != proto::Error::none) {
+    last_refusal_ = SendRefusal::check;
+    last_check_error_ = error;
+    return false;
+  }
+  // build-sync-net-lanes-0144 P1: over the send cap the least needed lanes wait for the next (lanes.hpp).
+  const Lane lane = lane_of(proto::type_of(message));
+  if (switched_off(proto::type_of(message))) {  // P2: its sync switch is off
+    lanes_.off(lane);
+    last_refusal_ = SendRefusal::switched_off;
+    return false;
+  }
+  if (sheddable(message) && !budget_.allow(shed_tier(lane), now_us())) {
+    lanes_.skipped(lane);
+    last_refusal_ = SendRefusal::over_budget;
+    return false;
+  }
+  // rca-trial-bystander-0144 fix 5.1: the scenes as the wire has them (a run's "T~" + name); a copy only when one changes.
+  std::optional<proto::Message> wire;
+  if (proto::scenes_change_to_wire(message, run_world_)) {
+    wire = message;
+    proto::scenes_to_wire(*wire, run_world_);
+  }
+  const proto::Message& out = wire ? *wire : message;
+  if (!send_raw(out, channel)) return false;  // it says why: check (the body's own check, in encode) or link
+  last_refusal_ = SendRefusal::none;
+  if (peer_links_) peer_links_->send(out);   // (Steam guest links: the three streams also by each link)
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message); sample != nullptr && sample->scene) {
+    rings_.scene(0, *sample->scene);
+  }
   if (const auto* mods = std::get_if<proto::ModSettings>(&message)) {  // the host's own race setting
     if (const auto race = proto::race_of(mods->settings)) race_ = *race;
   }
@@ -966,15 +1276,40 @@ bool Client::answer_challenge(const proto::JoinChallenge& challenge,
                                  hello_packet_, packet, /*is_server=*/false);
   const proto::JoinProofBytes proof = proto::join_proof(
       password, challenge.nonce, key_pair_->share(), *challenge.key_share);
+  const proto::KeyShare own_share = key_pair_->share();
   key_pair_.reset();
   hello_packet_.clear();
   if (!keys) return false;
+  // design-perma-ban-0144: a HOST_ID signed for this very join (our share as sent, the server's as got): our player id
+  // for that host, signed for this join, sealed under its own subkey, right before the proof. Then no raw key goes
+  // out (a new host never learns it); a server without a HOST_ID (or one that does not check) gets the raw key.
+  bool sent_id = false;
+  if (host_id_ && config_.player_secret &&
+      proto::host_join_signed(host_id_->host_key, host_id_->signature, challenge.nonce, own_share,
+                              *challenge.key_share)) {
+    std::vector<proto::PcHardened> none;
+    std::vector<proto::PcPart> parts;
+    if (config_.pc_parts) parts = config_.pc_parts(host_id_->host_key);
+    proto::PlayerIdBody body = proto::make_player_id(*config_.player_secret, host_id_->host_key, challenge.nonce,
+                                                     own_share, *challenge.key_share, none,
+                                                     config_.old_player_key ? config_.old_player_key : config_.player_key);
+    for (const proto::PcPart& p : parts) {
+      if (body.pcs.size() < proto::kMaxPcParts) body.pcs.push_back(p);
+    }
+    std::vector<std::uint8_t> plain = proto::player_id_bytes(body);
+    sent_id = send_raw(proto::PlayerId{proto::seal_player_id(keys->send, plain)}, proto::kChannelSession);
+    std::fill(plain.begin(), plain.end(), std::uint8_t{0});
+    if (config_.log) config_.log("coop: player id sent for this host (PC id: " + std::to_string(body.pcs.size()) + " parts)");
+  } else if (host_id_ && config_.log) {
+    config_.log("coop: the server's host id does not check: joining as an older game would");
+  }
+  host_id_.reset();
   // The proof goes out plain (the server needs it to make its keys); from
   // the next packet on, everything is sealed.
   proto::JoinProof answer{proof};
   // The Lobby: our player key, sealed with a key from this connection's
-  // client-to-server key (nobody on the way reads it).
-  if (config_.player_key) answer.player_key = proto::seal_player_key(keys->send, *config_.player_key);
+  // client-to-server key (nobody on the way reads it). Not with a PLAYER_ID: that carries the key's proof instead.
+  if (config_.player_key && !sent_id) answer.player_key = proto::seal_player_key(keys->send, *config_.player_key);
   const bool sent = send_raw(answer, proto::kChannelSession);
   cipher_ = std::make_unique<proto::TrafficCipher>(*keys);
   keys->wipe();
@@ -987,8 +1322,18 @@ bool Client::send_raw(const proto::Message& message, std::uint8_t channel) {
     return true;
   }
   std::vector<std::uint8_t> bytes;
-  if (proto::encode(message, bytes) != proto::Error::none) return false;
-  return send_packet(bytes, channel);
+  // fix-event-start-not-kept-0144: check_received checks the type, channel and sender; a body's own values (an
+  // empty DUNGEON_EVENT scene: bad value) are checked here by encode, so that refusal is a check, not a link error.
+  if (const auto error = proto::encode(message, bytes); error != proto::Error::none) {
+    last_refusal_ = SendRefusal::check;
+    last_check_error_ = error;
+    return false;
+  }
+  if (!send_packet(bytes, channel)) {
+    last_refusal_ = SendRefusal::link;
+    return false;
+  }
+  return true;
 }
 
 bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t channel) {
@@ -1018,7 +1363,23 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
   link_.largest_sent = std::max<std::uint32_t>(link_.largest_sent,
                                                static_cast<std::uint32_t>(bytes.size()));
   sent_by_type_.add(plain);
+  const std::uint16_t type = plain.size() >= 2 ? static_cast<std::uint16_t>(plain[0] | (plain[1] << 8)) : 0;
+  lanes_.sent(lane_of_type(type), bytes.size());
+  budget_.charge(bytes.size(), now_us());
+  if (const auto ring = proto::ring_lane_of(static_cast<proto::MessageType>(type))) {
+    ++ring_sent_[static_cast<std::size_t>(*ring)];
+    ring_moved_ = true;
+  }
   return true;
+}
+
+void Client::send_ring(std::uint64_t now) {
+  proto::EventRing ring;
+  for (std::size_t i = 0; i < ring_sent_.size(); ++i) {
+    ring.lanes.push_back({static_cast<std::uint8_t>(i), ring_sent_[i]});
+  }
+  if (send_raw(ring, proto::kChannelSession)) ring_moved_ = false;
+  next_ring_us_ = now + ms_to_us(config_.ring_interval_ms);
 }
 
 Traffic Client::traffic() {
@@ -1028,6 +1389,7 @@ Traffic Client::traffic() {
   out.refused = rejected_ - rejected_taken_;  // rejected_ only grows
   rejected_taken_ = rejected_;
   out.skipped = skipped_untaken_;  // (link_.unreliable_skipped starts again at each connection)
+  out.lanes = lanes_.take();
   skipped_untaken_ = 0;
   return out;
 }
@@ -1069,6 +1431,7 @@ void Client::clear_shared() {
   kept_deltas_.clear();
   kept_snapshot_sent_ = false;
   host_number_ = 0;
+  no_host_ = false;   // a new session: its server says again (LOBBY_BANS at join)
   race_ = false;  // a new session: off until its host's settings say on
 }
 
@@ -1296,6 +1659,7 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     event.kind = EventKind::flag_reset;
     event.player = reset->player_number;
     event.flags = reset->flags;
+    event.load = reset->load;
   } else if (const auto* state = std::get_if<proto::FlagState>(&message)) {
     // Only the host's, as HOST named it: that may be a host whose
     // PLAYER_LEFT (channel 0) is already in, or us (the server's value on a

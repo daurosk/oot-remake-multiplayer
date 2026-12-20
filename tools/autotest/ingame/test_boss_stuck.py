@@ -80,7 +80,7 @@ WARP_WAIT = 600                      # test_boss_away ROOM_WAIT
 # none, so the stuck lines below were never seen) and the row 323 probe's (coop_brain_state.cpp 'probe 323: Gohma ...').
 BOSS_LINES = (BL.PREFIX + GOHMA + ": ", BL.PREFIX + "probe 323: Gohma ")
 # 'ours held' pattern: the real line is lichii/hook/coop_boss_native.cpp:666-669 ("ours held 'X' (brain .. life ..) 25 s with no hit: stuck, ...")
-STUCK_LINES = [r"%s: ours held '.*' \(brain .* s with no hit: stuck" % GOHMA, r"%s: fell \d+ m below its fight start" % GOHMA,
+STUCK_LINES = [r"%s: ours held '.*' \(brain .* s with no hit(, moved [\d.]+ m)?: stuck" % GOHMA, r"%s: fell \d+ m below its fight start" % GOHMA,
                r"%s: its AI did not run its body as a copy" % GOHMA]
 OWNER_LINE = r"%s: now (ours|a copy)" % GOHMA
 

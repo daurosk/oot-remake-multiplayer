@@ -60,7 +60,7 @@ SYNC_ON = r"coop: bosses: %s: native boss sync on \(BSA 0x[0-9a-fA-F]+, %s\)"   
 # The owner's stall note (coop_boss_native.cpp Note "...: ours held '<anim>' (brain B, action A, life L) N s with no hit:
 # stuck", after kStallSteps = 1500 game steps, coop_boss_native.h). Run boss-hit-react-53d40ab3-2 (2026-11-28): A logged
 # it for 'Wait' 3 times and no intro event ran after the warp: the fight never began, so no bomb could stun him.
-STALL_WAIT = r"coop: bosses: %s: ours held 'Wait' \(brain \d+, action [^,]+, life \d+\) \d+ s with no hit: stuck" % BOSS
+STALL_WAIT = r"coop: bosses: %s: ours held 'Wait' \(brain \d+, action [^,]+, life \d+\) \d+ s with no hit(, moved [\d.]+ m)?: stuck" % BOSS
 # Why: a warp plays no boot event. The game's own rematch boots DodongoStage with Get_StoneOfFire_AppearBoss, which makes
 # him appear (DreamWorld_BossAppear); without it he stays in 'Wait' (docs/boss-multiplayer.md "Boss rush stages reached
 # by a warp", boss-route-01112). Asked on both games after the arrival, as scenarios/kd-roll-hold-325.A/B.txt ('event

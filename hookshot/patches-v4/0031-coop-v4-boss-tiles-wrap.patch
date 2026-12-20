@@ -1,6 +1,6 @@
 coop: v4 Ganondorf's floor tiles wrap (v3 0081): coop.wrap.bossTile, wrap 11, hos_coop_wrap_11 phase 0/1 as 0014's
 
-Base: Longshot v4.1.0 + patches-v4 0001-0030. Apply with: git apply hookshot/patches-v4/0031-coop-v4-boss-tiles-wrap.patch
+Base: Longshot v4.2.0 + patches-v4 0001-0030. Apply with: git apply hookshot/patches-v4/0031-coop-v4-boss-tiles-wrap.patch
 
 design-boss-sync-adult2 P3 (oot-remake-multiplayer lichii/hook/coop_boss_orders.h): the message handler of the AI node
 ExecuteInsideGanonCastleBrokenFloorAI (f_82738ee0, main+0x2718ee0, vtable main+0x49a6db8 slot 39), where a floor tile of
@@ -10,19 +10,19 @@ answers 1). Self-contained: one site at the end of sites.toml and site_owners.tx
 11 in hos_coop_wrap_mask. Signature at +0x10 (the type test of the mark), unique in build e0f3ccfa. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index c3cb9ca4d..b3b3c598c 100644
+index d031ed2b7..cfce6d4e0 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -409,3 +409,4 @@ coop.title.setup	core
+@@ -484,3 +484,4 @@ coop.title.setup	core
  coop.title.step	core
  coop.title.gone	core
  coop.areaOwnLink	core
 +coop.wrap.bossTile	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 8321f1ebc..425c890cd 100644
+index e78f36794..fa1df72a2 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5210,3 +5210,17 @@ signature_offset = 0x1b8
+@@ -6162,3 +6162,17 @@ signature_offset = 0x1b8
  offset = 0x1c8
  at = "replace"
  builds.e0f3ccfa = { fn = "f_808507c0" }

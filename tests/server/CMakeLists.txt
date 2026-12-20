@@ -8,6 +8,9 @@ add_executable(coop_server_tests
   options_test.cpp
   loopback_test.cpp
   relay_test.cpp
+  ban_list_test.cpp
+  known_players_test.cpp
+  player_id_test.cpp
   upnp_test.cpp
   nat_test.cpp
   nat_loopback_test.cpp
@@ -15,6 +18,7 @@ add_executable(coop_server_tests
   test_delay_test.cpp
   console_out_test.cpp
   bind_guard_test.cpp
+  exit_line_test.cpp
 )
 # upnp_test runs a fake router on its own thread.
 target_link_libraries(coop_server_tests PRIVATE coop_server_lib doctest::doctest coop_warnings Threads::Threads)
@@ -22,7 +26,7 @@ target_link_libraries(coop_server_tests PRIVATE coop_server_lib doctest::doctest
 if(MSVC)
   target_compile_options(coop_server_tests PRIVATE /bigobj)
 endif()
-doctest_discover_tests(coop_server_tests)
+coop_add_doctests(coop_server_tests)
 
 # The real program starts, listens on a free port and stops by itself. Every test that starts a listener gives
 # --bind 127.0.0.1: a program that listens on all addresses makes Windows Defender Firewall ask about its path.
@@ -53,3 +57,13 @@ add_test(NAME server_refuses_test_loss_without_test_env COMMAND coop_server --po
 set_tests_properties(server_refuses_test_loss_without_test_env PROPERTIES PASS_REGULAR_EXPRESSION "for tests only" ENVIRONMENT "OOT_COOP_TEST=")
 add_test(NAME server_starts_with_test_loss COMMAND coop_server --port 0 --bind 127.0.0.1 --password test-pass --test-loss-pct 5 --test-rate-kbps 256 --run-for-ms 200)
 set_tests_properties(server_starts_with_test_loss PROPERTIES PASS_REGULAR_EXPRESSION "loss 5% of unreliable each way, rate 256 kbit/s" ENVIRONMENT "OOT_COOP_TEST=1")
+# rca-server-silent-exit-0144: one line on every way out (server/exit_line.hpp). A log without a last
+# 'stopping:' / 'ended:' line was killed from outside.
+add_test(NAME server_says_why_it_stops COMMAND coop_server --port 0 --bind 127.0.0.1 --password test-pass --run-for-ms 200)
+set_tests_properties(server_says_why_it_stops PROPERTIES PASS_REGULAR_EXPRESSION "coop_server: stopping: --run-for-ms ran out; 0 player\\(s\\)")
+add_test(NAME relay_says_why_it_stops COMMAND coop_server --relay --port 0 --bind 127.0.0.1 --run-for-ms 200)
+set_tests_properties(relay_says_why_it_stops PROPERTIES PASS_REGULAR_EXPRESSION "coop_server: relay stopping: --run-for-ms ran out; ")
+if(NOT WIN32)
+  add_test(NAME server_says_sigterm COMMAND sh -c "\"$1\" --port 0 --bind 127.0.0.1 --password test-pass --run-for-ms 20000 & pid=$!; sleep 1; kill -TERM $pid; wait $pid" sh $<TARGET_FILE:coop_server>)
+  set_tests_properties(server_says_sigterm PROPERTIES PASS_REGULAR_EXPRESSION "coop_server: stopping: SIGTERM; 0 player\\(s\\)" TIMEOUT 30)
+endif()

@@ -10,6 +10,7 @@ LONGSHOT_KEEP_BASE. Runs anywhere (no X needed).
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -448,6 +449,199 @@ class Placer(unittest.TestCase):
         self.assertEqual(n, 1)
 
 
+class WindowMemory(unittest.TestCase):   # local_coop_test.ps1 "memory:" / "identity:" rows, the Linux way
+    TWO = [{'name': 'DP-1', 'x': 0, 'y': 0, 'w': 1920, 'h': 1080, 'primary': True, 'work': [0, 0, 1920, 1040]},
+           {'name': 'HDMI-1', 'x': 1920, 'y': 0, 'w': 2560, 'h': 1440}]
+
+    def plan(self, d, mons, players=2, profiles=None, ini='local_layout = tile\n'):
+        with open(os.path.join(d, 'coop-options.ini'), 'w') as f:
+            f.write(ini)
+        with open(os.path.join(d, 'frame.txt'), 'w') as f:
+            f.write('2 30 2 2\n')
+        old = dict(os.environ)
+        os.environ['KIT_LOCAL_MONITORS'] = json.dumps(mons)
+        try:
+            out = io.StringIO()
+            a = {'data': d, 'players': str(players), 'out': os.path.join(d, 'p.json'), 'frame': os.path.join(d, 'frame.txt')}
+            if profiles is not None:
+                a['profiles'] = '\n'.join(profiles) + '\n'
+            code = lp.cmd_plan(a, out)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertEqual(code, 0)
+        return out.getvalue().splitlines(), json.loads(_read(os.path.join(d, 'p.json')))['plan']
+
+    def seat(self, d, name='profileB'):
+        p = os.path.join(d, name)
+        os.makedirs(os.path.join(p, 'squadala'), exist_ok=True)
+        return p
+
+    def now(self, prof, text):
+        with open(os.path.join(prof, 'squadala', 'window-now.txt'), 'w') as f:
+            f.write(text)
+
+    def test_window_now_text(self):
+        n = lp.window_now('rect=10,20,800,600\r\nfull=0\nmonitor_id=sdl3:x11:DELL U2415\nmonitor_rect=0,0,0,0\ndpi=0\narea=client\nnew=1\n')
+        self.assertEqual((n['Rect'], n['Full'], n['MonitorId'], n['MonitorRect'], n['Client']), ([10, 20, 800, 600], False, 'sdl3:x11:DELL U2415', None, True))
+        self.assertIsNone(lp.window_now('rect=1,2,3,4\nfull=0\n'))   # (too small)
+        self.assertIsNone(lp.window_now('rect=1,2,800,600\nfull=2\n'))
+        self.assertFalse(lp.window_now('rect=1,2,800,600\nfull=1\n')['Client'])
+        self.assertEqual(lp.outer_rect([10, 40, 800, 600], (2, 30, 2, 2)), [8, 10, 804, 632])
+
+    def test_no_profiles_no_files(self):   # (the plan as before: nothing read or written)
+        with tempfile.TemporaryDirectory() as d:
+            b = self.seat(d)
+            self.now(b, 'rect=100,100,800,600\nfull=0\narea=client\n')
+            lines, pl = self.plan(d, self.TWO)
+            self.assertTrue(os.path.exists(os.path.join(b, 'squadala', 'window-now.txt')))
+            self.assertFalse(os.path.exists(os.path.join(b, 'squadala', 'run-shape.txt')))
+            self.assertNotIn('Key', pl['Slots'][1])
+
+    def test_moved_window_comes_back_then_at_its_slot_is_forgotten(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.seat(d, 'profile'), self.seat(d)
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b])
+            seat = lp.read_seat(b)
+            self.assertEqual(seat['slot'], '2|tile|DP-1|960,0,960,1040|0')
+            self.assertEqual((seat['slot_rect'], seat['slot_full']), ('960,0,960,1040', '0'))
+            # (game 2 dragged to the other monitor and made smaller: its own area written)
+            self.now(b, 'rect=2102,130,1200,700\nfull=0\nmonitor_id=sdl3:x11:Q27\nmonitor_rect=0,0,0,0\ndpi=0\narea=client\n')
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b])
+            s = pl['Slots'][1]
+            self.assertEqual((s['Rect'], s['Full'], s['Monitor'], s.get('Own')), ([2100, 100, 1204, 732], False, 2, True))
+            self.assertIn('say:  player 2: monitor 2 (2560x1440, HDMI-1), your own place, at 2100,100 1204x732', lines)
+            self.assertIn('env:2:HOS_ASPECT=1200:700', lines)
+            self.assertIn('place:2', lines)
+            self.assertFalse(os.path.exists(os.path.join(b, 'squadala', 'window-now.txt')))
+            e = lp.read_places(b)
+            self.assertEqual((len(e), e[0]['Key'], e[0]['MonitorName'], e[0]['MonitorRect'], e[0]['MonitorId']),
+                             (1, '2|tile|DP-1|960,0,960,1040|0', 'HDMI-1', [1920, 0, 2560, 1440], 'sdl3:x11:Q27'))
+            self.assertEqual(lp.read_seat(b)['slot'], '2|tile|DP-1|960,0,960,1040|0')   # (the slot's key, not the own place's)
+            # (a start with nothing new: the same own place)
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b])
+            self.assertTrue(pl['Slots'][1].get('Own'))
+            # (moved back to its slot, 3 px off: the entry goes)
+            self.now(b, 'rect=965,30,955,1007\nfull=0\narea=client\n')
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b])
+            self.assertFalse(pl['Slots'][1].get('Own'))
+            self.assertEqual(pl['Slots'][1]['Rect'], [960, 0, 960, 1040])
+            self.assertEqual(lp.read_places(b), [])
+
+    def test_full_screen_remembered(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.seat(d, 'profile'), self.seat(d)
+            self.plan(d, self.TWO, profiles=[a, b])
+            self.now(b, 'rect=2000,100,1280,720\nfull=1\narea=client\n')
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b])
+            s = pl['Slots'][1]
+            self.assertEqual((s['Full'], s['Monitor'], s['Screen']), (True, 2, [1920, 0, 2560, 1440]))
+            self.assertIn('env:2:HOS_ASPECT=2560:1440', lines)
+            self.assertIn('say:  player 2: monitor 2 (2560x1440, HDMI-1), your own place, full screen', lines)
+
+    def test_named_monitors_and_full_slot_left_at_its_place(self):   # (rc-0144-4, 12-20; local_coop_test.ps1 'named')
+        ini = 'local_layout = monitors\nlocal_monitors = DP-1, HDMI-1\n'
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.seat(d, 'profile'), self.seat(d)
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini=ini)
+            s = pl['Slots'][1]
+            self.assertTrue(s['Named'] and s['Full'] and s['Monitor'] == 2)
+            self.assertFalse(self.plan(d, self.TWO, profiles=[a, b])[1]['Slots'][1]['Named'])
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini=ini)
+            key, r = lp.read_seat(b)['slot'], pl['Slots'][1]['Rect']
+            # (closed as a window at the full slot's own place: nothing remembered)
+            self.now(b, 'rect=%d,%d,%d,%d\nfull=0\n' % (r[0] + 2, r[1] + 1, r[2] - 2, r[3]))
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini=ini)
+            self.assertEqual(lp.read_places(b), [])
+            self.assertTrue(pl['Slots'][1]['Full'] and not pl['Slots'][1].get('Own'))
+            # (an older kit's entry of the same kind: forgotten, full screen again)
+            lp.save_places(b, [{'Key': key, 'Rect': list(r), 'Full': False, 'MonitorRect': [1920, 0, 2560, 1440], 'MonitorName': 'HDMI-1'}])
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini=ini)
+            self.assertEqual(lp.read_places(b), [])
+            self.assertTrue(pl['Slots'][1]['Full'] and not pl['Slots'][1].get('Own'))
+            # (a place left on another monitor than local_monitors names: not used, said, forgotten)
+            lp.save_places(b, [{'Key': key, 'Rect': [100, 100, 876, 736], 'Full': False, 'MonitorRect': [0, 0, 1920, 1080], 'MonitorName': 'DP-1'}])
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini=ini)
+            self.assertIn("say:  Note: player 2's own window place is not used: it is on another monitor than the setup's (local_monitors).", lines)
+            self.assertEqual((pl['Slots'][1]['Monitor'], pl['Slots'][1]['Full'], lp.read_places(b)), (2, True, []))
+            # (moved on purpose on the named monitor: still the player's own)
+            lp.save_places(b, [{'Key': key, 'Rect': [2000, 100, 1280, 760], 'Full': False, 'MonitorRect': [1920, 0, 2560, 1440], 'MonitorName': 'HDMI-1'}])
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini=ini)
+            s = pl['Slots'][1]
+            self.assertEqual((s.get('Own'), s['Rect'], s['Full'], s['Monitor']), (True, [2000, 100, 1280, 760], False, 2))
+
+    def test_monitor_moved_resized_unplugged_and_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.seat(d, 'profile'), self.seat(d)
+            self.plan(d, self.TWO, profiles=[a, b])
+            self.now(b, 'rect=2102,130,1200,700\nfull=0\narea=client\n')
+            self.plan(d, self.TWO, profiles=[a, b])
+            moved = [dict(self.TWO[0]), dict(self.TWO[1], x=-2560)]   # (HDMI-1 now left of DP-1: the place moves with it)
+            lines, pl = self.plan(d, moved, profiles=[a, b])
+            hd = next(s for s in pl['Slots'] if s['Player'] == 2)
+            self.assertEqual((hd['Rect'], hd.get('Own')), ([-2380, 100, 1204, 732], True))
+            other = [dict(self.TWO[0]), dict(self.TWO[1], w=1920, h=1080)]
+            lines, pl = self.plan(d, other, profiles=[a, b])
+            self.assertIn("say:  Note: player 2's own window place is not used: its monitor changed size.", lines)
+            lines, pl = self.plan(d, [self.TWO[0]], profiles=[a, b])
+            self.assertIn("say:  Note: player 2's own window place is not used: its monitor is not connected (or changed size or place).", lines)
+            self.assertEqual(len(lp.read_places(b)), 1)   # (kept for when it comes back)
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b])
+            self.assertTrue(pl['Slots'][1].get('Own'))
+
+    def test_other_setup_other_slot_and_max(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.seat(d, 'profile'), self.seat(d)
+            self.plan(d, self.TWO, profiles=[a, b])
+            self.now(b, 'rect=2102,130,1200,700\nfull=0\narea=client\n')
+            self.plan(d, self.TWO, profiles=[a, b])
+            lines, pl = self.plan(d, self.TWO, profiles=[a, b], ini='local_layout = monitors\n')
+            self.assertFalse(pl['Slots'][1].get('Own'))
+            self.assertEqual(lp.read_seat(b)['slot'], '2|monitors|HDMI-1|0,0,2560,1440|1')
+            places = [{'Key': 'k%d' % i, 'Rect': [0, 0, 800, 600], 'Full': False, 'MonitorRect': None} for i in range(10)]
+            lp.save_places(b, places)
+            self.assertEqual([e['Key'] for e in lp.read_places(b)], ['k%d' % i for i in range(8)])
+
+    def test_running_seat_not_touched(self):   # (the game's Start: '' for a seat that runs)
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.seat(d, 'profile'), self.seat(d)
+            self.now(b, 'rect=100,100,800,600\nfull=0\narea=client\n')
+            self.plan(d, self.TWO, profiles=['', ''])
+            self.assertTrue(os.path.exists(os.path.join(b, 'squadala', 'window-now.txt')))
+
+    def test_placer_restart_at_own_place(self):
+        x = FakeX(frame=(1, 30, 1, 1))
+        slot = {'Player': 2, 'Monitor': 1, 'Rect': [960, 0, 960, 1040], 'Full': False, 'Screen': [0, 0, 1920, 1080]}
+        with tempfile.TemporaryDirectory() as d:
+            st = os.path.join(d, 'window-now.txt')
+            with open(st, 'w') as f:
+                f.write('rect=201,130,800,600\nfull=0\narea=client\n')
+
+            def show(pid, win):
+                def f(state):
+                    state['game'] = pid
+                    x.wins[win] = {'pid': pid, 'view': True, 'geo': [100, 100, 640, 480]}
+                return f
+            steps = iter([show(50, 7), lambda s: None, show(51, 8), lambda s: None])
+            state = {'alive': True, 'game': 0}
+            lp_alive, lp_game, orig_sleep = lp.alive, lp.game_pid, lp.time.sleep
+            lp.alive, lp.game_pid, lp.time.sleep = (lambda p: state['alive']), (lambda b: state['game']), (lambda s: None)
+
+            def nap(s):
+                try:
+                    next(steps)(state)
+                except StopIteration:
+                    state['alive'] = False
+            try:
+                lp.run_placer(x, slot, 1234, os.path.join(d, 'log'), None, wait=5, poll=1, clock=lambda: 0, nap=nap, state_file=st)
+            finally:
+                lp.alive, lp.game_pid, lp.time.sleep = lp_alive, lp_game, orig_sleep
+            log = _read(os.path.join(d, 'log'))
+        moves = [c for c in x.calls if c[0] == 'move']
+        self.assertEqual(moves, [('move', 7, 960, 0, 958, 1009), ('move', 8, 200, 100, 800, 600)])
+        self.assertIn('again (a new game): asked 200,100 802x631 (its own place)', log)
+
+
 class GamePid(unittest.TestCase):
     def test_proc(self):
         with tempfile.TemporaryDirectory() as d:
@@ -466,6 +660,36 @@ class GamePid(unittest.TestCase):
             self.assertEqual(lp.game_pid(100, os.path.join(d, 'proc')), 101)
             self.assertEqual(lp.game_pid(102, os.path.join(d, 'proc')), 102)
             self.assertEqual(lp.game_pid(103, os.path.join(d, 'proc')), 0)
+
+    def test_never_the_shader_preparation(self):
+        # fix-live-v420-prepare-child-0144: v4.1.0 "longshot-game --prepare-shaders", v4.2.0 prepare/longshot-game
+        with tempfile.TemporaryDirectory() as d:
+            proc = os.path.join(d, 'proc')
+            os.makedirs(os.path.join(d, 'prepare'))
+            game, prep = os.path.join(d, 'longshot-game'), os.path.join(d, 'prepare', 'longshot-game')
+            for f in (game, prep):
+                open(f, 'w').close()
+
+            def add(pid, ppid, exe, *args):
+                os.makedirs(os.path.join(proc, str(pid)))
+                os.symlink(exe, os.path.join(proc, str(pid), 'exe'))
+                with open(os.path.join(proc, str(pid), 'stat'), 'w') as f:
+                    f.write('%d (x) S %d 1 1\n' % (pid, ppid))
+                with open(os.path.join(proc, str(pid), 'cmdline'), 'wb') as f:
+                    f.write(b''.join(a.encode() + b'\0' for a in (exe,) + args))
+            try:
+                add(201, 200, prep, '--prepare-shaders', '--compile-shaders', 'most')
+                add(202, 200, game, '--prepare-shaders', '--compile-shaders', 'most')
+            except (OSError, NotImplementedError):
+                self.skipTest('no symlinks here')
+            self.assertEqual(lp.game_pid(200, proc), 0, 'only the preparation: no game yet')
+            add(203, 200, game)
+            self.assertEqual(lp.game_pid(200, proc), 203, 'preparation alive + game alive')
+            for p in ('201', '202'):
+                shutil.rmtree(os.path.join(proc, p))
+            self.assertEqual(lp.game_pid(200, proc), 203, 'preparation ended + game alive')
+            shutil.rmtree(os.path.join(proc, '203'))
+            self.assertEqual(lp.game_pid(200, proc), 0, 'the game ended')
 
 
 class KeepBase(unittest.TestCase):

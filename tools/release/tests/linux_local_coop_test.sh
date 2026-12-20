@@ -11,7 +11,7 @@ failed=0
 check() {  # check "what" command...
     local what=$1
     shift
-    if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failed=$((failed + 1)); fi
+    if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failed=$((failed + 1)); return 1; fi   # (1: a check's || cat shows why)
 }
 [[ $(uname -s) == Linux ]] || { echo 'skip: Linux only'; exit 0; }
 command -v python3 >/dev/null 2>&1 || { echo 'no python3'; exit 1; }
@@ -43,15 +43,30 @@ out=$FAKE_DIR/${prof##*/}
 printf '%s\n' "${args[@]}" >"$out.args"
 for k in OOT_COOP_LOCAL_HOST LICHII_COOP_PAD LICHII_COOP_KEYBOARD LICHII_COOP_COLOR HOS_FULLSCREEN HOS_FPS_MAX HOS_ASPECT \
     HOS_OUTPUT_RES HOS_WINDOW_SIZE HOS_WINDOW_TITLE LONGSHOT_SET LONGSHOT_CACHE OOT_COOP_RESTART_LOOP OOT_COOP_KIT_START \
-    SDL_VIDEODRIVER LICHII_COOP_VOICE LONGSHOT_KEEP LONGSHOT_KEEP_BASE; do
+    SDL_VIDEODRIVER LICHII_COOP_VOICE LICHII_COOP_MUSIC LONGSHOT_KEEP LONGSHOT_KEEP_BASE HOS_COOP_WINDOW_STATE; do
     [[ -n ${!k+x} ]] && printf '%s=%s\n' "$k" "${!k}"
 done >"$out.env"
 pwd >"$out.cwd"
 date +%s.%N >>"$FAKE_DIR/order"; echo "${prof##*/}" >>"$FAKE_DIR/order"
 echo "the game of ${prof##*/}"
+# The fake game runs until the kit has looked at it, then FAKE_SECONDS (a fixed 3 s lost that race on a busy CI runner:
+# the kit's /proc looks and 1 s steps ran past it, red checks by chance). Game 1 (the host, profile): until game 2's
+# program has started (local_coop_start starts it only after local_coop_wait_host saw game 1's game still running
+# KIT_LOCAL_SETTLE s later). A seat started by --add with FAKE_RES (its --result file): until the answer's started= line
+# is written (the add has looked for every game it started). At most 30 s either way.
+if [[ ${prof##*/} == profile ]]; then
+    rm -f "$FAKE_DIR/seat-up"; hold=up
+else
+    : >"$FAKE_DIR/seat-up"; hold=${FAKE_RES:+res}
+fi
 [[ ${FAKE_DIE-} == "${prof##*/}" ]] && exit 3
 export LONGSHOT_PROFILE=$prof   # (as the builder gives its game: local_coop_seat_pid, the module's RunningPlayers)
-"$FAKE_GAME" -c 'sleep "$1"; exit 0' longshot-game "${FAKE_SECONDS:-3}" &  # exit 0: bash stays the game, no exec
+"$FAKE_GAME" -c 'i=0
+    while [ $i -lt 300 ]; do
+        case $2 in up) [ -e "$3/seat-up" ] && break ;; res) grep -q "^started=" "$4" 2>/dev/null && break ;; *) break ;; esac
+        sleep 0.1; i=$((i + 1))
+    done
+    sleep "$1"; exit 0' longshot-game "${FAKE_SECONDS:-3}" "$hold" "$FAKE_DIR" "${FAKE_RES-}" &  # exit 0: bash stays the game, no exec
 wait $!
 [[ ${FAKE_EXIT-} == "${prof##*/}:"* ]] && exit "${FAKE_EXIT#*:}"
 exit 0
@@ -135,6 +150,19 @@ check 'profile 2 again: the key stays; a changed pack is mirrored again; the sam
     local_coop_profile "$SQUADALA_PROFILE" "$SQUADALA_HOME/profileB" 2 python3 &&
     local_coop_player_files "$SQUADALA_HOME/profileB" 2 27562 pw2 && [ -f "$SQUADALA_HOME/profileB/mods/coop-puppet/sub/new.bin" ]' &&
     check 'profile 2 again: player-key.txt kept' [ "$(cat "$pB/squadala/player-key.txt")" = "$key" ]
+# fix-local-coop-join-wait-0144: the host's shared mod settings (the randomizer's seed) are player 1's in player 2's
+mkdir -p "$SQUADALA_PROFILE/mods/oot-remake-randomizer"
+printf '{"id":"oot-remake-randomizer","settings":[{"key":"on","shared":true},{"key":"seed","shared":true},{"key":"look"}]}' >"$SQUADALA_PROFILE/mods/oot-remake-randomizer/mod.json"
+printf '{"settings":{"oot-remake-randomizer":{"on":"1","seed":"P1SEED"}}}' >"$SQUADALA_PROFILE/mods/coop-mods.settings.json"
+printf '{"settings":{"oot-remake-randomizer":{"seed":"OLDSEED","look":"mine"},"other":{"k":"v"}}}' >"$pB/mods/coop-mods.settings.json"
+check 'profile 2: the host'"'"'s shared mod settings are player 1'"'"'s (seed, switch), player 2'"'"'s own stay' lc '
+    local_coop_profile "$SQUADALA_PROFILE" "$SQUADALA_HOME/profileB" 2 python3 >/dev/null &&
+    python3 -c "import json, sys; d = json.load(open(sys.argv[1]))[\"settings\"]; sys.exit(0 if d == {\"oot-remake-randomizer\": {\"on\": \"1\", \"seed\": \"P1SEED\", \"look\": \"mine\"}, \"other\": {\"k\": \"v\"}} else 1)" "$SQUADALA_HOME/profileB/mods/coop-mods.settings.json"'
+printf '{"settings":{}}' >"$SQUADALA_PROFILE/mods/coop-mods.settings.json"
+check 'profile 2: player 1 has none set: player 2'"'"'s shared ones go, its own stay' lc '
+    local_coop_profile "$SQUADALA_PROFILE" "$SQUADALA_HOME/profileB" 2 python3 >/dev/null &&
+    python3 -c "import json, sys; d = json.load(open(sys.argv[1]))[\"settings\"]; sys.exit(0 if d == {\"oot-remake-randomizer\": {\"look\": \"mine\"}, \"other\": {\"k\": \"v\"}} else 1)" "$SQUADALA_HOME/profileB/mods/coop-mods.settings.json"'
+rm -rf "$SQUADALA_PROFILE/mods/oot-remake-randomizer" "$SQUADALA_PROFILE/mods/coop-mods.settings.json"
 check 'a new player gets pad N' lc 'local_coop_player_files "$SQUADALA_HOME/profileC" 3 1 p && grep -qx LICHII_COOP_PAD=3 "$SQUADALA_HOME/profileC/squadala/coop-player.ini"'
 
 # --- whole starts with the fake program -------------------------------------------------------------------------------
@@ -166,12 +194,13 @@ check 'start 3: shape switches, the cache, the program folder; the game logs in 
     grep -qx HOS_ASPECT=960:460 "$1/profileC.env" && grep -qx HOS_WINDOW_SIZE=960x460 "$1/profileC.env" &&
     grep -qx "LONGSHOT_CACHE=$3" "$1/profileB.env" && [ "$(cat "$1/profileB.cwd")" = "$2" ] &&
     grep -q "the game of profileB" "$4/game-output-player2.log"' _ "$FAKE_DIR" "${prog%/*}" "$SQUADALA_CACHE" "$KIT/data/logs"
-check 'start 3: voice off in games 2-3 only; LONGSHOT_KEEP = each game'"'"'s --set list, LONGSHOT_KEEP_BASE from its settings.toml' bash -c '
+check 'start 3: voice and music off in games 2-3 only; LONGSHOT_KEEP = each game'"'"'s --set list, LONGSHOT_KEEP_BASE from its settings.toml' bash -c '
     ! grep -q LICHII_COOP_VOICE "$1/profile.env" && grep -qx LICHII_COOP_VOICE=off "$1/profileB.env" && grep -qx LICHII_COOP_VOICE=off "$1/profileC.env" &&
+    ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && grep -qx LICHII_COOP_MUSIC=off "$1/profileB.env" && grep -qx LICHII_COOP_MUSIC=off "$1/profileC.env" &&
     for p in profile profileB profileC; do
         k=$(sed -n "s/^LONGSHOT_KEEP=//p" "$1/$p.env"); s=$(sed -n "/^--set$/{n;p}" "$1/$p.args" | paste -sd, -)
         [[ -n $k && $k == "$s" ]] || exit 1
-    done
+    done || exit 1   # (the voice/music lines above end their && list here: before, only the lines below decided)
     grep -q "^LONGSHOT_KEEP=.*system/controls:mouse_camera=2" "$1/profileB.env" &&
     k=$(sed -n "s/^LONGSHOT_KEEP=//p" "$1/profile.env" | sed "s/=[^,]*//g"); b=$(sed -n "s/^LONGSHOT_KEEP_BASE=//p" "$1/profile.env")
     [[ $b == *"a/b:x=,"* && $b == *"system/graphics:output_res=,"* && "$(sed "s/=[^,]*//g" <<<"$b")" == "$k" ]]' _ "$FAKE_DIR"
@@ -193,6 +222,22 @@ check 'local_fps 30: game 1 HOS_FPS_MAX=30, game 2 frame_rate_cap=-1; its colour
     ! grep -q HOS_ASPECT "$1/profile.env" && ! grep -q output_res "$1/profile.args"' _ "$FAKE_DIR"
 check 'a game 2 that closes at once: its code and log said, game 1 plays on (code 0)' bash -c '[ "$(cat "$1/code")" = 0 ] &&
     grep -q "game 2 closed (code 3). Its log: .*game-output-player2.log" "$1/out"' _ "$tmp"
+
+# (design-local-coop-music-0144 P2: coop-options.ini local_music = all: every game plays the music; unknown: one)
+printf 'local_music = all\n' >"$KIT/data/coop-options.ini"
+start 2
+check 'local_music all: no LICHII_COOP_MUSIC in games 1-2 (every game its music), game 2 still no voice' bash -c '
+    [ -f "$1/profileB.env" ] && ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && ! grep -q LICHII_COOP_MUSIC "$1/profileB.env" &&
+    grep -qx LICHII_COOP_VOICE=off "$1/profileB.env"' _ "$FAKE_DIR"
+printf 'local_music = loud\n' >"$KIT/data/coop-options.ini"
+start 2
+check 'local_music unknown is one: game 2 LICHII_COOP_MUSIC=off, game 1 none' bash -c '
+    ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && grep -qx LICHII_COOP_MUSIC=off "$1/profileB.env"' _ "$FAKE_DIR"
+printf 'local_music = one\n' >"$KIT/data/coop-options.ini"
+start 2
+check 'local_music one: game 2 LICHII_COOP_MUSIC=off, game 1 none' bash -c '
+    ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && grep -qx LICHII_COOP_MUSIC=off "$1/profileB.env"' _ "$FAKE_DIR"
+rm -f "$KIT/data/coop-options.ini"
 
 start 2 FAKE_EXIT=profile:2
 check 'game 1 ends with its own code 2: code 2, game 2 had started, the session end said' bash -c '[ "$(cat "$1/code")" = 2 ] &&
@@ -219,6 +264,32 @@ start 4 KIT_LOCAL_MONITORS="$one"
 check 'quarters, 1 monitor, 4 players: four quarters of the work area (less the frame), all placed' bash -c '
     for p in profile profileB profileC profileD; do grep -qx SDL_VIDEODRIVER=x11 "$1/$p.env" && grep -qx HOS_ASPECT=944:481 "$1/$p.env" || exit 1; done
     grep -q "player 4: monitor 1 (1920x1080, eDP-1), at 960,520 960x520" "$2/out"' _ "$FAKE_DIR" "$tmp"
+# --- window memory (design-local-coop-remember-0143 phase 4: patch-v4 0065's window-now.txt, local_place.py's fold) ---
+sq=$SQUADALA_HOME
+rm -f "$sq"/profile*/squadala/window-*.txt "$sq"/profile*/squadala/run-shape.txt
+printf 'local_layout = tile\n' >"$KIT/data/coop-options.ini"
+start 2 KIT_LOCAL_MONITORS="$two"
+check 'memory: a placed seat gets HOS_COOP_WINDOW_STATE (its profile'"'"'s window-now.txt) and run-shape.txt names its slot' bash -c '
+    grep -qx "HOS_COOP_WINDOW_STATE=$3/profile/squadala/window-now.txt" "$1/profile.env" &&
+    grep -qx "HOS_COOP_WINDOW_STATE=$3/profileB/squadala/window-now.txt" "$1/profileB.env" &&
+    grep -qx "slot=2|tile|DP-1|960,0,960,1040|0" "$3/profileB/squadala/run-shape.txt" &&
+    grep -qx "slot_rect=960,0,960,1040" "$3/profileB/squadala/run-shape.txt"' _ "$FAKE_DIR" "$tmp" "$sq" || cat "$tmp/out"
+printf 'rect=2102,130,1200,700\nfull=0\nmonitor_id=sdl3:x11:Q27\nmonitor_rect=0,0,0,0\ndpi=0\narea=client\n' >"$sq/profileB/squadala/window-now.txt"
+start 2 KIT_LOCAL_MONITORS="$two"
+check 'memory: game 2 moved by hand comes back there (the plan says "your own place"), window-now.txt folded and removed' bash -c '
+    grep -q "player 2: monitor 2 (2560x1440, HDMI-1), your own place, at 2094,99 1216x739" "$2/out" &&
+    grep -qx HOS_ASPECT=1200:700 "$1/profileB.env" && [ ! -e "$3/profileB/squadala/window-now.txt" ] &&
+    grep -qP "^2\\|tile\\|DP-1\\|960,0,960,1040\\|0\\t2094,99,1216,739\\t0\\t1920,0,2560,1440\\t0\\tHDMI-1\\tsdl3:x11:Q27\$" "$3/profileB/squadala/window-places.txt" &&
+    grep -q "player 1: monitor 1 (1920x1080, DP-1), at 0,0 960x1040" "$2/out"' _ "$FAKE_DIR" "$tmp" "$sq" || cat "$tmp/out"
+dp_only='[{"name":"DP-1","x":0,"y":0,"w":1920,"h":1080,"primary":true,"work":[0,0,1920,1040]}]'
+start 2 KIT_LOCAL_MONITORS="$dp_only"
+check 'memory: its monitor unplugged: the plan'"'"'s place, the reason said, the entry kept' bash -c '
+    grep -q "player 2'"'"'s own window place is not used: its monitor is not connected" "$2/out" &&
+    grep -q "player 2: monitor 1 (1920x1080, DP-1), at 960,0 960x1040" "$2/out" && [ -s "$3/profileB/squadala/window-places.txt" ]' _ "$FAKE_DIR" "$tmp" "$sq"
+start 3
+check 'memory: without X (nothing placed) no HOS_COOP_WINDOW_STATE, nothing folded' bash -c '
+    ! grep -q HOS_COOP_WINDOW_STATE "$1"/profile*.env' _ "$FAKE_DIR"
+rm -f "$sq"/profile*/squadala/window-*.txt "$sq"/profile*/squadala/run-shape.txt
 printf 'local_layout = monitors\nlocal_monitors = DP-9, HDMI-1\nlocal_full = window\n' >"$KIT/data/coop-options.ini"
 start 2 KIT_LOCAL_MONITORS="$two"
 check 'a monitor unplugged since the setup: said as a Problem, player 1 on another; local_full window: a window filling it' bash -c '
@@ -377,7 +448,7 @@ add() {  # add [VAR=VALUE ...] -- ARGS...: bash local-coop.sh --add ARGS (as gam
     local -a vars=()
     while (($#)) && [[ $1 != -- ]]; do vars+=("$1"); shift; done
     shift
-    env ${vars[@]+"${vars[@]}"} bash "$src/scripts/local-coop.sh" --add --exe "$tmp/game/longshot-game" --port 27570 --password 'pw"x'"'"'y' \
+    env FAKE_RES="$tmp/res" ${vars[@]+"${vars[@]}"} bash "$src/scripts/local-coop.sh" --add --exe "$tmp/game/longshot-game" --port 27570 --password 'pw"x'"'"'y' \
         --host-pid $$ --result "$tmp/res" "$@" </dev/null >"$tmp/addout" 2>&1
     echo $? >"$tmp/addcode"
 }
@@ -443,7 +514,7 @@ mkdir -p "$KIT/scripts"
 printf '{"url": "x", "platforms": {"linux-x64": {"program": "squadala-longshot"}}}\n' >"$KIT/scripts/squadala-builders.json"
 add -- --players 2
 settle; rm -f "$tmp/res"; rm -f "$FAKE_DIR"/*
-env -u SQUADALA_PROGRAM -u SQUADALA_PROFILE -u SQUADALA_CACHE LONGSHOT_PROFILE="$SQUADALA_HOME/profile" bash "$src/scripts/local-coop.sh" --add \
+env -u SQUADALA_PROGRAM -u SQUADALA_PROFILE -u SQUADALA_CACHE FAKE_RES="$tmp/res" LONGSHOT_PROFILE="$SQUADALA_HOME/profile" bash "$src/scripts/local-coop.sh" --add \
     --players 2 --port 27571 --password pw --result "$tmp/res" </dev/null >/dev/null 2>&1
 check 'add: from the game alone (no kit variables): the program from install.json + squadala-builders.json, the cache, player 1 profile' bash -c '
     grep -qx "started=2" "$1/res" && grep -qx "LONGSHOT_CACHE=$1/cache2" "$2/profileB.env" && grep -qx -- "$3/profileB" "$2/profileB.args"' _ "$tmp" "$FAKE_DIR" "$SQUADALA_HOME"
@@ -458,6 +529,35 @@ check 'add: the running-seat rule: a longshot program with the profile in LONGSH
     sleep 0.3
     [ "$(local_coop_seat_pid "$SQUADALA_HOME/profileD")" = "$c" ] || r=1
     kill $a $b $c 2>/dev/null; exit $r'
+
+# fix-live-v420-prepare-child-0144: the game a builder started is never its shader preparation (v4.1.0: first argument
+# --prepare-shaders; v4.2.0: prepare/longshot-game), which ends (exit 0) while the game goes on.
+fp=$tmp/fakeproc
+mkdir -p "$tmp/fakebuild/prepare"
+cp "$tmp/game/longshot-game" "$tmp/fakebuild/longshot-game"; cp "$tmp/game/longshot-game" "$tmp/fakebuild/prepare/longshot-game"
+fake_proc() {  # fake_proc PID PPID EXE ARG...: a /proc entry
+    local pid=$1 ppid=$2 exe=$3
+    shift 3
+    mkdir -p "$fp/$pid"; ln -sfn "$exe" "$fp/$pid/exe"
+    printf '%s (x) S %s 1 1\n' "$pid" "$ppid" >"$fp/$pid/stat"
+    printf '%s\0' "$exe" "$@" >"$fp/$pid/cmdline"
+}
+fake_proc 500 1 "$prog"
+fake_proc 501 500 "$tmp/fakebuild/prepare/longshot-game" --prepare-shaders --compile-shaders most
+fake_proc 502 500 "$tmp/fakebuild/longshot-game" --prepare-shaders --compile-shaders most
+check 'game pid: only the preparation runs (both forms): no game yet' lc "! KIT_LOCAL_PROC='$fp' local_coop_game_pid 500"
+fake_proc 503 500 "$tmp/fakebuild/longshot-game"
+check 'game pid: preparation alive + game alive: the game' lc "[ \"\$(KIT_LOCAL_PROC='$fp' local_coop_game_pid 500)\" = 503 ]"
+check 'preparing: a live preparation of builder 500 (not counted in the wait)' lc "KIT_LOCAL_PROC='$fp' local_coop_preparing 500"
+check 'preparing: none of another builder' lc "! KIT_LOCAL_PROC='$fp' local_coop_preparing 499"
+rm -rf "$fp/501" "$fp/502"
+check 'preparing: the preparation ended: no' lc "! KIT_LOCAL_PROC='$fp' local_coop_preparing 500"
+check 'game pid: preparation ended + game alive: the game' lc "[ \"\$(KIT_LOCAL_PROC='$fp' local_coop_game_pid 500)\" = 503 ]"
+rm -rf "$fp/503"
+fake_proc 504 500 "$tmp/prepare-home/prepare.x/builds/710d/longshot-game"
+check 'game pid: a home whose folder names hold prepare: the game' lc "[ \"\$(KIT_LOCAL_PROC='$fp' local_coop_game_pid 500)\" = 504 ]"
+rm -rf "$fp/504"
+check 'game pid: the game ended: none' lc "! KIT_LOCAL_PROC='$fp' local_coop_game_pid 500"
 
 echo
 if ((failed)); then echo "$failed FAILED"; exit 1; fi

@@ -297,5 +297,5 @@ if ($k) {
         } catch { }
     }
     if ($wc.Stop -and $put) { Write-Host "  (what was found: $put; send it with your report)" }
-    if ($wc.Stop) { exit 1 }
+    if ($wc.Stop) { if (Get-Command Show-KitConsole -ErrorAction SilentlyContinue) { [void](Show-KitConsole) }; exit 1 }   # (Squadala.exe's hidden console)
 }

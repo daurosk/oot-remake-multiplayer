@@ -16,7 +16,8 @@ namespace coopnet {
 namespace {
 
 constexpr uint16_t kHello = 1, kWelcome = 2, kRefused = 3, kPlayerJoined = 4, kPlayerLeft = 5,
-                   kPing = 6, kPong = 7, kJoinChallenge = 191, kJoinProof = 192, kModList = 490;
+                   kPing = 6, kPong = 7, kJoinChallenge = 191, kJoinProof = 192, kModList = 490,
+                   kHostId = 527;
 constexpr uint8_t kChannelSession = 0;
 constexpr size_t kChannelCount = 6;    // messages.hpp kChannelCount
 constexpr size_t kSealChannels = 8;    // traffic_crypto.hpp kSealChannels
@@ -233,6 +234,8 @@ const char* refuse_reason_name(uint8_t r) {
         case 10: return "wrong_coop_version";
         case 11: return "wrong_world";
         case 12: return "world_not_ready";
+        case 13: return "mods_differ";
+        case 14: return "no_player_key";
         default: return "unknown";
     }
 }
@@ -251,6 +254,15 @@ void on_message(uint8_t channel, const uint8_t* d, size_t len, bool was_sealed) 
         g.st.state = JoinState::refused;
         Line().s("coop-join: REFUSED reason ").dec(g.st.refuse_reason).s(" ").s(refuse_reason_name(g.st.refuse_reason))
             .s(was_sealed ? " (sealed)" : " (plain)");
+        return;
+    }
+    // HOST_ID (527, protocol 27, design-perma-ban-0144): the host's id, plain, right before JOIN_CHALLENGE. This module
+    // makes no player id (no Ed25519 or PC id parts in the freestanding build) and sends no PLAYER_ID, so the host takes
+    // it as an older game (docs/protocol.md "Player ids"): let in while the host keeps no ban; with a ban kept, a
+    // dedicated server refuses it (REFUSED 10) and a listen host is asked about it. Read and noted only.
+    if (type == kHostId && !was_sealed && g.st.state == JoinState::hello_sent) {
+        g.st.host_id_seen = true;
+        Line().s("coop-join: HOST_ID (").dec(body).s(" bytes): no PLAYER_ID from this module, the host takes it as an older game");
         return;
     }
     if (!was_sealed) {

@@ -3,7 +3,7 @@
 
 #include <string>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/session.hpp"
 #include "coop/protocol/official_mark.hpp"
 
 using namespace coop::protocol;

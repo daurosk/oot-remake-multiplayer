@@ -69,13 +69,14 @@ class PartyWait(unittest.TestCase):
         self.assertIn("not a moment", p.stdout, p.stdout[-3000:])
 
     def test_numbers_are_the_modules(self):
-        """The room and ring numbers are coop_boss.cpp's and coop_boss_scenes.h's (one source: the module)."""
+        """The room and ring numbers are coop_boss.cpp's and coop_boss.h's (one source: the module)."""
         sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
         import test_party_wait as PW   # noqa: E402
         root = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
         with open(os.path.join(root, "lichii", "hook", "coop_boss.cpp"), encoding="utf-8") as f:
             boss = f.read()
-        with open(os.path.join(root, "lichii", "hook", "coop_boss_scenes.h"), encoding="utf-8") as f:
+        # (kAnteGrow/kAnteHigh live in coop_boss.h since build-boss-morpha-room-0144: StillInside uses them too)
+        with open(os.path.join(root, "lichii", "hook", "coop_boss.h"), encoding="utf-8") as f:
             scenes = f.read()
         with open(os.path.join(root, "lichii", "hook", "coop_party_wait.h"), encoding="utf-8") as f:
             wait = f.read()

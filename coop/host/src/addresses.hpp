@@ -123,6 +123,12 @@ inline constexpr std::uint32_t kEquipArrow = 0x3615e379;      // PlayerStatus.Eq
 // 0x7f7690 reads it (QueryEquipmentUserIsEquipStateDrawnAny, 0x29f1f90).
 // Checked.
 inline constexpr std::uint64_t kComponentsEquipmentUser = 0x200;
+// [dump] design-carry-slot P3a: the Player component (component table +0x358, the one a puppet has not) holds the
+// item object at +0x7c0 (main+0x30150a0's x0, hookshot/src/hos_coop_item_step.h); its +0x10 is the current item
+// (s32), set from the save's selected item (main+0x17b6e0) by that step.
+inline constexpr std::uint64_t kComponentsPlayer = 0x358;
+inline constexpr std::uint64_t kPlayerItemObject = 0x7c0;
+inline constexpr std::uint64_t kItemObjectItem = 0x10;
 // [dump] EquipmentUser +0x13a0: a u32 whose bit 5 is the game's guard (QueryTargetIsGuarding, main+0x2af2b30 ->
 // 0x2d0aae0), set each frame by the EquipmentUser step (main+0x20f5e8) from the shield in hand and a guard command in
 // any AS slot (reports/pvp-guard.md). The same word lichii's CoopObjects::OurLinkGuardWords packs (kGuardEuWord).

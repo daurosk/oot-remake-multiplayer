@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_lan.h"
 #include "coop_version_names.h"
+#include "coop/protocol/os_random.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <random>
 
 namespace CoopLan {
 namespace {
@@ -98,8 +98,7 @@ std::optional<Game> Decode(std::string_view d) {
 }
 
 std::string NewId() {
-    std::random_device rd;
-    std::uint64_t v = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+    std::uint64_t v = coop::protocol::os_random_u64();
     static constexpr char kHex[] = "0123456789abcdef";
     std::string id(kIdLength, '0');
     for (char& c : id) c = kHex[v & 15], v >>= 4;

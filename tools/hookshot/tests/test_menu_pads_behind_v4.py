@@ -60,11 +60,16 @@ static uint64_t bound_pad_buttons(uint64_t raw) { return raw; }
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]) { for (int i = 0; i < 4; i++) if (ps[i]) stick[i] = ps[i]; }
 static int pad_sprint_down(void) { return 0; }
 static void player_used(void) { used++; }
+enum { PAD_PLAYER_NONE, PAD_PLAYER_PADS, PAD_PLAYER_GIVEN };   /* (4.2.0 host/nn_hid.c: the mods' chords' source) */
+static uint64_t raw_player;
+static void pad_raw_player_set(uint64_t v, int kind) { raw_player = kind == PAD_PLAYER_PADS ? v : 0; }
 @@FN@@
 static uint64_t game(int front, int32_t s[4]) {
     uint64_t b = 0;
     memset(s, 0, 4 * sizeof *s);
+    raw_player = 0xdead;
     pads_to_game(&b, s, NULL, front);
+    CHECK(raw_player == (uint32_t)pad_raw_now);   /* (the pads are the chords' source, front and behind) */
     return b;
 }
 int main(void) {
@@ -100,7 +105,7 @@ class MenuPadsBehindV4(unittest.TestCase):
         cls.menu = file_part(cls.text, "game/crates/api/src/services/menu_input.rs")
 
     def test_header(self):
-        self.assertIn("Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0057.", self.text)
+        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0057.", self.text)
 
     def test_read_input_one_pad_path(self):
         added = "\n".join(lines(self.hid, "+"))
@@ -111,7 +116,7 @@ class MenuPadsBehindV4(unittest.TestCase):
         # (npad_states' read for a recorded frame: the picked pad counts there too, and no stale pads behind)
         self.assertIn("|| hos_input_pad_pick() > 0) {", added)
         removed = "\n".join(lines(self.hid, "-"))
-        self.assertIn("*buttons |= pb;", removed, "the behind branch no longer gives the pads to the game directly")
+        self.assertIn("*buttons |= pb | pads_touch_buttons();", removed, "the behind branch no longer gives the pads to the game directly")
 
     def test_menu_reads_the_pads_with_no_front_test(self):
         self.assertIn("        let pads = if i.front { i.pad } else { 0 };", lines(self.menu, "-"))

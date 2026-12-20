@@ -19,7 +19,7 @@
 #include <cstdint>
 #include <optional>
 
-#include "coop/protocol/messages.hpp"
+#include "coop/protocol/messages/base.hpp"
 
 namespace CoopBossShield {
 

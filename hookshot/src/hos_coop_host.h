@@ -59,6 +59,16 @@ typedef struct HosCoopHostOptions {
                                      older caller: it does */
     uint16_t difficulty_boss_life;    /* custom: boss life, percent (25 to 500); 0, every older caller: as enemies */
     uint16_t difficulty_boss_damage;  /* custom: boss damage, percent (25 to 400); 0: as enemies */
+    uint8_t open_joins;     /* with public_game: 1, new players join at once (the host turned Approve joins off for
+                               public games); 0, every older caller: each one waits for the host's answer (a public
+                               game's password is public, so it is held by default) */
+    uint8_t friends_only;   /* 1: Steam friends only (design-lobby-sections-0144 phase 2): the server listens on 127.0.0.1
+                               and the Steam link's lobby is the only way in, for the host's own Steam friends; no invite,
+                               relay, UPnP or same-network line (wins over public_game). Hosting fails without the Steam
+                               link. 0, every older caller: off */
+    uint8_t new_players_open; /* design-perma-ban-0144 Phase 2: 1, after a ban players the host has not played with join
+                                 without asking (the host turned "Ask about new players" off); 0, every
+                                 older caller: they wait for the host's answer */
 } HosCoopHostOptions;
 
 typedef struct HosCoopJoinOptions {
@@ -102,9 +112,11 @@ enum {
                                                 tries, a full host, or no answer */
     HOS_COOP_PROBLEM_NO_WAY = 17,            /* joining, still WAIT_HOST: no way through the routers was found after
                                                 the helper's wait (both strict, or CGNAT): a VPN network is the way */
-    HOS_COOP_PROBLEM_UPNP_PORT_TAKEN = 18    /* the router did not open the port: it already forwards it to another
+    HOS_COOP_PROBLEM_UPNP_PORT_TAKEN = 18,   /* the router did not open the port: it already forwards it to another
                                                 device, or to an old address of this PC (UPnP error 718; still
                                                 hosting) */
+    HOS_COOP_PROBLEM_STEAM = 19              /* joining by Steam code: the Steam link said why it could not (Steam not
+                                                running, a wrong code, the host gone; design-steam-relay-0144) */
 };
 
 typedef struct HosCoopStatus {
@@ -126,7 +138,19 @@ typedef struct HosCoopStatus {
     int32_t problem;         /* HOS_COOP_PROBLEM_* for message */
     uint32_t stream_kbps;    /* host: other players' samples and poses sent in the last second, kilobits (the upload) */
     char relay_room[160];    /* "<room>@<relay>" (host with a relay room, once the relay holds it) */
+    char steam_code[32];     /* host: "S-" + 13 letters/digits once the Steam link has a lobby (steam_state READY);
+                                "" otherwise and in older modules (design-steam-relay-0144) */
+    uint8_t steam_state;     /* host: HOS_COOP_STEAM_*; 0 (off) in older modules */
+    uint8_t steam_reserved[3];
 } HosCoopStatus;
+
+/* HosCoopStatus::steam_state: the host's Steam link (squadala-steam-link, a separate program). */
+enum {
+    HOS_COOP_STEAM_OFF = 0,       /* not started: no Steam link program, steam = off, local co-op, a test host */
+    HOS_COOP_STEAM_STARTING = 1,  /* started; asking Steam for a lobby */
+    HOS_COOP_STEAM_READY = 2,     /* steam_code is the code for friends with Steam */
+    HOS_COOP_STEAM_FAILED = 3     /* it could not (Steam not running...): the log says why; other ways in still work */
+};
 
 /* The module's exports (extern "C"). */
 typedef int (*hos_coop_host_start_fn)(const HosCoopHostOptions *options);   /* 1: started; 0: refused (status) */

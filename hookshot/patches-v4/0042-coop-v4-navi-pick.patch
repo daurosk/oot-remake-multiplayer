@@ -1,6 +1,6 @@
 coop: v4 Navi's own pick wrap (v3 0086): coop.wrap.naviPick, wrap 48, hos_coop_wrap_48 phase 0/1 as 0014's
 
-Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0041. Apply with: git apply hookshot/patches-v4/0042-coop-v4-navi-pick.patch
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0041. Apply with: git apply hookshot/patches-v4/0042-coop-v4-navi-pick.patch
 
 fix-navi-swap-0140-2 (oot-remake-multiplayer lichii/hook/coop_navi_pos.h "Navi's OWN pick", src/hos_coop_navi_pick.h):
 main+0xbc3e0 (f_800dc3e0), an attention receiver's n-th target of one category (x0 the receiver, x1 -> the category,
@@ -14,10 +14,10 @@ site_owners.txt, one COOP_WRAPPER line after 0037's, bit 48 in hos_coop_wrap_mas
 mov w21, w3; mov x19, x2), unique in build e0f3ccfa; the function's words equal v3 0086's row. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 4060b5a42..a5656941c 100644
+index 5f5b7eac7..1718d36bb 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -398,6 +398,7 @@ coop.wrap.eventPauseQuick	core
+@@ -466,6 +466,7 @@ coop.wrap.eventPauseQuick	core
  coop.wrap.eventVeto	core
  coop.wrap.killCount	core
  coop.wrap.naviPos	core
@@ -26,10 +26,10 @@ index 4060b5a42..a5656941c 100644
  coop.actor.createRequest	core
  coop.actor.deleteRequest	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index c324a0380..adbcc2dd3 100644
+index 8162ebc69..7cbce1951 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5035,6 +5035,20 @@ signature_offset = 0x24
+@@ -5881,6 +5881,20 @@ signature_offset = 0x24
  signature = "a90b4ff4 910203fd f00240a8"
  builds.e0f3ccfa = { fn = "f_80487340" }
  

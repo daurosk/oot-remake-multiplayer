@@ -7,6 +7,7 @@
 #include <deque>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "coop_counters.h"
@@ -1132,6 +1133,44 @@ TEST_CASE("counters: design-looping-movers-phase-0143 phase 1: a Fire Temple flo
     Run({&a, &b}, time, 3 * 21.5);
     CHECK(b.sync.Writes() == writes);
     CHECK(WorstEndGap(a, b, 6) < 0.15);
+}
+
+namespace {
+// The Water Temple hookshot float floor (design-looping-movers-phase-0143 phase 2): UpDownLift, a plain counter of 240
+// frames at home and at the far end, a loop of about 19.6 s (one game's "loops every 19.62 s"); its placement now in
+// the room table, so each wait is read home / far.
+void HookShotFloat(WaitLift& f, std::uint8_t self, std::vector<double> moves) {
+    f.self = self;
+    f.name = "Obj_WaterTemple_FloatFloor_HookShot_A_02";
+    f.pause = 240.0f;
+    f.length = 240.0f;
+    f.remaining = 240.0f;
+    f.moves = std::move(moves);
+}
+}  // namespace
+
+TEST_CASE("counters: design-looping-movers-phase-0143 phase 2: the hookshot float floor 7 s behind ends its waits with the leader's") {
+    WaitLift a;
+    WaitLift b;
+    // Its two games looped in 19.62 s and 20.48 s: the moves differ, so the period rule never lines it up.
+    HookShotFloat(a, 1, {5.81});
+    HookShotFloat(b, 2, {6.24});
+    b.Advance(7.0);
+    std::uint64_t time = 0;
+    Run({&a, &b}, time, 240.0);
+    REQUIRE(b.pause_ends.size() > 12);
+    CHECK(a.sync.Writes() == 0);
+    CHECK(b.sync.Writes() > 0);
+    CHECK(WorstEndGap(a, b, 6) < 0.15);
+}
+
+TEST_CASE("counters: design-looping-movers-phase-0143 phase 2: the hookshot float floor alone (solo) is never written") {
+    WaitLift a;
+    HookShotFloat(a, 1, {5.81});
+    std::uint64_t time = 0;
+    Run({&a}, time, 240.0);
+    CHECK(a.pause_ends.size() > 12);
+    CHECK(a.sync.Writes() == 0);
 }
 
 TEST_CASE("counters: design-looping-movers-phase-0143 phase 1: a Fire Temple floor alone (solo, co-op idle) is never written") {

@@ -17,10 +17,10 @@ function Write-Text([string]$Path, [string]$Text) {
     [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# --- The guard: the v3/v4 game places are named only in kit-paths.ps1 (allowed: hookshot-build.ps1 and
-# game-core-files.txt until phase I6, discord_status.py until I5).
+# --- The guard: the v3/v4 game places are named only in kit-paths.ps1 (allowed: game-core-files.txt until the Linux
+# build.sh goes in phase I6's second part, discord_status.py until I5).
 $guard = 'bin.longshot|longshot_log|longshot_options\.ini|bug-reports|builds.default|language\.txt|longshot_vk|hs-cache|longshot_version\.txt'
-$allow = @('kit-paths.ps1', 'hookshot-build.ps1', 'game-core-files.txt', 'discord_status.py')
+$allow = @('kit-paths.ps1', 'game-core-files.txt', 'discord_status.py')
 $hits = @(Get-ChildItem -LiteralPath $scripts -File | Where-Object { $allow -notcontains $_.Name } |
     Select-String -Pattern $guard | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
 Check ($hits.Count -eq 0) "guard: no game place outside kit-paths.ps1 ($($hits -join ', '))"
@@ -91,6 +91,36 @@ try {
     Check ((Get-Content -LiteralPath (Join-Path $p1 'squadala-run.1.log') -Raw) -eq "run 1`n") 'play: the run before kept as .1'
     Check ((($script:plays[0]) -join ' ') -eq "play --profile $p1 --set system/graphics:fullscreen=0 --output user") 'play: arguments'
     Check ((($script:plays[1]) -join ' ') -eq "play --profile $p1 --output user") 'play: no --set'
+
+    # --- fix-local-games-vram-over-allowance-0144: every play reads its share of the card from the profile's vram-share.txt
+    $vf = Join-Path $p1 'squadala\vram-share.txt'
+    $hadAf = $env:RX_VK_TEST_ALLOWED_FILE
+    $script:seenAf = @()
+    $script:KitV4PlayRun = { param($prog, $a, $run) $script:seenAf += , @("$env:RX_VK_TEST_ALLOWED_FILE", [System.IO.File]::ReadAllText((Join-Path $p1 'squadala\vram-share.txt')).Trim()); Write-Text $run "run`n"; [pscustomobject]@{ Id = 1 } }
+    [void](Start-KitV4Play $l)
+    Check ($script:seenAf[0][0] -eq $vf -and $script:seenAf[0][1] -eq '0') "vram file: one game plays with the profile's file at 0, the driver's allowance ($($script:seenAf[0] -join ' | '))"
+    Check ("$env:RX_VK_TEST_ALLOWED_FILE" -eq "$hadAf") 'vram file: the name put back after the start'
+    $script:KitV4VramShareMB = 4096
+    [void](Start-KitV4Play $l)
+    Check ($script:seenAf[1][1] -eq '4096' -and $script:KitV4VramShareMB -eq 0) "vram file: a local session's share written for its start, then 0 again ($($script:seenAf[1][1]))"
+    [void](Start-KitV4Play $l)
+    Check ($script:seenAf[2][1] -eq '0') 'vram file: the next one-game start is back at 0 (no share left over from a session)'
+    Write-Text (Join-Path $p1 'longshot_env.txt') "RX_VK_TEST_ALLOWED_FILE=C:\mine.txt`r`n"
+    $script:KitV4VramShareMB = 4096
+    $script:KitV4PlayRun = { param($prog, $a, $run) $script:seenAf += , @("$env:RX_VK_TEST_ALLOWED_FILE"); Write-Text $run "run`n"; [pscustomobject]@{ Id = 1 } }
+    [void](Start-KitV4Play $l)
+    Check ("$($script:seenAf[3][0])" -eq "$hadAf" -and -not (Test-KitV4VramFileOurs $p1 $l.GameDir)) "vram file: the player's own RX_VK_TEST_ALLOWED_FILE in the profile's longshot_env.txt is kept"
+    Remove-Item -LiteralPath (Join-Path $p1 'longshot_env.txt') -Force
+    Write-Text (Join-Path $p1 'longshot_env.txt') "# RX_VK_TEST_ALLOWED_FILE=C:\mine.txt`r`n"
+    Check (Test-KitV4VramFileOurs $p1 $l.GameDir) 'vram file: a note naming it is not the player''s value'
+    Remove-Item -LiteralPath (Join-Path $p1 'longshot_env.txt') -Force
+    $script:KitV4VramShareMB = 0
+    # (Test-KitGpuPresent: an entry of a card no longer in the PC is not counted; nothing known: every entry)
+    $pnp = @('PCI\VEN_1002&DEV_7312&SUBSYS_0B0C1002&REV_00\6&1234&0&0008')
+    Check (Test-KitGpuPresent 'pci\ven_1002&dev_7312&subsys_0b0c1002' $pnp) 'gpu present: the card there (any case)'
+    Check (-not (Test-KitGpuPresent 'pci\ven_10de&dev_2204' $pnp)) 'gpu present: a card taken out is not'
+    Check ((Test-KitGpuPresent 'pci\ven_10de&dev_2204' @()) -and (Test-KitGpuPresent '' $pnp)) 'gpu present: no list or no id: counted, as before'
+    $script:KitV4PlayRun = { param($prog, $a, $run) $script:plays += , @($a); Write-Text $run "run $($script:plays.Count)`n"; [pscustomobject]@{ Id = 1 } }
 
     # --- play --set replaces LONGSHOT_SET in the builder: the kit's run values go into the --set list, --set wins per key
     $hadSet = $env:LONGSHOT_SET
@@ -175,6 +205,39 @@ try {
         function Get-KitV4GameProcess($Builder, $Seconds) { return @{ Id = $Builder.Id + 1000 } }
         $ids = Get-KitV4LocalRunningIds $inst @(3)
         Check ($ids.Count -eq 1 -and $ids[3] -eq 1103) "running ids: player 3 -> the game of profileC's builder"
+    }
+
+    # --- fix-live-v420-prepare-child-0144: a builder's game is never its shader preparation (v4.1.0 "--prepare-shaders",
+    # v4.2.0 build\prepare\longshot-game.exe), nor a child that has ended while its builder holds it (nothing known)
+    Check (-not (Test-KitV4GameProgram 'C:\w\build\prepare\longshot-game.exe' '')) 'game program: v4.2.0 preparation by its folder'
+    Check (-not (Test-KitV4GameProgram 'C:/w/build/Prepare/longshot-game.exe' '"C:/w/build/Prepare/longshot-game.exe" --compile-shaders most')) 'game program: folder, / and case'
+    Check (-not (Test-KitV4GameProgram 'C:\b\longshot-game.exe' '"C:\b\longshot-game.exe" --prepare-shaders --compile-shaders most')) 'game program: v4.1.0 preparation by its flag'
+    Check (-not (Test-KitV4GameProgram '' '')) 'game program: nothing known (ended) is not the game'
+    Check (Test-KitV4GameProgram 'C:\h\builds\710d\longshot-game.exe' '"C:\h\builds\710d\longshot-game.exe"') 'game program: the game'
+    Check (Test-KitV4GameProgram 'C:\prepared\longshot-game.exe' '') 'game program: a folder only named like it is the game'
+    & {
+        $prepFlag = @{ ProcessId = 50; ExecutablePath = 'C:\b\longshot-game.exe'; CommandLine = '"C:\b\longshot-game.exe" --prepare-shaders' }
+        $prepPath = @{ ProcessId = 51; ExecutablePath = 'C:\w\build\prepare\longshot-game.exe'; CommandLine = '"C:\w\build\prepare\longshot-game.exe" --compile-shaders most' }
+        $ended = @{ ProcessId = 53; ExecutablePath = $null; CommandLine = $null }
+        $game = @{ ProcessId = 52; ExecutablePath = 'C:\h\builds\710d\longshot-game.exe'; CommandLine = '"C:\h\builds\710d\longshot-game.exe"' }
+        $script:cim = @()
+        function Get-CimInstance { return $script:cim }
+        function Get-Process { param($Id) return [pscustomobject]@{ Id = $Id } }
+        function Start-Sleep { }
+        $b = [pscustomobject]@{ Id = 40; HasExited = $false }
+        $script:cim = @($prepFlag, $prepPath, $ended, $game)
+        Check ((Get-KitV4GameProcess $b 0).Id -eq 52) 'game process: preparation alive + game alive -> the game'
+        $script:cim = @($game)
+        Check ((Get-KitV4GameProcess $b 0).Id -eq 52) 'game process: preparation ended + game alive -> the game'
+        $script:cim = @($prepFlag, $prepPath, $ended)
+        Check ($null -eq (Get-KitV4GameProcess $b 0)) 'game process: only the preparation -> none (game 1 not taken as closed)'
+        $script:cim = @()
+        Check ($null -eq (Get-KitV4GameProcess $b 0)) 'game process: the game ended -> none'
+        # (a preparation longer than the wait: its time is not counted, the game after it is taken)
+        $script:polls = 0
+        function Get-CimInstance { $script:polls++; if ($script:polls -le 4) { return @($prepPath) } return @($game) }
+        function Start-Sleep { [System.Threading.Thread]::Sleep(400) }
+        Check ((Get-KitV4GameProcess $b 1).Id -eq 52) 'game process: a preparation longer than the wait -> the game after it'
     }
 
     # --- row 446 on v4: game 1 closed and played again with player 1's host variables; kept when the close is not taken

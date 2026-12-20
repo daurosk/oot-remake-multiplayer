@@ -5,6 +5,7 @@
 // slot's files with the starter kit written into progress.sav. Pure: no game, no emulator; tests/lichii/rogue_kit_test.cpp.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -46,16 +47,53 @@ bool KitScope(const coop::host::ItemFlag& f);
 // "Not owned" for a kit-scope flag: false / 0; a bottle's content is the game's "Empty" (murmur3 0xbe69de49).
 std::uint32_t NotOwned(const coop::host::ItemFlag& f);
 
+// design-rogue-core-p2-rows-0145 phase D (one load): where a saved game loads (read-trial-p2-proofs-0145 N1): the scene
+// String64 Sequence_CurrentBanc and the spot Vector3 PlayerStatus.SavePos, with its two unnamed Vector3 twins that a
+// save holds at the same value. A run file that says 'the arena' is loaded by Continue straight into it.
+inline constexpr std::uint32_t kSaveTypeVector3 = 10;
+inline constexpr std::uint32_t kSaveTypeString64 = 16;
+inline constexpr std::uint32_t kSaveBanc = 0x1d6189da;      // String64 Sequence_CurrentBanc
+inline constexpr std::uint32_t kSavePos = 0xc884818d;       // Vector3 PlayerStatus.SavePos
+inline constexpr std::array<std::uint32_t, 2> kSavePosTwins{0x8773f02d, 0x960ad56a};   // (no names; = SavePos)
+struct Place {
+    std::string banc;                  // the scene (a String64: at most 63 bytes)
+    std::array<float, 3> pos{};        // x, y (height), z
+    bool operator==(const Place&) const = default;
+};
+// The place of an arena row (CoopRogueArena::RowOf, an unknown id: the first) for the run file's age: a sealed room is
+// its scene at the row's start point (none named: the scene's own, CoopTeleport::DefaultStart); a circle (Hyrule
+// Field) is the age's field scene at the row's land point. Nothing when the start point is not in the table.
+std::optional<Place> ArenaPlace(std::uint8_t arena, Age age);
+// The place a progress.sav holds (nothing: not a save, or no Sequence_CurrentBanc / SavePos in it).
+std::optional<Place> ReadPlace(std::span<const std::uint8_t> progress);
+// 'place' written where that save has its values (the banc's 64 bytes, SavePos and each twin it has). All or nothing:
+// no banc or no SavePos in the save, or a banc over 63 bytes: nothing written. Returns how many values were written.
+int PutPlace(std::vector<std::uint8_t>& progress, const Place& place);
+
+// build-trial-child-start-0144 (owner rc-0144-3: "Trial runs should start as CHILD Link"): the run file is the kit's
+// age. The game keeps Link's age in the Bool Sequence_IsChildhood (the flag its own age change flips; the area load
+// after it makes Player_Child or Player_Adult) and what Link wears in the String64s PlayerStatus.EquipWeapon /
+// EquipShield (what the game equips at a save load). WearOf: the age's kit sword and shield (DefaultKit's).
+struct Wear {
+    std::string_view weapon, shield;
+};
+Wear WearOf(Age age);
+// 'age' written where that save has its values: Sequence_IsChildhood (child 1, adult 0) and each Equip String64 it
+// has (WearOf). Returns how many values were written (0: not a save, or none of them in it).
+int PutAge(std::vector<std::uint8_t>& progress, Age age);
+
 // The values kit() writes for 'age': every kit-scope item flag, in item_flags() order, at its row or NotOwned.
 std::vector<coop::host::save::OwnValue> KitValues(Age age, const KitTable& table);
 // The run file's progress.sav: 'progress' with KitValues written where that save has each value
 // (save::put_values: no own-limit clamp). Story flags and everything not an item flag are untouched; idempotent.
-// 'written' (optional): how many values were written.
+// 'written' (optional): how many item values were written. 'place' (phase D): also written (PutPlace); nothing: the
+// save's own place stays (a dev /trial kit, today's trip by map change). The age is always written (PutAge).
 std::vector<std::uint8_t> kit(std::span<const std::uint8_t> progress, Age age, const KitTable& table,
-                              int* written = nullptr);
+                              int* written = nullptr, const std::optional<Place>& place = std::nullopt);
 // The same on a whole slot (progress.sav kitted; caption.sav as it is). Nothing when the slot has no progress.sav.
 std::optional<coop::host::save::SaveSlot> KitSlot(const coop::host::save::SaveSlot& slot, Age age,
-                                                  const KitTable& table, int* written = nullptr);
+                                                  const KitTable& table, int* written = nullptr,
+                                                  const std::optional<Place>& place = std::nullopt);
 
 // FolderHash: FNV-1a 64 of each slot file (kSlotFiles) of a slot folder, by name and bytes, in kSlotFiles order. A
 // file that is not there is left out. The story slot is hashed when a run leaves it and when the run comes back.

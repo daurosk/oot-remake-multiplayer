@@ -43,20 +43,20 @@ std::optional<std::uint64_t> PlayerReader::game_ui() {
 std::optional<std::uint64_t> PlayerReader::find_player_actor() {
   if (actor_ != 0) {  // (set_actor: another local player's Link, while it is there)
     const auto state = read_u32(memory_, actor_ + addr::kActorState);
-    if (!state || *state != addr::kActorStatePresent) return std::nullopt;
+    if (!state || *state != addr::kActorStatePresent) return miss_ = "set actor not present", std::nullopt;
     return actor_;
   }
   const auto scene = read_ptr(memory_, memory_.main_base() + addr::kSceneModulePtr);
-  if (!scene) return std::nullopt;
+  if (!scene) return miss_ = "scene module", std::nullopt;
   const auto table = read_ptr(memory_, *scene + addr::kSceneTable);
-  if (!table) return std::nullopt;
+  if (!table) return miss_ = "scene table", std::nullopt;
   const auto count = read_u32(memory_, *table + addr::kTableCount);
-  if (!count || *count < addr::kMinTableCount) return std::nullopt;
+  if (!count || *count < addr::kMinTableCount) return miss_ = "scene table count", std::nullopt;
   const auto array = read_ptr(memory_, *table + addr::kTableArray);
-  if (!array) return std::nullopt;
+  if (!array) return miss_ = "scene table array", std::nullopt;
   const auto manager = read_ptr(memory_, *array + addr::kPlayerManagerSlot);
-  if (!manager) return std::nullopt;
-  if (!read_ptr(memory_, *manager + addr::kManagerMustBeSet)) return std::nullopt;
+  if (!manager) return miss_ = "player manager", std::nullopt;
+  if (!read_ptr(memory_, *manager + addr::kManagerMustBeSet)) return miss_ = "player manager unset", std::nullopt;
 
   // As 0x37cca0: the first link when its actor is there, else the second.
   for (const std::uint64_t link_at : {addr::kManagerLinkFirst, addr::kManagerLinkSecond}) {
@@ -74,6 +74,7 @@ std::optional<std::uint64_t> PlayerReader::find_player_actor() {
     if (!state || *state != addr::kActorStatePresent) continue;
     return actor;
   }
+  miss_ = "no present Link in the manager's links";
   return std::nullopt;
 }
 
@@ -86,8 +87,11 @@ std::optional<Vec3> PlayerReader::read_position() {
     }
   }
   // Otherwise the actor itself.
+  miss_ = nullptr;
   if (const auto actor = find_player_actor()) {
-    return read_vec3(memory_, *actor + addr::kActorPosition);
+    auto p = read_vec3(memory_, *actor + addr::kActorPosition);
+    if (!p) miss_ = "actor position";
+    return p;
   }
   return std::nullopt;
 }
@@ -288,6 +292,7 @@ std::optional<protocol::Equipment> PlayerReader::read_equipment() {
   e.tool = read_slot_name(addr::kEquipSlotTool);
   e.sub_tool = read_slot_name(addr::kEquipSlotSubTool);
   if (e.drawn) e.lit = read_lit(*e.drawn);
+  e.item = read_item();
   if (e == protocol::Equipment{}) return std::nullopt;
   return e;
 }
@@ -402,6 +407,20 @@ std::uint8_t PlayerReader::read_lit(std::uint8_t drawn) {
     if (piece && plays_effect(*piece, addr::kBurnKey)) lit = static_cast<std::uint8_t>(lit | (1u << i));
   }
   return lit;
+}
+
+// design-carry-slot P3a: what our game derived from our save's selected item, sent so another player's game keeps it
+// on our real Player there (the selected-item step is skipped for it, patch 0066).
+std::optional<std::int32_t> PlayerReader::read_item() {
+  const auto actor = find_player_actor();
+  if (!actor) return std::nullopt;
+  const auto components = read_ptr(memory_, *actor + addr::kActorComponents);
+  if (!components) return std::nullopt;
+  const auto player = read_ptr(memory_, *components + addr::kComponentsPlayer);
+  if (!player) return std::nullopt;
+  const auto item = read_u32(memory_, *player + addr::kPlayerItemObject + addr::kItemObjectItem);
+  if (!item) return std::nullopt;
+  return static_cast<std::int32_t>(*item);
 }
 
 bool PlayerReader::plays_effect(std::uint64_t actor, std::string_view key) {

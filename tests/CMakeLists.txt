@@ -236,6 +236,7 @@ add_executable(coop_tests
   lichii/rogue_balance_test.cpp
   lichii/rogue_effects_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_effects.cpp
   lichii/rogue_effects_link_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_effects_link.cpp
+  lichii/rogue_aura_test.cpp
   lichii/rogue_effects_make_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_effects_make.cpp
   lichii/rogue_combos_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_combos.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_combos_a.cpp

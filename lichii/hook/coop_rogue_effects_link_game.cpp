@@ -3,6 +3,7 @@
 // The Link-side rows in the game (coop_rogue_effects_link_game.h).
 #include "coop_rogue_effects_link_game.h"
 
+#include "coop_rogue_aura_game.h"
 #include "coop_rogue_combos.h"
 
 #include <algorithm>
@@ -85,6 +86,7 @@ struct State {
     rl::Loadout loadout;
     std::uint64_t block = 0;
     Pending pending = Pending::none;
+    bool aura_call = false;  // the call in flight is the upgrade looks' (After routes it there)
     std::deque<Job> jobs;
     std::optional<Job> doing;
     std::uint64_t user = 0;         // the effect user the job's key goes to
@@ -200,6 +202,26 @@ void SayCounts(State& s) {
     say(g_fortified.load(std::memory_order_relaxed), s.said_fortified, "fortitude: enemy hits cut so far");
     say(g_mighty.load(std::memory_order_relaxed), s.said_mighty, "might: our hits raised so far");
     say(g_frosted.load(std::memory_order_relaxed), s.said_frosted, "ice_arrow: our hits on frozen enemies raised so far");
+}
+
+// (lock held) design-trial-upgrade-aura-0144 P1: the upgrade looks on our Link, after this side's own calls: the kinds
+// of the rows owned (none in an enemy form: F8, his Link is hidden and his emits answered), held while the rows are.
+std::optional<CoopPuppet::Call> AuraStep(State& s, CoopPuppet::Guest& guest, const Here& here) {
+    namespace au = CoopRogueAura;
+    const au::Kinds want =
+        here.hold.in_form ? 0 : au::KindsOwned([&s](std::string_view id) { return s.loadout.Level(id); });
+    if (want == 0 && !CoopRogueAuraGame::Busy()) {
+        return std::nullopt;  // (idle: no run, no kind, nothing of ours playing: no call)
+    }
+    CoopRogueAuraGame::Here a;
+    a.main = here.main;
+    a.link = here.link;
+    a.want = want;
+    a.held = here.hold.Any();
+    a.now_ms = here.now_ms;
+    auto call = CoopRogueAuraGame::Step(guest, a);
+    s.aura_call = call.has_value();
+    return call;
 }
 
 // (lock held) The next call of the job being done, or of the next job.
@@ -340,7 +362,7 @@ std::string Show() {
 }
 
 bool Busy() {
-    return g_busy.load(std::memory_order_acquire);
+    return g_busy.load(std::memory_order_acquire) || CoopRogueAuraGame::Busy();
 }
 
 rl::Mods Mods() {
@@ -359,6 +381,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     s.main = here.main;
     s.now_ms = here.now_ms;
     s.pending = Pending::none;
+    s.aura_call = false;
     if (here.link != s.link) {
         // Another Link (made again, a load): our ward's look and timer went with the old one.
         s.ward_look = false;
@@ -373,7 +396,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     }
     if (!s.loadout.Busy() && s.jobs.empty() && !s.doing) {
         PublishMods(s.loadout);
-        return std::nullopt;
+        return AuraStep(s, guest, here);  // (rows gone: what still plays of ours is killed)
     }
     std::optional<rl::Vitals> vitals;
     if (s.link != 0 && !here.hold.loading) {
@@ -420,7 +443,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     }
     if (s.block == 0) {
         if (s.jobs.empty() && !s.doing) {
-            return std::nullopt;  // nothing to show: no memory asked
+            return AuraStep(s, guest, here);  // nothing to show: no memory asked
         }
         CoopPuppet::Call c;
         c.function = s.main + CoopPuppet::addr::kMalloc;
@@ -428,12 +451,20 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
         s.pending = Pending::malloc;
         return c;
     }
-    return Work(s, guest);
+    if (auto c = Work(s, guest)) {
+        return c;
+    }
+    return AuraStep(s, guest, here);
 }
 
 std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t result) {
     State& s = TheState();
     std::lock_guard lock(s.mutex);
+    if (s.aura_call) {
+        auto call = CoopRogueAuraGame::After(guest, result);  // (the upgrade looks' call)
+        s.aura_call = call.has_value();
+        return call;
+    }
     const Pending was = std::exchange(s.pending, Pending::none);
     switch (was) {
     case Pending::none:

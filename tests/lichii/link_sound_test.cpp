@@ -112,6 +112,7 @@ void Reset() {
     TakeFormLines();
     ResetSoundCounts();
     SetSwapBlock(0, 0);
+    SetAuraBlock(0, 0);
     ResetEmitCheck();
 }
 
@@ -2092,6 +2093,34 @@ TEST_CASE("form swap effect: our swap block's emits are not muted and not caught
     SetFormBody(0, {});
     CHECK(OnEmit(kOurUser, kCell, g.AsRead()));
     CHECK(TakeCaught() == std::vector<std::string>{"Magic_Farore_WarpStart"});
+}
+
+// design-trial-upgrade-aura-0144 P1: the upgrade looks' own block is the wrap's second own block: its emits on our
+// Link are not caught (nor muted in a form); the swap block stays as it was.
+TEST_CASE("upgrade aura: our aura block's emits are not caught, beside the swap block") {
+    Clean clean;
+    FakeGuest g;
+    constexpr std::uint64_t kAuraBlock = 0x38000;
+    constexpr std::uint64_t kAuraSize = 0x160;
+    SetOurUser(kOurUser);
+    PutAsset(g, "Magic_Farore_WarpStart");
+    g.Put<std::uint64_t>(kAuraBlock, kAsset);
+    CHECK_FALSE(InSwapBlock(kAuraBlock));
+    CHECK(OnEmit(kOurUser, kAuraBlock, g.AsRead()));  // (no block named yet: caught as any emit)
+    CHECK(TakeCaught() == std::vector<std::string>{"Magic_Farore_WarpStart"});
+    SetAuraBlock(kAuraBlock, kAuraSize);
+    SetSwapBlock(0x30000, 0x40);
+    CHECK(InSwapBlock(kAuraBlock));
+    CHECK(InSwapBlock(kAuraBlock + kAuraSize - 1));
+    CHECK_FALSE(InSwapBlock(kAuraBlock + kAuraSize));
+    CHECK(InSwapBlock(0x30000));
+    CHECK_FALSE(OnEmit(kOurUser, kAuraBlock, g.AsRead()));
+    CHECK(TakeCaught().empty());
+    SetFormBody(0x50000, "Enemy_Moblin");
+    CHECK_FALSE(AnswerFormEmit(kOurUser, kAuraBlock, g.AsRead()));
+    SetAuraBlock(0, 0);
+    CHECK_FALSE(InSwapBlock(kAuraBlock));
+    CHECK(InSwapBlock(0x30000));
 }
 
 namespace {

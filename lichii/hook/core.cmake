@@ -109,6 +109,7 @@ target_sources(core PRIVATE
     "${_coop_hook}/coop_rogue_boss.cpp"
     "${_coop_hook}/coop_rogue_effects_link.cpp"
     "${_coop_hook}/coop_rogue_effects_link_game.cpp"
+    "${_coop_hook}/coop_rogue_aura_game.cpp"
     "${_coop_hook}/coop_ngplus.cpp"
     "${_coop_hook}/coop_ngplus_rules.cpp"
     "${_coop_hook}/coop_drops.cpp"

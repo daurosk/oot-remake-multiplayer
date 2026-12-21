@@ -2201,6 +2201,24 @@ public:
     // own one of ours, report 99). True for one that goes so. Row 219: also a placed copy of a seed's one-time
     // flying pot (CoopPickups::IsOneTimeHolder): its death here would drop its item a second time.
     bool GoesWithoutDeath(std::uint64_t address, std::uint64_t now_us);
+    // B-OPEN (short weak points take every player's hit): whether our boss at `address` was open (its own game took
+    // hits: HitGuard::TakesNoHit false) at some time in the last OpenWindowUs(hitter). Another player's hit reaches
+    // us that late: their copy shows our boss BehindUs late and the DAMAGE takes the line back. Such a hit, its
+    // guard closed now, is replayed through the game's invincibility (CoopHitReplay::Hit::through_guard) instead of
+    // going to its Life step as life only (row 178's out_of_reach). Unknown (no read that old): false.
+    // `extra_us`: how much later than the DAMAGE's arrival this is asked (a stun replayed kStunReplayUs late).
+    // False when our last read of its guard is older than the look back (a stale "open" is not trusted).
+    bool OpenLately(std::uint64_t address, std::uint8_t hitter, std::uint64_t now_us,
+                    std::uint64_t extra_us = 0) const;
+    static constexpr std::uint64_t kOpenKeepUs = 1'500'000;  // B-OPEN: the longest look back, and what is kept
+    static constexpr std::uint64_t kOpenSlackUs = 100'000;
+    static std::uint64_t OpenWindowUs(std::uint8_t hitter) {
+        return std::min(kOpenKeepUs, 2 * BehindUs(hitter) + kOpenSlackUs);
+    }
+    // B-OPEN: one read of our own guard into its history (changes only; older than kOpenKeepUs dropped, but the
+    // last one before that kept: it says the state at the window's start).
+    static void NoteOwnGuard(std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t now_us, bool closed);
+    static bool OpenSince(const std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t since_us);
     bool GoneWithoutDeath(std::uint64_t address) const;
     std::uint8_t OwnerOf(const coop::protocol::ObjectId& id) const;
     std::size_t HurtsTaken() const { return hurt_taken_; }
@@ -2367,6 +2385,10 @@ private:
         std::optional<std::uint8_t> no_hit;       // (component 38's bits, Seen::guard)
         std::optional<std::uint8_t> sent_no_hit;
         std::deque<std::pair<std::uint64_t, bool>> no_hit_in;
+        // B-OPEN: our own game's takes_no_hit bit as our walk read it (time, closed), changes only, for kOpenKeepUs
+        // (OpenLately). Kept for every boss; asked only for ours.
+        std::deque<std::pair<std::uint64_t, bool>> own_guard;
+        std::uint64_t own_guard_read_us = 0;  // B-OPEN: the time of our last read of it
         std::uint64_t react_at = 0;  // a copy: our last hit on it, or the owner's replayed, or its own stun (kHitNoWakeUs)
         // design-enemy-sync phase 4 (step 1): a copy's new hit id of our own game's with no fall (a stun), when seen
         // and its hit record; a DAMAGE 0 with that record goes out kZeroHitWaitUs later unless a fall came.

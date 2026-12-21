@@ -13863,6 +13863,50 @@ TEST_CASE("objects: design-boss-owner-model-0144 P2: the owner's boss guard goes
     CHECK(w.empty());
 }
 
+TEST_CASE("objects: B-OPEN: a hit their copy took while our boss was open is ours to take, its guard closed now") {
+    const std::string kBoss = "Enemy_DungeonBoss_BongoBongo";
+    Sync owner;
+    const auto seen = [&](bool closed) {
+        Seen s = Enemy(0x200, 0x11, 21, 0.0f, kBoss);
+        s.guard = closed ? static_cast<std::uint8_t>(proto::object_guard::takes_no_hit) : std::uint8_t{0};
+        return s;
+    };
+    Tick(owner, 0, {seen(true)});
+    Own(owner, *owner.IdOf(0x200), 1);
+    Tick(owner, 100 * kMs, {seen(true)});
+    // Open from 500 ms to 800 ms (a short weak point), closed again after.
+    Tick(owner, 500 * kMs, {seen(false)});
+    Tick(owner, 800 * kMs, {seen(true)});
+    REQUIRE(Sync::OpenWindowUs(2) >= 300 * kMs);
+    // A hit P2's copy took 300 ms ago (at 700 ms, open there): taken, though closed now.
+    CHECK(owner.OpenLately(0x200, 2, 1000 * kMs));
+    // A stun is replayed kStunReplayUs after its DAMAGE came: its look back is that much longer.
+    const std::uint64_t late = 800 * kMs + Sync::OpenWindowUs(2) + 100 * kMs;
+    Tick(owner, late, {seen(true)});
+    CHECK_FALSE(owner.OpenLately(0x200, 2, late));
+    CHECK(owner.OpenLately(0x200, 2, late, Sync::kStunReplayUs));
+    // Not read since the look back began: not trusted.
+    CHECK_FALSE(owner.OpenLately(0x200, 2, late + 1600 * kMs, Sync::kStunReplayUs));
+    // Long after it closed: still held (row 178).
+    Tick(owner, 2500 * kMs, {seen(true)});
+    CHECK_FALSE(owner.OpenLately(0x200, 2, 2500 * kMs));
+    CHECK_FALSE(owner.OpenLately(0x999, 2, 1000 * kMs));  // not known: no
+}
+
+TEST_CASE("objects: B-OPEN: the guard history keeps changes for 1.5 s and the state at its start") {
+    std::deque<std::pair<std::uint64_t, bool>> h;
+    Sync::NoteOwnGuard(h, 0, false);
+    Sync::NoteOwnGuard(h, 100 * kMs, false);  // no change: not kept twice
+    CHECK(h.size() == 1);
+    Sync::NoteOwnGuard(h, 200 * kMs, true);
+    CHECK(Sync::OpenSince(h, 150 * kMs));      // open at 150 ms
+    CHECK_FALSE(Sync::OpenSince(h, 250 * kMs));
+    Sync::NoteOwnGuard(h, 3000 * kMs, true);
+    CHECK(h.size() == 1);                       // the open read is gone; the closed one says the state since
+    CHECK_FALSE(Sync::OpenSince(h, 2000 * kMs));
+    CHECK_FALSE(Sync::OpenSince(h, 100 * kMs));  // older than anything kept: unknown, no
+}
+
 TEST_CASE("objects: fix-boss-copy-nonleader-0151: an owner's boss that is only invincible never holds its copy without contact") {
     // 0.15.0 (de1f8241b) held a copy no-hit (contact off, every body) whenever its owner's boss took no hit, an
     // invincibility included: Twinrova's sisters, Gohma, King Dodongo, Barinade, Phantom Ganon are invincible for most

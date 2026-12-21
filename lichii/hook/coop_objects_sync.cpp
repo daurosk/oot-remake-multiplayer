@@ -2271,6 +2271,46 @@ std::vector<std::uint64_t> Sync::BossesWithPartsDying() const {
     return out;
 }
 
+void Sync::NoteOwnGuard(std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t now_us, bool closed) {
+    if (!history.empty() && now_us < history.back().first) {
+        history.clear();  // time went back (a test, a new clock): start again
+    }
+    if (history.empty() || history.back().second != closed) {
+        history.emplace_back(now_us, closed);
+    }
+    const std::uint64_t keep_from = now_us > kOpenKeepUs ? now_us - kOpenKeepUs : 0;
+    while (history.size() > 1 && history[1].first <= keep_from) {
+        history.pop_front();
+    }
+}
+
+bool Sync::OpenSince(const std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t since_us) {
+    if (history.empty() || history.front().first > since_us) {
+        return false;  // nothing known from that time on
+    }
+    for (std::size_t i = 0; i < history.size(); ++i) {
+        const bool last_before = i + 1 == history.size() || history[i + 1].first > since_us;
+        if ((history[i].first >= since_us || last_before) && !history[i].second) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Sync::OpenLately(std::uint64_t address, std::uint8_t hitter, std::uint64_t now_us,
+                      std::uint64_t extra_us) const {
+    const auto it = objects_.find(address);
+    if (it == objects_.end()) {
+        return false;
+    }
+    const std::uint64_t window = std::min(kOpenKeepUs, OpenWindowUs(hitter) + extra_us);
+    const std::uint64_t since = now_us > window ? now_us - window : 0;
+    if (it->second.own_guard_read_us < since) {
+        return false;  // not read since the look back began (its read failed, it left our walk)
+    }
+    return OpenSince(it->second.own_guard, since);
+}
+
 bool Sync::GoesWithoutDeath(std::uint64_t address, std::uint64_t now_us) {
     const auto it = objects_.find(address);
     if (it == objects_.end()) {
@@ -3506,6 +3546,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.look = s.look;  // row 344
         o.status = s.status;  // design-enemy-status-looks P1
         o.no_hit = s.guard;  // design-boss-owner-model-0144 P2
+        if (s.guard) {
+            NoteOwnGuard(o.own_guard, now_us, (*s.guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
+            o.own_guard_read_us = now_us;
+        }
         o.brain = s.brain;
         if (s.brain) {
             o.brain_in.reset();  // row 149: our own values are sent from here on
@@ -4077,6 +4121,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.look = s->look;  // row 344
         o.status = s->status;  // design-enemy-status-looks P1
         o.no_hit = s->guard;  // design-boss-owner-model-0144 P2
+        if (s->guard) {
+            NoteOwnGuard(o.own_guard, now_us, (*s->guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
+            o.own_guard_read_us = now_us;
+        }
         o.brain = s->brain;
         if (s->brain) {
             o.brain_in.reset();  // row 149: our own values are sent from here on

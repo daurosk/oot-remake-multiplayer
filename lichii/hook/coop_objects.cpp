@@ -996,6 +996,10 @@ public:
     u32 ReplayedId(u64 life) {
         return replayer_.ReplayedId(life);
     }
+    // Any thread: whether this Life's bit 6 is ours now (B-OPEN, Replayer::IsOpened).
+    bool ThroughGuardOpened(u64 life) {
+        return replayer_.IsOpened(life);
+    }
     // Any thread: our replay id this Life's step has taken (Replayer::TakenId), and the print of our last write's
     // copy (Replayer::Print).
     u32 TakenId(u64 life) {
@@ -8003,6 +8007,9 @@ private:
         g.invincible_names = *names;
         g.invincible_other = *other;
         g.life_flags = *flags;
+        if ((g.life_flags & CoopHitReplay::kLifeThroughGuard) != 0 && TheMover().ThroughGuardOpened(*life)) {
+            g.life_flags &= ~CoopHitReplay::kLifeThroughGuard;  // B-OPEN: our replay's bit, not the game's open
+        }
         const auto map = r.Ptr(*table + ba::kComponentNoHit);
         const auto keys = map ? r.Ptr(*map + ba::kNoHitKeys) : std::nullopt;
         const auto values = map ? r.Ptr(*map + ba::kNoHitValues) : std::nullopt;
@@ -9724,9 +9731,27 @@ private:
         // Row 178: another player's hit on our boss while it is in a move its own game takes no hit in.
         // Its own game says whether it takes a hit now (HitGuard): for every boss, no move list.
         CoopBossNative::HitGuard guard;
+        bool through_guard = false;
+        // B-OPEN: LICHII_COOP_BOSS_LATE_OPEN=0: off (row 178's hold as before).
+        static const bool late_open_off = [] {
+            const char* v = std::getenv("LICHII_COOP_BOSS_LATE_OPEN");
+            return v != nullptr && std::string_view(v) == "0";
+        }();
         if (w.hurt > 0 && !w.direct && w.hitter != 0) {
             guard = ReadHitGuard(r, w.address);
             ask.out_of_reach = CoopBossNative::TheTable().OutOfReach(w.address, guard);
+            // B-OPEN: a short weak point. The hitter's copy showed our boss open (it took the hit there), and ours
+            // was open that late: the hit is replayed through its invincibility (Hit::through_guard), not life only.
+            if (ask.out_of_reach && !late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_)) {
+                ask.out_of_reach = false;
+                through_guard = true;
+                if (static std::atomic<int> said{0}; said.fetch_add(1) < 40) {
+                    LOG_INFO(Core, "coop: objects: P{}'s hit on our boss {:#x} '{}': closed now, open {} ms ago or "
+                                   "less (B-OPEN): replayed through its invincibility",
+                             w.hitter, w.address, NameOf(w.address),
+                             CoopObjects::Sync::OpenWindowUs(w.hitter) / 1000);
+                }
+            }
             if (const auto move = CoopBossNative::TheTable().OurBossMove(w.address)) {
                 LOG_INFO(Core, "coop: objects: P{}'s hit on our boss {:#x} '{}' in '{}': its game {} (row 178: "
                                "invincible {}/{}, flags {:#x}, no-hit bodies {}/{}{})",
@@ -9734,6 +9759,15 @@ private:
                          guard.TakesNoHit() ? "takes no hit now" : "takes it",
                          guard.invincible_names, guard.invincible_other, guard.life_flags, guard.no_hit_bodies,
                          guard.bodies, guard.read ? "" : ", unread");
+            }
+        } else if (w.stun && w.hurt == 0 && !w.direct && w.hitter != 0) {
+            // B-OPEN, a stun with no life (Gohma's eye): the game skips its record while the boss takes no hit, so a
+            // stun their copy took while ours was open goes in through the invincibility too.
+            // (a stun is replayed kStunReplayUs after its DAMAGE came: the look back is that much longer)
+            if (!late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_,
+                                                   CoopObjects::Sync::kStunReplayUs)) {
+                guard = ReadHitGuard(r, w.address);  // only a boss keeps a guard history: no read for the rest
+                through_guard = guard.read && guard.TakesNoHit();
             }
         }
         std::optional<u64> life;
@@ -9808,6 +9842,7 @@ private:
                          w.address, NameOf(w.address), w.hitter, h.attacker);
             }
             h.amount = w.hurt;
+            h.through_guard = through_guard;
             h.at = r.Get<std::array<float, 3>>(w.address + kActorPosition).value_or(h.at);
             if (w.hit_at) {
                 // Where it landed in the hitter's game (a boss: Gohma's headshot check against her eye bone,

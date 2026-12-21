@@ -3682,6 +3682,41 @@ TEST_CASE("world: a trigger keeper waits for another game's moves, rest place an
     CHECK(felled.lives[0].life == 0);
 }
 
+// fix-deku-blocks-0152 (handout 3.1): a block tied to a puzzle jingle (the Deku Tree's block onto its web room's step
+// switch) did not move for the other player: the keeper held all of another game's moves until our game played the
+// event. Now a keeper with a step switch follows the moves away from it; only the stretch onto the switch waits.
+TEST_CASE("world: a trigger keeper with a step switch follows another game's moves away from it") {
+    WorldSync w;
+    w.SetTriggerKeepers({0x50});
+    w.SetTriggerSpots({{0x50, {20.0f, 2.0f, 3.0f}}});
+    Walk(w, 1000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    w.Receive(MoveOf(0x50, 2000 * kMs, 2.0f));
+    w.Receive(MoveOf(0x50, 2100 * kMs, 3.0f));
+    const auto far = Walk(w, 2200 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    CHECK(std::any_of(far.notes.begin(), far.notes.end(),
+                      [](const std::string& n) { return n.find("moved by another player") != std::string::npos; }));
+    std::vector<CoopObjects::PoseWrite> poses;
+    w.Poses(2300 * kMs, poses);
+    CHECK(!poses.empty());
+    // The stretch onto the switch: not followed, nor its rest place on it, until our game played the event.
+    w.Receive(MoveOf(0x50, 2400 * kMs, 18.5f));
+    w.Receive(MoveOf(0x50, 2500 * kMs, 19.5f));
+    w.Receive(PlaceOf(0x50, 20.0f));
+    const auto near = Walk(w, 2600 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    CHECK(std::any_of(near.notes.begin(), near.notes.end(), [](const std::string& n) {
+        return n.find("waits (move onto its switch)") != std::string::npos;
+    }));
+    Walk(w, 6000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    poses.clear();
+    w.Poses(6100 * kMs, poses);
+    CHECK(poses.empty());
+    w.SetTriggerKeepers({});
+    Walk(w, 7000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    w.Poses(7100 * kMs, poses);
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(20.0f));
+}
+
 // Row 166 (0.11.6 Dodongo playtest): a block whose room loaded after another player pushed it is first seen where
 // the map put it, then put at the shared rest; our player never touched it, so its fix is untouched.
 TEST_CASE("world: row 166: a block first seen after another's push gives an untouched fix") {

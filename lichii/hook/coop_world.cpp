@@ -549,6 +549,7 @@ void WorldSync::Receive(const proto::Message& message) {
 
 void WorldSync::Reset() {
     trigger_said_.clear();
+    trigger_spot_said_.clear();
     scene_.clear();
     scene_since_ = 0;
     objects_.clear();
@@ -1542,8 +1543,30 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
     }
     // Row 98(2): a keeper does not start following another game (its moves and its new rest place wait); one it
     // already follows (it became a keeper on the way) goes on to its rest place.
-    const bool kept = !o.ours && !o.following && r != nullptr &&
-                      (remote || (r->place && o.place_seen != r->place_serial)) && KeepsForTrigger(o, "move", out);
+    // fix-deku-blocks-0152 (3.1): a keeper with a step switch (SetTriggerSpots) follows them while they stay away
+    // from it; its stretch onto the switch waits, whether or not it follows already (that follow ends here).
+    bool kept = false;
+    if (!o.ours && r != nullptr && (remote || (r->place && o.place_seen != r->place_serial))) {
+        const auto spot = trigger_keepers_.contains(o.hash) ? trigger_spots_.find(o.hash) : trigger_spots_.end();
+        if (spot != trigger_spots_.end()) {
+            const proto::Vec3 to = remote ? r->samples.back().position : r->place->position;
+            const float dx = to[0] - spot->second[0];
+            const float dz = to[2] - spot->second[2];
+            const float across = std::sqrt(dx * dx + dz * dz);
+            if (across <= kTriggerSpotM) {
+                kept = KeepsForTrigger(o, "move onto its switch", out);
+            } else if (trigger_spot_said_.insert(o.hash).second) {
+                char more[96];
+                std::snprintf(more, sizeof more, "%.1f m from its step switch; the last %.1f m onto it", across,
+                              kTriggerSpotM);
+                out.notes.push_back(Line("world: trigger: %016llx %s: another game's move followed %s waits until our "
+                                         "game played the event",
+                                         o.hash, o.name, more));
+            }
+        } else {
+            kept = !o.following && KeepsForTrigger(o, "move", out);
+        }
+    }
     if (kept) {
         remote = false;
     }

@@ -4560,6 +4560,7 @@ public:
             // of a hammer switch or the box puzzle's last corner would raise our own asker's trigger here (a replay
             // that binds our Link): those world objects follow only once our game has played the event.
             world_.SetTriggerKeepers(TriggerFollowKeepers(system, *scene));
+            world_.SetTriggerSpots(CoopEventResult::FollowSpots(*scene));
             for (const auto& d : sync_.TakeGoldDeaths()) {
                 world_.OweToken(d.placement, d.at, server_now_us);  // row 63: the token comes from the share
             }

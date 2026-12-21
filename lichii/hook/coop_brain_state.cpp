@@ -389,7 +389,11 @@ void Table::Receive(std::uint64_t actor, const BrainState& board) {
         const bool boolean = std::any_of(e.slots.begin(), e.slots.end(), [&v](const Slot& s) {
             return s.key.id == v.key && s.key.kind == Kind::boolean;
         });
-        return (boolean ? (want->value != 0 ? 1 : 0) : want->value) != v.value;  // (left: as CopyPlan asked it)
+        const bool changed = (boolean ? (want->value != 0 ? 1 : 0) : want->value) != v.value;  // (as CopyPlan asked it)
+        if (changed && v.key == kCctMoveKey.id) {
+            e.cct_tries = 0;  // (another state asked: its first refusal is noted, fix-owner-gohma-stuck-air-0152)
+        }
+        return changed;
     });
     if (e.member.role == Role::owner && !board.values.empty()) {
         // The hand-over state came after the news: put in as well.
@@ -739,7 +743,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     // fix-gohma-walls-0144: a copy's body put in its owner's move state (her surface: ceiling, climb,
                     // ground), by the game's own change.
                     const bool in = have != nullptr && have->value == asked.value;
-                    const std::uint32_t tries = in ? std::exchange(e.cct_tries, 0) : ++e.cct_tries;
+                    const std::uint32_t tries = in ? std::exchange(e.cct_tries, 0) + 1 : ++e.cct_tries;  // (this one in)
                     if (in) {
                         ++counts_.copy_back;
                         ++counts_.moves;
@@ -1294,11 +1298,6 @@ std::vector<std::string> Table::TakeFightLines() {
     return std::exchange(fight_lines_, {});
 }
 
-// design-boss-rally-0151 P-B (coop_cct_gate.h): the boss and part copies that follow their owner's CCT move state
-// (CopyFollowsOwner), not running their own changes, with an owner's state come: their own asks of the game's change for
-// another state are refused from now on. Our put (CopyPlan) is then asked only when the owner's state changes: the copy's
-// own knock-down no longer flips it back every frame. Notes: a copy's first refusal (its own ask and its owner's state:
-// the N2 check of the design), and its total when it leaves the table (the fight's end, made ours, gone).
 // fix-owner-gohma-stuck-air-0152: a copy's body in another CCT move state than its owner's newest (one the game has a
 // slot for) kCctStuckFrames on end is noted once per stretch, with why no put took it there (refused: its tries; none
 // asked). The line a player's log needs to show a copy held on its old surface (Gohma in the air at her fight start).
@@ -1309,6 +1308,7 @@ void Table::CctStuckWatch(Entry& e, const BrainState& ours) {
         !CoopMoveState::CopyFollowsOwner(e.member.name)) {
         e.cct_differ_since = 0;
         e.cct_stuck_said = false;
+        e.cct_tries = 0;  // (in step without a put of ours: the next refusal is a first try, noted)
         return;
     }
     if (e.cct_differ_since == 0) {
@@ -1325,6 +1325,12 @@ void Table::CctStuckWatch(Entry& e, const BrainState& ours) {
          ") (fix-owner-gohma-stuck-air-0152)");
 }
 
+// design-boss-rally-0151 P-B (coop_cct_gate.h): the boss and part copies that follow their owner's CCT move state
+// (CopyFollowsOwner), not running their own changes, with an owner's state come: their own asks of the game's change for
+// another state are refused from now on. Our put (CopyPlan) is then asked when the owner's state changes (one not taken:
+// every kCctRetryFrames): the copy's own knock-down no longer flips it back every frame. Notes: a copy's first refusal
+// (its own ask and its owner's state: the N2 check of the design), and its total when it leaves the table (the fight's end,
+// made ours, gone).
 void Table::GateCopies() {
     std::vector<CoopCctGate::Entry> gated;
     for (const auto& [actor, e] : entries_) {

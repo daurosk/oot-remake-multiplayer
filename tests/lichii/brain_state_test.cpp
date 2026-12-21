@@ -1239,6 +1239,15 @@ TEST_CASE("fix-gohma-walls-0144: Gohma's copy is put in her owner's surface stat
         CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
                   return n.find("NOT in (try 1,") != std::string::npos;
               }) == 1);
+        // Another state of the owner's (climb), not taken either: a first try again, noted.
+        t.Receive(kQueen, State({{kCctMoveKey.id, 1}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
+        notes = t.TakeNotes();
+        CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
+                  return n.find("its owner's 1: NOT in (try 1,") != std::string::npos;
+              }) == 1);
+        t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
         // The game takes it now: in at the next try, with no new state of the owner's.
         g.move_refused = false;
         (void)run(t, g, static_cast<int>(kCctRetryFrames + kCopyBackFrames) + 2);
@@ -1246,7 +1255,7 @@ TEST_CASE("fix-gohma-walls-0144: Gohma's copy is put in her owner's surface stat
         CHECK(t.GetCounts().moves == 1);
         notes = t.TakeNotes();
         CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
-                  return n.find("its owner's 0: in at try") != std::string::npos;
+                  return n.find("its owner's 0: in at try 2 ") != std::string::npos;
               }) == 1);
         // In step: nothing more asked.
         CHECK(run(t, g, 2 * static_cast<int>(kCctRetryFrames)) == 0);

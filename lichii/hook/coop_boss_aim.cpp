@@ -127,10 +127,19 @@ TargetGate::Verdict TargetGate::Judge(std::uint64_t boss, std::uint64_t now_us, 
             ++game_choices_;
             s.put = 0;
             s.changed_at = now_us;
+            if (s.ours != 0 && f.current != s.ours) s.overwritten = true;  // T1b: over our pick
         }
+        if (f.current == s.ours) s.overwritten = false;  // ours again (the game chose it back)
     }
     s.seen = f.current;
     if (f.want == 0 || (f.want == f.current && !f.force)) return Verdict::none;
+    if (f.want == s.ours && s.overwritten) {
+        // T1b (b): our pick again over the game's write, between attacks, once per kReassertUs.
+        if (f.attacking == true) return Verdict::held_attack;
+        if (s.reassert_at != 0 && now_us - s.reassert_at < kReassertUs) return Verdict::held_dwell;
+        return Verdict::reassert;
+    }
+    if (f.close && f.want != s.ours) return Verdict::set;  // T1b (a): a new close pick at once
     if (f.attacking == true) return Verdict::held_attack;
     if (s.changed_at != 0 && now_us - s.changed_at < kGateDwellUs) return Verdict::held_dwell;
     return Verdict::set;
@@ -138,8 +147,19 @@ TargetGate::Verdict TargetGate::Judge(std::uint64_t boss, std::uint64_t now_us, 
 
 void TargetGate::Did(std::uint64_t boss, std::uint64_t actor, std::uint64_t now_us) {
     State& s = state_[boss];
+    if (actor == s.ours && s.overwritten) {
+        ++s.reasserts;
+        s.reassert_at = now_us;
+    }
+    s.overwritten = false;
+    s.ours = actor;
     s.put = actor;
     s.changed_at = now_us;
+}
+
+std::uint32_t TargetGate::Reasserts(std::uint64_t boss) const {
+    const auto it = state_.find(boss);
+    return it == state_.end() ? 0 : it->second.reasserts;
 }
 
 void TargetGate::Keep(std::span<const std::uint64_t> bosses) {
@@ -152,6 +172,7 @@ std::string_view VerdictName(TargetGate::Verdict v) {
         case TargetGate::Verdict::set: return "set";
         case TargetGate::Verdict::held_attack: return "held: it attacks";
         case TargetGate::Verdict::held_dwell: return "held: slot 0 changed lately";
+        case TargetGate::Verdict::reassert: return "reassert: the game wrote over our pick";
     }
     return "?";
 }
@@ -294,18 +315,27 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
         return std::nullopt;
     }
     const Why why = mood.stunned ? Why::stunned : Why::nearest;
-    if (hold && kept != nullptr) return Pick{kept->player, kept_m, false, why};  // C1: within an attack
+    // close: only the close rule's own pick (the gate lets it in at once); every other pick waits for the gate.
+    const auto pick = [](std::uint8_t player, float m, bool changed, Why w, bool close = false) {
+        return Pick{player, m, changed, w, close};
+    };
+    const auto take_nearest = [&](Why w, bool close = false) {
+        const bool changed = now == current_.end() || now->second != nearest->player;
+        current_[boss] = nearest->player;
+        return pick(nearest->player, nearest_m, changed, w, close);
+    };
+    // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis.
+    if (nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) return take_nearest(why, true);
+    if (hold && kept != nullptr) return pick(kept->player, kept_m, false, why);  // C1: within an attack
     if (!mood.stunned && hitter != nullptr) {
         const bool changed = now == current_.end() || now->second != hitter->player;
         current_[boss] = hitter->player;
-        return Pick{hitter->player, hitter_m, changed, Why::hitter};
+        return pick(hitter->player, hitter_m, changed, Why::hitter);
     }
     if (kept != nullptr && kept_m <= nearest_m + kHysteresisM) {
-        return Pick{kept->player, kept_m, false, why};
+        return pick(kept->player, kept_m, false, why);
     }
-    const bool changed = now == current_.end() || now->second != nearest->player;
-    current_[boss] = nearest->player;
-    return Pick{nearest->player, nearest_m, changed, why};
+    return take_nearest(why);
 }
 
 void Policy::Keep(std::span<const std::uint64_t> bosses) {
@@ -335,6 +365,17 @@ void FilterOurLink(std::span<Candidate> candidates) {
     for (Candidate& c : candidates) {
         if (c.player != 0) c.ok = false;
     }
+}
+
+void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners) {
+    for (Candidate& c : candidates) {
+        if (c.player != 0 && (c.player >= 32 || (runners >> c.player & 1u) == 0)) c.ok = false;
+    }
+}
+
+std::optional<std::uint8_t> CopyRootPick(std::optional<std::uint8_t> aimed, std::uint8_t self) {
+    if (self == 0 || !aimed || *aimed != self) return std::nullopt;
+    return std::uint8_t{0};
 }
 
 bool InWaterBits(std::uint32_t as_move_bits) {
@@ -384,7 +425,8 @@ void Board::Own(std::uint64_t boss, std::optional<std::uint8_t> player) {
 }
 
 std::uint32_t Board::Hit(std::uint64_t boss, std::uint8_t player, std::int32_t quarters, const proto::Vec3& at,
-                         std::uint64_t now_us) {
+                         std::uint64_t now_us,
+                         const std::optional<std::array<std::uint32_t, proto::kStrikeKindWords>>& kind) {
     std::lock_guard lock(mutex_);
     Owned& o = owned_[boss];
     proto::BossAimHit h;
@@ -393,6 +435,7 @@ std::uint32_t Board::Hit(std::uint64_t boss, std::uint8_t player, std::int32_t q
     h.player = player;
     h.quarters = std::clamp<std::int32_t>(quarters, 0, proto::kMaxBossAimQuarters);
     h.at = at;
+    h.kind = kind;
     o.hits.emplace_back(now_us + kHitShowUs, h);
     while (o.hits.size() > proto::kMaxBossAimHits) o.hits.erase(o.hits.begin());
     return h.seq;
@@ -451,6 +494,11 @@ Mood Board::MoodOf(std::uint64_t boss, std::uint64_t now_us) const {
     return mood;
 }
 
+std::optional<std::array<std::uint32_t, proto::kStrikeKindWords>> Board::NativeKind(const Given& given) {
+    if (!given.kind || ((*given.kind)[0] == 0 && (*given.kind)[1] == 0)) return std::nullopt;
+    return given.kind;
+}
+
 void Board::In(std::uint64_t copy, const proto::BossAim& aim, std::uint8_t self, const proto::Vec3& from,
               std::uint8_t owner) {
     std::lock_guard lock(mutex_);
@@ -465,7 +513,7 @@ void Board::In(std::uint64_t copy, const proto::BossAim& aim, std::uint8_t self,
         if (h.seq <= c.seq_in) continue;
         c.seq_in = h.seq;
         if (self != 0 && h.player == self && h.quarters > 0 && ours_.size() < 16) {
-            ours_.push_back(Given{h.seq, h.quarters, h.at, from});
+            ours_.push_back(Given{h.seq, h.quarters, h.at, from, h.kind});
         }
     }
 }

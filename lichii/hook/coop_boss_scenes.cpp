@@ -245,6 +245,9 @@ void Director::Receive(const proto::Message& message) {
 void Director::Reset() {
     fights_ = {};
     merge_ = MergeWait{};
+    holds_on_ = true;
+    last_hold_ = 0;
+    played_at_ = {};
     playing_.reset();
     event_ = false;
     max_life_.reset();
@@ -279,11 +282,13 @@ bool Director::Here(std::uint8_t b, const Local& local) const {
     return local.scene && local.position && InArea(kBosses[b], f.scene, f.starter_at, *local.scene, *local.position);
 }
 
-void Director::Say(Actions& out, std::uint8_t b, proto::BossSceneKind kind, const Local& local) const {
+void Director::Say(Actions& out, std::uint8_t b, proto::BossSceneKind kind, const Local& local,
+                   std::uint16_t start_in_ms) const {
     proto::BossScene m;
     m.scene = local.scene.value_or(std::string());
     m.boss = b;
     m.kind = kind;
+    m.start_in_ms = start_in_ms;
     if (local.position) {
         m.position = {local.position->x, local.position->y, local.position->z};
     }
@@ -435,6 +440,7 @@ void Director::Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t
                           ": not played here (we are not in the boss's area)");
         return;
     }
+    f.joined = true;  // build-boss-rally-pd: in the area at the start (a later arrival waits at the door)
     if (playing_ && playing_->boss == b && playing_->kind == kind) {
         return;  // our own game has it running already
     }
@@ -447,6 +453,17 @@ void Director::Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t
     if (const CoopBoss::Room* room = RoomOf(boss);
         kind == Kind::intro && room != nullptr && local.scene == room->scene &&
         !CoopBoss::MayMoveIn(*room, local.boss_made)) {
+        if (f.start_at != 0 && !boss.intro_asks[0].empty()) {
+            // build-boss-rally-pd (design-boss-rally-0151 part 4, guest 21775): a shared start: our Link is put at
+            // its spot inside the room and our game asks the intro setting there (the one ask that makes the boss
+            // and plays the movie), not the door entry, which left this game with no movie.
+            out.move_to = CoopBoss::ArrivalFor(*room, local.self);
+            f.setting_at = std::max<std::uint64_t>(now_us + kSettleAskUs, 1);
+            out.log.push_back(std::string(boss.intro) + ": our game has not made the boss: put in the room, " +
+                              std::string(boss.intro_asks[0]) + " asked there (player " + std::to_string(f.starter) +
+                              " started it)");
+            return;
+        }
         if (DoorFor(*room) != nullptr) {
             // design-boss-door-entry-0142: no chat line here: the area's move rule takes our Link in through the
             // door's own event (DoorStep); only a door entry that fails says to walk in.
@@ -636,13 +653,37 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
     const Vec at{s->position[0], s->position[1], s->position[2]};
     switch (s->kind) {
     case proto::BossSceneKind::intro_start:
+        if (s->start_in_ms == proto::kBossSceneAskOwner) {
+            // The design, C2: a copy's game asks the boss's owner to start it. Our game, the owner, in the area: our
+            // own start asked (held at the request, it starts it for the area at a shared time); anyone else waits.
+            const Boss& bb = kBosses[s->boss];
+            if (f.phase == Phase::none && local.boss_ours == true && local.scene && local.scene == s->scene &&
+                !out.play) {
+                const std::string_view own = AskedSetting(s->boss, "Appear");
+                out.play = std::string(!own.empty() ? own : !bb.intro_asks[0].empty() ? bb.intro_asks[0] : bb.intro);
+                out.log.push_back(std::string(bb.intro) + ": player " + std::to_string(s->player_number) +
+                                  "'s copy asked it first: our game (the owner) asks " + *out.play);
+            }
+            break;
+        }
         if (f.phase == Phase::none) {
             f.phase = Phase::intro;
             f.starter = s->player_number;
             f.scene = s->scene;
             f.starter_at = at;
             f.at = now_us;
-            Join(s->boss, Kind::intro, local, now_us, out);
+            if (s->start_in_ms != 0) {
+                // build-boss-rally-pd: a shared start: every game of the area asks it at that time (ScheduleStep).
+                const std::uint64_t in_us = std::uint64_t{s->start_in_ms} * 1000;
+                f.start_at = now_us + in_us;
+                f.join_at = std::max<std::uint64_t>(
+                    now_us + in_us - std::min<std::uint64_t>(in_us, std::uint64_t{local.rtt_ms.value_or(0)} * 1000), 1);
+                f.join_kind = Kind::intro;
+                out.log.push_back(std::string(kBosses[s->boss].intro) + ": player " + std::to_string(s->player_number) +
+                                  " starts it in " + std::to_string(s->start_in_ms) + " ms: ours at the same time");
+            } else {
+                Join(s->boss, Kind::intro, local, now_us, out);
+            }
         } else if (f.phase == Phase::intro && s->player_number < f.starter) {
             // Two games took it together: the lower number starts it in every game.
             out.log.push_back(std::string(kBosses[s->boss].intro) + ": player " +
@@ -670,12 +711,27 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
         }
         break;
     case proto::BossSceneKind::intro_end:
-        // From the starter; or, to a starter that is us, from a game whose fight is on already.
-        if (f.phase == Phase::intro && (s->player_number == f.starter || f.starter == local.self)) {
+        // From the starter; or, to a starter that is us, from a game whose fight is on already: its answer to our
+        // start (Take's intro_start above), so only within kJoinUs of our start. build-boss-rally-pd (host 22355): any
+        // other player's end never ends the starter's intro.
+        if (f.phase == Phase::intro && s->player_number != f.starter && f.starter == local.self &&
+            now_us - f.at > kJoinUs) {
+            out.log.push_back(std::string(kBosses[s->boss].intro) + ": player " + std::to_string(s->player_number) +
+                              "'s intro is over, but we started it: ours plays on (only the starter's end ends it)");
+        } else if (f.phase == Phase::intro && (s->player_number == f.starter || f.starter == local.self)) {
+            const std::uint64_t began = f.start_at != 0 ? f.start_at : f.at;  // the starter's start, as heard here
             f.phase = Phase::fight;
             f.at = now_us;
             if (playing_ && playing_->boss == s->boss && playing_->kind == Kind::intro) {
-                Skip("the starter's intro is over", now_us, out);
+                const std::uint64_t ours = playing_->started_at;
+                const std::uint64_t apart = ours > began ? ours - began : began - ours;
+                if (ours != 0 && apart > kApartUs) {
+                    // The design, C3: the two cutscenes are not the same moment: ours plays to its own end.
+                    out.log.push_back(std::string(kBosses[s->boss].intro) + ": the starter's intro is over, but the " +
+                                      "cutscenes too far apart (" + std::to_string(apart / 1000) + " ms): ours plays on");
+                } else {
+                    Skip("the starter's intro is over", now_us, out);
+                }
             }
         } else if (const int parent = StageParent(s->boss);
                    f.phase == Phase::none && parent >= 0 &&
@@ -703,7 +759,18 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
             }
             f.at = now_us;
             f.base = Base(local);  // our maximum when the boss died, wherever we are
-            Join(s->boss, Kind::outro, local, now_us, out);
+            if (s->start_in_ms != 0) {
+                // build-boss-rally-pd: the death at a shared start too (ScheduleStep joins it then).
+                const std::uint64_t in_us = std::uint64_t{s->start_in_ms} * 1000;
+                f.start_at = now_us + in_us;
+                f.join_at = std::max<std::uint64_t>(
+                    now_us + in_us - std::min<std::uint64_t>(in_us, std::uint64_t{local.rtt_ms.value_or(0)} * 1000), 1);
+                f.join_kind = Kind::outro;
+                out.log.push_back(std::string(kBosses[s->boss].outro) + ": player " + std::to_string(s->player_number) +
+                                  " starts it in " + std::to_string(s->start_in_ms) + " ms: ours at the same time");
+            } else {
+                Join(s->boss, Kind::outro, local, now_us, out);
+            }
         }
         break;
     case proto::BossSceneKind::outro_end:
@@ -721,6 +788,43 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
         return;
     }
     const auto [b, kind] = *of;
+    if (!r.searched) {  // (every row: E2, a mid-fight stage change's start too)
+        const std::uint32_t bit = 1u << (b + (kind == Kind::intro ? 0 : 16));
+        Fight& hf = fights_[b];
+        if (!r.taken && (last_hold_ & bit) != 0 && (hf.held.empty() || hf.held_done) &&
+            (kind == Kind::intro ? hf.phase == Phase::none : hf.phase < Phase::outro)) {
+            if (kind == Kind::intro && local.boss_ours == false) {
+                // The design, C2: our copy asked its boss's start before its owner's game: the owner starts it for
+                // the area (asked once; with no start from it within kJoinUs, ours starts it as before).
+                if (hf.asked_owner_at == 0) {
+                    hf.asked_owner_at = std::max<std::uint64_t>(now_us, 1);
+                    hf.asked_owner_name = r.name;
+                    Say(out, b, proto::BossSceneKind::intro_start, local, proto::kBossSceneAskOwner);
+                    out.log.push_back(std::string(kBosses[b].intro) + ": our copy asked it first (" + r.name +
+                                      "): its owner's game is asked to start it for the area");
+                    return;
+                }
+                if (now_us - hf.asked_owner_at < kJoinUs) {
+                    return;  // (held: the owner's start comes)
+                }
+                if (hf.asked_owner_at != 1) {
+                    hf.asked_owner_at = 1;  // (said once)
+                    out.log.push_back(std::string(kBosses[b].intro) + ": no start from the boss's owner within " +
+                                      std::to_string(kJoinUs / 1'000'000) + " s: we start it");
+                }
+            }
+            StartHeld(b, kind, r, local, now_us, out);  // build-boss-rally-pd: our held ask starts it for the area
+            return;
+        }
+        if (!hf.held.empty() && !hf.held_done && hf.held_kind == kind) {
+            if (!r.taken) {
+                return;  // our held ask (its own logic asks again each frame): asked at the shared start
+            }
+            hf.held_done = true;
+            out.log.push_back(std::string(kind == Kind::intro ? kBosses[b].intro : kBosses[b].outro) + ": held " +
+                              std::to_string((now_us - hf.at) / 1000) + " ms, re-asked: taken (" + r.name + ")");
+        }
+    }
     if (r.searched) {
         const Fight& f = fights_[b];
         const auto* room = RoomOf(kBosses[b]);
@@ -762,6 +866,23 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
         if (++f.not_taken <= 2) {  // fix-boss-end-hold-0144: a held ask is refused every frame
             out.log.push_back(label + ": our game did not take it");
         }
+        if (kind == Kind::intro && b >= kHeldRows && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs) {
+            // E2: our own ask of a stage change (at the shared start, or asked again) was refused (another event
+            // of ours may hold the manager for a moment): asked again, for kStageAskForUs at most: the next stage
+            // hangs on it.
+            if (f.stage_refused_since == 0) {
+                f.stage_refused_since = now_us;
+            }
+            if (now_us - f.stage_refused_since < kStageAskForUs) {
+                f.asked_at = now_us;
+                out.play = r.name;
+                if (f.stage_asks++ % 20 == 0) {
+                    out.log.push_back(label + ": asking it again (" + std::to_string(f.stage_asks) +
+                                      "x, for 10 s at most): the next stage hangs on it");
+                }
+            }
+            return;
+        }
         if (kind == Kind::outro && StageDeath(kBosses[b], r.name) && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs) {
             // fix-ganondorf-end-black-0144: a stage death's flow alone ends black with no next stage: its setting is
             // asked again (a few times: another event of ours may hold the manager for a moment), never the flow.
@@ -801,6 +922,13 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
     }
     playing_ = Playing{b, kind};
     playing_->own_setting = r.name != flow;
+    playing_->started_at = now_us;
+    if (const std::uint64_t played = played_at_[b][kind == Kind::intro ? 0 : 1];
+        played != 0 && now_us >= played && now_us - played <= kReplayUs && !r.searched) {
+        // The design, C4: our game played it moments ago (an owner change, a reload): skipped, nobody else told.
+        Skip(("played here " + std::to_string((now_us - played) / 1'000'000) + " s ago").c_str(), now_us, out);
+        return;
+    }
     if (kind == Kind::intro) {
         if (f.phase == Phase::none || f.phase == Phase::done) {
             f = Fight{};
@@ -837,6 +965,175 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
     } else {
         out.log.push_back(label + (asked ? ": playing with player " : ": ours started with player ") +
                           std::to_string(f.outro_by) + "'s");
+    }
+}
+
+std::uint16_t Director::LeadMs(const Local& local) const {
+    // design-boss-rally-0151 part 4: the slowest member's message must land before the start. Our round trip to the
+    // server stands for theirs (the relay's legs); unknown: the most.
+    const std::uint32_t rtt = local.rtt_ms.value_or(kLeadMaxMs);
+    return static_cast<std::uint16_t>(std::min(rtt + kLeadMs, kLeadMaxMs));
+}
+
+std::uint32_t Director::Holds(const Local& local) const {
+    if (!holds_on_ || !local.others || !local.scene) {
+        return 0;  // Solo, or after a held ask failed: today's rules
+    }
+    std::uint32_t hold = 0;
+    for (std::uint8_t b = 0; b < kBossCount; ++b) {
+        const Fight& f = fights_[b];
+        const Boss& boss = kBosses[b];
+        const CoopBoss::Room* room = RoomOf(boss);
+        if (!f.held.empty() && !f.held_done && last_now_ < f.start_at) {
+            hold |= 1u << (b + (f.held_kind == Kind::intro ? 0 : 16));  // our held ask, until its time
+            continue;
+        }
+        if (b >= kHeldRows) {
+            // E2: a mid-fight stage change (Twinrova's merge, Ganon's sword moment, Zelda's bind) not known here
+            // yet: our game's ask of it starts it for the area at a shared time (its setting is only asked in its
+            // fight, so no scene test). It has no death of its own.
+            if (f.phase == Phase::none) {
+                hold |= 1u << b;
+            }
+            continue;
+        }
+        // A fresh intro (no fight of it known) in its room's scene, or Ganondorf's / Ganon's anywhere (no room: their
+        // intro is only asked in their own scene). Not Gohma's: her intro is never asked by name (her own Appear is
+        // the fight's start: docs/dungeons-boss.md "Boss cutscenes"), the others start from the seen start.
+        if (b != 0 && f.phase == Phase::none && (room == nullptr || *local.scene == room->scene)) {
+            hold |= 1u << b;
+        }
+        // The death, only in the owner's game (a copy's waits for the owner's start anyway), in a room boss's scene
+        // (Ganondorf's and Ganon's are stage deaths: asked again at once, never held).
+        if (room != nullptr && *local.scene == room->scene && local.boss_ours == true && f.phase < Phase::outro &&
+            !f.death_played) {
+            hold |= 1u << (b + 16);
+        }
+    }
+    return hold;
+}
+
+void Director::StartHeld(std::uint8_t b, Kind kind, const Request& r, const Local& local, std::uint64_t now_us,
+                         Actions& out) {
+    Fight& f = fights_[b];
+    const std::uint16_t lead = LeadMs(local);
+    if (kind == Kind::intro) {
+        f = Fight{};
+        f.phase = Phase::intro;
+        f.starter = local.self;
+        f.scene = local.scene.value_or(std::string());
+        f.starter_at = local.position;
+        ForgetStages(b, false);  // a new fight: none of its stages is past
+    } else {
+        if (f.phase == Phase::none) f.late = true;  // (its start was never heard here)
+        f.phase = Phase::outro;
+        f.outro_by = local.self;
+        if (f.scene.empty()) {
+            f.scene = local.scene.value_or(std::string());
+            f.starter_at = local.position;
+        }
+        f.base = Base(local);
+    }
+    f.at = now_us;
+    f.start_at = now_us + std::uint64_t{lead} * 1000;
+    f.held = r.name;
+    f.held_kind = kind;
+    f.held_done = false;
+    f.joined = true;
+    // The boss's own ask (its Appear / Die, CoopBossWatch::kAskScenes) is asked again by its own logic once let
+    // through: by name only if that did not come (its starter is the boss); any other (a door's or room's setting,
+    // a flow) by name at the start.
+    const bool own = IsAsked(b, kind == Kind::intro ? "Appear" : "Die", r.name);
+    f.reask_at = f.start_at + (own ? kReaskUs : 0);
+    Say(out, b, kind == Kind::intro ? proto::BossSceneKind::intro_start : proto::BossSceneKind::outro_start, local,
+        lead);
+    const std::string_view flow = kind == Kind::intro ? kBosses[b].intro : kBosses[b].outro;
+    out.log.push_back(std::string(flow) + ": our game asked it (" + r.name + "): held, every game of the area " +
+                      "starts it in " + std::to_string(lead) + " ms (we start it)");
+}
+
+void Director::ScheduleStep(std::uint8_t b, const Local& local, std::uint64_t now_us, Actions& out) {
+    Fight& f = fights_[b];
+    const Boss& boss = kBosses[b];
+    if (f.join_at != 0 && now_us >= f.join_at) {
+        f.join_at = 0;
+        if (f.phase == (f.join_kind == Kind::intro ? Phase::intro : Phase::outro)) {
+            Join(b, f.join_kind, local, now_us, out);
+        }
+    }
+    if (!f.held.empty() && !f.held_done) {
+        const std::string_view flow = f.held_kind == Kind::intro ? boss.intro : boss.outro;
+        if (f.reask_at != 0 && now_us >= f.reask_at && !out.play) {
+            f.reask_at = 0;
+            f.asked_at = now_us;
+            out.play = f.held;
+            out.log.push_back(std::string(flow) + ": the shared start: asking our held " + f.held + " (held " +
+                              std::to_string((now_us - f.at) / 1000) + " ms)");
+        } else if (const bool keep = f.held_kind == Kind::outro || b >= kHeldRows;
+                   f.reask_at == 0 && !(keep && out.play) &&
+                   now_us - f.start_at >= (keep ? kOutroAgainUs : kJoinUs + kReaskUs)) {
+            // (keep: only on a tick with no other ask, so the re-ask below is never skipped)
+            // Design N5 fallback: the held ask did not come back: nothing is held any more this session.
+            f.held_done = true;
+            holds_on_ = false;
+            out.log.push_back(std::string(flow) + (f.held_kind == Kind::outro ? ": death" : b >= kHeldRows ? ": stage change" : ": intro") + " held " +
+                              std::to_string((now_us - f.at) / 1000) +
+                              " ms, re-asked: not taken: no more holds this session (each game starts on hearing)");
+            // Review rule R4: a held death is never dropped (the boss's clear, its heart and its warp hang on it):
+            // asked again at once, now that nothing is held. E2: nor a held stage change (the next stage hangs on it).
+            if (keep) {
+                f.asked_at = now_us;
+                out.play = f.held;
+                out.log.push_back(std::string(flow) +
+                                  (f.held_kind == Kind::outro ? ": our held death" : ": our held stage change") +
+                                  " asked again now (" + f.held + ")");
+            }
+            if (!keep && f.phase == Phase::intro && f.starter == local.self &&
+                !(playing_ && playing_->boss == b)) {
+                f.phase = Phase::fight;
+                f.at = now_us;
+                Say(out, b, proto::BossSceneKind::intro_end, local);
+            }
+        }
+    }
+    if (b >= kHeldRows && f.asked_owner_at > 1 && now_us - f.asked_owner_at >= kJoinUs && !out.play) {
+        // E2: our copy asked the owner to start a stage change and no start came within kJoinUs (the owner was busy,
+        // or its game had moved on): the stage's own logic may ask it only once, so our game starts it now.
+        f.asked_owner_at = 1;  // (said once)
+        if (f.phase == Phase::none) {
+            const Request again{f.asked_owner_name, false, false};
+            out.log.push_back(std::string(boss.intro) + ": no start from the boss's owner within " +
+                              std::to_string(kJoinUs / 1'000'000) + " s: we start it (" + again.name + ")");
+            if (Holds(local) & (1u << b)) {
+                StartHeld(b, Kind::intro, again, local, now_us, out);
+            } else {
+                f.asked_at = now_us;
+                out.play = again.name;
+            }
+        }
+    }
+    if (f.setting_at != 0 && now_us >= f.setting_at && !out.play) {
+        f.setting_at = 0;
+        if (f.phase == Phase::intro && !(playing_ && playing_->boss == b)) {
+            f.asked_at = now_us;
+            out.play = std::string(boss.intro_asks[0]);
+            out.log.push_back(std::string(boss.intro) + ": in the room: asking " + *out.play +
+                              " (it makes the boss and plays the intro here)");
+        }
+    }
+    // A late arrival: in the area after the shared start, during the intro: it waits at the boss door (one line)
+    // and comes in by the fight's rules once the starter's intro is over.
+    const CoopBoss::Room* room = RoomOf(boss);
+    if (f.phase == Phase::intro && f.start_at != 0 && now_us >= f.start_at && !f.joined && f.join_at == 0 &&
+        f.starter != local.self && room != nullptr && Here(b, local) && !std::exchange(f.late_said, true)) {
+        out.chat.push_back({0, "The intro of " + std::string(boss.name) + " is playing: wait at the boss door"});
+        out.log.push_back(std::string(boss.intro) + ": we came in after its start: held at the boss door until the " +
+                          "starter's intro is over");
+        const CoopLiveEvents::BossDoor* door = CoopBossDoor::RowFor(room->index);
+        if (door != nullptr && local.position && !out.move_to &&
+            !InRoom(boss, f.scene, f.starter_at, *local.scene, *local.position)) {
+            out.move_to = CoopBossDoor::StandFor(*door, local.self);
+        }
     }
 }
 
@@ -902,6 +1199,7 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
     if (fell && playing_ && playing_->seen) {
         const std::uint8_t b = playing_->boss;
         Fight& f = fights_[b];
+        played_at_[b][playing_->kind == Kind::intro ? 0 : 1] = now_us;  // C4
         if (playing_->kind == Kind::intro) {
             if (f.phase == Phase::intro && f.starter == local.self) {
                 f.phase = Phase::fight;
@@ -946,6 +1244,7 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         // way to the door, so "in the room" alone does not say past it); during the fight one who
         // stands in the area outside the room.
         const CoopBoss::Room* room = RoomOf(kBosses[b]);
+        ScheduleStep(b, local, now_us, out);  // build-boss-rally-pd
         DoorStep(b, local, ours, now_us, out);
         // A1: in the room, then out of its circle but not out of its door (a corner of Morpha's square): still in.
         const bool in_room = room != nullptr && local.scene == room->scene && local.position &&
@@ -966,7 +1265,12 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
                                   : f.phase == Phase::fight && !in_room && !f.was_in;
             const bool may_try = f.moves < kMoveTries && (f.moves == 0 || now_us - f.moved_at >= kMoveEveryUs) &&
                                  !out.move_to;
-            if (!move && f.moves > 0 && f.move_rounds < kMoveRounds &&
+            // build-boss-rally-pd: a shared-start intro moves only its joiners whose game has the boss (Join puts the
+            // others in the room with the intro setting; a late arrival waits at the door: ScheduleStep).
+            const bool scheduled = f.phase == Phase::intro && f.start_at != 0 &&
+                                   (!f.joined || !CoopBoss::MayMoveIn(*room, local.boss_made));
+            if (scheduled) {
+            } else if (!move && f.moves > 0 && f.move_rounds < kMoveRounds &&
                 (f.phase == Phase::intro || f.phase == Phase::fight)) {
                 // fix-boss-entry-giveup-0143: read where the move puts us after it (at our spot in the intro, in the
                 // room in the fight): it worked, so a later step out (a knock-back past the door) gets its own tries.
@@ -1069,6 +1373,8 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         }
     }
     MergeStep(local, now_us, out);  // fix-twinrova-merge-0144
+    out.hold = Holds(local);  // build-boss-rally-pd
+    last_hold_ = out.hold;
     return out;
 }
 
@@ -1116,13 +1422,26 @@ std::string_view StarterBody(std::string_view setting) {
     return {};
 }
 
+std::atomic<std::uint32_t>& HeldAsks() {
+    static std::atomic<std::uint32_t> mask{0};
+    return mask;
+}
+
 bool RefuseAsk(std::string_view name) {
     const std::uint16_t mask = RefusedDeaths().load(std::memory_order_acquire);
-    if (mask == 0) {
+    const std::uint32_t held = HeldAsks().load(std::memory_order_acquire);
+    if (mask == 0 && held == 0) {
         return false;
     }
     const auto of = OfEvent(name);
-    return of && of->second == Kind::outro && (mask >> of->first & 1u) != 0;
+    if (!of) {
+        return false;
+    }
+    if (of->second == Kind::outro && (mask >> of->first & 1u) != 0) {
+        return true;
+    }
+    // build-boss-rally-pd: held for the area's shared start (the Director notes the refusal and starts it).
+    return (held >> (of->first + (of->second == Kind::intro ? 0 : 16)) & 1u) != 0;
 }
 
 } // namespace CoopBossScenes

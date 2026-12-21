@@ -29,9 +29,10 @@
 // all of a copy's own time. Our hit, our shot, its own stun here and a new
 // mid-boss's start run none of its own: its stun's DAMAGE 0 hands it to us and
 // the asks its AI made since our hit are made late then (NoteOwnHit); its start
-// is held from the owner's first state (phase 2). The one listed exception is
-// a rally ball sent back to its maker (NoteOwnRally: Phantom Ganon,
-// Ganondorf). The owner keeps nothing of its own events (their verbs belong
+// is held from the owner's first state (phase 2). (The one listed exception,
+// a rally ball sent back to a copy's maker, is gone: design-boss-rally-0151
+// P-A, the rally ball is one shared ball and only its owner's boss answers
+// it.) The owner keeps nothing of its own events (their verbs belong
 // to its cutscene, not the fight) and sends its brain verb as a change once
 // the event is over.
 #pragma once
@@ -636,7 +637,7 @@ struct Counts {
     std::uint64_t resyncs = 0;        // a copy started again from the owner's state now
     std::uint64_t drift_fixes = 0;    // a copy's brain verb put back after it differed for long
     std::uint64_t minions_stopped = 0; // a copy boss's own minion not made (the owner's comes)
-    std::uint64_t copy_own_run = 0;   // a copy's own change run (our event, its death, a rally sent back)
+    std::uint64_t copy_own_run = 0;   // a copy's own change run (our event, its death)
     // fix-enemy-group-glitch-0144: entries an event in our game left running (its gate refused their pause): no own
     // time for a copy, an owner's changes still sent. Once per entry and event.
     std::uint64_t event_left_running = 0;
@@ -653,7 +654,6 @@ struct Counts {
     std::uint64_t copy_finished = 0;  // a dying copy's Life step that its own rules left alive, ended (#105)
     std::uint64_t copy_shot_hits = 0; // our own shot's end at a copy (NoteOwnShotEnd): its step kept (NoteOwnHit)
     std::uint64_t copy_own_stuns = 0; // a copy's own stun begun in our game (row 169): its step kept, no own time
-    std::uint64_t copy_rallies = 0;   // a rally ball sent back to a copy's maker: its own answer runs (NoteOwnRally)
     std::uint64_t made_ours_late = 0; // made ours soon after our hit: the asks its AI made since, made late (phase 6)
     std::uint64_t copy_hits_to_owner = 0; // our own hit on a copy that took life: the owner reacts (NoteOwnDamage)
     std::uint64_t plain_wants = 0;    // a plain enemy copy's own brain asked another brain verb than its owner's
@@ -932,13 +932,6 @@ public:
     // it to us), the asks its AI made since the first are made late and no row-149 re-choice cuts them (Publish).
     // by_shot: NoteOwnShotEnd's reading (counted in Counts::copy_shot_hits); stun: Counts::copy_own_stuns.
     void NoteOwnHit(std::uint64_t actor, bool by_shot = false, bool stun = false);
-    // design-enemy-sync phase 6, the listed exception (design Changes 2026-12-03 00:35, rows 177/211): a rally
-    // ball our Link sent back to this copy's maker (CoopObjects RallyReturnedTo: Phantom Ganon, Ganondorf). Every
-    // boss ball is a split shot (each game fires its own), so its answer (the Shooter's reflected state, the
-    // 'Parry*' volley, the 'LightBallDamage_*' knockdown) is this game's own: the copy's own changes run and its
-    // slot 0 is not gated for kReactSteps (OwnTime, CopiesRunningOwn); its place stays the owner's
-    // (CopiesLeavingPlace). Ends early when it is made ours. Counted.
-    void NoteOwnRally(std::uint64_t actor);
     // Our game's own hit on this copy took life (OwnHitTookLife). Row 138 (2)(7), #238: it ran the copy's own
     // brain for kReactSteps too, every hit again, so with 3 or 4 players hitting a Lizalfos or King Dodongo each
     // hitter's copy ran its own AI against its own Link for much of the fight (one 0.11.4 host log: 11,230 own
@@ -1061,14 +1054,13 @@ public:
     // its maker found in the create's frame first (CoopChildProbe::StopsChildCreate); this stays the fallback.
     bool CopyMakes(std::string_view maker);
 
-    // The copies that run their own changes now (our event and kAfterEventSteps after it, its death, a rally ball
-    // sent back for kReactSteps: OwnTime), by actor. Row 130: the objects layer puts none of
+    // The copies that run their own changes now (our event and kAfterEventSteps after it, its death: OwnTime), by
+    // actor. Row 130: the objects layer puts none of
     // their owner's place, animation or frame on them meanwhile (CoopObjects), so their own game's event or
     // reaction runs to its end. Empty while the native sync is off (the old path: the owner's motion alone).
     std::vector<std::uint64_t> CopiesRunningOwn() const;
     // Row 347: of those, the copies whose place is their own now too (our event and after it, their death), by
-    // actor; the objects layer puts no owner's place on these. design-enemy-sync phase 6: a rally's answer
-    // (NoteOwnRally) keeps its owner's place; a hit, a shot, its own stun and its start leave no own time at all
+    // actor; the objects layer puts no owner's place on these. design-enemy-sync phase 6: a hit, a shot, its own stun and its start leave no own time at all
     // (before: the stun, start and wake released the place and it came back in one frame after).
     std::vector<std::uint64_t> CopiesLeavingPlace() const;
     // Dodongo-roll-0131 (Arc, Dodongo's Cavern): a copy of a boss named one of `names` runs its own because of our
@@ -1166,8 +1158,8 @@ public:
     // fix-enemy-group-glitch-0144: steps into an event before a copy the game did not leave running takes its own
     // time (SetEvent with keeps_running; below kLookBackSteps, so its asks skipped meanwhile are made late).
     static constexpr std::uint64_t kEventSettleSteps = 2;
-    // Steps a copy runs its own answer to a rally ball sent back to it (NoteOwnRally, about 2 s: the volley or the
-    // knockdown's start; the knockdown's DAMAGE of 0 hands the boss to us meanwhile).
+    // About 2 s of steps (once a copy's own answer to a rally ball sent back to it, removed by design-boss-rally-0151
+    // P-A; the tests still wait this long to show a hit leaves no own time).
     static constexpr std::uint64_t kReactSteps = 120;
     // design-enemy-sync phase 6: a copy made ours within this many steps of our last own hit or stun on it (its
     // DAMAGE 0's hand-over: the server's 500 ms answer wait and the news's travel) makes the asks its AI made since
@@ -1360,8 +1352,6 @@ private:
         // design-enemy-sync phase 6: until when its own time runs after our event ended or after it came back from
         // life 0 (kAfterEventSteps); its place is its own then too (CopiesLeavingPlace).
         std::uint64_t own_until = 0;
-        // ... and until when its own answer to a rally ball sent back runs (NoteOwnRally); its place stays the owner's.
-        std::uint64_t rally_until = 0;
         // Our own hits and stuns on the copy (NoteOwnHit): the first step of the last run of them (each within
         // kHitLateSteps of the one before) and the last one. Made ours within kHitLateSteps of the last: its asks
         // since the first are made late (phase 4 step 2, for bosses too).
@@ -1594,7 +1584,7 @@ private:
     bool OwnRunsDue(const Entry& e) const;
     // ... the asked front move is put_action in its variation, no new start (the part of OwnRunsDue without own_moves).
     bool PutStateDue(const Entry& e) const;
-    bool OwnWindow(const Entry& e) const; // ... because of an after-time (own_until, rally_until), not the event/death
+    bool OwnWindow(const Entry& e) const; // ... because of an after-time (own_until), not the event/death
     bool LeavesPlace(const Entry& e) const;  // its place is its own now (our event, its death, own_until)
     void SetRestart(Entry& e);            // row 178: its put move starts over as ours (Publish, EndSession)
     void Keep(Entry& e, std::variant<BossBrain, BossAction> what);

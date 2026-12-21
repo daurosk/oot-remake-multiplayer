@@ -106,6 +106,21 @@ TEST_CASE("twinrova-286: open prepares: a shoot or sleep ends its record, < 0 th
     CHECK(after.empty());  // the run after the hole is the sleep alone
 }
 
+TEST_CASE("boss rally P-A: an owner's reflect keeps its ball's record open") {
+    Shots owner;
+    Add(owner, Kind::prepare, kLightBall, -1, 4, nullptr, 0);
+    Add(owner, Kind::shoot, kLightBall, 4, 4, nullptr, 0);
+    Add(owner, Kind::reflect, kLightBall, 4, 4, nullptr, 0);
+    // The shoot ended the prepare; the reflect neither ends nor opens a record.
+    CHECK(OpenPrepares(owner.recent).empty());
+    Shots open_one;
+    Add(open_one, Kind::prepare, kLightBall, -1, 4, nullptr, 0);
+    Add(open_one, Kind::reflect, kLightBall, 4, 4, nullptr, 0);
+    const std::vector<Shot> open = OpenPrepares(open_one.recent);
+    REQUIRE(open.size() == 1);
+    CHECK(open[0].index == 4);
+}
+
 TEST_CASE("boss shooter: an owner with no shot yet starts the copy at 0, then its first shot is made") {
     Shots owner;
     Planned p = Plan(owner, 0, false);

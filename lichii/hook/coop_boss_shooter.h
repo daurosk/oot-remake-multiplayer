@@ -82,7 +82,7 @@ inline constexpr std::size_t kTailSize = kPrepareTailSize;
 inline constexpr std::size_t kMaxShots = 8;  // in one sample
 
 using Kind = coop::protocol::BossShooterKind;
-constexpr bool ValidKind(std::uint8_t k) { return k >= 1 && k <= 3; }
+constexpr bool ValidKind(std::uint8_t k) { return k >= 1 && k <= 4; }  // 4: reflect (protocol 28)
 
 // One call the owner's game took, and the owner's list (OBJECT_SAMPLE component 30, coop::protocol: `asked`, `index`,
 // `tail` and `seq` as there).
@@ -165,6 +165,8 @@ public:
     // Nothing: we never prepared it (it was before we came, or our prepare was refused): the call is not made.
     std::optional<std::int32_t> Local(std::uint32_t key, std::int32_t owner_index) const;
     void Slept(std::uint32_t key, std::int32_t owner_index);
+    // The other way: the owner's index of our record `local_index` of `key` (nothing: not the owner's).
+    std::optional<std::int32_t> Owner(std::uint32_t key, std::int32_t local_index) const;
     void Clear();
     std::size_t Size() const { return map_.size(); }
 

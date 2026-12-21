@@ -2,7 +2,7 @@
 
 The goal (Alex, 2026-11-11): everything one player does to the world is the same in every game, **live** (not only after a room reload), and nothing one player does can leave another unable to continue. This page is the map for that work. The fix branches (`dungeon-live`, `breakables`, `softlock-audit`) update their own rows when they change something.
 
-State on `dev` at 026cc4061 (protocol 26), read from the code on 2026-12-13; nothing was run for this update. [Added for protocol 10](#added-for-protocol-10) is history. Sources are the docs named in each row and the reports of the chunk 3 and 4 test turns (integrate-p6, integrate-p7). The actor classes are read from the romfs (`Pack/Actor`, 8,373 packs, grouped by name).
+State on `dev` at 6f37ab465 (protocol 28, `kProtocolVersion` in `coop/protocol/messages/session.hpp`); the rows were read from the code on 2026-12-13 and the protocol number checked on 2026-12-21; nothing was run for this update. [Added for protocol 10](#added-for-protocol-10) is history. Sources are the docs named in each row and the reports of the chunk 3 and 4 test turns (integrate-p6, integrate-p7). The actor classes are read from the romfs (`Pack/Actor`, 8,373 packs, grouped by name).
 
 Code paths are under `lichii/hook/` unless they say otherwise.
 

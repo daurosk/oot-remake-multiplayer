@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "coop_brain_state.h"
+#include "coop_cct_gate.h"
 #include "coop_move_probe.h"
 #include "coop_move_state.h"
 
@@ -2187,4 +2188,62 @@ TEST_CASE("fix-boss-copy-body-0151: every boss copy follows its owner's CCT move
         CHECK(g.MoveState(kBossCct) == 0);
         CHECK(t.GetCounts().moves == 2);
     }
+}
+
+// design-boss-rally-0151 P-B (coop_cct_gate.h): Phantom Ganon's copy, downed: its own knock-down module asks the game's
+// change for state 1 every frame (host log rc-0151-2 18034..18079, 260 times), and our follow put took it back to its
+// owner's 0 every frame. The brain table hands its copies to the CCT gate each frame; the wrap refuses the copy's own
+// ask, so the body stays in its owner's state and our put is asked only when the owner's state changes.
+TEST_CASE("design-boss-rally-0151 P-B: a downed copy's own asks are refused: one put per owner change, not one per frame") {
+    constexpr char kPgName[] = "Enemy_DungeonBoss_PhantomGanon";
+    constexpr std::uint64_t kPg = 0x6100000;
+    constexpr std::uint64_t kPgCct = 0x7100000;
+    // The copy's own knock-down: the game's change of the CCT, as the wrap lets it run.
+    const auto own_ask = [&](FakeGuest& g, std::uint32_t asked) {
+        if (!CoopCctGate::TheTable().Refuse(kPg, asked, false)) {
+            g.Cct(kPg, kPgCct, asked);
+        }
+    };
+    const auto downed = [&](bool gate_on, int& fall_frames) {
+        CoopCctGate::TheTable().Clear();
+        CoopCctGate::TheTable().SetOn(gate_on);
+        Table t;
+        FakeGuest g;
+        g.Cct(kPg, kPgCct, 0);
+        Publish(t, Theirs(kPg, kPgName));
+        t.Receive(kPg, State({{kCctMoveKey.id, 0}}));
+        (void)Frame(t, g);  // (its first frame: handed in)
+        fall_frames = 0;
+        for (int i = 0; i < 260; ++i) {
+            own_ask(g, 1);
+            fall_frames += g.MoveState(kPgCct) == 1 ? 1 : 0;  // (what its gravity step meets before our put)
+            (void)Frame(t, g);
+        }
+        const std::uint64_t moves = t.GetCounts().moves;
+        // The owner gets up (2, its battle state): one put, its own asks for 1 still refused.
+        t.Receive(kPg, State({{kCctMoveKey.id, 2}}));
+        for (int i = 0; i < static_cast<int>(kCopyBackFrames) + 4; ++i) {
+            own_ask(g, 1);
+            (void)Frame(t, g);
+        }
+        if (gate_on) {
+            CHECK(g.MoveState(kPgCct) == 2);
+            CHECK(t.GetCounts().moves == moves + 1);
+        }
+        // Made ours: its own asks run at once (the next frame hands it in no more).
+        Publish(t, Ours(kPg, kPgName));
+        (void)Frame(t, g);
+        own_ask(g, 1);
+        CHECK(g.MoveState(kPgCct) == 1);
+        CoopCctGate::TheTable().Clear();
+        CoopCctGate::TheTable().SetOn(true);
+        return moves;
+    };
+    int fall_on = 0, fall_off = 0;
+    const std::uint64_t on = downed(true, fall_on);
+    const std::uint64_t off = downed(false, fall_off);
+    CHECK(on == 0);         // (its body never left its owner's state: nothing to put)
+    CHECK(fall_on == 0);
+    CHECK(off >= 20);       // (the old path: a put after nearly every own ask)
+    CHECK(fall_off >= 200); // (and the body met the frame in the fall state)
 }

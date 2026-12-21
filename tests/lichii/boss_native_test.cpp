@@ -1378,17 +1378,6 @@ TEST_CASE("native boss: the copies that run their own now are named for the obje
         t.NoteOwnHit(kActor, true, true);  // (its own stun too)
         CHECK(t.CopiesRunningOwn().empty());
     }
-    SUBCASE("a rally ball sent back: its answer, kReactSteps (the listed exception)") {
-        t.NoteOwnRally(kActor);
-        CHECK(t.CopiesRunningOwn() == V{kActor});
-        CHECK(t.CopiesLeavingPlace().empty());  // (its place stays the owner's)
-        t.NoteOwnRally(kOwned);  // our own boss: never named
-        for (std::uint64_t i = 0; i < Table::kReactSteps + 1; ++i) {
-            (void)t.Step(g, false, 0, kMain);
-        }
-        CHECK(t.CopiesRunningOwn().empty());
-        CHECK(t.Totals().copy_rallies == 1);
-    }
     SUBCASE("its death") {
         t.SetDying({"Enemy_DungeonBoss_Gohma"});
         CHECK(t.CopiesRunningOwn() == V{kActor});
@@ -1437,11 +1426,6 @@ TEST_CASE("native boss: a copy in our event is named, so our game is not ready t
         CHECK(t.CopyInOwnEvent(gohma));  // its own still runs after the event: still no owner
         (void)t.Step(g, false, 0, kMain);
         (void)t.Step(g, false, 0, kMain);
-        CHECK_FALSE(t.CopyInOwnEvent(gohma));
-    }
-    SUBCASE("a rally's answer is no event: ready (the stunner's hand-over stays)") {
-        t.NoteOwnRally(kActor);
-        CHECK(t.CopiesRunningOwn() == std::vector<std::uint64_t>{kActor});
         CHECK_FALSE(t.CopyInOwnEvent(gohma));
     }
     SUBCASE("its death is no event of ours") {
@@ -4375,7 +4359,7 @@ TEST_CASE("native boss: Twinrova hand-over, a copy's own start of another move t
 }
 
 TEST_CASE("native boss: Twinrova hand-over, the own asks follow the brain verb the game is in, also in its own time") {
-    // (Phase 6: the own time here is a rally's answer, NoteOwnRally; the Table does not check the maker's name.)
+    // (Phase 6: the own time here is our event's after-time; design-boss-rally-0151 P-A took the rally's answer out.)
     constexpr std::uint64_t kAttackNode = 0x4000300;  // its own node of the attack, in brain 6
     constexpr std::uint64_t kFlyNode = 0x4000400;
     constexpr std::uint64_t kStunNode = 0x4000500;  // a node of brain 65 that asks the same verb
@@ -4389,14 +4373,15 @@ TEST_CASE("native boss: Twinrova hand-over, the own asks follow the brain verb t
     CHECK(t.OnActionVerb(kBsa, GameRequest(121, kAttackNode), true, false, std::nullopt, nullptr, nullptr, 6));
     PutIns(t, g);
     // Its own time: its own AI goes to brain 65 and asks the verb there through another node (run by the game).
-    t.NoteOwnRally(kActor);
+    t.SetEvent(true);
+    t.SetEvent(false);
     brain = 65;
     g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
     CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(121, kStunNode), true, false, std::nullopt, nullptr, nullptr, 65));
     PutIns(t, g);
     brain = 6;
     g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
-    for (std::uint64_t i = 0; i <= Table::kReactSteps; ++i) {
+    for (std::uint64_t i = 0; i <= Table::kAfterEventSteps; ++i) {
         PutIns(t, g);
     }
     BossAction attack = *ActionFromRequest(GameRequest(121, 0));
@@ -4479,7 +4464,7 @@ TEST_CASE("native boss: Twinrova hand-over, a held start its AI left is no hold 
     }
 }
 
-TEST_CASE("native boss: phase 6: a hit, a shot, a stun and a rally keep the owner's place, our event and a death leave it (row 347)") {
+TEST_CASE("native boss: phase 6: a hit, a shot and a stun keep the owner's place, our event and a death leave it (row 347)") {
     using V = std::vector<std::uint64_t>;
     Table t;
     t.SetOn(true, true);
@@ -4496,14 +4481,6 @@ TEST_CASE("native boss: phase 6: a hit, a shot, a stun and a rally keep the owne
     t.NoteOwnHit(kActor, false, true);
     CHECK(t.CopiesRunningOwn().empty());
     CHECK(t.CopiesLeavingPlace().empty());
-    // A rally's answer: her own runs, her place stays her owner's.
-    t.NoteOwnRally(kActor);
-    CHECK(t.CopiesRunningOwn() == V{kActor});
-    CHECK(t.CopiesLeavingPlace().empty());
-    for (std::uint64_t i = 0; i <= Table::kReactSteps; ++i) {
-        (void)t.Step(g, false, 0, kMain);
-    }
-    CHECK(t.CopiesRunningOwn().empty());
     // Our event: both, and for its short time after.
     t.SetEvent(true);
     CHECK(t.CopiesLeavingPlace() == V{kActor});
@@ -4521,7 +4498,6 @@ TEST_CASE("native boss: phase 6: a hit, a shot, a stun and a rally keep the owne
     Table mine;
     mine.SetOn(true, true);
     mine.Publish({Gohma(Role::owner)});
-    mine.NoteOwnRally(kActor);
     mine.NoteOwnHit(kActor, false, true);
     CHECK(mine.CopiesLeavingPlace().empty());
     CHECK(mine.CopiesRunningOwn().empty());
@@ -4607,14 +4583,15 @@ TEST_CASE("native boss: boss-3p G1: the session ends mid-fight: each copy is mad
         CHECK_FALSE(t.Step(g, false, 0, kMain));
     }
     {
-        // Its own time (a rally's answer; phase 6: no more our hit's): its own AI ran its body: left as it is.
+        // Its own time (our event's after-time; phase 6: no more our hit's): its own AI ran its body: left as it is.
         Table t;
         t.SetOn(true, true);
         t.SetTurns(true);
         t.Publish({copy(false)});
         CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
         put_fly(t);
-        t.NoteOwnRally(kActor);
+        t.SetEvent(true);
+        t.SetEvent(false);
         session_end(t);
         CHECK_FALSE(t.Step(g, false, 0, kMain));
         CHECK(t.Totals().session_end_copies == 0);
@@ -5400,11 +5377,12 @@ TEST_CASE("native boss: B3: after its own time a copy is put in the owner's move
     t.SetOn(true, true);
     FakeGuest g;
     PutIn(t, g, 40, addr::kActionTaken);
-    t.NoteOwnRally(kActor);  // (phase 6: a rally's answer is own time; a hit is not)
+    t.SetEvent(true);  // (phase 6: our event's after-time is own time; a hit is not)
+    t.SetEvent(false);
     CHECK_FALSE(t.OnActionVerb(kBsa, PlainAsk(9, kNode), true, false));  // its own move runs (own time)
     const BossAction r = PlainAction(40, false);
     t.Receive(kActor, BossBsa{3, 2, r, {BossChange{3, r}}});
-    const std::uint64_t at = FramesToAsk(t, g, Table::kReactSteps + 10);
+    const std::uint64_t at = FramesToAsk(t, g, Table::kAfterEventSteps + 10);
     CHECK(at > 0);
     CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 40);
 }

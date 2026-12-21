@@ -18,7 +18,7 @@ constexpr std::uint64_t kGohma = 0x1000;
 const char* kDie = "Work/Event/EventSetting/InsideTheDekuTree_BossDie.engine__event__EventSettingParam.gyml";
 }  // namespace
 
-TEST_CASE("boss ask P1: a copy's death request waits for its owner's ask, then passes for 10 s") {
+TEST_CASE("boss ask P1: a copy's death request waits for its owner's ask, then passes once (C1)") {
     Book b;
     const std::vector<Boss> bosses{{kGohma, "Enemy_DungeonBoss_Gohma", true}};
     b.Publish(bosses);
@@ -26,7 +26,10 @@ TEST_CASE("boss ask P1: a copy's death request waits for its owner's ask, then p
     CHECK(b.Gate("InsideTheDekuTree_BossDie", 2 * kS) == Verdict::hold);  // the bare setting name too
     b.MarkIn(kGohma, 1, 3 * kS);
     CHECK(b.Gate(kDie, 3 * kS) == Verdict::owner_asked);
-    CHECK(b.Gate(kDie, 3 * kS + CoopBossAsk::kOwnerAskUs - 1) == Verdict::owner_asked);
+    CHECK(b.Gate(kDie, 3 * kS + CoopBossAsk::kPassUs - 1) == Verdict::owner_asked);  // (the frames until it is taken)
+    // The design (C1): once per owner ask: a repeat of it (a reload, an owner change) is refused.
+    CHECK(b.Gate(kDie, 3 * kS + CoopBossAsk::kPassUs) == Verdict::hold);
+    CHECK(b.Gate(kDie, 3 * kS + CoopBossAsk::kOwnerAskUs - 1) == Verdict::hold);
     CHECK(b.Gate(kDie, 3 * kS + CoopBossAsk::kOwnerAskUs) == Verdict::hold);
     // The same mark again is not a new ask; a new seq is.
     b.MarkIn(kGohma, 1, 20 * kS);

@@ -674,7 +674,11 @@ New-Item -ItemType Directory -Path (Join-Path $bg 'bug-reports\pending'), (Join-
 [System.IO.File]::WriteAllText((Join-Path $bg 'mods\bigskin\romfs\Model\Player_Adult.bfres.zs'), 'x')
 [System.IO.File]::WriteAllText((Join-Path $bg 'mods\gfx\romfs\System\GameGraphics\a.byml'), 'x')
 [System.IO.File]::WriteAllText((Join-Path $bg 'mods\coop-mods.list'), "coop-mods 1`noff gfx`n")
-$bootLog = New-Log 'longshot_log.40.txt' '40404040404040404040404040404040' @('[hos host] coop: merge: Size tables: the game reads the puppet pack''s for C:\Users\Testuser\x', '[hos host] CRASH: hos_fatal')
+$bootLog = New-Log 'longshot_log.40.txt' '40404040404040404040404040404040' @('[hos host] coop: merge: Size tables: the game reads the puppet pack''s for C:\Users\Testuser\x',
+    '[hos host] fs: mounted save: -> C:\Users\Testuser\s', '[hos host] mods: RSDB/ActorInfo.Product.111.rstbl.byml.zs <- C:\Users\Testuser\m\x (merged)',
+    '[hos host] mods: Model/Player_Adult.bfres.zs <- C:\Users\Testuser\m\y',
+    '[hos host] mods: resource size table: 2 tables of mods merged (9 entries), 3 entries raised for mod files (0 added files estimated), 0 for the members of 0 packs, served from modcache, 4 ms',
+    '[hos host] coop: merge: not run: no Python here has the zstandard package the merge needs', '[hos host] coop: native ui: boot', '[hos host] CRASH: hos_fatal')
 foreach ($case in @(@{ Up = 28; Name = 'crash-20261217T091621Z.txt' }, @{ Up = 900; Name = 'crash-20261217T101621Z.txt' })) {
     [System.IO.File]::WriteAllText((Join-Path $bg "bug-reports\pending\$($case.Name)"), "Longshot crash record 1`r`nrun_id: 40404040404040404040404040404040`r`nuptime_s: $($case.Up)`r`nreason: hos_fatal`r`nthread: sead::MainThread`r`nguest_backtrace: 0x80001000`r`n")
     $bz = Add-ProblemSendReport $kit 'kit: x' @($bootLog) @($bg) 'Testuser' 'TESTPC-01'
@@ -683,6 +687,12 @@ foreach ($case in @(@{ Up = 28; Name = 'crash-20261217T091621Z.txt' }, @{ Up = 9
         Check ($bt -match 'Mods at the start .*: 2\r' -and $bt -match 'bigskin: on, serves Model/Player_\*' -and $bt -match 'gfx: off, serves System/GameGraphics') 'boot crash: the Mods list with what each serves'
         Check ($bt -match 'Size tables lines of the crashed run: 1' -and $bt -match 'C:\\Users\\<user>' -and $bt -notmatch 'Testuser') 'boot crash: the size table lines, masked'
         Check ($bz -and (Test-ProblemSendZip $bz 'Testuser' 'TESTPC-01') -eq '') 'boot crash: the zip passes the gate'
+        # fix-boot-abort-rsdb-0152: Longshot 4's own size table lines, the RSDB it serves, the merge, the run's last lines
+        Check ($bt -match 'Host lines of the crashed run \(size table, RSDB, unread files, fs, start merge\): 3\r' -and $bt -match '  \[hos host\] mods: RSDB/ActorInfo\.Product\.111\.rstbl\.byml\.zs <- ' -and
+               $bt -match 'mods: resource size table: 2 tables of mods merged' -and $bt -match 'coop: merge: not run: no Python here') 'boot crash: the host''s size table, RSDB and merge lines'
+        Check ($bt -match "The crashed run's last 9 lines:" -and $bt -match '  \[hos host\] CRASH: hos_fatal') 'boot crash: the run''s last lines'
+        $short = @(Get-ProblemBootContext @(Get-Item -LiteralPath (Join-Path $bg "bug-reports\pending\$($case.Name)")) @($bootLog) @{} 'Testuser' 'TESTPC-01' (New-Object 'System.Collections.Generic.HashSet[string]') -NoTail) -join "`n"
+        Check ($short -match 'Host lines of the crashed run' -and $short -notmatch "The crashed run's last") 'boot crash: -NoTail leaves the last lines out'
     } else {
         Check ($bz -and $bt -notmatch 'Mods at the start') 'a play crash adds no Mods list'
     }

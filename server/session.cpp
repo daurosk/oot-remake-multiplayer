@@ -2694,6 +2694,19 @@ void Session::on_status(Connection& c, std::uint8_t flags, std::uint64_t now_us)
   since(status::paused, c.paused_since);
   since(status::dead, c.dead_since);
   since(status::in_cutscene, c.cutscene_since);
+  // fix-trial-down-adult-0152 (owner 12-20: player two downed, made adult by the Trial's Adult Link pick, saw no
+  // enemies after): the pick reloads the arena it is in. The game forgot its copies with the load, but its scene name
+  // never changed, so set_scene's replay never came and the decider's live wave stayed unseen there for good.
+  const bool loading = (flags & status::loading) != 0;
+  if (loading && !c.loading_seen) {
+    c.loading_seen = true;
+    c.load_scene = c.scene;
+  } else if (!loading && c.loading_seen) {
+    // Judged at the first scene its game names after the load (set_scene): this status is sent just before the
+    // first sample of a new scene, so the scene the server holds here is still the one the load began in.
+    c.loading_seen = false;
+    c.reload_pending = true;
+  }
   c.status = flags;
   hv_.status(c.number, flags, now_us);
 }
@@ -2712,6 +2725,16 @@ bool Session::stale_scene(std::string& said, const Connection& c, const std::str
 
 bool Session::set_scene(ConnectionId id, Connection& c, const std::string& scene,
                         std::uint64_t now_us) {
+  if (c.reload_pending) {  // fix-trial-down-adult-0152: the first scene named after a load (on_status)
+    c.reload_pending = false;
+    if (scene == c.scene && scene == c.load_scene && !scene.empty() && !c.replay_due) {
+      c.replay_due = true;  // at its next OBJECT_PRESENT (the copies it already has are known there: never made twice)
+      ++stats_.same_scene_reloads;
+      log("player " + std::to_string(c.number) + " loaded " + scene +
+          " again (no scene change): its spawns are sent again at its next list");
+    }
+    c.load_scene.clear();
+  }
   if (c.scene == scene) return true;
   const std::set<ObjectId> present = std::exchange(c.present, {});
   const std::string left = std::exchange(c.scene, scene);

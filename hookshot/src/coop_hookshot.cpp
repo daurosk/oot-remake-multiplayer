@@ -3278,7 +3278,7 @@ static CoopDraw::Scene BuildScene() {
         // (row 342: each kind by the game's own name in its language; a line too wide drops the strip's neighbours)
         const auto strip = CoopEnemyFormsGame::StripLine(
             +[](std::string_view w) { return CoopI18n::Tr(w); }, CoopI18n::GameLanguage(),
-            +[](std::string_view l) { return CoopNativeUi::Width(l) <= CoopNativeUi::kBannerWidth; });
+            +[](std::string_view l) { return CoopNativeUi::Width(l) <= CoopNativeUi::BannerWidth(); });
         const bool dbno_wants = s.dbno && hold.Want(*s.dbno, now_ms);
         // (fix-form-swap-screen-0144: the swap screen names the slot at the bottom; its old line stays off the top)
         switch (CoopNativeUi::PickHeld(
@@ -3286,14 +3286,14 @@ static CoopDraw::Scene BuildScene() {
             CoopNativeUi::StripOnBanner(strip.has_value(), CoopFormSwapScreen::Screen::CanShow()))) {
         case CoopNativeUi::HeldSource::kDbno:
             CoopNativeUi::HoldBanner(
-                pace.Text(*s.dbno, CoopDbnoDraw::BannerLine(*s.dbno, CoopNativeUi::kBannerWidth), now_ms));
+                pace.Text(*s.dbno, CoopDbnoDraw::BannerLine(*s.dbno, CoopNativeUi::BannerWidth()), now_ms));
             if (pace.CaptionChanged()) {   // (which line the banner holds: the open / close lines do not say)
                 LOG_INFO(Core, "coop: dbno: banner line: {}", CoopDbnoDraw::Caption(*s.dbno));
             }
             break;
         case CoopNativeUi::HeldSource::kKnock: {
             std::string line = CoopLobbyTab::KnockBanner(asking);
-            if (CoopNativeUi::Width(line) > CoopNativeUi::kBannerWidth) line = CoopLobbyTab::KnockBanner(asking, true);
+            if (CoopNativeUi::Width(line) > CoopNativeUi::BannerWidth()) line = CoopLobbyTab::KnockBanner(asking, true);
             CoopNativeUi::HoldBanner(line);
             if (line != knock_said) {
                 knock_said = line;

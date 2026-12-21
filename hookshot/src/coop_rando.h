@@ -349,8 +349,13 @@ inline constexpr const char* kMergedFile = "coop-merged.txt";
 inline constexpr const char* kPackFolder = CoopProfileMods::kPackV3;   // (v3's row name; the code uses PackName())
 std::string Fnv64Hex(std::string_view bytes);
 bool MergedByKit(const std::filesystem::path& mods_root, std::string_view mod, std::string* rule = nullptr);
-// The RSDB tables the puppet pack adds rows to (ActorInfo, GameActorInfo: CoopPuppet_*, ...), file names in its
-// romfs/RSDB, sorted.
+// fix-rando-tag-table-rows-check (row 1994): whether the game refuses to create an actor with no row in this RSDB
+// table (its file name): ActorInfo and GameActorInfo. The pack ships other RSDB tables too (Tag: the _Pvp actors'
+// enemy lock-on cursor, pvp-cursor; UIScreen: its menus' screens). A mod that wins one of those without the pack's rows
+// costs that feature only, never the puppets, so it must not hold the pack (it held every puppet as a fairy).
+bool GatesPuppetCreate(std::string_view table);
+// The RSDB tables the puppet pack adds rows to whose rows the game needs to create its actors (ActorInfo,
+// GameActorInfo: CoopPuppet_*, ...; GatesPuppetCreate), file names in its romfs/RSDB, sorted.
 std::vector<std::string> PackActorTables(const std::filesystem::path& mods_root);
 // Player report 144/145: Longshot serves each RSDB file from the winning mod (OutsideSizeTable's order), so a mod
 // with its own copy of a pack table (an OOTRR seed whose settings change actors) hides the pack's rows and the game

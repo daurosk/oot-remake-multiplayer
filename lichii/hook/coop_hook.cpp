@@ -2563,7 +2563,7 @@ public:
                             s.position = {at.place[0], at.place[1], at.place[2]};
                             s.head = at.head_m;
                         }
-                        if (const auto line = form_shown_from_.Note(s.number, at.copy)) {
+                        if (const auto line = form_shown_from_.Note(s.number, at.copy, at.place, at.head_m)) {
                             LOG_INFO(Core, "coop: {}", *line);
                         }
                     }

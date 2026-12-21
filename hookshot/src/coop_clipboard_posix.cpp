@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_clipboard_posix.h"
+#include "coop_child_env.h"
 
 #include <algorithm>
 #include <atomic>
@@ -116,7 +117,13 @@ pid_t Spawn(const char* cmd, int in, int out, int err, long max_fd) {
         char dash_c[] = "-c";
         std::string line(cmd);
         char* argv[] = {sh, dash_c, line.data(), nullptr};
-        if (posix_spawn(&pid, "/bin/sh", &actions, &attr, argv, environ) != 0) {
+        // (a helper's environment, coop_child_env.h: no Steam LD_PRELOAD / runtime libraries; DISPLAY, WAYLAND_DISPLAY,
+        // XDG_RUNTIME_DIR and PATH kept, fix-linux-child-env-steam-0152)
+        std::vector<std::string> env = CoopChildEnv::FromEnviron();
+        std::vector<char*> envp;
+        for (std::string& e : env) envp.push_back(e.data());
+        envp.push_back(nullptr);
+        if (posix_spawn(&pid, "/bin/sh", &actions, &attr, argv, envp.data()) != 0) {
             pid = -1;
         }
     }

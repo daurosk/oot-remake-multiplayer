@@ -3,6 +3,7 @@
 #include "coop_rando.h"
 
 #include "coop_pickups.h"
+#include "coop_child_env.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1631,17 +1632,14 @@ int RunProgram(const fs::path& program, const std::vector<std::string>& args, co
     for (std::string& a : owned) argv.push_back(a.data());
     argv.push_back(nullptr);
     pid_t pid = 0;
-    // (the child's own environment: a copy of the game's with `env` in; the game's is never written, F3)
-    std::vector<std::string> child_env;
+    // (the child's own environment: a copy of the game's with `env` in; the game's is never written, F3. The copy is a
+    // helper's (coop_child_env.h, fix-linux-child-env-steam-0152): no Steam LD_PRELOAD, runtime LD_LIBRARY_PATH, PYTHON*)
+    std::vector<std::string> child_env = CoopChildEnv::FromEnviron();
+    if (!env.empty()) child_env = MergeEnvironment(child_env, env, false);
     std::vector<char*> envp;
-    if (!env.empty()) {
-        std::vector<std::string> base;
-        for (char** e = environ; e != nullptr && *e != nullptr; ++e) base.emplace_back(*e);
-        child_env = MergeEnvironment(base, env, false);
-        for (std::string& e : child_env) envp.push_back(e.data());
-        envp.push_back(nullptr);
-    }
-    const int spawned = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), env.empty() ? environ : envp.data());
+    for (std::string& e : child_env) envp.push_back(e.data());
+    envp.push_back(nullptr);
+    const int spawned = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     close(log);
     if (spawned != 0) {

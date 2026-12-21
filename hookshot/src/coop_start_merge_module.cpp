@@ -16,6 +16,7 @@
 #include "coop_profile_mods.h"
 #include "coop_start_merge.h"
 #include "coop_start_merge_os.h"
+#include "coop_child_env.h"
 #include "hos_coop_mods.h"
 
 #if defined(_WIN32)   // (coop_hookshot.h's COOP_HOOKSHOT_EXPORT; that header is not needed here)
@@ -256,7 +257,9 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
         std::string line;
         for (int n = 0; n < 60 && std::getline(in, line); ++n) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (!line.empty()) Say("coop: merge: " + line);
+            // (a loader notice of the Python's own start, e.g. Steam's 32-bit overlay in LD_PRELOAD, is said as a note,
+            // never as the merge's ERROR: coop_child_env.h LoaderNote, fix-linux-child-env-steam-0152)
+            if (!line.empty()) Say("coop: merge: " + CoopChildEnv::LoaderNote(line));
         }
     }
     if (ran == 1) {

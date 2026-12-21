@@ -226,6 +226,10 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
                              ? std::string(coop::net::refuse_text(event))
                              : std::string();
         g.seen.banned = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::banned;
+        g.seen.other_version = event.kind == EventKind::refused &&
+                               (event.refuse_reason == proto::RefuseReason::wrong_protocol_version ||
+                                event.refuse_reason == proto::RefuseReason::wrong_coop_version ||
+                                event.refuse_reason == proto::RefuseReason::wrong_game_build);
         g.seen.host_ended = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::host_ended;
         if (event.kind == EventKind::refused && StopsRejoin(event.refuse_reason)) {
             ++g.refusals;   // (kept across the disconnect that clears `refused`: Seen::refusals)

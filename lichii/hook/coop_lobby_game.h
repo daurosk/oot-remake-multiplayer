@@ -78,6 +78,7 @@ struct Seen {
     bool connected = false;              // the session took this game in (WELCOME came)
     std::string refused;                 // why the session turned this game away, in full ("" it did not)
     bool banned = false;                 // that reason is the host's ban (joining again cannot work)
+    bool other_version = false;          // that reason is another co-op version or game build (an update has to come first)
     bool host_ended = false;             // that reason is the host's own stop (RefuseReason::host_ended): no tries
     // How many times the session turned this game away for a reason joining again by itself cannot undo
     // (StopsRejoin: the host's Kick or ban or no, a wrong password, another version) since co-op started. It only

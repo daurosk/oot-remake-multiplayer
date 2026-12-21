@@ -700,6 +700,7 @@ struct Stats {
   std::uint64_t new_players_asked = 0;   // joins held for the host after a ban: a player it does not know
   std::uint64_t old_games_asked = 0;     // ... of them, an old game (no PLAYER_ID: never known)
   std::uint64_t joins_known = 0;         // let in without asking: a player the host knows (coop-known.txt)
+  std::uint64_t version_refused_again = 0;  // refused for their version again: counted, not logged or told
   std::uint64_t old_games_refused = 0;   // a dedicated server with a ban: an old game refused (wrong_coop_version)
   std::uint64_t newcomers_refused = 0;   // a dedicated server's newcomers door closed: a newcomer refused
   std::uint64_t newcomers_closed = 0;    // times the door closed by itself (auto_close)
@@ -1996,7 +1997,27 @@ class Session {
   // why: more for the server's log (which version is older), or empty.
   void refuse(ConnectionId id, Connection& c, protocol::RefuseReason reason,
               std::uint64_t now_us, const std::string& why = {},
-              std::optional<protocol::JoinWorld> world = std::nullopt);
+              std::optional<protocol::JoinWorld> world = std::nullopt, bool logged = true);
+  // fix-version-mismatch-told-0152: a game refused for its version (or its game build) may knock again and again, and
+  // joining again cannot help. The log says it once per player name and version, with a count of the rest; the hosting
+  // player's chat says `line` ("" nothing) once. A dedicated server has no host to tell: its log, once per
+  // kVersionToldUs. `name` came before any password: checked, and the chat lines are capped.
+  struct VersionTold {
+    std::uint64_t since = 0;
+    std::uint32_t again = 0;  // refusals since the last log line
+    bool said = false;        // the host's chat has it
+    protocol::RefuseReason reason{};
+  };
+  // True the first time (the log line is due).
+  bool tell_version_once(protocol::RefuseReason reason, const std::string& name, const std::string& version,
+                         const std::string& line, std::uint64_t now_us);
+  void refuse_version(ConnectionId id, Connection& c, protocol::RefuseReason reason, std::uint64_t now_us,
+                      const std::string& why, const protocol::Hello& hello);
+  // The counts due (`all`: every one now, the session is empty).
+  void count_version_refusals(std::uint64_t now_us, bool all = false);
+  std::map<std::string, VersionTold> version_told_;
+  std::uint64_t version_chats_since_ = 0;
+  std::uint32_t version_chats_ = 0;
   // `why` goes into the log line: every drop says its reason.
   void remove_player(ConnectionId id, protocol::LeaveReason reason, std::uint64_t now_us,
                      const std::string& why = {});
@@ -2043,6 +2064,10 @@ class Session {
   // The client a joiner runs, for the server's log (docs/crossplay.md): its HELLO's build_id, printable ASCII only, at
   // most 48 characters; "unnamed" when none.
   static std::string client_label(const std::string& build_id);
+  // Version refusals (tell_version_once):
+  static constexpr std::uint64_t kVersionToldUs = 600'000'000;  // 10 minutes
+  static constexpr std::size_t kMaxVersionTold = 32;            // names kept; those past it share one entry, untold
+  static constexpr std::uint32_t kMaxVersionChats = 4;          // host chat lines per kVersionToldUs
 
  private:
   SessionConfig config_;

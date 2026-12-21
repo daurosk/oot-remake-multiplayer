@@ -3,9 +3,14 @@
 // The owner's game decides a boss's shots (rows 222, 286): coop_boss_shooter_table.h.
 #include "coop_boss_shooter_table.h"
 
+#include "coop_shot_reflect.h"
+
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace CoopBossShooter {
 
@@ -95,6 +100,11 @@ std::vector<Shot> Table::Restart(Entry& e, Role next) {
     // copy (another owner, a gap, ours handed on): kept awake as an orphan for the owner's next prepare of that key
     // (boss-3p G3: slept, the node waited for good and a later made-ours resume went on with it stuck).
     std::erase_if(e.queue, [](const Todo& t) { return !t.put_back; });
+    // design-boss-rally-0151 P-A: the rally bookkeeping is of the old count too.
+    e.shoot_seq.clear();
+    e.reflected.clear();
+    e.ended.clear();
+    e.returned.clear();
     // A copy whose owner's list has not come yet: its own AI's open records stay its node's (Receive makes them
     // orphans when the list comes); made ours they are ours.
     const bool before_list = e.member.role == Role::copy && !e.started;
@@ -378,6 +388,19 @@ Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint6
         *seen = s;
         return {};
     }
+    // design-boss-rally-0151 P-A (PA-3): a ball the owner sent back flies on here as the owner's; our own AI's sleep
+    // or shoot of its record is not run (the owner's sleep, or our end of it at the boss, ends it).
+    if (kind != Kind::prepare) {
+        for (const auto& [record, r] : e.reflected) {
+            if (record.first == s.key && (s.asked < 0 || r.local == s.asked)) {
+                if (++counts_.own_reflected_refused == 1) {
+                    Note(e.member.name + ": shots: our own AI's " + Name(kind) + " of a ball the owner sent back (key " +
+                         Hex(s.key) + ", our record " + std::to_string(r.local) + ") is not run");
+                }
+                return OwnCall(Role::copy, kind, false);
+            }
+        }
+    }
     // boss-3p G3: a record our node holds as an orphan. Our own AI asks prepare of its key: its node holds no record
     // of that key any more, so it goes back. Its sleep by our own AI: the node let it go (the game's own sleep runs).
     // Its shoot before the owner's list came: not run (its bullet is the owner's to decide; our node waits at its
@@ -544,6 +567,7 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
         const RecordKey record{seen.owner.key, seen.owner.asked};
         if (Took(Kind::shoot, x0)) {
             ++counts_.made;
+            e.shoot_seq[record] = seen.owner.seq;
             counts_.body_carried += seen.carry_body ? 1 : 0;
             if (++counts_.own_carried == 1) {
                 Note(e.member.name + ": shots: our own AI's shoot carried the owner's (key " + Hex(seen.owner.key) +
@@ -613,6 +637,9 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
     e.mine_at.push_back(now_ms);
     while (e.mine_at.size() > e.mine.recent.size()) {
         e.mine_at.pop_front();
+    }
+    if (seen.kind == Kind::shoot) {
+        e.shoot_seq[{seen.key, index}] = e.mine.seq;  // design-boss-rally-0151 P-A: a return names it
     }
     if (seen.body) {
         Body body = *seen.body;
@@ -726,13 +753,7 @@ void Table::Receive(std::uint64_t actor, const Shots& shots) {
         counts_.open_made += plan.open;
     }
     for (const Shot& s : plan.make) {
-        if (s.kind == Kind::reflect) {
-            // design-boss-rally-0151 P-A: an owner's reflect is not made on a copy yet (its RequestChangeStateReflected
-            // call is the next step); never run as another kind.
-            ++counts_.reflect_unmade;
-            continue;
-        }
-        Todo t;
+        Todo t;  // (a reflect: made with RequestChangeStateReflected, design-boss-rally-0151 P-A)
         t.shot = s;
         e.queue.push_back(t);
     }
@@ -740,6 +761,154 @@ void Table::Receive(std::uint64_t actor, const Shots& shots) {
         e.queue.pop_front();
         ++counts_.dropped;
     }
+}
+
+const char* Table::NameOf(Verdict v) {
+    switch (v) {
+    case Verdict::applied: return "applied";
+    case Verdict::not_owner: return "not ours";
+    case Verdict::repeat: return "a repeat";
+    case Verdict::too_soon: return "too soon";
+    case Verdict::too_far: return "too far";
+    case Verdict::stale: return "stale";
+    }
+    return "?";
+}
+
+namespace {
+// The owner's seq of its newest shoot of `record` (a shoot that asked "the first prepared one" is kept under -1):
+// the newer of the two names (an old shoot under the other name is over).
+std::optional<std::uint32_t> SeqOf(const std::map<std::pair<std::uint32_t, std::int32_t>, std::uint32_t>& seqs,
+                                   std::pair<std::uint32_t, std::int32_t> record) {
+    const auto exact = seqs.find(record);
+    const auto any = seqs.find({record.first, -1});
+    if (exact == seqs.end() && any == seqs.end()) {
+        return std::nullopt;
+    }
+    if (exact == seqs.end() || (any != seqs.end() && any->second > exact->second)) {
+        return any->second;
+    }
+    return exact->second;
+}
+}  // namespace
+
+Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::RallyReturn& r, std::uint8_t from,
+                                  std::optional<std::uint8_t> target, std::uint64_t now_ms) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (!on_ || it == entries_.end() || it->second.member.role != Role::owner || it->second.leftover) {
+        return Verdict::not_owner;
+    }
+    Entry& e = it->second;
+    const RecordKey record{r.key, r.index};
+    Verdict v = Verdict::applied;
+    const auto seq = SeqOf(e.shoot_seq, record);
+    const auto done = e.returned.find(record);
+    if (!seq || *seq != r.seq || r.index < 0) {
+        v = Verdict::stale;  // not the ball in flight now (an older shoot of that record, or none)
+    } else if (done != e.returned.end() && done->second.seq == r.seq) {
+        v = Verdict::repeat;  // the first return of that shoot won
+    } else if (done != e.returned.end() && now_ms - done->second.at_ms < kReturnGuardMs) {
+        v = Verdict::too_soon;
+    } else if (target && *target != from && !(r.link_distance <= kNearM)) {
+        v = Verdict::too_far;  // PA-6: not the player it flew at, and not at the ball
+    }
+    if (v != Verdict::applied) {
+        if (++counts_.returns_refused <= 8) {
+            char m[32];
+            std::snprintf(m, sizeof m, "%.1f", static_cast<double>(r.link_distance));
+            Note(e.member.name + ": rally: P" + std::to_string(from) + "'s return of key " + Hex(r.key) + " record " +
+                 std::to_string(r.index) + " (seq " + std::to_string(r.seq) + ", " + m + " m from the ball) refused: " +
+                 NameOf(v));
+        }
+        return v;
+    }
+    e.returned[record] = Returned{r.seq, now_ms};
+    Todo t;
+    t.shot.kind = Kind::reflect;
+    t.shot.key = r.key;
+    t.shot.asked = r.index;
+    t.shot.index = r.index;
+    t.local = r.index;
+    // Before our own later calls (the ball is in flight now), but after a call already issued and not answered.
+    const bool front_in_flight = pending_ == Pending::call && pending_actor_ == actor && !e.queue.empty();
+    e.queue.insert(front_in_flight ? e.queue.begin() + 1 : e.queue.begin(), t);
+    if (++counts_.returns_applied == 1) {
+        Note(e.member.name + ": rally: P" + std::to_string(from) + " sent our ball back (key " + Hex(r.key) +
+             " record " + std::to_string(r.index) + "): made here, its copies follow");
+    }
+    return v;
+}
+
+bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms) {
+    std::lock_guard lock(mutex_);
+    if (!on_ || ball == 0) {
+        return false;
+    }
+    for (auto& [actor, e] : entries_) {
+        if (e.leftover || e.member.role == Role::none) {
+            continue;
+        }
+        const auto found = CoopShotReflect::FindRecord(guest, actor, ball);
+        if (!found) {
+            continue;
+        }
+        if (e.member.role == Role::owner) {
+            // The game sent it back (our Link): listed for the copies, once per shoot.
+            const RecordKey record{found->key, found->index};
+            const auto seq = SeqOf(e.shoot_seq, record);
+            const auto done = e.returned.find(record);
+            if (!seq || (done != e.returned.end() && done->second.seq == *seq)) {
+                return false;  // ours made by our caller (another player's), or listed already
+            }
+            e.returned[record] = Returned{*seq, now_ms};
+            Add(e.mine, Kind::reflect, found->key, found->index, found->index, nullptr, 0);
+            e.mine_at.push_back(now_ms);
+            while (e.mine_at.size() > e.mine.recent.size()) {
+                e.mine_at.pop_front();
+            }
+            ++counts_.returns_applied;
+            return true;
+        }
+        // A copy: the owner's record and seq of our record.
+        const bool by_owner = std::any_of(e.reflected.begin(), e.reflected.end(), [&found](const auto& x) {
+            return x.first.first == found->key && x.second.local == found->index;
+        });
+        const auto owner_index = e.records.Owner(found->key, found->index);
+        const auto seq = owner_index ? SeqOf(e.shoot_seq, {found->key, *owner_index}) : std::nullopt;
+        const RecordKey record{found->key, owner_index.value_or(-1)};
+        const auto said = e.returned.find(record);
+        if (by_owner || !seq || (said != e.returned.end() && said->second.seq == *seq)) {
+            if (++counts_.returns_unsent <= 8) {
+                Note(e.member.name + ": rally: our Link's return of key " + Hex(found->key) + " (our record " +
+                     std::to_string(found->index) + ") not said: " +
+                     (by_owner ? "the owner sent it back" : !seq ? "no shoot of the owner's known" : "said already"));
+            }
+            return false;
+        }
+        e.returned[record] = Returned{*seq, now_ms};
+        Return out;
+        out.actor = actor;
+        out.rally.key = found->key;
+        out.rally.index = *owner_index;
+        out.rally.seq = *seq;
+        out.rally.link_distance =  // (not read: far, so the owner does not take it as near)
+            std::isfinite(link_distance) && link_distance >= 0.0f ? link_distance : std::numeric_limits<float>::max();
+        if (returns_.size() < kMaxQueued) {
+            returns_.push_back(out);
+        }
+        if (++counts_.returns_sent == 1) {
+            Note(e.member.name + ": rally: our Link sent the owner's ball back (key " + Hex(found->key) + " record " +
+                 std::to_string(*owner_index) + "): said to the owner");
+        }
+        return true;
+    }
+    return false;
+}
+
+std::vector<Table::Return> Table::TakeReturns() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(returns_, {});
 }
 
 std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -778,7 +947,38 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 const Todo t = e.queue.front();
                 e.queue.pop_front();
                 const bool took = Took(t.shot.kind, result);
-                if (t.put_back) {
+                const RecordKey owner_record{t.shot.key, t.shot.kind == Kind::prepare ? t.shot.index : t.shot.asked};
+                if (t.end) {
+                    // design-boss-rally-0151 P-A (PA-5): the reflected ball reached its boss here: ended.
+                    e.reflected.erase(owner_record);
+                    e.records.Slept(owner_record.first, owner_record.second);
+                    e.ended.insert(owner_record);
+                    if (++counts_.reflect_ended == 1) {
+                        Note(e.member.name + ": shots: the ball the owner sent back reached our boss: ended here (key " +
+                             Hex(t.shot.key) + ", our record " + std::to_string(t.local) + ")");
+                    }
+                } else if (t.shot.kind == Kind::reflect) {
+                    ++(took ? counts_.reflect_made : counts_.reflect_refused);
+                    if (e.member.role == Role::owner) {
+                        if (took) {
+                            // Listed for the copies as the game's own reflect would be.
+                            Add(e.mine, Kind::reflect, t.shot.key, t.shot.asked, t.shot.asked, nullptr, 0);
+                            e.mine_at.push_back(now_ms);
+                            while (e.mine_at.size() > e.mine.recent.size()) {
+                                e.mine_at.pop_front();
+                            }
+                        } else {
+                            e.returned.erase(owner_record);  // (not sent back: another return of it may be)
+                        }
+                    } else if (took) {
+                        e.reflected[owner_record] = Reflected{t.local, now_ms};
+                    }
+                    if (counts_.reflect_made + counts_.reflect_refused <= 4 || !took) {
+                        Note(e.member.name + ": shots: " + (e.member.role == Role::owner ? "a return" : "the owner's reflect") +
+                             " of key " + Hex(t.shot.key) + " (owner record " + std::to_string(t.shot.asked) +
+                             ", ours " + std::to_string(t.local) + ") " + (took ? "made" : "refused by the game"));
+                    }
+                } else if (t.put_back) {
                     ++counts_.put_back;
                 } else {
                     ++(took ? counts_.made : counts_.refused);
@@ -792,10 +992,16 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                         if (took && t.shot.index >= 0) {
                             e.records.Took(record.first, record.second, static_cast<std::int32_t>(result));
                             e.held[record] = Held{static_cast<std::int32_t>(result), t.shot};
+                            e.reflected.erase(record);
+                            e.ended.erase(record);
                         }
                     } else {
                         EraseHeld(e, record);
+                        if (t.shot.kind == Kind::shoot && took) {
+                            e.shoot_seq[record] = t.shot.seq;  // design-boss-rally-0151 P-A: a return names it
+                        }
                         if (t.shot.kind == Kind::sleep) {
+                            e.reflected.erase(record);
                             // Slept: a shoot of it parked for our own AI is over too.
                             std::erase_if(e.parked, [&t](const Todo& p) {
                                 return p.shot.key == t.shot.key && (t.local < 0 || p.local == t.local);
@@ -850,6 +1056,43 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         }
         if (e.member.role == Role::copy && !e.leftover) {
             TakeOrphans(e, now_ms);
+            // design-boss-rally-0151 P-A (PA-5): a ball the owner sent back that reaches our boss ends here (the
+            // owner's boss answers it; no parry of our own).
+            // (one the owner's sleep never ended, or whose ball is gone, stops holding our own calls back)
+            std::erase_if(e.reflected, [now_ms](const auto& kv) {
+                return !kv.second.ending && now_ms - kv.second.since_ms > kReflectedKeepMs;
+            });
+            for (auto& [record, r] : e.reflected) {
+                if (r.ending || e.queue.size() >= kMaxQueued) {
+                    continue;
+                }
+                std::uint64_t components = 0, shooter = 0;
+                std::array<float, 3> boss{}, ball{};
+                const std::uint64_t shot =
+                    guest.Read(actor + addr::kActorComponents, &components, sizeof components) && components != 0 &&
+                            guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter)
+                        ? CoopShotReflect::RecordShot(guest, shooter, record.first, r.local)
+                        : 0;
+                if (shot == 0 || !guest.Read(actor + addr::kActorPosition, boss.data(), sizeof boss) ||
+                    !guest.Read(shot + addr::kActorPosition, ball.data(), sizeof ball)) {
+                    continue;
+                }
+                float d2 = 0.0f;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    d2 += (ball[i] - boss[i]) * (ball[i] - boss[i]);
+                }
+                if (!std::isfinite(d2) || d2 > kEndM * kEndM) {
+                    continue;
+                }
+                Todo t;
+                t.shot.kind = Kind::sleep;
+                t.shot.key = record.first;
+                t.shot.asked = record.second;
+                t.local = r.local;
+                t.end = true;
+                r.ending = true;
+                e.queue.push_front(t);
+            }
         }
         if (e.queue.empty()) {
             continue;
@@ -867,20 +1110,31 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             e.held.clear();
             e.orphans.clear();
             e.records.Clear();
+            e.reflected.clear();
+            e.ended.clear();
             continue;
         }
         Todo& t = e.queue.front();
         const Kind kind = t.shot.kind;
         CoopPuppet::Call c;
         c.x[0] = shooter;
-        if (t.put_back) {
+        if (t.put_back || t.end) {
             c.function = main_base + addr::kSleep;
             c.x[1] = t.shot.key;
             c.x[2] = static_cast<std::uint64_t>(static_cast<std::int64_t>(t.local));
+        } else if (kind == Kind::reflect && e.member.role == Role::owner) {
+            // design-boss-rally-0151 P-A: another player's return of our ball (ApplyReturn).
+            c.function = main_base + CoopShotReflect::addr::kRequestChangeStateReflected;
+            c.x[1] = t.shot.key;
+            c.x[2] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(t.local));
         } else if (e.member.role != Role::copy) {
             e.queue.pop_front();  // (not ours to make any more)
             continue;
         } else {
+            if (kind == Kind::sleep && e.ended.erase({t.shot.key, t.shot.asked}) != 0) {
+                e.queue.pop_front();  // the owner's sleep of a ball we ended at our boss: done already
+                continue;
+            }
             std::optional<std::int32_t> local;
             if (kind != Kind::prepare) {
                 local = e.records.Local(t.shot.key, t.shot.asked);
@@ -895,6 +1149,12 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 c.function = main_base + addr::kSleep;
                 c.x[1] = t.shot.key;
                 c.x[2] = static_cast<std::uint64_t>(static_cast<std::int64_t>(*local));
+            } else if (kind == Kind::reflect) {
+                // design-boss-rally-0151 P-A: the owner's ball sent back flies back here too (one shared ball).
+                t.local = *local;
+                c.function = main_base + CoopShotReflect::addr::kRequestChangeStateReflected;
+                c.x[1] = t.shot.key;
+                c.x[2] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(*local));
             } else {
                 if (kind == Kind::shoot) {
                     t.local = *local;
@@ -997,6 +1257,7 @@ void Table::Reset() {
     main_base_ = 0;
     counts_ = {};
     notes_.clear();
+    returns_.clear();
 }
 
 Counts Table::GetCounts() const {

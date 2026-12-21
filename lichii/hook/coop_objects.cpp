@@ -4226,6 +4226,16 @@ public:
                         shooter.ReceiveBodies(address, *bodies);  // component 39
                     }
                 }
+                // P-A: other games' rally returns on our bosses (the table decides: one per shot, near the aimed
+                // player), and our own Link's returns on our copies, to their owners.
+                for (const Sync::RallyIn& in : sync_.TakeRallyIn()) {
+                    const auto verdict = shooter.ApplyReturn(in.address, in.rally, in.from, std::nullopt, SteadyNowMs());
+                    LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}): {}", in.from, in.rally.index,
+                             in.rally.seq, CoopBossShooter::Table::NameOf(verdict));
+                }
+                for (const CoopBossShooter::Table::Return& out : shooter.TakeReturns()) {
+                    sync_.SendRallyReturn(out.actor, out.rally);
+                }
                 for (const std::string& note : shooter.TakeNotes()) {
                     LOG_INFO(Core, "coop: bosses: {}", note);
                 }
@@ -7754,13 +7764,28 @@ private:
         sync_.SetRallyMakers(RallyMakers(rally_balls));  // row 211: for this walk's Tick (AttackWithRally)
         // Rows 177/211, design-boss-rally-0151 P-A: a rally ball is one shared ball (never a split shot), so the one
         // our Link sent back is the owner's: in the owner's game its boss's own AI answers it; in a copy's game the
-        // swing is to go to the owner as DAMAGE rally_return (cause 15; not sent yet: the next P-A step). No copy runs
-        // an answer of its own (NoteOwnRally gone).
+        // swing goes to the owner as DAMAGE rally_return (cause 15, with the owner's shot index and seq and our Link's
+        // distance: CoopBossShooter::Table::OurReturn, sent by the boss copy's Tick). No copy runs an answer of its
+        // own (NoteOwnRally gone).
         for (std::size_t i = 0; i < rally_returned_at.size(); ++i) {
             if (std::find(rally_said_.begin(), rally_said_.end(), rally_returned_at[i]) == rally_said_.end()) {
+                float distance = std::numeric_limits<float>::infinity();
+                if (player) {
+                    if (const auto at = r.Get<std::array<float, 3>>(rally_returned_at[i] + kActorPosition)) {
+                        float d2 = 0.0f;
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const float d = (*at)[k] - (*player)[k];
+                            d2 += d * d;
+                        }
+                        distance = std::sqrt(d2);
+                    }
+                }
+                ReaderGuest guest(r);
+                const bool said =
+                    CoopBossShooter::TheTable().OurReturn(guest, rally_returned_at[i], distance, SteadyNowMs());
                 LOG_INFO(Core, "coop: objects: {} {:#x} sent back by our Link: its owner's boss answers it (one "
-                               "shared ball, rows 177/211)",
-                         rally_returned[i], rally_returned_at[i]);
+                               "shared ball, rows 177/211){}",
+                         rally_returned[i], rally_returned_at[i], said ? ", said to the owner" : "");
             }
         }
         rally_said_ = std::move(rally_returned_at);

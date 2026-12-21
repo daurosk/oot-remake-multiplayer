@@ -2007,6 +2007,17 @@ public:
     std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
     // Row 211: the makers of the rally balls in this walk (RallyMakers), for the next Tick's AttackWithRally.
     void SetRallyMakers(std::vector<std::string_view> makers) { rally_makers_ = std::move(makers); }
+    // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
+    // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
+    void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
+    // call.
+    struct RallyIn {
+        std::uint64_t address = 0;
+        coop::protocol::RallyReturn rally;
+        std::uint8_t from = 0;
+    };
+    std::vector<RallyIn> TakeRallyIn() { return std::exchange(rally_in_, {}); }
     // Row 63 (Gold Skulltulas Shared): placed Gold Skulltulas whose owner said they died, since the last
     // call, with where our copy was: the world sync owes this game their tokens (WorldSync::OweToken).
     struct GoldDeath {
@@ -2332,6 +2343,7 @@ private:
         std::uint64_t own_death_at = 0;  // issue 133: its own death animation last read here (LifelessKillHere)
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
+        std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)
         bool picture_replayed = false;     // row 175: its death seen again after that: no more replays
@@ -2980,6 +2992,7 @@ private:
         std::uint64_t at = 0;
     };
     std::vector<LateDamage> late_damage_;  // kLateDamageKeepUs
+    std::vector<RallyIn> rally_in_;  // P-A (TakeRallyIn)
     // design-copy-most-life-0142 P0: the count (totals, and the window the 30 s count line said last).
     static constexpr std::uint64_t kMostHoldUs = 2'000'000;
     static constexpr std::uint64_t kMostCountUs = 30'000'000;

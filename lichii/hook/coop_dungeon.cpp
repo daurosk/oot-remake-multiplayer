@@ -32,7 +32,7 @@ namespace {
 // Common_ door events, the generic Dm_/Demo_ scenes, camera shots that are no
 // one room's state (FocusOnGimmick_Basic, the Ganon's Castle barrier looks),
 // and one-way rides that would leave a player on the wrong side (the Shadow
-// Temple boat, the Forest Temple elevator and room spins).
+// Temple boat, the Forest Temple's room spins).
 // Left out on purpose (issue 148): flags that say where ONE player is in a
 // boss fight, not what the group has done. Shared, they shut the boss door on
 // a player who is still outside it, and the join snapshot gives them back
@@ -393,6 +393,13 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xd7dba229, false, "HavePlayedEvent.ForestTemple_OpenShutterPlusZ_FocusOnEnemy_02"},
     {0x1844352b, false, "HavePlayedEvent.ForestTemple_Room02_ShutterOpen"},
     {0x2ab9875a, false, "HavePlayedEvent.ForestTemple_Room04_OpenDoor_AppearTBox"},
+    // The room 11 elevator's start (census-flags-dungeons): it says WHICH elevator the room has. Room graph
+    // ForestTemple_Level_Room_11_Prefab_c3af makes the everyday lift from it and deletes the first-ride one; both go up
+    // and down for whoever stands on their floors (IsTargetFloor, IsInPlayer), so it is no one-way ride. The switch
+    // flags (ElevatorSwitch_01 / _02) are shared and stop our own asker, so without this a game whose partner pressed
+    // the switch kept the first-ride lift for good while the partner had the other one. Held until the room loads
+    // (HeldIn), so no lift goes away under a player.
+    {0x3c82a64d, false, "HavePlayedEvent.ForestTemple_Room11_ElevatorStart"},
     {0xdf877d0e, false, "HavePlayedEvent.ForestTemple_Room11_TBoxAppear"},
     {0x636495b3, false, "HavePlayedEvent.ForestTemple_Room12_WaterLevelDrop"},
     {0x3179b9fb, false, "HavePlayedEvent.ForestTemple_Room17_BigTBoxAppear"},

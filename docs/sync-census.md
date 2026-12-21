@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (220 carried, 108 per player, 84 scenery, 28 derived, 126 undecided)
 - Plugs read by room graphs: 382 (250 carried, 79 per player, 53 undecided)
-- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 68 per player, 695 undecided)
+- Saved flags read or set by room graphs: 1621 (861 named by a shared list, 176 per player, 584 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -999,11 +999,11 @@ Flags a hook or host list names are only counted above.
 | `Barrinade_doorFlag` | Bool | DreamWorld, InsideJabuJabuBelly |  | undecided |  |
 | `BgmLocalProperty_BGM_EscapeFromGanonTower` | Int |  | GanonCastle | undecided |  |
 | `BlowingOcarinaForBonooru` | Bool | HyruleField |  | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheCenterArea` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheDivingArea` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheReturnArea` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheWaterSource` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_09_NearRock` | Bool |  | BottomOfTheWell | undecided |  |
+| `BottomOfTheWell_Level_Room_01_InTheCenterArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_01_InTheDivingArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_01_InTheReturnArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_01_InTheWaterSource` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_09_NearRock` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Cow_Near_Hole` | Bool |  | DeathMountainTrail, HyruleField | undecided |  |
 | `Cow_Near_LonLonRanch` | Bool |  | HyruleField | undecided |  |
 | `DarniaDoor_Opened` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1015,9 +1015,9 @@ Flags a hook or host list names are only counted above.
 | `DesertColossus_IsStormSongPlayed_02` | Bool |  | DesertColossus | undecided |  |
 | `DesertColossus_PlayerPosCheck` | Bool |  | HountedWasteland | undecided |  |
 | `DesertColossus_Tbox_On` | Bool | DesertColossus | DesertColossus | undecided |  |
-| `DmF_SY_FallDown_Elevator_Reset` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `Dm_ForestTemple_0007_ENV_Change` | Bool | ForestTemple |  | undecided |  |
-| `Dm_Kokiri_0050_After_Near_End` | Bool | KokiriForest | KokiriForest | undecided |  |
+| `DmF_SY_FallDown_Elevator_Reset` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | This player's own fall puts their own lift back; the flag clears itself at once. |
+| `Dm_ForestTemple_0007_ENV_Change` | Bool | ForestTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `Dm_Kokiri_0050_After_Near_End` | Bool | KokiriForest | KokiriForest | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `DodongoCavern_BossGroundChange` | Bool | DodongoCavern |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `DodongoCavern_NaviHelp_00_00` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_NaviHelp_01_00` | Bool |  | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
@@ -1039,16 +1039,16 @@ Flags a hook or host list names are only counted above.
 | `DodongoCavern_NaviHelp_19_04` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_NaviHelp_21_00` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_NaviHelp_Room19_05` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `DodongoCavern_Room05_NearTreasureBox` | Bool |  | DodongoCavern | undecided |  |
-| `DodongoCavern_Room10_PlayerOutOfRoom` | Bool |  | DodongoCavern | undecided |  |
+| `DodongoCavern_Room05_NearTreasureBox` | Bool |  | DodongoCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `DodongoCavern_Room10_PlayerOutOfRoom` | Bool |  | DodongoCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `DontShowLocation` | Bool |  | HyruleField | undecided |  |
-| `DreamBossStage_DarkLink_DisappearShadow` | Bool | DreamWorld | DreamWorld | undecided |  |
-| `DreamBossStage_Meg_Switch` | Bool | DreamWorld |  | undecided |  |
-| `DreamWorld_BossRush` | Bool | DreamWorld |  | undecided |  |
-| `DreamWorld_BossRushBossCount` | Int | DreamWorld |  | undecided |  |
-| `DreamWorld_BossRush_Mode` | Int | DreamWorld |  | undecided |  |
-| `DreamWorld_DefeatStalfos` | Bool |  | ShadowTemple | undecided |  |
-| `DreamWorld_ResetPositionDekuSeed` | Bool | DreamWorld |  | undecided |  |
+| `DreamBossStage_DarkLink_DisappearShadow` | Bool | DreamWorld | DreamWorld | per player | Follows this game's own Dark Link; only the room's light or its arena area reads it. |
+| `DreamBossStage_Meg_Switch` | Bool | DreamWorld |  | per player | Only read by the arena's switch as it loads; nothing in the game sets it. |
+| `DreamWorld_BossRush` | Bool | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
+| `DreamWorld_BossRushBossCount` | Int | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
+| `DreamWorld_BossRush_Mode` | Int | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
+| `DreamWorld_DefeatStalfos` | Bool |  | ShadowTemple | per player | Written as the ice melts or the boat's Stalfos die, read by nothing; the ice and the kills are shared themselves. |
+| `DreamWorld_ResetPositionDekuSeed` | Bool | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
 | `Eldest_Daughter_Generate` | Bool | ForestTemple |  | undecided |  |
 | `EnemyInfo_SelectBattle` | Bool | DreamWorld |  | undecided |  |
 | `Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish` | Bool | DreamWorld, GanonCastle |  | undecided |  |
@@ -1069,7 +1069,7 @@ Flags a hook or host list names are only counted above.
 | `EscapeFromCrumblingGanonCastle_OpenLastGate` | Bool |  | GanonCastle | undecided |  |
 | `EscapeFromCrumblingGanonCastle_SetBackRubble` | Bool | GanonCastle |  | undecided |  |
 | `EscapeFromCrumblingGanonCastle_StartFireTrap_3F` | Bool | GanonCastle |  | undecided |  |
-| `FairySpirit_AppearPoint_WallOn` | Bool | BottomOfTheWell, ForestTemple |  | undecided |  |
+| `FairySpirit_AppearPoint_WallOn` | Bool | BottomOfTheWell, ForestTemple |  | per player | Only the camera's walls while this player's own song calls a fairy. |
 | `FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos` | Bool |  | DreamWorld, GanonCastle | undecided |  |
 | `FinalBattleField_Cloud` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FinalBattleField_ShouldDeleteMasterSword` | Bool | DreamWorld, GanonCastle |  | undecided |  |
@@ -1079,29 +1079,29 @@ Flags a hook or host list names are only counted above.
 | `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FireArrow_HasPass1stTarget` | Bool | HyruleField | HyruleField | undecided |  |
-| `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | undecided |  |
+| `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `FireTemple_BossGroundChange` | Bool | FireTemple |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `FireTemple_NaviHelp_Room0_02` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `FireTemple_NaviHelp_Room13_03` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `FireTemple_NaviHelp_Room24_00` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `FireTemple_Room04_IsAtCorrectArea` | Bool | FireTemple | FireTemple | undecided |  |
-| `FireTemple_Room08_SwitchWasReset` | Bool |  | FireTemple | undecided |  |
-| `FireTemple_Room10_SwitchWasReset` | Bool |  | FireTemple | undecided |  |
-| `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | undecided |  |
-| `FireTemple_Room13_SwitchWasReset` | Bool |  | FireTemple | undecided |  |
+| `FireTemple_Room04_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `FireTemple_Room08_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
+| `FireTemple_Room10_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
+| `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `FireTemple_Room13_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `Forbid_MelodyGet_Epona` | Bool |  | HyruleField | undecided |  |
-| `ForestTemple_FirstMessage_02` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_IsInFallingCeilingRoom` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_IsLeftOfTimeBLock` | Bool |  | FireTemple, ForestTemple, SacredForestMeadow | undecided |  |
-| `ForestTemple_NaviHelp00_01` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp00_02` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp00_03` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp00_04` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp02_RideElevator` | Bool | ForestTemple |  | undecided |  |
-| `ForestTemple_NaviHelp08_BoxMoved` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp08_InBack` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp08_InFront` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp16_01` | Bool |  | ForestTemple | undecided |  |
+| `ForestTemple_FirstMessage_02` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_IsInFallingCeilingRoom` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ForestTemple_IsLeftOfTimeBLock` | Bool |  | FireTemple, ForestTemple, SacredForestMeadow | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ForestTemple_NaviHelp00_01` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp00_02` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp00_03` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp00_04` | Bool | ForestTemple | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp02_RideElevator` | Bool | ForestTemple |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp08_BoxMoved` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp08_InBack` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp08_InFront` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp16_01` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `ForestTemple_NaviHelp_04_01` | Bool |  | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_04_02` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_14_01` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
@@ -1116,8 +1116,8 @@ Flags a hook or host list names are only counted above.
 | `ForestTemple_NaviHelp_22_01` | Bool |  | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_22_02` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_29_01` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `ForestTemple_Room06_CameraInArea` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_Room08_ClimbIvy_Near` | Bool |  | ForestTemple | undecided |  |
+| `ForestTemple_Room06_CameraInArea` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ForestTemple_Room08_ClimbIvy_Near` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Found_Npc_Hylia_013_Adult` | Bool | GerudoFortress |  | undecided |  |
 | `Found_Npc_Hylia_014_Adult` | Bool | GerudoFortress |  | undecided |  |
 | `Found_Npc_Hylia_015_Adult` | Bool | GerudoFortress |  | undecided |  |
@@ -1157,9 +1157,9 @@ Flags a hook or host list names are only counted above.
 | `GerudoFortress_Npc_Hylia_016_Adult_HaveHearCallingHelp` | Bool |  | GerudoFortress | undecided |  |
 | `GerudoFortress_Npc_Hylia_016_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | undecided |  |
 | `GerudoFortress_Npc_Hylia_016_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoTrainingGround_Dungeon_Room03_InSecretRoom` | Bool |  | GerudoTrainingGround | undecided |  |
-| `GerudoTrainingGround_Dungeon_Room08_InSecretRoom` | Bool |  | GerudoTrainingGround | undecided |  |
-| `GerudoTrainingGround_Dungeon_Room09_IsInWater` | Bool |  | GerudoTrainingGround | undecided |  |
+| `GerudoTrainingGround_Dungeon_Room03_InSecretRoom` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `GerudoTrainingGround_Dungeon_Room08_InSecretRoom` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `GerudoTrainingGround_Dungeon_Room09_IsInWater` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `GerudoValley_IsNearTreasureBox` | Bool | GerudoValley | GerudoValley | undecided |  |
 | `GerudoValley_Npc_Gerudo_002_Angry` | Bool |  | GerudoValley | undecided |  |
 | `GerudoValley_Npc_Gerudo_002_PlayerComeBridge` | Bool |  | GerudoValley | undecided |  |
@@ -1183,12 +1183,12 @@ Flags a hook or host list names are only counted above.
 | `Get_StoneOfWater_BigOctoAppear` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `Get_StoneOfWater_EnteredFlowerRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `Get_StoneOfWater_GetRutoLetter` | Bool | HyruleField |  | undecided |  |
-| `Get_StoneOfWater_InRoom06_TogetherwithRuto` | Bool | InsideJabuJabuBelly |  | undecided |  |
+| `Get_StoneOfWater_InRoom06_TogetherwithRuto` | Bool | InsideJabuJabuBelly |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `Get_StoneOfWater_MeetImpa` | Bool | HyruleCastle |  | undecided |  |
 | `Get_StoneOfWater_TalkWithImpa_AiScheduleControl` | Bool | HyruleCastle | HyruleCastle | undecided |  |
-| `Gimmick_Insidejabujabu_Updown_MoveWaterSwitch` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
+| `Gimmick_Insidejabujabu_Updown_MoveWaterSwitch` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Each game's own "the switch was let go" memory that arms its next press; the water's place and both played flags are shared. |
 | `Gimmick_MagicBeanSoil_KokiriForest_LostWood` | Bool | KokiriForest | LostWood | undecided |  |
-| `Gimmick_RedIce_Melted` | Bool |  | IceCavern | undecided |  |
+| `Gimmick_RedIce_Melted` | Bool |  | IceCavern | per player | Written as the ice melts or the boat's Stalfos die, read by nothing; the ice and the kills are shared themselves. |
 | `Gohma_IsLightingForBattle` | Bool | InsideTheDekuTree |  | undecided |  |
 | `GoronCity_BombHitsGoron006` | Bool | GoronCity |  | undecided |  |
 | `GoronCity_CandleStickNearGoron_IsOn` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1226,19 +1226,17 @@ Flags a hook or host list names are only counted above.
 | `GraveYard_Hylia_Dampe_002_Tombstone_Save_SE` | Bool | Graveyard | Graveyard | undecided |  |
 | `HaveEncountered_Token` | Bool | BottomOfTheWell, GerudoTrainingGround, IceCavern | BottomOfTheWell, GerudoTrainingGround, IceCavern | undecided |  |
 | `HavePlayedEvent.Dm_FinalBattle_0010` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `HavePlayedEvent.Dm_ForestTemple_0007` | Bool | ForestTemple |  | undecided |  |
-| `HavePlayedEvent.Dm_TimeTemple_0065` | Bool | Market |  | undecided |  |
-| `HavePlayedEvent.Dm_TimeTemple_0086` | Bool | HyruleField, Market |  | undecided |  |
-| `HavePlayedEvent.Dm_TimeTemple_0087` | Bool | HyruleField, Market |  | undecided |  |
-| `HavePlayedEvent.Dm_WaterTemple_0000` | Bool | HyruleField | HyruleField | undecided |  |
-| `HavePlayedEvent.Dm_WaterTemple_0022` | Bool | WaterTemple |  | undecided |  |
+| `HavePlayedEvent.Dm_ForestTemple_0007` | Bool | ForestTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `HavePlayedEvent.Dm_TimeTemple_0065` | Bool | Market |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `HavePlayedEvent.Dm_TimeTemple_0086` | Bool | HyruleField, Market |  | per player | Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to. |
+| `HavePlayedEvent.Dm_TimeTemple_0087` | Bool | HyruleField, Market |  | per player | Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to. |
+| `HavePlayedEvent.Dm_WaterTemple_0022` | Bool | WaterTemple |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `HavePlayedEvent.Entry_LonLonRanch` | Bool | HyruleField |  | undecided |  |
-| `HavePlayedEvent.ForestTemple_Room11_ElevatorStart` | Bool | ForestTemple |  | undecided |  |
 | `HavePlayedEvent.GerudoFortress_Npc_Hylia_016_Adult_PlayersMoveAway_Near` | Bool | GerudoFortress |  | undecided |  |
 | `HavePlayedEvent.Get_StoneOfFire_EscapeDungeon` | Bool | DeathMountainTrail |  | undecided |  |
 | `HavePlayedEvent.Get_StoneOfWater_MeetRuto` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | undecided |  |
-| `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | undecided |  |
+| `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | undecided |  |
 | `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | undecided |  |
 | `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | undecided |  |
@@ -1293,9 +1291,9 @@ Flags a hook or host list names are only counted above.
 | `HyruleField_Cave_IsEntered_00` | Bool |  | HyruleField | undecided |  |
 | `HyruleField_Cave_IsEntered_01` | Bool |  | HyruleField | undecided |  |
 | `HyruleField_GetOcarinaOfTime_Area` | Bool |  | HyruleField | undecided |  |
-| `IceCavern_Room01Demo_Far` | Bool |  | IceCavern | undecided |  |
-| `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | undecided |  |
-| `IceCavern_Room07_RightSide` | Bool |  | IceCavern | undecided |  |
+| `IceCavern_Room01Demo_Far` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `IceCavern_Room07_RightSide` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Impa_InterestZeldaLullaby_NoCheckFlag` | Bool |  | HyruleCastle | undecided |  |
 | `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | undecided |  |
 | `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | undecided |  |
@@ -1307,38 +1305,38 @@ Flags a hook or host list names are only counted above.
 | `InsideGanonCastle_NaviHint_08_02` | Bool |  | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
+| `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
+| `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
+| `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
+| `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `InsideTheDekuTree_BossArea_ChangeENVForBoss` | Bool | InsideTheDekuTree |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `InsideTheDekuTree_BossArea_ShutIn` | Bool | InsideTheDekuTree | InsideTheDekuTree | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
-| `InsideTheDekuTree_OnTheRoomH_MainRoom` | Bool | InsideTheDekuTree |  | undecided |  |
-| `InsideTheDekuTree_OnTheRoomI_MainRoom` | Bool |  | InsideTheDekuTree | undecided |  |
-| `InsideTheDekuTree_RoomA_NearScaffold` | Bool | InsideTheDekuTree | InsideTheDekuTree | undecided |  |
-| `InsideTheDekuTree_RoomK_Failure` | Bool |  | InsideTheDekuTree | undecided |  |
+| `InsideTheDekuTree_OnTheRoomH_MainRoom` | Bool | InsideTheDekuTree |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `InsideTheDekuTree_OnTheRoomI_MainRoom` | Bool |  | InsideTheDekuTree | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideTheDekuTree_RoomA_NearScaffold` | Bool | InsideTheDekuTree | InsideTheDekuTree | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideTheDekuTree_RoomK_Failure` | Bool |  | InsideTheDekuTree | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `InsideTheRoom_Npc_Hylia_013_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch_Tentacle_Gate` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_Switch1_InsideArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_Switch2_InsideArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_Switch2_OnlyLinkOrLuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_GetoffLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_Liftposition_On` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_PlayerOnUpstairsOfLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly_02` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_switchOn_Stone` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `Insidejaubjabu_Room06_OffRigLight` | Bool | InsideJabuJabuBelly |  | undecided |  |
+| `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_NearTheSwitch_Tentacle_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_Switch1_InsideArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_Switch2_InsideArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_Switch2_OnlyLinkOrLuto` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
+| `InsidejaubjabuBelly_gimic_GetoffLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | This player's own step on or off the lift; it feeds only the dungeon map's room step. The lift itself moves for every rider. |
+| `InsidejaubjabuBelly_gimic_Liftposition_On` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | This player's own step on or off the lift; it feeds only the dungeon map's room step. The lift itself moves for every rider. |
+| `InsidejaubjabuBelly_gimic_PlayerOnUpstairsOfLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | This player's own step on or off the lift; it feeds only the dungeon map's room step. The lift itself moves for every rider. |
+| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
+| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly_02` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
+| `InsidejaubjabuBelly_gimic_switchOn_Stone` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `Insidejaubjabu_Room06_OffRigLight` | Bool | InsideJabuJabuBelly |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `IsArrived_LonLonRanch_AfterMalonAppear` | Bool |  | HyruleField | undecided |  |
 | `IsSettingMapPlayerIconAnchor` | Bool |  | Graveyard, HyruleField | undecided |  |
 | `IsVisitLocation.GerudoValley` | Bool | HyruleField |  | undecided |  |
@@ -1585,7 +1583,7 @@ Flags a hook or host list names are only counted above.
 | `NPC_Zora_006_TalkArea` | Bool |  | ZoraDomain | undecided |  |
 | `NaviChat_BottomOfTheWater_With_HeavyBoot` | Bool |  | HyruleField, IceCavern, ZoraFountain | undecided |  |
 | `NaviChat_IsArrived_LakeHylia_Adult` | Bool | HyruleField | HyruleField | undecided |  |
-| `NaviHelp_ShadowTemple_17_A_01` | Bool |  | ShadowTemple | undecided |  |
+| `NaviHelp_ShadowTemple_17_A_01` | Bool |  | ShadowTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `Npc_Gerudo_004_TerrorReceived` | Bool |  | GerudoFortress | undecided |  |
 | `Npc_Goron_001_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
 | `Npc_Goron_001_Delete` | Bool | FireTemple |  | undecided |  |
@@ -1681,7 +1679,6 @@ Flags a hook or host list names are only counted above.
 | `Npc_Zora_KingZora_PlayerCameraIn` | Bool |  | ZoraDomain | undecided |  |
 | `Npc_Zora_Ruto_Adult_FastTouch` | Bool | WaterTemple |  | undecided |  |
 | `PlayerStatus.IsActiveGlassTruth` | Bool | HountedWasteland |  | undecided |  |
-| `RoyalFamilyTomb_Room00_Cleared` | Bool | Graveyard | Graveyard | undecided |  |
 | `SacredForestMeadow_Field_WolfosDefeat_01` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
 | `SacredForestMeadow_Field_WolfosDefeat_02` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
 | `SageOfFire_FromCrater` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1698,16 +1695,16 @@ Flags a hook or host list names are only counted above.
 | `SageOfWater_KingZora_RedIce_02` | Bool | ZoraDomain |  | undecided |  |
 | `Second_Daughter_Appears` | Bool | ForestTemple | ForestTemple | undecided |  |
 | `Second_Daughter_Generate` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `Sequence_IsInDreamWorld` | Bool | DreamWorld, FireTemple |  | undecided |  |
-| `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | undecided |  |
-| `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | undecided |  |
-| `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | undecided |  |
+| `Sequence_IsInDreamWorld` | Bool | DreamWorld, FireTemple |  | per player | Each player's own Boss Rush run or training. |
+| `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | per player | A lift crushed this player; shared, it would sink or reset another player's boat ride. |
+| `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SkullKid_OnCenter` | Bool |  | LostWood | undecided |  |
-| `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | undecided |  |
+| `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | undecided |  |
 | `SubEvent_FindRichard_RichardRivival` | Bool | Market |  | undecided |  |
 | `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | undecided |  |
@@ -1726,28 +1723,28 @@ Flags a hook or host list names are only counted above.
 | `UnderTheGrave_DampeRace_HeartGeted` | Bool | Graveyard | Graveyard | undecided |  |
 | `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | undecided |  |
 | `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | undecided |  |
-| `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | undecided |  |
-| `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | undecided |  |
+| `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Unlocked_ZoraDomain_00` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `Unlocked_ZoraDomain_01` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `WallCrack_Broke_DesertColossus_FairyFountain` | Bool | DesertColossus | DesertColossus | undecided |  |
-| `WaterTemple_DarkLinkRoom_DoorSide` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_DarkLinkRoom_RightSide` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_DarkLink_InBattle` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_IsPlayerInDarkLinkRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room00_Switch_NearThePlatform` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_Room00_Switch_NearTheShutter` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_Room01_NaviHelp` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room02_IsRightSide` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_Room03_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room06_NaviHelp` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room22_CreateDome` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room23_DeleteBackRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room23_DeleteFrontRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room23_ResetDeletedRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_SwitchDarkLinkDome` | Bool | WaterTemple | WaterTemple | undecided |  |
+| `WaterTemple_DarkLinkRoom_DoorSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_DarkLinkRoom_RightSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_DarkLink_InBattle` | Bool | WaterTemple | WaterTemple | per player | Follows this game's own Dark Link; only the room's light or its arena area reads it. |
+| `WaterTemple_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | per player | Each game sets it from its own switch; the results it leads to are shared (WaterTemple_Room04_00, WaterTemple_Room03_00). |
+| `WaterTemple_IsPlayerInDarkLinkRoom` | Bool | WaterTemple | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room00_Switch_NearThePlatform` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room00_Switch_NearTheShutter` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room01_NaviHelp` | Bool | WaterTemple | WaterTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `WaterTemple_Room02_IsRightSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room03_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | per player | Each game sets it from its own switch; the results it leads to are shared (WaterTemple_Room04_00, WaterTemple_Room03_00). |
+| `WaterTemple_Room06_NaviHelp` | Bool | WaterTemple | WaterTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `WaterTemple_Room22_CreateDome` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_Room23_DeleteBackRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_Room23_DeleteFrontRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_Room23_ResetDeletedRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_SwitchDarkLinkDome` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
 | `ZoraDomain_ActivateRutoReaction` | Bool |  | ZoraDomain | undecided |  |
 | `ZoraDomain_fallingWater` | Bool |  | ZoraDomain | undecided |  |
 | `ZoraRutoChild_ProhibitSaveSpawnInfo` | Bool |  | InsideJabuJabuBelly | undecided |  |

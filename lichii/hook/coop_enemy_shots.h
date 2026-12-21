@@ -45,8 +45,15 @@ bool SplitOn();
 // Row 211 (shot-reflect-211-4): a boss ball that a player sends back with a sword and its maker answers (Ganondorf's
 // light ball and charge ball, Phantom Ganon's): his volley (Parry) and the stun that ends a rally won are the same
 // attack as the shot. While one flies in a game, its maker's attack there goes on (CoopObjects AttackWithRally), so
-// a boss turn never hands him on mid-rally. Split shots or not.
+// a boss turn never hands him on mid-rally. design-boss-rally-0151 P-A: never a split shot (IsShooterBall).
 bool IsRallyBall(std::string_view name);
+// LICHII_COOP_BOSS_RALLY=0: the rally balls are split shots again (each game its own ball), only to compare: the
+// copy's own answer to a ball sent back in its game is gone (design-boss-rally-0151 P-A).
+bool RallyOn();
+// design-boss-rally-0151 P-A: a ball every game's copy boss makes from the owner's Shooter calls
+// (coop_boss_shooter_table.h): never split, never sent or deleted by the spawn sync (Decide keeps it, StopAtCreate
+// leaves it). The rally balls while RallyOn.
+bool IsShooterBall(std::string_view name);
 // What its maker's name starts with ("Enemy_Octorok" for Octorok_Bullet),
 // one or more; empty for a name that is no enemy shot.
 std::vector<std::string_view> MakersOf(std::string_view shot);

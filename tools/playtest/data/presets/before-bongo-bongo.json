@@ -1,7 +1,7 @@
 {
   "preset": "before-bongo-bongo",
   "version": 1,
-  "title": "Shadow Temple (Bongo Bongo): adult Link in the dungeon, boss key, 8 hearts",
+  "title": "Shadow Temple (Bongo Bongo): adult Link in the dungeon, boss key, 16 hearts",
   "spec": {
     "items": [
       "Weapon_Sword_Master",
@@ -9,8 +9,8 @@
       "bow",
       "PouchData.Armor_Adult_HoverBoot.StockNum"
     ],
-    "hearts": 8,
-    "max_hearts": 8,
+    "hearts": 16,
+    "max_hearts": 16,
     "boss_keys": [
       "ShadowTemple"
     ],
@@ -21,7 +21,8 @@
       "ShadowTemple_Level_StartBossBattle": 0,
       "HavePlayedEvent.ShadowTemple_BossWin": 0,
       "HavePlayedEvent.Dm_ShadowTemple_BossOut": 0,
-      "HavePlayedEvent.Dm_ShadowTemple_BossIn": 0
+      "HavePlayedEvent.Dm_ShadowTemple_BossIn": 0,
+      "IsChainLockDoorOpen.12557339757091997106": 1
     },
     "warp": {
       "scene": "ShadowTemple",
@@ -37,6 +38,8 @@
     "Link loads in the dungeon (ShadowTemple), not the boss rush room BongoBongoStage (a free-play warp into a rush room left both games black with no control; the Gohma preset goes through the dungeon too).",
     "Link is put before the boss door, outside the room: 1.5 units in front of the door placement on the side away from the room's centre (CoopBossDoor::StandFor, the spot the co-op door entry stands Link at; door rows in lichii/hook/coop_live_places.cpp kBossDoors). Walk through the door: the game's own door event or room asker makes the boss and asks its intro, in every game. (fix-boss-guest-unseen-0151: a place at the room's arrival point skipped that, so a game could have no boss and no intro while another fought it.)",
     "The age is set before the warp (Sequence_IsChildhood, then 30 frames), so a save of either age works.",
-    "The boss is made alive as docs/dungeons-boss.md (the boss set table) has it: the shared quest SageOfShadow is put back to its step BeforeBossRoom (the step before the one his appearance, ShadowTemple_BossAppear, moves it to), and the boss room's played flags (the intro and the death among them) and Bools to their before values."
+    "The boss is made alive as docs/dungeons-boss.md (the boss set table) has it: the shared quest SageOfShadow is put back to its step BeforeBossRoom (the step before the one his appearance, ShadowTemple_BossAppear, moves it to), and the boss room's played flags (the intro and the death among them) and Bools to their before values.",
+    "The boss door's lock is open (its Bool IsChainLockDoorOpen.12557339757091997106, hash 0x3f04ac16, set to 1 by its full name: the test setflag line hashes the name, it does not read a 0x hash; lichii/hook/coop_dungeon.cpp kLockDoorFlags, the boss row of this dungeon). The lock reads it when its room loads and removes itself, so Link walks through the door with no key press (the bridge's A press did not open the lock).",
+    "16 hearts: with 3 the walk in from the door ended in Game Over before the fight (Dodongo's lava)."
   ]
 }

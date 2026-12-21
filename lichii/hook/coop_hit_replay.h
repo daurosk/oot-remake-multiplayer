@@ -27,6 +27,10 @@ namespace CoopHitReplay {
 // The Life component (offsets as in coop_objects.cpp's notes, live dump 2026-11-09).
 inline constexpr std::uint64_t kActorComponents = 0x270;
 inline constexpr std::uint64_t kComponentLife = 0x2b8;
+// B-OPEN: the Life component's flags (CoopBossNative::addr::kLifeFlags); bit 6 lets a hit through the game's own
+// invincibility counts (CoopBossNative::HitGuard::TakesNoHit reads it so).
+inline constexpr std::uint64_t kLifeFlags = 0x1d18;
+inline constexpr std::uint32_t kLifeThroughGuard = 0x40;
 inline constexpr std::uint64_t kHitHeader = 0x1f8;
 inline constexpr std::uint64_t kHitAmount = 0x224;
 inline constexpr std::uint64_t kHitRecord = 0x240;
@@ -264,6 +268,11 @@ struct Hit {
     // ReplayStrength; 0: none, the record's own (WithHitKind) or the template's (a plain slash). Set for a PvP
     // strike's replay (our Link, a copy of the victim), so a finisher or a spin knocks down as in the attacker's game.
     std::uint32_t strength = 0;
+    // B-OPEN: another player's hit on our boss, which their copy took while our boss was open (Sync::OpenLately),
+    // its guard closed now: the Life's bit 6 (kLifeThroughGuard) is set with the write and cleared at the next Run
+    // (one game frame on: its Life step has run), so the step takes it through the invincibility. A bit the game
+    // set itself is left alone.
+    bool through_guard = false;
 };
 
 // Row 177 (every boss, every enemy): the actor a replayed hit names as its attacker (the record's +0x240). The
@@ -336,6 +345,7 @@ public:
             std::lock_guard lock(hits_mutex_);
             hits.swap(hits_);
         }
+        CloseOpened(guest, alive);
         std::vector<Written> out;
         for (const Hit& h : hits) {
             // A hit that waited too long (no game frame ran) is dropped.
@@ -401,6 +411,25 @@ public:
     void Forget() {
         std::lock_guard lock(ids_mutex_);
         lives_.clear();
+        opened_.clear();  // (that scene's actors are gone: never written to)
+    }
+
+    // B-OPEN: whether `life`'s bit 6 is ours now (set by a write, cleared at the next Run): a guard read then is
+    // not the game's own "open".
+    bool IsOpened(std::uint64_t life) {
+        std::lock_guard lock(ids_mutex_);
+        for (const auto& [actor, l] : opened_) {
+            if (l == life) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // B-OPEN: Life components whose bit 6 we set and have not cleared yet.
+    std::size_t Opened() {
+        std::lock_guard lock(ids_mutex_);
+        return opened_.size();
     }
 
     std::size_t Waiting() {
@@ -453,9 +482,33 @@ private:
         guest.Write(life + kHitHeader, header.data(), sizeof(header));
         guest.Write(life + kHitAmount, amount.data(), sizeof(amount));
         guest.Write(life + kHitRecord, rec.data(), sizeof(rec));
+        if (h.through_guard) {
+            std::uint32_t before = 0;
+            if (guest.Fetch32(life + kLifeFlags, kLifeThroughGuard, 0, &before) && (before & kLifeThroughGuard) == 0) {
+                std::lock_guard lock(ids_mutex_);
+                opened_.emplace_back(h.actor, life);
+            }
+        }
         const std::uint32_t present = 1;
         guest.Write(life + kHitRecord + 0xc, &present, 4);
         return Written{h.actor, life, h.amount, id, h.exact, real};
+    }
+
+    // B-OPEN: bit 6 cleared again where we set it, the actor still there with that same Life component.
+    void CloseOpened(CoopPuppet::Guest& guest, const std::function<bool(std::uint64_t)>& alive) {
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> opened;
+        {
+            std::lock_guard lock(ids_mutex_);
+            opened.swap(opened_);
+        }
+        for (const auto& [actor, life] : opened) {
+            std::uint64_t table = 0;
+            std::uint64_t now = 0;
+            if (alive(actor) && guest.Read(actor + kActorComponents, &table, 8) && table != 0 &&
+                guest.Read(table + kComponentLife, &now, 8) && now == life) {
+                guest.Fetch32(life + kLifeFlags, 0, kLifeThroughGuard, nullptr);
+            }
+        }
     }
 
     std::mutex hits_mutex_;
@@ -475,6 +528,7 @@ private:
     std::mutex ids_mutex_;
     std::uint32_t seq_ = 0x0fffu;  // (the first id 0x1000)
     std::unordered_map<std::uint64_t, Life> lives_;  // Life component: our writes into it
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> opened_;  // (actor, Life) under ids_mutex_ (B-OPEN)
 };
 
 } // namespace CoopHitReplay

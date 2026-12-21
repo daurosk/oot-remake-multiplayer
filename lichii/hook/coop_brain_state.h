@@ -37,6 +37,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -836,6 +837,14 @@ private:
     static std::optional<BrainState> ReadValues(CoopPuppet::Guest& guest, const Entry& e, std::span<const Slot> slots);
     // design-boss-sync-adult2 P0: the entry's fight line, when its blackboard holds a row or a watched key.
     void FightLineOf(CoopPuppet::Guest& guest, Entry& e);
+    // design-boss-rally-0151 P-B: the CCT gate's copies handed in (CoopCctGate), its notes.
+    void GateCopies();
+    struct CctRefused {
+        std::string name = "?";
+        std::int32_t owners = -1;
+        std::uint64_t count = 0;
+    };
+    std::unordered_map<std::uint64_t, CctRefused> cct_refused_;
     // Row 361: where the actor's Target slot `slot` holds its place (0: no component, or no place in it).
     static std::uint64_t TargetPosAt(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t slot);
     // SH2: a copy's aim slots (kAimSlots) set to its owner's place (mutex_ held).

@@ -175,6 +175,29 @@ std::optional<Record> FindRecord(CoopPuppet::Guest& guest, std::uint64_t maker, 
     return std::nullopt;
 }
 
+std::uint64_t RecordShot(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key, std::int32_t index) {
+    std::uint64_t map = 0;
+    std::uint32_t slots = 0;
+    if (shooter == 0 || key == 0 || index < 0 || !Get(guest, shooter + addr::kShooterMap, map) || map == 0 ||
+        !Get(guest, shooter + addr::kShooterSlots, slots) || slots == 0 || slots > kMaxSlots) {
+        return 0;
+    }
+    for (std::uint32_t s = 0; s < slots; ++s) {
+        const std::uint64_t entry = map + s * addr::kMapEntrySize;
+        std::uint32_t k = 0, count = 0;
+        std::uint64_t records = 0;
+        if (!Get(guest, entry, k) || k != key || !Get(guest, entry + addr::kEntryCount, count) ||
+            !Get(guest, entry + addr::kEntryRecords, records) || records == 0) {
+            continue;
+        }
+        if (static_cast<std::uint32_t>(index) >= std::min(count, kMaxRecords)) {
+            return 0;
+        }
+        return HandleActor(guest, records + static_cast<std::uint64_t>(index) * addr::kRecordSize + addr::kRecordShot);
+    }
+    return 0;
+}
+
 CoopPuppet::Call ReflectCall(std::uint64_t main_base, const Record& record) {
     CoopPuppet::Call c;
     c.function = main_base + addr::kRequestChangeStateReflected;

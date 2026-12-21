@@ -1527,6 +1527,25 @@ try {
         Write-File (Join-Path $cm '_off\characters.json') $csJsonN
         Write-File (Join-Path $cm '_off\romfs\Model\Player_Adult_C006.Player_Adult.bfres.zs') 'm'
         Check ((Get-KitCharacterSelectSeen $pm) -eq $seenFull) 'Character Select seen: a folder starting with _ is skipped (the game skips it)'
+        # Rows 2095-2097: his release zip extracted into mods (<zip folder>\mods\OoT Character Select): the game finds it
+        # there, so the key, the tab decision and his file hashes do too (the pack tool's character_select_folders).
+        $nm = Join-Path $ck 'nested-cs\mods'
+        $npm = Join-Path $nm 'contents\0400486024DEC000\coop-puppet\coop_puppet.json'
+        $nDir = Join-Path $nm 'CS-v9\mods\OoT Character Select'
+        Write-File (Join-Path $nDir 'characters.json') $csJsonN
+        Write-File (Join-Path $nDir 'romfs\Model\Player_Adult_C006.Player_Adult.bfres.zs') 'm'
+        Write-File (Join-Path $nm '_old\mods\X\romfs\a') 'm'
+        Write-File (Join-Path $nm 'contents\0400486024DEC000\coop-puppet\romfs\a') 'm'
+        Check ((@(Get-KitCharacterSelectDirs $nm $false) -join '|') -ceq 'CS-v9|_old|contents|CS-v9/mods/OoT Character Select') "Character Select dirs: the top folders, then mod folders deeper down (none under _ or contents) [$(@(Get-KitCharacterSelectDirs $nm $false) -join '|')]"
+        Check ((Get-KitCharacterSelectSeen $npm -Folder) -eq $nDir) 'Character Select seen: one folder deep in its zip folder'
+        Check ("$(Get-KitCharacterSelectSeen $npm)".StartsWith('CS-v9/mods/OoT Character Select|')) "Character Select seen: the nested name as the pack tool records it [$(Get-KitCharacterSelectSeen $npm)]"
+        Check (Test-KitCharselNative $npm) 'Character Select nested, no code patch of his: co-op tab'
+        Write-File (Join-Path $nDir 'exefs\E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips') 'IPS32EEOF'
+        Check (-not (Test-KitCharselNative $npm)) 'Character Select nested with his code patch: his tab'
+        Write-File (Join-Path $nDir "romfs\$blRel") 'lists'
+        Check ((Get-KitCharacterSelectFileHash $npm 'CS-v9/mods/OoT Character Select' $blRel) -eq $blSha) 'Character Select voices: the hash of a nested mod''s sound lists'
+        Check ((Get-KitCharacterSelectFileHash $npm 'CS-v9/../..' $blRel) -eq '') 'Character Select voices: a nested mod name out of mods is refused'
+        Remove-Item -LiteralPath (Join-Path $ck 'nested-cs') -Recurse -Force
         # v0.2.2: the pin's tool_folder (the zip's build-from-your-game) makes the game-derived files from the game's RomFS with the
         # kit's Python (a junction to a real Python here; skipped without one). A fake player.py writes Model\Made_By_Tool.bin
         # holding its arguments, warns on stderr, and exits 1 when FAIL_TOOL is in its folder.

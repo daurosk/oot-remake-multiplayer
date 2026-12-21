@@ -148,10 +148,10 @@ except the split shots below.
   out from it in a cross. As copies flown on the owner's path the shockwaves hurt nobody but the owner. **Done
   (split shot):** every game makes its own bolt and its own four shockwaves, seen and felt in that game only, so
   each player dodges one cross, the same one, at the same moment.
-- **Stage 2, the ball rally:** today one player rallies with him, the others watch. **Done (split shot):** each
-  player gets their own ball at the same moment, seen and played in their own game only. The owner's Ganon sends
-  it back as alone; a copy's cannot (his AI runs in the owner's game), so a ball sent back into him stuns him in
-  that game and the stun hand-over gives him to that player for the sword hits.
+- **Stage 2, the ball rally:** **one shared ball** (design-boss-rally-0151 P-A; it was a split shot, two balls at
+  two Links): every copy's Shooter makes the owner's shot (one native ball per screen from the same call); a
+  return goes to the owner, whose Ganon answers it (volley, knockdown), and comes back to every game as a reflect.
+  Who the ball goes to next (every player in turn) is P-C.
 - **Stage 2, the goal (asked for, the hardest):** he does not go down until **half of the players** have sent
   their ball back into him. Each game reports its return to the server (a new message, or a DAMAGE 0 with the
   rally's round), the server counts the players of that round, and the knockdown is held in every game (the
@@ -196,9 +196,8 @@ except the split shots below.
   its orders carried through the game's own message path) is its own branch, twinrova-a-01110.
 
 ### Ganondorf (Ganon's Tower)
-- **Energy ball rally, multi-ball, light arrows:** the same as Phantom Ganon's stage 2 (asked for): his ball at
-  every player at once (split shot; `DungeonBossGanondrof_Bullet_` is on the list, his own `Ganondorf_Bullet_*`
-  names to be read in a run), and he goes down only when half of the players have sent theirs back into him; a
+- **Energy ball rally, multi-ball, light arrows:** the same as Phantom Ganon's stage 2 (asked for): one shared ball
+  (design-boss-rally-0151 P-A: `IsRallyBall` names are never split; his other `Ganondorf_Bullet_*` shots stay split), and he goes down only when half of the players have sent theirs back into him; a
   light arrow from any player stuns him for all.
 - **Row 211 (a ball sent back by a player who does not own him):** the ball is a split shot, so the hitter's own
   ball goes back natively in the hitter's game, into that game's copy Ganondorf. Its hit there is his own
@@ -241,14 +240,14 @@ for every row unless the row says otherwise:
 | Barinade | tentacles, jellyfish ring | turn rule + perception (plain parts of his group) | coop_objects_sync.cpp:425-428 | the ring spins at the turn's player | - |
 | Phantom Ganon | painting charge | turn rule + perception; the painting's own tree runs per game from its game's messages | coop_objects_sync.cpp:431-435; bsc-leftover-read (PG painting P1) | the rider comes at the owner's target on both screens | - |
 | Phantom Ganon | leap bolt + 4 shockwaves | no target: the room's middle; split, every game its own | coop_enemy_shots.cpp:50-53, 66 | each player dodges the same cross in their own game | - |
-| Phantom Ganon | light balls (stage 2) | split: every game's copy fires its own ball, at that game's own Link | coop_enemy_shots.cpp:53-56, 66; "Split shot" above | each player rallies their own ball at the same moment | **not seen in a game** (the #150 report: "light orbs go at player 1" was before 0.11.9) |
+| Phantom Ganon | light balls (stage 2) | shooter ball: every copy's Shooter makes the owner's shot; a return goes to the owner and comes back as a reflect call | coop_enemy_shots.cpp IsShooterBall, coop_boss_shooter_table.h, design-boss-rally-0151 P-A | one ball, same place on every screen | **not seen in a game** (the #150 report: "light orbs go at player 1" was before 0.11.9) |
 | Volvagia | flight + fire breath | turn rule + perception; the breath is a lasting beam that follows the body | coop_enemy_shots.cpp:15-19 | the breath points where the owner's body points | - |
 | Volvagia | falling rocks | each game's arena, at its own Link | "Volvagia's falling rocks" below (row 234) | rocks fall on every player | whether a copy's Volvagia switches its arena on: not checked in a game |
-| Morpha | tentacle grab | every tentacle runs in her owner's game (boss_parts_follow_root); with boss_steer_all each goes at her pick, the Spin (the grab) at the owner's Link (design-boss-darklink-morpha-0144 C1) | coop_boss_game.cpp Steer, coop_boss_aim.h FollowsRoot / KeepsOurLink | slams at every player on land; only the owner's Link is grabbed | - |
+| Morpha | tentacle grab | every tentacle runs in her owner's game (boss_parts_follow_root); with boss_steer_all each goes at her pick, the Spin (the grab) at the owner's Link (design-boss-darklink-morpha-0144 C1). B-GRAB: a tentacle run in another player's game (own_owner) goes at that player's Link when her owner picked them, and in the Spin her owner may pick a player who runs a tentacle (FilterGrab), so the grab happens in the grabbed player's game; the owner's own tentacles keep the owner's Link. `LICHII_COOP_BOSS_GRAB_ANY=0` turns it off | coop_boss_game.cpp Steer, coop_boss_aim.h FollowsRoot / KeepsOurLink / FilterGrab / CopyRootPick | slams at every player on land; the owner's Link is grabbed, and a player whose game runs a tentacle (not proven in a game) | - |
 | Bongo Bongo | slam, clap, punch (both hands) | both hands follow the body's owner; the turn rule turns the group at either hand's end | coop_objects_sync.cpp:444-446; boss_turns.hpp:42-44 | both hands go at players picked in one game | own hands per player: design-boss-part-targets phase 6 (to build); clap aim not known (read-bpt-5) |
 | Twinrova (sisters) | fire and ice beams | each sister has her own player (own_owner, server `pick_part_owner`) and aims in that player's game; every game makes the bullet (split) at the owner's prepared place (shooter table) | coop_objects_sync.cpp:451-462; coop_boss_shooter_table.h:12-16, 37 | each sister goes at her own player on both screens | not seen in a game |
 | Twinrova (fused) | fire, ice, mixed shots | turn rule (4 ends, 12 s) + perception; split, at the owner's place | boss_turns.hpp:33-34; coop_boss_shots.cpp:37 | she shoots at the turn's player on both screens | - |
-| Ganondorf | energy balls, multi-ball | split: every game's copy fires its own, at its own Link | coop_enemy_shots.cpp:46, 66-68 | each player rallies their own | **not seen in a game**; his volley (Parry) on a copy: NoteOwnRally, not seen |
+| Ganondorf | energy balls, multi-ball | light/charge balls shared (one ball, the owner's), other shots split | coop_enemy_shots.cpp IsSplitShot (IsRallyBall), design-boss-rally-0151 P-A | one ball; a non-owner's charge-ball return is P-C (IsReflect) | **not seen in a game** |
 | Ganondorf | dash, slam, shockwaves | turn rule + perception; shocks split | coop_enemy_shots.cpp:58-61 | at the turn's player | - |
 | Ganon | sword swings, tail | turn rule (2 ends, 6 s) + perception | boss_turns.hpp:39-41 | he faces the turn's player | - |
 | Dead Hand | grab (hands), bite | the hands are plain enemies (the nearer player owns each); his body: turn rule + perception | "Mini-bosses" below (row 232) | a hand grabs the player near it | - |
@@ -532,7 +531,21 @@ the policy picks, per boss and frame: while stunned the nearest; else whoever hi
 in 40 m, kept until another is 2 m nearer. The pick goes into slot 0 by the game's ActorLink::Set (main+0x2bc440),
 only while the slot already holds an actor (kind 2), at most 4 sets a second. Hits on a real-Player copy go to that
 player in the boss's samples (object component 35, `aim`), taken there by HurtOurLink; copies face the same pick.
+Since fix-boss-target-t2-0151 the owner also sends each such hit's record kind words (component 42, `aim_kinds`), and
+the hurt player's game takes the game's own hit of that kind (HurtOurLinkNative: its knockback, burn, freeze or
+shock); a hit with no kind words, or with zero attack words, keeps the plain HurtOurLink. Lines: the owner's
+`boss aim: our boss hit P<n>'s real-Player copy: sent as hit <seq> (<q> quarters, kind [<words>])`, the hurt
+player's `... we take <q> quarters (HurtOurLinkNative)`.
 `LICHII_COOP_BOSS_AIM=0` turns steering off. The guesses are logged once as `coop: boss aim guess:` lines.
+
+Close and reassert (fix-boss-target-t1b-0151): a fit player (a candidate: in the area, not downed or away) within 3 m
+of the boss (`kCloseM`) takes the pick at once while the current pick is farther than 3 m, before the attack hold, the
+hitter and the hysteresis; the gate lets that new pick in mid-attack and within its 4 s dwell. Two players both within
+3 m keep the one picked. When the game's own perception writes another body over our pick in slot 0 (it puts our own
+Link back), the gate sets our pick again on the next frame between attacks, at most once a second (`kReassertUs`; the
+old put-back fought it 4 times a second). Lines: `boss aim: <boss>: the game wrote ... over our pick: <who> set again
+(n this fight)`, and `reasserts=n` on the fight's end line. Tests: `boss_aim_test.cpp` (T1b). **Not proven in a
+game:** that the boss keeps going at the close player after the re-set.
 
 Refill (design-boss-twinrova-ganondorf-0144 phase G1, with `boss_steer_all`): a steered boss whose slot 0 held an actor
 this fight and holds none for 3 s gets a player put back, again every 3 s while it lasts (never in an event or its

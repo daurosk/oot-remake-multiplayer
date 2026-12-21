@@ -524,7 +524,8 @@ TEST_CASE("boss aim: a boss's hits on other players' bodies are said and summed 
     AimWatch w;
     const std::vector<AimRead> reads{Slot(kCopy2, 1.0f)};
     w.Step(0, reads, {});
-    const std::vector<AimContact> hits{{kBoss, 2, true, 4}, {kBoss, 3, false, 0}, {0x1234, 2, true, 4}};
+    const std::vector<AimContact> hits{{kBoss, 2, true, 4, std::nullopt}, {kBoss, 3, false, 0, std::nullopt},
+                                       {0x1234, 2, true, 4, std::nullopt}};
     const auto lines = w.Step(16'667, reads, hits);
     CHECK(Has(lines, "hit P2's real-Player copy (sum 4; 1 hits so far) (N2)"));
     CHECK(Has(lines, "hit P3's pack puppet (sum 0; 2 hits so far) (N2)"));

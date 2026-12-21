@@ -275,7 +275,7 @@ TEST_CASE("forms gate: P6 kinds count their own kills, the fixed Freezard folds 
     const auto fixed = CounterFor("Enemy_Freezard_Fixed");
     REQUIRE(fixed);
     CHECK(fixed->counter == "Enemy_Freezard");
-    // A plain Lizalfos counts as itself, not as the mid-boss kind (its own counter).
+    // A plain Lizalfos raises its own counter, not the mid-boss kind's (the kind's sum adds it: R-alias, CountersOf).
     const auto plain = CounterFor("Enemy_Lizalfos");
     REQUIRE(plain);
     CHECK(plain->counter == "Enemy_Lizalfos");
@@ -379,13 +379,16 @@ TEST_CASE("forms gate: all unlocked offers every finished kind with no kill, and
     // water, wall kinds and mini-bosses of design-form-kinds-families-0143 phases 1 to 7), nothing killed on this save.
     std::vector<std::string_view> kinds;
     Save save;
+    int counters = 0;
     for (const auto& form : CoopEnemyForms::kForms) {
         kinds.push_back(form.enemy);
-        if (const auto c = CounterFor(form.enemy)) {
-            save.ints[c->hash] = 0;
+        for (const Counter& c : CountersOf(form.enemy)) {  // (its own counter and its aliases', R-alias)
+            save.ints[c.hash] = 0;
+            ++counters;
         }
     }
     REQUIRE(kinds.size() == 45);
+    CHECK(counters == static_cast<int>(kinds.size() + std::size(kAliases)));
     int reads = 0;
     const ReadInt read = [&](std::uint32_t h) {
         ++reads;
@@ -400,7 +403,7 @@ TEST_CASE("forms gate: all unlocked offers every finished kind with no kill, and
     reads = 0;
     CHECK(b.Read(kinds, read, true));
     // design-form-unlock-banner (a): the counters are still read with `all` (for the unlock notice); the set is all.
-    CHECK(reads == static_cast<int>(kinds.size()));
+    CHECK(reads == counters);
     std::vector<std::string> all(kinds.begin(), kinds.end());
     CHECK(b.Kinds() == all);
     for (const auto k : kinds) {

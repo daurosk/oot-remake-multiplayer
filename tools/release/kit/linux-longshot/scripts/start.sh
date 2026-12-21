@@ -76,6 +76,11 @@ done
 # the player's data/game, saves, settings and logs move into "Squadala files", nothing of theirs is deleted).
 [[ $KIT == "$KIT_TOP" ]] || kit_layout_tidy_at_start "$KIT_TOP"
 
+# After an update this script is started in place of the one before (exec, below), with that one's start lock (fd 9)
+# still open: closed before the copy below is started, which would hold the old lock for the whole start ("This kit is
+# starting already", no game, after each update with no terminal: also from a kit whose own start.sh leaves it open).
+exec 9>&-
+
 # Without a terminal, what is said goes to data/logs/start.log too.
 mkdir -p "$LOGS" 2>/dev/null || true
 # The copy (tee) is a process of its own that bash does not wait for: at the end of the start (kit_start_log_wait,

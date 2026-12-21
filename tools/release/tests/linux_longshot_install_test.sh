@@ -656,6 +656,7 @@ if [[ $(uname -s) == Linux && $(id -u) != 0 ]]; then
     upd_start 'newer v9.9.9' 0 3
     check 'start.sh, no terminal, auto_update = ask: updates, then the new kit plays once; one line' bash -c \
         '[[ "$1 $2 $3" == "0 1 1" && $(wc -l <"$4") == 1 ]] && grep -q "update: checked: updated from .* to v9\.9\.9$" "$4"' _ "$code" "$plays" "$launches" "$upd"
+    ((code == 0)) || tail -n 20 "$tmp/upd.out"
     upd_start 'newer v9.9.9' 0 1
     check 'start.sh: a failed update says so and this version plays' bash -c \
         '[[ "$1 $2 $3" == "0 1 1" ]] && grep -q "update: failed: the update to v9\.9\.9 ended 1" "$4"' _ "$code" "$plays" "$launches" "$upd"

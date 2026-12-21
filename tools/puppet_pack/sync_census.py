@@ -11,11 +11,11 @@ Two halves:
 
   walks every Banc scene: each placement of a placed-object name (PREFIXES) is bound to its room logic node (the
   AiGroup's References, as eye_switches.switch_events binds them), and the tool records per family (the name without
-  "Obj_" and its "_A_01..." variant): placements, logic nodes, scenes, the wired inputs of its nodes, and every OUTPUT
+  "Obj_" and its "_A_01..." variant): placements, logic nodes, scenes, the wired inputs of its nodes, and every bool OUTPUT
   plug another node of the same graph reads (a module call reads it in its caller's graph, so module boundaries need
   no following). For every node it records the flags it reads (a GameDataName* string input of a Hold/Query node) and
-  sets (of a Trigger/Set node), kept when GameDataList saves them (ResetTypeValue 8 or 24, census_rows.SAVED). For a
-  family with no logic node it reads the pack's ActorParam chain: a LifeRef, an AI (AIInfoRef/ASRef... see PACK_KEYS).
+  sets (of a Trigger/Set node), kept when GameDataList saves them (ResetTypeValue 8 or 24, census_rows.SAVED). For every
+  family it reads the pack's ActorParam chain: a LifeRef, an AI (AIInfoRef/ASRef... see PACK_KEYS).
   It writes tools/puppet_pack/sync_census.json (committed: names and counts only).
 
   classify (no romfs: reads the committed json, the hook's sources and the committed reasons file):
@@ -197,17 +197,16 @@ def scan(romfs, log=print):
         row = {"names": sorted(f["names"]), "placed": f["placed"], "nodes": f["nodes"], "scenes": sorted(f["scenes"]),
                "inputs": sorted(f["inputs"]),
                "plugs": {p: {"reads": v["reads"], "scenes": sorted(v["scenes"])} for p, v in sorted(f["plugs"].items())}}
-        if not f["nodes"]:
-            keys = set()
-            for name in row["names"]:
-                src = os.path.join(romfs, "Pack", "Actor", name + ".pack.zs")
-                if not os.path.isfile(src):
-                    continue
-                with open(src, "rb") as fh:
-                    members = sarc.read(dicts.decompress(fh.read()))
-                comps = actor_components(members, name) or {}
-                keys.update(k for k in PACK_KEYS if comps.get(k))
-            row["pack"] = sorted(keys)
+        keys = set()
+        for name in row["names"]:
+            src = os.path.join(romfs, "Pack", "Actor", name + ".pack.zs")
+            if not os.path.isfile(src):
+                continue
+            with open(src, "rb") as fh:
+                members = sarc.read(dicts.decompress(fh.read()))
+            comps = actor_components(members, name) or {}
+            keys.update(k for k in PACK_KEYS if comps.get(k))
+        row["pack"] = sorted(keys)
         out[fname] = row
     log(f"sync census: {len(out)} families, {sum(r['placed'] for r in out.values())} placements, "
         f"{len(flags)} saved flags read or set by room graphs")
@@ -263,7 +262,8 @@ class Rules:
                                                  "bool IsGravestone(", "bool IsRoller(", "bool IsFaller(",
                                                  "bool IsLyingKey(", "bool IsGoldToken(", "bool IsCapstan(",
                                                  "bool IsShifter(", "bool IsWorldObject(")),
-        (os.path.join(HOOK, "coop_objects_sync.cpp"), ("bool RemovedWhenTaken(",)),
+        (os.path.join(HOOK, "coop_objects_sync.cpp"), ("bool RemovedWhenTaken(", "bool IsShared(",
+                                                        "bool IsOwnFollower(")),
         (os.path.join(HOOK, "coop_platforms.cpp"), ("bool IsDriver(",)),
     )
 
@@ -273,6 +273,10 @@ class Rules:
         self.prefixes, self.parts, self.grass = _array(top, "kPrefixes"), _array(top, "kParts"), _array(top, "kGrass")
         taken = _body(_read(repo, os.path.join(HOOK, "coop_objects_sync.cpp")), "bool RemovedWhenTaken(")
         self.taken_prefixes, self.taken_parts = _array(taken, "kPrefixes"), _array(taken, "kParts")
+        # IsShared leaves these out before its Animal_ rule: each game's own (dogs, Epona, called horses)
+        own = _body(_read(repo, os.path.join(HOOK, "coop_objects_sync.cpp")), "bool IsOwnFollower(")
+        self.own_prefixes = tuple(re.findall(r'starts_with\("([^"]+)"\)', own))
+        self.own_names = frozenset(re.findall(r'name == "([^"]+)"', own))
         self.driver_parts = _array(_body(_read(repo, os.path.join(HOOK, "coop_platforms.cpp")), "bool IsDriver("),
                                    "kParts")
 
@@ -312,8 +316,14 @@ class Rules:
                 or n.startswith(("Obj_FireTemple_HammerSlipPillar_", "Obj_HammerSwitch_", "Obj_Dungeon_SmallKey"))
                 or n == "Obj_Token_Gold" or (n.endswith("_Gold") and self.is_breakable(n[: -len("_Gold")])))
 
-    # coop_objects_sync.cpp RemovedWhenTaken (its Enemy_/Npc_ branches do not reach placed objects)
+    # coop_objects_sync.cpp IsOwnFollower
+    def is_own_follower(self, n):
+        return n.startswith(self.own_prefixes) or n in self.own_names
+
+    # coop_objects_sync.cpp RemovedWhenTaken and IsShared (its Enemy_/Npc_ branches do not reach placed objects)
     def is_taken(self, n):
+        if self.is_own_follower(n):
+            return False
         return (n.startswith(tuple(self.taken_prefixes)) or any(p in n for p in self.taken_parts)
                 or n.startswith("Animal_") or self.is_breakable(n))
 
@@ -344,10 +354,8 @@ TABLES = (
     ("boss door", "coop_boss_door.cpp"),
     ("presence gates", "coop_presence_gates.inc"),
     ("pickups", "coop_pickup_share_table.inc"),
-    ("drops", "coop_drops.cpp"),
     ("pivot", "coop_pivot.h"),
     ("event result", "coop_event_result.cpp"),
-    ("bomb flowers", "coop_spawn.cpp"),
 )
 
 
@@ -396,6 +404,8 @@ class Carriers:
                 for f in files:
                     if f.endswith((".cpp", ".h", ".inc", ".hpp")):
                         self.flags |= _lits(_read(repo, os.path.relpath(os.path.join(dp, f), repo)))
+        # Left out of the shared lists on purpose: a literal that says "not shared" is no carrier.
+        self.not_shared = frozenset(_array(_read(repo, os.path.join(HOOK, "coop_dungeon.cpp")), "kNotShared"))
 
     @staticmethod
     def _plug_lines(block, name_at, plug_at):
@@ -472,10 +482,11 @@ def scenery(row):
 
 
 def derived(row):
-    """Made and removed by its room's logic only: no plug of it is read, and its wired inputs only create, delete or
-    reset it. Each game computes it from what feeds those inputs: saved flags (the flag census below) and other
-    actors' plugs (the plug census)."""
-    return row["nodes"] and not row["plugs"] and set(row["inputs"]) <= NOT_DRIVING
+    """Made and removed by its room's logic only: no plug of it is read, its wired inputs only create, delete or reset
+    it, and its pack has no life and no AI that could change it by itself. Each game computes it from what feeds those
+    inputs: saved flags (the flag census below) and other actors' plugs (the plug census)."""
+    return (row["nodes"] and not row["plugs"] and set(row["inputs"]) <= NOT_DRIVING
+            and not {"LifeRef", "AIInfoRef"} & set(row.get("pack", ())))
 
 
 def classify(doc, carriers, reasons):
@@ -511,7 +522,9 @@ def classify(doc, carriers, reasons):
             plug_rows.append((key, pv, pd))
     for name, f in sorted(doc["flags"].items()):
         why = reasons.of("flag", name)
-        if name in carriers.flags:
+        if name in carriers.not_shared:
+            v, d = "per player", "left out of the shared flags on purpose (coop_dungeon.cpp kNotShared)"
+        elif name in carriers.flags:
             v, d = "named", "a hook or host list names it"
         elif why:
             v, d = "per player", why
@@ -571,7 +584,8 @@ def markdown(doc, carriers, reasons, undecided):
            "event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's",
            "Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.",
            "**derived** = made and removed by its room's logic only (no plug of it read, no input but create, delete,",
-           "reset): each game computes it from the flags and plugs that feed it, which are census lines themselves.",
+           "reset, no life and no AI of its own): each game computes it from the flags and plugs that feed it,",
+           "which are census lines themselves.",
            "",
            "## Families",
            "",

@@ -10,6 +10,8 @@ family *DoorChainLock A lock's state is its saved flag and the shared small keys
 
 # design-sync-holes-sweep-0152 section 4.5 verdicts (KEEP per player).
 family Fairy_HidingHole_FairyFountain A fairy heals the player who catches it; a fountain refills each time you enter.
+family Fairy A fairy heals the player who catches it.
+family FairySpirit A fairy heals the player who catches it.
 family FairySpirit_AppearPoint_* Each player's song calls their own fairy.
 plug GossipStone.IsCreateCompleteFairySpirit Each player's song calls their own fairy at a gossip stone.
 family CrumblingGanonCastle_CrumblingPlatform They fall under the player who walks there. A path never closes for a player who has not used it.
@@ -29,9 +31,14 @@ family AttentionRock One player's own lesson (the Z-target tutorial).
 family Common_Bed Each player sleeps in their own game.
 family SinkingLure The fishing pond is each player's own.
 family ZoraDomain_DivingGame One player's own diving game.
+family Animal_Dog_* A dog follows its own player; each game runs its own (coop_objects_sync.cpp IsOwnFollower).
+family Animal_Epona_* Epona comes to her own rider; the ride sync shows the other player's (IsOwnFollower, coop_ride.h).
+family Animal_Horse A horse comes to the player who called it; each game runs its own (IsOwnFollower).
+family Animal_Horse_For_Ingo A horse comes to the player who called it; each game runs its own (IsOwnFollower).
 plug Animal_Cucco*.IsLifted Each player carries their own cucco (design appendix A: per player).
 plug Animal_Cucco_HrlCity.IsActiveAngryMode The cuccos turn on the player who hit them (design appendix A: per player).
 plug Animal_Dog_*.IsTakenAway A lost dog follows the player who found it (design appendix A: per player).
+plug Animal_Epona_Adult.IsFollowingRider Epona follows the player who rides her (design appendix A: per player).
 plug Animal_SuperCucco.IsLifted Each player carries their own cucco (design appendix A: per player).
 plug TimeTemple_MasterSword.ReceiveDoAction Each player draws the sword in their own game (design appendix A: per player).
 

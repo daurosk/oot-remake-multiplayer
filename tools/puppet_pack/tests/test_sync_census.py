@@ -75,7 +75,8 @@ class ScanTest(unittest.TestCase):
 
 
 class FakeCarriers:
-    flags = {"Shared_Flag"}
+    flags = {"Shared_Flag", "Boss_ShutIn"}
+    not_shared = {"Boss_ShutIn"}
 
     def of(self, names):
         if any(n.startswith("Obj_TBox") for n in names):
@@ -96,9 +97,11 @@ def fake_doc():
         "Rock": fam(["Obj_Rock_A_01"], 0, pack=["PhysicsRef"]),
         "Pillar": fam(["Obj_Pillar_A_01"], 0, pack=["LifeRef"]),
         "Wall": fam(["FldObj_AirWall_A_01"], 2, inputs=["Logic_Create", "Logic_Delete"]),
+        "Block": fam(["Obj_Block_A_01"], 1, inputs=["Logic_Create"], pack=["AIInfoRef"]),
         "Fairy": fam(["Obj_Fairy_A_01"], 1, ["Dead"], ["Spawn"]),
     }, "flags": {"Shared_Flag": {"table": "Bool", "read": ["S"], "set": []},
                  "S_NaviHelp_01": {"table": "Bool", "read": ["S"], "set": []},
+                 "Boss_ShutIn": {"table": "Bool", "read": ["S"], "set": []},
                  "Lone_Flag": {"table": "Bool", "read": [], "set": ["S"]}}}
 
 
@@ -119,19 +122,20 @@ class ClassifyTest(unittest.TestCase):
     def test_verdicts(self):
         fams, plugs, flags, holes = sc.classify(fake_doc(), FakeCarriers(), self.reasons)
         v = {k: verdict for k, verdict, _ in fams}
-        self.assertEqual(v, {"Fairy": "per player", "Pillar": "HOLE", "Pot": "carried", "Rock": "scenery",
+        # a room-made object with an AI of its own is not derived: nothing proves the games agree on it
+        self.assertEqual(v, {"Block": "HOLE", "Fairy": "per player", "Pillar": "HOLE", "Pot": "carried", "Rock": "scenery",
                              "TBox": "carried", "Torch": "HOLE", "Wall": "derived"})
         p = {k: verdict for k, verdict, _ in plugs}
         # a carrier delivers only its own plugs: a pot's life, not its Wobble
         self.assertEqual(p, {"Fairy.Dead": "per player", "Pot.Dead": "carried", "Pot.Wobble": "HOLE",
                              "TBox.OpenState": "carried", "Torch.Burning": "HOLE"})
         self.assertEqual({k: x for k, x, _ in flags},
-                         {"Lone_Flag": "HOLE", "S_NaviHelp_01": "per player", "Shared_Flag": "named"})
-        self.assertEqual(holes, ["family Pillar", "family Torch", "flag Lone_Flag", "plug Pot.Wobble",
+                         {"Boss_ShutIn": "per player", "Lone_Flag": "HOLE", "S_NaviHelp_01": "per player", "Shared_Flag": "named"})
+        self.assertEqual(holes, ["family Block", "family Pillar", "family Torch", "flag Lone_Flag", "plug Pot.Wobble",
                                  "plug Torch.Burning"])
 
     def test_gate_new_hole_and_stale_line(self):
-        undecided = ["family Pillar", "family Torch", "flag Lone_Flag", "plug Torch.Burning", "family Gone"]
+        undecided = ["family Block", "family Pillar", "family Torch", "flag Lone_Flag", "plug Torch.Burning", "family Gone"]
         new, stale = sc.gate(fake_doc(), FakeCarriers(), self.reasons, undecided)
         self.assertEqual(new, ["plug Pot.Wobble"])
         self.assertEqual(stale, ["family Gone"])
@@ -161,6 +165,10 @@ class HookRulesTest(unittest.TestCase):
         self.assertFalse(r.is_world("Obj_CandleStick_TimeExtinguish_A_01"))
         self.assertFalse(r.is_world("Obj_HrlCity_Shop_DoorChainLock_A_01"))
         self.assertTrue(r.is_taken("Obj_TBox_A_01"))
+        self.assertTrue(r.is_taken("Animal_Cow"))
+        for own in ("Animal_Dog_White", "Animal_Epona_Adult", "Animal_Horse", "Animal_Horse_For_Ingo"):
+            self.assertFalse(r.is_taken(own), own)  # IsOwnFollower: each game's own
+        self.assertTrue(r.is_taken("Animal_Horse_Wagon"))
         self.assertTrue(r.is_driver("Obj_InsideTheDekuTree_ElevatorLift_A_01"))
 
     def test_tables_read(self):
@@ -168,6 +176,8 @@ class HookRulesTest(unittest.TestCase):
         self.assertIn("OnState", c.switch_plugs.get("Obj_StepSwitch_A_01", set()))
         self.assertTrue(c.eye_plugs and c.riders and c.groups and c.event_plugs)
         self.assertIn("DodongoCavern_CandleStick", c.flags)
+        self.assertIn("InsideTheDekuTree_BossArea_ShutIn", c.not_shared)
+        self.assertEqual(c.of(["Obj_Fairy_HidingHole_FairyFountain"]), [])  # drops are not placed objects
         self.assertEqual(c.of(["Obj_CandleStick_TimeExtinguish_A_01"]), [])  # phase 1 gives it its carrier
 
 

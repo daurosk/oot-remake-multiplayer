@@ -189,7 +189,30 @@ bool IsLyingKey(std::string_view name) {
 }
 
 bool IsGoldToken(std::string_view name) {
-    return name == "Obj_Token_Gold";
+    if (name == "Obj_Token_Gold") {
+        return true;
+    }
+    return IsSeedGoldDrop(name);
+}
+
+bool IsSeedGoldDrop(std::string_view name) {
+    // audit-rando-coop-locations-0152: OOTRR (pinned v0.9.1) shuffle_skulltulas has the Skulltula drop
+    // "<pickup>_GS" (pickup_pack/kit.rs SUFFIX), or "<pickup>_GH" (HANG: one that hangs where the token hangs), in
+    // place of its token, and a token that falls is "Obj_Token_Gold_Fall" (pickup_pack/fall.rs). Only its pick-up
+    // sets the Skulltula's key (slice/skulls.rs NOTE), as the token's does, so it is the token for the world sync:
+    // taken once, gone everywhere. Before, only the vanilla name was known and another game's copy stayed takeable.
+    if (name == "Obj_Token_Gold_Fall") {
+        return true;
+    }
+    if (!name.starts_with("Obj_")) {
+        return false;
+    }
+    for (const std::string_view suffix : {std::string_view("_GS"), std::string_view("_GH")}) {
+        if (name.size() > 4 + suffix.size() && name.ends_with(suffix)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::uint64_t TokenId(std::uint64_t skulltula_hash) {
@@ -1814,6 +1837,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         broken_.clear();
         held_breaks_.clear();
         twins_said_ = false;
+        seed_drops_said_ = false;
         remote_.clear();
         gone_.clear();
         went_.clear();
@@ -1884,6 +1908,15 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     for (const CoopObjects::Seen& s : seen) {
         if (IsBlockAnchor(s.name)) {
             anchors_.push_back({s.address, s.position});
+        }
+    }
+    if (!seed_drops_said_) {
+        const auto drop = std::find_if(seen.begin(), seen.end(),
+                                       [](const CoopObjects::Seen& s) { return IsSeedGoldDrop(s.name); });
+        if (drop != seen.end()) {
+            seed_drops_said_ = true;
+            out.notes.push_back("world: randomizer: " + std::string(drop->name) +
+                                " is a Gold Skulltula's seed item: shared as its token (taken once, gone in every game)");
         }
     }
     if (!twins_said_) {

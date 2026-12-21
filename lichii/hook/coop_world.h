@@ -120,6 +120,9 @@ bool IsLyingKey(std::string_view name);
 // known yet (a Skulltula knocked away as it died, a token that fell:
 // items-sync).
 bool IsGoldToken(std::string_view name);
+// audit-rando-coop-locations-0152: a randomizer seed's Gold Skulltula drop in place of the token (OOTRR
+// shuffle_skulltulas: "Obj_<pickup>_GS", "Obj_<pickup>_GH", "Obj_Token_Gold_Fall"); IsGoldToken holds for it too.
+bool IsSeedGoldDrop(std::string_view name);
 // True for the placement hash of a Gold Skulltula (gold_skulltula_keys).
 bool IsGoldSkulltulaKey(std::uint64_t hash);
 // The Gold Skulltula placement a taken key names: the placement for its own key
@@ -981,6 +984,7 @@ private:
     std::vector<std::pair<std::uint32_t, std::uint64_t>> own_drops_;  // (key flag, when)
     bool no_key_logged_ = false;
     bool twins_said_ = false;  // the scene's gold twins logged once
+    bool seed_drops_said_ = false;  // audit-rando-coop-locations-0152: the scene's seed Skulltula drops logged once
     std::uint64_t lent_hash_ = 0;         // the lock a lent key is out for (0: none)
     std::uint32_t lent_key_ = 0;            // its count's flag, to take it back
     std::vector<std::uint32_t> lend_back_;  // lent keys to take back, for this Tick's Out::lend_returns

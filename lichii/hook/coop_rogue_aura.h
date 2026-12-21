@@ -54,24 +54,22 @@ struct Leaf {
     bool fallback = false;
 };
 
-// Design 4.5 (CHOICES, tuned on the owner's look: N3). Every key is ONE row of Player and of Player_Adult (au.py
-// `leaf Player,Player_Adult`: x1 each), except the heel steam (x4: the walk / run rows of the same steam, N4) and the
-// ice (Player_Adult only). Kinds 5-7 wear P4's pack keys; their game one-shots pulse only as the fallback (no pack key).
+// Design 4.5 (CHOICES, tuned on the owner's look: N3); fix-trial-effects-show-0152: every kind but Frost wears a pack
+// key (tools/puppet_pack/weapon_looks.py AURAS, one key on Player and on Player_Adult). The game's own leaves the
+// aura first used show nothing outside Link's state: the forearm fire is '@Blank', the shoulder water emits by the
+// shoulder wet rate (0 when dry), the belt fire pauses outside a burn, the heel steam rides the scorching run row; the
+// pack copies each with fixed values. The ice (Player_Adult only) is the game's. Guard / Life / Magic's game one-shots
+// pulse only as the fallback (no pack key: an older pack).
 inline constexpr std::array kLeaves{
-    Leaf{Kind::power, "右前腕"},                  // Chemical_Fire: right forearm
-    Leaf{Kind::power, "左前腕"},                  // Chemical_Fire: left forearm
-    Leaf{Kind::tide, "水ポタ_肩_左"},             // Wet_Shoulder: water off the left shoulder
-    Leaf{Kind::tide, "水ポタ_肩_右"},             // Wet_Shoulder: water off the right shoulder
-    Leaf{Kind::stride, "蒸気_右足_立ち止まり"},   // ScorchingDamage: wisps at the right heel
-    Leaf{Kind::stride, "蒸気_左足_立ち止まり"},   // ScorchingDamage: wisps at the left heel
-    Leaf{Kind::arsenal, "腰"},                    // Chemical_Fire: a small flame at the belt (a lit fuse)
-    Leaf{Kind::frost, "右手氷", true},            // Condition_Frozen > 簡易凍結: ice on the right hand (adult)
-    Leaf{Kind::frost, "左手氷", true},            // Condition_Frozen > 簡易凍結: ice on the left hand (adult)
-    // P4: the pack's lasting keys (tools/puppet_pack/weapon_looks.py AURAS, on Player and Player_Adult), and the game's
-    // own one-shot leaves they replace, kept only for a body whose user lacks the pack key.
-    Leaf{Kind::guard, "Coop_Aura_Guard"},  // Nayru's Love's ward set, small, at the chest
-    Leaf{Kind::life, "Coop_Aura_Life"},    // the heart refill glow, small, at the chest
-    Leaf{Kind::magic, "Coop_Aura_Magic"},  // the magic refill glow, small, at the upper chest
+    Leaf{Kind::power, "Coop_Aura_Power"},      // Chemical_Fire's small burn at both wrists
+    Leaf{Kind::tide, "Coop_Aura_Tide"},        // Wet_Shoulder: water off both shoulders, any wet rate
+    Leaf{Kind::stride, "Coop_Aura_Stride"},    // ScorchingDamage's run row: wisps at both heels
+    Leaf{Kind::arsenal, "Coop_Aura_Arsenal"},  // Chemical_Fire's 腰: a small flame at the belt (a lit fuse)
+    Leaf{Kind::frost, "右手氷", true},         // Condition_Frozen > 簡易凍結: ice on the right hand (adult)
+    Leaf{Kind::frost, "左手氷", true},         // Condition_Frozen > 簡易凍結: ice on the left hand (adult)
+    Leaf{Kind::guard, "Coop_Aura_Guard"},      // Nayru's Love's ward, at its dissolve's full values
+    Leaf{Kind::life, "Coop_Aura_Life"},        // the heart refill glow (a one-shot: the Keeper finds it and pulses it)
+    Leaf{Kind::magic, "Coop_Aura_Magic"},      // the magic refill glow (the same), at the upper chest
     Leaf{Kind::guard, "NayruTrigger_01_L", false, 6000, true},
     Leaf{Kind::guard, "NayruTrigger_01_R", false, 6000, true},
     Leaf{Kind::life, "Healing_HP_Full_01", false, 8000, true},
@@ -185,6 +183,11 @@ Kinds KindsOwnedGrants(const LevelOf& level) {
 
 inline constexpr std::uint64_t kCheckMs = 500;     // each leaf asked this often
 inline constexpr std::uint64_t kCountMs = 60'000;  // the count line
+// A lasting leaf found ended within kQuickMs of its start kQuickTimes times in a row is a one-shot (its set ends at
+// once: the heal glows, ~1.5 s): said once, then started again only every kOneShotPulseMs, not at every check.
+inline constexpr std::uint64_t kQuickMs = 2'500;
+inline constexpr std::uint8_t kQuickTimes = 3;
+inline constexpr std::uint32_t kOneShotPulseMs = 8'000;
 
 // One game call the Keeper wants. `leaf`: the index in kLeaves (its key, its own handle).
 struct Op {
@@ -221,7 +224,7 @@ public:
                 continue;
             }
             s.check_at = now_ms + kCheckMs;
-            if (const std::uint32_t pulse = kLeaves[i].pulse_ms; pulse != 0 && s.ever && now_ms < s.started_at + pulse) {
+            if (const std::uint32_t pulse = Pulse(i); pulse != 0 && s.ever && now_ms < s.started_at + pulse) {
                 continue;  // (a pulsed kind: started again only after its period)
             }
             next_ = (i + 1) % kLeaves.size();
@@ -242,6 +245,7 @@ public:
         switch (op.type) {
         case Op::Type::find:
             s.playing = ok;
+            Quick(op, ok);
             if (ok) {
                 return std::nullopt;  // (ours, or the game's own state's same leaf: never a second)
             }
@@ -312,8 +316,38 @@ private:
         bool refused = false;   // the body's user has no such key
         std::uint64_t check_at = 0;
         std::uint64_t started_at = 0;
-        bool said_found = false, said_refused = false, said_started = false, said_killed = false;
+        std::uint8_t quick = 0;  // ended within kQuickMs of its start, times in a row
+        bool oneshot = false;    // so: pulsed every kOneShotPulseMs
+        bool said_found = false, said_refused = false, said_started = false, said_killed = false, said_oneshot = false;
     };
+
+    std::uint32_t Pulse(std::size_t leaf) const {
+        if (kLeaves[leaf].pulse_ms != 0) {
+            return kLeaves[leaf].pulse_ms;
+        }
+        return slots_[leaf].oneshot ? kOneShotPulseMs : 0;
+    }
+
+    // A find of a leaf we started: ended soon after its start again and again -> a one-shot (said once, then pulsed).
+    void Quick(const Op& op, bool playing) {
+        Slot& s = slots_[op.leaf];
+        if (!s.started || s.oneshot || kLeaves[op.leaf].pulse_ms != 0) {
+            return;
+        }
+        if (now_ >= s.started_at + kQuickMs) {
+            s.quick = 0;  // (it lasted: a lasting leaf the game ended once, a cutscene, a load)
+            return;
+        }
+        if (playing) {
+            return;
+        }
+        if (++s.quick >= kQuickTimes) {
+            s.oneshot = true;
+            Say(s.said_oneshot, op,
+                "ends at once (restarted " + std::to_string(s.quick) + " times within " + std::to_string(kQuickMs) +
+                    " ms of a start): pulsed every " + std::to_string(kOneShotPulseMs / 1000) + " s");
+        }
+    }
 
     bool Wanted(std::size_t leaf) const {
         const Kind kind = kLeaves[leaf].kind;

@@ -648,14 +648,18 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             if (!StrikeId(w, at, step.id)) {
                 return fail("want: hit [ID] ACTOR N (1 to 80; an ID needs the actor's name after it)");
             }
-            const std::string_view n = w.size() == at + 2 ? std::string_view(w[at + 1]) : std::string_view();
+            // `real` last (pg-phase2): the hit goes through the game's damage step as a hit record, so the boss's
+            // own hit reaction runs (CoopObjects::QueueTestHit).
+            const bool real = w.size() == at + 3 && w[at + 2] == "real";
+            const std::size_t words = real ? at + 3 : at + 2;
+            const std::string_view n = w.size() == words ? std::string_view(w[at + 1]) : std::string_view();
             const auto r = std::from_chars(n.data(), n.data() + n.size(), amount);
-            if (w.size() != at + 2 || r.ec != std::errc{} || r.ptr != n.data() + n.size() || amount < 1 || amount > 80) {
-                return fail("want: hit [ID] ACTOR N (1 to 80)");
+            if (w.size() != words || r.ec != std::errc{} || r.ptr != n.data() + n.size() || amount < 1 || amount > 80) {
+                return fail("want: hit [ID] ACTOR N [real] (1 to 80)");
             }
             step.kind = Kind::hit;
             step.mark = std::string(w[at]);
-            step.start = std::to_string(amount);
+            step.start = real ? "real " + std::to_string(amount) : std::to_string(amount);
         } else if (cmd == "STUN") {
             if (w.size() != 2) {
                 return fail("want: stun BOSS");
@@ -1942,7 +1946,9 @@ void Do(Core::System& system, const Runner::Request& request, double now,
     } else if (request.kind == Kind::kill) {
         CoopObjects::QueueTestKill(request.name, request.id);  // logged where it is done
     } else if (request.kind == Kind::hit) {
-        CoopObjects::QueueTestHit(request.name, Whole(request.start), request.id);  // logged where it is done
+        const bool real = request.start.starts_with("real ");
+        CoopObjects::QueueTestHit(request.name, Whole(std::string_view(request.start).substr(real ? 5 : 0)), request.id,
+                                  real);  // logged where it is done
     } else if (request.kind == Kind::stun) {
         CoopObjects::QueueTestStun(request.name);  // logged where it is done
     } else if (request.kind == Kind::drop) {

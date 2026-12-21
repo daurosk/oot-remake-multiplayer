@@ -867,11 +867,16 @@ TEST_CASE("B1 Dark Link: his room runs its own clear, each game's Dark Link dies
     CHECK(CoopEventResult::HoldFor("WaterTemple", {}, none).Waits(cleared));
     CHECK_FALSE(CoopEventResult::HoldFor("WaterTemple", {}, [&](const std::string& e) { return e == event; })
                     .Waits(cleared));
-    // A player in the temple with no Dark Link: the clear is given up after kClearFallbackMs, his flags land.
+    // A player in the temple with no Dark Link: after kClearFallbackMs the clear replays here (fix-lockroom-clear-0152);
+    // a replay that ends without landing gives it up, and his flags land.
     const std::vector<std::string> held{event};
     CHECK(s.GivenUp(held, 1000).empty());
     CHECK(s.GivenUp(held, 1000 + CoopEventResult::kLockFallbackMs).empty());
-    CHECK(s.GivenUp(held, 1000 + CoopEventResult::kClearFallbackMs) == std::set<std::string>{event});
+    s.TakeNotes();
+    CHECK(s.GivenUp(held, 1000 + CoopEventResult::kClearFallbackMs).empty());
+    const auto replayed = s.TakeNotes();
+    REQUIRE(replayed.size() == 1);
+    CHECK(replayed[0].find("the room clear replays for everyone") != std::string::npos);
     CHECK(CoopEventResult::HoldFor("WaterTemple", {}, none, nullptr, {event}).Releases(cleared));
     // kTriggers: Dark Link is the only kill row reading IsDeathEventPlay; it is no copy kept, no result set.
 }
@@ -1247,7 +1252,10 @@ TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's fallback held
     CHECK(s.TakeNotes().empty());  // once
     // the event ends: the fallback runs kClearFallbackMs from its last frame, as before
     const std::uint64_t last = 2000 + CoopEventResult::kClearFallbackMs;
-    CHECK(s.GivenUp(held, last + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
+    CHECK(s.GivenUp(held, last + CoopEventResult::kClearFallbackMs).empty());  // fix-lockroom-clear-0152: replays
+    const auto replayed = s.TakeNotes();
+    REQUIRE(replayed.size() == 1);
+    CHECK(replayed[0].find("the room clear replays for everyone") != std::string::npos);
 }
 
 TEST_CASE("fix-lockroom-clear-0152: every enemy of a lock room dead here: the room clear replays for everyone") {

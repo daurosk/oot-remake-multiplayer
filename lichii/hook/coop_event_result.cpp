@@ -1234,7 +1234,8 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
     }
     for (const auto& event : all_dead) all_dead_since_.try_emplace(event, now_ms);
     for (const auto& event : ended_) {
-        if (IsLockOnly(event)) give_up(event, "not set here");
+        // fix-lockroom-clear-0152: a replayed clear whose set ended without landing: its flags land, as before.
+        if (IsLockOnly(event) || (IsEnemyClear(event) && clear_replayed_.contains(event))) give_up(event, "not set here");
     }
     for (const auto& event : held) {
         if (!(IsLockOnly(event) || IsEnemyClear(event)) || applied_.contains(event)) continue;  // B1: own clears too
@@ -1251,7 +1252,7 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
                                      "fallback waits (its clock starts again after the event)");
                 }
             } else if (clear_replayed_.contains(event)) {
-                // being set: given up above only if that set ends without landing (ended_, a lock-only event)
+                // being set: given up above only if that set ends without landing (ended_)
             } else if (const auto dead = all_dead_since_.find(event);
                        dead != all_dead_since_.end() && now_ms >= dead->second &&
                        now_ms - dead->second >= kClearReplayMs) {

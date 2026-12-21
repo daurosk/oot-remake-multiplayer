@@ -23,8 +23,10 @@
 #   bash start-squadala.sh --pack              make the puppet pack again (how you see the others), start nothing
 #   bash start-squadala.sh --problem-reports send|nosend|on|off|note-on|note-off   send problem reports after games
 #                                              (or not); local ones at each start; off: both; note-off: no "What happened?"
-# Started without a terminal (Steam's Game Mode, a desktop shortcut) it asks nothing: an update is
-# left for the next start from a terminal, and a game that is not built yet is said in a dialog.
+# Started without a terminal (Steam's Game Mode, a desktop shortcut) it asks nothing: a new version updates as with no
+# answer in a terminal (yes; auto_update = no in data/coop-options.ini keeps it off), and a game that is not built yet
+# is said in a dialog. Each start says what its update step did in one line (update: checked|skipped|failed: why),
+# kept in data/logs/update-starts.txt (the newest 10), which problem reports carry.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # The kit's layout: KIT_TOP is the kit folder (start-squadala.sh, collect-logs.sh, Tools/, "Squadala files"), KIT its
@@ -152,30 +154,68 @@ fi
 # The menu and Steam entries follow the kit's start file (start-oot-coop.sh, the name up to v0.11.3, is gone from
 # v0.11.4 on; an updater up to v0.11.3 removes it without moving the entries): every start, the update check or not.
 bash "$KIT/scripts/update.sh" --tidy || true
+# One line per start about the update step (rca-old-version-installs-0152): said, and kept in data/logs/update-starts.txt
+# (the newest 10, with the UTC time and this kit's release) for problem_report.py. Never stops the start.
+kit_update_line() {
+    say "$1"
+    {
+        local f="$LOGS/update-starts.txt" v
+        v=$(kit_version 2>/dev/null) || v=''
+        mkdir -p "$LOGS" &&
+        { [[ -f $f ]] && tail -n 9 "$f"; printf '%s UTC kit %s: %s\n' "$(date -u '+%Y-%m-%d %H:%M')" "${v:-?}" "$1"; } >"$f.new" &&
+        mv -f "$f.new" "$f"
+    } 2>/dev/null || true
+}
 mode=$(kit_auto_update)
-if ((!no_update)) && [[ $mode != no ]] && [[ -z ${OOT_COOP_NO_UPDATE-} ]]; then
+if ((no_update)) || [[ -n ${OOT_COOP_NO_UPDATE-} ]]; then
+    # (right after an update this start's line is written already: OOT_COOP_UPDATED_TO)
+    [[ -n ${OOT_COOP_UPDATED_TO-} ]] ||
+        kit_update_line "update: skipped: started with $( ((no_update)) && echo '--no-update or --pack' || echo 'OOT_COOP_NO_UPDATE set')"
+elif [[ $mode == no ]]; then
+    kit_update_line 'update: skipped: auto_update = no in data/coop-options.ini'
+else
     status=$(KIT_QUIET_FETCH=1 bash "$KIT/scripts/update.sh" --status 2>/dev/null || true)
     case $status in
         'newer '* | unfinished)
-            go=0
+            go=0 to=${status#newer }
+            [[ $status == unfinished ]] && to='the unfinished update'
             if [[ $status == unfinished ]]; then go=1
             elif [[ $mode == yes ]]; then go=1
             elif kit_tty; then
-                say "Co-op ${status#newer } is out (this kit: $(kit_version)). Every player needs the same version."
+                say "Co-op $to is out (this kit: $(kit_version)). Every player needs the same version."
                 read -r -t 60 -p 'Update now? Your saves and settings are kept. [Y/n] (type Y or N, then Enter; no answer in 60 s: yes) ' a || a=y
                 [[ $a =~ ^[nN] ]] || go=1
+                ((go)) || kit_update_line "update: skipped: $to is out; the player said no"
             else
-                say "Co-op ${status#newer } is out: start start-squadala.sh from a terminal to update."
+                # (no terminal, Steam's Game Mode or a desktop shortcut: as no answer in a terminal, yes. Up to 0.15.1 it
+                # waited for a start from a terminal, which such a player never makes: rca-old-version-installs-0152)
+                say "Co-op $to is out (this kit: $(kit_version)): updating (auto_update = no in data/coop-options.ini turns this off)."
+                go=1
             fi
             if ((go)); then
+                was=$(kit_version 2>/dev/null) || was=''
                 set +e
                 bash "$KIT/scripts/update.sh" --launch
                 code=$?
                 set -e
-                ((code == 3)) && exec bash "$KIT_TOP/start-squadala.sh" --no-update "${build_args[@]}"
-                ((code == 0)) || warn 'the update did not finish (said why above); starting this version.'
+                if ((code == 3)); then
+                    kit_update_line "update: checked: updated from ${was:-?} to $to"
+                    export OOT_COOP_UPDATED_TO=$to
+                    exec bash "$KIT_TOP/start-squadala.sh" --no-update "${build_args[@]}"
+                fi
+                if ((code == 0)); then kit_update_line "update: skipped: $to is out; the updater changed nothing (said why above)"
+                else
+                    kit_update_line "update: failed: the update to $to ended $code (said why above)"
+                    warn 'the update did not finish (said why above); starting this version.'
+                fi
             fi ;;
-        'failed '*) warn "no update check this time (${status#failed })." ;;
+        'failed '*)
+            kit_update_line "update: failed: the check: ${status#failed }"
+            warn "no update check this time (${status#failed })." ;;
+        '')
+            left=$(sed -n 's/^left=//p' "$KIT/stay-on-version.txt" 2>/dev/null | tr -d '\r' | head -n1) || left=''
+            kit_update_line "update: checked: no newer release for this kit ($(kit_version 2>/dev/null || echo '?'))${left:+ (you went back on purpose from $left: stay-on-version.txt)}" ;;
+        *) kit_update_line "update: failed: the check gave no answer it knows (${status:0:80})" ;;
     esac
 fi
 

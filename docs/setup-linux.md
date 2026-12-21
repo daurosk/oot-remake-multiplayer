@@ -49,8 +49,10 @@ your applications menu. Each start checks for a new co-op version and offers it;
    typing an invite code in the Join page. Game Mode has no clipboard tool: the invite code is shown in the
    Multiplayer tab to read out or type.
 
-Updates: the first start after a new version asks in the terminal; in Game Mode there is no terminal, so start it
-once from Desktop Mode (step 3) when a friend has a newer version. A kit older than 0.11.3 (started with
+Updates: the first start after a new version asks in the terminal (no answer in 60 s: yes); in Game Mode or from a
+desktop shortcut there is no terminal, so the start updates by itself (`auto_update = no` in `data/coop-options.ini`
+turns that off). Each start writes what its update step did in one line (`update: checked|skipped|failed: why`) to
+`data/logs/update-starts.txt`, and problem reports carry the newest three. A kit older than 0.11.3 (started with
 `start-oot-coop.sh`) updates in two steps: to 0.11.3 first, then to the newest on the next start. From 0.11.4 the kit has
 one start file, `start-squadala.sh`: the update moves your menu entry and Steam entry over to it (if Steam was open,
 restart it once).

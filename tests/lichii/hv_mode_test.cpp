@@ -74,3 +74,24 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     CoopRaceMode::SetChoice(false);
     m::OnLeft();
 }
+
+// audit-solo-works-0152: a race session that ends (Leave, the host closed) leaves no race in force: solo has no session.
+TEST_CASE("race mode: off once the session is over, back on a reconnect") {
+    namespace r = CoopRaceMode;
+    r::SetChoice(false);
+    r::OnWelcomed(false);
+    r::OnHostSettings({{"coop", "race", "on"}});   // a guest of a race
+    CHECK(r::InForce());
+    r::OnLeft();   // the host closed
+    CHECK_FALSE(r::InForce());
+    r::OnRejoined();   // the same session again
+    CHECK(r::InForce());
+    r::OnLeft();
+    r::SetChoice(true);
+    r::OnWelcomed(true);   // our own race, hosted
+    CHECK(r::InForce());
+    r::OnLeft();   // Leave: solo again, the choice kept for the next Host
+    CHECK_FALSE(r::InForce());
+    CHECK(r::Choice());
+    r::SetChoice(false);   // (the other tests see no race)
+}

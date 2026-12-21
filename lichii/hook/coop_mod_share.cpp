@@ -274,6 +274,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         if (event.kind == EventKind::disconnected) {
             CoopPauseWorldMode::OnLeft();  // (a game alone pauses as in solo)
             CoopHvMode::OnLeft();
+            CoopRaceMode::OnLeft();   // (audit-solo-works-0152: no race once alone: Trial of Courage starts solo)
         }
         g.Reset();  // each connection starts with nothing; the server gives the rest
         g.connected = event.kind != EventKind::disconnected;
@@ -291,6 +292,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             // A rejoin: the disconnect's OnLeft left Heroes vs Villains outside a session, and the server's admit sends
             // its HV_SETUP (a started setup) and the host's MOD_SETTINGS again; without this both were dropped.
             CoopHvMode::OnWelcomed(g.hosting);
+            CoopRaceMode::OnRejoined();
         }
         g.host_number = client.host_number();
         for (const auto& p : client.players()) {

@@ -178,7 +178,7 @@ pk::Pick RollPick(const Levels& L, const CoopRogue::RunInfo& info, int level, st
         if (p.pictures.back().empty()) {   // (fault 12: never silent)
             if (const auto line = CoopRoguePickUi::NoPictureLine(o.id, p.names.back()); !line.empty()) Log(line);
         }
-        p.abouts.push_back(r != nullptr && !r->caption.empty() ? CoopI18n::Tr(r->caption) : std::string());
+        p.abouts.push_back(r != nullptr ? lv::AboutOf(*r, becomes) : std::string());   // (abouts-0152: the level's numbers)
         ids += (ids.empty() ? "" : ",") + std::to_string(o.id);
     }
     return p;

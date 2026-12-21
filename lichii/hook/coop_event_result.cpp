@@ -570,12 +570,13 @@ constexpr Trigger kTriggers[] = {
 // The tool's proof lines: every other trigger leaf (of the events with a live place), and why shared state cannot
 // raise it. Four leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
 // behind its guard, which is on once our asker is disarmed, so the hold cannot raise our trigger ('held by the switch
-// share only behind its guard').
+// share only behind its guard'). A torch's Burning is held only while our own player's torch of the event burns
+// (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play.
 //   BottomOfTheWell_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   Dm_DodongoCave_0010: BombFlowerChainExplosionManager.IsSuccessSameTimeExplodeNum: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   Dm_FireTemple_0029: flag FireTemple_Room14_HammmerStair_Complete: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   Dm_InsideGanonCastle_0035: Obj_LiftRock_C_01.ReceiveDoAction: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   DodongoCavern_Gimmick_CandleStickShutter: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   DodongoCavern_Gimmick_CandleStickShutter: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   DodongoCavern_Gimmick_DefeatLizalfos01: flag Gimmick_DefeatEnemy_Open_DodongoCave_01: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   DodongoCavern_Gimmick_DefeatLizalfos02: flag Gimmick_DefeatEnemy_Open_DodongoCave_02: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   DodongoCavern_Gimmick_EyeSwitch: Obj_EyeSwitch_A_05.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -639,8 +640,8 @@ constexpr Trigger kTriggers[] = {
 //   InsideGanonCastle_Dungeon_EnemyAppear01: Obj_SolarSwitch_A_03.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_EnemyAppear02: Obj_SolarSwitch_A_03.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_EnemyAppear03: Obj_SolarSwitch_A_03.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideGanonCastle_Dungeon_FocusOnGimmick_08_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideGanonCastle_Dungeon_ShutterOpen_02_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   InsideGanonCastle_Dungeon_FocusOnGimmick_08_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
+//   InsideGanonCastle_Dungeon_ShutterOpen_02_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   InsideGanonCastle_Dungeon_ShutterOpen_08_01: Obj_StepSwitch_A_01.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_ShutterOpen_17_01: Obj_SwitchHit_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_ShutterOpen_17_02: Obj_SolarSwitch_A_02.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -662,7 +663,7 @@ constexpr Trigger kTriggers[] = {
 //   InsideTheDekuTree_Gimmick_RoomD_PlatformUp: Obj_StepSwitch_A_02.OnState: held by the switch share only behind its guard load:InsideTheDekuTree_RoomD_StepSwitch_On_01 (on: our asker is disarmed)
 //   InsideTheDekuTree_Gimmick_RoomF_EyeSwitch: Obj_EyeSwitch_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideTheDekuTree_Gimmick_RoomG_WaterLevelDrop: Obj_DiveSwitch_A_01.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideTheDekuTree_Gimmick_RoomH_CandleStick: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (a followed block in its room cannot drive it: a block rests only on press switches; no shared flag, key, kill or switch share line)
+//   InsideTheDekuTree_Gimmick_RoomH_CandleStick: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   InsideTheDekuTree_Gimmick_RoomH_CandleStick: flag InsideTheDekuTree_RoomH_Cleared: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   ShadowTemple_01_BeakStatue_Clear: flag ShadowTemple_Level_Room_01_Clear_A: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   ShadowTemple_04_EnemyAnnihilation_Clear: flag ShadowTemple_RoomB1FD_Cleared: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
@@ -690,9 +691,9 @@ constexpr Trigger kTriggers[] = {
 //   SpiritTemple_Level_Room_32_SwitchOn_01: Obj_SolarSwitch_A_02.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   SpiritTemple_Room19_SunSwitchShutterOpen: HoldPlayerrCheckEventQueryPlayerState.IsNotState: our own game's state (our Link, our room)
 //   SpiritTemple_Room19_SunSwitchShutterOpen: Obj_SolarSwitch_A_02.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   SpritTemple_Room05_AppearTreasure: Obj_CandleStick_A_02.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   SpritTemple_Room05_AppearTreasure: Obj_CandleStick_A_02.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   SpritTemple_Room07_AppearTreasure: Obj_SwitchHit_A_05.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   SpritTemple_Room08_AppearTreasureBox: Obj_CandleStick_A_02.Burning: each game's own (a followed block in its room cannot drive it: a block rests only on press switches; no shared flag, key, kill or switch share line)
+//   SpritTemple_Room08_AppearTreasureBox: Obj_CandleStick_A_02.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   SpritTemple_Room12_OpenShutter: Enemy_IronKnuckle_Silver.Logic_Alive: a kill or remove only lowers it
 //   SpritTemple_Room14_OpenShutter: Obj_SwitchHit_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   SpritTemple_Room22_StepSwitch: Obj_StepSwitch_A_01.FirstOn: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -707,7 +708,7 @@ constexpr Trigger kTriggers[] = {
 //   WaterTemple_FocusonGimmick_02: flag WaterTemple_Room02_00: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   WaterTemple_Room06_Waterlevelrise_FocusOnGimmick: Obj_SwitchHit_A_06.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   WaterTemple_Room06_Waterlevelrise_FocusOnGimmick: flag WaterTemple_Waterlevelrise_Room06: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
-//   WaterTemple_Room17_FocusOnGimmick: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   WaterTemple_Room17_FocusOnGimmick: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   WaterTemple_Room17_FocusOnGimmick: flag WaterTemple_Room17_Cleared: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   WaterTemple_Waterlevelrise_FocusOnGimmick: Obj_StepSwitch_A_01.FirstOn: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   WaterTemple_Waterlevelrise_FocusOnGimmick: flag WaterTemple_Room03_FocusOnGimmick: not shared (each game's own)

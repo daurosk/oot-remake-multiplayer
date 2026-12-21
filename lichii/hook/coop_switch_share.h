@@ -30,6 +30,13 @@
 // lapse; when that player steps off, its hold of the others lapses within kRemoteHoldMs (they are quiet), its plug
 // reads 0 and it sends off.
 //
+// sync-holes p1 (design-sync-holes-sweep-0152 phase 1): the same lines carry the fire plugs (a torch's Burning, a spike
+// board's isBurning; CoopRoomObjects::FireLine), so two players who each light part of a room's torches open it in both
+// games. A torch line that raises an event asker (guard "own", CoopRoomObjects::kOwnGuard) is held only while one of our
+// own player's torches of the same event burns (Sharer::State::own): then our player took part and our asker asking
+// the event is its own completion, never a replay; a game whose player lit nothing holds nothing and gets the result
+// as before. Log: "sync: torch from P<n>: <name> Burning at <place> (held|not held)".
+//
 // Solo: no other player in the scene, nothing is sent; no SWITCH_STATE received, nothing is held. Reads only.
 // LICHII_COOP_SWITCH_SHARE=0 turns it off; =probe sends and logs but never sets. No emulator code
 // (tests/lichii/switch_share_test.cpp).
@@ -140,6 +147,7 @@ private:
         bool asker_seen = false;         // issue 194: our asker was in the room at a walk since that sight
         bool told_gone = false;          // issue 194: "our asker is gone" logged
         bool remote_was_on = false;      // issue 194: another player's press was on at the last walk (a new one rises)
+        bool own = false;                // sync-holes p1: an own-guarded torch our own player lit (Tick: own_events)
         std::uint64_t seen_tick = 0;     // the last Tick that saw this line
         std::uint64_t held_since_ms = 0;  // for the log: how long we held it, how long our press lasted
         std::uint64_t pressed_since_ms = 0;

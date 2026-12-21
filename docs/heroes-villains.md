@@ -40,12 +40,15 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 **Open:**
 
-- Bosses, mini-bosses (the Lizalfos and Big Octo ones too), Iron Knuckles, Like Like and the other enemy kinds cannot
-  be taken.
-- The enemy's life is not handed to the form and back, so the Bonus life option does nothing.
-- Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
-- A spirit cannot fly through a boss door, even with a Hero already in the boss room.
-- Invasion and Dungeon-entrance spawn are designs only.
+- Only the kinds listed above can be taken. Bosses and mini-bosses cannot (the mini-bosses that are enemy forms, such
+  as the Lizalfos, Big Octo and Dark Link, are left out of a Villain's list on purpose). Iron Knuckles and Like Like are
+  enemy forms too but not in a Villain's list yet.
+- Bonus life does nothing yet. A taken enemy's form starts with the Villain's own hearts, as every enemy form does,
+  not with the enemy's life, and the enemy left behind keeps the life it had when it was taken.
+- Malice is counted but cannot be spent: the Malice spawns option raises no enemy, and nothing shows the meter.
+- A spirit cannot fly through a boss door itself, even with a Hero already in the boss room. Nothing in a boss room
+  whose fight runs can be taken.
+- Boss adds a Villain could take, Invasion and Dungeon-entrance spawn are designs only.
 
 ## The idea
 
@@ -341,7 +344,8 @@ Hard or not possible now, and why:
   enemy stays free. One raise is 100 points; a Villain holds at most three. A new Villain, and every Villain at a
   round's start, has the "Starting raises" (1). It grows by time (one raise in "A raise by time", 120 s; 0 off), when
   the Villain's enemy dies, in it or within 10 s of being left ("Malice for a loss", 50 %), and for each hit that lands
-  on a Hero ("Malice for a hit", 25 %, at most once a second). The Villain's meter and the ask to raise will be types 586 and 587.
+  on a Hero ("Malice for a hit", 25 %, at most once a second). The Villain's meter and the ask to raise will be types 600 and 601
+  (586 and 587 went to the setup page).
 - Only a calm enemy is taken: Villains set up ahead of the Heroes, not in the middle of a fight. For the game glue:
   an enemy must not notice a Villain's spirit, or it counts as in a fight.
 - **Leave**: one press of the forms button (the left stick pressed in, or the right one: Forms button): the enemy is let go at once and the Villain is a
@@ -588,7 +592,7 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
    path and sends "died" with the last player who struck the form within 5 s (`CoopHvGame::NoteFormHit`). A release
    the server turns down (a hit just before it) is sent again each second. Every other game sets brain verb 62 on
    its copy of that object id while it is possessed and its old verb after. Not built yet: the enemy's life handed
-   to the form and back (`coop_hv_life.h`). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
+   to the form and back (`coop_hv_life.h`); until then the form takes the Villain's own hearts. Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
    The pack: `tools/puppet_pack/enemy_forms.py` (`make_villain_variant`) and `spirit_fairy.py`.
 4. **Rounds**: `ROUND_STATE` in the server (counts from `DBNO_STATE` and `POSSESS_STATE`, the goal, the length), the
    DBNO rule change, `/round`. Tests: in the session test (each way a round ends, counts, refill) and
@@ -650,7 +654,7 @@ native to the room they are in, at their place, and takes it as it appears.
   nor opens by it.
 - **Server rules** (as a take): a Villain, the mode and "Malice spawns" on, 100 points, not in a boss room whose fight
   runs, inside the area of an area-bound round, no Hero within "No takes near a Hero" of the place.
-- **Messages** (kept numbers): 586 `MALICE_STATE`, server to the Villain, `u16` points (0 to 300). 587 `RAISE_ASK`,
+- **Messages** (600 to 604 kept): 600 `MALICE_STATE`, server to the Villain, `u16` points (0 to 300). 601 `RAISE_ASK`,
   client, kind (string 1 to 64) and 3 x `f32` place; the server answers with `MALICE_STATE`, and the points drop only
   when it allows the raise.
 

@@ -251,3 +251,25 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
     }
     CHECK(loads == 1);
 }
+
+TEST_CASE("room objects: design-sync-holes-sweep-0152 phase 4: guillotines and fans are placed free, spike walls are the player's") {
+    // The five Shadow Temple guillotines: no wired input, so their waits are lined up like the free lifts.
+    const Placement* g = Nearest("ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 72.7f});
+    REQUIRE(g != nullptr);
+    CHECK(g->why.empty());
+    CHECK_FALSE(PlayerDriven(g->why));
+    const Placement* fan = Nearest("ShadowTemple", "Obj_Fan_A_01", {104.7f, 53.3f, -0.7f});
+    REQUIRE(fan != nullptr);
+    CHECK(fan->why.empty());
+    // The spike walls close in when the player walks into their area (isActive from an area of the player's layer).
+    const Placement* wall = Nearest("ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f});
+    REQUIRE(wall != nullptr);
+    CHECK(wall->why.find("PlayerSensor") != std::string_view::npos);
+    CHECK(PlayerDriven(wall->why));
+    CHECK(PlayerDriven("PlayerSensor"));
+    int guillotines = 0;
+    for (const Placement& p : Placements()) {
+        guillotines += p.name == "Obj_ShadowTemple_Guillotine_A_01" ? 1 : 0;
+    }
+    CHECK(guillotines == 5);
+}

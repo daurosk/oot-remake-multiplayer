@@ -1182,8 +1182,16 @@ TEST_CASE("owner option A: an enemy clear is given up kClearFallbackMs after it 
     CHECK(s.GivenUp(held, 20000, true).empty());
     CHECK(s.GivenUp(held, 1000 + CoopEventResult::kClearFallbackMs).empty());
     CHECK(s.GivenUp(held, 20000 + CoopEventResult::kClearFallbackMs - 1).empty());
-    CHECK(s.GivenUp(held, 20000 + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
-    CHECK(s.TakeNotes().size() == 1);
+    CHECK(s.Wanted().empty());
+    // fix-lockroom-clear-0152: the fallback sets our asker's result (the room clear replays here); its flags land
+    // only if that set ends without landing
+    CHECK(s.GivenUp(held, 20000 + CoopEventResult::kClearFallbackMs).empty());
+    CHECK(s.Wanted() == std::vector<std::string>{clear});
+    const auto notes = s.TakeNotes();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("never died in our walk") != std::string::npos);
+    CHECK(s.GivenUp(held, 99999).empty());
+    CHECK(s.Wanted().size() == 1);  // asked once
 }
 
 TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's kill actors as our walk shows them, one line a change") {
@@ -1240,4 +1248,58 @@ TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's fallback held
     // the event ends: the fallback runs kClearFallbackMs from its last frame, as before
     const std::uint64_t last = 2000 + CoopEventResult::kClearFallbackMs;
     CHECK(s.GivenUp(held, last + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
+}
+
+TEST_CASE("fix-lockroom-clear-0152: every enemy of a lock room dead here: the room clear replays for everyone") {
+    using CoopEventResult::ClearFoe;
+    const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos02";
+    constexpr std::uint64_t kA = 0x155ce1b2ba5028cf;  // its two Lizalfos (kTriggers)
+    constexpr std::uint64_t kB = 0x23456e4b5b005315;
+    // which rooms are all dead: none alive now, and our walk showed one of them this visit
+    const std::vector<CoopEventResult::ClearFoeSeen> both_dead{{clear, kA, ClearFoe::dead}, {clear, kB, ClearFoe::dead}};
+    CHECK(CoopEventResult::ClearsAllDead(both_dead, {}) == std::set<std::string>{clear});
+    const std::vector<CoopEventResult::ClearFoeSeen> one_gone{{clear, kA, ClearFoe::dead}, {clear, kB, ClearFoe::absent}};
+    CHECK(CoopEventResult::ClearsAllDead(one_gone, {kB}) == std::set<std::string>{clear});
+    const std::vector<CoopEventResult::ClearFoeSeen> one_up{{clear, kA, ClearFoe::dead}, {clear, kB, ClearFoe::alive}};
+    CHECK(CoopEventResult::ClearsAllDead(one_up, {kA, kB}).empty());
+    const std::vector<CoopEventResult::ClearFoeSeen> elsewhere{{clear, kA, ClearFoe::absent}, {clear, kB, ClearFoe::absent}};
+    CHECK(CoopEventResult::ClearsAllDead(elsewhere, {}).empty());  // another room: never seen here
+    CoopEventResult::SetAllDead("DodongoCavern", {clear});
+    CHECK(CoopEventResult::AllDead("DodongoCavern") == std::set<std::string>{clear});
+    CHECK(CoopEventResult::AllDead("ForestTemple").empty());
+    CoopEventResult::SetAllDead("", {});
+
+    // the host cleared the room (its played flag waits here), both Lizalfos are dead in our walk and our own clear
+    // does not play: kClearReplayMs later our asker's result is set, long before the 30 s fallback
+    CoopEventResult::Setter s([](CoopPuppet::Guest&, std::uint64_t, std::span<const std::string_view>,
+                                 const std::array<float, 3>&, float) { return std::vector<std::uint64_t>{}; });
+    s.Visit("DodongoCavern");
+    const std::vector<std::string> held{clear};
+    const std::set<std::string> dead{clear};
+    CHECK(s.GivenUp(held, 1000, false, {}).empty());
+    CHECK(s.GivenUp(held, 2000, false, dead).empty());
+    CHECK(s.GivenUp(held, 2000 + CoopEventResult::kClearReplayMs - 1, false, dead).empty());
+    CHECK(s.Wanted().empty());
+    CHECK(s.GivenUp(held, 2000 + CoopEventResult::kClearReplayMs, false, dead).empty());  // set, not given up
+    CHECK(s.Wanted() == std::vector<std::string>{clear});
+    const auto notes = s.TakeNotes();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("every enemy of the room is dead in our walk") != std::string::npos);
+    CHECK(notes[0].find("the room clear replays for everyone") != std::string::npos);
+    CHECK(s.GivenUp(held, 99999, false, dead).empty());
+    CHECK(s.Wanted().size() == 1);  // asked once a visit
+
+    // an enemy alive again (a reload re-made it) starts the clock again; our Link in an event holds it
+    CoopEventResult::Setter t([](CoopPuppet::Guest&, std::uint64_t, std::span<const std::string_view>,
+                                 const std::array<float, 3>&, float) { return std::vector<std::uint64_t>{}; });
+    t.Visit("DodongoCavern");
+    CHECK(t.GivenUp(held, 1000, false, dead).empty());
+    CHECK(t.GivenUp(held, 3000, false, {}).empty());
+    CHECK(t.GivenUp(held, 4000, false, dead).empty());
+    CHECK(t.GivenUp(held, 1000 + CoopEventResult::kClearReplayMs, false, dead).empty());
+    CHECK(t.Wanted().empty());
+    CHECK(t.GivenUp(held, 4000 + CoopEventResult::kClearReplayMs, true, dead).empty());  // in an event
+    CHECK(t.Wanted().empty());
+    CHECK(t.GivenUp(held, 4001 + CoopEventResult::kClearReplayMs, false, dead).empty());
+    CHECK(t.Wanted() == std::vector<std::string>{clear});
 }

@@ -5388,6 +5388,7 @@ public:
     // fix-owner-dodongo-lizalfos-chest-0152 (log only): what was said this visit of each enemy clear's kill actor
     // (CoopEventResult::EnemyClearFoes), by placement hash.
     std::map<u64, CoopEventResult::ClearFoe> clear_said_;
+    std::set<u64> clear_seen_;  // fix-lockroom-clear-0152: kill actors of an enemy clear seen alive or dead this visit
     // The follow keepers (CoopEventResult::FollowKeepers) of `scene` by our game's played flags; none before the game's
     // main is known.
     std::set<std::uint64_t> TriggerFollowKeepers(Core::System& system, const std::string& scene) const {
@@ -5428,6 +5429,7 @@ public:
             owned_seen_.clear();
             owned_died_at_.clear();
             clear_said_.clear();
+            clear_seen_.clear();
         }
         std::unordered_map<u64, u64> hash_at;  // address -> placement hash
         std::unordered_map<u64, u64> life_at;  // address -> its Life component
@@ -5537,7 +5539,14 @@ public:
                 const auto w = walk_of.find(h);
                 return w == walk_of.end() ? std::nullopt : std::optional<bool>(w->second.first);
             };
-            for (const auto& f : CoopEventResult::EnemyClearFoes(scene, seen_of, played)) {
+            const auto foes = CoopEventResult::EnemyClearFoes(scene, seen_of, played);
+            // fix-lockroom-clear-0152: the enemy clears every enemy of which is dead here (Setter::GivenUp replays
+            // them when another player's played flag waits).
+            for (const auto& f : foes) {
+                if (f.state != CoopEventResult::ClearFoe::absent) clear_seen_.insert(f.hash);
+            }
+            CoopEventResult::SetAllDead(scene, CoopEventResult::ClearsAllDead(foes, clear_seen_));
+            for (const auto& f : foes) {
                 const auto said = clear_said_.find(f.hash);
                 const std::optional<CoopEventResult::ClearFoe> before =
                     said == clear_said_.end() ? std::nullopt : std::optional<CoopEventResult::ClearFoe>(said->second);

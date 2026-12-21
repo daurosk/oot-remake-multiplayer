@@ -4067,7 +4067,10 @@ private:
             }
             round_ms = now_round_ms;
             // fix-native-adopt-freeze-0144: a stalled game main thread named from here (it cannot log itself).
-            if (const auto line = CoopFreezeWatch::The().Check(now_round_ms)) LOG_WARNING(Core, "{}", *line);
+            if (const auto line = CoopFreezeWatch::The().Check(now_round_ms)) {
+                if (line->problem) LOG_WARNING(Core, "{}", line->text);
+                else LOG_INFO(Core, "{}", line->text);
+            }
             if (const auto slow = session_->take_slow_hold()) {
                 LOG_WARNING(Core, "coop: the network lock was held {} ms by {}", slow->ms, slow->where);
             }
@@ -6345,6 +6348,8 @@ void StuckLoadFrame(Core::System& system) {
         if (r.taken && CoopNgPlus::IsNewFileOpening(r.name)) sample.opening = true;
     }
     const std::uint64_t now = SteadyMs();
+    // fix-freeze-watch-load-stall-0152: the freeze watch's "the game's own load or title" (coop_freeze_watch.h Load).
+    CoopFreezeWatch::The().Load(sample.loading || sample.title_up || sample.title_screen, now);
     const CoopStuckLoad::Step step = st.watch.Frame(sample, now);
     g_new_file_opening = st.watch.Opening();
     switch (step) {

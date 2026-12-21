@@ -8,6 +8,14 @@
 //   - the last real-Player body's step between its create and its state 4 (Step), its actor and how long ago,
 //     and how many co-op frames ran after that step (0: the game hung in the frame of that step).
 // Then again at kStallAgainMs if it still has not moved, and one line when it moves again.
+// fix-freeze-watch-load-stall-0152 (rows 2015 2020 2039 2045 2063 2070 2090 2092, 7+ installs): 5 to 20 s stalls with no
+// co-op call open and no real Player body pending are the game's own load or title (its save list read on a slow disk,
+// its scene load, its boot title): the main thread does not run co-op's frame there at all. The module's frame tells
+// the watch when the game reports one (Load: Sequence_IsLoadingBanc on, or the title's menu or screen up, the samples
+// StuckLoadFrame already takes). Such a quiet is no problem line: nothing at kStallMs, one info line when frames run
+// again. It still warns as before when a co-op call is open on the main thread, when a real Player body is between its
+// create and state 4, or when the game's load ended kStallMs ago and the frames still have not come back (a load that
+// never ends at all is the stuck-load watch's, coop_stuck_load.h).
 #pragma once
 
 #include <algorithm>
@@ -58,8 +66,19 @@ struct BodyNote {
     std::uint64_t own_frame = 0; // the noting Director's own frame count then (several Directors run a frame each)
 };
 
+// A line Check gives: problem lines are warnings; the rest (a quiet the game's own load explains, ended) are info.
+struct Line {
+    std::string text;
+    bool problem = true;
+};
+
 class Watch {
 public:
+    // The module's frame (StuckLoadFrame's sample, any thread but the main one): the game reports a load or its title.
+    void Load(bool on, std::uint64_t now_ms) noexcept {
+        if (on) load_ms_.store(now_ms == 0 ? 1 : now_ms, std::memory_order_relaxed);
+        load_on_.store(on, std::memory_order_relaxed);
+    }
     // The main thread, at the start of each co-op frame (Director::NewFrame). Marks this thread as the one watched.
     void Frame(std::uint64_t now_ms) noexcept {
         IsMain() = true;
@@ -107,25 +126,47 @@ public:
     }
     // The network thread, each round: the line to log, if any (once at kStallMs, once more at kStallAgainMs, and one
     // when frames run again).
-    std::optional<std::string> Check(std::uint64_t now_ms) {
+    std::optional<Line> Check(std::uint64_t now_ms) {
         const std::uint64_t frame_ms = frame_ms_.load(std::memory_order_relaxed);
         const std::uint64_t frames = frames_.load(std::memory_order_relaxed);
         if (frame_ms == 0) return std::nullopt;  // no co-op frame yet
-        if (frames != stalled_frames_ && said_ != 0) {
-            const std::uint64_t was = stalled_ms_;
+        if (frames != stalled_frames_ && (said_ != 0 || load_quiet_ms_ != 0)) {
+            const bool problem = said_ != 0;
+            const std::uint64_t was = problem ? stalled_ms_ : load_quiet_ms_;
             said_ = 0;
+            load_quiet_ms_ = 0;
             stalled_frames_ = frames;
-            return "coop: freeze watch: the game's main thread runs co-op's frames again (stalled about " +
-                   std::to_string(was / 1000) + " s)";
+            if (!problem) {
+                return Line{"coop: freeze watch: the game's main thread runs co-op's frames again after about " +
+                                std::to_string(was / 1000) + " s of the game's own load or title (not a problem)",
+                            false};
+            }
+            return Line{"coop: freeze watch: the game's main thread runs co-op's frames again (stalled about " +
+                        std::to_string(was / 1000) + " s)"};
         }
         stalled_frames_ = frames;
         const std::uint64_t quiet = now_ms > frame_ms ? now_ms - frame_ms : 0;
         if (quiet < kStallMs || said_ >= 2 || (said_ == 1 && quiet < kStallAgainMs)) return std::nullopt;
+        const std::uint64_t enter_ms = enter_ms_.load(std::memory_order_relaxed);
+        BodyNote b;
+        {
+            std::lock_guard lock(mutex_);
+            b = body_;
+        }
+        // fix-freeze-watch-load-stall-0152: the game's own load or title explains it (see the top), not yet said.
+        const std::uint64_t load_ms = load_ms_.load(std::memory_order_relaxed);
+        const bool load_now = load_on_.load(std::memory_order_relaxed);
+        const bool load_since = load_ms != 0 && load_ms >= frame_ms;   // reported after the last co-op frame
+        if (said_ == 0 && enter_ms == 0 && (b.step == Step::none || b.step == Step::present) && load_since &&
+            (load_now || now_ms - std::min(now_ms, load_ms) < kStallMs)) {
+            load_quiet_ms_ = quiet;
+            return std::nullopt;
+        }
+        load_quiet_ms_ = 0;
         ++said_;
         stalled_ms_ = quiet;
         std::string line = "coop: freeze watch: the game's main thread has not run co-op's frame for " +
                            std::to_string(quiet / 1000) + "." + std::to_string(quiet % 1000 / 100) + " s; ";
-        const std::uint64_t enter_ms = enter_ms_.load(std::memory_order_relaxed);
         if (enter_ms != 0) {
             const char* kind = kind_.load(std::memory_order_relaxed);
             line += std::string("it is inside co-op's ") + (kind ? kind : "?") + " " +
@@ -134,10 +175,9 @@ public:
         } else {
             line += "no co-op call is open on it (the game's own code)";
         }
-        BodyNote b;
-        {
-            std::lock_guard lock(mutex_);
-            b = body_;
+        if (load_since) {
+            line += "; the game's load or title was last reported " +
+                    std::to_string(now_ms > load_ms ? now_ms - load_ms : 0) + " ms ago";
         }
         if (b.step == Step::none) {
             line += "; no real Player body was made this session";
@@ -148,7 +188,7 @@ public:
                     actor + " '" + StepName(b.step) + "' " + std::to_string(now_ms > b.at_ms ? now_ms - b.at_ms : 0) +
                     " ms ago, " + std::to_string(frames - std::min(frames, b.at_frame)) + " co-op frame(s) after it";
         }
-        return line;
+        return Line{std::move(line)};
     }
 
 private:
@@ -161,12 +201,15 @@ private:
     std::atomic<const char*> kind_{nullptr};
     std::atomic<int> id_{0};
     std::atomic<std::uint64_t> enter_ms_{0};
+    std::atomic<std::uint64_t> load_ms_{0};   // the last module frame that saw the game's load or title (0: none)
+    std::atomic<bool> load_on_{false};        // that frame's sample: on now
     std::mutex mutex_;
     BodyNote body_;
     // (the network thread only)
     std::uint64_t stalled_frames_ = 0;
     std::uint64_t stalled_ms_ = 0;
     int said_ = 0;
+    std::uint64_t load_quiet_ms_ = 0;   // a quiet past kStallMs the game's load explained (not said; info when it ends)
 };
 
 inline Watch& The() {

@@ -376,6 +376,16 @@ bool KeepsOurLink(std::string_view actor, std::optional<std::int32_t> now_attack
 void FilterLand(std::span<Candidate> candidates, std::uint32_t in_water);
 // KeepsOurLink: only our Link stays ok.
 void FilterOurLink(std::span<Candidate> candidates);
+// B-GRAB (section 10, Part of #150): in the Spin the grab is real only on the Link of the game that runs the tentacle
+// (OneShotEnemyRequestPredationEatDamageToPlayer, Ridable). A tentacle run in another player's game (own_owner, the
+// server's part_owner) grabs that player's own Link there, so the grab happens in the grabbed game without a new
+// message and without calling the predation node on a copy (N3). Her body may then pick any player whose bit is set
+// in `runners` (bit n: player n runs a tentacle in their game); our Link (0) stays ok; nobody else.
+void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners);
+// B-GRAB: a tentacle we run whose body is a copy here (its owner steers her): our Link when her owner picked us
+// (aimed == self); else nothing (its own search, as before: never set at another player's copy, which a Spin would
+// grab in the wrong game). self 0 (not known): nothing.
+std::optional<std::uint8_t> CopyRootPick(std::optional<std::uint8_t> aimed, std::uint8_t self);
 // A player sample's as_move bits say InWater (kAsVarMoveBools). No as_move: false.
 bool InWaterBits(std::uint32_t as_move_bits);
 class AttackHold {

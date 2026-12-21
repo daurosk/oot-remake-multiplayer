@@ -93,6 +93,9 @@ constexpr std::uint64_t kDebugEveryUs = 1'000'000;
 // design-boss-darklink-morpha-0144 C1: the other players whose own game says they are in the water (bit n: player n;
 // their sample's InWater, CoopBossAim::InWaterBits), as of the last tick in a boss room; read by Steer (calc thread).
 std::atomic<std::uint32_t> g_in_water{0};
+// B-GRAB: the players who run one of Morpha's tentacles in their own game (bit n: player n; own_owner parts, ours and
+// copies, as of the last walk); read by Steer (calc thread). LICHII_COOP_BOSS_GRAB_ANY=0: not used (our Link only).
+std::atomic<std::uint32_t> g_tentacle_runners{0};
 
 std::string Env(const char* name) {
 #ifdef _WIN32
@@ -1024,7 +1027,11 @@ void Watch(bool event_running, const std::optional<std::string>& scene) {
         std::vector<std::pair<std::uint64_t, std::string>> ours, theirs;
         std::map<std::uint64_t, std::uint64_t> signs;
         std::map<std::uint64_t, std::optional<bool>> attacks;
+        std::uint32_t runners = 0;
         for (const auto& r : walk->reads) {
+            if (r.actor == CoopBossAim::kMorphaTentacle && !r.dead && r.owner != 0 && r.owner < 32) {
+                runners |= 1u << r.owner;
+            }
             if (!r.copy && r.owner != 0 && !r.dead) {
                 ours.emplace_back(r.key, r.actor);
                 attacks[r.key] = r.attacking;
@@ -1035,6 +1042,7 @@ void Watch(bool event_running, const std::optional<std::string>& scene) {
             }
             if (r.copy && !r.dead) theirs.emplace_back(r.key, r.actor);  // phase 1: copies face the owner's pick
         }
+        g_tentacle_runners.store(runners, std::memory_order_relaxed);
         std::lock_guard aim_lock(aim_mutex);
         aim_bosses = std::move(ours);
         aim_copies = std::move(theirs);
@@ -1344,6 +1352,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         bool our_link = false;     // KeepsOurLink: the grab
     };
     std::map<std::string_view, RootPick> root_picks;
+    static const bool grab_any = Env("LICHII_COOP_BOSS_GRAB_ANY") != "0";  // B-GRAB
     const std::uint32_t in_water = g_in_water.load(std::memory_order_relaxed);
     const auto who = [](std::uint8_t p) { return p == 0 ? std::string("our Link") : "P" + std::to_string(p); };
     for (const CoopBossWatch::AimRead* rp : order) {
@@ -1357,6 +1366,21 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             // C1: its root's pick; our Link in the grab. The root not ours or not read this frame, or its attack keys
             // not read: left to its own search (nothing set, no pick sent).
             const auto rpick = root_picks.find(*root);
+            if (rpick == root_picks.end() && grab_any) {
+                // B-GRAB: its body is a copy here (another player owns her): our Link when her owner picked us, so
+                // her Spin grabs our Link in our game; else its own search, as before.
+                const auto copy = std::find_if(copy_reads.begin(), copy_reads.end(),
+                                               [&](const CoopBossWatch::AimRead& c) { return c.actor == *root; });
+                const auto p = copy == copy_reads.end()
+                                   ? std::nullopt
+                                   : CoopBossAim::CopyRootPick(CoopBossAim::TheBoard().AimedAt(copy->key),
+                                                               CoopBossAim::TheBoard().Self());
+                // No pick sent, as before: the other games leave their copy of this tentacle alone (a copy set at
+                // a player's copy in the Spin would be a grab in the wrong game).
+                CoopBossAim::TheBoard().Own(r.key, std::nullopt);
+                if (p) want_set(r, link, "our Link (her owner's pick; B-GRAB)");
+                continue;
+            }
             if (rpick == root_picks.end() || !rpick->second.attack_read || !rpick->second.player) {
                 CoopBossAim::TheBoard().Own(r.key, std::nullopt);
                 continue;
@@ -1410,7 +1434,11 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                               static_cast<std::uint32_t>(next_attack.value_or(-1));
             }
             root.our_link = CoopBossAim::KeepsOurLink(r.actor, now_attack);
-            if (root.our_link) CoopBossAim::FilterOurLink(candidates);
+            // B-GRAB: in the Spin her body may go at a player who runs a tentacle (it grabs their Link in their game);
+            // our own tentacles keep our Link (our_link), never another's copy.
+            const std::uint32_t runners = g_tentacle_runners.load(std::memory_order_relaxed);
+            if (root.our_link && grab_any) CoopBossAim::FilterGrab(candidates, runners);
+            else if (root.our_link) CoopBossAim::FilterOurLink(candidates);
             static std::map<std::uint64_t, std::optional<std::uint64_t>> sign_said;
             static std::uint32_t sign_lines = 0;
             if (auto& said = sign_said[r.key]; said != attack_sign) {
@@ -1419,8 +1447,10 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                     if (now_attack) {
                         LOG_INFO(Core, "coop: boss aim: {} attack now {} next {}: her pick may change ({}; tentacles "
                                  "follow it)", r.actor, *now_attack, next_attack.value_or(-1),
-                                 root.our_link ? "Spin, the grab: she and her tentacles keep our Link"
-                                               : "between attacks");
+                                 !root.our_link ? "between attacks"
+                                 : grab_any     ? "Spin, the grab: our tentacles keep our Link; she may go at a "
+                                                  "player who runs a tentacle (B-GRAB)"
+                                                : "Spin, the grab: she and her tentacles keep our Link");
                     } else {
                         LOG_INFO(Core, "coop: boss aim: {} attack keys not read: her pick is not held, her tentacles "
                                  "keep their own search", r.actor);

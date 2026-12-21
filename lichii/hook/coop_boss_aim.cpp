@@ -367,6 +367,17 @@ void FilterOurLink(std::span<Candidate> candidates) {
     }
 }
 
+void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners) {
+    for (Candidate& c : candidates) {
+        if (c.player != 0 && (c.player >= 32 || (runners >> c.player & 1u) == 0)) c.ok = false;
+    }
+}
+
+std::optional<std::uint8_t> CopyRootPick(std::optional<std::uint8_t> aimed, std::uint8_t self) {
+    if (self == 0 || !aimed || *aimed != self) return std::nullopt;
+    return std::uint8_t{0};
+}
+
 bool InWaterBits(std::uint32_t as_move_bits) {
     constexpr auto at = [] {
         for (std::size_t i = 0; i < proto::kAsVarMoveBools.size(); ++i) {

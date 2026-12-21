@@ -662,6 +662,37 @@ TEST_CASE("boss aim C1: in the Spin (grab) Morpha and her tentacles keep our Lin
     CHECK(pick->player == 0);
 }
 
+TEST_CASE("boss aim B-GRAB: in the Spin she may pick a player who runs a tentacle, whose game grabs its own Link") {
+    Policy p;
+    const proto::Vec3 boss{0, 0, 0};
+    // P2 runs a tentacle in their game (bit 2), P3 runs none: P2 nearest stays ok, P3 does not.
+    std::vector<Candidate> c{At(0, 30.0f), At(2, 1.0f), At(3, 0.5f)};
+    CoopBossAim::FilterGrab(c, 1u << 2);
+    CHECK(c[0].ok);
+    CHECK(c[1].ok);
+    CHECK_FALSE(c[2].ok);
+    auto pick = p.Choose(kBoss, boss, c);
+    REQUIRE(pick);
+    CHECK(pick->player == 2);
+    // Nobody else runs one: our Link only (the rule before, FilterOurLink).
+    Policy q;
+    c = {At(0, 30.0f), At(2, 1.0f), At(3, 0.5f)};
+    CoopBossAim::FilterGrab(c, 0);
+    pick = q.Choose(kBoss, boss, c);
+    REQUIRE(pick);
+    CHECK(pick->player == 0);
+    // A player number past the mask is never ok.
+    c = {At(0, 30.0f), At(40, 1.0f)};
+    CoopBossAim::FilterGrab(c, 0xffffffffu);
+    CHECK_FALSE(c[1].ok);
+    // The tentacle in P2's game (body a copy there): our Link when her owner picked P2, else its own search.
+    CHECK(CoopBossAim::CopyRootPick(std::uint8_t{2}, 2) == std::optional<std::uint8_t>{0});
+    CHECK_FALSE(CoopBossAim::CopyRootPick(std::uint8_t{1}, 2));   // the owner's Link: never at a copy
+    CHECK_FALSE(CoopBossAim::CopyRootPick(std::uint8_t{3}, 2));
+    CHECK_FALSE(CoopBossAim::CopyRootPick(std::nullopt, 2));      // no pick heard
+    CHECK_FALSE(CoopBossAim::CopyRootPick(std::uint8_t{0}, 0));   // self not known
+}
+
 TEST_CASE("boss aim C1: the pick is kept through an attack, chosen anew between attacks") {
     Policy p;
     CoopBossAim::AttackHold hold;

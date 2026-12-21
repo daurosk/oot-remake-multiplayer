@@ -136,6 +136,22 @@ bool RemovedWhenTaken(std::string_view name) {
     return false;
 }
 
+// fix-owner-deku-spider-web-0152: a taken thing that hands nothing out, an obstacle another game burnt, broke, blew
+// open or melted (a web and its parts, a cracked wall or floor, a rock, red ice). Nobody can take it a second time, so
+// the near rule (a pickup we may be taking ourselves) is not for it: the owner's B1 floor web stayed for the partner
+// who stood beside it while the web burnt, and the bind window had closed by the time he walked off. Nor is the bind
+// window: one loaded later in this scene still stands only if its game did not read the key it made it with.
+// Not a falling floor (its fall comes as the others' moves; it may hold our Link up).
+bool IsTakenObstacle(std::string_view name) {
+    if (!RemovedWhenTaken(name) || name.find("FallingFloor_") != std::string_view::npos) return false;
+    constexpr std::string_view kParts[] = {"SpiderWeb", "_CrackWall_", "_CrackFloor_", "WallCrack",
+                                           "Obj_BrokenRock_", "Obj_RedIce_", "Obj_Ice_"};
+    for (const std::string_view p : kParts) {
+        if (name.find(p) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
 std::optional<bool> BossAlive(const std::vector<Seen>& seen, std::span<const std::string_view> bodies) {
     bool unknown = false;
     for (const Seen& s : seen) {
@@ -3192,9 +3208,18 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         for (const Seen& s : seen) {
             if (IsWeb(s.name)) {
                 here.insert(s.address);
+                // fix-owner-deku-spider-web-0152: a web our own game burns (not one a take burns here), once:
+                // the burner's half of the proof (its key then goes to the others, if the game writes it).
+                if (s.animation && s.animation->name == kWebBurn && !web_burns_.contains(s.address) &&
+                    own_web_burns_.insert(s.address).second) {
+                    char key[24];
+                    std::snprintf(key, sizeof key, "%#llx", static_cast<unsigned long long>(s.hash));
+                    notes_.emplace_back(s.name + " " + key + ": burns in our game (its key goes to the others)");
+                }
             }
         }
         std::erase_if(web_burns_, [&here](const auto& e) { return !here.contains(e.first); });
+        std::erase_if(own_web_burns_, [&here](const std::uint64_t a) { return !here.contains(a); });
     }
     for (const Seen& s : seen) {
         if (s.hash != 0 && s.hash != kNoHash) {
@@ -3207,7 +3232,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 const bool chest = s.name.starts_with("Obj_TBox_");
                 const bool beside = player_ && Finite(*player_) && Finite(s.position) &&
                                     CoopGuard::Near(player_, s.position, kTakeNearM);
-                const bool near = !chest && beside;
+                const bool obstacle = !chest && IsTakenObstacle(s.name);
+                const bool near = !chest && !obstacle && beside;
+                const bool in_window = t->second.ticks < kTakeBindTicks;
                 const std::string animation = s.animation ? s.animation->name : std::string();
                 const bool open = animation.find("Open") != std::string::npos;
                 // Opening now: changed to an "Open" animation just before (never
@@ -3220,9 +3247,20 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                     t->second.near_said = true;
                     notes_.emplace_back(s.name + ": taken or opened in another game, left here: our Link is beside it");
                 }
-                if (!near && t->second.ticks < kTakeBindTicks && t->second.addresses.insert(s.address).second) {
+                if (!near && (in_window || obstacle) && t->second.addresses.insert(s.address).second) {
                     char key[24];
                     std::snprintf(key, sizeof key, "%#llx", static_cast<unsigned long long>(s.hash));
+                    // fix-owner-deku-spider-web-0152: one line per case, so the owner's next log shows which held.
+                    if (!in_window) {
+                        t->second.late.insert(s.address);
+                        notes_.emplace_back(s.name + " " + key +
+                                            ": taken in another game, loaded here later still standing (its game did "
+                                            "not read the key): removed here");
+                    } else if (obstacle && beside) {
+                        notes_.emplace_back(s.name + " " + key +
+                                            ": taken in another game, removed here though our Link is beside it "
+                                            "(an obstacle: nothing to take twice)");
+                    }
                     if (chest) {
                         t->second.bound_animation[s.address] = animation;
                     }
@@ -3388,7 +3426,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                     // deku-visuals-b (0.10.1 playtest: webs went, but did not
                     // burn here): a web and its parts play their own "Burn"
                     // first; the break or remove below waits until it ran.
-                    if (IsWeb(s.name)) {
+                    // (One loaded after its key came is not burnt again: it goes at once.)
+                    if (IsWeb(s.name) && !t->second.late.contains(s.address)) {
                         auto burn = web_burns_.find(s.address);
                         if (burn == web_burns_.end()) {
                             WebBurn burn_new;

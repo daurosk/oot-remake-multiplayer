@@ -107,7 +107,11 @@ MEMBERS_KEEP = "_coop-archives"   # a mod's own copies of archives the pack's me
 # (5: fix-map-tab-missing-0142, the pack's edits made on a lower mod's copy when the pack itself wins the archive
 # (Longshot 4 profiles can list coop-puppet last): a kit merged before served the pack's strip without Character
 # Select's header (no Map tab) and the pack's title without a seed's, so it re-merges once from its kept copies)
-MEMBERS_HEAD = "coop-members 5"
+# (6: fix-owner-pause-tabs-invisible-softlock-0152, a layout two mods other than the pack both changed keeps the changes
+# of each (carry_layouts: an OOTRR nightly seed's Flair over Character Select's strip header): a kit merged before
+# served the seed's strip without his header (the - menu's tab names gone, the Characters tab soft-locked), so it
+# re-merges once from its kept copies)
+MEMBERS_HEAD = "coop-members 6"
 # Row 356: the game's layout category table (which archive holds each layout). The pack adds co-op's chat window
 # (coop_talk.py: CoopTalk_00 under Common); the Character Select mod ships his own copy (his four layouts under
 # Common) and wins it, so the game never loaded CoopTalk_00 and chat stayed on the banner. merge_members merges it like
@@ -1398,7 +1402,7 @@ def _merge_members(root, romfs, say=print):
     changed from the game's own archive (romfs) where the winner left that member as the game has it; a member both
     changed gets the pack's edit made on the mod's copy (pack_edit), whichever of the two wins (fix-map-tab-missing-0142:
     the pack winning too), else stays the winner's and is named. Its own copy is kept in
-    `<mod>/_coop-archives/<path>` with `<path>.txt` (`coop-members 5` / `out <the file written>` / `in <the pack's
+    `<mod>/_coop-archives/<path>` with `<path>.txt` (`coop-members 6` / `out <the file written>` / `in <the pack's
     copy>` / `fit <size path> <size>`), so the next start merges again only when one of them changed, from the kept
     copy; --undo puts it back. Needs the game's romfs (to tell which member changed); without it nothing is merged.
     Texture archives two mods ship go to merge_textures_one (TEXTURES_NOTE), kept and stamped in the same place.
@@ -2248,6 +2252,100 @@ def in_line(root, path, source):
     return f"{os.path.relpath(path, root).replace(os.sep, '/')} {n} {h}"
 
 
+# fix-owner-pause-tabs-invisible-softlock-0152 (Velvet_Charm, 0.15.1 with an OOTRR nightly seed, Triforce Hunt and
+# Character Select: the - menu's tab names gone, L onto Characters fell back to Key Items and soft-locked). Since its
+# 12-17 nightly, OOTRR's Flair puts its Pause icons in MenuOverlay_00.buil as panes of their own (before: painted into
+# MenuHeader_00), so a seed changes the - strip too. Character Select's strip is the game's with 10 bytes changed in
+# place (his header: two animation values, which show the strip's slot 3 once his Characters fills slot 0). A member
+# two mods changed was the nearer one's alone, so his header was lost under the seed's strip (as fix-rc-menu-tabs-0141's
+# cut merge lost it: the game's tab names hidden, his page held). A change that keeps the file's size (his) is now
+# made again on the other copy, each changed run found by the game's bytes around it, once and only once.
+CARRY_GAP = 8                          # (changed bytes this close are one run)
+CARRY_CONTEXT = (8, 16, 32, 64, 128)   # (the game's bytes taken each side of a run, until they are found only once)
+
+
+def carry_in_place(game, mod, target):
+    """target (bytes) with what `mod` changed in place from `game` (same size: every changed run of bytes) made again on
+    it, each run where the game's bytes around it are found exactly once in target; None when mod's size is not the
+    game's, or a run is not found exactly once (nothing guessed)."""
+    if len(game) != len(mod):
+        return None
+    runs = []
+    for i in range(len(game)):
+        if game[i] != mod[i]:
+            if runs and i - runs[-1][1] <= CARRY_GAP:
+                runs[-1][1] = i + 1
+            else:
+                runs.append([i, i + 1])
+    src, out = bytes(target), bytearray(target)
+    for a, b in runs:
+        for ctx in CARRY_CONTEXT:
+            lo, hi = max(0, a - ctx), min(len(game), b + ctx)
+            needle = game[lo:hi]
+            if game.find(needle) != lo or game.find(needle, lo + 1) >= 0:
+                continue   # (not one place in the game's own either: a wider context, never the wrong twin)
+            at = src.find(needle)
+            if at < 0:
+                return None
+            if src.find(needle, at + 1) < 0:
+                out[at + a - lo:at + b - lo] = mod[a:b]
+                break
+        else:
+            return None
+    return bytes(out)
+
+
+def combine_layouts(game, copies):
+    """One copy with the changes of each of `copies` ([bytes], the nearer first) from `game`: each next one's in-place
+    changes made on it (carry_in_place), or its own in-place changes made on the next one; None when neither fits."""
+    base = copies[0]
+    for c in copies[1:]:
+        made = carry_in_place(game, c, base)
+        if made is None:
+            made = carry_in_place(game, base, c)
+        if made is None:
+            return None
+        base = made
+    return base
+
+
+def carry_layouts(games, winner, mods, is_charsel):
+    """{member: (bytes, [the mods whose changes are in it], [the mods whose changes are not])} for each layout (.buil)
+    that two or more of the winner (winner: (name, members), or None when the pack wins) and `mods` ([(name, path,
+    members)], the nearer first, the pack not among them) changed from the game's: their changes combined
+    (combine_layouts), else Character Select's copy when he is one of the mods (not the winner: his is served then),
+    else none (as before: the nearer one's, named)."""
+    out = {}
+    names = {n for _, _, m in mods for n in m if n.endswith(".buil")}
+    for name in sorted(names):
+        gone = games.get(name)
+        if gone is None or len(gone) != 1:
+            continue
+        copies = []   # (mod name, path or None for the winner, bytes)
+        if winner is not None:
+            d = winner[1].get(name)
+            if d is not None and d != gone:
+                if len(d) != 1:
+                    continue
+                copies.append((winner[0], None, d[0]))
+        for n, p, m in mods:
+            d = m.get(name)
+            if d is None or d == gone or len(d) != 1 or any(d[0] == c for _, _, c in copies):
+                continue
+            copies.append((n, p, d[0]))
+        if len(copies) < 2:
+            continue
+        made = combine_layouts(gone[0], [c for _, _, c in copies])
+        if made is not None:
+            out[name] = (made, [n for n, _, _ in copies], [])
+            continue
+        his = next(((n, c) for n, p, c in copies if p is not None and is_charsel(p)), None)
+        if his is not None:
+            out[name] = (his[1], [his[0]], [n for n, _, _ in copies if n != his[0]])
+    return out
+
+
+
 def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say, others=(), pack_wins=False):
     """Merges one archive: the pack's members (pack_path, or None) and those of the other mods under the winner
     (others [(name, path)] in load order). pack_wins: the winner is the puppet pack itself (pack_path is then None).
@@ -2352,6 +2450,7 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
     take, both, lengths, ontop, labels_kept, labelled = {}, [], [], [], [], []
     fields_kept, charsel_kept = [], []   # (row 519: actor-pack members merged field by field; his kept on Link's packs)
     made_under = []   # (fix-map-tab-missing-0142: (member, mod) the pack's edit was made on, the pack winning)
+    layouts_kept = []   # (fix-owner-pause-tabs-invisible-softlock-0152: (member, [mods kept], [mods lost]))
     names_of = {p: n for n, p in others}
     charsel = {}   # (mod path -> ships_snail_layout, asked once)
 
@@ -2359,6 +2458,7 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
         if mod_path not in charsel:
             charsel[mod_path] = ships_snail_layout(root, codec, mod_path)
         return charsel[mod_path]
+    loaded = []   # (mod path, its members), the nearer mod first, the pack last
     for mod_path, file in list(reversed([(p, t) for (_, p), t in zip(others, more)])) + (
             [(pack_path, pack_file)] if pack_file else []):
         if file in english:   # (its size table sized its English copy, not this one: no length of it)
@@ -2367,9 +2467,31 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
         else:
             their_data = read_named(codec, file, mod_label(root, file, who.get(mod_path, "a mod's")))
             lengths.append((mod_path, len(their_data)))
-        for name, datas in _members(their_data)[0].items():
+        loaded.append((mod_path, _members(their_data)[0]))
+    # fix-owner-pause-tabs-invisible-softlock-0152: a layout two mods other than the pack both changed (an OOTRR
+    # nightly seed's Flair panes in MenuOverlay_00 and Character Select's header there): one copy with the changes of
+    # each (combine_layouts), else Character Select's when he is one of them (his code needs his strip), else as before.
+    carried = {} if is_actor_pack(rel) else carry_layouts(
+        games, None if pack_wins else (win_name, theirs),
+        [(names_of.get(p, "a mod"), p, m) for p, m in loaded if p != pack_path], is_charsel)
+    for mod_path, members in loaded:
+        for name, datas in members.items():
             if datas == games.get(name) or datas == theirs.get(name):
                 continue   # (left as the game has it, or the winner has the same)
+            if mod_path != pack_path and name in carried:
+                if name not in take:
+                    datas = [carried[name][0]]
+                    made = None
+                    if pack_wins:   # (co-op's part made on the combined copy, as on one mod's: made_under below)
+                        try:
+                            made = pack_edit(rel, name, {**games, **theirs, **take, name: datas}, theirs.get(name))
+                        except (ui_pack.UiPackError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
+                            say(f"Menus: co-op's {name} could not be made on the mods' ({e}).")
+                        if made is not None:
+                            made_under.append((name, " and ".join(carried[name][1])))
+                    take[name] = made if made is not None else datas
+                    layouts_kept.append((name, carried[name][1], carried[name][2]))
+                continue
             base = take.get(name, theirs.get(name, games.get(name)))
             if (rel.startswith("Mals/") and name.endswith(".msbt") and base is not None and len(base) == 1
                     and len(datas) == 1 and len(games.get(name) or [b""]) == 1):
@@ -2519,6 +2641,9 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
         + "".join(f" Both changed {n}: the fields of each kept." for n in sorted(fields_kept))
         + "".join(f" Both changed {n}: Character Select's kept so its characters can be shown ({seed}'s change of it"
                   f" is missing)." for n, seed in sorted(charsel_kept))
+        + "".join(f" {' and '.join(kept)} changed {n}: the changes of each kept." if not lost else
+                  f" {' and '.join(kept + lost)} changed {n}: Character Select's kept (his - menu needs it; "
+                  f"{' and '.join(lost)}'s change of it is missing)." for n, kept, lost in sorted(layouts_kept))
         + (f" Both changed {', '.join(sorted(both))}: {win_name}'s kept (the {lost} of it is missing)." if both else "")
         + (f" More than one changed {', '.join(sorted(set(labelled)))}: the labels of each kept." if labelled else "")
         + (f" A label both changed, the nearer mod's kept: {', '.join(labels_kept)}." if labels_kept else "")

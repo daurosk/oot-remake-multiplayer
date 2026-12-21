@@ -175,6 +175,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
             v->max += add;
             vessel_ += add;
             v->life = v->max;
+            out.keys.push_back(kHealFullKey);  // (fix-trial-effects-show-0152: the fill shows the game's heal look)
             out.lines.push_back("heart_vessel: " + std::to_string(add) + " quarter(s) more, max " +
                                 std::to_string(v->max) + ", filled");
         } else {
@@ -291,6 +292,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
                     1, static_cast<std::int32_t>(static_cast<std::int64_t>(*v->mp_max) * m.font_pct / 100));
                 v->mp = std::min(*v->mp_max, *v->mp + add);
                 out.mp = v->mp;
+                out.keys.push_back(kMagicKey);  // (fix-trial-effects-show-0152: each fill shows the game's magic glow)
             }
         }
     } else {

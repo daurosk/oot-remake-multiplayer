@@ -466,6 +466,9 @@ bool IsGuardReaction(std::string_view name);
 // going away, so its actor stays; the room shows it done when it loads again
 // (issue 138).
 bool RemovedWhenTaken(std::string_view name);
+// fix-owner-deku-spider-web-0152: of those, an obstacle (a web, a cracked wall or floor, a rock, red ice): removed
+// even beside our Link and whenever it loads in the scene of its take (no item to take twice).
+bool IsTakenObstacle(std::string_view name);
 
 // Issue 109: whether a boss is alive in one walk, from its body actors
 // `bodies` (Twinrova: Koume, Kotake and Twinrova; never its eggs, minions or
@@ -2922,6 +2925,7 @@ private:
         unsigned ticks = 0;
         std::set<std::uint64_t> addresses;
         bool near_said = false;
+        std::set<std::uint64_t> late;  // obstacles bound after the window (IsTakenObstacle): removed without a burn
         std::map<std::uint64_t, std::uint64_t> broke_at;  // address: when life 0 was written
         std::uint64_t since_us = 0;          // when the take came
         std::set<std::uint64_t> shown_open;  // chests that showed themselves open
@@ -2975,6 +2979,7 @@ private:
         bool failed = false;         // never took: broken as before
     };
     std::map<std::uint64_t, WebBurn> web_burns_;
+    std::set<std::uint64_t> own_web_burns_;  // webs our own game burns, said once (fix-owner-deku-spider-web-0152)
     unsigned chests_opened_twice_ = 0;
     std::map<std::uint64_t, ChestShow> chest_shown_;
     std::uint64_t last_tick_us_ = 0;

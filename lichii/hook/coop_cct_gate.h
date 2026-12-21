@@ -95,10 +95,16 @@ public:
             n += at >= 0 ? 1 : 0;
         }
         count_.store(n, std::memory_order_release);
-        // The lifts made before this rebuild go (the copy made ours is no longer handed in).
+        // The lifts made before this rebuild go once their copy is no longer handed in. One still handed in stays
+        // lifted (review R4: the brain table can hand a boss just made ours in again for a few frames, from samples
+        // older than the hand-over; gating it then would refuse our own boss's asks).
         for (std::size_t i = 0; i < kLifts; ++i) {
             std::uint64_t v = was[i];
-            if (v != 0 && lifted_[i].compare_exchange_strong(v, 0, std::memory_order_acq_rel)) {
+            bool still = false;
+            for (const Entry& e : entries) {
+                still = still || (v != 0 && e.actor == v);
+            }
+            if (v != 0 && !still && lifted_[i].compare_exchange_strong(v, 0, std::memory_order_acq_rel)) {
                 lifts_.fetch_sub(1, std::memory_order_acq_rel);
             }
         }
@@ -111,6 +117,10 @@ public:
         for (auto& a : actor_) {
             a.store(0, std::memory_order_release);
         }
+        for (auto& l : lifted_) {
+            l.store(0, std::memory_order_release);
+        }
+        lifts_.store(0, std::memory_order_release);
     }
 
     // Any thread: the copy `actor` is made ours: not gated from now on, though its slot stays until the next Update.

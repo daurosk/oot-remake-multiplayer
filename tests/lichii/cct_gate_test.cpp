@@ -77,6 +77,9 @@ TEST_CASE("design-boss-rally-0151 P-B: the table: handed in, refused, counted, l
     CHECK(t.Lift(kPg));
     CHECK_FALSE(t.Refuse(kPg, 0, false));
     CHECK(t.Refuse(kHand, 0, false));  // (the other copy stays gated)
+    // Review R4: an Update from older samples that still hands it in keeps the lift (our boss's asks run).
+    t.Update({{kPg, 1}, {kHand, 2}});
+    CHECK_FALSE(t.Refuse(kPg, 0, false));
     // The next Update without it: gone, its count with it; the lift is dropped.
     CHECK(t.Update({{kHand, 2}}) == 1);
     CHECK_FALSE(t.Refuse(kPg, 0, false));
@@ -97,6 +100,12 @@ TEST_CASE("design-boss-rally-0151 P-B: the table: handed in, refused, counted, l
     t.Clear();
     CHECK(t.Count() == 0);
     CHECK_FALSE(t.Refuse(kHand, 0, false));
+    // Review R4: Clear also forgets the lifts, so a copy handed in after it is gated.
+    t.Update({{kPg, 0}});
+    CHECK(t.Lift(kPg));
+    t.Clear();
+    t.Update({{kPg, 0}});
+    CHECK(t.Refuse(kPg, 1, false));
 }
 
 TEST_CASE("design-boss-rally-0151 P-B: a downed copy's own knock-down asks 1 every frame: its state stays its owner's") {

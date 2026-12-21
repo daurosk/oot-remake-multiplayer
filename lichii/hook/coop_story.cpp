@@ -64,6 +64,24 @@ namespace {
 //   there before the guard is beaten still gets the fight in their game.
 //   Left out: minigames, the scarecrow, Gossip Stone fairies, where one
 //   player is (IsEntered, ArriveFrom), weather and age (Sequence_IsChildhood).
+//   Saved room results no list named (design-sync-holes-sweep phase 3, each
+//   checked ResetTypeValue 8 and read from its Logic module): the Desert
+//   Colossus oasis filled by the Song of Storms (DessertClossus_IsStormSongPlayed,
+//   Logic/DesertColossus_Common_89ff; the water group's flag, kGroupFlags), the
+//   Hyrule Field hole's chest that its four timed torches reveal
+//   (LakeHylia_secretHole_appearTreasureBox, HidingHole_Level_Hole_30: set when
+//   the chest event ends, read as the chest module's Clear),
+//   the Goron City torch that stays lit (GoronCity_CandleStickNearGoron_IsOn:
+//   set by its Burning, read as its Burn/ForceControl) and the Hyrule Field tree
+//   that gives one rupee (HrlField_IsGetRupeeFromTree: set by the tree's IsShake,
+//   swaps it for the empty tree). Left out of the same sweep, each a player's
+//   own: SubEvent_GetScarecrow_ScarecrowMarker_Appear (the scarecrow: your own
+//   song), HidingHole_DisappearFairy and HidingHole_EnteredFairySpring
+//   (ResetTypeValue 9, not saved: a fountain's fairies per visit), and
+//   Gimmick_RedIce_Melted (written by Gimmick_RedIce_Any_01 as the ice melts,
+//   read by no room graph, event flow or actor pack; the ice itself is a shared
+//   world breakable), and DesertColossus_IsStormSongPlayed_01 / _02 (_01 gates the
+//   Colossus song fairies: your own song; _02 each game sets from the shared flag).
 // talk: a talk Alex's play-test asked to be shared (2026-11-12): the Kokiri
 //   Shop keeper's first talk and her Deku Shield talk. Other talks stay each
 //   player's own.
@@ -87,6 +105,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x13f3c149u, Kind::scene, "HavePlayedEvent.Dm_HrlField_0073"},
     // Issue 193: the Threads of Time tab is masked until this is set, and only
     // the owl's Goto_HyruleCastle event (Dm_HrlField_0010, shared) sets it.
+    {0x14024ac2u, Kind::world, "DessertClossus_IsStormSongPlayed"},  // sync-holes sweep p3: the Colossus oasis (kGroupFlags)
     {0x1450c74fu, Kind::scene, "UI_IsFinishChallengeMenuOpenEvent"},
     {0x14b2d7bcu, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Sun_10"},
     {0x14d6db1eu, Kind::scene, "HavePlayedEvent.Dm_LostWood_0000"},
@@ -193,6 +212,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x8ab78984u, Kind::scene, "HavePlayedEvent.Dm_Goron_0000"},
     {0x8b591e04u, Kind::scene, "HavePlayedEvent.Goto_KakarikoWells"},
     {0x8bb76427u, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0045"},  // Alex's play-test 2026-11-12 (issue 173)
+    {0x8bb7f3ceu, Kind::world, "LakeHylia_secretHole_appearTreasureBox"},  // sync-holes sweep p3: the hole's timed-torch chest
     {0x8c9a392fu, Kind::scene, "HavePlayedEvent.Dm_HrlField_0080"},
     {0x8e15ffd6u, Kind::scene, "HavePlayedEvent.Dm_HrlCastle_0060"},
     {0x8f02a43bu, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0162"},
@@ -285,6 +305,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xe819f010u, Kind::scene, "HavePlayedEvent.Dm_GerudoValley_0020"},
     {0xe88f015eu, Kind::scene, "HavePlayedEvent.Dm_Goron_0030"},
     {0xe8ec37e2u, Kind::scene, "HavePlayedEvent.KokiriForest_Get_StoneOfForest_Completed_Event"},
+    {0xe9bffa9au, Kind::world, "GoronCity_CandleStickNearGoron_IsOn"},  // sync-holes sweep p3: the torch stays lit
     {0xea8d5887u, Kind::scene, "HavePlayedEvent.Dm_ZoraFountain_0040"},
     {0xebaec07fu, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0140"},
     {0xedfe9d87u, Kind::world, "GerudoFortress_DestroyGerudoThief_Npc_Hylia_016_Adult"},
@@ -299,6 +320,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xf16a3d82u, Kind::world, "Zorariver_TheWaterfallsplits"},  // issue 61, above
     {0xf1826d42u, Kind::scene, "HavePlayedEvent.Dm_LonLon_0020"},
     {0xf1eb5977u, Kind::world, "GerudoFortress_IsAfterHelpCarpenter_Npc_Hylia_013_Adult"},  // player report 99
+    {0xf23dea14u, Kind::world, "HrlField_IsGetRupeeFromTree"},  // sync-holes sweep p3: the tree's one rupee
     {0xf38be607u, Kind::scene, "HavePlayedEvent.Dm_Kakariko_0000"},
     {0xf5be8a94u, Kind::world, "Npc_Hylia_009_Child_IsStormSongPlayed"},
     {0xf66ceb94u, Kind::scene, "HavePlayedEvent.Dm_Goron_0045"},

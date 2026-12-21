@@ -104,6 +104,10 @@ TEST_CASE("dungeon: the Water Temple's water level and switches are in the list"
     }
     CHECK(level);
     CHECK(shutter);
+    // The Shadow Temple statue's right direction: a random pick each game saves (sync-holes sweep p3).
+    CHECK(std::any_of(CoopDungeon::Flags().begin(), CoopDungeon::Flags().end(), [](const auto& f) {
+        return std::string_view(f.name) == "ShadowTemple_Statue_CorrectIndex" && f.is_int;
+    }));
 }
 
 TEST_CASE("dungeon: room state under another spelling or after Gimmick_ is shared (softlock audit)") {
@@ -264,8 +268,8 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
 
     const std::size_t all =
         CoopDungeon::Flags().size() + CoopDungeon::LiveFlags().size() + CoopDungeon::AutogenFlags().size() +
-        CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() + CoopDungeon::Keys().size() +
-        CoopDungeon::WorldKeys().size();
+        CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() +
+        CoopDungeon::CapstanDirs().size() + CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
     const std::size_t n = CoopDungeon::Merge(none, true);
     REQUIRE(none.has_value());
     CHECK(n == all);
@@ -1195,4 +1199,65 @@ TEST_CASE("dungeon: every Song of Time sign's saved state bool is shared (sot-bl
     }
     CHECK(seen.size() == 12);  // 13 signs; Spirit Temple room 22's keeps no saved state
     CHECK_FALSE(seen.contains(host::flag_hash("IsSongOfTimeSymbolChangeState.11723591217473557144")));
+}
+
+TEST_CASE("dungeon: a Spirit Temple mirror's saved direction is shared, the last turn wins (sync-holes sweep p3)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::set<std::uint32_t> other;
+    for (const auto& f : CoopDungeon::Flags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::LiveFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::AutogenFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::LockDoorFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::SongOfTimeFlags()) other.insert(f.hash);
+    // Generated from the romfs (autogen_flags.py --capstans): the 3 placed mirrors = the 3 members of the struct.
+    std::set<std::uint32_t> seen;
+    for (const auto& f : CoopDungeon::CapstanDirs()) {
+        const std::string name = "CapstanMirrorDirIndex." + std::to_string(f.mirror);
+        CHECK_MESSAGE(host::flag_hash(name) == f.hash, name);
+        CHECK(seen.insert(f.hash).second);
+        CHECK_FALSE(other.contains(f.hash));
+        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // written at once: the mirror reads it at its room's load
+    }
+    CHECK(seen.size() == 3);
+
+    // A turns room 18's mirror to direction 2: B's saved direction is 2, so B's mirror points there after a reload.
+    const auto dir = host::FlagKey(host::flag_hash("CapstanMirrorDirIndex.4134211295195530777"), 0);
+    Game a;
+    Game b;
+    const auto turn = [&](Game& g, std::uint32_t to) { g.values[dir] = {dir, proto::FlagKind::int32, to}; };
+    for (Game* g : {&a, &b}) turn(*g, 0);
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    wa.frame(a);
+    wb.frame(b);
+    turn(a, 2);
+    const auto out = wa.frame(a);
+    REQUIRE(out.size() == 1);
+    proto::Message m;
+    REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+    const auto* set = std::get_if<proto::FlagSet>(&m);
+    REQUIRE(set);
+    REQUIRE(set->flags.size() == 1);
+    CHECK(set->flags[0].key == dir);
+    CHECK(set->flags[0].kind == proto::FlagKind::int32);
+    CHECK(set->flags[0].value == 2);
+    wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+    wb.frame(b);
+    CHECK(b.values[dir].value == 2);
+
+    // B turns it on round to 0: a lower direction is a turn too (no max rule), and it reaches A.
+    turn(b, 0);
+    const auto back = wb.frame(b);
+    REQUIRE(back.size() == 1);
+    REQUIRE(proto::decode(back[0].bytes, m) == proto::Error::none);
+    set = std::get_if<proto::FlagSet>(&m);
+    REQUIRE(set);
+    CHECK(set->flags[0].value == 0);
+    wa.receive(proto::Message{proto::FlagState{2, set->flags}});
+    wa.frame(a);
+    CHECK(a.values[dir].value == 0);
 }

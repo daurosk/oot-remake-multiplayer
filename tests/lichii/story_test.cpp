@@ -923,3 +923,54 @@ TEST_CASE("story: the clock gate's two flags are on no shared list (docs/time.md
     CHECK_FALSE(all->contains(Key("HrlField_HasEnteredFirstTime_Adult")));
     CHECK_FALSE(all->contains(Key("HyruleField_ArriveEntrance")));
 }
+
+TEST_CASE("story: saved overworld results no list named are shared, a player's own stay out (sync-holes sweep p3)") {
+    // Each a saved Bool (ResetTypeValue 8) set by a room graph from what one player did.
+    for (const char* n : {"DessertClossus_IsStormSongPlayed",          // the Colossus oasis (its water group's flag)
+                          "LakeHylia_secretHole_appearTreasureBox",    // the hole's timed-torch chest
+                          "GoronCity_CandleStickNearGoron_IsOn",       // the torch that stays lit
+                          "HrlField_IsGetRupeeFromTree"}) {            // the tree's one rupee
+        const auto* f = CoopStory::Find(host::flag_hash(n));
+        REQUIRE_MESSAGE(f != nullptr, n);
+        CHECK(f->kind == CoopStory::Kind::world);
+    }
+    // Each way: what one player's game sets reaches the other's.
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopStory::Merge(list, true);
+    REQUIRE(list);
+    for (const char* n : {"DessertClossus_IsStormSongPlayed", "LakeHylia_secretHole_appearTreasureBox",
+                          "GoronCity_CandleStickNearGoron_IsOn", "HrlField_IsGetRupeeFromTree"}) {
+        const auto key = host::FlagKey(host::flag_hash(n), 0);
+        for (const bool from_a : {true, false}) {
+            Game a;
+            Game b;
+            for (Game* g : {&a, &b}) g->values[key] = {key, proto::FlagKind::boolean, 0};
+            host::FlagWatcher wa(*list, host::FlagRole::player);
+            host::FlagWatcher wb(*list, host::FlagRole::player);
+            wa.frame(a);
+            wb.frame(b);
+            Game& from = from_a ? a : b;
+            Game& to = from_a ? b : a;
+            from.values[key].value = 1;
+            const auto out = (from_a ? wa : wb).frame(from);
+            REQUIRE_MESSAGE(out.size() == 1, n);
+            proto::Message m;
+            REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+            const auto* sent = std::get_if<proto::FlagSet>(&m);
+            REQUIRE(sent);
+            (from_a ? wb : wa).receive(proto::Message{proto::FlagState{1, sent->flags}});
+            (from_a ? wb : wa).frame(to);
+            CHECK_MESSAGE(to.values[key].value == 1, n);
+        }
+    }
+    // The scarecrow (your own song), a fountain's fairies (not saved: ResetTypeValue 9) and a write-only flag.
+    for (const char* n : {"SubEvent_GetScarecrow_ScarecrowMarker_Appear", "HidingHole_DisappearFairy",
+                          "HidingHole_EnteredFairySpring", "Gimmick_RedIce_Melted",
+                          "DesertColossus_IsStormSongPlayed_01", "DesertColossus_IsStormSongPlayed_02"}) {
+        CHECK_MESSAGE(CoopStory::Find(host::flag_hash(n)) == nullptr, n);
+    }
+    std::set<std::string> dungeon;
+    for (const auto& f : CoopDungeon::Flags()) dungeon.insert(f.name);
+    CHECK_FALSE(dungeon.contains("Gimmick_RedIce_Melted"));
+}

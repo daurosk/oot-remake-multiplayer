@@ -730,6 +730,38 @@ TEST_CASE("title menu: name tags (player-markers-toggle-0144) are on unless turn
     CHECK(Options::Read("", "LICHII_COOP_NAME_TAGS=off\r\n").name_tags == false);
 }
 
+TEST_CASE("title menu: aim with the left stick (design-n64-aim-stick-0152): off writes no line, a seat on writes the key") {
+    using CoopAimStick::Mode;
+    Options o;
+    CHECK(o.aim_stick == CoopAimStick::Modes{});
+    CHECK(Options::Read("", "").aim_stick == CoopAimStick::Modes{});
+    std::string c, opt = "upnp = no\r\n";
+    const std::string untouched = opt;
+    o.Write(c, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_AIM_STICK").has_value());
+    o.aim_stick[0] = Mode::kInverted;
+    o.Write(c, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_AIM_STICK") == "inverted,off,off,off");
+    CHECK(Options::Read("", opt).aim_stick[0] == Mode::kInverted);
+    int seen = 0;
+    for (const auto& [k, v] : o.Environment()) {
+        if (k == "LICHII_COOP_AIM_STICK") {
+            CHECK(v == "inverted,off,off,off");
+            ++seen;
+        }
+    }
+    CHECK(seen == 1);
+    CHECK(Options::Read("", "LICHII_COOP_AIM_STICK=on\r\n").aim_stick[0] == Mode::kOn);
+    o.aim_stick[0] = Mode::kOff;
+    o.Write(c, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_AIM_STICK").has_value());
+    // WriteChanges from a menu that changed nothing else: an untouched file stays byte-identical.
+    std::string c2, opt2 = untouched;
+    Options base = Options::Read("", opt2);
+    base.WriteChanges(base, c2, opt2);
+    CHECK(opt2 == untouched);
+}
+
 TEST_CASE("title menu: enemy hearts are off unless turned on: on writes 1, off takes the line away") {
     Options o;
     CHECK_FALSE(o.enemy_hearts);   // (design-enemy-health-display question 1: off by default)

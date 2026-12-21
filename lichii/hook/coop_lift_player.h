@@ -2605,7 +2605,8 @@ inline constexpr HeldPad PadSiteOff(bool ours_off, HeldPad while_off, bool camer
 }
 // Break free (Victim::Struggle): the pad bits that count as struggle presses (hos_coop_pad's bits, coop_pause_tab.h:
 // A 0, B 1, X 2, Y 3, stick left 16, up 17, right 18, down 19; coop_hookshot.cpp static_asserts them). Held free: the
-// move stick only (the buttons are the items now), and none while the aim fallback lets the stick aim (review B1).
+// move stick only (the buttons are the items now), and none while the stick aims (review B1): the aim fallback, or
+// "Aim with the left stick" swapping it (design-n64-aim-stick-0152; the caller ors CoopAimStick::OurSwapActive in).
 inline constexpr std::uint64_t kStruggleFaceBits = 0xfull;
 inline constexpr std::uint64_t kStruggleStickBits = 0xfull << 16;
 inline constexpr std::uint64_t StruggleMask(bool held_free, bool aim_pass) {

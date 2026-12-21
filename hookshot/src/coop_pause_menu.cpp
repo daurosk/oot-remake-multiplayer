@@ -224,6 +224,11 @@ const LocalWord& LocalLayoutRow(const std::string& word, bool split) {
     return kLocalLayouts[5];   // (no line: tile, as the launcher takes it; split screen: a one-monitor word too)
 }
 
+// design-n64-aim-stick-0152: the Aim with the left stick row's value.
+const char* AimStickWords(CoopAimStick::Mode m) {
+    return m == CoopAimStick::Mode::kOn ? "On" : m == CoopAimStick::Mode::kInverted ? "Inverted" : "Off";
+}
+
 // A CoopInput label ("Controller: 2 - Xbox Wireless Controller") as a choice row: the words after ": " are the value.
 Row InputChoice(const char* name, const std::string& label) {
     const auto colon = label.find(": ");
@@ -1571,6 +1576,11 @@ std::vector<Menu::Line> Menu::Lines() const {
                            "in background: the keys count behind other windows too. Off: neither (a controller "
                            "only)."});
         }
+        // design-n64-aim-stick-0152: this player's own setting (never sent), the first Link only (phase 1); counts at once.
+        out.push_back({Choice("Aim with the left stick", AimStickWords(options_.aim_stick[0])), Act::kAimStick,
+                       "For a controller with one stick: while the slingshot, bow, boomerang, hookshot or longshot "
+                       "is out, the left stick aims instead of moving Link. Inverted: up and down swapped while "
+                       "aiming. Off: the left stick always moves Link."});
         out.push_back({Toggle("Show players on map", options_.map_players), Act::kMapPlayers,
                        "The other players as arrows in their colours on the minimap and on the Map page's area and "
                        "dungeon maps (not the world map). Off: neither shows them."});
@@ -3424,6 +3434,7 @@ void Menu::Decide(Act act) {
     case Act::kChatKey:
     case Act::kController:
     case Act::kKeyboard:
+    case Act::kAimStick:
     case Act::kNgPlus:
     case Act::kSaveSet:
     case Act::kDifficulty:
@@ -3684,6 +3695,13 @@ void Menu::Change(Act act, int step) {
     case Act::kKeyboard:
         request_ = Request{Request::Kind::kKeyboard, {}};
         break;
+    case Act::kAimStick: {   // (design-n64-aim-stick-0152: Off, On, Inverted; Right and A go on, Left back)
+        auto& m = options_.aim_stick[0];
+        const int n = 3, i = static_cast<int>(m);
+        m = static_cast<CoopAimStick::Mode>((i + (step < 0 ? n - 1 : 1)) % n);
+        request_ = Request{Request::Kind::kSave, {}};
+        break;
+    }
     case Act::kMapPlayers:
         options_.map_players = step > 0 ? true : step < 0 ? false : !options_.map_players;
         request_ = Request{Request::Kind::kSave, {}};
@@ -4904,7 +4922,7 @@ Page Menu::SettingsGroup(Act act) {
     switch (act) {
     case Act::kName: case Act::kLook: case Act::kCharAges: case Act::kCharChild: case Act::kCharAdult: case Act::kChatKey:
         return Page::kSetYou;
-    case Act::kController: case Act::kKeyboard: case Act::kOpenCommands:
+    case Act::kController: case Act::kKeyboard: case Act::kAimStick: case Act::kOpenCommands:
         return Page::kSetControls;
     case Act::kMapPlayers: case Act::kMapNames: case Act::kNameTags:
         return Page::kSetMap;

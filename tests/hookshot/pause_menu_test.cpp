@@ -1243,6 +1243,32 @@ TEST_CASE("pause tab: Settings > Map > Name tags (player-markers-toggle-0144): o
     CHECK(m.options().name_tags);
 }
 
+TEST_CASE("pause tab: Settings > Controls > Aim with the left stick (design-n64-aim-stick-0152): Off, On, Inverted, saved") {
+    using CoopAimStick::Mode;
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.Open(Page::kSetControls);
+    SelectRow(m, "Aim with the left stick");
+    const auto row = [&] { return m.view().rows[static_cast<std::size_t>(m.view().selected)]; };
+    CHECK(row().kind == RowKind::kChoice);
+    CHECK(row().value == "Off");   // (default OFF)
+    m.Press(Input::kDecide);
+    CHECK(m.options().aim_stick[0] == Mode::kOn);
+    CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
+    CHECK(row().value == "On");
+    m.Press(Input::kRight);
+    CHECK(m.options().aim_stick[0] == Mode::kInverted);
+    CHECK(row().value == "Inverted");
+    m.Press(Input::kRight);
+    CHECK(m.options().aim_stick[0] == Mode::kOff);
+    m.Press(Input::kLeft);
+    CHECK(m.options().aim_stick[0] == Mode::kInverted);
+    CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
+    for (int seat = 1; seat < CoopAimStick::kSeats; ++seat) CHECK(m.options().aim_stick[static_cast<std::size_t>(seat)] == Mode::kOff);
+    m.Open(Page::kSetMap);   // (one home: not on the other pages)
+    for (const auto& r : m.view().rows) CHECK(r.name != "Aim with the left stick");
+}
+
 TEST_CASE("name tags switch (player-markers-toggle-0144): off hides every other player's marker, on hides nothing more") {
     CoopHook::Markers in;
     CoopHook::Marker hero, edge, self;

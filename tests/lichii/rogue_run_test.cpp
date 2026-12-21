@@ -10,8 +10,10 @@
 
 #include "coop_game_clock.h"     // fix-trial-clock-in-hold-0145: the run's clock is the game's (hookshot/src)
 #include "coop_rogue_director.h"  // (WaveAt)
+#include "coop_rogue_level.h"     // (NeedFor: design-trial-midrun-players-0152 P1)
 #include "coop_rogue_records.h"
 #include "coop_rogue_run.h"
+#include "coop_rogue_waves.h"     // (Budget)
 
 namespace {
 
@@ -732,15 +734,17 @@ TEST_CASE("rogue run P1: AddXp fills the party level (design-rogue-levelup 4.0),
     CHECK(w.party_level == 1);
     CHECK(w.xp_need == 12);  // NeedFor(1, 1) (6 x 2, review-0144-kw), set when the countdown began
     r.Sent(T0 + kCountdownMs);
-    CHECK(r.AddXp(5, 1) == 0);
+    CHECK(r.AddXp(5) == 0);
     CHECK(r.Now(T0 + kCountdownMs).xp == 5);
-    CHECK(r.AddXp(0, 1) == 0);
-    CHECK(r.AddXp(7 + 22 + 6, 1) == 2);     // 12 to leave L1, 22 to leave L2: level 3 with 6 over
+    CHECK(r.AddXp(0) == 0);
+    CHECK(r.AddXp(7 + 22 + 6) == 2);     // 12 to leave L1, 22 to leave L2: level 3 with 6 over
     const RunInfo n = r.Now(T0 + kCountdownMs);
     CHECK(n.party_level == 3);
     CHECK(n.xp == 6);
     CHECK(n.xp_need == 36);
-    CHECK(r.AddXp(36, 2) == 1);           // a second player now: level 4 begins with 2
+    CHECK(r.SetParty(2));                 // a second player in the arena at a wave start
+    CHECK(r.Now(T0 + kCountdownMs).xp_need == 36);   // (level 3 keeps the need it began with)
+    CHECK(r.AddXp(36) == 1);              // level 4 begins with 2
     const RunInfo f = r.Now(T0 + kCountdownMs);
     CHECK(f.party_level == 4);
     CHECK(f.xp == 6);
@@ -748,13 +752,53 @@ TEST_CASE("rogue run P1: AddXp fills the party level (design-rogue-levelup 4.0),
     CHECK(f.xp_need == 80);               // NeedFor(4, 2) = 25 x 16 / 10 x 2
     CHECK(r.SendDue(T0 + kCountdownMs + kSendGapMs));   // (a level change goes out at once)
     Run g = At(S::gather);
-    CHECK(g.AddXp(1000, 1) == 0);
+    CHECK(g.AddXp(1000) == 0);
+    CHECK_FALSE(g.SetParty(2));          // (waves only)
     Run o = At(S::over);
-    CHECK(o.AddXp(1000, 1) == 0);
+    CHECK(o.AddXp(1000) == 0);
     Run m;
     RunInfo in = w;
     m.Mirror(in, T0);
-    CHECK(m.AddXp(1000, 1) == 0);         // (a guest's game never adds)
+    CHECK(m.AddXp(1000) == 0);            // (a guest's game never adds)
+    CHECK_FALSE(m.SetParty(2));
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P1: the arena's head count moves at wave starts, the next level takes it") {
+    // Two in the arena at the countdown; one leaves mid-wave: the next wave start counts 1.
+    Run r;
+    CHECK(r.Start(T0, 7, 99, 0, 0));
+    CHECK(r.Tick(T0, Party{2, 2}));
+    CHECK(r.Tick(T0 + kCountdownMs, Party{2, 2}));
+    const RunInfo w1 = r.Now(T0 + kCountdownMs);
+    CHECK(w1.party_size == 2);
+    CHECK(w1.xp_need == CoopRogueLevel::NeedFor(1, 2));
+    CHECK(r.SetWave(2));
+    CHECK(r.SetParty(1));
+    CHECK_FALSE(r.SetParty(1));          // (no change)
+    CHECK(r.Now(T0 + kCountdownMs).party_size == 1);
+    CHECK(r.SetParty(0) == false);       // (clamped to 1: nobody counted is still a party of 1)
+    // Level 1 began with 2: its need stays the 2-player one; level 2 takes the 1 now in the arena.
+    CHECK(r.AddXp(CoopRogueLevel::NeedFor(1, 2) - 1) == 0);
+    CHECK(r.Now(T0 + kCountdownMs).xp_need == CoopRogueLevel::NeedFor(1, 2));
+    CHECK(r.AddXp(1) == 1);
+    CHECK(r.Now(T0 + kCountdownMs).xp_need == CoopRogueLevel::NeedFor(2, 1));
+    // The director's budget of wave 2 is planned with the run's party_size (PublishRun's players): 1 now.
+    CHECK(CoopRogueWaves::Budget(2, 1) < CoopRogueWaves::Budget(2, 2));
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P1: a host change keeps the level under way's need") {
+    Run r;
+    CHECK(r.Start(T0, 7, 99, 0, 0));
+    CHECK(r.Tick(T0, Party{3, 3}));
+    CHECK(r.Tick(T0 + kCountdownMs, Party{3, 3}));
+    CHECK(r.SetWave(2));
+    CHECK(r.SetParty(2));                // (one left at wave 2's start; level 1 still needs the 3-player amount)
+    Run m;
+    m.Mirror(r.Now(T0 + kCountdownMs), T0 + kCountdownMs);
+    CHECK(m.TakeOver(T0 + kCountdownMs));
+    CHECK(m.AddXp(CoopRogueLevel::NeedFor(1, 3) - 1) == 0);   // (found again from xp_need: 3, not party_size 2)
+    CHECK(m.AddXp(1) == 1);
+    CHECK(m.Now(T0 + kCountdownMs).xp_need == CoopRogueLevel::NeedFor(2, 2));
 }
 
 TEST_CASE("rca-trial-guest-again-0144 T3: the run's safe window: result, the way home, our own trips to the title") {

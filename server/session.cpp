@@ -5537,7 +5537,9 @@ std::optional<LobbyResultCode> Session::apply_lobby(const LobbyAction& a, std::o
       send(*t.parent, kChannelSession, PlayerLeft{t.number, LeaveReason::kicked});
     } else {
       // REFUSED first, so the game knows not to join again, then the close;
-      // the others get PLAYER_LEFT, kicked.
+      // the others get PLAYER_LEFT, kicked. fix-owner-online-kick-rejoin-loop-0152: the game taken out is told who
+      // and why too (its REFUSED alone said "the host took you out" for the server's own kicks as well).
+      say_to(*target, std::string(ban ? "you were banned by " : "you were kicked by ") + by);
       send(*target, kChannelSession, Refused{ban ? RefuseReason::banned : RefuseReason::kicked});
       actions_.push_back(DisconnectAction{*target});
     }

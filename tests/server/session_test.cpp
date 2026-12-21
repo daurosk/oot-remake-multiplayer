@@ -8322,7 +8322,18 @@ TEST_CASE("lobby: a kicked player is told, closed, reported as kicked, and may j
   h.join(3, "Saria");
   h.clear();
   h.receive(1, LobbyAction{LobbyActionKind::kick, 2}, kChannelSession);
-  CHECK(only_message_to<Refused>(h, 2) == Refused{RefuseReason::kicked});
+  // fix-owner-online-kick-rejoin-loop-0152: told who took it out (a server line), then REFUSED, in that order.
+  {
+    const auto msgs = h.to(2);
+    REQUIRE(msgs.size() == 2);
+    const auto* said = std::get_if<Chat>(&msgs[0].message);
+    REQUIRE(said != nullptr);
+    CHECK(said->player_number == kPlayerSelf);
+    CHECK(said->text.rfind("you were kicked by ", 0) == 0);
+    const auto* refused = std::get_if<Refused>(&msgs[1].message);
+    REQUIRE(refused != nullptr);
+    CHECK(*refused == Refused{RefuseReason::kicked});
+  }
   CHECK(was_dropped(h, 2));
   CHECK(all_to<PlayerLeft>(h, 3) == std::vector<PlayerLeft>{PlayerLeft{2, LeaveReason::kicked}});
   CHECK(all_to<LobbyResult>(h, 1) ==
@@ -8346,7 +8357,16 @@ TEST_CASE("lobby: a banned player's name and address are refused until the sessi
   h.join(2, "Zelda", kHome);
   h.clear();
   h.receive(1, LobbyAction{LobbyActionKind::ban, 2}, kChannelSession);
-  CHECK(only_message_to<Refused>(h, 2) == Refused{RefuseReason::banned});
+  {   // (fix-owner-online-kick-rejoin-loop-0152: who banned it, then REFUSED)
+    const auto msgs = h.to(2);
+    REQUIRE(msgs.size() == 2);
+    const auto* said = std::get_if<Chat>(&msgs[0].message);
+    REQUIRE(said != nullptr);
+    CHECK(said->text.rfind("you were banned by ", 0) == 0);
+    const auto* refused = std::get_if<Refused>(&msgs[1].message);
+    REQUIRE(refused != nullptr);
+    CHECK(*refused == Refused{RefuseReason::banned});
+  }
   CHECK(was_dropped(h, 2));
   CHECK(h.session.player_count() == 1);
   // The same name from elsewhere, any case: refused.

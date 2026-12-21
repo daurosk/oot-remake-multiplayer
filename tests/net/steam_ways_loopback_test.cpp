@@ -453,7 +453,8 @@ TEST_CASE("steam ways: a moved guest's Steam way re-ported by the host's helper:
 }
 
 // Addendum 0151: a relay join ("room") goes on Steam as soon as it answers, though slower, and back on the room when
-// Steam is cut; after a drop on Steam, Steam is tried first.
+// Steam is cut; after a drop on Steam, the room is tried first and Steam is not moved onto again
+// (fix-owner-online-kick-rejoin-loop-0152).
 TEST_CASE("steam ways: Steam first: room 20 ms, Steam 60 ms: on Steam at once, 20 chats once each in order, Steam cut: room within 2.5 s") {
   Ways w(0, "room");
   w.room.delay = std::chrono::milliseconds(10);
@@ -506,7 +507,10 @@ TEST_CASE("steam ways: Steam first: room 20 ms, Steam 60 ms: on Steam at once, 2
   }
 }
 
-TEST_CASE("steam ways: Steam first: a drop while on Steam tries the Steam way first") {
+// fix-owner-online-kick-rejoin-loop-0152 (v0.15.1: "kicked and joining over and over"): a drop while on Steam rejoins
+// over the room first, and the Steam way offered again is not moved onto (v0.15.1 rejoined over Steam, the way that
+// dropped it, with no room left to fall back to).
+TEST_CASE("steam ways: Steam first: a drop while on Steam rejoins over the room and stays off Steam") {
   Ways w(1500, "room");
   REQUIRE(w.host.start());
   REQUIRE(w.pump([&] { return w.host.state() == State::connected; }));
@@ -519,12 +523,24 @@ TEST_CASE("steam ways: Steam first: a drop while on Steam tries the Steam way fi
   const std::size_t from = w.log.size();
   w.room.cut = w.steam.cut = false;   // (both ways work again: the first try decides)
   REQUIRE(w.pump([&] { return w.guest.state() == State::connected; }, 30000));
+  const auto said = [&](const std::string& start) {
+    return std::any_of(w.log.begin(), w.log.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0; });
+  };
+  CHECK(said("coop: net: the connection ended on its Steam way ("));
   CHECK(std::find(w.log.begin() + static_cast<std::ptrdiff_t>(from), w.log.end(),
-                  "coop: net: trying to join again over the Steam way") != w.log.end());
+                  "coop: net: trying to join again over the Steam way") == w.log.end());
+  // Steam stays open and answers; the helper's link port again (set_steam_way above gave 0): STEAM_HERE goes, the server
+  // offers its Steam way again, and the session stays on the room all the same.
+  w.guest.set_steam_link_port(27996);
+  CHECK(w.pump([&] { return said("coop: net: the host's server offered a Steam way: not used"); }, 6000));
+  w.pump([] { return false; }, 3000);
+  CHECK(w.guest.way_in_use() != "Steam");
+  CHECK(w.guest_peer_port() == w.room.inner_port());
   bool over_steam = false;
   for (coop::server::ConnectionId id = 1; id < 32; ++id) {
     const auto a = w.server.peer_address(id);
     if (a && a->port == w.steam.inner_port()) over_steam = true;
   }
-  CHECK(over_steam);
+  CHECK_FALSE(over_steam);
+  CHECK(w.guest.state() == State::connected);
 }

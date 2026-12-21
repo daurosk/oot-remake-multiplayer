@@ -173,6 +173,19 @@ std::string_view to_string(EventKind kind) {
   return "unknown";
 }
 
+std::string_view to_string(DropReason reason) {
+  switch (reason) {
+    case DropReason::none: return "none";
+    case DropReason::connection_lost: return "closed or timed out";
+    case DropReason::handshake_timeout: return "no answer to the join";
+    case DropReason::no_route: return "no route";
+    case DropReason::small_path: return "full datagrams lost";
+    case DropReason::backlog: return "too much waited to go";
+    case DropReason::send_refused: return "the server could not send";
+  }
+  return "unknown";
+}
+
 std::string_view refuse_reason_text(proto::RefuseReason reason) {
   switch (reason) {
     case proto::RefuseReason::wrong_protocol_version:
@@ -388,6 +401,18 @@ void Client::on_steam_path(const proto::SteamPath& path) {
   const std::uint64_t now = now_us();
   // Steam first (Addendum 0151) for a relay join; not when this attempt joined over the Steam way itself.
   const bool joined_over_steam = first_host_ == kLoopback && steam_way_port_ != 0 && first_port_ == steam_way_port_;
+  // fix-owner-online-kick-rejoin-loop-0152: a Steam way that dropped this session is not moved onto again (no path
+  // pair: the session stays on the way it joined over, as with no Steam way).
+  if (steam_way_failed_) {
+    path_pair_.reset();
+    follow_way();
+    if (config_.log) {
+      config_.log("coop: net: the host's server offered a Steam way: not used (a connection of this session ended on "
+                  "it); the session stays on the " + std::string(joined_over_steam ? "Steam" : config_.first_way) +
+                  " way");
+    }
+    return;
+  }
   path_pair_ = std::make_unique<PathPair>(path.path, path.key, config_.first_way, now,
                                           PathPair::steam_first_for(config_.first_way) && !joined_over_steam);
   path_pair_->set_steam(steam_way_port_ != 0, now);
@@ -542,8 +567,19 @@ void Client::end_attempt(DropReason reason) {
                                                  (first_host_ == kLoopback && first_port_ == steam_way_port_));
   path_pair_.reset();   // (Steam ways: the server forgot this connection's path; a rejoin's STEAM_HERE gets a new one)
   const bool was_connected = state_ == State::connected;
-  // Steam ways: after a drop the way in use first, then the two in turn while the Steam way is open.
-  steam_attempt_ = steam_way_port_ != 0 && (was_connected ? on_steam : !steam_attempt_);
+  // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection that ended on its Steam way: that way carried a join
+  // but not the game (steam_way_failed_). Said once, with why.
+  if (was_connected && on_steam && !steam_way_failed_) {
+    steam_way_failed_ = true;
+    if (config_.log) {
+      config_.log("coop: net: the connection ended on its Steam way (" + std::string(to_string(reason)) +
+                  "): joining again over the " + config_.first_way +
+                  " way first, and this session does not move onto Steam again");
+    }
+  }
+  // Steam ways: after a drop the first way first (v0.15.0's order; v0.15.1's "the way in use first" kept a guest on a
+  // Steam way that kept dropping it), then the two in turn while the Steam way is open.
+  steam_attempt_ = steam_way_port_ != 0 && !was_connected && !steam_attempt_;
   // Only a REFUSED name taken keeps the retry window going; any other end
   // of an attempt closes it, so a later name taken gets its full window.
   name_taken_since_us_ = 0;
@@ -554,6 +590,7 @@ void Client::end_attempt(DropReason reason) {
   event.kind = was_connected ? EventKind::disconnected : EventKind::connect_failed;
   event.drop_reason = reason;
   event.link = link();  // state_ is still the one that ended
+  event.link.on_steam_way = on_steam;
   note_end(event);
   if (on_steam) event.way = "Steam";
   // Nothing heard for half the time-out or more: ENet timed the link out (a close by the server comes at once).

@@ -4272,10 +4272,12 @@ private:
             LOG_WARNING(Core,
                         "coop: connection lost; reconnecting (nothing from the server for {} ms, "
                         "round trip {} ms, loss {}%, datagram {} bytes, largest message sent {} "
-                        "bytes, ENet waiting {} bytes, lost fragment bytes taken off its count {})",
+                        "bytes, ENet waiting {} bytes, lost fragment bytes taken off its count {}; ended: {}, "
+                        "on its {} way)",
                         event.link.quiet_ms, event.link.round_trip_ms, event.link.loss_percent,
                         event.link.mtu, event.link.largest_sent, event.link.waiting_bytes,
-                        event.link.mended_bytes);
+                        event.link.mended_bytes, coop::net::to_string(event.drop_reason),
+                        event.link.on_steam_way ? "Steam" : "first");
             LogLinkEnd(event);
             break;
         case EventKind::player_joined:

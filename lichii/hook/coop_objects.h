@@ -130,6 +130,9 @@ inline constexpr std::size_t kPvpKindWords = 11;
 // stays not taken (docs/native-puppets.md 5.5). `quarters` 0: a no-life kind, the game's hit only. Any thread.
 void HurtOurLinkNative(std::int32_t quarters, const std::array<float, 3>& at, const std::array<float, 3>& from,
                        const std::array<std::uint32_t, kPvpKindWords>& kind, std::uint8_t player = 0);
+// HurtOurLinkNative's asks are given (the hit replay and the PvP replay are on); off, they are dropped, so a caller
+// with a plain fallback takes HurtOurLink instead. Any thread.
+bool NativeHitsOn();
 // fix-pvp-gate-closed-hits-0142: player `player`'s copy's sword carried its owed strike in our Link's Life step
 // (CoopPvpNativeGame::OnOurLinkStep): the pvp_ loop settles that strike's give and withdraws its replay. Game thread,
 // lock-free.

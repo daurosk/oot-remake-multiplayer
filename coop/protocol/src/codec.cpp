@@ -1178,7 +1178,7 @@ Error check_object_state(const ObjectState& s) {
     for (const BossShooterCall& o : s.shooter->recent) {
       if (o.seq == 0 || o.seq <= before || o.seq > s.shooter->seq) return Error::bad_value;
       const auto k = static_cast<std::uint8_t>(o.kind);
-      if (k < 1 || k > 3) return Error::bad_value;
+      if (k < 1 || k > 4) return Error::bad_value;
       // Bytes past the kind's wire tail never go out: a list that holds any would not read back the same.
       for (std::size_t i = BossShooterTailOnWire(o.kind); i < o.tail.size(); ++i) {
         if (o.tail[i] != 0) return Error::bad_value;
@@ -1315,6 +1315,17 @@ void write_object_state(const ObjectState& s, Writer& w) {
         w.u8(h.player);
         w.u32(static_cast<std::uint32_t>(h.quarters));
         for (const float f : h.at) w.f32(f);
+      }
+    });
+  }
+  const auto has_kind = [](const BossAimHit& h) { return h.kind.has_value(); };
+  if (s.aim && std::any_of(s.aim->hits.begin(), s.aim->hits.end(), has_kind)) {
+    component(ObjectComponent::aim_kinds, [&] {  // fix-boss-target-t2-0151
+      w.u8(static_cast<std::uint8_t>(std::count_if(s.aim->hits.begin(), s.aim->hits.end(), has_kind)));
+      for (const BossAimHit& h : s.aim->hits) {
+        if (!h.kind) continue;
+        w.u32(h.seq);
+        for (const std::uint32_t word : *h.kind) w.u32(word);
       }
     });
   }
@@ -1682,6 +1693,9 @@ Error encode_body(const Damage& m, Writer& w) {
   COOP_TRY(check_object_id(m.id));
   if (m.amount < 0 || !all_finite(m.position)) return Error::bad_value;
   if (m.hit_at && !all_finite(*m.hit_at)) return Error::bad_value;
+  // Protocol 28: the rally tail only with cause rally_return, and that cause always with it.
+  if (m.rally.has_value() != (m.cause == static_cast<std::uint8_t>(DamageCause::rally_return))) return Error::bad_value;
+  if (m.rally && (!std::isfinite(m.rally->link_distance) || m.rally->link_distance < 0.0f)) return Error::bad_value;
   w.u8(m.player_number);
   write_object_id(m.id, w);
   w.u16(m.epoch);
@@ -1693,6 +1707,12 @@ Error encode_body(const Damage& m, Writer& w) {
   }
   if (m.hit_record) {
     for (std::uint32_t word : *m.hit_record) w.u32(word);
+  }
+  if (m.rally) {
+    w.u32(m.rally->key);
+    w.u32(static_cast<std::uint32_t>(m.rally->index));
+    w.u32(m.rally->seq);
+    w.f32(m.rally->link_distance);
   }
   return Error::none;
 }
@@ -2652,7 +2672,7 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
         COOP_READ(c.u32(o.key));
         COOP_READ(c.u32(asked));
         COOP_READ(c.u32(index));
-        if (o.seq == 0 || o.seq <= before || o.seq > b.seq || kind < 1 || kind > 3) return Error::bad_value;
+        if (o.seq == 0 || o.seq <= before || o.seq > b.seq || kind < 1 || kind > 4) return Error::bad_value;
         before = o.seq;
         o.kind = static_cast<BossShooterKind>(kind);
         o.asked = static_cast<std::int32_t>(asked);
@@ -2661,6 +2681,9 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
       }
       return Error::none;
     }
+    case ObjectComponent::aim_kinds:  // read_object_state reads it (it needs component 35's hits)
+      known = false;
+      return Error::none;
     case ObjectComponent::anim_plays: {  // design-boss-copy-smooth-0151 S1
       std::uint8_t count = 0;
       COOP_READ(c.u8(count));
@@ -2805,6 +2828,8 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
 Error read_object_state(Reader& r, ObjectState& s) {
   s = ObjectState{};
   std::uint64_t seen = 0;  // bit per known component id (32, part_orders, is the first over 31)
+  // fix-boss-target-t2-0151: component 42's kinds, put on component 35's hits once both are read (any order).
+  std::vector<std::pair<std::uint32_t, std::array<std::uint32_t, kStrikeKindWords>>> aim_kinds;
   while (r.left() > 0) {
     std::uint16_t id = 0;
     std::uint16_t length = 0;
@@ -2815,6 +2840,24 @@ Error read_object_state(Reader& r, ObjectState& s) {
     const bool may_be_known = id >= 1 && id <= 63;
     if (may_be_known && (seen & (std::uint64_t{1} << id))) return Error::duplicate_component;
     Reader c(data);
+    if (id == static_cast<std::uint16_t>(ObjectComponent::aim_kinds)) {
+      std::uint8_t count = 0;
+      if (!c.u8(count)) return Error::bad_length;
+      if (count == 0 || count > kMaxBossAimHits) return Error::bad_value;
+      std::uint32_t before = 0;
+      for (std::uint8_t i = 0; i < count; ++i) {
+        auto& [seq, kind] = aim_kinds.emplace_back();
+        if (!c.u32(seq)) return Error::bad_length;
+        for (std::uint32_t& word : kind) {
+          if (!c.u32(word)) return Error::bad_length;
+        }
+        if (seq == 0 || seq <= before) return Error::bad_value;
+        before = seq;
+      }
+      if (c.left() != 0) return Error::bad_length;
+      seen |= std::uint64_t{1} << id;
+      continue;
+    }
     bool known = false;
     const Error e = decode_component(static_cast<ObjectComponent>(id), c, s, known);
     if (!known) continue;  // unknown component: skipped by its length
@@ -2825,6 +2868,15 @@ Error read_object_state(Reader& r, ObjectState& s) {
   }
   if (!(seen & (std::uint64_t{1} << static_cast<unsigned>(ObjectComponent::time)))) {
     return Error::missing_component;
+  }
+  if (!aim_kinds.empty()) {  // a kind for a hit not in `aim` (or no `aim`) is refused
+    if (!s.aim) return Error::bad_value;
+    for (const auto& [seq, kind] : aim_kinds) {
+      const auto it =
+          std::find_if(s.aim->hits.begin(), s.aim->hits.end(), [seq](const BossAimHit& h) { return h.seq == seq; });
+      if (it == s.aim->hits.end()) return Error::bad_value;
+      it->kind = kind;
+    }
   }
   return Error::none;
 }
@@ -2945,12 +2997,30 @@ Error decode_body(Reader& r, Damage& m) {
   if (m.amount < 0) return Error::bad_value;
   COOP_READ(r.u8(m.cause));
   COOP_TRY(read_floats(r, m.position));
-  // The tail tells by its length what follows: 12 the hit place, 152 the hit record (protocol 14), 164 both.
+  // The tail tells by its length what follows: 12 the hit place, 152 the hit record (protocol 14), 164 both; protocol
+  // 28: 16 more at the end for a rally_return's ball (16, 28, 168, 180; none of them one of the others).
   constexpr std::size_t kRecordBytes = kHitRecordWords * 4;
-  const std::size_t tail = r.left();
+  constexpr std::size_t kRallyBytes = 16;
+  const bool rally = m.cause == static_cast<std::uint8_t>(DamageCause::rally_return);
+  std::size_t tail = r.left();
+  if (rally) {
+    if (tail < kRallyBytes) return Error::bad_value;
+    tail -= kRallyBytes;
+  }
+  if (tail != 0 && tail != 12 && tail != kRecordBytes && tail != 12 + kRecordBytes && rally) return Error::bad_value;
   if (tail == 12 || tail == 12 + kRecordBytes) COOP_TRY(read_floats(r, m.hit_at.emplace()));
   if (tail == kRecordBytes || tail == 12 + kRecordBytes) {
     for (std::uint32_t& word : m.hit_record.emplace()) COOP_READ(r.u32(word));
+  }
+  if (rally) {
+    RallyReturn& b = m.rally.emplace();
+    std::uint32_t index = 0;
+    COOP_READ(r.u32(b.key));
+    COOP_READ(r.u32(index));
+    b.index = static_cast<std::int32_t>(index);
+    COOP_READ(r.u32(b.seq));
+    COOP_READ(r.f32(b.link_distance));
+    if (!std::isfinite(b.link_distance) || b.link_distance < 0.0f) return Error::bad_value;
   }
   return Error::none;
 }
@@ -3902,7 +3972,9 @@ Error decode_body(Reader& r, LocalSample& m) { return decode_envelope(r, m, loca
 Error encode_body(const LocalMessage& m, Writer& w) { return encode_envelope(m, w, local_message_carries); }
 Error decode_body(Reader& r, LocalMessage& m) { return decode_envelope(r, m, local_message_carries); }
 
-// BOSS_SCENE: u8 player, scene, u8 boss (0 to 15), u8 kind (1 to 4), 3 x f32 position.
+// BOSS_SCENE: u8 player, scene, u8 boss (0 to 15), u8 kind (1 to 4), 3 x f32 position, u16 start_in_ms (protocol 28:
+// written only when not 0, so a scene with no shared start is the same body a protocol 28 reader of 0.15.1 reads;
+// a body without it reads as 0).
 Error check_boss_scene(const BossScene& m) {
   if (!valid_player_or_self(m.player_number) || m.scene.empty() || m.boss > kMaxSceneBoss) {
     return Error::bad_value;
@@ -3922,6 +3994,7 @@ Error encode_body(const BossScene& m, Writer& w) {
   w.u8(m.boss);
   w.u8(static_cast<std::uint8_t>(m.kind));
   for (float f : m.position) w.f32(f);
+  if (m.start_in_ms != 0) w.u16(m.start_in_ms);
   return Error::none;
 }
 
@@ -3933,6 +4006,7 @@ Error decode_body(Reader& r, BossScene& m) {
   COOP_READ(r.u8(m.boss));
   COOP_READ(r.u8(kind));
   for (float& f : m.position) COOP_READ(r.f32(f));
+  if (r.left() != 0) COOP_READ(r.u16(m.start_in_ms));
   m.kind = static_cast<BossSceneKind>(kind);
   return check_boss_scene(m);
 }

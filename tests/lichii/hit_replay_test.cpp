@@ -564,3 +564,41 @@ TEST_CASE("hit replay (pvp-knockdown): a replay carries the attack's strength, a
     REQUIRE(r.Run(g, 1010, [](std::uint64_t) { return true; }).size() == 1);
     CHECK(g.Get<std::uint32_t>(kLife + 0x2d0) == plain);
 }
+
+TEST_CASE("hit replay (B-OPEN): a hit through the guard sets the Life's bit 6 for one frame, never one the game set") {
+    CoopHitReplay::Replayer r;
+    FakeGuest g = WithCopy();
+    const auto all = [](std::uint64_t) { return true; };
+    g.Put<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags, 0x5);
+    CoopHitReplay::Hit h;
+    h.actor = kActor;
+    h.amount = 2;
+    h.through_guard = true;
+    r.Add(h, 1000);
+    CHECK(r.Run(g, 1010, all).size() == 1);
+    CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x45);
+    CHECK(r.Opened() == 1);
+    CHECK(r.IsOpened(kLife));  // a guard read now masks it (ReadHitGuard)
+    CHECK(r.Run(g, 1030, all).empty());  // the next frame: its step ran, the bit goes
+    CHECK_FALSE(r.IsOpened(kLife));
+    CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x5);
+    CHECK(r.Opened() == 0);
+    // The game's own bit 6: left set.
+    g.Put<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags, 0x45);
+    r.Add(h, 1040);
+    r.Run(g, 1050, all);
+    r.Run(g, 1070, all);
+    CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x45);
+    // A plain hit never touches it; a gone actor is never written to.
+    g.Put<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags, 0x5);
+    h.through_guard = false;
+    r.Add(h, 1080);
+    r.Run(g, 1090, all);
+    CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x5);
+    h.through_guard = true;
+    r.Add(h, 1100);
+    r.Run(g, 1110, all);
+    r.Run(g, 1130, [](std::uint64_t) { return false; });
+    CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x45);  // (its memory is not ours to clear)
+    CHECK(r.Opened() == 0);
+}

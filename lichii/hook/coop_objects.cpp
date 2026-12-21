@@ -79,6 +79,9 @@
 #include "coop_brain_state.h"
 #include "coop_boss_orders.h"
 #include "coop_boss_shooter_table.h"
+#include "coop_boss_aim.h"  // design-boss-rally-0151 P-C: Board().Self()
+#include "coop_boss_rally.h"  // design-boss-rally-0151 P-C
+#include "coop_enemy_shots.h"
 #include "coop_boss_shots.h"
 #include "coop_difficulty.h"
 #include "coop_rogue_effects_game.h"  // Trial of Courage: DevOn (LICHII_COOP_ROGUE_DEV)
@@ -206,6 +209,7 @@
 #include "coop_core_switches.h"
 #include "coop_copy_awake.h"  // design-enemy-copy-awake-0145 phase 1: the hold rule (log only)
 #include "coop_copy_look.h"   // rca-copy-hidden-torchslug-0144: the look line of a held copy
+#include "coop_cct_gate.h"
 #include "coop_copy_gate.h"
 #include "coop_frame_top.h"
 #include <set>
@@ -995,6 +999,10 @@ public:
     u32 ReplayedId(u64 life) {
         return replayer_.ReplayedId(life);
     }
+    // Any thread: whether this Life's bit 6 is ours now (B-OPEN, Replayer::IsOpened).
+    bool ThroughGuardOpened(u64 life) {
+        return replayer_.IsOpened(life);
+    }
     // Any thread: our replay id this Life's step has taken (Replayer::TakenId), and the print of our last write's
     // copy (Replayer::Print).
     u32 TakenId(u64 life) {
@@ -1015,6 +1023,7 @@ public:
     void ForgetReplayed() {
         replayer_.Forget();  // (the ids' own lock, never the Mover's: boss-intro d58e663e)
         CoopCopyGate::TheTable().Clear();  // enemy-sync phase 1: the scene's copies are gone (atomics only)
+        CoopCctGate::TheTable().Clear();   // design-boss-rally-0151 P-B: and their CCT gates (review R4)
     }
 
     // Present thread: hits to replay at the next game frame.
@@ -1056,6 +1065,7 @@ public:
             // made before this release gates it again (the next one handed in was made before it too: Plays runs
             // before Release in the walk).
             CoopCopyGate::TheTable().Lift(a);
+            CoopCctGate::TheTable().Lift(a);  // design-boss-rally-0151 P-B: its own CCT asks run as ours at once
             handover_.Released(a, want_seq_ + 1, SteadyMs());
             // Issue 157 (peahat autotest 2026-11-12): the Peahat's own AI
             // started 'TakeOffAnticipation' for our Link, the copy was put
@@ -3445,6 +3455,7 @@ public:
                 CoopBossOrders::TheTable().Publish({});  // row 222: no owner or copy: our managers decide again
                 CoopBossShooter::TheTable().Publish({});  // rows 222, 286: our bosses' AI shoots again
                 CoopBrainState::TheTable().Publish({});   // row 149: nothing to hand over
+                CoopCctGate::TheTable().Clear();          // design-boss-rally-0151 P-B: no copy is gated
                 CoopShooterProbe::TheProbe().Publish({});
                 CoopStance::TheStance().Publish({}, SteadyNowMs());  // (design-battle-stance P1: the answer word 0)
                 CoopCopyAwake::TheRule().Clear();   // design-enemy-copy-awake-0145 phase 2: nothing held (no session,
@@ -4221,6 +4232,41 @@ public:
                     if (const auto* bodies = sync_.BossShooterBodiesIn(address)) {
                         shooter.ReceiveBodies(address, *bodies);  // component 39
                     }
+                }
+                // P-A: other games' rally returns on our bosses (the table decides: one per shot, near the aimed
+                // player), and our own Link's returns on our copies, to their owners.
+                // design-boss-rally-0151 P-C: the player the ball flies at (PA-6's too_far) and, on an applied
+                // return, the next pick (Steer) before the reflect call (R2: Picked).
+                CoopBossRally::Rally& rally = CoopBossRally::TheRally();
+                const auto name_of = [&list](std::uint64_t address) {
+                    for (const CoopBossNative::Boss& b : list) {
+                        if (b.actor == address) return std::string_view(b.name);
+                    }
+                    return std::string_view();
+                };
+                for (const std::string& name : rally.TakePicked()) {
+                    for (const CoopBossNative::Boss& b : list) {
+                        if (b.name == name) shooter.Picked(b.actor);
+                    }
+                }
+                for (const Sync::RallyIn& in : sync_.TakeRallyIn()) {
+                    const std::string_view boss = name_of(in.address);
+                    std::optional<std::uint8_t> target;
+                    if (const auto t = boss.empty() ? std::nullopt : rally.Target(boss, SteadyNowMs())) {
+                        target = *t == 0 ? CoopBossAim::TheBoard().Self() : *t;  // (local 0: our Link)
+                        if (*target == 0) target.reset();  // (our number not known yet)
+                    }
+                    const auto verdict = shooter.ApplyReturn(in.address, in.rally, in.from, target, SteadyNowMs());
+                    LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}, aimed at {}): {}", in.from,
+                             in.rally.index, in.rally.seq, target ? "P" + std::to_string(*target) : std::string("?"),
+                             CoopBossShooter::Table::NameOf(verdict));
+                    if (verdict == CoopBossShooter::Table::Verdict::applied &&
+                        (boss.empty() || !rally.Returned(boss, in.from, SteadyNowMs()))) {
+                        shooter.Picked(in.address);  // not steered: no next pick comes, the reflect goes now
+                    }
+                }
+                for (const CoopBossShooter::Table::Return& out : shooter.TakeReturns()) {
+                    sync_.SendRallyReturn(out.actor, out.rally);
                 }
                 for (const std::string& note : shooter.TakeNotes()) {
                     LOG_INFO(Core, "coop: bosses: {}", note);
@@ -7747,20 +7793,40 @@ private:
                 CoopScrubSale::TheBusy().See(t.hash, distance, now_us, t.in_event);
             }
         }
-        sync_.SetRallyMakers(RallyMakers(rally_balls));  // row 211: for this walk's Tick (AttackWithRally)
-        // Rows 177/211: a boss ball our Link sent back is answered by its maker's own AI here (RallyReturnedTo).
-        // NoteOwnRally lets only a copy run its own (an owner's own AI runs anyway; design-enemy-sync phase 6: the
-        // one listed exception to "own time = our event and the death", its place stays the owner's); each walk the
-        // ball flies back again keeps it so, and its knockdown is then its own stun (TakeOwnStuns), whose DAMAGE 0
-        // hands him to us.
-        for (const u64 boss : RallyReturnedTo(out, RallyMakers(rally_returned))) {
-            CoopBossNative::TheTable().NoteOwnRally(boss);
-        }
+        const std::vector<std::string_view> rally_makers = RallyMakers(rally_balls);
+        CoopBossRally::TheRally().Balls(rally_makers, SteadyNowMs());  // design-boss-rally-0151 P-C: PC-1's lock
+        sync_.SetRallyMakers(rally_makers);  // row 211: for this walk's Tick (AttackWithRally)
+        // Rows 177/211, design-boss-rally-0151 P-A: a rally ball is one shared ball (never a split shot), so the one
+        // our Link sent back is the owner's: in the owner's game its boss's own AI answers it; in a copy's game the
+        // swing goes to the owner as DAMAGE rally_return (cause 15, with the owner's shot index and seq and our Link's
+        // distance: CoopBossShooter::Table::OurReturn, sent by the boss copy's Tick). No copy runs an answer of its
+        // own (NoteOwnRally gone).
         for (std::size_t i = 0; i < rally_returned_at.size(); ++i) {
             if (std::find(rally_said_.begin(), rally_said_.end(), rally_returned_at[i]) == rally_said_.end()) {
-                LOG_INFO(Core, "coop: objects: {} {:#x} sent back by our Link: its maker answers it with its own AI "
-                               "here (rows 177/211)",
-                         rally_returned[i], rally_returned_at[i]);
+                float distance = std::numeric_limits<float>::infinity();
+                if (player) {
+                    if (const auto at = r.Get<std::array<float, 3>>(rally_returned_at[i] + kActorPosition)) {
+                        float d2 = 0.0f;
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const float d = (*at)[k] - (*player)[k];
+                            d2 += d * d;
+                        }
+                        distance = std::sqrt(d2);
+                    }
+                }
+                ReaderGuest guest(r);
+                const bool said =
+                    CoopBossShooter::TheTable().OurReturn(guest, rally_returned_at[i], distance, SteadyNowMs());
+                if (said) {
+                    // design-boss-rally-0151 P-C: the owner: our Link's own return; its boss's next pick (Steer). (A
+                    // copy's boss is not steered here: Returned leaves it.)
+                    for (const std::string_view maker : CoopEnemyShots::MakersOf(rally_returned[i])) {
+                        CoopBossRally::TheRally().Returned(maker, 0, SteadyNowMs());
+                    }
+                }
+                LOG_INFO(Core, "coop: objects: {} {:#x} sent back by our Link: its owner's boss answers it (one "
+                               "shared ball, rows 177/211){}",
+                         rally_returned[i], rally_returned_at[i], said ? ", said to the owner" : "");
             }
         }
         rally_said_ = std::move(rally_returned_at);
@@ -7978,6 +8044,9 @@ private:
         g.invincible_names = *names;
         g.invincible_other = *other;
         g.life_flags = *flags;
+        if ((g.life_flags & CoopHitReplay::kLifeThroughGuard) != 0 && TheMover().ThroughGuardOpened(*life)) {
+            g.life_flags &= ~CoopHitReplay::kLifeThroughGuard;  // B-OPEN: our replay's bit, not the game's open
+        }
         const auto map = r.Ptr(*table + ba::kComponentNoHit);
         const auto keys = map ? r.Ptr(*map + ba::kNoHitKeys) : std::nullopt;
         const auto values = map ? r.Ptr(*map + ba::kNoHitValues) : std::nullopt;
@@ -9699,9 +9768,27 @@ private:
         // Row 178: another player's hit on our boss while it is in a move its own game takes no hit in.
         // Its own game says whether it takes a hit now (HitGuard): for every boss, no move list.
         CoopBossNative::HitGuard guard;
+        bool through_guard = false;
+        // B-OPEN: LICHII_COOP_BOSS_LATE_OPEN=0: off (row 178's hold as before).
+        static const bool late_open_off = [] {
+            const char* v = std::getenv("LICHII_COOP_BOSS_LATE_OPEN");
+            return v != nullptr && std::string_view(v) == "0";
+        }();
         if (w.hurt > 0 && !w.direct && w.hitter != 0) {
             guard = ReadHitGuard(r, w.address);
             ask.out_of_reach = CoopBossNative::TheTable().OutOfReach(w.address, guard);
+            // B-OPEN: a short weak point. The hitter's copy showed our boss open (it took the hit there), and ours
+            // was open that late: the hit is replayed through its invincibility (Hit::through_guard), not life only.
+            if (ask.out_of_reach && !late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_)) {
+                ask.out_of_reach = false;
+                through_guard = true;
+                if (static std::atomic<int> said{0}; said.fetch_add(1) < 40) {
+                    LOG_INFO(Core, "coop: objects: P{}'s hit on our boss {:#x} '{}': closed now, open {} ms ago or "
+                                   "less (B-OPEN): replayed through its invincibility",
+                             w.hitter, w.address, NameOf(w.address),
+                             CoopObjects::Sync::OpenWindowUs(w.hitter) / 1000);
+                }
+            }
             if (const auto move = CoopBossNative::TheTable().OurBossMove(w.address)) {
                 LOG_INFO(Core, "coop: objects: P{}'s hit on our boss {:#x} '{}' in '{}': its game {} (row 178: "
                                "invincible {}/{}, flags {:#x}, no-hit bodies {}/{}{})",
@@ -9709,6 +9796,15 @@ private:
                          guard.TakesNoHit() ? "takes no hit now" : "takes it",
                          guard.invincible_names, guard.invincible_other, guard.life_flags, guard.no_hit_bodies,
                          guard.bodies, guard.read ? "" : ", unread");
+            }
+        } else if (w.stun && w.hurt == 0 && !w.direct && w.hitter != 0) {
+            // B-OPEN, a stun with no life (Gohma's eye): the game skips its record while the boss takes no hit, so a
+            // stun their copy took while ours was open goes in through the invincibility too.
+            // (a stun is replayed kStunReplayUs after its DAMAGE came: the look back is that much longer)
+            if (!late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_,
+                                                   CoopObjects::Sync::kStunReplayUs)) {
+                guard = ReadHitGuard(r, w.address);  // only a boss keeps a guard history: no read for the rest
+                through_guard = guard.read && guard.TakesNoHit();
             }
         }
         std::optional<u64> life;
@@ -9783,6 +9879,7 @@ private:
                          w.address, NameOf(w.address), w.hitter, h.attacker);
             }
             h.amount = w.hurt;
+            h.through_guard = through_guard;
             h.at = r.Get<std::array<float, 3>>(w.address + kActorPosition).value_or(h.at);
             if (w.hit_at) {
                 // Where it landed in the hitter's game (a boss: Gohma's headshot check against her eye bone,
@@ -11340,6 +11437,11 @@ void SetLocalEvent(bool in_event, bool ours) {
 
 bool LocalEvent() {
     return TheLocalEvent().load();
+}
+
+bool NativeHitsOn() {
+    const Objects& objects = Instance();
+    return objects.replay_ && objects.pvp_replay_;
 }
 
 std::optional<LinkHearts> OurLife() {

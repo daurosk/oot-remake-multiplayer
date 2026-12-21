@@ -163,7 +163,7 @@ void Stance::SetWord(std::uint64_t actor) {
 }
 
 std::uint64_t Stance::Word() const {
-    return std::atomic_ref<const std::uint64_t>(word_).load(std::memory_order_relaxed);
+    return std::atomic_ref<std::uint64_t>(const_cast<std::uint64_t&>(word_)).load(std::memory_order_relaxed);
 }
 
 void Stance::SetOn(bool on) {

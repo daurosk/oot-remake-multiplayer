@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 
 namespace CoopEnemyShots {
 
@@ -55,11 +56,12 @@ constexpr std::array<Shot, 5> kBossShots{{
 // Split shots (docs/boss-multiplayer.md): every game keeps the shot its own copy of the boss fires and the owner's
 // is not sent, so the attack is real in every game and hits every player as it would alone. Phantom Ganon's leap
 // out of a painting (stage 1): his thunder bolt to the room's middle and the four shockwaves it sends out in a
-// cross. As copies flown on the owner's path the shockwaves hurt nobody but the owner's Link. Stage 2: his
-// rally ball (Ganondorf's the same): each player rallies their own; the owner's Ganon sends it back as alone, a
-// copy cannot (its AI runs in the owner's game), so a ball sent back into a copy stuns him there, and the stun
-// hands him to that player (the stun hand-over) for the sword: the first ball back stuns him for the group.
-// Each game sees only its own: none is sent.
+// cross. As copies flown on the owner's path the shockwaves hurt nobody but the owner's Link. Never his stage-2
+// rally ball nor Ganondorf's (IsRallyBall; design-boss-rally-0151 P-A): the prefixes below match them, but
+// IsSplitShot leaves them out. They are shooter balls (IsShooterBall): every game's copy boss makes the OWNER's shot
+// with its own Shooter (coop_boss_shooter_table.h: the owner's prepare/shoot/sleep, and P-A's reflect, in order), so
+// each screen flies one native ball from the owner's call; the spawn sync neither sends nor deletes them. Before,
+// a return in a copy's game ran that copy's own answer (NoteOwnRally), which the owner never saw.
 // The rest of the bosses the same way (every-stage two-game runs, 2026-11-21: each of these was one shot, sent from
 // the owner's game): Twinrova's beams, the floor they leave and the guard breakers (each player soaks their own in
 // the Mirror Shield; one sent back into her stuns her there, and the stun hand-over gives her to that player),
@@ -168,6 +170,9 @@ bool IsSplitShot(std::string_view name) {
     if (!SplitOn() || !IsEnemyShot(name)) {
         return false;
     }
+    if (RallyOn() && IsRallyBall(name)) {
+        return false;  // design-boss-rally-0151 P-A: one shared ball
+    }
     for (const std::string_view s : kSplit) {
         if (name.starts_with(s)) {
             return true;
@@ -178,7 +183,7 @@ bool IsSplitShot(std::string_view name) {
 
 Verdict Decide(std::string_view shot, const Vec3& at, std::span<const Shooter> shooters) {
     const auto makers = MakersOf(shot);
-    if (makers.empty() || IsSplitShot(shot)) {
+    if (makers.empty() || IsSplitShot(shot) || IsShooterBall(shot)) {
         return Verdict::keep;
     }
     const float range = MakerRange(shot);
@@ -244,7 +249,7 @@ bool StopAtCreate(std::string_view shot, const Vec3& at, std::uint64_t shooter) 
         g_stopped.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
-    if (!IsEnemyShot(shot) || IsSplitShot(shot) || !On() || !HideOn() || !StopOn()) {
+    if (!IsEnemyShot(shot) || IsSplitShot(shot) || IsShooterBall(shot) || !On() || !HideOn() || !StopOn()) {
         return false;
     }
     // (waits: a busy list once let a copy's own shot be made beside the owner's; its holders only copy the list)
@@ -300,6 +305,15 @@ bool HideOn() {
 
 bool SplitOn() {
     static const bool on = !EnvOff("LICHII_COOP_SPLIT_SHOTS");
+    return on;
+}
+
+bool IsShooterBall(std::string_view name) {
+    return RallyOn() && IsRallyBall(name);
+}
+
+bool RallyOn() {
+    static const bool on = !EnvOff("LICHII_COOP_BOSS_RALLY");
     return on;
 }
 

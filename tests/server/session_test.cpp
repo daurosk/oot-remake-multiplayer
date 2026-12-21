@@ -16700,3 +16700,25 @@ TEST_CASE("steam ways: a lost player stays EXPECTed for its rejoin over the Stea
   r.h.run(3'000'000);
   CHECK(r.h.session.take_steam_orders().empty());
 }
+
+// design-boss-rally-0151 P-A: a copy's Link sent Phantom Ganon's rally ball back. The DAMAGE rally_return is a notice for
+// the fight owner's game only: relayed once, no stun, no hand-over, no hit counted.
+TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, never a stun or a hand-over") {
+  std::vector<std::string> lines;
+  TableHarness h("Enemy_DungeonBoss_PhantomGanon", quiet_config(), &lines);
+  REQUIRE(h.session.object_owner(placed(7)) == owned(1, 0));
+  h.run(5 * kSecond);
+  h.clear();
+  Damage d{0, placed(7), 0, 0, static_cast<std::uint8_t>(DamageCause::rally_return), {}, {}};
+  d.rally = RallyReturn{0x1234u, 2, 7, 1.0f};
+  h.receive(2, d, kChannelOwnership);
+  const auto got = messages_to<Damage>(h, 1);
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].rally == d.rally);
+  CHECK(messages_to<Damage>(h, 2).empty());
+  CHECK(h.session.stats().boss_stun_kept == 0);
+  CHECK(h.session.stats().boss_to_hitter == 0);
+  h.run(3 * kSecond);
+  CHECK(h.root_asks(1).empty());
+  CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+}

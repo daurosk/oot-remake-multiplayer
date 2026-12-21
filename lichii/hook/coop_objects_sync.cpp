@@ -853,22 +853,6 @@ std::optional<bool> AttackWithRally(const Seen& s, const std::vector<std::string
     return false;
 }
 
-std::vector<std::uint64_t> RallyReturnedTo(const std::vector<Seen>& seen, const std::vector<std::string_view>& makers) {
-    std::vector<std::uint64_t> out;
-    for (const Seen& s : seen) {
-        if (s.address == 0 || std::find(out.begin(), out.end(), s.address) != out.end()) {
-            continue;
-        }
-        for (const std::string_view m : makers) {
-            if (s.name.starts_with(m)) {
-                out.push_back(s.address);
-                break;
-            }
-        }
-    }
-    return out;
-}
-
 std::string_view PackFamily(std::string_view name) {
     // Pair/pack survey (2026-11-21): these fight together by messages each one's AI writes into its ally's
     // blackboard (Lizalfos/Dinolfos: SetBattlingAllyFromReferenceLink, IsRequestingCoop, IsReceivedCoop*Message;
@@ -2180,6 +2164,13 @@ std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> Sync::BossPartOrder
     return out;
 }
 
+void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rally) {
+    const auto it = objects_.find(address);
+    if (it != objects_.end() && it->second.rally_out.size() < 4) {
+        it->second.rally_out.push_back(rally);
+    }
+}
+
 std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> Sync::BossShooterIn() const {
     std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> out;
     for (const auto& [address, o] : objects_) {
@@ -2278,6 +2269,46 @@ std::vector<std::uint64_t> Sync::BossesWithPartsDying() const {
         }
     }
     return out;
+}
+
+void Sync::NoteOwnGuard(std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t now_us, bool closed) {
+    if (!history.empty() && now_us < history.back().first) {
+        history.clear();  // time went back (a test, a new clock): start again
+    }
+    if (history.empty() || history.back().second != closed) {
+        history.emplace_back(now_us, closed);
+    }
+    const std::uint64_t keep_from = now_us > kOpenKeepUs ? now_us - kOpenKeepUs : 0;
+    while (history.size() > 1 && history[1].first <= keep_from) {
+        history.pop_front();
+    }
+}
+
+bool Sync::OpenSince(const std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t since_us) {
+    if (history.empty() || history.front().first > since_us) {
+        return false;  // nothing known from that time on
+    }
+    for (std::size_t i = 0; i < history.size(); ++i) {
+        const bool last_before = i + 1 == history.size() || history[i + 1].first > since_us;
+        if ((history[i].first >= since_us || last_before) && !history[i].second) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Sync::OpenLately(std::uint64_t address, std::uint8_t hitter, std::uint64_t now_us,
+                      std::uint64_t extra_us) const {
+    const auto it = objects_.find(address);
+    if (it == objects_.end()) {
+        return false;
+    }
+    const std::uint64_t window = std::min(kOpenKeepUs, OpenWindowUs(hitter) + extra_us);
+    const std::uint64_t since = now_us > window ? now_us - window : 0;
+    if (it->second.own_guard_read_us < since) {
+        return false;  // not read since the look back began (its read failed, it left our walk)
+    }
+    return OpenSince(it->second.own_guard, since);
 }
 
 bool Sync::GoesWithoutDeath(std::uint64_t address, std::uint64_t now_us) {
@@ -3515,6 +3546,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.look = s.look;  // row 344
         o.status = s.status;  // design-enemy-status-looks P1
         o.no_hit = s.guard;  // design-boss-owner-model-0144 P2
+        if (s.guard) {
+            NoteOwnGuard(o.own_guard, now_us, (*s.guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
+            o.own_guard_read_us = now_us;
+        }
         o.brain = s.brain;
         if (s.brain) {
             o.brain_in.reset();  // row 149: our own values are sent from here on
@@ -4086,6 +4121,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.look = s->look;  // row 344
         o.status = s->status;  // design-enemy-status-looks P1
         o.no_hit = s->guard;  // design-boss-owner-model-0144 P2
+        if (s->guard) {
+            NoteOwnGuard(o.own_guard, now_us, (*s->guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
+            o.own_guard_read_us = now_us;
+        }
         o.brain = s->brain;
         if (s->brain) {
             o.brain_in.reset();  // row 149: our own values are sent from here on
@@ -4620,6 +4659,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 d.position = o.position;
                 send.emplace_back(d);
                 notes_.emplace_back("its copy died here (a painting, our hit): the kill goes to its owner: " + o.name);
+            }
+        }
+        // P-A: our Link's rally returns on our copy of a boss (SendRallyReturn) go to its owner.
+        for (const proto::RallyReturn& rally : std::exchange(o.rally_out, {})) {
+            if (known && owner->second.player != self) {
+                proto::Damage d;
+                d.id = o.id;
+                d.epoch = owner->second.epoch;
+                d.amount = 0;
+                d.cause = static_cast<std::uint8_t>(proto::DamageCause::rally_return);
+                d.position = o.position;
+                d.rally = rally;
+                send.emplace_back(d);
             }
         }
         // design-enemy-sync phase 4 (step 1, N4): a hit of ours with no fall, kZeroHitWaitUs on: a stun. Said to the
@@ -6389,6 +6441,14 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 continue;
             }
             if (o == nullptr || damage->amount < 0) {
+                continue;
+            }
+            if (damage->cause == static_cast<std::uint8_t>(proto::DamageCause::rally_return)) {
+                // P-A: another game's Link sent a rally ball back: a notice for the boss shooter table (ApplyReturn
+                // decides), never a hit or a stun.
+                if (damage->rally && damage->player_number != self && rally_in_.size() < 16) {
+                    rally_in_.push_back({o->address, *damage->rally, damage->player_number});
+                }
                 continue;
             }
             if (damage->amount == 0) {

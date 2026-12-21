@@ -86,6 +86,7 @@ inline constexpr std::uint64_t kMalloc = 0x14c6c90;         // main+, as coop_bo
 inline constexpr std::uint64_t kActorComponents = 0x270;    // an actor's shooter: [[actor + 0x270] + 0x3d8]
 inline constexpr std::uint64_t kComponentShooter = 0x3d8;   // (coop_shooter_probe.h)
 inline constexpr std::uint64_t kShooterOwner = 0x18;        // the shooter's actor (main+0x2eb1ef4)
+inline constexpr std::uint64_t kActorPosition = 0x31c;      // 3 x f32 (coop_boss_aim.h)
 }  // namespace addr
 
 // Our block in guest memory (the game's malloc, once; the game only reads it and never frees it): the prepare params,
@@ -135,6 +136,15 @@ struct Counts {
     std::uint64_t before_list_kept = 0;  // a copy's own record from before the owner's list, kept awake as an orphan
     std::uint64_t body_made = 0;      // of `made`: built from the owner's body (component 39)
     std::uint64_t body_carried = 0;   // of `own_carried`: with the owner's plain words (its way)
+    // design-boss-rally-0151 P-A (rally balls: one ball, the owner's).
+    std::uint64_t reflect_made = 0;      // a copy: the owner's reflect made here (RequestChangeStateReflected took)
+    std::uint64_t reflect_refused = 0;   // made, and the game refused (the ball is gone or not in flight here)
+    std::uint64_t reflect_ended = 0;     // a copy: a reflected ball ended at its boss (within kEndM, our sleep)
+    std::uint64_t own_reflected_refused = 0;  // a copy's own sleep or shoot of a reflected record, not run (PA-3)
+    std::uint64_t returns_sent = 0;      // a copy: our Link sent the ball back, said to the owner
+    std::uint64_t returns_unsent = 0;    // a copy: not said (the ball was reflected by the owner's call, a repeat, unknown)
+    std::uint64_t returns_applied = 0;   // the owner: a return made (another player's, or our own Link's listed)
+    std::uint64_t returns_refused = 0;   // the owner: a return refused (repeat, too soon, too far, stale)
 };
 
 // A game's own call as phase 0 saw it, for phase 1 (same thread).
@@ -198,6 +208,34 @@ public:
     void Receive(std::uint64_t actor, const Shots& shots);
     void ReceiveBodies(std::uint64_t actor, const Bodies& bodies);
 
+    // design-boss-rally-0151 P-A: a rally ball (IsRallyBall) sent back by a player's Link.
+    static constexpr std::uint64_t kReturnGuardMs = 300;  // the owner: one return per record in this long
+    static constexpr float kNearM = 2.0f;   // the owner: a player not the ball's target counts only this near it (PA-6)
+    static constexpr float kEndM = 1.5f;    // a copy: a reflected ball ends this near its boss (PA-5)
+    static constexpr std::uint64_t kReflectedKeepMs = 5000;  // a copy: a reflected ball not ended is let go
+    // design-boss-rally-0151 P-C (R2): the owner's reflect of another player's return waits this long at most for
+    // the next pick to be in its target slot 0 (Picked), so the boss's parry goes at the next player.
+    static constexpr std::uint64_t kPickWaitMs = 250;
+    enum class Verdict : std::uint8_t { applied, not_owner, repeat, too_soon, too_far, stale };
+    static const char* NameOf(Verdict v);
+    // The owner: another player's return (DAMAGE cause rally_return). `target`: the player the boss aims at now
+    // (nothing: not known, any player counts). The first return of the owner's shoot seq wins; made by our caller
+    // with RequestChangeStateReflected, then listed as a reflect for the copies.
+    Verdict ApplyReturn(std::uint64_t actor, const coop::protocol::RallyReturn& r, std::uint8_t from,
+                        std::optional<std::uint8_t> target, std::uint64_t now_ms);
+    // R2: the next pick of `actor`'s rally is in its target slot 0 (CoopBossRally, Steer): its waiting reflects go.
+    void Picked(std::uint64_t actor);
+    // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
+    // Its record is looked up in each part's shooter (CoopShotReflect::FindRecord). The owner: the game did it,
+    // listed as a reflect (once per shoot). A copy: said to the owner (TakeReturns), with the owner's record and
+    // seq; never for a ball our caller reflected for the owner. True: listed or said.
+    bool OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms);
+    struct Return {
+        std::uint64_t actor = 0;
+        coop::protocol::RallyReturn rally;
+    };
+    std::vector<Return> TakeReturns();
+
     // The caller (coop_callers.h contract).
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t main_base, std::uint64_t now_ms);
@@ -213,6 +251,17 @@ private:
         std::int32_t local = -1;
         std::uint64_t since_ms = 0;  // waiting for a template since (0: not yet)
         bool by_body = false;        // our caller's call was built from the owner's body
+        bool end = false;            // a copy: our sleep of a reflected ball that reached its boss (local)
+        std::uint64_t wait_until = 0;  // R2: the owner's reflect waits for Picked until then (0: goes now)
+    };
+    struct Reflected {
+        std::int32_t local = -1;     // our record
+        std::uint64_t since_ms = 0;
+        bool ending = false;         // our end of it is queued
+    };
+    struct Returned {
+        std::uint32_t seq = 0;       // the owner's shoot seq of the ball
+        std::uint64_t at_ms = 0;
     };
     struct Kept {
         Template block;
@@ -248,6 +297,11 @@ private:
         std::map<std::pair<std::uint32_t, std::int32_t>, std::uint64_t> shot_for_owner;  // (key, our record) -> ms
         std::map<std::pair<Kind, std::uint32_t>, Kept> templates;  // by kind and key, the newest
         std::vector<Orphan> orphans;          // boss-3p G3: a copy: records our node holds, no owner's yet
+        // design-boss-rally-0151 P-A, by the owner's record (key, the owner's index):
+        std::map<RecordKey, std::uint32_t> shoot_seq;  // the owner's seq of its newest shoot of the record
+        std::map<RecordKey, Reflected> reflected;      // a copy: reflected by our caller, not slept yet
+        std::set<RecordKey> ended;                     // a copy: ended at its boss by us; the owner's sleep is not made
+        std::map<RecordKey, Returned> returned;        // the owner: returns made; a copy: returns said
         bool leftover = false;  // boss-3p G2: the session ended: only its put-backs are left to make (EndSession)
     };
     void Note(std::string text);   // (mutex_ held)
@@ -272,6 +326,7 @@ private:
     std::map<std::uint64_t, Entry> entries_;  // by actor
     Counts counts_{};
     std::vector<std::string> notes_;
+    std::vector<Return> returns_;  // a copy's returns for the owners
     std::uint64_t main_base_ = 0;
     std::uint64_t block_ = 0;
     bool allocating_ = false;

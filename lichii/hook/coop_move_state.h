@@ -70,5 +70,13 @@ std::optional<std::uint32_t> BattleState(std::string_view boss);
 // the Mover writes the owner's place. So every boss and part copy follows; a mirror boss (Dark Link, its own body in
 // every game) never.
 bool CopyFollowsOwner(std::string_view boss);
+// design-boss-rally-0151 phase B (coop_cct_gate.h): a gated copy's ask of the game's change (kChangeExecute) is refused
+// when it is its own (not inside the module's own call), the copy is not made ours (lifted) and it names a state other
+// than its owner's newest. An owner's state the game has no slot for (3 and above) gates nothing. A mirror boss is never
+// handed in (CopyFollowsOwner).
+bool CopyRefuses(std::uint32_t owners, std::uint32_t asked, bool own_call, bool lifted);
+// The node's result word a refused ask leaves (design review R3): what the function's own end writes when it ran
+// (main+0x28fffb0..c4: top bits 10 = done, its low 30 bits kept), so the copy's OneShot ends and its module goes on.
+std::uint32_t DoneWord(std::uint32_t was);
 
 }  // namespace CoopMoveState

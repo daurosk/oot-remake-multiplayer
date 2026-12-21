@@ -10961,36 +10961,6 @@ TEST_CASE("row 211: a boss's attack goes on while a rally ball of its own flies 
     }
 }
 
-TEST_CASE("rows 177/211: a rally ball our Link sent back is answered by its maker's own AI: which bosses") {
-    // Proof run 20261123-083911: the copy's own 'Parry02_Ready' was played over by the owner's 'Parry', 0 own stuns.
-    // The walk hands the makers of the balls our Link sent back; each boss in Seen that made one gets its own time
-    // (NoteOwnRally, which lets only a copy run its own), once each.
-    using CoopObjects::RallyMakers;
-    using CoopObjects::RallyReturnedTo;
-    const Seen dorf = Enemy(0x100, 0x11, 70, 0.0f, "Enemy_DungeonBoss_Ganondorf");
-    const Seen phantom = Enemy(0x200, 0x12, 70, 0.0f, "Enemy_DungeonBoss_PhantomGanon");
-    const Seen twinrova = Enemy(0x300, 0x13, 70, 0.0f, "Enemy_DungeonBoss_Twinrova");
-    const Seen baba = Enemy(0x400, 0x14, 4, 0.0f, "Enemy_DekuBaba");
-    const std::vector<Seen> seen{dorf, phantom, twinrova, baba, dorf};
-    // Nothing sent back: nobody.
-    CHECK(RallyReturnedTo(seen, RallyMakers({})).empty());
-    // His light ball and his charge ball: Ganondorf (and Phantom Ganon, the ball's other maker in the table), once.
-    for (const char* ball : {"DungeonBossGanondrof_Bullet_LightBall", "DungeonBossGanondrof_Bullet_ChargeLightBall"}) {
-        CAPTURE(ball);
-        CHECK(RallyReturnedTo(seen, RallyMakers({ball, ball})) == std::vector<std::uint64_t>{0x100, 0x200});
-        CHECK(RallyReturnedTo({dorf}, RallyMakers({ball})) == std::vector<std::uint64_t>{0x100});
-    }
-    // Phantom Ganon's own ball (stage 2): only him.
-    CHECK(RallyReturnedTo(seen, RallyMakers({"DungeonBossPhantomGanon_Bullet_LightBall"})) ==
-          std::vector<std::uint64_t>{0x200});
-    // A shot nobody rallies is no rally ball, so never handed in: no own time from it.
-    CHECK(RallyReturnedTo(seen, RallyMakers({"PhantomGanon_Bullet_Thunder", "Octorok_Bullet"})).empty());
-    // An unread actor (address 0) is skipped.
-    CHECK(RallyReturnedTo({Enemy(0, 0x11, 70, 0.0f, "Enemy_DungeonBoss_Ganondorf")},
-                          RallyMakers({"DungeonBossGanondrof_Bullet_LightBall"}))
-              .empty());
-}
-
 TEST_CASE("row 211: the sync holds a boss's attack from the walk's rally balls (no shared object: never in Seen)") {
     // Proof run 20261123-045939: the ball is no shared object, so RallyMakers over Seen never saw it and the hold
     // never came on. The walk hands the makers in (SetRallyMakers) before each Tick.
@@ -13891,6 +13861,50 @@ TEST_CASE("objects: design-boss-owner-model-0144 P2: the owner's boss guard goes
     std::vector<Sync::GuardWant> w;
     plain.Guards(0, w);
     CHECK(w.empty());
+}
+
+TEST_CASE("objects: B-OPEN: a hit their copy took while our boss was open is ours to take, its guard closed now") {
+    const std::string kBoss = "Enemy_DungeonBoss_BongoBongo";
+    Sync owner;
+    const auto seen = [&](bool closed) {
+        Seen s = Enemy(0x200, 0x11, 21, 0.0f, kBoss);
+        s.guard = closed ? static_cast<std::uint8_t>(proto::object_guard::takes_no_hit) : std::uint8_t{0};
+        return s;
+    };
+    Tick(owner, 0, {seen(true)});
+    Own(owner, *owner.IdOf(0x200), 1);
+    Tick(owner, 100 * kMs, {seen(true)});
+    // Open from 500 ms to 800 ms (a short weak point), closed again after.
+    Tick(owner, 500 * kMs, {seen(false)});
+    Tick(owner, 800 * kMs, {seen(true)});
+    REQUIRE(Sync::OpenWindowUs(2) >= 300 * kMs);
+    // A hit P2's copy took 300 ms ago (at 700 ms, open there): taken, though closed now.
+    CHECK(owner.OpenLately(0x200, 2, 1000 * kMs));
+    // A stun is replayed kStunReplayUs after its DAMAGE came: its look back is that much longer.
+    const std::uint64_t late = 800 * kMs + Sync::OpenWindowUs(2) + 100 * kMs;
+    Tick(owner, late, {seen(true)});
+    CHECK_FALSE(owner.OpenLately(0x200, 2, late));
+    CHECK(owner.OpenLately(0x200, 2, late, Sync::kStunReplayUs));
+    // Not read since the look back began: not trusted.
+    CHECK_FALSE(owner.OpenLately(0x200, 2, late + 1600 * kMs, Sync::kStunReplayUs));
+    // Long after it closed: still held (row 178).
+    Tick(owner, 2500 * kMs, {seen(true)});
+    CHECK_FALSE(owner.OpenLately(0x200, 2, 2500 * kMs));
+    CHECK_FALSE(owner.OpenLately(0x999, 2, 1000 * kMs));  // not known: no
+}
+
+TEST_CASE("objects: B-OPEN: the guard history keeps changes for 1.5 s and the state at its start") {
+    std::deque<std::pair<std::uint64_t, bool>> h;
+    Sync::NoteOwnGuard(h, 0, false);
+    Sync::NoteOwnGuard(h, 100 * kMs, false);  // no change: not kept twice
+    CHECK(h.size() == 1);
+    Sync::NoteOwnGuard(h, 200 * kMs, true);
+    CHECK(Sync::OpenSince(h, 150 * kMs));      // open at 150 ms
+    CHECK_FALSE(Sync::OpenSince(h, 250 * kMs));
+    Sync::NoteOwnGuard(h, 3000 * kMs, true);
+    CHECK(h.size() == 1);                       // the open read is gone; the closed one says the state since
+    CHECK_FALSE(Sync::OpenSince(h, 2000 * kMs));
+    CHECK_FALSE(Sync::OpenSince(h, 100 * kMs));  // older than anything kept: unknown, no
 }
 
 TEST_CASE("objects: fix-boss-copy-nonleader-0151: an owner's boss that is only invincible never holds its copy without contact") {

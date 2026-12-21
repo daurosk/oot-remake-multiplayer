@@ -2879,6 +2879,10 @@ void Session::on_object_present(ConnectionId id, Connection& c, const ObjectPres
     c.sample_scene.clear();
     c.present_scene.clear();
     set_scene(id, c, std::string(), now_us);
+    // Nor is the scene it left "late" (name_scene): its save may load back into it, and the first switch, room event
+    // or platform there comes before its first sample.
+    c.named_scene.clear();
+    c.named_before.clear();
     c.replay_due = false;  // nothing to replay into no scene
     return;
   }

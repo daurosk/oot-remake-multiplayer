@@ -16776,6 +16776,23 @@ TEST_CASE("fix-owner-deku-blocks-resync-0152: a player back from the title in th
   CHECK(messages_to<WorldPlace>(h, 2).empty());
 }
 
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a switch before the first sample after a same-scene save load is not late") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, ObjectPresent{}, kChannelOwnership);  // the title
+  h.clear();
+  SwitchState s;
+  s.scene = "InsideTheDekuTree";
+  s.name = "Obj_StepSwitch_A_05";
+  s.place = {17.2f, 112.3f, -23.0f};
+  s.plug = 0x1234abcdu;
+  s.on = true;
+  h.receive(2, s, kChannelSession);
+  CHECK(messages_to<SwitchState>(h, 1).size() == 1);
+  CHECK(h.session.stats().scene_relay_late == 0);
+}
+
 // design-boss-rally-0151 P-A: a copy's Link sent Phantom Ganon's rally ball back. The DAMAGE rally_return is a notice for
 // the fight owner's game only: relayed once, no stun, no hand-over, no hit counted.
 TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, never a stun or a hand-over") {

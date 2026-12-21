@@ -63,6 +63,13 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     CHECK_FALSE(m::OwnKey({"mymod", "hv_villains", "2"}));
     m::OnLeft();
     CHECK_FALSE(m::InForce().on);
+    CHECK(m::Choice() == mine);  // alone again: our own choice, not the old host's (Trial of Courage's Start reads it)
+    m::OnWelcomed(true, true);   // the link was only lost: the session's values go on
+    CHECK(m::Wanted() == host);
+    m::OnLeft();
+    m::OnWelcomed(true);  // a new session of ours: our own choice
+    CHECK(m::Wanted() == mine);
+    m::OnLeft();
     CoopRaceMode::SetChoice(true);  // a host with both chosen races: the mode stays off
     CoopRaceMode::OnWelcomed(true);
     m::SetChoice(mine);

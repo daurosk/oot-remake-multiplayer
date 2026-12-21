@@ -82,20 +82,36 @@ struct Game {
         };
     }
 
+    void Apply(const PlatformSync::Out& out) {
+        for (const auto& w : out.writes) {
+            CHECK(w.key == clock_key);
+            CHECK(w.hash == kHash);
+            clock = w.value;
+        }
+    }
+
+    // sync-smoothness P4: every Present frame, before Tick (the glue's PlatformFrame).
+    void Frame(std::uint64_t time_us, const std::string& scene = "DodongoCavern") {
+        PlatformSync::Out out;
+        sync.Frame(scene, time_us + steady_offset, {{0x1000, kHash, driver_name, driver_at, ride_plug}},
+                   [this](const PlatformSync::Driver&, std::uint64_t key) -> std::optional<float> {
+                       return key == clock_key ? std::optional(clock) : std::nullopt;
+                   },
+                   out);
+        Apply(out);
+    }
+
     // `time_us`: the one true time of the test; the server is time + 10 s.
     void Tick(std::uint64_t time_us, const std::string& scene = "DodongoCavern") {
         const std::vector<PlatformSync::Driver> drivers{{0x1000, kHash, driver_name, driver_at, ride_plug}};
+        Frame(time_us, scene);
         PlatformSync::Out out;
         sync.Tick(scene, self, time_us + steady_offset, time_us + 10'000'000, drivers, link,
                   [this](const PlatformSync::Driver&) { return Words(); }, probe_only, out);
         for (auto& m : out.send) {
             sent.push_back(std::move(m));
         }
-        for (const auto& w : out.writes) {
-            CHECK(w.key == clock_key);
-            CHECK(w.hash == kHash);
-            clock = w.value;
-        }
+        Apply(out);
         notes.insert(notes.end(), out.notes.begin(), out.notes.end());
     }
 };
@@ -281,7 +297,7 @@ TEST_CASE("platforms: a small drift is left alone, and probe mode never writes")
     a.self = 1;
     b.self = 2;
     a.clock = 5.0f;
-    b.clock = 5.03f;  // 30 ms off: under the limit
+    b.clock = 5.02f;  // 20 ms off: under the limit (sync-smoothness P4: kGlideFromS)
     std::uint64_t time = 0;
     Play(a, b, time, 4000, 30);
     CHECK(b.sync.Writes() == 0);
@@ -1653,4 +1669,124 @@ TEST_CASE("platforms: design-looping-movers-phase-0143 P0: the rock spawner's ti
     CHECK(probe.Full() == false);  // (the spike kind has none here)
     // A new scene starts the count again.
     CHECK_FALSE(probe.Look(read, kMain, "Other", now + 1'000'000, {}).size() > 0);
+}
+
+// sync-smoothness P4 (design-sync-smoothness-0152, C5): a follower a little off glides into step, never a step.
+TEST_CASE("platforms: a follower 0.3 s behind glides level with no step, 2 s behind is one write (sync-smoothness P4)") {
+    for (const float behind : {0.3f, -0.3f}) {
+        Game a;
+        Game b;
+        a.self = 1;
+        b.self = 2;
+        a.clock = 10.0f;
+        b.clock = 10.0f - behind;
+        std::uint64_t time = 0;
+        a.Tick(time);
+        // 60 frames a second; the walk (Tick) runs every second one, as in game.
+        constexpr float kFrame = 1.0f / 60.0f;
+        const float normal = kFrame * a.rate;
+        float biggest = 0.0f;
+        float smallest = 1.0f;
+        std::uint64_t first_write_us = 0;
+        std::uint64_t level_us = 0;
+        for (int i = 1; i <= 300; ++i) {
+            time = static_cast<std::uint64_t>(i) * 1'000'000 / 60;
+            const float before = b.clock;
+            const std::size_t writes = b.sync.Writes();
+            for (Game* g : {&a, &b}) {
+                g->Step(kFrame);
+                i % 2 == 0 ? g->Tick(time) : g->Frame(time);
+            }
+            for (const auto& m : a.sent) {
+                auto pc = std::get<proto::PlatformClock>(m);
+                pc.player_number = 1;
+                b.sync.Receive(pc);
+            }
+            a.sent.clear();
+            b.sent.clear();
+            if (b.sync.Writes() > writes && first_write_us == 0) {
+                first_write_us = time;
+            }
+            biggest = std::max(biggest, b.clock - before);
+            smallest = std::min(smallest, b.clock - before);
+            if (first_write_us != 0 && level_us == 0 && std::fabs(a.clock - b.clock) <= PlatformSync::kGlideFromS) {
+                level_us = time;
+            }
+        }
+        CHECK(first_write_us != 0);
+        CHECK(smallest > 0.0f);                   // the clock always runs on
+        CHECK(biggest <= 1.5f * normal + 1e-4f);  // never more than 50 % faster
+        CHECK(smallest >= 0.5f * normal - 1e-4f);  // never more than 50 % slower
+        CHECK(level_us != 0);
+        CHECK(level_us - first_write_us <= 700 * kMs);
+        CHECK(std::fabs(a.clock - b.clock) <= PlatformSync::kGlideFromS);
+        bool glides = false;
+        for (const auto& n : b.notes) {
+            glides = glides || n.find("glides") != std::string::npos;
+        }
+        CHECK(glides);
+    }
+    Game a;
+    Game b;
+    a.self = 1;
+    b.self = 2;
+    a.clock = 10.0f;
+    b.clock = 8.0f;  // 2 s behind: one write
+    std::uint64_t time = 0;
+    a.Tick(time);
+    Play(a, b, time, 4000);
+    CHECK(b.sync.Writes() == 1);
+    CHECK(std::fabs(a.clock - b.clock) <= PlatformSync::kGlideFromS);
+}
+
+TEST_CASE("platforms: a glide round the loop takes the short way and stays in the loop (sync-smoothness P4)") {
+    CHECK(Nudged(3.9f, 0.2f, 4.0f) == doctest::Approx(0.1f));
+    CHECK(Nudged(0.1f, -0.2f, 4.0f) == doctest::Approx(3.9f));
+    CHECK(Nudged(5.0f, 0.2f, 0.0f) == doctest::Approx(5.2f));
+    Game a;
+    Game b;
+    a.self = 1;
+    b.self = 2;
+    a.cycle = 4.0f;
+    b.cycle = 4.0f;
+    a.clock = 0.1f;
+    b.clock = 3.8f;  // 0.3 s behind across the loop
+    std::uint64_t time = 0;
+    a.Tick(time);
+    Play(a, b, time, 3000);
+    CHECK(DriftSeconds(b.clock, a.clock, 1.0f, 4.0f) <= PlatformSync::kGlideFromS);
+    CHECK(b.clock >= 0.0f);
+    CHECK(b.clock < 4.0f);
+}
+
+TEST_CASE("platforms: nudges the game takes back each time are stopped (sync-smoothness P4)") {
+    Game a;
+    Game b;
+    a.self = 1;
+    b.self = 2;
+    b.clock = 0.5f;  // half a second off: a glide
+    std::uint64_t time = 0;
+    for (int i = 0; i < 400; ++i) {
+        time += 50 * kMs;
+        a.Step(0.05f);
+        b.Step(0.05f);
+        a.Tick(time);
+        const float before = b.clock;
+        b.Tick(time);
+        b.clock = before;  // taken back
+        for (auto& m : a.sent) {
+            auto pc = std::get<proto::PlatformClock>(m);
+            pc.player_number = 1;
+            b.sync.Receive(pc);
+        }
+        a.sent.clear();
+        b.sent.clear();
+    }
+    CHECK(b.sync.Writes() > 0);
+    CHECK(b.sync.Writes() < 100);  // it gave up: no nudge a frame for the whole 20 s
+    bool stopped = false;
+    for (const auto& n : b.notes) {
+        stopped = stopped || n.find("nudges of as-frame do not hold") != std::string::npos;
+    }
+    CHECK(stopped);
 }

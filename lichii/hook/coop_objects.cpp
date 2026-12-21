@@ -3557,6 +3557,7 @@ public:
         if (pose_ && sharing_) {
             Place(system, server_now_us);
         }
+        PlatformFrame(system, *scene);  // sync-smoothness P4
         if (!share_every_.Due(CoopEvery::NowUs())) {
             return;
         }
@@ -5933,6 +5934,45 @@ private:
 
     // Moving platforms (coop_platforms.h): our drivers' clocks out, the
     // owners' clocks into ours.
+    void WritePlatformWord(Reader& r, const CoopPlatforms::PlatformSync::Write& w) {
+        const u64 at = NodeWordAt(r, w.address, w.key).value_or(PlatformWordAt(r, w.address, w.key));
+        if (at == 0 || memory_ == nullptr || !memory_->IsValidVirtualAddressRange(at, 4)) {
+            return;
+        }
+        u32 bits = 0;
+        std::memcpy(&bits, &w.value, 4);
+        memory_->Write32(at, bits);
+        if (!w.glide && platform_lines_ < 200) {
+            ++platform_lines_;
+            LOG_INFO(Core, "coop: platforms: {:016x} {} {:.3f} -> {:.3f}", w.hash, CoopPlatforms::Where(w.key), w.was,
+                     w.value);
+        }
+    }
+
+    // sync-smoothness P4: a gliding platform's next nudge, every Present frame (the walk below is every two). The
+    // drivers are the last walk's: one that is no longer that live actor (AwayHeld's test) is not written.
+    void PlatformFrame(Core::System& system, const std::string& scene) {
+        if (platforms_mode_ != 1 || !platforms_.Gliding()) {
+            return;
+        }
+        Reader r(system.ApplicationMemory());
+        memory_ = &system.ApplicationMemory();
+        std::erase_if(platform_drivers_, [&r](const auto& d) {
+            const auto state = r.Get<u32>(d.address + kActorState);
+            return !state || *state < kStateKeptFirst || *state > kStateAsleep || r.Name(d.address) != d.name;
+        });
+        CoopPlatforms::PlatformSync::Out out;
+        const auto read = [&r, this](const CoopPlatforms::PlatformSync::Driver& d,
+                                     std::uint64_t key) -> std::optional<float> {
+            const u64 at = NodeWordAt(r, d.address, key).value_or(PlatformWordAt(r, d.address, key));
+            return at != 0 ? r.Get<float>(at) : std::nullopt;
+        };
+        platforms_.Frame(scene, CoopEvery::NowUs(), platform_drivers_, read, out);
+        for (const auto& w : out.writes) {
+            WritePlatformWord(r, w);
+        }
+    }
+
     void Platforms(Reader& r, const std::string& scene, u8 self, u64 server_now_us,
                    std::vector<coop::protocol::Message>& send) {
         {
@@ -6022,18 +6062,7 @@ private:
             send.emplace_back(std::move(m));
         }
         for (const auto& w : out.writes) {
-            const u64 at = NodeWordAt(r, w.address, w.key).value_or(PlatformWordAt(r, w.address, w.key));
-            if (at == 0 || memory_ == nullptr || !memory_->IsValidVirtualAddressRange(at, 4)) {
-                continue;
-            }
-            u32 bits = 0;
-            std::memcpy(&bits, &w.value, 4);
-            memory_->Write32(at, bits);
-            if (platform_lines_ < 200) {
-                ++platform_lines_;
-                LOG_INFO(Core, "coop: platforms: {:016x} {} {:.3f} -> {:.3f}", w.hash,
-                         CoopPlatforms::Where(w.key), w.was, w.value);
-            }
+            WritePlatformWord(r, w);
         }
         floor_places_.clear();
         for (const auto& p : out.places) {

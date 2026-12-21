@@ -870,6 +870,60 @@ float DriftSeconds(float ours, float theirs, float rate, float cycle) {
     return static_cast<float>(std::fabs(d) / (r > 0.0 ? r : 1.0));
 }
 
+float Nudged(float value, float delta, float cycle) {
+    double v = static_cast<double>(value) + static_cast<double>(delta);
+    if (cycle > 0.0f && (v < 0.0 || v >= cycle)) {
+        v = std::fmod(v, static_cast<double>(cycle));
+        if (v < 0.0) {
+            v += cycle;
+        }
+    }
+    return static_cast<float>(v);
+}
+
+bool PlatformSync::Gliding() const {
+    return std::any_of(states_.begin(), states_.end(), [](const auto& e) { return e.second.glide.has_value(); });
+}
+
+void PlatformSync::Frame(const std::string& scene, std::uint64_t steady_us, const std::vector<Driver>& drivers,
+                         const ReadWord& read, Out& out) {
+    if (scene != scene_) {
+        return;  // the next Tick forgets the old scene's
+    }
+    for (const Driver& d : drivers) {
+        const auto it = states_.find(d.hash);
+        if (it == states_.end() || !it->second.glide) {
+            continue;
+        }
+        State& s = it->second;
+        // Issue 194: nothing moves the platform under our Link. No look for a while (it left our walk): no nudge on
+        // an old word. The next look decides again.
+        if (steady_us < s.ride_until_us || steady_us > s.last_look_us + 2 * ClockFinder::kLookEveryUs) {
+            s.glide.reset();
+            continue;
+        }
+        auto& g = *s.glide;
+        const auto now = read(d, g.key);
+        if (!now || !std::isfinite(*now) || *now == g.seen) {
+            continue;
+        }
+        const float dt =
+            std::min(steady_us > g.at_us ? static_cast<float>(steady_us - g.at_us) / 1e6f : 0.0f, kGlideMaxDtS);
+        g.at_us = steady_us;
+        const float step = std::copysign(std::min(std::fabs(g.left), kGlideRate * dt * std::fabs(g.rate)), g.left);
+        g.seen = Nudged(*now, step, g.cycle);
+        if (step != 0.0f) {
+            out.writes.push_back({d.address, d.hash, g.key, g.seen, *now, true});
+            g.left -= step;
+            s.glide_moved += step;
+            ++writes_;
+        }
+        if (g.left == 0.0f) {
+            s.glide.reset();
+        }
+    }
+}
+
 void PlatformSync::Receive(const coop::protocol::PlatformClock& message) {
     if (message.scene != scene_ || message.player_number == 0) {
         return;
@@ -993,6 +1047,9 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
             continue;
         }
         s.last_look_us = steady_us;
+        // sync-smoothness P4: the follower below sets a new glide, anything else leaves none.
+        const auto glide_from = std::exchange(s.glide_drift, std::nullopt);
+        s.glide.reset();
         if (spikes_ && FreeRunFloor(scene, d->name)) {
             FloorTick(*d, s, self, steady_us, server_us, words, ridden, probe_only, message, out);
             continue;  // floor-place: its place, not a clock word
@@ -1062,7 +1119,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                                   static_cast<unsigned long long>(d->hash), d->name.c_str(), Where(clock->key).c_str(),
                                   static_cast<double>(clock->value), static_cast<double>(want));
                     out.notes.emplace_back(text);
-                    out.writes.push_back({d->address, d->hash, clock->key, want, clock->value});
+                    out.writes.push_back({d->address, d->hash, clock->key, want, clock->value, false});
                     ++writes_;
                     clock->value = want;
                     resumed = true;
@@ -1139,7 +1196,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
         }
         const float want = Advance(h.tick.value, h.tick.rate, h.tick.cycle, h.sent_us, server_us);
         const float drift = DriftSeconds(mine->second, want, h.tick.rate, h.tick.cycle);
-        if (drift <= kDriftS) {
+        if (drift <= kGlideFromS) {
             s.no_hold = 0;
             s.written.reset();
             continue;
@@ -1157,6 +1214,54 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                               d->ride_plug ? "RideOnPlayer" : "footprint", static_cast<double>(drift));
                 out.notes.emplace_back(text);
             }
+            continue;
+        }
+        if (drift <= kStepOverS) {
+            // sync-smoothness P4 (C5): glide, no step. Nudges held when the drift fell by at least half of what they
+            // add up to; kMaxNoHold times in a row that it did not, and the word is left alone.
+            s.written.reset();
+            const float rate = std::fabs(h.tick.rate);
+            const float nudged = std::fabs(s.glide_moved) / (rate > 0.0f ? rate : 1.0f);
+            const bool judge = glide_from && nudged >= kGlideJudgeS;
+            if (judge) {
+                if (drift > *glide_from - 0.5f * nudged) {
+                    if (++s.no_hold >= kMaxNoHold) {
+                        s.gave_up = true;
+                        char text[200];
+                        std::snprintf(text, sizeof text,
+                                      "%016llx %s: our nudges of %s do not hold (%d in a row): stopped following",
+                                      static_cast<unsigned long long>(d->hash), d->name.c_str(),
+                                      Where(h.tick.key).c_str(), s.no_hold);
+                        out.notes.emplace_back(text);
+                        continue;
+                    }
+                } else {
+                    s.no_hold = 0;
+                }
+            }
+            if (!s.logged_follow) {
+                s.logged_follow = true;
+                char text[200];
+                std::snprintf(text, sizeof text,
+                              "%016llx %s: following player %u's clock %s (ours %.3f, theirs %.3f, %.2f s off: glides)",
+                              static_cast<unsigned long long>(d->hash), d->name.c_str(),
+                              static_cast<unsigned>(owner), Where(h.tick.key).c_str(),
+                              static_cast<double>(mine->second), static_cast<double>(want),
+                              static_cast<double>(drift));
+                out.notes.emplace_back(text);
+            }
+            double diff = static_cast<double>(want) - static_cast<double>(mine->second);
+            if (h.tick.cycle > 0.0f) {
+                diff = std::remainder(diff, static_cast<double>(h.tick.cycle));
+            }
+            s.glide = State::Glide{h.tick.key, mine->second, static_cast<float>(diff), h.tick.rate, h.tick.cycle, steady_us};
+            if (!glide_from || judge) {
+                s.glide_moved = 0.0f;
+                s.glide_drift = drift;
+            } else {
+                s.glide_drift = glide_from;  // too little yet to judge
+            }
+            s.finder.Wrote(h.tick.key);  // the steps across our nudges are ours, not the game's
             continue;
         }
         if (s.last_write_us != 0 && steady_us < s.last_write_us + kWriteEveryUs) {
@@ -1186,7 +1291,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                           static_cast<double>(drift));
             out.notes.emplace_back(text);
         }
-        out.writes.push_back({d->address, d->hash, h.tick.key, want, mine->second});
+        out.writes.push_back({d->address, d->hash, h.tick.key, want, mine->second, false});
         s.finder.Wrote(h.tick.key);  // floor-phase-2: the step across our write is not judged as the game's
         if (s.told_readback < kMaxReadbackLines) {
             ++s.told_readback;

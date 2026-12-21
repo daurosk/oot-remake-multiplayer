@@ -17,8 +17,10 @@
 // two that began together: the lower player number). The owner sends its word every kSendEveryUs,
 // and at once when it jumped (a switch started it, it looped). The others
 // put value + rate x (server now - sent server time) into their own word,
-// wrapped by the cycle when one was seen, and only when theirs is more than
-// kDriftS seconds of the clock off: no write every frame.
+// wrapped by the cycle when one was seen. sync-smoothness P4: theirs within
+// kGlideFromS: nothing; up to kStepOverS off: our word is nudged each Present
+// frame (Frame), the platform running at most kGlideRate faster or slower until level
+// (no step under anyone's feet); further off (a join, a pause): one write.
 //
 // No emulator code. Tested in tests/lichii/platforms_test.cpp.
 #pragma once
@@ -280,6 +282,9 @@ float Advance(float value, float rate, float cycle, std::uint64_t sent_us, std::
 // round when there is a cycle.
 float DriftSeconds(float ours, float theirs, float rate, float cycle);
 
+// sync-smoothness P4: a clock word `value` nudged by `delta`, looped into [0, cycle) when cycle is over 0.
+float Nudged(float value, float delta, float cycle);
+
 // Share and follow the clocks of the drivers near our Link.
 class PlatformSync {
 public:
@@ -287,7 +292,17 @@ public:
     static constexpr std::uint64_t kOwnerQuietUs = 3'000'000;  // a lower player number this recent owns it
     static constexpr std::uint64_t kStaleUs = 5'000'000;       // a tick older than this is not used
     static constexpr std::uint64_t kWriteEveryUs = 500'000;    // per platform
-    static constexpr float kDriftS = 0.1f;                      // seconds of the clock
+    static constexpr float kDriftS = 0.1f;  // seconds of the clock: an owner back from its pause menu (#35) this far off
+    // sync-smoothness P4 (design-sync-smoothness-0152, C5): a follower within kGlideFromS writes nothing; up to
+    // kStepOverS off it glides (each Present frame its word is nudged by at most kGlideRate x the frame's time x rate:
+    // 0.1 s of clock gone in 0.2 s, never a step); further off one write as before (kWriteEveryUs, kMaxNoHold).
+    static constexpr float kGlideFromS = 0.03f;
+    static constexpr float kStepOverS = 1.0f;
+    static constexpr float kGlideRate = 0.5f;
+    static constexpr float kGlideMaxDtS = 0.1f;   // a long frame nudges no more than this much time's worth
+    // Nudges are judged (held or not) once they add up to this many seconds of the clock: well over the frame a read
+    // of either game's word can be off by.
+    static constexpr float kGlideJudgeS = 0.08f;
     static constexpr float kNearM = 40.0f;
     static constexpr std::size_t kMaxWatched = 8;               // the nearest drivers
     static constexpr int kMaxNoHold = 4;  // writes that did not hold (off again at once) before we stop
@@ -372,6 +387,7 @@ public:
         std::uint64_t key = 0;
         float value = 0.0f;
         float was = 0.0f;
+        bool glide = false;  // sync-smoothness P4: one frame's nudge (Frame), not a log line each
     };
     // floor-place: our floor put at `position` by the game's own setter, carried on at `velocity` each frame.
     struct Place {
@@ -397,6 +413,15 @@ public:
               std::uint64_t server_us, const std::vector<Driver>& drivers,
               const std::optional<coop::protocol::Vec3>& player, const ReadDriver& read,
               bool probe_only, Out& out);
+
+    // One word of a driver as the game has it now; nothing: not there.
+    using ReadWord = std::function<std::optional<float>(const Driver&, std::uint64_t key)>;
+    // sync-smoothness P4: Present thread, every frame, before Tick when both run: the next nudge of each glide a look
+    // set (Out::writes only). `drivers`: the last walk's. Nothing while our Link rides it, when looks stopped, or in
+    // a frame the game did not move the word itself (a pause menu, #35; a game slower than our frames).
+    void Frame(const std::string& scene, std::uint64_t steady_us, const std::vector<Driver>& drivers,
+               const ReadWord& read, Out& out);
+    bool Gliding() const;
 
     void Reset();
 
@@ -442,6 +467,20 @@ private:
         std::optional<Write> readback;
         std::uint64_t readback_us = 0;
         float readback_rate = 0.0f;
+        // sync-smoothness P4: the glide a follower's look set (the word, what is left to nudge in clock units, the
+        // owner's rate and loop, the last nudge's steady time); the drift the nudges being judged began at, and
+        // what they moved since (signed, clock units).
+        struct Glide {
+            std::uint64_t key = 0;
+            float seen = 0.0f;  // the word as we last read or left it: the same again = the game stood still
+            float left = 0.0f;
+            float rate = 0.0f;
+            float cycle = 0.0f;
+            std::uint64_t at_us = 0;
+        };
+        std::optional<Glide> glide;
+        float glide_moved = 0.0f;
+        std::optional<float> glide_drift;
         bool told_unwatched = false;
         // floor-place (FreeRunFloor): our floor's place at the last look, its axis and signed speed (0: it stands),
         // the ends of the track seen (where it turned), whether we must line up with a running floor before we

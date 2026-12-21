@@ -613,6 +613,10 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
         try {
             $boot = @(Get-ProblemBootContext $Crashes $Logs $mask $UserName $PcName $Names)
             $bt = ($boot -join "`r`n") + "`r`n"   # (only while problem-report.txt stays under the gate's entry cap, 120 KB)
+            if ($boot.Count -and ((Get-Item -LiteralPath $report).Length + [System.Text.Encoding]::UTF8.GetByteCount($bt)) -gt 100KB) {
+                $boot = @(Get-ProblemBootContext $Crashes $Logs $mask $UserName $PcName $Names -NoTail)   # (the run's last lines go first)
+                $bt = ($boot -join "`r`n") + "`r`n"
+            }
             if ($boot.Count -and ((Get-Item -LiteralPath $report).Length + [System.Text.Encoding]::UTF8.GetByteCount($bt)) -le 100KB) {
                 [System.IO.File]::AppendAllText($report, $bt, (New-Object System.Text.UTF8Encoding $false))
             }
@@ -669,6 +673,10 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
 $script:BootCrashSeconds = 60
 $script:BootModsMax = 60
 $script:BootSizeMax = 30
+# fix-boot-abort-rsdb-0152: the crashed run's host lines that tell a failed load and its last lines too (as problem_report.py)
+$script:BootHostMax = 40
+$script:BootTailLines = 60
+$script:BootHostPattern = 'mods: .*(resource size|ResourceSizeTable|RSDB/|cannot|not a |failed|held to it)|fs: (?!mounted |the saves are kept)|coop: merge: (?!Size tables:)'
 function Test-ProblemBootCrash([string]$Record) {
     if ((Split-Path -Leaf $Record) -notlike 'crash-*') { return $false }
     try { $l = @(Get-Content -LiteralPath $Record -TotalCount 200 -ErrorAction Stop) } catch { return $false }
@@ -714,7 +722,7 @@ function Get-ProblemModRows([string]$ModsDir) {
     }
 }
 function Get-ProblemBootContext([System.IO.FileInfo[]]$Crashes, [string[]]$Logs, [hashtable]$Mask, [string]$UserName,
-                                [string]$PcName, [System.Collections.Generic.HashSet[string]]$Names) {
+                                [string]$PcName, [System.Collections.Generic.HashSet[string]]$Names, [switch]$NoTail) {
     $boot = @($Crashes | Where-Object { Test-ProblemBootCrash $_.FullName })
     if (-not $boot.Count) { return @() }
     $rec = $boot[-1].FullName
@@ -745,9 +753,18 @@ function Get-ProblemBootContext([System.IO.FileInfo[]]$Crashes, [string[]]$Logs,
     }
     if (-not $pick) { $out += "Size tables lines: the crashed run's log was not found" }
     else {
-        $size = @(Get-Content -LiteralPath $pick -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Size tables:') })
+        $all = @(Get-Content -LiteralPath $pick -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $size = @($all | Where-Object { $_.Contains('Size tables:') })
+        $host_ = @($all | Where-Object { -not $_.Contains('Size tables:') -and $_ -cmatch $script:BootHostPattern })
         $out += "Size tables lines of the crashed run: $($size.Count)"
-        $out += @($size | Select-Object -Last $script:BootSizeMax | ForEach-Object { "  $($_.Trim())" })
+        $out += @($size | Select-Object -Last $script:BootSizeMax | ForEach-Object { "  $_" })
+        $out += "Host lines of the crashed run (size table, RSDB, unread files, fs, start merge): $($host_.Count)"
+        $out += @($host_ | Select-Object -Last $script:BootHostMax | ForEach-Object { "  $_" })
+        if (-not $NoTail) {
+            $last = @($all | Select-Object -Last $script:BootTailLines)
+            $out += "The crashed run's last $($last.Count) lines:"
+            $out += @($last | ForEach-Object { "  $_" })
+        }
     }
     @($out | ForEach-Object {
         $m = Protect-ProblemNames (Protect-LogText "$_" $Mask $UserName $PcName) $Names

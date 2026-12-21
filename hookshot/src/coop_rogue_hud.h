@@ -24,10 +24,20 @@
 // layout+0x28: the status screen's f_833ddce0 finds its Pa_MpGauge_00 there by name). So the lookup first, then that
 // TraceGauge named Pa_RogueBar_00 on the screen of the HUD's layout, then on that of the bar part's own layout. No fill found either way, no float calls, or a pack before P5: the bar stays hidden and
 // the numbers line is the level (the design's fallback), said once in the log.
+//
+// design-trial-hud-icons-0152 Phase 1 (owner: "instead of the names at the top, we should also have their icons"): the pack
+// copies PlayerStatus_00's Pa_SelectItem_00 (the game's own HUD item button, a PaItemBtn_00 part) kMaxIcons times at
+// most into the HUD as Pa_RogueIcon_00.. (stored hidden), in one row where the picks line was; line T_RogueHud_02 sits
+// at the row's right end and shows only "+k". SlotsFor turns my picks into the slots (pure); Icons puts each slot's
+// picture with the game's own picture object (coop_native_icon.h, the name the pick card shows), its level in the
+// button's own count digits T_ItemNum_00 (none for a one-level row, as the game shows no count on single items), shows
+// the used slots and hides the rest, writing only what changed. No icon panes (an older pack), no picture heap or a
+// row with no picture: the names line as before (Fit), said once.
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -58,9 +68,45 @@ std::string Fit(const std::vector<std::string>& items, std::size_t width);
 struct Words {   // (the glue gives them through CoopI18n::Tr)
     std::string wave = "Wave", level = "Level", ready = "Get ready!";
 };
-// What the HUD shows: [time, wave line, level line, my picks line] (pure, tested).
+// What the HUD shows: [time, wave line, level line, my picks line] (pure, tested). icons_more (Phase 1 icons): my picks
+// are the HUD's buttons, so the picks line is only "+k" for the rows past them ("" none); none: the names line (Fit).
 std::vector<std::string> TextsFor(const CoopRogue::RunInfo& run, const std::vector<std::string>& picks,
-                                  const Words& words);
+                                  const Words& words, std::optional<int> icons_more = std::nullopt);
+
+// ---- design-trial-hud-icons-0152 Phase 1: my picks as the game's HUD item buttons ----
+inline constexpr int kMaxIcons = 10;                                    // rogue_ui.HUD_ICON_MAX
+std::string IconPath(int slot);                                         // "Pa_RogueIcon_03" (rogue_ui.HUD_ICON)
+inline constexpr const char* kIconPicturePart = "Pa_ReplaceIcon_00/P_ReplaceIcon_00";   // (the picture object's layout)
+inline constexpr const char* kIconPicture = "N_ReplaceIcon_00";         // PaItemBtn_00's picture node
+inline constexpr const char* kIconCountNode = "N_Num_00";               // ... its count node
+inline constexpr const char* kIconCount = "T_ItemNum_00";               // ... its count digits
+struct Slot {
+    std::string picture;   // the texture name (the pick card's own: CoopRoguePickUi::PictureFor)
+    std::string level;     // the count digits ("" none: a one-level row)
+    std::uint8_t id = 0;
+    bool operator==(const Slot&) const = default;
+};
+struct SlotList {
+    std::vector<Slot> shown;   // the first slots, in first-taken order
+    int more = 0;              // the rows past them ("+k")
+    bool text = false;         // the names line instead (no slots, or a row with no picture: one rule, no mixed row)
+    bool operator==(const SlotList&) const = default;
+};
+// What SlotsFor needs of a table row (CoopRogueLevel::Row's).
+struct RowInfo {
+    int max_level = 1;
+    bool combo = false;
+    std::uint8_t partner_a = 0, partner_b = 0;
+    bool filler = false;
+};
+using FindRow = std::function<std::optional<RowInfo>(std::uint8_t id)>;
+using PictureOfRow = std::function<std::string(std::uint8_t id, int level)>;   // "" none
+// My picks (row id, level; first-taken order) as the row of buttons (pure, tested): a combo I own takes the place of
+// its partner that came first and both partners are dropped; an effect row is its own slot; a filler or an unknown id
+// (another version) is no slot; level digits only when the row's max level is over 1; the first 'slots' shown, the
+// rest counted in more; slots 0 or any row with no picture: text.
+SlotList SlotsFor(const std::vector<std::pair<std::uint8_t, std::uint8_t>>& rows, const FindRow& find_row,
+                  const PictureOfRow& picture_of, int slots);
 
 // ---- P5: the level bar ----
 inline constexpr const char* kBarPane = "Pa_RogueBar_00";   // rogue_ui.HUD_BAR
@@ -113,6 +159,49 @@ private:
     Anim fill_, trace_;
     std::optional<float> had_;
     bool shown_ = false, dead_ = false;   // dead: this layout has no bar we can drive (the numbers only)
+    std::vector<std::string> lines_, said_;
+};
+
+// The HUD's buttons on its layout (the game's thread only). Step each frame the HUD is open with its layout (0: closed
+// or gone: everything forgotten, the picture objects never called again); Drop at a load (the panes found and every
+// slot written again; the picture objects kept while the layout is the same: rca-trial-levelup-crash-0144 fault 9d,
+// the game never frees them).
+class Icons {
+public:
+    static constexpr std::size_t kPathBytes = 128;
+    static constexpr std::size_t kOutAt = kPathBytes;
+    static constexpr std::size_t kIconAt = kPathBytes + 16;                          // CoopNativeIcon's scratch
+    static constexpr std::size_t kTextsAt = kIconAt + 128;
+    static constexpr std::size_t kSlotsPerCount = 3;
+    static constexpr std::size_t kTextBytes = 16;
+    static constexpr std::size_t kTextSlotBytes = sizeof(CoopNativeUi::Ref) + kTextBytes;
+    static constexpr std::size_t kBlockBytes = kTextsAt + kMaxIcons * kSlotsPerCount * kTextSlotBytes;
+    static_assert(kIconAt + 0x70 <= kTextsAt, "CoopNativeIcon::kScratchBytes fits");
+
+    void Step(CoopNativeUi::Game& game, std::uint64_t layout, const SlotList& list, std::uint64_t now_ms);
+    void Drop();
+    // The buttons usable on the layout found last (0: none: the names line).
+    int Slots() const { return static_cast<int>(slots_.size()); }
+    std::vector<std::string> TakeLines() { return std::exchange(lines_, {}); }
+
+private:
+    struct One {
+        std::uint64_t part = 0, picture = 0, count_node = 0, count = 0;
+        CoopTextSlots::Rotation<kSlotsPerCount> rot;
+        std::optional<std::string> picture_set, level_set;   // what it shows of ours (none: written on the next Step)
+        std::optional<bool> on;
+    };
+    void Forget();
+    void Find(CoopNativeUi::Game& game);
+    std::uint64_t PartLayout(CoopNativeUi::Game& game, const std::string& path, std::uint64_t* name);
+    std::uint64_t Path(CoopNativeUi::Game& game, const std::string& path);
+    bool SetLevel(CoopNativeUi::Game& game, std::size_t i, const std::string& text, std::uint64_t now_ms);
+    void Say(const std::string& line);
+
+    std::uint64_t block_ = 0, layout_ = 0, step_ = 0;
+    std::uint64_t made_on_ = 0;              // the layout icons_ were made on (0: none)
+    std::vector<std::uint64_t> icons_;       // the picture objects, one per button (kept through Drop)
+    std::vector<One> slots_;
     std::vector<std::string> lines_, said_;
 };
 

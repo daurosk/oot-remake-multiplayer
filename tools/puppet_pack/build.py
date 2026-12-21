@@ -4447,6 +4447,7 @@ def make_ui(out, say, rec, romfs, dicts, stages, title_rows, pause_tab, charsel_
         except (form_swap_ui.FormSwapError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
             left(e, f"co-op's form swap screen: left out ({e}); D-pad Down keeps the hold toggle")
+    rogue_made = {}   # (design-trial-hud-icons-0152: "hud_icons", the HUD's item buttons)
     # Trial of Courage P0 + P2 (rogue_ui.py, design-rogue-levelup): the pick screen CoopRoguePick_00, the run HUD
     # CoopRogueHud_00 and the result card CoopRogueResult_00, rows with no LifetimeGroup (the game never makes them; the
     # module makes them for a run, so with the mode off they cost no screen heap). Left out on any trouble (the HUD and
@@ -4455,7 +4456,7 @@ def make_ui(out, say, rec, romfs, dicts, stages, title_rows, pause_tab, charsel_
         try:
             pause_files += rogue_ui.build(romfs, out_romfs, dicts, table,
                                           lambda root, r, data: write(os.path.join(root, r), data), recompress,
-                                          log, run=ui_run)
+                                          log, run=ui_run, made=rogue_made)
         except (rogue_ui.RogueUiError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
             left(e, f"Trial of Courage's screens: left out ({e})")
@@ -4473,7 +4474,8 @@ def make_ui(out, say, rec, romfs, dicts, stages, title_rows, pause_tab, charsel_
     pick_files = write_pick_icons(romfs, out_romfs, dicts, table, log, game_reader) if pause_tab else []
     return {"charsel_native": charsel_files, "title_menu": title_files, "pause_menu": pause_files,
             "coop_screen": coop_screen, "talk_window": talk_window, "chat_log": chat_log, "form_swap": form_swap,
-            "form_icons": icon_files, "pick_icons": pick_files}, not soft
+            "form_icons": icon_files, "pick_icons": pick_files,
+            "hud_icons": rogue_made.get("hud_icons", 0)}, not soft
 
 
 # The ui part's data beside its code (parts.code_key hashes Python only): read by charsel_ui, coop_menu and ui_pack.
@@ -4677,6 +4679,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     coop_screen, talk_window, chat_log, form_swap = (made_ui[k] for k in ("coop_screen", "talk_window", "chat_log",
                                                                           "form_swap"))
     pick_files = made_ui.get("pick_icons", [])   # (a ui part kept by an older make has no list: none made then)
+    hud_icons = made_ui.get("hud_icons", 0)      # (design-trial-hud-icons-0152; an older ui part: none)
     if only is not None:
         stages.end()
         return None
@@ -4823,6 +4826,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         # (design-trial-pictures-0145: the Trial cards' pictures made, by name, UI/Tex/Icon/<name>.bntx.zs: pick_icons.py;
         # always present, [] when none was made: the module shows the stand-ins, the kit does not remake for it)
         "pick_icons": pick_files,
+        # (design-trial-hud-icons-0152: the Trial HUD's item buttons made, 0 none: the module shows the names line)
+        "hud_icons": hud_icons,
         "charsel_native": charsel_files,   # (co-op's own Characters tab: its files; [] with Character Select's own)
         # (row 530: whether the tab was wanted, charsel_native_wanted: the kit makes the pack again when that changes,
         # kit-paths.ps1 Get-PuppetPackHint. [] above is also a tab that could not be made, so the list cannot tell.)

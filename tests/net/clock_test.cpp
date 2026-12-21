@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 
@@ -79,57 +80,143 @@ TEST_CASE("apply offset: both ways and saturating") {
   CHECK(apply_offset(5, std::numeric_limits<std::int64_t>::min()) == 0);
 }
 
-TEST_CASE("monotonic time: holds after a drop, follows again, reset forgets") {
-  MonotonicTime t;
-  CHECK(t.read(1000) == 1000);
-  CHECK(t.read(1500) == 1500);
-  CHECK(t.read(1200) == 1500);  // a read before the last one: held
-  CHECK(t.read(1600) == 1600);
-  t.reset();
-  CHECK(t.read(10) == 10);  // a new estimate (WELCOME): may start earlier
+// design-sync-smoothness-0152 phase 1 (C1): the used offset slews toward the estimator's at most 2 % of the local
+// time passed; it never stands still and never steps, except for its first estimate and a difference over 250 ms.
+TEST_CASE("slewed time: first estimate taken at once, then slewed 2 %, reset forgets") {
+  SlewedTime s;
+  CHECK_FALSE(s.started());
+  CHECK(s.offset(1'000'000, 5'000) == 5'000);  // the first: taken at once
+  CHECK(s.steps() == 1u);
+  CHECK(s.offset(1'100'000, 5'000) == 5'000);
+  // The estimator drops 4 ms: 100 ms of local time pays 2 ms.
+  CHECK(s.offset(1'200'000, 1'000) == 3'000);
+  CHECK(s.offset(1'300'000, 1'000) == 1'000);
+  CHECK(s.offset(1'400'000, 1'000) == 1'000);
+  // A rise slews too.
+  CHECK(s.offset(1'450'000, 3'000) == 2'000);
+  CHECK(s.steps() == 1u);
+  s.reset();
+  CHECK_FALSE(s.started());
+  CHECK(s.offset(10, -7'000'000) == -7'000'000);  // a new estimate (WELCOME): another server's clock
+}
+
+TEST_CASE("slewed time: frequent small reads still slew (the remainder is kept)") {
+  SlewedTime s;
+  s.offset(0, 0);
+  std::int64_t shown = 0;
+  for (std::uint64_t t = 1; t <= 100'000; ++t) shown = s.offset(t, 100'000);  // a read every us for 100 ms
+  CHECK(shown == 2'000);  // 2 % of 100 ms, though each read alone pays 0.02 us
+}
+
+TEST_CASE("slewed time: a difference over 250 ms steps once") {
+  SlewedTime s;
+  s.offset(0, 0);
+  CHECK(s.offset(1'000, static_cast<std::int64_t>(SlewedTime::kMaxSlewUs)) == 20);  // at the bound: slewed
+  CHECK(s.offset(2'000, 2'000'000) == 2'000'000);  // 2 s off: one step
+  CHECK(s.steps() == 2u);
+  CHECK(s.largest_step_us() == 2'000'000u - 20u);
+  CHECK(s.offset(3'000, -2'000'000) == -2'000'000);  // back 4 s: one step
+}
+
+TEST_CASE("slewed time: a local clock that goes back gives no budget and no wrap") {
+  SlewedTime s;
+  s.offset(1'000'000, 0);
+  CHECK(s.offset(900'000, 10'000) == 0);
+  CHECK(s.offset(950'000, 10'000) == 1'000);
+}
+
+// The design's test: seeded round trips 180-260 ms, a PING every 250 ms, server time read every 16.667 ms for 60 s.
+// Every difference of two reads is 16.667 ms +-2 % (and a us of rounding), never 0, never over 17.1 ms. With the old
+// hold a drop of the best sample stood the time still (a difference of 0) and a rise jumped it by up to half a trip.
+TEST_CASE("server time from a jittery link: every frame moves evenly") {
+  std::uint32_t seed = 0x5eed1234u;
+  const auto next = [&seed](std::uint32_t lo, std::uint32_t hi) {
+    seed = seed * 1664525u + 1013904223u;
+    return lo + (seed >> 8) % (hi - lo + 1);
+  };
+  constexpr std::uint64_t kTrueOffset = 3'000'000'000;  // server 3000 s ahead
+  ClockEstimator e;
+  SlewedTime s;
+  std::uint64_t next_ping = 0;
+  std::uint64_t last_read = 0;
+  std::uint64_t steps_at_start = 0;
+  std::size_t reads = 0;
+  std::uint64_t smallest = ~0ull;
+  std::uint64_t largest = 0;
+  for (std::uint64_t frame = 0; frame <= 60 * 60; ++frame) {
+    const std::uint64_t now = 1'000'000 + frame * 1'000'000 / 60;
+    while (next_ping <= now) {
+      // One way each 90-130 ms: round trip 180-260 ms, the offset wrong by up to +-20 ms.
+      const std::uint64_t up = next(90'000, 130'000);
+      const std::uint64_t down = next(90'000, 130'000);
+      const auto sample = clock_sample(next_ping, next_ping + up + kTrueOffset, next_ping + up + down);
+      REQUIRE(sample.has_value());
+      e.add(*sample);
+      next_ping += 250'000;
+    }
+    const std::uint64_t read = apply_offset(now, s.offset(now, *e.offset_us()));
+    if (frame == 0) {
+      steps_at_start = s.steps();
+    } else {
+      const std::uint64_t local_gap = now - (1'000'000 + (frame - 1) * 1'000'000 / 60);
+      REQUIRE(read > last_read);
+      const std::uint64_t d = read - last_read;
+      CHECK(d * 100 >= local_gap * 98 - 100);
+      CHECK(d * 100 <= local_gap * 102 + 100);
+      CHECK(d <= 17'100u);
+      smallest = std::min(smallest, d);
+      largest = std::max(largest, d);
+      ++reads;
+    }
+    last_read = read;
+  }
+  CHECK(reads == 3600u);
+  CHECK(s.steps() == steps_at_start);  // only the first estimate stepped
+  CHECK(smallest > 0u);
+  MESSAGE("frame steps of server time: " << smallest << ".." << largest << " us");
 }
 
 // fix-event-wait-log-underflow-0144: guest B's "still in its event after 18446744073710 s". An event's start was
 // stamped with the server time; the best clock sample then left the window, the offset fell, and the next read was
-// earlier than the stamp: (now - start) wrapped, and the 30 s "still" check fired at once.
+// earlier than the stamp: (now - start) wrapped, and the 30 s "still" check fired at once. Slewed, the time runs on.
 TEST_CASE("server time from a falling offset: never before a stamp taken earlier") {
   ClockEstimator e;
   e.add({200, 5'000});  // the best: offset 5 ms
   for (std::size_t i = 1; i < ClockEstimator::kWindow; ++i) e.add({900, 1'000});
-  MonotonicTime floor;
+  SlewedTime s;
   const std::uint64_t client_at_start = 1'000'000;
-  const std::uint64_t start = floor.read(apply_offset(client_at_start, *e.offset_us()));
+  const std::uint64_t start = apply_offset(client_at_start, s.offset(client_at_start, *e.offset_us()));
   CHECK(start == 1'005'000);
   e.add({900, 1'000});  // the 5 ms sample leaves the window: offset 1 ms
   REQUIRE(e.offset_us() == 1'000);
   const std::uint64_t client_now = client_at_start + 2'000;  // 2 ms later on the client's clock
-  const std::uint64_t raw = apply_offset(client_now, *e.offset_us());
-  CHECK(raw < start);  // the old read: before the stamp, raw - start wraps
-  const std::uint64_t now = floor.read(raw);
-  CHECK(now >= start);
-  CHECK(now - start == 0);  // held, not ~1.8e19
-  // Once the clock passes the stamp it runs on.
-  CHECK(floor.read(apply_offset(client_at_start + 10'000, *e.offset_us())) == 1'011'000);
+  CHECK(apply_offset(client_now, *e.offset_us()) < start);  // the unslewed read: before the stamp, wraps
+  const std::uint64_t now = apply_offset(client_now, s.offset(client_now, *e.offset_us()));
+  CHECK(now > start);
+  CHECK(now - start == 1'960);  // 2 ms of client time, 40 us of it slewed off; not ~1.8e19
+  // 200 ms later the slew is done (4 ms at 20 ms a second) and the time runs on at the new offset.
+  CHECK(apply_offset(client_at_start + 202'000, s.offset(client_at_start + 202'000, *e.offset_us())) == 1'203'000);
+}
+
+// Near 0 a negative offset saturates at 0 instead of wrapping (the u64 never wraps).
+TEST_CASE("server time near zero with a negative offset: saturates, never wraps") {
+  SlewedTime s;
+  CHECK(apply_offset(1'000, s.offset(1'000, -5'000)) == 0);
+  CHECK(apply_offset(10'000, s.offset(10'000, -5'000)) == 5'000);
 }
 
 // review-0144-kq: a join held for the host's answer: the WELCOME sample is half the wait ahead; the first PONG lowers
-// the offset by seconds. Held that long, every puppet, stamp and timer would stand still: it steps back once instead.
-TEST_CASE("monotonic time: a drop over the hold bound steps back at once") {
-  MonotonicTime t;
-  CHECK(t.read(20'000'000) == 20'000'000);
-  CHECK(t.read(20'000'000 - MonotonicTime::kMaxHoldUs) == 20'000'000);  // at the bound: held
-  CHECK(t.read(10'000'000) == 10'000'000);  // 10 s back (a 20 s host wait): not held
-  CHECK(t.read(10'001'000) == 10'001'000);  // and runs on from there
-}
-
-TEST_CASE("server time after a held join: the first PONG does not freeze it") {
+// the offset by seconds. Slewed at 2 %, that would take minutes; held, every puppet, stamp and timer would stand
+// still: it steps back once instead.
+TEST_CASE("server time after a held join: the first PONG steps once, then runs on") {
   ClockEstimator e;
   // HELLO at 0, the host lets us in 20 s later: WELCOME stamped 20 s + 20 ms (server = client), back at 20.04 s.
   e.add(*clock_sample(0, 20'020'000, 20'040'000));
-  MonotonicTime floor;
-  const std::uint64_t at_welcome = floor.read(apply_offset(20'040'000, *e.offset_us()));
+  SlewedTime s;
+  const std::uint64_t at_welcome = apply_offset(20'040'000, s.offset(20'040'000, *e.offset_us()));
   CHECK(at_welcome > 30'000'000);  // ~10 s ahead
   e.add(*clock_sample(20'040'000, 20'060'000, 20'080'000));  // the first PING/PONG: offset ~0
-  CHECK(floor.read(apply_offset(20'080'000, *e.offset_us())) == 20'080'000);
-  CHECK(floor.read(apply_offset(20'090'000, *e.offset_us())) == 20'090'000);
+  CHECK(apply_offset(20'080'000, s.offset(20'080'000, *e.offset_us())) == 20'080'000);
+  CHECK(apply_offset(20'090'000, s.offset(20'090'000, *e.offset_us())) == 20'090'000);
+  CHECK(s.steps() == 2u);
 }

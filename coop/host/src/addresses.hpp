@@ -11,6 +11,7 @@
 // Offsets into main are added to GameMemory::main_base(). Pointers are 8 bytes
 // (the guest is AArch64), little-endian.
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 
@@ -218,6 +219,11 @@ inline constexpr std::uint64_t kLinkNext = 0x08;
 inline constexpr std::uint64_t kEventCall = 0x30;       // -> {char* key, ...}
 inline constexpr std::uint32_t kMaxUserEvents = 64;     // a walk gives up after so many
 inline constexpr char kBurnKey[] = "Chemical_Fire";
+// design-trial-weapon-looks-0144 P3: the Trial weapon looks the pack adds to each weapon's ELink user. PLAYER_EQUIP
+// look, 4 bits a slot: index 0-2 + 1 is the element's 2 bits (1 frost, 2 flame, 3 storm), index 3 Edge = bit 2,
+// index 4 Powder = bit 3 (lichii/hook/coop_puppet_flame.h LookKey, the same names).
+inline constexpr std::array<std::string_view, 5> kLookKeys = {"Coop_Look_Frost", "Coop_Look_Flame", "Coop_Look_Storm",
+                                                              "Coop_Look_Edge", "Coop_Look_Powder"};
 inline constexpr std::uint32_t kActorStateGoneFirst = 7;
 inline constexpr std::uint32_t kActorStateGoneLast = 11;
 

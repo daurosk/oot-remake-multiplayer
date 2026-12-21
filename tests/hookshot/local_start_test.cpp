@@ -208,6 +208,22 @@ TEST_CASE("local start: rows 557/562: the launcher's working line, and the wait 
     CHECK(kAnswerMs > 120000);   // (longer than any one wait of the kit's, which may have no working line between)
 }
 
+TEST_CASE("local start: fix-local-pad-assign-0151: player 1's claimed controller, in the working lines and the answer") {
+    CHECK(ParsePlayer1Pad("working=Starting game 2...\r\npad1=2\r\n") == std::optional<int>(2));
+    CHECK(ParsePlayer1Pad("started=2\r\nrunning=\r\nfailed=\r\nproblem=\r\npad1=none\r\n") == std::optional<int>(-1));
+    CHECK(ParsePlayer1Pad("pad1 = 8\n") == std::optional<int>(8));
+    CHECK(ParsePlayer1Pad("pad1=NONE\n") == std::optional<int>(-1));
+    CHECK_FALSE(ParsePlayer1Pad("working=Starting game 2...\r\n"));   // (nothing claimed, or an older launcher)
+    CHECK_FALSE(ParsePlayer1Pad("pad1=\r\n"));
+    CHECK_FALSE(ParsePlayer1Pad("pad1=0\n"));    // (0 is "every pad": never a claim)
+    CHECK_FALSE(ParsePlayer1Pad("pad1=9\n"));    // (past the 8 pads Hookshot opens)
+    CHECK_FALSE(ParsePlayer1Pad("pad1=2x\n"));
+    CHECK_FALSE(ParsePlayer1Pad("pad1=-1\n"));
+    // (the working line and the answer read as before with it there)
+    CHECK(ParseWorking("working=Starting game 2...\r\npad1=2\r\n") == std::optional<std::string>("Starting game 2..."));
+    CHECK(ParseResult("started=2\r\npad1=1\r\n")->started == std::vector<int>{2});
+}
+
 TEST_CASE("local start: row R2: the note's order and every line within 46 letters") {
     const auto note = [](const char* text) { return ResultNote(*ParseResult(text)); };
     // lost > failed > ask > restarted (+started) > started > notrefit > placed

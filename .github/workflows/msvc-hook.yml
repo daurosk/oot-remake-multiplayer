@@ -28,7 +28,7 @@ on:
     paths:
       - "hookshot/src/**"
       - "hookshot/compat/**"
-      - "hookshot/patches/**"
+      - "hookshot/patches-v4/**"
       - "hookshot/CMakeLists.txt"
       - "lichii/hook/**"
       - "lichii/patches/**"

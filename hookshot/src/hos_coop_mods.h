@@ -285,7 +285,7 @@ static inline int hos_coop_mods_up(const char *dir, int up, char *out, size_t ca
    /usr/bin/python3 (as start.sh, by its fixed path). 1, or 0 when there is no such file here or it does not fit.
    HOS_COOP_MODS_KIT_PYTHON_HOME (Longshot 4, design-v4-kit-mods P2): `kit` is then the MODULE HOME (<version>\squadala)
    and the answer the pinned Python the v4 start keeps in Squadala home (puppet-pack.ps1 Get-SquadalaPackPython):
-   <home>\..\..\python\python.exe; Linux <home>/../../python/bin/python3. */
+   <home>\..\..\python\python.exe; Linux <home>/../../python/usr/python/bin/python3 (longshot-install.sh squadala_builder_python). */
 #define HOS_COOP_MODS_KIT_TOOL 0
 #define HOS_COOP_MODS_KIT_PYTHON 1
 #define HOS_COOP_MODS_KIT_PYTHON_SYSTEM 2
@@ -297,7 +297,9 @@ static inline int hos_coop_mods_kit_file(const char *kit, int which, char *out, 
     static const char *const home_python[] = {"..", "..", "python", "python.exe", NULL};
 #else
     static const char *const python[] = {"builder", "image", "usr", "python", "bin", "python3", NULL};
-    static const char *const home_python[] = {"..", "..", "python", "bin", "python3", NULL};
+    /* (fix-linux-merge-python-zstd-0151: the AppImage's unpacked tree, as longshot-install.sh squadala_builder_python
+       puts it, <home>/python/usr/python/bin/python3; python/bin/python3 was never there, so the merge fell to the system's) */
+    static const char *const home_python[] = {"..", "..", "python", "usr", "python", "bin", "python3", NULL};
 #endif
     const char *const *parts = which == HOS_COOP_MODS_KIT_TOOL ? tool : which == HOS_COOP_MODS_KIT_PYTHON_HOME ? home_python : python;
     size_t n = strlen(kit), i;

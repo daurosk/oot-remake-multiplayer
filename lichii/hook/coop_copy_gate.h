@@ -50,6 +50,8 @@ struct GateEntry {
     std::uint64_t controller = 0;  // its AS controller (the slot play's x0)
     std::uint64_t address = 0;     // the copy actor
     Pass pass = Pass::plain_stun;  // (phase 6) its own stun that plays
+    // design-boss-copy-smooth-0151 S2: a boss copy (or part): its own AI's asks on its other slots are refused too.
+    bool all_slots = false;
 };
 
 // One refused ask: the copy and the animation its own AI asked for.
@@ -111,6 +113,7 @@ public:
                     if (const int i = Find(e.controller); i >= 0) {
                         pass_[static_cast<std::size_t>(i)].store(static_cast<std::uint8_t>(e.pass),
                                                                  std::memory_order_release);
+                        all_slots_[static_cast<std::size_t>(i)].store(e.all_slots ? 1 : 0, std::memory_order_release);
                         actor_[static_cast<std::size_t>(i)].store(e.address, std::memory_order_release);
                     }
                 }
@@ -123,6 +126,8 @@ public:
                 if (c == kEmpty || c == kGone) {
                     address_[e.controller] = e.address;
                     pass_[(h + p) % kSlots].store(static_cast<std::uint8_t>(e.pass), std::memory_order_release);
+                    all_slots_[(h + p) % kSlots].store(e.all_slots ? 1 : 0, std::memory_order_release);
+                    slot_refused_[(h + p) % kSlots].store(0, std::memory_order_relaxed);
                     actor_[(h + p) % kSlots].store(e.address, std::memory_order_release);
                     s.store(e.controller, std::memory_order_release);
                     dirty_ = true;
@@ -197,8 +202,20 @@ public:
     // Phase 6: `passes` may take the copy's Pass too (name, Pass): a boss's own stun passes until its bound.
     template <class Passes>
     bool Refuse(std::uint64_t controller, std::int32_t slot, bool own_call, std::string_view name, Passes passes) {
-        if (slot != 0 || own_call || !Gated(controller)) {
+        if (own_call || !Gated(controller)) {
             return false;
+        }
+        if (slot != 0) {
+            // design-boss-copy-smooth-0151 S2 (one animation writer, every slot): a boss copy's own AI no longer
+            // plays its own eye guard, hands or arms over the owner's (the Mover's play of the owner's slot runs in
+            // our own call and passes). Counted per copy (TakeSlotRefused), not put in the ring: no slot-0 takeover.
+            const int i = Find(controller);
+            if (i < 0 || all_slots_[static_cast<std::size_t>(i)].load(std::memory_order_acquire) == 0) {
+                return false;
+            }
+            slot_refused_[static_cast<std::size_t>(i)].fetch_add(1, std::memory_order_relaxed);
+            refused_slots_.fetch_add(1, std::memory_order_relaxed);
+            return true;
         }
         if constexpr (std::is_invocable_v<Passes, std::string_view, Pass>) {
             if (passes(name, PassOf(controller))) {
@@ -243,6 +260,13 @@ public:
         }
         return out;
     }
+
+    // Writer (S2): the other-slot asks refused for `controller` since the last take.
+    std::uint32_t TakeSlotRefused(std::uint64_t controller) {
+        const int i = Find(controller);
+        return i < 0 ? 0u : slot_refused_[static_cast<std::size_t>(i)].exchange(0, std::memory_order_relaxed);
+    }
+    std::uint64_t RefusedSlotsTotal() const { return refused_slots_.load(std::memory_order_relaxed); }
 
     // The total of refused asks so far (the 5 s log line).
     std::uint64_t RefusedTotal() const { return refused_.load(std::memory_order_relaxed); }
@@ -319,6 +343,9 @@ private:
     std::array<std::atomic<std::uint64_t>, kSlots> slots_{};
     std::array<std::atomic<std::uint8_t>, kSlots> pass_{};  // (phase 6) each slot's Pass, written before its controller
     std::array<std::atomic<std::uint64_t>, kSlots> actor_{};  // (R1) each slot's copy, written before its controller
+    std::array<std::atomic<std::uint8_t>, kSlots> all_slots_{};      // (S2) each entry's GateEntry::all_slots
+    std::array<std::atomic<std::uint32_t>, kSlots> slot_refused_{};  // (S2) other-slot asks refused, per entry
+    std::atomic<std::uint64_t> refused_slots_{0};                    // (S2) all of them, ever
     std::array<std::atomic<std::uint64_t>, kLifts> lifted_{};  // (R1) copies made ours: Lift, dropped by Update
     std::atomic<std::size_t> lifts_{0};
     std::atomic<std::size_t> count_{0};

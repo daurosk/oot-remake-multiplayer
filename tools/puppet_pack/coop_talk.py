@@ -53,7 +53,13 @@ SORT_KEY = 2999
 # The one screen that reads the pad and stays under ours: the game's pointer (UIPointerScreen, 1000), under nearly
 # every screen of the game's too.
 UNDER_OURS = ("Pointer_00",)
-ROW = {"ArchiveCategory": ["Common"], "BodyLayoutFile": SCREEN, "Class": CLASS,
+# fix-crash-screen-alloc-null-0151: IsHeapReverse, as the on-demand rows of the game's that share its heap (CharacterMenu_00,
+# LoadingFade_00) and our page's (coop_menu.ROW). The window is made on demand (no LifetimeGroup) with no HeapInitialSize,
+# so its screen heap comes from StaticScreenHeap's largest free block: forward it sat at that block's bottom and every
+# forward screen made while it lived (a door within its linger: the next scene's screens) went above it, so its unload
+# left a 1293 KB hole below them and the top block CharacterMenu_00 needs stayed that much smaller (row 1900). At the
+# top its hole joins the free block again when it goes.
+ROW = {"ArchiveCategory": ["Common"], "BodyLayoutFile": SCREEN, "Class": CLASS, "IsHeapReverse": True,
        "Name": SCREEN, "SortKey": SORT_KEY}
 
 

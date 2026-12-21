@@ -184,6 +184,10 @@ TEST_CASE("mirror bodies: the play step: the sent name by the play call, then it
     CHECK(Decide("Attack_A", 3.0f, "Attack_A", 5.0f) == PlayStep::none);
     CHECK(Decide("Attack_A", std::nullopt, "Attack_A", 50.0f) == PlayStep::none);  // its frame unread: left to run
     CHECK(Decide("Wait", 3.0f, "", 0.0f) == PlayStep::none);
+    // design-boss-copy-smooth-0151 P1: the sent playing frame is a timer; past its start window it is no place to
+    // seek (before: set to 300, a frozen pose).
+    CHECK(Decide("Attack_A", 3.0f, "Attack_A", 300.0f) == PlayStep::none);
+    CHECK(Decide("Attack_A", 3.0f, "Attack_A", CoopNpcAnim::kStartWindow) == PlayStep::frame);
     CHECK(FrameNow(10.0f, 1000, 1000) == doctest::Approx(10.0f));
     CHECK(FrameNow(10.0f, 1000, 1100) == doctest::Approx(13.0f));
     CHECK(FrameNow(10.0f, 1000, 5000) == doctest::Approx(10.0f + kLeadCapMs * kFramesPerMs));  // capped
@@ -217,7 +221,9 @@ TEST_CASE("mirror bodies: slot 0 read through the AS chain, the play request's l
     put(array, &slot, 8);
     put(slot + addr::kAsSlotName, &name, 8);
     put(name, "Attack_B", 9);
-    put(slot + addr::kAsSlotFrame, &frame, 4);
+    const float other = 99.0f;  // +0xe8: not the playing frame (design-boss-copy-smooth-0151 P1)
+    put(slot + 0xe8, &other, 4);
+    put(slot + addr::kAsSlotPlayFrame, &frame, 4);
     CHECK(AsController(read, actor) == controller);
     CHECK(SlotName(read, controller) == "Attack_B");
     CHECK(SlotFrame(read, controller).value_or(-1.0f) == doctest::Approx(21.5f));

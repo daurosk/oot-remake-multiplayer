@@ -236,6 +236,8 @@ add_executable(coop_tests
   lichii/rogue_balance_test.cpp
   lichii/rogue_effects_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_effects.cpp
   lichii/rogue_effects_link_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_effects_link.cpp
+  lichii/rogue_aura_test.cpp
+  lichii/rogue_aura_body_test.cpp
   lichii/rogue_effects_make_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_effects_make.cpp
   lichii/rogue_combos_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_combos.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_combos_a.cpp
@@ -330,6 +332,7 @@ add_executable(coop_tests
   lichii/puppet_flame_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_burn_look.cpp
   lichii/burn_look_test.cpp
+  lichii/weapon_look_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_pickups.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_testinput.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_teleport.cpp

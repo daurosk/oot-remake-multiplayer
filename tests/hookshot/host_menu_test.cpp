@@ -1153,6 +1153,8 @@ struct FakeSteamLink {
     std::string answer_join = "OPEN 27999";
     std::string answer_meet = "ME 200";              // (Steam ways: MEET's answer)
     std::string answer_dial = "OPEN 27998 27997";    // (and DIAL's)
+    std::string answer_link = "LINK 27996";          // (and LINK's, Addendum 0151)
+    std::vector<std::string> to_say;                 // (tell: said on the helper's next idle round)
     std::vector<std::string> answer_friends;   // (FRIENDS: these lines, then "FRIENDS <n>")
     std::atomic<int> friends_asked{0};
     std::atomic<bool> stop{false};
@@ -1196,6 +1198,12 @@ struct FakeSteamLink {
             b.dataLength = sizeof data;
             const int n = enet_socket_receive(s, &from, &b, 1);
             if (n <= 0) {
+                std::vector<std::string> now;
+                {
+                    std::lock_guard lock(mutex);
+                    now.swap(to_say);
+                }
+                for (const std::string& l : now) say(l);
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
@@ -1219,11 +1227,17 @@ struct FakeSteamLink {
                 say(answer_meet);
             } else if (line.rfind("DIAL ", 0) == 0) {
                 say(answer_dial);
+            } else if (line == "LINK") {
+                say(answer_link);
             } else if (line == "QUIT") {
                 break;
             }
         }
         enet_socket_destroy(s);
+    }
+    void tell(const std::string& l) {
+        std::lock_guard lock(mutex);
+        to_say.push_back(l);
     }
     std::string line(const std::string& head) {
         std::lock_guard lock(mutex);
@@ -1231,6 +1245,10 @@ struct FakeSteamLink {
             if (l.rfind(head, 0) == 0) return l;
         }
         return {};
+    }
+    std::size_t count(const std::string& exact) {
+        std::lock_guard lock(mutex);
+        return static_cast<std::size_t>(std::count(heard.begin(), heard.end(), exact));
     }
 };
 
@@ -1600,12 +1618,14 @@ struct WayProbe {
     std::vector<std::pair<std::uint16_t, std::uint16_t>> ways;
     std::optional<std::uint64_t> news;
     std::vector<std::string> logs;
+    std::vector<std::uint16_t> links;
     CoopSteamLink::WayHooks hooks() {
         CoopSteamLink::WayHooks h;
         h.here = [this](std::uint64_t m) { std::lock_guard l(mutex); here.push_back(m); };
         h.host = [this] { std::lock_guard l(mutex); return std::exchange(news, std::nullopt); };
         h.way = [this](std::uint16_t g, std::uint16_t k) { std::lock_guard l(mutex); ways.emplace_back(g, k); };
         h.log = [this](const std::string& s) { std::lock_guard l(mutex); logs.push_back(s); };
+        h.link = [this](std::uint16_t p) { std::lock_guard l(mutex); links.push_back(p); };
         return h;
     }
     template <class F> auto with(F f) { std::lock_guard l(mutex); return f(); }
@@ -1637,22 +1657,97 @@ TEST_CASE("host menu: Steam ways: the helper says ME, dials only the host the se
     }
 }
 
-TEST_CASE("host menu: Steam ways: never in a public game, nor at the start toward this PC's own server") {
+// fix-steam-host-no-steam-0151: one rule for every game (official, hosted with or without a Steam host, private): the Way
+// asks its helper for the guest link port (LINK) right after ME, so the game says STEAM_HERE only where a guest link can
+// come up; a host's member (STEAM_PATH) is dialled on top. That way's end closes the helper's link port too (link.cpp
+// way_lost), so the Way asks LINK again and hands the client the new port.
+TEST_CASE("host menu: Steam ways: the Way asks LINK after ME in every game, DIALs only a named host, asks LINK again when that way ends") {
+    EnetLife enet;
+    for (const bool host_steam : {false, true}) {
+        CAPTURE(host_steam);
+        FakeSteamLink fake;
+        WayProbe probe;
+        const CoopHostMenu::Hooks h = fake.add({});
+        CoopSteamLink::Way way("squadala-steam-link", coop::protocol::kProtocolVersion, probe.hooks(), h.steam_spawn);
+        way.Start();
+        REQUIRE(wait_for([&] { return probe.with([&] { return !probe.links.empty(); }); }, 5000));
+        CHECK(probe.with([&] { return probe.here.size(); }) == 1u);
+        CHECK(fake.line("LINK") == "LINK");
+        CHECK(probe.with([&] { return probe.links[0]; }) == 27996);
+        CHECK(fake.line("DIAL ").empty());   // (no STEAM_PATH: nobody to dial, guest links alone)
+        CHECK(probe.with([&] { return probe.ways.empty(); }));
+        if (host_steam) {   // (the server's STEAM_PATH names the host's member: dialled on top of the link port)
+            probe.with([&] { probe.news = 100; return 0; });
+            REQUIRE(wait_for([&] { return probe.with([&] { return !probe.ways.empty(); }); }, 5000));
+            CHECK(fake.line("DIAL ") == "DIAL 100");
+            fake.tell("NO WAY the host left");   // (the host way ends: the helper's link port is opened again)
+            REQUIRE(wait_for([&] { return probe.with([&] { return probe.links.size() == 2; }); }, 5000));
+            CHECK(fake.count("LINK") == 2u);
+            CHECK(probe.with([&] { return probe.ways.back(); }) == std::pair<std::uint16_t, std::uint16_t>{0, 0});
+            CHECK(probe.with([&] { return probe.links[1]; }) == 27996);
+        }
+        const std::size_t before = probe.with([&] { return probe.links.size(); });
+        fake.tell("BYE");   // (the helper ends: Steam closed)
+        REQUIRE(wait_for([&] { return probe.with([&] { return probe.links.size() == before + 1; }); }, 5000));
+        CHECK(probe.with([&] { return probe.links.back(); }) == 0);
+        CHECK(probe.with([&] { return probe.here.back(); }) == 0);
+        way.Stop();
+        for (const std::string& line : probe.logs) {
+            CAPTURE(line);
+            CHECK(line.find("200") == std::string::npos);
+            CHECK(line.find("27996") == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("host menu: Steam ways: every game (public ones too) once Use Steam is yes, never at the start toward this PC's own server") {
+    using CoopSteamLink::Choice;
+    using CoopSteamLink::ChoiceOf;
+    using CoopSteamLink::SteamOn;
     using CoopSteamLink::WayForGame;
     using CoopSteamLink::WayForStart;
-    const std::string room = coop::protocol::public_join_password("forest-4821");
-    CHECK(WayForGame("deku-tree"));
-    CHECK(WayForGame(""));
-    CHECK_FALSE(WayForGame(room));
-    // coop.ini's session at the game's start: a friend's address, a relay's, an invite code's join helper on this PC
-    CHECK(WayForStart("192.168.1.20", "deku-tree", false));
-    CHECK(WayForStart("relay.example.net", "deku-tree", false));
-    CHECK(WayForStart("127.0.0.1", "deku-tree", true));
-    CHECK_FALSE(WayForStart("127.0.0.1", "deku-tree", false));   // (Host.bat's own server, player 1's local game)
-    CHECK_FALSE(WayForStart("LocalHost", "deku-tree", false));
-    CHECK_FALSE(WayForStart("", "deku-tree", false));            // (solo)
-    CHECK_FALSE(WayForStart("relay.example.net", room, false));
-    CHECK_FALSE(WayForStart("127.0.0.1", room, true));
+    // steam-opt-in-0151 (owner 12-20): no answer yet counts as no; only a yes starts anything of Steam.
+    CHECK(ChoiceOf(nullptr) == Choice::kUnasked);   // (no line: not asked)
+    CHECK(ChoiceOf("") == Choice::kUnasked);
+    CHECK(ChoiceOf("on") == Choice::kYes);
+    CHECK(ChoiceOf("1") == Choice::kYes);
+    CHECK(WayForGame(Choice::kYes));
+    CHECK_FALSE(WayForGame(Choice::kUnasked));
+    CHECK_FALSE(WayForGame(Choice::kNo));
+    for (const char* off : {"off", "OFF", "0", "no", "False"}) {
+        CAPTURE(off);
+        CHECK(ChoiceOf(off) == Choice::kNo);
+        CHECK_FALSE(SteamOn(off));
+    }
+    for (const Choice no : {Choice::kUnasked, Choice::kNo}) {
+        CHECK_FALSE(WayForStart("relay.example.net", false, no));
+        CHECK_FALSE(WayForStart("192.168.1.20", false, no));
+        CHECK_FALSE(WayForStart("127.0.0.1", true, no));
+    }
+    // coop.ini's session at the game's start: a friend's address, a relay's (a public room's too), an invite code's
+    // join helper on this PC
+    CHECK(WayForStart("192.168.1.20", false, Choice::kYes));
+    CHECK(WayForStart("relay.example.net", false, Choice::kYes));
+    CHECK(WayForStart("127.0.0.1", true, Choice::kYes));
+    CHECK_FALSE(WayForStart("127.0.0.1", false, Choice::kYes));   // (Host.bat's own server, player 1's local game)
+    CHECK_FALSE(WayForStart("LocalHost", false, Choice::kYes));
+    CHECK_FALSE(WayForStart("", false, Choice::kYes));            // (solo)
+}
+
+TEST_CASE("host menu: Use Steam: the answer gates the Steam link program, and the menu's answer counts at once") {
+    using CoopSteamLink::Choice;
+    // (whatever LICHII_COOP_STEAM was, the answer set last is the one in force; no answer: no program)
+    CoopSteamLink::SetSteamChoice(Choice::kNo);
+    CHECK(CoopSteamLink::SteamChoice() == Choice::kNo);
+    CHECK_FALSE(CoopSteamLink::SteamAllowed());
+    CHECK(CoopSteamLink::HelperFile().empty());
+    CoopSteamLink::SetSteamChoice(Choice::kUnasked);
+    CHECK_FALSE(CoopSteamLink::SteamAllowed());
+    CHECK(CoopSteamLink::HelperFile().empty());
+    CoopSteamLink::SetSteamChoice(Choice::kYes);
+    CHECK(CoopSteamLink::SteamAllowed());
+    CHECK(CoopSteamLink::HelperFile() == CoopSteamLink::HelperProgram());   // (yes: the program, when the kit has it)
+    CoopSteamLink::SetSteamChoice(Choice::kUnasked);
 }
 
 TEST_CASE("host menu: Steam ways: Steam not running is one log line, and the client is never told anything") {

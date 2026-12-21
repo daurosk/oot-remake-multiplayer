@@ -118,7 +118,7 @@ struct SessionConfig {
   // Steam guest links (design-steam-relay-0144 phase 5, design-direct-links-0142 r4): two guests who both joined
   // through the host's Steam link (set_steam_member named their 127.0.0.1 ports) and are in one place are offered a
   // link of their own for PLAYER_SAMPLE, PLAYER_POSE and NAVI_SAMPLE (PEER_OFFER: a Steam member id, never an
-  // address). Nobody else is ever offered one, and nobody in a public or official game (steam_ways_allowed). Off: no offer.
+  // address). Nobody else is ever offered one; public and official games too (Addendum 0151). Off: no offer.
   bool steam_links = true;
   // Steam ways phase 2 (design-direct-connection-0144 4.4 "Reconnect"): a player with a Steam way whose connection was
   // LOST (timed out, not left, kicked or banned) stays EXPECTed by the host's helper this long, so its game can join
@@ -168,7 +168,8 @@ struct SessionConfig {
   std::uint64_t kick_hold_us = 600'000'000;
   // fix-public-automod-0144, public and dedicated games only (nobody may be there to kick): a player whose game sends
   // auto_kick_refusals messages the server refuses as no honest game sends them (Session::note_refused: a spawn the
-  // spawn guard refuses, a host-only message from a guest) within auto_kick_window_us, or that changes its MOD_LIST
+  // spawn guard refuses as impossible, a host-only message from a guest; never one only over its rate or live cap,
+  // fix-autokick-honest-world-changes-0151) within auto_kick_window_us, or that changes its MOD_LIST
   // mid-game, is kicked by the server (held out as any public kick). 0: off.
   std::uint32_t auto_kick_refusals = 20;
   std::uint64_t auto_kick_window_us = 60'000'000;
@@ -379,6 +380,14 @@ struct SessionConfig {
   // stun hand-over, so nothing to retry (boss_stun_retry_us unused). False: the way back (the stunner gets the boss,
   // except rows with TurnRule::stun_stays).
   bool boss_stun_to_owner = true;
+  // design-boss-sync-plus-0151 E1 (one fight owner, hits replayed): a steered boss (TurnRule::steered: Gohma, King
+  // Dodongo, Barinade, Volvagia, Ganon) stays with the player who fights it first also for a stun by a copy WITHOUT a
+  // hit record (an older game, a weak-point hit that moved no hit id). Its DAMAGE 0 still goes to the owner; there is
+  // nothing to replay, so that one stun is lost, but the hand-over it used to make gave the stunner a boss mid-move in
+  // another game's state (the owner's 'broken boss' of rc-0151-2). The leave, pause, down and death hand-overs and
+  // Twinrova's and Bongo Bongo's turns are untouched. false (LICHII_COOP_BOSS_STUN_HANDOVER=1 in the host's
+  // environment): the way back (review-0144-ca: such a stun hands the boss to the stunner).
+  bool boss_steered_stun_stays = true;
   // Issue 101: a game that is not the owner says its copy chases its own
   // Link (OBJECT_PRESENT flag targeting). Its game is the only one whose
   // enemy moves right, so out of a fight the object goes to that player once
@@ -788,7 +797,7 @@ struct Stats {
   std::uint64_t peer_ends = 0;
   std::uint64_t peer_link_skipped = 0;
   std::uint64_t peer_link_dropped = 0;
-  // Steam ways (design-direct-connection-0144): STEAM_PATHs sent, STEAM_HEREs not taken (a public game, a seat, an id
+  // Steam ways (design-direct-connection-0144): STEAM_PATHs sent, STEAM_HEREs not taken (a seat, an id
   // another player or the host has), way probes answered and probes that got nothing (unknown path, bad MAC, old).
   std::uint64_t steam_paths = 0;
   std::uint64_t steam_here_ignored = 0;
@@ -839,6 +848,7 @@ struct Stats {
   std::uint64_t boss_kept_for_finder = 0;  // design-boss-softlocks-0144 4a: ticks a row 303 finder kept her through its intro
   std::uint64_t boss_kept_after_event = 0;  // issue 150 (NEXT2-54): ticks a boss just out of its owner's event was kept (boss_after_event_hold_us)
   std::uint64_t boss_kept_in_event = 0;  // issue 150: ticks a boss playing its owner's event (its intro) was not asked away by a near player or a chase
+  std::uint64_t boss_stun_kept_unreplayed = 0;  // design-boss-sync-plus-0151 E1: of those, with no hit record
   std::uint64_t boss_stun_kept = 0;   // fix-dodongo-roll-0144: a stun by a copy kept with the owner (stun_stays)
   std::uint64_t boss_stalled = 0;       // row 149: a boss held one move boss_stall_us: its fight lock freed
   std::uint64_t parts_to_root = 0;      // row 149: a fresh group member given its root's owner at the link
@@ -2004,7 +2014,8 @@ class Session {
   bool spawn_allowed(Connection& c, const protocol::ObjectSpawn& spawn, protocol::spawn_guard::Kind kind,
                      std::uint64_t now_us);
   // One refusal of the guard: counted on the player (guard_refusals) and logged once a minute per player.
-  // toward_kick false: logged and counted, never toward the auto-kick (note_refused).
+  // toward_kick false: logged and counted, never toward the auto-kick (note_refused). fix-autokick-honest-world-changes-0151:
+  // every refusal over a rate or a live cap (too fast, too many alive) passes false: an honest game reaches them.
   void guard_refused(Connection& c, const std::string& what, std::uint64_t now_us, bool toward_kick = true);
   // fix-spawn-grief-0144 (coordinator 19:40): a change to the world of the sender's scene, from that scene (or the one
   // it just left), near its Link (at: the place it names, none: not judged), at a game's rate. False = refused, or
@@ -2020,6 +2031,7 @@ class Session {
                                std::uint64_t now_us);
   // review-0144-bj: whether a spawn's place is too far from the sender's fresh Link place (kSpawnReachM) or not finite.
   bool spawn_far(const Connection& c, const protocol::ObjectSpawn& spawn, std::uint64_t now_us) const;
+  static bool spawn_place_finite(const protocol::ObjectSpawn& spawn);
  public:
   // The client a joiner runs, for the server's log (docs/crossplay.md): its HELLO's build_id, printable ASCII only, at
   // most 48 characters; "unnamed" when none.
@@ -2056,7 +2068,6 @@ class Session {
   std::vector<SteamOrder> steam_orders_;
   std::map<std::uint64_t, std::uint64_t> steam_holds_;   // member -> until (steam_rejoin_hold_us)
   std::optional<std::uint16_t> steam_way_port_of(const Connection& c) const;
-  bool steam_ways_allowed() const;
   void on_steam_here(ConnectionId id, Connection& c, const protocol::SteamHere& m);
   void offer_steam_path(ConnectionId id, Connection& c);
   void review_peer_links();

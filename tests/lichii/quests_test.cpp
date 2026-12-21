@@ -318,9 +318,10 @@ TEST_CASE("quests: a step held in a dungeon is not lost when our game takes a lo
     host::FlagWatcher wb(*list, host::FlagRole::player);
     wb.frame(hold);
 
-    // A beat the boss: DefeatBoss comes in while B is inside, so it waits.
+    // A beat the boss: the death's step (GoToWarpPoint) comes in while B is inside, so it waits. (Row 1949: before,
+    // this was DefeatBoss, the fight's own step, which arms the game's no-escape box: never shared now.)
     wb.receive(proto::Message{proto::FlagState{0, {{Key(kForest), proto::FlagKind::int32,
-                                                   static_cast<std::uint32_t>(RankOf(kForest, "DefeatBoss"))}}}});
+                                                   static_cast<std::uint32_t>(RankOf(kForest, "GoToWarpPoint"))}}}});
     wb.frame(hold);
     CHECK(b.at(kForest, "GoInside"));
     // B's own game moves on, still below A's step.
@@ -331,7 +332,7 @@ TEST_CASE("quests: a step held in a dungeon is not lost when our game takes a lo
     // B leaves the dungeon: the held step is written.
     in_dungeon = false;
     wb.frame(hold);
-    CHECK(b.at(kForest, "DefeatBoss"));
+    CHECK(b.at(kForest, "GoToWarpPoint"));
 }
 
 TEST_CASE("quests: a guest who joins later gets the group's steps") {
@@ -1006,4 +1007,52 @@ TEST_CASE("quests: latch: never held outside dungeons, the title and a save load
     f.run("WaterTemple", true, false, 1000);
     CHECK(f.latch.Reset() == Why::reset);
     CHECK_FALSE(f.latch.Reset().has_value());
+}
+
+// Row 1949 ("Cannot exit right now." at every continue, 0.15.1): a step whose RSDB Challenge row arms the game's
+// GameSafety NoEscape box (IsBossBattle under the quest's GameSafetySetting, or a ReplaceGameSafetySetting with a box)
+// is each game's own: read as the step below, never written into another game's GameData (from there the host's
+// autosave kept it, and the next load warped Link into the boss room).
+TEST_CASE("quests: row 1949: every step that arms the game's no-escape box is the game's own") {
+    constexpr std::uint32_t kStoneWater = 0x5bca02a6u;  // Get_StoneOfWater (Jabu-Jabu)
+    constexpr std::uint32_t kSageFire = 0xeea87aecu;
+    constexpr std::uint32_t kSageForest = 0xa9632ccau;
+    constexpr std::uint32_t kStorm = 0x7a5b9537u;  // SubEvent_GetStormSong
+    const std::vector<std::pair<std::uint32_t, const char*>> boxes{
+        {kFire, "BossBattle"},          {kForest, "DefeatBoss"},     {kStoneWater, "Step12"},
+        {kStoneWater, "Step13_01"},     {kSageFire, "DefeatBoss"},   {kSageForest, "Step08"},
+        {kStorm, "BeforeBossRoom"},     {kWater, "Step07_00"},       {kWater, "Step07_2"},
+        {kSpirit, "Step09_01"},         {kShadow, "BattleOnShip"},   {kShadow, "BeforeBossRoom"},
+        {kShadow, "DefeatBoss"},
+    };
+    for (const auto& [quest, step] : boxes) {
+        CAPTURE(step);
+        CAPTURE(Q(quest).name);
+        CHECK(CoopQuests::OwnStep(Q(quest), RankOf(quest, step)));
+        const std::uint32_t below = CoopQuests::OutOfFight(quest, host::flag_hash(step));
+        CHECK(below != host::flag_hash(step));
+        CHECK(RankOf(quest, step) > CoopQuests::Rank(Q(quest), below).value_or(1000));
+        Game fighter;  // the first player into the boss room: the box's step in its own game
+        fighter.step(quest, step);
+        const auto e = fighter.store.read(Key(quest));
+        REQUIRE(e.has_value());
+        CHECK(static_cast<std::int32_t>(e->value) < RankOf(quest, step));
+        Game elsewhere;  // another player, before the boss: never given the fight's step
+        elsewhere.step(quest, "Ready");
+        (void)elsewhere.store.write(proto::FlagEntry{Key(quest), proto::FlagKind::int32,
+                                                     static_cast<std::uint32_t>(RankOf(quest, step))});
+        CHECK_FALSE(elsewhere.at(quest, step));
+    }
+    // The steps a boss's death sets stay shared (a host save past the kill never reads as before it).
+    const std::vector<std::pair<std::uint32_t, const char*>> kills{
+        {kFire, "EscapeDungeon"}, {kForest, "GoToWarpPoint"}, {kStoneWater, "Step14"},
+        {kSageFire, "GoToWarpPoint"}, {kSageForest, "Step09"}};
+    for (const auto& [quest, step] : kills) {
+        CAPTURE(step);
+        CHECK_FALSE(CoopQuests::OwnStep(Q(quest), RankOf(quest, step)));
+        CHECK(CoopQuests::OutOfFight(quest, host::flag_hash(step)) == host::flag_hash(step));
+    }
+    // Gohma's fight reads as GoToBossRoom: the step a save made at her door holds.
+    CHECK(CoopQuests::OutOfFight(kForest, host::flag_hash("DefeatBoss")) == host::flag_hash("GoToBossRoom"));
+    CHECK(CoopQuests::OutOfFight(0x12345678u, 0x9u) == 0x9u);  // not a shared quest: as it is
 }

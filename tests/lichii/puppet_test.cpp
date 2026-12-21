@@ -10447,3 +10447,72 @@ TEST_CASE("live uses U3: bow, slingshot and hookshot only with the shot guard AN
         CHECK(CoopNativeInput::AimingCopies().load() == 0);
     }
 }
+
+TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at their place, out of a fight 500 m up") {
+    NativeReset reset;
+    LiveUseReset live;
+    using CoopPuppet::Planner;
+    // The pure rule (design-boss-target-all-0151 T1): in a fight, in its area, our Link not within 3 m (N1).
+    CHECK(CoopPuppet::FightKeep(true, 10.0f, 6.0f));
+    CHECK_FALSE(CoopPuppet::FightKeep(false, 10.0f, 6.0f));
+    CHECK_FALSE(CoopPuppet::FightKeep(true, 41.0f, 6.0f));
+    CHECK_FALSE(CoopPuppet::FightKeep(true, 10.0f, 2.5f));
+    const CoopPuppet::Vec3 place{10.0f, 3.0f, 10.0f};
+    CHECK(CoopPuppet::ParkSpot(place, true, CoopPuppet::Director::kNativeParkLift) == place);
+    CHECK(CoopPuppet::ParkSpot(place, false, CoopPuppet::Director::kNativeParkLift)[1] == 503.0f);
+    for (const bool on : {true, false}) {
+        INFO("LICHII_COOP_FIGHT_KEEP " << on);
+        CoopPuppet::SetFightPlaces({});
+        CoopPuppet::PlannerSettings s;
+        s.native_player = true;
+        s.fight_keep = on;
+        Planner p(s);
+        std::vector<CoopPuppet::Remote> remotes(1);
+        remotes[0].number = 2;
+        remotes[0].adult = true;
+        remotes[0].scene = "Kokiri";
+        remotes[0].anim = CoopPuppet::Anim{"Move"};
+        remotes[0].position = {10.0f, 0.0f, 10.0f};
+        CoopPuppet::SetNativeAllowed(1u << 2);
+        CoopPuppet::Vec3 ours{60.0f, 0.0f, 10.0f};
+        const auto plan = [&](std::uint64_t now) {
+            coop::protocol::PlayerPose m;
+            m.player_number = 2;
+            m.skeleton = CoopPose::SkeletonId(120, "Player_Adult");
+            CoopPose::Receive(m, now - 10);
+            auto in = p.Plan(kBase, std::string("Kokiri"), ours, false, remotes, now);
+            REQUIRE(in.targets.size() == 1);
+            return in.targets[0];
+        };
+        std::uint64_t now = on ? 900'000 : 1'100'000;
+        CHECK_FALSE(plan(now).native_parked);  // walking: live, a candidate at their place
+        plan(now += 20);
+        REQUIRE(CoopPuppet::FightCandidatePlace(2).has_value());
+        CHECK((*CoopPuppet::FightCandidatePlace(2))[0] == 10.0f);
+        // An action, no fight here: parked 500 m up as today, no candidate.
+        remotes[0].anim = CoopPuppet::Anim{"Rolling"};
+        auto t = plan(now += 20);
+        CHECK(t.native_parked);
+        CHECK_FALSE(t.fight_keep);
+        plan(now += 20);
+        CHECK_FALSE(CoopPuppet::FightCandidatePlace(2).has_value());
+        // A steered boss fights 10 m from them (profileB 11793-12014: P1 swinging at Barinade): kept at their place,
+        // still a candidate at their place on every frame of the action.
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}});
+        t = plan(now += 20);
+        CHECK(t.native_parked);
+        CHECK(t.fight_keep == on);
+        plan(now += 20);
+        CHECK(CoopPuppet::FightCandidatePlace(2).has_value() == on);
+        // N1: our Link within 3 m of them: parked as today (our Link's place stands for theirs).
+        ours = {11.0f, 0.0f, 11.0f};
+        CHECK_FALSE(plan(now += 20).fight_keep);
+        ours = {60.0f, 0.0f, 10.0f};
+        // The boss 50 m away (out of its area): parked as today.
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{60.0f, 0.0f, 10.0f}});
+        CHECK_FALSE(plan(now += 20).fight_keep);
+        CoopPuppet::SetFightPlaces({});
+        remotes[0].anim = CoopPuppet::Anim{"Move"};
+        plan(now += 20);
+    }
+}

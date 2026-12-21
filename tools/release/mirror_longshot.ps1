@@ -1,5 +1,5 @@
-# Gets the Longshot files the kits download (the pins in tools/release/kit/hookshot/TOOLS.txt, hookshot/PIN and
-# hookshot/LINUX.txt), checks every one against its pinned SHA-256, adds the licence texts they lack, README.md
+# Gets the Longshot files the kits download (the pins in tools/release/kit/hookshot/TOOLS.txt and hookshot/LINUX.txt;
+# Longshot's repo is hookshot/PIN-v4's), checks every one against its pinned SHA-256, adds the licence texts they lack, README.md
 # (each file's licences and source) and SHA256SUMS, and prints the gh commands that publish them as the co-op
 # mirror: a pre-release of daurosk/oot-remake-multiplayer tagged longshot-mirror-<release>, which the kits try
 # after Longshot's own servers
@@ -31,17 +31,18 @@ function Read-Pin([string]$Path) {
 function Stop-Mirror([string]$Text) { Write-Host "mirror_longshot: $Text" -ForegroundColor Red; exit 1 }
 
 $tp = Read-Pin (Join-Path $PSScriptRoot 'kit\hookshot\TOOLS.txt')
-$pin = Read-Pin (Join-Path $repo 'hookshot\PIN')
+$pin = Read-Pin (Join-Path $repo 'hookshot\PIN-v4')
 $lx = Read-Pin (Join-Path $repo 'hookshot\LINUX.txt')
 foreach ($k in 'repo', 'release', 'lock_sha256', 'source_commit', 'source_sha256', 'mirror') { if (-not $tp[$k]) { Stop-Mirror "TOOLS.txt has no $k=." } }
-if ($tp.source_commit -ne $pin.commit) { Stop-Mirror "TOOLS.txt's source_commit ($($tp.source_commit)) is not hookshot/PIN's commit ($($pin.commit))." }
-if ($tp.repo -ne $pin.repo) { Stop-Mirror "TOOLS.txt's repo= ($($tp.repo)) is not hookshot/PIN's repo ($($pin.repo))." }
+# (source_commit is the released kits' Longshot 3 source, not PIN-v4's commit: it is checked by its own source_sha256 below)
+if ($tp.source_commit -notmatch '^[0-9a-f]{40}$') { Stop-Mirror "TOOLS.txt's source_commit ($($tp.source_commit)) is not a commit." }
+if ($tp.repo -ne $pin.repo) { Stop-Mirror "TOOLS.txt's repo= ($($tp.repo)) is not hookshot/PIN-v4's repo ($($pin.repo))." }
 if ($lx.tag -ne $tp.release) { Stop-Mirror "hookshot/LINUX.txt (tag $($lx.tag)) and TOOLS.txt (release $($tp.release)) name different Longshot releases." }
 $tag = "longshot-mirror-$($tp.release)"
 foreach ($m in $tp.mirror, $lx.mirror) {
     if ($m -ne "https://github.com/daurosk/oot-remake-multiplayer/releases/download/$tag") { Stop-Mirror "mirror= ($m) is not this release's mirror tag ($tag) in TOOLS.txt and LINUX.txt." }
 }
-if ($pin.repo -notmatch '^https://git\.magicbean\.dev/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { Stop-Mirror "hookshot/PIN repo= is not on git.magicbean.dev." }
+if ($pin.repo -notmatch '^https://git\.magicbean\.dev/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { Stop-Mirror "hookshot/PIN-v4 repo= is not on git.magicbean.dev." }
 $up = $pin.repo
 $api = $up -replace '^(https://[^/]+)/', '$1/api/v1/repos/'
 if (-not $Out) { $Out = Join-Path ([System.IO.Path]::GetTempPath()) $tag }
@@ -68,7 +69,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $Out 'tools.lock')) {
     $n++
 }
 if ($n -ne $wanted.Count) { Stop-Mirror "tools.lock lists $n of the $($wanted.Count) windows-x64 tools the kit needs." }
-Get-Asset "longshot-$($pin.commit).zip" $tp.source_sha256 @("$api/archive/$($pin.commit).zip", "$up/archive/$($pin.commit).zip") "Longshot's source at $($pin.commit) (tag $($tp.release))"
+Get-Asset "longshot-$($tp.source_commit).zip" $tp.source_sha256 @("$api/archive/$($tp.source_commit).zip", "$up/archive/$($tp.source_commit).zip") "Longshot's source at $($tp.source_commit) (tag $($tp.release))"
 Get-Asset $lx.appimage $lx.sha256 @($lx.url) "Longshot $($lx.tag)'s Linux builder"
 
 
@@ -78,7 +79,7 @@ Get-Asset $lx.appimage $lx.sha256 @($lx.url) "Longshot $($lx.tag)'s Linux builde
 # here). Texts: licence files the file lacks, given beside it as mirror assets: from another mirrored zip (From, Entry)
 # or, the LGPL, from FFmpeg's own tag, checked against a pinned SHA-256.
 $tar = "$env:SystemRoot\System32\tar.exe"
-$srcZip = "longshot-$($pin.commit).zip"
+$srcZip = "longshot-$($tp.source_commit).zip"
 # The source of every GPL/LGPL part in the mirrored files (we redistribute those binaries, so we carry their source),
 # each the exact version the binary is built from. Pin: where the SHA-256 comes from (upstream's own where it has one;
 # GitHub's archive of a commit has none, so the bytes fetched on 2026-11-15 are pinned).
@@ -120,7 +121,7 @@ $texts = @(
     @{ Name = 'LICENSE-ffmpeg-LGPL-2.1.txt'; Url = 'https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.0.2/COPYING.LGPLv2.1'
        Sha = '246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30' }
 )
-$lsLink = "$up/src/commit/$($pin.commit)"
+$lsLink = "$up/src/commit/$($tp.source_commit)"
 $info = @{
     'tools.lock'  = @{ Licence = "Longshot's release file: GPL-3.0 (``LICENSE``)."; Source = "$up/releases/tag/$($tp.release)"; Inside = @() }
     'llvm-mingw'  = @{ Licence = 'llvm-mingw by Martin Storsjo. LLVM (clang, lld, ...): Apache-2.0 WITH LLVM-exception (``LICENSE.TXT`` inside, also ``LICENSE-llvm-Apache-2.0-with-LLVM-exception.txt`` here). mingw-w64 headers and runtime: their own licences (``*/share/mingw32/COPYING*`` inside). busybox-w32 (``busybox/``): GPL-2.0 (``busybox/LICENSE.txt`` inside). GNU make 4.4.1 (``bin/mingw32-make.exe``, ``busybox/bin/make.exe``): GPL-3.0 (``share/make/COPYING.txt`` inside). gendef: GPL-3.0 (``share/gendef/COPYING.txt`` inside). widl: LGPL-2.1 (``share/widl/COPYING.txt`` inside). Python (``python/``, with libffi): PSF-2.0 (``python/LICENSE.txt`` inside). Source of the GPL/LGPL parts: the busybox-w32, make and mingw-w64 tarballs here.'
@@ -136,9 +137,9 @@ $info = @{
                        Source = "Longshot's source (``$srcZip`` here): ``third_party/a64-kit``, ``third_party/sdl2/PROVENANCE.md``, ``third_party/zbic``; lld: https://github.com/llvm/llvm-project at 510126255f89d693717c1ce7105b593f995f07c1 (its version string); SDL: https://github.com/libsdl-org/sdl2-compat (release-2.32.74), https://github.com/libsdl-org/SDL (release-3.4.20)"
                        Inside = @('/a64-kit/lift/a64emit\.dll$', '/a64-kit/tools/lld-link\.exe$', '/sdl2/SDL2\.dll$', '/sdl2/SDL3\.dll$', '/zbic/zbic\.dll$') }
     'source'      = @{ Licence = 'Longshot, GPL-3.0 (``LICENSE`` inside and here); the vendored parts under ``third_party/`` and ``gpu/`` keep their own notices inside.'
-                       Source = "$lsLink (tag $($tp.release)); the same bytes as $api/archive/$($pin.commit).zip"; Inside = @('^[^/]+/LICENSE$') }
+                       Source = "$lsLink (tag $($tp.release)); the same bytes as $api/archive/$($tp.source_commit).zip"; Inside = @('^[^/]+/LICENSE$') }
     'appimage'    = @{ Licence = "Longshot $($lx.tag)'s Linux builder, GPL-3.0 (``LICENSE`` here and in ``usr/share/longshot``); the licences of what is compiled into ``longshot_vk.so`` (Dear ImGui MIT, zstd BSD, Libertinus OFL, FidelityFX MIT) in ``usr/share/longshot/licenses``. It bundles CPython 3.12.16 from python-build-standalone 20261026 (PSF-2.0, ``usr/python/lib/python3.12/LICENSE.txt``; built with libedit, not readline, and without gdbm; its ``_dbm`` holds Berkeley DB 6.0.19 under the Sleepycat licence, source https://ftp.osuosl.org/pub/blfs/conglomeration/db/db-6.0.19.tar.gz, SHA-256 2917c28f60903908c2ca4587ded1363b812c4e830a5326aaa77c9879d13ae18e as python-build-standalone pins it) and the packages of its ``site-packages`` (their ``*.dist-info``), unicorn 2.1.4 (GPL-2.0) among them: ``LICENSE-unicorn-GPL-2.0.txt`` and ``unicorn-2.1.4.tar.gz`` here. Its runtime (the program in front of the image) is AppImage's type2-runtime 20251108, MIT, with libfuse 3.15.0 linked in, LGPL-2.1: ``LICENSE-libfuse-LGPL-2.1.txt``, ``type2-runtime-20251108.tar.gz`` and ``fuse-3.15.0.tar.xz`` here."
-                       Source = "``$srcZip`` here (the release tag's commit, $($pin.commit)), whose scripts/linux/deps.sh and appimage.sh make it; $up/releases/tag/$($lx.tag); CPython: https://github.com/astral-sh/python-build-standalone/releases/tag/20261026"; Inside = @() }
+                       Source = "``$srcZip`` here (the release tag's commit, $($tp.source_commit)), whose scripts/linux/deps.sh and appimage.sh make it; $up/releases/tag/$($lx.tag); CPython: https://github.com/astral-sh/python-build-standalone/releases/tag/20261026"; Inside = @() }
 }
 function Get-AssetKind([string]$Name) {
     if ($Name -eq 'tools.lock') { return 'tools.lock' }
@@ -193,7 +194,7 @@ git.magicbean.dev fail. The kits try Longshot's servers first and this mirror af
 the SHA-256 the kit pins (below), so a file here that differed would never be used. The files are unchanged.
 
 None of these files are ours. Longshot is by Team MagicBean, GPL-3.0: $up (release $($tp.release), commit
-$($pin.commit)). Each file's licences and source are listed below; licence texts a file does not carry itself are
+$($tp.source_commit)). Each file's licences and source are listed below; licence texts a file does not carry itself are
 given beside it here.
 
 | File | What | SHA-256 |

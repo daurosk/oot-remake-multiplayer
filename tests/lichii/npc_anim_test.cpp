@@ -149,3 +149,15 @@ TEST_CASE("npc-anim: a copy is never set to its owner's slot timer past the star
     CHECK(CopyGap(305.0f, 5.0f, 20.0f) == doctest::Approx(0.0f));
     CHECK(CopyGap(10.0f, 12.0f, 0.0f) == doctest::Approx(2.0f));
 }
+
+TEST_CASE("npc-anim: PlayCount moves on a new name or the same name played again, not while it runs (boss-copy-smooth S1)") {
+    CoopNpcAnim::PlayCount c;
+    CHECK(c.See("Walk", 0.0f) == 1);
+    for (int i = 1; i < 20; ++i) {
+        CHECK(c.See("Walk", static_cast<float>(i) * 2.0f) == 1);  // runs on: no move
+    }
+    CHECK(c.See("Walk", 0.5f) == 2);  // played again: its timer started over
+    CHECK(c.See("Inhale", 0.0f) == 3);
+    CHECK(c.See("", 0.0f) == 3);      // plays nothing: unchanged
+    CHECK(c.See("Inhale", 5.0f) == 3);
+}

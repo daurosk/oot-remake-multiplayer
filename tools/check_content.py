@@ -184,6 +184,15 @@ def test_name_problems(root, path):
 
 
 INGAME_DIR, INGAME_SELFTEST = "tools/autotest/ingame/", "tools/autotest/tests/test_ingame.py"
+# The Longshot 3 source tests CI stopped running (design-v3-to-v4-test-move-0145 P2-A: they need the v3 tree; their v4
+# twins run in linux-longshot). P3 deletes them with the rest of the v3 cluster and empties this list; never add to it.
+V3_SOURCE_TESTS_UNTIL_P3 = (
+    "tools/hookshot/drawn_writeback_test.py",
+    "tools/hookshot/menu_pads_behind_test.py",
+    "tools/hookshot/null_guards_cases_test.py",
+    "tools/hookshot/null_guards_test.py",
+    "tools/hookshot/split_shapes_test.py",
+)
 
 
 def unlisted_python_tests(paths, workflow_text, runner_text=""):
@@ -195,6 +204,8 @@ def unlisted_python_tests(paths, workflow_text, runner_text=""):
         if not re.match(r"^tools/.*(/test_[^/]*|_test)\.py$", q) or "/" not in q:
             continue
         name = q.rsplit("/", 1)[1]
+        if q in V3_SOURCE_TESTS_UNTIL_P3:
+            continue
         # the in-game suite (tools/autotest/ingame/test_*.py) is played whole on two fake bridges by the selftest
         # tools/autotest/tests/test_ingame.py (docs/ingame-tests.md): a workflow naming that one runs every row file
         if q.startswith(INGAME_DIR) and INGAME_SELFTEST in workflow_text:

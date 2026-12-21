@@ -159,7 +159,9 @@ Goal: every boss fight the same in every game, run by the game's own code. Gohma
 
 **Cases sharing the cause** (a stun or opening from a hit that takes no life): Gohma's eye (seed, nut), King Dodongo's bomb or bombchu in the mouth, Bongo Bongo's hands (seed, arrow; each hand is a boss actor of the walk, so this holds where a hand has a BSA of its own, else only within 6 m of his root: not proven), Phantom Ganon and Ganondorf hit by an arrow, Twinrova, Ganon's arrows, mid-bosses' stuns from a nut: covered when the shot ends at the boss. **Not covered by this reading** (no shot end of ours at the boss): a reflected boss shot (Phantom Ganon's and Ganondorf's energy ball, Twinrova's beams on the Mirror Shield: the ball is the owner's shot, a copy in the other games), the boomerang and the hookshot until the row 164 follow-up (they come back, so they never end where they hit). Now their flight keeps its farthest point (`Flight::far_at`), where it turned: where it hit or held. A flight of ours that came back (`CoopSpawn::IsReturnShot`: `Weapon_Boomerang`, `Shootable_Hook`, `Shootable_HookLong`; at least 1 m out) is given to `NoteOwnShotEnd` at that point on the walk it turns (`Sync::ReturnTurns`: it came 0.25 m nearer than its farthest, or its farthest stood for 3 walks, a hookshot's tip held), not when it is gone: it comes back up to a second or more after its hit, past the copy's 12-frame look-back (`kLookBackSteps`) for the stun it skipped. One gone before its turn was read gives it when gone. So a boss copy within 6 m of it runs its own reaction, as for a seed: Barinade's stem and jellyfish, Morpha's nucleus pulled, the Flare Dancer's core. A throw that turned within 6 m of a boss without hitting it only lets the copy run its own AI for 2 s, as a wall hit does. Test: `spawn_test.cpp` (row 164 follow-up). Not proven in a game: that a guest's boomerang stuns Barinade's stem in the owner's game.
 
-**Test.** tests/lichii/boss_native_test.cpp (a shot's end near a copy runs its skipped stun late and counts once; far, NaN, old or on an owner's boss: nothing). In game: autotest `hs-boss-stun-gohma` (B, the copy, seeds her eye; screenshots at `b-stunN` must show her stunned in both games; then A, a copy after the hand-over, does the same).
+**Test.** tests/lichii/boss_native_test.cpp (a shot's end near a copy runs its skipped stun late and counts once; far, NaN, old or on an owner's boss: nothing).
+
+**Since enemy-sync phase 6 (fix-boss-guest-hit-kd-0151, owner 12-20 rc-0151-2: "can't throw bombs into its mouth as player 2").** Phase 6 made `NoteOwnHit` a stamp only (no own time), so a boss copy's own AI no longer runs its weak-point interrupt and its stun never plays: the DAMAGE 0 this section relied on (its own stun's) never went out, and phase 4's N4 (our no-life hit said as a DAMAGE 0 with its hit record) left bosses out. A non-owner's bomb in King Dodongo's mouth (guest log: `our own hit: no own time` at each blast, `our stuns said 0`), seed in Gohma's eye or hit on Barinade's, Bongo Bongo's or Morpha's part reached nobody. Now N4 covers bosses and parts: CoopObjects hands their whose-hit in `Seen::boss_hit_ours` (`hit_ours` stays reset for bosses, issue 133), and our game's own hit on a boss copy that took no life (hit id moved, our Link or our shot the attacker) goes to the owner as a DAMAGE 0 with its hit record (at most one per 2 s). The server keeps it with the owner (`boss_stun_to_owner`; King Dodongo's `stun_stays`) and the owner's game replays the record in its own damage step (`ReplayStuns`), so its own AI runs the weak-point interrupt and chance time and every copy follows its Down. Another player's shot copy going off on our copy is not ours: nothing said. Not covered: a weak-point hit that moves no hit id (only the shot-end reading sees it: no record to replay). Test: `objects_test.cpp` (fix-boss-guest-hit-kd-0151). In game: autotest `hs-boss-stun-gohma` (B, the copy, seeds her eye; screenshots at `b-stunN` must show her stunned in both games; then A, a copy after the hand-over, does the same).
 
 ## The non-owner's boss teleports and jumps around (tracker row 347, 0.12.0, branch boss-smooth-347)
 
@@ -553,6 +555,22 @@ reload brought the fight back with no container to win (#241, row 52).
   | Ganon (9) | Defeat_Ganon -> Complete | FinalBattleField_DefeatGanonStart; `HavePlayedEvent` of the sage, ending and credits events it plays |
 
   Every row also has the three `HavePlayedEvent` flags (the setting, BossIn, BossOut).
+- **Before the appearance** (the before-boss presets, `tools/playtest/data/presets`; fix-party-wait-boss-room-0151).
+  Each event-appear boss's appearance setting moves its quest INTO the boss step (its flow's
+  `EventExecuteProgressChallengeStep`, romfs RSDB EventSetting) and sets its own Bools; a room whose quest already
+  reads that step has had its appearance: the room's asker is gone and no fight starts (owner 12-20, Phantom Ganon at
+  Step08). A boss "alive and not met" is the step just before, with the appearance's Bools at their before values:
+
+  | Boss | Appearance | Moves the quest to | Before it | Its Bools (before) |
+  |---|---|---|---|---|
+  | Queen Gohma | InsideTheDekuTree_BossAppear | Get_StoneOfForest DefeatBoss | GoToBossRoom | Gohma_IsLightingForBattle = 0 |
+  | King Dodongo | Get_StoneOfFire_AppearBoss | Get_StoneOfFire BossBattle | DungeonStart | Enemy_DungeonBoss_Dodongo_BossAppear = 0 |
+  | Barinade | Get_StoneOfWater_BossAppear | Get_StoneOfWater Step13_01 | Step13 | Barrinade_ChageEnvPallet = 0 |
+  | Phantom Ganon | ForestTemple_SageOfForest_PhantomGanonAppearance | SageOfForest Step08 | Step07 | ForestTemple_SageOfForest_BossAppearance = 0, SageOfForest_IsBefore_Step08 = 1 |
+  | Volvagia | SageOfFire_BossAppear | (no step: room 26's logic moves MeetBoss -> DefeatBoss as Link walks in; DefeatBoss arms the NoEscape box, row 1949) | SageOfFire MeetBoss | Enemy_DungeonBoss_Volvagia_BossAppear = 0 |
+  | Morpha | Demo_SageOfWater_BossAppears | SageOfWater Step07_2 | Step07_1_Safety | |
+  | Bongo Bongo | ShadowTemple_BossAppear | SageOfShadow DefeatBoss | BeforeBossRoom | ShadowTemple_Level_StartBossBattle = 0 |
+  | Twinrova | SageOfSpirit_BossStart | SageOfSpirit Step09_01 | Step09 | SageOfSpirit_BossIn = 0 |
 - **Ganondorf and Ganon** (bosses-next-a-2, 2026-11-17). Root: the record, the proof and the "never in its own scene"
   rule all went through `CoopBoss::Rooms()`, which has the eight dungeon rooms only, so the final fights were never
   kept and `Defeat_Ganon` (each game's own: `coop_quests.cpp` leaves the final battle out) stayed where it was for a
@@ -1661,3 +1679,32 @@ actor; that the selector [1]'s input key is the hand's `ActionState` (a blackboa
 `ActionEnd`; how the selector picks `SendIdRight`/`SendIdLeft` (native, attack list in `BongoBongoParam`, not dumped)
 and whether it still picks the clap with one hand dead; HandIndex 1's branch (main+0x28bc5c0, read as RightHand); who writes
 `IsInterruptLeftHand`/`IsInterruptRightHand` (native main+0x264c728, owner class not named). Not seen in a game.
+
+## Gohma's intro skipped and her AI restarted on a second visit (fix-boss-gohma-intro-0151, 0.15.1)
+
+**Seen.** Owner, rc-0151-2 boss tour (local co-op): "after the entering cutscene the Gohma introduction never plays";
+she stayed on the ceiling, then walked into a wall for good. The host had fought her once before the tour's second
+run; the run put her flags back and warped both games to the Deku Tree's entrance (the same scene).
+
+**Why (root cause, co-op).** `CoopBoss::Readiness` kept "fought" (her body seen out of the pre-battle pose) until our
+Link left the boss's *scene*. The host's first fight left it set; on the next visit, her intro not played, the host
+read ready in her ceiling wait, the server gave her to it (the guest unready: `hand-over ... unready`), and the
+take-over watch (`Table::StillWatch`) judged `Pre_Battle_Ceiling_Wait` stuck and restarted her AI from its root
+twice (`take-over stuck: restarted ('Pre_Battle_Ceiling_Wait' ...)`): she left the wait with no intro.
+
+**Why (tour).** Every boss preset set its quest to the fight's own step (Gohma `Get_StoneOfForest` DefeatBoss), the
+step row 1949 found arms the game's NoEscape box outside the room: the host's game asked `OutOfNoEscapeArea` right
+after the tour's place and was warped in.
+
+**Now.**
+- `Readiness::Visit(Sync::Visits())`: what one visit learnt starts over at each room change of our Link, also in the
+  same scene (a warp to the entrance, a continue, a walk out and in).
+- `StillWatch` never judges a pre-battle wait (`anim::IsPreBattle`): a wait her own AI chose; row 303's finder rule
+  moves her to the Link who finds her.
+- Presets put the step before the fight (`CoopQuests::OutOfFight`): Gohma GoToBossRoom, King Dodongo DungeonStart,
+  Barinade Step13, Volvagia MeetBoss, Phantom Ganon Step07. Morpha, Bongo Bongo and Twinrova keep theirs (no NoEscape
+  box named for them); Ganondorf and Ganon's quest has no fight step.
+- Solo: no session, no readiness, no take-over: nothing changes.
+
+**Tests.** `boss_test` (readiness per visit), `boss_native_test` (no take-over restart in her three ceiling waits),
+`test_kit_setup.py` (no preset sets a row-1949 fight step). **Not proven in game.**

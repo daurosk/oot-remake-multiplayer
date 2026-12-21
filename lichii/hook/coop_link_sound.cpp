@@ -1228,20 +1228,35 @@ bool MuteOurLink(std::uint64_t user, std::string_view name) {
 }
 
 namespace {
-std::atomic<std::uint64_t> g_swap_block{0};
-std::atomic<std::uint64_t> g_swap_size{0};
+// Our own blocks whose emits the wrap lets through (design-trial-upgrade-aura-0144: a small list, swap + aura).
+struct OwnBlock {
+    std::atomic<std::uint64_t> block{0};
+    std::atomic<std::uint64_t> size{0};
+    void Set(std::uint64_t b, std::uint64_t n) {
+        size.store(0, std::memory_order_relaxed);
+        block.store(b, std::memory_order_relaxed);
+        size.store(b != 0 ? n : 0, std::memory_order_release);
+    }
+    bool Holds(std::uint64_t cell) const {
+        const std::uint64_t n = size.load(std::memory_order_acquire);
+        const std::uint64_t b = block.load(std::memory_order_relaxed);
+        return n != 0 && cell >= b && cell - b < n;
+    }
+};
+OwnBlock g_swap_block;
+OwnBlock g_aura_block;
 }  // namespace
 
 void SetSwapBlock(std::uint64_t block, std::uint64_t size) {
-    g_swap_size.store(0, std::memory_order_relaxed);
-    g_swap_block.store(block, std::memory_order_relaxed);
-    g_swap_size.store(block != 0 ? size : 0, std::memory_order_release);
+    g_swap_block.Set(block, size);
+}
+
+void SetAuraBlock(std::uint64_t block, std::uint64_t size) {
+    g_aura_block.Set(block, size);
 }
 
 bool InSwapBlock(std::uint64_t asset_cell) {
-    const std::uint64_t size = g_swap_size.load(std::memory_order_acquire);
-    const std::uint64_t block = g_swap_block.load(std::memory_order_relaxed);
-    return size != 0 && asset_cell >= block && asset_cell - block < size;
+    return g_swap_block.Holds(asset_cell) || g_aura_block.Holds(asset_cell);
 }
 
 bool AnswerFormEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {

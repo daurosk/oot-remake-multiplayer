@@ -1922,8 +1922,15 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     # the profile's mods\_coop-puppet.new while the builder compiles; the game is started only once it is in place.
     $pack = $null
     if (Get-Command Start-SquadalaPackMake -ErrorAction SilentlyContinue) {
-        try { $pack = Start-SquadalaPackMake $Kit $sq $profileDir $game -Repair:$Repair }
-        catch { Write-Host "  The puppet pack could not be started: $($_.Exception.Message)" -ForegroundColor Yellow; $script:SquadalaPackWhy = "the make could not be started: $($_.Exception.Message)" }
+        # (fix-kit-download-part-race-0151: a make that could not start (a file another window moved or deleted under this
+        # one, row 1942) is tried once more before this start goes on without a new pack)
+        foreach ($try in 1, 2) {
+            try { $pack = Start-SquadalaPackMake $Kit $sq $profileDir $game -Repair:$Repair; break }
+            catch {
+                if ($try -eq 1) { Write-Host "  The puppet pack could not be started ($($_.Exception.Message)): trying once more ..." -ForegroundColor Yellow; Start-Sleep -Seconds 2; continue }
+                Write-Host "  The puppet pack could not be started: $($_.Exception.Message)" -ForegroundColor Yellow; $script:SquadalaPackWhy = "the make could not be started: $($_.Exception.Message)"
+            }
+        }
     }
     # (the kit's own mods on in Longshot's list before the build reads it, design-v4-kit-mods P1: a pack put back or
     # switched in by the make's start above is in place now; one being made goes in after the build, below)

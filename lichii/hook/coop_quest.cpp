@@ -436,15 +436,20 @@ std::optional<CoopPuppet::Call> Challenges::Step(CoopPuppet::Guest& guest, bool 
     if (!mgr || *mgr == 0) return std::nullopt;  // no game loaded yet
     while (next_ < work_.size()) {
         const StepWant& w = work_[next_++];
-        if (HeldStep(w.challenge, w.step)) continue;
+        if (!w.mend && HeldStep(w.challenge, w.step)) continue;
         if (const auto r = refused_.find(Key(w)); r != refused_.end() && r->second.skip > 0) continue;
         const auto want = IndexOf(w.steps, w.step);
         const std::uint64_t entry = FindEntry(guest, *mgr, w.challenge);
         if (!want || entry == 0) continue;
         const auto at = Get<std::uint32_t>(guest, entry + kEntryStep);
         const auto have = at ? IndexOf(w.steps, *at) : std::nullopt;
-        if (!have || *want <= *have) continue;  // never lowered; an unknown step is left alone
-        if (*have == 0 || HeldStep(w.challenge, *at)) continue;  // NotReady; a fight or race goes on
+        if (w.mend) {
+            // Row 1949: only out of a held step (the fight the save loaded), to the step asked.
+            if (!have || *have == 0 || *want == *have || !HeldStep(w.challenge, *at)) continue;
+        } else {
+            if (!have || *want <= *have) continue;  // never lowered; an unknown step is left alone
+            if (*have == 0 || HeldStep(w.challenge, *at)) continue;  // NotReady; a fight or race goes on
+        }
         const auto flags = Get<std::uint16_t>(guest, entry + kEntryFlags);
         const auto asked = Get<std::uint32_t>(guest, entry + kEntryAsked);
         if (!flags || !asked || ((*flags & kFlagAsked) != 0 && *asked == w.step)) continue;

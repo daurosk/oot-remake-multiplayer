@@ -356,8 +356,12 @@ fill_kept_seed_notes() {
 # tries, waiting KIT_FETCH_WAIT (2) seconds and then twice as long; a file that differs is deleted, never used.
 # On failure KIT_FETCH_WHY says, host by host, what went wrong.
 fetch_verified() {
-    local out=$1 want=$2 url h i ok wait
+    local out=$1 want=$2 url h i ok wait part
     local -a why=()
+    # (fix-kit-download-part-race-0151, the twin of kit-paths.ps1 Get-KitDownload: a .part of this process's own, so two
+    # kits on one Squadala home that fetch the same file never delete or move each other's; a file another window put in
+    # place with the pinned SHA-256 is taken)
+    part=$out.${BASHPID:-$$}.part
     shift 2
     KIT_FETCH_WHY=
     for url; do
@@ -365,19 +369,23 @@ fetch_verified() {
         h=${url#*://}; h=${h%%/*}; [[ -n $h ]] || h='this PC'
         ok= wait=${KIT_FETCH_WAIT:-2}
         for i in 1 2 3; do
-            rm -f "$out.part"
-            if KIT_FETCH_ONCE=1 fetch "$url" "$out.part"; then ok=1; break; fi
+            rm -f "$part"
+            if KIT_FETCH_ONCE=1 fetch "$url" "$part"; then ok=1; break; fi
             if ((i < 3)); then say "  $h failed (try $i of 3), trying again in ${wait} s ..."; sleep "$wait"; wait=$((wait * 2)); fi
         done
-        if [[ -z $ok ]]; then why+=("$h: the download failed"); continue; fi
-        if [[ $(sha256_of "$out.part") != "$want" ]]; then
-            rm -f "$out.part"; why+=("$h: the file is damaged (its SHA-256 differs from the one this kit pins)"); continue
+        if [[ -z $ok ]]; then rm -f "$part"; [[ -f $out && $(sha256_of "$out") == "$want" ]] && return 0; why+=("$h: the download failed"); continue; fi
+        if [[ ! -f $part || $(sha256_of "$part") != "$want" ]]; then
+            rm -f "$part"; [[ -f $out && $(sha256_of "$out") == "$want" ]] && return 0; why+=("$h: the file is damaged (its SHA-256 differs from the one this kit pins)"); continue
         fi
-        mv -f "$out.part" "$out"
+        if ! mv -f "$part" "$out"; then
+            rm -f "$part"; [[ -f $out && $(sha256_of "$out") == "$want" ]] && return 0
+            why+=("$h: it could not be put in place"); continue
+        fi
         ((${#why[@]})) && say "  got it from $h"
         return 0
     done
-    rm -f "$out.part"
+    rm -f "$part" "$out.part"
+    [[ -f $out && $(sha256_of "$out") == "$want" ]] && return 0
     KIT_FETCH_WHY=$(IFS=';'; printf '%s' "${why[*]}")
     KIT_FETCH_WHY=${KIT_FETCH_WHY//;/; }
     return 1

@@ -668,7 +668,9 @@ TEST_CASE("boss scenes: row 361: nobody is moved past the door of a boss their g
     const std::string jabu = "InsideJabuJabuBelly";
     // Barinade's room: centre (42.3, -110.3), radius 21, heights 97 to 118.
     const Vec in_room{42.3f, 100.0f, -110.3f};
-    const Vec before_door{42.3f + 28.0f, 100.0f, -110.3f};  // outside the circle, inside the antechamber
+    // Outside the circle, inside the antechamber, on the far side of the boss door (z -89.7, into the room -Z;
+    // fix-boss-sync-entry-0151: x + 28 at the centre's z was beside the room, on its side of the door's plane).
+    const Vec before_door{42.3f, 104.0f, -110.3f + 28.0f};
     const auto at = [&](const Vec& p, std::uint8_t self, bool event = false) { return At(p, self, event, jabu); };
     const auto moved_log = [](const Actions& out) {
         return std::count_if(out.log.begin(), out.log.end(), [](const std::string& l) {

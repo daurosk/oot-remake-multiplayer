@@ -145,6 +145,8 @@ void Link::command(const std::string& line) {
     meet(words);
   } else if (words[0] == "DIAL") {
     dial(words);
+  } else if (words[0] == "LINK") {
+    link_ask();
   } else if (words[0] == "EXPECT") {
     expect(words, true);
   } else if (words[0] == "FORGET") {
@@ -164,6 +166,23 @@ void Link::meet(const std::vector<std::string>& words) {
   steam_.set_status("Squadala co-op: playing");
   say("ME " + std::to_string(steam_.self()));
   log("Steam way: waiting for the host's Steam id");
+}
+
+// Guest links (design-direct-connection-0144 Addendum 0151; fix-steam-host-no-steam-0151: asked by every game right after
+// ME, so its Steam id reaches the server only where a link can come up). With no host to dial (the official game, a
+// host without Steam) there is no DIAL and no OPEN. LINK, after MEET, opens the guest link port at once and
+// says "LINK <port>" ("NO LINK <why>" without one); links then come up as under OPEN (link_step, a named member's
+// session accepted). A later DIAL's OPEN names this same port.
+void Link::link_ask() {
+  if (mode_ != Mode::kMet) return;
+  std::string why;
+  if (!link_sock_.is_open() && !link_sock_.open(0, why)) {
+    log("no guest link port: " + why);
+    say("NO LINK " + why);
+    return;
+  }
+  say("LINK " + std::to_string(link_sock_.port()));
+  log("Steam way: guest links open, no host to dial");
 }
 
 void Link::dial(const std::vector<std::string>& words) {
@@ -391,7 +410,7 @@ void Link::on_event(const SteamEvent& e) {
         pending_[e.id] = now() + config_.pending_ms;
       } else if ((mode_ == Mode::kHello || mode_ == Mode::kOpen) && e.id == owner_) {
         steam_.accept(e.id);
-      } else if (mode_ == Mode::kOpen && e.id != steam_.self()) {
+      } else if ((mode_ == Mode::kOpen || (mode_ == Mode::kMet && link_sock_.is_open())) && e.id != steam_.self()) {
         // Another guest (a guest link): only once the game's OPEN names it (the server offered it). No lobby needed
         // (design-direct-connection-0144): a guest that joined by invite code or room shares none.
         bool named = false;
@@ -469,7 +488,7 @@ void Link::on_control(SteamId peer, const std::string& text) {
     }
     mode_ = Mode::kOpen;
     std::string link_why;
-    if (link_sock_.open(0, link_why)) {   // (guest links; without it the game never answers an offer)
+    if (link_sock_.is_open() || link_sock_.open(0, link_why)) {   // (guest links; LINK's port kept; without one the game never answers an offer)
       say("OPEN " + std::to_string(game_sock_.port()) + " " + std::to_string(link_sock_.port()));
     } else {
       log("no guest link port: " + link_why);
@@ -614,6 +633,8 @@ void Link::step() {
     host_step(t);
   } else if (mode_ == Mode::kHello || mode_ == Mode::kOpen) {
     guest_step(t);
+  } else if (mode_ == Mode::kMet) {
+    link_step(t);   // (LINK: guest links with no host way)
   }
 }
 

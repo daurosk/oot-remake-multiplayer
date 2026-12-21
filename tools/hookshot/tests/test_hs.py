@@ -24,15 +24,15 @@ def write(path, text, mode="w"):
 
 
 class Fixture(unittest.TestCase):
-    """A fake repo (PIN, TOOLS.txt, one patch) and a fake cache root."""
+    """A fake repo (PIN-v4, one patches-v4 patch; no Longshot 3 pin, series or TOOLS.txt) and a fake cache root."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.repo = os.path.join(self.tmp, "repo")
-        write(os.path.join(self.repo, "hookshot", "PIN"), "repo=https://github.com/x/Hookshot\ncommit=%s\n" % COMMIT)
-        write(os.path.join(self.repo, "tools", "release", "kit", "hookshot", "TOOLS.txt"),
-              "# comment=ignored\nrelease=v2.1.0\nsetup_sha256=21a0\nsource_commit=%s\n" % COMMIT)
-        write(os.path.join(self.repo, "hookshot", "patches", "0001-a.patch"), "patch one\n")
+        write(os.path.join(self.repo, "hookshot", "PIN-v4"),
+              "runtime=Longshot\nrepo=https://example.invalid/Longshot\n# comment=ignored\ncommit=%s\ntag=v4.2.0\n"
+              "builder_sha256=21a0\n" % COMMIT)
+        write(os.path.join(self.repo, "hookshot", "patches-v4", "0001-a.patch"), "patch one\n")
         self.cache = os.path.join(self.tmp, "cache")
         os.environ["OOT_COOP_HS_CACHE"] = self.cache
         self.out = io.StringIO()
@@ -55,40 +55,92 @@ class Fixture(unittest.TestCase):
 
 
 class KeyTest(Fixture):
-    def test_stamp_matches_the_kit_script(self):
+    def test_stamp_is_pin_v4_and_patches_v4(self):
         st = hs.stamp(self.repo)
-        sha = hs.sha256_file(os.path.join(self.repo, "hookshot", "patches", "0001-a.patch"))
-        self.assertEqual(st, "release=v2.1.0\ncommit=%s\npatches=%s" % (COMMIT, sha))
+        sha = hs.sha256_file(os.path.join(self.repo, "hookshot", "patches-v4", "0001-a.patch"))
+        self.assertEqual(st, "tag=v4.2.0\ncommit=%s\npatches=%s" % (COMMIT, sha))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "hookshot", "PIN")))   # (no v3 file is read)
 
     def test_key_reads_keys_with_digits(self):
-        # The earlier attempt's regex [a-z_]+ missed setup_sha256.
-        keys = hs.read_keys(os.path.join(self.repo, "tools", "release", "kit", "hookshot", "TOOLS.txt"))
-        self.assertEqual(keys["setup_sha256"], "21a0")
+        keys = hs.read_keys(os.path.join(self.repo, "hookshot", "PIN-v4"))
+        self.assertEqual(keys["builder_sha256"], "21a0")
         self.assertNotIn("comment", keys)
 
     def test_key_changes_with_each_input(self):
         k0 = hs.key_of(hs.stamp(self.repo))
         self.assertRegex(k0, r"^[0-9a-f]{20}$")
-        write(os.path.join(self.repo, "hookshot", "patches", "0001-a.patch"), "patch one changed\n")
+        write(os.path.join(self.repo, "hookshot", "patches-v4", "0001-a.patch"), "patch one changed\n")
         k1 = hs.key_of(hs.stamp(self.repo))
-        write(os.path.join(self.repo, "hookshot", "patches", "0002-b.patch"), "two\n")
+        write(os.path.join(self.repo, "hookshot", "patches-v4", "0002-b.patch"), "two\n")
         k2 = hs.key_of(hs.stamp(self.repo))
-        write(os.path.join(self.repo, "tools", "release", "kit", "hookshot", "TOOLS.txt"), "release=v2.2.0\n")
+        write(os.path.join(self.repo, "hookshot", "PIN-v4"), "tag=v4.3.0\ncommit=%s\n" % COMMIT)
         k3 = hs.key_of(hs.stamp(self.repo))
-        write(os.path.join(self.repo, "hookshot", "PIN"), "commit=%s\n" % ("0" * 40))
+        write(os.path.join(self.repo, "hookshot", "PIN-v4"), "tag=v4.3.0\ncommit=%s\n" % ("0" * 40))
         k4 = hs.key_of(hs.stamp(self.repo))
         self.assertEqual(len({k0, k1, k2, k3, k4}), 5)
 
     def test_key_ignores_line_endings_and_files_that_are_not_patches(self):
         st = hs.stamp(self.repo)
-        write(os.path.join(self.repo, "hookshot", "patches", "README.md"), "notes")
+        write(os.path.join(self.repo, "hookshot", "patches-v4", "README.md"), "notes")
+        write(os.path.join(self.repo, "hookshot", "patches", "0001-old.patch"), "a v3 patch")   # (never read)
         self.assertEqual(hs.stamp(self.repo), st)
         self.assertEqual(hs.key_of(st), hs.key_of(st.replace("\n", "\r\n") + "\r\n"))
 
-    def test_missing_pin_fails(self):
-        write(os.path.join(self.repo, "hookshot", "PIN"), "repo=x\n")
+    def test_missing_tag_or_commit_fails(self):
+        for text in ("repo=x\ntag=v4.2.0\n", "commit=%s\n" % COMMIT):
+            write(os.path.join(self.repo, "hookshot", "PIN-v4"), text)
+            with self.assertRaises(hs.Fail):
+                hs.stamp(self.repo)
+
+    def test_no_patches_v4_fails(self):
+        shutil.rmtree(os.path.join(self.repo, "hookshot", "patches-v4"))
         with self.assertRaises(hs.Fail):
             hs.stamp(self.repo)
+
+    def test_the_real_repo(self):
+        st = hs.stamp(hs.REPO)
+        self.assertTrue(st.startswith("tag=v4."), st[:40])
+
+
+class GameLineTest(Fixture):
+    """hs.game_line: a lane's game identity: a Longshot 4 home's install.json program_sha256, else coop-built-from.txt."""
+
+    def test_v4_home(self):
+        home = os.path.join(self.tmp, "home")
+        write(os.path.join(home, "install.json"), json.dumps({"version_dir": "x", "program_sha256": "AB" * 32}))
+        write(os.path.join(home, "coop-built-from.txt"), "patches=old\n")
+        self.assertEqual(hs.game_line(home), "program_sha256=" + "ab" * 32)
+
+    def test_built_from_and_none(self):
+        g = self.game()
+        self.assertEqual(hs.game_line(g), hs.stamp(self.repo).splitlines()[2])
+        bad = os.path.join(self.tmp, "bad")
+        write(os.path.join(bad, "install.json"), "{not json")
+        self.assertIsNone(hs.game_line(bad))
+        self.assertIsNone(hs.game_line(os.path.join(self.tmp, "none")))
+
+
+class BuildMissTest(Fixture):
+    """design-v3-to-v4-test-move-0145 P2-B: a miss fails with one plain line (no v3 game build); a hit still serves."""
+
+    def test_a_miss_fails_without_building(self):
+        ran = []
+        old = hs.run_steps
+        hs.run_steps = lambda *a, **k: ran.append(a) or True
+        try:
+            ok = hs.build([os.path.join(self.tmp, "A1")], os.path.join(self.tmp, "b"), kit=os.path.join(self.tmp, "kit"),
+                          game="g.nup", repo=self.repo, dry=True, say=self.say)
+        finally:
+            hs.run_steps = old
+        self.assertFalse(ok)
+        self.assertEqual(ran, [])
+        self.assertIn("v3 game build removed", self.out.getvalue())
+        self.assertIn("--kit/--game ignored", self.out.getvalue())
+
+    def test_removed_names_are_gone(self):
+        for name in ("pin_of", "pin_dir", "in_pins", "build_script_args", "kit_game_folder_kept", "romfs_source",
+                     "no_mods_dir"):
+            self.assertFalse(hasattr(hs, name), name)
 
 
 class CacheTest(Fixture):
@@ -360,119 +412,6 @@ class WarmTest(Fixture):
         self.assertIn("ended before its shaders were prepared", self.out.getvalue())
 
 
-class BuildSpeedTest(Fixture):
-    """hs-build-speed: the pin's shared folders, Hookshot's own jobs, warm shader files seeded (dry runs, no build)."""
-
-    def kit(self, new=True):
-        k = os.path.join(self.tmp, "kit")
-        script = ("param([string]$Game = '', [string]$Out = '', [int]$Jobs = 0, [string]$Tools = '', [string]$Work = '')\n"
-                  if new else "param([string]$Game = '', [string]$Out = '', [int]$Jobs = 0)\n")
-        write(os.path.join(k, "scripts", "hookshot-build.ps1"), script)
-        return k
-
-    def test_pin_of_and_its_folder(self):
-        st = hs.stamp(self.repo)
-        self.assertEqual(hs.pin_of(st), "v2.1.0-%s" % COMMIT[:12])
-        self.assertEqual(hs.pin_of(st.replace("patches=", "patches=other,")), hs.pin_of(st))   # patches: same folder
-        self.assertEqual(hs.pin_dir(st), os.path.join(self.cache, "pins", hs.pin_of(st)))
-        self.assertEqual(hs.pin_of("release=v2.2.0-rc.1\ncommit=4aee23659b9436dab2cd\n"), "v2.2.0-rc.1-4aee23659b94")
-        with self.assertRaises(hs.Fail):
-            hs.pin_of("patches=x")
-        self.assertFalse(hs.CACHE_NAME.match("pins"))   # cache_prune leaves the shared folders alone
-
-    def test_script_args(self):
-        self.assertEqual(hs.build_script_args(os.path.join(self.kit(), "scripts", "hookshot-build.ps1")), {"Tools", "Work"})
-        self.assertEqual(hs.build_script_args(os.path.join(self.kit(False), "scripts", "hookshot-build.ps1")), set())
-        self.assertEqual(hs.build_script_args(os.path.join(self.tmp, "none.ps1")), set())
-
-    def test_a_miss_builds_in_the_pins_folders_with_hookshots_jobs(self):
-        kit = self.kit()
-        hs.build([os.path.join(self.tmp, "A1")], os.path.join(self.tmp, "b"), kit=kit, game="g.nup", repo=self.repo,
-                 dry=True, say=self.say)
-        out = self.out.getvalue()
-        shared = hs.pin_dir(hs.stamp(self.repo))
-        line = [ln for ln in out.splitlines() if ln.startswith("$ ") and "hookshot-build.ps1" in ln][0]
-        self.assertIn('-Tools "%s"' % os.path.join(shared, "tools") if " " in shared else os.path.join(shared, "tools"), line)
-        self.assertIn(os.path.join(shared, "work"), line)
-        self.assertIn(os.path.join(shared, "game"), line)   # the pin's one game folder: the lift key stays the same
-        self.assertIn("would store %s as" % os.path.join(shared, "game"), out)
-        self.assertNotIn(".build", line)
-        self.assertNotIn("-Jobs", line)   # Hookshot's own choice: one compiler per CPU thread
-        self.assertIn("--parallel %d" % (os.cpu_count() or 8), out)   # the module: every thread too
-        self.assertIn("game folder", out)
-
-    def test_an_old_kit_builds_as_before_and_jobs_are_passed_when_asked(self):
-        hs.build([os.path.join(self.tmp, "A1")], os.path.join(self.tmp, "b"), kit=self.kit(False), jobs=12,
-                 repo=self.repo, dry=True, say=self.say)
-        out = self.out.getvalue()
-        line = [ln for ln in out.splitlines() if ln.startswith("$ ") and "hookshot-build.ps1" in ln][0]
-        self.assertNotIn("-Work", line)
-        self.assertIn("-Jobs 12", line)
-        self.assertIn("a full build in the kit's own folders", out)
-        self.assertIn(".build", line)   # an old kit: a new folder, removed after the store
-
-
-class KitGameFolderTest(Fixture):
-    """u2-fix-3: a cache build runs the kit's hookshot-build.ps1 with -Out in the cache, and that script notes its -Out
-    as the game the kit starts (hookshot\\game-folder.txt); the kit keeps the game it named before."""
-
-    def note(self, kit):
-        return os.path.join(kit, "hookshot", "game-folder.txt")
-
-    def test_the_kits_game_is_put_back(self):
-        kit = os.path.join(self.tmp, "kit")
-        write(self.note(kit), "C:\\lanes\\lane1-A\n")
-        with hs.kit_game_folder_kept(kit):
-            write(self.note(kit), "C:\\cache\\pins\\v3.1.1-a2dc53859018\\game\n")
-        self.assertEqual(open(self.note(kit), encoding="utf-8").read(), "C:\\lanes\\lane1-A\n")
-
-    def test_a_kit_without_a_note_gets_none(self):
-        kit = os.path.join(self.tmp, "kit")
-        with hs.kit_game_folder_kept(kit):
-            write(self.note(kit), "C:\\cache\\pins\\v3.1.1-a2dc53859018\\game\n")
-        self.assertFalse(os.path.exists(self.note(kit)))   # (its own hookshot\game, as before)
-
-    def test_a_failed_or_stopped_build_puts_it_back_too(self):
-        kit = os.path.join(self.tmp, "kit")
-        write(self.note(kit), "game\n")
-        with self.assertRaises(RuntimeError):
-            with hs.kit_game_folder_kept(kit):
-                write(self.note(kit), "C:\\cache\\pins\\x\\game\n")
-                raise RuntimeError("stopped")
-        self.assertEqual(open(self.note(kit), encoding="utf-8").read(), "game\n")
-
-    def test_a_dry_run_changes_nothing(self):
-        kit = os.path.join(self.tmp, "kit")
-        with hs.kit_game_folder_kept(kit, dry=True):
-            write(self.note(kit), "made by someone else meanwhile\n")
-        self.assertTrue(os.path.exists(self.note(kit)))
-
-    def test_the_build_runs_the_kits_script_inside_it(self):
-        kit = os.path.join(self.tmp, "kit")
-        write(os.path.join(kit, "scripts", "hookshot-build.ps1"),
-              "param([string]$Game = '', [string]$Out = '', [int]$Jobs = 0, [string]$Tools = '', [string]$Work = '')\n")
-        seen = []
-        old_kept, old_run = hs.kit_game_folder_kept, hs.run_steps
-
-        @contextlib.contextmanager
-        def kept(k, dry=False):
-            seen.append(("in", k))
-            yield
-            seen.append(("out", k))
-
-        def run_steps(steps, prefix, dry, say=print, cwd=None, env=None):
-            seen.extend(("run", "hookshot-build.ps1" in " ".join(s)) for s in steps)
-            return True
-        hs.kit_game_folder_kept, hs.run_steps = kept, run_steps
-        try:
-            hs.build([os.path.join(self.tmp, "A1")], os.path.join(self.tmp, "b"), kit=kit, game="g.nup",
-                     repo=self.repo, dry=True, say=self.say)
-        finally:
-            hs.kit_game_folder_kept, hs.run_steps = old_kept, old_run
-        i = seen.index(("in", kit))
-        self.assertEqual(seen[i + 1:i + 3], [("run", True), ("out", kit)])
-
-
 class LockTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -710,84 +649,6 @@ class CodeModsTest(Fixture):
         self.assertTrue(hs.cache_restore(pair, self.repo, say=self.say))
         self.assertFalse(os.path.exists(os.path.join(pair, "exefs_patches.txt")))
         self.assertIn("older build's exefs_patches.txt removed", self.out.getvalue())
-
-
-class PinModsTest(Fixture):
-    """hs-mods-root (rejoin-host-273): a game build never reads the pin game folder's own mods (the last kit build's
-    puppet pack, with whatever code patch it had): HOS_MODS is always set, to the pairs' mods or an empty folder."""
-
-    LINE = CodeModsTest.LINE
-    mods = CodeModsTest.mods
-
-    def kit(self):
-        k = os.path.join(self.tmp, "kit")
-        write(os.path.join(k, "scripts", "hookshot-build.ps1"),
-              "param([string]$Game = '', [string]$Out = '', [int]$Jobs = 0, [string]$Tools = '', [string]$Work = '')\n")
-        return k
-
-    def build_env(self, pairs, line=""):
-        """The env the kit's hookshot-build.ps1 gets from a dry build of these pairs (a stale pack in the pin)."""
-        shared = hs.pin_dir(hs.stamp(self.repo) + line)
-        write(os.path.join(shared, "game", hs.PACK_DIR, "exefs", "E0F3.ips"), "co-op's Characters tab of a CS-on build")
-        envs = []
-
-        def run_steps(steps, prefix, dry, say=print, cwd=None, env=None):
-            envs.extend(env for s in steps if any("hookshot-build.ps1" in c for c in s))
-            return True
-        old_run, old_line = hs.run_steps, hs.code_mods_line
-        hs.run_steps = run_steps
-        hs.code_mods_line = lambda mods, repo=None, run=None: line if hs.has_code_patches(mods) else ""
-        os.environ["HOS_MODS"] = os.path.join(shared, "game", "mods")   # (a caller's own must not leak in either)
-        try:
-            self.assertTrue(hs.build(pairs, os.path.join(self.tmp, "b"), kit=self.kit(), game="g.nup",
-                                     repo=self.repo, dry=True, say=self.say))
-        finally:
-            hs.run_steps, hs.code_mods_line = old_run, old_line
-            os.environ.pop("HOS_MODS", None)
-        self.assertEqual(len(envs), 1)
-        return envs[0]
-
-    def test_pairs_without_code_mods_build_with_an_empty_mods_folder(self):
-        env = self.build_env([os.path.join(self.tmp, "A1"), os.path.join(self.tmp, "B1")])
-        self.assertEqual(env["HOS_MODS"], os.path.abspath(os.path.join(self.cache, hs.NO_MODS)))
-        self.assertNotIn(os.path.join("pins", ""), env["HOS_MODS"])
-
-    def test_pairs_with_code_mods_build_with_theirs(self):
-        a = os.path.join(self.tmp, "A1")
-        self.mods("A1"), self.mods("B1")
-        env = self.build_env([a, os.path.join(self.tmp, "B1")], self.LINE)
-        self.assertEqual(env["HOS_MODS"], os.path.abspath(os.path.join(a, "mods")))
-
-    def test_the_empty_folder_is_made_empty_again(self):
-        d = os.path.join(self.cache, hs.NO_MODS)
-        self.assertEqual(hs.no_mods_dir(dry=True), os.path.abspath(d))
-        self.assertFalse(os.path.exists(d))   # (a dry run makes nothing)
-        write(os.path.join(d, "OoT Character Select", "exefs", "E0.ips"), "PATCH")
-        self.assertEqual(hs.no_mods_dir(), os.path.abspath(d))
-        self.assertEqual(os.listdir(d), [])
-        self.assertFalse(hs.CACHE_NAME.match(hs.NO_MODS))   # (cache_prune leaves it)
-
-    def test_store_from_a_pins_game_folder_needs_the_pairs(self):
-        st = hs.stamp(self.repo)
-        g = self.game(os.path.join("cache", "pins", hs.pin_of(st), "game"), stamp=st)
-        write(os.path.join(g, hs.PACK_DIR, "exefs", "E0F3.ips"), "stale")
-        with self.assertRaises(hs.Fail) as e:
-            hs.cache_store(g, self.repo, say=self.say)
-        self.assertIn("--pair", str(e.exception))
-        self.assertEqual(hs.cache_store(g, self.repo, say=self.say, want=st), hs.key_of(st))
-        with redirect_stdout(io.StringIO()):   # (the CLI: --pair gives the pairs' want; pairs without code mods)
-            self.assertEqual(hs.main(["--repo", self.repo, "cache", "store", "--from", g,
-                                      "--pair", os.path.join(self.tmp, "A1")]), 0)
-
-    def test_a_cache_in_a_packaged_apps_appdata_is_named_once(self):
-        # (release-01112-4: sessions in a packaged app wrote the whole cache into its own AppData copy, unseen outside)
-        self.assertFalse(hs.packaged(self.cache))
-        os.environ["OOT_COOP_HS_CACHE"] = os.path.join(self.tmp, "AppData", "Local", "Packages", "App_x", "hs-cache")
-        err = io.StringIO()
-        with redirect_stderr(err):
-            hs.cache_root(), hs.cache_root()
-        self.assertEqual(err.getvalue().count("WARNING"), 1)
-        self.assertIn("OOT_COOP_HS_CACHE", err.getvalue())
 
 
 if __name__ == "__main__":

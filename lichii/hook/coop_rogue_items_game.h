@@ -20,6 +20,8 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_rogue_arsenal.h"
+
 namespace CoopPuppet {
 class Guest;
 }
@@ -33,6 +35,12 @@ bool Busy();    // a dev cond or a condition's proof lines are still to come
 std::string Arm(std::string_view id, int level, bool dev);
 void Disarm();
 std::string Show();  // "razor_boomerang 2, bomb_arrows 1" (none: empty)
+// design-trial-weapon-looks-0144 Q + P2: the look bits our owned rows give exactly 'item' (CoopWeaponLook: bits 0-1
+// the element, bit 2 Edge, bit 3 Powder; 0: no row). A named sword's rows sit on its own item (worn only by that sword).
+std::uint8_t LookBits(CoopRogueArsenal::Item item);
+// Phase 5: the look bits our effect rows (Item::effect) give what their parent row 'parent' makes (bomb_bloom's
+// bombs, chu_pack's bombchus; CoopWeaponLook::MadeKind); 0: none.
+std::uint8_t MadeLookBits(std::string_view parent);
 
 // The Life step (any game thread). 'life': the struck body's Life component; 'sum' after Difficulty; 'attacker' the
 // record's attacker (0: none); 'word()' reads the record's strength word (Life + 0x2d0), called only when an owned row

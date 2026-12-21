@@ -441,6 +441,8 @@ function Get-KitLocalPadProblems([int]$Players, [string[]]$Saved, $Pads) {
 # held in the shared table (Resolve-KitLocalPads's keys) and its number given; the launcher stays in the table until
 # Unlock-KitLocalPads (after the windows are placed). Claim by order (no list): the saved or next number.
 # -Skip1: player 1 is not claimed (-1): game 1 already runs with its controllers open (v3 Add-KitLocalCoop).
+# The table is assigned inside each branch: "$t = if ... { byte[] }" would unroll it into a new object[], and every
+# Join/Take would then write a throwaway copy (each player got number 1: one controller drove every game).
 function Lock-KitLocalPads([string]$Kit, [int]$Players, [switch]$Skip1) {
     $script:KitLocalPadHeld = $null
     $nums = @(1..$Players | ForEach-Object { -1 })
@@ -457,7 +459,7 @@ function Lock-KitLocalPads([string]$Kit, [int]$Players, [switch]$Skip1) {
     }
     if ($keys.Count) {
         $t = $null
-        try { Initialize-KitLocalPads; $t = if ($script:KitLocalPadTable) { & $script:KitLocalPadTable } else { [KitPadShared]::Lock() } } catch { }
+        try { Initialize-KitLocalPads; if ($script:KitLocalPadTable) { $t = & $script:KitLocalPadTable } else { $t = [KitPadShared]::Lock() } } catch { }
         $g = -1
         if ($t -and [KitPads]::Ready($t) -eq 0) { $g = [KitPads]::Join($t, [uint32]$PID, [Func[uint32, bool]] { param($x) [KitPadShared]::Alive($x) }) }
         if ($g -ge 0) {
@@ -488,7 +490,7 @@ function Unlock-KitLocalPads([string]$Kit, [int]$Seconds = 10) {
     $lines = @()
     while ($true) {
         $t = $null
-        try { $t = if ($script:KitLocalPadTable) { & $script:KitLocalPadTable } else { [KitPadShared]::Lock() } } catch { }
+        try { if ($script:KitLocalPadTable) { $t = & $script:KitLocalPadTable } else { $t = [KitPadShared]::Lock() } } catch { }
         if (-not $t) { break }
         $all = $true; $lines = @()
         foreach ($p in @($h.Claims.Keys | Sort-Object)) {

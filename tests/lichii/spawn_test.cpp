@@ -17,6 +17,7 @@
 #include "coop_link_sound.h"  // row 343: NoteOurCastField
 #include "coop_frame_clock.h"
 #include "coop_spawn.h"
+#include "coop_weapon_look.h"
 #include "coop_ride.h"
 
 namespace proto = coop::protocol;
@@ -4087,4 +4088,112 @@ TEST_CASE("spawn: build-trial-spots-0144: a re-used address deleted again within
     CHECK(d.Deleted() == 2);
     CHECK(std::any_of(said.begin(), said.end(),
                       [](const std::string& s) { return s.find(": delete dropped (deleted ") != std::string::npos; }));
+}
+
+// design-trial-weapon-looks-0144 P5: our shot carries its Trial look (component 40), a made one's comes a walk late,
+// and another player's copy wears the same keys (only those its own user has).
+TEST_CASE("spawn: weapon looks P5: our things carry their look, another player's copy gets the keys") {
+    using namespace CoopWeaponLook;
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    const std::map<std::uint64_t, std::uint64_t> none;
+    std::uint64_t now = 1'000'000;
+    sync.Tick(kScene, 1, now, {}, none, send, copies);
+    std::array<std::uint8_t, 8> by_kind{};
+    by_kind[static_cast<std::size_t>(CoopProjectiles::Kind::arrow)] = BitsOf(Element::frost) | kEdgeBit;
+    const std::map<std::uint64_t, std::uint64_t> live{{CoopSpawn::Director::kRogueKeyBit | 1, 0x6000}};
+    sync.SetRunnerMade(CoopSpawn::Director::RogueAddresses(live));
+    sync.SetShotLooks(by_kind, {});  // (the made bomb's bits not known yet)
+    sync.Tick(kScene, 1, now, {Made(0x5000, 3.0f, "NormalArrow"), Made(0x6000, 5.0f), Made(0x6100, 7.0f)}, none, send,
+              copies);
+    auto spawns = Of<proto::ObjectSpawn>(send);
+    REQUIRE(spawns.size() == 3);
+    for (const auto& s : spawns) {
+        CAPTURE(s.actor);
+        if (s.actor == "NormalArrow") {
+            CHECK(s.state.shot_look == std::optional<std::uint8_t>(BitsOf(Element::frost) | kEdgeBit));
+            const auto back = Wire(s, 1);  // (over the wire)
+            CHECK(std::get<proto::ObjectSpawn>(back).state.shot_look == s.state.shot_look);
+        } else {
+            CHECK_FALSE(s.state.shot_look);  // (no bomb row; the made one's bits come later)
+        }
+    }
+    send.clear();
+    sync.SetShotLooks(by_kind, {{0x6000, BitsOf(Element::flame)}});  // (Flame Bloom: the Runner noted it)
+    sync.Tick(kScene, 1, now + 200 * kMs, {Made(0x5000, 9.0f, "NormalArrow"), Made(0x6000, 5.5f), Made(0x6100, 7.5f)},
+              none, send, copies);
+    bool made_seen = false;
+    for (const auto& m : Of<proto::ObjectSample>(send)) {
+        if (m.state.shot_look == std::optional<std::uint8_t>(BitsOf(Element::flame))) made_seen = true;
+    }
+    CHECK(made_seen);
+
+    // Another player's arrow, frost + Edge + Powder: its copy wears the three keys the arrow's user has.
+    CoopSpawn::Sync other;
+    std::vector<Copy> theirs;
+    other.Tick(kScene, 2, now, {}, none, send, theirs);
+    proto::ObjectSpawn spawn;
+    spawn.id = {proto::ObjectKind::made, 1, 91u};
+    spawn.actor = "NormalArrow";
+    spawn.flags = proto::object_spawn::projectile;
+    spawn.state.time = {now - 10'000, 0};
+    spawn.state.position = proto::Vec3{1.0f, 1.0f, 1.0f};
+    spawn.state.velocity = proto::Vec3{0.0f, 0.0f, 10.0f};
+    spawn.state.shot_look = static_cast<std::uint8_t>(BitsOf(Element::frost) | kEdgeBit | kPowderBit);
+    other.Receive(Wire(spawn, 1));
+    // ... and a nut with flame (the nut's user has only the storm key: nothing).
+    spawn.id = {proto::ObjectKind::made, 1, 92u};
+    spawn.actor = "Item_DekuNut";
+    spawn.state.shot_look = BitsOf(Element::flame);
+    other.Receive(Wire(spawn, 1));
+    theirs.clear();
+    other.Tick(kScene, 2, now + 33 * kMs, {}, none, send, theirs);
+    REQUIRE(theirs.size() == 2);
+    for (const auto& c : theirs) {
+        CAPTURE(c.actor);
+        CHECK(c.look_keys == (c.actor == "NormalArrow" ? (kKeyFrost | kKeyEdge | kKeyPowder) : 0));
+    }
+}
+
+TEST_CASE("spawn: weapon looks P5: a copy wears each of its look keys once, before its hit effect") {
+    using R = FxRig;
+    FxRig rig;
+    std::vector<std::string> said;
+    CoopSpawn::Director d([&](const std::string& s) { said.push_back(s); });
+    d.SetStandIns({"CoopShot_Seed", "CoopShotFx_Seed"});
+    Copy copy;
+    copy.key = 9;
+    copy.actor = "Shootable_DekuSeed";
+    copy.position = {1.0f, 2.0f, 3.0f};
+    rig.MakeLive(d, copy);
+    copy.look_keys = CoopWeaponLook::kKeyFrost | CoopWeaponLook::kKeyEdge;
+    std::vector<std::string> keys;
+    std::uint64_t ms = 50;
+    d.SetInput(R::base, {copy});
+    auto c = d.Step(rig.guest, false, 0, ms);
+    for (int i = 0; i < 2; ++i) {  // (the second key's search follows the first one's emit at once)
+        REQUIRE(c);
+        REQUIRE(c->function == R::base + R::kSearch);
+        CHECK(c->x[0] == R::accessor);
+        char key[32]{};
+        REQUIRE(rig.guest.Read(c->x[2], key, 31));
+        keys.emplace_back(key);
+        rig.guest.Set(c->x[1], R::found);
+        c = d.Step(rig.guest, true, 1, ms);
+        REQUIRE(c);
+        CHECK(c->function == R::base + R::kEmit);
+        CHECK(c->x[0] == R::user);
+        c = d.Step(rig.guest, true, 0, ms);
+    }
+    CHECK_FALSE(c);
+    ms += 16;
+    CHECK(keys == std::vector<std::string>{"Coop_Look_Frost", "Coop_Look_Edge"});
+    for (; ms < 200; ms += 16) {  // once each
+        d.SetInput(R::base, {copy});
+        CHECK_FALSE(d.Step(rig.guest, false, 0, ms));
+    }
+    CHECK(std::any_of(said.begin(), said.end(), [](const std::string& s) {
+        return s.find("wears its owner's look Coop_Look_Edge") != std::string::npos;
+    }));
 }

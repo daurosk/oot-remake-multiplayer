@@ -61,6 +61,11 @@ std::int32_t Shown(const Quest& quest, std::int32_t rank);
 // `rank` is one of `quest`'s own (fight) steps.
 bool OwnStep(const Quest& quest, std::int32_t rank);
 
+// Row 1949: `value` (a step name's hash) of the quest whose Enum is `quest_hash`, out of its fight: for one of its
+// own (fight) steps the step Shown reads it as (the step a save made before the fight holds), else `value` itself
+// (also for a quest not shared, or a value not in its list).
+std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value);
+
 // Every shared quest, sorted by hash.
 std::span<const Quest> Quests();
 

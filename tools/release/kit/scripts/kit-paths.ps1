@@ -3678,12 +3678,40 @@ $script:KitBadHosts = @{}
 # URL, then each mirror URL, gets $Tries tries with Invoke-WebRequest ($Wait, then twice as long, between them) and
 # then one with curl.exe. A file with another SHA-256 is deleted and the next URL tried. Returns '' when $To is there
 # and right, else what failed, host by host ("git.magicbean.dev: <reason>; github.com: <reason>").
+# (fix-kit-download-part-race-0151, row 1942 "Cannot find path ...\downloads\tools-v3.2.0.lock.part"): two windows that
+# fetch the same file (two Squadala kits started at once, an old and a new one, or make-puppet-pack beside a start) shared
+# ONE <To>.part, and one deleted or moved it while the other hashed or moved it. Each process now fetches into its own
+# <To>.<pid>.part (stall mode keeps <To>.part: mirror_longshot.ps1 is one process that goes on from it across runs), a
+# .part that is gone after a try is a failed try, and a $To that another window has put in place with the pinned
+# SHA-256 is taken (''). The .part files of processes that are gone are removed.
+function Test-KitFileSha([string]$Path, [string]$Sha256) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -eq $Sha256 } catch { return $false }
+}
+function Remove-KitDeadParts([string]$To) {
+    $dir = Split-Path -Parent $To
+    $leaf = Split-Path -Leaf $To
+    $own = '^' + [regex]::Escape($leaf) + '\.(\d+)\.part$'
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name.StartsWith("$leaf.", [StringComparison]::OrdinalIgnoreCase) -and $_.Name.EndsWith('.part', [StringComparison]::OrdinalIgnoreCase) })) {
+        if ($f.Name -match $own) {
+            $id = [int]$Matches[1]
+            if ($id -eq $PID -or (Get-Process -Id $id -ErrorAction SilentlyContinue)) { continue }
+        } elseif ($f.Name -ieq "$leaf.part") {
+            # (the shared name of kits before 0.15.1: a window of such a kit may still be filling it)
+            if ($f.LastWriteTimeUtc -gt [DateTime]::UtcNow.AddHours(-1)) { continue }
+        } else { continue }
+        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-KitDownload([string[]]$Urls, [string]$To, [string]$Sha256, [string[]]$Mirrors = @(), [int]$Tries = 4, [double]$Wait = 2) {
     if ($Sha256 -notmatch '^[0-9a-fA-F]{64}$') { return "no SHA-256 to check $(Split-Path -Leaf $To) against" }
     $Sha256 = $Sha256.ToLowerInvariant()
-    if ((Test-Path -LiteralPath $To) -and (Get-FileHash -LiteralPath $To -Algorithm SHA256).Hash.ToLowerInvariant() -eq $Sha256) { return '' }
+    if (Test-KitFileSha $To $Sha256) { return '' }
     Write-Host "  downloading $(Split-Path -Leaf $To) ..."
-    $part = "$To.part"
+    $stall = $script:KitFetchStallSec -gt 0
+    $part = if ($stall) { "$To.part" } else { "$To.$PID.part" }
+    if (-not $stall) { Remove-KitDeadParts $To }
     $failed = @()
     $mirrorSet = @($Mirrors | Where-Object { $_ })
     foreach ($url in @(@($Urls) + $mirrorSet | Where-Object { $_ })) {
@@ -3695,18 +3723,22 @@ function Get-KitDownload([string[]]$Urls, [string]$To, [string]$Sha256, [string[
         if (-not $bad) { $methods += 'curl' }
         $got = $false; $gone = $false; $why = ''; $delay = $Wait
         for ($i = 0; $i -lt $methods.Count -and -not $got; $i++) {
-            if ($script:KitFetchStallSec -gt 0) {
+            # (another window got the same file meanwhile: it is taken, no more tries)
+            if ($i -gt 0 -and (Test-KitFileSha $To $Sha256)) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue; return '' }
+            if ($stall) {
                 # (stall mode: the next try goes on from the .part; one that is whole already needs no try: a server
                 # answers a Range past the end with 416)
-                if ((Test-Path -LiteralPath $part) -and (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLowerInvariant() -eq $Sha256) { $got = $true; break }
+                if (Test-KitFileSha $part $Sha256) { $got = $true; break }
             } else { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
-            $resumed = ($script:KitFetchStallSec -gt 0) -and (Test-Path -LiteralPath $part)
+            $resumed = $stall -and (Test-Path -LiteralPath $part)
             try {
                 Invoke-KitFetch $url $part $methods[$i]; $got = $true
+                # (a try that "worked" but left no file: an antivirus took it, or an empty answer: a failed try)
+                if (-not (Test-Path -LiteralPath $part -PathType Leaf)) { $got = $false; throw 'the downloaded file was gone before it could be checked' }
                 # (stall mode: a try that went on from a .part and ends with another SHA-256 had a wrong start (curl.exe
                 # -C - even takes a 416 for "whole already"): throw the .part away and try again from 0)
-                if ($resumed -and (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha256) {
-                    $got = $false; Remove-Item -LiteralPath $part -Force
+                if ($resumed -and -not (Test-KitFileSha $part $Sha256)) {
+                    $got = $false; Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
                     throw 'the file it went on from was not the pinned one: starting it again'
                 }
             }
@@ -3722,18 +3754,30 @@ function Get-KitDownload([string[]]$Urls, [string]$To, [string]$Sha256, [string[
             }
         }
         if (-not $got) {
+            if (-not $stall) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+            if (Test-KitFileSha $To $Sha256) { return '' }
             if (-not $gone) { $script:KitBadHosts[$h] = $true }
-            if (-not ($script:KitFetchStallSec -gt 0)) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
             $failed += "${h}: $why"; continue
         }
-        if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha256) {
-            Remove-Item -LiteralPath $part -Force
-            $failed += "${h}: the file it gave is not the one this kit pins (SHA-256 differs)"; continue
+        if (-not (Test-KitFileSha $part $Sha256)) {
+            $there = Test-Path -LiteralPath $part -PathType Leaf
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+            if (Test-KitFileSha $To $Sha256) { return '' }
+            $failed += if ($there) { "${h}: the file it gave is not the one this kit pins (SHA-256 differs)" } else { "${h}: the downloaded file was gone before it could be checked" }
+            continue
         }
-        Move-Item -LiteralPath $part -Destination $To -Force
+        try { Move-Item -LiteralPath $part -Destination $To -Force -ErrorAction Stop }
+        catch {
+            $moveWhy = $_.Exception.Message
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+            # (another window put the same file in place first, or holds it open while reading it: that one is right)
+            if (Test-KitFileSha $To $Sha256) { return '' }
+            $failed += "${h}: it could not be put in place ($moveWhy)"; continue
+        }
         if ($failed) { Write-Host "  got it from $h" -ForegroundColor Green }
         return ''
     }
+    if (Test-KitFileSha $To $Sha256) { return '' }
     return ($failed -join '; ')
 }
 

@@ -1204,6 +1204,32 @@ TEST_CASE("boss: a late joiner is ready once its boss leaves the pre-battle phas
     CHECK_FALSE(r.Step(1, false, std::nullopt));
 }
 
+TEST_CASE("fix-boss-gohma-intro-0151: readiness holds for one visit, not for the whole scene") {
+    // rc-0151-2 (the owner's boss tour): the host fought Gohma, was warped back to the Deku Tree's entrance (the same
+    // scene) with her intro's flags put back, and walked in again. Its Readiness still said fought: ready in her
+    // ceiling wait, the server gave her to it, and the take-over watch restarted her out of the wait with no intro.
+    Sync s;
+    CoopBoss::Readiness r;
+    const auto step = [&](std::optional<bool> pre_battle) {
+        r.Visit(s.Visits());
+        return r.Step(static_cast<std::uint8_t>(Forest().index), false, pre_battle);
+    };
+    s.Tick(At("ForestTemple", Forest().arrive), 1 * kS);  // in: visit 1
+    CHECK_FALSE(step(true));
+    CHECK(step(false));  // out of the pre-battle pose: fought, ready
+    CHECK(r.TakeFoughtNews());
+    const auto in_room = s.Visits();
+    s.Tick(At("ForestTemple", kForestEntrance), 2 * kS);  // out to the entrance, same scene
+    CHECK(s.Visits() != in_room);
+    CHECK_FALSE(step(std::nullopt));  // a new visit: not fought here
+    s.Tick(At("ForestTemple", Forest().arrive), 3 * kS);  // in again
+    CHECK_FALSE(step(true));  // the boss back in its pre-battle wait, the intro not played: not ready
+    CHECK_FALSE(step(true));
+    CHECK(step(false));  // this visit's own fight: ready again
+    // The same visit: no reset (kept while the visit lasts).
+    CHECK(step(true));
+}
+
 TEST_CASE("boss: never ready while our game plays the intro, whatever the flag says (row 244)") {
     // piscesgamer97 0.11.9, public lobby: a player who skipped the intro fought a King Dodongo held in his pit by an
     // owner still watching it. A save that saw the intro before (or a game asked to play it again with the others)

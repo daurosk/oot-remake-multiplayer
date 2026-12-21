@@ -31,14 +31,18 @@ class PackRule(unittest.TestCase):
 
 
 class GameRule(unittest.TestCase):
-    def test_patch_pin_and_tools_are_game(self):
-        files = ["hookshot/patches/0064-x.patch", "hookshot/PIN", "tools/release/kit/hookshot/TOOLS.txt"]
+    def test_patch_and_pin_are_game(self):
+        files = ["hookshot/patches-v4/0064-x.patch", "hookshot/PIN-v4"]
         self.assertEqual(plan(files)["game"], sorted(files))
 
     def test_only_top_level_patches(self):
-        # hookshot-build.ps1:162 lists patches\*.patch (no -Recurse)
-        found = plan(["hookshot/patches/README.md", "hookshot/patches/old/0001-x.patch"])
+        # hs.py stamp lists patches-v4/*.patch (no subfolders)
+        found = plan(["hookshot/patches-v4/README.md", "hookshot/patches-v4/old/0001-x.patch"])
         self.assertEqual(found["game"], [])
+
+    def test_tools_txt_is_not_game(self):
+        # (the kits' pack Python only: no part of the v4 stamp)
+        self.assertEqual(plan(["tools/release/kit/hookshot/TOOLS.txt"])["game"], [])
 
 
 class ModuleRule(unittest.TestCase):
@@ -66,7 +70,7 @@ class Minutes(unittest.TestCase):
         self.assertEqual(minutes(plan(["lichii/hook/coop_puppet.cpp"]), games=2), (0, 0))
 
     def test_two_games_double_only_the_pack(self):
-        found = plan(["hookshot/patches/0064-x.patch", "tools/puppet_pack/x.py"])
+        found = plan(["hookshot/patches-v4/0064-x.patch", "tools/puppet_pack/x.py"])
         one = minutes(found, games=1)
         two = minutes(found, games=2)
         self.assertEqual(one, (round(M["game"][0] + M["pack"][0], 1), round(M["game"][1] + M["pack"][1], 1)))
@@ -74,7 +78,7 @@ class Minutes(unittest.TestCase):
         self.assertAlmostEqual(two[1] - one[1], M["pack"][1], places=1)
 
     def test_game_only_not_doubled(self):
-        found = plan(["hookshot/PIN"])
+        found = plan(["hookshot/PIN-v4"])
         self.assertEqual(minutes(found, games=2), minutes(found, games=1))
 
 

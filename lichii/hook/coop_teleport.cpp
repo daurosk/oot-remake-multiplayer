@@ -1222,6 +1222,9 @@ std::variant<ComeBackPlan, ComeBackNo> PlanComeBack(const ComeBackIn& in) {
         in.now_ms - in.written_ms > kComeBackMaxAgeMs) {
         return ComeBackNo::old;
     }
+    if (in.host_scene && *in.host_scene != in.scene) {
+        return ComeBackNo::host_elsewhere;
+    }
     const auto scene_age = AgeOfScene(in.scene);
     if (in.local.age && ((in.age && *in.age != *in.local.age) || (scene_age && *scene_age != *in.local.age))) {
         return ComeBackNo::other_age;
@@ -1278,6 +1281,7 @@ std::string_view ComeBackReason(ComeBackNo no) {
     case ComeBackNo::no_start: return "no start point known in that scene";
     case ComeBackNo::boss_stage: return "a boss stage";
     case ComeBackNo::here: return "already there";
+    case ComeBackNo::host_elsewhere: return "the host is in another scene now";
     }
     return "?";
 }

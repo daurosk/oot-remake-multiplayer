@@ -56,6 +56,20 @@ private:
     float length_ = 0.0f;
 };
 
+// design-boss-copy-smooth-0151 S1: the owner side's play count of one AS slot, sent with its samples (component 41).
+// It moves when the slot plays: another name, or the same name again (its playing frame, the timer since its play,
+// fell back by more than kLoopDrop). A copy plays when (name, count) moves, never on a frame drift alone.
+class PlayCount {
+public:
+    std::uint8_t See(std::string_view name, float frame);
+    std::uint8_t Count() const { return count_; }
+
+private:
+    std::string name_;
+    float last_ = 0.0f;
+    std::uint8_t count_ = 0;
+};
+
 // `frame` inside a loop of `length` frames (unchanged when length is 0).
 float Wrapped(float frame, float length);
 

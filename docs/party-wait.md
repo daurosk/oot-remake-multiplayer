@@ -29,7 +29,7 @@ below is from a source named beside it; none is new.
 
 | Moment | When our game is in it | Source |
 |---|---|---|
-| Boss door | Our Link in the area of one of the eight dungeon bosses (`CoopBossScenes::InArea`, the boss room's circle grown by `kAnteGrow` 14 and its height band by `kAnteHigh` 6) but not in the room itself (`CoopBossScenes::InRoom`), and no fight of that boss on (`CoopBoss::Fighting()` false) | `lichii/hook/coop_boss.h` `Rooms()` (scene, room centre, radius, heights: docs/dungeons-boss.md "The eight rooms", read from `Banc/<Dungeon>` placements); `coop_boss_scenes.h` `kAnteGrow`/`kAnteHigh` |
+| Boss door | Our Link in the area of one of the eight dungeon bosses (`CoopBossScenes::InArea`, the boss room's circle grown by `kAnteGrow` 14 and its height band by `kAnteHigh` 6) but not past its door (`CoopBossScenes::AtBossDoor`: outside the boss door's plane, the plane `CoopBoss::StillInside` uses; fix-party-wait-boss-room-0151: the room's circle and band missed Phantom Ganon's arena floor by the door, and Jabu-Jabu's door stands inside Barinade's circle, so her door was never a moment), and no fight of that boss on (`CoopBoss::Fighting()` false) | `lichii/hook/coop_boss.h` `Rooms()` (scene, room centre, radius, heights: docs/dungeons-boss.md "The eight rooms", read from `Banc/<Dungeon>` placements); `coop_boss_scenes.h` `kAnteGrow`/`kAnteHigh` |
 | Locked combat room | Our Link in the room of a loaded room enemy counter `Obj_EnemyCounter_*` whose 64-bit key is still 0 (the room not cleared) | the 51 counter keys in `CoopDungeon::Keys()` (`coop_dungeon.cpp`, ResetTypeValue 24: "the rooms' enemy counters (a room cleared)"); docs/play-online.md "Beat-them-all rooms" |
 | Big chest | Our Link within 18 m (`CoopLiveEvents::kNearM`, "its room is loaded and the player sees it") and in the same room of a loaded, unopened big chest: `Obj_TBox_A_02*` or `Obj_TBox_A_03*` | docs/items.md "The lid opens": A_02 and A_03 are the chests whose packs bring the big opening `FrontOpen` (`AS/Obj_TBox_A_02.root.asb`), every other `Obj_TBox_*` opens with `FrontOpenSmall`; the Deku Tree slingshot chest is `Obj_TBox_A_02` (docs/dungeon.md "The Deku Tree slingshot room"); keys and opened flags `CoopDungeon::Keys()`, `CoopChests::OpenedFlags()` |
 
@@ -47,7 +47,9 @@ Each other player in the session, from presence (`CoopPuppet::Collect`: scene, p
 - **here**: has a Link (a scene, not loading), the same scene (`coop::protocol::same_place`), and in our room:
   `CoopTeleport::CheckMove(rooms, scene, ours, theirs) == ok` (both in one room of the puppet pack's room table,
   `coop_rooms.txt`; with no table, within `kNearMove` 10 units). This is the rule the down-but-not-out spectate camera
-  already uses for "the game draws them".
+  already uses for "the game draws them". At a boss door a player in that boss's area (`CoopBossScenes::InArea`: at
+  the door or already past it, in the room) is here too (fix-party-wait-boss-room-0151: one already in the arena was
+  counted away, as the arena is another room of the table).
 - **not here**: anything else, including on the title or loading.
 
 Everyone counts, the host as much as a guest. A player who leaves the session stops counting at once.

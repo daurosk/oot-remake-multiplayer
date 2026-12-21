@@ -1,0 +1,226 @@
+coop: v4 mod-tab captions: the pause overlay gets as many caption copies as pages are registered, not 64 (Characters tab crash)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0090. Apply with: git apply hookshot/patches-v4/0091-coop-v4-mod-tab-pool.patch
+
+oot-remake-multiplayer rca-menuoverlay-v420-growth-0144 (owner crash rc-0144-7, reports/fix-charsel-tab-crash-2-0144): the
+resident MenuOverlay_00's screen heap grew from 718 KB on Longshot v4.1.0 to 2183 KB on v4.2.0 with the same pack (1521 ->
+2985 KB with Character Select), all of it in StaticScreenHeap, which every screen shares. Its top free block fell to 2830 KB,
+below CharacterMenu_00's 2991 KB, and opening the Characters tab hit a NULL allocation in that screen's layout build.
+v4.2.0's pauseButtons.layout (game_core::pause_buttons::on_layout -> layout::add_tabs) appends 64 copies of the System tab's
+caption part (Pa_ModTab_00..63, under N_ModTabs_00) to MenuOverlay_00's layout as the game reads it, for mods' pause pages.
+The game builds every part a layout has, shown or not: 64 Pa_Category parts at about 22.9 KB each = the +1465 KB.
+- layout::add_tabs takes a count; layout::tab_count(pages) = the pages registered by now, at least MIN_TABS (4: room for a page
+  a mod adds after the overlay is built), at most the 64 names. on_layout passes
+  tab_count(pause_pages::page_count()); the edited copy's cache key takes the count in.
+- pause_pages::page_count() (registered.rs): the registry's pages, shown or not (Progress registers one at start, hidden).
+- header.rs layout_space binds the captions the overlay has (the first names, until one is missing), not all 64 or none.
+  The strip's width still allows 64 (strip.rs is unchanged); apply_extra already draws a page beyond the pool without a
+  caption, so a page past the copies keeps its tab, never a panic.
+With one page (Progress) the overlay gets 4 copies: about 92 KB instead of 1465 KB. Solo and co-op alike; a profile with
+more mod pages gets a copy each. No site, no game rebuild: the Longshot program only.
+Tests: game-core layout tests the_overlay_gets_as_many_caption_copies_as_it_is_asked_for and
+the_copy_count_follows_the_pages_between_a_floor_and_the_names; game-core's 840 lib tests pass (cargo test -p game-core
+--features fake --lib, x86_64-pc-windows-gnullvm).
+
+diff --git a/game/crates/game-core/src/menus/pause_pages.rs b/game/crates/game-core/src/menus/pause_pages.rs
+index 0ee49e32..8ad91b9c 100644
+--- a/game/crates/game-core/src/menus/pause_pages.rs
++++ b/game/crates/game-core/src/menus/pause_pages.rs
+@@ -22,9 +22,10 @@ pub use registered::testing;
+ pub use registered::{
+     FooterAction, FooterActionError, FooterChange, HostedPage, PagePlacement, PagePress, activate_footer_action,
+     active_page, active_visit, add_footer_action, add_page, change_footer_action, controller_back, cover_input,
+-    custom_controls_active, filter_buttons, footer_action_available, hosted_page, owns_page, pages_available,
+-    pointer_back, remove_footer_action, remove_owner, remove_page, set_covered_actions, set_owner_grant,
+-    set_page_label, set_page_visible, show_custom_body, step_page, take_footer_presses, valid_page_id, wheel_turn,
++    custom_controls_active, filter_buttons, footer_action_available, hosted_page, owns_page, page_count,
++    pages_available, pointer_back, remove_footer_action, remove_owner, remove_page, set_covered_actions,
++    set_owner_grant, set_page_label, set_page_visible, show_custom_body, step_page, take_footer_presses, valid_page_id,
++    wheel_turn,
+ };
+ mod strip;
+ 
+diff --git a/game/crates/game-core/src/menus/pause_pages/header.rs b/game/crates/game-core/src/menus/pause_pages/header.rs
+index 95a73cb8..9812b69b 100644
+--- a/game/crates/game-core/src/menus/pause_pages/header.rs
++++ b/game/crates/game-core/src/menus/pause_pages/header.rs
+@@ -871,11 +871,17 @@ impl Native {
+         let space = self.row_space()?;
+         if self.extra.is_empty() {
+             let layout = PaneTable::read(self.table, "MenuOverlay_00")?;
+-            self.extra = TAB_NAMES
++            // (the overlay has the first [`layout::tab_count`] of the names, not all of them)
++            let extra: Vec<_> = TAB_NAMES
+                 .iter()
++                .map_while(|name| Pane::new(layout.pane(name)?))
+                 .enumerate()
+-                .map(|(slot, name)| Caption::new(slot, Pane::new(layout.pane(name)?)?, self.minus))
++                .map(|(slot, pane)| Caption::new(slot, pane, self.minus))
+                 .collect::<Option<_>>()?;
++            if extra.is_empty() {
++                return None;
++            }
++            self.extra = extra;
+             let ids = &mut lock(&HIGHLIGHT_PANES).ids;
+             ids.clear();
+             ids.extend(self.stock_labels.iter().flatten().map(|label| label.highlight));
+diff --git a/game/crates/game-core/src/menus/pause_pages/registered.rs b/game/crates/game-core/src/menus/pause_pages/registered.rs
+index b6259dec..ce0fff42 100644
+--- a/game/crates/game-core/src/menus/pause_pages/registered.rs
++++ b/game/crates/game-core/src/menus/pause_pages/registered.rs
+@@ -858,6 +858,12 @@ pub fn pages_available() -> bool {
+         .all(game_sites::placed)
+ }
+ 
++/// How many pages mods have registered, shown or not.
++#[must_use]
++pub fn page_count() -> usize {
++    lock(&REGISTRY).pages.len()
++}
++
+ /// Page ids are scoped to the owning mod.
+ pub fn valid_page_id(id: &str) -> bool {
+     !id.is_empty()
+diff --git a/game/crates/game-core/src/pause_buttons/layout.rs b/game/crates/game-core/src/pause_buttons/layout.rs
+index 30f24e49..bfeaf03e 100644
+--- a/game/crates/game-core/src/pause_buttons/layout.rs
++++ b/game/crates/game-core/src/pause_buttons/layout.rs
+@@ -44,6 +44,17 @@ pub(crate) const TAB_ROW: &str = "N_ModTabs_00";
+ /// This covers the 48:9 canvas at minimum tab width.
+ pub(crate) static TAB_NAMES: std::sync::LazyLock<[String; 64]> =
+     std::sync::LazyLock::new(|| std::array::from_fn(|i| format!("Pa_ModTab_{i:02}")));
++/// The fewest caption copies the header gets: room for a page a mod adds after the overlay is built.
++pub(crate) const MIN_TABS: usize = 4;
++
++/// How many caption copies the overlay gets for `pages` registered pages. Each copy is a whole `Pa_Category` part
++/// the game builds in the resident `MenuOverlay_00`'s screen heap, shown or not (about 23 KB each): all 64 took
++/// 1.4 MB of the shared StaticScreenHeap, and a later on-demand screen found no block large enough. A page beyond
++/// the copies keeps its tab, without a caption (the header's pool, `apply_extra`).
++#[must_use]
++pub(crate) fn tab_count(pages: usize) -> usize {
++    pages.clamp(MIN_TABS, TAB_NAMES.len())
++}
+ 
+ const PANE_SIZE: usize = 0x44;
+ const PANE_PARENT: usize = 0x28;
+@@ -159,8 +170,8 @@ pub fn add_slots(layout: &[u8], base: u64) -> Option<Vec<u8>> {
+     add_parts(layout, base, last_pane, &NAMES, step, &ancestors, None)
+ }
+ 
+-/// Add reusable captions by cloning the stock System caption within the native header.
+-pub(crate) fn add_tabs(layout: &[u8], base: u64) -> Option<Vec<u8>> {
++/// Add `count` reusable captions (at most [`TAB_NAMES`]) by cloning the stock System caption within the native header.
++pub(crate) fn add_tabs(layout: &[u8], base: u64, count: usize) -> Option<Vec<u8>> {
+     if size_of(layout)? != layout.len() {
+         return None;
+     }
+@@ -185,7 +196,8 @@ pub(crate) fn add_tabs(layout: &[u8], base: u64) -> Option<Vec<u8>> {
+     }
+     // Inserting children inside the native row would renumber unrelated panes. Append a copy
+     // of its group instead, keeping the complete row contiguous in the layout's traversal order.
+-    add_parts(layout, base, original, &*TAB_NAMES, 0.0, &ancestors, Some((TAB_ROW, row)))
++    let names = TAB_NAMES.get(..count.clamp(1, TAB_NAMES.len()))?;
++    add_parts(layout, base, original, names, 0.0, &ancestors, Some((TAB_ROW, row)))
+ }
+ 
+ fn add_parts(
+@@ -362,7 +374,7 @@ mod tests {
+         let size = old.len() as u32;
+         put_u32(&mut old, FILE_SIZE, size).unwrap();
+ 
+-        let new = add_tabs(&old, 0).unwrap();
++        let new = add_tabs(&old, 0, TAB_NAMES.len()).unwrap();
+         let total = panes.n + 1 + TAB_NAMES.len();
+         assert_eq!(u32_at(&new, panes.at + 24), Some(total as u32));
+         assert_eq!(u32_at(&new, parts.at + 24), Some((parts.n + TAB_NAMES.len()) as u32));
+@@ -381,6 +393,47 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_overlay_gets_as_many_caption_copies_as_it_is_asked_for() {
++        let mut old = synthetic();
++        let original = PANES.len() - 1;
++        let panes = dict(&old, PANE_DICT, 0).unwrap();
++        let parts = dict(&old, PART_DICT, 0).unwrap();
++        let category = append(&mut old, b"Pa_Category_03\0", 1);
++        put_ptr(&mut old, panes.tables[0] + original * 8, category, 0).unwrap();
++        put_ptr(&mut old, parts.tables[0], category, 0).unwrap();
++        let row = panes.item(&old, 4).unwrap();
++        let source = panes.item(&old, original).unwrap();
++        put_u32(&mut old, source + PANE_PARENT, 4).unwrap();
++        put_u32(&mut old, row + PANE_PARENT, 2).unwrap();
++        let size = old.len() as u32;
++        put_u32(&mut old, FILE_SIZE, size).unwrap();
++
++        for count in [1, MIN_TABS, 9] {
++            let new = add_tabs(&old, 0, count).unwrap();
++            assert_eq!(size_of(&new), Some(new.len()));
++            let added = dict(&new, PANE_DICT, 0).unwrap();
++            assert_eq!(added.n, panes.n + 1 + count);
++            assert_eq!(dict(&new, PART_DICT, 0).unwrap().n, parts.n + count);
++            assert_eq!(added.name(&new, panes.n + count), Some(TAB_NAMES[count - 1].as_bytes()));
++            let group = added.item(&new, panes.n).unwrap();
++            assert_eq!(u32_at(&new, group + PANE_END), Some(added.n as u32));
++        }
++        // (never more than the names, never none)
++        let all = add_tabs(&old, 0, 1000).unwrap();
++        assert_eq!(u32_at(&all, panes.at + 24), Some((panes.n + 1 + TAB_NAMES.len()) as u32));
++        let one = add_tabs(&old, 0, 0).unwrap();
++        assert_eq!(u32_at(&one, panes.at + 24), Some((panes.n + 2) as u32));
++    }
++
++    #[test]
++    fn the_copy_count_follows_the_pages_between_a_floor_and_the_names() {
++        assert_eq!(tab_count(0), MIN_TABS);
++        assert_eq!(tab_count(1), MIN_TABS);
++        assert_eq!(tab_count(MIN_TABS + 3), MIN_TABS + 3);
++        assert_eq!(tab_count(500), TAB_NAMES.len());
++    }
++
+     #[test]
+     fn system_slots_keep_the_last_buttons_parent_when_an_inner_group_ends_earlier() {
+         let mut old = synthetic();
+diff --git a/game/crates/game-core/src/pause_buttons/mod.rs b/game/crates/game-core/src/pause_buttons/mod.rs
+index 52f8ef57..fadce627 100644
+--- a/game/crates/game-core/src/pause_buttons/mod.rs
++++ b/game/crates/game-core/src/pause_buttons/mod.rs
+@@ -450,9 +450,13 @@ fn effects_step(s: &mut State) -> Vec<Effect> {
+     effects
+ }
+ 
++/// An edit of a layout's bytes, from the address its pointers are from (`layout::add_slots`, `layout::add_tabs`).
++type LayoutEdit = dyn Fn(&[u8], u64) -> Option<Vec<u8>>;
++
+ /// The edited copy of the layout at `at`, or 0 when it is not the layout known. The copies are kept by what the layout
+-/// holds: another loaded where an earlier one was gets its own, and the same one again the copy made before.
+-fn edited(at: u64, add: fn(&[u8], u64) -> Option<Vec<u8>>) -> u64 {
++/// holds: another loaded where an earlier one was gets its own, and the same one again the copy made before. `salt`
++/// tells apart copies of the same layout made differently (the overlay's caption count).
++fn edited(at: u64, salt: u64, add: &LayoutEdit) -> u64 {
+     let mut head = [0u8; 12];
+     if !mem::read_bytes(at, 0, &mut head) {
+         return 0;
+@@ -468,6 +472,7 @@ fn edited(at: u64, add: fn(&[u8], u64) -> Option<Vec<u8>>) -> u64 {
+     let hash = {
+         let mut h = std::collections::hash_map::DefaultHasher::new();
+         std::hash::Hash::hash(&offsets, &mut h);
++        std::hash::Hash::hash(&salt, &mut h);
+         std::hash::Hasher::finish(&h)
+     };
+     let known = state().layouts.iter().find(|l| l.0 == hash).map(|l| l.1);
+@@ -612,9 +617,12 @@ pub(crate) fn on_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
+     let mut b = [0u8; 16];
+     if data != 0 && mem::read_bytes(name, 0, &mut b) {
+         let copy = if &b == b"PaSystemMenu_00\0" {
+-            edited(data, layout::add_slots)
++            edited(data, 0, &layout::add_slots)
+         } else if b.starts_with(b"MenuOverlay_00\0") {
+-            edited(data, layout::add_tabs)
++            // (as many caption copies as pages registered by now, not all 64: each is built in the resident
++            //  overlay's screen heap whether it shows or not)
++            let count = layout::tab_count(crate::menus::pause_pages::page_count());
++            edited(data, count as u64, &move |l, base| layout::add_tabs(l, base, count))
+         } else {
+             0
+         };

@@ -201,10 +201,11 @@ def read_fields(path):
 
 
 def stamp_head(text):
-    """The release=, commit= and patches= lines of a stamp (coop-built-from.txt): which game build, without the
-    mods' code patches (exefs=)."""
-    return [ln.strip() for ln in text.replace("\r", "").split("\n") if ln.strip().startswith(("release=", "commit=",
-                                                                                                  "patches="))]
+    """The tag=, commit= and patches= lines of a stamp (hs.stamp: PIN-v4 + patches-v4; a coop-built-from.txt): which
+    game build, without the mods' code patches (exefs=). An old Longshot 3 stamp's release= line is kept, so it never
+    equals a v4 stamp's head."""
+    return [ln.strip() for ln in text.replace("\r", "").split("\n") if ln.strip().startswith(("tag=", "release=",
+                                                                                                  "commit=", "patches="))]
 
 
 def module_tree(commit, repo=REPO):
@@ -264,8 +265,12 @@ def nocs(n, tree=None, dry=False, say=print, kit=None, busy=running_in, pack=mak
     if not got.startswith(commit) and not commit.startswith(got or "-"):
         raise Fail("%s is at %s, not lane %d's module commit %s (--tree the commit's checkout)"
                    % (tree, got or "(no git checkout)", n, commit[:12]))
-    with open(os.path.join(src, "coop-built-from.txt"), encoding="utf-8-sig") as f:
-        built = f.read()
+    try:
+        with open(os.path.join(src, hs.BUILT_FROM), encoding="utf-8-sig") as f:
+            built = f.read()
+    except OSError:
+        raise Fail("lane %d B (%s) has no %s: nocs restores a game from the hs cache, and a Longshot 4 home (%s) builds"
+                   " its own game with its Squadala builder" % (n, src, hs.BUILT_FROM, hs.INSTALL_JSON))
     base = hs.stamp(tree)
     if stamp_head(base) != stamp_head(built):
         raise Fail("lane %d B's game is not the build of %s's patches (rebuilt since? run a lane prep first)"

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -509,6 +510,7 @@ public:
 
 private:
     enum class Pending : std::uint8_t { none, malloc, setter, layer, move, aim, mirror };
+    CoopNpcAnim::Resync mirror_resync_;  // design-boss-copy-smooth-0151 P1: Dark Link bodies' frame sets
     struct State {
         std::uint8_t player = 0;
         std::uint32_t epoch = 0;
@@ -878,6 +880,17 @@ private:
         case mb::PlayStep::none:
             return std::nullopt;
         case mb::PlayStep::frame: {
+            // design-boss-copy-smooth-0151 P1 (jitter-b): at most once a second per body and none again while its
+            // sets do not take (the game's setter seeks the player, not the +0x10c timer it is compared by).
+            const auto now_frame = mb::SlotFrame(read, controller);
+            const float gap = now_frame ? std::fabs(*now_frame - want_frame) : std::numeric_limits<float>::infinity();
+            const auto verdict = mirror_resync_.Check(st.actor, st.anim, gap, SteadyMs());
+            if (verdict == CoopNpcAnim::Resync::Verdict::give_up) {
+                Say(who + ": its frame sets on '" + st.anim + "' do not take: left to its own playback");
+            }
+            if (verdict != CoopNpcAnim::Resync::Verdict::set) {
+                return std::nullopt;
+            }
             CoopPuppet::Call c;
             c.function = main_ + mb::addr::kSetAsFrame;
             c.x[0] = controller;

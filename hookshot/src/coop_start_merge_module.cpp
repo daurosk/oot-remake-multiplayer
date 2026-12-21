@@ -31,6 +31,7 @@ namespace {
 
 std::mutex g_log_mutex;
 std::vector<std::string> g_log;
+constexpr unsigned long kProbeMs = 30000;   // a Python's zstandard probe (PickPython): ~0.1 s; a stuck one is not used
 
 void Say(std::string line) {
     const std::lock_guard lock(g_log_mutex);
@@ -194,16 +195,35 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
     const fs::path tool = KitFile(*kit, HOS_COOP_MODS_KIT_TOOL);
     // Python, first found: Squadala home's (Longshot 4: the v4 start keeps the pinned one there, design-v4-kit-mods P2;
     // only for a module home that is not the game folder itself), then the kit's own, then the system's (Linux).
-    fs::path python;
-    std::vector<fs::path> pythons;
+    // (fix-linux-merge-python-zstd-0151: the first that has the zstandard package the tool needs, PickPython; each one
+    // probed by one '-I -c "import zstandard"', as the kit's squadala_py_zstd and puppet-pack.ps1 check it)
+    std::vector<fs::path> pythons, existing;
     if (home != game) pythons.push_back(KitFile(home, HOS_COOP_MODS_KIT_PYTHON_HOME));
     pythons.push_back(KitFile(*kit, HOS_COOP_MODS_KIT_PYTHON));
     pythons.push_back(KitFile(*kit, HOS_COOP_MODS_KIT_PYTHON_SYSTEM));
     for (const fs::path& p : pythons) {
-        if (!p.empty() && Exists(p)) {
-            python = p;
-            break;
-        }
+        if (!p.empty() && Exists(p)) existing.push_back(p);
+    }
+    std::string lacking;   // (the ones that ran without it, for the line below)
+    const PythonPick pick = PickPython(existing, [&](const fs::path& p) {
+        unsigned long c = 1;
+        const int r = Spawn(Utf8(p), {"-I", "-c", "import zstandard"}, out, kProbeMs, &c);
+        if (r == 0) return -1;
+#ifndef _WIN32
+        if (r == 1 && c == 127) return -1;   // (execv failed in the child: not a program)
+#endif
+        if (r == 1 && c == 0) return 1;
+        lacking += (lacking.empty() ? "" : ", ") + Utf8(p);
+        return 0;
+    });
+    const fs::path python = pick.python;
+    if (pick.no_zstd) {
+        std::ofstream(out, std::ios::binary | std::ios::trunc) << "no zstandard\n";
+        Say("coop: merge: not run: no Python here has the zstandard package the merge needs (" + lacking +
+            "): the mods' shared files are not merged again (with a mod that has its own size table the other players "
+            "can't be shown). Start the game once through the kit's start (it gets Longshot's builder Python, which has "
+            "it), or install it for that Python (your distro's python3-zstandard package)");
+        return;
     }
     if (python.empty()) {
         std::ofstream(out, std::ios::binary | std::ios::trunc) << "no python\n";

@@ -5810,3 +5810,92 @@ TEST_CASE("rush pouch: the host's save load inside the hall lands exactly once w
   CHECK(h.game.get(kRpHoverGet) == 0);
   CHECK(w.stats().changes_sent == 0);
 }
+
+
+// fix-small-keys-join-0151 (owner 12-20: "small keys disappear when another player joins"): a game that joins while
+// its own game is in a load window. Its join snapshot's count total was written plus (game now - last_) as "our
+// change not sent yet", but in a load window the diff leaves a count's last_ unjudged: the joiner's own-save change
+// went into the total and, once the window ended, out as a count delta: the host and every guest lost those keys.
+namespace {
+struct Joiner {
+  FakeStore game;
+  ItemFlagStore store{game};
+  FlagWatcher w;
+  DungeonRow r;
+  Joiner(const DungeonRow& row, int own_keys)
+      : w(SharedFlags({row.keys, row.boss_key, row.map, row.compass}), FlagRole::player), r(row) {
+    keys(own_keys);
+    for (FlagKey k : {r.boss_key, r.map, r.compass}) game.set(k, 0);
+    w.set_native_loads(true);
+  }
+  void keys(int n) { game.values[r.keys] = entry(r.keys, static_cast<std::uint32_t>(n), proto::FlagKind::int32); }
+  int keys() const { return static_cast<int>(game.get(r.keys)); }
+  // The server's table: the group's count, no boss key, map or compass.
+  std::vector<proto::FlagEntry> table(int n) const {
+    return {entry(r.keys, static_cast<std::uint32_t>(n), proto::FlagKind::int32), entry(r.boss_key, 0),
+            entry(r.map, 0), entry(r.compass, 0)};
+  }
+};
+// The host, a guest already in, and the joiner: each one's messages handed to the others as the server would.
+void run3(TwoGames& t, Joiner& j, int frames = 4) {
+  for (int i = 0; i < frames; ++i) {
+    for (const auto& o : t.guest.frame(t.guest_store)) CHECK(t.host.receive(o.bytes));
+    for (const auto& o : j.w.frame(j.store)) CHECK(t.host.receive(o.bytes));
+    for (const auto& o : t.host.frame(t.host_store)) {
+      CHECK(t.guest.receive(o.bytes));
+      CHECK(j.w.receive(o.bytes));
+    }
+  }
+}
+}  // namespace
+
+TEST_CASE("dungeon items: a join snapshot that lands in the joiner's load window takes no key from the group, every dungeon (fix-small-keys-join-0151)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 2);
+    t.run();
+    REQUIRE(t.keys(t.guest_game) == 2);
+    Joiner j(r, 3);  // its own save: 3 keys in this dungeon
+    for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) j.w.frame(j.store);
+    j.w.set_loading(true);  // a load (no Link read): its count moves, unjudged
+    run3(t, j, 1);
+    j.keys(1);
+    run3(t, j, 1);
+    j.w.receive(proto::FlagSnapshot{0, 1, j.table(2)});  // the join snapshot, in the window
+    run3(t, j, 2);
+    j.w.set_loading(false);
+    run3(t, j, FlagWatcher::kSettleFrames + 6);
+    CHECK(t.keys(t.host_game) == 2);  // before: 0 (the joiner's 3 -> 1 sent as -2)
+    CHECK(t.keys(t.guest_game) == 2);
+    CHECK(j.keys() == 2);  // the joiner takes the group's count
+    CHECK(j.w.stats().snapshot_counts_rebased == 1);
+    // From there the joiner's play counts as anyone's: a key used on a door.
+    j.keys(1);
+    run3(t, j);
+    CHECK(t.keys(t.host_game) == 1);
+    CHECK(t.keys(t.guest_game) == 1);
+  }
+}
+
+TEST_CASE("dungeon items: a key the joiner uses while its join snapshot is held still counts (fix-small-keys-join-0151)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 2);
+    t.run();
+    Joiner j(r, 2);
+    for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) j.w.frame(j.store);
+    const auto table = j.table(2);
+    j.w.receive(proto::FlagSnapshot{0, 2, {table[0], table[1]}});
+    run3(t, j, 1);
+    REQUIRE(j.w.holding());
+    j.keys(1);  // out of any load window: our play, not sent yet
+    run3(t, j, 1);
+    j.w.receive(proto::FlagSnapshot{1, 2, {table[2], table[3]}});
+    run3(t, j, 6);
+    CHECK(t.keys(t.host_game) == 1);
+    CHECK(t.keys(t.guest_game) == 1);
+    CHECK(j.keys() == 1);
+  }
+}

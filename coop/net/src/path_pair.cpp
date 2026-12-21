@@ -7,8 +7,14 @@ namespace coop::net {
 
 namespace proto = coop::protocol;
 
-PathPair::PathPair(std::uint32_t path, const proto::PathKey& key, std::string first_name, std::uint64_t now_us)
-    : path_(path), key_(key), first_name_(std::move(first_name)), line_at_us_(now_us + kLineUs), using_since_us_(now_us) {
+PathPair::PathPair(std::uint32_t path, const proto::PathKey& key, std::string first_name, std::uint64_t now_us,
+                   bool steam_first)
+    : path_(path),
+      key_(key),
+      first_name_(std::move(first_name)),
+      line_at_us_(now_us + kLineUs),
+      using_since_us_(now_us),
+      steam_first_(steam_first) {
   WayState& first = state(Way::first);
   first.open = true;
   first.opened_us = first.next_us = now_us;
@@ -27,6 +33,7 @@ void PathPair::set_steam(bool open, std::uint64_t now_us) {
   if (using_ == Way::steam) {   // (its port is gone: the game sends on the first way now, and the server is told so)
     using_ = Way::first;
     using_since_us_ = now_us;
+    changed_way(Way::first);
     start_move(Way::first, now_us);
   }
 }
@@ -46,8 +53,32 @@ const std::string& PathPair::name(Way way) const {
   return way == Way::first ? first_name_ : steam;
 }
 
+void PathPair::changed_way(Way to) {
+  if (!steam_first_) return;
+  if (to == Way::first) {
+    news_ = "coop: net: Steam way lost: back on " + first_name_;
+  } else if (std::exchange(was_on_steam_, true)) {
+    news_ = "coop: net: Steam way good again: using Steam";
+  }
+}
+
 void PathPair::start_move(Way to, std::uint64_t now_us) {
   moving_ = Moving{to, now_us, now_us, {}};
+}
+
+bool PathPair::silent(Way way, std::uint64_t now_us) const {
+  const WayState& s = state(way);
+  const std::uint64_t heard = std::max({s.last_answer_us, s.opened_us, using_since_us_});
+  if (now_us - heard < kSilentUs) return false;
+  // Asks in a row with no answer: the newest lost ones, then the ones still out past their round trip.
+  std::size_t missed = 0;
+  for (auto it = s.recent.rbegin(); it != s.recent.rend() && *it; ++it) ++missed;
+  const auto m = median(way);
+  const std::uint64_t grace = std::max<std::uint64_t>(kSilentGraceUs, m ? std::uint64_t{*m} * 2'000 : 0);
+  for (const auto& [serial, o] : out_) {
+    if (o.way == way && now_us - o.sent_us >= grace) ++missed;
+  }
+  return missed >= kSilentMissed;
 }
 
 // The move rule (design 4.1); kMoveOn false: never called.
@@ -61,9 +92,12 @@ void PathPair::decide(std::uint64_t now_us) {
     return;
   }
   // The way in use went silent while the other answers: at once, whenever the last move was.
-  const std::uint64_t heard = std::max({c.last_answer_us, c.opened_us, using_since_us_});
-  if (now_us - heard >= kSilentUs && o.last_answer_us != 0 && now_us - o.last_answer_us < kSilentUs) {
+  if (silent(cur, now_us) && o.last_answer_us != 0 && now_us - o.last_answer_us < kSilentUs) {
     start_move(oth, now_us);
+    return;
+  }
+  if (steam_first_) {
+    decide_steam_first(now_us);
     return;
   }
   const auto cm = median(cur), om = median(oth);
@@ -77,6 +111,35 @@ void PathPair::decide(std::uint64_t now_us) {
   if (now_us - *better_since_us_ < kBetterForUs) return;
   if (last_move_us_ && now_us - *last_move_us_ < kMoveEveryUs) return;
   start_move(oth, now_us);
+}
+
+// Steam first (Addendum 0151; the silence rule above comes first): Steam whatever the ms, the room as the fallback.
+void PathPair::decide_steam_first(std::uint64_t now_us) {
+  const auto lost = [](const WayState& s) { return static_cast<std::size_t>(std::count(s.recent.begin(), s.recent.end(), true)); };
+  const WayState& st = state(Way::steam);
+  const WayState& fi = state(Way::first);
+  if (using_ == Way::steam) {
+    better_since_us_.reset();
+    if (lost(st) >= kSteamLostBack && lost(fi) < lost(st)) start_move(Way::first, now_us);
+    return;
+  }
+  if (st.rtt_ms.size() < kMinAnswers) {
+    better_since_us_.reset();
+    return;
+  }
+  if (!last_move_us_) {   // (never moved yet: Steam as soon as it answers, losing no more than the room)
+    if (lost(st) <= lost(fi)) start_move(Way::steam, now_us);
+    return;
+  }
+  const bool good = lost(st) <= kSteamGoodLost && st.last_answer_us != 0 && now_us - st.last_answer_us < kSilentUs;
+  if (!good) {
+    better_since_us_.reset();
+    return;
+  }
+  if (!better_since_us_) better_since_us_ = now_us;
+  if (now_us - *better_since_us_ < kBetterForUs) return;
+  if (now_us - *last_move_us_ < kMoveEveryUs) return;
+  start_move(Way::steam, now_us);
 }
 
 std::vector<PathPair::Probe> PathPair::tick(std::uint64_t now_us) {
@@ -131,7 +194,10 @@ bool PathPair::receive(Way way, std::span<const std::uint8_t> datagram, std::uin
     if (!moving_ || moving_->to != way || std::find(moving_->serials.begin(), moving_->serials.end(), p->serial) == moving_->serials.end()) {
       return false;
     }
-    if (using_ != way) using_since_us_ = now_us;
+    if (using_ != way) {
+      using_since_us_ = now_us;
+      changed_way(way);
+    }
     using_ = way;
     last_move_us_ = now_us;
     moving_.reset();
@@ -179,7 +245,8 @@ std::string PathPair::text() const {
     if (w.lost > 0) out += " (" + std::to_string(w.lost) + " of " + std::to_string(w.sent) + " lost)";
     return out;
   };
-  return "coop: net: ways: " + part(Way::first, first_name_) + ", " + part(Way::steam, "Steam") + ": using " + name(using_);
+  return "coop: net: ways: " + part(Way::first, first_name_) + ", " + part(Way::steam, "Steam") + ": using " + name(using_) +
+         (steam_first_ && using_ == Way::steam ? " (Steam first)" : "");
 }
 
 std::optional<std::string> PathPair::line(std::uint64_t now_us) {

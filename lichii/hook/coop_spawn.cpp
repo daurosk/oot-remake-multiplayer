@@ -16,6 +16,7 @@
 #include "coop_link_sound.h"  // row 343: NoteOurCastField
 #include "coop_objects_sync.h"  // QuatOf
 #include "coop_shot_reflect.h"
+#include "coop_weapon_look.h"  // weapon looks P5: a copy's look keys
 
 #include <algorithm>
 #include <array>
@@ -351,6 +352,7 @@ void Sync::Apply(std::uint64_t now_us) {
             r.animation_at = s->state.time.server_time_us;
             r.effect = std::string(OwnMadeEffect(s->actor, s->flags));  // design-farore-puppet: played once
             r.rogue_effect = (s->flags & proto::object_spawn::effect) != 0;  // Trial of Courage P1b (N4)
+            r.look = s->state.shot_look.value_or(0);  // weapon looks P5: its owner's look keys
             copies_.emplace(s->id, std::move(r));
         } else if (const auto* p = std::get_if<proto::ObjectSample>(&m)) {
             auto it = copies_.find(p->id);
@@ -366,6 +368,9 @@ void Sync::Apply(std::uint64_t now_us) {
             }
             if (p->state.rotation) {
                 r.rotation = p->state.rotation;
+            }
+            if (p->state.shot_look) {
+                r.look = *p->state.shot_look;  // weapon looks P5 (a made one's bits may come in a later sample)
             }
             if (const auto at = Fused(r.actor) ? CoopProjectiles::BlowAt(p->state.time.server_time_us, p->state.fuse)
                                                : std::nullopt) {
@@ -555,6 +560,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         if (auto it = mine_.find(s.address); it != mine_.end() && it->second.name == s.name) {
             Own& m = it->second;
+            m.look = LookOf(s.address, m);  // (weapon looks P5: a made one's bits may come a walk late)
             const double dt = double(now_us - m.seen_at) / 1e6;
             const Vec3 before = m.velocity;
             if (dt > 0.0) {
@@ -656,6 +662,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 if (Animated(m.name)) {
                     out.state.animation = m.animation;
                 }
+                if (m.look != 0) out.state.shot_look = m.look;  // weapon looks P5 (a late joiner's copy too)
                 send.emplace_back(std::move(out));
                 m.sent_at = now_us;
                 m.sent_position = at;
@@ -766,6 +773,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (Animated(s.name)) {
             out.state.animation = m.animation;
         }
+        m.look = LookOf(s.address, m);  // weapon looks P5: the keys its copies wear
+        if (m.look != 0) out.state.shot_look = m.look;
         m.sent_held = m.held;
         send.emplace_back(std::move(out));
         mine_[s.address] = std::move(m);
@@ -908,6 +917,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         Copy c;
         c.key = r.key;
         c.actor = r.actor;
+        if (info != nullptr) {
+            c.look_keys = CoopWeaponLook::ShotKeyBits(info->kind, r.look);  // weapon looks P5
+        }
         // anim-sync-all P2: another player's hookshot tip (its model draws the whole chain, PoseStandIn) takes its
         // owner's poses of that skeleton; every other shot copy (seed, arrow, lure, boomerang) and a held copy (the
         // bomb stand-in) is no pose target.
@@ -1181,8 +1193,18 @@ std::optional<float> Sync::FuseOf(const Own& m, std::uint64_t now_us) const {
     return fuse_.Left(now_us - m.made_at);
 }
 
+std::uint8_t Sync::LookOf(std::uint64_t address, const Own& m) const {
+    if (m.rogue_effect) {
+        const auto it = made_looks_.find(address);
+        return it != made_looks_.end() ? it->second : m.look;
+    }
+    const auto* info = CoopProjectiles::Find(m.name);
+    return info != nullptr ? shot_looks_[static_cast<std::size_t>(info->kind) % shot_looks_.size()] : 0;
+}
+
 proto::ObjectState Sync::StateOf(const Own& m, std::uint64_t now_us) const {
     proto::ObjectState out;
+    if (m.look != 0) out.shot_look = m.look;  // weapon looks P5
     out.time = {now_us, m.sequence};
     out.position = m.position;
     out.velocity = m.velocity;
@@ -1840,6 +1862,15 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
         case Pending::search:
             // (the game's search answers a bool: the key is in the user's table)
             emit_found_ = (result & 1) != 0;
+            if (emit_look_) {
+                if (!emit_found_ && look_notes_ < 8) {
+                    ++look_notes_;
+                    Say(slot.actor + ": its effect user has no " +
+                        std::string(CoopWeaponLook::KeyName(emit_look_key_)) + " (an old pack); copy " +
+                        std::to_string(slot.key) + " wears no such look");
+                }
+                break;
+            }
             if (!emit_found_ && emit_notes_ < 8) {
                 ++emit_notes_;
                 Say(slot.actor + (emit_sound_ ? ": its sound user has no such key; no landing sound for copy "
@@ -1848,7 +1879,13 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
             }
             break;
         case Pending::emit:
-            if (emit_sound_) {
+            if (emit_look_) {
+                if (look_notes_ < 8) {
+                    ++look_notes_;
+                    Say(slot.actor + ": copy " + std::to_string(slot.key) + " wears its owner's look " +
+                        std::string(CoopWeaponLook::KeyName(emit_look_key_)) + " (the game's own emit)");
+                }
+            } else if (emit_sound_) {
                 if (++sounds_done_ <= 8) {
                     Say(slot.actor + ": copy " + std::to_string(slot.key) +
                         " played its landing sound through the game's own emit");
@@ -2205,26 +2242,45 @@ std::optional<CoopPuppet::Call> Director::NextEmit(CoopPuppet::Guest& guest) {
         if (slot.phase != Phase::live || c == nullptr) {
             continue;
         }
-        // The hit effect (ELink user) first, then the landing sound (SLink
-        // user): each once, whatever comes of it.
-        const bool effect = !slot.emitted && !c->effect.empty();
-        const bool sound = !effect && !slot.sounded && !c->sound.empty();
-        if (!effect && !sound) {
+        // Weapon looks P5: its owner's look keys first (ELink user, each once), then the hit effect (ELink
+        // user), then the landing sound (SLink user): each once, whatever comes of it.
+        const std::uint8_t looks = static_cast<std::uint8_t>(c->look_keys & ~slot.looked);
+        const std::uint8_t look = static_cast<std::uint8_t>(looks & (~looks + 1));
+        const bool effect = look == 0 && !slot.emitted && !c->effect.empty();
+        const bool sound = look == 0 && !effect && !slot.sounded && !c->sound.empty();
+        if (look == 0 && !effect && !sound) {
             continue;
         }
-        (effect ? slot.emitted : slot.sounded) = true;
-        if (effect && !slot.sounded && !c->sound.empty()) {
-            emits_.push_back(i);  // the sound is asked for when the effect's calls are done
+        if (look != 0) {
+            slot.looked |= look;
+        } else {
+            (effect ? slot.emitted : slot.sounded) = true;
+        }
+        if ((look != 0 && (looks != look || !c->effect.empty() || !c->sound.empty())) ||
+            (effect && !slot.sounded && !c->sound.empty())) {
+            emits_.push_back(i);  // the rest is asked for when these calls are done
         }
         std::uint64_t vtable = 0, resource = 0, accessor = 0;
         const bool same = ReadValue(guest, slot.taken, vtable) && vtable == slot.vtable;
-        const std::uint64_t user = !same ? 0 : effect ? ELinkUser(guest, slot.taken) : SLinkUser(guest, slot.taken);
-        const std::uint64_t key = NameCellOf(guest, effect ? c->effect : c->sound);
+        const std::uint64_t user =
+            !same ? 0 : (look != 0 || effect) ? ELinkUser(guest, slot.taken) : SLinkUser(guest, slot.taken);
+        const std::uint64_t key = NameCellOf(guest, look != 0 ? std::string(CoopWeaponLook::KeyName(look))
+                                                    : effect  ? c->effect
+                                                              : c->sound);
         const std::uint64_t b = SlotBase(i);
         const std::array<std::uint8_t, 0x18> zero{};
         if (user == 0 || key == 0 || !ReadValue(guest, user + kUserResource, resource) || resource == 0 ||
             !ReadValue(guest, resource + kResourceAccessor, accessor) || accessor == 0 ||
             !guest.Write(b + kSlotLocator, zero.data(), zero.size())) {
+            if (look != 0) {
+                if (look_notes_ < 8) {
+                    ++look_notes_;
+                    Say(slot.actor + ": copy " + std::to_string(slot.key) +
+                        (user == 0 ? " has no effect user; it wears no look (" : " could not ask for its look (") +
+                        std::string(CoopWeaponLook::KeyName(look)) + ")");
+                }
+                continue;
+            }
             if (emit_notes_ < 8) {
                 ++emit_notes_;
                 Say(slot.actor + ": copy " + std::to_string(slot.key) +
@@ -2242,6 +2298,8 @@ std::optional<CoopPuppet::Call> Director::NextEmit(CoopPuppet::Guest& guest) {
         pending_ = Pending::search;
         pending_slot_ = i;
         emit_sound_ = sound;
+        emit_look_ = look != 0;
+        emit_look_key_ = look;
         return call;
     }
     return std::nullopt;
@@ -2291,6 +2349,7 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
     emits_.clear();
     emit_found_ = false;
     emit_sound_ = false;
+    emit_look_ = false;
     CoopBodyCount::Set(CoopBodyCount::Field::copies,  // row 953: our live copies in the game now
                        static_cast<std::uint64_t>(std::count_if(slots_.begin(), slots_.end(), [](const Slot& s) {
                            return s.key != 0 && s.taken != 0;
@@ -2663,12 +2722,13 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
                 }
             }
         }
-        if (slot.phase == Phase::live && !(slot.emitted && slot.sounded)) {
+        if (slot.phase == Phase::live) {
             // Issue 166: the hit effect and the landing sound, once each (also for an actor that is
-            // not placed: Copy::real).
+            // not placed: Copy::real); weapon looks P5: its owner's look keys, once each.
             if (const Copy* c = Wanted(slot.key);
                 c != nullptr && c->act == Act::show &&
-                ((!slot.emitted && !c->effect.empty()) || (!slot.sounded && !c->sound.empty()))) {
+                ((!slot.emitted && !c->effect.empty()) || (!slot.sounded && !c->sound.empty()) ||
+                 (c->look_keys & ~slot.looked) != 0)) {
                 emits_.push_back(i);
             }
         }
@@ -3114,6 +3174,7 @@ Director& TheDirector() {
 #include "coop_core_switches.h"
 #include "coop_svc.h"
 #include "coop_rogue_effects_make.h"  // Trial of Courage P1b: effect copies (N4)
+#include "coop_rogue_items_game.h"   // weapon looks P5: LookBits
 
 namespace CoopSpawn {
 namespace {
@@ -3218,6 +3279,16 @@ public:
         sync_.SetHeldChuStandIn(TheDirector().HeldStandInReady("Item_Bombchu"));  // fix-owner5c-u6
         const auto live = TheDirector().Live();
         sync_.SetRunnerMade(Director::RogueAddresses(live));  // Trial of Courage P1b: the Runner's own (empty: no run)
+        {
+            // design-trial-weapon-looks-0144 P5: our things' look bits, sent with them (component 40).
+            std::array<std::uint8_t, 8> by_kind{};
+            for (std::size_t k = 0; k < by_kind.size(); ++k) {
+                by_kind[k] = CoopRogueItemsGame::LookBits(
+                    CoopWeaponLook::ShotItem(static_cast<CoopProjectiles::Kind>(k)));
+            }
+            const auto made = CoopWeaponLookGame::MadeBits();
+            sync_.SetShotLooks(by_kind, std::map<std::uint64_t, std::uint8_t>(made.begin(), made.end()));
+        }
         sync_.Tick(*scene, self, now_us, seen, live, send, copies);
         CoopRogueMake::TheEffectCopies().Set(sync_.EffectCopyAddresses());  // P1b (N4): read by the Life step
         for (const std::int32_t dropped : CoopRogueMake::TheEffectCopies().TakeDropped()) {

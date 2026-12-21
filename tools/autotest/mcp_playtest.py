@@ -619,7 +619,8 @@ PLAYER_TOOLS = [
      "steps as `setup`, from a versioned data file. deku-start (child, Deku Tree entrance), deku-before-gohma (child, the corridor before Gohma's door: walk "
      "through it), before-dodongo and before-barinade (child), "
      "before-phantom-ganon, before-volvagia, before-morpha, before-bongo-bongo, before-twinrova, before-ganondorf, "
-     "before-ganon (adult): the dungeon's entrance, then Link at the boss room's arrival point, the boss put back. "
+     "before-ganon (adult): the dungeon's entrance, then Link before the boss door (walk through it: the game's own "
+     "door event or room asker makes the boss; Ganondorf and Ganon: the arrival point), the boss put back. "
      "A preset sets its age first. A wrong name lists the right ones. Needs the verb gate.",
      "inputSchema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}},
     {"name": "save_point", "description": "Save a test point under a tag (letters, digits, - and _): the module's shared flags "

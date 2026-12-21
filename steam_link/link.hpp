@@ -72,6 +72,7 @@ class Link {
  private:
   // kListing: FRIENDS asked; back to kIdle once every friend's lobby answered (or list_wait_ms passed).
   // kMet: MEET said (a guest that joined another way, no lobby): waits for DIAL, and comes back here when that way ends.
+  // After LINK (no host to dial, Addendum 0151) it carries guest links from here too.
   enum class Mode { kIdle, kCreating, kHosting, kEntering, kHello, kOpen, kListing, kMet };
   struct Ping {
     std::uint64_t sent_at = 0;    // the PING waiting for its PONG (0: none)
@@ -90,6 +91,7 @@ class Link {
   void friends();
   void meet(const std::vector<std::string>& words);
   void dial(const std::vector<std::string>& words);
+  void link_ask();
   void expect(const std::vector<std::string>& words, bool on);
   void way_lost(const std::string& why);
   bool may_call(SteamId peer) const;

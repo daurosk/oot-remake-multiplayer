@@ -335,7 +335,26 @@ void Client::set_steam_here(std::uint64_t member) {
     steam_way_port_ = 0;
     follow_way();   // (back on the first way)
   }
-  if (state_ == State::connected) send_raw(proto::SteamHere{member}, proto::kChannelSession);
+  flush_steam_here();
+}
+
+// STEAM_HERE goes after this connection's HOST, and only once the helper has a guest link port (LINK), in every game:
+// official, hosted and private alike (fix-steam-host-no-steam-0151). The server counts a claim for PEER_OFFER whether
+// or not the host has Steam, so no Steam id is given where no guest link can come up. A withdrawal (0) goes at once.
+void Client::flush_steam_here() {
+  if (state_ != State::connected || steam_here_ == steam_here_sent_) return;
+  if (steam_here_ != 0 && (host_number_ == 0 || config_.steam_link_port == 0)) return;
+  send_raw(proto::SteamHere{steam_here_}, proto::kChannelSession);
+  steam_here_sent_ = steam_here_;
+}
+
+void Client::set_steam_link_port(std::uint16_t link_port) {
+  if (link_port == config_.steam_link_port) return;
+  config_.steam_link_port = link_port;
+  if (link_port != 0 && link_socket_ == -1) open_peer_links();
+  flush_steam_here();
+  if (config_.log) config_.log(link_port != 0 ? "coop: net: Steam guest links ready"
+                                              : "coop: net: Steam guest links closed; players' movements come by the server");
 }
 
 std::optional<std::uint64_t> Client::take_steam_host() { return std::exchange(steam_host_news_, std::nullopt); }
@@ -346,6 +365,7 @@ void Client::set_steam_way(std::uint16_t game_port, std::uint16_t link_port) {
   follow_way();   // (a Steam way that closed: the first way at once)
   config_.steam_link_port = link_port;   // (guest links follow the helper's newest link port; 0: none until a new OPEN)
   if (link_port != 0 && link_socket_ == -1) open_peer_links();
+  flush_steam_here();
   if (config_.log) config_.log(game_port != 0 ? "coop: net: Steam way open beside the " + config_.first_way + " way"
                                               : "coop: net: Steam way closed; the session stays on the " + config_.first_way + " way");
 }
@@ -364,7 +384,10 @@ void Client::on_steam_path(const proto::SteamPath& path) {
     return;
   }
   const std::uint64_t now = now_us();
-  path_pair_ = std::make_unique<PathPair>(path.path, path.key, config_.first_way, now);
+  // Steam first (Addendum 0151) for a relay join; not when this attempt joined over the Steam way itself.
+  const bool joined_over_steam = first_host_ == kLoopback && steam_way_port_ != 0 && first_port_ == steam_way_port_;
+  path_pair_ = std::make_unique<PathPair>(path.path, path.key, config_.first_way, now,
+                                          PathPair::steam_first_for(config_.first_way) && !joined_over_steam);
   path_pair_->set_steam(steam_way_port_ != 0, now);
   if (config_.log) config_.log("coop: net: the host's server offered a Steam way");
 }
@@ -401,7 +424,13 @@ void Client::follow_way() {
   if (peer_->address.host == want.host && peer_->address.port == want.port) return;
   peer_->address = want;
   resend_in_flight(*peer_, host_->serviceTime);   // (what the old way held goes at once, not after its backoff)
-  if (config_.log) config_.log(path_pair_ ? path_pair_->text() : "coop: net: ways: back on the " + config_.first_way + " way");
+  if (!config_.log) return;
+  if (!path_pair_) {
+    config_.log("coop: net: ways: back on the " + config_.first_way + " way");
+    return;
+  }
+  const auto news = path_pair_->take_news();
+  config_.log(news ? *news : path_pair_->text());
 }
 
 void Client::take_other_way(std::uint32_t& from_host, std::uint16_t& from_port, std::span<const std::uint8_t> data) const {
@@ -506,10 +535,13 @@ void Client::end_attempt(DropReason reason) {
     peer_ = nullptr;
   }
   if (peer_links_) peer_links_->clear();   // (Steam guest links: none outside the session)
+  // Reconnect order (Addendum 0151): the way in use at the drop first, then the other, in turn.
+  const bool on_steam = steam_way_port_ != 0 && ((path_pair_ && path_pair_->using_way() == PathPair::Way::steam) ||
+                                                 (first_host_ == kLoopback && first_port_ == steam_way_port_));
   path_pair_.reset();   // (Steam ways: the server forgot this connection's path; a rejoin's STEAM_HERE gets a new one)
   const bool was_connected = state_ == State::connected;
-  // Steam ways: after a drop the first way first, then the two in turn while the Steam way is open.
-  steam_attempt_ = !was_connected && steam_way_port_ != 0 && !steam_attempt_;
+  // Steam ways: after a drop the way in use first, then the two in turn while the Steam way is open.
+  steam_attempt_ = steam_way_port_ != 0 && (was_connected ? on_steam : !steam_attempt_);
   // Only a REFUSED name taken keeps the retry window going; any other end
   // of an attempt closes it, so a later name taken gets its full window.
   name_taken_since_us_ = 0;
@@ -894,6 +926,7 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
   // still gets the page as before).
   if (const auto* bans = std::get_if<proto::LobbyBans>(&message)) {
     no_host_ = (bans->flags & proto::lobby_bans::no_host) != 0;
+    flush_steam_here();
   }
   if (race_ && proto::race_private(message)) {
     ++race_dropped_;
@@ -1105,7 +1138,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   clear_shared();
   rings_.clear();  // a new connection: the server counts our ring and its drops anew
   ring_sent_ = {};
-  if (steam_here_ != 0) send_raw(proto::SteamHere{steam_here_}, proto::kChannelSession);   // (Steam ways: each connection)
+  steam_here_sent_ = 0;   // (Steam ways: told again on each connection, after its HOST: flush_steam_here)
   ring_moved_ = false;
   next_ring_us_ = now + ms_to_us(config_.ring_interval_ms);
   Player self;
@@ -1444,6 +1477,7 @@ void Client::settle_pending(std::span<const proto::FlagEntry> flags) {
 bool Client::on_host(std::uint8_t number) {
   if (number == host_number_) return false;
   host_number_ = number;
+  flush_steam_here();   // (Steam ways: the first HOST of a connection)
   kept_deltas_.clear();
   kept_snapshot_sent_ = false;
   if (pending_.empty()) return true;

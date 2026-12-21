@@ -1893,6 +1893,21 @@ TEST_CASE("come back (design-join-load-place-0142 phase 3): the kept place, its 
     in.start = "DarkLinkStage";
     in.age.reset();
     CHECK(No(in) == ComeBackNo::boss_stage);
+    // fix-join-wrong-scene-0151: only into the host's scene; a place kept while the host has moved on is not used
+    in = ok;
+    in.host_scene = "DeathMountainCrater_Adult";
+    REQUIRE_FALSE(No(in));
+    CHECK(Plan(in).map_change);
+    in.host_scene = "InsideTheDekuTree";  // the host plays elsewhere now (row: guest sent to the Forest Temple)
+    CHECK(No(in) == ComeBackNo::host_elsewhere);
+    CHECK(CoopTeleport::ComeBackReason(ComeBackNo::host_elsewhere) == "the host is in another scene now");
+    in = ok;
+    in.scene = "ForestTemple";
+    in.start = "-";
+    in.host_scene = "InsideTheDekuTree";
+    CHECK(No(in) == ComeBackNo::host_elsewhere);
+    in.host_scene = "ForestTemple";  // the host is in that dungeon: back to its entrance
+    CHECK(Plan(in).dungeon);
 }
 
 TEST_CASE("teleport: no trip between a boss rematch stage and another scene (design-darklink-black-after-win-0144)") {
@@ -2099,4 +2114,21 @@ TEST_CASE("map ask: dropped (the run ended or went home) is never asked, every h
     l.loading_banc = false;
     t += 16'667;
     CHECK(a.Tick(l, true, t) == MapAsk::Act::ask);
+}
+
+TEST_CASE("come back: a guest kept in the Forest Temple is not sent there while the host is in the Deku Tree (fix-join-wrong-scene-0151)") {
+    CoopTeleport::ComeBackIn in;
+    in.scene = "ForestTemple";  // the place kept in the session before (row: Velvet's 13:31 session)
+    in.start = "-";
+    in.at = Vec{0, 0, 0};
+    in.age = proto::Age::adult;
+    in.written_ms = 1'800'000'000'000 - 20 * 60'000;  // 20 min ago: within the day
+    in.now_ms = 1'800'000'000'000;
+    in.local.scene = "HyruleField";  // where the host's game put us
+    in.local.position = Vec{0, 0, 0};
+    in.local.age = proto::Age::adult;
+    in.host_scene = "InsideTheDekuTree";  // HOSTLINE
+    const auto r = CoopTeleport::PlanComeBack(in);
+    const auto* plan = std::get_if<CoopTeleport::ComeBackPlan>(&r);
+    CHECK_FALSE((plan != nullptr && plan->map_change && plan->scene == "ForestTemple"));
 }

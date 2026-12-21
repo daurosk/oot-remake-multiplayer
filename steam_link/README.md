@@ -16,12 +16,12 @@ reports/design-steam-relay-0144 (coordination folder); this folder is phases 0, 
 ## Control lines (127.0.0.1 UDP; every line starts "SQSL 1 ")
 - game to helper: `HOST <server port> <friends|public|invisible|private|friendsonly> <protocol> <room or -> [host name]`
   (the room: a public game's, put in its lobby data; public makes a friends lobby as well, so Steam's lobby search never lists its host; friendsonly: a friends lobby whose HELLO lets in only the host's own
-  Steam friends, the others get NOTFRIEND; FAIL when Steam's friends-list calls are missing), `JOIN <steam code>`, `FRIENDS` (the Steam friends hosting a co-op game), Steam ways (below): `MEET <protocol>`, `DIAL <member>`, `EXPECT <member>` (ignored by a friendsonly host), `FORGET <member>`, `ALIVE` (every 2 s; 15 s without one and the helper quits), `QUIT`.
+  Steam friends, the others get NOTFRIEND; FAIL when Steam's friends-list calls are missing), `JOIN <steam code>`, `FRIENDS` (the Steam friends hosting a co-op game), Steam ways (below): `MEET <protocol>`, `DIAL <member>`, `LINK` (guest links with no host to dial), `EXPECT <member>` (ignored by a friendsonly host), `FORGET <member>`, `ALIVE` (every 2 s; 15 s without one and the helper quits), `QUIT`.
 - helper to game: `STEAM on`, `RELAY <state>`, `READY <steam code>`, `OPEN <local port> [<link port>]`,
   `PING <who> <ms>`, `PEER <n> in <port> <member>` / `PEER <n> out <port>` (the host's 127.0.0.1 port for that Steam
   player toward the server, and its Steam member id: the server tells Steam guests apart by it), `FRIEND <steam code> <protocol> <f|p|o> <room or -> <Steam name>` (one per co-op lobby a friend HOSTS, after FRIENDS: f a
   friends' game, p a public one with its room, o Steam friends only; the lobby data `owner` names the host),
-  `FRIENDS <count>` (the list is complete), `ME <member>` (this account's Steam id: after MEET, and the host's after READY), `NO WAY <why>` (a dialled way ended; the helper waits for a new DIAL), `FAIL <why>`, `BYE`.
+  `FRIENDS <count>` (the list is complete), `ME <member>` (this account's Steam id: after MEET, and the host's after READY), `NO WAY <why>` (a dialled way ended; the helper waits for a new DIAL), `LINK <port>` / `NO LINK <why>` (LINK's answer), `FAIL <why>`, `BYE`.
 
 ## Between helpers (ISteamNetworkingMessages)
 - channel 0: the game's datagrams, unreliable, no Nagle (ENet keeps its own resends).
@@ -44,6 +44,12 @@ and the game hands it to the server, sealed. The server answers with the host's 
 HELLO to the host as a Steam code guest does, then `OPEN <game port> <link port>` as today. The host's helper takes HELLO and
 sessions from members its game said `EXPECT` (the server's word: that player is in, password passed) as from its lobby's
 members; `FORGET` ends that and that player's tunnel. A dialled way that ends says `NO WAY <why>` and the helper waits.
+Every MEET game says `LINK` right after `ME` (Addendum 0151, fix-steam-host-no-steam-0151): the helper opens its guest
+link port at once and says `LINK <port>` (`NO LINK <why>` without one). The game tells the server its Steam id only once
+that port is known, so two guests link up with no DIAL where nobody can be dialled (the official game, a host without
+Steam); a later OPEN names the same port.
+Ways run in every game, public and official ones too (design-direct-connection-0144 Addendum 0151); they need no lobby,
+so a public game's lobby stays a friends lobby and Steam's lobby search never lists its host.
 
 ## Self test (phase 0 owner check)
 On PC 1 with Steam open: `squadala-steam-link --selftest` prints a code. On PC 2: `squadala-steam-link --selftest <code>`.

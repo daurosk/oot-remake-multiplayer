@@ -161,6 +161,9 @@ struct Options {
     // friends only (only the host's Steam friends see and join it; HosCoopHostOptions::friends_only); off, the default.
     // Wins over public_game.
     bool friends_only = false;
+    // LICHII_COOP_STEAM (steam-opt-in-0151, Use Steam: the player's answer, CoopSteamLink::Choice): 0 not asked (no
+    // line: nothing of Steam starts until the player says yes), 1 on, 2 off.
+    int steam = 0;
     bool upnp = true;              // upnp (the host's router forward)
     std::string password;          // server_password ("": a made one, kept with the room name: PasswordRoom)
     bool debug_panel = false;      // LICHII_COOP_DEBUG_PANEL
@@ -261,7 +264,8 @@ JoinTarget ReadJoin(std::string_view typed, const CodeResult& code);
 bool AddressOk(std::string_view typed);
 // A Join line ("<address>[ <password>]") whose address is a bare name: no '.', ':' or '@', and a room name's letters
 // (RoomNameOk, 3 to 24). Such a name is a PC on the home network ("mypc") or a room on the relay ("forest-gang"):
-// Join tries it as a PC first, then as a room (CoopPause's Join). Nothing for any other line.
+// Join tries it as a PC first, then as a room (CoopPause's Join). Nothing for any other line, nor for a Steam code
+// ("S-<code>": the Steam join, CoopSteamLink::IsSteamCode).
 std::optional<std::string> BareJoinName(std::string_view join_line);
 // Whether a join's address ("host[:port]", ReadJoin's JoinAddress server) has a name in it that the OS must look up
 // (blocks, ~2.7 s for a name no PC has: CoopPause's Join does it off the game's threads). Not for an IPv4 address,

@@ -1,5 +1,5 @@
 """Tests for tools/hookshot/hs.py's shared game files: romfs hard-linked by copy_tree (one copy of the ~26 GB for every
-pin, cache entry and test pair), and a new pin's game files taken from an older pin (Longshot's --romfs-from).
+cache entry and test pair), and a restore that keeps a pair's shared romfs.
 Made-up folders in a temp folder; no build, no game.
     python tools/hookshot/tests/test_hs_share.py -v"""
 import io
@@ -133,68 +133,6 @@ class ShareTest(Base):
         self.assertFalse(os.path.samefile(src, d))
         self.assertTrue(hs.link_or_copy(src, d))   # (an old d is unlinked first, then linked)
         self.assertTrue(os.path.samefile(src, d))
-
-
-class RomfsFromTest(Base):
-    """A new pin's game folder takes the game files of the newest older pin that unpacked its own."""
-
-    def pin(self, name, own=True, age=0):
-        g = os.path.join(self.cache, "pins", name, "game")
-        os.makedirs(g, exist_ok=True)
-        if own:
-            write(os.path.join(g, "romfs", "a.zs"), "a")
-            write(os.path.join(g, ".longshot_romfs"), "game.nup 123\n")
-            t = time.time() - age
-            os.utime(os.path.join(g, ".longshot_romfs"), (t, t))
-        return g
-
-    def test_the_newest_other_pin_with_its_own_game_files(self):
-        old = self.pin("v3.0.0-rc.4-53f96d780588", age=200)
-        newer = self.pin("v3.0.0-rc.5-e4d035e9e71a", age=100)
-        self.pin("v3.0.0-rc.3-aaaaaaaaaaaa", own=False)   # (no stamp: not a source)
-        out = os.path.join(self.cache, "pins", "v3.0.0-rc.6-181571bdaa66", "game")
-        self.assertEqual(hs.romfs_source(out), newer)
-        self.assertNotEqual(hs.romfs_source(out), old)
-
-    def test_none_when_the_pin_has_its_own_or_there_is_no_other(self):
-        out = os.path.join(self.cache, "pins", "v3.0.0-rc.6-181571bdaa66", "game")
-        self.assertIsNone(hs.romfs_source(out))   # (no pins at all)
-        self.pin("v3.0.0-rc.5-e4d035e9e71a")
-        mine = self.pin("v3.0.0-rc.6-181571bdaa66")
-        self.assertIsNone(hs.romfs_source(mine))   # (its own unpack comes first, as in Longshot)
-
-    def kit(self):
-        k = os.path.join(self.tmp, "kit")
-        write(os.path.join(k, "scripts", "hookshot-build.ps1"),
-              "param([string]$Game = '', [string]$Out = '', [int]$Jobs = 0, [string]$Tools = '', [string]$Work = '',\n"
-              "      [string]$RomfsFrom = '')\n")
-        return k
-
-    def repo(self):
-        r = os.path.join(self.tmp, "repo")
-        write(os.path.join(r, "hookshot", "PIN"), "repo=https://example.invalid/Longshot\ncommit=%s\n" % COMMIT)
-        write(os.path.join(r, "tools", "release", "kit", "hookshot", "TOOLS.txt"),
-              "# comment=ignored\nrelease=v3.0.0-rc.6\nsetup_sha256=21a0\nsource_commit=%s\n" % COMMIT)
-        write(os.path.join(r, "hookshot", "patches", "0001-a.patch"), "patch one\n")
-        return r
-
-    def build_line(self, game):
-        hs.build([os.path.join(self.tmp, "A1")], os.path.join(self.tmp, "b"), kit=self.kit(), game=game,
-                 repo=self.repo(), dry=True, say=self.say)
-        return [ln for ln in self.out.getvalue().splitlines() if ln.startswith("$ ") and "hookshot-build.ps1" in ln][0]
-
-    def test_a_miss_passes_the_older_pin_for_a_nup(self):
-        self.assertEqual(hs.build_script_args(os.path.join(self.kit(), "scripts", "hookshot-build.ps1")),
-                         {"Tools", "Work", "RomfsFrom"})
-        older = self.pin("v3.0.0-rc.5-e4d035e9e71a")
-        line = self.build_line("game.nup")
-        self.assertIn("-RomfsFrom", line)
-        self.assertIn(older if " " not in older else '"%s"' % older, line)
-        self.assertIn("the new pin's game files come from", self.out.getvalue())
-
-    def test_not_for_romfs_and_exefs_folders(self):
-        self.pin("v3.0.0-rc.5-e4d035e9e71a")
-        self.assertNotIn("-RomfsFrom", self.build_line(os.path.join(self.tmp, "romfs")))
 
 
 class RestoreSharedTest(Base):

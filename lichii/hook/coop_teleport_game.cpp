@@ -438,8 +438,8 @@ void FallFrame(Core::System& system, std::uint64_t main_base, const Local& local
 // while a come-back waits: the host's place after the load must not replace the one we came for). A come-back armed by
 // the first load of that slot after a title waits for free play to settle, reads the record, plans (PlanComeBack) and
 // makes the trip: the map change event to the start point, then the place move once Link stands in that scene.
-void ComeBackFrame(Core::System& system, std::uint64_t main_base, const Local& local, std::uint64_t now,
-                   std::vector<Trip::Actions>& all) {
+void ComeBackFrame(Core::System& system, std::uint64_t main_base, const Local& local, coop::host::Session& session,
+                   std::uint64_t now, std::vector<Trip::Actions>& all) {
     Glue& g = TheGlue();
     namespace save = coop::host::save;
     if (auto armed = CoopOwnRecord::TakeComeBack()) {
@@ -487,13 +487,29 @@ void ComeBackFrame(Core::System& system, std::uint64_t main_base, const Local& l
     Glue::ComeBack& c = *g.come_back;
     if (now - c.since_us > Glue::kComeBackGiveUpUs) {
         LOG_INFO(Core, "coop: come back: given up: {} in {} s", c.plan ? "the place move never had a free frame there"
-                                                                       : "no free play after the load",
+                                                                       : "no free play (or no host's scene) after the load",
                  Glue::kComeBackGiveUpUs / 1'000'000);
         g.come_back.reset();
         return;
     }
     if (!c.plan) {
-        if (!free) {
+        // fix-join-wrong-scene-0151: the host's scene now (the come-back goes only there); while it is not known (the
+        // host loads, or its first presence has not come) we wait, as for free play.
+        const auto [self, host] = session.with_client([](coop::net::Client& cl) {
+            return std::pair<std::uint8_t, std::uint8_t>{cl.player_number(), cl.host_number()};
+        });
+        std::optional<std::string> host_scene;
+        const bool follow_host = host != 0 && host != self;
+        if (follow_host) {
+            host_scene = session.with_presence([&](coop::presence::Presence& p) -> std::optional<std::string> {
+                const coop::presence::Player* who = p.player(host);
+                if (who == nullptr || !who->scene() || who->has_flag(coop::protocol::status::loading)) {
+                    return std::nullopt;
+                }
+                return std::string(*who->scene());
+            });
+        }
+        if (!free || (follow_host && !host_scene)) {
             c.free_since_us = 0;
             return;
         }
@@ -519,6 +535,7 @@ void ComeBackFrame(Core::System& system, std::uint64_t main_base, const Local& l
         in.on = g_come_back_on.load();
         in.place_move = ComeBackPlaceByEnv();
         in.local = local;
+        in.host_scene = host_scene;
         const auto plan = PlanComeBack(in);
         if (const auto* no = std::get_if<ComeBackNo>(&plan)) {
             LOG_INFO(Core, "coop: come back: not made ({}): we stay where the host's game put us ({})",
@@ -1173,7 +1190,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
     // design-unstuck-row-0143: only in a session (solo: the solo frame passes no session; nothing here runs then)
     if (session != nullptr) {
         UnstuckFrame(system, main_base, local, *session, server_now_us, now);
-        ComeBackFrame(system, main_base, local, now, all);   // design-join-load-place-0142 phase 3
+        ComeBackFrame(system, main_base, local, *session, now, all);   // design-join-load-place-0142 phase 3
         ComeBackCheck(local, now);
     } else {
         std::lock_guard lock(g.mutex);

@@ -2036,14 +2036,20 @@ static bool AutoLoadReady(bool test) {
 // OnPad's work; *nav: the host's save loads by itself (its presses run, or come for certain): the player's input held
 // (CoopNavLock, OnPad).
 static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool* nav) {
-    // review-0144-n: CoopSave::TitleScreen is cleared only by the screen's deleting destructor (HOS_COOP_TITLE_GONE).
-    // Should the screen ever go another way, the object is no UITitleScreen any more (TitleUp's own check): the flag
-    // goes too, or every OnTitle reader would take play for the title.
+    // fix-title-gone-warning-race-0151: the game ends its UITitleScreen (a file's load: CloseTitle.module's
+    // SeqExecuteCloseAndUnloadScreen Title_00) through vtable slot 0, its complete destructor (main+0x3406790: a lone
+    // `b` to the base screen's destructor main+0xa82ad0, which first writes the base's vtable), and frees it apart; the
+    // hooked deleting destructor (slot 1, HOS_COOP_TITLE_GONE) never runs then. So the object no longer being a
+    // UITitleScreen IS its destructor's call, the normal end (every load from the title, v0.15.0 rows 1836-1910), not a
+    // problem: the screen is let go here as OnTitle's GONE does (review-0144-n: or every OnTitle reader would take play
+    // for the title). g_screen 0 with the flag on is OnTitle's GONE between its two steps: it ends the flag itself.
     if (CoopSave::TitleScreen()) {
-        const std::uint64_t s = g_screen.load();
-        if (s == 0 || Read64(s) != Main(kTitleVtable)) {
+        std::uint64_t s = g_screen.load();
+        if (CoopTitleNative::TitleScreenEnded(s, s != 0 ? Read64(s) : 0, Main(kTitleVtable)) &&
+            g_screen.compare_exchange_strong(s, 0)) {
             CoopSave::NoteTitleScreen(false);
-            LOG_WARNING(Core, "coop: title: the title screen is gone without its destructor's call (screen {:#x})", s);
+            LOG_INFO(Core, "coop: title: the title screen is gone (its destructor ran: a file's load starts, or the game "
+                           "ends; the focus was last on button {})", CoopSave::TitleFocus());
         }
     }
     {   // (first: a Join from co-op's page on the title's buttons waits for the host's save while that page stays open)

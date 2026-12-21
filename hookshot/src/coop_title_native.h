@@ -126,4 +126,11 @@ std::size_t LetterStep(std::size_t at, int dx, bool repeat);
 // The buttons while the menu's selected row is typed into, `key` focused.
 Look TypingLook(const CoopPauseMenu::View& v, char letter, int key);
 
+// fix-title-gone-warning-race-0151: OnPadRun, while CoopSave::TitleScreen is on: true when the screen object (its
+// first word: `vtable`) is no UITitleScreen any more, i.e. its destructor ran (the game's slot-0 complete destructor,
+// which no hook sees, writes its bases' vtables). Not for `screen` 0: OnTitle's GONE is between its two steps.
+inline bool TitleScreenEnded(std::uint64_t screen, std::uint64_t vtable, std::uint64_t title_vtable) {
+    return screen != 0 && vtable != title_vtable;
+}
+
 }  // namespace CoopTitleNative

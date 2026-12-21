@@ -56,18 +56,28 @@ std::string ModeLine(bool on, std::uint8_t set_by, const std::string& by) {
 }
 
 // The boss door (docs/party-wait.md "The moments"): our Link in the area of one of the eight dungeon bosses
-// (CoopBossScenes::InArea, the boss room's circle and its antechamber) but not in the room, and no fight on.
-std::optional<Moment> BossDoor(const std::string& scene, const proto::Vec3& at) {
+// (CoopBossScenes::InArea, the boss room's circle and its antechamber) but not past its door, and no fight on.
+// fix-party-wait-boss-room-0151: "past its door" is the room's side of the boss door's plane
+// (CoopBossScenes::AtBossDoor), not CoopBossScenes::InRoom (the circle and band alone): Phantom Ganon's
+// arena floor near the door is below his room's band (P2 at y 68.9, the band from 71), so a Link already in the
+// arena was told to wait at the boss door. `boss` is the CoopBossScenes::Bosses() row, for who is here.
+struct DoorMoment {
+    Moment moment;
+    const CoopBossScenes::Boss* boss = nullptr;
+    const CoopBoss::Room* room = nullptr;
+};
+
+std::optional<DoorMoment> BossDoor(const std::string& scene, const proto::Vec3& at) {
     if (CoopBoss::Fighting()) return std::nullopt;
     const CoopBossScenes::Vec p{at[0], at[1], at[2]};
     for (const CoopBossScenes::Boss& b : CoopBossScenes::Bosses()) {
         if (b.room < 0) continue;   // Ganondorf, Ganon, the stage changes: no room (not a moment)
         const CoopBoss::Room* room = CoopBoss::RoomByIndex(static_cast<std::uint8_t>(b.room));
         if (room == nullptr || !proto::same_place(room->scene, scene)) continue;
-        if (CoopBossScenes::InArea(b, room->scene, std::nullopt, scene, p) &&
-            !CoopBossScenes::InRoom(b, room->scene, std::nullopt, scene, p)) {
-            return Moment{Kind::boss_door, "boss:" + std::string(room->scene) + ":" + std::to_string(room->index),
-                          WhereText(Kind::boss_door, std::string(b.name))};
+        if (CoopBossScenes::AtBossDoor(b, scene, p)) {
+            return DoorMoment{Moment{Kind::boss_door, "boss:" + std::string(room->scene) + ":" + std::to_string(room->index),
+                                     WhereText(Kind::boss_door, std::string(b.name))},
+                              &b, room};
         }
     }
     return std::nullopt;
@@ -159,9 +169,11 @@ void Frame(const std::optional<std::string>& scene, const std::optional<proto::V
     Input in;
     in.on = true;
     in.now_us = server_now_us;
+    std::optional<DoorMoment> door;
     if (scene && position) {
         in.scene = *scene;
-        in.moment = BossDoor(*scene, *position);
+        door = BossDoor(*scene, *position);
+        if (door) in.moment = door->moment;
     }
     // Everyone in the session counts, whatever presence shows of them (just joined, on the title, samples gone:
     // not here). Review c123-17: never from CoopPuppet::Collect, which hands over queued sounds and emotes.
@@ -181,7 +193,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<proto::V
                     continue;
                 }
                 const auto pose = p.shown(n, server_now_us);
-                if (pose && CoopTeleport::CheckMove(rooms, *scene, ours,
+                // fix-party-wait-boss-room-0151: at a boss door, another player at that door or already past it (in
+                // the boss's area: the antechamber or the room) is here; the room's way in is the door we wait at.
+                if (pose && door &&
+                    CoopBossScenes::InArea(*door->boss, door->room->scene, std::nullopt, *scene,
+                                           CoopBossScenes::Vec{pose->position[0], pose->position[1],
+                                                               pose->position[2]})) {
+                    ++in.here;
+                } else if (pose && CoopTeleport::CheckMove(rooms, *scene, ours,
                                                     CoopTeleport::Vec{pose->position[0], pose->position[1],
                                                                       pose->position[2]}) == CoopTeleport::MoveCheck::ok) {
                     ++in.here;

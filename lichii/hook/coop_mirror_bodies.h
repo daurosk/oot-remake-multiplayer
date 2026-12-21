@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop_npc_anim.h"
 
 namespace CoopMirrorBodies {
 
@@ -142,7 +143,9 @@ inline constexpr std::uint64_t kAsSlotCount = 0x18;
 inline constexpr std::uint64_t kAsSlotArray = 0x20;
 inline constexpr std::uint64_t kAsSlotEntry = 0x48;
 inline constexpr std::uint64_t kAsSlotName = 0x10;
-inline constexpr std::uint64_t kAsSlotFrame = 0xe8;
+// design-boss-copy-smooth-0151 P1 (review): the playing frame (CoopNpcAnim::kSlotPlayFrame), the one our own Dark
+// Link's sample now carries (PlaysByFrame takes bosses). Was +0xe8: a body compared another kind of frame with it.
+inline constexpr std::uint64_t kAsSlotPlayFrame = 0x10c;
 inline constexpr std::uint64_t kSetAsFrame = 0x37b5d70;  // (controller, slot, s0 = frame)
 inline constexpr std::uint64_t kPlayRequestSize = 0x30;  // +0 actor, +8 name, +0x10 slot, +0x14 rate, +0x18/+0x1c -1
 inline constexpr std::uint64_t kNameCell = 0x40;

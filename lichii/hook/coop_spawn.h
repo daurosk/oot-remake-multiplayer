@@ -14,6 +14,7 @@
 //   the owner's remove (the game's own explosion), deletes the others.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <cstdint>
@@ -149,6 +150,9 @@ struct Copy {
     // Issue 166: not empty: a key of the actor's own SLink user, played
     // once on it the same way after `effect` (the landing sound).
     std::string sound;
+    // design-trial-weapon-looks-0144 P5: the look keys (CoopWeaponLook kKey* bits) its owner's thing wears, each
+    // emitted once on the copy's own ELink user the same way, before the effect (0: none).
+    std::uint8_t look_keys = 0;
     // Always the game's own actor of that name, never the pack's stand-in:
     // the shootable the game makes has the effect user the key belongs to.
     bool real = false;
@@ -230,6 +234,13 @@ public:
     // of them is removed as exploded however young (it is set off on its first live frame, and GoneReason's
     // kExplodeMinUs would say gone: every copy deleted with no blast). Empty (the default, no run): as before.
     void SetRunnerMade(std::set<std::uint64_t> addresses) { runner_made_ = std::move(addresses); }
+    // design-trial-weapon-looks-0144 P5: the look bits (CoopWeaponLook: bits 0-1 element, 2 Edge, 3 Powder) our item
+    // rows give each kind of our own shots (CoopProjectiles::Kind order), and the Runner's made actors' by address.
+    // Sent with the object (component 40 shot_look) so its copies wear the same keys. All 0 (no run): nothing sent.
+    void SetShotLooks(std::array<std::uint8_t, 8> by_kind, std::map<std::uint64_t, std::uint8_t> made) {
+        shot_looks_ = by_kind;
+        made_looks_ = std::move(made);
+    }
     // P1b (design N4): the actors here that are live copies of another player's effect actor (its spawn had the
     // effect bit). Their hits on our own Link are dropped (CoopRogueMake, PvP off).
     std::set<std::uint64_t> EffectCopyAddresses() const;
@@ -433,6 +444,7 @@ private:
         bool flower = false;  // row 332: a lifted bomb flower fruit (placed: never handed on, never deleted)
         bool touched = false;  // fix-owner5b-u4: our bombchu touched a puppet and was blown (`blown` too)
         bool rogue_effect = false;  // Trial of Courage P1b: made by our Effect Runner (SetRunnerMade)
+        std::uint8_t look = 0;      // weapon looks P5: its look bits as last sent (component 40)
     };
     struct Remote {
         std::uint64_t key = 0;
@@ -463,6 +475,7 @@ private:
         std::string sound;            // ... and its landing sound's key (HitSound)
         bool live = false;            // the director had it on the list
         bool rogue_effect = false;    // Trial of Courage P1b: its spawn had object_spawn::effect
+        std::uint8_t look = 0;        // weapon looks P5: its owner's look bits (component 40; 0: none)
         // Issue 169: in the owner's hands (shown as the held stand-in, along
         // `held_path` kHeldBehindUs late), and the owner's animation.
         bool held = false;
@@ -590,6 +603,9 @@ private:
     CoopBombShare::PouchWatch chu_pouch_;  // fix-owner5b-u4: SetChuPouch
     std::vector<std::pair<std::uint8_t, Vec3>> puppet_places_;  // fix-owner5b-u4: SetPuppetPlaces
     std::set<std::uint64_t> runner_made_;  // Trial of Courage P1b: SetRunnerMade
+    std::array<std::uint8_t, 8> shot_looks_{};       // P5: SetShotLooks
+    std::map<std::uint64_t, std::uint8_t> made_looks_;
+    std::uint8_t LookOf(std::uint64_t address, const Own& m) const;
     std::set<std::uint64_t> lifted_by_us_;  // SetLiftedByUs
     std::optional<CoopLiftPlayer::GameHeld> our_held_;  // SetOurHeld (row 390)
     std::set<std::uint64_t> held_stand_ins_;  // SetHeldStandIns (row 501 F3a)
@@ -839,6 +855,7 @@ private:
         bool trail = false;     // the TrailStandIn (also `effects`)
         bool emitted = false;   // Copy::effect was played (or could not be) once
         bool sounded = false;   // Copy::sound was played (or could not be) once
+        std::uint8_t looked = 0;  // Copy::look_keys emitted (or refused) once each
         std::string copy_of;  // the shared actor's name (Copy::actor)
         bool reflected = false;  // row 177: our Link sent this shot copy back (said once)
         int hits_noted = 0;      // row 177: its hit lists logged (at most 3 times, when not empty)
@@ -935,6 +952,9 @@ private:
     std::vector<std::size_t> emits_;    // slots with an effect to play this frame
     bool emit_found_ = false;           // the search found the key: emit next
     bool emit_sound_ = false;           // the search/emit under way is Copy::sound's (SLink user)
+    bool emit_look_ = false;            // ... is one of Copy::look_keys (ELink user; weapon looks P5)
+    std::uint8_t emit_look_key_ = 0;
+    unsigned look_notes_ = 0;
     std::size_t sounds_done_ = 0;
     std::map<std::string, int> effect_fails_;  // EffectStandIn failures in a row, by shared actor
     std::set<std::string> no_effects_;         // ... kStandInTries times: the plain stand-in again

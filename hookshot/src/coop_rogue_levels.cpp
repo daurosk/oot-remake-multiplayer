@@ -140,6 +140,7 @@ void Chosen(Levels& L, const pk::Chosen& c) {
         (c.automatic ? " (auto)" : " (player)"));
     if (row->kind == lv::Kind::grant) {   // (P3: given on the next present frame, coop_rogue_grants)
         CoopRogueGrants::Queue(c.id, level);
+        CoopRogueEffectsGame::OwnPickedGrant(c.id, level);   // (aura P3: Defence / Heart / Magic light a kind)
         return;
     }
     if (arsenal.empty()) return;

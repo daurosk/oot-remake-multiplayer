@@ -890,6 +890,10 @@ void Table::Publish(const std::vector<Boss>& bosses) {
 // 12-15: only a ground pound under him woke it), shows as one animation that goes nowhere. Within kTakeoverWatchSteps
 // of a take-over: kTakeoverStillSteps so, at most kMaxTakeoverRechoices per take-over ('take-over stuck: restarted');
 // else kIdleStillSteps, at most kMaxIdleRechoices per still stretch ('idle: restarted').
+// fix-boss-gohma-intro-0151: never a pre-battle wait (anim::IsPreBattle: Gohma's Pre_Battle_Ceiling_*). It is a move
+// her own AI chose (her root's PreBattle start), held until a Link finds her (row 303); a re-choice there took her out
+// of it with no intro (rc-0151-2, the owner's game: 'take-over stuck: restarted ('Pre_Battle_Ceiling_Wait' ...)'
+// twice, then she walked into a wall).
 // build-twinrova-midbeam-0144: a sister made ours mid-attack holds the copied move (her AI flies under it, lock back on):
 // CopiedMoveWatch counts frames in it with no attack of hers, place not read; kTakeoverStillSteps -> lock clear + re-choice.
 // design-boss-softlocks-0144 P3: the second Iron Knuckle of a throne pair stays seated. Its own Sit stands it up from
@@ -937,7 +941,7 @@ void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
         e.made_ours_at != 0 && steps_ - e.made_ours_at <= kTakeoverWatchSteps && !e.takeover_alive;
     const bool judged = b.position && !e.event_held && !e.dying && !(NotBegun(b.name) && !e.hit) &&
                         StallJudged(b.animation, b.life) && !coop::protocol::anim::IsStun(b.animation) &&
-                        !member_waits && (takeover || b.own_attack.value_or(false) || IdleWaitJudged(b.name)) &&
+                        !coop::protocol::anim::IsPreBattle(b.animation) && !member_waits && (takeover || b.own_attack.value_or(false) || IdleWaitJudged(b.name)) &&
                         (takeover ? e.takeover_rechoices < kMaxTakeoverRechoices : e.idle_rechoices < kMaxIdleRechoices);
     const auto moved = [&] {
         float d2 = 0.0f;

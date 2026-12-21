@@ -56,6 +56,7 @@ struct FlagStats {
   std::uint64_t deltas_added = 0;      // host: count deltas added to the game (in applied too)
   std::uint64_t kept_local = 0;        // snapshot entries skipped over a pending change
   std::uint64_t snapshot_exact = 0;    // player: join snapshot values written as they are (#96)
+  std::uint64_t snapshot_counts_rebased = 0;  // player: a snapshot count taken as it is in a load window (0151)
   std::uint64_t not_shared = 0;        // incoming entries not in the shared list
   std::uint64_t pickups_learned = 0;   // 64-bit keys taken as pickups from a message
   std::uint64_t pickup_resets = 0;     // a pickup's 0, ours or incoming: not passed on

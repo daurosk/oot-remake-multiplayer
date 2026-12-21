@@ -27,6 +27,7 @@
 #include "coop_mod_data.h"
 #include "coop_objects.h"
 #include "coop_projectiles.h"
+#include "coop_weapon_look.h"
 #include "coop_puppet.h"
 #include "coop_pvp_native.h"
 #include "coop_rogue_effects_game.h"
@@ -175,6 +176,12 @@ struct State {
 };
 
 std::atomic<bool> g_armed{false};
+// design-trial-weapon-looks-0144 Q + P2: the look bits our owned rows give each item (LookBits), set by Refresh.
+constexpr std::size_t kItems = static_cast<std::size_t>(ra::Item::effect) + 1;
+std::array<std::atomic<std::uint8_t>, kItems> g_looks{};
+// Phase 5: the look bits our effect rows give what their parent row makes (CoopWeaponLook::MadeKind), by parent.
+constexpr std::array<std::string_view, 2> kMadeParents{"bomb_bloom", "chu_pack"};
+std::array<std::atomic<std::uint8_t>, kMadeParents.size()> g_made_looks{};
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_zero{false};   // P4: an owned row acts on a zero take (ri::AnyZeroRow)
 
@@ -228,6 +235,20 @@ bool EnemyKind(CoopDifficulty::Kind k) {
 void Refresh() {
     State& s = TheState();
     g_armed.store(s.loadout.Any(), std::memory_order_release);
+    std::array<std::uint8_t, kItems> looks{};
+    for (const ri::Owned& o : s.loadout.All()) {
+        const auto at = o.row != nullptr ? static_cast<std::size_t>(o.row->item) : kItems;
+        if (at < kItems) looks[at] = CoopWeaponLook::Merge(looks[at], CoopWeaponLook::BitsOf(*o.row));
+    }
+    for (std::size_t i = 0; i < kItems; ++i) g_looks[i].store(looks[i], std::memory_order_release);
+    std::array<std::uint8_t, kMadeParents.size()> made{};
+    for (const ri::Owned& o : s.loadout.All()) {
+        if (o.row == nullptr || o.row->item != ra::Item::effect) continue;
+        for (std::size_t i = 0; i < kMadeParents.size(); ++i) {
+            if (o.row->of == kMadeParents[i]) made[i] = CoopWeaponLook::Merge(made[i], CoopWeaponLook::BitsOf(*o.row));
+        }
+    }
+    for (std::size_t i = 0; i < made.size(); ++i) g_made_looks[i].store(made[i], std::memory_order_release);
     g_busy.store(!s.probes.empty() || s.cond_ask.has_value(), std::memory_order_release);
     const bool zero = ri::AnyZeroRow(s.loadout.All());
     g_zero.store(zero, std::memory_order_release);
@@ -271,9 +292,14 @@ void Walk(State& s, CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t 
             }
             return false;
         }
-        if (s.solo && made.count(a) == 0) {
+        if (made.count(a) == 0) {
             if (const auto* info = CoopProjectiles::Find(name)) {
-                s.shots[a] = {static_cast<std::uint8_t>(CoopProjectiles::CauseOf(info->kind)), now_ms};
+                if (s.solo) s.shots[a] = {static_cast<std::uint8_t>(CoopProjectiles::CauseOf(info->kind)), now_ms};
+                // design-trial-weapon-looks-0144 P5: our own shot or thrown thing wears its item's look (keys started
+                // once on its own user). In a session OwnShots names ours; another player's copy never.
+                if (s.solo || CoopProjectiles::TheOwnShots().Find(a, CoopEvery::NowUs())) {
+                    CoopWeaponLookGame::NoteShot(a, info->kind, LookBits(CoopWeaponLook::ShotItem(info->kind)), now_ms);
+                }
             }
         }
         return false;
@@ -457,6 +483,17 @@ void OwnerCond(State& s, CoopPuppet::Guest& guest, const ro::Due& d, std::uint64
 }  // namespace
 
 bool Armed() { return g_armed.load(std::memory_order_acquire); }
+
+std::uint8_t LookBits(ra::Item item) {
+    const auto at = static_cast<std::size_t>(item);
+    return at < kItems ? g_looks[at].load(std::memory_order_acquire) : 0;
+}
+std::uint8_t MadeLookBits(std::string_view parent) {
+    for (std::size_t i = 0; i < kMadeParents.size(); ++i) {
+        if (kMadeParents[i] == parent) return g_made_looks[i].load(std::memory_order_acquire);
+    }
+    return 0;
+}
 bool Busy() { return g_busy.load(std::memory_order_acquire) || ro::Pending(); }
 
 std::string Arm(std::string_view id, int level, bool dev) {

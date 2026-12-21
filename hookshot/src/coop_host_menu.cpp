@@ -411,7 +411,7 @@ int Menu::HostStart(const HosCoopHostOptions* o) {
     job.friends_only = !loopback && COOP_HAS(o, HosCoopHostOptions, friends_only) && o->friends_only != 0;
     if (job.friends_only) {
         if (!hooks_.steam_helper || hooks_.steam_helper().empty()) {
-            Fail("Steam friends only needs the Steam link (squadala-steam-link next to the co-op module, steam = on)",
+            Fail("Steam friends only needs Steam: turn on Settings > Use Steam (and the Steam link next to the co-op module)",
                  HOS_COOP_PROBLEM_STEAM);
             return 0;
         }
@@ -484,6 +484,10 @@ void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
                                                    job.difficulty_enemies, job.difficulty_no_scale,
                                                    job.difficulty_boss_life, job.difficulty_boss_damage);
         config.session.approve_joins = job.approve_joins;
+        // design-boss-sync-plus-0151 E1 fallback (as coop_server's): the stun hand-over of a steered boss back on.
+        if (const char* v = std::getenv("LICHII_COOP_BOSS_STUN_HANDOVER"); v != nullptr && std::strcmp(v, "1") == 0) {
+            config.session.boss_steered_stun_stays = false;
+        }
         config.session.seed_gate = hooks_.seed_gate;
         config.session.same_network_open = job.same_network_open;
         config.session.max_players = job.max_players;
@@ -755,7 +759,7 @@ int Menu::Join(const HosCoopJoinOptions* o, const std::string& asker) {
         }
         std::string program = hooks_.steam_helper ? hooks_.steam_helper() : std::string();
         if (program.empty()) {
-            Fail("a Steam code needs the Steam link (squadala-steam-link next to the co-op module, steam = on)",
+            Fail("a Steam code needs Steam: turn on Settings > Use Steam (and the Steam link next to the co-op module)",
                  HOS_COOP_PROBLEM_STEAM);
             return 0;
         }

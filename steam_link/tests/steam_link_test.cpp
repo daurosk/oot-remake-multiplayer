@@ -496,6 +496,51 @@ TEST_CASE("steam_link: two guests that joined without a lobby link up by the mem
   CHECK(at_b[0] == std::vector<std::uint8_t>{kFrameData, 4, 0, 'h', 'i'});
 }
 
+TEST_CASE("steam_link: LINK (Addendum 0151): two guests with no host to dial link up, only after MEET, one port with a later OPEN") {
+  std::string why;
+  REQUIRE(net_start(why));
+  Hub hub;
+  FakeSteam a_steam(hub, 200), b_steam(hub, 300);
+  Side as, bs;
+  Link a(a_steam, as.config());
+  Link b(b_steam, bs.config());
+  a.command("LINK");   // (before MEET: nothing)
+  CHECK(as.last("LINK ").empty());
+  CHECK(a.link_port() == 0);
+  a.command("MEET 27");
+  b.command("MEET 27");
+  a.command("LINK");
+  b.command("LINK");
+  REQUIRE_FALSE(as.last("LINK ").empty());
+  CHECK(word(as.last("LINK "), 1) == std::to_string(a.link_port()));
+  CHECK(a.met());   // (no host way: still waiting for a DIAL that may never come)
+  a.command("LINK");   // (asked again: the same port)
+  CHECK(word(as.last("LINK "), 1) == std::to_string(a.link_port()));
+  LinkGame ga, gb;
+  REQUIRE(ga.sock.open(0, why));
+  REQUIRE(gb.sock.open(0, why));
+  ga.helper = static_cast<std::uint16_t>(std::stoi(word(as.last("LINK "), 1)));
+  gb.helper = static_cast<std::uint16_t>(std::stoi(word(bs.last("LINK "), 1)));
+  ga.open(6, 300);
+  gb.open(6, 200);
+  ga.got({&a, &b}, 3);
+  CHECK(a.links() == 1);
+  CHECK(b.links() == 1);
+  ga.frame(kFrameData, 6, {'h', 'i'});
+  auto at_b = gb.got({&a, &b}, 10);
+  REQUIRE(at_b.size() == 1);
+  CHECK(at_b[0] == std::vector<std::uint8_t>{kFrameData, 6, 0, 'h', 'i'});
+  gb.frame(kFrameData, 6, {'y', 'o'});
+  auto at_a = ga.got({&a, &b}, 10);
+  REQUIRE(at_a.size() == 1);
+  CHECK(at_a[0] == std::vector<std::uint8_t>{kFrameData, 6, 0, 'y', 'o'});
+  // The helper ends (QUIT): the game is told BYE, the links are gone.
+  a.command("QUIT");
+  CHECK(a.done());
+  CHECK(as.last("BYE") == "BYE");
+  CHECK(a.link_port() == 0);
+}
+
 TEST_CASE("steam_link: nobody outside the lobby gets a way in") {
   std::string why;
   REQUIRE(net_start(why));

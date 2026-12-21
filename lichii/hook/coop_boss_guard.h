@@ -9,7 +9,11 @@
 // bit 1; the forms' anchor uses 0x80000000), and the game's setter main+0x158d40(body, flag) is called when a value
 // leaves 0 or comes back to 0, as the game's own requesters do (CoopFormAnchor::kNoHitSetter has the citations).
 // The bodies are keyed by their own address, so no body is matched across games: the whole copy follows the owner's
-// whole verdict. The game's own bits are never cleared: a copy its own game holds unhittable while the owner's takes
+// whole verdict. fix-boss-copy-nonleader-0151: held only for the owner's bodies_no_hit (every body of its own in
+// no-hit mode: its game turned contact off), never for its invincibility alone (takes_no_hit), which 0.15.0 held too:
+// our bit turns contact off, so a non-leader's reflected Twinrova beam, Phantom Ganon ball, seed, bomb or boomerang
+// passed through the copy and only the leader could open a boss (Dark Link: no invincibility, so it worked). A hit on
+// an invincible owner's copy goes to the owner as any copy hit (its damage step judges the life). The game's own bits are never cleared: a copy its own game holds unhittable while the owner's takes
 // hits stays so (its move runs the owner's verbs, so that window is the copy delay's). Our bit comes off when the
 // owner's opens, the copy becomes ours, or the fallback key (LICHII_COOP_BOSS_COPY_BOARD=0) is turned off.
 #pragma once

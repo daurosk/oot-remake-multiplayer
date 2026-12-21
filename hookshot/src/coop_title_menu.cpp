@@ -488,6 +488,10 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     o.list_room = On(IniGet(options_ini, "list_room"));
     o.public_game = On(IniGet(options_ini, "public_game"));
     o.friends_only = On(IniGet(options_ini, "friends_only"));   // (design-lobby-sections-0144 phase 2: unset = off)
+    {   // (steam-opt-in-0151: no line or an empty one, not asked)
+        const auto v = IniGet(options_ini, "LICHII_COOP_STEAM");
+        o.steam = !v || Trim(*v).empty() ? 0 : Off(std::string(Trim(*v))) ? 2 : 1;
+    }
     o.upnp = !Off(IniGet(options_ini, "upnp"));
     if (const auto v = IniGet(options_ini, "server_password"); v && PasswordOk(*v)) {
         o.password = *v;
@@ -660,6 +664,7 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
     o = list_room ? IniSet(o, "list_room", "on", true) : IniUnset(o, "list_room");
     o = public_game ? IniSet(o, "public_game", "on", true) : IniUnset(o, "public_game");
     o = friends_only ? IniSet(o, "friends_only", "on", true) : IniUnset(o, "friends_only");
+    if (steam != 0) o = IniSet(o, "LICHII_COOP_STEAM", steam == 1 ? "on" : "off", true);   // (not asked: no line)
     // (the relay: the kit's default needs no line; a room name, or none)
     // A line whose value did not change is kept as the player wrote it (its spacing and a comment after it).
     if (std::string(Trim(IniGet(o, "relay").value_or(kDefaultRelay))) != relay) {
@@ -840,7 +845,11 @@ bool NeedsNameLookup(std::string_view server) {
 std::optional<std::string> BareJoinName(std::string_view join_line) {
     const std::string_view t = Trim(join_line);
     const std::string_view address = t.substr(0, t.find_first_of(" \t"));
-    if (address.empty() || address.find_first_of(".:@") != std::string_view::npos || !RoomNameOk(address)) {
+    // fix-steam-code-tab-join-0151: a Steam code ("S-<code>", with or without its password) is never a PC or a room
+    // name: it goes to the Steam join as it is (NeedsNameLookup no, HostMenu's IsSteamCode), as the title menu's
+    // Join takes it. Read as a bare name, the Multiplayer tab joined "S-<code>@relay" and the relay had no room.
+    if (address.empty() || address.find_first_of(".:@") != std::string_view::npos || !RoomNameOk(address) ||
+        CoopSteamLink::IsSteamCode(address)) {
         return std::nullopt;
     }
     return std::string(address);

@@ -1608,7 +1608,20 @@ class BuildPackTest(unittest.TestCase):
             "Component/SLink/Seed.engine__component__SLinkParam.bgyml": byml.dumps({"UserName": "Shootable_DekuSeed"}),
             "Component/XLink/Seed.engine__component__XLinkParam.bgyml": byml.dumps({}),
         }
-        self.assertEqual(build.STAND_IN_XLINK, ("CoopShotFx_Seed", "CoopShotFx_Arrow", "CoopShotTrail_Seed"))
+        self.assertEqual(build.STAND_IN_XLINK, ("CoopShotFx_Seed", "CoopShotFx_Arrow", "CoopShotTrail_Seed",
+                                                "CoopShot_Hook", "CoopShot_HookLong", "CoopShot_Boomerang"))
+        # design-trial-weapon-looks-0144 P5: the tip and boomerang stand-ins keep the shootable's own effect user
+        # (a copy wears its thrower's Coop_Look_* keys), still nothing that can hit or move by itself.
+        for src, name in (("Shootable_Hook", "CoopShot_Hook"), ("Weapon_Boomerang", "CoopShot_Boomerang")):
+            _, tip_ap, _ = build.build_stand_in(
+                {f"Actor/{src}.engine__actor__ActorParam.bgyml": byml.dumps(seed)}, src, name)
+            tip = byml.loads(tip_ap)["Components"]
+            self.assertEqual(tip["ELinkRef"], seed["Components"]["ELinkRef"])
+            for k in ("PhysicsRef", "AIInfoRef", "AttackRef", "ShootableRef", "SensorRef", "LifeRef"):
+                self.assertNotIn(k, tip)
+            tip_row = build.stand_in_row({"__RowId": src, "ActorName": src, "ELinkUserName": "U"}, name)
+            self.assertEqual(tip_row["ELinkUserName"], "U")
+            self.assertNotIn("ActorName", tip_row)
         pack, ap, names = build.build_stand_in(members, "Shootable_DekuSeed", "CoopShotFx_Seed")
         comps = byml.loads(ap)["Components"]
         for k in ("ModelInfoRef", "ELinkRef", "XLinkRef"):
@@ -5721,7 +5734,9 @@ class NupTest(unittest.TestCase):
                          # design-native-copies-uses-0144 U2: the gear twins' items the looks do not extract, and
                          # the shields' shared collection (ResidentCommon)
                          {f"Pack/Actor/{i}.pack.zs" for i in native_copy.GEAR if i not in look_items.ITEMS} |
-                         {native_copy.GEAR_SHARED_PACK},
+                         {native_copy.GEAR_SHARED_PACK} |
+                         # design-trial-weapon-looks-0144 P1: the effect table the weapon looks go in + the static sets
+                         {"/".join(build.ELINK_GLOB), "/".join(build.STATIC_EFFECT_GLOB)},
                          set(dumpcheck.OPTIONAL))
         seed = "Pack/Actor/Shootable_DekuSeed.pack.zs"
         nup.write_nup(self.path, [(self.TID, 0, nup.KIND_BASE, dict(self.base, **{seed: (b"seed", nup.CODEC_RAW)}))])
@@ -6190,7 +6205,8 @@ class NupFilesCoverTest(unittest.TestCase):
         from puppet_pack import native_copy, tag_table
         named = set(dumpcheck.REQUIRED + dumpcheck.OPTIONAL)
         want = {native_copy.PLAYER_DEATH_TABLE: "native_copy.PLAYER_DEATH_TABLE",
-                tag_table.GLOB: "tag_table.GLOB"}
+                tag_table.GLOB: "tag_table.GLOB", "/".join(build.ELINK_GLOB): "build.ELINK_GLOB",
+                "/".join(build.STATIC_EFFECT_GLOB): "build.STATIC_EFFECT_GLOB"}
         sources = [s for s, _ in build.STAND_INS] + [s for _, s in build.FIELD_STAND_INS]
         sources += [s for _, s, _, _ in build.IMPACTS if s]
         sources += [build.IMPACT_SOURCE, build.LIFTABLE_SOURCE, build.ATTENTION_SOURCE, build.PERCEPTION_SOURCE]

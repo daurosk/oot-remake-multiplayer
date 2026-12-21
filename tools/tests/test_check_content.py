@@ -215,6 +215,13 @@ class UnlistedPythonTests(unittest.TestCase):
         files = check_content.tracked_files(root)
         self.assertEqual(check_content.unlisted_cpp_tests(files, check_content.listed_cpp_tests(root, files)), [])
 
+    def test_v3_source_tests_only_by_name_until_p3(self):
+        """design-v3-to-v4-test-move-0145 P2-A: the five Longshot 3 source tests CI no longer runs are passed by full
+        path only; any other unrun test (or the same name elsewhere) still fails."""
+        paths = list(check_content.V3_SOURCE_TESTS_UNTIL_P3) + ["tools/other/null_guards_test.py", "tools/hookshot/new_test.py"]
+        self.assertEqual(len(check_content.V3_SOURCE_TESTS_UNTIL_P3), 5)
+        self.assertEqual(check_content.unlisted_python_tests(paths, ""), ["tools/other/null_guards_test.py", "tools/hookshot/new_test.py"])
+
     def test_windows_separators_count(self):
         self.assertEqual(check_content.unlisted_python_tests(["tools\\x\\tests\\test_q.py"], ""), ["tools\\x\\tests\\test_q.py"])
 

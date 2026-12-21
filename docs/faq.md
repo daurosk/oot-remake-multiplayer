@@ -55,6 +55,13 @@ Yes: `Revert.bat` in the kit's `Tools` folder (`bash revert.sh` on Linux) puts b
 
 Share it only with the people you play with. It holds your internet address, the port and the join password, so anyone who has it can join while your server window is open. It stops working when you stop hosting, and each Host makes a new password (unless you set `server_password` or host with a room name, whose password is kept: [change it](play-online.md) to shut an old code out). More in [SECURITY.md](../SECURITY.md).
 
+## Does co-op use my Steam account?
+
+Only if you say yes. The first time you open Host a game or Join a game, the game asks "Use Steam?" once. No (the
+default, and B) keeps everything of Steam off: no Steam link, no Friends list, no Steam code, and nobody learns your
+Steam id; you still play by password, room, invite code, address or LAN. Yes adds Steam friends' games, Steam codes and
+Steam's relays. Change it later in Settings > Use Steam ([play-online.md](play-online.md), "Steam").
+
 ## Emulator or Longshot?
 
 Releases from 0.10.1 on are Longshot only: no emulator, but it needs a graphics card with mesh shaders (NVIDIA RTX 20 or newer, AMD RX 6000 or newer), 16 GB of RAM and a long first build ([setup.md](setup.md)). Emulator players keep the last emulator release, the early test release of 2026-11-12 on the [releases page](https://github.com/daurosk/oot-remake-multiplayer/releases). The two cannot play together: every player needs the same release.

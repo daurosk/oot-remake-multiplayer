@@ -167,7 +167,11 @@ struct Request {
                       // design-custom-models-0145 phase 2: kModel: `text` the custom model to wear from the next start
                       // ("" Link): the module writes it to the kit's coop-model.txt. kRestart: Longshot's own Restart
                       // (CoopPause::WantRestart), as the Mods tab's.
-                      kModel, kRestart };
+                      kModel, kRestart,
+                      // steam-opt-in-0151: the player's Use Steam answer (the question page, Settings' Use Steam row):
+                      // `text` "on" or "off" (options().steam set too); "on\n<code>": a Steam code join that waited
+                      // for the answer goes on
+                      kSteam };
     Kind kind = Kind::kHost;
     std::string text;
 };
@@ -211,6 +215,9 @@ struct Session {
     // Steam friends row); hosting: its Steam code ("" none yet) and HosCoopStatus::steam_state (0 off, 1 starting,
     // 2 ready, 3 failed). The Code row keeps the other code (room, join code or invite code) for friends without Steam.
     bool steam_link = false;
+    // steam-opt-in-0151: the Steam link program is in this kit, whatever the player's answer (CoopSteamLink::
+    // HelperProgram): Use Steam is asked (options().steam 0) and shown in Settings only then. steam_link: here and yes.
+    bool steam_here = false;
     std::string steam_code;
     int steam_state = 0;
     std::vector<std::string> lines;   // what it is doing or what went wrong, in plain words
@@ -420,6 +427,9 @@ public:
     // The answer to the last request, shown until the next press ("Settings
     // saved.", "Copy your friend's answer code first").
     void SetNote(std::vector<std::string> lines);
+    // steam-opt-in-0151: a Steam code join while Use Steam is not on: the question page asks first (Yes joins it,
+    // No stays). False when the kit has no Steam link (nothing to ask).
+    bool AskSteam(std::string code);
     const std::vector<std::string>& NoteLines() const { return note_; }
     // The last code this game joined with, offered first on the Join page as
     // "Join <host> again" (one press). An empty code: no such row.
@@ -590,7 +600,8 @@ private:
         kHvCopy,   // (Phase 3: the checklist's Copy setup)
         // design-rogue-core P1b: Game modes' Trial of Courage row and its page's rows
         kOpenTrial, kTrialArena, kTrialStart, kTrialEnd, kTrialInfo, kTrialAgain, kTrialBack,
-        kTrialLeave, kTrialRejoin   // design-trial-guest-page-0145 P2: a guest's rows
+        kTrialLeave, kTrialRejoin,   // design-trial-guest-page-0145 P2: a guest's rows
+        kSteam   // steam-opt-in-0151: Settings' Use Steam row, and the question page that asks it first
     };
     struct Line;   // a row, what it does and its help
     std::vector<Line> Lines() const;
@@ -678,6 +689,13 @@ private:
     bool local_reshape_ = false;
     Act question_act_ = Act::kNone;   // the question page asks before this (kLeave)
     Page question_from_ = Page::kMain;   // and No goes back here
+    // steam-opt-in-0151: Use Steam asked before this page opens (Host a game, Join a game, a games list), with this
+    // row, or before this Steam code join (steam_join_)
+    Page steam_to_ = Page::kMain;
+    Act steam_select_ = Act::kNone;
+    std::string steam_join_;
+    bool SteamAsks() const { return session_.steam_here && options_.steam == 0; }
+    void SteamAnswer(bool yes);
     Page rules_from_ = Page::kHost;   // Game rules was opened from here (Host a game or Your game)
     Page trial_from_ = Page::kGameModes;   // Trial of Courage was opened from here (Game modes, the title's first page or Host page)
     bool paste_join_ = false;   // Paste code and join: the paste that comes joins at once

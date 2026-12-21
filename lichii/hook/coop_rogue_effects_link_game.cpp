@@ -3,6 +3,7 @@
 // The Link-side rows in the game (coop_rogue_effects_link_game.h).
 #include "coop_rogue_effects_link_game.h"
 
+#include "coop_rogue_aura_game.h"
 #include "coop_rogue_combos.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -23,6 +25,8 @@
 #include "coop_puppet.h"
 #include "coop_puppet_sound.h"
 #include "coop_pvp_game.h"
+#include "coop_rogue_items_game.h"
+#include "coop_weapon_look.h"
 
 namespace CoopRogueEffectsLinkGame {
 namespace {
@@ -40,7 +44,9 @@ constexpr std::uint64_t kHandlesAt = 0x08;    // kHandles handles of 8 bytes: 0 
 constexpr std::size_t kHandles = 8;
 constexpr std::uint64_t kTextAt = 0x50;
 constexpr std::size_t kTextMax = 63;
-constexpr std::size_t kBlockSize = 0x100;
+constexpr std::uint64_t kWeaponLookAt = 0xa0;   // CoopWeaponLookGame's room (design-trial-weapon-looks-0144 Q)
+constexpr std::size_t kBlockSize = 0x300;   // (P4: the weapon look's 17 looks, two handles each)
+static_assert(kTextAt + kTextMax + 1 <= kWeaponLookAt && kWeaponLookAt + CoopWeaponLookGame::kSize <= kBlockSize);
 constexpr std::size_t kJobsMax = 16;          // looks waiting (more: the oldest go)
 constexpr std::uint64_t kSayEveryHits = 25;   // the Life step's counts said this often
 
@@ -78,13 +84,15 @@ struct Job {
     std::string key;
 };
 
-enum class Pending : std::uint8_t { none, malloc, search, emit, kill, nayru_start, nayru_stop };
+enum class Pending : std::uint8_t { none, malloc, search, emit, kill, nayru_start, nayru_stop, weapon_look };
 
 struct State {
     std::mutex mutex;
     rl::Loadout loadout;
+    std::map<std::uint8_t, int> grants;  // aura P3: the grant rows a run's picks own (id, level); the Loadout holds rows
     std::uint64_t block = 0;
     Pending pending = Pending::none;
+    bool aura_call = false;  // the call in flight is the upgrade looks' (After routes it there)
     std::deque<Job> jobs;
     std::optional<Job> doing;
     std::uint64_t user = 0;         // the effect user the job's key goes to
@@ -100,6 +108,7 @@ struct State {
     std::uint64_t magic_at = 0;     // our Link's magic record value (0: not found)
     std::uint64_t magic_link = 0;   // ... found on this actor
     std::set<std::string> missing;  // keys our user does not have (said once)
+    CoopWeaponLook::Wants looks{};  // the weapon look's wanted bits a piece (Step)
     std::uint64_t said_warded = 0, said_fortified = 0, said_mighty = 0, said_frosted = 0;
 };
 
@@ -202,6 +211,32 @@ void SayCounts(State& s) {
     say(g_frosted.load(std::memory_order_relaxed), s.said_frosted, "ice_arrow: our hits on frozen enemies raised so far");
 }
 
+// (lock held) design-trial-upgrade-aura-0144 P1: the upgrade looks on our Link, after this side's own calls: the kinds
+// of the rows owned (none in an enemy form: F8, his Link is hidden and his emits answered), held while the rows are.
+std::optional<CoopPuppet::Call> AuraStep(State& s, CoopPuppet::Guest& guest, const Here& here) {
+    namespace au = CoopRogueAura;
+    const auto grant = [&s](std::uint8_t id) {
+        const auto it = s.grants.find(id);
+        return it == s.grants.end() ? 0 : it->second;
+    };
+    const au::Kinds want =
+        here.hold.in_form ? 0
+                          : static_cast<au::Kinds>(au::KindsOwned([&s](std::string_view id) { return s.loadout.Level(id); }) |
+                                                   au::KindsOwnedGrants(grant));  // (P3: a grant pick's kinds too)
+    if (want == 0 && !CoopRogueAuraGame::Busy()) {
+        return std::nullopt;  // (idle: no run, no kind, nothing of ours playing: no call)
+    }
+    CoopRogueAuraGame::Here a;
+    a.main = here.main;
+    a.link = here.link;
+    a.want = want;
+    a.held = here.hold.Any();
+    a.now_ms = here.now_ms;
+    auto call = CoopRogueAuraGame::Step(guest, a);
+    s.aura_call = call.has_value();
+    return call;
+}
+
 // (lock held) The next call of the job being done, or of the next job.
 std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
     while (s.main != 0) {
@@ -287,6 +322,34 @@ std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
     return std::nullopt;
 }
 
+// (lock held) design-trial-weapon-looks-0144 Q: when the Link-side rows have no call, our weapon's look (the Ember
+// Stick's own flame on our drawn stick) gets its step, in our block (made here when only it needs one).
+std::optional<CoopPuppet::Call> WeaponLook(State& s, CoopPuppet::Guest& guest) {
+    if (s.main == 0 || s.link == 0 || !CoopWeaponLookGame::Wanted(s.looks)) {
+        return std::nullopt;  // (no element row and nothing to put out: no read; a load: next frame)
+    }
+    if (s.block == 0) {
+        CoopPuppet::Call c;
+        c.function = s.main + CoopPuppet::addr::kMalloc;
+        c.x[0] = kBlockSize;
+        s.pending = Pending::malloc;
+        return c;
+    }
+    auto c = CoopWeaponLookGame::Next(guest, s.main, s.link, s.block + kWeaponLookAt, s.looks, s.now_ms);
+    if (c) {
+        s.pending = Pending::weapon_look;
+    }
+    return c;
+}
+
+// (lock held) The Link-side rows' next call, else the weapon look's.
+std::optional<CoopPuppet::Call> WorkOrLook(State& s, CoopPuppet::Guest& guest) {
+    if (auto c = Work(s, guest)) {
+        return c;
+    }
+    return WeaponLook(s, guest);
+}
+
 }  // namespace
 
 Armed Arm(std::string_view id, int level) {
@@ -301,7 +364,16 @@ void Disarm() {
     State& s = TheState();
     std::lock_guard lock(s.mutex);
     s.loadout.Disarm();
+    s.grants.clear();  // (aura P3: the run's grant picks go with its rows)
     PublishMods(s.loadout);
+}
+
+void OwnGrant(std::uint8_t id, int level) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    if (level > 0) {
+        s.grants[id] = level;
+    }
 }
 
 void Disarm(std::string_view id) {
@@ -340,7 +412,7 @@ std::string Show() {
 }
 
 bool Busy() {
-    return g_busy.load(std::memory_order_acquire);
+    return g_busy.load(std::memory_order_acquire) || CoopWeaponLookGame::Busy() || CoopRogueAuraGame::Busy();
 }
 
 rl::Mods Mods() {
@@ -354,11 +426,30 @@ void SetMagicMost(std::optional<std::int32_t> most) {
 }
 
 std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here) {
+    // (read before our lock: the item rows' own atomics)
+    using It = CoopRogueArsenal::Item;
+    const CoopWeaponLook::Wants looks{
+        .stick = CoopRogueItemsGame::LookBits(It::stick),
+        .sword = CoopRogueItemsGame::LookBits(It::sword),
+        .kokiri = CoopRogueItemsGame::LookBits(It::kokiri_sword),
+        .master = CoopRogueItemsGame::LookBits(It::master_sword),
+        .great = CoopRogueItemsGame::LookBits(It::great_sword),
+        .hammer = CoopRogueItemsGame::LookBits(It::hammer),
+        .shield = CoopRogueItemsGame::LookBits(It::shield),
+        .boomerang = CoopRogueItemsGame::LookBits(It::boomerang),
+        .hookshot = CoopRogueItemsGame::LookBits(It::hookshot),
+        .slingshot = CoopRogueItemsGame::LookBits(It::slingshot),
+    };
     State& s = TheState();
     std::lock_guard lock(s.mutex);
     s.main = here.main;
     s.now_ms = here.now_ms;
+    s.looks = here.hold.in_form ? CoopWeaponLook::Wants{} : looks;  // (phase C: no look on our hidden Link)
+    if (s.pending == Pending::weapon_look) {
+        CoopWeaponLookGame::Dropped();  // (its call was not made: asked again)
+    }
     s.pending = Pending::none;
+    s.aura_call = false;
     if (here.link != s.link) {
         // Another Link (made again, a load): our ward's look and timer went with the old one.
         s.ward_look = false;
@@ -373,7 +464,10 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     }
     if (!s.loadout.Busy() && s.jobs.empty() && !s.doing) {
         PublishMods(s.loadout);
-        return std::nullopt;
+        if (auto c = WeaponLook(s, guest)) {  // (no Link-side row: the weapon look, when wanted)
+            return c;
+        }
+        return AuraStep(s, guest, here);  // (rows gone: what still plays of ours is killed)
     }
     std::optional<rl::Vitals> vitals;
     if (s.link != 0 && !here.hold.loading) {
@@ -420,7 +514,10 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     }
     if (s.block == 0) {
         if (s.jobs.empty() && !s.doing) {
-            return std::nullopt;  // nothing to show: no memory asked
+            if (auto c = WeaponLook(s, guest)) {  // nothing to show: no memory asked (unless the weapon look wants it)
+                return c;
+            }
+            return AuraStep(s, guest, here);
         }
         CoopPuppet::Call c;
         c.function = s.main + CoopPuppet::addr::kMalloc;
@@ -428,12 +525,20 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
         s.pending = Pending::malloc;
         return c;
     }
-    return Work(s, guest);
+    if (auto c = WorkOrLook(s, guest)) {
+        return c;
+    }
+    return AuraStep(s, guest, here);
 }
 
 std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t result) {
     State& s = TheState();
     std::lock_guard lock(s.mutex);
+    if (s.aura_call) {
+        auto call = CoopRogueAuraGame::After(guest, result);  // (the upgrade looks' call)
+        s.aura_call = call.has_value();
+        return call;
+    }
     const Pending was = std::exchange(s.pending, Pending::none);
     switch (was) {
     case Pending::none:
@@ -497,8 +602,11 @@ std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t re
     case Pending::kill:
         s.doing.reset();
         break;
+    case Pending::weapon_look:
+        CoopWeaponLookGame::Finish(result);
+        break;
     }
-    return Work(s, guest);
+    return WorkOrLook(s, guest);
 }
 
 std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {

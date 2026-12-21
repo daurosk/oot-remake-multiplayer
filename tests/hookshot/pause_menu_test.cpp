@@ -6368,6 +6368,7 @@ TEST_CASE("pause tab: Friends: a friend's public game joins at once with its roo
     REQUIRE(r.has_value());
     CHECK(r->kind == Request::Kind::kJoin);
     CHECK(r->text == "S-01G00000ABCDE " + coop::protocol::public_join_password("forest-4821"));
+    CHECK_FALSE(CoopTitleMenu::BareJoinName(r->text).has_value());   // (fix-steam-code-tab-join-0151: the Steam join)
     m.Open(Page::kJoin);
     SelectRow(m, "Friends");
     m.Press(Input::kDecide);
@@ -6377,6 +6378,79 @@ TEST_CASE("pause tab: Friends: a friend's public game joins at once with its roo
     CHECK(m.page() == Page::kAddress);
     CHECK(Selected(m) == "Password");
     CHECK_FALSE(m.TakeRequest().has_value());
+}
+
+// fix-steam-password-paste-0151: the host's copied Steam line ("S-<code> <password>") pasted into a Steam friend's
+// game's Password row: its password is taken (it was refused for its space), and a Ctrl+V on the row before it is
+// opened goes into the password, not in place of the Steam code.
+TEST_CASE("pause tab: Friends: the host's copied Steam line pastes into a private game's Password") {
+    const auto pick = [](Menu& m) {
+        m.Show(CoopTitleMenu::Options{});
+        Session s;
+        s.steam_link = true;
+        m.SetSession(s);
+        m.Open(Page::kJoin);
+        SelectRow(m, "Friends");
+        m.Press(Input::kDecide);
+        Menu::Found mido{"Mido's game", "Steam", "S-01G00000ABCDF", 0, true, "Mido", 0, 0, true, false, false, {}};   // (private)
+        mido.steam = true;
+        m.SetFound({mido}, "");
+        SelectRow(m, "Mido's game");
+        m.Press(Input::kDecide);
+        REQUIRE(Selected(m) == "Password");
+        REQUIRE(m.join_ip() == "S-01G00000ABCDF");
+    };
+    // Ctrl+V on the Password row (not opened): the copied line, with the newline a chat copy brings
+    Menu a;
+    pick(a);
+    CHECK_FALSE(a.typing());
+    a.Press(Input::kPaste);
+    const auto r = a.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->kind == Request::Kind::kPaste);
+    CHECK(a.Paste("S-01G00000ABCDF Forest7\r\n"));
+    CHECK_FALSE(a.typing());
+    CHECK(a.join_ip() == "S-01G00000ABCDF");
+    CHECK(a.join_text() == "S-01G00000ABCDF Forest7");
+    // fix-steam-code-tab-join-0151: the Friends row's Join line goes to the Steam join, never "S-<code>@relay"
+    CHECK_FALSE(CoopTitleMenu::BareJoinName(a.join_text()).has_value());
+    // the password alone, Ctrl+V on the row: into the password, the Steam code above it stays
+    SelectRow(a, "Password");
+    a.Press(Input::kPaste);
+    REQUIRE(a.TakeRequest().has_value());
+    CHECK(a.Paste("Forest6\n"));
+    CHECK(a.join_ip() == "S-01G00000ABCDF");
+    CHECK(a.join_text() == "S-01G00000ABCDF Forest6");
+    // typing in the field, then Ctrl+V: the same line, spaces around it
+    Menu b;
+    pick(b);
+    b.Press(Input::kDecide);
+    REQUIRE(b.typing());
+    b.Press(Input::kPaste);
+    CHECK(b.Paste("  S-01G00000ABCDF Forest8 \n"));
+    CHECK_FALSE(b.typing());
+    CHECK(b.view().help.find("no spaces") == std::string::npos);
+    CHECK(b.join_text() == "S-01G00000ABCDF Forest8");
+    // the password alone still pastes as it is
+    SelectRow(b, "Password");
+    b.Press(Input::kDecide);
+    CHECK(b.Paste("Forest9\n"));
+    CHECK(b.join_text() == "S-01G00000ABCDF Forest9");
+    // a line for another game: its address with its password, as Type a room or address takes it
+    SelectRow(b, "Password");
+    b.Press(Input::kDecide);
+    CHECK(b.Paste("kokiri@relay.example.net Deku4"));
+    CHECK(b.join_ip() == "kokiri@relay.example.net");
+    CHECK(b.join_text() == "kokiri@relay.example.net Deku4");
+    // two words that name no game: no join line, refused as a password as before; the Steam code above stays
+    Menu c;
+    pick(c);
+    c.Press(Input::kDecide);
+    REQUIRE(c.typing());
+    CHECK(c.Paste("hello world"));
+    CHECK(c.join_ip() == "S-01G00000ABCDF");
+    CHECK(c.view().help.find("no spaces") != std::string::npos);
+    CHECK(c.join_text() == "S-01G00000ABCDF");
 }
 
 TEST_CASE("pause tab: hosting with the Steam link: the Steam code row comes first and copies the Steam code") {
@@ -6624,4 +6698,127 @@ TEST_CASE("pause tab: the title's Host page has Trial of Courage beside Heroes v
     CHECK(Index(off, "Trial of Courage") < 0);
     off.SetSession(TrialHidden(Hosting(2)));
     CHECK(Index(off, "Trial of Courage") < 0);
+}
+
+// steam-opt-in-0151 (owner 12-20): asked once before anything of Steam can start; no answer and No keep it all off.
+TEST_CASE("pause tab: Use Steam: asked before Join a game, B is No, No keeps every Steam row off, Settings turns it on") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    Session s;
+    s.steam_here = true;   // (the kit has the Steam link; not asked yet, so steam_link stays off)
+    m.SetSession(s);
+    m.Open(Page::kJoin);
+    REQUIRE(m.page() == Page::kQuestion);
+    CHECK(Names(m) == std::vector<std::string>{"Use Steam?", "Steam finds your Steam friends' games and links players. They can see you play.", "No", "Yes"});
+    CHECK(Selected(m) == "No");
+    CHECK_FALSE(m.TakeRequest().has_value());   // (nothing kept, nothing started before the answer)
+    m.Press(Input::kBack);   // (B: No)
+    CHECK(m.page() == Page::kJoin);
+    auto r = m.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->kind == Request::Kind::kSteam);
+    CHECK(r->text == "off");
+    CHECK(m.options().steam == 2);
+    CHECK(Index(m, "Friends") < 0);   // (No: no Friends section)
+    m.Open(Page::kHost);
+    CHECK(m.page() == Page::kHost);   // (asked once)
+    m.Open(Page::kSettings);
+    REQUIRE(Index(m, "Use Steam") >= 0);
+    CHECK(m.view().rows.size() <= 7u);
+    SelectRow(m, "Use Steam");
+    m.Press(Input::kDecide);
+    r = m.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->kind == Request::Kind::kSteam);
+    CHECK(r->text == "on");
+    CHECK(m.options().steam == 1);
+    s.steam_link = true;   // (the module: the Steam link may run now)
+    m.SetSession(s);
+    m.Open(Page::kJoin);
+    CHECK(Index(m, "Friends") >= 0);
+    m.Open(Page::kSettings);
+    SelectRow(m, "Use Steam");
+    m.Press(Input::kDecide);
+    r = m.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->text == "off");
+    CHECK(m.options().steam == 2);
+}
+
+TEST_CASE("pause tab: Use Steam: Yes before Host a game goes on to it, no Steam link in the kit: never asked, no row") {
+    {
+        Menu m;
+        m.Show(CoopTitleMenu::Options{});
+        Session s;
+        s.steam_here = true;
+        m.SetSession(s);
+        m.Open(Page::kHost);
+        REQUIRE(m.page() == Page::kQuestion);
+        SelectRow(m, "Yes");
+        m.Press(Input::kDecide);
+        CHECK(m.page() == Page::kHost);
+        const auto r = m.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == Request::Kind::kSteam);
+        CHECK(r->text == "on");
+        CHECK(m.options().steam == 1);
+    }
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.Open(Page::kJoin);
+    CHECK(m.page() == Page::kJoin);
+    CHECK_FALSE(m.AskSteam("S-01G00000ABCDE"));
+    m.Open(Page::kSettings);
+    CHECK(Index(m, "Use Steam") < 0);
+    m.SetSkipTitle(true);
+    CHECK(Names(m)[0] == CoopPauseMenu::kSkipTitleNotes[1]);
+}
+
+TEST_CASE("pause tab: Use Steam: a Steam code join with Steam off asks, Yes joins it, No stays") {
+    CoopTitleMenu::Options off;
+    off.steam = 2;
+    for (const bool yes : {true, false}) {
+        CAPTURE(yes);
+        Menu m;
+        m.Show(off);
+        Session s;
+        s.steam_here = true;
+        m.SetSession(s);
+        m.Open(Page::kJoin);
+        CHECK(m.page() == Page::kJoin);   // (answered before: not asked on the way in)
+        REQUIRE(m.AskSteam("S-01G00000ABCDE"));
+        REQUIRE(m.page() == Page::kQuestion);
+        SelectRow(m, yes ? "Yes" : "No");
+        m.Press(Input::kDecide);
+        CHECK(m.page() == Page::kJoin);
+        const auto r = m.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == Request::Kind::kSteam);
+        CHECK(r->text == (yes ? std::string("on\nS-01G00000ABCDE") : std::string("off")));
+    }
+}
+
+// fix-steam-code-tab-join-0151: a friend's Steam code pasted on Type a room or address (alone, or the host's copied
+// "S-<code> <password>" line) is a join line: taken whole, and its Join is the Steam join, no bare room name.
+TEST_CASE("pause tab: a pasted Steam code joins by Steam, never as a room on the relay") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.Open(Page::kAddress);
+    SelectRow(m, "Type a room or address");
+    m.Press(Input::kDecide);
+    m.Paste("S-031G002RERX1F");
+    CHECK_FALSE(m.typing());
+    CHECK(m.join_ip() == "S-031G002RERX1F");
+    CHECK(m.join_text() == "S-031G002RERX1F");
+    CHECK_FALSE(CoopTitleMenu::BareJoinName(m.join_text()).has_value());
+    Menu p;
+    p.Show(CoopTitleMenu::Options{});
+    p.Open(Page::kAddress);
+    SelectRow(p, "Type a room or address");
+    p.Press(Input::kDecide);
+    p.Paste("S-031G002RERX1F Forest7\r\n");
+    CHECK_FALSE(p.typing());
+    CHECK(p.join_ip() == "S-031G002RERX1F");
+    CHECK(p.join_text() == "S-031G002RERX1F Forest7");
+    CHECK_FALSE(CoopTitleMenu::BareJoinName(p.join_text()).has_value());
 }

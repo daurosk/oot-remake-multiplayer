@@ -1030,7 +1030,7 @@ check 'build: the Longshot server blocked: the builder from the mirror, 3 tries 
 rm -rf "$kit2/data/builder" "$kit2/data/game"
 printf 'not the builder' >"$tmp/mirror/Longshot-test.AppImage"
 OOT_COOP_TEST_BLOCK_HOST='magicbean\.dev$' OOT_COOP_MIRROR="$tmp/mirror" bash "$kit2/scripts/build.sh" </dev/null >"$tmp/build8.txt" 2>&1; export CODE=$?
-check 'build: a wrong file on the mirror is not used; the text names each host, the mirror and a browser test' bash -c '[ $CODE -ne 0 ] && grep -q "git.magicbean.dev: the download failed; this PC: the file is damaged" "$1" && grep -q "co-op mirror on GitHub" "$1" && grep -q "open this in a browser" "$1" && [ ! -d "$2/data/builder/image" ] && [ ! -f "$2/data/builder/Longshot-test.AppImage.part" ]' _ "$tmp/build8.txt" "$kit2"
+check 'build: a wrong file on the mirror is not used; the text names each host, the mirror and a browser test' bash -c '[ $CODE -ne 0 ] && grep -q "git.magicbean.dev: the download failed; this PC: the file is damaged" "$1" && grep -q "co-op mirror on GitHub" "$1" && grep -q "open this in a browser" "$1" && [ ! -d "$2/data/builder/image" ] && ! ls "$2"/data/builder/*.part >/dev/null 2>&1' _ "$tmp/build8.txt" "$kit2"
 # No game file and no terminal (Steam's Game Mode on a first start): said, nothing asked.
 rm -rf "$kit2" && cp -a "$kit" "$kit2" && rm -rf "$kit2/data/game" "$kit2/data/game-files.txt"
 mv "$HOME/Downloads" "$HOME/Downloads-away"

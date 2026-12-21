@@ -301,6 +301,16 @@ So only the picture is sent. Read from the game:
 - Burnt out: the owner's stick breaks, so the slot empties and the puppet's piece goes. Put away: `Sheathed_Extinguish` runs in the owner's game, their bit clears, the puppet's flame is killed.
 - Not proven in a game yet: that the chemistry's flame shows as a `Chemical_Fire` event in the user's list (the research run: a stick lit at a torch, shots on both games), and how the follower's copy looks beside the owner's.
 
+### A Trial weapon look (design-trial-weapon-looks-0144)
+
+A Trial of Courage element upgrade (Frost / Flame / Storm on an item) shows on the weapon itself, and so does a no-element upgrade (design-trial-weapon-looks-noelem-0144): the pack adds five keys to each weapon's own ELink user, `Coop_Look_Frost`, `Coop_Look_Flame`, `Coop_Look_Storm` (the element), `Coop_Look_Edge` (a "hits harder" row) and `Coop_Look_Powder` (a "sets off a blast" row), whose assets name emitter sets of the always-loaded `static` effect file, and the owner's game starts those of the owned rows on its drawn piece (at most one element + Edge + Powder) (`coop_weapon_look`). Phase 3, the other screens:
+
+- Sender (`PlayerReader::read_look`): for each drawn slot, the piece's ELink user is walked as for `lit` (one walk for all keys, `plays_effects`). A `Coop_Look_*` key there sets the slot's 4 bits of `PLAYER_EQUIP` `look` (protocol.md, component 19, `u32`): bits 0-1 1 frost, 2 flame, 3 storm; bit 2 Edge; bit 3 Powder. It goes out with every equipment change, as `lit`.
+- Receiver (`coop_puppet_flame.cpp`, `NextLooks`, the step after the flame, on a puppet and on another player's real Player): each slot has a state of its own per kind (element, Edge, Powder), so the keys stack and each is started and killed alone; a slot whose bits are set, drawn and shown with a piece there gets the game's search and emit of that key on the piece's own user (no flash key first). Bits that change: the old key is found and killed, then the new one started. Put away, hidden, bits cleared (or an older sender, no `look`): found and killed, as the flame. All slots share one room of the puppet's block (`kLookText` to `kLookEnd`, 0xc60 to 0xc98; the block grew to 0xca0), so only one slot is between a search and its emit or a find and its kill at a time. A piece made again took its look with it and is started again.
+- Key missing (an old pack, another mod's ELink2): the search says no; that piece is refused for that key, with one line (`P<n> look: ... no such key`), and nothing else changes.
+- Local co-op seats run their own game's step (coop_weapon_look on their own Link), not this one.
+- Not proven in a game yet: the pack's keys (Phase 1) and their look on a blade; the owner check is two players with different blade upgrades.
+
 ### Not done (equipment)
 
 0. Which hand slot each tool uses is still not seen in a game (see "The other hand slots"): the scenarios `held-tools` and `held-adult` show it.

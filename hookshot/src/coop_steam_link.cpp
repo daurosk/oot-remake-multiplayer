@@ -162,12 +162,37 @@ bool IsSteamCode(std::string_view text) {
     return count == 13;
 }
 
-std::string HelperFile() {
-    if (const char* v = std::getenv("LICHII_COOP_STEAM")) {
-        std::string s = v;
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (s == "0" || s == "no" || s == "off" || s == "false") return {};
+bool SteamOn(const char* steam_switch) {
+    if (steam_switch == nullptr) return true;
+    std::string s = steam_switch;
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return !(s == "0" || s == "no" || s == "off" || s == "false");
+}
+
+Choice ChoiceOf(const char* steam_switch) {
+    if (steam_switch == nullptr || *steam_switch == '\0') return Choice::kUnasked;
+    return SteamOn(steam_switch) ? Choice::kYes : Choice::kNo;
+}
+
+namespace {
+std::atomic<int> g_steam_choice{-1};   // (-1: not read yet)
+}
+
+Choice SteamChoice() {
+    int now = g_steam_choice.load();
+    if (now < 0) {
+        int unread = -1;
+        g_steam_choice.compare_exchange_strong(unread, static_cast<int>(ChoiceOf(std::getenv("LICHII_COOP_STEAM"))));
+        now = g_steam_choice.load();
     }
+    return static_cast<Choice>(now);
+}
+
+void SetSteamChoice(Choice choice) { g_steam_choice.store(static_cast<int>(choice)); }
+
+std::string HelperFile() { return SteamAllowed() ? HelperProgram() : std::string(); }
+
+std::string HelperProgram() {
     const std::filesystem::path folder = ThisModuleFolder();
     if (folder.empty()) return {};
 #ifdef _WIN32

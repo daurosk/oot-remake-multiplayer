@@ -312,7 +312,10 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
         if (!InBeatenRange(*set, *step)) {
             continue;  // alive in ours too, or our quest went on past it (we took the warp on): ours stays
         }
-        const std::uint32_t back = set->below.back();
+        // Row 1949: the step a save made before the fight holds, not the fight's own (Get_StoneOfForest GoToBossRoom,
+        // not DefeatBoss): a fight step outside the boss room arms the game's NoEscape box ("Cannot exit right
+        // now." and a warp into the boss room); the boss's own appear event sets it when the fight starts again.
+        const std::uint32_t back = CoopQuests::OutOfFight(set->quest, set->below.back());
         for (const BeatenBool& b : set->bools) {
             const std::optional<bool> alive_value = AliveValue(*set, b, back);
             const std::optional<std::uint32_t> now = read(b.hash);
@@ -527,6 +530,24 @@ std::optional<std::uint32_t> Read(const GameIo& io, std::uint32_t hash) {
         }
     }
     return io.read_enum ? io.read_enum(hash) : std::nullopt;
+}
+
+std::optional<std::uint32_t> SavedFightStep(std::uint32_t quest,
+                                            const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read) {
+    const std::optional<std::uint32_t> step = read(quest);
+    if (!step) return std::nullopt;
+    const std::uint32_t out = CoopQuests::OutOfFight(quest, *step);
+    if (out == *step) return std::nullopt;  // not one of the quest's own (fight) steps
+    for (const BeatenSet& s : kSets) {
+        if (s.quest != quest || s.below.empty() || s.below.back() != *step) continue;
+        for (const BeatenBool& b : s.bools) {
+            const std::string_view name(b.name);
+            if (!b.value || !StartsWith(name, "HavePlayedEvent.") || EndsWith(name, "_BossIn")) continue;
+            const std::optional<std::uint32_t> v = read(b.hash);
+            if (v && *v != 0) return s.step;  // its death or outro played here: the step the death sets
+        }
+    }
+    return out;
 }
 
 bool WriteTo(const GameIo& io, const Write& w) {

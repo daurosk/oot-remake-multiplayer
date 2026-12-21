@@ -9,14 +9,14 @@ keeps one window shot through the shared helper (offline/lib/screen-shot.ps1 via
 (SETUP-FAIL); with no lane pair the option pins the tree the test and the drop-in are built from.
 Runs only with --env BT_DROPIN=1 (needs_env: every other run deselects it, no rc pass carries it). No lane, no
 --expect-commit: the stock game is the one the official builder made at C:\\lsb\\<tag>\\game (proof-run.ps1 -BuildOnly;
-BT_DROPIN_ROOT changes C:\\lsb), <tag> = hookshot/PIN-v4's tag (the Longshot release co-op ships on; hookshot/PIN only if PIN-v4 is absent).
+BT_DROPIN_ROOT changes C:\\lsb), <tag> = hookshot/PIN-v4's tag (the Longshot release co-op ships on).
 
 Steps (each value's source in the comment beside it):
 1. SETUP (< 30 s; SETUP-FAIL): the stock game folder, its longshot_version.txt version= == the PIN tag; hookshot/dropin/
    test.ps1 PASS on THIS tree (builds out/winmm.dll + out/selftest.exe from it and runs the stand-in game 4 ways);
    Longshot's telemetry addresses blanked in the stock stamp (owner rule 2026-11-17: nothing goes to Longshot; the stock
    game reads crash_reports= / perf_reports= from <game>/longshot_version.txt: Longshot host/hos_crash_dialog.c
-   find_addresses, gpu/vk/perf_report.cpp perf_report_init, as hookshot/patches/0027 shows); a monitor connected.
+   find_addresses, gpu/vk/perf_report.cpp perf_report_init, as hookshot/patches-v4/0025 shows); a monitor connected.
 2. selftest.exe on the stock exe (offline): every symbol found, every prologue hookable (FAIL otherwise).
 3. Drop out/winmm.dll beside bin/longshot.exe, start it (cwd = the game folder, as the builder's launcher does), place
    its window on the test display; 'dropin: attached' within ATTACH_S, then 'dropin: frame 600 ' within FRAME_S, the
@@ -43,7 +43,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 DROPIN = os.path.join(REPO, "hookshot", "dropin")
 PIN_V4 = os.path.join(REPO, "hookshot", "PIN-v4")   # the Longshot release co-op ships on (v4.2.0)
-PIN_OLD = os.path.join(REPO, "hookshot", "PIN")      # the old pin: used only when PIN-v4 is absent
 ROOT_ENV = "BT_DROPIN_ROOT"
 EXPECT_ENV = "BT_DROPIN_EXPECT"          # else --expect-commit: the sha THIS checkout must be at (no lane here, so it pins the tree)
 SETUP_ONLY_ENV = "BT_DROPIN_SETUP_ONLY"   # =1: steps 1-2 only (no game start), ends NO-REF: the preflight's real set-up run
@@ -58,15 +57,12 @@ WM_CLOSE = 0x0010
 PID_LINE = re.compile(r"^\S+ \[pid (\d+)\] (dropin: .*)$", re.M)   # dropin.c dlog: "HH:MM:SS.mmm [pid N] dropin: ..."
 
 
-def pin_file(v4=None, old=None):
-    """The pin file this run follows: hookshot/PIN-v4, and only if it is absent hookshot/PIN."""
+def pin_file(v4=None):
+    """The pin file this run follows: hookshot/PIN-v4 (the Longshot 3 pin is gone, design-v3-to-v4-test-move-0145)."""
     v4 = PIN_V4 if v4 is None else v4
-    old = PIN_OLD if old is None else old
     if os.path.isfile(v4):
         return v4
-    if os.path.isfile(old):
-        return old
-    raise P.SetupFail("neither %s nor %s exists" % (v4, old))
+    raise P.SetupFail("no %s" % v4)
 
 
 def pin_tag(path=None):

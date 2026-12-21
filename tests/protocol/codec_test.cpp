@@ -1136,6 +1136,43 @@ TEST_CASE("player equip: unknown components are skipped, bad ones refused") {
   item.equipment.item = 0x2e;
   REQUIRE(decode(must_encode(item), back) == Error::none);
   CHECK(std::get<PlayerEquip>(back) == item);
+  // Look (19, design-trial-weapon-looks-0144 P3 + noelem): a u32, 4 bits per slot (slot 0 frost, slot 2 storm +
+  // Edge + Powder, slot 7 Edge here).
+  CHECK(decode(Bytes{17, 0, 9, 0, 0, 19, 0, 4, 0, 0x01, 0x0f, 0x00, 0x40}, back) == Error::none);
+  CHECK(std::get<PlayerEquip>(back).equipment.look == 0x40000f01u);
+  CHECK_FALSE(std::get<PlayerEquip>(back).equipment.lit);
+  CHECK(decode_bytes(Bytes{17, 0, 6, 0, 0, 19, 0, 1, 0, 1}) == Error::bad_length);
+  CHECK(decode_bytes(Bytes{17, 0, 7, 0, 0, 19, 0, 2, 0, 1, 0}) == Error::bad_length);
+  CHECK(decode_bytes(Bytes{17, 0, 17, 0, 0, 19, 0, 4, 0, 1, 0, 0, 0, 19, 0, 4, 0, 1, 0, 0, 0}) ==
+        Error::duplicate_component);
+  PlayerEquip look;
+  look.equipment.drawn = 1;
+  look.equipment.look = 0x0002;  // slot 0: flame
+  CHECK(must_encode(look) == Bytes{17, 0, 14, 0, 0, 9, 0, 1, 0, 1, 19, 0, 4, 0, 2, 0, 0, 0});
+  REQUIRE(decode(must_encode(look), back) == Error::none);
+  CHECK(std::get<PlayerEquip>(back) == look);
+  // An older sender (no 19): no look, so a receiver starts none.
+  REQUIRE(decode(must_encode(lit), back) == Error::none);
+  CHECK_FALSE(std::get<PlayerEquip>(back).equipment.look);
+  // Aura (20, design-trial-upgrade-aura-0144 P2): a u16 of upgrade-look kinds, length 2 only.
+  CHECK(decode(Bytes{17, 0, 7, 0, 0, 20, 0, 2, 0, 0x03, 0x01}, back) == Error::none);
+  CHECK(std::get<PlayerEquip>(back).equipment.aura == 0x0103);
+  CHECK_FALSE(std::get<PlayerEquip>(back).equipment.item);
+  CHECK(decode_bytes(Bytes{17, 0, 6, 0, 0, 20, 0, 1, 0, 3}) == Error::bad_length);
+  CHECK(decode_bytes(Bytes{17, 0, 8, 0, 0, 20, 0, 3, 0, 3, 0, 0}) == Error::bad_length);
+  CHECK(decode_bytes(Bytes{17, 0, 13, 0, 0, 20, 0, 2, 0, 1, 0, 20, 0, 2, 0, 1, 0}) == Error::duplicate_component);
+  PlayerEquip aura;
+  aura.equipment.lit = 0;
+  aura.equipment.aura = 0x83;
+  CHECK(must_encode(aura) == Bytes{17, 0, 12, 0, 0, 17, 0, 1, 0, 0, 20, 0, 2, 0, 0x83, 0});
+  REQUIRE(decode(must_encode(aura), back) == Error::none);
+  CHECK(std::get<PlayerEquip>(back) == aura);
+  aura.equipment.aura = 0;  // (sent as 0 once the looks go: never left out by a new sender)
+  REQUIRE(decode(must_encode(aura), back) == Error::none);
+  CHECK(std::get<PlayerEquip>(back).equipment.aura == 0);
+  // An older sender leaves it out: unset (read as none).
+  REQUIRE(decode(must_encode(item), back) == Error::none);
+  CHECK_FALSE(std::get<PlayerEquip>(back).equipment.aura);
   // A reader that does not know a component skips it by its length (as an older build skips 18).
   CHECK(decode(Bytes{17, 0, 14, 0, 0, 30, 0, 4, 0, 1, 2, 3, 4, 17, 0, 1, 0, 0x01}, back) == Error::none);
   CHECK(std::get<PlayerEquip>(back).equipment.lit == 1);
@@ -1196,11 +1233,21 @@ TEST_CASE("merge_equipment keeps what a message leaves out") {
   CHECK(merge_equipment(before, now).lit == 1);
   now.lit = 0;
   CHECK(merge_equipment(before, now).lit == 0);
+  // Look too (design-trial-weapon-looks-0144 P3).
+  before.look = 0x0001;
+  CHECK(merge_equipment(before, now).look == 0x0001);
+  now.look = 0;
+  CHECK(merge_equipment(before, now).look == 0);
   // Item too (design-carry-slot P3a).
   before.item = 5;
   CHECK(merge_equipment(before, now).item == 5);
   now.item = -1;
   CHECK(merge_equipment(before, now).item == -1);
+  // Aura too (design-trial-upgrade-aura-0144 P2).
+  before.aura = 3;
+  CHECK(merge_equipment(before, now).aura == 3);
+  now.aura = 0;
+  CHECK(merge_equipment(before, now).aura == 0);
 }
 
 TEST_CASE("slot_color gives each player number its own colour") {
@@ -1533,7 +1580,7 @@ TEST_CASE("object samples carry the owner's boss action variations, component 24
     // The component header: u16 id 24 (little-endian) then u16 length; the one that is not in `without`.
     if (raw[i] == 24 && raw[i + 1] == 0 && raw.size() > without.size()) {
       Bytes probe = raw;
-      probe[i] = 40;  // an id no build knows yet (30 is the boss shooter's, 31 the model look's)
+      probe[i] = 200;  // an id no build knows yet (30 is the boss shooter's, 31 the model look's, 40 a shot's look)
       Message m;
       if (decode(probe, m) == Error::none && std::get<ObjectSample>(m) == older) {
         patched = true;
@@ -1789,8 +1836,8 @@ TEST_CASE("row 349: the look component carries the owner's hit flash and damage 
 
 TEST_CASE("an object sample needs its time component, and skips unknown ones") {
   Bytes b = must_encode(ObjectSample{0, test::kMadeId, 1, {}});
-  // Unknown component 40 with 2 bytes: skipped (30 is the boss shooter's, 31 the model look's).
-  put_u16(b, 40);
+  // Unknown component 200 with 2 bytes: skipped (30 is the boss shooter's, 31 the model look's, 40 a shot's look).
+  put_u16(b, 200);
   put_u16(b, 2);
   b.push_back(0xaa);
   b.push_back(0xbb);
@@ -2777,7 +2824,7 @@ TEST_CASE("flag reset: type 135, progress channel, both ways, the same entries a
 
 TEST_CASE("flag load: type 136, progress channel, both ways, room and load number") {
   CHECK(static_cast<int>(MessageType::flag_load) == 136);
-  CHECK(kProtocolVersion == 27);
+  CHECK(kProtocolVersion >= 27);
   CHECK(channel_of(MessageType::flag_load) == kChannelProgress);
   CHECK(allowed_on_channel(MessageType::flag_load, kChannelProgress));
   CHECK_FALSE(allowed_on_channel(MessageType::flag_load, kChannelSession));
@@ -4512,7 +4559,7 @@ TEST_CASE("object components 25-28 carry keyed values (protocol 18, sync plan S1
     const std::uint16_t id = static_cast<std::uint16_t>(probe[at] | (probe[at + 1] << 8));
     const std::uint16_t length = static_cast<std::uint16_t>(probe[at + 2] | (probe[at + 3] << 8));
     if (id >= 25 && id <= 28) {
-      probe[at] = static_cast<std::uint8_t>(id + 16);  // 41-44: ids no build knows (30 shooter, 31 model look)
+      probe[at] = static_cast<std::uint8_t>(id + 32);  // 57-60: ids no build knows (41 is anim_plays since protocol 28)
       ++patched;
     }
     at += 4 + length;
@@ -5375,4 +5422,52 @@ TEST_CASE("mirror body: type 670, samples channel (off on the session one too), 
   bad = off;
   bad.place = {1.0f, 0.0f, 0.0f};
   CHECK(encode(Message{bad}, out) == Error::bad_value);  // and is nowhere
+}
+
+TEST_CASE("object samples carry a boss's play count per slot, component 41 (design-boss-copy-smooth-0151 S1)") {
+  CHECK(static_cast<int>(ObjectComponent::anim_plays) == 41);
+  ObjectSample m{0, test::kMadeId, 2, {}};
+  m.state.time = {120, 2};
+  const Bytes none = must_encode(m);
+  m.state.anim_plays = std::vector<std::uint8_t>{3, 0, 255};
+  const Bytes bytes = must_encode(m);
+  CHECK(bytes.size() == none.size() + 4 + 1 + 3);
+  Message back;
+  REQUIRE(decode(bytes, back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == m);
+  REQUIRE(decode(none, back) == Error::none);  // (an older sender: none)
+  CHECK_FALSE(std::get<ObjectSample>(back).state.anim_plays);
+  Bytes out;
+  m.state.anim_plays = std::vector<std::uint8_t>{};
+  CHECK(encode(Message{m}, out) == Error::bad_value);
+  m.state.anim_plays = std::vector<std::uint8_t>(1 + kMaxObjectSlots + 1, 1);
+  CHECK(encode(Message{m}, out) == Error::bad_value);
+}
+
+TEST_CASE("object spawns and samples carry a thing's Trial weapon look, component 40 (design-trial-weapon-looks-0144 P5)") {
+  CHECK(static_cast<int>(ObjectComponent::shot_look) == 40);
+  ObjectSpawn s{0, test::kMadeId, "NormalArrow", 0, {}};
+  s.state.time = {100, 1};
+  s.state.position = Vec3{1.0f, 2.0f, 3.0f};
+  const Bytes none = must_encode(s);
+  s.state.shot_look = std::uint8_t{0x1 | 0x4};  // frost + Edge
+  const Bytes bytes = must_encode(s);
+  CHECK(bytes.size() == none.size() + 4 + 1);
+  Message back;
+  REQUIRE(decode(bytes, back) == Error::none);
+  CHECK(std::get<ObjectSpawn>(back) == s);
+  REQUIRE(decode(none, back) == Error::none);  // (an older sender: none)
+  CHECK_FALSE(std::get<ObjectSpawn>(back).state.shot_look);
+  ObjectSample m{0, test::kMadeId, 2, {}};
+  m.state.time = {120, 2};
+  m.state.shot_look = std::uint8_t{0xb};  // storm + Powder
+  REQUIRE(decode(must_encode(m), back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == m);
+  // Only the four look bits.
+  Bytes raw = must_encode(m);
+  raw.back() = 0x10;
+  CHECK(decode_bytes(raw) == Error::bad_value);
+  m.state.shot_look = std::uint8_t{0x10};
+  Bytes out;
+  CHECK(encode(Message{m}, out) == Error::bad_value);
 }

@@ -1,0 +1,302 @@
+coop: v4 renderer symbol check: read the module's own dynamic table and .gnu.version, not an nm's text (Linux build stopped on openSUSE Tumbleweed)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0091. Apply with: git apply hookshot/patches-v4/0092-coop-v4-vk-symbol-check.patch
+
+oot-remake-multiplayer fix-linux-vk-symbol-check-0151 (bug report row 1960, Squadala 0.15.0 Linux kit): the build compiled
+0 failed, then stopped with "longshot_vk.so has 289 unresolved symbol(s); it would not load: abort acosf aligned_alloc
+__assert_fail ..." and "The renderer did not link". Every name is libc's or libm's, with no @GLIBC suffix; the module's NEEDED
+are libm.so.6, libc.so.6 and ld-linux: it loads. build-compile link::vk_unresolved ran `nm -D --undefined-only` (llvm-nm or
+nm from the PATH, Toolchain::nm) and let a name through only when its text held "@GLIBC", "@CXXABI", "@GLIBCXX" or "@GCC".
+An nm that prints no versions (what `nm --without-symbol-versions` prints) makes every runtime import look unresolved.
+- vk_unresolved(module, tracy) reads the module with dynamic_symbols (the reader module_imports and missing_exports use):
+  an import is the runtimes' when it names a version (.gnu.version index past 1, as the loader binds it); weak imports
+  and the module's own definitions are none. What is left is named, sorted (a host function without weak, an extern of
+  our own global inside an anonymous namespace: still caught). Not a 64-bit ELF it reads, or no file: Ok(None), a guard.
+- Toolchain::nm goes (nothing else asked it), with its which("llvm-nm")/which("nm") lookup and the tests' nm: None.
+- tests/link_guards.rs: the nm-script test becomes one on a built ELF (dynamic_elf: versioned, weak, defined, Tracy),
+  run on every platform; on Linux a module clang and lld link against the PC's libc and libm names only its two mistakes.
+
+diff --git a/builder/crates/build-compile/src/host_sources_tests.rs b/builder/crates/build-compile/src/host_sources_tests.rs
+index 714ec5e4b..e483b8848 100644
+--- a/builder/crates/build-compile/src/host_sources_tests.rs
++++ b/builder/crates/build-compile/src/host_sources_tests.rs
+@@ -124,7 +124,6 @@ fn the_game_s_cpp_is_compiled_as_cpp_and_only_from_game() {
+             cpu: vec!["-march=x86-64-v3".into()],
+             third_party_cpu: Vec::new(),
+             native_cpu: None,
+-            nm: None,
+         };
+         let i = Inputs {
+             options: &o,
+diff --git a/builder/crates/build-compile/src/lib.rs b/builder/crates/build-compile/src/lib.rs
+index e664c7986..ce64bb1ed 100644
+--- a/builder/crates/build-compile/src/lib.rs
++++ b/builder/crates/build-compile/src/lib.rs
+@@ -262,7 +262,6 @@ mod prepare_tests {
+             cpu: vec![],
+             third_party_cpu: vec![],
+             native_cpu: None,
+-            nm: None,
+         };
+         let l = Layout::of(&o);
+         std::fs::create_dir_all(&l.out).unwrap();
+@@ -297,7 +296,6 @@ mod prepare_tests {
+             cpu: vec![],
+             third_party_cpu: vec![],
+             native_cpu: None,
+-            nm: None,
+         };
+         let p = plan::Plan { ffmpeg_linux_libs: vec!["libavcodec.a".into()], ..Default::default() };
+         let rust = ["/w/rust-target/liblongshot_rs.a".to_string()];
+@@ -357,7 +355,6 @@ mod prepare_tests {
+             cpu: vec![],
+             third_party_cpu: vec![],
+             native_cpu: None,
+-            nm: None,
+         };
+         let exe = d.join("driver");
+         let rust = [d.join("librs.a").display().to_string()];
+@@ -1800,7 +1797,7 @@ fn link_renderer(
+         r.log(text.as_str());
+         return Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }));
+     }
+-    if linux && let Some(bad) = link::vk_unresolved(tc.nm.as_deref(), &vdll, s.tracy)? {
++    if linux && let Some(bad) = link::vk_unresolved(&vdll, s.tracy)? {
+         let text = format!(
+             "{name} has {} unresolved symbol(s); it would not load:\n    {}\n  a host function wants \
+                  __attribute__((weak)); one of our own globals wants an extern at namespace scope, not inside an \
+diff --git a/builder/crates/build-compile/src/link.rs b/builder/crates/build-compile/src/link.rs
+index 360a5e82e..d576e7aab 100644
+--- a/builder/crates/build-compile/src/link.rs
++++ b/builder/crates/build-compile/src/link.rs
+@@ -355,25 +355,22 @@ pub fn image_too_big(exe: &Path) -> Option<String> {
+ /// named; the link itself does not fail (a shared object may leave symbols to its loader). So anything still undefined
+ /// that is not weak, not the C or C++ runtime's (and not Tracy's C API, in a Tracy build) is a mistake: named here.
+ /// It has caught a host function referenced without `__attribute__((weak))`, and an `extern` of our own global inside
+-/// an anonymous namespace. `Ok(None)`: none, or no `nm` to ask (a guard, not a dependency).
+-pub fn vk_unresolved(nm: Option<&Path>, module: &Path, tracy: bool) -> Result<Option<Vec<String>>> {
+-    // (GNU nm on some distributions drops the symbol versions, making libc's imports look unresolved: llvm-nm first)
+-    let Some(nm) = nm else { return Ok(None) };
+-    let mut list = build_core::child::command(nm);
+-    list.args(["-D", "--undefined-only"]).arg(module);
+-    let Ok(out) = build_core::child::output(&mut list) else { return Ok(None) };
+-    if !out.status.success() {
+-        return Ok(None);
+-    }
+-    let bad: Vec<String> = String::from_utf8_lossy(&out.stdout)
+-        .lines()
+-        .filter_map(|l| {
+-            let mut w = l.split_whitespace();
+-            (w.next()? == "U").then(|| w.next().map(String::from)).flatten()
+-        })
+-        .filter(|n| !["@GLIBC", "@CXXABI", "@GLIBCXX", "@GCC"].iter().any(|v| n.contains(v)))
++/// an anonymous namespace. The runtimes' imports are those that name a version (`.gnu.version`, as the loader binds
++/// them: libc, libm, libstdc++, libgcc_s), read from the module's own dynamic table as [`module_imports`] reads a game
++/// module's, not from an `nm`'s text: an `nm` that printed no versions (openSUSE Tumbleweed) made every libc and libm
++/// import look unresolved and stopped a build whose module loads. Sorted. `Ok(None)`: none, or the module is not a
++/// 64-bit ELF this can read (a guard, not a dependency).
++pub fn vk_unresolved(module: &Path, tracy: bool) -> Result<Option<Vec<String>>> {
++    let Ok(data) = std::fs::read(module) else { return Ok(None) };
++    let Some(syms) = dynamic_symbols(&data) else { return Ok(None) };
++    let mut bad: Vec<String> = syms
++        .into_iter()
++        .filter(|s| !s.defined && !s.weak && !s.versioned)
++        .map(|s| s.name)
+         .filter(|n| !(tracy && n.starts_with("___tracy_")))
+         .collect();
++    bad.sort();
++    bad.dedup();
+     Ok((!bad.is_empty()).then_some(bad))
+ }
+ 
+diff --git a/builder/crates/build-compile/src/plan.rs b/builder/crates/build-compile/src/plan.rs
+index 9b87fbad0..fb2037b29 100644
+--- a/builder/crates/build-compile/src/plan.rs
++++ b/builder/crates/build-compile/src/plan.rs
+@@ -1217,7 +1217,6 @@ mod tests {
+             cpu: s(&["-march=x86-64-v3"]),
+             third_party_cpu: s(&["-march=x86-64-v3"]),
+             native_cpu: None,
+-            nm: None,
+         };
+         let l = Layout::of(&o);
+         plan(&Inputs {
+diff --git a/builder/crates/build-compile/src/rust.rs b/builder/crates/build-compile/src/rust.rs
+index 2a524c7bb..8187fe363 100644
+--- a/builder/crates/build-compile/src/rust.rs
++++ b/builder/crates/build-compile/src/rust.rs
+@@ -496,7 +496,6 @@ mod tests {
+             cpu: Vec::new(),
+             third_party_cpu: Vec::new(),
+             native_cpu: None,
+-            nm: None,
+         }
+     }
+ 
+diff --git a/builder/crates/build-compile/src/toolchain.rs b/builder/crates/build-compile/src/toolchain.rs
+index 5bfc7fa59..d075f4899 100644
+--- a/builder/crates/build-compile/src/toolchain.rs
++++ b/builder/crates/build-compile/src/toolchain.rs
+@@ -68,8 +68,6 @@ pub struct Toolchain {
+     pub third_party_cpu: Vec<String>,
+     /// What `-march=native` is on this PC (`<cpu>_<tune>_<features' hash>`), when the game is built for it.
+     pub native_cpu: Option<String>,
+-    /// `llvm-nm` (or `nm`), for the renderer's symbol check.
+-    pub nm: Option<PathBuf>,
+ }
+ 
+ /// A program on the PATH (with Windows' `.exe`).
+@@ -359,7 +357,6 @@ impl Toolchain {
+             vec![]
+         };
+         let (cpu, third_party_cpu, native_cpu) = cpu_flags(&cc, &target, s, build, log)?;
+-        let nm = which("llvm-nm").or_else(|| which("nm"));
+         Ok(Toolchain {
+             windows: s.windows,
+             macos: s.macos,
+@@ -374,7 +371,6 @@ impl Toolchain {
+             cpu,
+             third_party_cpu,
+             native_cpu,
+-            nm,
+         })
+     }
+ 
+diff --git a/builder/crates/build-compile/tests/link_guards.rs b/builder/crates/build-compile/tests/link_guards.rs
+index 0b33764a9..bd84cc036 100644
+--- a/builder/crates/build-compile/tests/link_guards.rs
++++ b/builder/crates/build-compile/tests/link_guards.rs
+@@ -95,42 +95,103 @@ fn a_file_that_is_neither_is_left_alone() {
+     assert_eq!(image_span(&d.join("missing")), None);
+ }
+ 
+-#[cfg(unix)]
++/// A 64-bit little-endian ELF with only a dynamic table and its `.gnu.version`: per symbol its name, defined, weak and
++/// version index (0 local, 1 global with no version, past 1 a version a shared library defines).
++fn dynamic_elf(syms: &[(&str, bool, bool, u16)]) -> Vec<u8> {
++    let (mut strings, mut dynsym, mut versym) = (vec![0u8], vec![0u8; 24], vec![0u8; 2]);
++    for &(name, defined, weak, version) in syms {
++        let mut e = [0u8; 24];
++        e[..4].copy_from_slice(&u32::try_from(strings.len()).unwrap().to_le_bytes());
++        e[4] = (if weak { 2 } else { 1 }) << 4 | 2; // (STB_WEAK or STB_GLOBAL, STT_FUNC)
++        e[6..8].copy_from_slice(&(if defined { 12u16 } else { 0 }).to_le_bytes());
++        strings.extend_from_slice(name.as_bytes());
++        strings.push(0);
++        dynsym.extend_from_slice(&e);
++        versym.extend_from_slice(&version.to_le_bytes());
++    }
++    let mut d = vec![0u8; 64];
++    d[..6].copy_from_slice(b"\x7fELF\x02\x01");
++    let mut sections = vec![(0u32, 0usize, 0usize, 0u32)];
++    for (kind, bytes, link) in [(3u32, &strings, 0u32), (11, &dynsym, 1), (0x6fff_ffff, &versym, 0)] {
++        sections.push((kind, d.len(), bytes.len(), link));
++        d.extend_from_slice(bytes);
++    }
++    let shoff = d.len() as u64;
++    for (kind, off, size, link) in sections {
++        let mut h = [0u8; 64];
++        h[4..8].copy_from_slice(&kind.to_le_bytes());
++        h[0x18..0x20].copy_from_slice(&(off as u64).to_le_bytes());
++        h[0x20..0x28].copy_from_slice(&(size as u64).to_le_bytes());
++        h[0x28..0x2C].copy_from_slice(&link.to_le_bytes());
++        d.extend_from_slice(&h);
++    }
++    d[0x28..0x30].copy_from_slice(&shoff.to_le_bytes());
++    d[0x3A..0x3C].copy_from_slice(&64u16.to_le_bytes());
++    d[0x3C..0x3E].copy_from_slice(&4u16.to_le_bytes());
++    d
++}
++
++/// The renderer module's check reads its dynamic table, not an `nm`'s text: the runtimes' imports are those that name a
++/// version (an `nm` that printed none made libc's and libm's 289 imports look unresolved on openSUSE Tumbleweed), weak
++/// ones and its own definitions are no import, and what is left (a host function without weak, an extern of our own
++/// global in an anonymous namespace) is named, sorted; Tracy's C API only outside a Tracy build.
+ #[test]
+ fn only_the_runtimes_versioned_imports_are_resolved() {
+     use build_compile::link::vk_unresolved;
+-    use std::os::unix::fs::PermissionsExt;
+-    let d = dir("nm");
+-    // (what `nm -D --undefined-only` prints of the renderer's module: llvm-nm keeps the versions)
+-    let listing = "                 w __cxa_finalize@GLIBC_2.2.5\n\
+-                   \x20                U memcpy@GLIBC_2.14\n\
+-                   \x20                U __cxa_begin_catch@CXXABI_1.3\n\
+-                   \x20                U _ZNSt6vectorIiSaIiEE17_M_realloc_insertEv@GLIBCXX_3.4.21\n\
+-                   \x20                U _Unwind_Resume@GCC_3.0\n\
+-                   \x20                U ___tracy_emit_zone_begin\n\
+-                   \x20                U hos_frame_ready\n\
+-                   \x20                U _ZN12_GLOBAL__N_15g_cfgE\n";
+-    std::fs::write(d.join("listing.txt"), listing).unwrap();
+-    let nm = d.join("nm");
++    let d = dir("vk_unresolved");
++    let module = d.join("longshot_vk.so");
+     std::fs::write(
+-        &nm,
+-        format!(
+-            "#!/bin/sh\n[ \"$1 $2\" = \"-D --undefined-only\" ] || exit 2\ncat '{}'\n",
+-            d.join("listing.txt").display()
+-        ),
++        &module,
++        dynamic_elf(&[
++            ("memcpy", false, false, 2),
++            ("cosf", false, false, 3),
++            ("__cxa_begin_catch", false, false, 4),
++            ("_Unwind_Resume", false, false, 5),
++            ("__cxa_finalize", false, true, 2),
++            ("__gmon_start__", false, true, 1),
++            ("hos_frame_maybe", false, true, 1),
++            ("___tracy_emit_zone_begin", false, false, 1),
++            ("hos_frame_ready", false, false, 1),
++            ("_ZN12_GLOBAL__N_15g_cfgE", false, false, 1),
++            ("vk_own_export", true, false, 1),
++        ]),
++    )
++    .unwrap();
++    let bad = vk_unresolved(&module, false).unwrap().unwrap();
++    assert_eq!(bad, ["_ZN12_GLOBAL__N_15g_cfgE", "___tracy_emit_zone_begin", "hos_frame_ready"]);
++    let bad = vk_unresolved(&module, true).unwrap().unwrap();
++    assert_eq!(bad, ["_ZN12_GLOBAL__N_15g_cfgE", "hos_frame_ready"], "a Tracy build has Tracy's C API");
++    std::fs::write(&module, dynamic_elf(&[("memcpy", false, false, 2), ("abort", false, false, 2)])).unwrap();
++    assert_eq!(vk_unresolved(&module, false).unwrap(), None, "libc's imports alone: it loads");
++    std::fs::write(&module, b"not an ELF").unwrap();
++    assert_eq!(vk_unresolved(&module, false).unwrap(), None, "not an ELF it reads: a guard, not a dependency");
++    assert_eq!(vk_unresolved(&d.join("missing.so"), false).unwrap(), None, "no module: says nothing");
++}
++
++/// The same check on a module clang and lld link against this PC's libc and libm: their imports (versioned) pass,
++/// whatever `nm` is on the PATH; a host function without weak and an extern global nothing defines are named.
++#[cfg(target_os = "linux")]
++#[test]
++fn a_linked_renderer_module_s_libc_and_libm_imports_resolve() {
++    use build_compile::link::vk_unresolved;
++    let Some(clang) = clang_and_lld() else { return };
++    let d = dir("vk_linked");
++    let p = |n: &str| d.join(n).display().to_string();
++    std::fs::write(
++        d.join("vk.c"),
++        "#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n\
++         void hos_frame_ready(void);\n\
++         __attribute__((weak)) void hos_frame_maybe(void);\n\
++         extern int g_cfg;\n\
++         __attribute__((visibility(\"default\"))) float vk_step(char *d, const char *s, float x) {\n\
++         \x20   memcpy(d, s, 4); hos_frame_ready(); if (hos_frame_maybe) hos_frame_maybe();\n\
++         \x20   if (x < 0) abort(); return cosf(x) + (float)g_cfg;\n\
++         }\n",
+     )
+     .unwrap();
+-    std::fs::set_permissions(&nm, std::fs::Permissions::from_mode(0o755)).unwrap();
+-    let module = d.join("liblongshot_vk.so");
+-    let bad = vk_unresolved(Some(&nm), &module, false).unwrap().unwrap();
+-    assert_eq!(bad, ["___tracy_emit_zone_begin", "hos_frame_ready", "_ZN12_GLOBAL__N_15g_cfgE"]);
+-    let bad = vk_unresolved(Some(&nm), &module, true).unwrap().unwrap();
+-    assert_eq!(bad, ["hos_frame_ready", "_ZN12_GLOBAL__N_15g_cfgE"], "a Tracy build has Tracy's C API");
+-    std::fs::write(d.join("listing.txt"), "                 U memcpy@GLIBC_2.14\n").unwrap();
+-    assert_eq!(vk_unresolved(Some(&nm), &module, false).unwrap(), None);
+-    assert_eq!(vk_unresolved(None, &module, false).unwrap(), None, "no nm: a guard, not a dependency");
+-    std::fs::write(&nm, "#!/bin/sh\nexit 1\n").unwrap();
+-    assert_eq!(vk_unresolved(Some(&nm), &module, false).unwrap(), None, "an nm that fails says nothing");
++    cc(&clang, &["-fPIC", "-O1", "-fno-builtin", "-c", &p("vk.c"), "-o", &p("vk.o")]);
++    cc(&clang, &["-shared", &p("vk.o"), "-lm", "-o", &p("longshot_vk.so")]);
++    assert_eq!(vk_unresolved(&d.join("longshot_vk.so"), false).unwrap().unwrap(), ["g_cfg", "hos_frame_ready"]);
+ }
+ 
+ /// clang and lld from the PATH; a test fails without them unless `LONGSHOT_NO_CLANG=1` (as compile_link's).

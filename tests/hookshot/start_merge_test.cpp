@@ -387,6 +387,31 @@ TEST_CASE("start merge: the boot call: no profile, no kit, a kit without Python,
     CHECK(said);
 }
 
+TEST_CASE("start merge: the merge's Python is the first with zstandard, not the first that exists (row 1924)") {
+    const std::vector<fs::path> c{"home/python3", "kit/python3", "/usr/bin/python3"};
+    // the home one has it: the probe stops there
+    int asked = 0;
+    auto p = PickPython(c, [&](const fs::path& x) { ++asked; return x == c[0] ? 1 : 0; });
+    CHECK(p.python == c[0]);
+    CHECK_FALSE(p.no_zstd);
+    CHECK(asked == 1);
+    // row 1924: no builder Python found, the system's runs without it: no merge, said why
+    p = PickPython(std::vector<fs::path>{c[2]}, [](const fs::path&) { return 0; });
+    CHECK(p.python.empty());
+    CHECK(p.no_zstd);
+    // a later one has it: that one
+    p = PickPython(c, [&](const fs::path& x) { return x == c[2] ? 1 : 0; });
+    CHECK(p.python == c[2]);
+    // one that could not start and one without: no merge (none could run it)
+    p = PickPython(c, [&](const fs::path& x) { return x == c[0] ? -1 : 0; });
+    CHECK(p.no_zstd);
+    // none could be started at all: the first, so its start fails and is said (as before)
+    p = PickPython(c, [](const fs::path&) { return -1; });
+    CHECK(p.python == c[0]);
+    CHECK_FALSE(p.no_zstd);
+    CHECK(PickPython(std::vector<fs::path>{}, [](const fs::path&) { return 1; }).python.empty());
+}
+
 TEST_CASE("start merge: a confined game starts no merge and says confined") {
     Profile p("start-merge-confined");
     const fs::path version = p.root / "longshot-4.0.0";

@@ -79,6 +79,15 @@ enum class ObjectComponent : std::uint16_t {
   // design-ganon-copy-shots-0144: what a copy needs to build the params of the shooter calls (30) itself
   // (BossShooterBodies below). Older builds skip it by its length (no version change).
   shooter_body = 39,
+  // design-trial-weapon-looks-0144 P5: a player's shot or thrown thing (or an effect row's made actor) wears its
+  // owner's Trial weapon look: u8, bits 0-1 element (0 none, 1 frost, 2 flame, 3 storm), bit 2 Edge, bit 3 Powder
+  // (as PLAYER_EQUIP 19's 4 bits a slot); others refused. Older builds skip it by its length (no version change).
+  shot_look = 40,
+  // design-boss-copy-smooth-0151 S1 (protocol 28): a boss's (or part's) play count per AS slot: u8 count (1 to
+  // 1 + kMaxObjectSlots), then u8 each, slot 0 first, then one for each entry of component `slots` in its order. A
+  // count moves when its owner's slot plays (a new name, or the same name again), so a copy plays the owner's
+  // repeat of the same animation once and never one the owner did not make. Older builds skip it by its length.
+  anim_plays = 41,
 };
 
 struct ObjectLife {
@@ -90,7 +99,15 @@ struct ObjectLife {
 // design-boss-owner-model-0144 P2 (component 38): the owner's boss as its own game judges hits on it now.
 namespace object_guard {
 // Its game takes no hit on it now: an invincibility, or every rigid body in no-hit mode (CoopBossNative::HitGuard).
+// Said only: a copy never acts on it (fix-boss-copy-nonleader-0151, below).
 inline constexpr std::uint8_t takes_no_hit = 1u << 0;
+// fix-boss-copy-nonleader-0151: every rigid body of it in no-hit mode (its game turned its contact off:
+// CoopBossNative::HitGuard::NoContact). The one bit a copy follows (CoopBossGuard). An invincibility alone is not
+// it: that game's damage step refuses the life, but its bodies still meet a reflected beam or ball, a boomerang, a
+// seed in an eye, a bomb in a mouth, and that contact is what opens a boss. Copies held without contact for every
+// invincibility (0.15.0) left a non-leader unable to open any boss but Dark Link. An older owner sends bit 0 only:
+// its copies are then never held (as before P2).
+inline constexpr std::uint8_t bodies_no_hit = 1u << 1;
 }  // namespace object_guard
 
 namespace object_state {
@@ -497,6 +514,8 @@ struct ObjectState {
   std::optional<ObjectSlot> slot{};                 // design-child-ids-0142 P1: a made child's maker slot (37)
   std::optional<std::uint8_t> guard{};              // design-boss-owner-model-0144 P2: object_guard bits (38)
   std::optional<BossShooterBodies> shooter_body{};  // design-ganon-copy-shots-0144: the shooter calls' bodies (39)
+  std::optional<std::uint8_t> shot_look{};          // design-trial-weapon-looks-0144 P5: its Trial look bits (40)
+  std::optional<std::vector<std::uint8_t>> anim_plays{};  // design-boss-copy-smooth-0151 S1: play count per slot (41)
   bool operator==(const ObjectState&) const = default;
 };
 // The server's keep rule for components 25-28: each of s's keyed lists merged onto kept's (MergeKeyed); a list s

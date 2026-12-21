@@ -124,6 +124,16 @@ struct AliveBits {
 };
 AliveBits AliveInSave(const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
 
+// Row 1949 ("Cannot exit right now." at every continue): a save whose shared dungeon quest is at one of its own
+// (fight) steps (CoopQuests::OutOfFight), which the game never saves itself (a boss fight's GameSafety section has
+// saving off) but an older co-op build shared into every game's GameData and the host's autosave kept. Loaded, the
+// game's ChallengeMgr has a fight with our Link outside its room, and GameSafetyMgr warps him into the boss room
+// (OutOfNoEscapeArea) each time. The step to put it at: the one the boss's death sets when its death or outro was
+// played in this save (a HavePlayedEvent Bool of its set, not the intro), else the step before the fight. Nothing for
+// any other step or an unread quest. `read`: an Enum's value (the quest) or a Bool's 0/1, by hash.
+std::optional<std::uint32_t> SavedFightStep(std::uint32_t quest,
+                                            const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
 // Row 669 (fix-boss-alive-send-lost-0141): the host's BOSS_ALIVE is due from its own save load until a send is
 // taken. A refused one (the connection dropped: Client::send while not connected) is asked again on later frames
 // with the bits read then (a second load meanwhile: one send, the newest bits), said once, never sent twice.

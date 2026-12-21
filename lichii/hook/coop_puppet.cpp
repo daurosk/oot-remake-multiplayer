@@ -32,6 +32,7 @@
 #include "coop_spawn.h"  // row 343: CastFieldStandIn, PushFieldCast
 #include "coop_platform_carry.h"
 #include "coop_status.h"  // design-enemy-status-looks P0c: the bodies line
+#include "coop_rogue_aura_call.h"  // design-trial-upgrade-aura-0144 P2: their upgrade looks on their body
 
 #include <algorithm>
 #include <atomic>
@@ -168,7 +169,13 @@ std::atomic<bool> g_our_throw{false};  // lift-throw-0131: main verb Throw on th
 static_assert(block::kHeadOwnerEu >= block::kGearPtr + 8 * kGearCount);
 static_assert(block::kHeadOwnerEu + 8 <= CoopPuppetSound::block::kHandle);
 static_assert(CoopPuppetSound::block::kLongEnd == CoopLinkSound::block::kNaviVoiceAsset);  // design-ocarina-songs-heard
-static_assert(CoopLinkSound::block::kNaviVoiceEnd == block::kSize);  // build-sync-net-lanes-0144: her Navi's voice ends it
+static_assert(CoopLinkSound::block::kNaviVoiceEnd == CoopPuppetFlame::block::kLookText);  // design-trial-weapon-looks-0144 P3: the looks' room after her Navi's voice
+static_assert(CoopPuppetFlame::block::kLookEnd <= block::kAura);  // design-trial-upgrade-aura-0144 P2: the aura cells after the looks' room
+static_assert(block::kAura + CoopRogueAura::kCellsBytes == block::kSize);  // design-trial-upgrade-aura-0144 P2: ends it
+namespace {
+// design-trial-upgrade-aura-0144 P2: a body's upgrade-look cells (CoopRogueAura::Cells) in its block.
+constexpr CoopRogueAura::Cells kAuraCells{block::kAura, block::kAura + 0x10, block::kAura + 0x20, block::kAura + 0x60};
+}  // namespace
 namespace {
 // The head show call (#91, addr::kShowHeadArmor). LICHII_COOP_MASK_SHOW=0
 // leaves it out (a mask is then worn and not drawn, as before 0.11.6).
@@ -969,6 +976,10 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             CoopLinkSound::NaviRedDropped(slot.navi_red);
         } else if (pending_ == Pending::flame) {
             CoopPuppetFlame::Dropped(slot.flame);
+        } else if (pending_ == Pending::look) {
+            CoopPuppetFlame::DroppedLooks(slot.looks);
+        } else if (pending_ == Pending::aura) {
+            slot.aura.Dropped();
         } else if (pending_ == Pending::nayru) {
             CoopLinkSound::NayruTimerDropped(slot.nayru_timer);
         }
@@ -1702,12 +1713,21 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         // (no input: CoopPlayerInput::Wraps::SetParked), put back there by the setter only when
                         // it has moved off it (once a park, then as rarely as a stray). Row 353: above, not under
                         // (kNativeParkLift): under the scene its own fall-out code asked for the void-out scene.
+                        // design-boss-target-all-0151 T1 (FIGHT KEEP): in a boss fight it stays at their place, hidden
+                        // (draw off, no input, not a lock-on target, gravity 0 as any park), so a boss aims at a body
+                        // where the player is; never while it clears a throw (the throw's own park, below).
+                        bool fight_keep = t->fight_keep && !slot.throw_clear;
                         Vec3 parked = t->position;
                         if (const auto ground = HorseGroundSpot(slot, guest)) {
                             parked = *ground;  // fix-epona-seat-ride-command-0144: on the ground beside the horse
+                            fight_keep = false;
                         } else if (!HorseSeatWaits(slot)) {
-                            parked[1] += kNativeParkLift;
+                            parked = ParkSpot(t->position, fight_keep, kNativeParkLift);
+                        } else {
+                            fight_keep = false;
                         }
+                        // (review B1: a keep the put did not give is no candidate: FightCandidatePlace)
+                        if (slot.number >= 1 && slot.number < 32) NoteFightKeepPut(slot.number, t->fight_keep && !fight_keep);
                         Vec3 at{};
                         if (!slot.native_parked || !ReadValue(guest, slot.actor + addr::kActorPosition, at) ||
                             CoopNativePlayer::Distance(at, parked) > kNativeFarM) {
@@ -1750,6 +1770,13 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                             slot.body_move = true;
                         }
                         slot.native_parked = true;
+                        if (fight_keep && slot.number >= 1 && slot.number < 32) {
+                            // T1 check N1: how far it stands from its put spot (pushed by its donor or our Link).
+                            Vec3 kept{};
+                            if (ReadValue(guest, slot.actor + addr::kActorPosition, kept)) {
+                                NoteFightKeepOff(slot.number, CoopNativePlayer::Distance(kept, parked));
+                            }
+                        }
                         // fix-boom-sound-again-0144: up there it is in the game's fall; its landing once put back
                         // (Falling_Wind, FallDamage: the boom) is answered in the emit wrap (CoopLinkSound).
                         CoopLinkSound::NoteParkFall(CoopPuppetSound::SoundUser(guest, slot.actor), now_ms);
@@ -1763,6 +1790,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         slot.native_settle_frames = 0;
                         NativeHide(slot, guest);  // row 353: not drawn up there (no speck, no shadow)
                     } else if (t != nullptr && slot.native_parked) {
+                        NoteFightKeepPut(slot.number, false);  // (T1: a throw's or horse's park is over)
                         // Back: on their place at once (a show, not a stray), its input and gravity live again,
                         // but still not drawn (their donor drew this frame: NativeShown, settling since the park).
                         // Row 381: it comes out of the game's fall, so it lands; its landing (a roll with the stick
@@ -1783,6 +1811,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         NativeSettle(slot.native_settling, slot.native_settle_frames,
                                      LiveOwn(slot, OwnCommand(guest, slot.actor)));  // (U1: a live use is shown)
                     } else if (t != nullptr) {
+                        NoteFightKeepPut(slot.number, false);  // (T1: shown live, never 'parked away')
                         // Its input is its player's, its place is put back when it strays (a lost frame, a
                         // different floor): with the game's own setter, as a copy with a body.
                         native_live();
@@ -2883,6 +2912,13 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
     case Pending::flame:
         CoopPuppetFlame::Finish(slot.flame, result, who, [this](const std::string& line) { Say(line); });
         break;
+    case Pending::look:
+        CoopPuppetFlame::FinishLooks(slot.looks, result, who, [this](const std::string& line) { Say(line); });
+        break;
+    case Pending::aura:
+        slot.aura.Done((result & 1) != 0);  // (a chained search / emit is made on the next frame: AuraCall)
+        SayAura(slot);
+        break;
     case Pending::dress:
         dress_not_made_ = 0;
         slot.dressed = slot.dress_asked;
@@ -3254,7 +3290,19 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                     return c;
                 }
             }
+            // design-trial-weapon-looks-0144 P3: their Trial weapon looks, the pack's key on the piece's own effect user
+            // (a picture only; coop_puppet_flame.h). An older sender (no look) wears none.
+            if (t->look || CoopPuppetFlame::LooksBusy(slot.looks)) {
+                if (auto c = CoopPuppetFlame::NextLooks(slot.looks, t->look.value_or(0), t->drawn.value_or(0),
+                                                        TargetDrawn(*t) && !slot.native_parked, guest, input_.main_base, slot.actor,
+                                                        slot.block, "P" + std::to_string(slot.number),
+                                                        [this](const std::string& line) { Say(line); })) {
+                    pending_ = Pending::look;
+                    return c;
+                }
+            }
             if (auto c = OcarinaLongCall(slot, t, guest, now_ms)) return c;  // design-ocarina-songs-heard
+            if (auto c = AuraCall(slot, *t, guest, now_ms)) return c;  // design-trial-upgrade-aura-0144 P2
             // Row 510: their sounds and effects on their real Player while it is shown, as on a puppet (HeardCall); a
             // parked one plays none (their donor stands in and is heard), and their Navi's keys stay on this, their
             // own slot, either way (NaviKeysCall).
@@ -3307,6 +3355,7 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
         }
         // design-ocarina-songs-heard: their songs played back (stopped while hidden or far, so before the show test).
         if (auto c = OcarinaLongCall(slot, t, guest, now_ms)) return c;
+        if (auto c = AuraCall(slot, *t, guest, now_ms)) return c;  // design-trial-upgrade-aura-0144 P2 (hidden: killed)
         if (t->show != Show::hide) {
             if (auto c = HeardCall(slot, *t, guest, now_ms)) return c;
             if (auto c = NaviKeysCall(slot, guest, now_ms)) return c;
@@ -3336,6 +3385,17 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                                                slot.block, "P" + std::to_string(slot.number),
                                                [this](const std::string& line) { Say(line); })) {
                 pending_ = Pending::flame;
+                return c;
+            }
+        }
+        // design-trial-weapon-looks-0144 P3: their Trial weapon looks, the pack's key on the piece's own effect user
+        // (a picture only; coop_puppet_flame.h). An older sender (no look) wears none.
+        if (t->look || CoopPuppetFlame::LooksBusy(slot.looks)) {
+            if (auto c = CoopPuppetFlame::NextLooks(slot.looks, t->look.value_or(0), t->drawn.value_or(0),
+                                                    TargetDrawn(*t), guest, input_.main_base, slot.actor,
+                                                    slot.block, "P" + std::to_string(slot.number),
+                                                    [this](const std::string& line) { Say(line); })) {
+                pending_ = Pending::look;
                 return c;
             }
         }
@@ -3718,6 +3778,8 @@ std::optional<Call> Director::Create(Slot& slot, const Target& target, Guest& gu
     slot.dressed.reset();   // (a new actor's model has its own colours)
     slot.dress_ms = 0;
     CoopPuppetFlame::Forget(slot.flame);  // its pieces go with the old actor
+    CoopPuppetFlame::ForgetLooks(slot.looks);
+    slot.aura.Forget();                   // (its leaves too: started again on the new body)
     pending_ = Pending::create;
     return c;
 }
@@ -3965,6 +4027,37 @@ void Director::ListBlock(Slot& slot) {
         Say("P" + std::to_string(slot.number) + ": the puppet block list is full (" +
             std::to_string(CoopPuppetSound::kBlocksMax) + "): block " + Hex(slot.block) +
             " not listed, so an Ocarina replay from it could be sent again (said once)");
+    }
+}
+
+// design-trial-upgrade-aura-0144 P2: their upgrade looks on this body: the same Keeper as our own Link's, fed with
+// their PLAYER_EQUIP aura bits while the body is shown and heard (within 30 m; a parked real Player: none, its donor
+// stands in), its starts within effect_budget_ (they wait for it, never dropped), its cells in the slot's block.
+std::optional<Call> Director::AuraCall(Slot& slot, const Target& t, Guest& guest, std::uint64_t now_ms) {
+    const bool shown = t.effects_heard && !slot.native_parked;
+    const CoopRogueAura::Kinds want = shown ? CoopRogueAura::OthersShown(t.aura) : 0;
+    if (want == 0 && !slot.aura.Busy()) {
+        return std::nullopt;  // (idle: no read, no call)
+    }
+    const std::uint64_t user = CoopPuppetSound::EffectUser(guest, slot.actor);
+    const auto op = CoopRogueAura::BodyNext(slot.aura, now_ms, want, user,
+                                            [this](std::uint64_t now) { return effect_budget_.Take(now); });
+    SayAura(slot);
+    if (!op) {
+        return std::nullopt;
+    }
+    auto c = CoopRogueAura::MakeCall(guest, input_.main_base, user, slot.block, kAuraCells, *op);
+    if (!c) {
+        slot.aura.Dropped();
+        return std::nullopt;
+    }
+    pending_ = Pending::aura;
+    return c;
+}
+
+void Director::SayAura(Slot& slot) {
+    for (const std::string& line : slot.aura.TakeLines()) {
+        Say("rogue: P" + std::to_string(PlayerOf(slot.number)) + " on P" + std::to_string(slot.number) + ": " + line);
     }
 }
 
@@ -9210,6 +9303,18 @@ Gear GearOf(const coop::protocol::Equipment& e) {
     return gear;
 }
 
+namespace {
+void FightPlanStarts();                                   // design-boss-target-all-0151 T1 (below)
+void FightCandidateIs(std::uint8_t number, const Vec3& place);
+struct FightTally {
+    bool in = false;
+    std::uint32_t kept = 0, near = 0, other = 0, live = 0;
+};
+std::array<FightTally, 32> g_fight_tally{};  // the plan's, per player: one 'fight keep' line per fight
+std::array<std::atomic<std::uint32_t>, 32> g_fight_off_mm{};  // NoteFightKeepOff, max a 'fight keep' line
+std::atomic<std::uint32_t> g_fight_not_put{0};  // bit n: kept by the plan, but the put parked it away (a throw, a horse)
+}  // namespace
+
 Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& scene,
                     const std::optional<Vec3>& position, bool local_event,
                     const std::vector<Remote>& remotes, std::uint64_t now_ms,
@@ -9221,6 +9326,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         return in;
     }
     in.main_base = main_base;
+    FightPlanStarts();  // design-boss-target-all-0151 T1: the last plan's candidates are handed out
     in.scene = scene.value_or("");
     in.local_event = local_event;
     if (in.scene != scene_) {
@@ -9299,6 +9405,8 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         bool native = NativeShows(r, show, why);
         const char* park_why = "";  // why the real Player is parked, when `why` (the show state) says none
         if (!native) park_why = "the real Player is not the body shown here";
+        bool action_park = false;  // design-boss-target-all-0151 T1: parked only for their action (FightKeep may keep it)
+        bool lift_park = false;
         if (r.number >= 1 && r.number < 32) {
             MovesHold& h = moves_hold_[r.number];
             // Row 312 (lift-child-312): the real Player has no Lift prompt and no LiftableRef (native_copy.py: it is
@@ -9340,6 +9448,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             if ((h.lift_near && !object_holder && !our_carrier) || seat_carrier) {
                 native = false;
                 park_why = seat_carrier ? "carrying our Link" : "within lift reach of our Link";
+                lift_park = true;
             }
             // Row 431 (owner rc0130 7c3cbe93f: "puppet poses/animations only sync once I get really close"). Their
             // real Player takes no bones that show (rows 435/436's writes on a holder read 'kept 60' every second
@@ -9372,8 +9481,10 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
                 if (!settings_.native_body) {
                     native = false;
                     park_why = "their look donor shows their pose";
+                    action_park = true;
                 } else if (!PlainMove(r) && !live_use) {
                     native = false;
+                    action_park = true;
                     const bool late = NativeMoves(r) && NativeGear::DrawnPlain(r.drawn, NativeInHand(r.number)) &&
                                       !r.downed;  // only the age failed
                     if (late) ++h.body_drops;
@@ -9404,7 +9515,10 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
                 h.native = now_ms - h.moving_since_ms >= kNativeBackMs;
             }
             h.seen = true;
-            if (native && !h.native) park_why = "not moving, their look donor stands in";
+            if (native && !h.native) {
+                park_why = "not moving, their look donor stands in";
+                action_park = true;
+            }
             native = native && h.native;
             g_live_use[r.number].store(live_use && native ? h.use : 0, std::memory_order_relaxed);  // (Director)
             if (body_test) {
@@ -9488,6 +9602,45 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         t.show = show;
         t.why = why;
         t.park_why = native ? "" : park_why;
+        // design-boss-target-all-0151 T1 (FIGHT KEEP): in a boss fight here, parked only for their action (not a
+        // cutscene, a hold, lift reach, a carry: those park as before), their real Player is kept at their place.
+        if (r.number >= 1 && r.number < 32) {
+            const std::optional<float> area = FightAreaM(r.position);
+            const float ours = position ? CoopNativePlayer::Distance(*position, r.position) : 1.0e9f;
+            const bool parked = t.native_parked && !t.donor.empty();
+            // (review B1: never while a cutscene, a hold, a ride, lift reach or a carry parks them: those park as before)
+            const bool plain_show = show == Show::show && (*why == '\0' || std::string_view(why) == "ocarina");
+            t.fight_keep = settings_.fight_keep && parked && plain_show && action_park && !lift_park &&
+                           FightKeep(area.has_value(), area.value_or(0.0f), ours);
+            if (CoopNativePlayer::IsPlayerActor(t.actor) && plain_show && (!parked || t.fight_keep)) {
+                FightCandidateIs(r.number, r.position);  // a body a boss may aim at stands at their place
+            }
+            FightTally& f = g_fight_tally[r.number];
+            const bool in_area = area && *area <= kFightKeepAreaM && CoopNativePlayer::IsPlayerActor(t.actor);
+            if (in_area) {
+                f.in = true;
+                if (!parked) {
+                    ++f.live;
+                } else if (t.fight_keep) {
+                    ++f.kept;
+                } else if (ours <= kFightKeepNearM) {
+                    ++f.near;
+                } else {
+                    ++f.other;
+                }
+            } else if (f.in) {
+                const std::uint32_t off_mm = g_fight_off_mm[r.number].exchange(0, std::memory_order_relaxed);
+                char off[32];
+                std::snprintf(off, sizeof off, "%.2f", static_cast<double>(off_mm) / 1000.0);
+                notes_.push_back("fight keep: P" + std::to_string(r.number) + " kept in place " +
+                                 std::to_string(f.kept) + " frames, shown live " + std::to_string(f.live) +
+                                 ", parked " + std::to_string(f.near + f.other) + " (" + std::to_string(f.near) +
+                                 " within " + std::to_string(static_cast<int>(kFightKeepNearM)) + " m of our Link, " +
+                                 std::to_string(f.other) + " a cutscene/hold/lift/carry), off its put spot max " + off +
+                                 " m");
+                f = FightTally{};
+            }
+        }
         t.anim = r.anim;
         t.anim_serial = r.anim_serial;
         t.as_vars = r.as_vars;
@@ -9514,7 +9667,9 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         DressInTwins(t.gear, settings_.look_twins, settings_.blade_twins);   // (row 320; the Director may undo it)
         t.drawn = r.drawn;
         t.lit = r.lit;
+        t.look = r.look;
         t.item = r.item;
+        t.aura = r.aura;  // design-trial-upgrade-aura-0144 P2
         t.ocarina = r.ocarina;
         t.effects_heard = show != Show::hide && CoopLinkSound::InHearing(position, r.position);
         // design-ocarina-songs-heard: their songs start under the Link-sound rule, and stop when hidden or past 40 m.
@@ -9739,6 +9894,7 @@ void Planner::CapNatives(Input& in) {
         t.actor = std::move(copy);
         t.donor.clear();  // the donor's copy IS the body now
         t.native_parked = false;
+        t.fight_keep = false;
         t.look_key = 0;
         t.park_why = "";
     }
@@ -10715,7 +10871,9 @@ std::array<std::uint32_t, kNumbers> g_anim_serials{};         // the same; guard
 std::array<Gear, kNumbers> g_gear;                         // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_drawn;  // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_lit;    // the same; guarded (issue 248)
+std::array<std::optional<std::uint32_t>, kNumbers> g_look;  // the same; guarded (design-trial-weapon-looks-0144 P3)
 std::array<std::optional<std::int32_t>, kNumbers> g_item;   // the same; guarded (design-carry-slot P3a)
+std::array<CoopRogueAura::Kinds, kNumbers> g_aura{};         // the same; guarded (design-trial-upgrade-aura-0144 P2)
 std::array<std::optional<std::uint32_t>, kNumbers> g_color; // the same; guarded
 std::array<bool, kNumbers> g_equip_heard{};   // their PLAYER_EQUIP came (g_color says their colour); guarded
 std::optional<std::uint32_t> g_own_color;                    // ours; guarded
@@ -10793,7 +10951,9 @@ void OnEvent(const coop::net::Event& event) {
         g_gear = {};
         g_drawn = {};
         g_lit = {};
+        g_look = {};
         g_item = {};
+        g_aura = {};
         g_color = {};
         g_equip_heard = {};
         g_ocarina = {};
@@ -10808,7 +10968,9 @@ void OnEvent(const coop::net::Event& event) {
         g_gear[event.player] = {};
         g_drawn[event.player].reset();
         g_lit[event.player].reset();
+        g_look[event.player].reset();
         g_item[event.player].reset();
+        g_aura[event.player] = 0;
         g_color[event.player].reset();
         g_equip_heard[event.player] = false;
         g_ocarina[event.player] = {};
@@ -10825,12 +10987,16 @@ void OnEvent(const coop::net::Event& event) {
                          e.third_weapon.value_or("?") + "' 5 '" + e.tool.value_or("?") + "' 6 '" +
                          e.sub_tool.value_or("?") + "', hand '" + e.hand.value_or("?") + "'" +
                          (e.lit ? ", lit " + std::to_string(*e.lit) : std::string()) +
-                         (e.item ? ", item " + std::to_string(*e.item) : std::string()));
+                         (e.look ? ", look " + std::to_string(*e.look) : std::string()) +
+                         (e.item ? ", item " + std::to_string(*e.item) : std::string()) +
+                         (e.aura.value_or(0) != 0 ? ", aura " + std::to_string(*e.aura) : std::string()));
         std::lock_guard lock(g_anim_mutex);
         g_gear[event.player] = GearOf(e);
         g_drawn[event.player] = e.drawn;
         g_lit[event.player] = e.lit;
+        g_look[event.player] = e.look;
         if (e.item) g_item[event.player] = e.item;   // (left out: an older sender, or not read: kept)
+        g_aura[event.player] = e.aura.value_or(0);   // (left out: an older sender: none)
         g_color[event.player] = e.color;
         g_equip_heard[event.player] = true;
     } else if (const auto* note = std::get_if<coop::protocol::OcarinaNote>(&event.message);
@@ -11646,7 +11812,9 @@ void CollectDressed(std::vector<Remote>& remotes, const ShowTimes& show_us) {
             r.gear = g_gear[r.number];
             r.drawn = g_drawn[r.number];
             r.lit = g_lit[r.number];
+            r.look = g_look[r.number];
             r.item = g_item[r.number];
+            r.aura = g_aura[r.number];
             r.color = g_color[r.number];
             r.tunic_copy = TunicCopyOf(r.number);
             r.ocarina = g_ocarina[r.number];
@@ -11706,6 +11874,74 @@ std::atomic<std::uint32_t> g_unfightable{0};     // UnfightablePlayers
 void SetDownedPlayers(std::uint32_t bits) { g_downed_players.store(bits, std::memory_order_relaxed); }
 
 std::uint32_t UnfightablePlayers() { return g_unfightable.load(std::memory_order_relaxed); }
+
+// design-boss-target-all-0151 T1 (FIGHT KEEP): the boss walk's fight places, the plan's candidate places.
+namespace {
+constexpr std::int64_t kFightPlacesMs = 1000;  // older: no fight (the walk stopped: a load, no boss of anyone's here)
+std::mutex g_fight_mutex;
+std::vector<Vec3> g_fight_places;
+std::chrono::steady_clock::time_point g_fight_set{};
+// The plan under way writes 'pending'; the next plan's start hands it out as 'published' (the last whole plan).
+std::array<std::optional<Vec3>, coop::protocol::kMaxPlayers + 1> g_fight_pending{};
+std::array<std::optional<Vec3>, coop::protocol::kMaxPlayers + 1> g_fight_published{};
+}  // namespace
+
+void SetFightPlaces(std::vector<Vec3> places) {
+    std::lock_guard lock(g_fight_mutex);
+    g_fight_places = std::move(places);
+    g_fight_set = std::chrono::steady_clock::now();
+}
+
+std::optional<float> FightAreaM(const Vec3& at) {
+    std::lock_guard lock(g_fight_mutex);
+    if (g_fight_places.empty() ||
+        std::chrono::steady_clock::now() - g_fight_set > std::chrono::milliseconds(kFightPlacesMs)) {
+        return std::nullopt;
+    }
+    std::optional<float> best;
+    for (const auto& p : g_fight_places) {
+        const float d = CoopNativePlayer::Distance(at, p);
+        if (!best || d < *best) best = d;
+    }
+    return best;
+}
+
+std::optional<Vec3> FightCandidatePlace(std::uint8_t number) {
+    std::lock_guard lock(g_fight_mutex);
+    if (number >= g_fight_published.size()) return std::nullopt;
+    if (number < 32 && (g_fight_not_put.load(std::memory_order_relaxed) >> number & 1u) != 0) return std::nullopt;
+    return g_fight_published[number];
+}
+
+void NoteFightKeepPut(std::uint8_t number, bool not_put) {
+    if (number >= 32) return;
+    if (not_put) {
+        g_fight_not_put.fetch_or(1u << number, std::memory_order_relaxed);
+    } else {
+        g_fight_not_put.fetch_and(~(1u << number), std::memory_order_relaxed);
+    }
+}
+
+void NoteFightKeepOff(std::uint8_t number, float metres) {
+    if (number >= g_fight_off_mm.size()) return;
+    const auto mm = static_cast<std::uint32_t>(std::min(metres, 1.0e6f) * 1000.0f);
+    auto& off = g_fight_off_mm[number];
+    std::uint32_t seen = off.load(std::memory_order_relaxed);
+    while (mm > seen && !off.compare_exchange_weak(seen, mm, std::memory_order_relaxed)) {
+    }
+}
+
+namespace {
+void FightPlanStarts() {
+    std::lock_guard lock(g_fight_mutex);
+    g_fight_published = g_fight_pending;
+    g_fight_pending.fill(std::nullopt);
+}
+void FightCandidateIs(std::uint8_t number, const Vec3& place) {
+    std::lock_guard lock(g_fight_mutex);
+    if (number < g_fight_pending.size()) g_fight_pending[number] = place;
+}
+}  // namespace
 
 void Publish(std::uint64_t main_base, const std::optional<std::string>& scene,
              const std::optional<Vec3>& position, bool local_event,
@@ -11840,6 +12076,7 @@ std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& fo
             // Their real Player: parked out of sight, not drawn, no input (Director::NativeParked); its donor stands in
             // as a copy of this target, so it is hidden too.
             t.native_parked = true;
+            t.fight_keep = false;  // (design-boss-target-all-0151 T1: a formed player's body is their Foe)
             t.park_why = kFormHiddenWhy;
         }
     }

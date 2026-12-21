@@ -396,7 +396,15 @@ struct HitGuard {
     std::int32_t no_hit_bodies = 0;  // of them, in no-hit mode
     bool TakesNoHit() const {
         const bool invincible = (life_flags & 0x40) == 0 && (invincible_names > 0 || invincible_other > 0);
-        return read && (invincible || (bodies > 0 && no_hit_bodies == bodies));
+        return read && (invincible || NoContact());
+    }
+    // fix-boss-copy-nonleader-0151: every rigid body in no-hit mode (the game turned its contact off), the only
+    // state a copy is held in (component 38's bodies_no_hit; an invincibility keeps contact: TakesNoHit only).
+    bool NoContact() const { return read && bodies > 0 && no_hit_bodies == bodies; }
+    // Component 38's bits (coop::protocol::object_guard).
+    std::uint8_t GuardBits() const {
+        return static_cast<std::uint8_t>((TakesNoHit() ? coop::protocol::object_guard::takes_no_hit : 0u) |
+                                         (NoContact() ? coop::protocol::object_guard::bodies_no_hit : 0u));
     }
 };
 

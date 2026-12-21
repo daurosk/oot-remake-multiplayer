@@ -1122,11 +1122,9 @@ TEST_CASE("boss-copy-sync: the copy plan puts back only s32 and bool keys that d
 
 // fix-gohma-walls-0144: Queen Gohma's copy stayed in its ceiling state (2) the whole fight while its owner's went to
 // climb (1) and ground (0): her brain alone changes it, and a copy's brain is skipped.
-TEST_CASE("fix-gohma-walls-0144: only Gohma's copy follows its owner's CCT move state, by the copy plan's frames") {
+TEST_CASE("fix-gohma-walls-0144: Gohma's copy follows its owner's CCT move state, by the copy plan's frames") {
     CHECK(CoopMoveState::CopyFollowsOwner("Enemy_DungeonBoss_Gohma"));
-    CHECK_FALSE(CoopMoveState::CopyFollowsOwner("Enemy_DungeonBoss_Gohma_Egg"));
-    CHECK_FALSE(CoopMoveState::CopyFollowsOwner(kKing));
-    CHECK_FALSE(CoopMoveState::CopyFollowsOwner("Enemy_DungeonBoss_PhantomGanon"));
+    CHECK_FALSE(CoopMoveState::CopyFollowsOwner(""));
     const std::vector<Key> keys = KeysOf("Enemy_DungeonBoss_Gohma");
     const BrainValue m1{kCctMoveKey.id, 1};
     std::map<std::uint32_t, std::uint64_t> differ;
@@ -1192,15 +1190,15 @@ TEST_CASE("fix-gohma-walls-0144: Gohma's copy is put in her owner's surface stat
         CHECK(g.MoveState(kQueenCct) == 2);
     }
     {
-        // Another boss's copy (no such row): its move state is left to its own actions, as before.
+        // fix-boss-copy-body-0151: another boss's copy (Koume) follows too (was: left to its own actions).
         Table t;
         FakeGuest g;
         g.Cct(kQueen, kQueenCct, 2);
         Publish(t, Theirs(kQueen, kKoume));
         t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
         (void)run(t, g, static_cast<int>(kCopyBackFrames) + 4);
-        CHECK(g.MoveState(kQueenCct) == 2);
-        CHECK(t.GetCounts().moves == 0);
+        CHECK(g.MoveState(kQueenCct) == 0);
+        CHECK(t.GetCounts().moves == 1);
     }
     {
         // The game refuses the change: asked once, again only when the owner's state changes.
@@ -2150,4 +2148,43 @@ TEST_CASE("fix-boss-takeover-edges-0145: a lock clear asked as the session ends 
     for (int i = 0; i < 3; ++i) Frame(t, g);
     CHECK(g.sets.empty());
     CHECK(t.LockRead(kKotake) == std::optional<bool>(true));
+}
+
+// fix-boss-copy-body-0151 (owner 12-20, non-leaders, v0.15.0): King Dodongo inside the floor and not moving, a Twinrova
+// sister and Phantom Ganon unseen or spazzing. Since the one-owner fight a non-leader's boss is a copy for the whole
+// fight and never made ours, so only the copy rule can bring its body into its owner's CCT move state; on dev that rule
+// was Gohma's alone, and every other boss copy kept the state it had when the owner's verbs came.
+TEST_CASE("fix-boss-copy-body-0151: every boss copy follows its owner's CCT move state, never a mirror boss") {
+    constexpr const char* kPg = "Enemy_DungeonBoss_PhantomGanon";
+    for (const char* boss : {kKing, kPg, kKoume, "Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_Barinade",
+                             "Enemy_DungeonBoss_Volvagia", "Enemy_DungeonBoss_Morpha", "Enemy_DungeonBoss_BongoBongo",
+                             "Enemy_DungeonBoss_Ganondorf", "Enemy_DungeonBoss_Ganon"}) {
+        INFO(boss);
+        CHECK(CoopMoveState::CopyFollowsOwner(boss));
+    }
+    CHECK_FALSE(CoopMoveState::CopyFollowsOwner("Enemy_MiddleBoss_DarkLink"));
+    constexpr std::uint64_t kBoss = 0x6100000;
+    constexpr std::uint64_t kBossCct = 0x7100000;
+    const auto run = [](Table& t, FakeGuest& g, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            (void)Frame(t, g);
+        }
+    };
+    for (const char* boss : {kKing, kPg, kKoume}) {
+        INFO(boss);
+        // The copy's body kept the state it had when the owner's verbs came (1); its owner fights in another (2).
+        Table t;
+        FakeGuest g;
+        g.Cct(kBoss, kBossCct, 1);
+        Publish(t, Theirs(kBoss, boss));
+        t.Receive(kBoss, State({{kCctMoveKey.id, 2}}));
+        run(t, g, static_cast<int>(kCopyBackFrames) + 4);
+        CHECK(g.MoveState(kBossCct) == 2);
+        CHECK(t.GetCounts().moves == 1);
+        // The owner's next change comes the same way.
+        t.Receive(kBoss, State({{kCctMoveKey.id, 0}}));
+        run(t, g, static_cast<int>(kCopyBackFrames) + 4);
+        CHECK(g.MoveState(kBossCct) == 0);
+        CHECK(t.GetCounts().moves == 2);
+    }
 }

@@ -790,7 +790,11 @@ TEST_CASE("boss beaten: BOSS_ALIVE, quests not shared (LICHII_COOP_QUESTS=0): qu
         const Write* quest = EnumWrite(w, set->quest);
         REQUIRE(quest != nullptr);
         CHECK(quest->revert);
-        CHECK(quest->value == set->below.back());  // the fight's own step: the boss there again
+        // Row 1949: the step before the fight (its own appear event sets the fight's step), not the fight's own
+        // step: that one outside the boss room arms the game's no-escape box. The boss is there again either way.
+        CHECK(quest->value == CoopQuests::OutOfFight(set->quest, set->below.back()));
+        CHECK(std::find(set->below.begin(), set->below.end(), quest->value) != set->below.end());
+        if (CoopQuests::Find(set->quest) != nullptr) CHECK(quest->value != set->below.back());
         for (const auto& b : set->bools) {
             const std::string_view name(b.name);
             CAPTURE(name);
@@ -847,7 +851,7 @@ TEST_CASE("boss beaten: BOSS_ALIVE leaves a boss alive in ours, a quest gone on 
         const std::vector<Write> w = b.Check(std::string("KokiriForest"), true, {}, std::ref(f), kAway);
         const Write* quest = EnumWrite(w, g.quest);
         REQUIRE(quest != nullptr);
-        CHECK(quest->value == g.below.back());
+        CHECK(quest->value == coop::protocol::flag_hash("GoToBossRoom"));  // row 1949: before her fight, not in it
     }
     {  // Reset (out of the session) drops it
         Flags f = BeatenThenReset(*morpha, morpha->step);
@@ -1301,4 +1305,46 @@ TEST_CASE("boss beaten: the host's BOSS_ALIVE stays due until a send is taken, n
     due.Arm();
     due.Drop();  // left, or no longer host
     CHECK(due.Try({0x3ff, 0x3fe}, take) == Step::none);
+}
+
+// Row 1949: a save holding a dungeon quest's fight step (shared into it by an older build, kept by the host's
+// autosave) is put at the step before the fight, or at the step the death sets when its death or outro played here.
+TEST_CASE("boss beaten: row 1949: a save's fight step is put out of the fight") {
+    for (std::uint8_t room = 0; room < 8; ++room) {
+        const BeatenSet* set = CoopBossBeaten::ForRoom(room);
+        REQUIRE(set != nullptr);
+        CAPTURE(set->boss);
+        if (CoopQuests::Find(set->quest) == nullptr) continue;
+        Flags f = Alive(*set);  // the quest at the fight's step, the boss not dead here
+        for (const auto& b : set->bools) f.v[b.hash] = b.value ? 0 : 1;
+        const auto before = CoopBossBeaten::SavedFightStep(set->quest, std::cref(f));
+        REQUIRE(before.has_value());
+        CHECK(*before == CoopQuests::OutOfFight(set->quest, set->below.back()));
+        CHECK(*before != set->below.back());
+        // Its intro played only: still before the fight.
+        for (const auto& b : set->bools) {
+            if (std::string_view(b.name).ends_with("_BossIn")) f.v[b.hash] = 1;
+        }
+        CHECK(CoopBossBeaten::SavedFightStep(set->quest, std::cref(f)) == before);
+        // Its death played in this save: the step the death sets.
+        for (const auto& b : set->bools) {
+            if (b.value && std::string_view(b.name).starts_with("HavePlayedEvent.") &&
+                !std::string_view(b.name).ends_with("_BossIn")) {
+                f.v[b.hash] = 1;
+            }
+        }
+        CHECK(CoopBossBeaten::SavedFightStep(set->quest, std::cref(f)) == std::optional<std::uint32_t>(set->step));
+        // Not at a fight step (the door, the warp): left alone; an unread quest too.
+        f.v[set->quest] = *before;
+        CHECK_FALSE(CoopBossBeaten::SavedFightStep(set->quest, std::cref(f)).has_value());
+        f.v[set->quest] = set->step;
+        CHECK_FALSE(CoopBossBeaten::SavedFightStep(set->quest, std::cref(f)).has_value());
+        f.v.erase(set->quest);
+        CHECK_FALSE(CoopBossBeaten::SavedFightStep(set->quest, std::cref(f)).has_value());
+    }
+    // Big Octo (Get_StoneOfWater Step12, no boss set of its own): the step before it.
+    Flags octo;
+    octo.v[0x5bca02a6u] = coop::protocol::flag_hash("Step12");
+    CHECK(CoopBossBeaten::SavedFightStep(0x5bca02a6u, std::cref(octo)) ==
+          std::optional<std::uint32_t>(coop::protocol::flag_hash("Step11")));
 }

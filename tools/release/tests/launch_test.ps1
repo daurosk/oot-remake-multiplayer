@@ -2547,6 +2547,10 @@ try {
             if ($how -eq 'all' -or ($how -eq 'web' -and $Method -eq 'web')) { throw 'The underlying connection was closed: An unexpected error occurred on a send.' }
             if ($how -eq 'gone') { throw 'curl.exe: curl: (22) The requested URL returned error: 404 (exit 22)' }
             if ($how -eq 'bad') { Write-File $Out 'something else'; return }
+            # (fix-kit-download-part-race-0151) 'vanish': a try that "works" but leaves no file (once); 'other': another
+            # window puts the pinned file in place and removes this one's .part while this try runs
+            if ($how -eq 'vanish') { $script:fail[$h] = ''; return }
+            if ($how -eq 'other') { Copy-Item -LiteralPath $good -Destination ($Out -replace '\.\d+\.part$', ''); throw "Cannot find path '$Out' because it does not exist." }
             if ($how -eq 'half') {
                 if (-not (Test-Path -LiteralPath $Out)) { [IO.File]::WriteAllText($Out, 'the pinned'); throw 'The operation has timed out.' }
                 [IO.File]::AppendAllText($Out, ' file'); return
@@ -2609,6 +2613,39 @@ try {
         Reset-Dl; Write-File "$dl\out.bin.part" 'a leftover'
         $r = Get-KitDownload @('https://a.example/f') "$dl\out.bin" $goodSha @() 4 0
         Check ($r -eq '' -and (Read-File "$dl\out.bin") -eq 'the pinned file') 'download: without stall mode a leftover .part is not used'
+
+        # fix-kit-download-part-race-0151 (row 1942): each process fetches into its own <To>.<pid>.part, a .part that is gone
+        # is a failed try, a $To another window put in place is taken, and the .part files of gone processes are removed
+        Reset-Dl; Remove-Item -LiteralPath "$dl\out.bin.part" -Force -ErrorAction SilentlyContinue
+        Write-File "$dl\out.bin.4194300.part" 'a dead window''s'
+        $r = Get-KitDownload @('https://a.example/f') "$dl\out.bin" $goodSha @() 4 0
+        Check ($r -eq '' -and -not (Test-Path "$dl\out.bin.4194300.part") -and -not (Test-Path "$dl\out.bin.$PID.part") -and -not (Test-Path "$dl\out.bin.part")) "download race: its own .part, a dead process's .part removed [$r $(@(Get-ChildItem $dl -Filter 'out.bin*' | ForEach-Object Name) -join ',')]"
+        Reset-Dl; $script:fail['a.example'] = 'vanish'
+        $r = Get-KitDownload @('https://a.example/f') "$dl\out.bin" $goodSha @() 4 0
+        Check ($r -eq '' -and ($script:tries -join ',') -eq 'a.example/web,a.example/web' -and (Read-File "$dl\out.bin") -eq 'the pinned file') "download race: a try that left no file is tried again, never a throw [$r $($script:tries -join ',')]"
+        Reset-Dl; $script:fail['a.example'] = 'other'
+        $r = Get-KitDownload @('https://a.example/f') "$dl\out.bin" $goodSha @() 4 0
+        Check ($r -eq '' -and $script:tries.Count -eq 1 -and (Read-File "$dl\out.bin") -eq 'the pinned file') "download race: the file another window put in place is taken [$r $($script:tries -join ',')]"
+        # two processes, one target, at the same time (two Squadala windows): both end with the pinned file, none throws
+        Reset-Dl
+        $race = Join-Path $dl 'race-child.ps1'
+        [IO.File]::WriteAllText($race, @'
+param([string]$KitPaths, [string]$To, [string]$Sha, [string]$Good)
+$ErrorActionPreference = 'Stop'
+. $KitPaths
+function Invoke-KitFetch([string]$Url, [string]$Out, [string]$Method) {
+    $b = [IO.File]::ReadAllText($Good)
+    [IO.File]::WriteAllText($Out, $b.Substring(0, 5)); Start-Sleep -Milliseconds 1500; [IO.File]::AppendAllText($Out, $b.Substring(5))
+}
+try { $r = Get-KitDownload @('https://a.example/f') $To $Sha @() 2 0; "RESULT[$r]" } catch { "THREW[$($_.Exception.Message)]" }
+'@)
+        $kids = foreach ($k in 1, 2) {
+            Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$race`"", '-KitPaths', "`"$(Join-Path $kitSrc 'scripts\kit-paths.ps1')`"", '-To', "`"$dl\race.bin`"", '-Sha', $goodSha, '-Good', "`"$good`"") -RedirectStandardOutput "$dl\race-$k.txt" -WindowStyle Hidden -PassThru
+        }
+        foreach ($kid in $kids) { [void]$kid.WaitForExit(120000) }
+        $outs = @(1, 2 | ForEach-Object { "$(Get-Content -LiteralPath "$dl\race-$_.txt" -Raw -ErrorAction SilentlyContinue)".Trim() })
+        $left = @(Get-ChildItem -LiteralPath $dl -Filter 'race.bin*.part' -ErrorAction SilentlyContinue)
+        Check (($outs | Where-Object { $_ -match 'RESULT\[\]' }).Count -eq 2 -and (Read-File "$dl\race.bin") -eq 'the pinned file' -and $left.Count -eq 0) "download race: two processes fetch one target at once, both get the pinned file [$($outs -join ' | ') left=$($left.Count)]"
     }
     # the real fetchers on file:// (Invoke-WebRequest and curl.exe), and a test-blocked host falling back to the mirror
     $script:KitBadHosts = @{}

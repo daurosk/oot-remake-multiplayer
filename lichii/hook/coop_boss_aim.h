@@ -122,6 +122,15 @@ struct Candidate {
     coop::protocol::Vec3 at{};
     bool ok = false;  // shown as a real-Player copy (not parked, not a pack look), not downed
 };
+// design-boss-target-all-0151 T1: a remote player's candidate is placed by their own sampled place while their real
+// Player is a body a boss may aim at (shown, or kept in place for a fight: CoopPuppet::FightCandidatePlace), not by
+// reading that copy: a swap frame between their two bodies never drops them from the pick. None: unfightable (downed,
+// away) or no such body (parked away for a cutscene, lift reach, a carry).
+inline std::optional<Candidate> FromPlace(std::uint8_t player, bool unfightable,
+                                          const std::optional<coop::protocol::Vec3>& place) {
+    if (unfightable || !place) return std::nullopt;
+    return Candidate{player, *place, true};
+}
 // Phase 2: what the owner's game knows of the boss this frame besides places (Board::MoodOf).
 struct Mood {
     std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
@@ -278,6 +287,45 @@ private:
     };
     std::map<std::uint64_t, State> state_;
 };
+
+// fix-boss-owner-fight-0151: when slot 0 of a steered boss may be written. A boss AI chooses its target at its own
+// decision points (between attacks) and builds its next moves on it (approach, turn, which hole or tentacle phase, its
+// FrameTimeSinceTargetSet). A write between those points restarts that plan: every pick change (a hit by another
+// player, a nearer player), every put-back after the game's own node chose again (up to kSetsPerSecond) and every
+// idle re-set made the leader's real boss start over mid-move (Gohma spazzing, Volvagia's wrong hole, Morpha's
+// endless swim, King Dodongo lost in a roll). So a write goes in only (1) while the boss is not in an attack sequence
+// (its own attack read, the one its samples send), and (2) at least kGateDwellUs after slot 0 last changed, by our
+// write or by the game's own choice. A game choice (slot 0 changed to an actor we did not put) is the AI's word and
+// is kept for that long: we never write against it in the same moment. The first write of a fight is not held.
+inline constexpr std::uint64_t kGateDwellUs = 4'000'000;
+class TargetGate {
+public:
+    struct Frame {
+        std::uint64_t want = 0;              // the actor the pick names (0: none)
+        std::uint64_t current = 0;           // the actor slot 0 holds now (0: none)
+        std::optional<bool> attacking;       // the boss's own attack sequence (nothing: not read)
+        bool force = false;                  // the keeper's idle: the same actor again
+    };
+    enum class Verdict : std::uint8_t { none, set, held_attack, held_dwell };
+    // Called once a frame per steered boss whose slot was read (it also learns the game's own choices).
+    Verdict Judge(std::uint64_t boss, std::uint64_t now_us, const Frame& f);
+    // The Set of want was made this frame.
+    void Did(std::uint64_t boss, std::uint64_t actor, std::uint64_t now_us);
+    // The game's own choices seen so far (slot 0 changed to an actor we did not put).
+    std::uint32_t GameChoices() const { return game_choices_; }
+    void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
+    void Forget() { state_.clear(); }
+
+private:
+    struct State {
+        std::uint64_t seen = 0;        // slot 0's actor the frame before
+        std::uint64_t put = 0;         // the actor of our last Set (0: none, or the game chose since)
+        std::uint64_t changed_at = 0;  // slot 0 last changed (our Set or the game's choice); 0: not yet
+    };
+    std::map<std::uint64_t, State> state_;
+    std::uint32_t game_choices_ = 0;
+};
+std::string_view VerdictName(TargetGate::Verdict v);
 
 // design-boss-darklink-morpha-0144 phase C1: Morpha and her tentacles go at every player on land.
 // - LandOnly: her QueryTargetIsSwim (LandBattle actionseq.root [4]) picks her attack from her target's swimming, which a

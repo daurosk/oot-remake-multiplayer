@@ -1353,12 +1353,13 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     if (!c.room_event_rate.Take(now_us, protocol::spawn_guard::kRoomEventBurst,
                                 protocol::spawn_guard::kRoomEventRefillUs)) {
       ++stats_.room_event_flood;
+          // fix-autokick-honest-world-changes-0151: over its rate is no proof of a lying game (refused, never toward the kick).
       guard_refused(c,
                     std::string(std::holds_alternative<DungeonEvent>(message)  ? "DUNGEON_EVENT"
                                 : std::holds_alternative<SwitchState>(message) ? "SWITCH_STATE"
                                                                                : "STORY_END") +
                         ": too fast",
-                    now_us);
+                    now_us, /*toward_kick=*/false);
       return;
     }
   }
@@ -1506,15 +1507,17 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   // game deletes its own when the roller's arrives.
   if (const auto* drop = std::get_if<DropSpawn>(&message)) {
     // fix-spawn-grief-0144 item 3: a pickup the games share, in the sender's own scene, at a game's rate.
+    bool fast = false;
     const char* why = !protocol::spawn_guard::IsDropActor(drop->actor) ? "no shared pickup"
                       : drop->scene != c.scene                         ? "another scene"
-                      : !c.drop_rate.Take(now_us, protocol::spawn_guard::kDropBurst,
-                                          protocol::spawn_guard::kDropRefillUs)
+                      : (fast = !c.drop_rate.Take(now_us, protocol::spawn_guard::kDropBurst,
+                                                  protocol::spawn_guard::kDropRefillUs))
                           ? "too fast"
                           : nullptr;
     if (why != nullptr) {
       ++stats_.drop_refused;
-      guard_refused(c, "drop " + drop->actor.substr(0, 64) + ": " + why, now_us);
+      // fix-autokick-honest-world-changes-0151: a rate refusal is not toward the auto-kick (a boss's drop shower).
+      guard_refused(c, "drop " + drop->actor.substr(0, 64) + ": " + why, now_us, /*toward_kick=*/!fast);
       return;
     }
   }
@@ -2726,6 +2729,8 @@ bool Session::set_scene(ConnectionId id, Connection& c, const std::string& scene
   tell_boss_difficulty();
   c.replay_due = true;
   c.owners_told_at = now_us;
+  // fix-placed-announce-burst-0151: its game names the new scene's placed enemies as it loads: a whole burst again.
+  c.placed_announce_rate = {};
   drop_all_objects(id, c.number, present, now_us);
   // Its game unloads the scene and loads it anew if it comes back, so on
   // return it is no witness: while another player stays there the kill
@@ -3281,8 +3286,12 @@ void Session::on_damage(ConnectionId id, Connection& c, Damage& d, std::uint64_t
       // DAMAGE 0 carries the stun's hit record: that record is what the owner's game replays (ReplayStuns skips a stun
       // without one). A stun with none (an older game, a weak-point hit that moved no hit id) would be lost there, so
       // it takes the way back below (the stunner gets the boss, where the stun already is).
-      if ((config_.boss_stun_to_owner && d.hit_record) ||
-          turn_rule(root->actor, config_.boss_turn_us, config_.boss_turn_table).stun_stays) {
+      // design-boss-sync-plus-0151 E1: a steered boss keeps its one fight owner for a stun with no record too
+      // (boss_steered_stun_stays): the stun hand-over is off for it; leave/pause/down/death hand-overs are kept.
+      const TurnRule row = turn_rule(root->actor, config_.boss_turn_us, config_.boss_turn_table);
+      if ((config_.boss_stun_to_owner && d.hit_record) || row.stun_stays ||
+          (config_.boss_steered_stun_stays && row.steered)) {
+        if (!d.hit_record) ++stats_.boss_stun_kept_unreplayed;
         ++f.kept_one_owner;
         ++stats_.boss_stun_kept;
         root->stun_retry.reset();
@@ -3292,7 +3301,9 @@ void Session::on_damage(ConnectionId id, Connection& c, Damage& d, std::uint64_t
           log("boss stun: " + (root->actor.empty() ? std::string("a boss") : root->actor) + " in " + root->scene +
               ": player " + std::to_string(c.number) + "'s stun stays with its owner player " +
               std::to_string(owner != connections_.end() ? owner->second.number : 0) +
-              " (one owner for the fight): the owner's game replays it");
+              " (one owner for the fight): " +
+              (d.hit_record ? std::string("the owner's game replays it")
+                            : std::string("no hit record, nothing to replay (that stun is lost)")));
         }
         return;
       }
@@ -7545,7 +7556,10 @@ bool Session::spawn_allowed(Connection& c, const ObjectSpawn& spawn, protocol::s
     }
   }
   const bool trial = (kind == guard::Kind::enemy || kind == guard::Kind::trial_boss) && trial_run_on();
-  if (kind != guard::Kind::refused && spawn_far(c, spawn, now_us)) {
+  // fix-placed-announce-burst-0151: Link distance only for what a game makes at its own Link (ReachJudged); a place
+  // that is not finite is refused for every kind.
+  if (kind != guard::Kind::refused && spawn_far(c, spawn, now_us) &&
+      (guard::ReachJudged(kind, spawn.actor) || !spawn_place_finite(spawn))) {
     ++stats_.spawn_refused_far;
     guard_refused(c, (spawn.actor.size() <= 64 ? spawn.actor : spawn.actor.substr(0, 64) + "...") +
                          ": far from its Link", now_us);
@@ -7556,12 +7570,20 @@ bool Session::spawn_allowed(Connection& c, const ObjectSpawn& spawn, protocol::s
   if (v == guard::Verdict::actor) ++stats_.spawn_refused_actor;
   if (v == guard::Verdict::many) ++stats_.spawn_refused_many;
   if (v == guard::Verdict::fast) ++stats_.spawn_refused_fast;
+  // fix-autokick-honest-world-changes-0151: only an actor no game makes counts toward the auto-kick; too many alive or
+  // too fast is volume an honest game reaches (a form copy's wave, a Trial room) and is only refused.
   guard_refused(c,
                 (spawn.actor.size() <= 64 ? spawn.actor : spawn.actor.substr(0, 64) + "...") + ": " +
                     std::string(guard::Text(v)) + " (live " + std::to_string(live) + (trial ? ", trial run on" : "") +
                     ")",
-                now_us);
+                now_us, /*toward_kick=*/v == guard::Verdict::actor);
   return false;
+}
+
+bool Session::spawn_place_finite(const ObjectSpawn& spawn) {
+  if (!spawn.state.position) return true;
+  const Vec3& at = *spawn.state.position;
+  return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]);
 }
 
 bool Session::spawn_far(const Connection& c, const ObjectSpawn& spawn, std::uint64_t now_us) const {
@@ -7601,13 +7623,20 @@ bool Session::placed_announce_allowed(ConnectionId id, Connection& c, const Obje
       ++live;
     }
   }
-  const char* why = live >= guard::kPlacedAnnounceLive ? "too many alive"
-                    : !c.placed_announce_rate.Take(now_us, guard::kPlacedAnnounceBurst, guard::kPlacedAnnounceRefillUs)
-                        ? "too fast"
-                        : nullptr;
+  // fix-placed-announce-burst-0151: sized to the scene (spawn_guard.hpp): the placed objects it lists here.
+  std::size_t listed = 0;
+  for (const ObjectId& p : c.present) {
+    if (p.kind == ObjectKind::placed) ++listed;
+  }
+  const std::size_t cap = std::max(guard::kPlacedAnnounceLive, listed);
+  const auto burst = static_cast<std::uint32_t>(std::max<std::size_t>(guard::kPlacedAnnounceBurst, listed));
+  const char* why = live >= cap ? "too many alive"
+                    : !c.placed_announce_rate.Take(now_us, burst, guard::kPlacedAnnounceRefillUs) ? "too fast"
+                                                                                                  : nullptr;
   if (why == nullptr) return true;
   ++stats_.placed_announce_refused;
-  guard_refused(c, "placed announce " + actor + ": " + why + " (live " + std::to_string(live) + ")", now_us);
+  guard_refused(c, "placed announce " + actor + ": " + why + " (live " + std::to_string(live) + ")", now_us,
+                /*toward_kick=*/false);  // fix-autokick-honest-world-changes-0151: volume, not proof
   return false;
 }
 
@@ -7615,6 +7644,7 @@ bool Session::world_allowed(Connection& c, const std::string& scene, const Vec3*
                             std::uint64_t now_us, const Message& message, std::uint8_t channel) {
   namespace guard = protocol::spawn_guard;
   const char* why = nullptr;
+  bool fast = false;  // over its rate (never toward the kick), not an impossible change
   if (scene != c.scene && scene != c.named_before) {
     // fix-regress-hookshot-0144: the samples (another, unreliable channel) may not have reached the scene this reliable
     // change was made in yet: just after a scene load, or a joiner before its first sample (v0.14.3 took them all).
@@ -7649,9 +7679,13 @@ bool Session::world_allowed(Connection& c, const std::string& scene, const Vec3*
                                      : c.world_rate.Take(now_us, guard::kWorldBurst, guard::kWorldRefillUs);
     if (ok) return true;
     why = "too fast";
+    fast = true;
   }
   ++stats_.world_change_refused;
-  guard_refused(c, std::string(what) + " in " + scene + ": " + why, now_us);
+  // fix-autokick-honest-world-changes-0151: over its rate is refused (never relayed) but is no proof of a lying game: a
+  // fast honest grass cut, a bulk pot break or a form copy's moves pass it (v0.15.0: an honest guest kicked and held out
+  // of a public game for cutting Bottom of the Well's grass). Only an impossible change (far from its Link) counts.
+  guard_refused(c, std::string(what) + " in " + scene + ": " + why, now_us, /*toward_kick=*/!fast);
   return false;
 }
 
@@ -7729,16 +7763,17 @@ std::uint64_t Session::steam_member_of(const Connection& c) const {
   if (c.address && ipv4_of(*c.address) == 0x7f000001u && c.port && *c.port != 0) {
     if (const auto it = steam_members_.find(*c.port); it != steam_members_.end()) return it->second;
   }
-  return c.steam_claim;   // (0 in a public or official game: on_steam_here takes none there)
+  return c.steam_claim;   // (0 until its game said STEAM_HERE, or with that game's Steam switch off)
 }
 
 // Steam ways (design-direct-connection-0144). No message, log line or stat holds an address or a member id.
-// Owner, 2026-12-17: Steam's direct links (the ways and the guest links) only in private games, with no switch that
-// turns them on elsewhere: in a public game (a public join password) or an official one (dedicated) a PEER_OFFER would
-// tell strangers' games each other's Steam id, also between two guests who each came in through the host's Steam link.
-bool Session::steam_ways_allowed() const {
-  return !config_.dedicated && !protocol::is_public_join_password(config_.join_password);
-}
+// Addendum 0151 (owner 12-20, "steam relay the default"): in every game, public and official ones too. The one switch
+// is the game's LICHII_COOP_STEAM (off: it never says STEAM_HERE, nor does its host's helper say ME). The cost, said in
+// docs/play-online.md: two linked players' games learn each other's Steam id, strangers' in a public game too. An
+// official (dedicated) game has no host helper (steam_host_ 0): no STEAM_PATH, only guest links between two claims; so
+// has a hosted or private game whose host has no Steam (fix-steam-host-no-steam-0151). A claim counts for PEER_OFFER in
+// every game: the game says STEAM_HERE only once its helper's guest link port exists (coop/net client.cpp
+// flush_steam_here), so no Steam id is given where no link can come up.
 
 void Session::set_steam_host(std::uint64_t member) {
   if (member == steam_host_) return;
@@ -7762,7 +7797,7 @@ void Session::set_steam_host(std::uint64_t member) {
 }
 
 void Session::on_steam_here(ConnectionId id, Connection& c, const SteamHere& m) {
-  if (c.parent || !steam_ways_allowed()) {
+  if (c.parent) {
     ++stats_.steam_here_ignored;
     return;
   }
@@ -7883,7 +7918,7 @@ std::optional<std::uint16_t> Session::steam_way_port(ConnectionId id) const {
 }
 
 bool Session::may_peer_link(ConnectionId a, const Connection& ca, ConnectionId b, const Connection& cb) const {
-  if (!config_.steam_links || !steam_ways_allowed() || a == b || same_game(a, b)) return false;
+  if (!config_.steam_links || a == b || same_game(a, b)) return false;
   if (ca.state != State::joined || cb.state != State::joined || ca.parent || cb.parent) return false;
   const std::uint64_t ma = steam_member_of(ca), mb = steam_member_of(cb);
   if (ma == 0 || mb == 0 || ma == mb) return false;

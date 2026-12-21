@@ -439,7 +439,10 @@ class Client {
   bool set_nickname(const std::string& nickname);
   const std::string& nickname() const { return config_.hello.nickname; }
   // Steam ways (design-direct-connection-0144 phase 1). This game's Steam member id (its Steam helper's "ME"; 0: its
-  // Steam link is gone): told to the server now and after every WELCOME (STEAM_HERE, sealed). Same thread as service().
+  // Steam link is gone): told to the server (STEAM_HERE, sealed) once per change and connection, after the HOST that
+  // follows each WELCOME; on a server with no hosting game (LOBBY_BANS no_host, the official game) only once the
+  // helper has a guest link port, so no Steam id goes out where no link can come up (Addendum 0151). Same thread as
+  // service().
   void set_steam_here(std::uint64_t member);
   // The host's Steam member id of the newest STEAM_PATH since the last call (0: withdrawn); nullopt: none came.
   // Same thread as service().
@@ -447,6 +450,9 @@ class Client {
   // The guest helper's "OPEN <game port> <link port>" after its DIAL; 0, 0: that way ended ("NO WAY"). Way probes go
   // to the game port, Steam guest links to the link port. Same thread as service().
   void set_steam_way(std::uint16_t game_port, std::uint16_t link_port);
+  // Addendum 0151 (the official game): the guest helper's "LINK <port>", guest links with no host way (0: gone).
+  // Same thread as service().
+  void set_steam_link_port(std::uint16_t link_port);
   // The two ways as the "ways" line says them now; nullopt without a STEAM_PATH.
   std::optional<std::string> ways_text() const;
   // ENet's intercept: a datagram on this client's socket from that address (network order); true when it was a way
@@ -705,6 +711,8 @@ class Client {
   // Steam ways: the member to tell the server, the host member news for the module, the helper's game port (0 none)
   // and the two ways measured (none without a STEAM_PATH of this connection).
   std::uint64_t steam_here_ = 0;
+  std::uint64_t steam_here_sent_ = 0;   // (what this connection's server was last told)
+  void flush_steam_here();
   std::optional<std::uint64_t> steam_host_news_;
   std::uint16_t steam_way_port_ = 0;
   std::unique_ptr<PathPair> path_pair_;

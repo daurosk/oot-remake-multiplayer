@@ -73,6 +73,20 @@ class Masking(unittest.TestCase):
         for line in loud:
             self.assertTrue(pr.is_problem(line), line)
 
+    def test_filter_42_designed_notes(self):
+        # filter-42 (0151): designed notes of kit v0.15.0 row 1912 are routine; spawn guard and cap skips stay problems
+        quiet = ["[hos ModuleSystemWorker2] coop: copy ctx: feel (totals): rumble copy 1 seat 0 named 0; camera shake copy 0 seat 0 named 0; HUD notice copy 0 seat 0 named 0; callers 1; refused rumble 1 camera shake 0 HUD notice 0",
+                 "[hos host] coop: awake: held now 0 (cap 6), holds 1, cap skips 0, refused skip asks 216 calc, 216 level, 0 tier",
+                 "[hos ModuleSystemWorker2] coop: copy ctx: feel: copy+named 0x1a2b3c (Enemy_Tektite_Red, P2) asked rumble at main+0x7ae3c4 (refused: skipped with its own nothing answer)",
+                 "[hos host] coop: objects: 0x1a2b3c4d: its own play 'CeilingWait' was refused in the frame it became ours: played now",
+                 "[hos host] coop: world: 0123456789abcdef Obj_Tombstone_A_01 moved here with no Link of ours at it: not a push of ours, not sent (the pusher's game owns it); our Link 12.0 m across"]
+        loud = ["[hos host] coop: awake: held now 6 (cap 6), holds 9, cap skips 3, refused skip asks 216 calc, 216 level, 0 tier",
+                "[hos host] coop: host: spawn guard: refused player 2 (Bob) in Kokiri Forest: placed announce 5: far from its Link"]
+        for line in quiet:
+            self.assertFalse(pr.is_problem(line), line)
+        for line in loud:
+            self.assertTrue(pr.is_problem(line), line)
+
     def test_problem_lines(self):
         self.assertTrue(pr.is_problem(PROBLEMS[2]))
         self.assertFalse(pr.is_problem(PROBLEMS[1]))

@@ -90,6 +90,12 @@ Kind KindOf(std::string_view actor, bool by_slot) {
   return Kind::enemy;
 }
 
+bool ReachJudged(Kind kind, std::string_view actor) {
+  if (kind == Kind::trial_boss) return true;
+  if (kind != Kind::shot) return false;  // (an enemy: where its spawner or maker is; refused: refused anyway)
+  return In(kPlayerShots, actor) || actor.starts_with("Obj_BombFlower_A_0") || actor.starts_with("Obj_BombFlower_Fruit");
+}
+
 Limits LimitsFor(Kind kind, bool trial) {
   switch (kind) {
     case Kind::shot:

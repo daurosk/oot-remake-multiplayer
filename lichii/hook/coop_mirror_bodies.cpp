@@ -160,7 +160,11 @@ PlayStep Decide(std::string_view slot_name, std::optional<float> slot_frame, std
     if (slot_name != want) {
         return PlayStep::play;
     }
-    if (slot_frame && std::isfinite(want_frame) && std::fabs(*slot_frame - want_frame) > kFrameSlack) {
+    // design-boss-copy-smooth-0151 P1 (row 413's rule): the playing frame is the slot's timer since its play, so it
+    // is a place in the animation only near its start; past that the body's own playback runs (never seeked to a
+    // timer past its animation's end: one frozen pose).
+    if (slot_frame && std::isfinite(want_frame) && want_frame <= CoopNpcAnim::kStartWindow &&
+        std::fabs(*slot_frame - want_frame) > kFrameSlack) {
         return PlayStep::frame;
     }
     return PlayStep::none;
@@ -201,7 +205,7 @@ std::string SlotName(const ReadFn& read, std::uint64_t controller) {
 std::optional<float> SlotFrame(const ReadFn& read, std::uint64_t controller) {
     const std::uint64_t slot = Slot0(read, controller);
     float frame = 0.0f;
-    if (slot == 0 || !read(slot + addr::kAsSlotFrame, &frame, 4) || !std::isfinite(frame)) {
+    if (slot == 0 || !read(slot + addr::kAsSlotPlayFrame, &frame, 4) || !std::isfinite(frame)) {
         return std::nullopt;
     }
     return frame;

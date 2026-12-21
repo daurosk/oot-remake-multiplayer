@@ -383,3 +383,11 @@ TEST_CASE("title native: a help's key words are left off when the footer shows t
     CHECK(LookFor(v, 0, kButtons, nullptr, 0, true).hint == "A friend's code, or a room name, IP or PC name.");
     CHECK(LookFor(v, 0, kButtons, nullptr, 0, false).hint.find("B: Back") != std::string::npos);
 }
+
+TEST_CASE("title native: the title screen's end seen from its vtable (fix-title-gone-warning-race-0151)") {
+    constexpr std::uint64_t kTitle = 0x84c106e8, kBase = 0x84c0c998, kScreen = 0x107cd749f8;
+    CHECK_FALSE(TitleScreenEnded(kScreen, kTitle, kTitle));   // (up: still a UITitleScreen)
+    CHECK(TitleScreenEnded(kScreen, kBase, kTitle));          // (slot 0's base destructor wrote its vtable: gone)
+    CHECK(TitleScreenEnded(kScreen, 0, kTitle));              // (freed and cleared: gone)
+    CHECK_FALSE(TitleScreenEnded(0, 0, kTitle));              // (OnTitle's GONE between its steps: it ends the flag)
+}

@@ -303,6 +303,10 @@ public:
     // the boss though the game has not set the intro's HavePlayedEvent flag (Gohma's is not set by then;
     // big-run-0115 hs-boss-fix-gohma: the intro's owner read unready, and the server gave her to the other game).
     bool OwnIntroPlayed() const { return own_intro_played_; }
+    // fix-boss-gohma-intro-0151: counts our Link's room changes (into a boss room, out of it, or to another), so
+    // what holds for one visit (Readiness) starts over at the next, also in the same scene (a warp to the dungeon's
+    // entrance, a Game Over's continue, a walk out and in again).
+    std::uint32_t Visits() const { return visits_; }
     // Our game runs the boss's intro now (row 244): an event in its room before the fight, or one within
     // kMinFightUs of the fight's start (the rest of it, as Gohma's own BossAppear), with our Link alive. Our boss is
     // the cutscene's then (King Dodongo still in his pit, Gohma in her intro animations), not the fight's: as owner
@@ -367,6 +371,7 @@ private:
     bool event_ = false;  // last Tick's event
     bool committed_ = false;  // we are past the door: shut in, or our intro is over (issue 148)
     bool own_intro_played_ = false;  // our intro ended here this visit, not skipped (OwnIntroPlayed)
+    std::uint32_t visits_ = 0;       // room changes of our Link (Visits)
     // Our intro was told to the area rules (Actions::intro_here): only once past the door (issue 148).
     bool intro_told_ = false;
     std::uint64_t last_now_ = 0;  // the clock never goes back (server time can)
@@ -427,7 +432,7 @@ private:
 // or when our boss was seen in its pre-battle phase and then out of it this
 // visit: a late joiner's copy that follows an owner already in the fight is
 // in the fight too, though its game never plays the intro. Kept until the
-// room changes (Reset). A boss never seen pre-battle (no such animation
+// room changes (Reset) or a new visit begins (Visit). A boss never seen pre-battle (no such animation
 // known) is ready by the flag only. Pure: the glue reads both.
 class Readiness {
 public:
@@ -443,11 +448,16 @@ public:
     bool Step(std::uint8_t room, std::optional<bool> intro_played, std::optional<bool> pre_battle,
               bool in_intro = false, std::optional<bool> hurt = std::nullopt);
     void Reset();
+    // fix-boss-gohma-intro-0151: `visit` is Sync::Visits(); a new one starts over (Reset). Before, only leaving the
+    // boss's scene did: a game that fought Gohma once stayed ready through a warp back to the Deku Tree's entrance
+    // and into her room again, so in her next ceiling wait (the intro not played) the server gave her to it.
+    void Visit(std::uint32_t visit);
     // True once, at the Step that found our boss out of its pre-battle phase.
     bool TakeFoughtNews() { return std::exchange(fought_news_, false); }
 
 private:
     std::optional<std::uint8_t> room_;
+    std::optional<std::uint32_t> visit_;  // (Visit; kept by Reset)
     bool seen_pre_battle_ = false;
     bool fought_ = false;
     bool fought_news_ = false;

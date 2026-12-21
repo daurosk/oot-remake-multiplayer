@@ -4,8 +4,9 @@
     python -I tools/autotest/proven.py identity --lane N [--kit-root DIR] [--kit A,B] [--server EXE]
 
 Rule (B #128, 2026-11-26, zero-regressions rule): a row counts as proven only by a PASS run of the same row on the
-identical build: the same module (sha256 of both games' hookshot_coop.dll), the same game (coop-built-from.txt of both
-pair folders: release, pin commit, hashes of hookshot/patches, the code mods' line), the same mods pack (every file
+identical build: the same module (sha256 of both games' hookshot_coop.dll), the same game (hs.game_line of both pair
+folders: a Longshot 4 home's install.json program_sha256, else coop-built-from.txt: pin, hashes of the patches, the code
+mods' line), the same mods pack (every file
 under both pair folders' mods\\, by content), the same kits (--kit folders, every file by path, size and time), the
 same server exe, the same save baseline (both pairs' autotest-save) and the same harness (HARNESS: run.ps1 and what it
 runs), with the same scenario files (scenario_hash: A/B/steps scripts and load.txt, includes resolved), each taken
@@ -106,7 +107,11 @@ def tree_hash(folder, content=True, leave_out=()):
 
 
 def built_from(pair):
-    """coop-built-from.txt of a pair, line endings and trailing space dropped (hs.py key_of's normal form)."""
+    """The game of a pair: a Longshot 4 home's 'program_sha256=<hex>' (hs.game_line: its install.json), else its
+    coop-built-from.txt, line endings and trailing space dropped (hs.py key_of's normal form)."""
+    line = hs().game_line(pair)
+    if line and line.startswith("program_sha256="):
+        return line
     p = os.path.join(pair, BUILT_FROM)
     if not os.path.isfile(p):
         return ""
@@ -270,7 +275,7 @@ def identity_of(a, b, kits=None, server=None, repo=None):
             raise Fail("%s: no %s" % (pair, DLL))
         game = built_from(pair)
         if not game:
-            raise Fail("%s: no %s" % (pair, BUILT_FROM))
+            raise Fail("%s: no %s (nor a Longshot 4 home's install.json)" % (pair, BUILT_FROM))
         parts["module_" + side] = file_sha(dll)
         parts["game_" + side] = hashlib.sha256(game.encode("utf-8")).hexdigest()
         parts["mods_" + side] = tree_hash(os.path.join(pair, "mods"), leave_out=RUN_OUTPUTS)

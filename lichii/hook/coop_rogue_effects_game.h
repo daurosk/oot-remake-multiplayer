@@ -41,6 +41,10 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
 // a run needs core's own switch). A make row is the Runner's, any other row our Link's (as /rogue effect). The line
 // for the log ("rogue: effect bomb_bloom armed, level 2 ...", or why not).
 std::string ArmPicked(std::string_view id, int level);
+// design-trial-upgrade-aura-0144 P3: a run's pick of a grant row (coop_rogue_level.h kGrant*): one that lights a kind
+// (Great Fairy's defence / Heart Container / Great Fairy's magic: CoopRogueAura::KindsOfGrant) joins our Link's upgrade
+// looks and wakes the step that keeps them; the others do nothing here (the grant itself is coop_rogue_grants').
+void OwnPickedGrant(std::uint8_t id, int level);
 // The run's end: everything a pick owned goes.
 void DisarmPicked();
 

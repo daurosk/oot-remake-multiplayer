@@ -90,6 +90,12 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: puppet: live use: P\d+ given \d+ edges \(.*copy feel refused 0 \(family off: |"
     r"spawns refused \(fix-spawn-grief-0144\): (?!.*\b[1-9]\d*\b)|"
     r"save load fence: refused 0, acks \d+, acks refused 0, timed out 0\s*$|"
+    # filter-42 (0151): designed notes still counted in kit v0.15.0 (row 1912): feel totals, awake counter, refused feel ask, own play played now, pusher-owned block moved
+    r"coop: copy ctx: feel \(totals\): |"
+    r"coop: awake: held now \d+ \(cap \d+\), holds \d+, cap skips 0(?:, refused skip asks \d+ calc, \d+ level, \d+ tier)?\s*$|"
+    r"coop: copy ctx: feel: .* asked .* \(refused: skipped with its own nothing answer\)\s*$|"
+    r"coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|"
+    r"coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|"
     r"coop: awake: held \S+ of player \d+: its game's far-skip is refused \(requests ", re.I)
 # CONTEXT lines (filter-13): a notice the player already reads in the game. Never a report by itself and not counted, but
 # kept in the text of a report sent for other lines (it explains stale-pack lines). PAIR lines: a problem only when the

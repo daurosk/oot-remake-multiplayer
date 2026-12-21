@@ -200,6 +200,29 @@ bool InRoom(const Boss& b, std::string_view boss_scene, const std::optional<Vec>
     return InArea(b, boss_scene, starter, scene, p);
 }
 
+bool AtBossDoor(const Boss& b, std::string_view scene, const Vec& p) {
+    const CoopBoss::Room* room = RoomOf(b);
+    if (room == nullptr || scene != room->scene || !InArea(b, room->scene, std::nullopt, scene, p)) {
+        return false;
+    }
+    // The boss door's plane decides (CoopBoss::StillInside's plane: the placement's forward, turned into the room):
+    // the room's circle and band do not. Jabu-Jabu's door stands inside Barinade's circle (17.6 of 21), and the floor
+    // just past Phantom Ganon's and Bongo Bongo's doors is below their room's band (the area's band reaches the door).
+    const CoopLiveEvents::BossDoor* door = CoopLiveEvents::BossDoorOf(room->index);
+    float fx = door != nullptr ? door->forward_x : 0.0f, fz = door != nullptr ? door->forward_z : 0.0f;
+    const float len = std::sqrt(fx * fx + fz * fz);
+    if (door == nullptr || !std::isfinite(len) || len < 0.1f) {
+        return !CoopBoss::Inside(*room, p);  // no plane to judge by: the circle
+    }
+    fx /= len;
+    fz /= len;
+    if ((room->centre_x - door->x) * fx + (room->centre_z - door->z) * fz < 0.0f) {
+        fx = -fx;
+        fz = -fz;
+    }
+    return (p.x - door->x) * fx + (p.z - door->z) * fz < -CoopBoss::kDoorSlack;
+}
+
 const char* PhaseName(Director::Phase phase) {
     switch (phase) {
     case Director::Phase::none: return "none";
@@ -959,7 +982,19 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
                 // design-boss-door-entry-0142: in a door-entry room our Link is stood at the door and the door's
                 // own event is asked (DoorStep), once per fight; it failing falls back to the line below.
                 const CoopLiveEvents::BossDoor* door = DoorFor(*room);
-                if (door != nullptr && !f.door.Started() && !local.event) {
+                // fix-boss-sync-entry-0151: the door entry is for a Link still OUTSIDE the boss door. One on the
+                // room's side of it (in the room, was in, or past the door's plane: CoopBoss::StillInside) came in
+                // through the door himself, and his own game makes the boss (Jabu-Jabu's door event, the other rooms'
+                // asker inside); standing him back outside the door undid his entry (Twinrova: shut out, a softlock)
+                // and asking the door's appear a second time broke the fight (Barinade: camera, a second appear).
+                const bool past_door = in_room || f.was_in || CoopBoss::StillInside(*room, *local.position);
+                if (past_door) {
+                    if (!std::exchange(f.past_door_said, true)) {
+                        out.log.push_back(std::string(kBosses[b].name) +
+                                          ": our game has not made the boss yet, but our Link is past its door: no "
+                                          "door entry, no move (our own game's event in the room makes it)");
+                    }
+                } else if (door != nullptr && !f.door.Started() && !local.event) {
                     out.move_to = f.door.Start(*door, local.self, now_us).stand;
                     if (const std::string_view guess = CoopBossDoor::GuessOf(room->index); !guess.empty()) {
                         out.door_log.push_back("guess: " + std::string(guess));

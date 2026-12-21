@@ -357,7 +357,11 @@ bool AnswerFormEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& re
 // design-form-swap-effect-0143: the form swap effect's own block (CoopFormSwapEffect::Starter, the game's malloc): an
 // emit whose asset cell is in it is our own swap swirl / sound on our Link, never answered by the form mute above and
 // never caught for LINK_EFFECT / LINK_SOUND (each other game plays its own on our Link copy). 0 size: none yet.
+// design-trial-upgrade-aura-0144: the upgrade looks' own block (CoopRogueAuraGame) is the list's second entry: its
+// leaves on our Link are never caught (each other game shows them from PLAYER_EQUIP) nor answered by the form mute.
+// InSwapBlock is true for an asset cell in either block.
 void SetSwapBlock(std::uint64_t block, std::uint64_t size);
+void SetAuraBlock(std::uint64_t block, std::uint64_t size);
 bool InSwapBlock(std::uint64_t asset_cell);
 // The emits answered since the form began (reset by a new form body).
 std::uint64_t FormEmitsAnswered();

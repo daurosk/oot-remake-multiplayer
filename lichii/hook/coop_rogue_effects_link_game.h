@@ -46,6 +46,9 @@ std::uint64_t WardedHits();
 // P1b: a one-shot look on our Link's effect user (a make row's Row::look at its fire); started with the next Step.
 void Look(std::string_view key);
 std::string Show();   // the rows owned (empty: none)
+// design-trial-upgrade-aura-0144 P3 (4.5 "grant:"): a run's pick of a grant row (coop_rogue_level.h kGrant*) at
+// `level`: its kinds (CoopRogueAura::KindsOfGrant) join our Link's upgrade looks until Disarm() (the run's end).
+void OwnGrant(std::uint8_t id, int level);
 // Any thread.
 bool Busy();
 CoopRogueEffectsLink::Mods Mods();

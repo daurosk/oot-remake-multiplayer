@@ -136,7 +136,8 @@ class Tap {
   };
   std::vector<Due> queue_;
 };
-  ClientConfig config_to(std::uint16_t port, const std::string& name, std::vector<std::string>* log) {
+  ClientConfig config_to(std::uint16_t port, const std::string& name, std::vector<std::string>* log,
+                       const std::string& first_way = "straight") {
   ClientConfig c;
   c.host = "127.0.0.1";
   c.port = port;
@@ -147,7 +148,7 @@ class Tap {
   c.join_password = "deku-sprout-31";
   c.retry_first_ms = 50;
   c.retry_max_ms = 400;
-  c.first_way = "room";
+  c.first_way = first_way;
   if (log != nullptr) c.log = [log](const std::string& line) { log->push_back(line); };
   return c;
 }
@@ -164,14 +165,14 @@ struct Ways {
   Client host;
   Client guest;
   std::vector<std::function<void()>> extra;   // more players' service, each pump round
-  Ways()
+  // timeout_ms: a guest whose link times out after it (phase 2: a drop in a test's time; 0: the default). first_way:
+  // "straight" keeps the quicker rule (phase 2 tests), "room" is a relay join (Steam first, Addendum 0151).
+  explicit Ways(std::uint32_t timeout_ms = 0, const std::string& first_way = "straight")
       : server(options()), room(start_server()), steam(server.port()),
-        host(config_to(server.port(), "Link", nullptr)), guest(config_to(room.port(), "Saria", &log)) {}
-  // A guest whose link times out after timeout_ms (phase 2: a drop in a test's time).
-  explicit Ways(std::uint32_t timeout_ms)
-      : server(options()), room(start_server()), steam(server.port()),
-        host(config_to(server.port(), "Link", nullptr)), guest(quick(config_to(room.port(), "Saria", &log), timeout_ms)) {}
+        host(config_to(server.port(), "Link", nullptr)),
+        guest(quick(config_to(room.port(), "Saria", &log, first_way), timeout_ms)) {}
   static ClientConfig quick(ClientConfig c, std::uint32_t timeout_ms) {
+    if (timeout_ms == 0) return c;
     c.timeout_ms = timeout_ms;
     c.host_silence_timeout_ms = timeout_ms;
     return c;
@@ -193,6 +194,7 @@ struct Ways {
   void open_steam_way() {
     server.session().set_steam_member(steam.inner_port(), kGuestMember);
     server.session().set_steam_host(kHostMember);
+    guest.set_steam_link_port(27996);   // (the helper's LINK: STEAM_HERE waits for it, fix-steam-host-no-steam-0151)
     guest.set_steam_here(kGuestMember);
     REQUIRE(pump([&] { return guest.take_steam_host().has_value(); }));
     guest.set_steam_way(steam.port(), 0);
@@ -247,6 +249,7 @@ TEST_CASE("steam ways: a guest's probes cross its first way and its Steam way, a
   REQUIRE(w.guest.start());
   REQUIRE(w.pump([&] { return w.guest.state() == State::connected; }));
   w.server.session().set_steam_host(kHostMember);
+  w.guest.set_steam_link_port(27996);   // (the helper's LINK: STEAM_HERE waits for it, fix-steam-host-no-steam-0151)
   w.guest.set_steam_here(kGuestMember);
   std::optional<std::uint64_t> host_member;
   REQUIRE(w.pump([&] { return (host_member = w.guest.take_steam_host()).has_value(); }));
@@ -259,11 +262,11 @@ TEST_CASE("steam ways: a guest's probes cross its first way and its Steam way, a
   const auto text = w.guest.ways_text();
   REQUIRE(text.has_value());
   CAPTURE(*text);
-  CHECK(text->rfind("coop: net: ways: room ", 0) == 0);
+  CHECK(text->rfind("coop: net: ways: straight ", 0) == 0);
   CHECK(text->find("room no answer") == std::string::npos);
   CHECK(text->find("Steam no answer") == std::string::npos);
   CHECK(text->find("Steam not open") == std::string::npos);
-  CHECK(text->find(": using room") != std::string::npos);
+  CHECK(text->find(": using straight") != std::string::npos);
   CHECK(w.room.saw("OCM"));    // (the first way carried probes)
   CHECK(w.steam.saw("OCM"));   // (and the Steam way)
   CHECK(w.server.session().stats().path_probes >= 10);
@@ -325,7 +328,7 @@ TEST_CASE("steam ways: a guest moves once to the quicker Steam way, nothing reli
     };
   };
   w.pump(chat_and([] { return false; }), 8000);
-  CHECK(w.guest.way_in_use() == "room");   // (not 10 s better yet)
+  CHECK(w.guest.way_in_use() == "straight");   // (not 10 s better yet)
   REQUIRE(w.pump(chat_and([&] { return w.guest.way_in_use() == "Steam"; }), 8000));
   REQUIRE(w.pump(chat_and([&] { return w.guest_peer_port() == w.steam.inner_port(); }), 2000));
   w.pump(chat_and([&] { return said >= 20 && w.chats.size() >= 20; }), 12000);
@@ -365,7 +368,7 @@ TEST_CASE("steam ways: the way in use cut, play goes on over the other within 2.
   REQUIRE(w.pump([&] { return w.guest.state() == State::connected; }));
   w.open_steam_way();
   w.pump([] { return false; }, 3000);
-  REQUIRE(w.guest.way_in_use() == "room");
+  REQUIRE(w.guest.way_in_use() == "straight");
   // The room way is cut (both directions).
   w.room.cut = true;
   auto cut_at = std::chrono::steady_clock::now();
@@ -380,7 +383,7 @@ TEST_CASE("steam ways: the way in use cut, play goes on over the other within 2.
   w.room.cut = false;
   w.steam.cut = true;
   cut_at = std::chrono::steady_clock::now();
-  REQUIRE(w.pump([&] { return w.guest.way_in_use() == "room"; }, 4000));
+  REQUIRE(w.pump([&] { return w.guest.way_in_use() == "straight"; }, 4000));
   REQUIRE(w.pump([&] { return w.guest_peer_port() == w.room.inner_port(); }, 1000));
   CHECK(std::chrono::steady_clock::now() - cut_at <= std::chrono::milliseconds(2500));
   CHECK(w.host.send_chat("after the second cut"));
@@ -447,4 +450,81 @@ TEST_CASE("steam ways: a moved guest's Steam way re-ported by the host's helper:
   CHECK(a->host == ENET_HOST_TO_NET_32(0x7f000001u));
   CHECK(a->port == kNewPort);
   CHECK(w.guest.way_in_use() == "Steam");
+}
+
+// Addendum 0151: a relay join ("room") goes on Steam as soon as it answers, though slower, and back on the room when
+// Steam is cut; after a drop on Steam, Steam is tried first.
+TEST_CASE("steam ways: Steam first: room 20 ms, Steam 60 ms: on Steam at once, 20 chats once each in order, Steam cut: room within 2.5 s") {
+  Ways w(0, "room");
+  w.room.delay = std::chrono::milliseconds(10);
+  w.steam.delay = std::chrono::milliseconds(30);
+  REQUIRE(w.host.start());
+  REQUIRE(w.pump([&] { return w.host.state() == State::connected; }));
+  REQUIRE(w.guest.start());
+  REQUIRE(w.pump([&] { return w.guest.state() == State::connected; }));
+  CHECK(w.guest.way_in_use().empty());   // (the join went over the room, as today: no Steam before WELCOME)
+  w.open_steam_way();
+  int said = 0;
+  auto next_chat = std::chrono::steady_clock::now();
+  const auto chat_and = [&](const std::function<bool()>& done) {
+    return [&, done] {
+      if (std::chrono::steady_clock::now() >= next_chat && said < 20) {
+        CHECK(w.host.send_chat("line " + std::to_string(said++)));
+        next_chat += std::chrono::milliseconds(1100);
+      }
+      return done();
+    };
+  };
+  REQUIRE(w.pump(chat_and([&] { return w.guest.way_in_use() == "Steam"; }), 4000));
+  REQUIRE(w.pump(chat_and([&] { return w.guest_peer_port() == w.steam.inner_port(); }), 2000));
+  w.pump(chat_and([&] { return said >= 20 && w.chats.size() >= 20; }), 26000);
+  CHECK(said == 20);
+  REQUIRE(w.chats.size() == 20);
+  for (int i = 0; i < 20; ++i) CHECK(w.chats[static_cast<std::size_t>(i)] == "line " + std::to_string(i));
+  CHECK(w.guest.way_in_use() == "Steam");   // (the room stays quicker: no move back)
+  CHECK(w.server.session().stats().path_moves == 1);
+  const auto said_first = std::any_of(w.log.begin(), w.log.end(), [](const std::string& l) {
+    return l.find(": using Steam (Steam first)") != std::string::npos;
+  });
+  CHECK(said_first);
+  // Steam cut: back on the room within 2.5 s, play goes on.
+  w.steam.cut = true;
+  const auto cut_at = std::chrono::steady_clock::now();
+  REQUIRE(w.pump([&] { return w.guest.way_in_use() == "room" && w.guest_peer_port() == w.room.inner_port(); }, 4000));
+  CHECK(std::chrono::steady_clock::now() - cut_at <= std::chrono::milliseconds(2500));
+  CHECK(std::find(w.log.begin(), w.log.end(), "coop: net: Steam way lost: back on room") != w.log.end());
+  CHECK(w.host.send_chat("after the cut"));
+  REQUIRE(w.pump([&] { return w.chats.size() == 21; }, 2000));
+  CHECK(w.chats.back() == "after the cut");
+  CHECK_FALSE(w.dropped);
+  CHECK(w.guest.state() == State::connected);
+  CHECK(w.server.session().player_count() == 2);
+  for (const std::string& line : w.log) {
+    CAPTURE(line);
+    CHECK(line.find("127.0.0.1") == std::string::npos);
+    CHECK(line.find(std::to_string(w.steam.inner_port())) == std::string::npos);
+  }
+}
+
+TEST_CASE("steam ways: Steam first: a drop while on Steam tries the Steam way first") {
+  Ways w(1500, "room");
+  REQUIRE(w.host.start());
+  REQUIRE(w.pump([&] { return w.host.state() == State::connected; }));
+  REQUIRE(w.guest.start());
+  REQUIRE(w.pump([&] { return w.guest.state() == State::connected; }));
+  w.open_steam_way();
+  REQUIRE(w.pump([&] { return w.guest.way_in_use() == "Steam" && w.guest_peer_port() == w.steam.inner_port(); }, 4000));
+  w.room.cut = w.steam.cut = true;
+  REQUIRE(w.pump([&] { return w.dropped; }, 6000));
+  const std::size_t from = w.log.size();
+  w.room.cut = w.steam.cut = false;   // (both ways work again: the first try decides)
+  REQUIRE(w.pump([&] { return w.guest.state() == State::connected; }, 30000));
+  CHECK(std::find(w.log.begin() + static_cast<std::ptrdiff_t>(from), w.log.end(),
+                  "coop: net: trying to join again over the Steam way") != w.log.end());
+  bool over_steam = false;
+  for (coop::server::ConnectionId id = 1; id < 32; ++id) {
+    const auto a = w.server.peer_address(id);
+    if (a && a->port == w.steam.inner_port()) over_steam = true;
+  }
+  CHECK(over_steam);
 }

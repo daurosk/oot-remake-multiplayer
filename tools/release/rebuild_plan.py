@@ -5,8 +5,9 @@
 
 Three things are built on a player's PC (and on a test lane) after an update, each only when its own inputs changed:
 
-  game    hookshot/patches/*.patch, hookshot/PIN, tools/release/kit/hookshot/TOOLS.txt
-          (scripts/hookshot-build.ps1: the stamp is the pin and the SHA-256 of every patch file)
+  game    hookshot/patches-v4/*.patch, hookshot/PIN-v4
+          (tools/hookshot/hs.py stamp: PIN-v4's tag and commit and the SHA-256 of every patch file; the Squadala
+          builder made from them builds the game on the PC)
   pack    the .py and .json files directly in tools/puppet_pack
           (scripts/kit-paths.ps1 Get-PuppetToolHash: any one of them changed = the whole pack again)
   module  hookshot_coop.dll + coop_server: never built on a player's PC (it is in the kit); a lane builds it per
@@ -21,10 +22,10 @@ import json
 import subprocess
 import sys
 
-# The stamp (hookshot-build.ps1:208-210) reads PIN's commit=, TOOLS.txt's release= and the top-level patches/*.patch;
-# any edit of PIN or TOOLS.txt is counted (a slight over-count), a file in a patches/ subfolder is not.
-GAME_FILES = ("hookshot/PIN", "tools/release/kit/hookshot/TOOLS.txt")
-PATCH_DIR = "hookshot/patches/"
+# The stamp (hs.py stamp) reads PIN-v4's tag= and commit= and the top-level patches-v4/*.patch; any edit of PIN-v4 is
+# counted (a slight over-count), a file in a patches-v4/ subfolder is not.
+GAME_FILES = ("hookshot/PIN-v4",)
+PATCH_DIR = "hookshot/patches-v4/"
 PACK_DIR = "tools/puppet_pack/"
 # Every source folder of the hookshot_coop and coop_server targets (hookshot/CMakeLists.txt:19 _coop_hook = ../lichii/hook,
 # :60 compat + ../server, ../coop's coop_version library (cmake/coop_version.cmake); CMakeLists.txt:81-95 cmake/*.cmake, coop/, server/).

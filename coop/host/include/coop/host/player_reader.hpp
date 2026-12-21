@@ -5,6 +5,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -146,11 +147,19 @@ class PlayerReader {
   // Bit i set: the piece in drawn slot i burns (its ELink user plays
   // Chemical_Fire; issue 248). Only the bits of `drawn` are looked at.
   std::uint8_t read_lit(std::uint8_t drawn);
+  // design-trial-weapon-looks-0144 P3: 4 bits per drawn slot i, the Trial weapon looks its piece's ELink user plays
+  // (bits 0-1: 1 Coop_Look_Frost, 2 Coop_Look_Flame, 3 Coop_Look_Storm, 0 none; bit 2 Coop_Look_Edge; bit 3
+  // Coop_Look_Powder). Only the bits of `drawn` are looked at.
+  std::uint32_t read_look(std::uint8_t drawn);
+  // The drawn slot i's piece actor (the same test of the link as read_drawn), or nothing.
+  std::optional<std::uint64_t> drawn_piece(std::uint64_t equipment_user, std::uint32_t i);
   // design-carry-slot P3a: our Link's current item (Player component +0x358, item object +0x7c0, +0x10); nullopt
   // when not read.
   std::optional<std::int32_t> read_item();
   // Whether the actor's ELink user plays a call with this key now.
   bool plays_effect(std::uint64_t actor, std::string_view key);
+  // Bit k set: the actor's ELink user plays a call with keys[k] now (one walk of its list for all of them).
+  std::uint32_t plays_effects(std::uint64_t actor, std::span<const std::string_view> keys);
   // The actor name of the piece in an equipment slot (3: slingshot, bow);
   // "" when the slot is empty or its piece is gone. Nothing when the slot
   // or the name could not be read.

@@ -1816,21 +1816,22 @@ namespace CoopHookshot {
 
 // Host and Join from the game's menu (hos_coop_host.h, coop_host_menu.h).
 // Steam ways (design-direct-connection-0144): the Steam helper beside a join that is not a Steam code join, from the
-// menu or at the game's start (never our own server's first player, a Steam code guest, a public or official game, solo
-// or local co-op; none with LICHII_COOP_STEAM off).
+// menu or at the game's start (never our own server's first player, a Steam code guest, solo or local co-op; none with
+// Use Steam not on: steam-opt-in-0151). Public and official games too (design-direct-connection-0144 Addendum 0151).
 std::mutex g_steam_way_mutex;
 std::unique_ptr<CoopSteamLink::Way> g_steam_way;
 
 void StartSteamWay() {
     std::string program = CoopSteamLink::HelperFile();
     if (program.empty()) {
-        LOG_INFO(Core, "coop: net: Steam way: off (no Steam link, or steam = off)");
+        LOG_INFO(Core, "coop: net: Steam way: off (no Steam link, or Use Steam is not on)");
         return;
     }
     CoopSteamLink::WayHooks hooks;
     hooks.here = [](std::uint64_t member) { CoopHook::SetSteamHere(member); };
     hooks.host = [] { return CoopHook::TakeSteamHost(); };
     hooks.way = [](std::uint16_t game_port, std::uint16_t link_port) { CoopHook::SetSteamWay(game_port, link_port); };
+    hooks.link = [](std::uint16_t link_port) { CoopHook::SetSteamLinkPort(link_port); };
     hooks.log = [](const std::string& line) { LOG_INFO(Core, "{}", line); };
     auto way = std::make_unique<CoopSteamLink::Way>(std::move(program), coop::protocol::kProtocolVersion, std::move(hooks));
     way->Start();
@@ -1868,10 +1869,10 @@ CoopHostMenu::Menu& HostMenu() {
             StopSteamWay();
             const bool ok = CoopHook::Begin(std::move(s));
             if (ok && !t.own && !t.by_steam && !LocalCoopSeat()) {   // (Steam ways)
-                if (CoopSteamLink::WayForGame(t.password)) {
+                if (CoopSteamLink::WayForGame(CoopSteamLink::SteamChoice())) {
                     StartSteamWay();
                 } else {
-                    LOG_INFO(Core, "coop: net: Steam way: off (a public game: nobody in it is told this game's Steam id)");
+                    LOG_INFO(Core, "coop: net: Steam way: off (Use Steam is not on)");
                 }
             }
             return ok;
@@ -3825,7 +3826,8 @@ bool Start(const HosCoopApi* api) {
     // A session that came with the start (coop.ini's server: Join.bat) gets the Steam way as the menu's joins do. The
     // kit's Join.bat with an invite code goes through its join helper on 127.0.0.1 and leaves this variable set.
     if (server && !LocalCoopSeat() &&
-        CoopSteamLink::WayForStart(at_start.server, at_start.password, !Env("OOT_COOP_JOIN_PASSWORD").empty())) {
+        CoopSteamLink::WayForStart(at_start.server, !Env("OOT_COOP_JOIN_PASSWORD").empty(),
+                                   CoopSteamLink::SteamChoice())) {
         StartSteamWay();
     }
     // (mod API v2: the menu screens' calls) A code mod's button choice waits while co-op is busy at the title, unless
@@ -6085,7 +6087,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // inside our own game call (RunCalls' OwnCall, synchronous on this thread: t_own_call) and goes on. Its own
         // plain stun still plays (the N4 fallback; phase 4 keeps it uncovered: CoversOwnReaction). Fast: `slot`
         // first, then one load with no copies.
-        if (slot == 0 && x[0] != 0 && CoopCopyGate::TheTable().Count() != 0) {
+        // design-boss-copy-smooth-0151 S2: every slot (a boss copy's other slots are refused too; Refuse says which).
+        if (x[0] != 0 && CoopCopyGate::TheTable().Count() != 0) {
             std::uint64_t text = 0;
             char name[CoopCopyGate::Table::kName] = {};
             const auto read_name = [&] {

@@ -110,6 +110,11 @@ std::optional<Result> ParseResult(std::string_view text);
 // answer (started=) is there. A module before this reads only started=, so to it the file is still unwritten.
 inline constexpr std::size_t kWorkingChars = 46;
 std::optional<std::string> ParseWorking(std::string_view text);
+// fix-local-pad-assign-0151: player 1's controller as the launcher claimed it from the setup window (local-coop.ps1
+// Get-KitLocalPad1Line: "pad1=none" or "pad1=N", in its working lines and its answer), for this game, game 1, which
+// set itself to controller 1 when it asked for the start (coop_pause.cpp LocalAct): -1 (CoopInput::kNone: the keyboard
+// and mouse alone) or the PC's pad number 1..8; nullopt when the file says none (nothing claimed, an older launcher).
+std::optional<int> ParsePlayer1Pad(std::string_view text);
 
 // The launcher's process, as the page's wait sees it (LastLauncher): unknown (none started by this game, or it cannot be
 // watched), running, or ended.

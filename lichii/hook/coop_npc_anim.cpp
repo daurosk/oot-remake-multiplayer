@@ -26,6 +26,22 @@ float SeenRate(float before_frame, std::uint64_t before_us, float last_frame,
     return std::min((last_frame - before_frame) / game_frames, kRateMax);
 }
 
+std::uint8_t PlayCount::See(std::string_view name, float frame) {
+    if (name.empty()) {
+        return count_;  // (a slot that plays nothing: its next play counts)
+    }
+    if (name != name_) {
+        name_.assign(name);
+        ++count_;
+    } else if (std::isfinite(frame) && frame < last_ - kLoopDrop) {
+        ++count_;  // the same name played again (its timer started over)
+    }
+    if (std::isfinite(frame)) {
+        last_ = frame;
+    }
+    return count_;
+}
+
 void Loop::See(std::string_view name, float frame) {
     if (!std::isfinite(frame) || frame < 0.0f) {
         return;

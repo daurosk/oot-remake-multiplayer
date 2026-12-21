@@ -3308,6 +3308,7 @@ SessionConfig quiet_config() {
 // stunner, as before P3. The tests of that hand-over run with it.
 SessionConfig stun_handover(SessionConfig config) {
   config.boss_stun_to_owner = false;
+  config.boss_steered_stun_stays = false;  // design-boss-sync-plus-0151 E1: its way back too
   return config;
 }
 
@@ -15812,18 +15813,19 @@ TEST_CASE("fix-spawn-grief-0144: world changes only in the sender's scene, near 
   h.receive(3, WorldBreak{0, "Kakariko", 0x97, {10.0f, 0.0f, 0.0f}, 0}, kChannelSession);
   CHECK(messages_to<WorldBreak>(h, 1).size() == 1);
   CHECK(h.session.stats().world_change_refused == 1);
-  // A flood: 64 at once, then 20 a second.
+  // 80 at once (a fast grass field: each tuft's break): all relayed (fix-autokick-honest-world-changes-0151: 160 at
+  // once, then 40 a second; the rate itself is checked in that fix's test below).
   for (std::uint64_t i = 0; i < 80; ++i) {
     h.receive(3, WorldBreak{0, "Kakariko", 0x1000 + i, {10.0f, 0.0f, 0.0f}, 0}, kChannelSession);
   }
-  CHECK(messages_to<WorldBreak>(h, 1).size() == 64);
-  CHECK(h.session.stats().world_change_refused == 18);
-  CHECK(h.session.guard_refusals(3) == 18);
+  CHECK(messages_to<WorldBreak>(h, 1).size() == 81);
+  CHECK(h.session.stats().world_change_refused == 1);
+  CHECK(h.session.guard_refusals(3) == 1);
   // Its samples go on in Kakariko and reach the Market: the Graveyard break it held is dropped, never relayed.
   h.receive(3, at_home, kChannelPlayerSamples);
   h.receive(3, sample_in("Market"), kChannelPlayerSamples);
   CHECK(messages_to<WorldBreak>(h, 2).empty());
-  CHECK(h.session.stats().world_change_refused == 19);
+  CHECK(h.session.stats().world_change_refused == 2);
 }
 
 TEST_CASE("fix-regress-hookshot-0144: world changes made just after a scene load are held until the first sample there") {
@@ -15944,17 +15946,81 @@ TEST_CASE("fix-spawn-grief-0144 (review-0144-bj): a placed announce never rename
   CHECK(h.session.stats().placed_announce_refused == 1);
   h.receive(3, ObjectSpawn{0, placed(1), "Enemy_Skulltula_Gold", 0, state_at(3, 1)}, kChannelOwnership);
   CHECK(messages_to<ObjectSpawn>(h, 1).size() == 2);
-  // Made-up placements: 24 first announces at once, then 2 a second.
-  std::vector<ObjectId> fake;
+  // fix-placed-announce-burst-0151: first announces are capped by what it lists in its scene (40 here, with the
+  // Gold Skulltula 41: all taken), never one it does not list and own; what those names make in another game is
+  // capped there (Sync::AnnouncedCopies).
+  std::vector<ObjectId> fake{placed(1)};
   for (std::uint64_t i = 100; i < 140; ++i) fake.push_back(placed(i));
   h.receive(3, present_in("Graveyard", fake), kChannelOwnership);
   h.clear();
-  for (const ObjectId& oid : fake) {
-    h.receive(3, ObjectSpawn{0, oid, "Enemy_Moblin", 0, state_at(3, 1)}, kChannelOwnership);
+  for (std::size_t i = 1; i < fake.size(); ++i) {
+    h.receive(3, ObjectSpawn{0, fake[i], "Enemy_Moblin", 0, state_at(3, 1)}, kChannelOwnership);
   }
-  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 23);  // (one of the 24 was the Gold Skulltula's)
-  CHECK(h.session.stats().placed_announce_refused == 1 + 17);
-  CHECK(h.session.guard_refusals(3) == 18);
+  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 40);
+  CHECK(h.session.stats().placed_announce_refused == 1);
+  h.receive(3, ObjectSpawn{0, placed(500), "Enemy_Moblin", 0, state_at(3, 1)}, kChannelOwnership);  // not listed
+  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 40);
+  CHECK(h.session.guard_refusals(3) == 1);
+}
+
+TEST_CASE("fix-placed-announce-burst-0151: a scene load's 60 placed announces are all taken, again at the next load") {
+  // Row 1912: Kokiri Forest (adult) names 55+ placed scrubs and enemies as it loads (IsLateEncounter, once each, never
+  // again); the 25th on were refused 'too fast (live 24)' and stayed unnamed for the visit.
+  GuardHarness h;
+  std::vector<ObjectId> here;
+  for (std::uint64_t i = 1; i <= 60; ++i) here.push_back(placed(i));
+  h.receive(3, present_in("Graveyard", here), kChannelOwnership);
+  h.clear();
+  for (const ObjectId& oid : here) {
+    h.receive(3, ObjectSpawn{0, oid, "Enemy_Scrub_Mad", 0, state_at(3, 1)}, kChannelOwnership);
+  }
+  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 60);
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 60);
+  CHECK(h.session.stats().placed_announce_refused == 0);
+  // A rename is still refused.
+  h.receive(3, ObjectSpawn{0, placed(7), "Enemy_MiddleBoss_BigOcto", 0, state_at(3, 1)}, kChannelOwnership);
+  CHECK(h.session.stats().placed_announce_refused == 1);
+  CHECK(h.said("placed announce Enemy_MiddleBoss_BigOcto: renames Enemy_Scrub_Mad") == 1);
+  // The next scene at once (a door): its 60 are a whole burst again, then back, and they are replayed to a comer.
+  std::vector<ObjectId> next;
+  for (std::uint64_t i = 1001; i <= 1060; ++i) next.push_back(placed(i));
+  h.receive(3, sample_in("Market"), kChannelPlayerSamples);
+  h.receive(3, present_in("Market", next), kChannelOwnership);
+  h.receive(1, sample_in("Market"), kChannelPlayerSamples);
+  h.receive(1, present_in("Market", {}), kChannelOwnership);
+  h.clear();
+  for (const ObjectId& oid : next) {
+    h.receive(3, ObjectSpawn{0, oid, "Enemy_Scrub_Deku_Brothers", 0, state_at(3, 1)}, kChannelOwnership);
+  }
+  CHECK(h.session.stats().placed_announce_refused == 1);
+  CHECK(h.said("too fast") == 0);
+  CHECK(h.said("too many alive") == 0);
+}
+
+TEST_CASE("fix-placed-announce-burst-0151: a game-made enemy or enemy shot far from its Link is taken, a player shot not") {
+  // Row 1912: 'Enemy_Guay_Boss: far from its Link' (Hyrule Field at night), 'Enemy_Stalchild', 'Octorok_Bullet' (an
+  // Octorok's shot across Zora's Fountain, 26 in one line): made where its spawner or shooter is, refused once and
+  // never sent again (unseen by the others).
+  GuardHarness h;
+  PlayerSample at = sample_in("Graveyard");
+  at.position = Vec3{0.0f, 0.0f, 0.0f};
+  h.receive(3, at, kChannelPlayerSamples);
+  h.clear();
+  std::uint64_t n = 0;
+  for (const char* actor : {"Enemy_Guay_Boss", "Enemy_Stalchild", "Octorok_Bullet", "ScrubDeku_DekuNut"}) {
+    CAPTURE(std::string(actor));
+    h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, actor, 0, state_at(150.0f, 1)}, kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 1).size() == n);
+  }
+  CHECK(h.session.stats().spawn_refused_far == 0);
+  // A player's shot is made at its own Link: 150 m away it is still refused; a boss body anywhere (its kind).
+  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Item_Bomb", 0, state_at(150.0f, 1)},
+            kChannelOwnership);
+  CHECK(h.session.stats().spawn_refused_far == 1);
+  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_DungeonBoss_Ganon", 0, state_at(150.0f, 1)},
+            kChannelOwnership);
+  CHECK(h.session.stats().spawn_refused_actor == 1);
+  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 4);
 }
 
 TEST_CASE("fix-spawn-grief-0144 (review-0144-bj): a made spawn far from the sender's Link is refused") {
@@ -15963,10 +16029,11 @@ TEST_CASE("fix-spawn-grief-0144 (review-0144-bj): a made spawn far from the send
   here.position = Vec3{0.0f, 0.0f, 0.0f};
   h.receive(3, here, kChannelPlayerSamples);
   h.clear();
+  // (fix-placed-announce-burst-0151: a player's shot; a made enemy is not judged by its Link)
   ObjectState far = state_at(500.0f, 1);
-  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, 1}, "Enemy_Moblin", 0, far}, kChannelOwnership);
+  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, 1}, "Item_Bomb", 0, far}, kChannelOwnership);
   CHECK(h.session.stats().spawn_refused_far == 1);
-  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, 2}, "Enemy_Moblin", 0, state_at(20.0f, 1)},
+  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, 2}, "Item_Bomb", 0, state_at(20.0f, 1)},
             kChannelOwnership);
   CHECK(messages_to<ObjectSpawn>(h, 1).size() == 1);
 }
@@ -15991,8 +16058,8 @@ TEST_CASE("fix-placed-announce-far-0144: a placed announce is taken far from its
   h.receive(3, ObjectSpawn{0, placed(5), "Enemy_MiddleBoss_BigOcto", 0, far}, kChannelOwnership);
   CHECK(h.session.stats().placed_announce_refused == 1);
   CHECK(messages_to<ObjectSpawn>(h, 1).size() == 2);
-  // A made spawn 300 m away is still refused.
-  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, 9}, "Enemy_Moblin", 0, far}, kChannelOwnership);
+  // A player's made shot 300 m away is still refused (fix-placed-announce-burst-0151: a made enemy is not).
+  h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, 9}, "Item_Bomb", 0, far}, kChannelOwnership);
   CHECK(h.session.stats().spawn_refused_far == 1);
   CHECK(messages_to<ObjectSpawn>(h, 1).size() == 2);
   CHECK(h.session.guard_refusals(3) == 2);
@@ -16061,6 +16128,67 @@ TEST_CASE("design-boss-owner-model-0144 P3: a stun without its hit record is han
   }
 }
 
+// design-boss-sync-plus-0151 E1 (one fight owner, hits replayed): a steered boss stays with the player who fights it
+// first for every stun by a copy, also one without its hit record (on 1beebb00b: handed to the stunner, review-0144-ca).
+// The DAMAGE 0 still goes to the owner's game (one replay order); no hand-over is asked, also not later. A boss that is
+// not steered (Phantom Ganon) keeps review-0144-ca's way; LICHII_COOP_BOSS_STUN_HANDOVER=1 (the key off) is the old path.
+TEST_CASE("design-boss-sync-plus-0151 E1: a stun by a copy keeps a steered boss with its first fighter, record or not") {
+  for (const char* boss : {"Enemy_DungeonBoss_Gohma", "Enemy_DungeonBoss_Dodongo", "Enemy_DungeonBoss_Barinade",
+                           "Enemy_DungeonBoss_Volvagia", "Enemy_DungeonBoss_Ganon"}) {
+    for (const bool record : {false, true}) {
+      CAPTURE(std::string(boss));
+      CAPTURE(record);
+      TableHarness h(boss, quiet_config());
+      REQUIRE(h.session.object_owner(placed(7)) == owned(1, 0));
+      h.run(5 * kSecond);
+      h.clear();
+      Damage d{0, placed(7), 0, 0, 0, {}, {}};
+      if (record) d.hit_record = HitRecord{};
+      h.receive(2, d, kChannelOwnership);
+      CHECK(h.root_asks(1).empty());
+      CHECK(messages_to<Damage>(h, 1).size() == 1);  // the one replay order, to the owner's game
+      CHECK(h.session.stats().boss_stun_kept == 1);
+      CHECK(h.session.stats().boss_stun_kept_unreplayed == (record ? 0u : 1u));
+      CHECK(h.session.stats().boss_to_hitter == 0);
+      h.run(3 * kSecond);  // (past boss_stun_retry_us: nothing asked again)
+      h.receive(2, d, kChannelOwnership);  // the next stun: the same
+      h.run(kSecond);
+      CHECK(h.root_asks(1).empty());
+      CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+    }
+  }
+}
+
+TEST_CASE("design-boss-sync-plus-0151 E1: an unsteered boss and the fallback key hand a stun without record over") {
+  {
+    TableHarness h("Enemy_DungeonBoss_PhantomGanon", quiet_config());  // (not steered: review-0144-ca's way)
+    h.run(5 * kSecond);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, 0, {}, {}}, kChannelOwnership);
+    CHECK(h.root_asks(1) == std::vector<HandoverAsk>{{placed(7), 0, 2}});
+  }
+  {
+    SessionConfig config = quiet_config();
+    config.boss_steered_stun_stays = false;  // LICHII_COOP_BOSS_STUN_HANDOVER=1
+    TableHarness h("Enemy_DungeonBoss_Gohma", config);
+    h.run(5 * kSecond);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, 0, {}, {}}, kChannelOwnership);
+    CHECK(h.root_asks(1) == std::vector<HandoverAsk>{{placed(7), 0, 2}});
+    CHECK(h.session.stats().boss_stun_kept == 0);
+  }
+  {
+    SessionConfig config = quiet_config();
+    config.boss_steered_stun_stays = false;  // the key off: a stun WITH its record still stays (P3)
+    TableHarness h("Enemy_DungeonBoss_Gohma", config);
+    h.run(5 * kSecond);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, 0, {}, {}, HitRecord{}}, kChannelOwnership);
+    CHECK(h.root_asks(1).empty());
+    CHECK(h.session.stats().boss_stun_kept == 1);
+  }
+}
+
 TEST_CASE("automod: a flood of spawns the spawn guard refuses gets the game kicked by the server (public game)") {
   Harness h(public_config());
   REQUIRE_FALSE(join_keyed(h, 1, "Link", 1));
@@ -16072,6 +16200,42 @@ TEST_CASE("automod: a flood of spawns the spawn guard refuses gets the game kick
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, n}, "Npc_Malon", 0, state_at(1, 1)}, kChannelOwnership);
   }
   CHECK(h.session.guard_refusals(3) == 20);
+  h.run(250'000);
+  CHECK(h.session.player_count() == 2);
+  CHECK(h.session.stats().auto_kicks == 1);
+  CHECK(said(h, 1, "Grief was kicked by the server (too many refused spawns or world changes)"));
+}
+
+// fix-autokick-honest-world-changes-0151 (v0.15.0 report 1963): an honest guest cutting a big grass field fast went over
+// the world-change rate; each refusal counted toward the auto-kick, so it was kicked and held out of the public game.
+// Over the rate is refused, never toward the kick; far from its Link (impossible for an honest game) still is.
+TEST_CASE("fix-autokick-honest-world-changes-0151: world changes over the rate are refused, not kicked, far ones kick") {
+  SessionConfig config = public_config();
+  config.reliable_per_second = 100'000;  // the guard sees each flood whole (not paced by the reliable budget first)
+  Harness h(config);
+  REQUIRE_FALSE(join_keyed(h, 1, "Link", 1));
+  REQUIRE_FALSE(join_keyed(h, 2, "Zelda", 2));
+  REQUIRE_FALSE(join_keyed(h, 3, "Grief", 3));
+  PlayerSample at_well = sample_in("BottomOfTheWell");
+  at_well.position = Vec3{0.0f, 0.0f, 0.0f};
+  for (ConnectionId id : {1u, 2u, 3u}) h.receive(id, at_well, kChannelPlayerSamples);
+  h.clear();
+  // Zelda cuts the grass well past the rate, burst after burst: refused over it, never kicked.
+  std::uint64_t hash = 0x1000;
+  for (int burst = 0; burst < 4; ++burst) {
+    for (int i = 0; i < 100; ++i) {
+      h.receive(2, WorldBreak{0, "BottomOfTheWell", hash++, {5.0f, 0.0f, 0.0f}, 0}, kChannelSession);
+      h.receive(2, cut_at("BottomOfTheWell", 5), kChannelSession);
+    }
+    h.run(250'000);
+  }
+  CHECK(h.session.guard_refusals(2) > 20);
+  CHECK(h.session.player_count() == 3);
+  CHECK(h.session.stats().auto_kicks == 0);
+  // Grief's breaks far from its Link: impossible for an honest game, so 20 of them kick it.
+  for (std::uint64_t i = 0; i < 20; ++i) {
+    h.receive(3, WorldBreak{0, "BottomOfTheWell", 0x9000 + i, {500.0f, 0.0f, 0.0f}, 0}, kChannelSession);
+  }
   h.run(250'000);
   CHECK(h.session.player_count() == 2);
   CHECK(h.session.stats().auto_kicks == 1);
@@ -16248,24 +16412,46 @@ TEST_CASE("steam ways: a probe with the path's key and a fresh serial is answere
   CHECK_FALSE(r.h.session.answer_probe(ask(p, 20)).has_value());
 }
 
-TEST_CASE("steam ways: a public or official game takes no STEAM_HERE and names no Steam guest, loopback is never the same network") {
+TEST_CASE("steam ways (Addendum 0151): a public game offers STEAM_PATH and guest links, an official one guest links only, loopback is never the same network") {
   for (const bool dedicated : {false, true}) {
     CAPTURE(dedicated);
     SessionConfig c;
     c.dedicated = dedicated;
     WaysRoom r(c);
-    if (!dedicated) r.h.session.set_join_password(public_join_password("room-1"));   // (a public game)
-    r.h.session.set_steam_host(kMemberHost);
+    if (!dedicated) {
+      r.h.session.set_join_password(public_join_password("room-1"));   // (a public game with a hosting player)
+      r.h.session.set_steam_host(kMemberHost);                         // (its host's helper said ME)
+    }   // (the official game: no host helper, so no host member ever)
     r.h.receive(2, SteamHere{kMemberA}, kChannelSession);
     r.h.receive(3, SteamHere{kMemberB}, kChannelSession);
     for (ConnectionId id = 2; id <= 3; ++id) r.h.receive(id, sample_at("Field", 0.0f), kChannelPlayerSamples);
     r.h.run(250'000);
-    CHECK(messages_to<SteamPath>(r.h, 2).empty());
-    CHECK(messages_to<PeerOffer>(r.h, 2).empty());
-    CHECK(r.h.session.take_steam_orders().empty());
-    CHECK(r.h.session.stats().steam_here_ignored == 2);
-    // Two guests who both came in through the host's Steam link (friends of the host, strangers to each other): no
-    // offer names them to each other either. The same two in a private game are offered a link.
+    CHECK(r.h.session.stats().steam_here_ignored == 0);
+    if (dedicated) {
+      CHECK(messages_to<SteamPath>(r.h, 2).empty());
+      CHECK(messages_to<SteamPath>(r.h, 3).empty());
+      CHECK(r.h.session.take_steam_orders().empty());
+      CHECK(r.h.session.stats().steam_paths == 0);
+    } else {
+      REQUIRE(messages_to<SteamPath>(r.h, 2).size() == 1);
+      CHECK(messages_to<SteamPath>(r.h, 2)[0].member == kMemberHost);
+      REQUIRE(messages_to<SteamPath>(r.h, 3).size() == 1);
+      CHECK(r.h.session.take_steam_orders() ==
+            std::vector<Session::SteamOrder>{{true, kMemberA}, {true, kMemberB}});
+    }
+    // Two guests with Steam in one place: a guest link by their claims, in both.
+    const auto to_a = messages_to<PeerOffer>(r.h, 2), to_b = messages_to<PeerOffer>(r.h, 3);
+    REQUIRE(to_a.size() == 1);
+    REQUIRE(to_b.size() == 1);
+    CHECK(to_a[0].member == kMemberB);
+    CHECK(to_b[0].member == kMemberA);
+    CHECK(messages_to<PeerOffer>(r.h, 1).empty());
+    for (const std::string& line : r.logs) {   // (no address or member id in any log line)
+      CAPTURE(line);
+      for (const std::uint64_t m : {kMemberA, kMemberB, kMemberHost}) CHECK(line.find(std::to_string(m)) == std::string::npos);
+      for (const char* bad : {"127.0.0.1", "25.1.2.3", "40404", "52003"}) CHECK(line.find(bad) == std::string::npos);
+    }
+    // Two guests who both came in through the host's Steam link: offered a link in a private, public or official game.
     for (const bool open : {true, false}) {
       CAPTURE(open);
       SessionConfig k;
@@ -16279,13 +16465,101 @@ TEST_CASE("steam ways: a public or official game takes no STEAM_HERE and names n
       h.session.set_steam_member(52002, kMemberB);
       for (ConnectionId id = 2; id <= 3; ++id) h.receive(id, sample_at("Field", 0.0f), kChannelPlayerSamples);
       h.run(250'000);
-      CHECK(messages_to<PeerOffer>(h, 2).size() == (open ? 0u : 1u));
-      CHECK(messages_to<PeerOffer>(h, 3).size() == (open ? 0u : 1u));
+      CHECK(messages_to<PeerOffer>(h, 2).size() == 1u);
+      CHECK(messages_to<PeerOffer>(h, 3).size() == 1u);
     }
   }
   // A Steam helper's port is 127.0.0.1: never a "same network" address (no join without the password through it).
   CHECK_FALSE(is_same_network(0x7f000001u));
   CHECK_FALSE(is_same_network(0x7f00002au));
+}
+
+// Addendum 0151 (phase C): the official game's two guests with Steam (their helpers' LINK ports, no host way) link up;
+// one helper gone (STEAM_HERE 0): the link ends in both games and that pair is relayed by the server again.
+TEST_CASE("steam ways (Addendum 0151): official game guests link over Steam, a helper gone puts the pair back on the relay") {
+  SessionConfig c;
+  c.dedicated = true;
+  WaysRoom r(c);
+  r.h.receive(2, SteamHere{kMemberA}, kChannelSession);
+  r.h.receive(3, SteamHere{kMemberB}, kChannelSession);
+  for (ConnectionId id = 2; id <= 3; ++id) r.h.receive(id, sample_at("Field", 0.0f), kChannelPlayerSamples);
+  r.h.run(250'000);
+  const auto to_a = messages_to<PeerOffer>(r.h, 2);
+  REQUIRE(to_a.size() == 1);
+  REQUIRE(messages_to<PeerOffer>(r.h, 3).size() == 1);
+  CHECK(messages_to<SteamPath>(r.h, 2).empty());   // (no host way in the official game)
+  const std::uint16_t link = to_a[0].link;
+  r.h.receive(2, PeerLink{3, link, true}, kChannelSession);
+  r.h.receive(3, PeerLink{2, link, true}, kChannelSession);
+  r.h.clear();
+  for (int i = 0; i < 3; ++i) {
+    r.h.now += 33'000;
+    r.h.receive(2, sample_at("Field", 1.0f), kChannelPlayerSamples);
+    r.h.receive(3, sample_at("Field", 1.0f), kChannelPlayerSamples);
+  }
+  CHECK(samples_from(r.h, 3, 2) == 0);   // (over Steam)
+  CHECK(samples_from(r.h, 2, 3) == 0);
+  CHECK(samples_from(r.h, 1, 2) == 3);   // (everyone else by the server)
+  // Ann's helper ends (Steam closed): her game says STEAM_HERE 0.
+  r.h.clear();
+  r.h.receive(2, SteamHere{0}, kChannelSession);
+  r.h.run(250'000);
+  CHECK(messages_to<PeerEnd>(r.h, 2).size() == 1);
+  CHECK(messages_to<PeerEnd>(r.h, 3).size() == 1);
+  r.h.clear();
+  r.h.now += 33'000;
+  r.h.receive(2, sample_at("Field", 2.0f), kChannelPlayerSamples);
+  r.h.receive(3, sample_at("Field", 2.0f), kChannelPlayerSamples);
+  CHECK(samples_from(r.h, 3, 2) == 1);   // (back on the relay)
+  CHECK(samples_from(r.h, 2, 3) == 1);
+  r.h.run(250'000);
+  CHECK(messages_to<PeerOffer>(r.h, 2).empty());   // (no new offer without her Steam)
+}
+
+// fix-steam-host-no-steam-0151: one rule in every game kind. A guest's STEAM_HERE (sent only once its helper's guest
+// link port exists) counts for PEER_OFFER whether a host has Steam or not; STEAM_PATH comes only from a host's member.
+// A hosted (public or private) game whose host has no Steam behaves as the official one: its Steam guests link up.
+TEST_CASE("steam ways: official, hosted and private games, host with or without Steam: guests link, STEAM_PATH only from a Steam host") {
+  enum class Kind { official, public_host_steam, public_host_no_steam, private_host_steam, private_host_no_steam };
+  for (const Kind kind : {Kind::official, Kind::public_host_steam, Kind::public_host_no_steam, Kind::private_host_steam,
+                          Kind::private_host_no_steam}) {
+    CAPTURE(static_cast<int>(kind));
+    SessionConfig c;
+    c.dedicated = kind == Kind::official;
+    WaysRoom r(c);
+    if (kind == Kind::public_host_steam || kind == Kind::public_host_no_steam) {
+      r.h.session.set_join_password(public_join_password("room-1"));
+    }
+    const bool host_steam = kind == Kind::public_host_steam || kind == Kind::private_host_steam;
+    if (host_steam) r.h.session.set_steam_host(kMemberHost);
+    r.h.receive(2, SteamHere{kMemberA}, kChannelSession);
+    r.h.receive(3, SteamHere{kMemberB}, kChannelSession);
+    for (ConnectionId id = 1; id <= 3; ++id) r.h.receive(id, sample_at("Field", 0.0f), kChannelPlayerSamples);
+    r.h.run(250'000);
+    CHECK(r.h.session.stats().steam_here_ignored == 0);
+    CHECK(messages_to<SteamPath>(r.h, 2).size() == (host_steam ? 1u : 0u));
+    CHECK(messages_to<SteamPath>(r.h, 3).size() == (host_steam ? 1u : 0u));
+    CHECK(r.h.session.stats().steam_paths == (host_steam ? 2u : 0u));
+    const auto to_a = messages_to<PeerOffer>(r.h, 2), to_b = messages_to<PeerOffer>(r.h, 3);
+    REQUIRE(to_a.size() == 1);
+    REQUIRE(to_b.size() == 1);
+    CHECK(to_a[0].member == kMemberB);
+    CHECK(to_b[0].member == kMemberA);
+    CHECK(messages_to<PeerOffer>(r.h, 1).empty());
+    if (kind == Kind::public_host_no_steam || kind == Kind::private_host_no_steam) {
+      // The host opens Steam later: both claims get their host way then, the guest link stays.
+      r.h.clear();
+      r.h.session.set_steam_host(kMemberHost);
+      r.h.run(1000);
+      CHECK(messages_to<SteamPath>(r.h, 2).size() == 1u);
+      CHECK(messages_to<SteamPath>(r.h, 3).size() == 1u);
+      CHECK(messages_to<PeerEnd>(r.h, 2).empty());
+    }
+    for (const std::string& line : r.logs) {
+      CAPTURE(line);
+      for (const std::uint64_t m : {kMemberA, kMemberB, kMemberHost}) CHECK(line.find(std::to_string(m)) == std::string::npos);
+    }
+  }
 }
 
 TEST_CASE("a mirror body goes to the sender's place only (design-boss-darklink-morpha-0144 B2)") {

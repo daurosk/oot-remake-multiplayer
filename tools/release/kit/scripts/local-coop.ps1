@@ -1841,7 +1841,23 @@ function Write-KitLocalVramLine($Verdict) {
 # (started= ...) replaces at the end. A module before this reads only started=, so to it the file is still unwritten
 # (it waits its old 60 s); this module with an older kit hears no word and waits on the launcher's process instead.
 function Write-KitLocalWorking([string]$Result, [string]$Text) {
-    if ($Result) { try { [System.IO.File]::WriteAllText($Result, "working=$Text`r`n") } catch { } }
+    if ($Result) { try { [System.IO.File]::WriteAllText($Result, "working=$Text`r`n" + (Get-KitLocalPad1Line)) } catch { } }
+}
+
+# fix-local-pad-assign-0151: player 1's controller as this start claimed it (Lock-KitLocalPads: 0 keyboard, N the PC's
+# pad number, -1 nothing claimed) for a game 1 that already runs (Add-KitLocalCoopV4, Add-KitLocalCoop): its module set
+# itself to "controller 1" when it asked for the start (coop_pause.cpp LocalAct), but this PC's number 1 can be the pad
+# the setup window gave player 2, and both games then read it (player report 0.15.0: one controller drove both games,
+# the other nothing). "pad1=none" or "pad1=N" in the result file, its working lines too (the module applies it while it
+# waits: CoopLocalStart::ParsePlayer1Pad); '' with nothing claimed. Pure.
+function ConvertTo-KitLocalPad1([int]$Number) {
+    if ($Number -eq 0) { return 'none' }
+    if ($Number -ge 1 -and $Number -le 8) { return "$Number" }
+    return ''
+}
+function Get-KitLocalPad1Line {
+    if ($script:KitLocalPad1) { return "pad1=$($script:KitLocalPad1)`r`n" }
+    return ''
 }
 
 function Write-KitLocalLog([string]$Kit, [string[]]$Lines) {
@@ -2756,6 +2772,7 @@ function Set-KitV4RunningVramShare($Install, [int[]]$Seats, [int]$ShareMB) {
 function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [string]$Password, [int]$HostPid, [string]$Result, [switch]$Restart,
         [int]$PlaceSeconds = 120, [int]$Settle = 10, [string]$Reshape = '', [switch]$KeepHost, [switch]$PlaceOnly,
         [scriptblock]$Launch = $null, [scriptblock]$Close = $null) {
+    $script:KitLocalPad1 = ''   # (set once the controllers are claimed: Get-KitLocalPad1Line)
     $Players = [math]::Max(2, [math]::Min(4, $Players))   # (profiles B-D only, as the v3 path)
     $running = @(Get-KitV4LocalRunning $Install $Players)
     # (a part of the screen for every running game too, also one past $Players)
@@ -2805,6 +2822,7 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
     # its builder then opens the pads again, so player 1's pad is held in the table with the others until the windows are
     # placed, and no later game is given its number)
     $script:KitLocalPadNumbers = @(Lock-KitLocalPads $Kit $Players)
+    $script:KitLocalPad1 = ConvertTo-KitLocalPad1 @($script:KitLocalPadNumbers)[0]   # (game 1 reads it: Get-KitLocalPad1Line)
     $host1 = $null   # (row 446: game 1 started again, its window placed before the others start: Wait-KitV4LocalHost)
     $lost = $false
     # (before game 1's restart: its module reads the session's games from it at its start, as Add-KitLocalCoop on v3;
@@ -2930,7 +2948,7 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
     $problem = ($problem -replace '[\r\n]+', ' ').Trim()
     Unlock-KitLocalPads $Kit   # (after the windows are placed)
     $line = "started=$($started -join ',')`r`nrunning=$(@($running | Where-Object { $_ -le $Players }) -join ',')`r`nfailed=$($failed -join ',')`r`nproblem=$problem`r`n" +
-        "restart=$($ask -join ',')`r`nrestarted=$($restarted -join ',')`r`nlost=$($lostSeats -join ',')`r`nnotrefit=$(@($plan.NotRefit) -join ',')`r`n"
+        "restart=$($ask -join ',')`r`nrestarted=$($restarted -join ',')`r`nlost=$($lostSeats -join ',')`r`nnotrefit=$(@($plan.NotRefit) -join ',')`r`n" + (Get-KitLocalPad1Line)
     if ($Result) { try { [System.IO.File]::WriteAllText($Result, $line) } catch { } }
     return @($games + @($rGames))
 }
@@ -2948,6 +2966,7 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
 function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port, [string]$Password, [int]$HostPid, [string]$Result,
         [switch]$Restart, [int]$Pause = 12, [scriptblock]$Launch = $null, [int]$Settle = 10, [int]$PlaceSeconds = 120,
         [string]$Reshape = '', [switch]$KeepHost, [switch]$PlaceOnly) {
+    $script:KitLocalPad1 = ''   # (set once the controllers are claimed: Get-KitLocalPad1Line)
     if ((Split-Path -Leaf $Exe) -ieq 'longshot-game.exe') {
         $v4 = Get-KitV4Install
         if ($v4) { return @(Add-KitLocalCoopV4 $Kit $v4 $Players $Port $Password $HostPid $Result -Restart:$Restart -PlaceSeconds $PlaceSeconds -Settle $Settle -Reshape $Reshape -KeepHost:$KeepHost -PlaceOnly:$PlaceOnly) }
@@ -2976,7 +2995,10 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
     $folders = @()
     $want = @()
     $cannot = @()   # (a player whose folder does not show the game's: not started, failed)
-    $script:KitLocalPadNumbers = @(Lock-KitLocalPads $Kit $Players -Skip1)   # (game 1 runs with its controllers open: player 1 not claimed)
+    # (fix-local-pad-assign-0151: player 1 is claimed too, as on v4: game 1 runs with its controllers open, so its pad keeps
+    # the number game 1 gave it, no later game is given that number, and game 1 is told it: Get-KitLocalPad1Line)
+    $script:KitLocalPadNumbers = @(Lock-KitLocalPads $Kit $Players)
+    $script:KitLocalPad1 = ConvertTo-KitLocalPad1 @($script:KitLocalPadNumbers)[0]
     $problem = ''
     $note = ''   # (what Sync says and the game starts anyway: said only when nothing failed)
     for ($p = 2; $p -le $Players; $p++) {
@@ -3066,7 +3088,7 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
     $problem = ($problem -replace '[\r\n]+', ' ').Trim()   # (one line of the result file)
     $runningNow = @($running | Where-Object { $_ -le $Players }) -join ','
     # (written right after the starts, as before row 508: the page waits for it, kAnswerMs; the settle below must not delay it)
-    if ($Result) { try { [System.IO.File]::WriteAllText($Result, "started=$($started -join ',')`r`nrunning=$runningNow`r`nfailed=$($failed -join ',')`r`nproblem=$problem`r`n") } catch { } }
+    if ($Result) { try { [System.IO.File]::WriteAllText($Result, "started=$($started -join ',')`r`nrunning=$runningNow`r`nfailed=$($failed -join ',')`r`nproblem=$problem`r`n" + (Get-KitLocalPad1Line)) } catch { } }
     # (row 508: a game that died at its start is not 'started': re-checked $Settle s after the last start; one that closed
     # now is moved to failed in a rewritten result, and said on the screen and in logs\local-coop.log: the page may have
     # read the first answer already)
@@ -3084,7 +3106,7 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
             for ($i = 0; $i -lt $started.Count; $i++) { if ($gone -notcontains $started[$i]) { $keep += $started[$i]; $keepG += $games[$i] } }
             $failed = @($failed + $gone | Sort-Object -Unique); $started = $keep; $games = $keepG
             $problem = (($said -join ' ') -replace '[\r\n]+', ' ').Trim()
-            if ($Result) { try { [System.IO.File]::WriteAllText($Result, "started=$($started -join ',')`r`nrunning=$runningNow`r`nfailed=$($failed -join ',')`r`nproblem=$problem`r`n") } catch { } }
+            if ($Result) { try { [System.IO.File]::WriteAllText($Result, "started=$($started -join ',')`r`nrunning=$runningNow`r`nfailed=$($failed -join ',')`r`nproblem=$problem`r`n" + (Get-KitLocalPad1Line)) } catch { } }
             Show-KitLocalProblem $Kit $problem
         }
     }

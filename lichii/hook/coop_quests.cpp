@@ -83,6 +83,18 @@ namespace {
 // is 1) is left to finish it; row 150: at those steps with no race running it
 // takes the end too.
 //
+// Row 1949 (0.15.1, "Cannot exit right now" after a continue): the same holds for the five older dungeon quests
+// and the Storm song's. A step whose RSDB Challenge row arms the game's GameSafety NoEscape box (IsBossBattle with
+// the quest's GameSafetySetting: Get_StoneOfFire BossBattle, Get_StoneOfForest DefeatBoss, Get_StoneOfWater
+// Step13_01, SageOfFire DefeatBoss, SageOfForest Step08; a ReplaceGameSafetySetting with a box: Get_StoneOfWater
+// Step12 = Get_StoneOfWater_MiddleBoss, SubEvent_GetStormSong BeforeBossRoom) is each game's own. Shared, the
+// first player into the boss room put that step in every game's GameData (CoopQuest kept it from the live manager,
+// kHeld, but not from GameData), the host's autosave kept it, and the next load gave the manager a fight with our
+// Link outside its room: GameSafetyMgr asked for OutOfNoEscapeArea ("Cannot exit right now.") and warped Link into
+// the boss room at every continue. SageOfForest Step06 / Step06_1_1 stay shared: their setting
+// (SageOfForest_Step06) has IsCheckSafetyArea false, no box. Saves that already hold such a step: OutOfFight and
+// CoopBossBeaten::SavedFightStep (mended at our own save load, coop_hook.cpp).
+//
 // Also writing quest Enums: CoopQuest (coop_quest.cpp, time-story, issue 173)
 // raises DoorOfTime from our Goto_HyruleCastle; both only raise.
 const std::vector<Quest>& Table() {
@@ -93,7 +105,7 @@ const std::vector<Quest>& Table() {
           "GoronCityDarniaTalk", "DarniaRoomKokiriTalk", "KokiriForestNPCTalk", "KokiriForestFire",
           "KokiriForestIn", "SariaMelodyGet", "SariaMelodyPlay", "DodongoCavernOpne", "DungeonStart",
           "BossBattle", "EscapeDungeon", "Complete"},
-         1},  // floor: Ready (the manager's own, never a scene's)
+         1, false, {"BossBattle"}},  // floor: Ready (the manager's own, never a scene's); King Dodongo's fight own
         {0x19189e9du, "SageOfSpirit",
          {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step04", "Step05", "Step05_01", "Step05_02",
           "Step05_03", "Step06", "Step07", "Step07_pre00", "Step07_00", "Step08", "Step08_01", "Step09",
@@ -108,21 +120,24 @@ const std::vector<Quest>& Table() {
         {0x5bca02a6u, "Get_StoneOfWater",
          {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step03_Impa", "Step04", "Step05",
           "Step05_01", "Step06", "Step07", "Step08", "Step09", "Step10", "Step11", "Step12", "Step13",
-          "Step13_01", "Step14", "Complete"}},
+          "Step13_01", "Step14", "Complete"},
+         0, false, {"Step12", "Step13_01"}},  // row 1949: Big Octo's and Barinade's fights
         {0x606c3207u, "SageOfLight", {"NotReady", "Ready", "Complete"}},
         {0x682d1169u, "Meet_GreatFairy",
          {"NotReady", "Ready", "GoToTopOfMountain", "GoToFountain", "GetFairyBreath", "GoToHyruleCastle",
           "Complete"}},
         {0x7a5b9537u, "SubEvent_GetStormSong",
          {"NotReady", "Ready", "ReadyForGetStormSong", "step02", "step03", "BeforeBossRoom", "step04",
-          "step05", "Complete"}},
+          "step05", "Complete"},
+         0, false, {"BeforeBossRoom"}},  // row 1949: its own NoEscape box (SubEvent_GetStormSong_BeforeBossRoom)
         {0x7a91dbd5u, "SageOfShadow",
          {"NotReady", "Ready", "GoToDungeon", "GotGlassTruth", "GetGlassTruth", "MeetBoss", "BattleOnShip",
           "BeforeBossRoom", "DefeatBoss", "GoToWarpPoint", "Complete"},
          0, false, {"BattleOnShip", "BeforeBossRoom", "DefeatBoss"}},
         {0x7d776b61u, "Get_StoneOfForest",
          {"NotReady", "Ready", "GoInside", "MeetBoss", "GoToBossRoom", "DefeatBoss", "GoToWarpPoint",
-          "Complete"}},
+          "Complete"},
+         0, false, {"DefeatBoss"}},  // row 1949: Queen Gohma's fight
         {0x92431c55u, "Get_Epona",
          {"NotReady", "Ready", "GuideToLonLonRanch", "GuideToLonLonRanchAdult", "ReadyForGetEponaSong",
           "AfterGetEponaSong", "ReadyForGambleRace", "AfterTalkMalon", "GambleRacePlaying",
@@ -133,7 +148,8 @@ const std::vector<Quest>& Table() {
           "IntoTheFuture", "Complete"}},
         {0xa9632ccau, "SageOfForest",
          {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step04", "Step05", "Step06", "Step06_1_0",
-          "Step06_1_1", "Step06_1_2", "Step06_2", "Step07", "Step08", "Step09", "Complete"}},
+          "Step06_1_1", "Step06_1_2", "Step06_2", "Step07", "Step08", "Step09", "Complete"},
+         0, false, {"Step08"}},  // row 1949: Phantom Ganon's fight
         {0xdb89c1a9u, "Goto_HyruleCastle",
          {"NotReady", "Ready", "Step01", "Step02", "Step02_01", "Step03", "Step03_01", "Step03_02",
           "Step04", "Complete"},
@@ -141,7 +157,8 @@ const std::vector<Quest>& Table() {
         {0xeea87aecu, "SageOfFire",
          {"NotReady", "Ready", "StopDaruniaJr", "TalkDaruniaJr", "MoveStatue", "EnterCrater", "MeetSheik",
           "EnterTemple", "MeetDarunia", "GetBossKey", "MeetBoss", "DefeatBoss", "GoToWarpPoint",
-          "Complete"}},
+          "Complete"},
+         0, false, {"DefeatBoss"}},  // row 1949: Volvagia's fight
     };
     return kQuests;
 }
@@ -201,6 +218,14 @@ bool OwnStep(const Quest& quest, std::int32_t rank) {
 std::int32_t Shown(const Quest& quest, std::int32_t rank) {
     while (rank > 0 && OwnStep(quest, rank)) --rank;
     return rank;
+}
+
+std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value) {
+    const Quest* quest = Find(quest_hash);
+    if (quest == nullptr) return value;
+    const auto rank = Rank(*quest, value);
+    if (!rank || !OwnStep(*quest, *rank)) return value;
+    return ValueAt(*quest, Shown(*quest, *rank)).value_or(value);
 }
 
 std::optional<std::uint32_t> ValueAt(const Quest& quest, std::int32_t rank) {

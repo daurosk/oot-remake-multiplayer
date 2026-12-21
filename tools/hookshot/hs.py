@@ -9,13 +9,12 @@
     python -I tools/hookshot/hs.py build --pair <hookshot-A> --pair <hookshot-B> [--kit DIR --game FILE] [--dry-run]
     python -I tools/hookshot/hs.py warmup --pair <hookshot-A1> --to <hookshot-B1> ... [--timeout S] [--dry-run]
 
-The game build (Hookshot's make_game.py on the player's game file, about an hour) depends only on Hookshot's tools
-release (tools/release/kit/hookshot/TOOLS.txt), the pinned commit (hookshot/PIN) and our patches
-(hookshot/patches/*.patch). Those three make the key; the kit's Build-Hookshot-Coop writes the same three lines to
-the game's coop-built-from.txt, so a game folder built by a kit can seed the cache. With the key unchanged, `build`
-copies the cached game into each pair folder and rebuilds only hookshot_coop.dll.
-A miss builds in the pin's shared tools and work folders (cache\\pins\\<release>-<commit>), so only what
-changed is translated and compiled again (hs-build-speed).
+The key is Longshot's pin and our game patches: hookshot/PIN-v4's tag= and commit= and the SHA-256 of each
+hookshot/patches-v4/*.patch (the Squadala builder's inputs, tools/ci_scope.py BUILDER_INPUTS), plus the pairs' mods
+with code patches. With the key unchanged, `build` copies the cached game into each pair folder and rebuilds only
+hookshot_coop.dll. A miss fails: the Longshot 3 game build (the kit's hookshot-build.ps1) was removed (I6, then
+design-v3-to-v4-test-move-0145 P2-B); a Longshot 4 game is built by the Squadala builder of its home (install.json),
+and game_line() names it.
 
 The cache is outside the repo: %LOCALAPPDATA%\\oot-coop\\hs-cache\\<key>\\ (or $OOT_COOP_HS_CACHE). Each entry has
 game\\ (the game folder without anything per player), stamp.txt (the three lines) and used.txt (last use).
@@ -28,7 +27,6 @@ its owner's process on this PC is gone.
 Nothing here runs a game. Every command that changes something has --dry-run.
 """
 import argparse
-import contextlib
 import datetime
 import hashlib
 import json
@@ -179,19 +177,52 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+PIN_V4 = ("hookshot", "PIN-v4")        # Longshot's pin (tag=, commit=): the one Longshot source (design-v3-to-v4-test-move-0145)
+PATCHES_V4 = ("hookshot", "patches-v4")
+
+
 def stamp(repo=REPO):
-    """The game's build stamp, as hookshot-build.ps1 writes it to coop-built-from.txt (same lines, same order)."""
-    tools = read_keys(os.path.join(repo, "tools", "release", "kit", "hookshot", "TOOLS.txt"))
-    pin = read_keys(os.path.join(repo, "hookshot", "PIN"))
-    for name, d, k in (("TOOLS.txt", tools, "release"), ("PIN", pin, "commit")):
-        if k not in d:
-            raise Fail("%s has no %s=" % (name, k))
-    pdir = os.path.join(repo, "hookshot", "patches")
+    """The game's build stamp: hookshot/PIN-v4's tag= and commit= and the SHA-256 of each top-level
+    hookshot/patches-v4/*.patch in name order (the Squadala builder's inputs, ci_scope.BUILDER_INPUTS)."""
+    pin = read_keys(os.path.join(repo, *PIN_V4))
+    for k in ("tag", "commit"):
+        if not pin.get(k):
+            raise Fail("PIN-v4 has no %s=" % k)
+    pdir = os.path.join(repo, *PATCHES_V4)
     patches = sorted(p for p in os.listdir(pdir) if p.endswith(".patch")) if os.path.isdir(pdir) else []
     if not patches:
-        raise Fail("no hookshot/patches/*.patch")
+        raise Fail("no hookshot/patches-v4/*.patch")
     hashes = ",".join(sha256_file(os.path.join(pdir, p)) for p in patches)
-    return "release=%s\ncommit=%s\npatches=%s" % (tools["release"], pin["commit"], hashes)
+    return "tag=%s\ncommit=%s\npatches=%s" % (pin["tag"], pin["commit"], hashes)
+
+
+BUILT_FROM = "coop-built-from.txt"
+INSTALL_JSON = "install.json"
+
+
+def game_line(folder):
+    """The one line that names the game a test folder plays (its lane identity; lane-server.txt hashes it as
+    patches_line_sha256): a Longshot 4 home (install.json, the kit's longshot-install.ps1) -> 'program_sha256=<hex>',
+    the Squadala builder it installed (made from PIN-v4 + patches-v4; it builds and starts the game); else a game folder
+    with coop-built-from.txt -> its first 'patches=' line. None when the folder has neither."""
+    try:
+        with open(os.path.join(folder, INSTALL_JSON), encoding="utf-8-sig") as f:
+            j = json.load(f)
+    except (OSError, ValueError):
+        j = None
+    if isinstance(j, dict):
+        sha = str(j.get("program_sha256") or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{64}", sha):
+            return "program_sha256=" + sha
+    try:
+        with open(os.path.join(folder, BUILT_FROM), encoding="utf-8-sig", errors="replace") as f:
+            for ln in f:
+                ln = ln.rstrip("\r\n")
+                if ln.startswith("patches="):
+                    return ln
+    except OSError:
+        pass
+    return None
 
 
 # --- the mods' code patches (patches 0034/0035) -------------------------------------------------------------------
@@ -320,23 +351,6 @@ def pairs_code_mods(pairs, repo=REPO, run=run_quiet):
         raise Fail("the pairs have different mods with code patches (one game serves them all): %s"
                    % "; ".join("%s: %s" % (m, line.strip() or "none") for line, m in found))
     return (found[0][0], found[0][1]) if found and found[0][0] else ("", None)
-
-
-def pin_of(stamp_text):
-    """'<release>-<commit 12>' of a stamp: what one shared tools and work folder serves (hs-build-speed)."""
-    keys = dict(line.split("=", 1) for line in stamp_text.replace("\r", "").split("\n") if "=" in line)
-    if not keys.get("release") or not keys.get("commit"):
-        raise Fail("a stamp without release= and commit=")
-    return "%s-%s" % (re.sub(r"[^A-Za-z0-9._-]", "_", keys["release"]), keys["commit"][:12])
-
-
-def pin_dir(stamp_text):
-    """The shared folder of a pin: tools/ (Hookshot's tools and patched source), work/ (its build files and object
-    cache) and game/ (THE game folder of the pin, built again in place). Every build of that pin, whatever the patches,
-    goes through it: Hookshot's own lift key and object cache decide what is done again. The game folder must stay the
-    same path: it keeps .longshot_exefs and the prepared shaders (and before Longshot rc.6 the lift key hashed it, make_game.py:
-    OOT_DUMP, OOT_ROMFS; rc.6 keys the contents only). Not a cache entry (cache_prune leaves it); the cache gets a copy of the game folder."""
-    return os.path.join(cache_root(), "pins", pin_of(stamp_text))
 
 
 def key_of(stamp_text):
@@ -619,11 +633,7 @@ def romfs_shared(entry, dst):
 
 def cache_store(src, repo=REPO, force=False, dry=False, say=print, want=None):
     """Stores a built game folder under the current key (want: the stamp; default the repo's with the folder's own
-    mods' code patches). The folder's coop-built-from.txt must match the stamp. A pin's game folder has no mods of a
-    player (its mods hold the last kit build's puppet pack): its want must be given (the pairs': cache store --pair)."""
-    if not want and in_pins(src):
-        raise Fail("%s is a pin's game folder: its mods are the last kit build's, not a pair's; name the pairs whose"
-                   " game it is (cache store --pair <pair>)" % src)
+    mods' code patches). The folder's coop-built-from.txt must match the stamp."""
     want = want or stamp(repo) + code_mods_line(os.path.join(src, "mods"), repo)
     k = key_of(want)
     if not find_exe(src):
@@ -1378,152 +1388,28 @@ def find_dll(build):
     return os.path.join(build, "hookshot", "hookshot_coop.dll")
 
 
-@contextlib.contextmanager
-def kit_game_folder_kept(kit, dry=False):
-    """The kit's hookshot\\game-folder.txt as it was before (or still absent) once the block ends, also on a failed or
-    stopped build: a cache build of the kit's hookshot-build.ps1 is not the game the kit starts."""
-    p = os.path.join(kit, "hookshot", "game-folder.txt")
-    try:
-        with open(p, "rb") as f:
-            was = f.read()
-    except OSError:
-        was = None
-    try:
-        yield
-    finally:
-        if not dry:
-            if was is None:
-                if os.path.isfile(p):
-                    os.remove(p)
-            else:
-                with open(p, "wb") as f:
-                    f.write(was)
-
-
-def build_script_args(script):
-    """What the kit's hookshot-build.ps1 takes: a kit made before hs-build-speed has no -Tools/-Work."""
-    try:
-        with open(script, encoding="utf-8", errors="replace") as f:
-            text = f.read()
-    except OSError:
-        return set()
-    return {a for a in ("Tools", "Work", "RomfsFrom") if re.search(r"\[string\]\$%s\b" % a, text)}
-
-
-def romfs_source(out, root=None):
-    """For a pin's game folder with no game files of its own yet: the newest other pin's game folder that unpacked its
-    own (romfs/ and Longshot's .longshot_romfs stamp), for Longshot's --romfs-from (rc.6, #360): it hard-links that
-    folder's files when its stamp is this .nup's and they are on one drive, else reads the .nup as before. None when
-    out has its own, or there is no other."""
-    if os.path.isfile(os.path.join(out, ".longshot_romfs")):
-        return None
-    pins = os.path.join(root or cache_root(), "pins")
-    found = []
-    for name in os.listdir(pins) if os.path.isdir(pins) else ():
-        game = os.path.join(pins, name, "game")
-        stamp_file = os.path.join(game, ".longshot_romfs")
-        if same_file(game, out) or not (os.path.isdir(os.path.join(game, "romfs")) and os.path.isfile(stamp_file)):
-            continue
-        found.append((os.path.getmtime(stamp_file), game))
-    return max(found)[1] if found else None
-
-
-NO_MODS = "no-mods"   # (in the cache root: an empty mods folder for builds whose pairs have no code mods)
-
-
-def no_mods_dir(dry=False):
-    """The empty folder a game build gets as HOS_MODS when the pairs have no mods with code patches (made empty again
-    if anything was put into it: it must never decide what goes into a build)."""
-    d = os.path.join(cache_root(), NO_MODS)
-    if not dry:
-        if os.path.isdir(d) and os.listdir(d):
-            remove_tree(d)
-        os.makedirs(d, exist_ok=True)
-    return os.path.abspath(d)
-
-
-def in_pins(folder):
-    """Whether a folder is (in) a pin's shared folder of the cache: its game folder's mods are the last kit build's."""
-    pins = os.path.normcase(os.path.realpath(os.path.join(cache_root(), "pins")))
-    f = os.path.normcase(os.path.realpath(folder))
-    return f.startswith(pins + os.sep)
-
-
 def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=False, say=print, root=None,
           owner="hs-build"):
-    """Game from the cache (or built once through a kit and stored), hookshot_coop.dll rebuilt, both into each pair."""
+    """Game from the cache, hookshot_coop.dll rebuilt, both into each pair. A miss fails: the Longshot 3 game build
+    was removed (kit and game are kept only so an old caller gets that message, not an argument error)."""
     root = root or main_root(repo)
-    # (co-op's own Characters tab's code patch went into the pairs' packs before a game build: the 0.13 kit's
-    # Sync-KitCharselNativePatch, removed with that build in I6. The packs keep what their pack tool put in.)
     mods_line, mods = pairs_code_mods(pairs, repo)
     st = stamp(repo) + mods_line
     k = key_of(st)
     if mods:
-        say("mods' code patches: the pairs' (%s) go into the game (HOS_MODS)" % mods)
+        say("mods' code patches: the pairs' (%s) are in the key" % mods)
     say("key %s (%s)" % (k, st.replace("\n", "; ")[:160]))
     hit = os.path.isfile(os.path.join(cache_root(), k, "stamp.txt"))
+    if not hit:
+        say("cache miss for %s: v3 game build removed (Longshot 3's hookshot-build.ps1 is gone; a Longshot 4 game is"
+            " built by its home's Squadala builder): only a game already in the cache can be used%s"
+            % (k, " (--kit/--game ignored)" if kit or game else ""))
+        say("build: FAIL")
+        return False
     if not dry and not lock_acquire(root, "hs", owner, wait=1800, say=say):
         return False
-    game_lock = False
     try:
-        if not hit:
-            if not dry:
-                # A game build takes the whole PC: no lane starts a game while it runs, and it waits for running ones.
-                if not lock_acquire(root, "game", owner, wait=1800, say=say):
-                    raise Fail("build-game.lock is held")
-                game_lock = True
-                for ln in LANE_LOCKS:
-                    if not wait_free(os.path.join(root, LOCK_NAMES[ln]), 1800, say=say):
-                        raise Fail("%s is still held after 30 min: a test lane is running" % LOCK_NAMES[ln])
-            if not kit:
-                raise Fail("cache miss for %s: pass --kit <a made kit> --game <your .nup/.xci> to build the game once,"
-                           " or `cache store --from <a game folder built from this stamp>`" % k)
-            script = os.path.join(kit, "scripts", "hookshot-build.ps1")
-            if not os.path.isfile(script):
-                raise Fail("cache miss for %s: the kit %s has no scripts/hookshot-build.ps1 (the 0.13 game build was"
-                           " removed from the kit, I6): only a game already in the cache can be used" % (k, kit))
-            takes = build_script_args(script)
-            shared = pin_dir(st) if takes >= {"Tools", "Work"} else None
-            # (the pin's one game folder, built again in place and kept; an old kit: a new folder, removed after)
-            out = os.path.join(shared, "game") if shared else os.path.join(cache_root(), k + ".build")
-            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", out]
-            if jobs:   # (0: Hookshot's own choice, one compiler per CPU thread as the free memory allows)
-                cmd += ["-Jobs", str(jobs)]
-            if game:
-                cmd += ["-Game", game]
-            if shared:
-                cmd += ["-Tools", os.path.join(shared, "tools"), "-Work", os.path.join(shared, "work")]
-                # (a new pin: the game files hard-linked from an older pin's, not the .nup's ~26 GB again)
-                other = romfs_source(out) if "RomfsFrom" in takes and game and game.lower().endswith(".nup") else None
-                if other:
-                    cmd += ["-RomfsFrom", other]
-                    say("cache: the new pin's game files come from %s (hard links where the drive allows)" % other)
-                say("cache: miss; building the pin's game folder %s again in place (only what changed since its last"
-                    " build)" % out)
-            else:
-                say("cache: miss; this kit's hookshot-build.ps1 has no -Tools/-Work (a kit from before hs-build-speed):"
-                    " a full build in the kit's own folders")
-            # HOS_MODS always set (nx2/exefs_patches.py and Get-KitExefsStampLine read it): the pairs' mods, or an
-            # empty folder. Unset, both fall back to the OUTPUT folder's own mods: the pin's game folder keeps the
-            # puppet pack of its last kit build, with whatever code patch that build had (rejoin-host-273: a pair
-            # without code mods got a game with co-op's Characters-tab patch from it, and the store was refused).
-            env = dict(os.environ)
-            env["HOS_MODS"] = os.path.abspath(mods) if mods else no_mods_dir(dry)
-            # The kit's script notes its -Out as the kit's own game (hookshot\game-folder.txt: where the kit starts):
-            # this build's -Out is the cache's, so the kit keeps the game it named before (u2-fix-3: U2 from v0.11.10,
-            # a cache miss left kit-A starting the pin's game folder instead of lane1-A, and its start never ran).
-            with kit_game_folder_kept(kit, dry):
-                built = run_steps([cmd], [], dry, say, env=env)
-            if not built:
-                raise Fail("hookshot-build.ps1 failed")
-            if dry:
-                say("cache: would store %s as %s" % (out, k))
-            else:
-                cache_store(out, repo, say=say, want=st)
-                if not shared:
-                    remove_tree(out)
-        else:
-            say("cache: hit %s" % k)
+        say("cache: hit %s" % k)
         prefix = [] if dry else msvc_prefix()
         if not run_steps(unit_steps(build_dir, jobs or os.cpu_count() or 8, repo, target="hookshot_coop"),
                          prefix, dry, say):
@@ -1532,10 +1418,7 @@ def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=
         for p in pairs:
             if not dry:
                 os.makedirs(p, exist_ok=True)
-            if hit or not dry:
-                cache_restore(p, repo, dry=dry, say=say, want=st)
-            else:
-                say("cache: would copy the new game into %s" % p)
+            cache_restore(p, repo, dry=dry, say=say, want=st)
             exe = find_exe(p) if not dry else os.path.join(p, "bin", "longshot.exe")
             dest = os.path.dirname(exe) if exe else p
             say("copy %s -> %s" % (dll, dest))
@@ -1550,8 +1433,6 @@ def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=
         return False
     finally:
         if not dry:
-            if game_lock:
-                lock_release(root, "game", owner, say=say)
             lock_release(root, "hs", owner, say=say)
 
 
@@ -1593,10 +1474,9 @@ def main(argv=None):
     b = sub.add_parser("build")
     b.add_argument("--pair", action="append", required=True, help="a Hookshot game folder to fill (repeat)")
     b.add_argument("--build", help="unit build folder (default: <repo>/build)")
-    b.add_argument("--kit", help="a made kit: its hookshot-build.ps1 builds the game on a cache miss")
-    b.add_argument("--game", help="your game file for that build")
-    b.add_argument("--jobs", type=int, default=0,
-                   help="game compilers at once; 0 (default): Hookshot's choice, one per CPU thread as memory allows")
+    b.add_argument("--kit", help="ignored: the v3 game build (a kit's hookshot-build.ps1 on a miss) was removed")
+    b.add_argument("--game", help="ignored (as --kit)")
+    b.add_argument("--jobs", type=int, default=0, help="module build jobs; 0 (default): one per CPU thread")
     b.add_argument("--keep", type=int, default=3)
     b.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)

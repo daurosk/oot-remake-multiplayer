@@ -44,7 +44,9 @@ std::optional<std::uint32_t> BattleState(std::string_view boss) {
 }
 
 bool CopyFollowsOwner(std::string_view boss) {
-    return boss == "Enemy_DungeonBoss_Gohma";
+    // fix-boss-copy-body-0151: every boss and part copy (the brain table lists only those), never a mirror boss (its
+    // body is its own game's: design-150-darklink-mirror-0141).
+    return !boss.empty() && boss != "Enemy_MiddleBoss_DarkLink";
 }
 
 }  // namespace CoopMoveState

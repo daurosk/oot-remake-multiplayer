@@ -61,6 +61,23 @@ function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
         Write-Host "  The puppet pack's Python cannot be downloaded: $(Join-Path $Kit 'hookshot\TOOLS.txt') has no $miss. Unzip the whole kit again." -ForegroundColor Yellow
         return ''
     }
+    # (fix-kit-download-part-race-0151: one window at a time fetches and unpacks it; a second one waits for it and then
+    # takes the Python the first one put in place)
+    $lock = Enter-SquadalaPackLock $SqHome 'Python' $script:SquadalaPythonWaitMs "  Another Squadala window is getting the puppet pack's Python: waiting for it ..."
+    if (-not $lock) {
+        Write-Host "  The puppet pack's Python is still being got by another Squadala window: the next start uses it." -ForegroundColor Yellow
+        return ''
+    }
+    try {
+        $p = Join-Path $SqHome 'python\python.exe'
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+        return (Install-SquadalaPackPython $SqHome $tp $repo)
+    } finally { Exit-SquadalaPackLock $lock }
+}
+
+$script:SquadalaPythonWaitMs = 600000   # (tests: shorter)
+# Get-SquadalaPackPython's download and unpack (its lock held): the python.exe path, or '' (the line said).
+function Install-SquadalaPackPython([string]$SqHome, $tp, [string]$repo) {
     $repo = $repo.TrimEnd('/')
     $mirror = if ("$($tp.mirror)" -match '^https://') { $tp.mirror.TrimEnd('/') } else { '' }
     $dl = Join-Path $SqHome 'downloads'
@@ -123,12 +140,18 @@ function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
 # Start Squadala.bat's own lock (start-checks.ps1 Enter-KitStartLock) is per kit folder, so two kits (an old and a new
 # release) or make-puppet-pack beside a start were not kept apart by it. A window that closes lets go of the lock
 # (Windows: abandoned), so the next maker gets it. The mutex, or $null when another window holds it.
-function Enter-SquadalaPackLock([string]$SqHome) {
+# $Kind 'Python' (fix-kit-download-part-race-0151): the lock of Get-SquadalaPackPython's download and unpack into the
+# home's python\ (a second window waits up to $WaitMs for the first one's Python instead of fetching it beside it).
+function Enter-SquadalaPackLock([string]$SqHome, [string]$Kind = 'Pack', [int]$WaitMs = 0, [string]$WaitLine = '') {
     $full = [System.IO.Path]::GetFullPath($SqHome).TrimEnd('\').ToLowerInvariant()
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $id = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($full)) | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') })
-    $m = New-Object System.Threading.Mutex($false, "Local\Squadala-Pack-$id")
+    $m = New-Object System.Threading.Mutex($false, "Local\Squadala-$Kind-$id")
     try { if ($m.WaitOne(0)) { return $m } } catch [System.Threading.AbandonedMutexException] { return $m }
+    if ($WaitMs -gt 0) {
+        if ($WaitLine) { Write-Host $WaitLine }
+        try { if ($m.WaitOne($WaitMs)) { return $m } } catch [System.Threading.AbandonedMutexException] { return $m }
+    }
     $m.Dispose()
     return $null
 }

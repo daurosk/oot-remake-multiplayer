@@ -9,6 +9,7 @@
 #include <vector>
 #include <variant>
 
+#include "coop_steam_link.h"
 #include "coop_title_menu.h"
 #include "hos_coop_host.h"
 
@@ -1661,6 +1662,22 @@ TEST_CASE("title menu: a join address needs a name lookup only for a name (rows 
     CHECK_FALSE(NeedsNameLookup("forest-gang@relay.example.net:27530"));   // (the relay's thread looks it up)
     CHECK_FALSE(NeedsNameLookup(""));
     CHECK_FALSE(NeedsNameLookup(":27511"));
+    CHECK_FALSE(NeedsNameLookup("S-031G002RERX1F"));   // (a Steam code: the Steam join, no lookup)
+}
+
+// fix-steam-code-tab-join-0151: the Multiplayer tab's Join line of a Steam code (pasted alone, with its password, or
+// a Steam friend's row) reads as its Steam code and password: no bare name, no lookup, so HostMenu's Steam join.
+TEST_CASE("title menu: a Steam code Join line is the Steam join, never a room on the relay") {
+    for (const char* line : {"S-031G002RERX1F Forest7", " S-031G002RERX1F  Forest7 ", "S-01G00000ABCDE"}) {
+        CAPTURE(line);
+        CHECK_FALSE(BareJoinName(line).has_value());
+        const auto t = ReadJoin(line, {});
+        REQUIRE(std::holds_alternative<JoinAddress>(t));
+        const auto& a = std::get<JoinAddress>(t);
+        CHECK(CoopSteamLink::IsSteamCode(a.server));
+        CHECK_FALSE(NeedsNameLookup(a.server));
+    }
+    CHECK(std::get<JoinAddress>(ReadJoin("S-031G002RERX1F Forest7", {})).password == "Forest7");
 }
 
 TEST_CASE("title menu: a bare Join name is a PC or a room, and its line through the relay") {
@@ -1672,6 +1689,11 @@ TEST_CASE("title menu: a bare Join name is a PC or a room, and its line through 
     CHECK_FALSE(BareJoinName("forest-gang@relay.example.net").has_value());
     CHECK_FALSE(BareJoinName("pc").has_value());                    // (too short for a room: a PC only)
     CHECK_FALSE(BareJoinName("").has_value());
+    // fix-steam-code-tab-join-0151: a Steam code is never a bare name (it was joined as "S-<code>@relay", no room there)
+    CHECK_FALSE(BareJoinName("S-031G002RERX1F").has_value());
+    CHECK_FALSE(BareJoinName("  S-031G002RERX1F Forest7 ").has_value());   // (with the host's password)
+    CHECK_FALSE(BareJoinName("s-031g002rerx1f").has_value());
+    CHECK(BareJoinName("S-forest").has_value());   // (a room that only starts like one: still a room)
     CHECK(RoomJoinLine("forest-gang kokiri", "relay.example.net:27530") == "forest-gang@relay.example.net:27530 kokiri");
     CHECK(RoomJoinLine("forest-gang", " relay.example.net ") == "forest-gang@relay.example.net");
     // (the room line is one ReadJoin takes, and that the relay join reads)
@@ -1900,4 +1922,29 @@ TEST_CASE("title options: Show others' custom models, on unless 0 (design-custom
     o.others_models = true;
     o.Write(coop, opt);
     CHECK_FALSE(IniGet(opt, "LICHII_COOP_OTHERS_MODELS").has_value());
+}
+
+TEST_CASE("title menu: Use Steam (steam-opt-in-0151): no line is not asked, the answer is kept and survives a reread") {
+    using CoopTitleMenu::Options;
+    CHECK(Options::Read("", "").steam == 0);
+    CHECK(Options::Read("", "LICHII_COOP_STEAM =\n").steam == 0);
+    CHECK(Options::Read("", "# LICHII_COOP_STEAM = off\n").steam == 0);   // (the kit's commented line: not asked)
+    CHECK(Options::Read("", "LICHII_COOP_STEAM = on\n").steam == 1);
+    CHECK(Options::Read("", "LICHII_COOP_STEAM = off\n").steam == 2);
+    CHECK(Options::Read("", "LICHII_COOP_STEAM = 0\n").steam == 2);   // (an older install's off: asked no more)
+    std::string coop, options = "relay_room = forest\n";
+    const Options base = Options::Read(coop, options);
+    {   // not asked: no line written
+        std::string c = coop, o = options;
+        base.Write(c, o);
+        CHECK(o.find("LICHII_COOP_STEAM") == std::string::npos);
+    }
+    for (const int answer : {2, 1, 2}) {   // (No, then Settings' Use Steam on, then off again)
+        Options now = Options::Read(coop, options);
+        const Options shown = now;
+        now.steam = answer;
+        now.WriteChanges(shown, coop, options);
+        CHECK(Options::Read(coop, options).steam == answer);
+        CHECK(options.find("relay_room = forest") != std::string::npos);
+    }
 }

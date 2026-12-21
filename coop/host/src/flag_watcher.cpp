@@ -1529,6 +1529,19 @@ void FlagWatcher::apply_snapshot(FlagStore& store) {
     } else if (pending_.contains(key)) {
       ++stats_.kept_local;  // the host's answer to it is still to come
     } else if (is_delta(entry) || store.is_count(key)) {
+      // fix-small-keys-join-0151: in a load window (a room or save load, the title) the diff leaves a count's last_
+      // as it was: what our game's count did since is the load's, never judged as play. write() takes (game now -
+      // last_) as our change not sent yet: the joiner's own-save count moving in the window went into the group's
+      // total and, once the window ended, out as a count delta, and the host and every guest lost those keys (or got
+      // more). There the group's count is taken as it is, as every other flag of the snapshot; out of a window a
+      // change of ours not sent yet (made while the snapshot was held) is still added.
+      if (window_ && (loading_ || moved_)) {
+        if (std::optional<FlagEntry> now = store.read(key); now && now->kind == protocol::FlagKind::int32) {
+          now->key = key;
+          last_[key] = *now;
+          ++stats_.snapshot_counts_rebased;
+        }
+      }
       write(store, entry);  // a count's total, plus our change not sent yet
     } else {
       // Row 238: what our game had before, for a max-rule int the join lowers (the same ResetHold as a host's save

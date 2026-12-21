@@ -28,11 +28,13 @@
 #include "coop_fairy.h"
 #include "coop_puppet.h"
 #include "coop_pvp_game.h"
+#include "coop_rogue_aura.h"
 #include "coop_rogue_effects.h"
 #include "coop_rogue_effects_link_game.h"
 #include "coop_rogue_items_game.h"
 #include "coop_rogue_items_owner.h"   // rca-frost-real-hit-0144: a due item hit wakes the calc step (Frame)
 #include "coop_spawn.h"
+#include "coop_weapon_look.h"
 #include "coop_svc.h"
 
 namespace CoopRogueEffectsGame {
@@ -295,6 +297,13 @@ void Finish(Calc& c, std::uint64_t now_ms) {
             } else if (now_ms - b.asked_ms > kMakeWaitMs) {
                 done = true;
                 why = "not made in " + std::to_string(kMakeWaitMs) + " ms";
+            }
+        }
+        if (b.actor != 0 && b.blown_ms == 0) {
+            // design-trial-weapon-looks-0144 P5: what an effect row's parent made wears that effect row's look
+            // (bomb_bloom's bombs: Frost / Flame Bloom, Bloom Powder, Bloom Echo), started once on its own user.
+            if (const auto kind = CoopWeaponLook::MadeKind(b.row)) {
+                CoopWeaponLookGame::NoteShot(b.actor, *kind, CoopRogueItemsGame::MadeLookBits(b.row), now_ms, true);
             }
         }
         if (b.actor != 0 && !fresh) {
@@ -806,6 +815,15 @@ std::string ArmPicked(std::string_view id, int level) {
     Calc& c = TheCalc();
     std::lock_guard lock(c.mutex);
     return ArmRow(c, std::string(id), level);
+}
+
+void OwnPickedGrant(std::uint8_t id, int level) {
+    if (CoopRogueAura::KindsOfGrant(id) == 0 || level <= 0) {
+        return;  // (no look: the grant is a thing you see, or a filler)
+    }
+    CoopRogueEffectsLinkGame::OwnGrant(id, level);
+    UseCaller();
+    g_active.store(true, std::memory_order_release);
 }
 
 void DisarmPicked() {

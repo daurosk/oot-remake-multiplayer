@@ -68,6 +68,8 @@ read, never changed.**
 - Squadala lives in `~/.local/share/squadala` (or `$SQUADALA_HOME`; from 0.14.1 on another file system, such as an SD card, when your Longshot or the kit is there: then `squadala-data` beside it, named by `~/.local/share/squadala-home.txt`): the program and the co-op files in
   `longshot-<version>/`, its own profile and saves in `profile/`. It uses Longshot's build cache, so a game you already
   built there is mostly reused.
+- Longshot 4's Insert menu has no Quit at the end of the Gameplay tab as the older game had: **Save**, **Restart** and
+  **Quit** are in the **Exit** choice in the menu's top bar ([known-issues.md](known-issues.md#questions-players-ask)).
 - Saves are copied once: from this kit's older game (`data/game`) when it has one, else from your Longshot profile.
   Both stay as they are.
 - `--rebuild` repairs: the game is built again where needed and Longshot checks every file of the game folder (a damaged

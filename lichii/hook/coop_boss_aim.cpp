@@ -118,6 +118,44 @@ void Keeper::Keep(std::span<const std::uint64_t> bosses) {
     std::erase_if(state_, [&](const auto& e) { return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end(); });
 }
 
+TargetGate::Verdict TargetGate::Judge(std::uint64_t boss, std::uint64_t now_us, const Frame& f) {
+    auto [it, fresh] = state_.try_emplace(boss);
+    State& s = it->second;
+    if (!fresh && f.current != s.seen) {
+        // Slot 0 changed: our own Set landing (put), or the game's own node choosing (anything else).
+        if (f.current != 0 && f.current != s.put) {
+            ++game_choices_;
+            s.put = 0;
+            s.changed_at = now_us;
+        }
+    }
+    s.seen = f.current;
+    if (f.want == 0 || (f.want == f.current && !f.force)) return Verdict::none;
+    if (f.attacking == true) return Verdict::held_attack;
+    if (s.changed_at != 0 && now_us - s.changed_at < kGateDwellUs) return Verdict::held_dwell;
+    return Verdict::set;
+}
+
+void TargetGate::Did(std::uint64_t boss, std::uint64_t actor, std::uint64_t now_us) {
+    State& s = state_[boss];
+    s.put = actor;
+    s.changed_at = now_us;
+}
+
+void TargetGate::Keep(std::span<const std::uint64_t> bosses) {
+    std::erase_if(state_, [&](const auto& e) { return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end(); });
+}
+
+std::string_view VerdictName(TargetGate::Verdict v) {
+    switch (v) {
+        case TargetGate::Verdict::none: return "none";
+        case TargetGate::Verdict::set: return "set";
+        case TargetGate::Verdict::held_attack: return "held: it attacks";
+        case TargetGate::Verdict::held_dwell: return "held: slot 0 changed lately";
+    }
+    return "?";
+}
+
 std::optional<std::uint8_t> RefillWho(bool our_link_up, const std::optional<Pick>& pick) {
     if (our_link_up) return std::uint8_t{0};
     if (pick) return pick->player;

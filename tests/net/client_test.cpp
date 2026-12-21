@@ -1704,6 +1704,49 @@ TEST_CASE("client flags: count deltas go to the host's game, never into the tabl
   }
 }
 
+// Addendum 0151 + fix-steam-host-no-steam-0151: STEAM_HERE after the connection's HOST and only once the Steam helper has a
+// guest link port, in every game: the official one (no hosting game) and a hosted one alike, whether its host has Steam
+// or not (the server cannot tell; no Steam id is given where no link can come up).
+TEST_CASE("client: STEAM_HERE goes after HOST and only once the helper's link port is known, hosted or not") {
+  constexpr std::uint64_t kMember = 0x0110000100000a0aull;
+  for (const bool no_host : {false, true}) {
+    CAPTURE(no_host);
+    FakeServer server;
+    Client client(config_for(server));
+    Events events;
+    REQUIRE(client.start());
+    client.set_steam_here(kMember);   // (the helper's ME before the join: kept)
+    const std::size_t from = server.received.size();
+    REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>(from).has_value(); }));
+    key_client(client, server);
+    proto::Welcome w;
+    w.player_number = 2;
+    w.server_time_us = steady_us();
+    w.tick_rate = 30;
+    w.players = {{1, "Saria"}};
+    server.send(w, proto::kChannelSession);
+    if (no_host) server.send(proto::LobbyBans{proto::lobby_bans::no_host, 0, 0, {}}, proto::kChannelSession);
+    server.send(proto::Host{1}, proto::kChannelProgress);
+    REQUIRE(pump(client, server, [&] {
+      events.drain(client);
+      return client.state() == State::connected && client.host_number() == 1 && client.no_host() == no_host;
+    }));
+    settle(client, server, events, 200);
+    CHECK_FALSE(server.find<proto::SteamHere>(from).has_value());   // (no link port: nothing to gain, nothing told)
+    const std::size_t linked = server.received.size();
+    client.set_steam_link_port(27996);   // (the helper's LINK)
+    std::size_t at = wait_received<proto::SteamHere>(client, server, linked);
+    CHECK(std::get<proto::SteamHere>(server.received[at].message).member == kMember);
+    settle(client, server, events, 100);
+    CHECK_FALSE(server.find<proto::SteamHere>(at + 1).has_value());   // (once)
+    const std::size_t gone = server.received.size();
+    client.set_steam_here(0);   // (the helper ended)
+    client.set_steam_link_port(0);
+    at = wait_received<proto::SteamHere>(client, server, gone);
+    CHECK(std::get<proto::SteamHere>(server.received[at].message).member == 0);
+  }
+}
+
 TEST_CASE("client: a server with no hosting game (LOBBY_BANS no_host): HOST self keeps is_host, not hosts_rules") {
   FakeServer server;
   Client client(config_for(server));

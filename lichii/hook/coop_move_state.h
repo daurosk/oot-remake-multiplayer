@@ -61,7 +61,14 @@ std::optional<std::uint32_t> BattleState(std::string_view boss);
 // (ceiling, climb, ground, ceiling; bubba000-20261215 longshot_log.txt 13456..23883 copy rows vs 23921..24091 owner
 // rows, fish-20261215 the same). Her body then met the room in the wrong surface's state under its owner's place
 // (through walls, into the ceiling), and a game made her owner from it ran her AI on that state ("no move state came
-// from its old owner: our own stays"). Only a boss whose brain alone moves its state (read in its fight lines).
+// from its old owner: our own stays").
+// fix-boss-copy-body-0151 (owner 12-20, non-leaders: King Dodongo inside the floor and not moving, a Twinrova sister
+// and Phantom Ganon unseen or spazzing): that held for EVERY boss, not Gohma alone. Since the one-owner fight
+// (design-boss-owner-model-0144 P1a, v0.15.0) a non-leader's boss is a copy for the whole fight and is never made
+// ours, so the made-ours put-in (AtMadeOurs) that used to bring each game's body into its owner's state at its turn
+// never comes: the copy's body keeps the state it had when the owner's verbs came (its appear / intro state) while
+// the Mover writes the owner's place. So every boss and part copy follows; a mirror boss (Dark Link, its own body in
+// every game) never.
 bool CopyFollowsOwner(std::string_view boss);
 
 }  // namespace CoopMoveState

@@ -27,8 +27,25 @@ bool ParsePeerLine(const std::string& line, std::uint16_t& port, std::uint64_t& 
 // an older helper without one). False for any other line.
 bool ParseOpenLine(const std::string& line, std::uint16_t& game_port, std::uint16_t& link_port);
 
-// squadala-steam-link(.exe) next to this module; "" when it is not there or LICHII_COOP_STEAM is 0/no/off/false
-// (coop-options.ini steam = off, as the kit's launcher sets the switches).
+// LICHII_COOP_STEAM's value (null: not set): false for 0/no/off/false, any case.
+bool SteamOn(const char* steam_switch);
+
+// The player's answer to "Use Steam?" (steam-opt-in-0151, owner 12-20: some players do not want co-op to use their
+// Steam account by itself). Kept as coop-options.ini's LICHII_COOP_STEAM: no line (null or empty) not asked yet, which
+// counts as no; 0/no/off/false no; anything else yes.
+enum class Choice { kUnasked, kYes, kNo };
+Choice ChoiceOf(const char* steam_switch);
+// This game's answer now: LICHII_COOP_STEAM at the first call (the launcher's, or coop-options.ini's through
+// ApplyKitOptions), then what the menu set (SetSteamChoice: the question page, Settings' Use Steam). Thread-safe.
+Choice SteamChoice();
+void SetSteamChoice(Choice choice);
+inline bool SteamAllowed() { return SteamChoice() == Choice::kYes; }
+
+// squadala-steam-link(.exe) next to this module, whatever the answer ("" none): only to know whether this kit has
+// the Steam link, so whether to ask. Starts nothing.
+std::string HelperProgram();
+// HelperProgram() once the player said yes, else "": every Steam start goes through it (Host's Steam code, Join a
+// game's Friends, a Steam code join, the Steam ways beside a join).
 std::string HelperFile();
 
 // The helper's "FRIEND <steam code> <protocol> <kind> <room or -> <Steam name>" (design-lobby-sections-0144 phase 1):

@@ -282,3 +282,90 @@ TEST_CASE("path pair: the first way cut while on Steam and mended slower through
   CHECK(s.pair.moves() == 1);
   CHECK(s.moves_sent.empty());
 }
+
+// Addendum 0151 (owner 12-20: "steam relay the default, the other relay the fallback"): a relay join ("room") moves to
+// Steam whatever the ms; back on the room when Steam loses or goes silent; Steam again after 10 s good, not twice in 30 s.
+TEST_CASE("path pair: Steam first only for a relay join, straight, punched, LAN, launcher keep the quicker rule") {
+  CHECK(PathPair::kSteamFirst);   // (the one switch: false keeps 0.15.0's quicker rule)
+  CHECK(PathPair::steam_first_for("room"));
+  for (const char* name : {"straight", "punched", "LAN", "server", "Steam"}) {
+    CAPTURE(name);
+    CHECK_FALSE(PathPair::steam_first_for(name));
+  }
+  Sim s;
+  s.pair = PathPair{9, s.key, "straight", s.now, PathPair::steam_first_for("straight")};
+  s.rtt_us[0] = 20'000;
+  s.rtt_us[1] = 60'000;
+  s.pair.set_steam(true, s.now);
+  s.run(60'000'000);
+  CHECK(s.pair.using_way() == PathPair::Way::first);
+  CHECK(s.moves_sent.empty());
+  CHECK(s.pair.text().find("(Steam first)") == std::string::npos);
+}
+
+TEST_CASE("path pair: Steam first: room 20 ms, Steam 60 ms: on Steam within 2 s, 3 of 10 lost: back, 10 s good: Steam again, not within 30 s") {
+  Sim s;
+  s.pair = PathPair{9, s.key, "room", s.now, true};
+  s.rtt_us[0] = 20'000;
+  s.rtt_us[1] = 60'000;
+  s.pair.set_steam(true, s.now);
+  CHECK(s.until_using(PathPair::Way::steam, 3'000'000) <= 2'000'000);
+  REQUIRE(s.pair.using_way() == PathPair::Way::steam);
+  CHECK_FALSE(s.pair.take_news().has_value());   // (the first move: the ways line says it)
+  CHECK(s.pair.text().find(": using Steam (Steam first)") != std::string::npos);
+  CHECK(s.pair.text().find("room 20 ms") != std::string::npos);
+  s.run(60'000'000);   // (the room stays quicker: no move back for ms)
+  CHECK(s.pair.using_way() == PathPair::Way::steam);
+  CHECK(s.pair.moves() == 1);
+  // Steam loses every 3rd probe, the room none: back on the room.
+  s.drop_every[1] = 3;
+  CHECK(s.until_using(PathPair::Way::first, 20'000'000) < 20'000'000);
+  REQUIRE(s.pair.using_way() == PathPair::Way::first);
+  CHECK(s.pair.take_news() == std::optional<std::string>("coop: net: Steam way lost: back on room"));
+  CHECK(s.pair.moves() == 2);
+  const std::uint64_t back_at = s.now;
+  // Steam good again at once: not before 30 s from the last move, then Steam.
+  s.drop_every[1] = 0;
+  s.run(29'000'000);
+  CHECK(s.pair.using_way() == PathPair::Way::first);
+  CHECK(s.pair.moves() == 2);
+  CHECK(s.until_using(PathPair::Way::steam, 5'000'000) < 5'000'000);
+  CHECK(s.now - back_at < 33'000'000);
+  CHECK(s.pair.take_news() == std::optional<std::string>("coop: net: Steam way good again: using Steam"));
+  CHECK(s.pair.moves() == 3);
+  // Losing 1 of 10 (at most kSteamGoodLost) never sends it back.
+  s.drop_every[1] = 10;
+  s.run(60'000'000);
+  CHECK(s.pair.using_way() == PathPair::Way::steam);
+  CHECK(s.pair.moves() == 3);
+}
+
+TEST_CASE("path pair: Steam first: Steam silent 2 s or closed: the room at once, both silent: nothing, 10 s good after a close") {
+  Sim s;
+  s.pair = PathPair{9, s.key, "room", s.now, true};
+  s.rtt_us[0] = 20'000;
+  s.rtt_us[1] = 60'000;
+  s.pair.set_steam(true, s.now);
+  REQUIRE(s.until_using(PathPair::Way::steam, 3'000'000) < 3'000'000);
+  s.run(5'000'000);
+  s.cut[1] = true;
+  CHECK(s.until_using(PathPair::Way::first, 5'000'000) <= 2'500'000);
+  CHECK(s.pair.take_news() == std::optional<std::string>("coop: net: Steam way lost: back on room"));
+  s.run(1'000'000);
+  s.cut[0] = true;   // (both silent now: the room was in use, nothing moves)
+  s.run(10'000'000);
+  CHECK(s.pair.using_way() == PathPair::Way::first);
+  CHECK(s.pair.moves() == 2);
+  // Both back; the helper closes and opens the Steam way again: Steam only after 10 s good and 30 s.
+  s.cut[0] = s.cut[1] = false;
+  REQUIRE(s.until_using(PathPair::Way::steam, 40'000'000) < 40'000'000);
+  CHECK(s.pair.moves() == 3);
+  s.pair.set_steam(false, s.now);
+  CHECK(s.pair.using_way() == PathPair::Way::first);
+  CHECK(s.pair.take_news() == std::optional<std::string>("coop: net: Steam way lost: back on room"));
+  s.run(3'000'000);
+  s.pair.set_steam(true, s.now);
+  s.run(8'000'000);
+  CHECK(s.pair.using_way() == PathPair::Way::first);   // (not 10 s good yet)
+  CHECK(s.until_using(PathPair::Way::steam, 35'000'000) < 35'000'000);
+}

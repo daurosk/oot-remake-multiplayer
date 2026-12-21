@@ -59,6 +59,37 @@ std::filesystem::path Home(const std::filesystem::path& game);
 // gave the module home back unchanged, read as "v3", so the randomizer looked for OOTRR in <version>/squadala/tools.
 std::filesystem::path SquadalaHome(const std::filesystem::path& game);
 
+// The merge's Python (fix-linux-merge-python-zstd-0151, row 1924): merge_tables.py needs the zstandard package (zs.py),
+// so the first of the kit's candidates (HOS_COOP_MODS_KIT_PYTHON_HOME, _PYTHON, _SYSTEM, in that order, only those that
+// exist) whose probe says it has it, not merely the first that exists: a Linux kit without the 0.13 builder Python fell
+// to /usr/bin/python3 (SteamOS and most distros: no zstandard) and the merge failed at every start. probe(python):
+// 1 it ran and imports zstandard, 0 it ran without (or timed out), -1 it could not be started.
+// python: the one to run; empty with no_zstd when every one that ran lacks it (no merge then); when none could be
+// started at all, the first (its start fails and is said, as before).
+struct PythonPick {
+    std::filesystem::path python;
+    bool no_zstd = false;
+};
+template <class Probe>
+PythonPick PickPython(const std::vector<std::filesystem::path>& existing, Probe&& probe) {
+    PythonPick pick;
+    bool ran = false;
+    for (const std::filesystem::path& p : existing) {
+        const int has = probe(p);
+        if (has > 0) {
+            pick.python = p;
+            return pick;
+        }
+        ran = ran || has == 0;
+    }
+    if (ran) {
+        pick.no_zstd = true;
+    } else if (!existing.empty()) {
+        pick.python = existing.front();
+    }
+    return pick;
+}
+
 // Where Original game keeps a profile's saved list (kOriginalFile): <profile>/squadala, for the main profile and a local
 // co-op player's profileB-D alike (each its own list; the kit's Sync-KitV4OriginalGame uses the same folder).
 std::filesystem::path SavedHome(const std::filesystem::path& profile);

@@ -385,7 +385,7 @@ def lane_check(kit_ls, lane, nocs=False):
         if have != want:
             raise SetupFail("lane%d-%s hookshot_coop.dll %s is not lane-server.txt's %s (the lane changed after its "
                             "install)" % (lane, x, (have or "(none)")[:16], want[:16]))
-        line = _patches_line(os.path.join(d, "coop-built-from.txt"))
+        line = _game_line(d)
         have_p = hashlib.sha256(line.encode("utf-8")).hexdigest().upper() if line is not None else ""
         if have_p != want_p:
             raise SetupFail("lane%d-%s game patches line %s is not lane-server.txt's %s (the game was rebuilt after the "
@@ -485,9 +485,10 @@ def write_lane_server(folder, kit, server, protocol="", by=""):
     --expect-commit would compare a typed value with itself). Returns the text."""
     import datetime
     kb = kit_build(kit)
-    line = _patches_line(os.path.join(folder, "coop-built-from.txt"))
+    line = _game_line(folder)
     if line is None:
-        raise SetupFail("%s has no coop-built-from.txt patches= line (not built by hs.py build?)" % folder)
+        raise SetupFail("%s has neither a Longshot 4 home's install.json program_sha256 nor a coop-built-from.txt"
+                        " patches= line" % folder)
     dll = _sha256_file(os.path.join(folder, "hookshot_coop.dll"))
     if not dll:
         raise SetupFail("%s has no hookshot_coop.dll" % folder)
@@ -515,17 +516,14 @@ def _sha256_file(path):
         return ""
 
 
-def _patches_line(path):
-    """The first 'patches=' line, without its line end (lane-server.ps1 hashes Get-Content's line the same way)."""
-    try:
-        with open(path, encoding="utf-8-sig", errors="replace") as f:
-            for ln in f:
-                ln = ln.rstrip("\r\n")
-                if ln.startswith("patches="):
-                    return ln
-    except OSError:
-        pass
-    return None
+def _game_line(folder):
+    """The line naming the game the folder plays, without its line end (lane-server.ps1 hashes Get-Content's line the
+    same way): hs.game_line (a Longshot 4 home's install.json program_sha256=, else coop-built-from.txt's patches=)."""
+    p = os.path.join(os.path.dirname(AUTOTEST), "hookshot")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import hs
+    return hs.game_line(folder)
 
 
 def _loaded(st):
@@ -1059,7 +1057,7 @@ class Pair:
                 raise AssertionError("both games out of the boot's load: not after %d frames (~%d s of game)%s%s" % (
                     ran, ran // FPS, "; A pressed at the title on %s" % ",".join(sorted(pressed)) if pressed else "",
                     "; %s loaded a save but the bridge has no map (Longshot's per-player hook sees no Link: no warp, "
-                    "no map; hookshot/patches 0065)" % ",".join(no_map) if no_map else ""))
+                    "no map; hookshot/patches-v4 0013)" % ",".join(no_map) if no_map else ""))
             press = [x for x in self.c if self._boot_at_title(x, st[x])]
             if not press:
                 self.step_both(CHUNK)

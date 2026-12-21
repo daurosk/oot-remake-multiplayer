@@ -114,6 +114,9 @@ struct StepWant {
     std::uint32_t step;                 // the step GameData holds (a step name's hash)
     std::vector<std::uint32_t> steps;   // the quest's steps in order, NotReady first
     std::string name;                   // for the log
+    // Row 1949: a save's fight step put right (CoopBossBeaten::SavedFightStep): asked only while the manager is at
+    // a held step, to `step` lower or higher, held or not; never from NotReady, never the step it is at.
+    bool mend = false;
 };
 
 // A boss fight or minigame step (RSDB Challenge IsBossBattle / IsMiniGame):

@@ -168,6 +168,17 @@ std::optional<std::string> ParseWorking(std::string_view text) {
     return line;
 }
 
+std::optional<int> ParsePlayer1Pad(std::string_view text) {
+    const auto v = CoopTitleMenu::IniGet(text, "pad1");
+    if (!v) return std::nullopt;
+    const std::string_view s = CoopTitleMenu::Trim(*v);
+    if (Lower(std::string(s)) == "none") return -1;
+    int n = 0;
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
+    if (ec != std::errc{} || end != s.data() + s.size() || n < 1 || n > 8) return std::nullopt;   // (pad_sdl.c MAX_PADS)
+    return n;
+}
+
 Waited WaitVerdict(std::uint64_t now_ms, std::uint64_t heard_ms, Launcher launcher) {
     if (launcher == Launcher::kEnded) return Waited::kGone;
     const std::uint64_t quiet = now_ms > heard_ms ? now_ms - heard_ms : 0;

@@ -3,7 +3,6 @@
 #include <utility>
 #include <vector>
 
-#include "coop/protocol/join_password.hpp"
 
 namespace CoopSteamLink {
 
@@ -23,12 +22,24 @@ std::uint64_t MeLine(const std::string& line) {
     }
     return v;
 }
+
+// "LINK <port>" from the helper: its guest link port, 0 for any other line.
+std::uint16_t LinkLine(const std::string& line) {
+    if (line.rfind("LINK ", 0) != 0 || line.size() > 5 + 5) return 0;
+    std::uint32_t v = 0;
+    for (std::size_t i = 5; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c < '0' || c > '9') return 0;
+        v = v * 10 + static_cast<std::uint32_t>(c - '0');
+    }
+    return v <= 65535 ? static_cast<std::uint16_t>(v) : 0;
+}
 }  // namespace
 
-bool WayForGame(std::string_view password) { return !coop::protocol::is_public_join_password(password); }
+bool WayForGame(Choice choice) { return choice == Choice::kYes; }
 
-bool WayForStart(std::string_view server, std::string_view password, bool join_helper) {
-    if (server.empty() || !WayForGame(password)) return false;
+bool WayForStart(std::string_view server, bool join_helper, Choice choice) {
+    if (server.empty() || !WayForGame(choice)) return false;
     std::string host(server);
     for (char& c : host) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
     const bool this_pc = host == "localhost" || host.rfind("127.", 0) == 0;
@@ -63,7 +74,8 @@ void Way::Run() {
     }
     helper.Send("MEET " + std::to_string(protocol_));
     enum class State { kIdle, kDialing, kOpen } state = State::kIdle;
-    bool met = false, redial = false;
+    bool met = false, redial = false, link_asked = false;
+    std::uint16_t linked = 0;   // (LINK's port, handed to the client)
     std::uint64_t host = 0;
     const auto dial = [&] {
         helper.Send("DIAL " + std::to_string(host));
@@ -77,19 +89,42 @@ void Way::Run() {
             if (const std::uint64_t me = MeLine(line); me != 0) {
                 met = true;
                 if (hooks_.here) hooks_.here(me);
-                log("Steam is open; the host's server is told (no address is shared)");
+                // fix-steam-host-no-steam-0151: the guest link port first, in every game (official, hosted, private):
+                // the game tells the server its Steam id only once a link can come up (whether a host has Steam
+                // or not). A later DIAL's OPEN names this same port.
+                if (!link_asked) {
+                    link_asked = true;
+                    helper.Send("LINK");
+                }
+                log("Steam is open; the host's server is told once guest links are ready (no address is shared)");
                 if (host != 0 && state == State::kIdle) dial();
+            } else if (const std::uint16_t port = LinkLine(line); port != 0) {
+                linked = port;
+                if (hooks_.link) hooks_.link(port);
+                log("guest links over Steam ready");
+            } else if (line.rfind("NO LINK", 0) == 0) {
+                if (linked != 0 && hooks_.link) hooks_.link(0);   // (a re-ask after NO WAY that failed: no port left)
+                linked = 0;
+                log("no guest links (" + (line.size() > 8 ? line.substr(8) : std::string("no port")) +
+                    "); the server is not told, play stays on the first way");
             } else if (ParseOpenLine(line, game_port, link_port)) {
                 state = State::kOpen;
                 if (hooks_.way) hooks_.way(game_port, link_port);
             } else if (line.rfind("NO WAY", 0) == 0) {
                 if (state == State::kOpen && hooks_.way) hooks_.way(0, 0);
+                // The helper's way_lost closes its guest link port too (steam_link/link.cpp), dialled way open or
+                // not: ask LINK again, and its answer hands the new port to the client (NO LINK: 0).
+                if (linked != 0) {
+                    helper.Send("LINK");
+                    linked = 0;
+                }
                 state = State::kIdle;
                 log(line.size() > 7 ? line.substr(7) : std::string("the way ended"));
                 if (redial && host != 0) dial();
             } else if (line.rfind("FAIL", 0) == 0 || line == "BYE") {
                 if (state == State::kOpen && hooks_.way) hooks_.way(0, 0);
                 if (met && hooks_.here) hooks_.here(0);
+                if (linked != 0 && hooks_.link) hooks_.link(0);
                 log("off (" + (line == "BYE" ? std::string("the Steam link ended") : line.substr(line.size() > 5 ? 5 : 4)) + ")");
                 helper.Stop();
                 return;

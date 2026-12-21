@@ -652,6 +652,7 @@ enum class ComeBackNo : std::uint8_t {
     no_start,    // a scene with no start point in our table
     boss_stage,  // a boss stage (no entrance actor): never
     here,        // already there (the same scene, within kComeBackNear; a dungeon: the load put Link in it)
+    host_elsewhere,  // fix-join-wrong-scene-0151: the session's host stands in another scene now (the party moved on)
 };
 inline constexpr std::int64_t kComeBackMaxAgeMs = 24LL * 60 * 60 * 1000;
 inline constexpr std::int64_t kComeBackClockSlackMs = 5LL * 60 * 1000;  // a record this far ahead of our clock: used
@@ -666,6 +667,11 @@ struct ComeBackIn {
     bool on = true;
     bool place_move = true;   // false: LICHII_COOP_COME_BACK=start (the start point only)
     Local local;              // after the load: scene, place, age
+    // fix-join-wrong-scene-0151: the scene the session's host stands in now (known, not loading). A come-back goes only
+    // to the host's scene: a place kept in an older session (the host played on elsewhere since) would take the guest
+    // away from the party (a guest sent to the Forest Temple while the host was in the Deku Tree). Nothing: no other
+    // host to follow (we host after a migration, or a no-host server); the frame waits until it is known otherwise.
+    std::optional<std::string> host_scene;
 };
 struct ComeBackPlan {
     std::string scene;

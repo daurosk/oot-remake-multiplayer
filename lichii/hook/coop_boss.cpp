@@ -232,6 +232,13 @@ bool Readiness::Step(std::uint8_t room, std::optional<bool> intro_played, std::o
     return !(intro_played.has_value() && !*intro_played) || fought_;
 }
 
+void Readiness::Visit(std::uint32_t visit) {
+    if (visit_ != visit) {
+        visit_ = visit;
+        Reset();
+    }
+}
+
 void Readiness::Reset() {
     room_.reset();
     seen_pre_battle_ = false;
@@ -625,6 +632,7 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
             out.log.push_back("left the boss room of " + std::string(here_->scene));
         }
         here_ = room;
+        ++visits_;
         outside_said_ = false;
         provisional_ = false;
         gone_unread_ = false;

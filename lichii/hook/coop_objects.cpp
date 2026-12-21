@@ -206,6 +206,7 @@
 #include "coop_core_switches.h"
 #include "coop_copy_awake.h"  // design-enemy-copy-awake-0145 phase 1: the hold rule (log only)
 #include "coop_copy_look.h"   // rca-copy-hidden-torchslug-0144: the look line of a held copy
+#include "coop_cct_gate.h"
 #include "coop_copy_gate.h"
 #include "coop_frame_top.h"
 #include <set>
@@ -1015,6 +1016,7 @@ public:
     void ForgetReplayed() {
         replayer_.Forget();  // (the ids' own lock, never the Mover's: boss-intro d58e663e)
         CoopCopyGate::TheTable().Clear();  // enemy-sync phase 1: the scene's copies are gone (atomics only)
+        CoopCctGate::TheTable().Clear();   // design-boss-rally-0151 P-B: and their CCT gates (review R4)
     }
 
     // Present thread: hits to replay at the next game frame.
@@ -1056,6 +1058,7 @@ public:
             // made before this release gates it again (the next one handed in was made before it too: Plays runs
             // before Release in the walk).
             CoopCopyGate::TheTable().Lift(a);
+            CoopCctGate::TheTable().Lift(a);  // design-boss-rally-0151 P-B: its own CCT asks run as ours at once
             handover_.Released(a, want_seq_ + 1, SteadyMs());
             // Issue 157 (peahat autotest 2026-11-12): the Peahat's own AI
             // started 'TakeOffAnticipation' for our Link, the copy was put
@@ -3445,6 +3448,7 @@ public:
                 CoopBossOrders::TheTable().Publish({});  // row 222: no owner or copy: our managers decide again
                 CoopBossShooter::TheTable().Publish({});  // rows 222, 286: our bosses' AI shoots again
                 CoopBrainState::TheTable().Publish({});   // row 149: nothing to hand over
+                CoopCctGate::TheTable().Clear();          // design-boss-rally-0151 P-B: no copy is gated
                 CoopShooterProbe::TheProbe().Publish({});
                 CoopStance::TheStance().Publish({}, SteadyNowMs());  // (design-battle-stance P1: the answer word 0)
                 CoopCopyAwake::TheRule().Clear();   // design-enemy-copy-awake-0145 phase 2: nothing held (no session,

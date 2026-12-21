@@ -3678,3 +3678,26 @@ TEST_CASE("hookshot: rca-trial-start-warp-0144: the trial's steps wait for our L
     CHECK(hook.find("v.link = frame_.link;") != std::string::npos);
     CHECK(hook.find("out.link = solo.link;") != std::string::npos);
 }
+
+TEST_CASE("hookshot: patch 0102 / patches-v4 0093 (boss copy CCT, design-boss-rally-0151 P-B): wrap 63, the module refuses a copy's own ask") {
+    const std::string header = ReadFile(kRepo / "hookshot" / "src" / "hos_coop_cct_move.h");
+    CHECK(header.find("#define HOS_COOP_WRAP_CCT_MOVE 63u") != std::string::npos);
+    const std::string v4 = ReadFile(kRepo / "hookshot" / "patches-v4" / "0093-coop-v4-cct-move-wrap.patch");
+    const std::string v3 = ReadFile(kRepo / "hookshot" / "patches" / "0102-coop-cct-move-wrap.patch");
+    CHECK(NewFile(v4, "host/hos_coop_cct_move.h") == header);
+    CHECK(NewFile(v3, "host/hos_coop_cct_move.h") == header);
+    for (const char* row : {"name = \"coop.wrap.cctMove\"", "wrapper = \"hos_coop_wrap_63\"", "f_8291ff10",
+                            "+coop.wrap.cctMove\tcore", "+COOP_WRAPPER(63)", "(1ull << 63)"})
+        CHECK(v4.find(row) != std::string::npos);
+    // (main+0x28fff10 = f_8291ff10; three words at 0x48, no relative words; v3's row checks the entry words)
+    CHECK(v4.find("signature_offset = 0x48\n+signature = \"f9401009 f9402515 927ef529\"") != std::string::npos);
+    CHECK(v3.find("+    (63, 0x28fff10, (0xf9400408, 0xf9400508, 0xf940f908, 0xf9413908)),") != std::string::npos);
+    // The module answers through its one hos_coop_wrap: the node's done state written, then 1; only when the exe
+    // carries bit 63 and LICHII_COOP_CCT_GATE is not 0 does the gate refuse anything.
+    const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    CHECK(module.find("if (id == HOS_COOP_WRAP_CCT_MOVE && phase == 0) {") != std::string::npos);
+    CHECK(module.find("if (!t.Refuse(actor, asked, t_own_call)) {") != std::string::npos);
+    CHECK(module.find("w = CoopMoveState::DoneWord(w);") != std::string::npos);
+    CHECK(module.find("const bool cct = WrapIn(HOS_COOP_WRAP_CCT_MOVE) && Env(\"LICHII_COOP_CCT_GATE\") != \"0\";") !=
+          std::string::npos);
+}

@@ -227,6 +227,8 @@
 #include "hos_coop_boss_shield.h"
 #include "hos_coop_boss_tiles.h"
 #include "hos_coop_boss_hands.h"  // design-boss-part-targets P6b (patch 0099): Bongo Bongo's hands
+#include "hos_coop_cct_move.h"    // design-boss-rally-0151 P-B (patch 0102 / patches-v4 0093): a boss copy's CCT state
+#include "coop_cct_gate.h"
 #include "hos_coop_boss_shooter.h"
 #include "hos_coop_crawl.h"
 #include "hos_coop_pose_play.h"
@@ -771,6 +773,17 @@ void SetBossOrders() {
                  hand_wraps ? "wrapped (patch 0099 / patches-v4 0076): a player each, the body's owner orders, each "
                               "hand's owner answers"
                             : "not wrapped in this hookshot.exe: the body's owner keeps both hands");
+    }
+    // design-boss-rally-0151 P-B (coop_cct_gate.h): a boss copy's own CCT move-state asks refused, when this
+    // hookshot.exe wraps the game's change (patch 0102 / patches-v4 0093) and LICHII_COOP_CCT_GATE is not 0.
+    const bool cct = WrapIn(HOS_COOP_WRAP_CCT_MOVE) && Env("LICHII_COOP_CCT_GATE") != "0";
+    static std::atomic<int> cct_said{-1};
+    if (cct_said.exchange(cct ? 1 : 0) != (cct ? 1 : 0)) {
+        CoopCctGate::TheTable().SetOn(cct);
+        LOG_INFO(Core, "coop: bosses: a boss copy's CCT move state {}",
+                 cct ? "has one writer, its owner (wrap 63, patch 0102 / patches-v4 0093): its own asks refused"
+                     : WrapIn(HOS_COOP_WRAP_CCT_MOVE) ? "wrapped, off by LICHII_COOP_CCT_GATE: its own asks run"
+                                                      : "not wrapped in this hookshot.exe: its own asks run (put back each frame)");
     }
     const bool on = WrapIn(HOS_COOP_WRAP_BOSS_ORDER) && Env("LICHII_COOP_BOSS_ORDERS") != "0";
     CoopBossOrders::Table& t = CoopBossOrders::TheTable();
@@ -5807,6 +5820,35 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         }
         return 0;
     }
+    if (id == HOS_COOP_WRAP_CCT_MOVE && phase == 0) {
+        // design-boss-rally-0151 P-B (coop_cct_gate.h): the game's change of a CCT move state (x0 the node). A gated
+        // boss copy's own ask for a state other than its owner's is refused: the node is set done as the function's
+        // own end sets it (hos_coop_cct_move.h) and the function does not run. With no copy gated: one load.
+        CoopCctGate::Table& t = CoopCctGate::TheTable();
+        if (t.Count() == 0 || x[0] == 0) {
+            return 0;
+        }
+        std::uint64_t holder = 0, inner = 0, actor = 0, value_at = 0;
+        std::uint32_t asked = 0;
+        if (!CoopRuntime::Read(x[0] + HOS_COOP_CCT_MOVE_HOLDER, &holder, sizeof holder) || holder == 0 ||
+            !CoopRuntime::Read(holder + 8, &inner, sizeof inner) || inner == 0 ||
+            !CoopRuntime::Read(inner + CoopMoveState::block::kActorSlot, &actor, sizeof actor) ||
+            !CoopRuntime::Read(x[0] + HOS_COOP_CCT_MOVE_VALUE, &value_at, sizeof value_at) ||
+            (value_at & ~std::uint64_t{3}) == 0 ||
+            !CoopRuntime::Read(value_at & ~std::uint64_t{3}, &asked, sizeof asked)) {
+            return 0;  // (a link of the chain missing: the game's own path ends it, as shipped)
+        }
+        if (!t.Refuse(actor, asked, t_own_call)) {
+            return 0;
+        }
+        std::uint32_t w = 0;
+        const std::uint64_t at = x[0] + HOS_COOP_CCT_MOVE_STATE;
+        if (CoopRuntime::Read(at, &w, sizeof w)) {
+            w = CoopMoveState::DoneWord(w);  // (= (w & HOS_COOP_CCT_MOVE_KEEP) | HOS_COOP_CCT_MOVE_DONE)
+            CoopRuntime::Write(at, &w, sizeof w);
+        }
+        return 1;
+    }
     if ((id == HOS_COOP_WRAP_BOSS_HAND || id == HOS_COOP_WRAP_BOSS_BODY) && phase == 0) {
         // design-boss-part-targets P6b (coop_boss_orders.h): Bongo Bongo's hand handler (x0 its node, x1 the message:
         // +0 the sender's actor id, +4 type, +0x10 the payload) takes the body's orders; the body's handler its hands'
@@ -7348,6 +7390,9 @@ static_assert(CoopCopyCtx::kWrapSetW3 == HOS_COOP_WRAP_SAVE_SET_W3 && CoopCopyCt
 static_assert(CoopCopyCtx::kSites == HOS_COOP_SITE_COUNT);
 static_assert(HOS_COOP_WRAP_FEEL_FIRST > HOS_COOP_WRAP_SAVE_SET_W1 && HOS_COOP_WRAP_FEEL_LAST < 64);
 static_assert(HOS_COOP_WRAP_COPY_SHOOT > HOS_COOP_WRAP_FEEL_LAST && HOS_COOP_WRAP_COPY_SHOOT < 64);   // (patches-v4 0082)
+static_assert(HOS_COOP_WRAP_CCT_MOVE > HOS_COOP_WRAP_COPY_SHOOT && HOS_COOP_WRAP_CCT_MOVE < 64);   // (patch 0102, v4 0093)
+static_assert(HOS_COOP_CCT_MOVE_VALUE == CoopMoveState::block::kValuePtr);   // (the node block's own words)
+static_assert(HOS_COOP_CCT_MOVE_STATE == CoopMoveState::block::kResult);
 static_assert(CoopNativeGuard::kSeatFirst == CoopLocalGame::LocalNumber(1));
 // Row 521 seat case (patch-v4 0030, hos_coop_seat_bodies.h): the seats' Links' rigid bodies, for Hookshot's
 // coop.areaOwnLink (the map, room and save areas see only our Link).

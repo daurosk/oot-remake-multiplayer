@@ -130,6 +130,9 @@ inline constexpr std::size_t kPvpKindWords = 11;
 // stays not taken (docs/native-puppets.md 5.5). `quarters` 0: a no-life kind, the game's hit only. Any thread.
 void HurtOurLinkNative(std::int32_t quarters, const std::array<float, 3>& at, const std::array<float, 3>& from,
                        const std::array<std::uint32_t, kPvpKindWords>& kind, std::uint8_t player = 0);
+// HurtOurLinkNative's asks are given (the hit replay and the PvP replay are on); off, they are dropped, so a caller
+// with a plain fallback takes HurtOurLink instead. Any thread.
+bool NativeHitsOn();
 // fix-pvp-gate-closed-hits-0142: player `player`'s copy's sword carried its owed strike in our Link's Life step
 // (CoopPvpNativeGame::OnOurLinkStep): the pvp_ loop settles that strike's give and withdraws its replay. Game thread,
 // lock-free.
@@ -267,7 +270,10 @@ std::uint64_t QueueTestKill(std::string name, std::uint64_t id = 0);
 std::optional<std::array<float, 3>> TestPlatformPlace(const std::string& name);
 // Test only ("hit NAME N", "hit ID NAME N"): as QueueTestKill, a hit of `amount` through the game's own Life step.
 // 0 (no strike queued, no number) for an amount below 1 or a full queue.
-std::uint64_t QueueTestHit(std::string name, std::int32_t amount, std::uint64_t id = 0);
+// `real` ("hit NAME N real", pg-phase2): the hit goes in as a hit record through the game's damage step (the
+// Mover's replay, as another player's hit on our enemy does), so the boss's own hit reaction runs: Phantom Ganon's
+// phase change is in his damage reaction, which a hit given straight to the Life step never starts.
+std::uint64_t QueueTestHit(std::string name, std::int32_t amount, std::uint64_t id = 0, bool real = false);
 // Test only ("aim X Y Z", row 173): our arrow or seed in Link's hands within 10 s (one listed before the aim counts:
 // the slingshot makes its next seed right after a shot) is watched; the first frame it flies, when its flight already
 // points within CoopTestInput::kAimNudgeDeg and kAimNudgeM of the world point, it is moved sideways onto the line

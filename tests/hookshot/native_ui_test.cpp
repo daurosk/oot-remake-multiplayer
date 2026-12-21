@@ -39,6 +39,7 @@ struct FakeGame final : ui::Game {
     // The text box the game's pane setter writes: it keeps the text's pointer at +0xf0 (f_80459680), or a copy's
     // (copy_to) when a game kept its own.
     std::uint64_t set_box = 0, copy_to = 0;
+    bool keep_size = true;   // the SetSize call keeps the size it is given (false: a game that does not)
 
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
         auto* o = static_cast<std::uint8_t*>(out);
@@ -61,6 +62,10 @@ struct FakeGame final : ui::Game {
             std::uint64_t text = copy_to;
             if (text == 0) Read(x[2], &text, sizeof text);   // (the Ref's first word)
             Put<std::uint64_t>(set_box + ui::addr::kBoxText, text);
+        }
+        if (f == kMain + ui::addr::kPaneSetSize && keep_size) {   // (the game's SetSize: the size kept at +0x58)
+            float size[2] = {};
+            if (Read(x[1], size, sizeof size)) Write(x[0] + ui::addr::kPaneSizeAt, size, sizeof size);
         }
         if (f == kMain + ui::addr::kPaneByName && !panes.empty()) {
             const auto p = panes.find({x[0], x[1]});
@@ -1140,6 +1145,64 @@ TEST_CASE("native ui: banner pages are balanced and marked as going on") {
     CHECK(ui::BannerPages("", ui::kBannerWidth).empty());
     // One word longer than any page: still every page fits.
     for (const auto& p : ui::BannerPages(std::string(300, 'W'), ui::kBannerWidth)) CHECK(ui::Width(p) <= ui::kBannerWidth);
+}
+
+// owner-top-text-cut-short-0152 (owner, v0.15.1: "Wolf got the Deku Nuts, the ..."; "The text should go across the
+// screen"): while a line of ours is up the banner's own T_Text_00 and W_Bg_00 are widened by the game's SetSize, and
+// a line of ours has kBannerWideWidth; the game's own line gets their own sizes back; a game that does not keep the
+// size: both back and the line stays kBannerWidth.
+TEST_CASE("native ui: a line of ours goes across the screen on the widened banner, the game's own line is not widened") {
+    ui::ResetFontWidths();
+    ui::ResetBannerWidth();
+    for (const bool keeps : {true, false}) {
+        CAPTURE(keeps);
+        ui::ResetBannerWidth();
+        World w;
+        w.g.keep_size = keeps;
+        constexpr std::uint64_t kFrame = 0x98400000, kNames = 0x9a000000;
+        w.g.returns[At(ui::addr::kMalloc)] = kNames;
+        w.g.panes[{kLayout, At(ui::addr::kNameT_Text_00)}] = kPane;
+        w.g.panes[{kLayout, kNames}] = kFrame;
+        const float text[2] = {2100.0f, 86.0f}, frame[2] = {1880.0f, 136.0f};
+        w.g.Write(kPane + ui::addr::kPaneSizeAt, text, sizeof text);
+        w.g.Write(kFrame + ui::addr::kPaneSizeAt, frame, sizeof frame);
+        CHECK(ui::BannerWidth() == ui::kBannerWidth);
+        ui::Banner b;
+        CHECK_FALSE(b.Step(w.g, w.ring, std::nullopt, 0));   // (shut: the panes looked for, nothing widened)
+        CHECK(w.g.Text(kNames) == "W_Bg_00");
+        CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
+        CHECK(ui::BannerWidth() == ui::kBannerWideWidth);
+        // The owner's line: one page on the wide line (it was two at kBannerWidth, the first ending "the ...").
+        const std::string line = "Wolf got the Deku Nuts, the Deku Sticks - you got them too!";
+        CHECK(ui::BannerPages(line, ui::kBannerWideWidth).size() == 1);
+        REQUIRE(b.Show(w.g, w.ring, Line("", line, 0), 1000));
+        if (keeps) {
+            CHECK(ui::BannerWidth() == ui::kBannerWideWidth);
+            const float tw = w.g.Get<float>(kPane + ui::addr::kPaneSizeAt);
+            CHECK(tw == doctest::Approx(2100.0f * 4000.0f / 2600.0f));
+            CHECK(tw <= 3840.0f);
+            CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == doctest::Approx(1880.0f + tw - 2100.0f));
+            CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) <= 0.95f * 3840.0f);
+            CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt + 4) == 136.0f);   // (the height its own)
+            // A load while ours is wide (no banner screen), then the same banner object back: the panes still at our
+            // wide size are not taken as their own (review on top): the game's own line still gets 2100 / 1880 back.
+            const auto vt = w.g.Get<std::uint64_t>(kBanner);
+            w.g.Put<std::uint64_t>(kBanner, 0);
+            b.Step(w.g, w.ring, std::nullopt, 1050);
+            w.g.Put<std::uint64_t>(kBanner, vt);
+            // The game's own line takes the banner: its own sizes back.
+            w.g.Put<std::uint64_t>(kBox + ui::addr::kBoxText, 0x12345678);
+            b.Step(w.g, w.ring, std::nullopt, 1100);
+            CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
+            CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == 1880.0f);
+        } else {
+            // Not kept: both their own size, and the line stays the game's width from now on.
+            CHECK(ui::BannerWidth() == ui::kBannerWidth);
+            CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
+            CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == 1880.0f);
+        }
+    }
+    ui::ResetBannerWidth();
 }
 
 // typing-blink-0121 (owner, v0.12.0: "when typing the typing indicator blinks in and out"). The game's open (slot 5)

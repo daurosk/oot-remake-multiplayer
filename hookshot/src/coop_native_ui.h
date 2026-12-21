@@ -75,6 +75,9 @@ inline constexpr int kSlotClose = 6;                          // vtable slot: cl
 inline constexpr std::uint64_t kSetPaneText = 0x43b970;       // f_8045b970 (layout, "Pane", &ref, 1, 0): @ alias too
 inline constexpr std::uint64_t kPaneByName = 0x76e2b0;        // f_8078e2b0 (layout, "Pane") -> the pane, or 0
 inline constexpr std::uint64_t kPaneFlags = 0xa8;             // u32: bits 22..25 the kind, 2 a text pane
+inline constexpr std::uint64_t kPaneSetSize = 0x152b220;      // f_8154b220 (pane, const float size[2]): at least 0,
+                                                              // marks the pane dirty (docs/game-ui.md)
+inline constexpr std::uint64_t kPaneSizeAt = 0x58;            // f32 x2: a pane's own width, height (CoopPauseTab)
 inline constexpr std::uint64_t kSetColour0 = 0x150c740;       // f_8152c740 (text box, float rgba[4]): +0x1d4
 inline constexpr std::uint64_t kSetColour1 = 0x150c810;       // f_8152c810 (text box, float rgba[4]): +0x1e4
 inline constexpr std::uint64_t kBoxColour0 = 0x1d4;           // the two colours as the text box keeps them
@@ -158,6 +161,16 @@ std::vector<std::string> Wrap(std::string_view clean, std::size_t width, std::si
 // that pane on one line, so 26 em of ours does, whatever the window size (the layout scales as one). A page is never
 // wider; NOT seen on screen yet (the LANE1 screenshot list in reports/menu-chat-01113.md).
 inline constexpr std::size_t kBannerWidth = 2600, kBannerLines = 1;
+// owner-top-text-cut-short-0152 (owner, v0.15.1 shot: "Wolf got the Deku Nuts, the ..."; "The text should go across
+// the screen"): kBannerWidth is the game's own pane (about half the picture), so a notice of ours was paged at 26 em
+// and its first page ended " ..." far from the screen's edge. While a line of ours is up, Banner widens the game's own
+// T_Text_00 and its frame W_Bg_00 by the game's SetSize (f_8154b220; their sizes given back for the game's own lines),
+// so our line has kBannerWideWidth: 40 em, T_Text_00 2100 -> about 3230 of the 3840 picture, the frame grown as much.
+inline constexpr std::size_t kBannerWideWidth = 4000;
+// The room a line of ours has on the banner now: kBannerWideWidth once the banner's two panes were found with their
+// sizes (Banner, this session) and no widen failed, else kBannerWidth. Any thread.
+std::size_t BannerWidth();
+void ResetBannerWidth();   // kBannerWidth again (tests)
 inline constexpr std::size_t kNameWidth = 900;   // a speaker's name at most (the rest of the line is said)
 // A line too long for one banner page as the banner shows it (hud-fit-0120): pages of about the same width (the
 // narrowest Wrap that still needs no more pages), each but the last ending " ..." and each but the first starting
@@ -486,6 +499,23 @@ private:
     // neither opened again nor its Type reset, only its text set (counted as `reopens`; typing-blink-0121).
     bool KeptUp(Game& game, std::uint64_t screen);
     void Note(Game& game, std::uint64_t screen, Holds holds);   // each step's look (BannerStats, the log)
+    // owner-top-text-cut-short-0152: T_Text_00 and W_Bg_00 of `screen` found (once per screen) with their own sizes.
+    bool FindWide(Game& game, std::uint64_t screen);
+    // Both panes at their wide size (kBannerWideWidth / kBannerWidth of the text pane, the frame grown as much); set
+    // again whenever the game puts its own size back. A set the game does not keep: both back, never tried again.
+    void Widen(Game& game, std::uint64_t screen);
+    void Narrow(Game& game);   // their own sizes back (the game's own line, our banner shut)
+    struct WidePane {
+        std::uint64_t pane = 0;
+        float w = 0.0f, h = 0.0f;   // its own size (+0x58, +0x5c)
+    };
+    std::array<WidePane, 2> wide_{};     // T_Text_00, W_Bg_00
+    std::uint64_t wide_screen_ = 0;      // the screen they were looked for on (0: not yet)
+    // Kept across screens (review on top): the sizes the game gave them first, and the wide sizes we set. A banner
+    // found again (after a load: no screen, then the same object back) still at our wide size takes its own size from
+    // here, never the wide one, so it is not widened twice and the game's own line gets its real size back.
+    std::array<float, 2> own_w_{}, set_w_{};
+    bool wide_found_ = false, widened_ = false, wide_failed_ = false;
     bool up_ = false, page_ = false;
     bool closed_ = false;      // our close asked since the last open (a shut after it is ours, not the game's)
     Holds noted_ = Holds::kNothing;

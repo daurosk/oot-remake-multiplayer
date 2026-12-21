@@ -180,6 +180,8 @@ class Presets(unittest.TestCase):
                 if c[0] == "give":
                     self.assertIn(c[1].split(".")[1] if c[1].startswith("PouchData.") else c[1] if "_" in c[1] else "",
                                   text, (name, c))
+                elif c[0] == "flag" and c[1].startswith("IsChainLockDoorOpen."):   # a door hash of kLockDoorFlags
+                    self.assertIn(c[1].split(".", 1)[1] + "ull", text, (name, c))
                 elif c[0] == "flag" and not c[1].startswith(("PlayerStatus.", "DungeonInfo.")):
                     self.assertIn(c[1], text, (name, c))
 
@@ -596,6 +598,37 @@ class BossDoorPlace(unittest.TestCase):
                 self.assertAlmostEqual(g, w, places=3, msg=name)
             # on the side of the door's plane away from the room's centre: not past the door
             self.assertLess((got[0] - x) * fx + (got[2] - z) * fz, 0.0, name)
+
+    def test_every_boss_preset_opens_its_boss_lock_and_gives_enough_hearts(self):
+        # kit-boss-door-presets (test-all-boss-0151 pass 2): the bridge's A press did not open Phantom Ganon's boss
+        # lock, and 3 hearts ended Dodongo's walk in with a Game Over. Each preset whose dungeon has a boss lock sets
+        # that door's IsChainLockDoorOpen Bool (kLockDoorFlags, boss rows) before its warp, so the lock removes itself
+        # when its room loads; every boss preset gives 16 hearts.
+        import re
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
+        from flag_names import murmur3
+        bools = {}
+        table = _hook("coop_dungeon.cpp").split("kLockDoorFlags = ", 1)[1].split("});", 1)[0]
+        for m in re.finditer(r'\{(0x[0-9a-f]{8}), "(\w+)", (\d+)ull, true\}', table):
+            # By its full name: the module's setflag hashes the name it gets, so "0x..." is no flag there (pass 3).
+            flag = "IsChainLockDoorOpen." + m.group(3)
+            self.assertEqual(murmur3(flag), int(m.group(1), 16), flag)
+            bools.setdefault(m.group(2), []).append(flag)
+        scenes = {"before-phantom-ganon": "ForestTemple", "before-volvagia": "FireTemple", "before-morpha": "WaterTemple",
+                  "before-bongo-bongo": "ShadowTemple", "before-twinrova": "SpiritTemple"}
+        for name in list(DOOR_PRESETS.values()) + ["before-ganondorf", "before-ganon"]:
+            calls = ks.plan(ks.load_preset(name))
+            flags = {c[1]: c[2] for c in calls if c[0] == "flag"}
+            self.assertGreaterEqual(flags["PlayerStatus.MaxLife"], 40, name)
+            self.assertEqual(flags["PlayerStatus.Life"], flags["PlayerStatus.MaxLife"], name)
+            scene = scenes.get(name)
+            if scene is None:
+                continue
+            warp = [c[0] for c in calls].index("warp")
+            for h in bools[scene]:
+                self.assertEqual(flags.get(h), 1, (name, h))
+                self.assertLess(calls.index(("flag", h, 1)), warp, (name, h))
+
 
 if __name__ == "__main__":
     unittest.main()

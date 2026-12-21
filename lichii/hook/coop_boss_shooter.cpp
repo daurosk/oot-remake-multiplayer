@@ -4,6 +4,7 @@
 #include "coop_boss_shooter.h"
 
 #include <algorithm>
+#include <limits>
 #include <cstdio>
 #include <cstring>
 
@@ -43,6 +44,9 @@ std::vector<Shot> OpenPrepares(const std::vector<Shot>& recent) {
     std::vector<Shot> open;
     for (std::size_t i = WholeFrom(recent); i < recent.size(); ++i) {
         const Shot& s = recent[i];
+        if (s.kind == Kind::reflect) {
+            continue;  // design-boss-rally-0151 P-A: the ball is sent back, still in flight: its record stays open
+        }
         // A prepare's record is its answer (index); a shoot's or sleep's is what was asked (< 0: the first of the key).
         const std::int32_t record = s.kind == Kind::prepare ? s.index : s.asked;
         auto same = open.end();
@@ -300,6 +304,16 @@ std::optional<std::int32_t> IndexMap::Local(std::uint32_t key, std::int32_t owne
     }
     const auto it = map_.find({key, owner_index});
     return it == map_.end() ? std::nullopt : std::optional<std::int32_t>(it->second);
+}
+
+std::optional<std::int32_t> IndexMap::Owner(std::uint32_t key, std::int32_t local_index) const {
+    for (auto it = map_.lower_bound({key, std::numeric_limits<std::int32_t>::min()}); it != map_.end() && it->first.first == key;
+         ++it) {
+        if (it->second == local_index) {
+            return it->first.second;
+        }
+    }
+    return std::nullopt;
 }
 
 void IndexMap::Slept(std::uint32_t key, std::int32_t owner_index) { map_.erase({key, owner_index}); }

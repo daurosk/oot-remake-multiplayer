@@ -848,5 +848,21 @@ out=$(
 printf '%s\n' "$out"
 failed=$((failed + $(printf '%s\n' "$out" | grep -c '^FAIL')))
 
+# Rows 2095-2097: Character Select one folder deep (his release zip extracted into mods, where the game finds it) is in
+# the pack stamp, with the Characters tab the pack is made for (his code patch -> his tab): either change makes it again.
+csk=$tmp/cs-stamp-kit csp=$tmp/cs-stamp-profile
+cs_in="$csp/mods/CS-v0/mods/OoT Character Select"
+mkdir -p "$csk/data/tools/puppet_pack" "$cs_in/romfs/UI" "$csp/mods/coop-puppet/romfs" "$csp/mods/_off/mods/X/romfs"
+echo 'x = 1' >"$csk/data/tools/puppet_pack/build.py"
+printf '{"format": 1, "mod": "OoT Character Select", "characters": []}' >"$cs_in/characters.json"
+cp "$cs_in/characters.json" "$csp/mods/_off/mods/X/characters.json"
+st1=$(squadala_pack_stamp "$csk" "$csp")
+check 'Character Select nested in its zip folder: in the pack stamp' has "$st1" ' charsel:CS-v0/mods/OoT Character Select characters:'
+check 'Character Select nested, no code patch of his: co-op tab, no models' has "$st1" ' models:none tab:own'
+mkdir -p "$cs_in/exefs"; echo 'IPS32EEOF' >"$cs_in/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips"
+st2=$(squadala_pack_stamp "$csk" "$csp")
+check 'Character Select default part with his code patch: his tab, the stamp changes' bash -c '[[ $1 == *" tab:his" && $1 != "$2" ]]' _ "$st2" "$st1"
+check 'Character Select dirs: the top folders, then mod folders deeper down (none under _)' eq "$(squadala_charsel_dirs "$csp/mods" | tr '\n' '|')" 'CS-v0|_off|coop-puppet|CS-v0/mods/OoT Character Select|'
+
 ((failed == 0)) || { echo "$failed failed"; exit 1; }
 echo 'All passed.'

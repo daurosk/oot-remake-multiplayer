@@ -100,6 +100,9 @@ struct Record {
 };
 std::optional<Record> FindRecord(CoopPuppet::Guest& guest, std::uint64_t maker, std::uint64_t shot);
 CoopPuppet::Call ReflectCall(std::uint64_t main_base, const Record& record);
+// The other way: the shot of record `index` of `key` in `shooter`'s map (design-boss-rally-0151 P-A, a copy's
+// reflected ball). 0: no such key or record, or no shot in it.
+std::uint64_t RecordShot(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key, std::int32_t index);
 
 // The owner's side: shots another player sent back, each asked once on the calc thread.
 class Queue {

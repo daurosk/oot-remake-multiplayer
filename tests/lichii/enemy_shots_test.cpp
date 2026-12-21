@@ -249,11 +249,9 @@ TEST_CASE("enemy shots: every enemy *_Bullet_* actor of the game is a known shot
     }
 }
 
-TEST_CASE("enemy shots: Phantom Ganon's thunder and rally ball are split shots: every game keeps its own") {
+TEST_CASE("enemy shots: Phantom Ganon's thunder is a split shot: every game keeps its own") {
     CHECK(es::IsSplitShot("PhantomGanon_Bullet_Thunder"));
     CHECK(es::IsSplitShot("PhantomGanon_Bullet_Thunder_Shockwave"));
-    CHECK(es::IsSplitShot("DungeonBossPhantomGanon_Bullet_LightBall"));  // stage 2's rally ball
-    CHECK(es::IsSplitShot("DungeonBossGanondrof_Bullet_LightBall"));     // (Ganondorf's rally the same)
     CHECK(es::IsSplitShot("Ganondorf_Bullet_Spread"));                   // every boss shot, each game's own
     CHECK(es::IsSplitShot("FlareDancer_Bullet_FireBall"));               // the Flare Dancer's (enemy survey)
     CHECK(es::IsSplitShot("FlareDancer_Bullet_FireDanceBall"));
@@ -282,9 +280,6 @@ TEST_CASE("enemy shots: Phantom Ganon's thunder and rally ball are split shots: 
     CHECK_FALSE(es::StopAtCreate("PhantomGanon_Bullet_Thunder_Shockwave", {1.0f, 0.0f, 0.0f}, 0x1000));
     // The owner's: kept, not sent (the others make their own).
     CHECK(es::Decide("PhantomGanon_Bullet_Thunder_Shockwave", {1.0f, 0.0f, 0.0f}, ours) == Verdict::keep);
-    // His rally ball: each game's own as well.
-    CHECK_FALSE(es::StopAtCreate("DungeonBossPhantomGanon_Bullet_LightBall", {1.0f, 5.0f, 0.0f}, 0x1000));
-    CHECK(es::Decide("DungeonBossPhantomGanon_Bullet_LightBall", {1.0f, 5.0f, 0.0f}, ours) == Verdict::keep);
     // A shot that is no split shot is still one, shared: the copy's stopped, the owner's sent.
     const std::vector<es::Shooter> octo{{"Enemy_Octorok", {0.0f, 0.0f, 0.0f}, Owner::theirs, 0x2000}};
     es::NoteShooters(octo, 9'200'000);
@@ -444,4 +439,34 @@ TEST_CASE("enemy shots: the director deletes a doomed shot only if it is still t
     d.SetDoomed({{shot, 0xbeef}});
     CHECK_FALSE(d.Step(guest, false, 0, 16));
     CHECK(d.Deleted() == 1);
+}
+
+TEST_CASE("enemy shots: design-boss-rally-0151 P-A: the rally balls are shooter balls: never split, never sent or stopped") {
+    // rc-0151-2 host log: "enemy shot DungeonBossPhantomGanon_Bullet_LightBall ...: kept here (a split shot: each
+    // game's own, never sent)". Now each game's copy boss makes the owner's shot with its own Shooter
+    // (coop_boss_shooter_table.h), so the spawn sync leaves the ball alone in every game.
+    for (const char* ball : {"DungeonBossPhantomGanon_Bullet_LightBall", "DungeonBossGanondrof_Bullet_LightBall",
+                             "DungeonBossGanondrof_Bullet_ChargeLightBall", "Ganondorf_Bullet_LightBall"}) {
+        CAPTURE(ball);
+        CHECK(es::IsRallyBall(ball));
+        CHECK_FALSE(es::IsSplitShot(ball));
+        CHECK(es::IsShooterBall(ball));
+    }
+    // What nobody returns stays each game's own (review R1: the prefixes stay on the list).
+    CHECK(es::IsSplitShot("PhantomGanon_Bullet_Thunder"));
+    CHECK(es::IsSplitShot("PhantomGanon_Bullet_Thunder_Shockwave"));
+    CHECK(es::IsSplitShot("DungeonBossGanondrof_Bullet_ShockWave"));
+    CHECK(es::IsSplitShot("Ganondorf_Bullet_Spread"));
+    CHECK(es::IsSplitShot("Ganondorf_Bullet_ShockWave"));
+    CHECK_FALSE(es::IsShooterBall("PhantomGanon_Bullet_Thunder"));
+    CHECK_FALSE(es::IsShooterBall("Octorok_Bullet"));
+    const std::vector<es::Shooter> theirs{{"Enemy_DungeonBoss_PhantomGanon", {0.0f, 5.0f, 0.0f}, Owner::theirs, 0x1000}};
+    const std::vector<es::Shooter> ours{{"Enemy_DungeonBoss_PhantomGanon", {0.0f, 5.0f, 0.0f}, Owner::ours, 0x1000}};
+    // Neither sent (the owner's) nor deleted (a copy's: it is the owner's shot, made by our copy's Shooter).
+    CHECK(es::Decide("DungeonBossPhantomGanon_Bullet_LightBall", {1.0f, 5.0f, 0.0f}, ours) == Verdict::keep);
+    CHECK(es::Decide("DungeonBossPhantomGanon_Bullet_LightBall", {1.0f, 5.0f, 0.0f}, theirs) == Verdict::keep);
+    es::NoteShooters(theirs, 9'600'000);
+    CHECK_FALSE(es::StopAtCreate("DungeonBossPhantomGanon_Bullet_LightBall", {1.0f, 5.0f, 0.0f}, 0x1000));
+    CHECK_FALSE(es::StopAtCreate("DungeonBossGanondrof_Bullet_ChargeLightBall", {1.0f, 5.0f, 0.0f}, 0x1000));
+    es::NoteShooters({}, 9'700'000);
 }

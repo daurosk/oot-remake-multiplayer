@@ -435,7 +435,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 // Row 149: a copy made ours whose body ran the owner's verbs while its own AI's were skipped (each
                 // skipped request answered as taken): its AI may wait for a move its body never ran and never ask
                 // the held one's end. Its brain verb is set again once (Step): it chooses from what its body does.
-                // A copy in its own time (our event, its death, a rally's answer) ran its own AI: left as it is.
+                // A copy in its own time (our event, its death) ran its own AI: left as it is.
                 // design-enemy-sync phase 6 (phase 4 step 2, bosses too): a copy made ours within kHitLateSteps of
                 // our own last hit or stun on it (its DAMAGE 0's hand-over) makes the asks its AI made since the
                 // first, late: our game's own reaction (the stun, its chance time) runs now. Its AI decided those, so
@@ -455,7 +455,6 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 e.own_hit_first.reset();
                 e.own_hit_last.reset();
-                e.rally_until = 0;  // (a rally's answer ends when it is made ours: ours runs it anyway)
                 e.resumed_at.reset();
                 e.roll_rechoose = false;
                 // Row 361 (3-player Phantom Ganon idle in his phase-2 Fly, no light ball): "its own AI asked that same
@@ -1873,19 +1872,20 @@ bool IdleWaitJudged(std::string_view name) {
 
 bool Table::OwnTime(const Entry& e) const {
     // design-enemy-sync phase 6: our event (and kAfterEventSteps after it), its death (and a part's way back from
-    // life 0), and the listed rally exception (NoteOwnRally). Nothing else: a hit, a shot, its own stun or its start.
+    // life 0). Nothing else: a hit, a shot, its own stun or its start, nor a rally ball sent back (design-boss-rally-0151
+    // P-A: one shared ball, only its owner's boss answers it).
     // design-150-darklink-mirror-0141: a mirror copy (Dark Link) always: its own AI mirrors our Link.
     return (e.mirror && e.role == Role::copy) || e.event_held || e.dying || OwnWindow(e);
 }
 
 bool Table::OwnWindow(const Entry& e) const {
-    return steps_ < e.own_until || steps_ < e.rally_until;
+    return steps_ < e.own_until;
 }
 
 bool Table::LeavesPlace(const Entry& e) const {
     // design-150-darklink-mirror-0141: a mirror copy's place is always its own (no row-347 ease, no first put).
     return (e.mirror && e.role == Role::copy) || e.event_held || e.dying ||
-           steps_ < e.own_until;  // (not a rally's answer: its place stays the owner's)
+           steps_ < e.own_until;
 }
 
 void Table::SetRestart(Entry& e) {
@@ -2320,24 +2320,6 @@ void Table::NoteOwnHit(std::uint64_t actor, bool by_shot, bool stun) {
                                   : ": our own hit") +
              ": no own time, the owner's verbs stay; made ours soon, its asks since are made late");
     }
-    e->own_hit_last = steps_;
-}
-
-void Table::NoteOwnRally(std::uint64_t actor) {
-    std::lock_guard lock(mutex_);
-    Entry* e = FindActor(actor);
-    if (e == nullptr || e->role != Role::copy || !e->wanted) {
-        return;
-    }
-    if (!OwnTime(*e)) {
-        MakeLate(*e);
-        ++counts_.copy_rallies;
-        Note(e->name + ": a rally ball sent back to it in our game: the copy's own answer runs (its place stays the "
-                       "owner's)");
-    }
-    e->rally_until = std::max(e->rally_until, steps_ + kReactSteps);
-    // (its knockdown, a stun of its own, is told by NoteOwnHit(stun) and hands it to us)
-    e->own_hit_first = e->own_hit_last && steps_ - *e->own_hit_last <= kHitLateSteps ? e->own_hit_first : steps_;
     e->own_hit_last = steps_;
 }
 

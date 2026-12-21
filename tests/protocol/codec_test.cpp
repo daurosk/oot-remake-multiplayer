@@ -299,7 +299,10 @@ TEST_CASE("truncated buffers are refused at every length") {
                                   (std::holds_alternative<PlayerId>(m) && (full.size() - n) % kPcPartBytes == 0) ||
                                   // DAMAGE without its optional hit place (protocol 12), and only that
                                   (std::holds_alternative<Damage>(m) && std::get<Damage>(m).hit_at &&
-                                   n == full.size() - 12);
+                                   n == full.size() - 12) ||
+                                  // BOSS_SCENE without its optional start_in_ms (protocol 28, P-D), and only that
+                                  (std::holds_alternative<BossScene>(m) && std::get<BossScene>(m).start_in_ms != 0 &&
+                                   n == full.size() - 2);
           CHECK(may_shrink);
         }
       }
@@ -1329,6 +1332,55 @@ TEST_CASE("damage carries the hit record, optional, alone or after the hit place
   CHECK(decode_bytes(cut) == Error::trailing_bytes);
 }
 
+TEST_CASE("boss rally P-A: DAMAGE rally_return carries its ball, a reflect call rides component 30 (protocol 28)") {
+  // The sender's Link sent a rally ball back on its copy: the owner learns which shooter record and shot it was.
+  Damage d{0, test::kPlacedId, 1, 0, static_cast<std::uint8_t>(DamageCause::rally_return), {1.0f, 2.0f, 3.0f}, {}};
+  d.rally = RallyReturn{0x1234u, 2, 7, 1.5f};
+  Damage plain{0, test::kPlacedId, 1, 0, 1, {1.0f, 2.0f, 3.0f}, {}};
+  const Bytes with = must_encode(d);
+  CHECK(with.size() == must_encode(plain).size() + 16);
+  Message back;
+  REQUIRE(decode(with, back) == Error::none);
+  CHECK(std::get<Damage>(back) == d);
+  d.hit_at = Vec3{18.5f, 61.0f, 67.8f};  // the hit place and the ball together (tail 28)
+  REQUIRE(decode(must_encode(d), back) == Error::none);
+  CHECK(std::get<Damage>(back) == d);
+  d.hit_at.reset();
+  Bytes out;
+  Damage no_tail = d;  // the cause without the ball: refused
+  no_tail.rally.reset();
+  CHECK(encode(no_tail, out) == Error::bad_value);
+  Damage no_cause = plain;  // a ball without the cause: refused
+  no_cause.rally = RallyReturn{0x1234u, 2, 7, 1.5f};
+  CHECK(encode(no_cause, out) == Error::bad_value);
+  Damage negative = d;  // a negative distance: refused, on both sides
+  negative.rally->link_distance = -1.0f;
+  CHECK(encode(negative, out) == Error::bad_value);
+  Bytes raw = with;
+  const float minus = -1.0f;
+  std::memcpy(raw.data() + raw.size() - 4, &minus, 4);
+  CHECK(decode_bytes(raw) == Error::bad_value);
+  Bytes cut = with;  // the cause with a short tail: refused
+  cut.resize(cut.size() - 16);
+  fix_length(cut);
+  CHECK(decode_bytes(cut) == Error::bad_value);
+  Bytes extra = must_encode(plain);  // another cause with 16 more bytes: not read as a ball
+  extra.insert(extra.end(), with.end() - 16, with.end());
+  fix_length(extra);
+  CHECK(decode_bytes(extra) != Error::none);
+
+  // Component 30 kind 4: the owner sent shot (key, asked) back; no tail.
+  ObjectSample s{0, test::kPlacedId, 3, {}};
+  s.state.time = {100, 1};
+  BossShooterCall f{6, BossShooterKind::shoot, 0x1234u, 2, 2, {}};
+  BossShooterCall r{7, BossShooterKind::reflect, 0x1234u, 2, 2, {}};
+  s.state.shooter = BossShooterCalls{7, {f, r}};
+  REQUIRE(decode(must_encode(s), back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  s.state.shooter->recent[1].tail[0] = 1;  // no bytes past its (empty) tail
+  CHECK(encode(s, out) == Error::bad_value);
+}
+
 TEST_CASE("object samples carry the owner's newest hit, component 21 (protocol 14)") {
   ObjectSample s{0, test::kPlacedId, 3, {}};
   s.state.time = {100, 1};
@@ -1389,7 +1441,7 @@ TEST_CASE("object samples carry a boss Shooter's calls, component 30 (rows 222, 
   s.state.shooter = BossShooterCalls{0, {}};
   REQUIRE(decode(must_encode(s), back) == Error::none);
   CHECK(std::get<ObjectSample>(back) == s);
-  // Refused: seqs from 1, rising, none above seq; a kind 1 to 3; no bytes past the kind's tail; at most 8.
+  // Refused: seqs from 1, rising, none above seq; a kind 1 to 4; no bytes past the kind's tail; at most 8.
   Bytes out;
   s.state.shooter = BossShooterCalls{5, {p, f, z}};
   s.state.shooter->recent[0].seq = 0;
@@ -1400,8 +1452,9 @@ TEST_CASE("object samples carry a boss Shooter's calls, component 30 (rows 222, 
   s.state.shooter->seq = 4;
   CHECK(encode(s, out) == Error::bad_value);
   s.state.shooter->seq = 5;
-  s.state.shooter->recent[1].kind = static_cast<BossShooterKind>(4);
+  s.state.shooter->recent[2].kind = static_cast<BossShooterKind>(5);  // kinds 1 to 4 (4: reflect, P-A)
   CHECK(encode(s, out) == Error::bad_value);
+  s.state.shooter->recent[2].kind = BossShooterKind::sleep;
   s.state.shooter->recent[1].kind = BossShooterKind::shoot;
   s.state.shooter->recent[1].tail[kBossShooterShootTail] = 1;
   CHECK(encode(s, out) == Error::bad_value);
@@ -4220,6 +4273,23 @@ TEST_CASE("BOSS_ALIVE: the host's save load, its bosses alive (row 159)") {
   CHECK(decode(b, back) == Error::bad_value);
 }
 
+TEST_CASE("BOSS_SCENE start_in_ms: round trip, absent reads as 0 (build-boss-rally-pd)") {
+  BossScene timed{0, "FireTemple", 4, BossSceneKind::intro_start, {-82.0f, 40.0f, 0.0f}};
+  timed.start_in_ms = 250;
+  Bytes b = must_encode(timed);
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(std::get<BossScene>(back).start_in_ms == 250);
+  CHECK(back == Message{timed});
+  // start_in_ms 0 is not written: the same body a 0.15.1 game writes and reads (2 bytes shorter), read back as 0.
+  BossScene plain{0, "FireTemple", 4, BossSceneKind::intro_start, {-82.0f, 40.0f, 0.0f}};
+  Bytes old = must_encode(plain);
+  CHECK(old.size() + 2 == b.size());
+  REQUIRE(decode(old, back) == Error::none);
+  CHECK(std::get<BossScene>(back).start_in_ms == 0);
+  CHECK(kProtocolVersion >= 28);
+}
+
 TEST_CASE("bad boss cutscene messages are refused") {
   Bytes out;
   CHECK(encode(BossScene{0, "", 0, BossSceneKind::intro_start, {}}, out) == Error::bad_value);
@@ -5188,7 +5258,7 @@ TEST_CASE("object samples carry a steered boss's pick and hits, component 35 (de
   CHECK(kProtocolVersion >= 27);
   ObjectSample s{0, test::kPlacedId, 3, {}};
   s.state.time = {100, 1};
-  s.state.aim = BossAim{2, {BossAimHit{1, 2, 4, Vec3{1.0f, 2.0f, 3.0f}}, BossAimHit{3, 3, 8, Vec3{4.0f, 5.0f, 6.0f}}}};
+  s.state.aim = BossAim{2, {BossAimHit{1, 2, 4, Vec3{1.0f, 2.0f, 3.0f}, std::nullopt}, BossAimHit{3, 3, 8, Vec3{4.0f, 5.0f, 6.0f}, std::nullopt}}};
   Message back;
   REQUIRE(decode(must_encode(s), back) == Error::none);
   CHECK(std::get<ObjectSample>(back) == s);
@@ -5207,11 +5277,40 @@ TEST_CASE("object samples carry a steered boss's pick and hits, component 35 (de
   s.state.aim->hits[0].quarters = kMaxBossAimQuarters + 1;
   CHECK(encode(s, out) == Error::bad_value);
   s.state.aim->hits[0].quarters = 4;
-  for (std::uint32_t i = 0; i < kMaxBossAimHits; ++i) s.state.aim->hits.push_back(BossAimHit{10 + i, 2, 1, Vec3{}});
+  for (std::uint32_t i = 0; i < kMaxBossAimHits; ++i) s.state.aim->hits.push_back(BossAimHit{10 + i, 2, 1, Vec3{}, std::nullopt});
   CHECK(encode(s, out) == Error::bad_value);
   s.state.aim->hits.resize(2);
   s.state.aim->player = static_cast<std::uint8_t>(kMaxPlayers + 1);
   CHECK(encode(s, out) == Error::bad_value);
+}
+
+TEST_CASE("object samples carry a boss hit's kind words, component 42 (fix-boss-target-t2-0151)") {
+  CHECK(static_cast<int>(ObjectComponent::aim_kinds) == 42);
+  ObjectSample s{0, test::kPlacedId, 3, {}};
+  s.state.time = {100, 1};
+  s.state.aim = BossAim{2, {BossAimHit{1, 2, 4, Vec3{1.0f, 2.0f, 3.0f}, std::nullopt}, BossAimHit{3, 3, 8, Vec3{4.0f, 5.0f, 6.0f}, std::nullopt}}};
+  std::array<std::uint32_t, kStrikeKindWords> kind{};
+  for (std::size_t i = 0; i < kind.size(); ++i) kind[i] = 0x100 + static_cast<std::uint32_t>(i);
+  s.state.aim->hits[1].kind = kind;  // one hit with its kind, one without (an older owner's hit looks like it)
+  Message back;
+  const Bytes with = must_encode(s);
+  REQUIRE(decode(with, back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  CHECK_FALSE(std::get<ObjectSample>(back).state.aim->hits[0].kind);
+  // Without kinds the sample is the plain component 35 one (no component 42 written).
+  ObjectSample plain = s;
+  plain.state.aim->hits[1].kind.reset();
+  const Bytes without = must_encode(plain);
+  CHECK(without.size() + 4 + 1 + 4 * (1 + kStrikeKindWords) == with.size());
+  REQUIRE(decode(without, back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == plain);
+  // A kind for a hit `aim` does not carry is refused: component 42's seq (3) changed to 5.
+  Bytes bad = with;
+  const std::uint8_t head[] = {42, 0, static_cast<std::uint8_t>(1 + 4 * (1 + kStrikeKindWords)), 0, 1, 3, 0, 0, 0};
+  const auto at = std::search(bad.begin(), bad.end(), std::begin(head), std::end(head));
+  REQUIRE(at != bad.end());
+  *(at + 5) = 5;
+  CHECK(decode(bad, back) == Error::bad_value);
 }
 
 TEST_CASE("object samples carry the owner's scene ask, component 36 (design-boss-event-flag-0142 P1)") {

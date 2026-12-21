@@ -1250,3 +1250,59 @@ TEST_CASE("owner option A: an enemy clear is given up kClearFallbackMs after it 
     CHECK(s.GivenUp(held, 20000 + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
     CHECK(s.TakeNotes().size() == 1);
 }
+
+TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's kill actors as our walk shows them, one line a change") {
+    const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos02";
+    REQUIRE(CoopEventResult::IsEnemyClear(clear));
+    constexpr std::uint64_t kA = 0x155ce1b2ba5028cf;  // its two Lizalfos (kTriggers)
+    constexpr std::uint64_t kB = 0x23456e4b5b005315;
+    std::map<std::uint64_t, bool> walk{{kA, true}};  // A alive, B not in our walk
+    const auto seen = [&walk](std::uint64_t h) -> std::optional<bool> {
+        const auto w = walk.find(h);
+        return w == walk.end() ? std::nullopt : std::optional<bool>(w->second);
+    };
+    const auto not_played = [](const std::string&) { return false; };
+    auto foes = CoopEventResult::EnemyClearFoes("DodongoCavern", seen, not_played);
+    std::map<std::uint64_t, CoopEventResult::ClearFoe> state;
+    for (const auto& f : foes) {
+        if (f.event == clear) state[f.hash] = f.state;
+    }
+    REQUIRE(state.size() == 2);
+    CHECK(state[kA] == CoopEventResult::ClearFoe::alive);
+    CHECK(state[kB] == CoopEventResult::ClearFoe::absent);
+    // another scene, or the event played here: nothing
+    for (const auto& f : CoopEventResult::EnemyClearFoes("ForestTemple", seen, not_played)) CHECK(f.event != clear);
+    const auto played = [&clear](const std::string& e) { return e == clear; };
+    for (const auto& f : CoopEventResult::EnemyClearFoes("DodongoCavern", seen, played)) CHECK(f.event != clear);
+    // the lines
+    using CoopEventResult::ClearFoe;
+    const CoopEventResult::ClearFoeSeen a{clear, kA, ClearFoe::alive};
+    CHECK(CoopEventResult::ClearFoeLine(a, std::nullopt)->find("is in our walk, alive") != std::string::npos);
+    const CoopEventResult::ClearFoeSeen gone{clear, kA, ClearFoe::absent};
+    CHECK(CoopEventResult::ClearFoeLine(gone, ClearFoe::alive)->find("no death seen here") != std::string::npos);
+    CHECK_FALSE(CoopEventResult::ClearFoeLine(gone, ClearFoe::dead));    // gone after its death: counted
+    CHECK_FALSE(CoopEventResult::ClearFoeLine(gone, std::nullopt));      // never in our walk: no line
+    const CoopEventResult::ClearFoeSeen dead{clear, kA, ClearFoe::dead};
+    CHECK(CoopEventResult::ClearFoeLine(dead, ClearFoe::alive)->find("0x155ce1b2ba5028cf died here") != std::string::npos);
+    CHECK(CoopEventResult::ClearFoeLine(a, ClearFoe::dead)->find("alive again") != std::string::npos);
+}
+
+TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's fallback held back by our Link's event is said once") {
+    CoopEventResult::Setter s([](CoopPuppet::Guest&, std::uint64_t, std::span<const std::string_view>,
+                                 const std::array<float, 3>&, float) { return std::vector<std::uint64_t>{}; });
+    const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos01";
+    REQUIRE(CoopEventResult::IsEnemyClear(clear));
+    s.Visit("DodongoCavern");
+    const std::vector<std::string> held{clear};
+    CHECK(s.GivenUp(held, 1000, true).empty());
+    CHECK(s.TakeNotes().empty());
+    CHECK(s.GivenUp(held, 1000 + CoopEventResult::kClearFallbackMs, true).empty());
+    const auto notes = s.TakeNotes();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("our Link is in an event") != std::string::npos);
+    CHECK(s.GivenUp(held, 2000 + CoopEventResult::kClearFallbackMs, true).empty());
+    CHECK(s.TakeNotes().empty());  // once
+    // the event ends: the fallback runs kClearFallbackMs from its last frame, as before
+    const std::uint64_t last = 2000 + CoopEventResult::kClearFallbackMs;
+    CHECK(s.GivenUp(held, last + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
+}

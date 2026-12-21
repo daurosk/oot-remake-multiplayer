@@ -4350,7 +4350,7 @@ public:
                 std::vector<PoseWrite> poses;
                 std::vector<PlayWish> plays;
                 if (!picks.empty()) {
-                    sync_.Poses(server_now_us, poses);  // the Mover's places (the owner's, as late as shown)
+                    sync_.Poses(server_now_us, poses, false);  // the Mover's places (the owner's, as late as shown)
                     sync_.Plays(server_now_us, plays);  // the owner's newest animations
                 }
                 const auto camera = CoopCamera::Now();

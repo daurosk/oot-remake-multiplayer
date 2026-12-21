@@ -1141,21 +1141,22 @@ TEST_CASE("objects: a copy is placed where the owner's enemy was 100 ms ago") {
     Tick(sync, 1100 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
 
     poses.clear();
-    sync.Poses(1125 * kMs, poses);  // shows 1025: halfway
+    sync.Poses(1125 * kMs, poses);  // shows 1025: halfway in time, on the curve from 0 m/s to 20 m/s (P3)
     REQUIRE(poses.size() == 1);
     CHECK(poses[0].address == 0x100);
-    CHECK(poses[0].position[0] == doctest::Approx(0.5f));
+    CHECK(poses[0].position[0] == doctest::Approx(0.375f));
     REQUIRE(poses[0].rotation);
     CHECK((*poses[0].rotation)[0] == doctest::Approx(1.0f));
 
     poses.clear();
-    sync.Poses(1200 * kMs, poses);  // shows 1100: 50 ms past the last, at 20 m/s
+    sync.Poses(1200 * kMs, poses);  // shows 1100: 50 ms past the last, from 20 m/s slowing to rest at 150 ms (P3)
     REQUIRE(poses.size() == 1);
-    CHECK(poses[0].position[0] == doctest::Approx(2.0f));
+    CHECK(poses[0].position[0] == doctest::Approx(1.0f + 20.0f * (0.05f - 0.05f * 0.05f / 0.3f)));
     poses.clear();
-    sync.Poses(1900 * kMs, poses);  // never more than 150 ms ahead
+    sync.Poses(1900 * kMs, poses);  // rests where the eased run-on ends: half of 150 ms at full speed
     REQUIRE(poses.size() == 1);
-    CHECK(poses[0].position[0] == doctest::Approx(4.0f));
+    CHECK(poses[0].position[0] == doctest::Approx(2.5f));
+    CHECK_FALSE(poses[0].velocity);
 
     // Long silence: the copy is left to itself.
     poses.clear();
@@ -1169,6 +1170,197 @@ TEST_CASE("objects: a copy is placed where the owner's enemy was 100 ms ago") {
     poses.clear();
     sync.Poses(4100 * kMs, poses);
     CHECK(poses.empty());
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: a turning copy with a lost sample is drawn on its curve, no kink or hop") {
+    // Late 0: the sample after the lost one is here in time (the curve spans 100 ms). Late 40 ms: it is not, the copy
+    // runs on past 1150 for ~33 ms first, slowing (up to ~2 cm behind), then takes that up without a hop.
+    std::uint64_t late = 0;
+    float most_error = 0.0f;
+    SUBCASE("the next sample is in time") {
+        late = 0;
+        most_error = 0.003f;  // a straight line across the 100 ms is 1.6 cm inside the circle
+    }
+    SUBCASE("the next sample is late: run on") {
+        late = 40 * kMs;
+        most_error = 0.03f;
+    }
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    // Its owner runs a circle (r 2 m, 5 m/s) and samples it 20 times a second; the one at 1200 is lost.
+    constexpr float kR = 2.0f, kW = 2.5f;
+    const auto angle = [&](std::uint64_t t_us) { return 0.2f + kW * (static_cast<float>(t_us) / 1e6f - 1.0f); };
+    std::vector<std::uint64_t> sent;
+    for (std::uint64_t t = 1000; t <= 1450; t += 50) {
+        if (t != 1200) sent.push_back(t);
+    }
+    std::size_t next = 0;
+    std::vector<CoopObjects::PoseWrite> poses;
+    proto::Vec3 before{};
+    float step_before = 0.0f, worst_ratio = 1.0f, worst_error = 0.0f;
+    int draws = 0;
+    for (std::uint64_t now = 1150'000; now <= 1500'000; now += 16'667) {
+        while (next < sent.size() && sent[next] * kMs + late <= now) {
+            const float a = angle(sent[next] * kMs);
+            proto::ObjectSample s;
+            s.player_number = 2;
+            s.id = id;
+            s.state.time = {sent[next] * kMs, 0};
+            s.state.position = proto::Vec3{kR * std::cos(a), 0.0f, kR * std::sin(a)};
+            s.state.velocity = proto::Vec3{-kR * kW * std::sin(a), 0.0f, kR * kW * std::cos(a)};
+            s.state.rotation = proto::Quat{0, 0, 0, 1};
+            sync.Receive(s);
+            ++next;
+        }
+        Tick(sync, now, {Enemy(0x100, 0x11, 2, 50.0f)});
+        poses.clear();
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        const proto::Vec3 p = poses[0].position;
+        const float a = angle(now - 100 * kMs);  // shown 100 ms late
+        worst_error = std::max(worst_error, std::hypot(p[0] - kR * std::cos(a), p[2] - kR * std::sin(a)));
+        if (draws > 0) {
+            const float step = std::hypot(p[0] - before[0], p[2] - before[2]);
+            if (draws > 1 && step_before > 0.0f) {
+                const float r = step / step_before;
+                worst_ratio = std::max(worst_ratio, std::max(r, 1.0f / r));
+            }
+            step_before = step;
+        }
+        before = p;
+        ++draws;
+    }
+    CHECK(worst_ratio < 1.5f);
+    CHECK(worst_error < most_error);
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: an enemy whose new owner's copy is 1 m back does not hop") {
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    proto::Vec3 shown{0.0f, 0.0f, 0.0f};
+    const auto walk = [&](std::uint64_t t) { Tick(sync, t, {Enemy(0x100, 0x11, 2, shown[0])}); };
+    walk(0);
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    // It walks +x at 2 m/s. Player 2's samples say where it is; player 3's game drew it 1 m back. Samples come 60 ms
+    // after they are made: the first of player 3's is only 40 ms after our stand-in (row 392), 1 m away.
+    constexpr std::uint64_t kLate = 60'000;
+    const auto sample = [&](std::uint8_t player, std::uint16_t epoch, std::uint64_t t_us, float x) {
+        proto::ObjectSample s;
+        s.player_number = player;
+        s.id = id;
+        s.epoch = epoch;
+        s.state.time = {t_us, 0};
+        s.state.position = proto::Vec3{x, 0.0f, 0.0f};
+        s.state.velocity = proto::Vec3{2.0f, 0.0f, 0.0f};
+        s.state.rotation = proto::Quat{0, 0, 0, 1};
+        sync.Receive(s);
+    };
+    std::vector<CoopObjects::PoseWrite> poses;
+    float worst_excess = 0.0f;
+    int draws = 0;
+    std::uint64_t sampled = 0;
+    for (std::uint64_t now = 1000'000; now <= 2500'000; now += 16'667) {
+        const bool handed = now >= 1600'000;
+        if (handed && sampled < 1600'000) {
+            Own(sync, id, 3, 1);
+        }
+        if (now >= sampled + 50'000) {
+            sampled = now;
+            const float x = 2.0f * static_cast<float>(now - kLate) / 1e6f;
+            if (handed) {
+                sample(3, 1, now - kLate, x - 1.0f);
+            } else {
+                sample(2, 0, now - kLate, x);
+            }
+        }
+        walk(now);
+        poses.clear();
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        if (draws > 0) {
+            const float step = std::fabs(poses[0].position[0] - shown[0]);
+            worst_excess = std::max(worst_excess, step - 2.0f * 0.016667f);
+        }
+        shown = poses[0].position;
+        ++draws;
+    }
+    CHECK(worst_excess < 0.15f);
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: a running copy whose samples stop for 250 ms does not stop and then jump") {
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    // 5 m/s along x; the samples of 1200 to 1350 are lost, each other one comes 40 ms late.
+    std::uint64_t next = 1000;
+    std::vector<CoopObjects::PoseWrite> poses;
+    float before = 0.0f, largest = 0.0f, last_error = 0.0f;
+    bool first = true;
+    for (std::uint64_t now = 1150'000; now <= 2000'000; now += 16'667) {
+        for (; (next + 40) * kMs <= now; next += 50) {
+            if (next >= 1200 && next <= 1350) continue;
+            proto::ObjectSample s;
+            s.player_number = 2;
+            s.id = id;
+            s.state.time = {next * kMs, 0};
+            s.state.position = proto::Vec3{5.0f * static_cast<float>(next) / 1e3f, 0.0f, 0.0f};
+            s.state.velocity = proto::Vec3{5.0f, 0.0f, 0.0f};
+            sync.Receive(s);
+        }
+        Tick(sync, now, {Enemy(0x100, 0x11, 2, 50.0f)});
+        poses.clear();
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        const float x = poses[0].position[0];
+        if (!first) largest = std::max(largest, std::fabs(x - before));
+        first = false;
+        before = x;
+        last_error = std::fabs(x - 5.0f * static_cast<float>(now - 100 * kMs) / 1e6f);
+    }
+    CHECK(largest < 2.5f * 5.0f * 0.016667f);  // (a full-speed run-on, a dead stop and a snap: over 3 x a frame's way)
+    CHECK(last_error < 0.02f);                 // and it is back in its place
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: a look at the places between two draws leaves the drawn blend alone") {
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    const auto sample = [&](std::uint64_t t, float x) {
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.state.time = {t, 0};
+        s.state.position = proto::Vec3{x, 0.0f, 0.0f};
+        s.state.velocity = proto::Vec3{};
+        sync.Receive(s);
+    };
+    std::vector<CoopObjects::PoseWrite> poses;
+    const auto place = [&](std::uint64_t now, bool draws) {
+        poses.clear();
+        sync.Poses(now, poses, draws);
+        REQUIRE(poses.size() == 1);
+        return poses[0].position[0];
+    };
+    sample(1000 * kMs, 0.0f);
+    Tick(sync, 1200 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    CHECK(place(1200 * kMs, true) == doctest::Approx(0.0f));
+    sample(1050 * kMs, 1.0f);  // late: the target is 1 m on at the next draw
+    Tick(sync, 1210 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    CHECK(place(1210 * kMs, true) == doctest::Approx(0.0f).epsilon(0.001));
+    // The walk looks with an older and a newer clock: neither moves nor resets what is drawn.
+    place(1205 * kMs, false);
+    place(1260 * kMs, false);
+    CHECK(place(1270 * kMs, true) == doctest::Approx(0.5f).epsilon(0.001));
 }
 
 TEST_CASE("build-sync-enemies-0144 P3: a copy whose owner stopped sending counts as starved only while it is run on") {

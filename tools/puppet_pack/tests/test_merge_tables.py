@@ -1021,7 +1021,8 @@ class MergeRowsTest(unittest.TestCase):
 
     def test_a_seed_with_its_own_tag_table_gets_the_pvp_rows(self):
         # pvp-cursor: the pack ships the tag table (its _Pvp actors' LockOnCursorAsEnemy). A mod with its own copy wins
-        # it; unmerged, the module's OutsideActorRows would show the others as fairies. Merged as rows by full path,
+        # it; unmerged, the _Pvp players keep the normal cursor (the module's OutsideActorRows holds no puppet for this
+        # table since fix-rando-tag-table-rows-check: GatesPuppetCreate). Merged as rows by full path,
         # written back as a tag table: the seed's rows and tags kept, the pack's _Pvp rows added.
         from puppet_pack import tag_table as tt
         tag = "Tag.Product.111.rstbl.byml.zs"

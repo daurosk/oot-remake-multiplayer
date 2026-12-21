@@ -174,7 +174,7 @@ if ((no_update)) || [[ -n ${OOT_COOP_NO_UPDATE-} ]]; then
 elif [[ $mode == no ]]; then
     kit_update_line 'update: skipped: auto_update = no in data/coop-options.ini'
 else
-    status=$(KIT_QUIET_FETCH=1 bash "$KIT/scripts/update.sh" --status 2>/dev/null || true)
+    status=$(KIT_QUIET_FETCH=1 bash "$KIT/scripts/update.sh" --status 2>/dev/null) || status="failed the check stopped (update.sh --status ended $?)"
     case $status in
         'newer '* | unfinished)
             go=0 to=${status#newer }

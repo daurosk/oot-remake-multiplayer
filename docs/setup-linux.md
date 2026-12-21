@@ -51,7 +51,7 @@ your applications menu. Each start checks for a new co-op version and offers it;
 
 Updates: the first start after a new version asks in the terminal (no answer in 60 s: yes); in Game Mode or from a
 desktop shortcut there is no terminal, so the start updates by itself (`auto_update = no` in `data/coop-options.ini`
-turns that off). Each start writes what its update step did in one line (`update: checked|skipped|failed: why`) to
+turns that off; a kit you took back to an older version stays on it). Each start writes what its update step did in one line (`update: checked|skipped|failed: why`) to
 `data/logs/update-starts.txt`, and problem reports carry the newest three. A kit older than 0.11.3 (started with
 `start-oot-coop.sh`) updates in two steps: to 0.11.3 first, then to the newest on the next start. From 0.11.4 the kit has
 one start file, `start-squadala.sh`: the update moves your menu entry and Steam entry over to it (if Steam was open,

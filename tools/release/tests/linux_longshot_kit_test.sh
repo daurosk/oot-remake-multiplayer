@@ -1214,6 +1214,11 @@ export OOT_COOP_UPDATE_API=$tmp/rel/releases.json
 check 'revert: the start check is quiet about beta3, the version left' [ -z "$(bash "$kit/scripts/update.sh" --status)" ]
 bash "$kit/scripts/update.sh" --launch </dev/null >"$tmp/launch2.txt" 2>&1
 check 'revert: auto_update = yes with no terminal stays (exit 0, still beta2)' bash -c '[ $2 -eq 0 ] && grep -q beta2 "$1/VERSION.txt" && grep -q Staying "$3"' _ "$kit" $? "$tmp/launch2.txt"
+# (auto_update = ask, no terminal: nobody was asked, so a player who went back stays: rca-old-version-installs-0152)
+sed -i 's/^auto_update = yes$/auto_update = ask/' "$D/coop-options.ini"
+bash "$kit/scripts/update.sh" --launch </dev/null >"$tmp/launch3.txt" 2>&1
+check 'revert: auto_update = ask with no terminal stays too (exit 0, still beta2)' bash -c '[ $2 -eq 0 ] && grep -q beta2 "$1/VERSION.txt" && grep -q Staying "$3"' _ "$kit" $? "$tmp/launch3.txt"
+sed -i 's/^auto_update = ask$/auto_update = yes/' "$D/coop-options.ini"
 bash "$kit/scripts/update.sh" --yes </dev/null >"$tmp/forward.txt" 2>&1
 check 'revert: update.sh goes forward to beta3 and forgets the stay' bash -c 'grep -q beta3 "$1/VERSION.txt" && [ ! -e "$1/stay-on-version.txt" ] && [ "$(cat "$1/data/longshot/hookshot_coop.so")" = "module v12" ]' _ "$kit"
 check 'revert: the last 2 versions are kept' [ "$(ls -1 "$kit/previous" | wc -l)" -eq 2 ]

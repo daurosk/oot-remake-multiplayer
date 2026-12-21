@@ -78,6 +78,8 @@ void Book::MarkIn(std::uint64_t key, std::uint32_t seq, std::uint64_t now_us, st
     if (c.owner != owner) {  // a hand-over: the new owner's seqs are its own count
         c.owner = owner;
         c.seq = 0;
+        c.passed_seq = 0;  // C1: the old owner's pass is not the new owner's (its seq 1 is a new ask)
+        c.passed_at = 0;
     }
     if (seq == 0 || seq == c.seq) return;
     c.seq = seq;
@@ -116,6 +118,7 @@ Verdict Book::Gate(std::string_view request, std::uint64_t now_us) {
     std::lock_guard lock(mutex_);
     bool copy_here = false;
     bool owner_asked = false;
+    bool repeat = false;  // C1: the owner's ask already let a request of this copy through (a repeat: refused)
     std::uint64_t hold_max = kHoldMaxUs;
     for (const Boss& b : bosses_) {
         const auto scene = CoopBossWatch::SceneOf(b.actor, setting);
@@ -141,7 +144,16 @@ Verdict Book::Gate(std::string_view request, std::uint64_t now_us) {
         const auto c = copies_.find(b.key);
         if (c != copies_.end() && c->second.asked_at != 0 && now_us >= c->second.asked_at &&
             now_us - c->second.asked_at < kOwnerAskUs) {
-            owner_asked = true;
+            Copy& k = c->second;
+            if (k.passed_seq == k.seq && k.passed_at != 0 && now_us >= k.passed_at && now_us - k.passed_at >= kPassUs) {
+                repeat = true;  // once per owner ask: its next ask lets the next request through
+            } else {
+                if (k.passed_seq != k.seq) {
+                    k.passed_seq = k.seq;
+                    k.passed_at = std::max<std::uint64_t>(now_us, 1);
+                }
+                owner_asked = true;
+            }
         }
     }
     if (!copy_here) return Verdict::pass;
@@ -163,6 +175,9 @@ Verdict Book::Gate(std::string_view request, std::uint64_t now_us) {
     if (owner_asked) {
         Waited(setting, Verdict::owner_asked, now_us, true);
         return said(Verdict::owner_asked);
+    }
+    if (repeat) {
+        return said(Verdict::hold);  // C1: a repeat of an ask that went through (a reload, an owner change) waits
     }
     auto [it, fresh] = held_since_.try_emplace(std::string(setting), Held{std::max<std::uint64_t>(now_us, 1)});
     if (!fresh && now_us >= it->second.since && now_us - it->second.since >= hold_max) {

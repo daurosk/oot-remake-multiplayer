@@ -1565,6 +1565,7 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
       death != nullptr && death->kind == BossSceneKind::outro_start) {
     BossScene kept = *death;  // the sender's number is set above
     kept.kind = BossSceneKind::outro_end;
+    kept.start_in_ms = 0;  // (a joiner hears it later: no shared start)
     if (death->scene != c.scene) {
       // fix-spawn-grief-0144 item 3: only a game in that boss's scene took its death; a claim from anywhere else is
       // relayed as it came (each game judges it by its own scene) but never kept as progress for joiners.

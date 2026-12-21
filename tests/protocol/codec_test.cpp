@@ -299,7 +299,10 @@ TEST_CASE("truncated buffers are refused at every length") {
                                   (std::holds_alternative<PlayerId>(m) && (full.size() - n) % kPcPartBytes == 0) ||
                                   // DAMAGE without its optional hit place (protocol 12), and only that
                                   (std::holds_alternative<Damage>(m) && std::get<Damage>(m).hit_at &&
-                                   n == full.size() - 12);
+                                   n == full.size() - 12) ||
+                                  // BOSS_SCENE without its optional start_in_ms (protocol 28, P-D), and only that
+                                  (std::holds_alternative<BossScene>(m) && std::get<BossScene>(m).start_in_ms != 0 &&
+                                   n == full.size() - 2);
           CHECK(may_shrink);
         }
       }
@@ -4268,6 +4271,23 @@ TEST_CASE("BOSS_ALIVE: the host's save load, its bosses alive (row 159)") {
   b = must_encode(alive);
   b[kHeaderSize + 3] = 0x01;  // alive's low byte: boss 0, not read by the host
   CHECK(decode(b, back) == Error::bad_value);
+}
+
+TEST_CASE("BOSS_SCENE start_in_ms: round trip, absent reads as 0 (build-boss-rally-pd)") {
+  BossScene timed{0, "FireTemple", 4, BossSceneKind::intro_start, {-82.0f, 40.0f, 0.0f}};
+  timed.start_in_ms = 250;
+  Bytes b = must_encode(timed);
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(std::get<BossScene>(back).start_in_ms == 250);
+  CHECK(back == Message{timed});
+  // start_in_ms 0 is not written: the same body a 0.15.1 game writes and reads (2 bytes shorter), read back as 0.
+  BossScene plain{0, "FireTemple", 4, BossSceneKind::intro_start, {-82.0f, 40.0f, 0.0f}};
+  Bytes old = must_encode(plain);
+  CHECK(old.size() + 2 == b.size());
+  REQUIRE(decode(old, back) == Error::none);
+  CHECK(std::get<BossScene>(back).start_in_ms == 0);
+  CHECK(kProtocolVersion >= 28);
 }
 
 TEST_CASE("bad boss cutscene messages are refused") {

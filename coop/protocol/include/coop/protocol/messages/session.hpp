@@ -80,7 +80,9 @@ namespace coop::protocol {
 // +0xe8 frames and seek its copy every sample, so mixed versions are refused at HELLO.
 // Also 28 (same release, not yet out): design-boss-rally-0151 P-A, component 30 kind 4 (reflect) and DAMAGE cause 15
 // (rally_return) with its 16-byte rally tail. No bump: no 28 game without them has been released.
-inline constexpr std::uint16_t kProtocolVersion = 28;
+// 29: BOSS_SCENE start_in_ms (design-boss-rally-0151 P-D). A 28 game refuses a shared start's longer body
+// (trailing bytes), so it would miss the shared boss intro start: it is refused at HELLO instead.
+inline constexpr std::uint16_t kProtocolVersion = 29;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.

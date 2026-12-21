@@ -12437,6 +12437,69 @@ TEST_CASE("objects: fix-boss-guest-hit-kd-0151: our no-life hit on a boss copy i
     }
 }
 
+// fix-owner-boss-guest-stun-0152 (owner 12-21, bubba000 + partner, v0.15.1: a guest's stun of King Dodongo let only that
+// guest hit, a guest's boomerang never stunned Barinade or Big Octo): a non-owner's stun reached the owner as a DAMAGE 0
+// with its hit record but not where it landed, and ReplayStuns put the replay at the boss's origin, which its game's
+// weak-point check misses. Now the DAMAGE 0 carries the hit place (hit_at, as a life hit's) and the replay lands there.
+TEST_CASE("objects: fix-owner-boss-guest-stun-0152: a boss copy's stun carries its hit place, the owner replays it there") {
+    const proto::HitRecord rec = StunRecord();
+    const proto::Vec3 mouth{1.5f, 2.25f, -3.0f};
+    for (const char* name : {"Enemy_DungeonBoss_Dodongo", "Enemy_DungeonBoss_Barinade", "Enemy_MiddleBoss_BigOcto"}) {
+        CAPTURE(name);
+        // The copy (player 1; the owner is player 2).
+        Sync copy;
+        copy.SetHurt(true);
+        const Seen c = Enemy(0x200, 0x11, 2, 0.0f, name);
+        Tick(copy, 0, {c}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        Own(copy, id, 2, 4);
+        Tick(copy, 50 * kMs, {c}, 1);
+        Seen hit = c;
+        hit.own_hit = true;
+        hit.boss_hit_ours = true;
+        hit.hit_record = rec;
+        hit.hit_at = mouth;
+        CHECK(All<proto::Damage>(Tick(copy, 100 * kMs, {hit})).empty());
+        CHECK(All<proto::Damage>(Tick(copy, 150 * kMs, {c})).empty());
+        copy.TakeNotes();
+        const auto damage = All<proto::Damage>(Tick(copy, 210 * kMs, {c}));
+        REQUIRE(damage.size() == 1);
+        CHECK(damage[0].amount == 0);
+        REQUIRE(damage[0].hit_record);
+        REQUIRE(damage[0].hit_at);
+        CHECK(*damage[0].hit_at == mouth);
+        // The owner (player 1 here; the stunner is player 2): its replay lands where the stun's hit landed.
+        for (const bool with_place : {true, false}) {
+            CAPTURE(with_place);
+            Sync owner;
+            owner.SetHurt(true);
+            const Seen e = Enemy(0x100, 0x11, 2, 0.0f, name);
+            Tick(owner, 0, {e}, 1);
+            const proto::ObjectId oid = *owner.IdOf(0x100);
+            Own(owner, oid, 1, 4);
+            proto::Damage d;
+            d.id = oid;
+            d.epoch = 4;
+            d.amount = 0;
+            d.player_number = 2;
+            d.hit_record = rec;
+            if (with_place) d.hit_at = mouth;
+            owner.Receive(d);
+            Tick(owner, 100 * kMs, {e});
+            Tick(owner, 300 * kMs, {e});
+            owner.TakeNotes();
+            const auto writes = StunWrites(Tick(owner, 410 * kMs, {e}));
+            REQUIRE(writes.size() == 1);
+            CHECK(writes[0].hurt == 0);
+            REQUIRE(writes[0].record);
+            CHECK(writes[0].hit_at.has_value() == with_place);
+            if (with_place) {
+                CHECK(*writes[0].hit_at == mouth);
+            }
+        }
+    }
+}
+
 // review-fix-boss-guest-hit-kd-0151: our hit on a boss copy held at 1 (its Life step cut it: no fall shows) took
 // life: it goes whole as its DAMAGE (OwedHeld), never as a DAMAGE 0 too (the owner would replay its record twice).
 TEST_CASE("objects: fix-boss-guest-hit-kd-0151: a held hit on a boss copy is its DAMAGE, no stun too") {

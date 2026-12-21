@@ -1407,3 +1407,162 @@ TEST_CASE("boss shooter table: ganon-copy-shots: the 17th name is not made (said
     two.cg.Read(first, text, 7);
     CHECK(std::string(text) == "Bone_0");  // never changed
 }
+
+// design-boss-rally-0151 P-A part 2: a rally ball sent back by any player, made by the owner, followed by its copies.
+#include "coop_shot_reflect.h"
+
+namespace {
+
+constexpr std::uint64_t kBall = 0x5000000;
+
+// Record `index` of `key` in the boss's shooter map holds the shot `ball` (as coop_shot_reflect.h reads it).
+void MapRecord(FakeGuest& g, std::uint32_t key, std::int32_t index, std::uint64_t ball) {
+    namespace R = CoopShotReflect::addr;
+    constexpr std::uint64_t kMap = 0x4000000, kRecords = 0x4100000, kHolder = 0x4200000;
+    g.Put<std::uint64_t>(kShooter + R::kShooterMap, kMap);
+    g.Put<std::uint32_t>(kShooter + R::kShooterSlots, 1);
+    g.Put<std::uint32_t>(kMap, key);
+    g.Put<std::uint32_t>(kMap + R::kEntryCount, 16);
+    g.Put<std::uint64_t>(kMap + R::kEntryRecords, kRecords);
+    g.Put<std::uint64_t>(kRecords + static_cast<std::uint64_t>(index) * R::kRecordSize + R::kRecordShot +
+                             R::kHandleHolder,
+                         kHolder);
+    g.Put<std::uint64_t>(kHolder + R::kHolderActor, ball);
+}
+
+void At(FakeGuest& g, std::uint64_t actor, float x) {
+    g.Put<std::array<float, 3>>(actor + addr::kActorPosition, {x, 0.0f, 0.0f});
+}
+
+// An owner whose own AI prepared and shot record 2 (the shoot is its seq 2).
+void OwnerShot(Table& t, FakeGuest& g) {
+    g.Boss(kBoss, kShooter);
+    t.Publish(Part(Role::owner, 1));
+    REQUIRE_FALSE(OwnPrepare(t, g, kLightBall, 2, 1000).skip);
+    g.Put<std::uint32_t>(kParams + addr::kShootKey, kLightBall);
+    g.Put<std::int32_t>(kParams + addr::kShootIndex, 2);
+    Seen seen;
+    REQUIRE_FALSE(t.OnCall(ReaderOf(g), Kind::shoot, kShooter, kParams, 0, false, &seen).skip);
+    t.OnDone(seen, 1, 1100);
+}
+
+// A copy whose caller made the owner's prepare (seq 5) and shoot (seq 6) of its record 2, our 7.
+void CopyShot(Table& t, FakeGuest& g) {
+    CopyWithPrepared(t, g);
+    g.Put<std::uint32_t>(kParams + addr::kShootKey, kLightBall);
+    g.Put<std::int32_t>(kParams + addr::kShootIndex, 7);
+    {
+        Seen own;
+        CHECK(t.OnCall(ReaderOf(g), Kind::shoot, kShooter, kParams, 0, false, &own, WriterOf(g)).skip);
+    }
+    t.Receive(kBoss, List(6, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2)}));
+    REQUIRE(t.Step(g, false, 0, kMain, 1100));
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1100));
+}
+
+}  // namespace
+
+TEST_CASE("boss rally P-A: the owner makes one return per shot, from the aimed player or near the ball") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    OwnerShot(t, g);
+    // P3 swings 6 m from a ball flying at P2: refused.
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 6.0f}, 3, 2, 2000) == Table::Verdict::too_far);
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 1, 0.5f}, 3, 2, 2000) == Table::Verdict::stale);  // an older shoot
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 2, 2000) == Table::Verdict::applied);
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 0.0f}, 2, 2, 2001) == Table::Verdict::repeat);  // the first won
+    // P-C R2: the reflect waits for the next pick in slot 0 (Picked).
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2010));
+    t.Picked(kBoss);
+    const auto call = t.Step(g, false, 0, kMain, 2010);
+    REQUIRE(call);
+    CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+    CHECK(call->x[0] == kShooter);
+    CHECK(call->x[1] == kLightBall);
+    CHECK(call->x[2] == 2);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2010));
+    CHECK(t.GetCounts().reflect_made == 1);
+    const auto shots = t.OwnerShots(kBoss, 2020);
+    REQUIRE(shots);
+    REQUIRE_FALSE(shots->recent.empty());
+    CHECK(shots->recent.back().kind == Kind::reflect);
+    CHECK(shots->recent.back().asked == 2);
+    // The game's own view of that ball (our walk): listed once already, not again.
+    MapRecord(g, kLightBall, 2, kBall);
+    CHECK_FALSE(t.OurReturn(g, kBall, 0.0f, 2030));
+    // A copy never decides one.
+    Table c;
+    c.SetOn(true);
+    c.Publish(Part(Role::copy));
+    CHECK(c.ApplyReturn(kBoss, {kLightBall, 2, 2, 0.0f}, 3, std::nullopt, 2000) == Table::Verdict::not_owner);
+}
+
+TEST_CASE("boss rally P-C R2: with no next pick the owner's reflect goes after kPickWaitMs") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    OwnerShot(t, g);
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, std::nullopt, 2000) == Table::Verdict::applied);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2000 + Table::kPickWaitMs - 1));
+    const auto call = t.Step(g, false, 0, kMain, 2000 + Table::kPickWaitMs);
+    REQUIRE(call);
+    CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+}
+
+TEST_CASE("boss rally P-A: a copy says its Link's return with the owner's record and seq, once") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    MapRecord(g, kLightBall, 7, kBall);
+    CHECK(t.OurReturn(g, kBall, 3.0f, 1200));
+    CHECK_FALSE(t.OurReturn(g, kBall, 3.0f, 1210));  // said already
+    const auto out = t.TakeReturns();
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].actor == kBoss);
+    CHECK(out[0].rally.key == kLightBall);
+    CHECK(out[0].rally.index == 2);
+    CHECK(out[0].rally.seq == 6);
+    CHECK(out[0].rally.link_distance == 3.0f);
+    CHECK(t.GetCounts().returns_sent == 1);
+}
+
+TEST_CASE("boss rally P-A: a copy makes the owner's reflect, ends it at its boss, and runs no shot of its own") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);
+    Shot reflect = ShootShot(7, kLightBall, 2);
+    reflect.kind = Kind::reflect;
+    t.Receive(kBoss, List(7, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), reflect}));
+    auto call = t.Step(g, false, 0, kMain, 1100);
+    REQUIRE(call);
+    CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+    CHECK(call->x[2] == 7);  // our record of the owner's 2
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1100));
+    CHECK(t.GetCounts().reflect_made == 1);
+    // Our own AI's sleep or shoot of that ball is not run (PA-3).
+    Seen seen;
+    CHECK(t.OnCall(ReaderOf(g), Kind::sleep, kShooter, kLightBall, 7, false, &seen).skip);
+    CHECK(t.GetCounts().own_reflected_refused == 1);
+    // Our walk's return of the owner's ball is not said back to it.
+    MapRecord(g, kLightBall, 7, kBall);
+    CHECK_FALSE(t.OurReturn(g, kBall, 0.0f, 1150));
+    // Still 4 m out: flies on. At 1 m from the boss: ended here with its sleep.
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 4.0f);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1200));
+    At(g, kBall, 1.0f);
+    call = t.Step(g, false, 0, kMain, 1300);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kSleep);
+    CHECK(call->x[2] == 7);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1300));
+    CHECK(t.GetCounts().reflect_ended == 1);
+    // The owner's later sleep of it: done already.
+    Shot sleep = ShootShot(8, kLightBall, 2);
+    sleep.kind = Kind::sleep;
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), reflect, sleep}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1400));
+}

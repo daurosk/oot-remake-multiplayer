@@ -25,6 +25,9 @@ namespace CoopBossAim {
 
 // The nearest rule's hysteresis: the boss keeps its player until another is this much nearer (design phase 1).
 inline constexpr float kHysteresisM = 2.0f;
+// fix-boss-target-t1b-0151: a fit player this near the boss takes the pick at once while the current pick is farther
+// than this (not held by an attack, the hitter rule or the gate). Two players both this near keep the one picked.
+inline constexpr float kCloseM = 3.0f;
 // A player farther from the boss than this is not in its fight (outside the boss's area: never chosen). Guess
 // (logged): every boss room of the eight dungeons fits in it.
 inline constexpr float kAreaM = 40.0f;
@@ -142,6 +145,7 @@ struct Pick {
     float metres = 0.0f;
     bool changed = false;  // another player than the frame before (or the first pick)
     Why why = Why::nearest;
+    bool close = false;  // T1b: the close rule took this pick (within kCloseM, the last pick farther): the gate lets it in at once
 };
 std::string_view WhyName(Why why);
 
@@ -153,6 +157,8 @@ public:
     // ball-returner rule of their own is not built.
     // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
     // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
+    // fix-boss-target-t1b-0151: before all of these, the nearest within kCloseM takes the pick while the kept one is
+    // farther than kCloseM (or there is none).
     std::optional<Pick> Choose(std::uint64_t boss, const coop::protocol::Vec3& boss_at,
                                std::span<const Candidate> candidates, const Mood& mood = {}, bool hold = false);
     void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
@@ -297,7 +303,12 @@ private:
 // (its own attack read, the one its samples send), and (2) at least kGateDwellUs after slot 0 last changed, by our
 // write or by the game's own choice. A game choice (slot 0 changed to an actor we did not put) is the AI's word and
 // is kept for that long: we never write against it in the same moment. The first write of a fight is not held.
+// fix-boss-target-t1b-0151: two ways past that. (a) A close pick (Pick::close, a new player within kCloseM) goes in at
+// once, mid-attack and within the dwell. (b) Reassert: when the game's own perception writes another body over our
+// pick (it puts our own Link back), our pick is set again on the next frame between attacks, at most once per
+// kReassertUs (the old put-back wrote kSetsPerSecond a second against it), and counted (the fight's end line).
 inline constexpr std::uint64_t kGateDwellUs = 4'000'000;
+inline constexpr std::uint64_t kReassertUs = 1'000'000;
 class TargetGate {
 public:
     struct Frame {
@@ -305,14 +316,18 @@ public:
         std::uint64_t current = 0;           // the actor slot 0 holds now (0: none)
         std::optional<bool> attacking;       // the boss's own attack sequence (nothing: not read)
         bool force = false;                  // the keeper's idle: the same actor again
+        bool close = false;                  // T1b: the pick is within kCloseM (Pick::close)
     };
-    enum class Verdict : std::uint8_t { none, set, held_attack, held_dwell };
+    // reassert: set (b) above, our pick again over the game's own write.
+    enum class Verdict : std::uint8_t { none, set, held_attack, held_dwell, reassert };
     // Called once a frame per steered boss whose slot was read (it also learns the game's own choices).
     Verdict Judge(std::uint64_t boss, std::uint64_t now_us, const Frame& f);
     // The Set of want was made this frame.
     void Did(std::uint64_t boss, std::uint64_t actor, std::uint64_t now_us);
     // The game's own choices seen so far (slot 0 changed to an actor we did not put).
     std::uint32_t GameChoices() const { return game_choices_; }
+    // T1b: the re-sets made over the game's own write, for one boss this fight (0: none or forgotten).
+    std::uint32_t Reasserts(std::uint64_t boss) const;
     void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
     void Forget() { state_.clear(); }
 
@@ -321,6 +336,10 @@ private:
         std::uint64_t seen = 0;        // slot 0's actor the frame before
         std::uint64_t put = 0;         // the actor of our last Set (0: none, or the game chose since)
         std::uint64_t changed_at = 0;  // slot 0 last changed (our Set or the game's choice); 0: not yet
+        std::uint64_t ours = 0;        // T1b: the actor of our last Set (kept when the game writes over it)
+        bool overwritten = false;      // T1b: the game wrote another body over ours since
+        std::uint64_t reassert_at = 0; // T1b: our last re-set over it; 0: none yet
+        std::uint32_t reasserts = 0;   // T1b: re-sets this fight
     };
     std::map<std::uint64_t, State> state_;
     std::uint32_t game_choices_ = 0;
@@ -357,6 +376,16 @@ bool KeepsOurLink(std::string_view actor, std::optional<std::int32_t> now_attack
 void FilterLand(std::span<Candidate> candidates, std::uint32_t in_water);
 // KeepsOurLink: only our Link stays ok.
 void FilterOurLink(std::span<Candidate> candidates);
+// B-GRAB (section 10, Part of #150): in the Spin the grab is real only on the Link of the game that runs the tentacle
+// (OneShotEnemyRequestPredationEatDamageToPlayer, Ridable). A tentacle run in another player's game (own_owner, the
+// server's part_owner) grabs that player's own Link there, so the grab happens in the grabbed game without a new
+// message and without calling the predation node on a copy (N3). Her body may then pick any player whose bit is set
+// in `runners` (bit n: player n runs a tentacle in their game); our Link (0) stays ok; nobody else.
+void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners);
+// B-GRAB: a tentacle we run whose body is a copy here (its owner steers her): our Link when her owner picked us
+// (aimed == self); else nothing (its own search, as before: never set at another player's copy, which a Spin would
+// grab in the wrong game). self 0 (not known): nothing.
+std::optional<std::uint8_t> CopyRootPick(std::optional<std::uint8_t> aimed, std::uint8_t self);
 // A player sample's as_move bits say InWater (kAsVarMoveBools). No as_move: false.
 bool InWaterBits(std::uint32_t as_move_bits);
 class AttackHold {
@@ -383,13 +412,20 @@ public:
         std::int32_t quarters = 0;
         coop::protocol::Vec3 at{};
         coop::protocol::Vec3 from{};  // the boss's place in the owner's game
+        // The owner's hit record kind words (ObjectComponent::aim_kinds); none: an older owner, the plain hurt.
+        std::optional<std::array<std::uint32_t, coop::protocol::kStrikeKindWords>> kind;
     };
+    // Copy side: the kind words to hurt our Link with the game's own hit (HurtOurLinkNative), or none for the plain
+    // hurt (HurtOurLink): no kind sent, or its attack words are zero.
+    static std::optional<std::array<std::uint32_t, coop::protocol::kStrikeKindWords>> NativeKind(const Given& given);
     // Owner side. player 0 = our own Link (sent as our number, SetSelf).
     void SetSelf(std::uint8_t self);
     std::uint8_t Self() const;
     void Own(std::uint64_t boss, std::optional<std::uint8_t> player);
     std::uint32_t Hit(std::uint64_t boss, std::uint8_t player, std::int32_t quarters, const coop::protocol::Vec3& at,
-                      std::uint64_t now_us);
+                      std::uint64_t now_us,
+                      const std::optional<std::array<std::uint32_t, coop::protocol::kStrikeKindWords>>& kind =
+                          std::nullopt);
     // The component for the boss's next sample (none: not steered); fresh: another pick or hit than the last asked
     // (the walk then sends at once).
     std::optional<coop::protocol::BossAim> Out(std::uint64_t boss, std::uint64_t now_us, bool* fresh);

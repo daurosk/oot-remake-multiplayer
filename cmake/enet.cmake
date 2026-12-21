@@ -16,7 +16,7 @@ unset(CMAKE_POLICY_VERSION_MINIMUM)
 # ENet's CMakeLists sets its include path per directory, not on the target,
 # and does not link the Windows socket libraries. Add both here.
 target_include_directories(enet SYSTEM PUBLIC "${enet_SOURCE_DIR}/include")
-if(WIN32)
+if(WIN32 AND NOT MINGW)  # ENet's own CMake already links the socket libraries under MinGW
   target_link_libraries(enet PUBLIC ws2_32 winmm)
 endif()
 

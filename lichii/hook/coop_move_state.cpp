@@ -49,4 +49,12 @@ bool CopyFollowsOwner(std::string_view boss) {
     return !boss.empty() && boss != "Enemy_MiddleBoss_DarkLink";
 }
 
+std::uint32_t DoneWord(std::uint32_t was) {
+    return (was & 0x3fffffffu) | 0x80000000u;
+}
+
+bool CopyRefuses(std::uint32_t owners, std::uint32_t asked, bool own_call, bool lifted) {
+    return !own_call && !lifted && owners < 3 && asked != owners;
+}
+
 }  // namespace CoopMoveState

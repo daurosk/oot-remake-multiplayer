@@ -266,7 +266,7 @@ std::string AimWatch::EndLine(const Tally& t, std::uint64_t now_us) {
         s += std::string(" ") + AimWhoName(static_cast<AimWho>(i)) + "=" + std::to_string(t.by_who[i]);
     }
     s += "; actor changes=" + std::to_string(t.changes) + " sets=" + std::to_string(t.sets) +
-         "; hits on real-Player copies " + Hits(t.real_hits) + ", on puppets " + Hits(t.puppet_hits) + " (N1-N3)";
+         " reasserts=" + std::to_string(t.reasserts) + "; hits on real-Player copies " + Hits(t.real_hits) + ", on puppets " + Hits(t.puppet_hits) + " (N1-N3)";
     return s;
 }
 
@@ -291,6 +291,7 @@ std::vector<std::string> AimWatch::Step(std::uint64_t now_us, std::span<const Ai
             t.next_say = now_us + kAimSayEveryUs;
         }
         ++t.frames;
+        t.reasserts = r.reasserts;
         ++t.by_who[static_cast<std::size_t>(r.who)];
         if (t.seen && r.target != t.target) {
             ++t.changes;
@@ -357,7 +358,8 @@ bool AimContacts::Holds(std::uint64_t life) const {
     return false;
 }
 
-void AimContacts::Note(std::uint64_t life, std::uint64_t print, std::uint64_t attacker, std::int32_t sum) {
+void AimContacts::Note(std::uint64_t life, std::uint64_t print, std::uint64_t attacker, std::int32_t sum,
+                       const std::optional<std::array<std::uint32_t, kAimKindWords>>& kind) {
     if (life == 0 || attacker == 0) return;
     const bool boss = std::any_of(bosses_.begin(), bosses_.end(), [attacker](const std::atomic<std::uint64_t>& k) {
         return k.load(std::memory_order_acquire) == attacker;
@@ -369,7 +371,7 @@ void AimContacts::Note(std::uint64_t life, std::uint64_t print, std::uint64_t at
         std::lock_guard lock(mutex_);
         if (queue_.size() < kQueue) {
             queue_.push_back({attacker, b.player.load(std::memory_order_relaxed), b.real.load(std::memory_order_relaxed),
-                              sum});
+                              sum, kind});
         }
         return;
     }

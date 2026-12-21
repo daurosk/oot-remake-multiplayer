@@ -10,6 +10,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifndef RRF_SUBKEY_WOW6464KEY  // missing in older MinGW headers
+#define RRF_SUBKEY_WOW6464KEY 0x00010000
+#endif
 #endif
 
 namespace coop::net {

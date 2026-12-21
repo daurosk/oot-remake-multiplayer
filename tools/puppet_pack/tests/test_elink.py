@@ -32,6 +32,8 @@ DEFINES = (["footType", "AlwaysDisplayDistance", "UseCameraDistanceXZ", "CalcPau
             ("UseEmitterSetPosDiff", 2), ("KillWhenELinkEventDisappear", 2), ("EmitterVolumeScale", 1)],
            ["Delay"])
 
+AURA_KEYS = sorted("Coop_Aura_" + k for k in ("Power", "Tide", "Stride", "Arsenal", "Guard", "Life", "Magic"))
+
 
 def _pdt():
     users, assets, trigs = DEFINES
@@ -296,17 +298,39 @@ class WeaponLooksTest(unittest.TestCase):
             self.assertEqual(set(piece.kinds), used.get(user, set()), user)
         self.assertFalse(set(weapon_looks.NO_PIECE) & set(weapon_looks.ITEM_USERS))
 
-    def test_aura_keys_on_both_link_users_one_lasting_leaf_each(self):
-        # (design-trial-upgrade-aura-0144 P4: the names coop_rogue_aura.h starts for Guard / Life / Magic)
+    def test_aura_keys_on_both_link_users_fixed_leaves(self):
+        # (P4 + fix-trial-effects-show-0152: the names coop_rogue_aura.h starts, one key per kind but frost; no leaf
+        # bound to Link's state: no curve / property value, no pause group, no delay, never the '@Blank' set)
         t = weapon_looks.aura_table()
         self.assertEqual(sorted(t), ["Player", "Player_Adult"])
         for user, keys in t.items():
-            self.assertEqual(sorted(keys), ["Coop_Aura_Guard", "Coop_Aura_Life", "Coop_Aura_Magic"])
+            self.assertEqual(sorted(keys), AURA_KEYS)
             for key, leaves in keys.items():
-                self.assertEqual(len(leaves), 1)
-                self.assertIn(leaves[0]["RuntimeAssetName"], weapon_looks.sets())
-                self.assertTrue(0 < leaves[0]["Scale"] < 1)
-        self.assertEqual(sorted(weapon_looks.AURAS), ["Guard", "Life", "Magic"])
+                self.assertIn(len(leaves), (1, 2))
+                for leaf in leaves:
+                    self.assertIn(leaf["RuntimeAssetName"], weapon_looks.sets())
+                    self.assertNotEqual(leaf["RuntimeAssetName"], "@Blank")
+                    self.assertTrue(0 < leaf["Scale"] <= 1, (user, key))
+                    self.assertFalse({"EffectPauseGroup", "Delay"} & set(leaf), (user, key))
+                    for k, v in leaf.items():
+                        self.assertIsInstance(v, (str, int, float, elink.Raw), (user, key, k))
+            # (the shoulder water emits with no wet rate; the ward with its dissolve at full)
+            self.assertTrue(all(lf["EmissionRate"] == 1.0 for lf in keys["Coop_Aura_Tide"]))
+            self.assertEqual(keys["Coop_Aura_Guard"][0]["ShaderParam0"], 1.0)
+        self.assertEqual(t["Player"]["Coop_Aura_Life"][0]["PositionX"], 0.1)
+        self.assertEqual(t["Player_Adult"]["Coop_Aura_Life"][0]["PositionX"], 0.15)
+
+    def test_aura_leaves_written_and_read_back(self):
+        # (pack writer round trip: every fixed value decodes as written)
+        e = elink.ELink(fixture())
+        leaves = [lf for keys in weapon_looks.aura_table().values() for lv in keys.values() for lf in lv]
+        for leaf in leaves:
+            got = e.decode_asset(e.add_asset_param(leaf))
+            for k, v in leaf.items():
+                if isinstance(v, float):
+                    self.assertAlmostEqual(got[k], v, places=5)
+                elif isinstance(v, (str, int)):
+                    self.assertEqual(got[k], v, (leaf["RuntimeAssetName"], k))
 
     def test_unknown_set_is_refused(self):
         e = elink.ELink(fixture())
@@ -359,7 +383,7 @@ class GameFileTest(unittest.TestCase):
             self.assertEqual([r for r in rows if not r[0].startswith(("Coop_Look_", "Coop_Aura_"))], old_rows)
             if changed[ui] in weapon_looks.AURA_USERS:
                 ours = sorted(r[0] for r in rows if r[0].startswith("Coop_Aura_") and r[1] is None)
-                self.assertEqual(ours, ["Coop_Aura_Guard", "Coop_Aura_Life", "Coop_Aura_Magic"])
+                self.assertEqual(ours, AURA_KEYS)
             else:
                 want = sorted(weapon_looks.KEY % k for k in weapon_looks.PIECES[changed[ui]].kinds)
                 self.assertEqual(sorted(r[0] for r in rows if r[0] in want), want)

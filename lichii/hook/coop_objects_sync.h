@@ -466,6 +466,9 @@ bool IsGuardReaction(std::string_view name);
 // going away, so its actor stays; the room shows it done when it loads again
 // (issue 138).
 bool RemovedWhenTaken(std::string_view name);
+// fix-owner-deku-spider-web-0152: of those, an obstacle (a web, a cracked wall or floor, a rock, red ice): removed
+// even beside our Link and whenever it loads in the scene of its take (no item to take twice).
+bool IsTakenObstacle(std::string_view name);
 
 // Issue 109: whether a boss is alive in one walk, from its body actors
 // `bodies` (Twinrova: Koume, Kotake and Twinrova; never its eggs, minions or
@@ -980,15 +983,6 @@ std::vector<std::string_view> RallyMakers(const std::vector<std::string>& actor_
 // flies, so the owner's volley ('Parry_Ready') and the stun of a rally won ran in a game that had just become a copy
 // and the new owner's verbs took them over. Not read stays not read.
 std::optional<bool> AttackWithRally(const Seen& s, const std::vector<std::string_view>& rally_makers);
-// Rows 177/211 (row-177-ball): the bosses in `seen` that made one of `makers` (RallyMakers of the rally balls our
-// own Link sent back in this walk), each once. Every boss ball is a split shot (each game fires its own), so a
-// player who does not own the boss rallies their own ball with their game's copy of him. The game's own answer
-// to a ball sent back is the maker's own AI (its sensor query, its Shooter's RequestChangeStateReflected, the
-// volley 'Parry*', the knockdown 'LightBallDamage_*'), and a copy's own AI changes are skipped for the owner's
-// verbs, so in proof run 20261123-083911 the copy's own 'Parry02_Ready' was played over by the owner's 'Parry'
-// and no return ever stunned him (0 own stuns, 0 hits by our shots). Each such copy then runs its own reaction
-// (CoopBossNative::Table::NoteOwnHit, by shot), as for our seed in Gohma's eye; its stun hands him to us.
-std::vector<std::uint64_t> RallyReturnedTo(const std::vector<Seen>& seen, const std::vector<std::string_view>& makers);
 // Row 149: the root whose owner a boss part takes in a walk (PartOf's roots in order, the nearest in reach; on a tie
 // the first in the walk), as GroupsOf picks it; nothing for no boss part, no root in the walk, or an own_owner part
 // (SH5: the server gives it a player of its own, part_owner, so the native boss sync takes the server's owner of the
@@ -2016,6 +2010,17 @@ public:
     std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
     // Row 211: the makers of the rally balls in this walk (RallyMakers), for the next Tick's AttackWithRally.
     void SetRallyMakers(std::vector<std::string_view> makers) { rally_makers_ = std::move(makers); }
+    // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
+    // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
+    void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
+    // call.
+    struct RallyIn {
+        std::uint64_t address = 0;
+        coop::protocol::RallyReturn rally;
+        std::uint8_t from = 0;
+    };
+    std::vector<RallyIn> TakeRallyIn() { return std::exchange(rally_in_, {}); }
     // Row 63 (Gold Skulltulas Shared): placed Gold Skulltulas whose owner said they died, since the last
     // call, with where our copy was: the world sync owes this game their tokens (WorldSync::OweToken).
     struct GoldDeath {
@@ -2199,6 +2204,24 @@ public:
     // own one of ours, report 99). True for one that goes so. Row 219: also a placed copy of a seed's one-time
     // flying pot (CoopPickups::IsOneTimeHolder): its death here would drop its item a second time.
     bool GoesWithoutDeath(std::uint64_t address, std::uint64_t now_us);
+    // B-OPEN (short weak points take every player's hit): whether our boss at `address` was open (its own game took
+    // hits: HitGuard::TakesNoHit false) at some time in the last OpenWindowUs(hitter). Another player's hit reaches
+    // us that late: their copy shows our boss BehindUs late and the DAMAGE takes the line back. Such a hit, its
+    // guard closed now, is replayed through the game's invincibility (CoopHitReplay::Hit::through_guard) instead of
+    // going to its Life step as life only (row 178's out_of_reach). Unknown (no read that old): false.
+    // `extra_us`: how much later than the DAMAGE's arrival this is asked (a stun replayed kStunReplayUs late).
+    // False when our last read of its guard is older than the look back (a stale "open" is not trusted).
+    bool OpenLately(std::uint64_t address, std::uint8_t hitter, std::uint64_t now_us,
+                    std::uint64_t extra_us = 0) const;
+    static constexpr std::uint64_t kOpenKeepUs = 1'500'000;  // B-OPEN: the longest look back, and what is kept
+    static constexpr std::uint64_t kOpenSlackUs = 100'000;
+    static std::uint64_t OpenWindowUs(std::uint8_t hitter) {
+        return std::min(kOpenKeepUs, 2 * BehindUs(hitter) + kOpenSlackUs);
+    }
+    // B-OPEN: one read of our own guard into its history (changes only; older than kOpenKeepUs dropped, but the
+    // last one before that kept: it says the state at the window's start).
+    static void NoteOwnGuard(std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t now_us, bool closed);
+    static bool OpenSince(const std::deque<std::pair<std::uint64_t, bool>>& history, std::uint64_t since_us);
     bool GoneWithoutDeath(std::uint64_t address) const;
     std::uint8_t OwnerOf(const coop::protocol::ObjectId& id) const;
     std::size_t HurtsTaken() const { return hurt_taken_; }
@@ -2341,6 +2364,7 @@ private:
         std::uint64_t own_death_at = 0;  // issue 133: its own death animation last read here (LifelessKillHere)
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
+        std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)
         bool picture_replayed = false;     // row 175: its death seen again after that: no more replays
@@ -2364,6 +2388,10 @@ private:
         std::optional<std::uint8_t> no_hit;       // (component 38's bits, Seen::guard)
         std::optional<std::uint8_t> sent_no_hit;
         std::deque<std::pair<std::uint64_t, bool>> no_hit_in;
+        // B-OPEN: our own game's takes_no_hit bit as our walk read it (time, closed), changes only, for kOpenKeepUs
+        // (OpenLately). Kept for every boss; asked only for ours.
+        std::deque<std::pair<std::uint64_t, bool>> own_guard;
+        std::uint64_t own_guard_read_us = 0;  // B-OPEN: the time of our last read of it
         std::uint64_t react_at = 0;  // a copy: our last hit on it, or the owner's replayed, or its own stun (kHitNoWakeUs)
         // design-enemy-sync phase 4 (step 1): a copy's new hit id of our own game's with no fall (a stun), when seen
         // and its hit record; a DAMAGE 0 with that record goes out kZeroHitWaitUs later unless a fall came.
@@ -2897,6 +2925,7 @@ private:
         unsigned ticks = 0;
         std::set<std::uint64_t> addresses;
         bool near_said = false;
+        std::set<std::uint64_t> late;  // obstacles bound after the window (IsTakenObstacle): removed without a burn
         std::map<std::uint64_t, std::uint64_t> broke_at;  // address: when life 0 was written
         std::uint64_t since_us = 0;          // when the take came
         std::set<std::uint64_t> shown_open;  // chests that showed themselves open
@@ -2950,6 +2979,7 @@ private:
         bool failed = false;         // never took: broken as before
     };
     std::map<std::uint64_t, WebBurn> web_burns_;
+    std::set<std::uint64_t> own_web_burns_;  // webs our own game burns, said once (fix-owner-deku-spider-web-0152)
     unsigned chests_opened_twice_ = 0;
     std::map<std::uint64_t, ChestShow> chest_shown_;
     std::uint64_t last_tick_us_ = 0;
@@ -2989,6 +3019,7 @@ private:
         std::uint64_t at = 0;
     };
     std::vector<LateDamage> late_damage_;  // kLateDamageKeepUs
+    std::vector<RallyIn> rally_in_;  // P-A (TakeRallyIn)
     // design-copy-most-life-0142 P0: the count (totals, and the window the 30 s count line said last).
     static constexpr std::uint64_t kMostHoldUs = 2'000'000;
     static constexpr std::uint64_t kMostCountUs = 30'000'000;

@@ -531,18 +531,37 @@ def mod_switched_off(roots, root, name):
     return os.path.basename(root).lower() == "mods" and profile_mod_off(root, name)
 
 
+def character_select_folders(root, contents=True):
+    """The folders under `root` (names with '/') a Character Select characters.json is looked for in: each folder in
+    root, then each mod folder deeper down as the game and the merge tool find them (merge_tables.find_mods: romfs or
+    exefs in it, up to MAX_DEPTH deep, none of its folders starting with '-', '_' or '.'). Row 2095: his release zip
+    extracted into mods puts the mod at <zip folder>/mods/OoT Character Select; the game loaded it and the merge saw
+    it, the pack did not and kept co-op's own Characters tab beside his (both add his saved values). contents=False:
+    leave out the contents/<title id> folders (the mods root of the contents layout: the pack's own title folder is a
+    root of its own, mod_roots)."""
+    try:
+        names = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)))
+    except OSError:
+        return []
+    deeper = sorted(n for n in merge_tables.find_mods(root)
+                    if "/" in n and (contents or merge_tables.fold(n.split("/", 1)[0]) != "contents"))
+    return names + deeper
+
+
 def character_select_mods(mod_dir, log=None):
     """(root, folder name, characters.json) of each Character Select mod (a characters.json of CHARACTERS_FORMAT for
-    CHARACTERS_MOD, its folder not starting with '-', '_' or '.') in mod_roots(mod_dir) that is switched on
+    CHARACTERS_MOD, its folder not starting with '-', '_' or '.') in mod_roots(mod_dir) (character_select_folders: nested
+    mod folders too, each folder once) that is switched on
     (mod_switched_off), in order. `log`, when given, hears of the ones switched off and of a characters.json that
     cannot be read."""
     roots = mod_roots(mod_dir)
+    seen = set()
     for root in roots:
-        try:
-            names = sorted(os.listdir(root))
-        except OSError:
-            continue
-        for name in names:
+        for name in character_select_folders(root, contents=root == roots[0]):
+            here = os.path.normcase(os.path.abspath(os.path.join(root, name)))
+            if here in seen:
+                continue
+            seen.add(here)
             path = os.path.join(root, name, CHARACTERS_FILE)
             if name.startswith(("-", "_", ".")) or not os.path.isfile(path):
                 continue

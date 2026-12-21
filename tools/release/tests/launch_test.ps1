@@ -264,21 +264,21 @@ try {
     Check ((Get-PuppetPackHint $man $tool) -match 'without the other players'' sounds.*make-puppet-pack\.cmd') 'a pack without "sound": run make-puppet-pack again'
     Write-File $man '{"actors": [], "sound": false}'
     Check ((Get-PuppetPackHint $man $tool) -match 'sounds') 'a --no-sound pack: the same line'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"
     (Get-Item (Join-Path $tool 'b_c.py')).LastWriteTimeUtc = [datetime]::UtcNow.AddHours(10)
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'the same tool, its files dated hours ahead (a zip from another time zone): nothing said'
     Check ($null -eq (Get-PuppetPackHint $man (Join-Path $ph 'no-tool'))) 'no tool folder: nothing said'
     # Row 489: a pack whose voice step made no voices says why at each start, but is never made again for it (the hint
     # is the remake reason: that would make it on every start).
     Check (-not (Get-PuppetPackVoiceNote $man)) 'no characters in the pack: no voice note'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": false, `"voices_why`": `"[Errno 2] No such file: voice_table.json`", `"voices_no_numpy`": false}}}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": false, `"voices_why`": `"[Errno 2] No such file: voice_table.json`", `"voices_no_numpy`": false}}}"
     Check ((Get-PuppetPackVoiceNote $man) -match '^Character Select''s characters are silent: \[Errno 2\] No such file: voice_table\.json\. Run make-puppet-pack\.cmd again') "voices not made: the note names why [$(Get-PuppetPackVoiceNote $man)]"
     Check (-not (Get-PuppetPackHint $man $tool)) 'voices not made: no remake hint (no pack made on every start)'
     Write-File $man "{`"actors`": [], `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": false, `"voices_why`": `"numpy is not installed`", `"voices_no_numpy`": true}}}"
     Check (-not (Get-PuppetPackVoiceNote $man)) 'no numpy (by design, C2-1): no voice note'
     Write-File $man "{`"actors`": [], `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": true}}}"
     Check (-not (Get-PuppetPackVoiceNote $man)) 'voices made: no voice note'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"   # (as before, for the checks below)
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"   # (as before, for the checks below)
     # puppets-missing-0121: 0.13.0 rc1's pack (made with --puppet-liftable) showed no young Link of the others: made again
     # while the kit's command does not ask for lifting; and the kit's command asks for neither body nor lifting.
     Check (@(Get-KitPackArgs '' '' '') -contains '--puppet-carry') 'the kit''s pack command: --puppet-carry (row 7, puppet-carry-0121: the pose on <copy>_Carry twins)'
@@ -312,7 +312,7 @@ try {
     Write-File (Join-Path $cmoPack 'romfs\x') 'tunic'
     Write-File (Join-Path $cmoPack 'coop_self\green.Angin_Tile_S_Alb.bntx.zs') 'GREENS'
     $cmoKey = Get-KitCoopModelsKey $cmoProfile
-    Write-File (Join-Path $cmoPack 'coop_puppet.json') "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"models_key`": `"$cmoKey`"}"
+    Write-File (Join-Path $cmoPack 'coop_puppet.json') "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"models_key`": `"$cmoKey`"}"
     Check ($null -eq (Get-PuppetPackHint (Join-Path $cmoPack 'coop_puppet.json') $tool)) 'coop-models: the same models: nothing said'
     Write-File (Join-Path $cmoProfile 'coop-models\SS Link (v2)\romfs\Model\Player_Adult.Player_Adult.bfres.zs') 'bb'
     Check ((Get-PuppetPackHint (Join-Path $cmoPack 'coop_puppet.json') $tool) -match 'other custom models') 'coop-models: a model changed since the pack: made again'
@@ -375,22 +375,22 @@ try {
     Write-File (Join-Path $formsHs 'ENEMY-FORMS.txt') 'test'
     Check ((@(Get-KitFormsPackArgs $formsHs) -join ' ') -eq '--enemy-forms') 'a kit with hookshot\ENEMY-FORMS.txt (a forms test module): --enemy-forms'
     Check (@(Get-KitFormsPackArgs '').Count -eq 0) 'no hookshot folder: no --enemy-forms'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"liftable`": true}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"liftable`": true}"
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'a lifting pack while the kit asks for lifting: nothing said (lift-create-0121)'
-    Write-File $man '{"actors": [], "sound": true, "tunics": {"Red": ["x"]}}'
+    Write-File $man '{"actors": [], "sound": true, "hud_icons": 0, "tunics": {"Red": ["x"]}}'
     Check ((Get-PuppetPackHint $man $tool) -match 'older version of the pack tool') 'sound and no tool hash (a pack from before the hash): made again (pack-retry)'
     Check ($null -eq (Get-PuppetPackHint $man (Join-Path $ph 'no-tool'))) 'no tool hash and no tool folder: nothing said'
-    Write-File $man '{"actors": [], "sound": true}'
+    Write-File $man '{"actors": [], "sound": true, "hud_icons": 0}'
     Check ((Get-PuppetPackHint $man $tool) -match 'without the tunic colours.*green.*make-puppet-pack\.cmd') 'a pack from before the tunics: run make-puppet-pack again (#202)'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {}, `"tunics_off`": true, `"tool_sha256`": `"$hash`"}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {}, `"tunics_off`": true, `"tool_sha256`": `"$hash`"}"
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'a --tunics none pack: no tunic line'
-    Write-File $man '{"actors": [], "sound": true, "tunics": {}, "tool_sha256": "0000"}'
+    Write-File $man '{"actors": [], "sound": true, "hud_icons": 0, "tunics": {}, "tool_sha256": "0000"}'
     Check ((Get-PuppetPackHint $man $tool) -match 'without the tunic colours') 'a pack with no tunics made: the tunic line first'
-    Write-File $man '{"actors": [], "sound": true, "tunics": {"Red": ["x"]}, "tool_sha256": "0000"}'
+    Write-File $man '{"actors": [], "sound": true, "hud_icons": 0, "tunics": {"Red": ["x"]}, "tool_sha256": "0000"}'
     Check ((Get-PuppetPackHint $man $tool) -match 'another version of the pack tool') 'another tool hash: run make-puppet-pack again'
     # An incomplete pack (pack-retry: a tool stopped half way, antivirus): a file the manifest names is gone.
     Write-File (Join-Path $ph 'coop_look\gear.bin') 'gear'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"look_files`": {`"gear`": `"coop_look/gear.bin`", `"red`": `"coop_look/red.bin`"}, `"tool_sha256`": `"$hash`"}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"look_files`": {`"gear`": `"coop_look/gear.bin`", `"red`": `"coop_look/red.bin`"}, `"tool_sha256`": `"$hash`"}"
     $h = Get-PuppetPackHint $man $tool
     Check ($h -match 'incomplete \(coop_look/red\.bin is missing\)') "a look file gone: incomplete, named [$h]"
     Check ((Test-KitPuppetPackStale $man $tool) -and (Test-KitPuppetPackStale $man (Join-Path $ph 'no-tool'))) 'a look file gone: stale, with or without the tool (the start makes it again)'
@@ -398,20 +398,28 @@ try {
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'every look file there: nothing said'
     # fix-pack-stale-why-0144 (row 1591): a pack without your own green copy is one the module calls "older than this
     # module": stale, with or without the tool, so the start makes it again; a --tunics none pack needs none.
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"], `"green`": [`"x`"]}, `"look_files`": {`"gear`": `"coop_look/gear.bin`", `"red`": `"coop_look/red.bin`"}, `"tool_sha256`": `"$hash`"}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"], `"green`": [`"x`"]}, `"look_files`": {`"gear`": `"coop_look/gear.bin`", `"red`": `"coop_look/red.bin`"}, `"tool_sha256`": `"$hash`"}"
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'a pack with green and its own green copy: nothing said'
     Remove-Item -LiteralPath (Join-Path $ph 'coop_self\green.Angin_Tile_S_Alb.bntx.zs') -Force
     $h = Get-PuppetPackHint $man $tool
     Check ($h -match 'older than this module \(no own green tunic copies') "no own green copy: older than this module [$h]"
     Check ((Test-KitPuppetPackStale $man $tool) -and (Test-KitPuppetPackStale $man (Join-Path $ph 'no-tool'))) 'no own green copy: stale, with or without the tool'
     $manOff = Join-Path $ph 'off.json'
-    Write-File $manOff "{`"actors`": [], `"sound`": true, `"tunics`": {}, `"tunics_off`": true, `"tool_sha256`": `"$hash`"}"
+    Write-File $manOff "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {}, `"tunics_off`": true, `"tool_sha256`": `"$hash`"}"
     Check ($null -eq (Get-PuppetPackHint $manOff $tool)) 'no own green copy in a --tunics none pack: nothing said'
     $manRed = Join-Path $ph 'red-only.json'
-    Write-File $manRed "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"
+    Write-File $manRed "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"
     Check ($null -eq (Get-PuppetPackHint $manRed $tool)) 'no own green copy in a pack made without green: nothing said (never made again for it)'
+    # design-trial-hud-icons-0152 phase 2: a manifest without "hud_icons" is from an older pack tool (names-only Trial HUD):
+    # stale, with or without the tool; "hud_icons": 0 (no icons made) is current, so no pack is made on every start.
+    $manHud = Join-Path $ph 'no-hud.json'
+    Write-File $manHud "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"
+    $h = Get-PuppetPackHint $manHud $tool
+    Check ($h -match 'older than this module \(no Trial HUD icons\).*make-puppet-pack\.cmd') "no hud_icons key: older than this module [$h]"
+    Check ((Test-KitPuppetPackStale $manHud $tool) -and (Test-KitPuppetPackStale $manHud (Join-Path $ph 'no-tool'))) 'no hud_icons key: stale, with or without the tool'
+    Check ($null -eq (Get-PuppetPackHint $manRed $tool)) 'a pack with "hud_icons": 0: nothing said (never made again for it)'
     Write-File (Join-Path $ph 'coop_self\green.Angin_Tile_S_Alb.bntx.zs') 'GREENS'
-    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`", `"Tex/gone.bntx.zs`"], `"Blue`": [`"y`"]}, `"tool_sha256`": `"$hash`"}"
+    Write-File $man "{`"actors`": [], `"sound`": true, `"hud_icons`": 0, `"tunics`": {`"Red`": [`"x`", `"Tex/gone.bntx.zs`"], `"Blue`": [`"y`"]}, `"tool_sha256`": `"$hash`"}"
     $h = Get-PuppetPackHint $man $tool
     Check ($h -match 'incomplete \(romfs/Tex/gone\.bntx\.zs is missing and 1 more\)') "tunic files gone: incomplete, the first named and how many more [$h]"
     Check (@(Get-KitPuppetPackGaps $man ([System.IO.File]::ReadAllText($man) | ConvertFrom-Json)).Count -eq 2) 'pack gaps: two tunic files gone'
@@ -421,7 +429,7 @@ try {
     # A Hookshot-only kit has no make-puppet-pack.cmd: play.ps1 points the hints at the launcher.
     $packRemake = $script:KitPackRemake
     $script:KitPackRemake = 'Start "Start Squadala.bat" again: it makes the pack again.'
-    Write-File $man '{"actors": [], "sound": true}'
+    Write-File $man '{"actors": [], "sound": true, "hud_icons": 0}'
     $h = Get-PuppetPackHint $man $tool
     Check ($h -match 'Start Squadala\.bat' -and $h -notmatch 'make-puppet-pack') "a Hookshot-only kit: the pack hint names the launcher [$h]"
     $script:KitPackRemake = $packRemake
@@ -530,7 +538,7 @@ try {
     # Use-KitPuppetPack: one pack step for the emulator and Hookshot (play.ps1, G5)
     $oldEnv = @{}; foreach ($n in 'LICHII_COOP_COLOR', 'LICHII_COOP_TUNICS', 'LICHII_COOP_SELF_TUNIC', 'LICHII_COOP_PUPPET') { $oldEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
     try {
-        Write-File (Join-Path $sp 'coop_puppet.json') '{"sound": true, "tunics": {"red": ["x"], "green": ["y"]}, "self_tiles": {"red": "coop_self/red.bntx.zs"}}'
+        Write-File (Join-Path $sp 'coop_puppet.json') '{"sound": true, "hud_icons": 0, "tunics": {"red": ["x"], "green": ["y"]}, "self_tiles": {"red": "coop_self/red.bntx.zs"}}'
         $env:LICHII_COOP_COLOR = 'red'; $env:LICHII_COOP_TUNICS = $null; $env:LICHII_COOP_SELF_TUNIC = $null; $env:LICHII_COOP_PUPPET = '1'
         $said = @(Use-KitPuppetPack (Join-Path $sp 'coop_puppet.json') (Join-Path $ph 'no-tool') @('MISSING') 6>&1)
         Check ($said[-1] -eq $true -and $env:LICHII_COOP_SELF_TUNIC -eq 'red' -and [System.IO.File]::ReadAllText($tile) -eq 'RED') "pack step: found, red: LICHII_COOP_SELF_TUNIC=red and the tile in [$($said -join '|')]"
@@ -539,14 +547,14 @@ try {
         $said = @(Use-KitPuppetPack (Join-Path $sp 'coop_puppet.json') (Join-Path $ph 'no-tool') @('MISSING') 6>&1)
         Check (-not $env:LICHII_COOP_SELF_TUNIC -and -not (Test-Path -LiteralPath $tile)) 'pack step: LICHII_COOP_TUNICS=0: no own colour, the game''s tile'
         $env:LICHII_COOP_TUNICS = $null
-        Write-File (Join-Path $sp 'coop_puppet.json') '{"sound": true, "tunics": {}}'
+        Write-File (Join-Path $sp 'coop_puppet.json') '{"sound": true, "hud_icons": 0, "tunics": {}}'
         $said = @(Use-KitPuppetPack (Join-Path $sp 'coop_puppet.json') (Join-Path $ph 'no-tool') @('MISSING') 6>&1)
         Check ((($said -join '|') -match 'without the tunic colours') -and (($said -join '|') -match 'Your Link stays green') -and -not $env:LICHII_COOP_SELF_TUNIC) "pack step: an old pack: the hint and 'stays green' [$($said -join '|')]"
         # Set-KitDefaultColor: no colour chosen = the colour of the likely player number, own Link included
         $env:LICHII_COOP_COLOR = $null
         $said = @(Set-KitDefaultColor 'host' '127.0.0.1' 6>&1)
         Check ($said[-1] -eq 'blue' -and $env:LICHII_COOP_COLOR -eq 'blue' -and (($said -join '|') -match 'player 1')) "default colour: the host is blue [$($said -join '|')]"
-        Write-File (Join-Path $sp 'coop_puppet.json') '{"sound": true, "tunics": {"blue": ["x"], "green": ["y"]}, "self_tiles": {"blue": "coop_self/blue.bntx.zs"}}'
+        Write-File (Join-Path $sp 'coop_puppet.json') '{"sound": true, "hud_icons": 0, "tunics": {"blue": ["x"], "green": ["y"]}, "self_tiles": {"blue": "coop_self/blue.bntx.zs"}}'
         Write-File (Join-Path $sp 'coop_self\blue.bntx.zs') 'BLUE'
         [void](Use-KitPuppetPack (Join-Path $sp 'coop_puppet.json') (Join-Path $ph 'no-tool') @('MISSING') 6>&1)
         Check ($env:LICHII_COOP_SELF_TUNIC -eq 'blue' -and [System.IO.File]::ReadAllText($tile) -eq 'BLUE') 'default colour: the host''s own Link wears the blue tile'
@@ -695,7 +703,7 @@ try {
     # A game mod installed (issue 136): play stops before the server or the game starts, and
     # names the folder; turned off in the game's Add-Ons, the game starts.
     $kit = Join-Path $tmp 'kit mod'; New-Kit $kit 'v0.1.0-beta4' 'old'
-    Write-File "$kit\emulator\user\load\0400486024DEC000\coop-puppet\coop_puppet.json" '{"actors": [], "sound": true}'
+    Write-File "$kit\emulator\user\load\0400486024DEC000\coop-puppet\coop_puppet.json" '{"actors": [], "sound": true, "hud_icons": 0}'
     Write-File "$kit\emulator\user\load\0400486024DEC000\Hyrule-Cheat-Menu\exefs\subsdk8" 'x'
     Start-Play $kit '' (Join-Path $tmp 'no-such-releases.json')
     Check (($out -join ' ') -match 'Press any key') 'a mod: play stops with an error (play.cmd pauses so the player can read it)'
@@ -855,7 +863,7 @@ try {
     Write-File (Join-Path $g 'longshot.exe') 'exe'
     Write-File (Join-Path $g 'hookshot_coop.dll') 'MODULE 1'
     $pack = Join-Path $g 'mods\contents\0400486024DEC000\coop-puppet\coop_puppet.json'
-    Write-File $pack '{"sound": true, "tunics": {"red": ["x"]}, "look_files": {"gear": "coop_look/gear.bin"}}'
+    Write-File $pack '{"sound": true, "hud_icons": 0, "tunics": {"red": ["x"]}, "look_files": {"gear": "coop_look/gear.bin"}}'
     Write-File (Join-Path (Split-Path -Parent $pack) 'coop_look\gear.bin') 'gear'
     Write-File (Join-Path (Split-Path -Parent $pack) 'romfs\x') 'tunic'
     Write-File (Join-Path (Split-Path -Parent $pack) 'coop_self\green.Angin_Tile_S_Alb.bntx.zs') 'GREENS'
@@ -890,7 +898,7 @@ try {
     Write-File (Join-Path $hk 'hookshot\PIN') "repo=x`ncommit=0000000000000000000000000000000000000000`n"
     Write-File (Join-Path $hk 'hookshot\PIN') "repo=x`ncommit=e7ed2f7a6526cd6b841b86678b3ac96eb6e5b1c8`n"
     Write-File $pack '{"sound": false}'
-    Write-File $pack '{"sound": true, "tunics": {"red": ["x"]}}'
+    Write-File $pack '{"sound": true, "hud_icons": 0, "tunics": {"red": ["x"]}}'
     # the randomizer the kit brings (hookshot\OOTRR.txt): fetched into the game's tools\ootrr by the module step
     $osha = 'a' * 64
     $offlineWas = $env:OOT_COOP_OFFLINE
@@ -1446,13 +1454,13 @@ try {
         $tabJson = Join-Path $nMod 'coop_puppet.json'
         if (-not (Test-Path -LiteralPath $tabJson)) {
             $noTool = Join-Path $ck 'no-tool'
-            Write-File $tabJson '{"sound": true, "tunics_off": true, "charsel_native": ["RSDB/UIScreen.Product.111.rstbl.byml.zs"]}'
+            Write-File $tabJson '{"sound": true, "hud_icons": 0, "tunics_off": true, "charsel_native": ["RSDB/UIScreen.Product.111.rstbl.byml.zs"]}'
             Check ((Get-PuppetPackHint $tabJson $noTool) -match "with co-op's own Characters tab while Character Select's own is in mods now") "row 530: a pack made before he came: made again [$(Get-PuppetPackHint $tabJson $noTool)]"
-            Write-File $tabJson '{"sound": true, "tunics_off": true, "charsel_native": [], "charsel_native_wanted": false}'
+            Write-File $tabJson '{"sound": true, "hud_icons": 0, "tunics_off": true, "charsel_native": [], "charsel_native_wanted": false}'
             Check ($null -eq (Get-PuppetPackHint $tabJson $noTool)) "row 530: a pack made for his tab: nothing said [$(Get-PuppetPackHint $tabJson $noTool)]"
             Remove-Item -LiteralPath $csExefs -Force
             Check ((Get-PuppetPackHint $tabJson $noTool) -match "for Character Select's Characters tab, which is not in mods any more") "row 530: his code gone: made again with ours [$(Get-PuppetPackHint $tabJson $noTool)]"
-            Write-File $tabJson '{"sound": true, "tunics_off": true, "charsel_native": [], "charsel_native_wanted": true}'
+            Write-File $tabJson '{"sound": true, "hud_icons": 0, "tunics_off": true, "charsel_native": [], "charsel_native_wanted": true}'
             Check ($null -eq (Get-PuppetPackHint $tabJson $noTool)) 'row 530: ours wanted but not made (this game): nothing said, no loop'
             Remove-Item -LiteralPath $tabJson -Force
         } else { Remove-Item -LiteralPath $csExefs -Force }
@@ -1465,7 +1473,7 @@ try {
         Write-File (Join-Path $v4Cs 'exefs\E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips') 'his'
         Write-File (Join-Path $v4 'profile.json') '{"v": 1, "mods": [{"id": "local/OoT CS", "path": "mods/OoT CS", "on": false}]}'
         $v4Json = Join-Path $v4 'mods\coop-puppet\coop_puppet.json'
-        Write-File $v4Json '{"sound": true, "tunics_off": true, "charsel_native": [], "charsel_native_wanted": true}'
+        Write-File $v4Json '{"sound": true, "hud_icons": 0, "tunics_off": true, "charsel_native": [], "charsel_native_wanted": true}'
         Check ((Get-KitWantedNativeTab $v4Json) -eq 'own') "row 530: Longshot 4, his code switched off in profile.json: ours wanted [$(Get-KitWantedNativeTab $v4Json)]"
         Check ($null -eq (Get-PuppetPackHint $v4Json (Join-Path $ck 'no-tool'))) "row 530: Longshot 4, a pack made with him off: nothing said, no remake loop [$(Get-PuppetPackHint $v4Json (Join-Path $ck 'no-tool'))]"
         Write-File (Join-Path $v4 'profile.json') '{"v": 1, "mods": [{"id": "local/OoT CS", "path": "mods/OoT CS", "on": true}]}'
@@ -1505,7 +1513,7 @@ try {
         Check ((Get-KitCharacterSelectFileHash $pm 'OoT Character Select' $blRel) -eq $blSha) 'Character Select voices: the hash of the mod''s sound lists in mods'
         Check ((Get-KitCharacterSelectFileHash $pm 'OoT Character Select' '../characters.json') -eq '') 'Character Select voices: a path out of romfs is refused'
         Check ((Get-KitCharacterSelectFileHash $pm '..' $blRel) -eq '') 'Character Select voices: a mod name out of mods is refused'
-        $pmJson = { param($sha) '{"actors": [], "sound": true, "tunics": {}, "tunics_off": true, "characters": {"mod": "OoT Character Select", "numbers": {"5": 7}, "variants": {"5": ["Child", "Adult"]}, "colours": {"offset": 62574416, "head": "fd7bbfa9000100b40b2c40b96b1d0051"}, "barslist": {"file": "' + $blRel + '", "sha256": "' + $sha + '", "voices": true}}}' }
+        $pmJson = { param($sha) '{"actors": [], "sound": true, "hud_icons": 0, "tunics": {}, "tunics_off": true, "characters": {"mod": "OoT Character Select", "numbers": {"5": 7}, "variants": {"5": ["Child", "Adult"]}, "colours": {"offset": 62574416, "head": "fd7bbfa9000100b40b2c40b96b1d0051"}, "barslist": {"file": "' + $blRel + '", "sha256": "' + $sha + '", "voices": true}}}' }
         Write-File $pm (& $pmJson $blSha)
         Check ($null -eq (Get-PuppetPackHint $pm (Join-Path $ck 'no-tool'))) "Character Select voices: the same sound lists: nothing said [$(Get-PuppetPackHint $pm (Join-Path $ck 'no-tool'))]"
         # fix-puppet-voices-0144: the start merge wrote the pack's lists into his file and kept his own in

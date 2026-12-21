@@ -109,8 +109,10 @@ bool AimAtBody(bool pvp_on, const coop::protocol::HvSettings& s, coop::protocol:
 // fix-hv-issue-400-0152 (issue 400 item 3): whether our form's ZL hold is offered player n (CoopFormAnchor's
 // NearPlayers): their copy here is the _Pvp actor (pvp_copies bit n: CoopPvpNative::WantedCopy, so PvP on or Heroes vs
 // Villains between the sides (PvpFor), and up), not us (self), and shown in our scene (here). Before, the list was also
-// gated on the session's PvP: with Heroes vs Villains on and PvP off (the issue's run) a Hero was never offered, and
-// a Villain's ZL from a form found "no lock-on" and aimed at the nearest player with no turn.
+// gated on the session's PvP: with Heroes vs Villains on and PvP off a Hero closer than the hold's reach R (at most
+// CoopFormAnchor::kLockCapM) was never offered, so our Link stood past them and the lock-on's fan missed them. The
+// issue's own 3.5 m is past R: there ZL takes the nearest Hero as the hold's target (fix-form-player-lockon-0144,
+// CoopEnemyForms' LockOrHold), after the 0.14.1 build the issue ran.
 bool FormLockOffered(std::uint32_t pvp_copies, std::uint8_t n, std::uint8_t self, bool here);
 
 // "3:05" for 185 seconds.

@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include "coop_form_anchor.h"
 #include "coop_hv_side.h"
 #include "coop_pvp_native.h"
 
@@ -217,7 +218,7 @@ TEST_CASE("Row 4: a form with no lock-on aims at the other side only, any player
 
 
 // fix-hv-issue-400-0152 (issue 400 item 3): a Villain's ZL hold from a form is offered the Hero (their _Pvp copy) with
-// Heroes vs Villains on and the session's PvP OFF (the issue's run); before, the offer list needed PvP on.
+// Heroes vs Villains on and the session's PvP OFF; before, the offer list needed PvP on.
 TEST_CASE("hv side: issue 400, the form's ZL hold is offered a Hero copy with PvP off") {
     using proto::HvSide;
     proto::HvSettings s{};
@@ -247,6 +248,19 @@ TEST_CASE("hv side: issue 400, the form's ZL hold is offered a Hero copy with Pv
     w = wants_of(true, HvSide::hero, sides, {true, true, true, true});
     CHECK(CoopHvSide::FormLockOffered(w, 2, 1, true));
     CHECK(CoopHvSide::FormLockOffered(w, 3, 1, true));
+}
+
+// The offer list is for a Hero closer than the hold's reach (a Moblin's is capped at 2.5 m): Link then stands half-way.
+// At the issue's 3.5 m Link stands short of the Hero, and the list has no part in it.
+TEST_CASE("hv side: issue 400, the offered Hero counts inside a Moblin hold's reach, not at 3.5 m") {
+    const auto reach = CoopFormAnchor::LockR(3.8f);  // (Enemy_Moblin's camera_radius_m)
+    CHECK(reach.r == doctest::Approx(2.5f));
+    const std::array<float, 3> at{0.0f, 100.0f, 0.0f};
+    const std::array<float, 9> rows{1, 0, 0, 0, 1, 0, 0, 0, 1};  // (facing +z)
+    const auto close = CoopFormAnchor::NearPlayerAhead(at, rows, reach.r, {{2, {0.0f, 100.0f, 2.0f}, {}}});
+    REQUIRE(close);
+    CHECK(close->number == 2);
+    CHECK_FALSE(CoopFormAnchor::NearPlayerAhead(at, rows, reach.r, {{2, {0.0f, 100.0f, 3.5f}, {}}}));
 }
 
 // fix-hv-issue-400-0152 (related case): the moves' aim and the charge pass over a downed Hero.

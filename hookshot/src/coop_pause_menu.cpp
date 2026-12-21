@@ -828,8 +828,8 @@ void Menu::TrialLines(std::vector<Line>& out) const {
             const bool ending = h >= 4;
             out.push_back({Action("Rejoin run", "", ending), Act::kTrialRejoin,
                            ending ? std::string("The run is ending: wait for the host's next one.")
-                                  : std::string("Saves, then the title screen and a fresh starter kit. You get the "
-                                                "picks the party has earned.")});
+                                  : std::string("Saves, then the title screen and a fresh starter kit. You keep your "
+                                                "picks.")});
             return;
         }
         if (s == 0) {

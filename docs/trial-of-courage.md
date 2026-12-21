@@ -28,6 +28,9 @@ in a game from start to end. A report with your log helps (Report a problem).
 - Every 10th wave is a boss wave.
 - A player who falls can be revived by the others. When nobody in the arena is standing, the run is over.
 - **End run** (on the Trial of Courage page) gives up at any time.
+- A player who left a run (**Leave run**, or a lost connection) and picks **Rejoin run** comes back with a fresh kit and
+  their own picks, and picks only for the levels reached since (the newest 5 at most). Closing the game loses the kept
+  picks: they then get the picks of the party's newest 5 levels.
 
 ## The end
 

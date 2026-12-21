@@ -257,6 +257,26 @@ std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::
 // The room event whose kill actor in `scene` is `hash` (pure); none: no kill line names it.
 std::optional<std::string_view> KillEventOf(std::string_view scene, std::uint64_t hash);
 
+// fix-owner-dodongo-lizalfos-chest-0152 (log only; owner play 2026-12-21: the Dodongo's Cavern Lizalfos room cleared in
+// the host's game, and the guests got no chest and a shut door). Under option A a guest's door and chest come only from
+// its own room's clear, whose trigger reads the Dead of each of its own kill actors (IsEnemyClear: every game runs it).
+// What our walk shows of each kill actor of an enemy clear in `scene` that our game has not played (pure): `seen(hash)`
+// gives nothing when it is not in our walk, true when alive, false when dead (life 0 here). coop_objects
+// (KeepTriggerKills) says each change once a visit, so the next log names the step our clear stops at: the enemy never
+// in our walk (no line at all), alive on after its owner's death, or gone from our walk with no death seen here.
+enum class ClearFoe : std::uint8_t { absent, alive, dead };
+struct ClearFoeSeen {
+    std::string_view event;
+    std::uint64_t hash = 0;
+    ClearFoe state = ClearFoe::absent;
+};
+std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
+                                         const std::function<std::optional<bool>(std::uint64_t)>& seen,
+                                         const std::function<bool(const std::string&)>& played);
+// The line for one kill actor's state `now` after `before` (none: not said yet this visit) (pure). Nothing when no line
+// is worth it: still absent, or gone after its death here (its Dead was counted).
+std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before);
+
 // Row 160 (b) (run 20261120-132403): a kept kill's copy (another game killed it, the kill waits here for the event)
 // played its owner's death and then stood at full life, and our Link could hit it again. While its kill is kept its
 // Life holds our key in the game's own no-reaction invincibility (main+0x8d75e0, as our downed Link's: nothing is
@@ -384,6 +404,10 @@ private:
     std::set<std::string> ended_;    // this visit: tried and not set (asked again on the next visit)
     std::map<std::string, std::uint64_t> held_since_;  // this visit: a lock-only event first seen held (row 336)
     std::set<std::string> given_up_;                   // this visit: lock-only events given up (row 336)
+    // fix-owner-dodongo-lizalfos-chest-0152: an enemy clear first seen held (never started again), and the ones whose
+    // fallback our Link's event held back past kClearFallbackMs (said once each).
+    std::map<std::string, std::uint64_t> clear_held_first_;
+    std::set<std::string> clear_postponed_said_;
     std::uint64_t block_ = 0;
     enum class Next { none, malloc, execute, play };
     Next next_ = Next::none;

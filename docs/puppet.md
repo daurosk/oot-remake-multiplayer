@@ -774,7 +774,7 @@ A player inside an enemy form sounds as that enemy and never as Link. We start a
 
 ## Emotes
 
-Chat commands that make our Link play a game gesture, on our own screen and as a puppet on the others': `/wave`, `/yes`, `/no`, `/look`, `/here` (a ping: the gesture and a call), `/wow`, or `/emote <name>` (`lichii/hook/coop_emote.{h,cpp}`, `coop_emote_game.cpp`; message `EMOTE` 615, [protocol.md](protocol.md#emotes-emote)). Nothing is drawn: it is the game's own animation and sound.
+Chat commands that make our Link play a game gesture, on our own screen and as a puppet on the others': `/wave`, `/yes`, `/no`, `/look`, `/here` (a ping: the gesture and a call), `/wow`, or `/emote <name>` (`lichii/hook/coop_emote.{h,cpp}`, `coop_emote_game.cpp`; message `EMOTE` 615, [protocol.md](protocol.md#emotes-emote-protocol-17)). Nothing is drawn: it is the game's own animation and sound.
 
 | Part | Where | What |
 |---|---|---|

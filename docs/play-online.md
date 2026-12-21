@@ -588,7 +588,7 @@ Some messages still name `Join.bat` or a server window. In the Longshot kit ther
 | What you see | What to do |
 |---|---|
 | `cannot listen on port 27510 or the ... after it: another program has it (is a co-op server window open already?)` | Close the other program that uses the port (a second game, an old server), or pick another number with **Port**, then host again. |
-| `Forward UDP 27510 to this PC` (Port `shut`) | Your router did not open the port. Friends may still get in with the invite code or a room. If not, [forward the UDP port](#without-a-vpn-port-forwarding) or use a [VPN](#when-the-invite-code-does-not-work-a-free-vpn-network). |
+| `Forward UDP 27510 to this PC` (Port `shut`), `the router did not open the port ...` | Your router did not open the port. Friends may still get in with the invite code or a room. If not, [forward the UDP port](#without-a-vpn-port-forwarding) or use a [VPN](#when-the-invite-code-does-not-work-a-free-vpn-network). |
 | `UDP 27510 forwarded elsewhere` or `Port forwarded elsewhere` | The router already sends that port to another device. Press **Port** and pick another one. Friends then need the new code. |
 | `Only this network can join`, or `no invite code: no STUN server answered ...` | No internet address was found. Check your internet connection and that a firewall does not block UDP, then host again. On the same network or VPN, friends can still join. |
 | `Strict router: try a relay` (`your router gives every address its own port, so friends may not get through`) | Host with a room name ([relay](#advanced-relay-with-join-codes)), or use a [VPN](#when-the-invite-code-does-not-work-a-free-vpn-network). |
@@ -601,6 +601,8 @@ Some messages still name `Join.bat` or a server window. In the Longshot kit ther
 | `Steam friends only needs Steam: turn on Settings > Use Steam ...`, `Steam: ...` | Start Steam, turn on **Use Steam**, host again. See [Steam](#steam-a-steam-code-and-the-friends-section-0150). |
 | `Steam stopped: host again to let friends in` | Those already playing stay. Host again to let more friends in. |
 | `the server runs, but this game's co-op did not start (see the log)`, `the co-op host stopped: ...` | Leave, restart the game and host again. If it happens again, send the logs ([Still stuck](#still-stuck)). |
+| `the name is longer than 16 characters` | Pick a shorter name in **Co-op Settings**. |
+| `the network did not start (ENet)` | Restart the game and host again. |
 | `already hosting: leave first ...` or `already in a session: leave first ...` | Press **Leave** in the Multiplayer tab, then try again. |
 
 ### Join fails
@@ -621,12 +623,12 @@ After a refusal the game says `Turned away: <reason>` (on the title screen: `You
 | `the host banned you from this game` (`You cannot join that game again.`) | The host banned you. Joining again will not work. |
 | `the host did not let you in` | Ask the host, or try again later. |
 | `Waiting for the host to let you in` | The host has to accept you. Wait, or ask them. |
-| `the host plays another randomizer seed than this game ...`, `... plays a seed made outside the game`, `...'s randomizer is switched off`, `...'s randomizer settings changed`, `Your copy of seed ... is not the host's` | If the game offers to set up the host's seed, choose **Yes**; it restarts, then joins again. Otherwise follow what the card says. |
+| `the host plays another randomizer seed than this game ...`, `... plays a seed made outside the game`, `... plays without the randomizer`, `...'s randomizer is switched off`, `...'s randomizer settings changed`, `Your copy of seed ... is not the host's` | If the game offers to set up the host's seed, choose **Yes**; it restarts, then joins again. Otherwise follow what the card says. |
 | `your mods differ from the host's (a public game)` | Your game switches your mods to match when you are at the title screen. Then join again. |
 | `the host's game is still checking its randomizer seed: join again in a moment` | Wait a moment and join again. |
 | `public games need this game's player key ...` | Close the game, start it again, then join. |
 | `the server did not ask for the join password, so the game did not join it unencrypted ...` | Ask the host to update, then try again with a new invite code. |
-| `invite code not used: this is not a code ...`, `... a letter of the code is wrong or missing ...`, `... the code does not make sense ...`, `... this is the other kind of code ...` | Copy the whole code again and use **Paste code and join**. An invite code goes into **Join**. An answer code goes to the host, who uses **Paste answer code**. |
+| `invite code not used: this is not a code ...`, `... a letter of the code is wrong or missing ...`, `... the code does not make sense ...`, `... this is the other kind of code ...`, `... the address in the code is not an internet address` | Copy the whole code again and use **Paste code and join**. An invite code goes into **Join**. An answer code goes to the host, who uses **Paste answer code**. |
 | `paste the invite code the host sent you, or type the host's address`, `'...' is neither an invite code nor an address this PC can find` | Paste the code or type the address exactly as the host sent it. |
 | `type the join password the host sent you (every session has one)` | Type the password. |
 | `the relay knows no join code or room ...`, `the relay has no room ...`, `the relay does not know this join code ...` | Check the name or code with the host. A join code changes every time the host starts. |
@@ -655,7 +657,7 @@ After a refusal the game says `Turned away: <reason>` (on the title screen: `You
 | `The host ended the session.` | The host left or closed the game. Play on alone, or join again when they host. The game does not retry. |
 | `Turned away: the host took you out of the game` or `... banned you ...` | See the kick and ban rows above. |
 | High ping (over about 150 ms), others jump around | Distance or a slow line. With a VPN, try port forwarding instead. |
-| Others show as a dot, not as Link | They are in another area, or the puppet pack is missing: restart the game so the kit makes it. |
+| Others show as a fairy, or only as a name, not as Link | Their Link models are not in this game: close it and start it again with `Start Squadala`. If the chat says a mod is in the way, turn that mod off. |
 
 ### After the session
 

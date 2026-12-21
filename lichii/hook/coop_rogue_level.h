@@ -21,6 +21,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -152,6 +153,14 @@ inline constexpr std::uint8_t kGrantAdult = 0xF0;
 std::span<const Row> Table();
 const Row* Find(std::uint8_t id);              // in Table(); nullptr: unknown (an id of another version)
 std::string_view ArsenalId(std::uint8_t id);   // the arsenal row's id ("bomb_bloom"); "" for a filler or unknown
+
+// build-trial-ability-abouts-0152 (owner 12-20: "our abilities dont really have descriptions"): the pick card's line for
+// `row` at the `level` the pick gives (clamped to 1..max level), English (the i18n key): what it does with that
+// level's numbers, "Lv N: " first when the row has more than one level; a combo names the two rows it replaces. Never
+// empty (a row with no words: its name).
+std::string AboutOf(const Row& row, int level);
+// The same line for the arsenal's row `index` (coop_rogue_arsenal.h kRows, trial rows too: Table() has none of them).
+std::string ArsenalAbout(std::size_t index, int level);
 
 // My picks as MOD_DATA mod "coop" key "rogue" (design 3 Wire): u8 version 1, u8 flags (bit0 choosing now), u8 the
 // highest level answered, then up to 30 x (u8 row id, u8 level): at most 63 bytes.

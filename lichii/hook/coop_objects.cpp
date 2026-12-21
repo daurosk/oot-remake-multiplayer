@@ -596,6 +596,7 @@ struct TestStrike {
     std::int32_t amount = 0;  // 0: a kill (its whole life); -1: a stun (TestStun)
     std::uint64_t id = 0;     // the actor's address when the strike names one (0: the nearest of the name)
     std::uint64_t seq = 0;    // CoopStrike::Book number; 0: a stun (no result is kept)
+    bool real = false;        // a hit: through the damage step as a hit record (QueueTestHit)
 };
 struct TestPlatformPlaces {  // TestPlatformPlace: the last walk's moving platforms nearest our Link, by name
     std::mutex mutex;
@@ -9663,6 +9664,22 @@ private:
             }
             const Seen* best = &seen[pick.index];
             const float best_m = candidates[pick.index].metres;
+            if (strike.amount > 0 && strike.real) {
+                // A hit record through the game's damage step (the Mover's replay, kHitTemplate's sword kind), so
+                // the boss's own damage reaction runs (Phantom Ganon's phase change). No attacker named
+                // (Hit::attacker); its fall is marked as our own hit, as below.
+                Mover::Hit h;
+                h.actor = best->address;
+                h.attacker = 0;
+                h.amount = std::min(strike.amount, best->life->life);
+                h.at = best->position;
+                h.from = player_.value_or(best->position);
+                TheMover().AddHit(h);
+                sync_.TestOwnHit(best->address, share_now_us_);
+                LOG_INFO(Core, "coop: test hit {} {} {:#x} ({:.1f} m, life {}): replayed as a hit record", name,
+                         h.amount, best->address, best_m, best->life->life);
+                continue;
+            }
             if (strike.amount > 0) {
                 // A partial hit: through the game's own Life step, never past its stops (no test_kill).
                 LifeWrite w;
@@ -12124,13 +12141,13 @@ std::uint64_t QueueTestKill(std::string name, std::uint64_t id) {
     return seq;
 }
 
-std::uint64_t QueueTestHit(std::string name, std::int32_t amount, std::uint64_t id) {
+std::uint64_t QueueTestHit(std::string name, std::int32_t amount, std::uint64_t id, bool real) {
     std::lock_guard lock(KeyRefundMutex());
     if (TestKillQueue().size() >= 16 || amount <= 0) {
         return 0;
     }
     const std::uint64_t seq = CoopStrike::TheBook().Asked();
-    TestKillQueue().push_back({std::move(name), amount, id, seq});
+    TestKillQueue().push_back({std::move(name), amount, id, seq, real});
     return seq;
 }
 

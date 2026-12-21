@@ -462,9 +462,10 @@ def parse(text):
                 fail("want: %s %s" % (cmd.lower(), "ACTOR" if cmd == "KILL" else "ITEM"))
             s.kind, s.name = cmd.lower(), w[1]
         elif cmd == "HIT":
-            if len(w) != 3 or _whole_in(w[2], 1, 80) is None:
-                fail("want: hit ACTOR N (1 to 80)")
-            s.kind, s.name, s.start = "hit", w[1], w[2]
+            real = len(w) == 4 and w[3] == "real"
+            if len(w) != (4 if real else 3) or _whole_in(w[2], 1, 80) is None:
+                fail("want: hit ACTOR N [real] (1 to 80)")
+            s.kind, s.name, s.start = "hit", w[1], ("real " if real else "") + w[2]
         elif cmd == "DROP":
             # Row 178: the nearest boss of that name that this game owns goes METRES straight down (test only).
             if len(w) != 3 or _whole_in(w[2], 1, 500) is None:

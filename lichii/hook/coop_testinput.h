@@ -45,6 +45,13 @@
 //                          place's move; CoopBoss::FaceLink), for an aim the
 //                          camera-learnt `toward` cannot square; logs
 //                          "coop: test face ...: turned to yaw N deg"
+//   guard Enemy_DungeonBoss_Kotake 300  test only (kit-shield-aim): as
+//                          face, at the nearest actor of that name in the
+//                          world list (the play-test bridge's), then ZL held
+//                          for TICKS (none: the turn only): the game's own
+//                          lock-on and shield (the Mirror Shield up at a
+//                          beam); logs
+//                          "coop: test guard NAME at X Z ...: turned, ZL held"
 //   aim -56.5 131.5 -10.1  test only (row 173): as face, and our next arrow
 //                          (NormalArrow nocked within 10 s) is put, on the
 //                          first frame it flies, 0.6 m short of world x, y

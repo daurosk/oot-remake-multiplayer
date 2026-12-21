@@ -63,6 +63,23 @@ What Host.bat does for this, by itself:
 
 **Windows Firewall:** the first time the server runs, Windows may ask whether `coop_server.exe` may use the network. For the answer-code way nothing more is needed (Windows lets in the answers to what the server sent). If friends should connect directly through a UPnP forward, allow it for the network you are on, or run the rule `check-hosting.cmd` prints.
 
+### Emulator kit troubleshooting
+
+For the emulator kits only (up to the early test release of 2026-11-12).
+
+| What you see | What to check |
+|---|---|
+| The panel stays on `connecting` (Join.bat says "Not connected yet") | Wrong address: the host reads it again from the server window's "Give your friends ONE of these" box. Is the server window still open? The host runs `check-hosting.cmd` and does what it prints. With a VPN: are you both online in the same VPN network? With port forwarding: the router rule is UDP, not TCP, and points at the host's Same-house address. |
+| `refused: name taken` | Another player uses that name, or you restarted after a crash and the server still holds it: wait a few seconds, or run `play.cmd change` and pick another name. A join made in the game (the title, the Multiplayer tab, Nucleus's "Join a game on this network") asks again for 12 seconds, then joins as "Name (2)" for that session ("(3)" and on if that is taken too; the saved name stays). |
+| `refused: another co-op version` | You and the host run different co-op releases (older and newer are never let play together): the older kit runs `Update.bat` ([setup.md](setup.md#updating)). The host's server window says which release each side has. |
+| `refused: wrong protocol version` (or a game build mismatch) | Not everyone has the same release: everyone runs `Update.bat` in their kit, the host too ([setup.md](setup.md#updating)); the server's window says which side is older and which release that is (the host's kit names it). Everyone also needs the same game version (`coop: game build ...` in the log). |
+| `connection lost; reconnecting` | The host's connection dropped or the server window was closed. It reconnects on its own when the server is back. |
+| High ping (over about 150 ms) or the others jump around | Distance or a slow connection. With a virtual LAN, try port forwarding instead. Close downloads and streams. |
+| The others show as a dot, not as Link | You have no puppet pack yet ([setup-emulator.md, step 4](setup-emulator.md#4-the-puppet-pack)), or they are in another area. |
+| Something else | Close the game, run `collect-logs.cmd` in the kit folder, then type `/bugreport` on the [Squadala! Discord](https://discord.gg/GwtRKAqng5) with a short description and the zip attached, never on a public issue. Addresses in it are masked. |
+
+The log is `emulator\user\log\eden_log.txt`; the co-op lines start with `coop:`. The server's log is in the host's `logs\` folder.
+
 ### When the invite code does not connect
 
 - `answer code not used: ...` in the server window: the line says why (a letter wrong or missing, an answer older than 10 minutes, or one made from an old invite code). Ask for a new answer code: closing the join helper and starting Join.bat again makes one.
@@ -554,23 +571,101 @@ Add them again the next time you host.
 
 Yes, once your game has saved. Shared progress means the items, songs, chests, keys and pickups that other players shared with you. Co-op writes them into your game the same way your own pickups are written: through the game's own flag store, into the copy the game saves. So they behave like progress you made yourself:
 
-- **What is written into your save:** shared key items and upgrades, songs, bottles (empty), maps, compasses, boss keys, small keys, Gold Skulltula tokens, heart pieces, and the chests and one-time pickups that are shared ([host.md](host.md), [items.md](items.md)). They go into the save file the next time **the game** saves (an autosave, for example after you get an item yourself, or when you save from the menu). Co-op never saves the game itself: receiving a shared item does not save by itself. If you close the emulator before the game has saved, the newest changes are lost, as in normal play.
-- **Nothing is undone when you disconnect.** Leaving, losing the connection or the server closing takes nothing out of your game. You keep playing alone with everything you had, and the game saves it as usual.
+- **What is written into your save:** shared key items and upgrades, songs, bottles (empty), maps, compasses, boss keys, small keys, Gold Skulltula tokens, heart pieces, and the chests and one-time pickups that are shared ([host.md](host.md), [items.md](items.md)). They go into the save file the next time **the game** saves (an autosave, for example after you get an item yourself, or when you save from the menu). Co-op never saves the game itself: receiving a shared item does not save by itself. If you close the game before it has saved, the newest changes are lost, as in normal play.
+- **Nothing is undone when you disconnect.** Leaving, losing the connection or the host stopping takes nothing out of your game. You keep playing alone with everything you had, and the game saves it as usual.
 - **What is not shared, so it is only ever yours:** rupees, ammo, life and magic right now, what is in your bottles, your equipped gear and item buttons ([items.md](items.md), "Rules").
-- **While you are away**, you get nothing from the others. When you join again while the same server is still running, you get what they found in the meantime. You also keep what you found alone: the server merges both, and an item you have is never taken away.
-- **The server keeps nothing on disk.** Its list of shared progress lives only while its window is open. When it is started again, it fills again from the running game of the first player who joins (the host), so progress lasts in the players' saves, not on the server.
+- **While you are away**, you get nothing from the others. When you join again while the host is still hosting, you get what they found in the meantime. You also keep what you found alone: the server merges both, and an item you have is never taken away.
+- **Shared progress is not saved by the host's server.** The server is part of the host's game. It keeps the list of shared progress in memory only and stops when the host leaves or closes the game. When the host hosts again, the list fills again from the host's running game, so progress lasts in the players' saves.
 
 ## Troubleshooting
 
-| What you see | What to check |
-|---|---|
-| The panel stays on `connecting` (Join.bat says "Not connected yet") | Wrong address: the host reads it again from the server window's "Give your friends ONE of these" box. Is the server window still open? The host runs `check-hosting.cmd` and does what it prints. With a VPN: are you both online in the same VPN network? With port forwarding: the router rule is UDP, not TCP, and points at the host's Same-house address. |
-| `refused: name taken` | Another player uses that name, or you restarted after a crash and the server still holds it: wait a few seconds, or run `play.cmd change` and pick another name. A join made in the game (the title, the Multiplayer tab, Nucleus's "Join a game on this network") asks again for 12 seconds, then joins as "Name (2)" for that session ("(3)" and on if that is taken too; the saved name stays). |
-| `refused: another co-op version` | You and the host run different co-op releases (older and newer are never let play together): the older kit runs `Update.bat` ([setup.md](setup.md#updating)). The host's server window says which release each side has. |
-| `refused: wrong protocol version` (or a game build mismatch) | Not everyone has the same release: everyone runs `Update.bat` in their kit, the host too ([setup.md](setup.md#updating)); the server's window says which side is older and which release that is (the host's kit names it). Everyone also needs the same game version (`coop: game build ...` in the log). |
-| `connection lost; reconnecting` | The host's connection dropped or the server window was closed. It reconnects on its own when the server is back. |
-| High ping (over about 150 ms) or the others jump around | Distance or a slow connection. With a virtual LAN, try port forwarding instead. Close downloads and streams. |
-| The others show as a dot, not as Link | You have no puppet pack yet ([setup-emulator.md, step 4](setup-emulator.md#4-the-puppet-pack)), or they are in another area. |
-| Something else | Close the game, run `collect-logs.cmd` in the kit folder, then type `/bugreport` on the [Squadala! Discord](https://discord.gg/GwtRKAqng5) with a short description and the zip attached, never on a public issue. Addresses in it are masked. |
+For the Longshot kit, with **Host** and **Join** in the game. (Emulator kits: [Emulator kit troubleshooting](#emulator-kit-troubleshooting).) Find the words you see on the screen: the card or the note on **Host** / **Join**, or a line in the chat. Cannot find them? See [Still stuck](#still-stuck).
 
-The log is `emulator\user\log\eden_log.txt`; the co-op lines start with `coop:`. The server's log is in the host's `logs\` folder.
+Some messages still name `Join.bat` or a server window. In the Longshot kit there is neither: use **Join** and **Host** in the game. To update, take **Update now** in the Squadala window or run `Update.bat` in the kit's `Tools` folder ([setup.md, Updating](setup.md#updating); Linux: [setup-linux.md](setup-linux.md#steps)).
+
+### Host fails
+
+| What you see | What to do |
+|---|---|
+| `cannot listen on port 27510 or the ... after it: another program has it (is a co-op server window open already?)` | Close the other program that uses the port (a second game, an old server), or pick another number with **Port**, then host again. |
+| `Forward UDP 27510 to this PC` (Port `shut`) | Your router did not open the port. Friends may still get in with the invite code or a room. If not, [forward the UDP port](#without-a-vpn-port-forwarding) or use a [VPN](#when-the-invite-code-does-not-work-a-free-vpn-network). |
+| `UDP 27510 forwarded elsewhere` or `Port forwarded elsewhere` | The router already sends that port to another device. Press **Port** and pick another one. Friends then need the new code. |
+| `Only this network can join`, or `no invite code: no STUN server answered ...` | No internet address was found. Check your internet connection and that a firewall does not block UDP, then host again. On the same network or VPN, friends can still join. |
+| `Strict router: try a relay` (`your router gives every address its own port, so friends may not get through`) | Host with a room name ([relay](#advanced-relay-with-join-codes)), or use a [VPN](#when-the-invite-code-does-not-work-a-free-vpn-network). |
+| `relay: ...` (for example `cannot find the relay`) | Check your internet and the **Relay** setting (leave it empty to use Squadala's). A room name is 3 to 24 letters, digits, `-` or `_`. If another host has your room name, wait 30 seconds or pick another. |
+| `the join password is shorter than 6 characters`, `the join password has a space; use one without` | Change the join password, or leave it empty to get a random one. |
+| `the join password is ...` (longer than 128 bytes, has a control character), `join password not changed: ...` | Pick another join password of 6 or more characters, without spaces. |
+| `answer code not used: ...`, `there is no invite code this session, so no answer code`, `paste the friend's ANSWER CODE`, `an answer code is for the host's game` | Paste the friend's whole answer code while you host. If it is older than 10 minutes, or made from an old invite code, ask them to join again and send a new one. |
+| `that join password is kept for public games; choose another one` | Choose another join password. |
+| `a public game needs the game list's server (Relay) and a room name` | Set a room name, and leave **Relay** as it is, then host again. |
+| `Steam friends only needs Steam: turn on Settings > Use Steam ...`, `Steam: ...` | Start Steam, turn on **Use Steam**, host again. See [Steam](#steam-a-steam-code-and-the-friends-section-0150). |
+| `Steam stopped: host again to let friends in` | Those already playing stay. Host again to let more friends in. |
+| `the server runs, but this game's co-op did not start (see the log)`, `the co-op host stopped: ...` | Leave, restart the game and host again. If it happens again, send the logs ([Still stuck](#still-stuck)). |
+| `already hosting: leave first ...` or `already in a session: leave first ...` | Press **Leave** in the Multiplayer tab, then try again. |
+
+### Join fails
+
+After a refusal the game says `Turned away: <reason>` (on the title screen: `Your friend's game turned this one away: <reason>.`). The reason can stop at the first colon of the message below.
+
+| What you see | What to do |
+|---|---|
+| `wrong join password: ask the host for it, then start Join.bat again and type it`, or `this host asks for its join password on its own network too ...` | Ask the host for the password, type it on **Join a game**, join again. A new invite code or room line carries it. |
+| `the host restarted its server (it has a new join password now) ...` | Ask the host for the new invite code, then join with it. |
+| `another co-op version ...`, `wrong protocol version ...`, `the code is from a newer co-op version ...` | You and the host have different releases. Everyone updates to the newest one. |
+| `Runs 0.14.3`, `Older version` or `Newer version` on a game in the list | That game runs another release. The older side updates. |
+| `wrong game build` | Everyone needs the same game version (1.1.1, update v131072). |
+| `server full`, a game marked `(full)`, `This game is full. Try again when someone leaves.` | Wait for a free place. |
+| `name taken` | The game asks again for a few seconds, then joins as "Name (2)". If it still says this, change your name in **Co-op Settings**. |
+| `bad name`, `the name is longer than 16 characters` | Pick a name of 16 characters or fewer in **Co-op Settings**. |
+| `the host took you out of the game: you can join again` | The host kicked you. Join again. |
+| `the host banned you from this game` (`You cannot join that game again.`) | The host banned you. Joining again will not work. |
+| `the host did not let you in` | Ask the host, or try again later. |
+| `Waiting for the host to let you in` | The host has to accept you. Wait, or ask them. |
+| `the host plays another randomizer seed than this game ...`, `... plays a seed made outside the game`, `...'s randomizer is switched off`, `...'s randomizer settings changed`, `Your copy of seed ... is not the host's` | If the game offers to set up the host's seed, choose **Yes**; it restarts, then joins again. Otherwise follow what the card says. |
+| `your mods differ from the host's (a public game)` | Your game switches your mods to match when you are at the title screen. Then join again. |
+| `the host's game is still checking its randomizer seed: join again in a moment` | Wait a moment and join again. |
+| `public games need this game's player key ...` | Close the game, start it again, then join. |
+| `the server did not ask for the join password, so the game did not join it unencrypted ...` | Ask the host to update, then try again with a new invite code. |
+| `invite code not used: this is not a code ...`, `... a letter of the code is wrong or missing ...`, `... the code does not make sense ...`, `... this is the other kind of code ...` | Copy the whole code again and use **Paste code and join**. An invite code goes into **Join**. An answer code goes to the host, who uses **Paste answer code**. |
+| `paste the invite code the host sent you, or type the host's address`, `'...' is neither an invite code nor an address this PC can find` | Paste the code or type the address exactly as the host sent it. |
+| `type the join password the host sent you (every session has one)` | Type the password. |
+| `the relay knows no join code or room ...`, `the relay has no room ...`, `the relay does not know this join code ...` | Check the name or code with the host. A join code changes every time the host starts. |
+| `the relay did not let this code or room name in: too many wrong ones ...` | Check the code with the host and **Join** again. If it is right and you still see this, wait 10 minutes. It counts your whole network. |
+| `that host already has the most players the relay lets in` | Wait for a free place. |
+| `no answer from the relay ...`, `cannot find the relay ...` | Check your internet, and the **Relay** setting. |
+| `the host's PC did not answer directly: send the host this ANSWER CODE ...` | Send the host your answer code in a DM. They press **Paste answer code**. |
+| `still no way in after 3 minutes ...` | Both routers block a direct way. Use a [VPN](#when-the-invite-code-does-not-work-a-free-vpn-network). |
+| `a Steam code needs Steam: turn on Settings > Use Steam ...` | Start Steam, turn on **Use Steam**, join again. |
+| `Steam: the host plays another co-op version (protocol ..., this game ...)` | Everyone updates to the newest release. |
+| `Steam: that is not a Steam code ...`, `Steam: that Steam code is not a Squadala co-op game`, `Steam: that lobby has no host`, `Steam: the host left that game` | Ask the host for the current Steam code. |
+| `Steam: Steam did not let this game into that lobby (a wrong code, the host left, or not friends)`, `Steam: this game lets in only its host's Steam friends` | Check the code, and be Steam friends with the host. |
+| `Steam: the host's game did not answer through Steam`, `Steam: nothing from the host through Steam for a minute`, `Steam: the Steam link ended` | Check that both have Steam running and the host is still hosting, then try again. |
+| `... (is a Join.bat helper window open? close it)` | Another game or an old helper window on this PC holds the port. Close it, or restart the PC, then join again. |
+| It stays on `Connecting...` | Wrong address, or nothing reaches the host. Ask the host for the code again. With port forwarding the rule is UDP, not TCP. With a VPN, both must be in the same VPN network. |
+| `this game's co-op did not start (see the log)`, `the network did not start (ENet)`, `Co-op did not start.`, `the co-op join helper stopped: ...`, `the relay join stopped: ...`, `the Steam link stopped: ...` | Restart the game and try again. If it happens again, send the logs. |
+| `Co-op came with the game's start: start the game again to change it.` | Close the game and start it again with `Start Squadala`. |
+
+### Dropped while playing
+
+| What you see | What to do |
+|---|---|
+| `connection lost, reconnecting` | Wait: it tries to get back in. If co-op stops, the game tries the last game again up to 5 times (after 5 seconds, then every 15). After that, use **Join** yourself. |
+| `connection too slow for the game's traffic, reconnecting` | Close downloads and streams. It gets you back in by itself. |
+| `the server could not send this game a message, reconnecting` | Wait: you get everything again when you are back. |
+| `The host ended the session.` | The host left or closed the game. Play on alone, or join again when they host. The game does not retry. |
+| `Turned away: the host took you out of the game` or `... banned you ...` | See the kick and ban rows above. |
+| High ping (over about 150 ms), others jump around | Distance or a slow line. With a VPN, try port forwarding instead. |
+| Others show as a dot, not as Link | They are in another area, or the puppet pack is missing: restart the game so the kit makes it. |
+
+### After the session
+
+| What you see | What to do |
+|---|---|
+| `Co-op stopped. You play on alone.` | Normal. **Host** or **Join** to play together again. |
+| Shared items after leaving | See [Does shared progress stay in my save after I disconnect?](#does-shared-progress-stay-in-my-save-after-i-disconnect) |
+
+### Still stuck
+
+Close the game. On Windows run `collect-logs.cmd` in the kit folder; on Linux run `bash collect-logs.sh`. Then type `/bugreport` on the [Squadala! Discord](https://discord.gg/GwtRKAqng5) with a short description and the zip attached, never on a public issue. Addresses in it are masked.
+
+The game log on Windows is `%LOCALAPPDATA%\Squadala\profile\squadala-run.log`. On Linux it is `longshot_log.txt` (the zip collects it). Co-op lines start with `coop:`.

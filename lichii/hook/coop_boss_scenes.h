@@ -274,6 +274,8 @@ public:
     static constexpr std::uint32_t kLeadMaxMs = 600;
     static constexpr std::uint64_t kReaskUs = 500'000;
     static constexpr std::uint64_t kSettleAskUs = 300'000;
+    // Review rule R4: a held death not taken this long after its time is asked again at once (holds off).
+    static constexpr std::uint64_t kOutroAgainUs = 1'000'000;
     static constexpr std::uint8_t kHeldRows = 10;  // the ten bosses (never a mid-fight stage change)
     // The design: C3, the starter's end skips ours only when both started within kApartUs; C4, a cutscene our game
     // played within kReplayUs (an owner change, a reload) is skipped at once, never played again or started for all.

@@ -864,7 +864,7 @@ A boss's intro and death play for everyone in the boss's area, and its one heart
 
 | Type | Name | Channel | Sent by | Body |
 |---|---|---|---|---|
-| 520 | `BOSS_SCENE` | 0 | both | `u8` player field, scene (string, 1 to 64: the sender's), `u8` boss (0 to 15, the index in `coop_boss_scenes.cpp`'s table), `u8` kind (1 intro started, 2 the starter's intro ended, 3 death started, 4 death ended; others refused), 3 x `f32` the sender's Link (finite) |
+| 520 | `BOSS_SCENE` | 0 | both | `u8` player field, scene (string, 1 to 64: the sender's), `u8` boss (0 to 15, the index in `coop_boss_scenes.cpp`'s table), `u8` kind (1 intro started, 2 the starter's intro ended, 3 death started, 4 death ended; others refused), 3 x `f32` the sender's Link (finite), then (protocol 28, design-boss-rally-0151 P-D) an optional `u16` `start_in_ms` (written only when not 0, so a 0.15.1 reader refuses only a body that carries it): a start's shared time, every game of the area asks the event this many ms after the send, less its own round trip (absent or 0: at once; 0xffff on an intro start: a copy's game asks the boss's owner to start it) |
 | 521 | `BOSS_HEART` | 0 | both | `u8` player field (a claim: the claimer; the server's answer: the winner), `u8` boss (0 to 15), `u8` given (0 a claim, from a game; 1 the server's answer; others refused), `u32` maximum life in quarter hearts (1 to 80) |
 | 522 | `BOSS_ALIVE` | 1 | both | `u8` player field (the host), `u16` known, `u16` alive (bit N = boss N of `CoopBossBeaten::Sets()`: 0 to 7 the dungeon bosses, 8 Ganondorf, 9 Ganon; both within 0x03ff, alive within known; others refused). Row 159, no protocol change: an older game drops the unknown type |
 

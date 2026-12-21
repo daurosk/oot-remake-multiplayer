@@ -299,7 +299,10 @@ TEST_CASE("truncated buffers are refused at every length") {
                                   (std::holds_alternative<PlayerId>(m) && (full.size() - n) % kPcPartBytes == 0) ||
                                   // DAMAGE without its optional hit place (protocol 12), and only that
                                   (std::holds_alternative<Damage>(m) && std::get<Damage>(m).hit_at &&
-                                   n == full.size() - 12);
+                                   n == full.size() - 12) ||
+                                  // BOSS_SCENE without its optional start_in_ms (protocol 28, P-D), and only that
+                                  (std::holds_alternative<BossScene>(m) && std::get<BossScene>(m).start_in_ms != 0 &&
+                                   n == full.size() - 2);
           CHECK(may_shrink);
         }
       }
@@ -4228,10 +4231,10 @@ TEST_CASE("BOSS_SCENE start_in_ms: round trip, absent reads as 0 (build-boss-ral
   REQUIRE(decode(b, back) == Error::none);
   CHECK(std::get<BossScene>(back).start_in_ms == 250);
   CHECK(back == Message{timed});
-  // A protocol 27 body (no start_in_ms): its last two bytes gone, the header's length with them.
-  Bytes old = must_encode(BossScene{0, "FireTemple", 4, BossSceneKind::intro_start, {}});
-  old.resize(old.size() - 2);
-  fix_length(old);
+  // start_in_ms 0 is not written: the same body a 0.15.1 game writes and reads (2 bytes shorter), read back as 0.
+  BossScene plain{0, "FireTemple", 4, BossSceneKind::intro_start, {-82.0f, 40.0f, 0.0f}};
+  Bytes old = must_encode(plain);
+  CHECK(old.size() + 2 == b.size());
   REQUIRE(decode(old, back) == Error::none);
   CHECK(std::get<BossScene>(back).start_in_ms == 0);
   CHECK(kProtocolVersion >= 28);

@@ -3903,7 +3903,8 @@ Error encode_body(const LocalMessage& m, Writer& w) { return encode_envelope(m, 
 Error decode_body(Reader& r, LocalMessage& m) { return decode_envelope(r, m, local_message_carries); }
 
 // BOSS_SCENE: u8 player, scene, u8 boss (0 to 15), u8 kind (1 to 4), 3 x f32 position, u16 start_in_ms (protocol 28:
-// always written; a body without it reads as 0).
+// written only when not 0, so a scene with no shared start is the same body a protocol 28 reader of 0.15.1 reads;
+// a body without it reads as 0).
 Error check_boss_scene(const BossScene& m) {
   if (!valid_player_or_self(m.player_number) || m.scene.empty() || m.boss > kMaxSceneBoss) {
     return Error::bad_value;
@@ -3923,7 +3924,7 @@ Error encode_body(const BossScene& m, Writer& w) {
   w.u8(m.boss);
   w.u8(static_cast<std::uint8_t>(m.kind));
   for (float f : m.position) w.f32(f);
-  w.u16(m.start_in_ms);
+  if (m.start_in_ms != 0) w.u16(m.start_in_ms);
   return Error::none;
 }
 

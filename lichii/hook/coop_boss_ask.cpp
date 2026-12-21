@@ -78,6 +78,8 @@ void Book::MarkIn(std::uint64_t key, std::uint32_t seq, std::uint64_t now_us, st
     if (c.owner != owner) {  // a hand-over: the new owner's seqs are its own count
         c.owner = owner;
         c.seq = 0;
+        c.passed_seq = 0;  // C1: the old owner's pass is not the new owner's (its seq 1 is a new ask)
+        c.passed_at = 0;
     }
     if (seq == 0 || seq == c.seq) return;
     c.seq = seq;

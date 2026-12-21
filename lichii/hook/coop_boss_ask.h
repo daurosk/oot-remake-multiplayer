@@ -32,7 +32,8 @@ inline constexpr std::uint64_t kHoldMaxUs = 90'000'000;    // a held copy reques
 // fix-twinrova-merge-0144) kHoldDeadUs.
 inline constexpr std::uint64_t kHoldDeadUs = 5'000'000;
 inline constexpr std::uint64_t kHoldArrestUs = 10'000'000;
-inline constexpr std::uint64_t kPassUs = 1'000'000;      // C1: one owner ask lets its copy's request through this long
+inline constexpr std::uint64_t kPassUs = 4'000'000;      // C1: one owner ask lets its copy's request through this long
+// (past the requester's 3 s wait for a free moment: a request still waiting is the same ask)
 inline constexpr std::uint64_t kMarkUs = kOwnerAskUs;      // the owner's mark rides the boss's samples this long
 
 // One boss of the walk in our game (the glue's Publish, every frame).

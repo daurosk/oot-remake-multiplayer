@@ -78,7 +78,9 @@ namespace coop::protocol {
 // 28 (0.15.1, on top of 27): design-boss-copy-smooth-0151 P1, a boss's and its parts' OBJECT_SAMPLE animation and
 // slot frames are their playing frame (AS slot +0x10c), no longer +0xe8 (same fields). A 27 game would read them as
 // +0xe8 frames and seek its copy every sample, so mixed versions are refused at HELLO.
-// Also in 28: BOSS_SCENE start_in_ms (design-boss-rally-0151 P-D; a 27 reader refuses the longer body as trailing bytes).
+// Also in 28: BOSS_SCENE start_in_ms (design-boss-rally-0151 P-D): written only when not 0, so
+// a 0.15.1 game reads every other BOSS_SCENE; it refuses a shared start's longer body (trailing bytes) and plays
+// that scene on its own as before.
 inline constexpr std::uint16_t kProtocolVersion = 28;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game

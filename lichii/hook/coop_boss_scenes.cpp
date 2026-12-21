@@ -791,7 +791,7 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
     if (!r.searched && b < kHeldRows) {
         const std::uint32_t bit = 1u << (b + (kind == Kind::intro ? 0 : 16));
         Fight& hf = fights_[b];
-        if (!r.taken && (last_hold_ & bit) != 0 && hf.held.empty() &&
+        if (!r.taken && (last_hold_ & bit) != 0 && (hf.held.empty() || hf.held_done) &&
             (kind == Kind::intro ? hf.phase == Phase::none : hf.phase < Phase::outro)) {
             if (kind == Kind::intro && local.boss_ours == false) {
                 // The design, C2: our copy asked its boss's start before its owner's game: the owner starts it for
@@ -1042,12 +1042,21 @@ void Director::ScheduleStep(std::uint8_t b, const Local& local, std::uint64_t no
             out.play = f.held;
             out.log.push_back(std::string(flow) + ": the shared start: asking our held " + f.held + " (held " +
                               std::to_string((now_us - f.at) / 1000) + " ms)");
-        } else if (f.reask_at == 0 && now_us - f.start_at >= kJoinUs + kReaskUs) {
+        } else if (f.reask_at == 0 &&
+                   now_us - f.start_at >= (f.held_kind == Kind::outro ? kOutroAgainUs : kJoinUs + kReaskUs)) {
             // Design N5 fallback: the held ask did not come back: nothing is held any more this session.
             f.held_done = true;
             holds_on_ = false;
-            out.log.push_back(std::string(flow) + ": intro held " + std::to_string((now_us - f.at) / 1000) +
+            out.log.push_back(std::string(flow) + (f.held_kind == Kind::intro ? ": intro" : ": death") + " held " +
+                              std::to_string((now_us - f.at) / 1000) +
                               " ms, re-asked: not taken: no more holds this session (each game starts on hearing)");
+            // Review rule R4: a held death is never dropped (the boss's clear, its heart and its warp hang on it):
+            // asked again at once, now that nothing is held.
+            if (f.held_kind == Kind::outro && !out.play) {
+                f.asked_at = now_us;
+                out.play = f.held;
+                out.log.push_back(std::string(flow) + ": our held death asked again now (" + f.held + ")");
+            }
             if (f.held_kind == Kind::intro && f.phase == Phase::intro && f.starter == local.self &&
                 !(playing_ && playing_->boss == b)) {
                 f.phase = Phase::fight;

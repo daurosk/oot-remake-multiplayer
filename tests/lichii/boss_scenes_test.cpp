@@ -2051,6 +2051,56 @@ TEST_CASE("build-boss-rally-pd: the death starts at T for every member") {
     CHECK(out.play.has_value());
 }
 
+TEST_CASE("build-boss-rally-pd (review): the owner that held and started the intro still starts the held death") {
+    Director a;
+    Local owner = FireAt(VolvRoom(), 1);
+    owner.boss_made = true;
+    owner.boss_ours = true;
+    owner.boss_alive = true;
+    Actions out = a.Tick(owner, {}, 1'000'000);
+    out = a.Tick(owner, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    out = a.Tick(owner, {}, 1'300'000);
+    CHECK(out.play == std::optional<std::string>("SageOfFire_BossAppear"));
+    out = a.Tick(FireAt(VolvRoom(), 1, true), {Request{"SageOfFire_BossAppear", true}}, 1'350'000);
+    out = a.Tick(owner, {}, 20'000'000);  // the intro over: the fight is on
+    CHECK(a.phase(kVolv) == Phase::fight);
+    CHECK((out.hold & kDeathBit) != 0);
+    // Its death, refused by the hold: our game starts it for the area (the intro's held ask is done, not in the way).
+    out = a.Tick(owner, {Request{"Dm_FireTemple_BossOut", false}}, 30'000'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::outro_start);
+    CHECK(out.send[0].start_in_ms == 250);
+    CHECK(a.phase(kVolv) == Phase::outro);
+}
+
+TEST_CASE("build-boss-rally-pd (review R4): a held death not taken at T + 1 s is asked again at once, logged") {
+    Director a;
+    Local owner = FireAt(VolvRoom(), 1);
+    owner.boss_made = true;
+    owner.boss_ours = true;
+    owner.boss_alive = true;
+    a.Tick(owner, {}, 1'000'000);
+    Actions out = a.Tick(owner, {Request{"Dm_FireTemple_BossOut", false}}, 1'100'000);
+    REQUIRE(out.send.size() == 1);
+    out = a.Tick(owner, {}, 1'350'000);
+    REQUIRE(out.play == std::optional<std::string>("Dm_FireTemple_BossOut"));
+    // Our game refuses it at T (mid-move): nothing more until T + 1 s.
+    out = a.Tick(owner, {Request{"Dm_FireTemple_BossOut", false}}, 1'400'000);
+    CHECK_FALSE(out.play);
+    out = a.Tick(owner, {}, 2'000'000);
+    CHECK_FALSE(out.play);
+    out = a.Tick(owner, {}, 2'360'000);
+    CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossOut"));
+    CHECK_FALSE(a.HoldsOn());
+    CHECK((out.hold & kDeathBit) == 0);
+    bool logged = false;
+    for (const auto& line : out.log) {
+        logged = logged || line.find("held death asked again now") != std::string::npos;
+    }
+    CHECK(logged);
+}
+
 TEST_CASE("build-boss-rally-pd: a held ask not taken after its time turns the holds off (design N5 fallback)") {
     Director a;
     Local la = FireAt(VolvRoom(), 1);

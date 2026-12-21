@@ -1216,6 +1216,41 @@ TEST_CASE("fix-gohma-walls-0144: Gohma's copy is put in her owner's surface stat
         (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
         CHECK(t.GetCounts().copy_refused == 2);
     }
+    {
+        // fix-owner-gohma-stuck-air-0152 (Gohma hung in the air at her fight start until her owner's wall-climb): her
+        // landing's put (ceiling 2 -> ground 0) not taken once is asked again while the owner's state stays 0, and goes
+        // in once the game takes it; the owner's next state is not needed.
+        Table t;
+        FakeGuest g;
+        g.move_refused = true;
+        g.Cct(kQueen, kQueenCct, 2);
+        Publish(t, Theirs(kQueen, kGohma));
+        t.Receive(kQueen, State({{kCctMoveKey.id, 0}}));
+        (void)run(t, g, static_cast<int>(kCopyBackFrames) + 2);
+        CHECK(t.GetCounts().copy_refused == 1);
+        (void)run(t, g, static_cast<int>(kCctRetryFrames + kCopyBackFrames) + 2);
+        CHECK(t.GetCounts().copy_refused == 2);  // (asked again, still refused)
+        // Held in the old state kCctStuckFrames: noted once, with its tries.
+        (void)run(t, g, static_cast<int>(kCctStuckFrames));
+        auto notes = t.TakeNotes();
+        CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
+                  return n.find("its body in CCT move state 2, its owner's 0") != std::string::npos;
+              }) == 1);
+        CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
+                  return n.find("NOT in (try 1,") != std::string::npos;
+              }) == 1);
+        // The game takes it now: in at the next try, with no new state of the owner's.
+        g.move_refused = false;
+        (void)run(t, g, static_cast<int>(kCctRetryFrames + kCopyBackFrames) + 2);
+        CHECK(g.MoveState(kQueenCct) == 0);
+        CHECK(t.GetCounts().moves == 1);
+        notes = t.TakeNotes();
+        CHECK(std::count_if(notes.begin(), notes.end(), [](const std::string& n) {
+                  return n.find("its owner's 0: in at try") != std::string::npos;
+              }) == 1);
+        // In step: nothing more asked.
+        CHECK(run(t, g, 2 * static_cast<int>(kCctRetryFrames)) == 0);
+    }
 }
 
 TEST_CASE("boss-copy-sync: a copy's own blackboard write is put back to its owner's value through the game's setters") {

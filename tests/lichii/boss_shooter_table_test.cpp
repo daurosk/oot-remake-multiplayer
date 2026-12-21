@@ -1472,6 +1472,9 @@ TEST_CASE("boss rally P-A: the owner makes one return per shot, from the aimed p
     CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 1, 0.5f}, 3, 2, 2000) == Table::Verdict::stale);  // an older shoot
     CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 2, 2000) == Table::Verdict::applied);
     CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 0.0f}, 2, 2, 2001) == Table::Verdict::repeat);  // the first won
+    // P-C R2: the reflect waits for the next pick in slot 0 (Picked).
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2010));
+    t.Picked(kBoss);
     const auto call = t.Step(g, false, 0, kMain, 2010);
     REQUIRE(call);
     CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
@@ -1493,6 +1496,18 @@ TEST_CASE("boss rally P-A: the owner makes one return per shot, from the aimed p
     c.SetOn(true);
     c.Publish(Part(Role::copy));
     CHECK(c.ApplyReturn(kBoss, {kLightBall, 2, 2, 0.0f}, 3, std::nullopt, 2000) == Table::Verdict::not_owner);
+}
+
+TEST_CASE("boss rally P-C R2: with no next pick the owner's reflect goes after kPickWaitMs") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    OwnerShot(t, g);
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, std::nullopt, 2000) == Table::Verdict::applied);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2000 + Table::kPickWaitMs - 1));
+    const auto call = t.Step(g, false, 0, kMain, 2000 + Table::kPickWaitMs);
+    REQUIRE(call);
+    CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
 }
 
 TEST_CASE("boss rally P-A: a copy says its Link's return with the owner's record and seq, once") {

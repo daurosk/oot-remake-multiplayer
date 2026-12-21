@@ -26,6 +26,7 @@
 #include "coop_boss_scenes.h"
 #include "coop_boss_watch.h"
 #include "coop_boss_aim.h"  // design-boss-target-steer-0142 phase 1
+#include "coop_boss_rally.h"  // design-boss-rally-0151 P-C
 #include "coop_dbno_game.h"  // design-boss-twinrova-ganondorf-0144 G1: OurState
 #include "coop_core_switches.h"  // design-boss-owner-model-0144 phase 1b: BossSteerAll
 #include "coop_boss_ask.h"  // design-boss-event-flag-0142 phase 1
@@ -1458,6 +1459,48 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 }
             }
         }
+        // design-boss-rally-0151 P-C (PC-1, R2): while a rally ball of it flies, slot 0 is not steered (its parry
+        // sends the ball at slot 0). A return by P_n: the next pick goes in slot 0 now, before the owner's reflect
+        // call (the shooter table holds that call until Picked, at most kPickWaitMs).
+        const std::uint64_t now_ms = now_us / 1000;
+        if (const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms); rally.locked) {
+            static std::uint32_t rally_said = 0;
+            if (rally.returner) {
+                std::vector<CoopBossRally::Fit> fit;
+                for (const auto& c : candidates) {
+                    if (c.ok) fit.push_back({c.player, c.at});
+                }
+                const std::uint8_t next = CoopBossRally::NextPick(*boss_at, fit, *rally.returner);
+                const std::uint64_t want = next == 0 ? link : director.NativeDressedActor(next);
+                const auto l = slot_links.find(r.key);
+                if (!call && (main_base == 0 || want == 0 || l == slot_links.end() ||
+                              r.kind != CoopBossWatch::aim_addr::kKindActor)) {
+                    // Slot 0 cannot be set now: the ball stays at the one who returned it, the reflect goes at once.
+                    CoopBossRally::TheRally().Aimed(r.actor, *rally.returner, now_ms);
+                } else if (!call) {
+                    if (r.target != want) {
+                        TheAimGate().Did(r.key, want, now_us);
+                        CoopPuppet::Call c;
+                        c.function = main_base + CoopBossAim::kActorLinkSet;
+                        c.x[0] = l->second;
+                        c.x[1] = want;
+                        c.x[2] = 0;
+                        call = c;
+                    }
+                    CoopBossRally::TheRally().Aimed(r.actor, next, now_ms);
+                    if (++rally_said <= 32 || rally_said % 200 == 0) {
+                        LOG_INFO(Core, "coop: rally: {} returned it in {} ms ({}): the ball goes to {} next", who(*rally.returner),
+                                 now_ms - rally.leg_ms, r.actor, who(next));
+                    }
+                }
+            } else if (rally.fresh && (++rally_said <= 32 || rally_said % 200 == 0)) {
+                LOG_INFO(Core, "coop: rally: {} ball aimed at {}: slot 0 is not steered while it flies", r.actor,
+                         rally.target ? who(*rally.target) : std::string("its own pick"));
+            }
+            CoopBossAim::TheBoard().Own(r.key, rally.target);
+            if (rally.target) root.player = *rally.target;
+            continue;
+        }
         const bool hold = TheAimHold().Held(r.key, now_us, attack_sign);
         const auto mood = CoopBossAim::TheBoard().MoodOf(r.key, now_us);
         bool force = false;
@@ -1502,6 +1545,20 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         const auto pick = TheAimPolicy().Choose(r.key, *boss_at, candidates, mood, hold);
         CoopBossAim::TheBoard().Own(r.key, pick ? std::optional(pick->player) : std::nullopt);
         if (pick) root.player = pick->player;
+        // design-boss-rally-0151 P-C: whom slot 0 holds now (the pick may wait at the gate): the ball shot next
+        // flies at that player.
+        if (r.kind == CoopBossWatch::aim_addr::kKindActor && r.target != 0) {
+            if (r.target == link) {
+                CoopBossRally::TheRally().Aimed(r.actor, 0, now_ms);
+            } else {
+                for (const auto& c : candidates) {
+                    if (c.player != 0 && director.NativeDressedActor(c.player) == r.target) {
+                        CoopBossRally::TheRally().Aimed(r.actor, c.player, now_ms);
+                        break;
+                    }
+                }
+            }
+        }
         if (refill) {
             // G1: our Link first when it is up and here (its attack permission is sure), else the policy's pick.
             const bool link_up = link != 0 && CoopDbno::OurState() == CoopDbno::State::up &&

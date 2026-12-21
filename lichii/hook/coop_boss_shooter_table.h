@@ -213,6 +213,9 @@ public:
     static constexpr float kNearM = 2.0f;   // the owner: a player not the ball's target counts only this near it (PA-6)
     static constexpr float kEndM = 1.5f;    // a copy: a reflected ball ends this near its boss (PA-5)
     static constexpr std::uint64_t kReflectedKeepMs = 5000;  // a copy: a reflected ball not ended is let go
+    // design-boss-rally-0151 P-C (R2): the owner's reflect of another player's return waits this long at most for
+    // the next pick to be in its target slot 0 (Picked), so the boss's parry goes at the next player.
+    static constexpr std::uint64_t kPickWaitMs = 250;
     enum class Verdict : std::uint8_t { applied, not_owner, repeat, too_soon, too_far, stale };
     static const char* NameOf(Verdict v);
     // The owner: another player's return (DAMAGE cause rally_return). `target`: the player the boss aims at now
@@ -220,6 +223,8 @@ public:
     // with RequestChangeStateReflected, then listed as a reflect for the copies.
     Verdict ApplyReturn(std::uint64_t actor, const coop::protocol::RallyReturn& r, std::uint8_t from,
                         std::optional<std::uint8_t> target, std::uint64_t now_ms);
+    // R2: the next pick of `actor`'s rally is in its target slot 0 (CoopBossRally, Steer): its waiting reflects go.
+    void Picked(std::uint64_t actor);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
     // Its record is looked up in each part's shooter (CoopShotReflect::FindRecord). The owner: the game did it,
     // listed as a reflect (once per shoot). A copy: said to the owner (TakeReturns), with the owner's record and
@@ -247,6 +252,7 @@ private:
         std::uint64_t since_ms = 0;  // waiting for a template since (0: not yet)
         bool by_body = false;        // our caller's call was built from the owner's body
         bool end = false;            // a copy: our sleep of a reflected ball that reached its boss (local)
+        std::uint64_t wait_until = 0;  // R2: the owner's reflect waits for Picked until then (0: goes now)
     };
     struct Reflected {
         std::int32_t local = -1;     // our record

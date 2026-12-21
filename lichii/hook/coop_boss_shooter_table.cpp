@@ -830,6 +830,7 @@ Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::Ral
     t.shot.asked = r.index;
     t.shot.index = r.index;
     t.local = r.index;
+    t.wait_until = now_ms + kPickWaitMs;  // R2: the next pick first (Picked)
     // Before our own later calls (the ball is in flight now), but after a call already issued and not answered.
     const bool front_in_flight = pending_ == Pending::call && pending_actor_ == actor && !e.queue.empty();
     e.queue.insert(front_in_flight ? e.queue.begin() + 1 : e.queue.begin(), t);
@@ -838,6 +839,17 @@ Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::Ral
              " record " + std::to_string(r.index) + "): made here, its copies follow");
     }
     return v;
+}
+
+void Table::Picked(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end()) {
+        return;
+    }
+    for (Todo& t : it->second.queue) {
+        t.wait_until = 0;
+    }
 }
 
 bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms) {
@@ -1124,6 +1136,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             c.x[2] = static_cast<std::uint64_t>(static_cast<std::int64_t>(t.local));
         } else if (kind == Kind::reflect && e.member.role == Role::owner) {
             // design-boss-rally-0151 P-A: another player's return of our ball (ApplyReturn).
+            if (t.wait_until != 0 && now_ms < t.wait_until) {
+                continue;  // P-C R2: the next pick is not in its slot 0 yet
+            }
             c.function = main_base + CoopShotReflect::addr::kRequestChangeStateReflected;
             c.x[1] = t.shot.key;
             c.x[2] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(t.local));

@@ -79,6 +79,9 @@
 #include "coop_brain_state.h"
 #include "coop_boss_orders.h"
 #include "coop_boss_shooter_table.h"
+#include "coop_boss_aim.h"  // design-boss-rally-0151 P-C: Board().Self()
+#include "coop_boss_rally.h"  // design-boss-rally-0151 P-C
+#include "coop_enemy_shots.h"
 #include "coop_boss_shots.h"
 #include "coop_difficulty.h"
 #include "coop_rogue_effects_game.h"  // Trial of Courage: DevOn (LICHII_COOP_ROGUE_DEV)
@@ -4232,10 +4235,35 @@ public:
                 }
                 // P-A: other games' rally returns on our bosses (the table decides: one per shot, near the aimed
                 // player), and our own Link's returns on our copies, to their owners.
+                // design-boss-rally-0151 P-C: the player the ball flies at (PA-6's too_far) and, on an applied
+                // return, the next pick (Steer) before the reflect call (R2: Picked).
+                CoopBossRally::Rally& rally = CoopBossRally::TheRally();
+                const auto name_of = [&list](std::uint64_t address) {
+                    for (const CoopBossNative::Boss& b : list) {
+                        if (b.actor == address) return std::string_view(b.name);
+                    }
+                    return std::string_view();
+                };
+                for (const std::string& name : rally.TakePicked()) {
+                    for (const CoopBossNative::Boss& b : list) {
+                        if (b.name == name) shooter.Picked(b.actor);
+                    }
+                }
                 for (const Sync::RallyIn& in : sync_.TakeRallyIn()) {
-                    const auto verdict = shooter.ApplyReturn(in.address, in.rally, in.from, std::nullopt, SteadyNowMs());
-                    LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}): {}", in.from, in.rally.index,
-                             in.rally.seq, CoopBossShooter::Table::NameOf(verdict));
+                    const std::string_view boss = name_of(in.address);
+                    std::optional<std::uint8_t> target;
+                    if (const auto t = boss.empty() ? std::nullopt : rally.Target(boss, SteadyNowMs())) {
+                        target = *t == 0 ? CoopBossAim::TheBoard().Self() : *t;  // (local 0: our Link)
+                        if (*target == 0) target.reset();  // (our number not known yet)
+                    }
+                    const auto verdict = shooter.ApplyReturn(in.address, in.rally, in.from, target, SteadyNowMs());
+                    LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}, aimed at {}): {}", in.from,
+                             in.rally.index, in.rally.seq, target ? "P" + std::to_string(*target) : std::string("?"),
+                             CoopBossShooter::Table::NameOf(verdict));
+                    if (verdict == CoopBossShooter::Table::Verdict::applied &&
+                        (boss.empty() || !rally.Returned(boss, in.from, SteadyNowMs()))) {
+                        shooter.Picked(in.address);  // not steered: no next pick comes, the reflect goes now
+                    }
                 }
                 for (const CoopBossShooter::Table::Return& out : shooter.TakeReturns()) {
                     sync_.SendRallyReturn(out.actor, out.rally);
@@ -7765,7 +7793,9 @@ private:
                 CoopScrubSale::TheBusy().See(t.hash, distance, now_us, t.in_event);
             }
         }
-        sync_.SetRallyMakers(RallyMakers(rally_balls));  // row 211: for this walk's Tick (AttackWithRally)
+        const std::vector<std::string_view> rally_makers = RallyMakers(rally_balls);
+        CoopBossRally::TheRally().Balls(rally_makers, SteadyNowMs());  // design-boss-rally-0151 P-C: PC-1's lock
+        sync_.SetRallyMakers(rally_makers);  // row 211: for this walk's Tick (AttackWithRally)
         // Rows 177/211, design-boss-rally-0151 P-A: a rally ball is one shared ball (never a split shot), so the one
         // our Link sent back is the owner's: in the owner's game its boss's own AI answers it; in a copy's game the
         // swing goes to the owner as DAMAGE rally_return (cause 15, with the owner's shot index and seq and our Link's
@@ -7787,6 +7817,13 @@ private:
                 ReaderGuest guest(r);
                 const bool said =
                     CoopBossShooter::TheTable().OurReturn(guest, rally_returned_at[i], distance, SteadyNowMs());
+                if (said) {
+                    // design-boss-rally-0151 P-C: the owner: our Link's own return; its boss's next pick (Steer). (A
+                    // copy's boss is not steered here: Returned leaves it.)
+                    for (const std::string_view maker : CoopEnemyShots::MakersOf(rally_returned[i])) {
+                        CoopBossRally::TheRally().Returned(maker, 0, SteadyNowMs());
+                    }
+                }
                 LOG_INFO(Core, "coop: objects: {} {:#x} sent back by our Link: its owner's boss answers it (one "
                                "shared ball, rows 177/211){}",
                          rally_returned[i], rally_returned_at[i], said ? ", said to the owner" : "");

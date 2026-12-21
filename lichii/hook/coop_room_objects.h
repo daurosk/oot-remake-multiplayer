@@ -111,6 +111,11 @@ inline constexpr std::string_view kOwnGuard = "own";
 bool OwnGuarded(const SwitchPlug& line);
 // A fire plug line (Burning, isBurning): its log lines say "torch".
 bool FireLine(const SwitchPlug& line);
+// sync-holes p2 (design-sync-holes-sweep-0152 phase 2): a light plug line (isLightMax, LightHit): its log lines say
+// "light". The Spirit Temple's big mirror (LightHit) makes the beam below it in every game while one game's light
+// falls on it. The goddess face and the lift's sun switch raise an event asker and have no line: their results come
+// by shared flags (room_objects.py light_lines prints each).
+bool LightLine(const SwitchPlug& line);
 struct GuardFlag {
     std::string_view flag;
     bool at_load = false;  // written "load:<flag>": read by the room only when it loads

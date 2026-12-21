@@ -37,6 +37,10 @@
 // the event is its own completion, never a replay; a game whose player lit nothing holds nothing and gets the result
 // as before. Log: "sync: torch from P<n>: <name> Burning at <place> (held|not held)".
 //
+// sync-holes p2 (phase 2): and the Spirit Temple's big mirror (LightHit), which raises no asker: held like a timed
+// switch, so the beam it throws (Obj_SpiritTemple_RayShaft_A_06) is there in every game while one game's light falls on
+// it. Log: "sync: light from P<n>: ...".
+//
 // Solo: no other player in the scene, nothing is sent; no SWITCH_STATE received, nothing is held. Reads only.
 // LICHII_COOP_SWITCH_SHARE=0 turns it off; =probe sends and logs but never sets. No emulator code
 // (tests/lichii/switch_share_test.cpp).

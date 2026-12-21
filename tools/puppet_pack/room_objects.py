@@ -73,6 +73,21 @@ def is_fire(name, plug):
     return any(rx.match(name) and plug == p for rx, p in FIRE_PLUGS)
 
 
+# sync-holes p2 (design-sync-holes-sweep-0152, phase 2): the light plugs. Each family's AI raises them itself while light
+# falls on the object in its own game (QueryChemicalIsIrradiated in its root.ainb): a sun switch and the Spirit Temple's
+# goddess face when lit long enough (isLightMax), the big mirror at once (LightHit). The beam is each game's own.
+LIGHT_PLUGS = (
+    (re.compile(r"^Obj_SolarSwitch_[A-Z]_\d\d$"), "isLightMax"),
+    (re.compile(r"^Obj_SpiritTemple_GoddessStatueFace_[A-Z]_\d\d$"), "isLightMax"),
+    (re.compile(r"^Obj_SpiritTemple_Mirror_[A-Z]_\d\d$"), "LightHit"),
+)
+
+
+def is_light(name, plug):
+    """A light plug (LIGHT_PLUGS); light_lines says which of them the switch share carries."""
+    return any(rx.match(name) and plug == p for rx, p in LIGHT_PLUGS)
+
+
 def is_driver(name):
     """CoopPlatforms::IsDriver."""
     if name.startswith(("GroundControlActor_", "GrouondControlActor_")):
@@ -251,9 +266,10 @@ def room_switches(romfs, eye_lines=frozenset(), dicts=None, shared_flags=None, f
     switch, not an event asker) reads, straight or through gates, timers, delays and module inputs, and that is not a
     CoopEyeSwitch line (`eye_lines`: (scene, name, place, plug)). These are the presses SWITCH_STATE carries.
     Delivery: {(scene, name, place): [(input, leaf kind)]} for the platform placements (is_driver).
-    fire (sync-holes p1): when a dict, filled {(scene, name, place, plug): {"readers": set, "asks": set}} for every
-    fire plug (is_fire) that any node of a room graph reads (an object, a gate's flag setter, a room step, an event
-    asker), other than the plug's own object: readers what reads it, asks the events of the askers it raises.
+    fire (sync-holes p1, p2): when a dict, filled {(scene, name, place, plug): {"readers": set, "asks": set,
+    "stops": set}} for every fire plug (is_fire) and light plug (is_light) that any node of a room graph reads (an object, a gate's flag setter, a room step, an event
+    asker), other than the plug's own object: readers what reads it, asks the events of the askers it raises,
+    stops the flags that delete those askers.
     """
     if dicts is None:
         dicts = zs.Dicts.from_romfs(romfs)
@@ -338,12 +354,15 @@ def room_switches(romfs, eye_lines=frozenset(), dicts=None, shared_flags=None, f
                     if not (a >= 0 or a <= -100):
                         continue
                     for x in leaves(pre, g_, a, b, 0, set()):
-                        if x[0] != "actor" or not is_fire(x[2], x[4]) or (x[2], x[3]) == me:
+                        if x[0] != "actor" or not (is_fire(x[2], x[4]) or is_light(x[2], x[4])) or (x[2], x[3]) == me:
                             continue
-                        got = fire.setdefault((x[1], x[2], x[3], x[4]), {"readers": set(), "asks": set()})
+                        got = fire.setdefault((x[1], x[2], x[3], x[4]), {"readers": set(), "asks": set(), "stops": set()})
                         if node["type"] in ASKERS:
                             event = (obj or {}).get("Dynamic", {}).get("RequestEventName")
                             got["asks"].add(str(event) if event else "?")
+                            for inp, src, _ in node["in"]["bool"]:
+                                if inp == "Logic_Delete" and 0 <= src < len(g_[0]):
+                                    got["stops"].add(g_[0][src]["sdef"].get("GameDataNameBool", ""))
                         elif me is not None:
                             got["readers"].add(me[0])
                         else:
@@ -487,6 +506,33 @@ def fire_lines(fire):
     return out
 
 
+LIGHT_HEADER = "    // sync-holes p2: the light plugs that raise no event asker (LIGHT_PLUGS, light_lines)."
+
+
+def light_lines(light, known=frozenset(), shared=frozenset()):
+    """(kSwitchPlugs lines, not held comment lines) of room_switches' light plugs, sorted.
+
+    A plug that raises no event asker is held like a timed switch. One that does is not held: a hold would make the
+    follower's asker ask the event again (owner 07:40 UTC 2026-11-17: no replay), and "own" (fire_lines) has nothing to
+    join, since each such plug is its asker's only light. Its result reaches a follower through the shared flag the
+    event sets, which also deletes the asker (OPEN when `shared`, coop_dungeon.cpp's flags, has none). `known`: the
+    plugs that have a line already, here or in coop_eye_switch.cpp."""
+    held, not_held = [], []
+    for (scene, name, p, plug) in sorted(light):
+        if (scene, name, p, plug) in known:
+            continue
+        got = light[(scene, name, p, plug)]
+        what = "+".join(sorted(r for r in got["readers"] if r)) or "-"
+        if not got["asks"]:
+            held.append(f'    {{"{scene}", "{name}", {{{p[0]}f, {p[1]}f, {p[2]}f}}, "{plug}", "", ""}},  // {what}')
+            continue
+        stops = "+".join(sorted(f for f in got["stops"] if f in shared))
+        how = f"result and asker's end <- {stops}" if stops else "OPEN: no shared flag deletes the asker"
+        not_held.append(f"//   {scene} {name} {{{p[0]}, {p[1]}, {p[2]}}} {plug}: {what}; "
+                        f"asks {'+'.join(sorted(got['asks']))}; {how}")
+    return held, not_held
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--romfs", required=True)
@@ -541,12 +587,22 @@ def main(argv=None):
               f'"{"+".join(events)}"}},  '
               f'// {users}; asks {"+".join(events)}')
     print(FIRE_HEADER)
-    for line in fire_lines(fire):
+    for line in fire_lines({k: v for k, v in fire.items() if is_fire(k[1], k[3])}):
+        print(line)
+    known = {s[:4] for s in switches}
+    if args.eye_switches:
+        known |= eye_switch_lines(args.eye_switches, driven_only=False)
+    held, light_not_held = light_lines({k: v for k, v in fire.items() if is_light(k[1], k[3])}, known, flags or set())
+    print(LIGHT_HEADER)
+    for line in held:
         print(line)
     print("// read by room objects, but the plug also raises an event asker that no flag stops: not held")
     for (scene, name, p, plug), users, events, native in not_held:
         how = ", ".join(f"{inp} <- {flag}" for inp, flag in native) or "OPEN: no shared flag reaches the switch"
         print(f"//   {scene} {name} {{{p[0]}, {p[1]}, {p[2]}}} {plug}: {users}; asks {'+'.join(events)}; {how}")
+    print("// light plugs with no line here or in coop_eye_switch.cpp: each raises an event asker, not held")
+    for line in light_not_held:
+        print(line)
     return 0
 
 

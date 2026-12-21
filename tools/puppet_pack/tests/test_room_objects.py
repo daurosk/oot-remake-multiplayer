@@ -78,6 +78,28 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertEqual(len(fire), 4)  # the walk's dict is not changed
         self.assertEqual(fire[("ZoraDomain", torch, (-14.3, 103.8, 17.8), "Burning")]["readers"], {"", "OperateAND"})
 
+    def test_light_plugs(self):
+        self.assertTrue(ro.is_light("Obj_SolarSwitch_A_02", "isLightMax"))
+        self.assertTrue(ro.is_light("Obj_SpiritTemple_GoddessStatueFace_A_01", "isLightMax"))
+        self.assertTrue(ro.is_light("Obj_SpiritTemple_Mirror_A_01", "LightHit"))
+        self.assertFalse(ro.is_light("Obj_SolarSwitch_A_02", "LightHit"))
+        self.assertFalse(ro.is_light("Obj_SpiritTemple_CapstanMirror_A_01", "LightHit"))
+
+    def test_light_lines_hold_only_what_asks_no_event(self):
+        sun, face, mirror = "Obj_SolarSwitch_A_02", "Obj_SpiritTemple_GoddessStatueFace_A_01", "Obj_SpiritTemple_Mirror_A_01"
+        known = ("SpiritTemple", sun, (1.0, 2.0, 3.0), "isLightMax")
+        light = {
+            ("SpiritTemple", mirror, (-0.0, 159.3, -54.7), "LightHit"): {"readers": {"Ray"}, "asks": set(), "stops": set()},
+            ("SpiritTemple", face, (0.0, 139.5, -65.1), "isLightMax"): {"readers": {"Dm"}, "asks": {"Ev"}, "stops": {"Flag"}},
+            ("SpiritTemple", sun, (4.0, 5.0, 6.0), "isLightMax"): {"readers": set(), "asks": {"Ev2"}, "stops": {"Own"}},
+            known: {"readers": {"Door"}, "asks": set(), "stops": set()},
+        }
+        held, not_held = ro.light_lines(light, {known}, {"Flag"})
+        self.assertEqual(held, ['    {"SpiritTemple", "Obj_SpiritTemple_Mirror_A_01", {-0.0f, 159.3f, -54.7f}, "LightHit", "", ""},  // Ray'])
+        self.assertEqual(len(not_held), 2)
+        self.assertIn("asks Ev2; OPEN: no shared flag", not_held[0])
+        self.assertIn("asks Ev; result and asker's end <- Flag", not_held[1])
+
     def test_riders_by_logic_not_by_name(self):
         n = node()
         n["out"]["bool"] = ["Dead", "Moving", "RideOnPlayer"]

@@ -673,7 +673,10 @@ Place Beside(const Place& them, const Place& us, float radius);
 // A player first seen from Link says nothing (today's answer); Forget a player who left.
 class ShownFrom {
 public:
-    std::optional<std::string> Note(std::uint8_t player, bool copy);
+    // fix-hv-issue-400-0152: from a copy, the line also names the tag spot (at: the copy's place, head: the tag's
+    // height over it), so a player log proves where a formed player's or a Villain spirit's tag stands.
+    std::optional<std::string> Note(std::uint8_t player, bool copy, const std::optional<Place>& at = std::nullopt,
+                                    float head = 0.0f);
     void Forget(std::uint8_t player) { copy_.erase(player); }
 
 private:

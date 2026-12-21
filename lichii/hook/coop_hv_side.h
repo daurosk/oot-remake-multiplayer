@@ -101,6 +101,17 @@ bool PvpFor(bool pvp_on, const coop::protocol::HvSettings& s, coop::protocol::Hv
 // with the session's PvP on (`pvp_on`): plain co-op forms never aim at a teammate.
 bool AimAt(bool pvp_on, const coop::protocol::HvSettings& s, coop::protocol::HvSide mine,
            coop::protocol::HvSide other);
+// fix-hv-issue-400-0152 (issue 400 related case): AimAt, and the player up (CoopDbno::StateOfPlayer: not downed, out
+// or spectating). A downed Hero is passed over by the moves' aim and the charge, as the _Pvp copies and the ZL hold
+// already pass over a player who is not up; before, OtherBodies took a downed Hero's seen copy.
+bool AimAtBody(bool pvp_on, const coop::protocol::HvSettings& s, coop::protocol::HvSide mine,
+               coop::protocol::HvSide other, bool up);
+// fix-hv-issue-400-0152 (issue 400 item 3): whether our form's ZL hold is offered player n (CoopFormAnchor's
+// NearPlayers): their copy here is the _Pvp actor (pvp_copies bit n: CoopPvpNative::WantedCopy, so PvP on or Heroes vs
+// Villains between the sides (PvpFor), and up), not us (self), and shown in our scene (here). Before, the list was also
+// gated on the session's PvP: with Heroes vs Villains on and PvP off (the issue's run) a Hero was never offered, and
+// a Villain's ZL from a form found "no lock-on" and aimed at the nearest player with no turn.
+bool FormLockOffered(std::uint32_t pvp_copies, std::uint8_t n, std::uint8_t self, bool here);
 
 // "3:05" for 185 seconds.
 std::string Clock(std::uint16_t seconds);

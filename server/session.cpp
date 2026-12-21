@@ -673,6 +673,8 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
       const std::string name = connections_.at(*idle).nickname;
       const std::uint64_t minutes = (now_us - game_active_at(*idle)) / 60'000'000;
       ++stats_.idle_taken_out;
+      say_to(*idle, "you were kicked by the server (idle for " + std::to_string(minutes) +   // (its why: link_end.hpp)
+                        " minutes in a full game, and someone joined)");
       send(*idle, kChannelSession, Refused{RefuseReason::kicked});
       actions_.push_back(DisconnectAction{*idle});
       remove_player(*idle, LeaveReason::kicked, now_us, "idle in a full game: " + hello.nickname + " gets the seat");
@@ -5619,6 +5621,7 @@ void Session::run_auto_kicks(std::uint64_t now_us) {
   }
   for (const ConnectionId id : banned_out) {
     ++stats_.lobby_banned;
+    say_to(id, "you were banned by the host's ban list (its Steam account)");   // (its why: link_end.hpp)
     send(id, kChannelSession, Refused{RefuseReason::banned});
     actions_.push_back(DisconnectAction{id});
     const std::string name = connections_.at(id).nickname;

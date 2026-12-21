@@ -83,6 +83,8 @@ constexpr std::uint64_t kPongIntervalUs = 125'000;
 // Held for the host's answer (JOIN_KNOCK): the server turns us away itself
 // when its time is up; we wait this much longer for that REFUSED.
 constexpr std::uint64_t kKnockMarginUs = 5'000'000;
+// fix-client-disconnect-why-0152: a server line older than this before a kick is not its why.
+constexpr std::uint32_t kServerSaidFreshMs = 10'000;
 
 // Seed gate: how often an attempt asks again for ClientConfig::seeds while the game still hashes its mods.
 constexpr std::uint64_t kSeedPollUs = 250'000;
@@ -552,6 +554,13 @@ void Client::end_attempt(DropReason reason) {
   event.kind = was_connected ? EventKind::disconnected : EventKind::connect_failed;
   event.drop_reason = reason;
   event.link = link();  // state_ is still the one that ended
+  note_end(event);
+  if (on_steam) event.way = "Steam";
+  // Nothing heard for half the time-out or more: ENet timed the link out (a close by the server comes at once).
+  event.silent = reason == DropReason::connection_lost &&
+                 event.link.quiet_ms >= (was_connected ? link_timeout_ms(config_) : config_.timeout_ms) / 2;
+  event.tries = failed_attempts_ + 1;
+  event.reconnecting = ever_welcomed_;
   push(std::move(event));
 
   ++failed_attempts_;
@@ -569,6 +578,17 @@ void Client::end_attempt(DropReason reason) {
   if (reason == DropReason::small_path) retry_delay_ms_ = config_.retry_first_ms;
   retry_at_us_ = now_us() + ms_to_us(retry_delay_ms_);
   state_ = State::waiting_retry;
+}
+
+void Client::note_end(Event& event) const {
+  if (state_ == State::connected) {
+    // (at least 1: 0 means it was never up)
+    event.up_ms = static_cast<std::uint32_t>(
+        std::clamp<std::uint64_t>(elapsed(now_us(), welcomed_us_) / 1000, 1, 0xffffffffu));
+  }
+  const bool steam = steam_way_port_ != 0 && ((path_pair_ && path_pair_->using_way() == PathPair::Way::steam) ||
+                                              (first_host_ == kLoopback && first_port_ == steam_way_port_));
+  event.way = steam ? std::string("Steam") : config_.first_way;
 }
 
 std::uint32_t link_timeout_ms(const ClientConfig& config) {
@@ -863,8 +883,10 @@ void Client::on_receive(const std::uint8_t* data, std::size_t size,
         }
       }
       name_taken_since_us_ = 0;
-      state_ = State::refused;
       Event event;
+      note_end(event);   // (the way; up_ms stays 0: not welcomed on this connection)
+      event.link = link();
+      state_ = State::refused;
       event.kind = EventKind::refused;
       event.refuse_reason = refused->reason;
       event.reconnecting = ever_welcomed_;
@@ -977,6 +999,15 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
   if (const auto* refused = std::get_if<proto::Refused>(&message);
       refused && (refused->reason == proto::RefuseReason::kicked ||
                   refused->reason == proto::RefuseReason::banned)) {
+    Event event;
+    note_end(event);   // (state_ still connected)
+    event.link = link();
+    // The server says why in its own chat line right before (server/session.cpp apply_lobby): the same channel, so
+    // in order. Only that line ("you were kicked by ..."), just now: an older server sends none, and any other line of
+    // the server's is not this kick's why.
+    if (server_said_us_ != 0 && server_said_.starts_with("you were ") && elapsed(now_us(), server_said_us_) < ms_to_us(kServerSaidFreshMs)) {
+      event.text = server_said_;
+    }
     if (peer_ != nullptr) {
       enet_peer_disconnect_now(peer_, 0);
       peer_ = nullptr;
@@ -985,7 +1016,6 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     clear_shared();
     early_.clear();
     state_ = State::refused;
-    Event event;
     event.kind = EventKind::refused;
     event.refuse_reason = refused->reason;
     event.same_network_key = used_same_network_key_;
@@ -1112,6 +1142,10 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
     event.kind = EventKind::chat;
     event.player = chat->player_number;
     event.text = chat->text;
+    if (chat->player_number == proto::kPlayerSelf) {   // (fix-client-disconnect-why-0152: a kick's why, refused below)
+      server_said_ = chat->text;
+      server_said_us_ = now_us();
+    }
   } else if (const auto* whisper = std::get_if<proto::Whisper>(&message)) {
     const Player* known = find_player(whisper->player_number);
     if (known == nullptr || known->self) return false;
@@ -1131,7 +1165,10 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   state_ = State::connected;
   welcomed_us_ = now;
   player_number_ = welcome.player_number;
+  const std::uint32_t tries_before = failed_attempts_;   // (the reconnected event's count)
   failed_attempts_ = 0;
+  server_said_.clear();
+  server_said_us_ = 0;
   name_taken_since_us_ = 0;
 
   players_.clear();
@@ -1168,6 +1205,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   Event event;
   event.kind = ever_welcomed_ ? EventKind::reconnected : EventKind::welcomed;
   event.welcome = welcome;
+  event.tries = tries_before;
   ever_welcomed_ = true;
   push(std::move(event));
 
@@ -1275,6 +1313,9 @@ bool Client::send_whisper(std::uint8_t number, std::string_view text) {
 void Client::refuse_unencrypted() { refuse_for_good(proto::RefuseReason::not_encrypted); }
 
 void Client::refuse_for_good(proto::RefuseReason reason) {
+  Event event;
+  note_end(event);   // (state_ still the one that ended)
+  event.link = link();
   if (peer_ != nullptr) {
     enet_peer_disconnect_now(peer_, 0);
     peer_ = nullptr;
@@ -1285,7 +1326,6 @@ void Client::refuse_for_good(proto::RefuseReason reason) {
     early_.clear();
   }
   state_ = State::refused;
-  Event event;
   event.kind = EventKind::refused;
   event.refuse_reason = reason;
   event.reconnecting = ever_welcomed_;

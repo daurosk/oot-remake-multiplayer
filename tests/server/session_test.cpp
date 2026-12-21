@@ -14515,6 +14515,7 @@ TEST_CASE("automod: a flood of refused host-only messages gets the game kicked b
   CHECK(h.session.player_count() == 2);
   CHECK(h.session.stats().auto_kicks == 1);
   CHECK(said(h, 1, "Grief was kicked by the server (too many refused host-only messages)"));
+  CHECK(said(h, 2, "you were kicked by the server (too many refused host-only messages)"));   // (its own why)
   CHECK(said(h, 3, "Grief was kicked by the server"));
   REQUIRE_FALSE(all_to<Refused>(h, 2).empty());
   CHECK(all_to<Refused>(h, 2).front().reason == RefuseReason::kicked);
@@ -16204,6 +16205,8 @@ TEST_CASE("automod: a flood of spawns the spawn guard refuses gets the game kick
   CHECK(h.session.player_count() == 2);
   CHECK(h.session.stats().auto_kicks == 1);
   CHECK(said(h, 1, "Grief was kicked by the server (too many refused spawns or world changes)"));
+  // fix-client-disconnect-why-0152: the kicked game itself is told which guard took it out (before its REFUSED).
+  CHECK(said(h, 3, "you were kicked by the server (too many refused spawns or world changes)"));
 }
 
 // fix-autokick-honest-world-changes-0151 (v0.15.0 report 1963): an honest guest cutting a big grass field fast went over
@@ -16240,6 +16243,8 @@ TEST_CASE("fix-autokick-honest-world-changes-0151: world changes over the rate a
   CHECK(h.session.player_count() == 2);
   CHECK(h.session.stats().auto_kicks == 1);
   CHECK(said(h, 1, "Grief was kicked by the server (too many refused spawns or world changes)"));
+  // fix-client-disconnect-why-0152: the kicked game itself is told which guard took it out (before its REFUSED).
+  CHECK(said(h, 3, "you were kicked by the server (too many refused spawns or world changes)"));
 }
 
 

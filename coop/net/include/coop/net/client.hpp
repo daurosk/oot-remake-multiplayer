@@ -374,6 +374,15 @@ struct Event {
   protocol::JoinRefuseReason join_reason{};  // join_refused; raw value kept
   protocol::Equipment equipment;             // player_equip
   LinkInfo link;  // disconnected, connect_failed: the link just before
+  // fix-client-disconnect-why-0152, for the "coop: link ended:" line (link_end.hpp). disconnected, connect_failed,
+  // refused: how long the connection was up (0: it never was), the way in use (ClientConfig::first_way, or "Steam"),
+  // and whether nothing came from the server for half the link's time-out or more (ENet's time-out: the server did
+  // not close it). connect_failed, reconnected: the tries since the last WELCOME (this one included / before this one).
+  // refused kicked or banned: the server's own chat line just before it (its why: a host, a vote, a guard), if any.
+  std::uint32_t up_ms = 0;
+  std::string way;
+  bool silent = false;
+  std::uint32_t tries = 0;
 };
 
 // A shared flag's place in the table: a name's hash and array index, or a
@@ -627,6 +636,16 @@ class Client {
   void use_small_datagrams();
   void begin_attempt();
   void end_attempt(DropReason reason);
+  // fix-client-disconnect-why-0152: an end event's up_ms and way (state_ still the one that ended).
+  void note_end(Event& event) const;
+ public:
+  // The way in use now ("Steam", or ClientConfig::first_way), for this game's own end's line (link_end.hpp).
+  std::string way() const {
+    Event event;
+    note_end(event);
+    return event.way;
+  }
+ private:
   void on_receive(const std::uint8_t* data, std::size_t size, std::uint8_t channel);
   void on_welcome(const protocol::Welcome& welcome);
   void on_connected_message(protocol::Message message, std::uint8_t channel);
@@ -695,6 +714,9 @@ class Client {
   // each later HELLO to this server.
   std::optional<protocol::RejoinTokenBytes> rejoin_token_;
   std::uint64_t welcomed_us_ = 0;
+  // fix-client-disconnect-why-0152: the server's last own chat line (player 0) and when; a kick's why rides on it.
+  std::string server_said_;
+  std::uint64_t server_said_us_ = 0;
   std::uint64_t pong_due_us_ = 0;  // PONG budget: the next free slot's time
   std::uint64_t next_ping_us_ = 0;
   std::uint64_t retry_at_us_ = 0;

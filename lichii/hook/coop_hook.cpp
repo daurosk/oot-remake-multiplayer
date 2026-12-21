@@ -60,6 +60,7 @@
 #include "coop/host/scene.hpp"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop/net/pc_id.hpp"
 #include "coop/net/sync_switches.hpp"
 #include "coop/overlay/overlay.hpp"
@@ -4165,6 +4166,15 @@ private:
             net_line_ms_ = 0;
         }
         session_->with_client([&](coop::net::Client& c) {
+            // fix-client-disconnect-why-0152: this game's own end of a link that was up (an end the client saw was
+            // logged then, and cleared link_up_ms_).
+            if (link_up_ms_ != 0 && c.state() == coop::net::State::connected) {
+                const std::uint64_t now_ms = SteadyMs();
+                LOG_INFO(Core, "{}", coop::net::link_left_line(static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                                                                   now_ms - std::min(now_ms, link_up_ms_), 0xffffffffu)),
+                                                               c.way()));
+            }
+            link_up_ms_ = 0;
             c.stop();
             c.service(0);
             // Solo after a session: nothing of it stays (OnSessionEvent). Told once however it ended (own Leave, the
@@ -4219,6 +4229,18 @@ private:
         }
     }
 
+    // fix-client-disconnect-why-0152: why the link ended, in one line (link_end.hpp), and a warning when the same
+    // cause ends it again and again (problem-report reads that as a problem). Network thread, as Log.
+    void LogLinkEnd(const coop::net::Event& event) {
+        const auto line = coop::net::link_end_line(event);
+        if (!line) return;
+        link_up_ms_ = 0;
+        LOG_INFO(Core, "{}", *line);
+        if (const auto loop = link_loop_.note(coop::net::link_end_cause(event), SteadyMs())) {
+            LOG_WARNING(Core, "{}", *loop);
+        }
+    }
+
     // What the session handled, for the log and the panel. Network thread,
     // under the session's network lock: it must not call with_client.
     void Log(const coop::net::Event& event) {
@@ -4228,12 +4250,18 @@ private:
         case EventKind::reconnected:
             LOG_INFO(Core, "coop: welcomed as player {} on {}:{}", event.welcome.player_number,
                      settings_.server, settings_.port);
+            if (const auto line = coop::net::rejoin_try_line(event)) LOG_INFO(Core, "{}", *line);
             note_.clear();
+            link_up_ms_ = SteadyMs();
             break;
         case EventKind::refused:
             note_ = (event.refuse_reason == coop::protocol::RefuseReason::host_ended ? std::string() : "refused: ") +
                     std::string(coop::net::refuse_text(event));
             LOG_WARNING(Core, "coop: server {}", note_);
+            LogLinkEnd(event);
+            break;
+        case EventKind::connect_failed:
+            if (const auto line = coop::net::rejoin_try_line(event)) LOG_INFO(Core, "{}", *line);
             break;
         case EventKind::checking_seeds:   // (seed gate, docs/seed-gate.md)
             LOG_INFO(Core, "coop: the join waits until this game's mods are hashed (its randomizer seed goes in HELLO)");
@@ -4248,6 +4276,7 @@ private:
                         event.link.quiet_ms, event.link.round_trip_ms, event.link.loss_percent,
                         event.link.mtu, event.link.largest_sent, event.link.waiting_bytes,
                         event.link.mended_bytes);
+            LogLinkEnd(event);
             break;
         case EventKind::player_joined:
             LOG_INFO(Core, "coop: player {} '{}' joined", event.player, event.nickname);
@@ -5547,6 +5576,8 @@ private:
     std::atomic<bool> stop_ = false;
     std::atomic<bool> quiet_ = false;
     std::string note_;  // network thread only
+    std::uint64_t link_up_ms_ = 0;          // network thread only: SteadyMs() at the last WELCOME, 0: no link up
+    coop::net::LinkEndLoop link_loop_;      // network thread only
     CoopChat::Log chat_;  // locks itself
     CoopChat::Rate rate_;  // locks itself: both chats' send rate
     std::atomic<std::uint8_t> last_whisperer_ = 0;  // /r: the last player whose private line reached us

@@ -443,6 +443,7 @@ struct Two {
         mob = CounterFor("Enemy_Moblin")->hash;
         save.ints[stal] = 0;
         save.ints[mob] = 0;
+        save.ints[CounterFor("Enemy_Stalfos_Weak")->hash] = 0;  // (R-alias: the Stalfos kind reads it too)
     }
 };
 
@@ -592,6 +593,75 @@ TEST_CASE("unlock counts: the thresholds table is sorted, hashes are the counter
         REQUIRE(c);
         const auto row = std::find_if(all.begin(), all.end(), [&](const Threshold& t) { return t.counter == c->counter; });
         CHECK(row != all.end());  // (a form kind with no row would fall back to kNeededDefault silently)
+    }
+}
+
+TEST_CASE("unlock alias (design-forms-missing-kinds-0152 R-alias): each alias is an own counter of no kind, its kind a form") {
+    CHECK(std::size(kAliases) == 3);
+    for (const Alias& a : kAliases) {
+        CAPTURE(a.actor);
+        const auto own = CounterFor(a.actor), kind = CounterFor(a.kind);
+        REQUIRE(own);
+        REQUIRE(kind);
+        CHECK(own->counter == a.actor);    // (its own counter, so the sum never counts one kill twice)
+        CHECK(own->hash != kind->hash);
+        bool is_kind = false, alias_is_kind = false;
+        for (const auto& form : CoopEnemyForms::kForms) {
+            is_kind = is_kind || form.enemy == a.kind;
+            alias_is_kind = alias_is_kind || form.enemy == a.actor;
+        }
+        CHECK(is_kind);
+        CHECK_FALSE(alias_is_kind);
+        const auto all = CountersOf(a.kind);
+        REQUIRE(all.size() == 2);
+        CHECK(all[0].hash == kind->hash);
+        CHECK(all[1].hash == own->hash);
+    }
+    REQUIRE(CountersOf("Enemy_Moblin").size() == 1);
+    CHECK(CountersOf("Enemy_NotAnEnemy").empty());
+}
+
+TEST_CASE("unlock alias: a kind's kills are its own counter plus its aliases', against its own number") {
+    struct Case {
+        const char* kind;
+        const char* alias;
+    };
+    for (const Case c : {Case{"Enemy_Stalfos", "Enemy_Stalfos_Weak"}, Case{"Enemy_MiddleBoss_Lizalfos", "Enemy_Lizalfos"},
+                         Case{"Enemy_Dekubaba", "Enemy_Dekubaba_Withered"}}) {
+        CAPTURE(c.kind);
+        const std::vector<std::string_view> kinds{c.kind};
+        const auto own = CounterFor(c.kind)->hash, alias = CounterFor(c.alias)->hash;
+        const std::int32_t need = NeededFor(c.kind);
+        REQUIRE(need >= 2);
+        Save save;
+        save.ints[own] = 0;
+        save.ints[alias] = 0;
+        Book b;
+        b.Read(kinds, save.Reader());  // (baseline)
+        save.ints[alias] = need - 1;   // (the alias alone, one short)
+        b.Read(kinds, save.Reader());
+        CHECK_FALSE(b.Unlocked(c.kind));
+        CHECK(b.ProgressOf(c.kind)->kills == need - 1);
+        CHECK(b.ProgressOf(c.kind)->needed == need);
+        save.ints[own] = 1;  // (one of its own: the sum reaches the number)
+        CHECK(b.Read(kinds, save.Reader()));
+        CHECK(b.Unlocked(c.kind));
+        CHECK(b.Earned() == 1);
+        CHECK(b.TakeNew() == std::vector<std::string>{c.kind});
+        CHECK(b.ProgressOf(c.kind)->kills == need);
+        // A failed read of either counter changes nothing (never a smaller count for one read).
+        save.ints.erase(alias);
+        CHECK_FALSE(b.Read(kinds, save.Reader()));
+        CHECK(b.Unlocked(c.kind));
+        CHECK(b.ProgressOf(c.kind)->kills == need);
+        // The alias alone never unlocks another kind, and its own counter is no kind's.
+        Book other;
+        save.ints[alias] = 100;
+        save.ints[own] = 0;
+        save.ints[CounterFor("Enemy_Moblin")->hash] = 0;
+        other.Read({"Enemy_Moblin"}, save.Reader());
+        CHECK(other.ProgressOf("Enemy_Moblin")->kills == 0);
+        CHECK_FALSE(other.Unlocked("Enemy_Moblin"));
     }
 }
 

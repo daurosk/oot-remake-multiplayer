@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -109,6 +111,25 @@ std::optional<Counter> CounterFor(std::string_view actor) {
     return *it;
 }
 
+std::vector<Counter> CountersOf(std::string_view kind) {
+    std::vector<Counter> out;
+    const auto own = CounterFor(kind);
+    if (!own) {
+        return out;
+    }
+    out.push_back(*own);
+    for (const Alias& a : kAliases) {
+        if (a.kind != kind) {
+            continue;
+        }
+        const auto c = CounterFor(a.actor);
+        if (c && std::none_of(out.begin(), out.end(), [&](const Counter& o) { return o.hash == c->hash; })) {
+            out.push_back(*c);  // (a counter already summed is never counted twice)
+        }
+    }
+    return out;
+}
+
 bool IsCounter(std::uint32_t hash) {
     return hash != 0 &&
            std::any_of(kCounters.begin(), kCounters.end(), [hash](const Counter& c) { return c.hash == hash; });
@@ -124,8 +145,26 @@ bool Book::Read(const std::vector<std::string_view>& kinds, const ReadInt& read,
             continue;
         }
         bool on = all;  // (All open: every kind, counter or not)
-        if (const auto c = CounterFor(kind)) {
-            const auto n = read ? read(c->hash) : std::nullopt;
+        if (const auto counters = CountersOf(kind); !counters.empty()) {
+            // (R-alias: the kind's own counter plus its aliases'; one failed read fails the whole sum, so a full queue
+            // never shows a smaller count for a frame)
+            std::optional<std::int32_t> n;
+            if (read) {
+                std::int64_t sum = 0;
+                bool ok = true;
+                for (const Counter& c : counters) {
+                    const auto v = read(c.hash);
+                    if (!v) {
+                        ok = false;
+                        break;
+                    }
+                    sum += *v;
+                }
+                if (ok) {
+                    n = static_cast<std::int32_t>(std::clamp<std::int64_t>(sum, std::numeric_limits<std::int32_t>::min(),
+                                                                           std::numeric_limits<std::int32_t>::max()));
+                }
+            }
             if (n) {
                 const bool earned = *n >= NeededFor(kind);  // (design-form-unlock-counts: the kind's number)
                 if (known_.count(k) != 0) {  // (the first read since Clear / Rebase is the baseline: nothing new)

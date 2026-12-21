@@ -398,6 +398,11 @@ run with the forms on, whether the gate is on or not.
   kind's (Enemy_Stalchild_Big -> Enemy_Stalchild, Enemy_Stalfos_ForChild -> Enemy_Stalfos, Enemy_Keese_Truth ->
   Enemy_Keese). `tools/puppet_pack/defeat_counters.py` writes that table from the romfs
   (`coop_enemy_defeat_counters.inc`, 126 actors).
+- Look-alikes count for the kind they look like (design-forms-missing-kinds-0152 R-alias, `kAliases` in
+  `coop_enemy_forms_unlock.h`): the weak Stalfos (`Enemy_Stalfos_Weak`, the game calls it "Stalfos") for the Stalfos,
+  the plain Lizalfos for the Lizalfos kind (`MiddleBoss_Lizalfos`), the withered Deku Baba for the Deku Baba. The game
+  keeps each one's own counter, so a kind's kills are its own counter plus its look-alikes', against the kind's own
+  number; the menu's count and the unlock notice show that sum. Who gets the kill is unchanged.
 - The game raises the counter in its death procedure: main+0x2de8210 calls 0xf06de0, which sets the component's bit
   0x800 when the death's param bool +0x99 is 1; 0x94ba80 then reads the param's +0x157 (IsIncrementDefeatedNumOnDeath)
   and +0xf0 (the hash) and adds 1 through main+0x1100a00. No step checks who killed the enemy, so a kill made while

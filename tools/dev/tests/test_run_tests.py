@@ -108,6 +108,24 @@ class Pure(unittest.TestCase):
         self.assertNotIn("TEST CASE:  ok", t)
         self.assertNotIn(" s: bad", t)
 
+    def test_failure_text_leaves_out_a_passed_case_with_subcases(self):
+        bar = "=" * 79
+        stack = "DEEPEST SUBCASE STACK REACHED (DIFFERENT FROM THE CURRENT ONE):"
+        out = "\n".join([bar, "tests\\a.cpp(544):", "TEST CASE:  passed", "", stack, "  the last subcase", "",
+                         "0.010000 s: passed",
+                         bar, "tests\\a.cpp(9):", "TEST CASE:  bad", "  one subcase", "",
+                         "tests\\a.cpp(12): ERROR: CHECK( x ) is NOT correct!", "  values: CHECK( 1 == 2 )", "",
+                         stack, "  another", "", "0.010000 s: bad",
+                         bar, "tests\\a.cpp(20):", "TEST CASE:  threw", "", stack, "  third", "",
+                         "tests\\a.cpp(20): ERROR: test case THREW exception: no", "",
+                         bar, "[doctest] test cases: 3 | 1 passed | 2 failed"])
+        t = run_tests.failure_text(out)
+        self.assertNotIn("a.cpp(544)", t)
+        self.assertNotIn("the last subcase", t)
+        self.assertIn("  one subcase", t)
+        self.assertIn("values: CHECK( 1 == 2 )", t)
+        self.assertIn("THREW exception: no", t)
+
     def test_ctest_tests_splits_programs(self):
         data = {"tests": [
             {"name": "coop_tests", "command": ["/b/tests/coop_tests"],

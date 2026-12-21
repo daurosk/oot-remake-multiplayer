@@ -274,9 +274,11 @@ public:
     static constexpr std::uint32_t kLeadMaxMs = 600;
     static constexpr std::uint64_t kReaskUs = 500'000;
     static constexpr std::uint64_t kSettleAskUs = 300'000;
-    // Review rule R4: a held death not taken this long after its time is asked again at once (holds off).
+    // Review rule R4: a held death (E2: or stage change) not taken this long after its time is asked again at once
+    // (holds off).
     static constexpr std::uint64_t kOutroAgainUs = 1'000'000;
-    static constexpr std::uint8_t kHeldRows = 10;  // the ten bosses (never a mid-fight stage change)
+    // The ten bosses (intro and death held). E2: the mid-fight stage changes after them hold only their start.
+    static constexpr std::uint8_t kHeldRows = 10;
     // The design: C3, the starter's end skips ours only when both started within kApartUs; C4, a cutscene our game
     // played within kReplayUs (an owner change, a reload) is skipped at once, never played again or started for all.
     static constexpr std::uint64_t kApartUs = 2'000'000;
@@ -374,6 +376,7 @@ private:
         bool late_said = false;
         std::uint64_t setting_at = 0;
         std::uint64_t asked_owner_at = 0;  // C2: our copy's held ask asked the boss's owner to start it then (0: not)
+        std::string asked_owner_name;      // E2: that ask's name (a stage change: asked by us if no start comes)
         // build-boss-morpha-room-0144 (A1): our Link was in the room (InRoom) in this scene and has not left it
         // through its door since (CoopBoss::StillInside): a corner outside the circle is no reason to move him.
         bool was_in = false;

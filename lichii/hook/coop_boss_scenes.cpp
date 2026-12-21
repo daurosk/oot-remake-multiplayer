@@ -788,7 +788,7 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
         return;
     }
     const auto [b, kind] = *of;
-    if (!r.searched && b < kHeldRows) {
+    if (!r.searched) {  // (every row: E2, a mid-fight stage change's start too)
         const std::uint32_t bit = 1u << (b + (kind == Kind::intro ? 0 : 16));
         Fight& hf = fights_[b];
         if (!r.taken && (last_hold_ & bit) != 0 && (hf.held.empty() || hf.held_done) &&
@@ -798,6 +798,7 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
                 // the area (asked once; with no start from it within kJoinUs, ours starts it as before).
                 if (hf.asked_owner_at == 0) {
                     hf.asked_owner_at = std::max<std::uint64_t>(now_us, 1);
+                    hf.asked_owner_name = r.name;
                     Say(out, b, proto::BossSceneKind::intro_start, local, proto::kBossSceneAskOwner);
                     out.log.push_back(std::string(kBosses[b].intro) + ": our copy asked it first (" + r.name +
                                       "): its owner's game is asked to start it for the area");
@@ -864,6 +865,23 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
         }
         if (++f.not_taken <= 2) {  // fix-boss-end-hold-0144: a held ask is refused every frame
             out.log.push_back(label + ": our game did not take it");
+        }
+        if (kind == Kind::intro && b >= kHeldRows && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs) {
+            // E2: our own ask of a stage change (at the shared start, or asked again) was refused (another event
+            // of ours may hold the manager for a moment): asked again, for kStageAskForUs at most: the next stage
+            // hangs on it.
+            if (f.stage_refused_since == 0) {
+                f.stage_refused_since = now_us;
+            }
+            if (now_us - f.stage_refused_since < kStageAskForUs) {
+                f.asked_at = now_us;
+                out.play = r.name;
+                if (f.stage_asks++ % 20 == 0) {
+                    out.log.push_back(label + ": asking it again (" + std::to_string(f.stage_asks) +
+                                      "x, for 10 s at most): the next stage hangs on it");
+                }
+            }
+            return;
         }
         if (kind == Kind::outro && StageDeath(kBosses[b], r.name) && f.asked_at != 0 && now_us - f.asked_at <= kJoinUs) {
             // fix-ganondorf-end-black-0144: a stage death's flow alone ends black with no next stage: its setting is
@@ -962,12 +980,21 @@ std::uint32_t Director::Holds(const Local& local) const {
         return 0;  // Solo, or after a held ask failed: today's rules
     }
     std::uint32_t hold = 0;
-    for (std::uint8_t b = 0; b < kHeldRows; ++b) {
+    for (std::uint8_t b = 0; b < kBossCount; ++b) {
         const Fight& f = fights_[b];
         const Boss& boss = kBosses[b];
         const CoopBoss::Room* room = RoomOf(boss);
         if (!f.held.empty() && !f.held_done && last_now_ < f.start_at) {
             hold |= 1u << (b + (f.held_kind == Kind::intro ? 0 : 16));  // our held ask, until its time
+            continue;
+        }
+        if (b >= kHeldRows) {
+            // E2: a mid-fight stage change (Twinrova's merge, Ganon's sword moment, Zelda's bind) not known here
+            // yet: our game's ask of it starts it for the area at a shared time (its setting is only asked in its
+            // fight, so no scene test). It has no death of its own.
+            if (f.phase == Phase::none) {
+                hold |= 1u << b;
+            }
             continue;
         }
         // A fresh intro (no fight of it known) in its room's scene, or Ganondorf's / Ganon's anywhere (no room: their
@@ -1042,26 +1069,46 @@ void Director::ScheduleStep(std::uint8_t b, const Local& local, std::uint64_t no
             out.play = f.held;
             out.log.push_back(std::string(flow) + ": the shared start: asking our held " + f.held + " (held " +
                               std::to_string((now_us - f.at) / 1000) + " ms)");
-        } else if (f.reask_at == 0 &&
-                   now_us - f.start_at >= (f.held_kind == Kind::outro ? kOutroAgainUs : kJoinUs + kReaskUs)) {
+        } else if (const bool keep = f.held_kind == Kind::outro || b >= kHeldRows;
+                   f.reask_at == 0 && !(keep && out.play) &&
+                   now_us - f.start_at >= (keep ? kOutroAgainUs : kJoinUs + kReaskUs)) {
+            // (keep: only on a tick with no other ask, so the re-ask below is never skipped)
             // Design N5 fallback: the held ask did not come back: nothing is held any more this session.
             f.held_done = true;
             holds_on_ = false;
-            out.log.push_back(std::string(flow) + (f.held_kind == Kind::intro ? ": intro" : ": death") + " held " +
+            out.log.push_back(std::string(flow) + (f.held_kind == Kind::outro ? ": death" : b >= kHeldRows ? ": stage change" : ": intro") + " held " +
                               std::to_string((now_us - f.at) / 1000) +
                               " ms, re-asked: not taken: no more holds this session (each game starts on hearing)");
             // Review rule R4: a held death is never dropped (the boss's clear, its heart and its warp hang on it):
-            // asked again at once, now that nothing is held.
-            if (f.held_kind == Kind::outro && !out.play) {
+            // asked again at once, now that nothing is held. E2: nor a held stage change (the next stage hangs on it).
+            if (keep) {
                 f.asked_at = now_us;
                 out.play = f.held;
-                out.log.push_back(std::string(flow) + ": our held death asked again now (" + f.held + ")");
+                out.log.push_back(std::string(flow) +
+                                  (f.held_kind == Kind::outro ? ": our held death" : ": our held stage change") +
+                                  " asked again now (" + f.held + ")");
             }
-            if (f.held_kind == Kind::intro && f.phase == Phase::intro && f.starter == local.self &&
+            if (!keep && f.phase == Phase::intro && f.starter == local.self &&
                 !(playing_ && playing_->boss == b)) {
                 f.phase = Phase::fight;
                 f.at = now_us;
                 Say(out, b, proto::BossSceneKind::intro_end, local);
+            }
+        }
+    }
+    if (b >= kHeldRows && f.asked_owner_at > 1 && now_us - f.asked_owner_at >= kJoinUs && !out.play) {
+        // E2: our copy asked the owner to start a stage change and no start came within kJoinUs (the owner was busy,
+        // or its game had moved on): the stage's own logic may ask it only once, so our game starts it now.
+        f.asked_owner_at = 1;  // (said once)
+        if (f.phase == Phase::none) {
+            const Request again{f.asked_owner_name, false, false};
+            out.log.push_back(std::string(boss.intro) + ": no start from the boss's owner within " +
+                              std::to_string(kJoinUs / 1'000'000) + " s: we start it (" + again.name + ")");
+            if (Holds(local) & (1u << b)) {
+                StartHeld(b, Kind::intro, again, local, now_us, out);
+            } else {
+                f.asked_at = now_us;
+                out.play = again.name;
             }
         }
     }

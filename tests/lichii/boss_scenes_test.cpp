@@ -2218,3 +2218,109 @@ TEST_CASE("the design C4: a cutscene our game played within 60 s is skipped at o
     REQUIRE(out.send.size() == 1);
     CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
 }
+
+// E2 (design-boss-rally-0151): a mid-fight stage change starts at one shared time in every game of the area.
+TEST_CASE("E2: the owner's mid-fight stage change is asked at T by every member, a copy's own ask first is held") {
+    constexpr std::uint8_t kSword = 11;
+    const std::string sword(CoopBossScenes::Bosses()[kSword].intro);
+    const std::string field = "FinalBattleField";
+    const Vec at{27.2f, 100.0f, -0.3f};
+    auto in_field = [&](std::uint8_t self, bool ours) {
+        Local l = At(at, self, false, field);
+        l.others = true;
+        l.rtt_ms = 100;  // a shared start 250 ms after it is sent
+        l.boss_made = true;
+        l.boss_ours = ours;
+        return l;
+    };
+    const std::uint32_t bit = 1u << kSword;
+    // The owner's game: the stage change is held at the request; its ask starts it for the area.
+    Director a;
+    Local owner = in_field(1, true);
+    Actions out = a.Tick(owner, {}, 1'000'000);
+    CHECK((out.hold & bit) != 0);
+    CoopBossScenes::HeldAsks().store(out.hold);
+    CHECK(CoopBossScenes::RefuseAsk(sword));
+    CoopBossScenes::HeldAsks().store(0);
+    out = a.Tick(owner, {Request{sword, false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].boss == kSword);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms == 250);
+    CHECK_FALSE(out.play);
+    out = a.Tick(owner, {}, 1'200'000);
+    CHECK_FALSE(out.play);
+    CHECK((out.hold & bit) != 0);  // held until T
+    out = a.Tick(owner, {}, 1'300'000);
+    CHECK((out.hold & bit) == 0);
+    CHECK(out.play == std::optional<std::string>(sword));  // at T, by name (the glue asks it through Ganon's performer)
+
+    // A member: asks it at T less its own round trip, not on hearing.
+    proto::BossScene start = Scene(1, kSword, proto::BossSceneKind::intro_start, at, field);
+    start.start_in_ms = 250;
+    Director b;
+    Local copy = in_field(2, false);
+    b.Receive(start);
+    out = b.Tick(copy, {}, 5'000'000);
+    CHECK_FALSE(out.play);
+    CHECK((out.hold & bit) == 0);  // the owner's start is known: nothing of ours held
+    out = b.Tick(copy, {}, 5'150'000);
+    CHECK(out.play == std::optional<std::string>(sword));
+
+    // A copy's game whose own Ganon asks it before the owner's: refused (held), the owner is asked to start it.
+    Director c;
+    Local early = in_field(3, false);
+    out = c.Tick(early, {}, 1'000'000);
+    CHECK((out.hold & bit) != 0);
+    out = c.Tick(early, {Request{sword, false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].start_in_ms == proto::kBossSceneAskOwner);
+    CHECK_FALSE(out.play);
+    CHECK(c.phase(kSword) == Phase::none);
+    const proto::BossScene ask = out.send[0];
+    // (review) No start from the owner within kJoinUs: the copy's game starts it itself (its Ganon may ask it once).
+    out = c.Tick(early, {}, 1'050'000 + Director::kJoinUs);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms == 250);
+    CHECK(c.phase(kSword) == Phase::intro);
+    out = c.Tick(early, {}, 1'050'000 + Director::kJoinUs + 250'000);
+    CHECK(out.play == std::optional<std::string>(sword));
+    // The owner's game, asked: our game asks it, held, and starts it for the area.
+    Director d;
+    Local owner_d = in_field(1, true);
+    d.Tick(owner_d, {}, 1'000'000);
+    proto::BossScene asked = ask;
+    asked.player_number = 3;
+    d.Receive(asked);
+    out = d.Tick(owner_d, {}, 1'100'000);
+    CHECK(out.play == std::optional<std::string>(sword));
+
+    // Solo: today's (nothing held, started at once).
+    Director s;
+    out = s.Tick(At(at, 1, false, field), {}, 1'000'000);
+    CHECK(out.hold == 0);
+    out = s.Tick(At(at, 1, true, field), Took(sword.c_str()), 1'100'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].start_in_ms == 0);
+}
+
+TEST_CASE("E2: a held stage change not taken at T + 1 s is asked again at once, never dropped") {
+    constexpr std::uint8_t kMerge = 10;
+    const std::string merge(CoopBossScenes::Bosses()[kMerge].intro);
+    const Vec at{0.0f, 140.0f, -158.0f};
+    Local l = At(at, 1, false, "TwinrovaStage");
+    l.others = true;
+    l.rtt_ms = 100;
+    l.boss_ours = true;
+    Director a;
+    Actions out = a.Tick(l, {}, 1'000'000);
+    out = a.Tick(l, {Request{merge, false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    out = a.Tick(l, {}, 1'300'000);
+    CHECK(out.play == std::optional<std::string>(merge));
+    out = a.Tick(l, {Request{merge, false}}, 1'350'000);  // not taken
+    out = a.Tick(l, {}, 2'300'000);
+    CHECK(out.play == std::optional<std::string>(merge));
+    CHECK_FALSE(a.HoldsOn());
+}

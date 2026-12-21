@@ -129,6 +129,14 @@ std::uint32_t packet_flags(std::uint8_t channel) {
              : static_cast<std::uint32_t>(ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
 }
 
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type) {
+  std::uint32_t flags = packet_flags(channel);
+  if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && proto::order_free(static_cast<proto::MessageType>(type))) {
+    flags |= ENET_PACKET_FLAG_UNSEQUENCED;  // (one longer than a datagram still goes as unreliable fragments)
+  }
+  return flags;
+}
+
 std::string_view to_string(State state) {
   switch (state) {
     case State::idle: return "idle";
@@ -907,8 +915,18 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
   if (peer_links_ && !peer_links_->fresh(message)) return;
   // rca-trial-bystander-0144 fix 5.1 + 5.3 (coop/protocol/scene_world.hpp): each sender's world as its sample names it
   // on the wire; its clock is not taken across worlds; then every scene as this game holds it ("~" + the other's).
+  // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free; a late one (older than the newest from its
+  // sender) still goes on to presence, which places it by its stamp, but never sets this game's view of the sender.
+  bool newest_sample = true;
   if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
-      sample != nullptr && sample->scene && !sample->scene->empty() && sample->player_number <= proto::kMaxPlayers) {
+      sample != nullptr && sample->player_number <= proto::kMaxPlayers) {
+    proto::SampleTime& newest = newest_sample_[sample->player_number];
+    newest_sample = !proto::late_stamp(sample->time, newest);
+    if (newest_sample && sample->time.server_time_us != 0) newest = sample->time;
+  }
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
+      newest_sample && sample != nullptr && sample->scene && !sample->scene->empty() &&
+      sample->player_number <= proto::kMaxPlayers) {
     world_of_[sample->player_number] = sample->scene->starts_with(proto::kRunWorldPrefix) ? 2 : 1;
   }
   if (const auto* time = std::get_if<proto::TimeOfDay>(&message);
@@ -943,7 +961,8 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
   if (const auto ring_lane = proto::ring_lane_of(proto::type_of(message))) {
     if (const auto from = proto::sender_of(message)) rings_.received(*from, *ring_lane);
   }
-  if (const auto* sample = std::get_if<proto::PlayerSample>(&message); sample != nullptr && sample->scene) {
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
+      newest_sample && sample != nullptr && sample->scene) {
     rings_.scene(sample->player_number, *sample->scene);
   }
   // P2: its sync switch is off here (after the ring count: it came, so it is no loss).
@@ -1073,7 +1092,10 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
     event.leave_reason = left->reason;
     std::erase_if(players_, [&](const Player& p) { return p.number == left->player_number; });
     rings_.forget(left->player_number);
-    if (left->player_number <= proto::kMaxPlayers) world_of_[left->player_number] = 0;
+    if (left->player_number <= proto::kMaxPlayers) {
+      world_of_[left->player_number] = 0;
+      newest_sample_[left->player_number] = {};
+    }
     std::erase_if(their_joins_, [&](const OpenJoin& j) { return j.player == left->player_number; });
   } else if (const auto* status = std::get_if<proto::PlayerStatus>(&message)) {
     Player* known = player_entry(status->player_number);
@@ -1378,7 +1400,8 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
     if (!sealed) return false;
     bytes = *sealed;
   }
-  const std::uint32_t flags = packet_flags(channel);
+  const std::uint16_t type = plain.size() >= 2 ? static_cast<std::uint16_t>(plain[0] | (plain[1] << 8)) : 0;
+  const std::uint32_t flags = packet_flags(channel, type);
   if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && link_.outgoing_bytes > kSlowPeerBytes) {
     // Row 260: a backlog to the server: an unreliable message (the next one replaces it) is not queued.
     ++link_.unreliable_skipped;
@@ -1396,7 +1419,6 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
   link_.largest_sent = std::max<std::uint32_t>(link_.largest_sent,
                                                static_cast<std::uint32_t>(bytes.size()));
   sent_by_type_.add(plain);
-  const std::uint16_t type = plain.size() >= 2 ? static_cast<std::uint16_t>(plain[0] | (plain[1] << 8)) : 0;
   lanes_.sent(lane_of_type(type), bytes.size());
   budget_.charge(bytes.size(), now_us());
   if (const auto ring = proto::ring_lane_of(static_cast<proto::MessageType>(type))) {

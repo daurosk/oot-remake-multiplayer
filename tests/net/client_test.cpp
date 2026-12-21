@@ -2823,6 +2823,73 @@ int queued(ENetPeer* peer, enet_uint8 command) {
 }
 }  // namespace
 
+TEST_CASE("client: an order-free type goes unsequenced when it fits a datagram (design-sync-smoothness-0152 P2)") {
+  const auto flags = [](std::uint8_t channel, proto::MessageType type) {
+    return coop::net::packet_flags(channel, static_cast<std::uint16_t>(type));
+  };
+  constexpr std::uint32_t kFree = ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT | ENET_PACKET_FLAG_UNSEQUENCED;
+  // The types whose receivers place by stamp or drop a late one (protocol::order_free).
+  CHECK(flags(proto::kChannelPlayerSamples, proto::MessageType::player_sample) == kFree);
+  CHECK(flags(proto::kChannelPlayerSamples, proto::MessageType::player_pose) == kFree);
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::object_sample) == kFree);
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::platform_clock) == kFree);
+  CHECK(flags(proto::kChannelVoice, proto::MessageType::voice_frame) == kFree);
+  // The others on the same channels stay sequenced.
+  for (const auto type : {proto::MessageType::navi_sample, proto::MessageType::lift_place,
+                          proto::MessageType::player_input, proto::MessageType::player_ride,
+                          proto::MessageType::mirror_body, proto::MessageType::form_moves,
+                          proto::MessageType::local_sample}) {
+    CAPTURE(static_cast<int>(type));
+    CHECK_FALSE(proto::order_free(type));
+    CHECK(flags(proto::kChannelPlayerSamples, type) == ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+  }
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::world_move) == ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::platform_counter) ==
+        ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+  // A reliable channel is never made unsequenced, whatever the type says.
+  CHECK(flags(proto::kChannelSession, proto::MessageType::player_sample) == ENET_PACKET_FLAG_RELIABLE);
+  CHECK(flags(proto::kChannelOwnership, proto::MessageType::object_sample) == ENET_PACKET_FLAG_RELIABLE);
+  CHECK(flags(proto::kChannelPlayerSamples, proto::MessageType{0}) == ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+
+  // late_stamp: older than the newest and at most kLateStampUs behind; equal, newer, no stamp or far behind are not.
+  CHECK(proto::late_stamp(9'950'000, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(10'000'000, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(10'050'000, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(0, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(5, 0));
+  CHECK(proto::late_stamp(10'000'000 - proto::kLateStampUs, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(10'000'000 - proto::kLateStampUs - 1, 10'000'000));
+
+  // With a sequence: an older stamp sent later is the sender's clock moved back, not a late packet.
+  CHECK(proto::late_stamp(proto::SampleTime{9'950'000, 41}, proto::SampleTime{10'000'000, 42}));
+  CHECK_FALSE(proto::late_stamp(proto::SampleTime{9'950'000, 43}, proto::SampleTime{10'000'000, 42}));
+  CHECK_FALSE(proto::late_stamp(proto::SampleTime{9'950'000, 1}, proto::SampleTime{10'000'000, 0xffffffffu}));  // wraps
+  CHECK(proto::late_stamp(proto::SampleTime{9'950'000, 0}, proto::SampleTime{10'000'000, 42}));
+
+  // On the wire: one that fits a datagram is ENet's SEND_UNSEQUENCED (a late one is handed over, not dropped); one
+  // longer still goes as unreliable fragments, never reliably.
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_as(client, server, events, 2, {{1, "Saria"}});
+  ENetPeer* peer = server.last_peer;
+  REQUIRE(peer != nullptr);
+  server.service();  // nothing else left queued
+  std::vector<std::uint8_t> fits(200, 0x55);
+  REQUIRE(enet_peer_send(peer, proto::kChannelObjectSamples,
+                         enet_packet_create(fits.data(), fits.size(),
+                                            flags(proto::kChannelObjectSamples, proto::MessageType::object_sample))) == 0);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_UNSEQUENCED) == 1);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE) == 0);
+  std::vector<std::uint8_t> big(3000, 0x55);
+  REQUIRE(enet_peer_send(peer, proto::kChannelPlayerSamples,
+                         enet_packet_create(big.data(), big.size(),
+                                            flags(proto::kChannelPlayerSamples, proto::MessageType::player_pose))) == 0);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE_FRAGMENT) == 3);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_FRAGMENT) == 0);
+}
+
 TEST_CASE("client: a sample longer than a datagram stays unreliable, in unreliable fragments") {
   // Issue 143 review: ENet sends a packet on an unreliable channel that does
   // not fit one datagram as RELIABLE fragments unless asked otherwise; with

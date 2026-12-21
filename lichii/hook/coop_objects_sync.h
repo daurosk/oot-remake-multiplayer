@@ -2817,6 +2817,7 @@ private:
         std::uint8_t owner = 0;
         std::uint64_t near_us = 0;
         std::uint64_t heard_us = 0;  // its OBJECT_SPAWN or last OBJECT_SAMPLE
+        std::uint64_t sent_us = 0;   // design-sync-smoothness-0152 P2: the newest sample's stamp that set position
     };
     std::map<coop::protocol::ObjectId, Held> held_;
     // Report 99 review: placed ids whose copy (decided_) was killed here this
@@ -2872,6 +2873,8 @@ private:
     // Each other player's scene and the server time of its latest sample
     // (guarded by inbox_mutex_: PLAYER_SAMPLE comes too often for the inbox).
     std::map<std::uint8_t, std::pair<std::string, std::uint64_t>> scenes_;
+    // design-sync-smoothness-0152 P2: each player's newest PLAYER_SAMPLE taken for scenes_ and places_ (with them).
+    std::map<std::uint8_t, coop::protocol::SampleTime> newest_player_;
     // Where the other players stand (same guard), with the sample's server time.
     std::map<std::uint8_t, std::pair<coop::protocol::Vec3, std::uint64_t>> places_;
     std::map<std::string, unsigned> order_;    // next order per name, this scene visit

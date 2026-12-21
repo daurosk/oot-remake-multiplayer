@@ -1541,7 +1541,18 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   }
   // Where the player is and whether its game runs, for the ownership rules.
   // The place of a sample from a scene it has just left is not its place.
+  // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free; a late one (older than the newest taken from
+  // this player) is relayed as it came (presence places it by its stamp) but says nothing of where the player is now.
+  const PlayerSample* newest_sample = nullptr;
   if (const auto* sample = std::get_if<PlayerSample>(&message)) {
+    if (late_stamp(sample->time, c.newest_sample)) {
+      ++stats_.late_samples;
+    } else {
+      if (sample->time.server_time_us != 0) c.newest_sample = sample->time;
+      newest_sample = sample;
+    }
+  }
+  if (const auto* sample = newest_sample) {
     const bool here = !sample->scene || (!stale_scene(c.sample_scene, c, *sample->scene) &&
                                          set_scene(id, c, *sample->scene, now_us));
     if (here && sample->position) {
@@ -3093,6 +3104,16 @@ void Session::on_object_message(ConnectionId id, Connection& c, std::uint8_t cha
       return;
     }
     Object& o = it->second;
+    // design-sync-smoothness-0152 P2: OBJECT_SAMPLE comes order-free. One older than the newest of this epoch came
+    // late: everything it says the newer one said later (life, hold, fight), and every game drops it too
+    // (coop_objects_sync's newest_sample): not taken, not relayed.
+    const std::uint64_t sent = sample->state.time.server_time_us;
+    if (o.sample_epoch == sample->epoch && late_stamp(sent, o.sample_us)) {
+      ++stats_.late_samples;
+      return;
+    }
+    o.sample_epoch = sample->epoch;
+    if (sent != 0) o.sample_us = sent;
     const bool life_changed = sample->state.life && o.last_state && o.last_state->life &&
                               sample->state.life->life != o.last_state->life->life;
     const bool says_fight =

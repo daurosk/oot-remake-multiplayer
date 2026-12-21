@@ -6519,6 +6519,64 @@ TEST_CASE("objects: a breakable taken elsewhere plays its own break, and is dele
     CHECK(other.Removes() == std::vector<std::uint64_t>{0x700});
 }
 
+TEST_CASE("objects: a taken web is removed beside our Link and when it loads later (fix-owner-deku-spider-web-0152)") {
+    CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_SpiderWeb_A_01"));
+    CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_InteractiveSpiderWebParts_A_02"));
+    CHECK(CoopObjects::IsTakenObstacle("Obj_BrokenRock_A_01"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_FallingFloor_A_01"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_Heart_Piece"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_TBox_A_01"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_RupeeToken_Silver"));
+    // The owner's B1 floor web: burnt in the partner's game while our Link stood beside it.
+    Sync sync;
+    Seen floor;
+    floor.address = 0x700;
+    floor.name = "Obj_InsideTheDekuTree_SpiderWeb_A_01";
+    floor.hash = 0x3de66423437a955;
+    floor.position = {5.0f, 2.0f, 1.0f};
+    sync.SetPlayer(proto::Vec3{5.5f, 2.0f, 1.0f});
+    Tick(sync, 0, {floor});
+    sync.Take(floor.hash);
+    Tick(sync, 10 * kMs, {floor});
+    CHECK(sync.Removes().empty());  // its burn has its try first
+    Tick(sync, 1100 * kMs, {floor});
+    CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
+    bool beside = false;
+    for (const auto& n : sync.TakeNotes()) beside |= n.find("though our Link is beside it") != std::string::npos;
+    CHECK(beside);
+    // The other web of the scene loads long after the take (its room entered later), still standing: removed at
+    // once, with no burn.
+    Seen other = floor;
+    other.address = 0x710;
+    other.hash = 0x7fec388ff47465ad;
+    sync.Take(other.hash);
+    Tick(sync, 1200 * kMs, {});
+    Tick(sync, 1300 * kMs, {});
+    Tick(sync, 1400 * kMs, {});
+    Tick(sync, 5000 * kMs, {other});
+    CHECK(sync.Removes() == std::vector<std::uint64_t>{0x710});
+    bool late = false;
+    for (const auto& n : sync.TakeNotes()) late |= n.find("loaded here later still standing") != std::string::npos;
+    CHECK(late);
+}
+
+TEST_CASE("objects: a pickup loaded after its take's window is still left alone (fix-owner-deku-spider-web-0152)") {
+    Sync sync;
+    Seen heart;
+    heart.address = 0x720;
+    heart.name = "Obj_Heart_Piece";
+    heart.hash = 0x1234;
+    heart.position = {5.0f, 2.0f, 1.0f};
+    Tick(sync, 0, {});
+    sync.Take(heart.hash);
+    Tick(sync, 10 * kMs, {});
+    Tick(sync, 20 * kMs, {});
+    Tick(sync, 30 * kMs, {});
+    Tick(sync, 40 * kMs, {heart});
+    Tick(sync, 2000 * kMs, {heart});
+    CHECK(sync.Removes().empty());
+}
+
 TEST_CASE("objects: a taken falling floor or web part stays 4 s so its fall shows, then goes (issue 176)") {
     // Issue 177: the slingshot room's bridge and the webs vanished in the other game.
     for (const char* name : {"Obj_InsideTheDekuTree_FallingFloor_A_01",

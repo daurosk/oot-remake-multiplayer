@@ -1008,6 +1008,26 @@ TEST_CASE("client: no answer to HELLO counts as a failed attempt and retries") {
   CHECK(client.failed_attempts() == 0);
 }
 
+TEST_CASE("client: rejoin tries are numbered from 1 after a drop (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.handshake_timeout_ms = 500;
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.drop();
+  REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  REQUIRE(wait_event(client, server, events, EventKind::connect_failed));  // the first try's HELLO is not answered
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::connect_failed)])
+            .value_or("")
+            .starts_with("coop: rejoin try 1 failed: no answer to the join ("));
+  welcome_client(client, server, 0, server.received.size());
+  REQUIRE(wait_event(client, server, events, EventKind::reconnected));
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::reconnected)]) == "coop: rejoin try 2 got back in");
+}
+
 TEST_CASE("client: a packet bigger than any message is never assembled") {
   FakeServer server;
   Client client(config_for(server));

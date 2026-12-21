@@ -596,7 +596,8 @@ void Client::end_attempt(DropReason reason) {
   // Nothing heard for half the time-out or more: ENet timed the link out (a close by the server comes at once).
   event.silent = reason == DropReason::connection_lost &&
                  event.link.quiet_ms >= (was_connected ? link_timeout_ms(config_) : config_.timeout_ms) / 2;
-  event.tries = failed_attempts_ + 1;
+  // (the drop itself counted as one, so after a WELCOME the first rejoin try finds 1 here)
+  event.tries = ever_welcomed_ ? std::max(failed_attempts_, 1u) : failed_attempts_ + 1;
   event.reconnecting = ever_welcomed_;
   push(std::move(event));
 
@@ -1242,7 +1243,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   Event event;
   event.kind = ever_welcomed_ ? EventKind::reconnected : EventKind::welcomed;
   event.welcome = welcome;
-  event.tries = tries_before;
+  event.tries = std::max(tries_before, 1u);   // (the drop itself counted as one: this try's number)
   ever_welcomed_ = true;
   push(std::move(event));
 

@@ -92,7 +92,7 @@ std::optional<std::string> rejoin_try_line(const Event& e) {
            "; last packet " + std::to_string(e.link.quiet_ms) + " ms ago; path " + way_text(e.way) + ")";
   }
   if (e.kind == EventKind::reconnected) {
-    return "coop: rejoin try " + std::to_string(e.tries + 1) + " got back in";
+    return "coop: rejoin try " + std::to_string(e.tries) + " got back in";
   }
   return std::nullopt;
 }

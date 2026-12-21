@@ -82,7 +82,7 @@ TEST_CASE("link end: rejoin are counted, the first join's tries tries are not re
         "join in time; last packet 4000 ms ago; path direct (server))");
   Event back;
   back.kind = EventKind::reconnected;
-  back.tries = 2;
+  back.tries = 3;
   CHECK(rejoin_try_line(back) == "coop: rejoin try 3 got back in");
 }
 

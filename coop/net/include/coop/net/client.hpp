@@ -382,7 +382,7 @@ struct Event {
   // fix-client-disconnect-why-0152, for the "coop: link ended:" line (link_end.hpp). disconnected, connect_failed,
   // refused: how long the connection was up (0: it never was), the way in use (ClientConfig::first_way, or "Steam"),
   // and whether nothing came from the server for half the link's time-out or more (ENet's time-out: the server did
-  // not close it). connect_failed, reconnected: the tries since the last WELCOME (this one included / before this one).
+  // not close it). connect_failed, reconnected: this try's number since the last WELCOME, from 1.
   // refused kicked or banned: the server's own chat line just before it (its why: a host, a vote, a guard), if any.
   std::uint32_t up_ms = 0;
   std::string way;

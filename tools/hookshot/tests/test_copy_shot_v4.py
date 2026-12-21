@@ -57,10 +57,13 @@ class CopyShotV4(unittest.TestCase):
         self.assertIn("#define HOS_COOP_WRAP_COPY_SHOOT 62u", self.text)
 
     def test_no_other_patch_uses_wrap_62(self):
+        # Only added lines count: a later patch may show 0082's lines as unchanged context.
         for name in sorted(os.listdir(V4)):
             if name.endswith(".patch") and name != PATCH:
-                self.assertNotIn("hos_coop_wrap_62", read(os.path.join(V4, name)), name)
-                self.assertNotIn("COOP_WRAPPER(62)", read(os.path.join(V4, name)), name)
+                added = "\n".join(l for l in read(os.path.join(V4, name)).splitlines()
+                                   if l.startswith("+") and not l.startswith("+++"))
+                self.assertNotIn("hos_coop_wrap_62", added, name)
+                self.assertNotIn("COOP_WRAPPER(62)", added, name)
 
 
 if __name__ == "__main__":

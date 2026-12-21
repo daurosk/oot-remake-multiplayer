@@ -93,6 +93,20 @@ bool IsPickup(std::string_view name) {
     return name.starts_with("Obj_") && name.find("Heart_Piece") != std::string_view::npos;
 }
 
+std::string_view GsDropNeeds(std::string_view name) {
+    constexpr std::string_view kSuffix = "_GS";  // OOTRR pickup_pack/kit.rs SUFFIX
+    if (!name.ends_with(kSuffix)) {
+        return {};
+    }
+    const std::string_view base = name.substr(0, name.size() - kSuffix.size());
+    if (base == "Obj_Bomb" || base == "Obj_Bombchu") return "Bomb Bag";
+    if (base == "Obj_DekuSeed") return "Slingshot";
+    if (base.starts_with("Obj_ArrowBundle_")) return "Bow";
+    if (base == "Obj_DekuNut") return "Deku Nut";
+    if (base == "Obj_DekuStick") return "Deku Stick";
+    return {};
+}
+
 void Note(std::string_view name, std::uint64_t hash) {
     if (hash == 0 || hash == ~std::uint64_t{0} || !IsPickup(name)) {
         return;

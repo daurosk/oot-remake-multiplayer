@@ -24,6 +24,14 @@ namespace CoopPickups {
 // True for the one-time pickups (by actor name).
 bool IsPickup(std::string_view name);
 
+// fix-owner-rando-kak-gs-item-stays-0152: a randomizer seed's Gold Skulltula item that needs room the player may not
+// have. With OOTRR's shuffle_skulltulas a Skulltula drops "<world pickup>_GS" (OOTRR pickup_pack/kit.rs SUFFIX) in
+// place of its token, and only that item's pick-up saves the Skulltula (OOTRR slice/skulls.rs NOTE). The game's own
+// pouch takes a bomb, nut, stick, seed or arrow only with room for it, so with no bag the item is never picked up:
+// it stays, comes back with its Skulltula after a scene change, and a Boomerang brings it to Link, where it hangs.
+// Returns what gives the room ("Bomb Bag", ...), or "" for any other actor.
+std::string_view GsDropNeeds(std::string_view name);
+
 // Any thread: an actor the walk saw. Kept when it is a pickup with a
 // placement hash (not 0, not all ones) that was not noted before.
 void Note(std::string_view name, std::uint64_t hash);

@@ -274,3 +274,18 @@ TEST_CASE("pickups: the start merge's why lines ride along (fix-start-merge-esse
     CHECK(CoopPickups::MergeSaidOf("Size tables: not merged (SystemExit)\nended 1\n", "Actor packs:", "Player_Child") ==
           "Size tables: not merged (SystemExit); the start merge's last word: ended 1");
 }
+
+TEST_CASE("pickups: a randomizer Gold Skulltula item that needs a bag (fix-owner-rando-kak-gs-item-stays-0152)") {
+    CHECK(CoopPickups::GsDropNeeds("Obj_Bomb_GS") == "Bomb Bag");
+    CHECK(CoopPickups::GsDropNeeds("Obj_Bombchu_GS") == "Bomb Bag");
+    CHECK(CoopPickups::GsDropNeeds("Obj_DekuSeed_GS") == "Slingshot");
+    CHECK(CoopPickups::GsDropNeeds("Obj_ArrowBundle_Small_GS") == "Bow");
+    CHECK(CoopPickups::GsDropNeeds("Obj_DekuNut_GS") == "Deku Nut");
+    CHECK(CoopPickups::GsDropNeeds("Obj_DekuStick_GS") == "Deku Stick");
+    // Items any player can take, the token, and a plain drop: none.
+    CHECK(CoopPickups::GsDropNeeds("Obj_Rupee_Red_GS").empty());
+    CHECK(CoopPickups::GsDropNeeds("Obj_Heart_Piece_GS").empty());
+    CHECK(CoopPickups::GsDropNeeds("Obj_Token_Gold").empty());
+    CHECK(CoopPickups::GsDropNeeds("Obj_Bomb").empty());
+    CHECK(CoopPickups::GsDropNeeds("_GS").empty());
+}

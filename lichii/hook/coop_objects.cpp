@@ -7069,6 +7069,13 @@ private:
                 const auto placement = r.Ptr(a + kActorPlacement);
                 known.second = placement ? r.Get<u64>(*placement + kPlacementHash).value_or(0) : 0;
                 CoopPickups::Note(known.first, known.second);  // one-time pickups (docs/items.md)
+                if (const auto needs = CoopPickups::GsDropNeeds(known.first); !needs.empty()) {
+                    // fix-owner-rando-kak-gs-item-stays-0152: the line that proves the cause in a player's log.
+                    LOG_INFO(Core,
+                             "coop: randomizer: {} seen (placement {:016x}): a Gold Skulltula's seed item; the game "
+                             "takes it only with room for it (needs {}), and only its pick-up saves the Skulltula",
+                             known.first, known.second, needs);
+                }
                 if (IsShared(known.first) && vtables_logged_.insert(known.first).second) {
                     // The set-matrix node (0x2622e50) writes +0x31c..+0x34b and
                     // then calls vtable slot 0x218 (actor, 0): what does it do?

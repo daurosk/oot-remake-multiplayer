@@ -30,6 +30,7 @@
 #include "coop_hold.h"
 #include "coop_objects_sync.h"
 #include "coop_sensor_claim.h"
+#include "coop_smooth_stats.h"
 
 namespace proto = coop::protocol;
 using CoopObjects::LifeWrite;
@@ -1235,6 +1236,46 @@ TEST_CASE("design-sync-smoothness-0152 P3: a turning copy with a lost sample is 
     }
     CHECK(worst_ratio < 1.5f);
     CHECK(worst_error < most_error);
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P0: the first sample count is of copies only, never of an enemy that was ours") {
+    CoopCopyDelay::Instance().Reset();
+    const auto sample = [](Sync& sync, const proto::ObjectId& id, std::uint16_t epoch, std::uint64_t t_us) {
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.epoch = epoch;
+        s.state.time = {t_us, 0};
+        s.state.position = proto::Vec3{0.0f, 0.0f, 0.0f};
+        sync.Receive(s);
+    };
+    CoopSmoothStats::Instance().Forget();
+    {
+        Sync sync;  // player 2's from the start: its first sample comes 400 ms after we saw it
+        Tick(sync, 1000'000, {Enemy(0x100, 0x11, 2)});
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        Own(sync, id, 2);
+        sample(sync, id, 0, 1350'000);
+        Tick(sync, 1400'000, {Enemy(0x100, 0x11, 2)});
+        const auto c = CoopSmoothStats::Instance().Take();
+        CHECK(c.firsts == 1);
+        CHECK(c.first_max_us == 400'000);
+    }
+    {
+        Sync sync;  // ours for 3 s, then handed to player 2: that is no wait at the room's entry
+        Tick(sync, 1000'000, {Enemy(0x100, 0x11, 2)});
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        Own(sync, id, 1);
+        Tick(sync, 1100'000, {Enemy(0x100, 0x11, 2)});
+        Own(sync, id, 2, 1);
+        Tick(sync, 4000'000, {Enemy(0x100, 0x11, 2)});
+        sample(sync, id, 1, 4050'000);
+        Tick(sync, 4100'000, {Enemy(0x100, 0x11, 2)});
+        const auto c = CoopSmoothStats::Instance().Take();
+        CHECK(c.firsts == 0);
+        CHECK(c.firsts_late == 0);
+    }
     CoopCopyDelay::Instance().Reset();
 }
 

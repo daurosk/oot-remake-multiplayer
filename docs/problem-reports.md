@@ -177,7 +177,8 @@ Beside it goes one `coop: smooth:` line for the same time (`lichii/hook/coop_smo
 - **copies**: enemy and object places drawn. **run-on**: past the newest sample. **starved**: the same while it moves.
   **jumps**: a step longer than its own speed allows. **blends**: jumps of the owner's place taken up
   smoothly instead.
-- **first sample after seen**: from our game seeing a shared object to its owner's first sample of it.
+- **first sample after seen**: from our game seeing a shared object to its owner's first sample of it (not
+  counted for one that was ours before).
 - **platforms**: writes in one go to follow the shared clock (the platform steps), frames one was nudged toward it
   instead (it glides), and the largest drift either was fixing.
 

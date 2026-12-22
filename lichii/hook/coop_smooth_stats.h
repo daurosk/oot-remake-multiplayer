@@ -12,7 +12,8 @@
 //   target jump taken up by an offset (P3, coop/presence/blend.hpp JumpBlend); jumps = a place drawn further from
 //   the one drawn the frame before than its own speed x the frame time + kJumpSlackM (a hop or a snap: C3, C4).
 // first sample: from our game first seeing a shared object (Sync::Tick makes its record) to its owner's first sample
-//   (Sync::Apply), copies only (C6); over kFirstMaxUs it was ours or asleep first: counted apart, not in avg/max.
+//   (Sync::Apply), copies only, never one that was ours before (C6); over kFirstMaxUs it was asleep or nobody's
+//   first: counted apart, not in avg/max.
 // platforms: shared-clock words written in one go to follow the clock (a step to the eye), frames one was nudged
 //   toward it instead (Write::glide, P4), and the largest drift either was fixing (C5).
 // Counters only: nothing is sent and nothing in play changes. Solo: nothing is drawn or written, and no line is

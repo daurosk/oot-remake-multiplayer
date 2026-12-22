@@ -732,17 +732,34 @@ squadala_pack_python() {
     fi
     return 0
 }
+squadala_charsel_dirs() {   # MODS: the folders (relative) a Character Select characters.json is looked for in, as the pack
+    # tool's character_select_folders: each folder in MODS, then each mod folder deeper down (romfs or exefs in it, up to
+    # four deep, none of its folders starting with '-', '_' or '.', not under contents/: merge_tables.py find_mods).
+    # Row 2095: his release zip extracted into mods puts the mod at <zip folder>/mods/OoT Character Select.
+    ( cd "$1" 2>/dev/null || exit 0
+      for d in */; do if [[ -d $d ]]; then printf '%s\n' "${d%/}"; fi; done | LC_ALL=C sort || true
+      { find . -mindepth 3 -maxdepth 5 -name characters.json -not -path '*/[-_.]*' -not -path './contents/*' 2>/dev/null || true; } |
+          while IFS= read -r f; do
+              f=${f#./}; f=${f%/characters.json}
+              if [[ -d $f/romfs || -d $f/exefs ]]; then printf '%s\n' "$f"; fi
+          done | LC_ALL=C sort || true )
+}
 squadala_pack_stamp() {   # KIT PROFILE: one line that changes when the pack must be made again
-    local tool=$1/data/tools/puppet_pack cs_json cs_name models stamp
+    local tool=$1/data/tools/puppet_pack cs_json cs_name models stamp tab
     stamp="pack:4 menus:1 tool:$(cd "$tool" && LC_ALL=C sha256sum -- *.py $(compgen -G "*.json") | sha256sum | cut -d' ' -f1)"
-    for cs_json in "$2"/mods/*/characters.json; do   # (the Character Select mod, as build.sh: its characters and NPC models)
-        [[ -f $cs_json && -d ${cs_json%/*}/romfs/Model ]] || continue
-        cs_name=${cs_json#"$2"/mods/}; cs_name=${cs_name%/characters.json}
-        [[ $cs_name == [-_.]* ]] && continue
-        models=$(cd "${cs_json%/*}/romfs/Model" && LC_ALL=C ls -1 | { grep -E '^Player_(Child|Adult)_C[0-9]{3}\.Player_(Child|Adult)\.bfres\.zs$' || true; } | sha256sum | cut -d' ' -f1)
-        stamp+=" characters:$(sha256_of "$cs_json") models:$models"
+    # (the Character Select mod, as build.sh: its folder, characters and NPC models, and the Characters tab the pack is
+    # made for. With only his default part (no NPC models) the tab alone changed and the pack was never made again: it
+    # kept co-op's own tab beside his, both adding his saved values (Windows row 530 Get-PuppetPackHint; rows 2095-2097))
+    while IFS= read -r cs_name; do
+        cs_json=$2/mods/$cs_name/characters.json
+        [[ -f $cs_json && $cs_name != [-_.]* ]] || continue
+        grep -q '"OoT Character Select"' "$cs_json" 2>/dev/null || continue
+        models=$(cd "${cs_json%/*}/romfs/Model" 2>/dev/null && LC_ALL=C ls -1 | { grep -E '^Player_(Child|Adult)_C[0-9]{3}\.Player_(Child|Adult)\.bfres\.zs$' || true; } | sha256sum | cut -d' ' -f1) || models=none
+        tab=own   # (his code patch in his exefs: his Characters tab, build.py charsel_native_wanted)
+        if ls -1 "${cs_json%/*}/exefs" 2>/dev/null | grep -qiE '\.(ips|pchtxt)$'; then tab=his; fi
+        stamp+=" charsel:$cs_name characters:$(sha256_of "$cs_json") models:$models tab:$tab"
         break
-    done
+    done < <(squadala_charsel_dirs "$2/mods")
     printf '%s' "$stamp"
 }
 # squadala_pack_gap PY MOD: the first file the pack's manifest names that is gone (a make cut off half way, a hand-copied
@@ -767,6 +784,10 @@ if "green" in (m.get("tunics") or {}):
 gone = [f for f in want if f and not os.path.isfile(os.path.join(d, f))]
 if gone:
     print(gone[0])
+# (design-trial-hud-icons-0152 phase 2: every pack the tool makes now says "hud_icons", 0 when it made none; a manifest
+# without the key is from an older tool, so the Trial HUD shows names only. The key only, never its files: no loop)
+elif "hud_icons" not in m:
+    print("the Trial HUD icons (coop_puppet.json \"hud_icons\")")
 ' "$2" 2>/dev/null </dev/null || true
 }
 # design-pack-parts-0144 phase 4: squadala_pack_held NOTE: 0 while a make started beside the game at an earlier start runs

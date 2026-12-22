@@ -5,6 +5,7 @@
 import contextlib
 import io
 import os
+import re
 import random
 import shutil
 import struct
@@ -2184,7 +2185,7 @@ class OneTimeKeysTest(unittest.TestCase):
 
     def listed(self):
         text = read(os.path.join(self.mods, mt.ONE_TIME_FILE)).decode("utf-8").split("\n")
-        self.assertEqual(text[0], "coop-one-time-keys 4")
+        self.assertEqual(text[0], "coop-one-time-keys 5")
         return (text[2], [int(l[7:], 16) for l in text if l.startswith("pickup ")],
                 [int(l[7:], 16) for l in text if l.startswith("holder ")])
 
@@ -2225,13 +2226,13 @@ class OneTimeKeysTest(unittest.TestCase):
                          ["heart 0000000000000019 container", "heart 0000000000000010 piece"])
         self.assertIn("1 heart pieces (0 in chests, 0 rewards), 1 heart containers; 0 heart map anchors", self.lines[0])
         # A list an older kit wrote (head 2 or 3: no heart lines, no chest/reward lines) is written again.
-        for old in ("coop-one-time-keys 2", "coop-one-time-keys 3"):
+        for old in ("coop-one-time-keys 2", "coop-one-time-keys 3", "coop-one-time-keys 4"):
             with open(os.path.join(self.mods, mt.ONE_TIME_FILE), "w", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join([old] + text[1:]))
             self.run_it()
             self.assertNotIn("listed already", self.lines[0])
             self.assertEqual(read(os.path.join(self.mods, mt.ONE_TIME_FILE)).decode("utf-8").split("\n")[0],
-                             "coop-one-time-keys 4")
+                             "coop-one-time-keys 5")
 
     def test_heart_map_anchors_name_chest_and_reward_pieces(self):
         """Design-fix-heart-restore phase 2: the game's heart piece map anchors (HeartPieceAnchor) give every piece:
@@ -2339,6 +2340,56 @@ class OneTimeKeysTest(unittest.TestCase):
         os.remove(os.path.join(seed, "GameData", GD))
         self.run_it()
         self.assertEqual(self.twin_lines(), ([], []))
+
+    def chest_lines(self):
+        text = read(os.path.join(self.mods, mt.ONE_TIME_FILE)).decode("utf-8").split("\n")
+        return [l for l in text if l.startswith("chest ")]
+
+    def test_every_chest_a_seed_can_fill_is_shared(self):
+        """A seed makes a chest of a trap chest and of a boss's heart container, and gives it an unused saved Bool of
+        its own pick, so CoopChests::OpenedFlags cannot have it: the opened flag was shared by no list, and each
+        player took the item there. Every location of a seed (data/seed_chests.txt) must be in OpenedFlags or be
+        listed here from the seed's own opened table; only the Treasure Chest Game's are left to each player."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        spots = {}
+        for l in read(os.path.join(here, "data", "seed_chests.txt")).decode("utf-8").splitlines():
+            if l and not l.startswith("#"):
+                kind, h, name = l.split(" ", 2)
+                spots[int(h, 16)] = (kind, name)
+        src = read(os.path.join(here, "..", "..", "..", "lichii", "hook", "coop_chests.cpp")).decode("utf-8")
+        own = {int(h, 16): int(f, 16) for f, h in re.findall(r"\{0x([0-9a-f]{8}), 0x([0-9a-f]{16}), ", src)}
+        self.assertEqual(len(own), 194)
+        made = sorted(h for h, (kind, _) in spots.items() if kind == "made")
+        game = [h for h, (kind, _) in spots.items() if kind == "game"]
+        self.assertEqual((len(spots), len(made), len(game)), (204, 14, 11))
+        murmur = mt.autogen_flags.murmur3
+
+        def opened(flags):
+            return [{"Hash": byml.UInt(mt.CHEST_OPENED), "DefaultValue": [
+                {"Hash": byml.UInt(murmur(str(h))), "Value": byml.UInt(f)} for h, f in flags.items()]}]
+        # The game's table: its own chests and the Treasure Chest Game's. The seed's: + one Bool for each made chest.
+        table = {**own, **{h: 0x100 + i for i, h in enumerate(game)}}
+        spare = {h: 0x200 + i for i, h in enumerate(made)}
+        self.put(os.path.join(self.romfs, "Banc", "HyruleField", "HyruleField_Static.bcett.byml.zs"), {"Actors": [
+            {"Gyaml": "Obj_TBox_A_04", "Hash": byml.UInt64(h)} for h in spots]})
+        base, served = self.rows(set()), self.rows(set())
+        base["Data"]["Struct"] = opened(table)
+        served["Data"]["Struct"] = opened({**table, **spare, 0xdead: 0x300})   # 0xdead: no placement of the game
+        self.put(os.path.join(self.romfs, "GameData", GD), base)
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.chest_lines(), [])   # (no seed: nothing more is shared)
+        seed_list = os.path.join(self.mods, self.SEED, "romfs", "GameData", GD)
+        self.put(seed_list, served)
+        self.assertEqual(self.run_it(), 0)
+        listed = {int(l.split(" ")[2], 16): int(l.split(" ")[1], 16) for l in self.chest_lines()}
+        self.assertEqual(listed, spare)
+        gaps = [name for h, (kind, name) in spots.items() if kind != "game" and h not in own and h not in listed]
+        self.assertEqual(gaps, [])
+        self.assertIn("14 chests the seed made listed, 1 not matched", self.lines[0])
+        # A seed that leaves the trap chests and boss hearts alone adds none.
+        self.put(seed_list, base)
+        self.run_it()
+        self.assertEqual(self.chest_lines(), [])
 
     def test_a_seed_that_is_off_is_not_served(self):
         self.put(os.path.join(self.mods, self.SEED, "romfs", "GameData", GD), self.rows({0x13}))

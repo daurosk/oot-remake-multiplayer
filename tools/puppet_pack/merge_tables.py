@@ -4275,8 +4275,9 @@ def merge_gamedata_one(root, codec, fname, win_name, win_path, others, game, say
 
 
 ONE_TIME_FILE = "coop-one-time-keys.txt"   # beside the mods (the module's kOneTimeFile, coop_pickups.h)
-ONE_TIME_HEAD = "coop-one-time-keys 4"   # (2: + the gold-twin lines, row 471; 3: + the heart lines, rows 514/515/520/522/527;
-                                         #  4: + the heart chest/reward lines, design-fix-heart-restore phase 2)
+ONE_TIME_HEAD = "coop-one-time-keys 5"   # (2: + the gold-twin lines, row 471; 3: + the heart lines, rows 514/515/520/522/527;
+                                         #  4: + the heart chest/reward lines, design-fix-heart-restore phase 2;
+                                         #  5: + the seed's own chests)
 HEART_ANCHOR = "HeartPieceAnchor"   # a heart piece's map icon in the Banc: one per piece the game counts
 HEART_ANCHOR_FLAG = "HeartPieceAnchor_GameDataPath"   # (its Dynamic) the reward's Bool, else it Links its placement
 CHEST_OPENED = 0xce0c4dfe   # GameData Struct: Murmur3 of a chest's placement hash in decimal -> its opened Bool (issue 87)
@@ -4379,6 +4380,19 @@ def chest_opened_flags(data):
             return {int(_num(m["Hash"])): int(_num(m["Value"])) for m in r["DefaultValue"]
                     if isinstance(m, dict) and "Hash" in m and "Value" in m}
     return {}
+
+
+def seed_chests(actors, game_opened, served_opened):
+    """([(opened Bool, placement hash)] sorted by placement, how many match no placement): the chests a seed made, which
+    are in its opened table and not in the game's own. OOTRR turns a trap chest (slice/trap_chests.rs) and a boss's
+    heart container (boss_heart.rs) that hold another item into a normal chest on the same Hash, and gives each an
+    unused Bool (chest_slot.rs `spares`), another one in another seed: CoopChests::OpenedFlags cannot list them."""
+    new = {m: f for m, f in served_opened.items() if m not in game_opened}
+    if not new:
+        return [], 0
+    of = {autogen_flags.murmur3(str(h)): h for h in actors}
+    found = sorted((of[m], f) for m, f in new.items() if m in of)
+    return [(f, h) for h, f in found], len(new) - len(found)
 
 
 def heart_sources(actors, anchors, placed, rows, bools, opened):
@@ -4500,7 +4514,8 @@ def one_time_keys(root, romfs, say=print, keep=False):
       and heart container's source, for the host's heart check at its save load (coop_heart_restore.h,
       heart_sources);
     - `twin <hex>` / `flag <8 hex>` (row 471): a gold twin's pickup key and its spot's `RandoBrk.*` Bool, from an
-      OOTRR >= 0.9.0 seed (gold_twins); the module drops them with the holders when the served list changed.
+      OOTRR >= 0.9.0 seed (gold_twins); the module drops them with the holders when the served list changed;
+    - `chest <8 hex> <hex>`: a chest the seed made, its opened Bool and its placement (seed_chests); dropped with them.
 
     The served list is the winner's GameData/<the game's list> (merge_gamedata ran first), else the game's own; its
     line `served <path under mods> <FNV-1a 64>` (or `served - -`) lets the module drop the holders when that list
@@ -4545,12 +4560,15 @@ def one_time_keys(root, romfs, say=print, keep=False):
             with open(served_path, "rb") as f:
                 served_data = codec.unpack(f.read())
             served_rows, served_bools = key_rows(served_data), bool_rows(served_data)
+        game_opened = chest_opened_flags(game_data)
+        served_opened = chest_opened_flags(served_data) if having else game_opened
         anchors = {}
         actors = banc_actors(codec, romfs, anchors)
         placed = placed_pickups(codec, romfs, actors)
         pickups = sorted(h for h in placed if saved_once(served_rows.get(h)))
         hearts, anchors_unmatched = heart_sources(actors, anchors, placed, served_rows, served_bools,
-                                                  chest_opened_flags(served_data if having else game_data))
+                                                  served_opened)
+        chests, chests_unmatched = seed_chests(actors, game_opened, served_opened)
         holders = sorted(h for h, r in served_rows.items()
                          if saved_once(r) and h in game_rows and game_rows[h][0] in RESETTING)
         twins, flags, unmatched = gold_twins(actors, game_rows, served_rows, game_bools, served_bools)
@@ -4562,7 +4580,8 @@ def one_time_keys(root, romfs, say=print, keep=False):
     text = "\n".join([ONE_TIME_HEAD, game_line, served_line] + [f"pickup {h:016x}" for h in pickups]
                      + [f"holder {h:016x}" for h in holders] + [heart_line(h, k) for h, k in hearts]
                      + [f"twin {h:016x}" for h in twins]
-                     + [f"flag {f:08x}" for f in flags]) + "\n"
+                     + [f"flag {f:08x}" for f in flags]
+                     + [f"chest {f:08x} {h:016x}" for f, h in chests]) + "\n"
     write_atomic(out_path, text.encode("utf-8"))
     beside = [f for f in lists if f != fname]
     say(f"One-time pickups: {len(pickups)} placed pickups, {len(holders)} one-time holders and {len(twins)} gold-twin "
@@ -4572,6 +4591,8 @@ def one_time_keys(root, romfs, say=print, keep=False):
         f"{sum(1 for _, k in hearts if k == 'container')} heart containers; {anchors_unmatched} heart map anchors not "
         f"matched) "
         f"({ONE_TIME_FILE}); {unmatched} new saved-once rows of {served_rel if having else 'the game'} not matched."
+        + (f" {len(chests)} chests the seed made listed, {chests_unmatched} not matched." if chests or chests_unmatched
+           else "")
         + (f" The game's list: {fname} ({', '.join(beside)} beside it, an older version's: not read)." if beside else ""))
     return 0
 

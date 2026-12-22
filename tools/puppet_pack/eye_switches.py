@@ -856,12 +856,13 @@ def one_way_flags(path):
 def switch_plugs(path):
     """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. All line
     forms: {scene, name, {x, y, z}, plug}, g3-objects' {scene, name, {x, y, z}, plug, guard} (guard "" = none;
-    flags joined by '+', "load:<flag>" allowed; "own" a fire plug) and the one with the askers' events after it."""
+    flags joined by '+', "load:<flag>" allowed; "own" a fire plug), the one with the askers' events after
+    it and the one with the opposite plug after those."""
     out = {}
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             for scene, name, x, y, z, plug, guard in re.findall(
-                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)")?(?:, "[^"]*")?\}', f.read()):
+                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)"(?:, "[^"]*"){0,2})?\}', f.read()):
                 out.setdefault((scene, name), []).append(((float(x), float(y), float(z)), plug, guard))
     return out
 

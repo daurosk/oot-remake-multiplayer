@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (229 carried, 129 per player, 89 scenery, 75 derived, 44 undecided)
 - Plugs read by room graphs: 382 (255 carried, 72 derived, 44 per player, 11 undecided)
-- Saved flags read or set by room graphs: 1621 (922 named by a shared list, 697 per player, 2 undecided)
+- Saved flags read or set by room graphs: 1621 (914 named by a shared list, 705 per player, 2 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -1305,11 +1305,19 @@ Flags a hook or host list names are only counted above.
 | `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
 | `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
 | `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `InsideJabuJabuBelly_Room07_StepSwitch_Clear_OnlyRuto` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_Room07_StepSwitch_Ruto` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
 | `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
 | `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
 | `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_RutoReaction_04` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_12` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_15` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_17` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_25` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_Ruto_IsChangeMassScale` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where your own Link stands by Ruto. |
 | `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `InsideTheDekuTree_BossArea_ChangeENVForBoss` | Bool | InsideTheDekuTree |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
@@ -1322,6 +1330,7 @@ Flags a hook or host list names are only counted above.
 | `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
 | `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
 | `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `Insidejabujabu_Room7_01_Cleared` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Mirrors the first switch in each game; the press itself crosses by the switch share. |
 | `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
@@ -1434,7 +1443,6 @@ Flags a hook or host list names are only counted above.
 | `LakeHylia_IsOnHouseOutside` | Bool | HyruleField | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
 | `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | per player | How things stand on this player's visit; the game sets it back again. |
-| `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `LiftUp_SuperCucco2` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `LiftUp_SuperCucco3` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |

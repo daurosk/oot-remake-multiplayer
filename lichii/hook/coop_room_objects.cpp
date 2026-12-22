@@ -240,6 +240,10 @@ constexpr SwitchPlug kSwitchPlugs[] = {
     {"ForestTemple", "Obj_StepSwitch_A_01", {56.5f, 124.6f, 2.1f}, "OnState", "", ""},  // Obj_SwitchCandleStick_A_01
     {"GerudoTrainingGround", "Obj_EyeSwitch_A_03", {46.9f, 101.9f, -92.4f}, "OnState", "", ""},  // Obj_Gerudo_SwitchShutter_A_04+Obj_SwitchShutter_A_02
     {"GerudoTrainingGround", "Obj_StepSwitch_A_04", {52.2f, 97.5f, -86.0f}, "OnState", "GerudoTrainingGround_Dungeon_Room05_StepSwitch", "GerudoTrainingGround_05_DisappearFire"},  // Obj_TBox_A_01; asks GerudoTrainingGround_05_DisappearFire
+    // By hand (the tool lists only plugs a room object reads itself): Room 7's first switch holds the gate's lock through
+    // Insidejabujabu_Room7_01_Cleared, which only mirrors this plug and is each game's own (coop_dungeon.cpp). The
+    // graph lowers that flag on OffState, so the hold keeps OffState 0 and the let-go gives it back its rise.
+    {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {7.7f, 92.3f, -141.3f}, "OnState", "Insidejabujabu_Gimmick_Room7Event", "InsideJabuJabuBellyRoom07StepSwitch", "OffState"},  // DungeonSwitchShutterWithLockSet_3b94_551d.LockPlusZ; asks InsideJabuJabuBellyRoom07StepSwitch
     {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {8.5f, 102.5f, -51.4f}, "OnState", "InsideJabuJabuBelly_Gimmick_Onswitch_first", "InsideJabuJabuBellyRoom01StepSwitch"},  // Obj_InsideJabu_Jabu_SwitchShutter_A_01+Obj_InsideJabu_Jabu_SwitchShutter_A_02; asks InsideJabuJabuBellyRoom01StepSwitch
     {"InsideTheDekuTree", "Obj_StepSwitch_A_02", {-17.5f, 119.6f, -4.9f}, "OnState", "load:InsideTheDekuTree_RoomD_StepSwitch_On_01", "InsideTheDekuTree_Gimmick_RoomD_PlatformUp"},  // Obj_InsideTheDekuTree_ElevatorLift_A_01+Obj_InsideTheDekuTree_ElevatorLift_A_02+Obj_InsideTheDekuTree_ElevatorLift_A_03; asks InsideTheDekuTree_Gimmick_RoomD_PlatformUp
     {"SpiritTemple", "Obj_SolarSwitch_A_02", {45.8f, 121.5f, -47.5f}, "isLightMax", "SpiritTemple_Room19_LightSwitch_On_01", "SpiritTemple_Level_Room_19_SwitchOn_01"},  // Obj_SpiritTemple_CapstanMirror_A_01; asks SpiritTemple_Level_Room_19_SwitchOn_01

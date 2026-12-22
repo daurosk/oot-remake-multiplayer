@@ -1109,6 +1109,66 @@ TEST_CASE("dungeon: a room switch flag crosses one way, the game's own reset sta
     CHECK(wb.stats().load_reverts == 0);
 }
 
+TEST_CASE("dungeon: Jabu-Jabu's held Room 7 switch and where Ruto stands are each game's own") {
+    std::set<std::string> names;
+    for (const auto& f : CoopDungeon::Flags()) names.insert(f.name);
+    for (const char* out : {"Insidejabujabu_Room7_01_Cleared", "InsideJabuJabuBelly_Room07_StepSwitch_Ruto",
+                            "InsideJabuJabuBelly_Room07_StepSwitch_Clear_OnlyRuto", "InsideJabuJabuBelly_RutoReaction_04",
+                            "InsideJabuJabuBelly_RutoReaction_12", "InsideJabuJabuBelly_RutoReaction_15",
+                            "InsideJabuJabuBelly_RutoReaction_17", "InsideJabuJabuBelly_RutoReaction_25",
+                            "InsideJabuJabuBelly_Ruto_IsChangeMassScale"}) {
+        CHECK_MESSAGE(names.count(out) == 0, out);
+    }
+    // What was done once stays the group's: the gate's event, the second switch, the lines she said.
+    for (const char* in : {"Insidejabujabu_Gimmick_Room7Event", "Insidejabujabu_Room7_Cleared",
+                           "InsideJabuJabuBelly_Room07_StepSwitch_ClearSound", "InsideJabuJabuBelly_RutoReaction_Executed_07"}) {
+        CHECK_MESSAGE(names.count(in) == 1, in);
+    }
+}
+
+TEST_CASE("dungeon: Ruto can be lifted in every game once one player talked to her") {
+    namespace proto = coop::protocol;
+    CHECK(host::flag_hash("LiftUp_Ruto") == CoopDungeon::kLiftUpRuto.hash);
+    for (const auto& f : CoopDungeon::Flags()) CHECK(f.hash != CoopDungeon::kLiftUpRuto.hash);  // the pickup rule, not both ways
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    const auto lift = host::FlagKey(CoopDungeon::kLiftUpRuto.hash, 0);
+    Game a;
+    Game b;
+    a.set(lift, 0);
+    b.set(lift, 0);
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    for (auto* w : {&wa, &wb}) CHECK(w->share_pickup_named(lift));
+    wa.frame(a);
+    wb.frame(b);
+
+    // A talks to her: B can lift her too.
+    a.set(lift, 1);
+    auto out = wa.frame(a);
+    REQUIRE(out.size() == 1);
+    proto::Message m;
+    REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+    wb.receive(proto::Message{proto::FlagState{1, std::get<proto::FlagSet>(m).flags}});
+    wb.frame(b);
+    CHECK(b.values[lift].value == 1);
+
+    // A walks out without her: its event lowers the flag for A alone.
+    a.set(lift, 0);
+    CHECK(wa.frame(a).empty());
+    wb.receive(proto::Message{proto::FlagState{1, {{lift, proto::FlagKind::boolean, 0}}}});
+    wb.frame(b);
+    CHECK(b.values[lift].value == 1);
+
+    // B loads a save from before the talk: the group's 1 is put back.
+    wb.set_loading(true);
+    b.set(lift, 0);
+    CHECK(wb.frame(b).empty());
+    wb.set_loading(false);
+    wb.frame(b);
+    CHECK(b.values[lift].value == 1);
+}
+
 TEST_CASE("dungeon: a held flag names its event, for the live start") {
     CHECK(CoopDungeon::EventOf(host::flag_hash("HavePlayedEvent.InsideTheDekuTree_Gimmick_FallingLadder")) ==
           "InsideTheDekuTree_Gimmick_FallingLadder");

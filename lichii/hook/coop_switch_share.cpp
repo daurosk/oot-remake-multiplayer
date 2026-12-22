@@ -195,6 +195,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             s.held = true;
             if (CoopRoomObjects::FireLine(*v.line)) flames_.push_back({v.address, v.line});
             if (v.on != std::optional<bool>(true)) holds.push_back(Hold{v.address, PlugKey(v.line->plug)});
+            if (!v.line->clears.empty()) holds.push_back(Hold{v.address, PlugKey(v.line->clears), 0});
             if (!s.told_held) {
                 s.told_held = true;
                 notes.push_back("switch share: " + Describe(*v.line) +
@@ -360,8 +361,8 @@ std::optional<CoopPuppet::Call> Setter::Next(CoopPuppet::Guest& guest, std::uint
         // The execute reads [actor+0x270] without a check: only a switch whose logic has a live bool plug of that key.
         const auto plug = CoopLogicSet::BoolPlug(guest, h.address, h.key);
         if (!plug) continue;
-        if (plug->value == std::optional<std::uint8_t>(std::uint8_t{1})) continue;  // on already
-        if (!CoopLogicSet::WriteNode(guest, block_, main, h.address, h.key)) continue;
+        if (plug->value == std::optional<std::uint8_t>(h.value)) continue;  // so already
+        if (!CoopLogicSet::WriteNode(guest, block_, main, h.address, h.key, h.value)) continue;
         return CoopLogicSet::Execute(main, block_);
     }
     return std::nullopt;

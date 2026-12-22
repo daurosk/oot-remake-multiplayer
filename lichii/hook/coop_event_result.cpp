@@ -134,7 +134,7 @@ constexpr Result kResults[] = {
     {"InsideGanonCastle_SilverToken_Unlock_Room16", "InsideGanonCastle", {-12.8f, 111.7f, 15.3f}, "EventBool"},  // asker (EventRequestActor): Obj_silverRupeeCounter.Vanish
     {"InsideJabuJabuBellyRoom01StepSwitch", "InsideJabuJabuBelly", {7.3f, 109.7f, -48.1f}, ""},  // live (EventRequestActor): results through shared flags
     {"InsideJabuJabuBellyRoom05Swich", "InsideJabuJabuBelly", {26.8f, 106.4f, -57.4f}, ""},  // live (EventRequestActor): results through shared flags
-    {"InsideJabuJabuBellyRoom07StepSwitch", "InsideJabuJabuBelly", {15.0f, 100.7f, -138.8f}, ""},  // live (EventRequestActor): results through shared flags
+    {"InsideJabuJabuBellyRoom07StepSwitch", "InsideJabuJabuBelly", {15.0f, 100.7f, -138.8f}, "EventBool+EventFinish"},  // asker (EventRequestActor): unshared flag Insidejabujabu_Room7_01_Cleared
     {"InsideJabuJabuBellyRoom07StepSwitch02", "InsideJabuJabuBelly", {-12.5f, 98.1f, -136.0f}, ""},  // live (EventRequestActor): results through shared flags
     {"InsideJabuJabuBellyRoom14StepSwitch", "InsideJabuJabuBelly", {32.0f, 78.0f, -69.6f}, "EventBool+EventBoolEX1+EventFinish"},  // asker (EventRequestActor): Obj_InsideJabu_Jabu_StepSwitch_A_04.BootUp
     {"InsideJabuJabuBellyRoom14StepSwitch_Under", "InsideJabuJabuBelly", {26.5f, 78.0f, -69.6f}, "EventBool+EventBoolEX1+EventFinish"},  // asker (EventRequestActor): Obj_InsideJabu_Jabu_StepSwitch_A_04.BootUp
@@ -307,6 +307,7 @@ constexpr Guard kGuards[] = {
     {"InsideJabuJabuBelly_Room14_PlayedSwitchEvent_Lower", "InsideJabuJabuBelly", "InsideJabuJabuBellyRoom14StepSwitch_Under"},
     {"InsideJabuJabuBelly_Room14_PlayedSwitchEvent_Upper", "InsideJabuJabuBelly", "InsideJabuJabuBellyRoom14StepSwitch"},
     {"InsideTheDekuTree_RoomC_Cleared", "InsideTheDekuTree", "InsideTheDekuTree_Gimmick_FallingLadder"},
+    {"Insidejabujabu_Gimmick_Room7Event", "InsideJabuJabuBelly", "InsideJabuJabuBellyRoom07StepSwitch"},
     {"ShadowTemple_RoomB1FD_Cleared", "ShadowTemple", "ShadowTemple_04_EnemyAnnihilation_Clear"},
     {"SpiritTemple_Room08_Unlocked_00", "SpiritTemple", "SpiritTemple_Level_Room_08_SwitchOn_01"},
     {"WaterTemple_Room02_00", "WaterTemple", "WaterTemple_FocusonGimmick_02"},
@@ -568,7 +569,7 @@ constexpr Trigger kTriggers[] = {
     {Trigger::token, "SpiritTemple", "SpiritTemple_Level_Room_16_SilverToken_Unlock", "", 0xd12664a0540d94e8, 0x8e7e2c616d6f8711},  // a token of Obj_silverRupeeCounter_02
 };
 // The tool's proof lines: every other trigger leaf (of the events with a live place), and why shared state cannot
-// raise it. Four leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
+// raise it. Five leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
 // behind its guard, which is on once our asker is disarmed, so the hold cannot raise our trigger ('held by the switch
 // share only behind its guard'). A torch's Burning is held only while our own player's torch of the event burns
 // (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play.
@@ -648,7 +649,7 @@ constexpr Trigger kTriggers[] = {
 //   InsideJabuJabuBellyRoom01StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_03.OnState: held by the switch share only behind its guard InsideJabuJabuBelly_Gimmick_Onswitch_first (on: our asker is disarmed)
 //   InsideJabuJabuBellyRoom01StepSwitch: flag InsideJabuJabuBelly_Gimmick_Onswitch_first: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   InsideJabuJabuBellyRoom05Swich: Obj_InsideJabu_Jabu_SwitchHit_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideJabuJabuBellyRoom07StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_03.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   InsideJabuJabuBellyRoom07StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_03.OnState: held by the switch share only behind its guard Insidejabujabu_Gimmick_Room7Event (on: our asker is disarmed)
 //   InsideJabuJabuBellyRoom07StepSwitch: flag Insidejabujabu_Gimmick_Room7Event: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   InsideJabuJabuBellyRoom07StepSwitch02: Obj_InsideJabu_Jabu_Stepswitch_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideJabuJabuBellyRoom14StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_04.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)

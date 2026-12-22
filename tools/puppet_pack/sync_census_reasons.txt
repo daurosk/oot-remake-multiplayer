@@ -111,6 +111,15 @@ family Gerudo_HorsebackArcheryPot A minigame round is each player's own.
 flag ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp).
 flag InsidejaubjabuBelly_gimic_GetoffLift Where your own Link stands on the lift.
 flag InsidejaubjabuBelly_gimic_Liftposition_On Where your own Link stands on the lift.
+flag Insidejabujabu_Room7_01_Cleared Mirrors the first switch in each game; the press itself crosses by the switch share.
+flag InsideJabuJabuBelly_Room07_StepSwitch_Ruto Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_Room07_StepSwitch_Clear_OnlyRuto Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_RutoReaction_04 Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_RutoReaction_12 Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_RutoReaction_15 Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_RutoReaction_17 Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_RutoReaction_25 Where Ruto stands in each game (its own copy of her).
+flag InsideJabuJabuBelly_Ruto_IsChangeMassScale Where your own Link stands by Ruto.
 flag DmF_SY_FallDown_Elevator_Reset Your own fall puts your own lift back.
 flag GossipStone_FairySpiritEventCheck Each player's song calls their own fairy at a gossip stone.
 flag KakarikoVillage_Windmill_DoorOpened Your own Link at the windmill's door.

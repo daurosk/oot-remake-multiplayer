@@ -4,9 +4,10 @@
 // While a rally ball (CoopEnemyShots::IsRallyBall) of our boss flies, its target slot 0 is locked: Steer
 // (coop_boss_game.cpp) does not steer it, so the boss's parry sends the ball back to the player it was aimed at. When a
 // player returns it (the owner's applied return, CoopBossShooter::Table::ApplyReturn, or our own Link's), the next
-// pick is random: any player in the room who is not down, the one who returned it too (NextPick). A volley's first ball
-// goes at a random one as well (FirstPick). Steer puts the next pick in slot 0 before the owner's reflect call is made
-// (R2: the table's reflect waits for Picked, at most kPickWaitMs), so the boss's parry of the same ball goes to the next player inside one ball's life.
+// pick is random: any player in the boss's area who is not down, the one who returned it too (NextPick). A volley's
+// first ball goes at a random one as well (FirstPick). Steer puts the next pick in slot 0 before the owner's reflect
+// call is made (R2: the table's reflect waits for Picked, at most kPickWaitMs), so the boss's parry of the same ball
+// goes to the next player inside one ball's life.
 // Player numbers are local ones: 0 is our own Link, another player their number (CoopBossAim::Board).
 #ifndef COOP_BOSS_RALLY_H
 #define COOP_BOSS_RALLY_H
@@ -25,8 +26,8 @@ namespace CoopBossRally {
 inline constexpr std::uint64_t kLockKeepMs = 1500;   // no ball of the boss seen this long: the lock ends
 inline constexpr std::uint64_t kSteeredKeepMs = 2000;  // Steer has not seen the boss this long: not ours
 
-// The next pick after `returner` sent the ball back: any fit player (Steer's candidates: in the boss room, not downed or
-// away) with the same chance, `returner` too, at any distance. Nobody fits: `returner`. `random`: a random number.
+// The next pick after `returner` sent the ball back: any fit player (Steer's candidates: within CoopBossAim::kAreaM of
+// the boss, not downed or away) with the same chance, `returner` too. Nobody fits: `returner`. `random`: a random number.
 std::uint8_t NextPick(std::span<const std::uint8_t> fit, std::uint8_t returner, std::uint32_t random);
 
 // The bosses with a ball rally (the makers of the IsRallyBall balls).

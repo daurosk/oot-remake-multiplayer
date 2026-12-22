@@ -438,6 +438,7 @@ class Session {
   bool reset_sampler_ = false;
   bool scene_readable_ = true;  // set_scene_readable
   bool title_up_ = false;       // set_title_up
+  bool title_told_ = false;     // fix-owner-deku-blocks-resync-0152: the server was told we are in no scene (the title)
   bool reset_owed_ = false;     // row 669: our FLAG_RESET was refused; the reconnect's table goes as FLAG_RESET
   PlayerReader::DrawnState drawn_state_{};  // frame(GameMemory&)'s readers share it
 

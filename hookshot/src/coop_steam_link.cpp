@@ -239,6 +239,8 @@ bool SpawnProcess(const std::vector<std::string>& args, std::string& why) {
     for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
     pid_t pid = 0;
+    // (the game's own environment, Steam's LD_PRELOAD / runtime and SteamAppId included: the Steam link helper talks to
+    // the Steam client and needs it; the other helpers get coop_child_env.h's, fix-linux-child-env-steam-0152)
     if (posix_spawn(&pid, args[0].c_str(), nullptr, nullptr, argv.data(), environ) != 0) {
         why = "the Steam link program did not start";
         return false;

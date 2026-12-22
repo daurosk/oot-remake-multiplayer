@@ -442,7 +442,7 @@ on the way needs another object's state too.
 | `ShadowTemple_DrumField` | 2 | 2 | DreamWorld, ShadowTemple | derived | follows Enemy_DungeonBoss_BongoBongo_LeftHand.IsBeatDrum, Enemy_DungeonBoss_BongoBongo_RightHand.IsBeatDrum |
 | `ShadowTemple_FallDownPillar` | 1 | 0 | ShadowTemple | carried | presence gates |
 | `ShadowTemple_FallingCeiling` | 2 | 2 | ShadowTemple | carried | pause counter |
-| `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys |
+| `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys, event result |
 | `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | derived | follows ShadowTemple_Room_01_GimmickClear, ShadowTemple_Statue.InCorrect |
 | `ShadowTemple_GlassTruth` | 33 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | carried | pause counter |

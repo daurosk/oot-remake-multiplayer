@@ -180,7 +180,7 @@ class SessionTools(unittest.TestCase):
 
     def test_wait_for_a_state_that_lasts(self):
         def status():
-            return {"game": {"event": self.now < 2, "loading": False}}
+            return {"frame": self.now, "game": {"event": self.now < 2, "loading": False}}
         r = self.wait(status, state=kit_session.SETTLED, hold_s=3, timeout_s=20)
         self.assertEqual((r["ok"], r["waited_s"]), (True, 5.0))
 
@@ -228,7 +228,7 @@ class SessionTools(unittest.TestCase):
             return {}
         kw = dict(player_call=lambda *a: did.append(a), player=player, look=lambda d: {}, sleep=lambda s: None,
                   waiter=lambda d, **k: {"ok": True},
-                  finder=lambda s, n: {"name": "BossX", "id": 7, "life": 20, "max_life": 90, "dist": 3})
+                  finder=lambda s, n, x="A", near=None: {"name": "BossX", "id": 7, "life": 20, "max_life": 90, "dist": 3})
         r = kit_session.arrive(self.d, preset="before-barinade", life=64, place="1 2 3", boss="boss", **kw)
         self.assertEqual((r["ok"], r["done"]), (True, ["preset", "life and place", "boss"]))
         both = "setflag PlayerStatus.Life 64; place 1 2 3"
@@ -280,6 +280,136 @@ class SessionTools(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(b.events, [{"event": "map", "map": "field"}])
 
+    # --- nothing passes that was not seen (the review of the two-game tools) ---
+
+    def session(self, **change):
+        s = live.load(self.d)
+        for k, v in change.items():
+            s["games"][k].update(v) if v else s["games"].pop(k)
+        live.save(self.d, s)
+
+    def arrive(self, rows=None, **kw):
+        """arrive with every game answering; rows(game) is the boss that game sees."""
+        kw = dict(dict(player_call=lambda *a: {}, player=lambda d, **k: {}, sleep=lambda s: None, timeout_s=0,
+                       waiter=lambda d, **k: {"ok": True}, look=lambda d: {"A": "field", "B": "field"},
+                       finder=lambda s, name, x="A", near=None: rows(x)), **kw)
+        return kit_session.arrive(self.d, **kw)
+
+    def test_a_preset_never_reaches_a_game_outside_the_session(self):
+        opened = []
+
+        class Client:
+            def __init__(self, port, **kw):
+                opened.append(port)
+                raise OSError("a test opens no game")
+        old, mcp_playtest.pc.Client = mcp_playtest.pc.Client, Client
+        self.addCleanup(setattr, mcp_playtest.pc, "Client", old)
+        run = mcp_playtest.session_player_call(self.d)
+        self.session(B={"playtest_port": None})
+        with self.assertRaisesRegex(ValueError, "game B has no play-test bridge port.*attach.*--port-b"):
+            run(None, "preset", {"name": "x"})
+        self.session(B=None)
+        with self.assertRaisesRegex(ValueError, "game B is not in this session"):
+            run("p2", "hit", {})
+        self.assertEqual(opened, [])
+        with self.assertRaises(OSError):
+            run(None, "preset", {"name": "x"})
+        self.assertEqual(opened, [7000])
+
+    def test_a_missing_shot_is_a_failure(self):
+        def take(s, x, path):
+            if x == "B":
+                return "no shot: busy"
+            with open(path, "wb") as f:
+                f.write(b"png")
+            return path
+        old, live.take_shot = live.take_shot, take
+        self.addCleanup(setattr, live, "take_shot", old)
+        r = kit_session.shots(self.d, crop="hearts")
+        self.assertFalse(r["ok"])
+        self.assertIn("game B: no shot: busy", r["why"])
+        self.assertNotIn("crop", r)
+        r = self.arrive(script="mark x", shot=True)
+        self.assertEqual((r["ok"], r["step"]), (False, "shot"))
+
+    def test_arrive_checks_the_boss_in_both_games(self):
+        def boss(life):
+            return {"name": "BossX", "id": 7, "life": life, "max_life": 90, "dist": 3}
+        r = self.arrive(lambda x: boss(20) if x == "A" else None, boss="boss")
+        self.assertEqual((r["ok"], r["step"]), (False, "boss"))
+        self.assertIn("game B", r["why"])
+        r = self.arrive(lambda x: boss(4 if x == "A" else 20), boss="boss", boss_life=4)
+        self.assertEqual((r["ok"], r["step"]), (False, "boss_life"))
+        self.assertIn("B 20", r["why"])
+        r = self.arrive(lambda x: boss(4), boss="boss", boss_life=4)
+        self.assertEqual((r["ok"], r["boss"]["life"]), (True, {"A": 4, "B": 4}))
+        r = self.arrive(lambda x: boss(4), boss="boss", look=lambda d: {"A": "field", "B": "no answer: gone"})
+        self.assertEqual((r["ok"], r["step"]), (False, "look"))
+
+    def test_wait_without_a_mark_starts_at_the_call(self):
+        r = self.wait(player="A", log="old line", timeout_s=2)
+        self.assertFalse(r["ok"])
+        self.assertIn("the log's end at this call", r["read_from"]["A"])
+        self.assertTrue(self.wait(player="A", log="old line", since="start")["ok"])
+
+    def test_a_log_started_again_and_longer_than_the_mark_loses_nothing(self):
+        kit_session.mark(self.d)
+        with open(self.logs["A"], "w", encoding="utf-8") as f:
+            f.write("coop: crash at the start\n" + "coop: more\n" * 9)
+        self.assertEqual(kit_session.lines(self.d, "A")["A"]["count"], 10)
+        r = self.wait(player="A", log="never", fail="crash", timeout_s=2)
+        self.assertEqual(r["line"], "coop: crash at the start")
+        self.assertIn("started again", r["read_from"]["A"])
+        kit_session.mark(self.d, "m")
+        live.forget_marks(self.d, "A")   # (relaunch: the new log is after every mark)
+        self.assertEqual(kit_session.lines(self.d, "A", since="m")["A"]["count"], 10)
+
+    def test_a_frozen_game_is_not_settled(self):
+        st = {"frame": 5, "game": {"event": False, "loading": False}}
+        for hold_s in (0, 3):
+            self.now = 0.0
+            r = self.wait(lambda: st, state=kit_session.SETTLED, hold_s=hold_s, timeout_s=20)
+            self.assertFalse(r["ok"])
+            self.assertIn("held or frozen", r["why"])
+
+    def test_recordings_stay_in_the_session_folder(self):
+        for bad in ("C:/x.rec", "../x.rec", "a/b.rec", "c:x"):
+            with self.assertRaisesRegex(ValueError, "file name"):
+                kit_session.longshot(self.d, "A", "play", {"path": bad}, self.pipe(dict))
+
+    def test_a_missing_log_is_said(self):
+        self.session(A={"log": self.logs["A"] + ".gone"})
+        for look in (lambda: kit_session.lines(self.d, "A"), lambda: self.wait(player="A", log="x")):
+            with self.assertRaisesRegex(ValueError, "log file of game A is not there"):
+                look()
+
+    def test_an_attached_session_says_what_it_cannot_do(self):
+        s = live.load(self.d)
+        s["attached"] = True
+        s["games"]["A"]["log"] = None
+        live.save(self.d, s)
+        args = mcp_playtest.Args(session=self.d, player="A", kill=False, tag="t")
+        self.assertIn("was attached", live.quit_one(args)["error"])
+        with self.assertRaisesRegex(SystemExit, "was attached.*--log-a"):
+            live.wait_log(self.d, "A", "x")
+        with self.assertRaisesRegex(SystemExit, "was attached.*--commands-a"):
+            live.checkpoint(args)
+
+    def test_compare_says_maps_and_what_it_left_out(self):
+        def client(x):
+            class C:
+                def world(self):
+                    rows = [{"name": "N%d%s" % (i, x), "pos": [0, 0, 0]} for i in range(70)]
+                    return {"world": {"actors": rows}}
+
+                def close(self):
+                    pass
+            return C()
+        r = kit_session.compare(self.d, client=client, where=lambda s, x: "field")
+        self.assertEqual(r["left_out"], {"only_a": 10, "only_b": 10})
+        self.assertNotIn("ok", r)
+        self.assertIn("different maps", kit_session.compare(self.d, client=client, where=lambda s, x: x)["why"])
+
     def test_server_side(self):
         with self.assertRaisesRegex(ValueError, "no argument seconds for wait"):
             mcp_playtest.call(self.d, "wait", {"seconds": 5})
@@ -301,12 +431,35 @@ class SessionTools(unittest.TestCase):
         self.assertFalse(os.path.exists(kept))
 
     def test_attach(self):
+        asked = []
+
+        class Pipe:
+            @staticmethod
+            def connect(pipe, timeout=0):
+                asked.append(pipe)
+                if pipe == "gone":
+                    raise FileNotFoundError(pipe)
+                return Pipe()
+
+            def close(self):
+                pass
+        old, live.hookshot.Bridge = live.hookshot.Bridge, Pipe
+        self.addCleanup(setattr, live.hookshot, "Bridge", old)
         d = os.path.join(self.d, "attached")
-        self.assertEqual(live.main(["attach", "--session", d, "--pipe-a", "one", "--port-a", "5001"]), 0)
+
+        def attach(*more):
+            return live.main(["attach", "--session", d, *more])
+        for bad in (("--pipe-a", "gone"), ("--pipe-a", "one", "--port-b", "5002"),
+                    ("--pipe-a", "one", "--log-a", os.path.join(self.d, "none.log")),
+                    ("--pipe-a", "one", "--commands-a", os.path.join(self.d, "none", "c.txt"))):
+            with self.assertRaises(SystemExit):
+                attach(*bad)
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(attach("--pipe-a", "one", "--port-a", "5001"), 0)
         s = live.open_session(d)
         self.assertEqual((live.session_tags(s), s["games"]["A"]["pipe"], live.new_lines(d, s, "A")), (["A"], "one", []))
         with self.assertRaises(SystemExit):
-            live.main(["attach", "--session", d, "--pipe-a", "one"])
+            attach("--pipe-a", "one")
 
     def test_game_b_alone_is_told_to_the_runner(self):
         class A:

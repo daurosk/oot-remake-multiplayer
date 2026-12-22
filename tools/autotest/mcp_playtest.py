@@ -1216,12 +1216,19 @@ def bridge_port(session, player, lane=None):
 
 
 def session_player_call(session):
-    """player_call(player or None, tool, args) for the session tools that need a player tool (None: in both games)."""
+    """player_call(player or None, tool, args) for the session tools that need a player tool (None: in every game of
+    the session). The ports are the session's own: without one it is an error, never the default port."""
     def run(player, tool, args):
-        games = {q: Game(q, pc.Client(bridge_port(session, q)), session, session, fresh=False)
-                 for q in (("p1", "p2") if player is None else (player,))}
+        s = live.open_session(session)
+        tags = live.session_tags(s) if player is None else [live.TAGS[pc.player_index(player) - 1]]
+        ports = {"p%d" % (live.TAGS.index(x) + 1): kit_session._port(s, x) for x in tags}
+        games = {}
         try:
-            return Pair(games).answer(tool, args) if player is None else games[player].call(tool, args)
+            for q, port in ports.items():
+                games[q] = Game(q, pc.Client(port), session, session, fresh=False)
+            if len(games) == 2:
+                return Pair(games).answer(tool, args)
+            return next(iter(games.values())).call(tool, args)
         finally:
             for g in games.values():
                 g.client.close()   # (a held game runs on)

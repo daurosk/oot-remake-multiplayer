@@ -621,22 +621,28 @@ on both games at once. Tested without a game by `tools/autotest/tests/test_live_
 - **`both`**: script lines in both games at the same time (`script`, or `a` and `b`), then the brief and the new log
   lines. The lines are `act`'s, so a button or the stick is held for a time with `hold ZL+B 30` or `stick 0 1 60`.
 - **`mark`** and **`lines`**: remember where both logs are, then read only what came after, with `match` and `drop`.
+  A log that was started again since the mark is read whole.
 - **`wait`**: until a log line or a state (`event == false and loading == false`) holds in A, B, both or either.
   `hold_s` makes it last, `fail` ends the wait at once. On a time-out it says what each game last showed. Use it instead of a sleep.
-- **`arrive`**: both players to a fight in one call: `preset`, `life`, `place`, `script`, then wait for `boss` and hit it down
-  to `boss_life`. It names the step that failed and stops there. The test hits are a set-up, never the proof of a kill.
+  A log line counts since the mark; without a mark, from the call on (`since` `start`: the whole log). `read_from` says which.
+  A state counts only while the game's frames move: a held or frozen game ends the wait as failed.
+- **`arrive`**: both players to a fight in one call: `preset`, `life`, `place`, `script`, then wait until every game sees
+  `boss` and hit it down to `boss_life` in all of them. It uses the session's own play-test ports only. It names the step that failed and stops there. The test hits are a set-up, never the proof of a kill.
 - **`shots`**: both games' screenshots at the same moment, and one enlarged picture of a piece of both (`crop`: `hearts`,
-  `bottom_right`, ... or `[x, y, width, height]` at 1280x720).
+  `bottom_right`, ... or `[x, y, width, height]` at 1280x720). A picture that was not made is an error.
 - **`compare`**: the actors of both games read at the same moment and matched: distance, life, and those only one game has.
+  Different maps are an error, and `left_out` says how many rows were cut.
 - **`longshot`**: one request of Longshot's own control bridge for what no other tool does: `sequence`, `option_get`,
-  `option_set`, `age`, `saves`, `record`, `play`, `mem_read_many`, `wait`. It has no memory writes.
+  `option_set`, `age`, `saves`, `record`, `play`, `mem_read_many`, `wait`. It has no memory writes, and a
+  recording is a bare file name in the session folder.
 - **`watch`**: what one game sends as it happens for some seconds: map, state, log and flag changes, in order.
 
 Errors of the tools say what to do next where the kit knows it.
 
 **Games that `live.py` did not start.** `live.py attach --session DIR --pipe-a NAME --pipe-b NAME --port-a N --port-b N
 --log-a FILE --log-b FILE --commands-a FILE --commands-b FILE` writes a `session.json` for them, so these tools work there
-too. It starts nothing, and there is no watchdog, server or relaunch for such a session. A folder that already has a session is refused.
+too. It starts nothing, and there is no watchdog, server or relaunch for such a session. A folder that already has a session, a
+pipe no game answers on, or a log file that is not there is refused.
 
 **One call per process.** `mcp_playtest.py --keep-setup` remembers the last `setup` of its `--log-dir`, for a shell script
 that starts the server once for each call.

@@ -72,7 +72,7 @@ def read_choice(data):
     """Get-KitLocalChoice: the layout keys of the kit's coop-options.ini (lower case; '' when not set)."""
     text = ''
     try:
-        with open(os.path.join(data, 'coop-options.ini'), encoding='utf-8', errors='replace') as f:
+        with open(os.path.join(data, 'coop-options.ini'), encoding='utf-8-sig', errors='replace') as f:   # (a hand edit's UTF-8 mark: fix-coop-ini-bom-0152)
             text = f.read()
     except OSError:
         pass

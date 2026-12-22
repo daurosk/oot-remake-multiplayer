@@ -2024,7 +2024,11 @@ private:
             const coop::protocol::HvSide mine = CoopHvSideGame::MySide();
             const auto& director = CoopPuppet::TheDirector();
             for (std::uint8_t n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
-                if (!CoopHvSide::AimAt(pvp_on, hv, mine, CoopHvSideGame::SideOf(n))) continue;
+                // fix-hv-issue-400-0152: a downed (out, spectating) Hero is passed over (AimAtBody), as the ZL hold does.
+                if (!CoopHvSide::AimAtBody(pvp_on, hv, mine, CoopHvSideGame::SideOf(n),
+                                           CoopDbno::StateOfPlayer(n) == CoopDbno::State::up)) {
+                    continue;
+                }
                 std::uint64_t a = director.LivePvpAimActor(n);
                 if (a == 0) a = director.LiveSeenActor(n);
                 std::array<float, 3> at{};
@@ -2035,7 +2039,19 @@ private:
             }
             return out;
         }
+        // fix-hv-issue-400-0152: PvP on (no H&V): a player who is not up is passed over here too (their copies' actors).
+        std::set<std::uint64_t> not_up;
+        {
+            const auto& director = CoopPuppet::TheDirector();
+            for (std::uint8_t n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
+                if (CoopDbno::StateOfPlayer(n) == CoopDbno::State::up) continue;
+                for (const std::uint64_t a : {director.LivePvpAimActor(n), director.LivePvpActor(n), director.LiveSeenActor(n)}) {
+                    if (a != 0) not_up.insert(a);
+                }
+            }
+        }
         CoopFairy::WalkActors(guest, main, [&](std::uint64_t a) {
+            if (not_up.contains(a)) return false;
             std::uint64_t text = 0;
             std::array<char, 12> name{};
             if (CoopFairy::ActorPresent(guest, a) && guest.Read(a + CoopFairy::addr::kActorName, &text, sizeof text) &&
@@ -2620,8 +2636,15 @@ private:
                                        : CoopFormCopies::aim::kPlayer;
                 if (a.verb == ef::verb::kRushAttack && charge_noted_ < 12) {
                     ++charge_noted_;
+                    // fix-hv-issue-400-0152: the target's place and how far (the next player log proves the run).
+                    const std::optional<std::array<float, 3>> target_at =
+                        t.by == ef::ChargeBy::lock ? lock_at_ : t.by == ef::ChargeBy::player ? foe_at_ : std::nullopt;
                     Say("form charge: target " + std::string(ef::ChargeByName(t.by)) +
-                        (t.actor != 0 ? " (actor " + Hex(t.actor) + ")"
+                        (t.actor != 0 ? " (actor " + Hex(t.actor) + ")" +
+                                            (target_at ? " at (" + Fixed((*target_at)[0]) + ", " + Fixed((*target_at)[1]) +
+                                                             ", " + Fixed((*target_at)[2]) + "), " +
+                                                             Fixed(ef::FlatMoved(form_at_, *target_at)) + " m"
+                                                       : std::string())
                                       : aim_place_ ? ": a place in Target slots 0, 1 (" +
                                                          Fixed(ef::FlatMoved(form_at_, *aim_place_)) + " m ahead)"
                                                    : std::string(": no place either, it runs on the spot")));

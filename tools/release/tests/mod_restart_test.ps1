@@ -36,7 +36,7 @@ try {
     $manifest = Join-Path $mod 'coop_puppet.json'
     function Set-Pack([string]$Tag, [string]$Characters) {
         if (Test-Path -LiteralPath $mod) { Remove-Item -LiteralPath $mod -Recurse -Force }
-        Write-File $manifest ('{"sound": true, "tunics": {"red": ["x"]}, "look_files": {"gear": "coop_look/gear.bin"}, "tool_sha256": "' + $toolHash + '"' + $Characters + '}')
+        Write-File $manifest ('{"sound": true, "hud_icons": 0, "tunics": {"red": ["x"]}, "look_files": {"gear": "coop_look/gear.bin"}, "tool_sha256": "' + $toolHash + '"' + $Characters + '}')
         Write-File (Join-Path $mod 'coop_look\gear.bin') "gear $Tag"
         Write-File (Join-Path $mod 'romfs\x') "tunic $Tag"
         Write-File (Join-Path $mod 'coop_self\green.Angin_Tile_S_Alb.bntx.zs') "green $Tag"

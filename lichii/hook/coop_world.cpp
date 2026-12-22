@@ -30,7 +30,8 @@ namespace {
 // Obj_Gerudo_HorsebackArcheryPot_* (audit-minigames-coop-0152: they stand
 // only while our own round runs and come back at its start, so one rider's
 // kept breaks would empty another rider's course), icicles and hammer pillars
-// (they fall or tilt rather than break), Obj_Well_CandleStick_A_03.
+// (they fall or tilt rather than break: IsFaller shares their break, never
+// their fall), Obj_Well_CandleStick_A_03.
 constexpr std::array<std::string_view, 6> kPrefixes{
     "Obj_Pot_",          // pots, the respawning and dream ones too
     "Obj_BrokenBox_",    // crates
@@ -184,8 +185,14 @@ bool IsSign(std::string_view name) {
 bool IsFaller(std::string_view name) {
     // The Fire Temple's hammer pillars, and its hammer floor switches (life
     // SwitchHit: life 0 presses it once, its flag does the rest).
+    // sync-holes-sweep-0152 p5: the falling icicles (Obj_FallingIcicle_A_01/_A_02, 43 placed: Ice Cavern and
+    // Ganon's Castle; romfs: LifeRef MaxLife 4 + DestructionRef, AI isWait/isShake/isFall, no saved key, no room
+    // graph reads a plug of theirs). An icicle a player broke (a hit, or its own fall over that player's Link ending
+    // in its break) breaks in every game by its own life 0; its shake and fall are never sent or held (each
+    // player's own hazard over their own Link, objects.md), and it is never deleted (a life 0 that does not take
+    // leaves it hanging after kFallerTries, one line). Flip: drop this line and icicles are each game's own again.
     return name.starts_with("Obj_FireTemple_HammerSlipPillar_") ||
-           name.starts_with("Obj_HammerSwitch_");
+           name.starts_with("Obj_HammerSwitch_") || name.starts_with("Obj_FallingIcicle_");
 }
 
 bool IsLyingKey(std::string_view name) {

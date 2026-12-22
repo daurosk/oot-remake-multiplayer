@@ -21,6 +21,47 @@ say() { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 warn() { printf 'Note: %s\n' "$*" >&2; }
 
+# --- Helper programs' environment (fix-linux-child-env-steam-0152, row 2098) ---------------------------------------
+# Started from Steam (a non-Steam game shortcut, Game Mode) the kit gets Steam's LD_PRELOAD (its 32- and 64-bit overlay:
+# each 64-bit helper's ld.so logged "ERROR: ld.so: object '.../steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot
+# be preloaded (wrong ELF class: ELFCLASS32): ignored."), Steam runtime folders in LD_LIBRARY_PATH (its libssl, libcurl,
+# libpython for programs that are not Steam's) and PYTHON* values. kit_helper_env (run below, so by every script that
+# sources lib.sh, before any helper): the scripts' python3, curl/wget, tar, zstd, unzip, xdg-open... get none of it.
+# Steam's LD_PRELOAD is kept in KIT_GAME_LD_PRELOAD for the game alone (kit_game, kit_game_preload): the overlay and
+# Steam Input in the game are wanted. A start outside Steam has none of these: nothing changes. The module's helpers
+# get the same rules from hookshot/src/coop_child_env.h (the same Steam folder words).
+kit_steam_runtime_dir() {   # DIR: a folder of Steam's runtime or client
+    case $1 in *steamrt* | *steam-runtime* | *ubuntu12_32* | *ubuntu12_64* | *pressure-vessel* | */.steam/* | */Steam/*) return 0 ;; esac
+    return 1
+}
+kit_helper_env() {
+    if [[ -n ${LD_PRELOAD+x} ]]; then
+        [[ -n ${KIT_GAME_LD_PRELOAD+x} ]] || export KIT_GAME_LD_PRELOAD=$LD_PRELOAD
+        unset LD_PRELOAD
+    fi
+    if [[ -n ${LD_LIBRARY_PATH+x} ]]; then
+        local d kept='' parts=()
+        IFS=: read -r -a parts <<<"$LD_LIBRARY_PATH" || true
+        for d in ${parts[@]+"${parts[@]}"}; do
+            [[ -z $d ]] || kit_steam_runtime_dir "$d" || kept+=${kept:+:}$d
+        done
+        if [[ -n $kept ]]; then export LD_LIBRARY_PATH=$kept; else unset LD_LIBRARY_PATH; fi
+    fi
+    local v
+    for v in $(compgen -v PYTHON); do unset "$v"; done
+    return 0
+}
+# kit_game COMMAND...: runs the game with Steam's LD_PRELOAD back (none kept: as it is). kit_game_preload: the same in a
+# subshell that execs the game (local co-op's games).
+kit_game() {
+    if [[ -n ${KIT_GAME_LD_PRELOAD-} ]]; then LD_PRELOAD=$KIT_GAME_LD_PRELOAD "$@"; else "$@"; fi
+}
+kit_game_preload() {
+    if [[ -n ${KIT_GAME_LD_PRELOAD-} ]]; then export LD_PRELOAD=$KIT_GAME_LD_PRELOAD; fi
+    return 0
+}
+kit_helper_env
+
 # --- Free memory --------------------------------------------------------------------------------
 # What one game takes (docs/play-lan.md: "Each copy takes about 10 GB of RAM"; start-checks.ps1 on Windows).
 KIT_GAME_GB=10
@@ -388,6 +429,79 @@ fetch_verified() {
     [[ -f $out && $(sha256_of "$out") == "$want" ]] && return 0
     KIT_FETCH_WHY=$(IFS=';'; printf '%s' "${why[*]}")
     KIT_FETCH_WHY=${KIT_FETCH_WHY//;/; }
+    return 1
+}
+
+# squadala_last_line TEXT: a tool's last word for a "why" line: its last line that is not empty, no control characters,
+# the home folder as ~, 120 characters at most.
+squadala_last_line() {
+    local l last=''
+    while IFS= read -r l || [[ -n $l ]]; do
+        l=${l//[[:cntrl:]]/ }
+        [[ $l == *[![:space:]]* ]] && last=$l
+    done <<<"${1//$'\r'/$'\n'}"
+    [[ -z ${HOME-} || $HOME == / ]] || last=${last//"$HOME"/\~}
+    printf '%s' "${last:0:120}"
+}
+
+# squadala_appimage_unpack FILE DIR (fix-linux-appimage-python-0152, row 2133): FILE, an AppImage, unpacked into
+# DIR/squashfs-root by its own runtime (--appimage-extract: no FUSE, no root). Fails with SQUADALA_UNPACK_WHY.
+# The runtime is a static program, so it runs on every x86-64 Linux, NixOS too; but where the system has a handler for
+# AppImages (binfmt_misc: NixOS's programs.appimage.binfmt = appimage-run, AppImageLauncher), the kernel gives the FILE to
+# that handler by the three bytes "AI\x02" at offset 8, and appimage-run starts the program inside with
+# --appimage-extract as ITS argument: exit 0 or not, nothing unpacked. So those bytes are 0 while it runs (the runtime does
+# not read them) and put back after it: a file kept for a retry has its pinned SHA-256 again.
+SQUADALA_UNPACK_WHY=''
+squadala_appimage_unpack() {
+    local f=$1 dir=$2 err rc=0 magic=''
+    SQUADALA_UNPACK_WHY=''
+    f=$(cd "$(dirname "$f")" && pwd)/${f##*/}
+    if [[ $(dd if="$f" bs=1 skip=8 count=3 2>/dev/null | tr -d '\0') == $'AI\x02' ]]; then
+        magic=1
+        printf '\0\0\0' | dd of="$f" bs=1 seek=8 conv=notrunc 2>/dev/null || true
+    fi
+    err=$( { cd "$dir" && "$f" --appimage-extract 2>&1 >/dev/null </dev/null; } 2>&1 ) || rc=$?
+    [[ -z $magic ]] || printf 'AI\002' | dd of="$f" bs=1 seek=8 conv=notrunc 2>/dev/null || true
+    ((rc != 0)) || [[ ! -d $dir/squashfs-root ]] || return 0
+    err=$(squadala_last_line "$err")
+    SQUADALA_UNPACK_WHY=${err:-it said nothing, code $rc}
+    return 1
+}
+
+# squadala_python_fit PY (row 2133): the unpacked builder Python (.../usr/python/bin/python3) made to run on this PC, or 1
+# with SQUADALA_FIT_WHY. It is a common Linux program: it asks for /lib64/ld-linux-x86-64.so.2, which NixOS without nix-ld
+# does not have (or has as a stub that only prints a message). There python3 (a link to python3.12) becomes a small script
+# that starts the same program with the loader and C library this PC's bash runs on, found anew at each start (a system
+# update moves them). The path stays, so everything that runs it is served: the pack, Character Select's tool, the
+# module's merge, problem reports. Where the Python runs as it is, nothing is changed.
+SQUADALA_FIT_WHY=''
+squadala_python_fit() {
+    local py=$1 real err
+    SQUADALA_FIT_WHY=''
+    err=$("$py" -I -c '' 2>&1 </dev/null) && return 0
+    if [[ -L $py ]] && real=$(readlink -f -- "$py") && [[ -f $real ]]; then
+        real=${real##*/}
+        sed "s|@REAL@|$real|" >"$py.new" <<'WRAP' && chmod +x "$py.new" && mv -fT -- "$py.new" "$py"
+#!/usr/bin/env bash
+# Made by Squadala's start (lib.sh squadala_python_fit): this PC has no /lib64/ld-linux-x86-64.so.2 that runs common Linux
+# programs (NixOS), so Longshot's builder Python is started with the loader this bash runs on. The gcc and zlib folders:
+# numpy and Character Select's tool need libstdc++ and libz (32-bit ones are passed over by the loader).
+ld=''
+while read -r _ _ _ _ _ f; do
+    if [[ $f == */ld-linux-x86-64.so.2 ]]; then ld=$f; break; fi
+done </proc/$$/maps
+if [[ -z $ld ]]; then echo "no glibc loader found for Longshot's builder Python" >&2; exit 127; fi
+libs=${ld%/*}
+for f in /nix/store/*-gcc-*-lib/lib/libstdc++.so.6 /nix/store/*-zlib-*/lib/libz.so.1; do
+    [[ ! -e $f ]] || libs+=:${f%/*}
+done
+exec "$ld" --library-path "$libs" --argv0 "$0" "${0%/*}/@REAL@" "$@"
+WRAP
+        err=$("$py" -I -c '' 2>&1 </dev/null) && return 0
+        rm -f "$py.new"; ln -sfn -- "$real" "$py" || true   # (no use here: the link back as it was)
+    fi
+    err=$(squadala_last_line "$err")
+    SQUADALA_FIT_WHY="it does not run on this PC${err:+: $err}"
     return 1
 }
 

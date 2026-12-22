@@ -2348,6 +2348,123 @@ TEST_CASE("spawn: our hookshot tip sends its animation (the chain), a seed does 
     CHECK(hooks == 1);
 }
 
+// fix-hookshot-shot-other-games-0152 (issue 85): the whole made-things path, owner A to watcher B, for a hookshot and a
+// Longshot: B makes the tip's stand-in (its model is the chain, driven by A's poses), follows A's path to the same end
+// point, keeps it while it holds there, brings it back and ends it on A's end, then says the proof line.
+TEST_CASE("spawn: a hookshot fired in A is drawn in B from hand to end point and ends on A's end (issue 85)") {
+    for (const char* actor : {"Shootable_Hook", "Shootable_HookLong"}) {
+        CAPTURE(actor);
+        const bool longshot = std::string(actor) == "Shootable_HookLong";
+        const float reach = longshot ? 20.0f : 10.0f;
+        const std::map<std::uint64_t, std::uint64_t> none;
+        CoopSpawn::Sync a;
+        CoopSpawn::Sync b;
+        std::vector<proto::Message> a_send;
+        std::vector<proto::Message> b_send;
+        std::vector<Copy> a_copies;
+        std::vector<Copy> b_copies;
+        std::map<std::uint64_t, std::uint64_t> b_live;
+        std::uint64_t now = 1'000'000;
+        a.Tick(kScene, 1, now, {}, none, a_send, a_copies);
+        b.Tick(kScene, 2, now, {}, b_live, b_send, b_copies);
+
+        // A's tip: out to its end point in 10 walks, held there 10 walks (A's Link pulled), back in 10, gone.
+        std::vector<float> path;
+        for (int i = 0; i <= 10; ++i) path.push_back(reach * float(i) / 10.0f);
+        for (int i = 0; i < 10; ++i) path.push_back(reach);
+        for (int i = 9; i >= 0; --i) path.push_back(reach * float(i) / 10.0f);
+        path.push_back(-1.0f);  // gone
+        std::optional<std::uint64_t> key;
+        float b_far = 0.0f;
+        bool b_removed = false;
+        std::size_t b_shown = 0;
+        std::vector<std::string> notes;  // the sync's notes are this walk's only
+        // Ticks past the end, so B (shown later than A, as the puppet is) plays out A's end too.
+        for (std::size_t step = 0; step < path.size() + 30; ++step) {
+            now += 33 * kMs;
+            std::vector<Seen> a_seen;
+            if (step < path.size() && path[step] >= 0.0f) {
+                Seen s = Made(0x7200, path[step], actor);
+                s.animation = proto::Animation{"HookshotChainExtend", 0.0f, 1.0f};
+                a_seen.push_back(std::move(s));
+            }
+            a_send.clear();
+            a_copies.clear();
+            a.Tick(kScene, 1, now, a_seen, none, a_send, a_copies);
+            CHECK(a_copies.empty());  // A never copies its own shot
+            for (const auto& m : a_send) {
+                b.Receive(Wire(m, 1));
+            }
+            b_copies.clear();
+            b.Tick(kScene, 2, now, {}, b_live, b_send, b_copies);
+            notes.insert(notes.end(), b.BombNotes().begin(), b.BombNotes().end());
+            for (const Copy& c : b_copies) {
+                if (c.actor != actor) continue;
+                if (!key) key = c.key;
+                CHECK(c.key == *key);  // one copy for its whole life
+                CHECK(c.pose_of == 1);  // its chain takes A's poses
+                if (c.act == Act::show) {
+                    ++b_shown;
+                    b_live[c.key] = 0x9200;  // the director made it
+                    b_far = std::max(b_far, c.position[0]);
+                    CHECK(c.position[0] <= reach + 0.01f);  // never past A's end point
+                } else if (c.act == Act::remove) {
+                    b_removed = true;
+                    b_live.erase(c.key);
+                }
+            }
+        }
+        CHECK(b_send.empty());  // B never sends A's shot back
+        REQUIRE(key);
+        CHECK(b_shown > 20);
+        CHECK(b_far == doctest::Approx(reach).epsilon(0.01));
+        CHECK(b_removed);
+        const std::string want = std::string("seen: shot ") + (longshot ? "longshot" : "hook") + " of p1 drawn ";
+        const auto it = std::find_if(notes.begin(), notes.end(),
+                                     [&](const std::string& n) { return n.find(want) != std::string::npos; });
+        REQUIRE(it != notes.end());
+        CHECK(it->find(longshot ? "reach 20.0 m" : "reach 10.0 m") != std::string::npos);
+    }
+}
+
+// Issue 85's arrow point: an arrow's turn goes with it (the walk reads every shared shot's 3x3) and its copy wears it.
+TEST_CASE("spawn: an arrow's copy carries its owner's rotation in flight (issue 85)") {
+    const std::map<std::uint64_t, std::uint64_t> none;
+    CoopSpawn::Sync a;
+    CoopSpawn::Sync b;
+    std::vector<proto::Message> a_send;
+    std::vector<proto::Message> b_send;
+    std::vector<Copy> a_copies;
+    std::vector<Copy> b_copies;
+    std::uint64_t now = 1'000'000;
+    a.Tick(kScene, 1, now, {}, none, a_send, a_copies);
+    b.Tick(kScene, 2, now, {}, none, b_send, b_copies);
+    // Pointing along +x, tipped 30 degrees down.
+    const float c30 = std::cos(0.5235988f);
+    const float s30 = std::sin(0.5235988f);
+    const CoopPuppet::Mat3 turn{c30, -s30, 0.0f, s30, c30, 0.0f, 0.0f, 0.0f, 1.0f};
+    std::optional<CoopPuppet::Mat3> got;
+    for (int i = 0; i < 12; ++i) {
+        now += 33 * kMs;
+        Seen s = Made(0x7300, float(i), "NormalArrow");
+        s.rotation = turn;
+        a_send.clear();
+        a.Tick(kScene, 1, now, {s}, none, a_send, a_copies);
+        for (const auto& m : a_send) {
+            b.Receive(Wire(m, 1));
+        }
+        b_copies.clear();
+        b.Tick(kScene, 2, now, {}, none, b_send, b_copies);
+        for (const Copy& c : b_copies) {
+            if (c.actor == "NormalArrow" && c.rotation) got = c.rotation;
+        }
+    }
+    REQUIRE(got);
+    for (std::size_t i = 0; i < 9; ++i) {
+        CHECK((*got)[i] == doctest::Approx(turn[i]).epsilon(0.01));
+    }
+}
+
 // Issue 199: another player's horse (coop_ride.h, SetRides) is only ever the
 // stand-in CoopRide_Epona: the game's own Epona here would run on her own AI.
 TEST_CASE("spawn: a ridden horse copy is only ever its stand-in") {

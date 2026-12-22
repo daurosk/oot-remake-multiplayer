@@ -17,7 +17,6 @@ HPP = os.path.join(ROOT, "coop", "protocol", "include", "coop", "protocol", "her
 
 # Kinds left out by name, with the reason (no flag in KINDS says it):
 MINI_BOSS_PREFIX = "Enemy_MiddleBoss_"  # the mid-bosses (their packs' EnemyMiddleBoss battle presentation, enemy_forms.py)
-LATER_PREFIX = "Enemy_IronKnuckle_"     # docs/heroes-villains.md "First kinds": Iron Knuckles later
 
 
 def hv_kinds():
@@ -35,13 +34,13 @@ def hv_kinds():
 
 
 def wanted():
-    """The rule: every forms kind with a Foe (not FOE_REFUSED) whose Foe swings (not FOE_ATTACK_OFF), no mini-boss,
-    no Iron Knuckle; in KINDS' order. A FOE_ATTACK_OWN kind (design-form-grab phase 3: the Like Like swings again
-    with its own AttackParam, untested in game) stays out, as owner Q2 has it."""
-    attack_off = {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OFF} | {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OWN}
+    """The rule: every forms kind with a Foe (not FOE_REFUSED) whose Foe swings (not FOE_ATTACK_OFF), no mini-boss;
+    in KINDS' order. design-forms-missing-kinds-0152 phase 1: the Iron Knuckles and the FOE_ATTACK_OWN kind (the Like
+    Like, whose Foe swallows with its own AttackParam, design-form-grab phase 3) are in."""
+    attack_off = {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OFF}
     return [enemy for enemy, _, _ in enemy_forms.KINDS
             if enemy not in enemy_forms.FOE_REFUSED and enemy not in attack_off
-            and not enemy.startswith(MINI_BOSS_PREFIX) and not enemy.startswith(LATER_PREFIX)]
+            and not enemy.startswith(MINI_BOSS_PREFIX)]
 
 
 class HvKindsTest(unittest.TestCase):
@@ -52,10 +51,12 @@ class HvKindsTest(unittest.TestCase):
         kinds = set(hv_kinds())
         for k in ("Enemy_Stalchild", "Enemy_Moblin", "Enemy_Stalfos", "Enemy_Wolfos", "Enemy_Dinolfos",
                   "Enemy_Wolfos_White", "Enemy_Tektite_Blue", "Enemy_Tektite_Red", "Enemy_Dodongo",
-                  "Enemy_BabyDodongo", "Enemy_Freezard", "Enemy_TorchSlug", "Enemy_Gibdo", "Enemy_ReDead"):
+                  "Enemy_BabyDodongo", "Enemy_Freezard", "Enemy_TorchSlug", "Enemy_Gibdo", "Enemy_ReDead",
+                  # design-forms-missing-kinds-0152 phase 1
+                  "Enemy_LikeLike", "Enemy_IronKnuckle_Black", "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White"):
             self.assertIn(k, kinds)
-        for k in ("Enemy_LikeLike", "Enemy_MiddleBoss_Lizalfos", "Enemy_MiddleBoss_BigOcto",
-                  "Enemy_IronKnuckle_Black", "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White"):
+        for k in ("Enemy_MiddleBoss_Lizalfos", "Enemy_MiddleBoss_BigOcto", "Enemy_MiddleBoss_DarkLink",
+                  "Enemy_MiddleBoss_Poe_Meg", "Enemy_MiddleBoss_IronKnuckle_Nabooru"):
             self.assertNotIn(k, kinds)
 
 

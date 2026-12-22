@@ -54,6 +54,11 @@ jobs:
     timeout-minutes: 45
     env:
       SCCACHE_GHA_ENABLED: "true"
+      # tooling-ci-windows-sccache-miss-0152: sccache writes (one Actions cache entry per object file) only from main, dev and
+      # integrate-* (a call from Build there); pull requests, manual runs on other refs and work branches only read. Their entries were scoped to their own
+      # ref, so nobody else could read them: on 12-21 11k work-branch + 1.6k PR entries (3.4 GB) helped fill the Actions
+      # cache to 10.7 GB; over 10 GB GitHub evicts the entries read longest ago.
+      SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')) && 'READ_WRITE' || 'READ_ONLY' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Fetched libraries cache
@@ -90,6 +95,10 @@ jobs:
           echo "$v" | grep -q 'Version 19\.44\.' || { echo "::error::want cl 19.44 (VS 2022 toolset 14.44), got: $v"; exit 1; }
       - name: sccache
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad  # v0.0.9
+        with:
+          # Pinned: the version is part of every cache key, so each new sccache release made the whole cache cold (v0.21.0 ->
+          # v0.22.0 on 12-19: 509 of 793 objects missed, Build step 70 min). The same version in build, msvc-hook and cache-warm.
+          version: "v0.22.0"
       - name: Compile the Hookshot module (hookshot_coop, coop_server)
         shell: bash
         run: |

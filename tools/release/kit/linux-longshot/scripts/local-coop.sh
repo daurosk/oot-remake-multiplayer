@@ -55,8 +55,9 @@ local_coop_keep() {   # keep in data/logs/local-coop.log only
 # local_ini_get FILE KEY: the value of the last active "key = value" line; fails when there is none.
 local_ini_get() {
     [[ -f $1 ]] || return 1
-    awk -v k="$2" '
+    LC_ALL=C awk -v k="$2" '
         { sub(/\r$/, "") }
+        NR == 1 { sub(/^\357\273\277/, "") }   # (a UTF-8 mark a hand edit left: fix-coop-ini-bom-0152)
         /^[ \t]*[#;]/ { next }
         { i = index($0, "="); if (!i) next; n = substr($0, 1, i - 1); gsub(/^[ \t]+|[ \t]+$/, "", n)
           if (n == k) { v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v); got = 1 } }
@@ -76,8 +77,9 @@ local_coop_music() {
 local_ini_set() {
     local f=$1 tmp=$1.tmp eq==
     [[ ${4-} == spaced ]] && eq=' = '
-    { [[ -f $f ]] && cat -- "$f"; true; } | awk -v k="$2" -v v="$3" -v eq="$eq" '
+    { [[ -f $f ]] && cat -- "$f"; true; } | LC_ALL=C awk -v k="$2" -v v="$3" -v eq="$eq" '
         { line = $0; sub(/\r$/, "", line) }
+        NR == 1 { sub(/^\357\273\277/, "", line) }   # (written back without the mark)
         line !~ /^[ \t]*[#;]/ && index(line, "=") {
             n = substr(line, 1, index(line, "=") - 1); gsub(/^[ \t]+|[ \t]+$/, "", n)
             if (n == k) { if (!done) print k eq v; done = 1; next }
@@ -453,6 +455,7 @@ local_coop_launch() {
             [[ -n $LOCAL_COOP_P1_COLOR ]] && export LICHII_COOP_COLOR=$LOCAL_COOP_P1_COLOR
         fi
         cd -- "${SQUADALA_PROGRAM%/*}" || exit 1
+        kit_game_preload   # (Steam's overlay back for the game alone: lib.sh kit_helper_env)
         exec "$SQUADALA_PROGRAM" "${args[@]}" </dev/null >"$log" 2>&1 9>&-
     ) &
     LOCAL_COOP_PID=$!

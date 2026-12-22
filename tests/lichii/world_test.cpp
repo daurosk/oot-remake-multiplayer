@@ -2850,13 +2850,13 @@ TEST_CASE("world: a key that goes 1 with no break at all still takes the Skulltu
 }
 
 TEST_CASE("world: a randomizer seed's Gold Skulltula drop is its token (audit-rando-coop-locations-0152)") {
-    // OOTRR shuffle_skulltulas: the Skulltula drops "<pickup>_GS" (or a hanging "_GH", a falling token
-    // "Obj_Token_Gold_Fall") in place of its token; only its pick-up saves the Skulltula. Before, only
+    // OOTRR shuffle_skulltulas: the Skulltula drops "<pickup>_GS" (or a hanging "_GH") in place of its
+    // token; only its pick-up saves the Skulltula. Before, only
     // "Obj_Token_Gold" was a token here, so another game's copy of a seed item stayed and was taken twice.
     CHECK(CoopWorld::IsGoldToken("Obj_Rupee_Red_GS"));
     CHECK(CoopWorld::IsGoldToken("Obj_Hookshot_GS"));
     CHECK(CoopWorld::IsGoldToken("Obj_Heart_Piece_GH"));
-    CHECK(CoopWorld::IsGoldToken("Obj_Token_Gold_Fall"));
+    CHECK_FALSE(CoopWorld::IsGoldToken("Obj_Token_Gold_Fall"));  // a pot's token, no Skulltula's
     CHECK(CoopWorld::IsSeedGoldDrop("Obj_Token_Gold_GS"));
     CHECK_FALSE(CoopWorld::IsSeedGoldDrop("Obj_Token_Gold"));
     CHECK_FALSE(CoopWorld::IsGoldToken("Obj_GS"));
@@ -2988,6 +2988,20 @@ TEST_CASE("world: both players take the same token at once: one token goes back"
     }
 }
 
+TEST_CASE("world: a seed's token out of a pot next to a taken Gold Skulltula stays (audit-rando-coop-locations-0152)") {
+    WorldSync w;
+    GraveWalk(w, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+    w.TakenKey(kGoldHash);
+    GraveWalk(w, 1100 * kMs, {});
+    const auto pot = Thing(0x300, 0, std::nullopt, "Obj_Token_Gold_Fall", kGoldAt);
+    GraveWalk(w, 1200 * kMs, {pot});
+    CHECK_FALSE(Removed(w, 0x300));
+    // And its pick-up is no Skulltula's: nothing goes out for it.
+    for (std::uint64_t t = 1300; t <= 2700; t += 100) {
+        CHECK(Sent<proto::WorldBreak>(GraveWalk(w, t * kMs, {})).empty());
+    }
+}
+
 TEST_CASE("world: both take a seed's Gold Skulltula item at once: only a token gives a count back "
           "(audit-rando-coop-locations-0152)") {
     // A Hookshot raised no token count: giving a token back for it took one from the group.
@@ -3003,11 +3017,9 @@ TEST_CASE("world: both take a seed's Gold Skulltula item at once: only a token g
     };
     CHECK(race("Obj_Hookshot_GS").empty());
     CHECK(race("Obj_Heart_Piece_GH").empty());
-    for (const char* token : {"Obj_Token_Gold_GS", "Obj_Token_Gold_Fall"}) {
-        const auto back = race(token);
-        REQUIRE(back.size() == 1);
-        CHECK(back[0] == CoopWorld::kTokenCount);
-    }
+    const auto back = race("Obj_Token_Gold_GS");
+    REQUIRE(back.size() == 1);
+    CHECK(back[0] == CoopWorld::kTokenCount);
 }
 
 TEST_CASE("world: a token's count is given back once, and its placement key is the game's") {

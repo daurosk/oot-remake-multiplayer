@@ -2028,6 +2028,12 @@ TEST_CASE("rewards: the prizes that paid every player again are shared (audit-ra
   const auto bags = rewards::sources(rewards::Family::bomb_bag);
   const FlagKey second{coop::protocol::flag_hash("MiniGame_BombchuBowling_ClearSecondTime"), 0};
   CHECK(std::find(bags.begin(), bags.end(), second) != bags.end());
+  // Paid, then counted by the same Bools: another player's clear waits for our event, or ours counts as the next one.
+  for (const char* n : {"MiniGame_BombchuBowling_ClearFirstTime", "MiniGame_BombchuBowling_ClearSecondTime"}) {
+    CHECK(rewards::waits(coop::protocol::flag_hash(n), true));
+    CHECK_FALSE(rewards::waits(coop::protocol::flag_hash(n), false));
+  }
+  CHECK_FALSE(rewards::waits(coop::protocol::flag_hash("Npc_Hylia_045_HasDived"), true));
 }
 
 TEST_CASE("rewards: every family has its units and its Bools, each key in one unit (row 272)") {

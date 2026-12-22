@@ -121,7 +121,7 @@ bool IsLyingKey(std::string_view name);
 // items-sync).
 bool IsGoldToken(std::string_view name);
 // audit-rando-coop-locations-0152: a randomizer seed's Gold Skulltula drop in place of the token (OOTRR
-// shuffle_skulltulas: "Obj_<pickup>_GS", "Obj_<pickup>_GH", "Obj_Token_Gold_Fall"); IsGoldToken holds for it too.
+// shuffle_skulltulas: "Obj_<pickup>_GS", "Obj_<pickup>_GH"); IsGoldToken holds for it too.
 bool IsSeedGoldDrop(std::string_view name);
 // True for the placement hash of a Gold Skulltula (gold_skulltula_keys).
 bool IsGoldSkulltulaKey(std::uint64_t hash);

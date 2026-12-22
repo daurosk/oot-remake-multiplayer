@@ -1565,6 +1565,7 @@ public:
                     seed_here.tokens_complete = *step == CoopQuests::kQuestComplete;
                 }
             }
+            const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
             // to wait for its replay) of a class-asker event not set here and not played waits.
@@ -1615,7 +1616,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   seed_on, seed_here, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   seed_on, seed_here, rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1642,6 +1643,9 @@ public:
                 if (seed_on && (CoopShopSale::SeedGiftWaits(key.hash, seed_here) ||
                                 (seed_here.in_event && CoopQuests::IsSeedQuest(key.hash)))) {
                     return true;  // a seed's prize another player got waits (kSeedGifts, SeedQuests)
+                }
+                if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
+                    return true;  // bombchu bowling's clears: our own prize is paid and counted first
                 }
                 if (sale_on) {
                     CoopScrubSale::Here here = sale_here;

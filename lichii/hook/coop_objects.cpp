@@ -190,6 +190,7 @@
 #include "coop_platform_carry.h"
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
+#include "coop_torch_flame.h"
 #include "coop_live_events.h"
 #include "coop_logic_probe.h"
 #include "coop_logic_set.h"  // row 362: kInputType
@@ -3717,6 +3718,12 @@ public:
                                       std::uint64_t now_ms) {
                                        return CoopSwitchShare::TheSetter().Step(guest, after_call, result, now_ms);
                                    });
+                // sync-holes p6: another player's torch is held on ours: it burns too, by the game's own ignite.
+                CoopSvc::AddCaller(CoopCallerOrders::kTorchFlame,
+                                   [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
+                                      std::uint64_t now_ms) {
+                                       return CoopTorchFlame::TheFlame().Step(guest, after_call, result, now_ms);
+                                   });
                 // Issue 149: another player's hit on a Scrub Brother, given to our manager.
                 CoopSvc::AddCaller(kScrubsCallerOrder,
                                    [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -5236,6 +5243,7 @@ public:
     // room-objects (coop_switch_share.h): the timed switches' presses. LICHII_COOP_SWITCH_SHARE: on unless 0;
     // "probe" sends and logs, never sets.
     int switch_share_mode_ = 1;  // 0 off, 1 on, 2 probe
+    bool torch_flame_on_ = true;  // sync-holes p6 (coop_torch_flame.h); LICHII_COOP_TORCH_FLAME, on unless 0
     struct ShareSwitch {
         u64 address = 0;
         std::string name;
@@ -5924,6 +5932,13 @@ private:
             setter.Want(holds, main_, SteadyNowMs());
             for (const auto& line : setter.TakeNotes()) {
                 LOG_INFO(Core, "coop: {}", line);
+            }
+            if (torch_flame_on_) {  // sync-holes p6
+                auto& flame = CoopTorchFlame::TheFlame();
+                flame.Want(CoopSwitchShare::TheSharer().TakeFlames(), main_, SteadyNowMs());
+                for (const auto& line : flame.TakeNotes()) {
+                    LOG_INFO(Core, "coop: {}", line);
+                }
             }
         }
         for (const auto& line : notes) {
@@ -11451,6 +11466,7 @@ Objects& Instance() {
             objects.platforms_.SetSpikes(EnvOnUnlessZero("LICHII_COOP_SPIKES"));
             const std::string share = EnvText("LICHII_COOP_SWITCH_SHARE");  // room-objects
             objects.switch_share_mode_ = share == "0" ? 0 : share == "probe" ? 2 : 1;
+            objects.torch_flame_on_ = EnvOnUnlessZero("LICHII_COOP_TORCH_FLAME");  // sync-holes p6
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0
         objects.door_seen_on_ = EnvText("LICHII_COOP_DOOR_SEEN") != "0";  // build-sync-world-0144 P1: on unless 0

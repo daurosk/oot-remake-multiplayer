@@ -385,6 +385,21 @@ class TriggerGuardsTest(unittest.TestCase):
                       "DodongoCavern_NaviHelp_17_00", text)
         self.assertIn("Obj_StepSwitch_A_01.OnState: HELD BY THE SWITCH SHARE (not covered)", text)
 
+    def test_switch_plugs_reads_the_line_with_events_and_a_torch_is_proved_as_our_own_play(self):
+        line = ('    {"Scene", "Obj_CandleStick_TimeExtinguish_A_01", {1.0f, 2.0f, 3.0f}, "Burning", "own", "Ev"},  // x\n'
+                '    {"Scene", "Obj_StepSwitch_A_01", {4.0f, 5.0f, 6.0f}, "OnState", "", ""},  // y\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "coop_room_objects.cpp")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(line)
+            plugs = eye_switches.switch_plugs(path)
+        self.assertEqual(plugs[("Scene", "Obj_CandleStick_TimeExtinguish_A_01")], [((1.0, 2.0, 3.0), "Burning", "own")])
+        self.assertEqual(plugs[("Scene", "Obj_StepSwitch_A_01")], [((4.0, 5.0, 6.0), "OnState", "")])
+        _, proofs = self.guards([("actor", "Obj_CandleStick_TimeExtinguish_A_01", 9, "Burning", False, 0,
+                                  (1.0, 2.0, 3.0), ())], plugs=plugs)
+        text = " ".join(t for _, _, t in proofs)
+        self.assertIn("held by the switch share only while our own player's torch of this event burns", text)
+
     def test_the_results_output_prints_the_trigger_table(self):
         text = ResultsOutputTest().run_main(0)
         self.assertIn("// kTriggers", text)

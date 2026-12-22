@@ -10,8 +10,8 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (222 carried, 122 per player, 89 scenery, 71 derived, 62 undecided)
-- Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
+- Families: 566 (226 carried, 122 per player, 89 scenery, 71 derived, 58 undecided)
+- Plugs read by room graphs: 382 (254 carried, 71 derived, 42 per player, 15 undecided)
 - Saved flags read or set by room graphs: 1621 (866 named by a shared list, 182 per player, 573 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
@@ -88,9 +88,9 @@ on the way needs another object's state too.
 | `BrokenIcePillar` | 178 | 15 | DreamWorld, IceCavern, InsideGanonCastle | carried | world, take |
 | `BrokenRock` | 106 | 36 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, FireTemple +5 | carried | world, take, keys |
 | `CameraShakeManager` | 33 | 33 | DeathMountainTrail, GanonCastle, SpiritTemple, ZoraFountain | derived | Each game shakes its own camera (derived per game). |
-| `CandleStick` | 39 | 15 | BottomOfTheWell, DodongoCavern, GoronCity, Graveyard +6 | undecided | reads flags nobody shares: HountedWasteland_TreasureBoxAppear |
-| `CandleStick_GlassTruth` | 16 | 16 | ShadowTemple | undecided |  |
-| `CandleStick_TimeExtinguish` | 50 | 50 | DodongoCavern, GoronCity, HyruleField, InsideGanonCastle +3 | undecided | reads flags nobody shares: Unlocked_ZoraDomain_01 |
+| `CandleStick` | 39 | 15 | BottomOfTheWell, DodongoCavern, GoronCity, Graveyard +6 | carried | switch share |
+| `CandleStick_GlassTruth` | 16 | 16 | ShadowTemple | carried | switch share |
+| `CandleStick_TimeExtinguish` | 50 | 50 | DodongoCavern, GoronCity, HyruleField, InsideGanonCastle +3 | carried | switch share |
 | `Chair_BombBoringMarket` | 1 | 0 | Market | scenery | no logic node, no life, no AI in its pack |
 | `ChemicalCollision_For_CandleStick` | 50 | 0 | DreamWorld, SpiritTemple | scenery | no logic node, no life, no AI in its pack |
 | `Common_Bed` | 12 | 12 | GerudoValley, GoronCity, HyruleField, KakarikoVillage +1 | per player | Each player sleeps in their own game. |
@@ -453,7 +453,7 @@ on the way needs another object's state too.
 | `ShadowTemple_RotateFloor` | 1 | 1 | ShadowTemple | carried | platforms |
 | `ShadowTemple_SkullPot` | 4 | 4 | ShadowTemple | carried | world, take, event result, keys |
 | `ShadowTemple_Spike` | 1 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
-| `ShadowTemple_SpikeBoard` | 2 | 2 | ShadowTemple | carried | event result, keys |
+| `ShadowTemple_SpikeBoard` | 2 | 2 | ShadowTemple | carried | switch share, event result, keys |
 | `ShadowTemple_Statue` | 1 | 1 | ShadowTemple | carried | world |
 | `ShadowTemple_SwitchShutter` | 16 | 16 | DreamWorld, ShadowTemple | carried | boss door |
 | `Shop_Armor_Goron` | 2 | 0 | GoronCity | per player | A shop minigame is played by one player in their own game. |
@@ -538,7 +538,7 @@ on the way needs another object's state too.
 | `Spirit_Poe_Imprisoned_02` | 2 | 0 | Market | per player | The caged Poes react to the player who hits them. |
 | `StepSwitch` | 35 | 35 | DesertColossus, DodongoCavern, DreamWorld, FireTemple +6 | carried | switch share, eye switch, switch flags |
 | `Stepswitch` | 5 | 5 | DodongoCavern, FireTemple, SpiritTemple | carried | switch flags |
-| `SwitchCandleStick` | 2 | 2 | ForestTemple, InsideTheDekuTree | undecided |  |
+| `SwitchCandleStick` | 2 | 2 | ForestTemple, InsideTheDekuTree | carried | switch share |
 | `SwitchHit` | 12 | 12 | FireTemple, InsideGanonCastle, SpiritTemple, WaterTemple | carried | switch share, eye switch, switch flags |
 | `SwitchShutter` | 274 | 274 | BottomOfTheWell, DodongoCavern, DreamWorld, FireTemple +9 | carried | boss door, presence gates |
 | `TBox` | 224 | 136 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, DesertColossus +25 | carried | take, group flag, keys, chests |
@@ -636,9 +636,9 @@ on the way needs another object's state too.
 | `BrokenRock.Dead` | 30 | carried | world, take, keys |
 | `BrokenRock.IsDeathProcedureComplete` | 20 | carried | world, take, keys |
 | `BrokenRock.Logic_Alive` | 18 | carried | world, take, keys |
-| `CandleStick.Burning` | 8 | undecided |  |
-| `CandleStick_GlassTruth.Burning` | 16 | undecided |  |
-| `CandleStick_TimeExtinguish.Burning` | 84 | undecided |  |
+| `CandleStick.Burning` | 8 | carried | switch share |
+| `CandleStick_GlassTruth.Burning` | 16 | carried | switch share |
+| `CandleStick_TimeExtinguish.Burning` | 84 | carried | switch share |
 | `Common_Bed.ReceiveDoAction` | 12 | per player | Each player sleeps in their own game. |
 | `CrumblingGanonCastle_CrackWall.IsDeathProcedureComplete` | 3 | carried | world, take |
 | `CrumblingGanonCastle_HookShotTarget.IsHookShot` | 1 | per player | Targets are scenery; the ones a switch reveals come with the switch. |
@@ -869,7 +869,7 @@ on the way needs another object's state too.
 | `ShadowTemple_SkullPot.Dead` | 9 | carried | world, take, event result, keys |
 | `ShadowTemple_SpikeBoard.Dead` | 6 | carried | event result, keys |
 | `ShadowTemple_SpikeBoard.SyncOut` | 2 | carried | keys |
-| `ShadowTemple_SpikeBoard.isBurning` | 4 | carried | keys |
+| `ShadowTemple_SpikeBoard.isBurning` | 4 | carried | switch share, keys |
 | `ShadowTemple_Statue.Correct` | 1 | carried | world |
 | `ShadowTemple_Statue.InCorrect` | 2 | carried | world |
 | `ShadowTemple_Statue.RotateClockwise` | 1 | carried | world |
@@ -920,7 +920,7 @@ on the way needs another object's state too.
 | `StepSwitch.OnState` | 38 | carried | switch share, eye switch, switch flags |
 | `Stepswitch.OffState` | 7 | carried | switch flags |
 | `Stepswitch.OnState` | 21 | carried | switch flags |
-| `SwitchCandleStick.Burning` | 1 | undecided |  |
+| `SwitchCandleStick.Burning` | 1 | carried | switch share |
 | `SwitchHit.OffState` | 13 | carried | switch share, eye switch, switch flags |
 | `SwitchHit.OnState` | 27 | carried | switch share, eye switch, switch flags |
 | `SwitchShutter.IsCreateToken` | 7 | carried | boss door, presence gates |

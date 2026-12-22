@@ -2,9 +2,6 @@
 # give a line a carrier (hook) or a reason (sync_census_reasons.txt), then delete it.
 family Arrow_Fire
 family Bottle_Letter
-family CandleStick
-family CandleStick_GlassTruth
-family CandleStick_TimeExtinguish
 family CrumblingGanonCastle_CrumblingBackground
 family CrumblingGanonCastle_CrumblingRubble
 family DesertColossus_RockPlace
@@ -56,7 +53,6 @@ family SpiritTemple_MoveClimbWall
 family SpiritTemple_RayShaft
 family Spirit_PoeFlat_Event
 family Spirit_PoeSharp_Event
-family SwitchCandleStick
 family TimeTemple_SpiritStone
 family TimeTemple_TriforceRelief
 family Tree
@@ -635,9 +631,6 @@ flag ZoraRutoChild_ProhibitSaveSpawnInfo
 flag Zorariver_BrokenRock_Broken
 flag market_Npc_Hylia_Soldier_007_Child_BreakAllPot
 flag market_Npc_Hylia_Soldier_007_Child_BreakPot
-plug CandleStick.Burning
-plug CandleStick_GlassTruth.Burning
-plug CandleStick_TimeExtinguish.Burning
 plug FireTemple_MoveFloor.RequestMove
 plug FireTemple_RiseFloor.RequestMove
 plug FireWallPlane.Burning
@@ -651,6 +644,5 @@ plug ShadowTemple_Guillotine.isFalling
 plug ShadowTemple_PaddleShip.IsStop
 plug SpiritTemple_GoddessStatueFace.isLightMax
 plug SpiritTemple_Mirror.LightHit
-plug SwitchCandleStick.Burning
 plug Tree.IsShake
 plug Tree_Tutorial.IsShake

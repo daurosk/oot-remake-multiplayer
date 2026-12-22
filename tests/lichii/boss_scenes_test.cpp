@@ -2258,6 +2258,29 @@ TEST_CASE("fix-audit-low-0152: an owner far from the boss room is not made to st
     CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
     CHECK(out.send[0].start_in_ms != proto::kBossSceneAskOwner);
     CHECK(b.starter(kVolv) == 2);
+    // Asked only once (a room's setting): the copy's game starts it by itself all the same.
+    Director c;
+    c.Tick(copy, {}, 1'000'000);
+    c.Tick(copy, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    out = c.Tick(copy, {}, 1'050'000 + Director::kJoinUs - 1);
+    CHECK(out.send.empty());
+    out = c.Tick(copy, {}, 1'050'000 + Director::kJoinUs);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms != proto::kBossSceneAskOwner);
+    CHECK(c.phase(kVolv) == Phase::intro);
+    out = c.Tick(copy, {}, 1'050'000 + Director::kJoinUs + out.send[0].start_in_ms * 1000ull);
+    CHECK(out.play == std::optional<std::string>("SageOfFire_BossAppear"));
+    // Its Link left the area meanwhile: nothing starts there.
+    Director d;
+    d.Tick(copy, {}, 1'000'000);
+    d.Tick(copy, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    Local gone = copy;
+    gone.position = owner.position;
+    out = d.Tick(gone, {}, 1'050'000 + Director::kJoinUs);
+    CHECK(out.send.empty());
+    CHECK_FALSE(out.play);
+    CHECK(d.phase(kVolv) == Phase::none);
 }
 
 TEST_CASE("the design C3: the starter's end skips ours only if both started within 2 s") {

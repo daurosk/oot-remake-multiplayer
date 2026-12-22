@@ -1108,11 +1108,18 @@ void Director::ScheduleStep(std::uint8_t b, const Local& local, std::uint64_t no
             }
         }
     }
-    if (b >= kHeldRows && f.asked_owner_at > 1 && now_us - f.asked_owner_at >= kJoinUs && !out.play) {
+    const CoopBoss::Room* asked_room = RoomOf(boss);
+    if ((b >= kHeldRows || asked_room != nullptr) && f.asked_owner_at > 1 && now_us - f.asked_owner_at >= kJoinUs &&
+        !out.play) {
         // E2: our copy asked the owner to start a stage change and no start came within kJoinUs (the owner was busy,
-        // or its game had moved on): the stage's own logic may ask it only once, so our game starts it now.
+        // or its game had moved on): the stage's own logic may ask it only once, so our game starts it now. A room
+        // boss's intro too (its room's or door's setting may be asked once; its owner may be out of the area: Take),
+        // while our Link is still in the area.
         f.asked_owner_at = 1;  // (said once)
-        if (f.phase == Phase::none) {
+        const bool here = asked_room == nullptr ||
+                          (local.scene && local.position &&
+                           InArea(boss, asked_room->scene, std::nullopt, *local.scene, *local.position));
+        if (f.phase == Phase::none && here) {
             const Request again{f.asked_owner_name, false, false};
             out.log.push_back(std::string(boss.intro) + ": no start from the boss's owner within " +
                               std::to_string(kJoinUs / 1'000'000) + " s: we start it (" + again.name + ")");

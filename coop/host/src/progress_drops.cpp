@@ -114,6 +114,12 @@ void ProgressDrops::say(std::string line) {
   lines_.push_back("progress: " + std::move(line));
 }
 
+void ProgressDrops::note(std::string line) {
+  if (notes_ >= kMaxNotes) return;
+  if (++notes_ == kMaxNotes) line += " [the next ones are not logged]";
+  lines_.push_back("progress: " + std::move(line));
+}
+
 std::vector<std::string> ProgressDrops::take_lines() {
   std::size_t told = 0;
   std::size_t untold = 0;

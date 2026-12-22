@@ -204,6 +204,35 @@ TEST_CASE("progress drops: a guest's own load is one summary line, its counts a 
   CHECK_FALSE(any_has(lines, "WaterTemple.IsGetBossKey 1 -> 0"));
 }
 
+TEST_CASE("progress drops: a reward given twice and taken back is a put-back (the game's own bottle flags)") {
+  const FlagKey source{flag_hash("TestOnly.Reward"), 0};
+  const auto units = rewards::units(rewards::Family::bottle);
+  std::vector<FlagKey> all{source};
+  Game game;
+  game.flag(source, 0);
+  for (const auto& unit : units) {
+    for (const FlagKey k : unit) {
+      const ItemFlag* item = find_item(k.hash);
+      REQUIRE(item != nullptr);
+      game.values[k] = {k, item->kind, 0};
+      all.push_back(k);
+    }
+  }
+  ItemFlagStore store(game);
+  FlagWatcher w(SharedFlags(all), FlagRole::player);
+  const FlagKey sources[] = {source};
+  w.guard_reward(units, sources);
+  w.frame(store);
+  const auto on = [&](FlagKey k) { return proto::FlagEntry{k, game.values.at(k).kind, 1}; };
+  REQUIRE(w.receive(proto::FlagState{1, {on(source), on(units[0][0]), on(units[0][1])}}));
+  w.frame(store);
+  for (const FlagKey k : units[1]) game.values[k].value = 1;  // our own copy, in the next slot
+  w.frame(store);
+  CHECK(game.get(units[1][1]) == 0u);
+  REQUIRE(w.progress_drops().size() == 2);
+  for (const ProgressDrop& d : w.progress_drops()) CHECK(d.why.cause == DropCause::put_back);
+}
+
 TEST_CASE("progress drops: one value going down for ever does not fill the log") {
   ProgressDrops drops;
   for (int i = 0; i < 500; ++i) {

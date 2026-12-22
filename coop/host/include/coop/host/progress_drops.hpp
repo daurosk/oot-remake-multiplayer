@@ -100,6 +100,8 @@ class ProgressDrops {
 
   // One whole line of our own (the counts at a load, a reset, a join).
   void say(std::string line);
+  // A line said as often as it happens (a count found): kMaxNotes a session.
+  void note(std::string line);
 
   // Not taken yet, in order (tests, take_lines).
   const std::vector<ProgressDrop>& drops() const { return drops_; }
@@ -109,6 +111,7 @@ class ProgressDrops {
 
   static constexpr std::size_t kMaxLines = 64;
   static constexpr std::size_t kMaxKept = 4096;  // drops kept while nobody takes them
+  static constexpr int kMaxNotes = 400;
   static constexpr int kMaxSame = 20;            // lines of one value for one cause, until the next say()
 
  private:
@@ -119,6 +122,7 @@ class ProgressDrops {
   std::vector<std::string> lines_;
   std::map<FlagKey, ProgressCause::Why> waiting_;
   std::map<std::pair<FlagKey, DropCause>, int> same_;
+  int notes_ = 0;
   std::size_t load_backs_ = 0;  // this load window's
   std::string load_back_names_;
 };

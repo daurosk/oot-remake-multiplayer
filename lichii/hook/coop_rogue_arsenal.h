@@ -688,7 +688,8 @@ inline constexpr std::array kRows{
     //                   400 % on a frozen enemy (as shatter).
     //   thunderclap:    storm_call L5's stun (6 enemies, 6 m) on megaton_tremor L5's timer with its 2 rings of 200 %;
     //                   twice that on a stunned enemy.
-    //   blazing_stride: fire_trail, on up to 5 enemies.
+    //   blazing_stride: fire_trail, on up to 5 enemies; haste L5's timers stay (amount, thousandths: the Link side's, as
+    //                   iron_hide keeps might's and fortitude's), else the pick would slow every other effect.
     Row{.id = "avalanche", .name = "Avalanche", .kind = Kind::combo, .max_level = 1, .block = Block::area,
         .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{3500}, .count = Levels{8},
         .radius_dm = Levels{55}, .pct = Levels{200}, .partner_a = "frost_nova", .partner_b = "bomb_bloom",
@@ -705,15 +706,15 @@ inline constexpr std::array kRows{
     Row{.id = "blazing_stride", .name = "Blazing Stride", .kind = Kind::combo, .max_level = 1, .block = Block::area,
         .cooldown_ms = Levels{500}, .count = Levels{5}, .radius_dm = Levels{35}, .pct = Levels{100},
         .partner_a = "fire_trail", .partner_b = "haste", .live = CondLive(0),
-        .proof = "cool-abilities F6, F7: PROOF COND0", .trial = !CondLive(0), .look = "DinTrigger",
-        .caption = "On the move, sets {foes} foes within {area} alight", .area_cond = 0, .moving_only = true,
-        .look_gap_ms = 4000},
+        .proof = "cool-abilities F6, F7: PROOF COND0", .trial = !CondLive(0), .amount = Levels{650},
+        .look = "DinTrigger", .caption = "Moving burns {foes} foes; effects fire {cut} sooner", .area_cond = 0,
+        .moving_only = true, .look_gap_ms = 4000},
 };
 
 // design-trial-cool-abilities-0152 P2: a Runner row whose Link side owns a part too (a make combo's own ward;
-// fairy_guardian's heal).
+// fairy_guardian's heal; P3 blazing_stride's timers).
 constexpr bool LinkSideToo(const Row& r) {
-    return r.ward_every_ms[0] != 0 || r.id == "fairy_guardian";
+    return r.ward_every_ms[0] != 0 || r.id == "fairy_guardian" || r.id == "blazing_stride";
 }
 
 constexpr const Row* Find(std::string_view id) {

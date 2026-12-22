@@ -2,6 +2,13 @@
 // Auto-rejoin's planner (hookshot/src/coop_auto_rejoin.h): when the last friend's game is joined again by itself.
 #include <doctest/doctest.h>
 
+#include "coop_test_paths.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 #include "coop_auto_rejoin.h"
 #include "coop_lobby_game.h"
 
@@ -427,6 +434,30 @@ TEST_CASE("auto-rejoin: a join made again after a drop keeps the game being play
         REQUIRE(p.Tick(f, 20000 + kFirstRetryMs + static_cast<std::uint64_t>(i) * kRetryMs));
         CHECK(p.Retrying());
     }
+}
+
+// audit-regressions-0152 finding 4: before the loop stop, a drop's tries kept the game being played for ever. The player's
+// own Join it asks for does too.
+TEST_CASE("auto-rejoin: the player's Join after the link kept dropping keeps the game being played") {
+    WayBack back;
+    CHECK_FALSE(back.Keeps("K7QX2M"));   // (no loop: a first join, the host's save)
+    CHECK_FALSE(back.Keeps(""));
+    back.Looped("forest-gang@relay.example secret");
+    CHECK(back.Keeps("forest-gang@relay.example secret"));
+    CHECK(back.Keeps(" Forest-Gang@relay.example newsecret "));   // (typed by hand, a changed password)
+    CHECK(back.Keeps("forest-gang@relay.example"));               // (a try that failed: the next one too)
+    CHECK_FALSE(back.Keeps("other-gang@relay.example secret"));   // (another game: its host's save)
+    CHECK_FALSE(back.Keeps(""));
+    back.Forget();   // (in again, hosting, or the title)
+    CHECK_FALSE(back.Keeps("forest-gang@relay.example secret"));
+    back.Looped("");
+    CHECK_FALSE(back.Keeps(""));
+    // The module's wiring: set at the loop stop, asked by every Join, ended at the title, by a Host and once in.
+    std::ifstream file(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "hookshot" / "src" / "coop_pause.cpp", std::ios::binary);
+    const std::string pause((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(pause.find("g_join_keeps = keeps_game || g_way_back.Keeps(text);") != std::string::npos);
+    CHECK(pause.find("g_way_back.Looped(") != std::string::npos);
+    CHECK(pause.find("if (CoopTitle::Up()) g_way_back.Forget();") != std::string::npos);
 }
 
 TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with reconnect on and Auto-rejoin on or off") {

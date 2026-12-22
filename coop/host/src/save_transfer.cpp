@@ -240,22 +240,20 @@ std::vector<Planner::Send> Planner::due(std::optional<Time> newest, std::uint64_
     out.push_back({0, proto::SaveReason::host_load});
     return out;
   }
-  // The slot played is not known and the game has not saved since: no guess goes out. An open round stays open (its
-  // save, once written, answers it).
-  if (guess_held(newest, slot_unknown_since)) return out;
+  // The slot played is not known and the game has not saved since: no guess goes out while the ask can still wait.
+  // An open round stays open (its save, once written, answers it).
+  if (guess_held(newest, slot_unknown_since, now_us)) return out;
+  const bool guess = is_guess(newest, slot_unknown_since);   // (the wait is over: it goes, and is never "fresh")
   // A round: its asks wait for the save asked for, until the time limit (then the save on disk, as before).
   bool fresh = false;
   if (round_) {
-    fresh = *newest > round_->since;
+    fresh = !guess && *newest > round_->since;
     const bool cooled = round_->cooled.has_value();
-    if (!fresh && cooled) {   // (row 583: the save that started the game's cooldown, if it is that recent)
+    if (!fresh && !guess && cooled) {   // (row 583: the save that started the game's cooldown, if it is that recent)
       fresh = *newest >= *round_->cooled - std::chrono::microseconds(kRecentSaveUs);
     }
     const std::uint64_t waited = now_us - round_->start_us;
-    if (!fresh && !cooled && !round_->off) {
-      if (waited < kFreshSaveUs) return out;
-      if (round_->will_save && waited < kFreshSaveCapUs) return out;   // (row 600/620: the game saves soon)
-    }
+    if (!fresh && round_waits(now_us)) return out;
     last_round_end_ = cooled          ? RoundEnd::cooled
                       : fresh         ? RoundEnd::saved
                       : round_->off   ? RoundEnd::off
@@ -266,7 +264,7 @@ std::vector<Planner::Send> Planner::due(std::optional<Time> newest, std::uint64_
   }
   // Asks are answered at once with the newest save on disk, also while the send after a load waits.
   for (const std::uint8_t p : asks_) {
-    out.push_back({p, proto::SaveReason::join, false, fresh || fresh_owed_.count(p) != 0});
+    out.push_back({p, proto::SaveReason::join, false, !guess && (fresh || fresh_owed_.count(p) != 0), guess});
   }
   asks_.clear();
   fresh_owed_.clear();

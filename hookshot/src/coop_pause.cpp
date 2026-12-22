@@ -155,6 +155,7 @@ bool g_hosted_friends_only = false;  // ... as Steam friends only (design-lobby-
 CoopAutoRejoin::Planner g_rejoin;
 bool g_player_acted = false, g_player_left = false, g_auto_join = false;
 bool g_join_planned = false, g_join_keeps = false;
+CoopAutoRejoin::WayBack g_way_back;   // (the link kept dropping: the player's own Join of that game keeps the game too)
 std::uint32_t g_refusals_at_own_join = 0;   // Seen::refusals at the player's own last Host or Join (MayJoinByItself)
 std::string g_join_asker;   // (the same join made again, at its other address or under another name, keeps it)
 std::uint64_t g_last_game_ms = 0;   // when coop.ini's last_invite and the setting were last read
@@ -385,6 +386,7 @@ std::vector<std::string> StatusLines(const HosCoopStatus& st, const CoopLobby::S
 // (the menu closes there, so the game takes the presses). From Tick (the game's frame): writes coop.ini.
 void Joined() {
     g_join_saved = true;
+    g_way_back.Forget();   // (in: g_join_keeps has its word)
     std::string host = "your friend";
     for (const auto& row : CoopHook::PlayerList()) {
         if (row.number == 1 && !row.self && !row.name.empty()) {
@@ -878,6 +880,7 @@ void Follow(const HosCoopStatus& st) {
     f.player_left = std::exchange(g_player_left, false);
     f.player_acted = std::exchange(g_player_acted, false);
     if (f.player_left || f.player_acted) CoopLobby::LinkLoop()->reset();   // (their own choice: the full tries again)
+    if (CoopTitle::Up()) g_way_back.Forget();   // (the file that was played is left)
     {   // (a refusal counted since the last update: CoopLobby's count only grows, so none is missed)
         static std::uint32_t refusals_seen = 0;
         static std::uint32_t names_taken_seen = 0;
@@ -896,6 +899,11 @@ void Follow(const HosCoopStatus& st) {
         }
         const bool name_taken = seen.names_taken != names_taken_seen;
         names_taken_seen = seen.names_taken;
+        if (f.turned_away && seen.link_loop && !seen.connected) {
+            // (co-op from the game's start: its server line, which the player's own Join takes out of coop.ini)
+            g_way_back.Looped(!g_coop_on ? g_join_text
+                                         : CoopTitleMenu::LocalSeatJoinLine(ReadText(CoopIni())).value_or(std::string()));
+        }
         // A join the host turned away (a wrong join password, a full game, a ban): co-op stops by itself and the Join
         // rows come back with why. Kept on, the title's Join page offered only Leave the game, a tester's "janky".
         // The name in use there (another PC's player of the same name: two Nucleus PCs' "Player1"), after the
@@ -1018,6 +1026,7 @@ bool Host(const CoopTitleMenu::Options& o, bool test) {
     Fresh();
     DropJoinWait();   // (a join still waiting for its name lookup: dropped)
     g_player_acted = true;
+    g_way_back.Forget();
     g_refusals_at_own_join = Lobby().refusals;
     if (!LauncherLive()) EndLauncher("the player hosts while it is not in a game");
     if (g_doing == "hosting" && !g_coop_on) {
@@ -1299,7 +1308,10 @@ bool Join(const std::string& text_in, bool keeps_game, const std::string& asker)
     g_join_text = text;
     g_join_planned = g_auto_join;
     g_join_asker = asker;
-    g_join_keeps = keeps_game;
+    g_join_keeps = keeps_game || g_way_back.Keeps(text);
+    if (g_join_keeps && !keeps_game) {
+        LOG_INFO(Core, "coop: multiplayer tab: join: the game whose link kept dropping: the game being played goes on");
+    }
     g_room_fallback = fallback;
     g_room_fallback_ms = NowMs();
     g_join_saved = false;

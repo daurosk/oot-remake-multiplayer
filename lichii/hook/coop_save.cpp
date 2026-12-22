@@ -1696,10 +1696,11 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
     if (!story.empty() && !g_planner.idle() && g_folder_every.Due(CoopEvery::NowUs())) {
         const auto newest = new_game ? std::nullopt : save::newest_write(story);
         const bool round = g_planner.round_open();
-        if (g_planner.guess_held(newest, g_slot_unknown_since) && !std::exchange(g_guess_logged, true)) {
-            LOG_INFO(Core, "coop: save: which slot our game plays is not known here: the guests that asked get our "
-                           "game's next save (a door or a save point), not the newest on disk, which may be another "
-                           "save");
+        if (g_planner.guess_held(newest, g_slot_unknown_since, CoopEvery::NowUs()) && !std::exchange(g_guess_logged, true)) {
+            LOG_INFO(Core, "coop: save: which slot our game plays is not known here: the guests that asked wait for "
+                           "our game's next save (a door or a save point), at most {} s, before the newest on disk, "
+                           "which may be another save",
+                     save::Planner::kFreshSaveCapUs / 1'000'000);
         }
         const auto sends = g_planner.due(newest, CoopEvery::NowUs(), g_slot_unknown_since);
         if (round && !g_planner.round_open() && !sends.empty() && !sends.front().no_save &&
@@ -1747,10 +1748,16 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
             const auto slot_dir = send.no_save ? std::nullopt
                                   : g_trial    ? save::slot_to_send(story, g_trial_slot)
                                   : send.fresh ? save::newest_slot(story)
+                                  : send.guess ? save::newest_slot(story)   // (not a slot just opened for a write)
                                                : save::slot_to_send(story, g_played.slot() || g_in_game ? g_played.slot()
                                                                                              : g_played.last(),
                                                                      &played);
             const auto slot = slot_dir ? save::read_slot(*slot_dir) : std::nullopt;
+            if (slot && send.guess) {
+                LOG_WARNING(Core, "coop: save: which slot our game plays is still not known and our game did not save "
+                                  "in time: player {} gets the newest on disk, {}, which may be another save than the "
+                                  "one we play", send.to_player, slot_dir->filename().string());
+            }
             if (slot && !played && !g_trial) {
                 // Row 63: the slot played is not known (the title): the guests' race is the playthrough of the slot
                 // they get. Its id goes out before the save (RaceSendDue), and the host's load of that slot keeps it.

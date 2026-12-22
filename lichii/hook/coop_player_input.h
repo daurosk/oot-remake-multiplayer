@@ -454,13 +454,17 @@ public:
         }
         if (IsStill(actor)) return Who::still;
         const std::uint64_t ours = ours_actor_.load(std::memory_order_relaxed);
-        if (ours == 0 || actor == ours) return actor == 0 ? Who::unknown : Who::ours;
+        if (actor == 0) return Who::unknown;
+        if (actor == ours) return Who::ours;
+        // Before "our Link not known yet": with no session nothing sets it (split screen solo), and an extra local
+        // player reads its own controller there too, never player 1's.
         if (const PadOfFn of = local_pad_of_.load(std::memory_order_acquire)) {
             if (const int k = of(actor); k > 0) {
                 if (pad) *pad = k;
                 return Who::local_pad;
             }
         }
+        if (ours == 0) return Who::ours;  // (our Link not known: the only Player left is the game's own)
         return Who::unknown;  // another Player that is neither ours nor a known copy: never our pad
     }
 

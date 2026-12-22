@@ -533,6 +533,11 @@ TEST_CASE("player input: aim with the left stick, seat 2 on and aiming, seat 1 o
     CHECK((read(0, kLocalComp, 121) == std::array<float, 4>{0.75f, -0.5f, 0.125f, 0.0f}));   // seat 1: as it was
     CHECK((read(1, kOtherComp, 121) == std::array<float, 4>{0.0f, 0.0f, 0.25f, 0.5f}));      // seat 2: its own pad, aiming
     CHECK((read(1, kOtherComp, 40) == std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f}));       // seat 2 walks again
+    // Split screen with no session (our Link's actor is never set there): the same, seat 2 never reads player 1's pad.
+    w.SetLocal(0);
+    CHECK((read(0, kLocalComp, 121) == std::array<float, 4>{0.75f, -0.5f, 0.125f, 0.0f}));
+    CHECK((read(1, kOtherComp, 121) == std::array<float, 4>{0.0f, 0.0f, 0.25f, 0.5f}));
+    CHECK((read(1, kOtherComp, 40) == std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f}));
 }
 
 TEST_CASE("player input: at the real pad read a copy never gets our pad, only its player's move stick (rows 368/369)") {

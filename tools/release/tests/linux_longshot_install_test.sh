@@ -443,7 +443,7 @@ fi
 # --- fix-linux-no-coop-0141: the pack's Python must have zstandard (SteamOS's python3 has none: 0.14.0 made no pack) --
 # Stand-in pythons: 'import zstandard' answers FAKE_ZSTD (1: not there); everything else runs. Only these on PATH.
 pyb=$tmp/pybin; mkdir -p "$pyb"
-for t in bash mkdir chmod cat rm cp mv cut sha256sum sleep; do   # (wrappers, not links: Git Bash copies a linked .exe away from its DLLs)
+for t in bash mkdir chmod cat rm cp mv cut sha256sum sleep dd tr dirname readlink ln sed; do   # (wrappers, not links: Git Bash copies a linked .exe away from its DLLs)
     printf '#!%s\nexec %q "$@"\n' "$BASH" "$(command -v "$t")" >"$pyb/$t"; chmod +x "$pyb/$t"
 done
 fakepy() {  # fakepy FILE ZSTD_RC
@@ -488,7 +488,51 @@ check "builder python: one stamped for another AppImage is not taken (got again;
 : >"$pk2/data/longshot/LINUX.txt"
 ( PATH=$pyb; SQUADALA_HOME=$tmp/pyhome3; squadala_builder_python "$pk2"; echo "rc=$? why=$SQUADALA_BUILDER_PY_WHY" ) >"$tmp/py4e.out" 2>&1
 check "builder python: no LINUX.txt in the kit: said" grep -q "^rc=1 why=the kit has no data/longshot/LINUX.txt" "$tmp/py4e.out"
+# fix-linux-appimage-python-0152 (row 2133, NixOS): a system handler for AppImages (binfmt: appimage-run) takes the file by
+# the bytes "AI\x02" at offset 8 and starts the program inside. The stand-in (no '#!': bash runs it) does as the handler
+# while it finds them in itself, and unpacks when they are cleared.
+mkapp() {  # mkapp FILE: a stand-in AppImage with those bytes at offset 8
+    { printf "#\nm='xxxAI\002'\n"
+      printf '[[ $m != *AI* ]] || { echo "The Builder has no window of its own" >&2; exit 0; }\n'
+      printf '[[ -z ${FAKE_FULL-} ]] || { echo "reading" >&2; printf "$HOME/x: No space left on device\\n\\n" >&2; exit 1; }\n'
+      printf 'mkdir -p squashfs-root/usr/python/bin; printf "#!%%s\\nexit 0\\n" "%s" >squashfs-root/usr/python/bin/python3; chmod +x squashfs-root/usr/python/bin/python3\n' "$BASH"
+    } >"$1"; chmod +x "$1"
+}
+app=$tmp/Longshot-py.AppImage; mkapp "$app"; appsha=$(sha256_of "$app")
+mkdir -p "$tmp/un0" "$tmp/un1" "$tmp/un2"
+(cd "$tmp/un0" && "$app" --appimage-extract >/dev/null 2>&1)
+check 'appimage (row 2133): the stand-in run as it is unpacks nothing (the handler has it)' [ ! -e "$tmp/un0/squashfs-root" ]
+squadala_appimage_unpack "$app" "$tmp/un1"
+check 'appimage: unpacked past a system AppImage handler, the file as it was after it' eq "$? $(ls "$tmp/un1") $(sha256_of "$app")" "0 squashfs-root $appsha"
+FAKE_FULL=1 squadala_appimage_unpack "$app" "$tmp/un2"
+check "appimage: not unpacked: its own last words, the home folder masked, the file as it was" eq "$? $SQUADALA_UNPACK_WHY $(sha256_of "$app")" "1 ~/x: No space left on device $appsha"
+printf 'tag=v3.2.0\nappimage=Longshot-py.AppImage\nurl=%s\nsha256=%s\n' "$app" "$appsha" >"$pk2/data/longshot/LINUX.txt"
+( PATH=$pyb; SQUADALA_HOME=$tmp/pyhome4; squadala_pack_python "$pk2"; echo "rc=$? py=$SQUADALA_PACK_PY why=$SQUADALA_PACK_PY_WHY" ) >"$tmp/py6.out" 2>&1
+check 'pack python: with an AppImage handler on the PC: the builder Python' grep -q "^rc=0 py=$tmp/pyhome4/python/usr/python/bin/python3 why=$" "$tmp/py6.out"
+( PATH=$pyb; export FAKE_FULL=1; SQUADALA_HOME=$tmp/pyhome5; squadala_pack_python "$pk2"; echo "rc=$? why=$SQUADALA_PACK_PY_WHY" ) >"$tmp/py7.out" 2>&1
+check 'pack python: a full disk is said by name' grep -q "^rc=1 why=.*its AppImage could not be unpacked: ~/x: No space left on device)$" "$tmp/py7.out"
+# (a builder Python that is there but does not run: said; one unpacked by an earlier kit too)
+printf '#!%s\necho "Could not start dynamically linked executable" >&2\nexit 127\n' "$BASH" >"$tmp/pyhome4/python/usr/python/bin/python3"
+( PATH=$pyb; SQUADALA_HOME=$tmp/pyhome4; squadala_builder_python "$pk2"; echo "rc=$? py=$SQUADALA_BUILDER_PY why=$SQUADALA_BUILDER_PY_WHY" ) >"$tmp/py8.out" 2>&1
+check 'builder python: there but does not run here: not taken, its last words said' grep -q "^rc=1 py= why=it does not run on this PC: Could not start dynamically linked executable$" "$tmp/py8.out"
+# (the loader: a real Python whose loader path does not exist, as every common Linux program on NixOS)
+rp=$(python3 -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null) || rp=''
+fit=$tmp/fit/usr/python/bin; mkdir -p "$fit"
+if [[ $(uname -s) == Linux && -n $rp ]] && LC_ALL=C sed 's|/lib64/ld-linux-x86-64\.so\.2|/nix64/ld-linux-x86-64.so.2|' "$rp" >"$fit/python3.12" &&
+    ! cmp -s "$rp" "$fit/python3.12" && chmod +x "$fit/python3.12" && /lib64/ld-linux-x86-64.so.2 "$fit/python3.12" -I -c '' 2>/dev/null; then
+    ln -s python3.12 "$fit/python3"
+    check 'python fit: no loader: the Python as it is does not run' bash -c '! "$1" -I -c "" 2>/dev/null' _ "$fit/python3"
+    squadala_python_fit "$fit/python3"
+    check 'python fit: runs with the loader bash has, same path, its arguments and exit code kept, a child of it too' eq "$? $("$fit/python3" -I -c 'import subprocess, sys; print(sys.executable, sys.argv[1]); sys.exit(subprocess.call([sys.executable, "-c", "raise SystemExit(7)"]))' 'a b'; echo $?)" "0 $fit/python3 a b
+7"
+    before=$(sha256_of "$fit/python3"); squadala_python_fit "$fit/python3"
+    check 'python fit: the next start changes nothing' eq "$? $(sha256_of "$fit/python3")" "0 $before"
+else echo "skip python fit: (needs an x86-64 Linux python3 that runs from a copy)"; fi
+printf 'broken' >"$fit/python9"; rm -f "$fit/python3"; ln -s python9 "$fit/python3"
+squadala_python_fit "$fit/python3" 2>/dev/null
+check 'python fit: a Python nothing can start: 1, the link as it was' eq "$? $(readlink "$fit/python3")" "1 python9"
 rm -rf "$pk2/data/builder"
+: >"$pk2/data/longshot/LINUX.txt"
 mkdir -p "$pk2/data/tools/puppet_pack"; : >"$pk2/data/tools/puppet_pack/build.py"
 ( PATH=$pyb; squadala_pack_make "$pk2" "$tmp/pyprof" "" "$tmp/game.nup"; echo "made=$SQUADALA_PACK_MADE why=$SQUADALA_PACK_WHY" ) >"$tmp/py5.out" 2>&1
 check 'pack: no Python that can make it: says the title has no Multiplayer row and what to install; the why reaches the game' bash -c '

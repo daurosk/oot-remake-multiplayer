@@ -418,6 +418,15 @@ function Get-ProblemPackTail([string]$File, [string[]]$Shown, [hashtable]$Mask, 
     return $out
 }
 
+# The newest lines of logs\update-starts.txt (play.ps1 / start.sh: one 'update: checked|skipped|failed: <why>' line per
+# start, with its UTC time and the kit's release), at most $Max, each cut to 240 characters; none when there is no file.
+function Get-ProblemUpdateLines([string]$LogsDir, [int]$Max = 3) {
+    $file = Join-Path $LogsDir 'update-starts.txt'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @() }
+    try { $all = @([System.IO.File]::ReadAllLines($file) | Where-Object { $_.Trim() }) } catch { return @() }
+    return @($all | Select-Object -Last $Max | ForEach-Object { $t = $_.Trim(); if ($t.Length -gt 240) { $t.Substring(0, 240) } else { $t } })
+}
+
 function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, [string]$Version = '',
                            [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
                            [System.Collections.Generic.HashSet[string]]$Names = $null, $Installed = $null,
@@ -489,6 +498,11 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         $lines = @($head,
             "Kit at send: $(Protect-LogText $Version $mask $UserName $PcName)",
             'Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.', '')
+        # (rca-old-version-installs-0152: the update step of the newest starts, play.ps1 Write-KitUpdateLine, so a report
+        # from an old kit says why it was not updated)
+        $upd = @(Get-ProblemUpdateLines $OutDir)
+        foreach ($u in $upd) { $lines += "Update at start: $(Protect-LogText $u $mask $UserName $PcName)" }
+        if ($upd.Count) { $lines += '' }
         if ($older.Count) { $lines += "$($older.Count) older session(s) of an earlier kit not sent."; $lines += '' }
         # (the module that made each session: the kit's own version above is only the one at send time)
         for ($i = 0; $i -lt [Math]::Min($mods.Count, $script:ProblemSessionsListed); $i++) {

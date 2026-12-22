@@ -66,7 +66,7 @@ struct RunInfo {
     std::uint32_t elapsed_ms = 0;    // the run's clock: runs in waves only (ms of the owner's game time: class Run)
     std::uint16_t state_left_ms = 0; // gather/countdown/over: ms left in the state (the wire's u16: the gather's
                                      // first 24.5 s of 90 read 65535)
-    std::uint8_t party_size = 0;     // players when the countdown began
+    std::uint8_t party_size = 0;     // players in the arena: at the countdown, then at each wave start (SetParty)
     bool operator==(const RunInfo&) const = default;
 };
 
@@ -189,9 +189,14 @@ public:
     // experience goes to design-rogue-levelup's pool (CoopRogueModule's AddXpLocked, once per kill), not here, so
     // nothing is added twice. Waves only; it goes out with the next 1 s send.
     bool AddKill(std::uint32_t xp);
-    // The party's XP (design-rogue-levelup 4.0; P1): a kill's `points` (its kind's wave cost), waves only. `party_now`:
-    // the players in the run now, taken for each level that begins here. The levels gained (sent at once).
-    int AddXp(std::uint32_t points, int party_now);
+    // design-trial-midrun-players-0152 P1: the arena's head count at a wave start (the module's wave edge, before that
+    // wave's plan): party_size, which the director's budget and bosses, the next level's need and the records read.
+    // Owner and waves only; clamped 1..255. True when it changed (it goes out with the next 1 s send).
+    bool SetParty(int in_arena);
+    // The party's XP (design-rogue-levelup 4.0; P1): a kill's `points` (its kind's wave cost), waves only. Each level
+    // that begins here takes party_size (the arena's head count, SetParty); the level under way keeps the count it
+    // began with. The levels gained (sent at once).
+    int AddXp(std::uint32_t points);
     // result -> gather with a new run id and seed (each game rewrites its run file).
     bool Again(std::uint64_t now, std::uint32_t run_id, std::uint64_t seed);
     // result -> leaving.
@@ -239,6 +244,10 @@ private:
     bool ever_sent_ = false;
     std::uint64_t sent_at_ = 0;
     std::uint64_t heard_at_ = 0;   // a mirror: the last host value (Mirror's wall stamp)
+    // The players the level under way began with (its need's party; party_size may have moved since, SetParty).
+    // 0: not known here (a mirror taken over): found again from xp_need (LevelParty).
+    int level_party_ = 0;
+    int LevelParty() const;
 };
 
 // Why a run cannot start now ("" = it can): design 4.4's refusals, in this order.

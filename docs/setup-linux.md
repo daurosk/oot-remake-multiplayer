@@ -49,8 +49,10 @@ your applications menu. Each start checks for a new co-op version and offers it;
    typing an invite code in the Join page. Game Mode has no clipboard tool: the invite code is shown in the
    Multiplayer tab to read out or type.
 
-Updates: the first start after a new version asks in the terminal; in Game Mode there is no terminal, so start it
-once from Desktop Mode (step 3) when a friend has a newer version. A kit older than 0.11.3 (started with
+Updates: the first start after a new version asks in the terminal (no answer in 60 s: yes); in Game Mode or from a
+desktop shortcut there is no terminal, so the start updates by itself (`auto_update = no` in `data/coop-options.ini`
+turns that off; a kit you took back to an older version stays on it). Each start writes what its update step did in one line (`update: checked|skipped|failed: why`) to
+`data/logs/update-starts.txt`, and problem reports carry the newest three. A kit older than 0.11.3 (started with
 `start-oot-coop.sh`) updates in two steps: to 0.11.3 first, then to the newest on the next start. From 0.11.4 the kit has
 one start file, `start-squadala.sh`: the update moves your menu entry and Steam entry over to it (if Steam was open,
 restart it once).
@@ -78,7 +80,8 @@ read, never changed.**
   profile's `mods/coop-puppet` (1 to 4 minutes; with the Character Select mod about 20 minutes the first time, its voices
   need `numpy`). It is made with Longshot's builder Python (its AppImage downloaded once, about 95 MB, and unpacked into
   Squadala's `python/`; it has the `zstandard` package the pack tool needs; Character Select's tool runs on it too), or
-  with your python3 when it has `zstandard`. It is made again when the pack tool or the Character Select characters change, or with
+  with your python3 when it has `zstandard`. On NixOS that Python is started with your system's own loader; nothing to
+  set up. It is made again when the pack tool or the Character Select characters change, or with
   `bash start-squadala.sh --pack`, which makes it and builds the game with it, without starting the game. It is also
   made again when a file in it is missing. Without the pack the title has no **Multiplayer** row (press **−** on the title,
   **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each

@@ -4,6 +4,7 @@
 // here as it was).
 #include "coop_start_merge.h"
 #include "coop_start_merge_os.h"
+#include "coop_child_env.h"
 
 #include <chrono>
 #include <thread>
@@ -237,17 +238,23 @@ int Spawn(const std::string& python, const std::vector<std::string>& args, const
     CloseHandle(pi.hProcess);
     return done;
 #else
+    // (argv and the helper's environment made before the fork: no allocation in the child. fix-linux-child-env-steam-0152:
+    // the Python gets no Steam LD_PRELOAD / runtime LD_LIBRARY_PATH / PYTHON*, coop_child_env.h)
+    std::vector<char*> argv;
+    argv.push_back(const_cast<char*>(python.c_str()));
+    for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    std::vector<std::string> env = CoopChildEnv::FromEnviron();
+    std::vector<char*> envp;
+    for (std::string& e : env) envp.push_back(e.data());
+    envp.push_back(nullptr);
     const pid_t pid = fork();
     if (pid < 0) return 0;
     if (pid == 0) {
         const int fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644), nul = open("/dev/null", O_RDONLY);
         if (fd >= 0) dup2(fd, 1), dup2(fd, 2);
         if (nul >= 0) dup2(nul, 0);
-        std::vector<char*> argv;
-        argv.push_back(const_cast<char*>(python.c_str()));
-        for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-        argv.push_back(nullptr);
-        execv(python.c_str(), argv.data());
+        execve(python.c_str(), argv.data(), envp.data());
         _exit(127);
     }
     int status = 0, done = 0;

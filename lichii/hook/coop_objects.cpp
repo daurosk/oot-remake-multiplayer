@@ -4709,7 +4709,7 @@ public:
                 send.emplace_back(std::move(m));
             }
             writes.insert(writes.end(), world.lives.begin(), world.lives.end());
-            TestKills(seen, writes, self);
+            TestKills(r, seen, writes, self);
             if (!world.key_lends.empty() || !world.lend_returns.empty()) {
                 std::lock_guard lock(KeyRefundMutex());
                 auto& lends = KeyLendQueue();
@@ -9900,7 +9900,7 @@ private:
         }
     }
 
-    void TestKills(const std::vector<Seen>& seen, std::vector<LifeWrite>& writes, std::uint8_t self) {
+    void TestKills(Reader& r, const std::vector<Seen>& seen, std::vector<LifeWrite>& writes, std::uint8_t self) {
         std::vector<TestStrike> strikes;
         {
             std::lock_guard lock(KeyRefundMutex());
@@ -9944,8 +9944,26 @@ private:
             if (pick.result != CoopStrike::kDone && strike.amount == 0 && KillOwnMob(strike, writes)) {
                 continue;
             }
+            // A real hit is a player's sword or arrow: refused while neither could hit that boss (kit only).
+            std::string why;
+            if (pick.result == CoopStrike::kDone && strike.real && strike.amount > 0) {
+                const Seen& s = seen[pick.index];
+                if (CoopObjects::IsBossOrPart(s.name)) {
+                    const std::string_view move =
+                        s.animation ? CoopObjects::AnimationBase(s.animation->name) : std::string_view();
+                    why = CoopStrike::OutOfReachWhy(s.name, move, ReadHitGuard(r, s.address).TakesNoHit());
+                }
+            }
             if (strike.seq != 0) {
-                CoopStrike::TheBook().Record({strike.seq, std::string(pick.result), name, strike.id});
+                CoopStrike::TheBook().Record(
+                    {strike.seq,
+                     why.empty() ? std::string(pick.result) : fmt::format("{}: {}", CoopStrike::kOutOfReach, why), name,
+                     strike.id});
+            }
+            if (!why.empty()) {
+                LOG_INFO(Core, "coop: test hit {} {:#x}: refused, {}: {}", name, seen[pick.index].address,
+                         CoopStrike::kOutOfReach, why);
+                continue;
             }
             if (pick.result != CoopStrike::kDone) {
                 LOG_INFO(Core, "coop: test {} {}{}: {}", strike.amount > 0 ? "hit" : "kill",

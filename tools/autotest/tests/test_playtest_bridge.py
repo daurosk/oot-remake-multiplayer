@@ -1390,6 +1390,12 @@ class StrikeAndHelpers(unittest.TestCase):
                                       "strike cannot reach it")
         self.assertNotIn("gone", r["result"])
 
+    def test_a_hit_on_a_boss_out_of_reach_is_refused_and_says_what_to_wait_for(self):
+        self.game.strike_word = "out of reach: he rides inside a painting ('Run'): wait for 'Appear'"
+        r = self.tool.call("hit", {"actor": "Enemy_Far", "id": 7, "amount": 2, "real": True})
+        self.assertEqual(r["result"], "refused: actor 7 (Enemy_Far) is out of reach: he rides inside a painting "
+                                      "('Run'): wait for 'Appear'")
+
     def test_a_full_queue_and_an_old_module_are_told_apart(self):
         self.game.queue_full = True
         r = self.tool.call("kill", {"actor": "Enemy_Far", "id": 7})

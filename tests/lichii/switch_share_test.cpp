@@ -797,14 +797,14 @@ TEST_CASE("switch share: census-families-rest p10: two players who hit two eyes 
         CHECK_FALSE(CoopRoomObjects::LightLine(*l));
     }
     struct Game {
-        Sharer sharer;
+        Sharer sharer{};
         std::uint8_t number;
         std::uint64_t address;
         std::array<bool, 4> hit{};   // the eyes its own player hit
         std::array<bool, 4> plug{};  // the plugs as its game has them
         std::array<std::uint64_t, 4> set_until{};  // the Setter keeps setting a hold this long (kSetHoldMs)
-        std::vector<proto::SwitchState> out;
-        std::vector<std::string> notes;
+        std::vector<proto::SwitchState> out{};
+        std::vector<std::string> notes{};
         bool done() const { return plug[0] && plug[1] && plug[2] && plug[3]; }
     };
     Game a{.number = 1, .address = 0x51}, b{.number = 2, .address = 0x52}, c{.number = 3, .address = 0x53};

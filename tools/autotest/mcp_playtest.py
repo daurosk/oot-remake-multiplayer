@@ -257,7 +257,8 @@ ACT_TOOLS = [
                                     "wait_frames": {"type": "integer", "minimum": 0, "maximum": 600}}}},
     {"name": "hit", "description": "Hit an actor for N quarter hearts: `actor` is its NAME from get_world. `id` and the "
      "answer are as for kill (no `id`: the nearest of that name with a life; up to 12 frames pass). `real`: as a hit "
-     "record through the game's damage step, so a boss's own hit reaction runs (Phantom Ganon's phase change). " + ACT_NOTE,
+     "record through the game's damage step, so a boss's own hit reaction runs (Phantom Ganon's phase change); "
+     "refused while no sword or arrow could hit that boss, with what to wait for. " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["actor", "amount"],
                      "properties": {"actor": {"type": "string"}, "id": {"type": ["integer", "string"]},
                                     "amount": {"type": "integer", "minimum": 1, "maximum": 80},

@@ -68,6 +68,9 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
     for (const Seen& v : seen) {
         if (v.line == nullptr || v.line->scene != scene || !CoopRoomObjects::OwnGuarded(*v.line)) continue;
         State& s = states_[v.line];
+        // Another actor (the room loaded again) or the first sight after a walk without it: a torch our player lit on
+        // the last visit is gone. Without this a torch still held at the reload kept it, and our asker asked again.
+        if (!s.load_on || v.address != s.load_address) s.own = false;
         if (!s.held && now_ms >= s.echo_until_ms) s.own = v.on == std::optional<bool>(true) && !s.lit_for_other;
         if (!s.own) continue;
         std::string_view asks = v.line->asks;

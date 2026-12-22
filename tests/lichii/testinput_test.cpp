@@ -639,8 +639,24 @@ TEST_CASE("testinput: hit and stun hand the hook an actor name (and an amount), 
     CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma 0\n", error));
     CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma 81\n", error));
     CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma 2x\n", error));
+    CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma 2 rea\n", error));
+    CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma real\n", error));
+    CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma 2 real x\n", error));
     CHECK_FALSE(Parse("stun\n", error));
     CHECK_FALSE(Parse("stun Enemy_DungeonBoss_Gohma now\n", error));
+    {
+        // pg-phase2: `real` last sends the hit through the game's damage step as a hit record.
+        Runner real(Must("hit Enemy_DungeonBoss_PhantomGanon 4 real\nhit 4096 Enemy_DungeonBoss_PhantomGanon 2 real\n"));
+        std::vector<std::string> said;
+        real.Advance(0.0, std::nullopt, said);
+        const auto asked = real.TakeRequests();
+        REQUIRE(asked.size() == 2);
+        CHECK(asked[0].kind == Kind::hit);
+        CHECK(asked[0].name == "Enemy_DungeonBoss_PhantomGanon");
+        CHECK(asked[0].start == "real 4");
+        CHECK(asked[1].id == 4096);
+        CHECK(asked[1].start == "real 2");
+    }
     Runner r(Must("hit Enemy_DungeonBoss_Gohma 2\nstun Enemy_DungeonBoss_Gohma\nmark struck\n"));
     std::vector<std::string> log;
     r.Advance(0.0, std::nullopt, log);

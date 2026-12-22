@@ -927,6 +927,42 @@ std::optional<std::string_view> KillEventOf(std::string_view scene, std::uint64_
     return std::nullopt;
 }
 
+std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
+                                         const std::function<std::optional<bool>(std::uint64_t)>& seen,
+                                         const std::function<bool(const std::string&)>& played) {
+    std::vector<ClearFoeSeen> out;
+    for (const auto& t : kTriggers) {
+        if (t.kind != Trigger::kill || t.scene != scene || !IsEnemyClear(t.event)) continue;
+        if (played && played(std::string(t.event))) continue;
+        ClearFoeSeen f{t.event, t.id, ClearFoe::absent};
+        if (const std::optional<bool> alive = seen ? seen(t.id) : std::nullopt) {
+            f.state = *alive ? ClearFoe::alive : ClearFoe::dead;
+        }
+        out.push_back(f);
+    }
+    return out;
+}
+
+std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before) {
+    char hash[24];
+    std::snprintf(hash, sizeof hash, "%#llx", static_cast<unsigned long long>(now.hash));
+    const std::string head = std::string(now.event) + ": its enemy " + hash;
+    switch (now.state) {
+    case ClearFoe::alive:
+        return head + (before == ClearFoe::dead ? " is alive again in our walk (made again: a reload)"
+                                                : " is in our walk, alive");
+    case ClearFoe::dead:
+        return head + " died here: its Dead counts for our room's own clear";
+    case ClearFoe::absent:
+        if (before == ClearFoe::alive) {
+            return head + " left our walk with no death seen here: our room cannot count it, so its own clear "
+                          "(door, chest) cannot play here";
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::uint64_t>& dead,
                                     const std::set<std::uint64_t>& kept,
                                     const std::function<bool(const std::string&)>& played) {
@@ -1105,6 +1141,8 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         swaps_.clear();  // the room loads again: its graph makes the end state itself
         held_since_.clear();
         given_up_.clear();
+        clear_held_first_.clear();
+        clear_postponed_said_.clear();
     }
     // The front may be mid-set on the calc thread: it ends there (Frame sees the scene or the played flag) so its
     // execute's after-call stays paired; only the ones behind it are dropped here.
@@ -1142,8 +1180,16 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
         if (!(IsLockOnly(event) || IsEnemyClear(event)) || applied_.contains(event)) continue;  // B1: own clears too
         const auto [it, fresh] = held_since_.try_emplace(event, now_ms);
         if (IsEnemyClear(event)) {
+            const std::uint64_t first = clear_held_first_.try_emplace(event, now_ms).first->second;
             if (in_event) {
                 it->second = now_ms;  // our room's own clear waits for our Link's event (its kills wait near it)
+                // fix-owner-dodongo-lizalfos-chest-0152: said once when that hold outlasts the fallback itself.
+                if (now_ms >= first && now_ms - first >= kClearFallbackMs && clear_postponed_said_.insert(event).second) {
+                    notes_.push_back("result: " + event + ": our room's own clear still not played " +
+                                     std::to_string((now_ms - first) / 1000) +
+                                     " s after another player's played flag came: our Link is in an event, so its "
+                                     "fallback waits (its clock starts again after the event)");
+                }
             } else if (!fresh && now_ms >= it->second && now_ms - it->second >= kClearFallbackMs) {
                 give_up(event, "our room did not play its own clear within 30 s of another player's played flag");
             }

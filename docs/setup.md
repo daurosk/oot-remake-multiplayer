@@ -4,6 +4,26 @@ Squadala!, online co-op for the Ocarina of Time remake, on [Longshot](https://gi
 
 The kit has one file to start: **`Start Squadala.bat`**. Everything else is done by it or in the game. (Two to four players on this one PC: **`Start Squadala Local Co-op.bat`** asks how many and starts a game for each, after the same checks; [play-lan.md](play-lan.md#two-to-four-players-on-one-pc). Only game 1 plays the music, every game its sound effects; `local_music = all` in `coop-options.ini` gives every game its music: [local-coop.md](local-coop.md#music-with-one-game-per-player).) (The older emulator kits, with `Host.bat` and `Join.bat`, have their own guide: [setup-emulator.md](setup-emulator.md). A player on an emulator kit cannot join a game hosted with this kit, nor the other way round: every player needs this kit, the same version.)
 
+## Contents
+
+- [What you need](#what-you-need)
+- [Step by step](#step-by-step)
+- [Updating](#updating)
+- [Going back to an older version](#going-back-to-an-older-version)
+- [The kit folder](#the-kit-folder)
+- [If something goes wrong](#if-something-goes-wrong)
+- [Built Longshot yourself?](#built-longshot-yourself)
+- [The randomizer](#the-randomizer)
+- [Customize Link](#customize-link)
+- [Discord status](#discord-status)
+- [In the game, saves, the emulator kit](#in-the-game-saves-the-emulator-kit)
+- [NVIDIA DLSS](#nvidia-dlss)
+- [AMD FSR 4](#amd-fsr-4)
+- [Intel XeSS](#intel-xess)
+- [Low frame rate](#low-frame-rate)
+- [Check the download](#check-the-download)
+- [Reporting a problem](#reporting-a-problem)
+
 ## What you need
 
 - **Windows 10 or 11, 64-bit.** No administrator rights are needed.

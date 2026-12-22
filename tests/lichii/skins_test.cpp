@@ -397,3 +397,52 @@ TEST_CASE("custom models weapons: the planner gives each wearer a sword copy of 
     CHECK(sword(in, 3) == copies[1]);
     CHECK(sword(in, 6) == copies[0]);
 }
+
+TEST_CASE("custom models weapons P3: a puppet in the plain item never shows the model we wear") {
+    const auto skins = CoopSkins::PackSkins(
+        R"({"skins": [{"id": "SS", "sha256": ")" + Hex(0x11) + R"(", "actors": {"Adult": "CoopPuppet_Adult_Skin_SS"}, )"
+        R"("gear": {"Weapon_Shield_Hylian": "Weapon_Shield_Hylian_Skin_SS"}, "game_gear": {"Weapon_Shield_Hylian": )"
+        R"("Weapon_Shield_Hylian_Game", "Weapon_Sword_Master": "Weapon_Sword_Master_Game", "Bad": 3}, "form": "model"}]})");
+    REQUIRE(skins.size() == 1);
+    REQUIRE(skins[0].game_gear.size() == 2);
+    std::vector<CoopPuppet::Remote> remotes(3);
+    for (std::size_t i = 0; i < remotes.size(); ++i) {
+        remotes[i].number = static_cast<std::uint8_t>(i + 1);
+        remotes[i].scene = "Kokiri";
+        remotes[i].adult = true;
+        remotes[i].gear[0] = i == 2 ? "Weapon_Sword_Biggoron" : "Weapon_Sword_Master";
+        remotes[i].gear[1] = "Weapon_Shield_Hylian";
+    }
+    remotes[1].skin = CoopSkins::Value{2, H(0x11), "SS"};
+    const auto plan = [&](const CoopPuppet::PlannerSettings& s) {
+        CoopPuppet::Planner p(s);
+        return p.Plan(0x8000000, std::string("Kokiri"), CoopPuppet::Vec3{0, 0, 0}, false, remotes, 1000).targets;
+    };
+    const auto worn = [](const CoopPuppet::Target& t, std::size_t i) { return t.gear[i].value_or(""); };
+    CoopPuppet::PlannerSettings s;
+    s.skins = skins;
+    auto t = plan(s);   // no model of our own: the plain items are the game's
+    REQUIRE(t.size() == 3);
+    CHECK(worn(t[0], 0) == "Weapon_Sword_Master");
+    CHECK(worn(t[0], 1) == "Weapon_Shield_Hylian");
+    s.game_gear = skins[0].game_gear;
+    t = plan(s);
+    CHECK(worn(t[0], 0) == "Weapon_Sword_Master_Game");
+    CHECK(worn(t[0], 1) == "Weapon_Shield_Hylian_Game");
+    CHECK(worn(t[1], 1) == "Weapon_Shield_Hylian_Skin_SS");   // in the model: its own copy
+    CHECK(worn(t[2], 0) == "Weapon_Sword_Biggoron");          // our model changes no Biggoron
+    s.skins.clear();   // Show others' custom models off: ours is still worn
+    t = plan(s);
+    CHECK(worn(t[1], 1) == "Weapon_Shield_Hylian_Game");
+    s.look_items = {"Weapon_Shield_Hylian"};
+    s.look_copies = 15;
+    s.look_neutral = 16;
+    s.blade_items = {"Weapon_Sword_Master"};
+    s.blade_copies = 16;
+    t = plan(s);   // their colour and wearer copies come first, as before
+    CHECK(worn(t[0], 0) == "Weapon_Sword_Master_Blade1");
+    CHECK(worn(t[0], 1) == "Weapon_Shield_Hylian_Look16");
+    CHECK(CoopSkins::GameGearItem("Weapon_Sword_Master_Game") == "Weapon_Sword_Master");   // (its _CopyGear twin's item)
+    CHECK(CoopSkins::GameGearItem("Weapon_Sword_Master_Blade1") == "Weapon_Sword_Master_Blade1");
+    CHECK_FALSE(CoopSkins::IsGameGear("_Game"));
+}

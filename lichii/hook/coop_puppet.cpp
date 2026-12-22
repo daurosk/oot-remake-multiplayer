@@ -4429,9 +4429,11 @@ std::optional<Call> Director::Equip(Slot& slot, const Target& target, Guest& gue
 
 std::optional<std::string> Director::WornWant(const Slot& slot, const std::optional<std::string>& want) const {
     std::optional<std::string> w = Wearable(want);
-    if (w && !w->empty() && RemoteNative(slot) && !slot.actor_name.ends_with("_Pvp") && NativeGearTwin(*w)) {
+    // (<item>_Game, KeepGameGear: the harmless twin is made from the game's item too, so it is that item's)
+    if (w && !w->empty() && RemoteNative(slot) && !slot.actor_name.ends_with("_Pvp") &&
+        NativeGearTwin(CoopSkins::GameGearItem(*w))) {
         // (PvP: their _Pvp copy keeps the game's piece; its sword family then stays on their donor, LiveOwn)
-        w = *w + "_CopyGear";
+        w = std::string(CoopSkins::GameGearItem(*w)) + "_CopyGear";
     }
     return w;
 }
@@ -9760,6 +9762,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             DressInLook(t.gear, settings_.look_neutral, settings_.look_items);
         }
         DressInTwins(t.gear, settings_.look_twins, settings_.blade_twins);   // (row 320; the Director may undo it)
+        CoopSkins::KeepGameGear(t.gear, settings_.game_gear);   // (last: only a piece still the plain item)
         t.drawn = r.drawn;
         t.lit = r.lit;
         t.look = r.look;

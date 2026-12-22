@@ -448,7 +448,8 @@ constexpr bool GearIsUnsafe(std::string_view name) {
 constexpr bool CopyRefused(std::string_view worn, std::string_view made) {
     const bool copy = worn.find("_Look") != std::string_view::npos ||
                       worn.find("_Blade") != std::string_view::npos ||
-                      worn.find("_Skin_") != std::string_view::npos;  // (an installed model's gear copy, phase 3)
+                      worn.find("_Skin_") != std::string_view::npos ||  // (an installed model's gear copy, phase 3)
+                      CoopSkins::IsGameGear(worn);  // (the game's own piece kept beside the model we wear)
     return copy && !made.empty() && made != worn;
 }
 // The equipment slot each of them lands in (seen in the game: the sword in
@@ -2648,6 +2649,9 @@ struct PlannerSettings {
     // models are shown at once (N2, LICHII_COOP_SKINS_MAX).
     std::vector<std::string> native_skins;
     std::size_t skins_cap = CoopSkins::kShownCap;
+    // design-model-folder-weapons-0152 phase 3: the pieces the model WE wear changed for this whole game, each with the
+    // game's own under a kept name (PackSkin::game_gear). Also with Show others' custom models off. Empty: none worn.
+    std::vector<std::pair<std::string, std::string>> game_gear{};
 };
 
 // Character Select (github.com/snaildev99/OoT-Character-Select): a player there

@@ -3358,7 +3358,53 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         new_gai.extend(gai)
         written.update(mine)
         out.append((sk, as_refs, entry))
+    if self_dir:
+        write_game_gear([entry for _, _, entry in out], out_romfs, dicts, table, ai_rows, gai_rows, new_ai, new_gai,
+                        game_read, log)
     return out
+
+
+def write_game_gear(entries, out_romfs, dicts, table, ai_rows, gai_rows, new_ai, new_gai, game_read, log=print):
+    """design-model-folder-weapons-0152 phase 3: a worn model's self file changes the plain item for that whole game, so
+    a puppet that wears the plain item there (texture overrides off, no copy left) would show the model's too. For each
+    tunic, sword and shield a model of `entries` has a self file for: the actor <item>_Game (skin.game_name), the game's
+    pack as it is (its model, its project, its clips) with the ActorParam under that name. Its other params keep the
+    game's paths, which no self file writes (they name params of their own). One an item, shared by every model; each
+    entry's "game_gear" {item: actor} is what the module puts on the puppets (coop_skins.h KeepGameGear). An item that
+    cannot be made is left out with a line."""
+    made = {}
+    for entry in entries:
+        entry["game_gear"] = {}
+        for rel in sorted(entry["self_files"]):
+            item = rel[len("Pack/Actor/"):-len(".pack.zs")]
+            if not item.startswith(("Armor_", "Weapon_")):
+                continue   # (your own body: every puppet is an actor of its own)
+            if item not in made:
+                actor = skin.game_name(item)
+                made[item] = None
+                try:
+                    members = sarc.read(dicts.decompress(game_read(rel)))
+                    ap_path, own_path = look_items.actor_param_path(item), look_items.actor_param_path(actor)
+                    files = {own_path if p == ap_path else p: d for p, d in members.items()}
+                    pack, row = sarc.write(files), dict(ai_rows[item], __RowId=actor)
+                    entry_size = chain_entry(table, [ap_path], files[own_path], members)
+                except Exception as e:  # noqa: BLE001 - this piece only: a puppet in the plain item shows the model's
+                    log(f"{actor}: left out ({type(e).__name__}: {e})")
+                    continue
+                if "ActorName" in row:
+                    row["ActorName"] = actor
+                dst = f"Pack/Actor/{actor}.pack.zs"
+                write(os.path.join(out_romfs, dst), dicts.compress(pack, PACK_DICT))
+                table.add_new(strip_zs(dst), ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+                table.add_new(own_path, entry_size)
+                new_ai.append(row)
+                new_gai.append(dict(gai_rows.get(item, {}), __RowId=actor))
+                made[item] = actor
+            if made[item]:
+                entry["game_gear"][item] = made[item]
+    names = sorted(a for a in made.values() if a)
+    if names:
+        log("models: the game's own pieces for the other players: " + ", ".join(names))
 
 
 def skin_pouch(sk, variant, dicts, read, game_read, renames):

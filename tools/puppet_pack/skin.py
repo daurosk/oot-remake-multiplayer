@@ -372,6 +372,11 @@ def gear_name(item, skin_id):
     return f"{item}_Skin_{skin_id}"
 
 
+def game_name(item):
+    """The game's own `item` kept beside a worn model's (build.write_game_gear; coop_skins.h kGameGearSuffix)."""
+    return f"{item}_Game"
+
+
 def model_info_of(members, item):
     """(FmdbName, ModelProjectName, ModelInfo member path) of an actor pack's ModelInfo, or None."""
     from .build import actor_param_path, ref_to_member

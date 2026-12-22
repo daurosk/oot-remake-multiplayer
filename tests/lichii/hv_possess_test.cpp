@@ -61,6 +61,9 @@ TEST_CASE("heroes villains possess: the messages and the killer") {
     // The player's own press is reason none (held 3 s after a hit); a door, a zone, an event or a gone enemy forced.
     CHECK(hp::Ended(Id(7), false, 0, true).reason == proto::PossessReason::none);
     CHECK(hp::Ended(Id(7), false, 0, false).reason == proto::PossessReason::forced);
+    // Bonus life: a lower life given back reads as a fresh hit on the server, which would refuse the press 3 s.
+    CHECK(hp::Ended(Id(7), false, 0, true, true).reason == proto::PossessReason::forced);
+    CHECK(hp::Ended(Id(7), true, 4, true, true).reason == proto::PossessReason::none);
     hp::LastHit hit;
     CHECK(hit.Killer(100) == 0);
     hit.Note(3, 1000);

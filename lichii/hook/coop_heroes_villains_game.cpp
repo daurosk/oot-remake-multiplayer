@@ -172,6 +172,7 @@ private:
         bool died = false;
         bool server_ended = false;  // the server ended it (leash, round) or we left the session: no message back
         bool by_press = false;      // the player's own forms-button end (reason none; any other end is forced)
+        bool life_back = false;     // a lower life was written back into it (hp::Ended: the leave is then forced)
         std::uint64_t since_ms = 0;
     };
     struct Copy {  // another player's possession: our copy of the enemy hidden
@@ -319,7 +320,7 @@ private:
                                          std::uint64_t main) {
         if (release_sent_ && release_again_ms_ != 0 && now >= release_again_ms_) {
             release_again_ms_ = 0;
-            Send(hp::Ended(taken_->id, taken_->died, 0, taken_->by_press));
+            Send(hp::Ended(taken_->id, taken_->died, 0, taken_->by_press, taken_->life_back));
         }
         if (release_sent_ && now - release_at_ms_ > hp::kReleaseWaitMs) {  // no answer: given up
             release_sent_ = false;
@@ -575,7 +576,7 @@ private:
     }
 
     // The enemy let go alive: what the form has left, the bonus spent first, into its Life before its brain verb.
-    void GiveLifeBack(CoopPuppet::Guest& guest, const Taken& t) {
+    void GiveLifeBack(CoopPuppet::Guest& guest, Taken& t) {
         if (t.died || !t.form_seen || !t.over) return;
         const auto left = CoopEnemyFormsGame::PossessedLife();
         const auto l = ReadLife(guest, t.actor);
@@ -592,6 +593,7 @@ private:
                 std::to_string(held) + ")");
             return;
         }
+        t.life_back = back.has_value();
         Say("hv life: handed back " + std::to_string(held) + " of " + std::to_string(l->now.max) + " (the form had " +
             std::to_string(*left) + " left)");
     }
@@ -659,7 +661,7 @@ private:
                 killer = s.last_hit.Killer(now);
                 s.last_hit.Reset();
             }
-            Send(hp::Ended(t.id, t.died, killer, t.by_press));
+            Send(hp::Ended(t.id, t.died, killer, t.by_press, t.life_back));
             Say(std::string(t.died ? "died" : "released") + ": " + t.name + " at " + At(t.form_at) +
                 (t.died ? ", killer P" + std::to_string(killer) : std::string()));
             release_sent_ = true;

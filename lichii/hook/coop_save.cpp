@@ -148,6 +148,16 @@ std::string g_race_dir_id;   // the race id that save was written with (a host's
 std::optional<CoopGoldMode::Playthroughs> g_playthroughs;
 std::optional<fs::path> g_playthrough_slot;   // the slot the playthrough was last taken for
 bool g_playthrough_new = false;               // a new game's playthrough taken
+// design-progress-loss-0152 H9, the host: a newer save of the play it loaded (NewerSaveLocked). g_newer_due: look at
+// the slot loaded (a session's start, a save load that decides); g_newer_line: said once Link is in the game;
+// g_newer_told: the slots last told, not told twice for one load (a reconnect in the same game).
+bool g_newer_due = false;
+bool g_newer_connected = false;   // hosting at the last frame: a new connection looks again
+std::string g_newer_line;
+std::pair<fs::path, fs::path> g_newer_told;
+// H10, the host: it plays a file and its slot is not known, since then (the save folder's clock); no guess is sent.
+std::optional<fs::file_time_type> g_slot_unknown_since;
+bool g_guess_logged = false;
 
 // An environment variable's text ("" when unset).
 std::string EnvText(const char* name) {
@@ -537,6 +547,11 @@ int FixSlotsLocked(const fs::path& dir) {
         bool ok = out != nullptr && std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size();
         if (out != nullptr) ok = std::fclose(out) == 0 && ok;
         std::error_code rec;
+        // (the slot keeps the time the game saved it: which save is the newest goes by it, newest_slot and
+        // newer_slot_of_play; a time not read or set leaves the file's own, as before)
+        std::error_code tec;
+        const auto saved_at = fs::last_write_time(file, tec);
+        if (ok && !tec) fs::last_write_time(tmp, saved_at, tec);
         if (ok) fs::rename(tmp, file, rec);
         if (!ok || rec) {
             fs::remove(tmp, rec);
@@ -991,6 +1006,9 @@ void NoteTitle(bool title_up) {
         if (g_playthroughs) g_playthroughs->OnTitle();
         CoopOwnRecord::OnTitle();   // (design-join-host-items-0143: the record binding ends at the title)
         g_playthrough_slot.reset();   // (the next load or save is a new pick, even of the same slot)
+        g_newer_line.clear();
+        g_newer_told = {};
+        g_slot_unknown_since.reset();
         g_title_seen = true;
         if (std::exchange(g_guest_played, false)) g_title_ask = true;   // (decided by the next OnFrame: TitleResync)
     }
@@ -1523,6 +1541,37 @@ void PlaythroughLocked(bool new_game) {
     }
     if (!id.empty()) CoopGoldMode::SetPlaythrough(std::move(id));
 }
+
+// Under g_mutex, the host, after PlaythroughLocked (the slot loaded has its id): the save the group follows is older
+// than another one of the same play. One chat line; the save loaded stays the group's (an older one may be meant).
+// `decided`: a save load of ours that decides for the group (FLAG_RESET). A slot the game saved into is the newest.
+// Not a host after a migration (HostsOwn): it plays the group's values, not a save it picked for the group.
+void NewerSaveLocked(bool decided) {
+    if (!std::exchange(g_newer_connected, true) || decided) g_newer_due = true;
+    if (g_newer_due && g_played.slot() && g_playthroughs && CoopGoldMode::HostsOwn()) {
+        g_newer_due = false;
+        // (never the co-op folder: its slots are copies of one save, written one after the other)
+        if (!save::is_coop_dir(g_played.slot()->parent_path())) {
+            const auto newest = save::newest_slot(g_played.slot()->parent_path());
+            const auto newer = save::newer_slot_of_play(*g_played.slot(), g_playthroughs->Slots());
+            const std::string name = g_played.slot()->filename().string();
+            if (newer) {
+                LOG_INFO(Core, "coop: save: we play {}, and {} of the same playthrough was saved {} s after it: the "
+                               "group follows {}",
+                         name, newer->slot.filename().string(), newer->after.count(), name);
+                if (std::pair told{*g_played.slot(), newer->slot}; told != g_newer_told) {
+                    g_newer_told = std::move(told);
+                    g_newer_line = save::newer_save_line(*newer);
+                }
+            } else if (newest && newest->filename() != g_played.slot()->filename()) {
+                LOG_INFO(Core, "coop: save: we play {}; the newest save on disk is {}, of another playthrough or not "
+                               "known to be of this one",
+                         name, newest->filename().string());
+            }
+        }
+    }
+    if (g_in_game && !g_newer_line.empty()) Say(std::exchange(g_newer_line, {}));
+}
 }  // namespace
 
 void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
@@ -1547,6 +1596,11 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
         } else {
             TitleResync(g_guest_live);
         }
+    }
+    if (!connected || !client.is_host()) {   // (hosting again: NewerSaveLocked looks again, H10's wait starts anew)
+        g_newer_connected = false;
+        g_newer_line.clear();
+        g_slot_unknown_since.reset();
     }
     if (!connected) {
         g_outbox.clear();
@@ -1626,13 +1680,29 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
     // folder the trip left), never the trial folder; and the run file's slot_00 is no playthrough of ours, so the game id
     // stays (the guests' own values are kept by it).
     const bool new_game = !g_trial && g_played.new_game(g_in_game, g_title_seen);
-    if (!g_trial) PlaythroughLocked(new_game);
+    if (!g_trial) {
+        PlaythroughLocked(new_game);
+        if (!client.race()) NewerSaveLocked(host_reset);   // (race mode: every player's own saves, no group's)
+    }
+    // design-progress-loss-0152 H10: a file played whose slot is not known (the emulator, a load whose read was not
+    // seen). On the title nothing is played yet: the save sent there is followed by the one the host then loads.
+    if (g_trial || new_game || g_played.slot()) {
+        g_slot_unknown_since.reset();
+    } else if (g_in_game && (!g_slot_unknown_since || host_reset || host_kept)) {
+        g_slot_unknown_since = fs::file_time_type::clock::now();
+        g_guess_logged = false;
+    }
     const fs::path& story = StoryDirLocked();
     // Twice a second: what the host owes (it reads the folder's file times).
     if (!story.empty() && !g_planner.idle() && g_folder_every.Due(CoopEvery::NowUs())) {
         const auto newest = new_game ? std::nullopt : save::newest_write(story);
         const bool round = g_planner.round_open();
-        const auto sends = g_planner.due(newest, CoopEvery::NowUs());
+        if (g_planner.guess_held(newest, g_slot_unknown_since) && !std::exchange(g_guess_logged, true)) {
+            LOG_INFO(Core, "coop: save: which slot our game plays is not known here: the guests that asked get our "
+                           "game's next save (a door or a save point), not the newest on disk, which may be another "
+                           "save");
+        }
+        const auto sends = g_planner.due(newest, CoopEvery::NowUs(), g_slot_unknown_since);
         if (round && !g_planner.round_open() && !sends.empty() && !sends.front().no_save &&
             sends.front().reason == proto::SaveReason::join) {
             const auto waited_s = g_planner.last_round_waited_us() / 1'000'000;

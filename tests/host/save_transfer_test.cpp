@@ -932,6 +932,86 @@ TEST_CASE("save transfer: the slot sent is the one the host's game plays, not th
   CHECK_FALSE(used);
 }
 
+// design-progress-loss-0152 H9: the host loaded an older save of a play than its newest one.
+TEST_CASE("save transfer: a newer save of the same play is found for the host's notice, never another play's") {
+  TempDir dir("coop_tests_save_newer");
+  const fs::path game = dir.path / "5a3c";
+  const auto t = fs::file_time_type::clock::now() - std::chrono::hours(100);
+  const auto slot = [&](const char* name, std::chrono::seconds after) {
+    WriteFile(game / name / "progress.sav", {1});
+    fs::last_write_time(game / name / "progress.sav", t + after);
+  };
+  using std::chrono::minutes;
+  slot("slot_12", minutes(0));    // the manual save loaded
+  slot("slot_01", minutes(10));
+  slot("slot_02", minutes(25));   // the last autosave of that play
+  slot("slot_03", minutes(-5));
+  slot("slot_04", minutes(90));   // another play
+  slot("slot_05", minutes(95));   // no id: saved in solo play
+  const std::map<std::string, std::string> ids{
+      {"slot_12", "a"}, {"slot_01", "a"}, {"slot_02", "a"}, {"slot_03", "a"}, {"slot_04", "b"}, {"slot_06", "a"}};
+
+  const auto newer = save::newer_slot_of_play(game / "slot_12", ids);
+  REQUIRE(newer.has_value());
+  CHECK(newer->slot == game / "slot_02");
+  CHECK(newer->after == minutes(25));
+  CHECK(save::newer_save_line(*newer) ==
+        "A newer save of this game is in slot 2 (saved 25 minutes after this one). The group follows the one you "
+        "loaded.");
+  CHECK_FALSE(save::newer_slot_of_play(game / "slot_02", ids));   // the newest of its play
+  CHECK_FALSE(save::newer_slot_of_play(game / "slot_04", ids));   // the only one of its play
+  CHECK_FALSE(save::newer_slot_of_play(game / "slot_05", ids));   // no id: not known
+  CHECK_FALSE(save::newer_slot_of_play(game / "slot_06", ids));   // an id, no file
+  // Copies of one save with one time: none is newer.
+  slot("slot_01", minutes(0));
+  slot("slot_02", minutes(0));
+  CHECK_FALSE(save::newer_slot_of_play(game / "slot_12", ids));
+
+  const auto line = [&](std::chrono::seconds after) { return save::newer_save_line({game / "slot_12", after}); };
+  CHECK(line(std::chrono::seconds(20)).find("slot 12 (saved less than a minute after") != std::string::npos);
+  CHECK(line(minutes(1)).find("(saved 1 minute after") != std::string::npos);
+  CHECK(line(std::chrono::hours(3)).find("(saved 3 hours after") != std::string::npos);
+  CHECK(line(std::chrono::hours(72)).find("(saved 3 days after") != std::string::npos);
+}
+
+// design-progress-loss-0152 H10: the host plays a file and its slot is not known.
+TEST_CASE("save transfer: no guessed slot goes to a guest before the host's game saved once") {
+  using Send = save::Planner::Send;
+  const auto loaded = fs::file_time_type::clock::now();
+  const auto old = loaded - std::chrono::hours(1);
+  const auto saved = loaded + std::chrono::minutes(3);
+  SUBCASE("a plain ask waits for the first save, however long, and goes once") {
+    save::Planner p;
+    CHECK_FALSE(p.guess_held(old, loaded));   // nobody asked
+    CHECK(p.on_ask(2, 1'000));
+    CHECK(p.guess_held(old, loaded));
+    CHECK(p.due(old, 2'000, loaded).empty());
+    CHECK(p.due(old, 600'000'000, loaded).empty());
+    CHECK_FALSE(p.idle());
+    CHECK(p.due(saved, 601'000'000, loaded) == std::vector<Send>{{2, proto::SaveReason::join}});
+    CHECK(p.idle());
+  }
+  SUBCASE("an open round past its limit waits too, then sends that save as the game now") {
+    save::Planner p;
+    CHECK(p.on_ask(2, 1'000, loaded + std::chrono::minutes(1)));
+    CHECK(p.due(old, 1'000 + save::Planner::kFreshSaveCapUs, loaded).empty());
+    CHECK(p.round_open());
+    CHECK(p.due(saved, 2'000 + save::Planner::kFreshSaveCapUs, loaded) ==
+          std::vector<Send>{{2, proto::SaveReason::join, false, true}});
+  }
+  SUBCASE("the slot known (or the title): the save on disk at once, as before") {
+    save::Planner p;
+    CHECK(p.on_ask(2, 1'000));
+    CHECK_FALSE(p.guess_held(old, std::nullopt));
+    CHECK(p.due(old, 2'000) == std::vector<Send>{{2, proto::SaveReason::join}});
+  }
+  SUBCASE("a new game with nothing on disk still says so at once") {
+    save::Planner p;
+    CHECK(p.on_ask(2, 1'000));
+    CHECK(p.due(std::nullopt, 2'000, loaded) == std::vector<Send>{{2, proto::SaveReason::join, true}});
+  }
+}
+
 namespace {
 // Patch 0025's export as the module sees it: a count of opens and the last one. Marks (the game thread's load
 // window) and polls (once a frame) each read it at their own moment.

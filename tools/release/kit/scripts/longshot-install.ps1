@@ -66,6 +66,9 @@ function Read-SquadalaInstallJson([string]$SqHome) { return (Read-LongshotJson (
 # install.json: what was found and made (design section 3). Written whole, beside, then moved over the old one.
 function Write-SquadalaInstallJson([string]$SqHome, [hashtable]$Values) {
     $path = Join-Path $SqHome 'install.json'
+    # (the lost-device mark, kit-paths.ps1 Set-KitV4DevLostSeen, stays: a hidden send may have written it since this record was read)
+    $seen = if (Get-Command Get-KitV4DevLostSeen -ErrorAction SilentlyContinue) { Get-KitV4DevLostSeen $SqHome } else { '' }
+    if ($seen -and [string]::CompareOrdinal([string]$Values.devlost_seen, $seen) -lt 0) { $Values.devlost_seen = $seen }
     $tmp = "$path.new"
     $json = ([pscustomobject]$Values | ConvertTo-Json -Depth 4)
     [System.IO.File]::WriteAllText($tmp, $json + "`n", (New-Object System.Text.UTF8Encoding($false)))
@@ -1726,6 +1729,9 @@ function Test-SquadalaRoom([string]$SqHome, [string]$Cache, [bool]$Built = $fals
 # records of the game folder (Get-KitCrashPendingDir and its 'sent' sibling, any version) says the GPU device was lost: its 'reason:' line is
 # 'device lost', or an unclean record says 'log_tail_device_lost: yes'. Only those lines are read (the record is data). A
 # value of the player's own is kept. The Linux kit's problem_report.py devlost_recent is the same rule.
+# fix-devlost-w5700-over-share-r2-0152 (row 2147: a start without the map after four losses, their records gone): such a record
+# also leaves a mark in install.json (devlost_seen, kit-paths.ps1 Set-KitV4DevLostSeen; a sent one too, problem-send.ps1), and
+# the map is on while the mark is under 60 days old; the records of every seat's game folder count (Get-SquadalaSeatGameDirs).
 $script:SquadalaFaultMapRecords = 5
 function Test-SquadalaDevLostRecent([string[]]$GameDirs) {
     $found = @{}
@@ -1741,22 +1747,28 @@ function Test-SquadalaDevLostRecent([string[]]$GameDirs) {
     foreach ($f in $newest) {
         $lines = @()
         try { $lines = @(Get-Content -LiteralPath $f.FullName -TotalCount 200 -ErrorAction Stop) } catch { continue }
-        foreach ($line in $lines) {
-            if ($f.Name -like 'unclean-*') {
-                if ($line -match '^\s*log_tail_device_lost:\s*(\S+)') { if ($Matches[1] -ieq 'yes') { return $true }; break }
-            } elseif ($line -match '^\s*reason:\s*(.*?)\s*$') {
-                if ($Matches[1] -match '^(?i)device[ _]lost$') { return $true }; break
-            }
-        }
+        if (Test-KitDevLostRecordText $f.Name $lines) { return $true }
     }
     $false
 }
 # True when it set RX_VK_FAULT_MAP=1 (this process's environment: the game, and a local session's games, start from it)
-function Set-SquadalaFaultMap([string[]]$GameDirs) {
+function Set-SquadalaFaultMap([string[]]$GameDirs, [string]$SqHome = '') {
+    $lost = Test-SquadalaDevLostRecent $GameDirs
+    if ($lost -and $SqHome) { try { [void](Set-KitV4DevLostSeen $SqHome) } catch { } }
     if ($null -ne [Environment]::GetEnvironmentVariable('RX_VK_FAULT_MAP')) { return $false }
-    if (-not (Test-SquadalaDevLostRecent $GameDirs)) { return $false }
+    if (-not $lost -and -not ($SqHome -and (Test-KitV4DevLostSeen $SqHome))) { return $false }
     $env:RX_VK_FAULT_MAP = '1'
     $true
+}
+
+# The game folders whose records count: $First's (player 1's), then every one beside it (<version>\builds\<name>: local co-op's
+# games 2-4 have their own). Read off the disk, as the Linux kit does: asking the builder costs seconds a profile, at every start.
+function Get-SquadalaSeatGameDirs($Install, $First) {
+    $all = @(if ($First -and $First.GameDir) { $First.GameDir })
+    if ($Install -and $Install.Version) {
+        $all += @(Get-ChildItem -LiteralPath (Join-Path $Install.Version 'builds') -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    @($all | Select-Object -Unique)
 }
 
 function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]$AskLocal, [switch]$Restart, [switch]$ChooseGame) {
@@ -1911,7 +1923,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     if ($retry.Action -eq 'retry') { $record.shader_retry = $retry.Key; Write-SquadalaInstallJson $sq $record }
     $env:OOT_COOP_KIT = $Kit
     # (after a lost GPU device, the renderer's fault-address map for this start: Test-SquadalaDevLostRecent)
-    [void](Set-SquadalaFaultMap @($(if ($l) { $l.GameDir } else { '' })))
+    try { [void](Set-SquadalaFaultMap @(Get-SquadalaSeatGameDirs $v4 $l) $sq) } catch { }   # (never stops the start)
     # (Original game: profile.json in step before the builder reads it for the build and its stamp; kit-paths.ps1)
     $orig = Sync-KitV4OriginalGame $profileDir (Join-Path $versionDir 'squadala')
     if ($orig) { Write-Host $orig }

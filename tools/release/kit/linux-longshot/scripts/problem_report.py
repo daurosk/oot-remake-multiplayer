@@ -776,6 +776,7 @@ class Kit:
         self.send_dir = self.logs / "problem-send"
         self.report_state = self.logs / "problem-reports.json"
         self.send_state = self.logs / "problem-send.json"
+        self.squadala_dir = None   # (Squadala's home, once squadala_game found it)
 
     def version(self):
         try:
@@ -1044,7 +1045,7 @@ def stuck_lines(logs):
 
 
 DEVLOST_TAIL = 60
-DEVLOST_GPU_MAX = 16
+DEVLOST_GPU_MAX = 22
 # (as problem-send.ps1's DevLostGpuFirst / DevLostGpuLast: the first line of each start line that names the GPU's path, and
 # the run's last line of each memory kind before the loss; fix-devlost-writeback-gap-0144, rows 957 and 1152, added the
 # sparse mirrors', imports', write-backs left out and drawn parts lines and the device-lost report's memory line;
@@ -1053,7 +1054,8 @@ DEVLOST_GPU_FIRST = ("vk: native matrix multiplies", "vk: GPU hang watch", "vk: 
                      "vk: switches set (", "vk: fault map:")
 DEVLOST_GPU_LAST = ("vk: over the driver's video-memory allowance", "mem: commit_free=", "vk: sparse mirrors:", "vk: imports:",
                     "vk: write-backs left out", "vk: drawn parts", "vk: device lost: memory:",
-                    "vk: test allowance (RX_VK_TEST_ALLOWED_FILE)")
+                    "vk: test allowance (RX_VK_TEST_ALLOWED_FILE)", "vk: device lost: heaps:", "vk: device lost: give-backs:",
+                    "vk: device lost: sparse:", "vk: the driver's allowance is the count itself")
 _DEVLOST_RE = re.compile(r"device[ _]lost|vulkan fatal", re.I)
 
 
@@ -1247,7 +1249,7 @@ def _first_line(path):
 
 def devlost_lines(path, logs):
     """For a 'device lost' crash record: (the 60 lines of that run's log before its last 'device lost' line, that line
-    included; at most 16 GPU lines: the first of each DEVLOST_GPU_FIRST line and the last before the loss of each
+    included; at most DEVLOST_GPU_MAX GPU lines: the first of each DEVLOST_GPU_FIRST line and the last before the loss of each
     DEVLOST_GPU_LAST line, then the log's other GPU / driver / VRAM lines, in the log's order), raw (the caller masks
     them). The run is crashed_run's. ([], []) for another reason or no such log."""
     rec = devlost_record(path)
@@ -1327,7 +1329,84 @@ def crash_hint(game_dirs, version, installed, state_file):
 # records of the game folders (pending or sent, any version) says the GPU device was lost: its 'reason:' line is 'device
 # lost', or an unclean record says 'log_tail_device_lost: yes'. Only those lines are read (the record is data). As the
 # Windows kit's longshot-install.ps1 Test-SquadalaDevLostRecent.
+# fix-devlost-w5700-over-share-r2-0152 (row 2147: a start without the map after four losses, their records gone): such a record,
+# or a sent one, also leaves devlost_seen = <UTC yyyy-MM-dd> in Squadala's install.json, and the map is on while that mark is
+# under DEVLOST_SEEN_DAYS days old. longshot-install.sh squadala_write_install keeps it (kit-paths.ps1 Set-KitV4DevLostSeen).
 FAULT_MAP_RECORDS = 5
+DEVLOST_SEEN_DAYS = 60
+_DEVLOST_SEEN_RE = re.compile(r'"devlost_seen"\s*:\s*"(\d{4}-\d{2}-\d{2})"')
+
+
+def devlost_record_text(name, lines):
+    """Whether a crash record (its file name, its lines) says the GPU device was lost: the first 'reason:' line is 'device lost',
+    or an unclean record's 'log_tail_device_lost:' says yes."""
+    unclean = name.startswith("unclean-")
+    for line in lines:
+        m = re.match(r"\s*log_tail_device_lost:\s*(\S+)" if unclean else r"\s*reason:\s*(.*?)\s*$", line, re.I)
+        if m:
+            return m.group(1).lower() == "yes" if unclean else bool(re.fullmatch(r"device[ _]lost", m.group(1), re.I))
+    return False
+
+
+def devlost_seen(home, now=None):
+    """Whether Squadala's install.json in home has the mark, under DEVLOST_SEEN_DAYS days old."""
+    try:
+        m = _DEVLOST_SEEN_RE.search((Path(home) / "install.json").read_text(encoding="utf-8"))
+        day = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%d")) if m else None
+    except (OSError, ValueError):
+        return False
+    return day is not None and (time.time() if now is None else now) // 86400 - day // 86400 < DEVLOST_SEEN_DAYS
+
+
+def mark_devlost_seen(home, now=None):
+    """Writes the mark (only that value, the rest of install.json stays as it is). False with no install.json."""
+    path = Path(home) / "install.json"
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    try:
+        text = path.read_text(encoding="utf-8")
+        if not re.match(r'\s*\{\s*"', text):
+            return False
+        m = _DEVLOST_SEEN_RE.search(text)
+        if m and m.group(1) >= day:
+            return True
+        if re.search(r'"devlost_seen"\s*:', text):
+            text = re.sub(r'"devlost_seen"\s*:\s*(?:"[^"]*"|null)', f'"devlost_seen": "{day}"', text, count=1)
+        else:
+            text = re.sub(r"^\s*\{", f'{{\n  "devlost_seen": "{day}",', text, count=1)
+        tmp = path.with_name("install.json.seen")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    return True
+
+
+def sent_devlost(zip_path):
+    """Whether a sent zip holds a crash record of a lost GPU device (its first line is the record's own file name)."""
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            for n in z.namelist():
+                if re.fullmatch(r"crash-record-\d\.txt", n):
+                    lines = z.read(n).decode("utf-8", "replace").splitlines()[:200]
+                    if lines and devlost_record_text(lines[0], lines):
+                        return True
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return False
+
+
+def fault_map_wanted(kit):
+    """start.sh's question: a recent record of any seat's game folder, or the mark. A record found renews the mark."""
+    dirs = kit.game_dirs()
+    sq = kit.squadala_game()
+    home = kit.squadala_dir   # (squadala_game found it)
+    if sq is not None and sq.parent.name == "builds":   # (each seat's profile may have a game folder of its own beside it)
+        dirs += [d for d in sorted(sq.parent.iterdir()) if d.is_dir() and d not in dirs]
+    if devlost_recent(dirs):
+        if home is not None:
+            mark_devlost_seen(home)
+        return True
+    return home is not None and devlost_seen(home)
 
 
 def devlost_recent(game_dirs, n=FAULT_MAP_RECORDS):
@@ -1340,18 +1419,10 @@ def devlost_recent(game_dirs, n=FAULT_MAP_RECORDS):
                     if re.match(r"^(?:crash|unclean)-\d{8}T\d{6}Z", f.name):
                         found.setdefault(f.name, f)
     for f in sorted(found.values(), key=lambda f: re.sub(r"^(crash|unclean)-", "", f.name))[-n:]:
-        if f.name.startswith("unclean-"):
-            if unclean_devlost(f):
-                return True
-            continue
         try:
             with open(f, encoding="utf-8", errors="replace") as h:
-                for _, line in zip(range(200), h):
-                    m = re.match(r"\s*reason:\s*(.*?)\s*$", line)
-                    if m:
-                        if re.fullmatch(r"device[ _]lost", m.group(1), re.I):
-                            return True
-                        break
+                if devlost_record_text(f.name, [line for _, line in zip(range(200), h)]):
+                    return True
         except OSError:
             pass
     return False
@@ -1858,6 +1929,13 @@ def send_queue(kit, url=None, send=None, user="", pc="", wait=5):
                 if t >= SEND_MAX_TRIES or z.stat().st_mtime < time.time() - SEND_MAX_DAYS * 86400:
                     result, why, move = "gave up", f"not sent after {t} tries", "held"
             if move == "sent":
+                if sent_devlost(z):   # (row 2147: the record may be gone at the next start)
+                    try:
+                        kit.squadala_game()
+                        if kit.squadala_dir is not None:
+                            mark_devlost_seen(kit.squadala_dir)
+                    except Exception:  # noqa: BLE001 (never stops a send)
+                        pass
                 sent_crashes(z)
             if move:
                 try:
@@ -2074,7 +2152,7 @@ def main(argv=None):
     kit = Kit(kit_path)
     if cmd == "fault-map":   # (start.sh: 0 sets RX_VK_FAULT_MAP=1 for the game, build-devlost-fault-map-0144)
         try:
-            return 0 if devlost_recent(kit.game_dirs()) else 1
+            return 0 if fault_map_wanted(kit) else 1
         except Exception:  # noqa: BLE001 (never stops the start)
             return 1
     user = os.environ.get("USER") or ""

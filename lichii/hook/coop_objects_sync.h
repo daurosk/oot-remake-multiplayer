@@ -42,6 +42,7 @@
 #include <utility>
 #include <vector>
 
+#include "coop/presence/blend.hpp"
 #include "coop/protocol/messages.hpp"
 #include "coop_boss_mirror.h"
 #include "coop_boss_watch.h"
@@ -1888,7 +1889,7 @@ public:
     // death never ended it).
     static constexpr std::uint64_t kHeldSayUs = 10'000'000;
     // Present thread, every frame: where each copy we do not own should be.
-    void Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const;
+    void Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws = true) const;
 
     // Present thread: for each copy we do not own, the owner's latest
     // animation and its frame (the mover compares it with the copy's own).
@@ -2274,6 +2275,7 @@ private:
         std::optional<coop::protocol::ObjectLook> look;     // row 344: none: the owner's model shows no stun
         std::optional<coop::protocol::StatusLook> status;   // design-enemy-status-looks P1: none: no condition
         std::vector<std::uint8_t> anim_plays;               // design-boss-copy-smooth-0151 S1 (component 41)
+        bool seed = false;  // row 392's hand-over stand-in (where our copy stood), not an owner's sample
     };
     struct Object {
         coop::protocol::ObjectId id;
@@ -2427,6 +2429,8 @@ private:
         std::uint64_t off_since = 0;
         std::uint64_t off_said_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
+        // design-sync-smoothness-0152 P3: how its drawn place takes up a jump of its owner's (Poses; drawing only).
+        mutable coop::presence::blend::JumpBlend blend;
         // A hurt asked of the game: drops up to this much are not our hits.
         std::int32_t hurt_left = 0;
         std::int32_t hurt_target = 0;

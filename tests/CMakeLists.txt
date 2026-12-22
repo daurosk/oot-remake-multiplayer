@@ -54,6 +54,7 @@ add_executable(coop_tests
   net/sync_switches_test.cpp
   presence/presence_test.cpp
   presence/show_delay_test.cpp
+  presence/blend_test.cpp
   voice/jitter_test.cpp
   voice/gate_test.cpp
   voice/spatial_test.cpp

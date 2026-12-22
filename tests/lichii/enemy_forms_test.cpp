@@ -1226,6 +1226,7 @@ TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_
     // the top of coop_enemy_forms_kinds.h.
     for (const char* out : {"CoopForm_MiddleBoss_IronKnuckle_Nabooru", "CoopForm_MiddleBoss_GerudoThief",
                             "CoopForm_Leever_Big", "CoopForm_MiddleBoss_FlareDancer"}) {  // (Poe: phase 2's row)
+        // (Flare Dancer: the core has no attack and its fire body runs in a circle, whatever place is asked)
         // (Keese: a row since design-form-kinds-families-0143 phase 1; Stinger phase 5; Dark Link and Meg phase 7)
         CAPTURE(out);
         CHECK(KindOf(out) == nullptr);

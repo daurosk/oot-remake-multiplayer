@@ -69,8 +69,8 @@
 //   though both ask their moves (the Thief asks no Wait: its fight AI asks Search 73 instead). No shipped kind has
 //   such a node.
 // - Still not kinds (P7): Big Leever (asks only Run, RushAttack, Disappear, Appear: no stand-still move to ask on
-//   let go), Dark Link (no attack asked: its swings come from mirroring Link, no AI asks them), Flare Dancer (no
-//   attack asked; its fire is the second actor _FireBody, whose RideFireBody_* moves no AI asks), Poe Meg (no Walk
+//   let go), Dark Link (no attack asked: its swings come from mirroring Link, no AI asks them), Flare Dancer (its
+//   attacks are the second actor _FireBody's: phase 6 of design-forms-missing-kinds-0152 below), Poe Meg (no Walk
 //   or Run asked), the water ones (Stinger: Walk, BasicAttack, Wait: a water form puts Link in deep water, design-form-
 //   kinds-families-0143 phase 5, N6). Biri (no Wait asked),
 //   Peahat (no attack), Shell Blade (Swim only), Octorok/Skulltula/Amos/Deku Baba (no Walk or Run asked).
@@ -172,6 +172,14 @@
 // - Not a kind (open): Peahat. It has real attack bodies (Head, Kick, Tail), but on layer AttackAll, not EnemyAttack: a form
 //   needs a rule that takes those (enemy_forms.py attack_plan), and its Foe and Villain too. Not read: what a plain Wait 40
 //   does to it in the air (EnemyCommon.action.wait.module has no nodes). Its larvae are a shot: the Skull Kid's point.
+// design-forms-missing-kinds-0152 phase 6 (the 1.1.1 romfs and main read 2026-12-22; nothing seen in a game): no row.
+// - Not a kind: Flare Dancer. It is two actors. The core has no attack body and no entity attack, so it can hurt nothing
+//   (check_form refuses it). All its attacks are the fire body's (Enemy_MiddleBoss_FlareDancer_FireBody: a body on
+//   EnemyAttack, an entity attack, two fireballs), which has no action root: it is moved by its own AI. The core's
+//   RideFireBody_Run does hand it the place we ask, but its run goes round a centre: QueryFlareDancerFireBodyCalcCircle-
+//   MoveDir (main+0x29fade0) heads for centre + radius at an angle that grows every frame, and uses our place only once,
+//   for a first radius. The centre (MoveCenterPos) is set once, when the core gets on. So the stick could not steer it.
+//   Its fireballs also leave as the Skull Kid's shot does (LayerSensor 8, EnemyAttack).
 // Every kind is held in the fight brain verb LandBattle (860217336, kDrivenBrainVerb), whose AI names the node our
 // moves are asked with. Every ask node passes a TargetPos (the node's input of that name, same files): the moves get
 // a place ahead of the form (`places`), where the enemy's AI puts its foe.

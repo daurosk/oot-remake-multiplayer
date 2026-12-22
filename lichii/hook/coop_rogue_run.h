@@ -40,6 +40,7 @@ inline constexpr std::uint32_t kNoHostMs = 10000;      // P1d: a guest with no h
 inline constexpr std::uint32_t kSendEveryMs = 1000;    // trial_run again every 1 s in waves
 inline constexpr std::uint32_t kSendGapMs = 250;       // MOD_DATA: one send per 250 ms (docs/protocol.md)
 inline constexpr std::uint32_t kOtherHostMs = 3000;    // an owner the session names a guest: its run ends after this
+inline constexpr std::uint32_t kOrphanResultMs = 20000;   // a guest whose owner is gone: its result shows this long
 
 // The arenas by id (trial_run's u8): design 2's fallback order, then design-rogue-field-arena F1's play circle
 // (coop_rogue_arena.h kRows: the same names in the same order).
@@ -248,6 +249,13 @@ public:
     bool HostCancelled(bool cleared) const;
     // A guest's own end (the host gone, our connection gone, a quit by hand): leaving, ours from here.
     void Drop(std::uint64_t now);
+    // design-trial-midrun-players-0152 P3: a mirror whose owner is gone (no new host, or our link gone) in countdown,
+    // waves or over: its own result, nothing sent; in the result already: that result, on our own time from here. False
+    // in any other state (nothing to show: Drop), for an owner, and once orphaned. From here nothing of the session
+    // moves it (HostLost, HostCancelled, TakeOver: false); Drop takes it home. 'wall': the time OrphanDone counts by.
+    bool Orphan(std::uint64_t now, std::uint64_t wall);
+    bool Orphaned() const { return orphaned_; }
+    bool OrphanDone(std::uint64_t wall) const;   // the result has shown for kOrphanResultMs
 
     // ---- trial_run's send rule (owner): on a state/wave change (one send per 250 ms), else every 1 s in waves;
     // the idle value (cleared) once after a run. Wall times (the wire's pace, not the run's). ----
@@ -267,6 +275,8 @@ private:
     bool ever_sent_ = false;
     std::uint64_t sent_at_ = 0;
     std::uint64_t heard_at_ = 0;   // a mirror: the last host value (Mirror's wall stamp)
+    bool orphaned_ = false;        // a mirror whose owner is gone, at its own result (Orphan)
+    std::uint64_t orphan_at_ = 0;  // (its wall)
     // The players the level under way began with (its need's party; party_size may have moved since, SetParty).
     // 0: not known here (a mirror taken over): found again from xp_need (LevelParty).
     int level_party_ = 0;

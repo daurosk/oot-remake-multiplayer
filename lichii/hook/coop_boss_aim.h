@@ -138,8 +138,9 @@ inline std::optional<Candidate> FromPlace(std::uint8_t player, bool unfightable,
 struct Mood {
     std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
     bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
+    std::optional<std::uint8_t> volley;  // a boss with a ball rally: its random pick (CoopBossRally::FirstPick)
 };
-enum class Why : std::uint8_t { nearest, hitter, stunned };
+enum class Why : std::uint8_t { nearest, hitter, stunned, volley };
 struct Pick {
     std::uint8_t player = 0;
     float metres = 0.0f;
@@ -153,12 +154,12 @@ std::string_view WhyName(Why why);
 class Policy {
 public:
     // Phase 2: stunned -> the nearest; else a hitter who may be chosen (ok, in the area) -> the hitter; else the
-    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b) use this rule too; a
-    // ball-returner rule of their own is not built.
+    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b): mood.volley comes before
+    // the hitter and the nearest, so the first ball of a volley goes at a random player.
     // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
     // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
     // fix-boss-target-t1b-0151: before all of these, the nearest within kCloseM takes the pick while the kept one is
-    // farther than kCloseM (or there is none).
+    // farther than kCloseM (or there is none), and with mood.volley keeps it while that near.
     std::optional<Pick> Choose(std::uint64_t boss, const coop::protocol::Vec3& boss_at,
                                std::span<const Candidate> candidates, const Mood& mood = {}, bool hold = false);
     void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
@@ -220,11 +221,20 @@ public:
     using Read = std::function<bool(std::uint64_t, void*, std::size_t)>;
     using Write = std::function<bool(std::uint64_t, const void*, std::size_t)>;
     enum class Step : std::uint8_t { none, malloc, link, set };
-    // Put actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked.
-    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us);
-    // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one.
-    std::optional<RefillCall> Next(std::uint64_t main, std::uint64_t now_us, const Read& read, const Write& write,
-                                   std::string* said = nullptr);
+    // fix-crash-gohma-fight-update-0152: what an ask's boss and player are in the frame a step runs: the boss's slot 0
+    // (0: it is not a live boss of this frame's reads) and the player's actor (0: none live).
+    struct Now {
+        std::uint64_t slot = 0, actor = 0;
+    };
+    using Resolve = std::function<Now(std::uint64_t boss, std::uint8_t player)>;
+    // Put player's actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked (never one whose call is in
+    // flight: that call's answer is the old ask's).
+    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor, std::uint64_t now_us);
+    // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one. The ask lives
+    // for frames, its addresses do not: each step runs only while `resolve` gives the same slot and actor again, so a
+    // scene change, the title or a save load drops it.
+    std::optional<RefillCall> Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve, const Read& read,
+                                   const Write& write, std::string* said = nullptr);
     void Done(std::uint64_t result);  // the call of this frame came back (x0)
     Step Pending() const { return pending_; }
     std::uint64_t Block() const { return block_; }
@@ -237,6 +247,7 @@ public:
 private:
     struct AskOf {
         std::uint64_t boss = 0, slot = 0, actor = 0, at = 0;
+        std::uint8_t player = 0;
         bool linked = false;
     };
     std::optional<AskOf> ask_;

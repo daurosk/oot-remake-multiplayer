@@ -220,7 +220,8 @@ Assembler::Result Assembler::add(const proto::SavePart& part, std::uint8_t host_
 
 std::vector<std::uint8_t> Assembler::take() { return std::exchange(done_, {}); }
 
-std::vector<Planner::Send> Planner::due(std::optional<Time> newest, std::uint64_t now_us) {
+std::vector<Planner::Send> Planner::due(std::optional<Time> newest, std::uint64_t now_us,
+                                        std::optional<Time> slot_unknown_since) {
   std::vector<Send> out;
   if (!newest) {
     // No save on disk (a new game): each asker hears so now instead of waiting for nothing.
@@ -239,6 +240,9 @@ std::vector<Planner::Send> Planner::due(std::optional<Time> newest, std::uint64_
     out.push_back({0, proto::SaveReason::host_load});
     return out;
   }
+  // The slot played is not known and the game has not saved since: no guess goes out. An open round stays open (its
+  // save, once written, answers it).
+  if (guess_held(newest, slot_unknown_since)) return out;
   // A round: its asks wait for the save asked for, until the time limit (then the save on disk, as before).
   bool fresh = false;
   if (round_) {
@@ -403,6 +407,49 @@ std::optional<fs::file_time_type> newest_write(const fs::path& game_dir) {
   const auto t = fs::last_write_time(*slot / std::string(kSlotFiles[0]), ec);
   if (ec) return std::nullopt;
   return t;
+}
+
+std::optional<fs::file_time_type> slot_unknown_since(std::optional<fs::file_time_type> since, const PlayedSlot& played,
+                                                     bool nothing, bool in_game, bool loaded, fs::file_time_type now) {
+  if (nothing || (played.slot() && played.source() != PlayedSlot::Source::write)) return std::nullopt;
+  if (!played.slot() && in_game && (!since || loaded)) return now;
+  return since;
+}
+
+std::optional<NewerSlot> newer_slot_of_play(const fs::path& played, const std::map<std::string, std::string>& ids) {
+  const auto id = ids.find(played.filename().string());
+  if (id == ids.end() || id->second.empty()) return std::nullopt;
+  std::error_code ec;
+  const auto played_time = fs::last_write_time(played / std::string(kSlotFiles[0]), ec);
+  if (ec) return std::nullopt;
+  std::optional<fs::path> best;
+  auto best_time = played_time;
+  for (const auto& [name, other] : ids) {
+    if (other != id->second || !slot_name(name)) continue;
+    const fs::path slot = played.parent_path() / name;
+    std::error_code tec;
+    const auto t = fs::last_write_time(slot / std::string(kSlotFiles[0]), tec);
+    if (tec || t <= best_time) continue;
+    best = slot;
+    best_time = t;
+  }
+  if (!best) return std::nullopt;
+  return NewerSlot{*best, std::chrono::duration_cast<std::chrono::seconds>(best_time - played_time)};
+}
+
+std::string newer_save_line(const NewerSlot& newer) {
+  const std::string name = newer.slot.filename().string();
+  const int number = slot_name(name) ? (name[5] - '0') * 10 + (name[6] - '0') : 0;
+  const long long minutes = std::chrono::duration_cast<std::chrono::minutes>(newer.after).count();
+  const auto count = [](long long n, const char* unit) {
+    return std::to_string(n) + " " + unit + (n == 1 ? "" : "s");
+  };
+  const std::string after = minutes < 1        ? std::string("less than a minute")
+                            : minutes < 60     ? count(minutes, "minute")
+                            : minutes < 48 * 60 ? count(minutes / 60, "hour")
+                                               : count(minutes / (24 * 60), "day");
+  return "A newer save of this game is in slot " + std::to_string(number) + " (saved " + after +
+         " after this one). The group follows the one you loaded.";
 }
 
 std::optional<SaveSlot> read_slot(const fs::path& slot_dir) {

@@ -276,6 +276,16 @@ inline bool HiddenWhileHeld(std::string_view actor, bool held, bool stand_in) {
     return held && IsBombchu(actor) && !stand_in;
 }
 
+// audit-minigames-coop-0152: our own Bombchu Bowling round runs: the challenge's live step (CoopQuest::LiveStep) is
+// Playing. The round's targets and its "is a bombchu still out" area (MiniGame_BombchuBowling logic, nodes 2/5/11 and
+// 26) take any Item_Bombchu, so another player's copy, the game's own one, would hit our targets or hold our round
+// open. While it runs their bombchu is drawn as the liftless stand-in, flying too, and never goes off here.
+inline constexpr std::uint32_t kBowling = 0x2354b32eu;         // "MiniGame_BombchuBowling"
+inline constexpr std::uint32_t kBowlingPlaying = 0xffa8da63u;  // "Playing"
+inline bool OwnBowlingRound(std::optional<std::uint32_t> live_step) {
+    return live_step == kBowlingPlaying;
+}
+
 // fix-owner5b-u4 (owner: "bombchus go through puppets"): a bombchu goes off
 // when the game's collision touches a wall or a target; another player's
 // puppet has no body and (PvP off) no sensor, so ours ran through it. Ours,

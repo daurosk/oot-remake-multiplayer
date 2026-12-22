@@ -200,14 +200,16 @@ std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id) {
     return s;
 }
 
-void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us) {
+void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor,
+                   std::uint64_t now_us) {
     if (slot == 0 || actor == 0) return;
     if (ask_ && ask_->linked) return;  // its Set is done: its SetTargetInfo goes first
-    ask_ = AskOf{boss, slot, actor, now_us, false};
+    if (pending_ == Step::link || pending_ == Step::set) return;  // that call's Done must not count for a new ask
+    ask_ = AskOf{boss, slot, actor, now_us, player, false};
 }
 
-std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Read& read,
-                                         const Write& write, std::string* said) {
+std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve,
+                                         const Read& read, const Write& write, std::string* said) {
     if (pending_ != Step::none) {
         if (now_us - pending_at_ < kStepUs) return std::nullopt;
         pending_ = Step::none;  // its call never came back: the step is asked again
@@ -215,6 +217,15 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
     if (!ask_ || main == 0) return std::nullopt;
     if (now_us - ask_->at >= kRefillUs) {
         ask_.reset();  // the keeper asks again while the loss lasts
+        return std::nullopt;
+    }
+    // fix-crash-gohma-fight-update-0152: the ask's addresses against this frame's.
+    if (const Now now = resolve(ask_->boss, ask_->player); now.slot != ask_->slot || now.actor != ask_->actor) {
+        if (said) {
+            *said = std::string(now.slot != ask_->slot ? "the boss" : "the player") + " it was asked for is gone at step " +
+                    (block_ == 0 ? "malloc" : ask_->linked ? "set" : "link") + ": dropped";
+        }
+        ask_.reset();
         return std::nullopt;
     }
     RefillCall c;
@@ -247,6 +258,7 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
         c.function = main + kSetFromTargetInfo;
         c.x = {ask_->slot, block_, 0};
         pending_ = Step::set;
+        if (said) *said = "link bound, now put in slot 0";  // once per ask: the last word before a crash there
     }
     pending_at_ = now_us;
     return c;
@@ -279,6 +291,7 @@ std::string_view WhyName(Why why) {
     switch (why) {
         case Why::hitter: return "last hitter";
         case Why::stunned: return "stunned: nearest";
+        case Why::volley: return "random, for its ball";
         case Why::nearest: break;
     }
     return "nearest";
@@ -292,11 +305,17 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
     float kept_m = 0.0f;
     const Candidate* hitter = nullptr;
     float hitter_m = 0.0f;
+    const Candidate* volley = nullptr;
+    float volley_m = 0.0f;
     const auto now = current_.find(boss);
     for (const Candidate& c : candidates) {
         if (!c.ok) continue;
         const float m = Distance(c.at, boss_at);
         if (!std::isfinite(m) || m > kAreaM) continue;
+        if (!mood.stunned && mood.volley == c.player) {
+            volley = &c;
+            volley_m = m;
+        }
         if (nearest == nullptr || m < nearest_m) {
             nearest = &c;
             nearest_m = m;
@@ -327,7 +346,15 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
     // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis.
     if (nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) return take_nearest(why, true);
     if (hold && kept != nullptr) return pick(kept->player, kept_m, false, why);  // C1: within an attack
-    if (!mood.stunned && hitter != nullptr) {
+    // A boss with a rally: the close player keeps the pick while they stay that near. A random pick (or a hitter) farther
+    // off would take it back in the next frame, and the close rule again in the one after (a new pick every frame).
+    const bool kept_close = kept != nullptr && kept_m <= kCloseM;
+    if (volley != nullptr && (!kept_close || volley_m <= kCloseM)) {
+        const bool changed = now == current_.end() || now->second != volley->player;
+        current_[boss] = volley->player;
+        return pick(volley->player, volley_m, changed, Why::volley);
+    }
+    if (!mood.stunned && hitter != nullptr && volley == nullptr) {
         const bool changed = now == current_.end() || now->second != hitter->player;
         current_[boss] = hitter->player;
         return pick(hitter->player, hitter_m, changed, Why::hitter);

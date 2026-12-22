@@ -9,6 +9,8 @@
 #include <mutex>
 #include <string>
 
+#include "coop/protocol/spawn_guard.hpp"
+
 namespace CoopEnemyShots {
 
 namespace {
@@ -319,11 +321,12 @@ bool RallyOn() {
 
 bool IsTrailRock(std::string_view name) {
     // The spawners' rocks (owner and player logs 12-14/12-15: `rock made: Obj_RollingRock_A_02` and _A_03).
-    return name == "Obj_RollingRock_A_02" || name == "Obj_RollingRock_A_03";
+    // One list with the server's guard (fix-dmt-rocks-spawn-guard-0152: they were refused there, so no guest saw one).
+    return coop::protocol::spawn_guard::IsTrailRock(name);
 }
 
 bool IsRockScene(std::string_view scene) {
-    return scene == "DeathMountainTrail_Adult" || scene == "DeathMountainTrail_Child";
+    return coop::protocol::spawn_guard::IsTrailRockScene(scene);
 }
 
 void NoteRockOwner(std::uint8_t self, std::uint8_t owner, std::uint64_t now_us) {

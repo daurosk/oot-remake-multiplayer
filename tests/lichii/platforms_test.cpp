@@ -49,6 +49,9 @@ struct Game {
     std::string driver_name = "GroundControlActor_WaveLoop";
     proto::Vec3 driver_at{1.0f, 0.0f, 0.0f};
     std::optional<bool> ride_plug;
+    std::optional<bool> climb_plug;  // a climb wall's IsClimbed
+    bool twin = false;               // a second wall at the same place, in this game only (never written here)
+    std::optional<bool> twin_climb;  // the twin's IsClimbed
     proto::Vec3 link{0.0f, 0.0f, 0.0f};
     // #196: where the clock is (the AS frame by default; a GroundControl node's phase for the wave tests).
     std::uint64_t clock_key = kClockKey;
@@ -93,7 +96,8 @@ struct Game {
     // sync-smoothness P4: every Present frame, before Tick (the glue's PlatformFrame).
     void Frame(std::uint64_t time_us, const std::string& scene = "DodongoCavern") {
         PlatformSync::Out out;
-        sync.Frame(scene, time_us + steady_offset, {{0x1000, kHash, driver_name, driver_at, ride_plug}},
+        sync.Frame(scene, time_us + steady_offset,
+                   {{0x1000, kHash, driver_name, driver_at, ride_plug, false, climb_plug}},
                    [this](const PlatformSync::Driver&, std::uint64_t key) -> std::optional<float> {
                        return key == clock_key ? std::optional(clock) : std::nullopt;
                    },
@@ -103,7 +107,11 @@ struct Game {
 
     // `time_us`: the one true time of the test; the server is time + 10 s.
     void Tick(std::uint64_t time_us, const std::string& scene = "DodongoCavern") {
-        const std::vector<PlatformSync::Driver> drivers{{0x1000, kHash, driver_name, driver_at, ride_plug}};
+        std::vector<PlatformSync::Driver> drivers{
+            {0x1000, kHash, driver_name, driver_at, ride_plug, false, climb_plug}};
+        if (twin) {
+            drivers.push_back({0x2000, kHash + 1, driver_name, driver_at, ride_plug, false, twin_climb});
+        }
         Frame(time_us, scene);
         PlatformSync::Out out;
         sync.Tick(scene, self, time_us + steady_offset, time_us + 10'000'000, drivers, link,
@@ -117,7 +125,8 @@ struct Game {
 };
 
 // Plays two games for `ms`, 50 ms a step; what A sends reaches B `delay_ms` later (and B's A).
-void Play(Game& a, Game& b, std::uint64_t& time_us, std::uint64_t ms, std::uint64_t delay_ms = 80) {
+void Play(Game& a, Game& b, std::uint64_t& time_us, std::uint64_t ms, std::uint64_t delay_ms = 80,
+          const std::string& scene = "DodongoCavern") {
     struct InFlight {
         std::uint64_t at_us;
         proto::PlatformClock m;
@@ -128,8 +137,8 @@ void Play(Game& a, Game& b, std::uint64_t& time_us, std::uint64_t ms, std::uint6
         time_us += 50 * kMs;
         a.Step(0.05f);
         b.Step(0.05f);
-        a.Tick(time_us);
-        b.Tick(time_us);
+        a.Tick(time_us, scene);
+        b.Tick(time_us, scene);
         for (auto& m : a.sent) {
             auto pc = std::get<proto::PlatformClock>(m);
             pc.player_number = a.self;
@@ -166,6 +175,7 @@ TEST_CASE("platforms: the drivers and platform actors, not other actors") {
     CHECK(IsDriver("Obj_ForestTemple_Elevator_A_01"));
     CHECK(IsDriver("Obj_Gerudo_RotateFloor_A_01"));
     CHECK(IsDriver("Land_GerudoValley_lift_A_01"));
+    CHECK(IsDriver("Obj_SpiritTemple_MoveClimbWall_B_02"));
     CHECK_FALSE(IsDriver("Obj_LiftRock_A_01"));  // a rock Link lifts
     CHECK_FALSE(IsDriver("Enemy_Dodongo"));
     CHECK_FALSE(IsDriver("Player_Child"));
@@ -787,6 +797,66 @@ TEST_CASE("platforms: no clock write while our Link rides it, in step once he is
     CHECK(std::fabs(a.clock - b.clock) < PlatformSync::kDriftS + 0.06f);
     CHECK(has("our Link is off it"));
     CHECK_FALSE(has("do not hold"));
+}
+
+TEST_CASE("platforms: a sliding climb wall follows the owner's animation, never while our Link is on it (census p13)") {
+    const auto start = [](Game& a, Game& b) {
+        a.self = 1;
+        b.self = 2;
+        for (Game* g : {&a, &b}) {
+            g->driver_name = "Obj_SpiritTemple_MoveClimbWall_B_01";
+            g->driver_at = {13.7f, 136.0f, -17.5f};
+            g->link = {14.2f, 137.0f, -17.5f};  // beside its middle: a footprint would say he rides it
+            g->rate = 60.0f;
+            g->cycle = 480.0f;
+            g->climb_plug = false;
+        }
+        b.clock = 200.0f;
+    };
+    const auto off = [](const Game& a, const Game& b) {
+        return std::fabs(std::remainder(static_cast<double>(a.clock - b.clock), 480.0)) / 60.0;
+    };
+    const auto has = [](const Game& g, const char* text) {
+        return std::any_of(g.notes.begin(), g.notes.end(),
+                           [text](const std::string& n) { return n.find(text) != std::string::npos; });
+    };
+    const char* scene = "SpiritTemple";
+    Game a;
+    Game b;
+    start(a, b);
+    a.climb_plug = true;  // the owner's Link climbs his own: it is still sent
+    b.climb_plug = true;  // and so does ours
+    std::uint64_t time = 0;
+    a.Tick(time, scene);
+    Play(a, b, time, 12'000, 80, scene);
+    CHECK(b.sync.Writes() == 0);
+    CHECK(off(a, b) > 2.0);
+    CHECK(has(b, "our Link rides it (IsClimbed)"));
+    CHECK_FALSE(has(b, "driven by its own logic"));  // its one wired input only blocks the climb
+    b.climb_plug.reset();  // the plug cannot be read: he may be on it
+    Play(a, b, time, 4'000, 80, scene);
+    CHECK(b.sync.Writes() == 0);
+    b.climb_plug = false;
+    Play(a, b, time, 6'000, 80, scene);
+    CHECK(b.sync.Writes() >= 1);
+    CHECK(off(a, b) < 0.15);
+    CHECK_FALSE(has(b, "do not hold"));
+
+    // The walls come in pairs sliding as mirrors: our Link on one holds the other too.
+    Game c;
+    Game e;
+    start(c, e);
+    e.twin = true;
+    e.twin_climb = true;
+    time = 0;
+    c.Tick(time, scene);
+    Play(c, e, time, 12'000, 80, scene);
+    CHECK(e.sync.Writes() == 0);
+    CHECK(off(c, e) > 2.0);
+    e.twin_climb = false;
+    Play(c, e, time, 6'000, 80, scene);
+    CHECK(e.sync.Writes() >= 1);
+    CHECK(off(c, e) < 0.15);
 }
 
 TEST_CASE("platforms: a jump on the platform keeps the hold, a longer time off it does not (#194 review)") {

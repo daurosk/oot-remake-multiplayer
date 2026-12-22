@@ -39,6 +39,7 @@
 #include "coop_lift_player.h"
 #include "coop_form_grab.h"  // design-form-grab step 2b: CopyRideGate
 #include "coop_magic_record.h"  // owner5c U1: every real Player's magic record mirrors into PlayerStatus.MP
+#include "coop_platform_carry.h"
 #include "coop_puppet_body.h"
 #include "coop_snap.h"
 #include "coop_link_sound.h"
@@ -447,7 +448,8 @@ constexpr bool GearIsUnsafe(std::string_view name) {
 constexpr bool CopyRefused(std::string_view worn, std::string_view made) {
     const bool copy = worn.find("_Look") != std::string_view::npos ||
                       worn.find("_Blade") != std::string_view::npos ||
-                      worn.find("_Skin_") != std::string_view::npos;  // (an installed model's gear copy, phase 3)
+                      worn.find("_Skin_") != std::string_view::npos ||  // (an installed model's gear copy, phase 3)
+                      CoopSkins::IsGameGear(worn);  // (the game's own piece kept beside the model we wear)
     return copy && !made.empty() && made != worn;
 }
 // The equipment slot each of them lands in (seen in the game: the sword in
@@ -1947,6 +1949,9 @@ private:
         std::uint8_t body_settle = 0;       // shown again after a park: setter calls still owed (kBodySettleFrames)
         std::uint32_t body_queued = 0;      // frames in a row the game still had a teleport queued at our setter call
         bool lift_carried = false;          // N5: last frame's place was carried by one of our lifts
+        // fix-owner-dodongo-entry-pillar-0152: how the body is kept out of our motor lift, as last said, and when
+        CoopPlatformCarry::Out lift_kept_out = CoopPlatformCarry::Out::no;
+        std::uint64_t lift_kept_out_ms = 0;
         float body_moved_max = 0.0f;        // the furthest the game had the body from our last place
         std::optional<Vec3> body_last;      // the place last written
         std::optional<Vec3> body_parked;    // where the body was last parked (hidden); unset: shown
@@ -2644,6 +2649,9 @@ struct PlannerSettings {
     // models are shown at once (N2, LICHII_COOP_SKINS_MAX).
     std::vector<std::string> native_skins;
     std::size_t skins_cap = CoopSkins::kShownCap;
+    // design-model-folder-weapons-0152 phase 3: the pieces the model WE wear changed for this whole game, each with the
+    // game's own under a kept name (PackSkin::game_gear). Also with Show others' custom models off. Empty: none worn.
+    std::vector<std::pair<std::string, std::string>> game_gear{};
 };
 
 // Character Select (github.com/snaildev99/OoT-Character-Select): a player there
@@ -2867,6 +2875,8 @@ private:
     std::vector<std::string> failed_tunics_;
     std::vector<std::string> failed_lifts_;
     std::vector<std::string> dropped_here_;  // SetDroppedHere
+    CoopSkins::CopySlots sword_slots_;   // design-model-folder-weapons-0152: who holds which copy of a model's swords
+    std::uint32_t sword_told_ = 0;       // bit n: P<n> said to wear the game's sword (no copy left)
     bool standin_ok_ = true;
     bool carry_off_ = false;
     std::uint8_t standin_ages_ = 0;

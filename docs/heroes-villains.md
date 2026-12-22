@@ -28,13 +28,14 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 0.14.3):
 
 - Pick a side with the Your side row on that page or `/side villain` / `/side hero`, unless the host assigns sides.
+  Pick before the host's Start too (it needs a Hero and a Villain): until then a Villain plays on as a Hero.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
-- Take 41 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 41 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
+- Take 45 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 45 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
   Moblin, Stalfos, Wolfos, White Wolfos, Dinolfos, Iron Knuckle (black, silver and white), Like Like, Torch Slug,
   ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
-  Keese (plain, fire and ice), Guay, Bubble (blue, white, red and green), Poe, the Poe sisters Amy, Beth and Joelle,
-  Biri, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
+  Keese (plain, fire and ice), Guay, Bubble (blue, white, red, green and big green), Poe, the Poe sisters Amy, Beth and Joelle, Sharp, Flat,
+  Biri, Bari, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
 - As a spirit, climb ladders, vines and crawlspaces and close text boxes; picking a side with a Hero in the scene moves
   nobody.
 - Play free or in rounds (`/round` says the time left or who won), with the host's values on the Game modes pages.
@@ -43,7 +44,6 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 - Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
   too), nor the enemy kinds that are no forms kind.
-- The enemy's life is not handed to the form and back, so the Bonus life option does nothing.
 - Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
 - Invasion and Dungeon-entrance spawn are designs only.
 
@@ -275,10 +275,10 @@ game's normal camera, on its hidden Link.
 ### First kinds
 
 The possessable kinds (`kHvKinds`, coop/protocol heroes_villains.hpp) are the forms kinds whose Foe copy in the pack
-swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 41 from 0.15.2
+swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 45 from 0.15.2
 (design-hv-villain-world-0143 V3; the Iron Knuckles and the Like Like joined in design-forms-missing-kinds-0152
-phase 1; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
-in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
+phase 1, Sharp and Flat in phase 2, the Big Green Bubble and the Bari in phase 3;
+`tools/puppet_pack/tests/test_hv_kinds.py` keeps the list in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
 kind a Villain takes)", once per enemy per 5 s.
 
 | Kind | Why | Where to meet it |
@@ -592,8 +592,9 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
    the form's place with its old verb and sends "released"; the form's death kills it there through the game's hit
    path and sends "died" with the last player who struck the form within 5 s (`CoopHvGame::NoteFormHit`). A release
    the server turns down (a hit just before it) is sent again each second. Every other game sets brain verb 62 on
-   its copy of that object id while it is possessed and its old verb after. Not built yet: the enemy's life handed
-   to the form and back (`coop_hv_life.h`). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
+   its copy of that object id while it is possessed and its old verb after. The form's Life is
+   the enemy's plus Bonus life, never the Villain's hearts, and what is left of the enemy's own goes back to it at a
+   release (`coop_hv_life.h`, log "hv life:"). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
    The pack: `tools/puppet_pack/enemy_forms.py` (`make_villain_variant`) and `spirit_fairy.py`.
 4. **Rounds**: `ROUND_STATE` in the server (counts from `DBNO_STATE` and `POSSESS_STATE`, the goal, the length), the
    DBNO rule change, `/round`. Tests: in the session test (each way a round ends, counts, refill) and

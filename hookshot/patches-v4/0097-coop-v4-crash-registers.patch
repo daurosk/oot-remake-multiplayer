@@ -1,0 +1,54 @@
+coop: v4 crash registers: the stopped thread's registers in the log on Linux, and its module without the folders
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093 (0094-0096 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0097-coop-v4-crash-registers.patch
+
+fix-crash-line-never-deduped-0152 (reports/fix-crash-linux-mapdrop-tree-0152.md, report 2197): a crash in the module on
+Linux whose crash record did not come left no register: what a garbage pointer held was lost. Log lines only.
+- host/mkw_glue.c report_crash, not on Windows: one more line, "CRASH: host registers: fault .. rip .. rax .. r15 ..", from
+  the signal's context, after the "CRASH: exception" line and before the host backtrace (which can fault itself).
+- the "CRASH: exception" line names the module without its folders on Linux too (strrchr looked for '\\' only): shorter,
+  and no home folder in it.
+- host/tests/crash/record.cpp: the new line is asked for.
+
+diff --git a/host/mkw_glue.c b/host/mkw_glue.c
+index 03e910698..cf5f78c58 100644
+--- a/host/mkw_glue.c
++++ b/host/mkw_glue.c
+@@ -460,6 +460,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
+                            (LPCSTR)rip, &mod))
+         GetModuleFileNameA(mod, name, MAX_PATH);
+     const char *base = strrchr(name, '\\');
++    if (!base) base = strrchr(name, '/');   /* (coop-crash-registers: Linux's path; the log needs the module's name only) */
+     const uint64_t addr = rec->NumberParameters > 1 ? rec->ExceptionInformation[1] : 0;
+     if (abort_what) {   /* (coop-crash-evidence: no exception; the host backtrace below names abort's caller) */
+         HosThread *self = hos_self();
+@@ -489,6 +490,17 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
+         hos_log("%s", hb);
+     }
+ #else
++    {   /* (coop-crash-registers) the stopped thread's registers, from the signal's context: what a garbage pointer held.
++           Before the backtrace, which can fault itself */
++        const CONTEXT *r = info->ContextRecord;
++        hos_log("CRASH: host registers: fault %#llx rip %#llx rax %#llx rbx %#llx rcx %#llx rdx %#llx rsi %#llx rdi %#llx "
++                "rbp %#llx rsp %#llx r8 %#llx r9 %#llx r10 %#llx r11 %#llx r12 %#llx r13 %#llx r14 %#llx r15 %#llx",
++                (unsigned long long)addr, (unsigned long long)r->Rip, (unsigned long long)r->Rax, (unsigned long long)r->Rbx,
++                (unsigned long long)r->Rcx, (unsigned long long)r->Rdx, (unsigned long long)r->Rsi, (unsigned long long)r->Rdi,
++                (unsigned long long)r->Rbp, (unsigned long long)r->Rsp, (unsigned long long)r->R8, (unsigned long long)r->R9,
++                (unsigned long long)r->R10, (unsigned long long)r->R11, (unsigned long long)r->R12, (unsigned long long)r->R13,
++                (unsigned long long)r->R14, (unsigned long long)r->R15);
++    }
+     {   /* (longshot) Linux: the host stack as module+offset, from glibc (the frames above the signal's included): the
+            x64 unwind data is Windows' */
+         void *pcs[24];
+diff --git a/host/tests/crash/record.cpp b/host/tests/crash/record.cpp
+index dbcadf461..c00d6bbdd 100644
+--- a/host/tests/crash/record.cpp
++++ b/host/tests/crash/record.cpp
+@@ -16,6 +16,7 @@ TEST_CASE("the report, fatal errors and the start keep their order") {
+                           "GetModuleHandleExA("});
+     CHECK(report.rfind("hos_log(") < report.find("if (log_report) hos_log_crash_end();"));
+     src_has_all(report, {"CRASH: exception %#lx (%s %#llx, guest %#llx) at %s+%#llx", "CRASH: host backtrace:",
++                         "CRASH: host registers: fault %#llx rip %#llx",
+                          "CRASH: thread %s, sp %#llx", "CRASH: guest backtrace: lr %#llx",
+                          "CRASH: [x%d+%#05x] %016llx %016llx %016llx %016llx"});
+     const std::string fatal = src_block(threads, "void hos_fatal(");

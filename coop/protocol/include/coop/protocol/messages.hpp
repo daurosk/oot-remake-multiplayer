@@ -239,6 +239,23 @@ constexpr bool order_free(MessageType type) {
   }
 }
 
+// fix-late-stamp-title-0152: the stamp of a stream's message whose receivers tell a late one by the stamp alone (no
+// sequence to say it was sent later: OBJECT_SAMPLE, PLATFORM_CLOCK, PLATFORM_COUNTER, a PLAYER_POSE that is not Link's
+// body); nullopt for any other message, and for one with no stamp. A sender whose server time stepped back would have these dropped.
+inline std::optional<std::uint64_t> stamp_only(const Message& message) {
+  std::uint64_t stamp = 0;
+  if (const auto* object = std::get_if<ObjectSample>(&message)) {
+    stamp = object->state.time.server_time_us;
+  } else if (const auto* platform = std::get_if<PlatformClock>(&message)) {
+    stamp = platform->server_time_us;
+  } else if (const auto* counter = std::get_if<PlatformCounter>(&message)) {
+    stamp = counter->server_time_us;
+  } else if (const auto* pose = std::get_if<PlayerPose>(&message); pose != nullptr && pose->time.sequence == 0) {
+    stamp = pose->time.server_time_us;
+  }
+  return stamp != 0 ? std::optional(stamp) : std::nullopt;
+}
+
 // Whether a message of this type may arrive on this channel. False for a type
 // this build does not know.
 bool allowed_on_channel(MessageType type, std::uint8_t channel);

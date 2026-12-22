@@ -667,7 +667,7 @@ def connect_game(sock, proc, x="", timeout=120.0, step=2.0, clock=time.monotonic
 
 class Bridge:
     """One connection to a game's bridge. `transport` is a connected socket or an open pipe (binary, unbuffered).
-    A reader thread hands each reply to the request with its id; events (subscribe) are dropped."""
+    A reader thread hands each reply to the request with its id; events (subscribe) are kept only in `events`, when one is set."""
 
     def __init__(self, transport):
         self.t = transport
@@ -676,6 +676,7 @@ class Bridge:
         self.waiting = {}
         self.next_id = 1
         self.closed = False
+        self.events = None   # (a list or deque: every event is added to it, kit_session.watch)
         self.key = None   # (session_activity key of this bridge: set by connect)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -725,6 +726,8 @@ class Bridge:
                     except ValueError:
                         continue
                     if "ok" not in msg:
+                        if self.events is not None:
+                            self.events.append(msg)
                         continue
                     with self.lock:
                         q = self.waiting.pop(msg.get("id"), None)

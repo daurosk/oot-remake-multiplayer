@@ -241,6 +241,23 @@ TEST_CASE("hv spirit: one press leaves an enemy, held on it hops to the nearest 
     CHECK(step(2300, true, false).hop_to == 3);
 }
 
+// fix-hv-stuck-form: the button was read only while the spirit was on, so the leaving press, still down, was a new one.
+TEST_CASE("hv spirit: the press that leaves an enemy, still down when the spirit comes on, does not hop") {
+    const std::vector<CoopDbno::Teammate> heroes{Hero(2, 30.0f)};
+    sp::Spirit s;
+    const auto step = [&](std::uint64_t now, bool held, bool formed) {
+        auto in = At(now, heroes);
+        in.formed = formed;
+        in.button = sp::ButtonSeen(true, formed, sp::SpiritOn(true, formed, false, false), false, held);
+        return s.Step(in);
+    };
+    step(0, false, true);
+    step(100, true, true);
+    CHECK(step(133, true, false).hop_to == 0);
+    CHECK(step(200, false, false).hop_to == 0);
+    CHECK(step(300, true, false).hop_to == 2);  // a press of its own
+}
+
 TEST_CASE("hv spirit: no leave within 3 s of a hit on the enemy") {
     const std::vector<CoopDbno::Teammate> heroes{Hero(2, 30.0f)};
     sp::Spirit s;
@@ -349,6 +366,36 @@ TEST_CASE("heroes villains: a possessed enemy has its life in force plus the bon
     CHECK(CoopHvLife::BackLife(0, 8, 150) == 1);
     CHECK(CoopHvLife::BackLife(CoopHvLife::FormLife(3, 3, 0, 150), 3, 150) == 3);  // take and leave changes nothing
     CHECK(CoopHvLife::BackLife(CoopHvLife::FormLife(1, 1, 0, 50), 1, 50) == 1);
+}
+
+TEST_CASE("heroes villains: the life a take hands to the form and the enemy gets back") {
+    using CoopHvLife::HandOver;
+    using CoopHvLife::Pair;
+    // A Stalchild (2 of 2), bonus 100 %: twice its life; one hit is the bonus's, two are its own.
+    const auto stalchild = HandOver::Of({2, 2}, 100, 100);
+    REQUIRE(stalchild);
+    CHECK(stalchild->Form() == Pair{4, 4});
+    CHECK_FALSE(stalchild->Back(4, 2));  // nothing lost: nothing written
+    CHECK_FALSE(stalchild->Back(2, 2));  // the bonus paid
+    CHECK(stalchild->Back(1, 2) == 1);
+    // Bonus 0 %: exactly its own life, a hurt one stays hurt.
+    const auto hurt = HandOver::Of({5, 9}, 0, 100);
+    REQUIRE(hurt);
+    CHECK(hurt->Form() == Pair{5, 9});
+    CHECK(hurt->Back(3, 5) == 3);
+    CHECK_FALSE(hurt->Back(9, 5));  // never a heal over its life at the take
+    CHECK_FALSE(hurt->Back(4, 3));  // nor over what it has now
+    // The difficulty's longer life goes in and comes back out in the enemy's own units.
+    const auto hard = HandOver::Of({4, 8}, 50, 150);
+    REQUIRE(hard);
+    CHECK(hard->Form() == Pair{12, 18});
+    CHECK(hard->Back(3, 4) == 2);
+    // The form never held it, or the enemy is dead by now: nothing written.
+    CHECK_FALSE(hard->Back(std::nullopt, 4));
+    CHECK_FALSE(hard->Back(1, 0));
+    // No live enemy's words: no hand-over.
+    CHECK_FALSE(HandOver::Of({0, 8}, 100, 100));
+    CHECK_FALSE(HandOver::Of({3, 0}, 100, 100));
 }
 
 // --- The spirit's glue: its pure parts (coop_hv_spirit_game.h, coop_form_copies.h) ---

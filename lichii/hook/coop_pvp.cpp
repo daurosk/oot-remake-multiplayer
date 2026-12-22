@@ -97,6 +97,9 @@ std::int32_t AmountOf(proto::DamageCause cause) {
     case proto::DamageCause::killed:  // a lifeless copy's kill report (issue 133), never a PvP hit
     case proto::DamageCause::reflected:  // row 177: a notice to a shot's owner (amount 0), never a PvP hit
     case proto::DamageCause::rally_return:  // P-A: a rally ball sent back, a notice to the fight owner, never a PvP hit
+    case proto::DamageCause::area_burn:     // an area ability's ask to an enemy's owner (amount 0), never a PvP hit
+    case proto::DamageCause::area_freeze:
+    case proto::DamageCause::area_stun:
     case proto::DamageCause::unknown: return 0;
     }
     return 0;
@@ -195,8 +198,9 @@ std::optional<Decision> Victim::Hit(const proto::PvpHit& hit, bool pvp_on, const
     }
     Decision d;
     d.hurt.attacker = hit.player_number;
-    const std::int32_t life = std::clamp<std::int32_t>(local.life.value_or(0), 0, proto::kMaxPvpLife);
-    d.hurt.life = life;
+    // (an enemy form's life can pass what the message holds: judged whole, sent held to its most)
+    const std::int32_t life = std::max<std::int32_t>(local.life.value_or(0), 0);
+    d.hurt.life = std::min(life, proto::kMaxPvpLife);
     const bool guarded = !local.life || life <= 0 || local.rising || local.event || Guarded(local.status) ||
                          !local.scene || !attacker.known;
     if (guarded) {
@@ -206,8 +210,8 @@ std::optional<Decision> Victim::Hit(const proto::PvpHit& hit, bool pvp_on, const
     const std::int32_t take = std::clamp<std::int32_t>(hit.amount, 1, proto::kMaxPvpLife);
     d.take = std::min(take, life);
     d.hurt.amount = d.take;
-    d.hurt.life = life - d.take;
-    if (d.hurt.life == 0) {
+    d.hurt.life = std::min(life - d.take, proto::kMaxPvpLife);
+    if (life == d.take) {
         d.hurt.flags = proto::pvp_hurt::died;
     }
     return d;

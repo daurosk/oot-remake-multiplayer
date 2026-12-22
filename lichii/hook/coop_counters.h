@@ -49,9 +49,11 @@
 //   - AlignPause: our pause of a wait ends when the leader's pause of that
 //     wait does, from the leader's actual start, never a guess from its last
 //     period (a physics lift's period changes by seconds). When the leader's
-//     start of this pause has not come yet (we began first, or it is more
-//     than a pause ahead), our pause is held from running out until it comes
-//     (at most kMaxHoldUs), then ends with the leader's.
+//     start of this pause has not come yet (we began first), our pause is
+//     held from running out until it comes (at most kMaxHoldUs), then ends
+//     with the leader's. When the leader's pause is over already and its last
+//     start is the nearer one (at most half its period before ours), we are
+//     late: our pause ends at once, so each pause makes up its own length.
 //   - A mover its own player drives (a rider's lift, a player sensor:
 //     Seen::driven) is never sent or written: each game's own Link moves it.
 //     A mover with a switch's or an event's input (Seen::switched: Dodongo's
@@ -65,6 +67,11 @@
 //     free). A game that came back, or came into the scene, leads only after
 //     kSettleUs of sending (until then it follows: lined up from its first
 //     pause, not its third), so it never pulls the others to its own phase.
+//
+//   - The falling ceilings (design-census-families-rest-0152 phase 13: Forest Temple room 24's, Shadow Temple room 11's
+//     two): their rise-and-wait and their fall-and-ground times are by-plug counters of one loop, so each half ends
+//     with the leader's. The Forest one's input BootUp also needs this game's Link in its area: a game whose Link is
+//     not there has its ceiling parked at the top, starts no pause, and leads nobody (kLeaderStalePeriods).
 //
 // No emulator code. Tested in tests/lichii/counters_test.cpp.
 #pragma once
@@ -267,6 +274,7 @@ public:
     static constexpr std::uint64_t kMinSendGapUs = 250'000;     // a start sent at once: at most this often
     static constexpr std::uint64_t kMaxHoldUs = 60'000'000;     // a pause held for the leader's start: at most
     static constexpr float kKeepFrames = 10.0f;                 // a held pause is kept above this many frames
+    static constexpr float kCutFrames = 1.0f;                   // a late pause is cut to this: the game itself ends it
     // Row 164: a game leads only once it has sent its counters this long without being away (a pause menu, a
     // load, a cutscene) in this scene; until then it follows.
     static constexpr std::uint64_t kSettleUs = 45'000'000;
@@ -377,6 +385,7 @@ private:
     std::map<std::uint64_t, Node> nodes_;                               // by node address
     std::map<std::uint64_t, std::map<std::uint8_t, Theirs>> theirs_;    // by key, then player
     std::uint64_t last_send_us_ = 0;
+    bool start_owed_ = false;  // a start not sent yet (within kMinSendGapUs of the last message)
     std::size_t writes_ = 0;
     std::set<std::uint64_t> counter_owners_;
     // Row 164: the players away now (Tick's `away`), and since when each has sent counters in this scene without

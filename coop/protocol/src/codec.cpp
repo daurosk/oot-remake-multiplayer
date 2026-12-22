@@ -1169,6 +1169,7 @@ Error check_object_state(const ObjectState& s) {
   }
   if (s.shooter_body) COOP_TRY(check_shooter_bodies(*s.shooter_body));  // design-ganon-copy-shots-0144
   if (s.shot_look && *s.shot_look > 0x0f) return Error::bad_value;    // design-trial-weapon-looks-0144 P5
+  if (s.actor && *s.actor == 0) return Error::bad_value;              // fix-brain-root-null-c9a58-0152
   if (s.anim_plays && (s.anim_plays->empty() || s.anim_plays->size() > 1 + kMaxObjectSlots)) {
     return Error::bad_value;  // design-boss-copy-smooth-0151 S1
   }
@@ -1401,6 +1402,7 @@ void write_object_state(const ObjectState& s, Writer& w) {
     });
   }
   if (s.shot_look) component(ObjectComponent::shot_look, [&] { w.u8(*s.shot_look); });  // weapon looks P5
+  if (s.actor) component(ObjectComponent::actor, [&] { w.u32(*s.actor); });             // fix-brain-root-null-c9a58-0152
   if (s.anim_plays) {  // design-boss-copy-smooth-0151 S1
     component(ObjectComponent::anim_plays, [&] {
       w.u8(static_cast<std::uint8_t>(s.anim_plays->size()));
@@ -2692,6 +2694,9 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
       for (std::uint8_t& n : plays) COOP_READ(c.u8(n));
       return Error::none;
     }
+    case ObjectComponent::actor:  // fix-brain-root-null-c9a58-0152
+      COOP_READ(c.u32(s.actor.emplace()));
+      return *s.actor != 0 ? Error::none : Error::bad_value;
     case ObjectComponent::shot_look:  // design-trial-weapon-looks-0144 P5
       COOP_READ(c.u8(s.shot_look.emplace()));
       return *s.shot_look <= 0x0f ? Error::none : Error::bad_value;
@@ -6516,6 +6521,19 @@ std::optional<std::uint16_t> hello_protocol_version(
   if (type != static_cast<std::uint16_t>(MessageType::hello)) return std::nullopt;
   if (length < 2 || !r.u16(version)) return std::nullopt;
   return version;
+}
+
+std::optional<Hello> hello_opening(std::span<const std::uint8_t> bytes) {
+  if (!hello_protocol_version(bytes)) return std::nullopt;
+  Reader r(bytes.subspan(4));  // (after the type and the length)
+  Hello m;
+  if (!r.u16(m.protocol_version) || r.str(m.build_id, kMaxBuildIdChars) != Error::none ||
+      r.str(m.game_build_id, kMaxGameBuildIdChars) != Error::none ||
+      r.str(m.game_version, kMaxGameVersionChars) != Error::none ||
+      r.str(m.nickname, kMaxNicknameChars) != Error::none) {
+    return std::nullopt;
+  }
+  return m;
 }
 
 std::optional<RefuseReason> check_hello(const Hello& hello,

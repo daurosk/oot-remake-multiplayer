@@ -327,7 +327,7 @@ function Get-ProblemStuckLines([string[]]$Logs) {
 # (DevLostGpuFirst) and the run's last video-memory allowance line and last memory line before the loss (DevLostGpuLast);
 # the log's other GPU / driver / VRAM lines fill the rest, in the log's order. fix-devlost-writeback-gap-0144 (rows 957,
 # 1152): DevLostGpuLast also holds the last sparse mirrors', imports', write-backs left out and drawn parts lines and the
-# device-lost report's memory line (patches-v4 0060), so at most 16 GPU lines. fix-local-games-vram-over-allowance-0144 (row
+# device-lost report's memory line (patches-v4 0060). fix-local-games-vram-over-allowance-0144 (row
 # 1542): the start's switches line (a local game's share of the card) and the last share read in play (vram-share.txt). Events (Windows): the System log's display
 # events of the 10 minutes before the record's 'when:' (else the UTC stamp in its name): id 4101 (the display driver
 # stopped responding and was reset) and any of the source nvlddmkm, each as its UTC time (20261212T095830Z), id and source only (no message
@@ -335,11 +335,12 @@ function Get-ProblemStuckLines([string[]]$Logs) {
 # The run is found by Get-ProblemCrashedRun; without its log the display events still come (DevLost: such a record). Only the record's reason:/run_id:/log: lines are
 # read (player text is data). Empty for another reason or no such log.
 $script:DevLostTail = 60
-$script:DevLostGpuMax = 16
+$script:DevLostGpuMax = 22
 $script:DevLostGpuFirst = @('vk: native matrix multiplies', 'vk: GPU hang watch', 'vk: RX_VK_CHECKPOINTS', 'vk: integrated GPU or AMD RDNA 3:',
     'vk: switches set (', 'vk: fault map:')
 $script:DevLostGpuLast = @("vk: over the driver's video-memory allowance", 'mem: commit_free=', 'vk: sparse mirrors:', 'vk: imports:',
-    'vk: write-backs left out', 'vk: drawn parts', 'vk: device lost: memory:', 'vk: test allowance (RX_VK_TEST_ALLOWED_FILE)')
+    'vk: write-backs left out', 'vk: drawn parts', 'vk: device lost: memory:', 'vk: test allowance (RX_VK_TEST_ALLOWED_FILE)',
+    'vk: device lost: heaps:', 'vk: device lost: give-backs:', 'vk: device lost: sparse:', "vk: the driver's allowance is the count itself")
 $script:DevLostEventMinutes = 10
 $script:DevLostEventMax = 20
 # (how the System log is read; a test puts a stand-in here: param($Filter) gives events with TimeCreated, Id, ProviderName)
@@ -389,7 +390,7 @@ function Get-ProblemRecordWhen([string]$Record) {
 # own 'run_id:' line, $null when none does. The whole log is looked through: a game Longshot started again (the Insert
 # menu's Restart now, a mod change) goes on in the same squadala-run.log, so the run's id can be thousands of lines in; only
 # that run's lines are returned, up to the next run's id. A record without a run_id: the log it names, only when that log
-# has no id either (the name longshot_log.txt goes to the next run at every start: never another run's lines).
+# has no id either (Longshot's own log name goes to the next run at every start: never another run's lines).
 # Read a line at a time as UTF-8 (as Get-ProblemLogNames reads the names masked in these lines), and of a huge run only its
 # first $ProblemRunHead and last $ProblemRunTail lines are kept.
 $script:ProblemRunIdLine = '^\s*(?:\[[^\]]*\]\s*)*run_id:\s*([0-9a-f]{16,})\s*$'
@@ -843,7 +844,24 @@ function Test-ProblemSendZip([string]$Zip, [string]$UserName = $env:USERNAME, [s
 
 # The crash records a sent zip held ($Zip.crashes), added to coop-sent.txt beside their pending folder: the game's title then
 # does not ask the player to send that crash with /bugreport (hookshot/src/coop_problem_ask.h: we have it already).
+# A record of a lost GPU device leaves its mark in install.json (kit-paths.ps1 Set-KitV4DevLostSeen; row 2147): the next starts run
+# with the renderer's fault map though the record itself may be gone by then. Read from the zip, which holds what was sent.
+function Test-ProblemSentDevLost([string]$Zip) {
+    try {
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+        $z = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+    } catch { return $false }
+    try {
+        foreach ($e in @($z.Entries | Where-Object { $_.FullName -match '^crash-record-\d\.txt$' })) {
+            $r = New-Object System.IO.StreamReader($e.Open(), [System.Text.Encoding]::UTF8)
+            try { $lines = @($r.ReadToEnd() -split "`r?`n" | Select-Object -First 200) } finally { $r.Dispose() }
+            if (Test-KitDevLostRecordText $lines[0] $lines) { return $true }   # (its first line: the record's own file name)
+        }
+    } catch { } finally { $z.Dispose() }
+    $false
+}
 function Add-ProblemSentCrashes([string]$Zip) {
+    try { if (Test-ProblemSentDevLost $Zip) { [void](Set-KitV4DevLostSeen (Get-KitV4Home)) } } catch { }
     $list = "$Zip.crashes"
     if (-not (Test-Path -LiteralPath $list)) { return }
     foreach ($p in @(Get-Content -LiteralPath $list -ErrorAction SilentlyContinue | Where-Object { $_ })) {

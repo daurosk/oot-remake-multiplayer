@@ -653,7 +653,8 @@ public static class FakeLongshot {
     Check ((Invoke-SquadalaV4Start $kit3 $src3 -Repair) -eq 0) 'I4: -Repair: exit 0'
     $vf = (Read-Text (Join-Path $v3 'verify.txt')) -split "`n"
     Check (($vf[0..5] -join '|') -eq "verify|--profile|$p3|--repair|--output|user") 'I4: -Repair runs verify --profile <ours> --repair'
-    $until = [DateTime]::UtcNow.AddSeconds(15)
+    Wait-SquadalaStandIns 'I4: before the damaged program'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
     while ($true) {   # (the fake game the last start played may still hold the program for a moment)
         try { [System.IO.File]::WriteAllText((Join-Path $v3 'Longshot.exe'), 'damaged'); break } catch { if ([DateTime]::UtcNow -gt $until) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -1401,6 +1402,28 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
         $script:i6urls = @()
         $said = @(& { Get-SquadalaPackPython $okit (Join-Path $packRoot 'nhome') } 6>&1 | ForEach-Object { "$_" })
         Check (@($script:i6urls).Count -eq 0 -and $said[-1] -eq '' -and ($said -join '|') -match 'TOOLS\.txt has no repo=') "pin-missing: no repo= and no PIN -> '' and the line says why [$($said -join '|')]"
+        # fix-pack-python-why-0152: every '' keeps its reason for the why line.
+        $why = Get-SquadalaPackPythonWhy (Join-Path $packRoot 'nhome') $okit
+        Check ($why -match "TOOLS\.txt has no repo=" -and -not $why.Contains($okit)) "python-why: a kit without repo= [$why]"
+        $wkit = Join-Path $packRoot 'wkit'
+        $wh = Join-Path $packRoot 'whome'
+        Write-File (Join-Path $wkit 'hookshot\TOOLS.txt') "repo=https://example.invalid/longshot`nrelease=tools-test`nlock_sha256=$('a' * 64)`n"
+        function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) { return "one.invalid: $('x' * 300); two.invalid: the connection was closed" }
+        $got = Get-SquadalaPackPython $wkit $wh 6>$null
+        $why = Get-SquadalaPackPythonWhy $wh $wkit
+        Check ($got -eq '' -and $why.Length -le 200 -and $why -match '^its tools\.lock download failed: one\.invalid: x+\.\.\.; two\.invalid: the connection') "python-why: a failed download, both hosts in one short line [$why]"
+        function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) { Write-File $Out "tool python 3.12 linux-x86_64 $('b' * 64) x x - https://example.invalid/python.zip`n"; return '' }
+        $got = Get-SquadalaPackPython $wkit $wh 6>$null
+        $why = Get-SquadalaPackPythonWhy $wh $wkit
+        Check ($got -eq '' -and $why -match 'names no Python for windows-x64') "python-why: no line for this PC [$why]"
+        function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) {
+            if ($Out -like '*.lock') { Write-File $Out "tool python 3.12 windows-x64 $('b' * 64) x x - https://example.invalid/python.zip`n" }
+            else { Copy-Item -LiteralPath $badZip -Destination $Out -Force }
+            return ''
+        }
+        $got = Get-SquadalaPackPython $wkit $wh 6>$null
+        $why = Get-SquadalaPackPythonWhy $wh $wkit
+        Check ($got -eq '' -and $why -match '^it could not be unpacked: .*not a readable zip' -and -not $why.Contains($wh)) "python-why: a failed unpack [$why]"
     } finally { ${function:Get-KitDownload} = $realDl }
 
     # Move-KitFolder never moves into a folder that is there (Move-Item would nest it; the copy fallback's clean-up
@@ -2062,7 +2085,53 @@ try {
     New-FmRecord 'crash-20261218T200000Z.txt' 'device lost' '' (Join-Path $fmGame 'diagnostics\bug-reports\sent')
     Check ((Test-SquadalaDevLostRecent @($fmGame)) -eq $true) 'fault map: a sent record counts too'
     Check ((Test-SquadalaDevLostRecent @('', (Join-Path $fm 'none'))) -eq $false) 'fault map: no game folder: no'
+    # fix-devlost-w5700-over-share-r2-0152 (row 2147): the loss leaves a mark in install.json that outlives its record
+    $fmHome = Join-Path $fm 'home'
+    Write-File (Join-Path $fmHome 'install.json') "{`r`n    `"v`":  1,`r`n    `"kit`":  `"C:\\k`"`r`n}`r`n"
+    $fmToday = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+    Check ((Set-SquadalaFaultMap @($fmGame) $fmHome) -and (Get-KitV4DevLostSeen $fmHome) -eq $fmToday) 'fault map: a device-lost record leaves its mark in install.json'
+    $fmJ = Read-SquadalaInstallJson $fmHome
+    Check ($fmJ.v -eq 1 -and $fmJ.kit -eq 'C:\k' -and $fmJ.devlost_seen -eq $fmToday) 'fault map: the rest of install.json is as before'
+    Remove-Item -LiteralPath $fmGame -Recurse -Force
+    $fmMark = { param($Days)
+        $m = if ($null -ne $Days) { ', "devlost_seen": "' + [DateTime]::UtcNow.AddDays(-$Days).ToString('yyyy-MM-dd') + '"' } else { '' }
+        Write-File (Join-Path $fmHome 'install.json') ('{"v": 1' + $m + '}')
+    }
+    Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue
+    & $fmMark 10
+    Check ((Set-SquadalaFaultMap @($fmGame) $fmHome) -and $env:RX_VK_FAULT_MAP -eq '1') 'fault map: the records gone, a mark 10 days old: on'
+    $env:RX_VK_FAULT_MAP = '0'
+    Check (-not (Set-SquadalaFaultMap @($fmGame) $fmHome) -and $env:RX_VK_FAULT_MAP -eq '0') 'fault map: the player''s own value is kept with a mark too'
+    Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue
+    & $fmMark 61
+    Check (-not (Set-SquadalaFaultMap @($fmGame) $fmHome) -and $null -eq $env:RX_VK_FAULT_MAP) 'fault map: a mark 61 days old: off'
+    & $fmMark $null
+    Check (-not (Set-SquadalaFaultMap @($fmGame) $fmHome) -and $null -eq $env:RX_VK_FAULT_MAP -and -not (Get-KitV4DevLostSeen $fmHome)) 'fault map: no loss: nothing set, no mark'
+    Check (-not (Set-KitV4DevLostSeen (Join-Path $fm 'nowhere')) -and -not (Test-Path (Join-Path $fm 'nowhere'))) 'fault map: no install.json: no mark made'
+    # (a start writes its whole record again: a mark a hidden send wrote meanwhile stays, a newer one of the record's own too)
+    & $fmMark 3
+    $fmSeen = Get-KitV4DevLostSeen $fmHome
+    Write-SquadalaInstallJson $fmHome @{ v = 1; kit = 'x' }
+    Check ((Get-KitV4DevLostSeen $fmHome) -eq $fmSeen -and (Read-SquadalaInstallJson $fmHome).kit -eq 'x') 'fault map: the mark stays when install.json is written again'
+    [void](Set-KitV4DevLostSeen $fmHome)
+    Check ((Get-KitV4DevLostSeen $fmHome) -eq $fmToday -and @([regex]::Matches((Get-Content (Join-Path $fmHome 'install.json') -Raw), 'devlost_seen')).Count -eq 1) 'fault map: a newer loss moves the mark'
+    # (games 2-4 of a local session have game folders of their own: a loss there arms the next session)
+    $fmA = Join-Path $fm 'ver\builds\a'; $fmB = Join-Path $fm 'ver\builds\b'
+    New-Item -ItemType Directory -Force -Path $fmA, $fmB | Out-Null
+    $hadInfoRun = $script:KitV4InfoRun
+    $script:fmAsked = 0
+    $script:KitV4InfoRun = { param($Exe, $Prof, $Cache) $script:fmAsked++; '{}' }
+    try {
+        $fmInst = [pscustomobject]@{ Home = $fmHome; Version = (Join-Path $fm 'ver'); Program = (Join-Path $fm 'ver\Longshot.exe'); Cache = ''; Kit = '' }
+        $fmDirs = @(Get-SquadalaSeatGameDirs $fmInst ([pscustomobject]@{ GameDir = $fmB }))
+        Check (($fmDirs -join '|') -eq "$fmB|$fmA" -and $script:fmAsked -eq 0) 'fault map: every seat''s game folder, player 1''s first, the builder not asked (seconds a profile)'
+        Check (@(Get-SquadalaSeatGameDirs $null $null).Count -eq 0) 'fault map: nothing built yet: no folders'
+        & $fmMark $null
+        New-FmRecord 'crash-20261220T100000Z.txt' 'device lost' '' (Join-Path $fmB 'diagnostics\bug-reports\pending')
+        Check ((Set-SquadalaFaultMap $fmDirs $fmHome) -and $env:RX_VK_FAULT_MAP -eq '1' -and (Get-KitV4DevLostSeen $fmHome) -eq $fmToday) 'fault map: game 2''s loss arms the session'
+    } finally { $script:KitV4InfoRun = $hadInfoRun }
     $inst = Get-Content -LiteralPath (Join-Path $scripts 'longshot-install.ps1') -Raw
+    Check ($inst.Contains('Set-SquadalaFaultMap @(Get-SquadalaSeatGameDirs $v4 $l) $sq')) 'fault map: the start asks with every seat''s folder and the home'
     $at = $inst.IndexOf('Set-SquadalaFaultMap @(')
     Check ($at -gt 0 -and $at -gt $inst.IndexOf('$env:OOT_COOP_KIT = $Kit') -and $at -lt $inst.IndexOf('Invoke-SquadalaCharacterSelect $Kit')) 'fault map: set in the v4 start, before the game is built and started'
 } finally {

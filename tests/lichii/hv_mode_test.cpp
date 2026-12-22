@@ -23,6 +23,7 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     in_force.on = false;
     CHECK(m::InForce() == in_force);  // the values, the mode not in force
     CHECK(proto::hv_settings_of(m::AsSettings()) == mine);  // the wish goes to the server: on
+    CHECK(m::SidesOpen());  // staged: sides are picked before the Start (it needs a Villain)
     started(1);
     CHECK(m::Stage() == proto::HvStage::started);
     CHECK(m::SetupNumber() == 1);
@@ -40,9 +41,11 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     proto::HvSettings host;
     host.on = true;
     host.friendly_fire = true;
+    CHECK_FALSE(m::SidesOpen());  // a guest, not told yet
     m::OnHostSettings(proto::hv_setting_entries(host));
     CHECK(m::Wanted() == host);
     CHECK_FALSE(m::InForce().on);
+    CHECK(m::SidesOpen());  // a guest in a staged setup (told no stage): picks its side too
     started(4);
     CHECK(m::InForce() == host);
     // A rejoin (CoopModShare: disconnected -> OnLeft, reconnected -> OnWelcomed): the admit's HV_SETUP and the host's
@@ -77,6 +80,7 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     started(5);
     CHECK_FALSE(m::InForce().on);
     CHECK_FALSE(m::Wanted().on);
+    CHECK_FALSE(m::SidesOpen());  // a race: no sides
     CoopRaceMode::OnWelcomed(false);  // (the other tests see no race)
     CoopRaceMode::SetChoice(false);
     m::OnLeft();

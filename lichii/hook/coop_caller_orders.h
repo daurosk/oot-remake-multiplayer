@@ -66,7 +66,9 @@ inline constexpr int kEnemySound = 89;    // build-sync-net-lanes-0144 P3: the o
 inline constexpr int kBossGuard = 90;     // design-boss-owner-model-0144 P2: boss copies held unhittable with their owner's (coop_boss_guard.h)
 inline constexpr int kBurnLook = 91;      // design-rogue-stun-burn-0145 B1: an enemy's own Chemical_Fire while Burning is on (coop_burn_look.h)
 inline constexpr int kTorchFlame = 92;    // sync-holes p6: another player's torch lit on ours (coop_torch_flame.h)
+inline constexpr int kObstacleEnd = 93;   // issue 177: a taken obstacle asked for its own end (coop_obstacle_end.h)
 inline constexpr int kGsItem = 94;        // a randomizer's Gold Skulltula item ended after its get event (coop_gs_item.h)
+inline constexpr int kRogueFx = 97;       // design-element-fx-0152 P2 (dev): the element band's effect sets (coop_rogue_fx.h)
 
 inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,     kDrops,   kGrass,        kTime,
                                  kSwitchStand, kBrainState, kBossTable, kBossOrders, kLiftRide,    kDbnoBody,  kSwitchShare, kBossRooms, kBossShots, kBossShooter, kEventResult, kEyeSwitch,
@@ -74,7 +76,7 @@ inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,
                                  kTestDress, kKeptShield, kLifeGauge, kEmote, kEnemyForms, kFormCopies, kPvpBlade,
                                  kHeldGravity, kLiftHeldStill, kPvpStun, kHookState, kFormScream, kHvProbe, kHvGame, kHvSpirit, kSwordEquip,
                                  kRogueEffects, kFormSwapEffect, kFormSwapCopies, kEnemySound, kBossGuard, kBurnLook, kTorchFlame,
-                                 kGsItem};
+                                 kObstacleEnd, kGsItem,   kRogueFx};
 
 constexpr bool Unique() {
     for (std::size_t i = 0; i < kAll.size(); ++i) {

@@ -34,6 +34,10 @@ namespace CoopWorld {
 // True for the breakable world objects (by actor name). False for a gold twin.
 bool IsBreakable(std::string_view name);
 
+// A fruit bound to its palm (Desert Colossus). A breakable like a pot, but its sway and its fall are its own game's
+// and never sent as moves: only its break is shared, so its drop is its owner's one roll.
+bool IsHungFruit(std::string_view name);
+
 // A randomizer gold twin (OOTRR `<breakable>_Gold`, pot_slice/twin.rs KINDS +
 // SUFFIX): the shuffled pot, crate, beehive, lift rock or grass tuft that
 // always respawns and makes its check's pickup when broken (row 484). Not
@@ -720,6 +724,10 @@ public:
     // kTriggerSpotM across from it; only the stretch onto the switch waits for the event, as before.
     void SetTriggerSpots(std::map<std::uint64_t, std::array<float, 3>> spots) { trigger_spots_ = std::move(spots); }
     static constexpr float kTriggerSpotM = 2.5f;
+    // The actors ending here by their own end for another player's take (CoopObjects::Sync::Endings): their break is
+    // not made a second time, never deleted, and their fall neither follows the other game's moves nor is sent. Present
+    // thread, before Tick.
+    void SetEnding(std::set<std::uint64_t> actors) { ending_ = std::move(actors); }
     // Present thread: the host loaded a save (host-save's FLAG_RESET): kept
     // breaks (locks) are forgotten, so our locks come back with their rooms.
     void ForgetKept();
@@ -739,11 +747,15 @@ public:
     // objects sync's grace), MadeTokens asks for one there, made by the game's own create. A token of it
     // our game makes itself in that time settles it; a second one of the same id is deleted, so the
     // group sees one. Not when the placement is taken, or in Not shared mode.
+    // fix-rando-owed-token-item-0152: in a seed that moves the tokens, the Skulltula leaves the seed's item, and which
+    // one only a game that has it lying there knows. That game names it (TellDrops: DROP_SPAWN, sourced by the
+    // Skulltula's placement; again for each DROP_ASK), and the owed one is made as that actor; never without the name.
     void OweToken(std::uint64_t placement, const coop::protocol::Vec3& at, std::uint64_t now_us);
     struct MadeToken {
         std::uint64_t placement = 0;
         coop::protocol::Vec3 at{};
         std::uint64_t actor = 0;  // the director's actor once made (BindMadeToken), else 0
+        std::string name = "Obj_Token_Gold";  // the actor to make: the token, or the seed's item there
     };
     // The tokens to make or that we made in this scene (the objects' frame hands them to the director).
     std::vector<MadeToken> MadeTokens() const;
@@ -870,8 +882,10 @@ private:
         bool grass = false;
         bool sign = false;
         bool faller = false;  // IsFaller: falls and stays, never moved or deleted
+        bool hung = false;    // IsHungFruit: a breakable whose sway and fall are never a move
         bool twin = false;    // IsGoldTwin: broken here only by life 0, never deleted, never "back"
         bool key = false;     // IsLyingKey or IsGoldToken: its taking is a break
+        bool named = false;   // TellDrops named it to the other games
         std::string count;    // the count it adds to (KeyCountOf, kTokenCount)
         bool shifter = false; // IsShifter
         bool hold = false;    // HoldsPlace: a given place is held for good
@@ -940,6 +954,7 @@ private:
     // is set when one near it belongs to another block or a shared grid base.
     std::uint64_t OwnAnchor(const Object& o, const coop::protocol::Vec3& from, bool& shared);
     std::set<std::uint64_t> trigger_keepers_;
+    std::set<std::uint64_t> ending_;  // by address (SetEnding)
     std::set<std::uint64_t> trigger_said_;  // keepers logged
     std::map<std::uint64_t, std::array<float, 3>> trigger_spots_;  // SetTriggerSpots
     std::set<std::uint64_t> trigger_spot_said_;  // keepers logged as followed away from their switch
@@ -1024,8 +1039,13 @@ private:
         std::uint64_t due_us = 0;
         bool made = false;          // asked of the director
         std::uint64_t actor = 0;    // BindMadeToken
+        std::string name;           // what is made
     };
     std::map<std::uint64_t, Owed> owed_;
+    // A seed's item at each Gold Skulltula of this scene, by placement, as another game named it.
+    std::map<std::uint64_t, std::string> seed_items_;
+    // Names the seed's items lying at Gold Skulltulas here for the other games, once each and again when asked.
+    void TellDrops(std::uint64_t now_us, Out& out);
     // Tokens by scene, then id: where they were. Kept across scene changes,
     // so a token the game makes again on a reload is known.
     std::map<std::string, std::map<std::uint64_t, coop::protocol::Vec3>> token_spots_;

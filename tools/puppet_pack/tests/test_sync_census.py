@@ -285,12 +285,15 @@ class HookRulesTest(unittest.TestCase):
         c = sc.Carriers()
         self.assertIn("OnState", c.switch_plugs.get("Obj_StepSwitch_A_01", set()))
         self.assertTrue(c.eye_plugs and c.riders and c.groups and c.event_plugs)
-        self.assertEqual(c.paused, {"Obj_Fan_A_01", "Obj_ShadowTemple_Guillotine_A_01"})  # not the driven spike walls
+        self.assertEqual(c.paused, {"Obj_Fan_A_01", "Obj_ShadowTemple_Guillotine_A_01",
+                                    "Obj_ForestTemple_FallingCeiling_A_01",
+                                    "Obj_ShadowTemple_FallingCeiling_A_01"})  # not the driven spike walls
         self.assertIn("DodongoCavern_CandleStick", c.flags)
         self.assertIn("InsideTheDekuTree_BossArea_ShutIn", c.not_shared)
         self.assertTrue({"InsideTheDekuTree_Gimmick_FallingLadder", "ForestTemple_Room11_RoomSpin"} <= c.events)
         self.assertIn("Land_HrlField_HidingHoleCover_A_01", c.lands)
         self.assertEqual(c.of(["Obj_Fairy_HidingHole_FairyFountain"]), [])  # drops are not placed objects
+        self.assertEqual([l for l, _ in c.of(["Obj_InsideGanonCastle_BrokenFloor_A_01"])], ["boss orders"])
         self.assertEqual([k for k, _ in c.of(["Obj_CandleStick_TimeExtinguish_A_01"])], ["switch share"])  # phase 1
         self.assertEqual([k for k, _ in c.of(["Obj_SpiritTemple_Mirror_A_01"])], ["switch share"])  # phase 2
 

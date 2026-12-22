@@ -131,7 +131,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             f.flags = s->flags;
             f.place = s->scene;
             for (const auto& p : client.players()) {
-                f.sides.push_back({NameOf(client, p.number), CoopHvSideGame::SideOf(p.number) == proto::HvSide::villain});
+                f.sides.push_back({NameOf(client, p.number), CoopHvSideGame::PickOf(p.number) == proto::HvSide::villain});
             }
             line = CoopHvSetup::SetupLine(f);
         } else {
@@ -250,7 +250,7 @@ std::string CopyLine() {
     f.staged = true;
     f.place = wanted.place;
     for (const auto& [n, name] : names) {
-        f.sides.push_back({name, CoopHvSideGame::SideOf(n) == proto::HvSide::villain});
+        f.sides.push_back({name, CoopHvSideGame::PickOf(n) == proto::HvSide::villain});
     }
     return CoopHvSetup::SetupLine(f);
 }

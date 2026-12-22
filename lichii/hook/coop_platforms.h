@@ -319,6 +319,8 @@ public:
         std::optional<bool> ride_plug;
         // Another player stands on its footprint (their samples): what else a plug of 1 can mean.
         bool other_on = false;
+        // A climb wall's own word that our Link is on it: its AI's bool plug IsClimbed (ClimbWall below).
+        std::optional<bool> climb_plug = std::nullopt;
     };
     // Issue 194: our Link rides this platform, so a write of its clock would move him with it (the
     // platform jumped, and bounced back each time the game took a write back). The plug RideOnPlayer
@@ -333,6 +335,12 @@ public:
     // The plug is 0 while our Link is in the air (a jump on the platform): still riding this long after
     // the last look that said so, so no write moves the platform from under his landing.
     static constexpr std::uint64_t kRideGraceUs = 1'000'000;
+    // design-census-families-rest-0152 phase 13: the Spirit Temple's sliding climb walls (room 27, two pairs). Their AI
+    // moves nothing (it reads the wall's speed for its plugs); one looping animation (AS "Auto") does, from the room's
+    // load, so their clock is the AS slot 0 frame, and a place written into one would last a frame. A climber hangs
+    // beside the wall, up to 3 m from its middle and 2.5 m up, so no footprint says who is on it: the plug IsClimbed
+    // does (its sensor meets this game's Link). A pair slides as mirrors, so our Link on one holds both (Tick).
+    static bool ClimbWall(std::string_view name);
     static bool OnFootprint(const coop::protocol::Vec3& platform, const coop::protocol::Vec3& who);
     // room-objects (coop_room_objects.h): why this driver is moved by its own logic (a switch, sensor or event input
     // in the room graph, or a rider plug: a live RideOnPlayer, which CoopLiftRide sets for the other players), so

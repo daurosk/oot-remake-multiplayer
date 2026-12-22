@@ -714,6 +714,16 @@ std::uint32_t Get32(Mem& m, std::uint64_t a) {
     return v;
 }
 
+// A live actor for a starter (coop_actor_live.h): its record names it with its generation.
+void PutStarter(Mem& m, std::uint64_t actor) {
+    const std::uint64_t record = actor + 0x10000;
+    m.Put32(actor + 0x18, 77);
+    m.Put32(actor + 0x2c, 4);
+    m.Put64(actor + 0x1b0, record);
+    m.Put64(record + 0x40, actor);
+    m.Put32(record + 0x48, 77);
+}
+
 } // namespace
 
 TEST_CASE("live events: an event with arguments and a starter, as the game's map change is asked") {
@@ -723,6 +733,7 @@ TEST_CASE("live events: an event with arguments and a starter, as the game's map
     m.Put64(kHolder, kManager);
     CoopLiveEvents::Requester r;
     constexpr std::uint64_t kLink = 0x9500000000;
+    PutStarter(m, kLink);
     r.WantWith("Dm_SY_BancChangeGo",
                {Arg{"NextBanc", std::string("HyruleField_Child"), false},
                 Arg{"NextStartPos", std::string("HyruleField_FrontOfLostWoodBridge"), false},
@@ -785,6 +796,30 @@ TEST_CASE("live events: an event with arguments and a starter, as the game's map
         call = r.Step(m, true, RunWithArgs(m, *call, 8), kMain);
     }
     CHECK(order == std::vector<std::uint64_t>{addr::kArgBuild, addr::kRequest, addr::kStringFree, addr::kStringFree});
+}
+
+TEST_CASE("live events: a given starter that went while the ask waited is never linked, the event is asked without it") {
+    // fix-crash-gohma-fight-update-0152: its memory in use again (the record names another), or no longer mapped.
+    for (const bool reused : {true, false}) {
+        Mem m;
+        m.Put64(kMain + addr::kManagerPtr, kHolder);
+        m.Put64(kHolder, kManager);
+        constexpr std::uint64_t kLink = 0x9500000000;
+        if (reused) {
+            PutStarter(m, kLink);
+            m.Put64(kLink + 0x10000 + 0x40, 0x9600000000);
+        }
+        CoopLiveEvents::Requester r;
+        r.WantWith("Dm_SY_BancChangeGo", {}, kLink);
+        std::vector<std::uint64_t> order;
+        auto call = r.Step(m, false, 0, kMain);
+        while (call) {
+            order.push_back(call->function - kMain);
+            call = r.Step(m, true, RunWithArgs(m, *call, 8), kMain);
+        }
+        CHECK(order == std::vector<std::uint64_t>{addr::kMalloc, addr::kArgBuild, addr::kRequest, addr::kStringFree,
+                                                  addr::kStringFree});
+    }
 }
 
 TEST_CASE("live events: arguments that do not fit the request are not asked, and what was built is freed") {

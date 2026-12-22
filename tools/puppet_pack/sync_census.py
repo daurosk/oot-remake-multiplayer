@@ -611,6 +611,7 @@ TABLES = (
     ("pickups", "coop_pickup_share_table.inc"),
     ("pivot", "coop_pivot.h"),
     ("event result", "coop_event_result.cpp"),
+    ("ride start", "coop_ride_start.cpp"),
 )
 
 EVENT_FILES = ("coop_live_places.cpp", "coop_event_result.cpp", "coop_shared_scenes.cpp", "coop_hallway.cpp")
@@ -633,12 +634,13 @@ class Carriers:
         self.rules = Rules(repo)
         self.tables = [(label, sorted(l for l in _lits(_read(repo, os.path.join(HOOK, f))) if is_placed(l)))
                        for label, f in TABLES]
-        from .room_objects import is_paused_hazard
+        from .room_objects import is_paused_hazard, player_driven
         room = _read(repo, os.path.join(HOOK, "coop_room_objects.cpp"))
         self.riders = set(_array(room, "kRiderNames"))
-        # kPlacements' free pause-counter hazards (room_objects.PAUSE_PARTS): CoopCounters lines their waits up
+        # kPlacements' pause-counter hazards (room_objects.PAUSE_PARTS) no player's own body drives: CoopCounters lines
+        # their waits up (one with a shared input, the Forest Temple's falling ceiling, once it loops)
         self.paused = {n for n, why in self._plug_lines(_body(room, "kPlacements[] ="), 1, 2).items()
-                       if why == {""} and is_paused_hazard(n)}
+                       if is_paused_hazard(n) and not any(player_driven(w) for w in why)}
         self.switch_plugs = self._plug_lines(_body(room, "kSwitchPlugs[] ="), 1, 2)
         self.groups = set()
         for line in re.findall(r"^\s*\{(.*)\},", _body(room, "kGroupFlags[] ="), re.M):
@@ -663,6 +665,8 @@ class Carriers:
         self.story_items = {l for l in _lits(story) if l.startswith("Item_")}
         bean = _read(repo, os.path.join(HOOK, "coop_bean_spots.h"))
         self.bean = "Obj_SmallFarm_" in bean and "IsPlantedMagicBean_SmallFarm" in bean
+        orders = _read(repo, os.path.join(HOOK, "coop_boss_orders.h"))
+        self.boss_tiles = "ExecuteInsideGanonCastleBrokenFloorAI" in orders and "kTileReceive" in orders
         dungeon_h = _read(repo, os.path.join(HOOK, "coop_dungeon.h"))
         self.song_signs = "Obj_SongOfTimeSign_A_01" in dungeon_h and "kSongOfTimeFlags" in _read(
             repo, os.path.join(HOOK, "coop_dungeon.cpp"))
@@ -718,6 +722,8 @@ class Carriers:
             out.append(("bean spots", ALL))  # coop_bean_spots.h: IsPlantedMagicBean_SmallFarm.<soil>
         if self.song_signs and any(n.startswith("Obj_SongOfTimeSign_") for n in names):
             out.append(("song of time signs", ALL))  # coop_dungeon.cpp kSongOfTimeFlags
+        if self.boss_tiles and "Obj_InsideGanonCastle_BrokenFloor_A_01" in names:
+            out.append(("boss orders", ALL))  # coop_boss_orders.h kTileReceive: Ganondorf's marks and falls of a tile
         for label, lits in self.tables:
             if any(_named(names, l) for l in lits):
                 out.append((label, ALL))
@@ -1006,7 +1012,8 @@ def markdown(doc, carriers, reasons, undecided):
            "Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),",
            "event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's",
            "Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),",
-           "bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.",
+           "bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,",
+           "boss orders = coop_boss_orders.h kTileReceive (Ganondorf's floor tiles),",
            "bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).",
            "**derived** = each game computes it from state that is shared: made and removed by its room's logic only (no",
            "plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that",

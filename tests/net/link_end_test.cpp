@@ -121,3 +121,33 @@ TEST_CASE("link end: three ends of one cause in five minutes warn once") {
   CHECK_FALSE(loop.note("timeout", 510'000).has_value());
   CHECK(loop.note("timeout", 520'000).has_value());
 }
+
+TEST_CASE("link loop: four short links in a row within five minutes, a steady one starts over, the count clears") {
+  LinkLoopRule rule;
+  for (const std::uint64_t at : {0u, 20'000u, 40'000u}) CHECK_FALSE(rule.note(15'000, at).has_value());
+  const auto loop = rule.note(15'000, 62'000);
+  REQUIRE(loop.has_value());
+  CHECK(loop->drops == 4);
+  CHECK(loop->span_ms == 62'000);
+  CHECK_FALSE(rule.note(100, 63'000).has_value());   // (the player's next join: the full tries again)
+
+  LinkLoopRule steady;
+  for (int i = 0; i < 3; ++i) CHECK_FALSE(steady.note(100, 1'000).has_value());
+  CHECK_FALSE(steady.note(LinkLoopRule::kSteadyMs, 70'000).has_value());
+  for (int i = 0; i < 3; ++i) CHECK_FALSE(steady.note(100, 71'000).has_value());
+  steady.reset();   // (the player's own Join)
+  CHECK_FALSE(steady.note(100, 72'000).has_value());
+
+  LinkLoopRule slow;
+  for (std::uint64_t i = 0; i < 10; ++i) CHECK_FALSE(slow.note(100, i * 110'000).has_value());
+}
+
+TEST_CASE("link loop: its line and its words") {
+  Event e = drop(DropReason::connection_lost, true, 9'000, 5'000, "room");
+  e.kind = EventKind::link_loop;
+  e.tries = 4;
+  e.loop_ms = 62'400;
+  CHECK(link_loop_line(e) == "coop: link loop: stopped after 4 drops in 62 s (timeout)");
+  CHECK(link_loop_text(e) == "The connection to the host keeps dropping (timeout)");
+  CHECK_FALSE(link_end_line(e).has_value());
+}

@@ -96,11 +96,15 @@ TEST_CASE("heroes villains: the host's settings from MOD_SETTINGS, defaults, ran
                         "Enemy_Octorok", "Enemy_Dekubaba", "Enemy_Stinger", "Enemy_Skulltula", "Enemy_Poe_Joelle",
                         // design-forms-missing-kinds-0152 phase 1.
                         "Enemy_IronKnuckle_Black", "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White",
-                        "Enemy_LikeLike"}) {
+                        "Enemy_LikeLike",
+                        // design-forms-missing-kinds-0152 phase 2.
+                        "Enemy_Poe_Sharp", "Enemy_Poe_Flat",
+                        // design-forms-missing-kinds-0152 phase 3.
+                        "Enemy_Bubble_Green_Big", "Enemy_Bari"}) {
     CHECK_MESSAGE(hv_kind(k), k);
   }
   for (const char* k : {"Enemy_MiddleBoss_Lizalfos", "Enemy_MiddleBoss_BigOcto", "Enemy_MiddleBoss_IronKnuckle_Nabooru",
-                        "Enemy_MiddleBoss_DarkLink", "Enemy_MiddleBoss_Poe_Meg", "Enemy_Peahat", "Enemy_DekuBaba", ""}) {
+                        "Enemy_MiddleBoss_DarkLink", "Enemy_MiddleBoss_Poe_Meg", "Enemy_Poe_Big", "Enemy_Poe_Hyrule", "Enemy_SkullKid", "Enemy_Peahat", "Enemy_DekuBaba", ""}) {
     CHECK_FALSE_MESSAGE(hv_kind(k), k);
   }
 }

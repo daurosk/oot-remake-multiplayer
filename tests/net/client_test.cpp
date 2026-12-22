@@ -452,6 +452,20 @@ TEST_CASE("client: refusal is reported and not retried") {
   CHECK(events.count(EventKind::connect_failed) == 0);
 }
 
+TEST_CASE("client: after a version refusal no second HELLO goes out, with the Steam way open too") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  server.send(proto::Refused{proto::RefuseReason::wrong_protocol_version}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  client.set_steam_way(config_for(server).port, 0);   // (the way's helper comes up after the refusal)
+  pump(client, server, [] { return false; }, 1500);
+  CHECK(client.state() == State::refused);
+  CHECK(server.connects == 1);
+}
+
 TEST_CASE("client: a refused send says why (not connected, its own check), a good one clears it") {
   using coop::net::SendRefusal;
   FakeServer server;
@@ -3631,4 +3645,159 @@ TEST_CASE("client: a run is its own world: scenes on the wire and the clock acro
     CHECK(client.other_world_time_dropped() == 2);
   }
   client.stop();
+}
+
+// fix-reconnect-loop-breaker-0152: welcomed and dropped over and over (report 2104: 157 times in one session).
+TEST_CASE("client: a server that welcomes and drops at once is left after the loop rule's count, told once") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.link_loop = std::make_shared<coop::net::LinkLoopRule>();
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  std::size_t from = 0;
+  constexpr int kDrops = static_cast<int>(coop::net::LinkLoopRule::kDrops);
+  for (int i = 1; i <= kDrops; ++i) {
+    CAPTURE(i);
+    welcome_client(client, server, 0, from);
+    REQUIRE(wait_event(client, server, events, i == 1 ? EventKind::welcomed : EventKind::reconnected));
+    from = server.received.size();
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+    CHECK((client.state() == State::refused) == (i == kDrops));
+  }
+  pump(client, server, [&] { events.drain(client); return false; }, 600);   // (past every retry delay)
+  CHECK(server.connects == kDrops);
+  REQUIRE(events.count(EventKind::link_loop) == 1);
+  const Event& loop = events.all[*events.find(EventKind::link_loop)];
+  CHECK(loop.tries == static_cast<std::uint32_t>(kDrops));
+  CHECK(coop::net::link_loop_text(loop) == "The connection to the host keeps dropping (closed by the host's server)");
+  CHECK(events.count(EventKind::refused) == 0);
+  int last = 0;
+  for (const Event& e : events.all) last += e.kind == EventKind::disconnected && e.last_try ? 1 : 0;
+  CHECK(last == 1);
+}
+
+TEST_CASE("client: the loop rule counts across clients (each automatic rejoin is a new one), one drop is no loop") {
+  FakeServer server;
+  const auto rule = std::make_shared<coop::net::LinkLoopRule>();
+  for (int i = 1; i <= static_cast<int>(coop::net::LinkLoopRule::kDrops); ++i) {
+    CAPTURE(i);
+    ClientConfig config = config_for(server);
+    config.link_loop = rule;
+    Client client(config);
+    Events events;
+    REQUIRE(client.start());
+    welcome_client(client, server);
+    REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+    const bool looped = i == static_cast<int>(coop::net::LinkLoopRule::kDrops);
+    CHECK(client.state() == (looped ? State::refused : State::waiting_retry));
+    CHECK(events.count(EventKind::link_loop) == (looped ? 1 : 0));
+  }
+}
+
+TEST_CASE("client: this PC's own hosting game never trips the loop rule") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.link_loop = std::make_shared<coop::net::LinkLoopRule>();
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  std::size_t from = 0;
+  for (int i = 1; i <= static_cast<int>(coop::net::LinkLoopRule::kDrops) + 1; ++i) {
+    CAPTURE(i);
+    welcome_client(client, server, 0, from);
+    REQUIRE(wait_event(client, server, events, i == 1 ? EventKind::welcomed : EventKind::reconnected));
+    server.send(proto::Host{2}, proto::kChannelProgress);
+    REQUIRE(pump(client, server, [&] { events.drain(client); return client.is_host(); }));
+    from = server.received.size();
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  }
+  CHECK(client.state() == State::waiting_retry);
+  CHECK(events.count(EventKind::link_loop) == 0);
+}
+
+// fix-late-stamp-title-0152: the host lets a joiner in after 1.2 s: the server time is never half that wait ahead, so it
+// does not step back at the first PONG, and what a stamp-only stream sends before and after it is all taken (the
+// server's OBJECT_SAMPLE rule, replayed here).
+TEST_CASE("client: after a held join the server time does not step back, and every stamp-only sample is taken") {
+  using coop::net::SendRefusal;
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  key_client(client, server);
+  pump(client, server, [] { return false; }, 1200);  // the host has not answered yet
+  proto::Welcome w;
+  w.player_number = 2;
+  w.server_time_us = steady_us();
+  w.tick_rate = 30;
+  w.players = {{1, "Saria"}};
+  server.send(w, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  REQUIRE(client.clock_offset_us().has_value());
+  CHECK(*client.clock_offset_us() < 200'000);
+
+  const auto object = [](std::uint64_t stamp) {
+    proto::ObjectSample s;
+    s.id = {proto::ObjectKind::placed, 0, 7};
+    s.state.time.server_time_us = stamp;
+    s.state.position = proto::Vec3{1.0f, 2.0f, 3.0f};
+    return s;
+  };
+  const std::uint64_t early = client.server_now_us();
+  const std::size_t from = server.received.size();
+  CHECK(client.send(object(early)));  // before the first PONG
+
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Ping>().has_value(); }));
+  const auto ping = std::get<proto::Ping>(server.received[*server.find<proto::Ping>()].message);
+  server.send(proto::Pong{ping.sender_time_us, steady_us()}, proto::kChannelSession);
+  pump(client, server, [] { return false; }, 100);
+  CHECK(client.clock_steps() == 1u);  // the first estimate only
+  CHECK(client.server_now_us() > early);
+
+  // Stamped before a step back (another server's clock), sent after it.
+  CHECK_FALSE(client.send(object(client.server_now_us() + 600'000)));
+  CHECK(client.last_send_refusal() == SendRefusal::clock);
+  std::uint64_t newest = 0;
+  for (int i = 0; i < 3; ++i) {
+    CHECK(client.send(object(client.server_now_us())));
+    CHECK(client.last_send_refusal() == SendRefusal::none);
+    pump(client, server, [] { return false; }, 20);
+  }
+  int taken = 0;
+  for (std::size_t i = from; i < server.received.size(); ++i) {
+    if (const auto* s = std::get_if<proto::ObjectSample>(&server.received[i].message)) {
+      CHECK_FALSE(proto::late_stamp(s->state.time.server_time_us, newest));
+      newest = s->state.time.server_time_us;
+      ++taken;
+    }
+  }
+  CHECK(taken == 4);
+  client.stop();
+}
+
+TEST_CASE("stamp_only: the streams told late by their stamp alone, never one with a sequence or no stamp") {
+  proto::ObjectSample object;
+  CHECK_FALSE(proto::stamp_only(proto::Message{object}).has_value());
+  object.state.time.server_time_us = 5;
+  CHECK(proto::stamp_only(proto::Message{object}) == 5u);
+  proto::PlatformClock clock;
+  clock.server_time_us = 6;
+  CHECK(proto::stamp_only(proto::Message{clock}) == 6u);
+  proto::PlatformCounter counter;
+  counter.server_time_us = 7;
+  CHECK(proto::stamp_only(proto::Message{counter}) == 7u);
+  proto::PlayerPose pose;
+  pose.time = {8, 0};  // a held piece, a copy's body
+  CHECK(proto::stamp_only(proto::Message{pose}) == 8u);
+  pose.time = {8, 1};  // Link's body
+  CHECK_FALSE(proto::stamp_only(proto::Message{pose}).has_value());
+  proto::PlayerSample player;
+  player.time = {9, 1};
+  CHECK_FALSE(proto::stamp_only(proto::Message{player}).has_value());
 }

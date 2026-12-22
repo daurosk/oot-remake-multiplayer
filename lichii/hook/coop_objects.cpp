@@ -50,6 +50,7 @@
 
 #include "coop_objects.h"
 #include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_made_diff.h"  // fix-title-stuck-quiet-0144: the always-on made count (Collect)
 #include "coop_child_probe.h"
 #include "coop_mirror_bodies_game.h"  // design-boss-darklink-morpha-0144 B2: our Dark Link for the others
@@ -183,6 +184,7 @@
 #include <atomic>
 #include <unordered_map>
 #include "coop_world.h"
+#include "coop/protocol/spawn_guard.hpp"
 #include "coop_race_mode.h"
 #include "coop_switch_stand_mode.h"
 #include "coop_lift_player.h"
@@ -190,9 +192,11 @@
 #include "coop_lift_probe.h"
 #include "coop_lift_ride.h"
 #include "coop_platform_carry.h"
+#include "coop_ride_start.h"  // design-census-ship-0152: the Shadow Temple ship's place
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
 #include "coop_torch_flame.h"
+#include "coop_obstacle_end.h"
 #include "coop_live_events.h"
 #include "coop_logic_probe.h"
 #include "coop_logic_set.h"  // row 362: kInputType
@@ -257,6 +261,33 @@ int MadeLately(std::uint64_t window_ms) noexcept {
     return n;
 }
 namespace {
+
+// design-trial-cool-abilities-0152 P1: the enemies our game owns at the last collect walk (Sync::Owned), for OwnsEnemy.
+struct OwnedEnemies {
+    std::mutex mutex;
+    std::set<u64> actors;
+};
+OwnedEnemies& TheOwnedEnemies() {
+    static OwnedEnemies o;
+    return o;
+}
+
+// design-cool-abilities-owner-request-0152: the area conditions to ask of their enemies' owners (AskAreaCond), until the
+// next walk; an ask older than kAreaAskKeepMs (no walk: a load) is dropped.
+constexpr u64 kAreaAskKeepMs = 1500;
+struct AreaAsk {
+    u64 address = 0;
+    int type = -1;
+    u64 at_ms = 0;
+};
+struct AreaAsks {
+    std::mutex mutex;
+    std::vector<AreaAsk> asks;
+};
+AreaAsks& TheAreaAsks() {
+    static AreaAsks a;
+    return a;
+}
 
 constexpr u64 kOcarinaProgramId = 0x0400486024DEC000ULL;
 constexpr std::array<u8, 8> kGameBuildId{0xe0, 0xf3, 0xcc, 0xfa, 0xf5, 0x00, 0x65, 0xae};
@@ -1247,11 +1278,19 @@ public:
         return counts;
     }
 
-    // Issue 239: where the Follower last drew each followed copy (what was written, not the place wished),
-    // so the walk's own-AI pull (NoteDrift, issue 101) is measured from what the game was given.
+    // Issue 239: where each copy was last written (for a followed one what the Follower drew, not the place wished),
+    // so the walk's own-AI pull (NoteDrift, issue 101) is measured from what the game was given. Only copies still
+    // put each game frame (CoopFollow::Puts): none left to its own event.
     std::unordered_map<u64, coop::protocol::Vec3> Drawn() {
         std::lock_guard lock(mutex_);
-        return drawn_;
+        return puts_.At();
+    }
+
+    // design-boss-copy-smooth-0151 S3 (N1): how far each copy moved by itself between two of our puts, read right
+    // before each put, since the last ask.
+    std::unordered_map<u64, CoopFollow::Puts::Moved> TakeMoved() {
+        std::lock_guard lock(mutex_);
+        return puts_.TakeMoved();
     }
 
     // Issue 239 probe, since the last ask: followed copies' steps against their step a written frame before
@@ -1499,7 +1538,13 @@ public:
                 return std::none_of(work_.begin(), work_.end(),
                                     [&f](const Pose& p) { return p.actor == f.first && p.velocity; });
             });
-            std::erase_if(drawn_, [this](const auto& d) { return !follow_.contains(d.first); });
+            {
+                std::unordered_set<u64> put;
+                for (const Pose& p : work_) {
+                    put.insert(p.actor);
+                }
+                puts_.Keep([&put](u64 a) { return put.contains(a); });
+            }
             std::erase_if(steps_, [this](const auto& d) { return !follow_.contains(d.first); });
             if (resync_.Size() > 256) {  // jitter-b: copies that left
                 std::unordered_set<u64> playing;
@@ -1808,6 +1853,7 @@ public:
         while (next_ < work_.size()) {
             const Pose& p = work_[next_++];
             if (!Alive(guest, p.actor, p.asleep)) {
+                puts_.Forget(p.actor);
                 continue;
             }
             Pose followed = p;
@@ -1816,7 +1862,7 @@ public:
                 const auto drawn = follow_[p.actor].Step(at, *p.velocity, want_ms_, cadence_.At(now_ms));  // jitter-2: even
                 std::copy(drawn.begin(), drawn.end(), followed.transform.begin());
                 // Issue 239 probe: how uneven the drawn steps are (this step against the last one, metres).
-                if (const auto was = drawn_.find(p.actor); was != drawn_.end()) {
+                if (const auto was = puts_.At().find(p.actor); was != puts_.At().end()) {
                     coop::protocol::Vec3 step{};
                     for (std::size_t i = 0; i < 3; ++i) {
                         step[i] = drawn[i] - was->second[i];
@@ -1836,8 +1882,11 @@ public:
                     }
                     steps_[p.actor] = step;
                 }
-                drawn_[p.actor] = {drawn[0], drawn[1], drawn[2]};
             }
+            CoopFollow::Vec3 found{};
+            const bool read = guest.Read(p.actor + kActorPosition, found.data(), sizeof found);
+            puts_.Put(p.actor, read ? std::optional(found) : std::nullopt,
+                      {followed.transform[0], followed.transform[1], followed.transform[2]});
             if (p.rotation) {
                 guest.Write(p.actor + kActorPosition, followed.transform.data(), 48);
             } else {
@@ -2361,7 +2410,7 @@ private:
     std::optional<FloorDir> floor_dir_;
     bool floor_due_ = false;          // this game frame's write not made yet
     std::unordered_map<u64, CoopFollow::Follower> follow_;  // jitter-b: by actor
-    std::unordered_map<u64, coop::protocol::Vec3> drawn_;    // issue 239: the Follower's last place, by actor
+    CoopFollow::Puts puts_;                                  // issue 239: each copy's last written place
     std::unordered_map<u64, coop::protocol::Vec3> steps_;    // issue 239: its last step
     float uneven_sum_ = 0.0f;
     float uneven_max_ = 0.0f;
@@ -2994,7 +3043,7 @@ private:
             return std::nullopt;
         }
         const auto to = CoopPvpNative::LockHandOverTo(lock_id, bodies);
-        if (!to) {
+        if (!to || !CoopActorLive::LiveIn(guest, *to)) {  // (fix-crash-gohma-fight-update-0152)
             hand_tries_ = 0;
             return std::nullopt;
         }
@@ -3644,7 +3693,15 @@ public:
         sync_.SetEvent(TheLocalEvent().load(), server_now_us, TheOwnEvent().load());
         // fix-527-boss K2: our room (coop_fairy publishes it), stamped on the same clock as the walk's deletes.
         sync_.SetOurRoom(TheOurRoom().load(), server_now_us);
-        NoteBosses(seen, sync_.Owned(), *scene);
+        const auto owned_now = sync_.Owned();
+        NoteBosses(seen, owned_now, *scene);
+        {  // design-trial-cool-abilities-0152 P1: published for OwnsEnemy (the Runner's area condition, any thread)
+            std::set<u64> owned_set;
+            for (const auto& [address, name] : owned_now) owned_set.insert(address);
+            OwnedEnemies& oe = TheOwnedEnemies();
+            std::lock_guard lock(oe.mutex);
+            oe.actors = std::move(owned_set);
+        }
         {  // design-battle-stance-per-player-0142 P1 (coop_stance.h): the walk's enemies, whose they are and whether
            // they are on us, for our Link's answer to the game's "in battle" state.
             std::vector<CoopStance::Fight> fights;
@@ -3788,6 +3845,12 @@ public:
                                       std::uint64_t now_ms) {
                                        return CoopTorchFlame::TheFlame().Step(guest, after_call, result, now_ms);
                                    });
+                // Issue 177: an obstacle another player ended is asked for its own end here.
+                CoopSvc::AddCaller(CoopCallerOrders::kObstacleEnd,
+                                   [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
+                                      std::uint64_t now_ms) {
+                                       return CoopObstacleEnd::TheEnder().Step(guest, after_call, result, now_ms);
+                                   });
                 // Issue 149: another player's hit on a Scrub Brother, given to our manager.
                 CoopSvc::AddCaller(kScrubsCallerOrder,
                                    [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -3864,8 +3927,31 @@ public:
             sync_.SetBeingMade(std::move(being_made));
         }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
+        {  // design-cool-abilities-owner-request-0152: our area abilities' asks, sent by this Tick
+            std::vector<AreaAsk> asks;
+            {
+                AreaAsks& a = TheAreaAsks();
+                std::lock_guard lock(a.mutex);
+                asks.swap(a.asks);
+            }
+            for (const AreaAsk& ask : asks) {
+                if (SteadyNowMs() - ask.at_ms <= kAreaAskKeepMs) sync_.SendAreaCond(ask.address, ask.type);
+            }
+        }
         CoopFrameTop::Here("objects-sync-prep");  // fix-onframe-map-key-0144: a throw in Tick names its step
+        sync_.SetInSight([link = player_, camera = CoopCamera::Now()](const coop::protocol::Vec3& at) {
+            // Seen, or near enough to be heard and turned to: the reach a falling piece is shared over.
+            if (link && std::hypot((*link)[0] - at[0], (*link)[1] - at[1], (*link)[2] - at[2]) <=
+                            CoopObstacleEnd::kInSightM) {
+                return true;
+            }
+            return camera && CoopCopyAwake::InView(camera->clip_from_world, at);
+        });
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
+        CoopObstacleEnd::TheEnder().Want(obstacle_end_on_ ? sync_.EndAsks(server_now_us)
+                                                          : std::vector<CoopObstacleEnd::Ask>{},
+                                         main_, SteadyNowMs());
+        world_.SetEnding(sync_.Endings());
         CoopFrameTop::Here("objects-sync-tick");
         {
             // bsc-watch (design-boss-sync-complete phase 1): this walk's bosses for coop_boss_game's watch.
@@ -4659,11 +4745,14 @@ public:
                     row.lifeless = m.lifeless;
                     row.moved_by_us = world_.MovesHere(m.address);
                     row.moved_by_other = world_.MovedByOther(m.address, server_now_us);
-                    row.died_by_word = m.died_by_word || world_.BreakWritten(m.address);
+                    const bool break_word = break_words_.IsWord(m.address, world_.BreakWritten(m.address), m.owned,
+                                                                row.moved_by_other);
+                    row.died_by_word = m.died_by_word || break_word;
                     row.name = m.name;
                     row.awaited = m.awaited;
                     rows.emplace(m.address, row);
                 }
+                break_words_.Keep(rows);
                 CoopDrops::TheMakers().Publish(std::move(rows));
             }
             for (const u64 placement : world.token_keys) {
@@ -4940,17 +5029,22 @@ public:
         // Never in race mode: each player's world is their own there, and a puppet on our lift moved it (the same
         // rule as the switch stander below; the puppets' places are public, so no message gate stops this path).
         const bool world_answers_puppets = !CoopRaceMode::InForce();
+        CoopRideStart::TheShips().Set(std::move(ships_seen_));  // at its dock or not, for another player's start
         // N5 (coop_platform_carry.h): the same lifts' places, so a copy standing on one is drawn on it. Never in
         // race mode: the lifts are not in step there.
         if (puppet_carry_on_ && world_answers_puppets) {
-            std::vector<CoopPlatformCarry::Lift> carry;
-            carry.reserve(ride_lifts_.size());
+            std::vector<CoopPlatformCarry::Lift> carry = ride_ships_;  // (the ship: its own footprint and yaw)
+            carry.reserve(ride_ships_.size() + ride_lifts_.size());
             for (const auto& l : ride_lifts_) {
                 carry.push_back({l.address, {l.position[0], l.position[1], l.position[2]}});
             }
             CoopPlatformCarry::TheStore().Feed(carry, SteadyNowMs());
+            for (const auto& line : CoopPlatformCarry::TheSolids().Feed(motor_lifts_, SteadyNowMs())) {
+                LOG_INFO(Core, "coop: motor lift: {}", line);
+            }
         } else if (puppet_carry_on_) {
             CoopPlatformCarry::TheStore().Clear();
+            CoopPlatformCarry::TheSolids().Clear();
         }
         if (lift_ride_on_ && world_answers_puppets) {
             auto& rider = CoopLiftRide::TheRider();
@@ -5293,7 +5387,13 @@ public:
                 }
             }
             return;
-        }        sync_.Receive(m);
+        } else if (std::holds_alternative<coop::protocol::DropAsk>(m) ||
+                   (std::holds_alternative<coop::protocol::DropSpawn>(m) &&
+                    coop::protocol::spawn_guard::IsSkulltulaDropActor(std::get<coop::protocol::DropSpawn>(m).actor))) {
+            world_.Receive(m);  // a seed's item at a Gold Skulltula, named (the drop sync takes its own kinds only)
+            return;
+        }
+        sync_.Receive(m);
     }
 
     bool debug_ = false;
@@ -5301,6 +5401,7 @@ public:
     u64 aggro_at_ = 0;
     u64 grass_made_logged_ = 0;
     CoopWorld::WorldSync world_;
+    CoopDrops::BreakWords break_words_;  // whose word a written break is (drop verdict rule 2)
     CoopWorld::GimmickProbe gimmick_probe_;  // LICHII_COOP_GIMMICK_PROBE=1 turns it on
     // Moving platforms (coop_platforms.h, issues 196 and 194).
     // LICHII_COOP_PLATFORMS: on unless 0; "probe" finds and sends, never writes.
@@ -5308,6 +5409,7 @@ public:
     // room-objects (coop_switch_share.h): the timed switches' presses. LICHII_COOP_SWITCH_SHARE: on unless 0;
     // "probe" sends and logs, never sets.
     int switch_share_mode_ = 1;  // 0 off, 1 on, 2 probe
+    bool obstacle_end_on_ = true;  // issue 177 (coop_obstacle_end.h); LICHII_COOP_OBSTACLE_END, on unless 0
     bool torch_flame_on_ = true;  // sync-holes p6 (coop_torch_flame.h); LICHII_COOP_TORCH_FLAME, on unless 0
     struct ShareSwitch {
         u64 address = 0;
@@ -5391,6 +5493,9 @@ public:
     std::map<std::string, std::vector<std::uint64_t>> slot_learned_;   // "maker/holder" -> the holder block's path
     std::set<std::string> slot_said_;                                  // kinds said once: no slot found
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
+    std::vector<CoopPlatformCarry::MotorLift> motor_lifts_;  // this walk's motor lifts (coop_platform_carry.h Solids)
+    std::vector<CoopPlatformCarry::Lift> ride_ships_;  // design-census-ship-0152: this walk's Shadow Temple ship
+    CoopRideStart::Ships::Seen ships_seen_;            // ... and its place by name
     bool lift_ride_on_ = true;                    // LICHII_COOP_LIFT_RIDE=0 turns it off
     bool puppet_carry_on_ = true;                 // N5: LICHII_COOP_PUPPET_CARRY=0 turns it off
     std::vector<CoopLiftRide::Lift> stand_switches_;  // ai-switches: this walk's step switches
@@ -6106,6 +6211,7 @@ private:
             const std::vector<coop::protocol::Vec3> others = sync_.OthersHere(server_now_us);
             for (auto& d : platform_drivers_) {
                 d.ride_plug.reset();  // read fresh each tick
+                d.climb_plug.reset();
                 d.other_on = std::any_of(others.begin(), others.end(), [&d](const coop::protocol::Vec3& o) {
                     return CoopPlatforms::PlatformSync::OnFootprint(d.position, o);
                 });
@@ -6120,9 +6226,11 @@ private:
                 if (!plugs) {
                     continue;
                 }
+                const bool climb = CoopPlatforms::PlatformSync::ClimbWall(d.name);
+                const std::uint32_t key = (climb ? CoopSwitchShare::PlugKey("IsClimbed") : CoopLiftRide::kRideOnPlayer) ^ 7u;
                 for (const CoopLogicProbe::Plug& p : *plugs) {
-                    if (p.key == (CoopLiftRide::kRideOnPlayer ^ 7u) && p.type == CoopLogicProbe::kBool && p.value) {
-                        d.ride_plug = *p.value != 0;
+                    if (p.key == key && p.type == CoopLogicProbe::kBool && p.value) {
+                        (climb ? d.climb_plug : d.ride_plug) = *p.value != 0;
                         break;
                     }
                 }
@@ -6255,7 +6363,7 @@ private:
         std::string name;
         ActorStamp stamp;
     };
-    // The "_GS" actors of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
+    // The seed's Skulltula items (IsGsItem) of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
     void GsWalk(Reader& r, const std::vector<GsFound>& found) {
         if (found.empty() && gs_items_.Empty()) {
             return;
@@ -7191,6 +7299,9 @@ private:
     bool Collect(Reader& r, std::vector<Seen>& out) {
         gimmicks_.clear();  // dungeon gimmicks for the probe
         ride_lifts_.clear();  // jabu-lifts (#65)
+        motor_lifts_.clear();  // fix-owner-dodongo-entry-pillar-0152
+        ride_ships_.clear();  // design-census-ship-0152
+        ships_seen_.clear();
         stand_switches_.clear();  // ai-switches
         share_switches_.clear();  // room-objects
         share_askers_.clear();    // issue 194: the room's event askers, for a load-guarded switch line
@@ -7704,6 +7815,31 @@ private:
                     l.position[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
                 }
                 ride_lifts_.push_back(std::move(l));
+            }
+            if (const auto* solid = puppet_carry_on_ ? CoopPlatformCarry::SolidOf(known.first) : nullptr) {
+                CoopPlatformCarry::MotorLift l;  // fix-owner-dodongo-entry-pillar-0152: no copy's body inside it
+                l.address = a;
+                l.solid = solid;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    l.at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                // Rows of 3, turned about the up axis only: row 0 is (cos, 0, sin).
+                l.yaw = std::atan2(r.Get<float>(a + kActorRotation + 4 * 2).value_or(0.0f),
+                                   r.Get<float>(a + kActorRotation + 4 * 8).value_or(1.0f));
+                motor_lifts_.push_back(l);
+            }
+            if (CoopRideStart::IsRideActor(known.first)) {  // design-census-ship-0152
+                CoopPlatformCarry::Lift l;
+                l.address = a;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    l.at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                if (const auto m = r.Get<std::array<float, 9>>(a + kActorRotation)) {
+                    l.yaw = CoopMirrorBodies::YawOf(*m);
+                }
+                l.footprint = CoopPlatformCarry::kShipFootprint;
+                ships_seen_.emplace_back(known.first, l.at);
+                ride_ships_.push_back(l);
             }
             if (switch_stand_on_ && CoopLiftRide::IsStandSwitch(known.first)) {  // ai-switches
                 CoopLiftRide::Lift l;
@@ -8956,14 +9092,14 @@ private:
             for (const auto& t : made) {
                 if ((t.placement & kTokenKeyMask) == (key & kTokenKeyMask) && t.actor == 0) {
                     world_.BindMadeToken(t.placement, actor);
-                    LOG_INFO(Core, "coop: world: token {:016x} made here by the share", t.placement);
+                    LOG_INFO(Core, "coop: world: token {:016x} ({}) made here by the share", t.placement, t.name);
                 }
             }
         }
         for (const auto& t : world_.MadeTokens()) {
             CoopSpawn::Copy c;
             c.key = kTokenKey | (t.placement & kTokenKeyMask);
-            c.actor = "Obj_Token_Gold";
+            c.actor = t.name;  // the token, or the seed's item another game named (fix-rando-owed-token-item-0152)
             c.position = t.at;
             c.act = t.actor != 0 ? CoopSpawn::Act::release : CoopSpawn::Act::show;
             c.place = true;   // where the Skulltula's copy was; let go once made
@@ -10539,21 +10675,30 @@ private:
         // own playback runs in step with its owner) and its owner's sample spacing.
         if (now_us - boss_anim_at_ >= 10'000'000) {
             boss_anim_at_ = now_us;
+            const auto moved = TheMover().TakeMoved();
             for (const auto& [address, b] : TheMover().TakeBossAnim()) {
                 const auto name = names_.find(address);
                 BossPose pose;
                 if (const auto bp = boss_pose_.find(address); bp != boss_pose_.end()) {
                     pose = bp->second;
                 }
+                CoopFollow::Puts::Moved self;
+                if (const auto m = moved.find(address); m != moved.end()) {
+                    self = m->second;
+                }
                 const auto pct = [&pose](std::size_t n) { return pose.draws != 0 ? 100 * n / pose.draws : 0; };
                 LOG_INFO(Core,
                          "coop: objects: boss copy anim {} {:#x}: plays {} (owner replays {}), frame sets {}, gave up "
-                         "{}, own asks refused {}; sample spacing avg {} max {} ms; draws {}: extrapolated {}%, "
-                         "starved {}%; moved by itself between our puts avg {:.3f} max {:.3f} m",
-                         name != names_.end() ? name->second.first : std::string("?"), address, b.plays, b.replays,
-                         b.sets, b.gave_up, b.own_refused, b.spacings != 0 ? b.spacing_sum_ms / b.spacings : 0,
-                         b.spacing_max_ms, pose.draws, pct(pose.past), pct(pose.starved),
-                         pose.self_n != 0 ? pose.self_sum / static_cast<float>(pose.self_n) : 0.0f, pose.self_max);
+                         "{}, own asks refused {}; moved by itself between our puts ({}) avg {:.3f} max {:.3f} m, "
+                         "left to its own event {}%; sample spacing avg {} max {} ms; draws {}: extrapolated {}%, "
+                         "starved {}%",
+                         name != names_.end()   ? name->second.first
+                         : !pose.name.empty() ? pose.name
+                                              : std::string("?"),
+                         address, b.plays, b.replays,
+                         b.sets, b.gave_up, b.own_refused, self.n,
+                         self.n != 0 ? self.sum / static_cast<float>(self.n) : 0.0f, self.max, pct(pose.left),
+                         b.spacings != 0 ? b.spacing_sum_ms / b.spacings : 0, b.spacing_max_ms, pose.draws, pct(pose.past), pct(pose.starved));
             }
             boss_pose_.clear();
         }
@@ -10634,6 +10779,9 @@ private:
                 continue;
             }
             BossPose& b = boss_pose_[w.address];
+            if (b.name.empty()) {
+                b.name = name->second.first;  // for the 10 s line, also when the copy is gone by then
+            }
             ++b.draws;
             b.past += w.past_newest ? 1 : 0;
             b.starved += w.starved ? 1 : 0;
@@ -10684,7 +10832,6 @@ private:
                 return CoopLiftPlayer::object_hold::Skip(w.address, natively);
             });
         }
-        std::unordered_map<u64, coop::protocol::Vec3> placed;
         std::vector<Mover::Pose> wish;
         if (drive_pose_) {
             wish.push_back(*drive_pose_);
@@ -10711,7 +10858,8 @@ private:
             CoopSmoothStats::Instance().Draw(w.address, w.position, w.velocity, w.past_newest, w.starved, w.still,
                                              now_us);
         }
-        // Issue 239: a followed copy was written where the Follower drew it, not where it was wished.
+        // Issue 239: a followed copy was written where the Follower drew it, not where it was wished; and one whose
+        // put was skipped (an event, below) has no place here.
         const auto drawn = TheMover().Drawn();
         for (const PoseWrite& w : poses) {
             const u32 state = r.Get<u32>(w.address + kActorState).value_or(0);
@@ -10729,9 +10877,8 @@ private:
                 ++asleep_placed_;
             }
             const auto drew = drawn.find(w.address);
-            const auto put = placed_.find(w.address);
-            if (drew != drawn.end() || put != placed_.end()) {
-                const coop::protocol::Vec3& before = drew != drawn.end() ? drew->second : put->second;
+            if (drew != drawn.end()) {
+                const coop::protocol::Vec3& before = drew->second;
                 coop::protocol::Vec3 now{};
                 float d2 = 0.0f;
                 for (std::size_t i = 0; i < 3; ++i) {
@@ -10742,11 +10889,6 @@ private:
                 const float d = std::sqrt(d2);
                 // A copy whose own AI pulls it at our Link (issue 101), from what it was last written at.
                 sync_.NoteDrift(w.address, before, now, now_us);
-                if (const auto bp = boss_pose_.find(w.address); bp != boss_pose_.end() && std::isfinite(d)) {
-                    bp->second.self_sum += d;  // design-boss-copy-smooth-0151 S3 (N1): moved by itself
-                    bp->second.self_max = std::max(bp->second.self_max, d);
-                    ++bp->second.self_n;
-                }
                 drift_sum_ += d;
                 if (d > drift_max_) {
                     drift_max_ = d;
@@ -10775,9 +10917,7 @@ private:
                 p.velocity = std::array<float, 3>{(*w.velocity)[0], (*w.velocity)[1], (*w.velocity)[2]};
             }
             wish.push_back(p);
-            placed.emplace(w.address, w.position);
         }
-        placed_ = std::move(placed);
         // floor-place (PR #404): a Fire Temple floor put where the owner's is, once (PlatformSync::FloorTick).
         for (Mover::Pose& p : floor_places_) {
             wish.push_back(p);
@@ -10930,7 +11070,13 @@ private:
             const auto leaves_place = [&own_place](u64 a) {
                 return std::find(own_place.begin(), own_place.end(), a) != own_place.end();
             };
-            std::erase_if(wish, [&](const Mover::Pose& p) { return leaves_place(p.actor); });
+            std::erase_if(wish, [&](const Mover::Pose& p) {
+                const bool leaves = leaves_place(p.actor);
+                if (const auto bp = boss_pose_.find(p.actor); leaves && bp != boss_pose_.end()) {
+                    ++bp->second.left;
+                }
+                return leaves;
+            });
             std::erase_if(plays, [&](const PlayWish& p) { return runs_own(p.address); });
             // design-enemy-status-looks P1 (U2): a copy we froze holds its pose by the game's own freeze; its owner's
             // command is not played on it again meanwhile (the next play after the end is the owner's latest). Its
@@ -10997,12 +11143,12 @@ private:
                     std::copy(m.begin(), m.end(), p.transform.begin() + 3);
                 }
                 p.velocity.reset();  // written where eased (the Follower starts again once it is there)
-                placed_[p.actor] = {eased->position[0], eased->position[1], eased->position[2]};
             }
             rejoin_.EndFrame();
         }
         NpcAnim(r, now_us, removes, wish, plays);
         Aggro(r, now_us);
+        const std::size_t placed = wish.size();
         TheMover().Want(main_, std::move(wish), std::move(removes), std::move(plays));
         if (now_us - drift_at_ >= kDriftLogUs) {
             const auto [moved, deleted, played, framed] = TheMover().TakeCounts();
@@ -11032,7 +11178,7 @@ private:
                          "its Life step {} ({} held until the owner's death), dying copies finished {}); own hits "
                          "kept while a replay waited {}; kept changes taken as the owner's {}; boss copies kept in the "
                          "room {}",
-                         placed_.size(), drift_count_ ? drift_sum_ / drift_count_ : 0.0f,
+                         placed, drift_count_ ? drift_sum_ / drift_count_ : 0.0f,
                          drift_max_, drift_count_, moved, deleted, played, framed, sync_.HurtsTaken(),
                          sync_.HurtsMissed(), sync_.BossHitsStepped(), sync_.PartKillsStepped(),
                          sync_.PartKillsHeld(), sync_.DyingFinished(),
@@ -11422,7 +11568,6 @@ private:
         actor.life = now;
     }
 
-    std::unordered_map<u64, coop::protocol::Vec3> placed_;  // what we wrote last frame
     u8 self_ = 0;
     std::unordered_set<std::string> vtables_logged_;
     std::unordered_map<u64, std::string> anim_logged_;
@@ -11446,15 +11591,14 @@ private:
     u64 npc_calls_at_ = 0;  // the 5 s line of the walking townspeople
     u64 boss_anim_at_ = 0;  // design-boss-copy-smooth-0151 P1: the 10 s boss copy anim lines
     std::unordered_map<u64, std::vector<CoopNpcAnim::PlayCount>> anim_play_counts_;  // S1: our bosses' slots
-    // S3/S5: each boss copy's draws since the last 10 s line: past its newest sample, starved, and how far it moved
-    // by itself between our puts (its root motion or physics against the place we write).
+    // S5: each boss copy's draws since the last 10 s line: past its newest sample, starved, and left to its own event
+    // (no put of ours). How far it moved by itself between our puts (S3) is the Mover's: TakeMoved.
     struct BossPose {
+        std::string name;
         std::size_t draws = 0;
         std::size_t past = 0;
         std::size_t starved = 0;
-        float self_sum = 0.0f;
-        float self_max = 0.0f;
-        std::size_t self_n = 0;
+        std::size_t left = 0;
     };
     std::unordered_map<u64, BossPose> boss_pose_;
     std::unordered_map<u64, u8> npc_owner_;  // the owner each NPC copy was last logged with
@@ -11678,6 +11822,7 @@ Objects& Instance() {
             const std::string share = EnvText("LICHII_COOP_SWITCH_SHARE");  // room-objects
             objects.switch_share_mode_ = share == "0" ? 0 : share == "probe" ? 2 : 1;
             objects.torch_flame_on_ = EnvOnUnlessZero("LICHII_COOP_TORCH_FLAME");  // sync-holes p6
+            objects.obstacle_end_on_ = EnvOnUnlessZero("LICHII_COOP_OBSTACLE_END");  // issue 177
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0
         objects.door_seen_on_ = EnvText("LICHII_COOP_DOOR_SEEN") != "0";  // build-sync-world-0144 P1: on unless 0
@@ -12252,6 +12397,22 @@ std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life) {
     return 0;
 }
 
+bool OwnsEnemy(std::uint64_t address) {
+    if (address == 0) return false;
+    OwnedEnemies& oe = TheOwnedEnemies();
+    std::lock_guard lock(oe.mutex);
+    return oe.actors.contains(address);
+}
+
+bool AskAreaCond(std::uint64_t address, int type) {
+    if (address == 0 || coop::protocol::area_cause(type) == coop::protocol::DamageCause::unknown) return false;
+    AreaAsks& a = TheAreaAsks();
+    std::lock_guard lock(a.mutex);
+    if (a.asks.size() >= kMaxAreaAsks) return false;
+    a.asks.push_back({address, type, SteadyNowMs()});
+    return true;
+}
+
 bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at) {
     const auto link = OurLinkActor();
     if (!link) return false;
@@ -12344,6 +12505,13 @@ void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float
     hit.record = KindRecord(kind);
     hit.strength = CoopPvpNative::KindStrength(kind);
     TheMover().AddHit(hit);
+}
+
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from) {
+    std::array<std::uint32_t, kPvpKindWords> kind{};
+    std::copy_n(CoopHitReplay::kHitTemplate.begin() + CoopHitReplay::kRecKind, kPvpKindWords, kind.begin());
+    HurtOurForm(form, amount, at, from, CoopPvpNative::RecordKind(kind));  // (strength 0: the template's own)
 }
 
 void OnFrame(Core::System& system) {

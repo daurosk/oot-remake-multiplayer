@@ -33,6 +33,7 @@
 // No emulator or Hookshot code here: standard C++ only (tests/lichii/life_gauge_test.cpp).
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -315,6 +316,14 @@ struct FormPair {
     std::int32_t max = 0;
     bool operator==(const FormPair&) const = default;
 };
+// The pair a row of hearts is asked to show: Link's own most is 20 containers and the game's row has no more, but a
+// possessed enemy's life with the difficulty and the bonus can pass that: the row then shows the share of it.
+inline constexpr std::int32_t kRowMost = 80;  // quarters
+inline FormPair RowPair(FormPair p) {
+    if (p.max <= kRowMost) return p;
+    const std::int64_t life = std::clamp<std::int64_t>(p.life, 0, p.max);
+    return {static_cast<std::int32_t>((life * kRowMost + p.max - 1) / p.max), kRowMost};
+}
 struct GaugeWords {
     std::int32_t life = 0;       // +1876
     float shown_life = 0.0f;     // +1872

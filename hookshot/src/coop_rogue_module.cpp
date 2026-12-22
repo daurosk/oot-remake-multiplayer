@@ -180,6 +180,8 @@ std::uint64_t g_other_host_at = 0;
 // review-0144-ig: a guest: the host whose trial_run we last mirrored (HostCleared reads only that player's clear: a new
 // host after a migration whose own old run's clear is still on record has not cancelled the run we play).
 std::uint8_t g_run_host = 0;
+// design-trial-midrun-players-0152 P3 (a guest whose owner is gone, Run::Orphaned): why, as the menu's page says it.
+const char* g_orphan_note = "";
 CoopRogue::MeInfo g_me_sent;      // trial_me as last set
 bool g_me_set = false;
 std::uint64_t g_me_at = 0;
@@ -929,6 +931,18 @@ void GuestDrop(std::uint64_t /*now*/, const std::string& why) {   // (the drop t
     g_left = true;
 }
 
+// design-trial-midrun-players-0152 P3: a guest whose run has no owner any more (no new host in 10 s, or our own link
+// gone). In the arena: the result first (Run::Orphan; SessionFrame takes us home after kOrphanResultMs, Back at once);
+// nothing to show (still in the gather, or our trip under way): straight home, as before.
+void OwnerGone(const State& s, std::uint64_t now, bool link, const std::string& why) {
+    const bool there = s.step == Step::idle && (g_in_arena || g_waiting) && CoopSave::TrialOn();
+    if (!there || !g_run.Orphan(RunMs(), now)) return GuestDrop(now, why + ": our run ends (a disconnect), the trip home");
+    g_orphan_note = link ? "The connection to the host is gone." : "The host left the game.";
+    Log(why + ": our run ends (a disconnect), its result first");
+    CoopHook::LocalNotice(link ? "Trial of Courage: the connection to the host is gone. Back to your story file in 20 seconds."
+                               : "Trial of Courage: the host left the game. Back to your story file in 20 seconds.");
+}
+
 // Where our trip stands, for LeaveGate.
 CoopRogue::TripAt TripAtOf(const State& s) {
     switch (s.step) {
@@ -1321,9 +1335,21 @@ void SessionFrame(State& s, std::uint64_t now) {
     using RS = CoopRogue::RunState;
     const bool live = CoopSave::SessionLive();
     if (g_run.Idle() || !g_run.Owner()) g_other_host = false;
+    if (g_run.Orphaned()) {   // (design-trial-midrun-players-0152 P3: our own result, whatever the session does now)
+        // (a next run gathering already: home at once, so its trip takes us along as everyone)
+        const auto in = live ? HostRun() : std::nullopt;
+        const bool next = in && in->state == RS::gather && in->run_id != g_run.Now(RunMs()).run_id;
+        if (next) g_ours_run_id = in->run_id;
+        if (next || g_run.OrphanDone(now)) {
+            GuestDrop(now, next ? "run: the host's next run gathers: our result ends, the trip home"
+                                : "run: our result was shown: the trip home");
+        }
+        return;
+    }
     if (!g_run.Idle() && !g_run.Owner()) {
         if (!live) {
-            GuestDrop(now, "run: our connection is gone: our run ends (a disconnect), the trip home");
+            if (g_run.State() != RS::leaving) OwnerGone(s, now, true, "run: our connection is gone");
+            else GuestDrop(now, "run: our connection is gone on the way home");
             return;
         }
         if (WeHost()) {   // (design 4.3 migration: the server named us; our mirror goes on as the owner)
@@ -1350,7 +1376,7 @@ void SessionFrame(State& s, std::uint64_t now) {
         if (g_run.HostCancelled(HostCleared())) {
             GuestDrop(now, "run: the host cancelled its run (its value cleared, the host still in the session): our trip home");
         } else if (g_run.HostLost(now)) {
-            GuestDrop(now, "run: no host value for 10 s: our run ends (a disconnect), the trip home");
+            OwnerGone(s, now, false, "run: no host value for 10 s");
         }
         return;
     }
@@ -1472,6 +1498,13 @@ void Result(const CoopRogue::RunInfo& r) {
         rec.date = buf;
     }
     fs::path file;
+    // (design-trial-midrun-players-0152 P3: the owner gone in the countdown: no wave was fought, no record)
+    if (r.wave == 0) {
+        Log("result: no wave was fought: no record");
+        g_record = false;
+        CoopHook::LocalNotice("Trial of Courage: " + g_result + ".");
+        return;
+    }
     if (const auto opts = CoopTitle::KitOptionsFile()) {
         file = opts->parent_path() / CoopRogue::kRecordsFile;
     } else if (!g_base.own_dir.empty()) {
@@ -1499,6 +1532,7 @@ void Result(const CoopRogue::RunInfo& r) {
         Log("result: " + CoopRogue::FormatRecord(rec) + " (no records file: no coop-options.ini found)");
     }
     CoopHook::LocalNotice("Trial of Courage: " + g_result + (g_record ? ". A new record!" : "."));
+    if (g_run.Orphaned()) return;   // (OwnerGone has said what comes next: nobody chooses)
     CoopHook::LocalNotice(g_run.Owner() ? "Trial of Courage: Again or Back: Game modes > Trial of Courage."
                                         : "Trial of Courage: the host chooses Again or Back.");
 }
@@ -1728,6 +1762,7 @@ void Notices(std::uint64_t now) {
     static std::map<std::uint8_t, CoopRogue::PlayerSeen> seen;
     static std::uint64_t at = 0;
     if (!CoopSave::SessionLive() || g_run.Idle() || g_run.State() == CoopRogue::RunState::leaving) return;
+    if (g_run.Orphaned()) return;   // (the run is over for everyone: the others going home is no news)
     if (now - at < 1000) return;
     at = now;
     const auto r = g_run.Now(RunMs());
@@ -1976,6 +2011,7 @@ MenuTrial MenuState() {
     if (r.state == CoopRogue::RunState::result) {
         t.result = g_result;
         t.record = g_record;
+        if (g_run.Orphaned()) t.orphan = g_orphan_note;
     }
     // design-trial-guest-page-0145 P2: a guest out of the host's run (left or cancelled) reads it; the trip's step
     if (g_run.Idle() && t.shown) {

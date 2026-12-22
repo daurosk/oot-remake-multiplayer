@@ -79,7 +79,8 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
                              "Obj_InsideGanonCastle_SpiderWeb_A_01", "Obj_Goron_BrokenRock_A_01",
                              // grass actors with no Obj_Plant_Grass_ name
                              "Land_kokiri_Plant_A_02_DropFixed_03", "Land_Kokiri_Plant_G_01",
-                             "Land_Kokiri_Zenmai_A_02", "Obj_Plant_DestructibleGrass_Base"}) {
+                             "Land_Kokiri_Zenmai_A_02", "Obj_Plant_DestructibleGrass_Base",
+                             "Obj_Gerudo_PalmFruit_A_01"}) {
         CAPTURE(name);
         CHECK(CoopWorld::IsBreakable(name));
         CHECK(CoopObjects::IsShared(name));
@@ -87,10 +88,15 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
     for (const char* name : {"Obj_TBox_A_04", "Obj_Kakariko_Door_A_01", "Obj_StepSwitch_A_01",
                              "Obj_Kakariko_CookingPot_A_01", "Obj_GoronCity_LargePot_A_01",
                              "Land_Graveyard_Plants_A_10", "Land_kokiri_Plant_A_01", "Item_Bomb", "Player_Child",
+                             "Obj_Gerudo_PalmTree_A_01",
                              "Obj_Pot"}) {
         CAPTURE(name);
         CHECK_FALSE(CoopWorld::IsBreakable(name));
     }
+    // audit-minigames-coop-0152: a horseback archery round's pots are each player's own (a kept break would take
+    // them from another rider's round).
+    CHECK_FALSE(CoopWorld::IsBreakable("Obj_Gerudo_HorsebackArcheryPot_A_01"));
+    CHECK_FALSE(CoopObjects::IsShared("Obj_Gerudo_HorsebackArcheryPot_A_01"));
     CHECK(CoopObjects::IsShared("Enemy_Stalchild"));
 }
 
@@ -1279,6 +1285,31 @@ TEST_CASE("world: a grass tuft cut by another player is deleted when life 0 leav
     CHECK(w.Removes() == std::vector<std::uint64_t>{0x100});
 }
 
+TEST_CASE("world: a thing ending by its own end is not broken, deleted or moved a second time (issue 177)") {
+    WorldSync w;
+    const char* ice = "Obj_RedIce_A_01";
+    const char* floor = "Obj_InsideTheDekuTree_FallingFloor_A_01";
+    const auto walk = [&](std::uint64_t ms, float y) {
+        return Walk(w, ms * kMs, {Thing(0x100, 0x11, std::nullopt, ice),
+                                  Thing(0x200, 0x12, std::nullopt, floor, {2.0f, y, 3.0f})});
+    };
+    walk(1000, 2.0f);
+    walk(5000, 2.0f);
+    w.SetEnding({0x100, 0x200});
+    w.Receive(BreakOf(0x11));
+    std::size_t sent = 0;
+    for (std::uint64_t t = 5100; t < 7000; t += 100) {  // it falls here, by its own AI
+        const auto out = walk(t, 2.0f - static_cast<float>(t - 5000) * 0.01f);
+        sent += Sent<proto::WorldMove>(out).size() + Sent<proto::WorldPlace>(out).size();
+        CHECK(w.Removes().empty());  // red ice has no life: deleted 0.4 s after the break before
+    }
+    CHECK(sent == 0);
+    // Not ended by itself after all: the break is made as before.
+    w.SetEnding({});
+    for (std::uint64_t t = 7000; t < 7700; t += 100) walk(t, -18.0f);
+    CHECK(w.Removes() == std::vector<std::uint64_t>{0x100});
+}
+
 TEST_CASE("world: life 0 read just before the other player's break is their break") {
     // The enemy sharing wrote life 0 into our tuft first; WORLD_BREAK came a walk later.
     WorldSync w;
@@ -2399,6 +2430,99 @@ TEST_CASE("world: sync-holes p5: an icicle's break is shared, its fall never") {
         CHECK(Sent<proto::WorldMove>(out).empty());
     }
     CHECK(b.Removes().empty());
+}
+
+// census-families-rest-0152 p12: a palm fruit is a breakable (one break, one roll) that is never moved: it hangs from
+// its palm's bone in every game, and its sway and fall are each game's own.
+TEST_CASE("world: census p12: a palm fruit's break is shared once, its fall never") {
+    const char* const kFruit = "Obj_Gerudo_PalmFruit_A_01";
+    CHECK(CoopWorld::IsHungFruit(kFruit));
+    CHECK_FALSE(CoopWorld::IsHungFruit("Obj_Gerudo_PalmTree_A_01"));
+    CHECK(CoopWorld::IsWorldObject(kFruit));
+    CHECK_FALSE(CoopWorld::IsFaller(kFruit));
+    CHECK_FALSE(CoopWorld::IsMovable(kFruit));
+
+    // Shot while it hangs: one break.
+    WorldSync a;
+    Walk(a, 1000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    REQUIRE(Sent<proto::WorldBreak>(Walk(a, 1100 * kMs, {Thing(0x100, 0x11, 0, kFruit)})).size() == 1);
+
+    // Our Link hit the palm: the fruit falls 4 m and goes where it lands. The fall sends nothing, its end is one break.
+    // A pot that moved so near our Link would be sent as moved.
+    WorldSync f;
+    std::size_t breaks = 0;
+    for (std::uint64_t t = 1000; t <= 1400; t += 100) {
+        const float y = 6.0f - static_cast<float>(t - 1000) / 100.0f;
+        const auto out = Walk(f, t * kMs, {Thing(0x200, 0x22, 1, kFruit, proto::Vec3{1.0f, y, 4.0f})});
+        CHECK(Sent<proto::WorldMove>(out).empty());
+        CHECK(Sent<proto::WorldPlace>(out).empty());
+        CHECK_FALSE(f.MovesHere(0x200));
+        breaks += Sent<proto::WorldBreak>(out).size();
+    }
+    for (std::uint64_t t = 1500; t < 6000; t += 100) {
+        const auto out = Walk(f, t * kMs, {});
+        CHECK(Sent<proto::WorldMove>(out).empty());
+        breaks += Sent<proto::WorldBreak>(out).size();
+    }
+    CHECK(breaks == 1);
+
+    // Another player's: life 0 written once, nothing sent back, nothing deleted when it breaks.
+    WorldSync b;
+    Walk(b, 1000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    Walk(b, 5000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    CHECK_FALSE(b.BreakWritten(0x100));
+    b.Receive(BreakOf(0x11));
+    auto out = Walk(b, 5100 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    REQUIRE(out.lives.size() == 1);
+    CHECK(out.lives[0].address == 0x100);
+    CHECK(out.lives[0].life == 0);
+    CHECK(out.send.empty());
+    CHECK(b.BreakWritten(0x100));
+    out = Walk(b, 5200 * kMs, {Thing(0x100, 0x11, 0, kFruit)});
+    CHECK(out.lives.empty());
+    CHECK(out.send.empty());
+    CHECK(b.Removes().empty());
+
+    // A player who comes later: gone from the palm at once, no break and no drop of its own.
+    WorldSync c;
+    c.Receive(BreakOf(0x11));
+    out = Walk(c, 1000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    CHECK(out.lives.empty());
+    const auto gone = c.Removes();
+    CHECK(std::find(gone.begin(), gone.end(), 0x100) != gone.end());
+}
+
+// census-families-rest-0152 p12 review: a thrower's moves and its break in one walk of ours still name it the mover (its
+// game rolls the drop, not ours); a break in place, or one after the thing was put down, does not.
+TEST_CASE("world: census p12: a throw whose moves come with its break is still its mover's") {
+    const auto moved = [](bool moves, std::uint8_t mover, bool place) {
+        WorldSync w;
+        Walk(w, 1000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        Walk(w, 5000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        if (moves) {
+            w.Receive(MoveOf(0x11, 5010 * kMs, 1.2f, mover));
+            w.Receive(MoveOf(0x11, 5060 * kMs, 1.5f, mover));
+        }
+        if (place) {
+            proto::WorldPlace p;
+            p.scene = kScene;
+            p.hash = 0x11;
+            p.player_number = mover;
+            p.position = {1.5f, 2.0f, 3.0f};
+            w.Receive(p);
+        }
+        auto b = BreakOf(0x11);
+        b.player_number = 1;
+        w.Receive(b);
+        const auto out = Walk(w, 5100 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        CHECK(out.lives.size() == 1);
+        CHECK(w.BreakWritten(0x100));
+        return w.MovedByOther(0x100, 5100 * kMs);
+    };
+    CHECK(moved(true, 1, false));
+    CHECK_FALSE(moved(false, 1, false));  // broken in place
+    CHECK_FALSE(moved(true, 2, false));   // someone else's old moves
+    CHECK_FALSE(moved(true, 1, true));    // put down first
 }
 
 // ------------------------------------------------- breakables-2
@@ -3985,6 +4109,105 @@ TEST_CASE("world: a seed with shuffled Skulltulas gets no vanilla token made her
     CopyGoesWithNoDeath(b);
     for (std::uint64_t t = 1200; t < 1500 + WorldSync::kTokenOwedUs / 1000; t += 100) {
         GraveWalk(b, t * kMs, {});
+        CHECK(b.MadeTokens().empty());
+    }
+}
+
+namespace {
+struct TokensMoved {  // a seed that places tokens off the Skulltulas
+    TokensMoved() { CoopShopSale::SetSeedTokensElsewhere(true); }
+    ~TokensMoved() { CoopShopSale::SetSeedTokensElsewhere(false); }
+};
+proto::DropSpawn Named(const char* actor, std::uint64_t placement = kGoldHash) {
+    proto::DropSpawn d;
+    d.player_number = 1;
+    d.id = {proto::ObjectKind::made, 1, placement};
+    d.scene = kGrave;
+    d.actor = actor;
+    d.position = kGoldAt;
+    d.flags = proto::drop_spawn::sourced;
+    d.source = {proto::ObjectKind::placed, 0, placement};
+    return d;
+}
+} // namespace
+
+TEST_CASE("world: a seed's item at a Gold Skulltula is named to the other games (fix-rando-owed-token-item-0152)") {
+    CoopGoldMode::ResetForTest();
+    const Seen item = Thing(0x200, 0, std::nullopt, "Obj_Hookshot_GS", kGoldAt);
+    const auto named = [&](WorldSync& a, std::uint64_t t) { return Sent<proto::DropSpawn>(GraveWalk(a, t * kMs, {item})); };
+    {
+        TokensMoved seed;
+        WorldSync a;
+        GraveWalk(a, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+        const auto first = named(a, 1100);
+        REQUIRE(first.size() == 1);
+        CHECK(first[0].actor == "Obj_Hookshot_GS");
+        CHECK(first[0].source == proto::ObjectId{proto::ObjectKind::placed, 0, kGoldHash});
+        CHECK(first[0].flags == proto::drop_spawn::sourced);
+        CHECK(named(a, 1200).empty());  // once
+        a.Receive(proto::DropAsk{3, kGrave});
+        CHECK(named(a, 1300).size() == 1);  // again for a player who came in
+        CHECK(named(a, 1400).empty());
+    }
+    WorldSync plain;  // no seed, or every token at its Skulltula: nothing to name
+    GraveWalk(plain, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+    CHECK(named(plain, 1100).empty());
+}
+
+TEST_CASE("world: the owed drop of a seed's Gold Skulltula is the item its killer's game named") {
+    CoopGoldMode::ResetForTest();
+    TokensMoved seed;
+    for (const std::uint64_t word_at : {std::uint64_t{1300}, std::uint64_t{9000}}) {  // before it is due, and after
+        CAPTURE(word_at);
+        WorldSync b;
+        CopyGoesWithNoDeath(b);
+        std::uint64_t t = 1100;
+        while (b.MadeTokens().empty() && t < 20000) {
+            t += 100;
+            if (t == word_at) b.Receive(Named("Obj_Hookshot_GS"));
+            GraveWalk(b, t * kMs, {});
+        }
+        REQUIRE(b.MadeTokens().size() == 1);
+        CHECK(t >= word_at);
+        CHECK(t >= 1100 + WorldSync::kTokenOwedUs / 1000);
+        CHECK(b.MadeTokens()[0].name == "Obj_Hookshot_GS");
+        // Taken here: gone for the group, and the Skulltula's key is ours to write.
+        b.BindMadeToken(kGoldHash, 0x300);
+        const Seen item = Thing(0x300, 0, std::nullopt, "Obj_Hookshot_GS", kGoldAt);
+        GraveWalk(b, (t += 100) * kMs, {item});
+        GraveWalk(b, (t += 100) * kMs, {item});
+        std::size_t breaks = 0;
+        std::vector<std::uint64_t> keys;
+        for (int i = 0; i < 20; ++i) {
+            const auto out = GraveWalk(b, (t += 100) * kMs, {});
+            breaks += Sent<proto::WorldBreak>(out).size();
+            keys.insert(keys.end(), out.token_keys.begin(), out.token_keys.end());
+        }
+        CHECK(breaks == 1);
+        REQUIRE(keys.size() == 1);
+        CHECK(keys[0] == kGoldHash);
+    }
+}
+
+TEST_CASE("world: an owed seed item is not made when taken first, for another Skulltula's name, or for a wrong actor") {
+    CoopGoldMode::ResetForTest();
+    TokensMoved seed;
+    for (int kind = 0; kind < 3; ++kind) {
+        CAPTURE(kind);
+        WorldSync b;
+        CopyGoesWithNoDeath(b);
+        if (kind == 0) {
+            b.Receive(Named("Obj_Hookshot_GS"));
+            GraveWalk(b, 1200 * kMs, {});
+            b.TakenKey(kGoldHash);
+        } else if (kind == 1) {
+            auto other = Named("Obj_Hookshot_GS");
+            other.source.value = 0x1234;  // no Gold Skulltula
+            b.Receive(other);
+        } else {
+            b.Receive(Named("Enemy_Moblin"));
+        }
+        for (std::uint64_t t = 1300; t <= 12000; t += 100) GraveWalk(b, t * kMs, {});
         CHECK(b.MadeTokens().empty());
     }
 }

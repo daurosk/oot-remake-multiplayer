@@ -408,8 +408,7 @@ TEST_CASE("rogue weapons W2: effect rows act only on their .of row's made actors
     ri::Loadout l;
     REQUIRE(l.Arm("bloom_powder", 2, false) == ri::Loadout::Armed::ok);
     REQUIRE(l.Arm("bloom_echo", 3, false) == ri::Loadout::Armed::ok);
-    REQUIRE(l.Arm("ember_heart", 2, true) == ri::Loadout::Armed::ok);   // (trial: the dev command)
-    CHECK(l.Arm("ember_heart", 2, false) == ri::Loadout::Armed::not_live);   // (never by a pick)
+    REQUIRE(l.Arm("ember_heart", 2, false) == ri::Loadout::Armed::ok);   // (live by the area carrier, P1)
     const ri::Blow bloom{ri::kWeaponNone, 0, "bomb_bloom"};
     CHECK(ri::Scale(l.All(), Item::effect, 3, nullptr, bloom) == CoopRogueEffects::Scaled(3, 150));
     CHECK(ri::Scale(l.All(), Item::effect, 3, nullptr, ri::Blow{ri::kWeaponNone, 0, "dins_ember"}) ==

@@ -8,12 +8,14 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "coop/protocol/messages/objects.hpp"
+#include "coop_hv_raise.h"
 
 namespace coop::net {
 class Client;
@@ -38,7 +40,23 @@ struct Seen {
 bool On() noexcept;
 // The objects walk, each walk while On: the game's main base, the living enemies and our Link's place.
 void NoteEnemies(std::uint64_t main, std::vector<Seen> enemies, const std::array<float, 3>* link);
-// A chat line: true when it was `/malice` (its answer, our Malice meter, shows as a chat line). Any thread.
+// The Malice raise (coop_hv_raise.h). A spirit's Y (`said` false) or `/raise`: one more of the nearest enemy asked of
+// the server. Any thread.
+void AskRaise(bool said);
+// The objects walk, the mode on or off (what was raised stays): the scene, before the walk's actors; then the actors and
+// the director's live ones by our keys. Answers those newly made (to share as ours) and the names still being made (an
+// unknown actor of such a name is not shared until it is known whose it is).
+struct RaiseWalk {
+    std::vector<CoopHvRaise::Made> bound;
+    std::vector<std::string> waiting;
+};
+void RaiseScene(std::string_view scene);
+RaiseWalk OnRaiseWalk(const std::vector<std::uint64_t>& actors, const std::map<std::uint64_t, std::uint64_t>& live);
+// Those to have on the director's list.
+std::vector<CoopHvRaise::Made> Raised();
+// A new game process: its actors are gone.
+void ForgetRaised();
+// A chat line: true when it was `/malice` (its answer, our Malice meter, shows as a chat line) or `/raise`. Any thread.
 bool OnChat(std::string_view text);
 // Network thread (the session's on_event): POSSESS_STATE, MALICE_STATE, the connection's end.
 void OnEvent(const coop::net::Event& event, coop::net::Client& client);

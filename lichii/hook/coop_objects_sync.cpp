@@ -5,6 +5,7 @@
 
 #include <cstdio>  // std::snprintf (TurnLine)
 #include "coop/protocol/animation_words.hpp"
+#include "coop/protocol/heroes_villains.hpp"  // hv_kind: a Malice raise
 #include "coop/protocol/spawn_guard.hpp"  // fix-spawn-grief-0144
 #include "coop_core_switches.h"
 #include "coop_seen.h"
@@ -1931,7 +1932,7 @@ bool Sync::SpawnTwin(std::uint8_t self, const Seen& s, std::uint64_t /*now_us: n
     float best_d = kSpawnTwinReachM;
     for (auto& [key, d] : decided_) {
         if (d.removed || d.dead || d.name != s.name || d.id.kind != proto::ObjectKind::made || d.id.maker == self ||
-            d.id.maker == 0) {
+            d.id.maker == 0 || IsRaised(d.id)) {
             continue;
         }
         if (d.twin == s.address) {
@@ -4290,18 +4291,22 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                    made != share_made_.end() && made->second.name == s->name) {
             // Trial of Courage P0 (ShareMade): an enemy our dev command made, bound by the director: ours, a made id
             // at once (not the run-time spawn rule's late wait or SpawnTwin: it is no spawn of the game's).
-            const std::uint64_t elite = made->second.elite ? kRogueEliteBit : 0;
+            // design-hv-open-options-0152 M2 (ShareRaised): or the one our Malice raised.
+            const bool raised = made->second.raised;
+            const std::uint64_t bits = (made->second.elite ? kRogueEliteBit : 0) | (raised ? kRaisedBit : 0);
             share_made_.erase(made);
-            o.id = {proto::ObjectKind::made, self, ++made_counter_ | elite};
+            o.id = {proto::ObjectKind::made, self, ++made_counter_ | bits};
             o.spawned_us = now_us;
             owners_[o.id] = {self, 0};
-            rogue_ids_.insert(o.id);
+            if (!raised) {
+                rogue_ids_.insert(o.id);
+            }
             proto::ObjectSpawn spawn;
             spawn.id = o.id;
             spawn.actor = o.name;
             spawn.state = StateOf(o, now_us);
             send.emplace_back(std::move(spawn));
-            notes_.emplace_back("rogue: made here: shared " + s->name);
+            notes_.emplace_back((raised ? "hv raise: shared " : "rogue: made here: shared ") + s->name);
         } else if (s->hash != 0 && s->hash != kNoHash) {
             o.id = {proto::ObjectKind::placed, 0, s->hash};
             o.late = (IsAnnounced(s->name) && now_us - scene_since_ >= kLateUs) || IsLateEncounter(s->name);
@@ -5733,8 +5738,10 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             // a run is on (story play: a made boss is never ours to make).
             const bool trial_boss =
                 made && rogue_run_on_ && coop::protocol::spawn_guard::IsTrialBoss(spawn->actor);
+            // design-hv-open-options-0152 M2: a Villain's Malice raise, any kind a Villain may take.
+            const bool raised = IsRaised(spawn->id) && proto::hv_kind(spawn->actor);
             if (made && (spawn->id.maker == self || spawn->id.maker == 0 ||
-                         !(by_slot || IsRolled(spawn->actor) || IsHatchling(spawn->actor) ||
+                         !(by_slot || raised || IsRolled(spawn->actor) || IsHatchling(spawn->actor) ||
                            IsSplitPart(spawn->actor) || !MinionMaker(spawn->actor).empty() ||
                            IsRunTimeSpawn(spawn->actor) || trial_boss))) {
                 continue;
@@ -5779,7 +5786,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (rogue_share || trial_boss) {
                 rogue_ids_.insert(spawn->id);  // (design-rogue-bosses: a Trial boss is a run enemy: kill gate, clean-up)
             }
-            if (made && !by_slot && IsRunTimeSpawn(spawn->actor) && !rogue_share && find(spawn->id) == nullptr) {
+            if (made && !by_slot && IsRunTimeSpawn(spawn->actor) && !rogue_share && !raised && find(spawn->id) == nullptr) {
                 // Row 348: two games made the same enemy at once and each shared its own (a wave both games'
                 // Links set off). The lower player number's is the one: a higher one's is not made here (it
                 // deletes its own when ours reaches it); ours goes for a lower one's (OBJECT_REMOVE gone), one
@@ -5790,7 +5797,8 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     const Object& o = it->second;
                     if (o.id.kind != proto::ObjectKind::made || o.id.maker != self || o.spawned_us == 0 ||
                         o.name != spawn->actor || o.dead_at != 0 || now_us - o.spawned_us > kSpawnTwinUs ||
-                        rogue_ids_.contains(o.id)) {  // (field arena F2: a run enemy of ours is no twin)
+                        rogue_ids_.contains(o.id) || IsRaised(o.id)) {  // (field arena F2: a run enemy of ours is no
+                                                                        // twin; nor one our Malice raised)
                         continue;
                     }
                     const float d = Distance(o.first_position, *spawn->state.position);

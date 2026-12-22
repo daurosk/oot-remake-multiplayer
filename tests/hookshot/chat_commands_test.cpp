@@ -83,7 +83,7 @@ bool Taken(const std::string& text) {
     if (const auto c = CoopHvSetup::ParseCommand(text)) {
         return *c != CoopHvSetup::Command::bad;
     }
-    if (CoopHvMalice::IsCommand(text)) {
+    if (CoopHvMalice::IsCommand(text) || CoopHvMalice::IsCommand(text, CoopHvMalice::kRaiseWord)) {
         return true;
     }
     if (const auto c = CoopPartyWait::Parse(text)) {

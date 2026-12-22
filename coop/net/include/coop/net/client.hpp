@@ -70,9 +70,13 @@
 // - As host, a player's FLAG_DELTA goes to our game once as a `message` event;
 //   its watcher adds it and sends the FLAG_DELTA_ACK with the new total. One
 //   made before our own last save load of that count is answered here, not
-//   added. What we still owe when we become host goes to the server after our
-//   snapshot, which adds it to its value. A count_delta in a FLAG_SET is added
-//   by our game too, with no ack; set_flag_answer() is not asked for either.
+//   added. Our own count changes as host are owed the same way (our game
+//   gives the change, then the total with it): what we owe goes to the server
+//   at once, before any total or table, and the server adds it to its value.
+//   A count total we state as host is without what we owe and have not sent
+//   on this connection (take_unsent); an ack's total is not given to our game
+//   while we host. A count_delta in a FLAG_SET from a player is added by our
+//   game too, with no ack; set_flag_answer() is not asked for either.
 // - Who hosts: the server's HOST message. host_number() and is_host() follow
 //   it, and every change gives a `host_changed` event, the first HOST
 //   included. A client that becomes host sends its table with
@@ -876,6 +880,8 @@ class Client {
   void owe_count(const protocol::FlagEntry& delta);
   void next_count(OwedCount& owed, std::uint32_t load, std::uint32_t change);
   void send_counts(bool again);  // the ones not sent yet, and the ones due (again: all)
+  // As host: a count total our game states, without what we owe that has not been sent on this connection.
+  void take_unsent(protocol::FlagEntry& flag) const;
   void on_room(std::uint32_t room);
   void on_count_ack(const protocol::FlagDeltaAck& ack, std::uint8_t channel);
   void add_owed(std::vector<protocol::FlagEntry>& flags) const;
@@ -890,7 +896,9 @@ class Client {
   std::uint32_t resets_sent_ = 0;
   std::map<FlagKey, std::uint32_t> reset_counts_;
   bool take_count(const protocol::FlagDelta& delta);  // true: for our game
-  bool table_sent_ = false;  // as host: our snapshot (or FLAG_RESET) has gone out
+  // HOST named us while we owed count changes and the room (FLAG_LOAD) was not in: taken when it is (apply_shared).
+  bool held_host_ = false;
+  void take_held_host(std::uint8_t channel);
   std::uint8_t host_number_ = 0;
   bool no_host_ = false;   // the last LOBBY_BANS carried lobby_bans::no_host (this connection)
   struct EarlyMessage {

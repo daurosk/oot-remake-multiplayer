@@ -376,7 +376,13 @@ std::vector<protocol::Message> decoded(const std::vector<coop::host::Outgoing>& 
 
 // Hands a frame's messages to another watcher, as the server would.
 void deliver(FlagWatcher& to, const std::vector<coop::host::Outgoing>& out) {
-  for (const auto& o : out) CHECK(to.receive(o.bytes));
+  for (const auto& o : out) {
+    // A host's own count change (a FLAG_SET) is its client's, which numbers it for the server: no player gets it.
+    protocol::Message m;
+    REQUIRE(protocol::decode(o.bytes, m) == protocol::Error::none);
+    if (to.role() == FlagRole::player && std::holds_alternative<protocol::FlagSet>(m)) continue;
+    CHECK(to.receive(o.bytes));
+  }
 }
 
 std::int32_t keys(Writable& w) { return *GameFlags(w).get_int(kForestKeys); }
@@ -480,11 +486,15 @@ TEST_CASE("game items: two players gaining keys at once lose no increment") {
   const auto from_a = a.frame(as);
   const auto from_b = b.frame(bs);
   const auto host_own = host.frame(hs);
-  // The players send their change, the host its value.
+  // The players send their change; the host its own change too (for its client: owed until the server has it,
+  // fix-progress-loss-count-drops-0152), then its value.
   REQUIRE(decoded(from_a).size() == 1);
   CHECK(std::get<protocol::FlagSet>(decoded(from_a)[0]).flags ==
         std::vector{delta(kForestKeys, 1)});
-  CHECK(std::get<protocol::FlagState>(decoded(host_own)[0]).flags ==
+  REQUIRE(decoded(host_own).size() == 2);
+  CHECK(std::get<protocol::FlagSet>(decoded(host_own)[0]).flags ==
+        std::vector{delta(kForestKeys, -1)});
+  CHECK(std::get<protocol::FlagState>(decoded(host_own)[1]).flags ==
         std::vector{i(kForestKeys, 1)});
   CHECK(a.pending() == 0);  // a count waits for no answer of its own
 
@@ -542,9 +552,10 @@ TEST_CASE("game items: the host adds deltas its client hands over") {
   const auto out = decoded(host.frame(hs));
   CHECK(keys(hw) == 2);
   CHECK(host.stats().deltas_added == 1);
-  REQUIRE(out.size() == 1);
-  // Its own spend and the player's gain in one total.
-  CHECK(std::get<protocol::FlagState>(out[0]).flags == std::vector{i(kForestKeys, 2)});
+  REQUIRE(out.size() == 2);
+  // Its own spend alone as a change (the player's gain is not ours), then both in one total.
+  CHECK(std::get<protocol::FlagSet>(out[0]).flags == std::vector{delta(kForestKeys, -1)});
+  CHECK(std::get<protocol::FlagState>(out[1]).flags == std::vector{i(kForestKeys, 2)});
 
   // A player never takes a delta.
   auto pw = game();

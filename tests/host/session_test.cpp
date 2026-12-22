@@ -810,6 +810,23 @@ TEST_CASE("session counts: many drops with changes on all sides lose nothing and
   CHECK(g.settled(total));
 }
 
+TEST_CASE("session counts: the host's own key use around its own drop is there once (fix-progress-loss-count-drops-0152)") {
+  for (const bool before : {true, false}) {
+    CAPTURE(before);
+    CountGame g(3);
+    g.find(0, 5);
+    REQUIRE(g.settled(5));
+    if (before) g.find(0, -1);  // stated as its connection goes: the answer is lost
+    g.cut(0);
+    if (!before) g.find(0, -1);  // in the drop
+    CHECK(g.settled(4));
+    g.find(0);  // and play goes on, whoever hosts now
+    g.find(1, -1);
+    g.find(2);
+    CHECK(g.settled(5));
+  }
+}
+
 TEST_CASE("session counts: a heart container whose answer was lost in a drop is there once, for its finder too") {
   CountGame g(2);
   REQUIRE(g.settled(0));

@@ -267,7 +267,7 @@ void EnetServer::send_small(ENetPeer* peer, const std::string& why) {
   drop_now(peer, net::kDisconnectSmallDatagrams, why);
 }
 
-void EnetServer::drop_now(ENetPeer* peer, enet_uint32 code, const std::string& why) {
+void EnetServer::drop_now(ENetPeer* peer, enet_uint32 code, const std::string& why, bool tell) {
   const ConnectionId id = id_of(peer);
   std::string link = why;
   if (auto seen = links_.find(id); seen != links_.end()) {
@@ -283,7 +283,11 @@ void EnetServer::drop_now(ENetPeer* peer, enet_uint32 code, const std::string& w
   delay_.forget(in_lane(id));
   delay_.forget(out_lane(id));
   peer->data = nullptr;
-  enet_peer_disconnect_now(peer, code);
+  if (tell) {
+    enet_peer_disconnect_now(peer, code);
+  } else {
+    enet_peer_reset(peer);
+  }
   session_.disconnected(id, now_us(), link);
   apply_actions();
 }
@@ -399,6 +403,7 @@ static std::uint16_t type_on_wire(const std::vector<std::uint8_t>& plain) {
 }
 
 void EnetServer::apply_actions() {
+  std::vector<ENetPeer*> left;   // closed at once (DisconnectAction::now), after the loop: drop_now applies actions too
   for (Action& action : session_.take_actions()) {
     if (auto* send = std::get_if<SendAction>(&action)) {
       auto it = peers_.find(send->to);
@@ -426,6 +431,10 @@ void EnetServer::apply_actions() {
     } else if (auto* drop = std::get_if<DisconnectAction>(&action)) {
       auto it = peers_.find(drop->who);
       if (it == peers_.end()) continue;
+      if (drop->now && !options_.test_delay.on()) {
+        left.push_back(it->second);
+        continue;
+      }
       // After what is queued for it (a REFUSED) has gone out.
       if (options_.test_delay.on()) {
         held_.push(delay_.due(out_lane(drop->who), now_us()), Held{Held::Kind::drop, drop->who, 0, {}, {}});
@@ -433,6 +442,9 @@ void EnetServer::apply_actions() {
         enet_peer_disconnect_later(it->second, 0);
       }
     }
+  }
+  for (ENetPeer* peer : left) {
+    if (peer->data != nullptr) drop_now(peer, 0, "its game came back on a new connection", false);
   }
   drop_refused();
 }

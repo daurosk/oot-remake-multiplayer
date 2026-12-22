@@ -1244,6 +1244,99 @@ TEST_CASE("flag watcher: a short drop with no title keeps the game's own change 
   CHECK(w.stats().offline_loads == 0);
 }
 
+// ---- fix-host-away-key-short-0152: what a host stated on a dead link ----
+
+namespace {
+const FlagKey kOpened = FlagKey::key64_flag(0x7700ull);  // a key's chest, a one-time pickup
+
+struct ExHost {
+  FakeStore store = game();
+  FlagWatcher w{SharedFlags({kDoor, kKey0, kKey1}), FlagRole::host};
+  ExHost() {
+    store.set(kOpened, 0);
+    CHECK(w.share_pickup(kOpened));
+    w.receive(proto::FlagLoad{7, 0});
+    frames(3);
+    store.set(kDoor, 1);
+    store.set(kOpened, 1);
+    CHECK(only<proto::FlagState>(w.frame(store)).size() == 2);  // stated once, never delivered
+  }
+  void frames(int n) {
+    for (int i = 0; i < n; ++i) w.frame(store);
+  }
+  // Back as the next host's guest: the welcome, the room and the snapshot in one frame.
+  std::vector<proto::Message> rejoin(std::uint32_t room = 7, std::vector<proto::FlagEntry> flags = {entry(kDoor, 0),
+                                                                                                    entry(kKey0, 0)}) {
+    w.reset();
+    w.set_role(FlagRole::player);
+    w.receive(proto::FlagLoad{room, 2});
+    w.receive(proto::FlagSnapshot{0, 1, std::move(flags)});
+    return decode(w.frame(store));
+  }
+};
+}  // namespace
+
+TEST_CASE("flag watcher: an old host back as a guest sends what it stated on the dead link (door and chest)") {
+  ExHost h;
+  const auto out = h.rejoin();
+  REQUIRE(out.size() == 2);
+  CHECK(std::get<proto::FlagLoad>(out[0]) == proto::FlagLoad{7, 2});  // after the join's ack
+  CHECK(std::get<proto::FlagSet>(out[1]).flags == std::vector{entry(kDoor, 1), entry(kOpened, 1)});
+  CHECK(h.store.get(kDoor) == 1);
+  CHECK(h.w.pending() == 2);
+  CHECK(h.w.stats().unsure_resent == 2);
+  h.w.receive(state({entry(kDoor, 1), entry(kOpened, 1)}));
+  for (int i = 0; i < 5; ++i) CHECK(h.w.frame(h.store).empty());
+  CHECK(h.w.pending() == 0);
+}
+
+TEST_CASE("flag watcher: an old host's delivered, old, or replaced changes are not sent again") {
+  ExHost h;
+  std::vector<proto::Message> out;
+  std::uint32_t door = 0;
+  SUBCASE("the group has them") {
+    out = h.rejoin(7, {entry(kDoor, 1), entry(kOpened, 1)});
+    door = 1;
+  }
+  SUBCASE("another room") { out = h.rejoin(8); }
+  SUBCASE("stated long before the drop") {
+    h.frames(41 * 60);
+    out = h.rejoin();
+  }
+  SUBCASE("a title in the drop") {
+    h.w.set_title(true);
+    h.w.set_title(false);
+    out = h.rejoin();
+  }
+  for (const auto& m : out) CHECK_FALSE(std::holds_alternative<proto::FlagSet>(m));
+  CHECK(h.store.get(kDoor) == door);
+  CHECK(h.w.stats().unsure_resent == 0);
+}
+
+TEST_CASE("flag watcher: the next host's save load wins over what an old host stated on a dead link") {
+  ExHost h;
+  h.w.reset();
+  h.w.set_role(FlagRole::player);
+  h.w.receive(proto::FlagLoad{7, 2});
+  h.w.receive(proto::FlagSnapshot{0, 1, {entry(kDoor, 0)}});
+  h.w.receive(proto::FlagReset{2, {entry(kDoor, 0), entry(kOpened, 0)}, 2});
+  for (const auto& m : decode(h.w.frame(h.store))) CHECK_FALSE(std::holds_alternative<proto::FlagSet>(m));
+  CHECK(h.store.get(kDoor) == 0);
+  CHECK(h.store.get(kOpened) == 0);
+}
+
+TEST_CASE("flag watcher: a host that hosts again states what the server's answer to its table lacks") {
+  ExHost h;
+  h.w.reset();
+  h.w.receive(proto::FlagLoad{7, 0});
+  h.w.request_snapshot();
+  h.frames(2);
+  h.w.receive(state({entry(kDoor, 0), entry(kOpened, 0)}));  // Session::on_flag_snapshot: the server's value on a clash
+  CHECK(only<proto::FlagState>(h.w.frame(h.store)) == std::vector{entry(kDoor, 1), entry(kOpened, 1)});
+  CHECK(h.store.get(kDoor) == 1);
+  CHECK(h.w.frame(h.store).empty());
+}
+
 TEST_CASE("flag watcher: one flag back with no Link is no save load: the old rules hold for a guest") {
   FakeStore store = game();
   FlagWatcher w(shared(), FlagRole::player);

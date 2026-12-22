@@ -144,6 +144,7 @@ struct FlagStats {
   // while not connected (H4).
   std::uint64_t counts_acked = 0;
   std::uint64_t away_loads_shifted = 0;
+  std::uint64_t unsure_resent = 0;  // a host's changes lost with its connection, sent again once back in the room
 };
 
 class FlagWatcher {
@@ -1020,6 +1021,18 @@ class FlagWatcher {
   // H4 (frame_away): our counts as last read in play while not connected; a load began since.
   Table away_counts_;
   bool away_load_ = false;
+  // fix-host-away-key-short-0152: a host's own changes go out once, with no answer. On a link that is dead and not yet
+  // known to be, they are lost, but its counts are not (its client keeps those until the server has them): a key's use
+  // reached the group and the door it opened did not. So the raises of the last kUnsureFrames are kept with the value
+  // before each; back in the same room, one the group still lacks is sent as a change made now (keep_unsure).
+  static constexpr std::uint64_t kUnsureFrames = 40 * 60;  // longer than a client waits on a silent server (30 s)
+  struct Unsure {
+    protocol::FlagEntry before;
+    std::uint64_t at = 0;
+  };
+  std::map<FlagKey, Unsure> unsure_;
+  bool unsure_due_ = false;  // reset() while host: judged by the join snapshot, or as host again by the server's answer
+  bool keep_unsure(FlagStore& store, const protocol::FlagEntry& group);
   // What a load in the drop changed a count by is the load's: last_ moves with it, so (game now - last_) stays what
   // our game did in play.
   void shift_away(const FlagKey& key, const protocol::FlagEntry& now);

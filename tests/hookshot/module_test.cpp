@@ -2729,6 +2729,8 @@ TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's 
     CHECK(follow_body.find("if (const int go = g_tree_go.exchange(-1); go >= 0) {") != std::string::npos);
     CHECK(follow_body.find("CoopPause::NativeGo(page);") != std::string::npos);
     CHECK(follow_body.find("g_page.MinusEnterList();") != std::string::npos);
+    // (the Squadala window over the - menu moves the same menu: its page is not sent back to the first one while it shows)
+    CHECK(follow_body.find("if (!first && !CoopPause::TabShown()) CoopPause::NativeGo(P::kMain)") != std::string::npos);
     CHECK(tab.find("WantLobby(1, NowMs());") != std::string::npos);   // (F6: the Lobby tab's Players page; native-tabs P3 L6: kept until our tabs show)
     CHECK(tab.find("View::k") == std::string::npos);   // (G3b: the old views are gone, one home per thing)
 }

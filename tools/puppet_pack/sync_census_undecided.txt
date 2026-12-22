@@ -20,7 +20,6 @@ family GanonCastle_MasterSword
 family Gerudo_CowBoneDecoration
 family Gerudo_PalmFruit
 family Gerudo_PalmTree
-family Gerudo_StoneStatue
 family Goron_Carpet
 family Graveyard_DiggingHoleSoil
 family Graveyard_Monument
@@ -45,14 +44,9 @@ family Tree_Tutorial
 family TriForcePoint
 flag HavePlayedEvent.Dm_FinalBattle_0010
 flag MiniGame_ChoiceTreasure_IsClear
-flag MiniGame_ChoiceTreasure_IsClear
 plug FireTemple_MoveFloor.RequestMove
 plug FireTemple_RiseFloor.RequestMove
 plug FireWallPlane.Burning
 plug GanonCastle_BrokenRubble.Dead
-plug Gerudo_StoneStatue.IsOn_Xm
-plug Gerudo_StoneStatue.IsOn_Xp
-plug Gerudo_StoneStatue.IsOn_Zm
-plug Gerudo_StoneStatue.IsOn_Zp
 plug Tree.IsShake
 plug Tree_Tutorial.IsShake

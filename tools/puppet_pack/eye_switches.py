@@ -824,8 +824,10 @@ def trigger_guards(askers, keep, shared, keys, one_way, plugs, world=None):
             if near and all(guard == "own" for _, guard in near):
                 # sync-holes p1 (coop_room_objects.h kOwnGuard): the hold can complete our trigger, but only when our
                 # own player lit part of it: our own play of the event, no replay.
-                proofs.add((event, scene, f"{name}.{plug}: held by the switch share only while our own player's torch "
-                                          "of this event burns (our player took part: our own play)"))
+                what = ("our own player's torch of this event burns" if plug in ("Burning", "isBurning")
+                        else "an eye of this event our own player hit is on")
+                proofs.add((event, scene, f"{name}.{plug}: held by the switch share only while {what} "
+                                          "(our player took part: our own play)"))
             elif near and all(guard for _, guard in near):
                 # g3-objects' guarded line: the share holds the plug only once the guard flags are all on in our
                 # game, and those disarm our asker, so the shared plug cannot make it ask the event.

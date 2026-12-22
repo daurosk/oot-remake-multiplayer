@@ -10,8 +10,8 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (230 carried, 129 per player, 89 scenery, 75 derived, 43 undecided)
-- Plugs read by room graphs: 382 (256 carried, 72 derived, 44 per player, 10 undecided)
+- Families: 566 (231 carried, 129 per player, 89 scenery, 75 derived, 42 undecided)
+- Plugs read by room graphs: 382 (260 carried, 72 derived, 44 per player, 6 undecided)
 - Saved flags read or set by room graphs: 1621 (914 named by a shared list, 705 per player, 2 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
@@ -271,7 +271,7 @@ on the way needs another object's state too.
 | `Gerudo_PotFurnace` | 1 | 0 | GerudoFortress | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_QuickSand` | 12 | 0 | HountedWasteland | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_RotateFloor` | 1 | 1 | GerudoTrainingGround | carried | platforms |
-| `Gerudo_StoneStatue` | 1 | 1 | GerudoTrainingGround | undecided |  |
+| `Gerudo_StoneStatue` | 1 | 1 | GerudoTrainingGround | carried | switch share |
 | `Gerudo_StoneTablet` | 2 | 0 | HountedWasteland | per player | A sign, tablet or statue is read by the player who checks it. |
 | `Gerudo_SwitchShutter` | 53 | 52 | DreamWorld, GerudoFortress, GerudoTrainingGround | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Gimmick_AnswerPosAnchor` | 71 | 11 | DodongoCavern, DreamWorld, FireTemple, ForestTemple +9 | derived | made and removed by its room's logic only (inputs: none) |
@@ -730,10 +730,10 @@ on the way needs another object's state too.
 | `GanonCastle_BrokenRubble.Dead` | 10 | undecided |  |
 | `GerudoTrainingGround_FireWall.Burning` | 2 | derived | only drives StepSwitch.ForceTrunOff, GerudoTrainingGround_Dungeon_Room06_Fire |
 | `Gerudo_HorsebackArcheryPot.Dead` | 7 | per player | A minigame round is each player's own. |
-| `Gerudo_StoneStatue.IsOn_Xm` | 1 | undecided |  |
-| `Gerudo_StoneStatue.IsOn_Xp` | 1 | undecided |  |
-| `Gerudo_StoneStatue.IsOn_Zm` | 1 | undecided |  |
-| `Gerudo_StoneStatue.IsOn_Zp` | 1 | undecided |  |
+| `Gerudo_StoneStatue.IsOn_Xm` | 1 | carried | switch share |
+| `Gerudo_StoneStatue.IsOn_Xp` | 1 | carried | switch share |
+| `Gerudo_StoneStatue.IsOn_Zm` | 1 | carried | switch share |
+| `Gerudo_StoneStatue.IsOn_Zp` | 1 | carried | switch share |
 | `Gerudo_StoneStatue.isDownEnd` | 1 | derived | only drives EyeSwitch.IsFreeze |
 | `Gerudo_SwitchShutter.IsCreateToken` | 11 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Gerudo_SwitchShutter.IsFinishEvent` | 13 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |

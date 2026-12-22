@@ -572,7 +572,8 @@ constexpr Trigger kTriggers[] = {
 // raise it. Five leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
 // behind its guard, which is on once our asker is disarmed, so the hold cannot raise our trigger ('held by the switch
 // share only behind its guard'). A torch's Burning is held only while our own player's torch of the event burns
-// (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play.
+// (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play. So are the
+// Gerudo Training Ground statue's eyes (census-families-rest p10).
 //   BottomOfTheWell_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   Dm_DodongoCave_0010: BombFlowerChainExplosionManager.IsSuccessSameTimeExplodeNum: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   Dm_FireTemple_0029: flag FireTemple_Room14_HammmerStair_Complete: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
@@ -624,10 +625,10 @@ constexpr Trigger kTriggers[] = {
 //   GerudoTrainingGround_06_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   GerudoTrainingGround_08_FenceFallDown: Obj_StepSwitch_A_01.FirstOn: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   GerudoTrainingGround_10_FallTreasureBox: Obj_EyeSwitch_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xm: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xp: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zm: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zp: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xm: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xp: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zm: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zp: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
 //   IceCavern_Room01_DefeatEnemy: flag IceCavern_Room01_Unlocked: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   IceCavern_Room05_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   InsideGanonCastle_Dungeon_AppaerTreasureBox_08: Obj_StepSwitch_A_01.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)

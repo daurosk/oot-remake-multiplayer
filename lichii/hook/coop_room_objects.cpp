@@ -294,8 +294,8 @@ constexpr SwitchPlug kSwitchPlugs[] = {
     {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.1f, 89.6f, 47.9f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
     {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.6f, 89.6f, 44.6f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
     {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.7f, 89.6f, 46.3f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
-    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f}, "isBurning", "", ""},  // OperateAND+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_B3FB4F_EnemyClear]
-    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-176.7f, 41.3f, -66.8f}, "isBurning", "", ""},  // OperateAND+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_B3FB4F_EnemyClear]
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f}, "isBurning", "", ""},  // Obj_ShadowTemple_SpikeBoard_A_01+OperateAND+OperateANDFixInputTrue+OperateANDPulse+OperateOR+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_B3FB4F_EnemyClear]+TriggerNaviRequestBallonMessage
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-176.7f, 41.3f, -66.8f}, "isBurning", "", ""},  // Obj_ShadowTemple_SpikeBoard_A_01+OperateAND+OperateANDFixInputTrue+OperateANDPulse+OperateOR+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_19_SpikeBoardBreak_Right]+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_B3FB4F_EnemyClear]
     {"SpiritTemple", "Obj_CandleStick_A_02", {-17.4f, 104.7f, -47.3f}, "Burning", "own", "SpritTemple_Room05_AppearTreasure"},  // Gimmick_TreasureBoxAppear_Fall_c6e5.logic.module+OperateANDFixInputTrue; asks SpritTemple_Room05_AppearTreasure
     {"SpiritTemple", "Obj_CandleStick_A_02", {-13.2f, 104.7f, -47.3f}, "Burning", "own", "SpritTemple_Room05_AppearTreasure"},  // Gimmick_TreasureBoxAppear_Fall_c6e5.logic.module+OperateANDFixInputTrue; asks SpritTemple_Room05_AppearTreasure
     {"SpiritTemple", "Obj_CandleStick_A_02", {4.0f, 114.2f, -57.8f}, "Burning", "own", "SpritTemple_Room08_AppearTreasureBox"},  // Gimmick_TreasureBoxAppear_Magic_03_40d1.logic.module+OperateANDFixInputTrue; asks SpritTemple_Room08_AppearTreasureBox
@@ -311,6 +311,12 @@ constexpr SwitchPlug kSwitchPlugs[] = {
     {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {26.7f, 100.3f, -3.2f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
     // sync-holes p2: the light plugs that raise no event asker (LIGHT_PLUGS, light_lines).
     {"SpiritTemple", "Obj_SpiritTemple_Mirror_A_01", {-0.0f, 159.3f, -54.7f}, "LightHit", "", ""},  // Obj_SpiritTemple_RayShaft_A_06+OperateAND+TriggerGameDataSetBoolFalse[SpiritTemple_Room31_LightHit]+TriggerGameDataSetBoolTrue[SpiritTemple_Room31_LightHit]+TriggerGameDataSetBoolTrue[SpiritTemple_Room31_LightHit_After]
+    // census-families-rest p10: the statue's eyes (EYE_PLUGS), guard "own" as a torch: held only while an eye our
+    // own player hit is on.
+    {"GerudoTrainingGround", "Obj_Gerudo_StoneStatue_B_01", {-2.3f, 92.0f, -82.4f}, "IsOn_Xm", "own", "GerudoTrainingGround_Room04_StoneGimmick"},  // OperateAND; asks GerudoTrainingGround_Room04_StoneGimmick
+    {"GerudoTrainingGround", "Obj_Gerudo_StoneStatue_B_01", {-2.3f, 92.0f, -82.4f}, "IsOn_Xp", "own", "GerudoTrainingGround_Room04_StoneGimmick"},  // OperateAND; asks GerudoTrainingGround_Room04_StoneGimmick
+    {"GerudoTrainingGround", "Obj_Gerudo_StoneStatue_B_01", {-2.3f, 92.0f, -82.4f}, "IsOn_Zm", "own", "GerudoTrainingGround_Room04_StoneGimmick"},  // OperateAND; asks GerudoTrainingGround_Room04_StoneGimmick
+    {"GerudoTrainingGround", "Obj_Gerudo_StoneStatue_B_01", {-2.3f, 92.0f, -82.4f}, "IsOn_Zp", "own", "GerudoTrainingGround_Room04_StoneGimmick"},  // OperateAND; asks GerudoTrainingGround_Room04_StoneGimmick
 };
 // g3-objects (room_objects.py --eye-switches coop_eye_switch.cpp --dungeon coop_dungeon.cpp): read by room objects,
 // but the plug also raises an event asker that no flag stops (no flag deletes it or gates its trigger), so a
@@ -375,6 +381,8 @@ bool OwnGuarded(const SwitchPlug& line) {
 bool FireLine(const SwitchPlug& line) { return line.plug == "Burning" || line.plug == "isBurning"; }
 
 bool LightLine(const SwitchPlug& line) { return line.plug == "isLightMax" || line.plug == "LightHit"; }
+
+bool EyeLine(const SwitchPlug& line) { return line.plug.starts_with("IsOn_"); }
 
 bool SharedSwitchName(std::string_view name) {
     for (const SwitchPlug& s : kSwitchPlugs) {

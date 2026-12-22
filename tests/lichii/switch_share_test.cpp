@@ -749,3 +749,72 @@ TEST_CASE("switch share: sync-holes p1: a SWITCH_STATE naming an object not in t
     CHECK(b.Tick("ZoraDomain", {At(t, 0x40, false)}, true, 2, 1100, out, notes).empty());
     CHECK(out.empty());
 }
+
+TEST_CASE("switch share: sync-holes p6: the held fire lines are given to the flame, whatever their plug reads") {
+    const auto* t = Torch("ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {-14.3f, 103.8f, 17.8f});
+    Sharer b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    b.Tick("ZoraDomain", {At(t, 0x20, false)}, true, 2, 1000, out, notes);
+    CHECK(b.TakeFlames().empty());
+    b.Receive(TorchState(t, 1, true), 1000);
+    for (const bool plug : {false, true}) {
+        b.Tick("ZoraDomain", {At(t, 0x20, plug)}, true, 2, 1100, out, notes);
+        CHECK(b.TakeFlames() == std::vector<CoopTorchFlame::Torch>{{0x20, t}});
+    }
+    b.Receive(TorchState(t, 1, false), 1200);
+    b.Tick("ZoraDomain", {At(t, 0x20, true)}, true, 2, 1200, out, notes);
+    CHECK(b.TakeFlames().empty());
+    // A timed switch is no torch.
+    Game g;
+    g.self = 2;
+    proto::SwitchState m = TorchState(Plate(), 1, true);
+    g.sharer.Receive(m, 1000);
+    g.Tick(1000);
+    CHECK(g.holds.size() == 1);
+    CHECK(g.sharer.TakeFlames().empty());
+}
+
+TEST_CASE("switch share: sync-holes p6: a fire that began under a hold is never sent as our player's") {
+    const auto* t = Torch("ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {-14.3f, 103.8f, 17.8f});
+    Sharer b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    std::uint64_t now = 1000;
+    b.Receive(TorchState(t, 1, true), now);
+    b.Tick("ZoraDomain", {At(t, 0x20, false)}, true, 2, now, out, notes);
+    b.Tick("ZoraDomain", {At(t, 0x20, true)}, true, 2, now += 100, out, notes);
+    b.Receive(TorchState(t, 1, false), now);
+    // Ours burns on long after the echo time: still the other player's fire.
+    for (int i = 0; i < 60; ++i) b.Tick("ZoraDomain", {At(t, 0x20, true)}, true, 2, now += 100, out, notes);
+    CHECK(out.empty());
+    // It is out; then our player lights it: sent.
+    b.Tick("ZoraDomain", {At(t, 0x20, false)}, true, 2, now += 100, out, notes);
+    CHECK(out.empty());
+    b.Tick("ZoraDomain", {At(t, 0x20, true)}, true, 2, now += 100, out, notes);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].on);
+}
+
+TEST_CASE("switch share: sync-holes p6: a torch lit for another player does not count as ours for its event") {
+    const auto* t1 = Torch("DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {36.2f, 100.0f, -59.7f});
+    const auto* t2 = Torch("DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {40.8f, 100.0f, -41.1f});
+    Sharer b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    std::uint64_t now = 1000;
+    const auto walk = [&](bool p1, bool p2) {
+        return b.Tick("DodongoCavern", {At(t1, 0x31, p1), At(t2, 0x32, p2)}, true, 2, now += 100, out, notes);
+    };
+    walk(false, true);  // B's player lit torch 2
+    b.Receive(TorchState(t1, 1, true), now);
+    CHECK(walk(false, true).size() == 1);
+    b.Receive(TorchState(t1, 1, false), now);
+    walk(true, true);
+    now += kEchoMs;
+    // B's own torch 2 is out, torch 1 still burns from the hold: a new torch of A's is not held.
+    walk(true, false);
+    b.Receive(TorchState(t2, 1, true), now);
+    walk(true, false);
+    CHECK(walk(true, false).empty());
+}

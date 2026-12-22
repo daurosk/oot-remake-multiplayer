@@ -746,11 +746,13 @@ Plugs that also raise an event asker (g3-objects; owner 07:40 UTC 2026-11-17: a 
 - A line that raises no event asker (Zora's Domain, the torch near the Goron, the spike boards) is held like a timed switch.
 - A line that raises one (Dodongo's torch room, the Deku Tree basement, Water room 17, ...) has the guard `own`: it is held only while one of our own player's torches of the same event burns. Our player took part, so our asker asking the event is our own play. A game whose player lit nothing holds nothing and gets the event's result as before, with no replay.
 - Two players who complete a room together each play its event once: another player's result is dropped once our game played it, and a story start is not replayed after our own.
-- The other player's torch counts as lit; its flame is not drawn. Fire walls are not in the table: they burn from their own wired input (the room's switches and flags). Neither are the spider webs (their key path).
+- **The flame (sync-holes p6, `coop_torch_flame.{h,cpp}`).** A held torch also burns: our own torch is asked to catch fire with the function its own AI uses (the AI nodes `OneShotChemicalRequestIgnite`, `main+0x28bfd90`, and `OneShotChemicalRequestExtinguish`, `main+0x8d7a40`, on a node block of ours). Its own AI then plays the flame and runs its own 15 s; it is put out when the lighter's goes out. A torch our own player lit, or one the room drives (`ForceControl` on), is left alone. A spike board burns once and is not put out. The chemistry writes `Burning` from the fire's state at every update (`main+0x2ddc774`), so a torch that really burns also keeps its plug on. A fire that began under a hold is never sent as our own. A torch with the guard `own` that is not held shows no flame: a real fire would raise our asker. `LICHII_COOP_TORCH_FLAME=0` turns only the flame off. Test: `torch_flame_test.cpp`.
+- Fire walls are not in the table: they burn from their own wired input (the room's switches and flags). Neither are the spider webs (their key path).
 - Tests: `switch_share_test.cpp` and `test_room_objects.py` (sync-holes p1, fire plugs).
 
 Logs:
 - `coop: sync: torch from P<n>: <torch> <plug> at x y z (held)` / `(not held)`
+- `coop: sync: flame: <torch> at x y z: lit for another player` / `took no fire; left as it is while held` / `did not go out when asked`
 - `coop: switch share: <switch> <plug> at x y z: our player's press: sent`
 - `...: room loaded with its load guard on: our asker is gone` / `...off: our asker stays, not held this visit`
 - `...: another player's is on: ours held on, its own logic runs`

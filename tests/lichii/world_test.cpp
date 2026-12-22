@@ -1238,7 +1238,7 @@ TEST_CASE("world: the last field's rubble breaks for everyone, and a retry's new
     Walk(a, 1000 * kMs, {Thing(0x100, 0x11, 6, kRubble)});
     const auto broke = Sent<proto::WorldBreak>(Walk(a, 1100 * kMs, {Thing(0x100, 0x11, 0, kRubble)}));
     REQUIRE(broke.size() == 1);
-    CHECK_FALSE(broke[0].restored);
+    CHECK(broke[0].flags == 0);
     WorldSync b;
     Walk(b, 1000 * kMs, {Thing(0x200, 0x11, 6, kRubble)});
     Walk(b, 5000 * kMs, {Thing(0x200, 0x11, 6, kRubble)});
@@ -1250,7 +1250,7 @@ TEST_CASE("world: the last field's rubble breaks for everyone, and a retry's new
     for (std::uint64_t t = 1200; t < 6000; t += 100) Walk(a, t * kMs, {});
     const auto again = Sent<proto::WorldBreak>(Walk(a, 6000 * kMs, {Thing(0x300, 0x11, 6, kRubble)}));
     REQUIRE(again.size() == 1);
-    CHECK(again[0].restored);
+    CHECK(again[0].flags == proto::world_break::restored);
 }
 
 TEST_CASE("world: another player's break takes our copy's life, then the copy if it stays") {

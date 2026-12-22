@@ -6076,6 +6076,97 @@ TEST_CASE("dungeon items: a kept watcher that gets no join snapshot judges its c
   CHECK(t.keys(t.host_game) == 3);
 }
 
+// fix-trial-home-count-wait-0152: home from a Trial of Courage run is no reconnect: no join snapshot comes, so no wait.
+TEST_CASE("dungeon items: a key used just after a run is sent at once (fix-trial-home-count-wait-0152)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 4);
+    t.run();
+    Joiner j(r, 4);
+    run3(t, j, FlagWatcher::kSettleFrames + 4);
+    j.w.set_run(true);
+    j.keys(0);  // the run file's
+    run3(t, j, 3);
+    j.keys(4);  // the story save
+    j.w.set_run(false);
+    run3(t, j, 1);  // the baseline
+    CHECK(t.keys(t.host_game) == 4);
+    j.keys(3);
+    const auto sent = entries(j.w.frame(j.store));
+    CHECK(std::ranges::count_if(sent, [&](const proto::FlagEntry& e) { return e.key == r.keys; }) == 1);
+  }
+}
+
+TEST_CASE("dungeon items: a reconnect in a run: the room's keys are taken at home, then our play counts at once (fix-trial-home-count-wait-0152)") {
+  for (const std::uint32_t room : {1u, 2u}) {  // the same room; one hosted again
+    for (const bool in_run : {true, false}) {  // the join snapshot in the run; live at home
+      CAPTURE(room);
+      CAPTURE(in_run);
+      const DungeonRow r = dungeon_rows()[0];
+      TwoGames t(r);
+      t.keys(t.host_game, 4);
+      t.run();
+      Joiner j(r, 4);
+      j.w.receive(proto::FlagLoad{1, 0});
+      j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+      run3(t, j, FlagWatcher::kSettleFrames + 4);
+      REQUIRE(j.keys() == 4);
+      j.w.set_run(true);
+      j.keys(0);
+      run3(t, j, 2);
+      j.w.reset();
+      t.keys(t.host_game, 3);  // meanwhile the group used one
+      t.run();
+      j.w.receive(proto::FlagLoad{room, 0});
+      if (in_run) j.w.receive(proto::FlagSnapshot{0, 1, j.table(3)});
+      run3(t, j, 2);
+      j.keys(4);  // the story save
+      j.w.set_run(false);
+      run3(t, j, 1);
+      if (!in_run) j.w.receive(proto::FlagSnapshot{0, 1, j.table(3)});
+      run3(t, j, 3);
+      CHECK(t.keys(t.host_game) == 3);
+      CHECK(j.keys() == 3);
+      j.keys(2);
+      run3(t, j, 2);
+      CHECK(t.keys(t.host_game) == 2);
+      CHECK(t.keys(t.guest_game) == 2);
+      CHECK(j.keys() == 2);
+    }
+  }
+}
+
+TEST_CASE("dungeon items: a load in a drop before a run is not judged at a later drop (fix-trial-home-count-wait-0152)") {
+  const DungeonRow r = dungeon_rows()[0];
+  TwoGames t(r);
+  t.keys(t.host_game, 4);
+  t.run();
+  Joiner j(r, 4);
+  j.w.receive(proto::FlagLoad{1, 0});
+  j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+  run3(t, j, FlagWatcher::kSettleFrames + 4);
+  j.w.frame_away(j.store, false);
+  j.w.frame_away(j.store, true);  // a load began in the drop
+  j.w.reset();
+  j.w.set_run(true);  // the run starts before the join snapshot
+  run3(t, j, 2);
+  j.keys(2);  // the story save
+  t.keys(t.host_game, 2);
+  t.run();
+  j.w.set_run(false);
+  run3(t, j, 4);
+  REQUIRE(t.keys(t.host_game) == 2);
+  j.w.reset();  // a short drop, a key used in it
+  j.keys(1);
+  run3(t, j, 1);
+  j.w.receive(proto::FlagLoad{1, 0});
+  j.w.receive(proto::FlagSnapshot{0, 1, j.table(2)});
+  run3(t, j, 4);
+  CHECK(t.keys(t.host_game) == 1);
+  CHECK(j.keys() == 1);
+}
+
 TEST_CASE("dungeon items: the group's keys refused at the end of a guest's save load wait, the save's are not sent (fix-rehost-small-keys-0152)") {
   for (const DungeonRow& r : dungeon_rows()) {
     CAPTURE(r.name);

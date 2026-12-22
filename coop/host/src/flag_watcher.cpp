@@ -701,6 +701,12 @@ void FlagWatcher::set_run(bool on) {
   away_.due = true;
   away_.read = false;
   last_.clear();
+  // fix-trial-home-count-wait-0152: no reconnect, so no join snapshot is on its way: our counts are judged from the
+  // new baseline on, as a first join's (reset() saw last_ still full and began the wait). A room joined in the run
+  // too: last_ is this save's own count, not the old room's.
+  join_counts_ = false;
+  away_counts_.clear();
+  away_load_ = false;
   unwritten_.clear();
   unwritten_exact_.clear();
   unadded_.clear();

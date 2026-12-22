@@ -178,6 +178,7 @@ class HookRulesTest(unittest.TestCase):
         self.assertIn("DodongoCavern_CandleStick", c.flags)
         self.assertIn("InsideTheDekuTree_BossArea_ShutIn", c.not_shared)
         self.assertEqual(c.of(["Obj_Fairy_HidingHole_FairyFountain"]), [])  # drops are not placed objects
+        self.assertEqual([l for l, _ in c.of(["Obj_InsideGanonCastle_BrokenFloor_A_01"])], ["boss orders"])
         self.assertEqual(c.of(["Obj_CandleStick_TimeExtinguish_A_01"]), [])  # phase 1 gives it its carrier
 
 

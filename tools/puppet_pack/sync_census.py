@@ -395,6 +395,8 @@ class Carriers:
         self.story_items = {l for l in _lits(story) if l.startswith("Item_")}
         bean = _read(repo, os.path.join(HOOK, "coop_bean_spots.h"))
         self.bean = "Obj_SmallFarm_" in bean and "IsPlantedMagicBean_SmallFarm" in bean
+        orders = _read(repo, os.path.join(HOOK, "coop_boss_orders.h"))
+        self.boss_tiles = "ExecuteInsideGanonCastleBrokenFloorAI" in orders and "kTileReceive" in orders
         dungeon_h = _read(repo, os.path.join(HOOK, "coop_dungeon.h"))
         self.song_signs = "Obj_SongOfTimeSign_A_01" in dungeon_h and "kSongOfTimeFlags" in _read(
             repo, os.path.join(HOOK, "coop_dungeon.cpp"))
@@ -445,6 +447,8 @@ class Carriers:
             out.append(("bean spots", ALL))  # coop_bean_spots.h: IsPlantedMagicBean_SmallFarm.<soil>
         if self.song_signs and any(n.startswith("Obj_SongOfTimeSign_") for n in names):
             out.append(("song of time signs", ALL))  # coop_dungeon.cpp kSongOfTimeFlags
+        if self.boss_tiles and "Obj_InsideGanonCastle_BrokenFloor_A_01" in names:
+            out.append(("boss orders", ALL))  # coop_boss_orders.h kTileReceive: Ganondorf's marks and falls of a tile
         for label, lits in self.tables:
             if any(_named(names, l) for l in lits):
                 out.append((label, ALL))
@@ -582,7 +586,8 @@ def markdown(doc, carriers, reasons, undecided):
            "moved object's place and turn, a switch its state; a table that names the actor delivers all of them.",
            "Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),",
            "event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's",
-           "Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.",
+           "Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,",
+           "boss orders = coop_boss_orders.h kTileReceive (Ganondorf's floor tiles).",
            "**derived** = made and removed by its room's logic only (no plug of it read, no input but create, delete,",
            "reset, no life and no AI of its own): each game computes it from the flags and plugs that feed it,",
            "which are census lines themselves.",

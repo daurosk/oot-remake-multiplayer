@@ -10,9 +10,9 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (220 carried, 108 per player, 84 scenery, 28 derived, 126 undecided)
-- Plugs read by room graphs: 382 (250 carried, 79 per player, 53 undecided)
-- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 68 per player, 695 undecided)
+- Families: 566 (221 carried, 122 per player, 84 scenery, 28 derived, 111 undecided)
+- Plugs read by room graphs: 382 (250 carried, 85 per player, 47 undecided)
+- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 107 per player, 656 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -22,7 +22,8 @@ A carrier delivers only its own plugs: world and take the life (Dead, Logic_Aliv
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
 event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's
-Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
+Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,
+boss orders = coop_boss_orders.h kTileReceive (Ganondorf's floor tiles).
 **derived** = made and removed by its room's logic only (no plug of it read, no input but create, delete,
 reset, no life and no AI of its own): each game computes it from the flags and plugs that feed it,
 which are census lines themselves.
@@ -93,9 +94,9 @@ which are census lines themselves.
 | `Common_Fragment_BrokenIronRock` | 222 | 0 | DeathMountainCrater, DeathMountainTrail, DesertColossus, FireTemple +5 | scenery | no logic node, no life, no AI in its pack |
 | `Common_Fragment_BrokenRock` | 550 | 0 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, DodongoCavern +10 | carried | world, take |
 | `CrumblingGanonCastle_CrackWall` | 3 | 3 | GanonCastle | carried | world, take |
-| `CrumblingGanonCastle_CrumblingBackground` | 8 | 8 | GanonCastle | undecided |  |
+| `CrumblingGanonCastle_CrumblingBackground` | 8 | 8 | GanonCastle | per player | The tower falls apart around each player's own run. |
 | `CrumblingGanonCastle_CrumblingPlatform` | 5 | 5 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
-| `CrumblingGanonCastle_CrumblingRubble` | 2 | 2 | GanonCastle | undecided |  |
+| `CrumblingGanonCastle_CrumblingRubble` | 2 | 2 | GanonCastle | per player | The tower falls apart around each player's own run. |
 | `CrumblingGanonCastle_HookShotTarget` | 1 | 1 | GanonCastle | per player | Targets are scenery; the ones a switch reveals come with the switch. |
 | `DeathMtCrater_LavaFall` | 40 | 0 | DeathMountainCrater | undecided |  |
 | `DeathMtCrater_Signboard` | 2 | 0 | DeathMountainCrater | carried | world, take |
@@ -233,11 +234,11 @@ which are census lines themselves.
 | `ForestTemple_TwistedCorridor` | 2 | 2 | ForestTemple | undecided |  |
 | `ForestTemple_WaterPlane` | 2 | 0 | ForestTemple | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_WaterPlaneDynamic` | 1 | 0 | ForestTemple | carried | group flag, presence gates |
-| `GanonCastle_Barrier` | 1 | 1 | InsideGanonCastle | undecided |  |
+| `GanonCastle_Barrier` | 1 | 1 | InsideGanonCastle | per player | Its room deletes it by the shared flag InsideGanonCastle_IsAllBarrierClear, read live (derived per game). |
 | `GanonCastle_Bridge` | 1 | 1 | GanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Create) |
 | `GanonCastle_BrokenRubble` | 28 | 28 | DreamWorld, GanonCastle | undecided |  |
 | `GanonCastle_CandleStick` | 16 | 0 | GanonCastle | scenery | no logic node, no life, no AI in its pack |
-| `GanonCastle_CastleGate` | 2 | 2 | GanonCastle | undecided |  |
+| `GanonCastle_CastleGate` | 2 | 2 | GanonCastle | per player | The gate outside opens for everyone by the shared flag GanonCastle_IsOpenMainGate; the escape's last gate opens when your own Zelda reaches it. |
 | `GanonCastle_FallingRockManager` | 1 | 1 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
 | `GanonCastle_FireWall` | 38 | 38 | DreamWorld, GanonCastle | undecided |  |
 | `GanonCastle_FireWallCircle` | 2 | 2 | DreamWorld, GanonCastle | undecided |  |
@@ -326,20 +327,20 @@ which are census lines themselves.
 | `IceCave_SwitchShutter` | 2 | 2 | DreamWorld, IceCavern | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_TBoxPedestal` | 2 | 0 | DreamWorld, IceCavern | scenery | no logic node, no life, no AI in its pack |
 | `InsideGanonCastle_Abyss_Lava` | 1 | 0 | InsideGanonCastle | scenery | no logic node, no life, no AI in its pack |
-| `InsideGanonCastle_BrokenFloor` | 160 | 0 | DreamWorld, InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_BrokenFloor` | 160 | 0 | DreamWorld, InsideGanonCastle | carried | boss orders |
 | `InsideGanonCastle_CandleStand` | 154 | 0 | DreamWorld, GanonCastle, InsideGanonCastle | scenery | no logic node, no life, no AI in its pack |
-| `InsideGanonCastle_Core` | 6 | 6 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_Core` | 6 | 6 | InsideGanonCastle | per player | Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game). |
 | `InsideGanonCastle_ElevatedFloor` | 1 | 1 | InsideGanonCastle | carried | lift ride |
 | `InsideGanonCastle_ExtendingPlatform` | 1 | 0 | InsideGanonCastle | carried | platforms, group flag |
 | `InsideGanonCastle_Fire` | 12 | 12 | InsideGanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `InsideGanonCastle_GlassTruth` | 17 | 13 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_IronKnuckle_Chair` | 4 | 2 | DreamWorld, InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_LobbyTube` | 6 | 6 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_RayShaft` | 1 | 1 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_GlassTruth` | 17 | 13 | InsideGanonCastle | per player | The Lens of Truth shows hidden things only to the player using it; room 08's glass floors follow each game's own torch, and the event it starts is shared. |
+| `InsideGanonCastle_IronKnuckle_Chair` | 4 | 2 | DreamWorld, InsideGanonCastle | per player | Its room deletes it by the shared Room24 ChairBroken flags, set when it breaks (derived per game). |
+| `InsideGanonCastle_LobbyTube` | 6 | 6 | InsideGanonCastle | per player | Its room turns it off from the trial's shared BarrierRemove flag, read live (derived per game). |
+| `InsideGanonCastle_RayShaft` | 1 | 1 | InsideGanonCastle | per player | Its room makes it once the room's spider web is gone, and the web is shared (derived per game). |
 | `InsideGanonCastle_RoofBlackFade` | 1 | 1 | InsideGanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `InsideGanonCastle_SageRoomTube` | 6 | 6 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_SageSymbol` | 6 | 6 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_SinkFloor` | 1 | 0 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_SageRoomTube` | 6 | 6 | InsideGanonCastle | per player | Its room turns it off from the trial's shared BarrierRemove flag, read live (derived per game). |
+| `InsideGanonCastle_SageSymbol` | 6 | 6 | InsideGanonCastle | per player | Its room lights it from the trial's shared BarrierRemove flag, read live (derived per game). |
+| `InsideGanonCastle_SinkFloor` | 1 | 0 | InsideGanonCastle | per player | A sinking floor sinks under the player standing on it. |
 | `InsideGanonCastle_SpiderWeb` | 1 | 1 | InsideGanonCastle | carried | world, take, keys |
 | `InsideGanonCastle_SwitchShutter` | 33 | 33 | DreamWorld, InsideGanonCastle | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `InsideJabu_Jabu_ElevatorLift` | 3 | 3 | DreamWorld, InsideJabuJabuBelly | carried | platforms, lift ride |
@@ -368,8 +369,8 @@ which are census lines themselves.
 | `InsideTheDekuTree_ThornStick` | 1 | 1 | InsideTheDekuTree | undecided |  |
 | `InsideTheDekuTree_WaterGate` | 1 | 1 | InsideTheDekuTree | undecided |  |
 | `InsideTheDekuTree_WaterPlane` | 1 | 0 | InsideTheDekuTree | scenery | no logic node, no life, no AI in its pack |
-| `IronKnuckle_Chair` | 5 | 4 | DreamWorld, SpiritTemple | undecided |  |
-| `IronKnuckle_Pillar` | 30 | 18 | DreamWorld, SpiritTemple | undecided |  |
+| `IronKnuckle_Chair` | 5 | 4 | DreamWorld, SpiritTemple | per player | Its room deletes it by the Spirit Temple's shared ChairBroken flags, set when it breaks (derived per game). |
+| `IronKnuckle_Pillar` | 30 | 18 | DreamWorld, SpiritTemple | per player | Its room deletes it by the Spirit Temple's shared PillarBroken flags, set when it breaks (derived per game). |
 | `Kakariko_Area` | 4 | 4 | KakarikoVillage | undecided |  |
 | `Kakariko_Bed` | 9 | 0 | KakarikoVillage | scenery | no logic node, no life, no AI in its pack |
 | `Kakariko_CookingPot` | 6 | 0 | KakarikoVillage | scenery | no logic node, no life, no AI in its pack |
@@ -772,10 +773,10 @@ which are census lines themselves.
 | `IceCave_SwitchShutter.IsPushPlusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_SwitchShutter.LockMinusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_SwitchShutter.LockPlusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_Core.Dead` | 6 | undecided |  |
-| `InsideGanonCastle_Core.IsLifeZero` | 6 | undecided |  |
-| `InsideGanonCastle_ElevatedFloor.StoppingAtBase` | 1 | undecided |  |
-| `InsideGanonCastle_IronKnuckle_Chair.Dead` | 2 | undecided |  |
+| `InsideGanonCastle_Core.Dead` | 6 | per player | Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game). |
+| `InsideGanonCastle_Core.IsLifeZero` | 6 | per player | Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game). |
+| `InsideGanonCastle_ElevatedFloor.StoppingAtBase` | 1 | per player | Only brings the lift to a player who already stands at its other end in their own game; the ride itself is shared. |
+| `InsideGanonCastle_IronKnuckle_Chair.Dead` | 2 | per player | Its room deletes it by the shared Room24 ChairBroken flags, set when it breaks (derived per game). |
 | `InsideGanonCastle_SpiderWeb.CanPassing` | 1 | carried | world, take, keys |
 | `InsideGanonCastle_SpiderWeb.Dead` | 1 | carried | world, take, keys |
 | `InsideGanonCastle_SwitchShutter.IsCreateToken` | 23 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
@@ -815,8 +816,8 @@ which are census lines themselves.
 | `InsideTheDekuTree_SpiderWeb.CanPassing` | 9 | carried | world, take, keys |
 | `InsideTheDekuTree_SpiderWeb.Dead` | 17 | carried | world, take, keys |
 | `InsideTheDekuTree_SpiderWeb.Logic_Alive` | 1 | carried | world, take, keys |
-| `IronKnuckle_Chair.Dead` | 3 | undecided |  |
-| `IronKnuckle_Pillar.Dead` | 18 | undecided |  |
+| `IronKnuckle_Chair.Dead` | 3 | per player | Its room deletes it by the Spirit Temple's shared ChairBroken flags, set when it breaks (derived per game). |
+| `IronKnuckle_Pillar.Dead` | 18 | per player | Its room deletes it by the Spirit Temple's shared PillarBroken flags, set when it breaks (derived per game). |
 | `Kakariko_Door.IsNotOpenDoor` | 6 | carried | doors |
 | `Kakariko_Door.IsOpenDoor` | 29 | carried | doors |
 | `Kakariko_Door.ReceiveDoActionFromOutdoor` | 8 | carried | doors |
@@ -997,7 +998,7 @@ Flags a hook or host list names are only counted above.
 | `Area_JumpDisplay_01` | Bool | KokiriForest | KokiriForest | undecided |  |
 | `Area_LookAroundDisplay_01` | Bool | KokiriForest | KokiriForest | undecided |  |
 | `Barrinade_doorFlag` | Bool | DreamWorld, InsideJabuJabuBelly |  | undecided |  |
-| `BgmLocalProperty_BGM_EscapeFromGanonTower` | Int |  | GanonCastle | undecided |  |
+| `BgmLocalProperty_BGM_EscapeFromGanonTower` | Int |  | GanonCastle | per player | The escape's music follows each player's own run. |
 | `BlowingOcarinaForBonooru` | Bool | HyruleField |  | undecided |  |
 | `BottomOfTheWell_Level_Room_01_InTheCenterArea` | Bool |  | BottomOfTheWell | undecided |  |
 | `BottomOfTheWell_Level_Room_01_InTheDivingArea` | Bool |  | BottomOfTheWell | undecided |  |
@@ -1053,31 +1054,31 @@ Flags a hook or host list names are only counted above.
 | `EnemyInfo_SelectBattle` | Bool | DreamWorld |  | undecided |  |
 | `Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `Enemy_MiddleBoss_IronKnuckle_Nabooru_BossAppear` | Bool | SpiritTemple |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_2F_FallDown` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_4F_BreakRoom` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_AreYouOkCheck` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_Bridge_ZeldaHoldON` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_CreateDistantView` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_EndTrap_Relief00_Play` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_EndTrap_Runaway00_Play` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_FailSafe_01` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_FailSafe_05` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IgnoreZeldaLookIKToPlayer` | Bool |  | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IsCaughtByFireTrap_3F` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IsRedeadAllDead` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IsZeldaArrivedWaitPoint` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_OpenLastGate` | Bool |  | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_SetBackRubble` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_StartFireTrap_3F` | Bool | GanonCastle |  | undecided |  |
+| `EscapeFromCrumblingGanonCastle_2F_FallDown` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_4F_BreakRoom` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_AreYouOkCheck` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_Bridge_ZeldaHoldON` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_CreateDistantView` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_EndTrap_Relief00_Play` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_EndTrap_Runaway00_Play` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_FailSafe_01` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_FailSafe_05` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IgnoreZeldaLookIKToPlayer` | Bool |  | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IsCaughtByFireTrap_3F` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IsRedeadAllDead` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IsZeldaArrivedWaitPoint` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_OpenLastGate` | Bool |  | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_SetBackRubble` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_StartFireTrap_3F` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
 | `FairySpirit_AppearPoint_WallOn` | Bool | BottomOfTheWell, ForestTemple |  | undecided |  |
-| `FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos` | Bool |  | DreamWorld, GanonCastle | undecided |  |
-| `FinalBattleField_Cloud` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FinalBattleField_ShouldDeleteMasterSword` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FinalBattleField_WhileGanonDown` | Bool |  | DreamWorld, GanonCastle | undecided |  |
-| `FinalBattleField_ZeldaPos_FirstHalf` | Bool | DreamWorld |  | undecided |  |
-| `FinalBattleField_ZeldaPos_SecondHalf` | Bool |  | DreamWorld, GanonCastle | undecided |  |
-| `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | undecided |  |
+| `FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos` | Bool |  | DreamWorld, GanonCastle | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_Cloud` | Bool | DreamWorld, GanonCastle |  | per player | The last field's own sky, set by each game's fight. |
+| `FinalBattleField_ShouldDeleteMasterSword` | Bool | DreamWorld, GanonCastle |  | per player | The dropped Master Sword is each player's own to pick up. |
+| `FinalBattleField_WhileGanonDown` | Bool |  | DreamWorld, GanonCastle | per player | Set by each game's own Ganon as he goes down. |
+| `FinalBattleField_ZeldaPos_FirstHalf` | Bool | DreamWorld |  | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_ZeldaPos_SecondHalf` | Bool |  | DreamWorld, GanonCastle | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | per player | Zelda's place in the last fight is each game's own. |
 | `FireArrow_HasPass1stTarget` | Bool | HyruleField | HyruleField | undecided |  |
 | `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | undecided |  |
 | `FireTemple_BossGroundChange` | Bool | FireTemple |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
@@ -1297,16 +1298,16 @@ Flags a hook or host list names are only counted above.
 | `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | undecided |  |
 | `IceCavern_Room07_RightSide` | Bool |  | IceCavern | undecided |  |
 | `Impa_InterestZeldaLullaby_NoCheckFlag` | Bool |  | HyruleCastle | undecided |  |
-| `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | undecided |  |
-| `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | undecided |  |
+| `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | per player | Read by one room node whose value nothing uses; the room's result, Room13_Cleared, is shared. |
+| `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | per player | Never read by the game; one player's own failed try (docs/dungeon.md). |
 | `InsideGanonCastle_IsEnterBossRoom` | Bool | InsideGanonCastle |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `InsideGanonCastle_NaviHelp_Room05_00` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `InsideGanonCastle_NaviHelp_Room12_00` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `InsideGanonCastle_NaviHint_02_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_06_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_08_02` | Bool |  | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_NaviHint_02_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_06_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_08_02` | Bool |  | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
 | `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
@@ -1639,12 +1640,12 @@ Flags a hook or host list names are only counted above.
 | `Npc_Hylia_Fishman_TakeOffHat` | Bool | HyruleField |  | undecided |  |
 | `Npc_Hylia_Malon_Child_NotAttentionEria` | Bool |  | Market | undecided |  |
 | `Npc_Hylia_Soldier_003_nullAttention` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_Zelda_Adult_EndlessRailPointWaitAS` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction01` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction03` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction04` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction07` | Bool | GanonCastle |  | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ReachedCastleGate` | Bool | GanonCastle | GanonCastle | undecided |  |
+| `Npc_Hylia_Zelda_Adult_EndlessRailPointWaitAS` | Bool |  | GanonCastle | per player | Zelda in the escape is each player's own; these are her steps on her own rail. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction01` | Bool |  | GanonCastle | per player | Zelda in the escape is each player's own; these are her steps on her own rail. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction03` | Bool |  | GanonCastle | per player | Zelda in the escape is each player's own; these are her steps on her own rail. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction04` | Bool |  | GanonCastle | per player | Zelda in the escape is each player's own; these are her steps on her own rail. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction07` | Bool | GanonCastle |  | per player | Zelda in the escape is each player's own; these are her steps on her own rail. |
+| `Npc_Hylia_Zelda_Adult_ReachedCastleGate` | Bool | GanonCastle | GanonCastle | per player | Zelda in the escape is each player's own; these are her steps on her own rail. |
 | `Npc_Hylia_Zelda_Child_Positioning_01` | Bool | HyruleCastle | HyruleCastle | undecided |  |
 | `Npc_Hylia_Zelda_Child_Positioning_02` | Bool | HyruleCastle | HyruleCastle | undecided |  |
 | `Npc_Ingo_Act_Farmear_Now` | Bool |  | HyruleField | undecided |  |
@@ -1708,7 +1709,7 @@ Flags a hook or host list names are only counted above.
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | undecided |  |
 | `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | undecided |  |
 | `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | undecided |  |
-| `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | undecided |  |
+| `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
 | `SubEvent_FindRichard_RichardRivival` | Bool | Market |  | undecided |  |
 | `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | undecided |  |
 | `SubEvent_GetScarecrow_Link_RightPosition` | Bool |  | HyruleField | undecided |  |

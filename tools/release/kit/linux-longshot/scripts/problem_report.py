@@ -372,6 +372,8 @@ def fingerprint(masked, exact=False):
     # two census lines naming other flags would share one print and the report would keep only the first.
     s = re.sub(r"^\[[^\]]*\]\s*", "", masked)
     if not exact:
+        # design-boss-takeover-stuck-0153 P0: a stuck take-over's own state ("; plan ...") is no kind of its own
+        s = re.sub(r"(take-over stuck: restarted \([^)]*?); plan [^)]*\)", r"\1)", s)
         s = re.sub(r"<([a-z]+)-\d+>", r"<\1>", s)
         s = re.sub(r"0x[0-9a-fA-F]+|\b[0-9a-f]{8,}\b", "#", s)
         s = re.sub(r"\d+(\.\d+)?", "#", s)

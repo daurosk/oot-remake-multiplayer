@@ -268,6 +268,8 @@ function Protect-ProblemNames([string]$Text, [System.Collections.Generic.HashSet
 function Get-ProblemFingerprint([string]$Masked, [switch]$Exact) {
     $s = $Masked -replace '^\[[^\]]*\]\s*', ''
     if (-not $Exact) {
+        # design-boss-takeover-stuck-0153 P0: a stuck take-over's own state ("; plan ...") is no kind of its own
+        $s = $s -replace '(take-over stuck: restarted \([^)]*?); plan [^)]*\)', '$1)'
         $s = $s -replace '<([a-z]+)-\d+>', '<$1>'
         $s = $s -replace '0x[0-9a-fA-F]+|\b[0-9a-f]{8,}\b', '#'
         $s = $s -replace '\d+(\.\d+)?', '#'

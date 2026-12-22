@@ -306,6 +306,14 @@ $boss = @($run.Events.Values | Where-Object { $_.Line -match 'giving up' })
 Check ($boss.Count -eq 1 -and $boss[0].Count -eq 2) 'the same problem twice is one problem counted twice'
 Check ((Get-ProblemFingerprint '[a] coop: x could not load slot 3 from <lan-1> after 12 ms') -eq
        (Get-ProblemFingerprint '[b] coop: x could not load slot 5 from <lan-2> after 40 ms')) 'a fingerprint ignores numbers and which address'
+# design-boss-takeover-stuck-0153 P0: the stuck take-over line's "; plan ..." is no kind of its own
+$tsHead = "coop: bosses: Enemy_DungeonBoss_Volvagia: take-over stuck: restarted ('DownDamage' 180 frames in one place with no hit, 3 s after it was made ours"
+$tsTail = '): its AI chooses again from its root (1 of 2)'
+foreach ($p in '; plan hit, 0 late, handed in same, held from 0 s, brain ? owner 4, attacking ?',
+               "; plan rechoose, 0 late, handed in 'Fly_Loop', held from 2 s, brain 7 owner 4, attacking 1") {
+    Check ((Get-ProblemFingerprint ($tsHead + $p + $tsTail)) -eq (Get-ProblemFingerprint ($tsHead + $tsTail))) 'a stuck take-over is one kind whatever its plan'
+    Check (-not (Test-ProblemHasAddress ($tsHead + $p + $tsTail))) 'a stuck take-over line is no address'
+}
 
 # Players' names: <name> where the module writes one, and wherever a known name comes up later
 Check ($all -notmatch 'Mido|Saria|Ruto') 'no player name is left in what is reported'

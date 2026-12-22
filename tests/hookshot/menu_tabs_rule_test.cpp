@@ -27,6 +27,16 @@ TEST_CASE("menu tabs rule: free play with our - tabs: F1 is the - menu, Longshot
     CHECK(F6ToMinusMenu(free));
 }
 
+TEST_CASE("menu tabs rule: the Squadala window has co-op's tabs in free play too, where Longshot's menu has none") {
+    for (const bool minus_now : {false, true}) {
+        const int longshot = LongshotTabs(At(true, minus_now, false), kTabs);
+        CHECK(longshot == (minus_now ? 0 : kTabs));
+        CHECK(WindowTabs(true, longshot, kTabs) == kTabs);
+    }
+    CHECK(WindowTabs(false, 1, kTabs) == 1);   // (the original game: its one tab)
+    CHECK(WindowTabs(false, 0, kTabs) == 0);
+}
+
 TEST_CASE("menu tabs rule: an event, a load, the title, a file screen: Longshot's menu with co-op's tabs, as 0.11.12") {
     // (C3-1: rc-01113 decided by pack only: F1 reached a Longshot menu with no co-op tab, no Leave from a stuck event)
     const Now event = At(true, false, false);

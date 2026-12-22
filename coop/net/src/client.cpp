@@ -347,7 +347,9 @@ std::uint64_t Client::server_now_us() const {
   // One read of the local clock for both: with two, a thread held up between them would add a later time to an older
   // offset, and the next read could be before this one.
   const std::uint64_t now = now_us();
-  return apply_offset(now, used_offset_us(now));
+  const std::uint64_t shown = apply_offset(now, used_offset_us(now));
+  clock_watch_.on_read(now, shown);  // design-sync-smoothness-0152 P0
+  return shown;
 }
 
 // Stamps and "now" use the same (slewed) offset, so a stamp taken now reads as now.
@@ -1117,7 +1119,9 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     }
     if (auto sample = clock_sample(pong->ping_sender_time_us,
                                    pong->receiver_time_us, now)) {
+      const auto before = clock_.offset_us();
       clock_.add(*sample);
+      clock_watch_.on_offset(before, clock_.offset_us());  // design-sync-smoothness-0152 P0
     } else {
       ++rejected_;
     }
@@ -1342,6 +1346,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // until the PINGs give better ones.
   clock_.reset();
   used_offset_.reset();  // a new estimate: maybe another server's clock; its first offset is taken at once
+  clock_watch_.restart();
   if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }

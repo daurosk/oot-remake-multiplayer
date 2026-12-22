@@ -2431,6 +2431,10 @@ private:
         std::deque<Received> received;  // the owner's samples, oldest first
         // design-sync-smoothness-0152 P3: how its drawn place takes up a jump of its owner's (Poses; drawing only).
         mutable coop::presence::blend::JumpBlend blend;
+        // design-sync-smoothness-0152 P0: when our game first saw it (Tick; 0: made from a message), and whether its
+        // owner's first sample came (the "first sample after seen" count, coop_smooth_stats.h).
+        std::uint64_t seen_us = 0;
+        bool sampled = false;
         // A hurt asked of the game: drops up to this much are not our hits.
         std::int32_t hurt_left = 0;
         std::int32_t hurt_target = 0;

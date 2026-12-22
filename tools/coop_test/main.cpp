@@ -28,6 +28,7 @@
 #include "enet_server.hpp"
 #include "options.hpp"
 #include "probe.hpp"
+#include "test_link.hpp"
 
 namespace {
 
@@ -199,6 +200,128 @@ int run_clients(const Options& options, coop::server::EnetServer* server) {
   return ok ? 0 : 1;
 }
 
+
+// design-sync-smoothness-0152 P0: the link-profile table (--profile). For each profile, a fresh server in this process
+// and every client behind its own test line of that profile (server/test_link.hpp: datagrams delayed, jittered on
+// their own so they overtake, lost, stalled); the clients draw each other as a game does (each player's own show
+// delay from its samples' ages). One markdown row a profile, for the later phases' before/after. On simulated time
+// (SimClock, one millisecond a pass): in real time a busy PC's own stalls drowned the line's (lan: 36 % held).
+double percentile(std::vector<double> values, double p) {
+  if (values.empty()) return 0;
+  std::sort(values.begin(), values.end());
+  const auto at = static_cast<std::size_t>(p * static_cast<double>(values.size() - 1) + 0.5);
+  return values[std::min(at, values.size() - 1)];
+}
+
+int run_profiles(const Options& options) {
+  const std::uint32_t seconds = options.seconds == 0 ? 60 : options.seconds;
+  std::printf("coop_test: %d clients, %u simulated s a profile\n", options.clients, static_cast<unsigned>(seconds));
+  std::printf(
+      "| profile | shown error p50 / p95 (units) | interpolated / run-on / held %% | largest step ratio | "
+      "samples lost / out of order | clock moves, max ms, held ms | datagrams lost / overtaken | connected |\n"
+      "|---|---|---|---|---|---|---|---|\n");
+  std::fflush(stdout);
+  bool ok = true;
+  for (const std::string& name : options.profiles) {
+    if (g_stop) break;
+    const coop::server::LinkProfile* profile = coop::server::find_link_profile(name);
+    if (profile == nullptr) return 2;
+    coop::server::SimClock clock;
+    clock.enet();
+    const auto now_us = [&clock] { return clock.ms * 1000u; };
+    coop::server::ServerOptions server_options;
+    server_options.now_us = now_us;
+    server_options.port = 0;
+    server_options.bind = 0x7F000001u;
+    server_options.session.join_password = options.password;
+    server_options.session.seed_gate = false;
+    coop::server::EnetServer server(server_options);
+    if (!server.start()) {
+      std::fprintf(stderr, "coop_test: the server could not listen\n");
+      return 1;
+    }
+    std::vector<std::unique_ptr<coop::server::TestLink>> links;
+    std::vector<std::unique_ptr<Probe>> probes;
+    for (int i = 0; i < options.clients; ++i) {
+      links.push_back(std::make_unique<coop::server::TestLink>(server.port(), [&clock] { return clock.ms; }, *profile,
+                                                                static_cast<std::uint32_t>(11 + i)));
+      if (!links.back()->ok()) {
+        std::fprintf(stderr, "coop_test: a test line could not open its sockets\n");
+        return 1;
+      }
+      ProbeConfig config;
+      config.host = "127.0.0.1";
+      config.port = links.back()->port();
+      config.nickname = options.name + std::to_string(i + 1);
+      config.password = options.password;
+      config.player_id = options.player_id;
+      config.aged_delay = true;
+      config.now_us = now_us;
+      probes.push_back(std::make_unique<Probe>(config));
+      if (!probes.back()->start()) {
+        std::fprintf(stderr, "coop_test: client %d could not start ENet\n", i + 1);
+        return 1;
+      }
+    }
+    auto pass = [&](bool sending) {
+      clock.step();
+      clock.enet();
+      server.service(0);
+      clock.after();
+      for (auto& link : links) link->service();
+      for (auto& probe : probes) {
+        clock.enet();
+        probe->step(sending);
+        clock.after();
+      }
+      for (auto& link : links) link->service();
+    };
+    for (std::uint32_t t = 0; t < seconds * 1000 && !g_stop; ++t) pass(true);
+    for (std::uint32_t t = 0; t < kDrainMs; ++t) pass(false);
+    ShownError shown;
+    SequenceCounts samples;
+    coop::net::ClockMoves moves;
+    bool connected = true;
+    for (const auto& probe : probes) {
+      shown += probe->shown();
+      samples += probe->samples();
+      moves += probe->client().clock_moves();
+      connected = connected && probe->client().state() == coop::net::State::connected && probe->disconnects() == 0;
+    }
+    std::uint64_t datagrams = 0, lost = 0, overtaken = 0;
+    for (const auto& link : links) {
+      datagrams += link->datagrams();
+      lost += link->lost();
+      overtaken += link->overtaken();
+    }
+    const double frames = static_cast<double>(shown.interpolated + shown.extrapolated + shown.held);
+    const auto pct = [frames](std::uint64_t n) { return frames > 0 ? 100.0 * static_cast<double>(n) / frames : 0.0; };
+    const double sample_total = static_cast<double>(samples.received + samples.lost);
+    std::printf("| %s (%u ms, +-%u, %.1f %%%s) | %.2f / %.2f | %.1f / %.1f / %.1f | %.2f | %.2f %% / %llu | %u, %llu, "
+                "%llu | %.2f %% / %.2f %% | %s |\n",
+                std::string(profile->name).c_str(), profile->round_trip_ms, profile->jitter_ms, profile->loss_pct,
+                profile->spike_every_ms != 0
+                    ? (", " + std::to_string(profile->spike_ms) + " ms stall every " +
+                       std::to_string(profile->spike_every_ms / 1000) + " s")
+                          .c_str()
+                    : "",
+                percentile(shown.errors, 0.5), percentile(shown.errors, 0.95), pct(shown.interpolated),
+                pct(shown.extrapolated), pct(shown.held), shown.step_ratio_max,
+                sample_total > 0 ? 100.0 * static_cast<double>(samples.lost) / sample_total : 0.0,
+                static_cast<unsigned long long>(samples.out_of_order), moves.moves,
+                static_cast<unsigned long long>(moves.max_move_us / 1000),
+                static_cast<unsigned long long>(moves.held_us / 1000),
+                datagrams ? 100.0 * static_cast<double>(lost) / static_cast<double>(datagrams) : 0.0,
+                datagrams ? 100.0 * static_cast<double>(overtaken) / static_cast<double>(datagrams) : 0.0,
+                connected ? "yes" : "NO");
+    std::fflush(stdout);
+    ok = ok && connected;
+    for (auto& probe : probes) probe->stop();
+    for (std::uint32_t t = 0; t < kGoodbyeMs; ++t) pass(false);
+  }
+  return ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -226,7 +349,14 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, on_signal);
 
   int exit_code = 0;
-  {
+  if (!options->profiles.empty()) {
+    if (options->server_only || options->connect_host) {
+      std::fprintf(stderr, "coop_test: --profile runs its own server and clients\n");
+      exit_code = 2;
+    } else {
+      exit_code = run_profiles(*options);
+    }
+  } else {
     std::unique_ptr<coop::server::EnetServer> server;
     if (!options->connect_host) {
       coop::server::ServerOptions server_options;

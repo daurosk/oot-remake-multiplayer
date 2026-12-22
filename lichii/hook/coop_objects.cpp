@@ -49,6 +49,7 @@
 // dropped, and an actor counts as gone only when two walks in a row miss it.
 
 #include "coop_objects.h"
+#include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
 #include "coop_made_diff.h"  // fix-title-stuck-quiet-0144: the always-on made count (Collect)
 #include "coop_child_probe.h"
 #include "coop_mirror_bodies_game.h"  // design-boss-darklink-morpha-0144 B2: our Dark Link for the others
@@ -6031,6 +6032,7 @@ private:
         u32 bits = 0;
         std::memcpy(&bits, &w.value, 4);
         memory_->Write32(at, bits);
+        CoopSmoothStats::Instance().PlatformWrite(w.drift_s, w.glide);  // design-sync-smoothness-0152 P0
         if (!w.glide && platform_lines_ < 200) {
             ++platform_lines_;
             LOG_INFO(Core, "coop: platforms: {:016x} {} {:.3f} -> {:.3f}", w.hash, CoopPlatforms::Where(w.key), w.was,
@@ -10703,6 +10705,11 @@ private:
         // fix-gohma-start-0144: a boss copy's own AI left its owner's pre-battle ceiling wait (our Link looked up).
         for (const u64 a : CoopBossNative::TheTable().TakeOwnFinds()) {
             sync_.NoteOwnFind(a, now_us);
+        }
+        // design-sync-smoothness-0152 P0: every copy place drawn this frame, for the "coop: smooth:" line.
+        for (const PoseWrite& w : poses) {
+            CoopSmoothStats::Instance().Draw(w.address, w.position, w.velocity, w.past_newest, w.starved, w.still,
+                                             now_us);
         }
         // Issue 239: a followed copy was written where the Follower drew it, not where it was wished.
         const auto drawn = TheMover().Drawn();

@@ -44,6 +44,8 @@ add_executable(coop_tests
   net/pc_id_test.cpp
   net/small_path_test.cpp
   net/lag_path_test.cpp
+  net/order_loopback_test.cpp
+  net/clock_watch_test.cpp
   net/encrypt_loopback_test.cpp
   net/steam_ways_loopback_test.cpp
   net/late_round_test.cpp
@@ -121,6 +123,7 @@ add_executable(coop_tests
   lichii/native_input_test.cpp
   lichii/native_keep_test.cpp
   lichii/show_delay_test.cpp
+  lichii/smooth_stats_test.cpp
   lichii/npc_anim_test.cpp
   lichii/spawn_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_spawn.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_shot_reflect.cpp
   lichii/ride_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ride.cpp

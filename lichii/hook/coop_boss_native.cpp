@@ -1888,7 +1888,8 @@ bool StallJudged(std::string_view animation, std::optional<std::int32_t> life, s
     // fix-crash-barinade-tentacle-unbind-0152: nor Barinade's 'Body_All_Material_Anime'. It is her look (the material
     // track her slot 0 plays in every form), not a move, and she floats in one place: her first form's sequence is one
     // attack that never ends (FirstForm.actionseq.root: one node, no exit) until a jellyfish or an arm is hit, so
-    // players who hit nothing read as stuck and her attack was started over (three times in one fight).
+    // players who hit nothing read as stuck and her attack was started over (three times in one fight). Her final
+    // form too: one attack for 1200 to 1560 frames (FinalForm.actionseq.root), past the 1500 of this check.
     namespace anim = coop::protocol::anim;
     return !animation.empty() && animation != "Sleep" && animation != "Body_All_Material_Anime" && life && *life > 0 && !anim::IsDeath(animation) &&
            !anim::IsEvent(animation) && own_attack.value_or(true);

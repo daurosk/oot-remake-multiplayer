@@ -43,7 +43,6 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 - Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
   too), nor the enemy kinds that are no forms kind.
-- The enemy's life is not handed to the form and back, so the Bonus life option does nothing.
 - Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
 - Invasion and Dungeon-entrance spawn are designs only.
 
@@ -592,8 +591,9 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
    the form's place with its old verb and sends "released"; the form's death kills it there through the game's hit
    path and sends "died" with the last player who struck the form within 5 s (`CoopHvGame::NoteFormHit`). A release
    the server turns down (a hit just before it) is sent again each second. Every other game sets brain verb 62 on
-   its copy of that object id while it is possessed and its old verb after. Not built yet: the enemy's life handed
-   to the form and back (`coop_hv_life.h`). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
+   its copy of that object id while it is possessed and its old verb after. The form's Life is
+   the enemy's plus Bonus life, never the Villain's hearts, and what is left of the enemy's own goes back to it at a
+   release (`coop_hv_life.h`, log "hv life:"). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
    The pack: `tools/puppet_pack/enemy_forms.py` (`make_villain_variant`) and `spirit_fairy.py`.
 4. **Rounds**: `ROUND_STATE` in the server (counts from `DBNO_STATE` and `POSSESS_STATE`, the goal, the length), the
    DBNO rule change, `/round`. Tests: in the session test (each way a round ends, counts, refill) and

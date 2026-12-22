@@ -351,6 +351,36 @@ TEST_CASE("heroes villains: a possessed enemy has its life in force plus the bon
     CHECK(CoopHvLife::BackLife(CoopHvLife::FormLife(1, 1, 0, 50), 1, 50) == 1);
 }
 
+TEST_CASE("heroes villains: the life a take hands to the form and the enemy gets back") {
+    using CoopHvLife::HandOver;
+    using CoopHvLife::Pair;
+    // A Stalchild (2 of 2), bonus 100 %: twice its life; one hit is the bonus's, two are its own.
+    const auto stalchild = HandOver::Of({2, 2}, 100, 100);
+    REQUIRE(stalchild);
+    CHECK(stalchild->Form() == Pair{4, 4});
+    CHECK_FALSE(stalchild->Back(4, 2));  // nothing lost: nothing written
+    CHECK_FALSE(stalchild->Back(2, 2));  // the bonus paid
+    CHECK(stalchild->Back(1, 2) == 1);
+    // Bonus 0 %: exactly its own life, a hurt one stays hurt.
+    const auto hurt = HandOver::Of({5, 9}, 0, 100);
+    REQUIRE(hurt);
+    CHECK(hurt->Form() == Pair{5, 9});
+    CHECK(hurt->Back(3, 5) == 3);
+    CHECK_FALSE(hurt->Back(9, 5));  // never a heal over its life at the take
+    CHECK_FALSE(hurt->Back(4, 3));  // nor over what it has now
+    // The difficulty's longer life goes in and comes back out in the enemy's own units.
+    const auto hard = HandOver::Of({4, 8}, 50, 150);
+    REQUIRE(hard);
+    CHECK(hard->Form() == Pair{12, 18});
+    CHECK(hard->Back(3, 4) == 2);
+    // The form never held it, or the enemy is dead by now: nothing written.
+    CHECK_FALSE(hard->Back(std::nullopt, 4));
+    CHECK_FALSE(hard->Back(1, 0));
+    // No live enemy's words: no hand-over.
+    CHECK_FALSE(HandOver::Of({0, 8}, 100, 100));
+    CHECK_FALSE(HandOver::Of({3, 0}, 100, 100));
+}
+
 // --- The spirit's glue: its pure parts (coop_hv_spirit_game.h, coop_form_copies.h) ---
 
 TEST_CASE("hv spirit glue: the pad keeps the sticks, ZL and pause, A only when the game's A crawls or climbs") {

@@ -109,6 +109,8 @@ TEST_CASE("story: what must stay each game's own is left out") {
                                 "Dm_WaterTemple", "Dm_ShadowTemple", "Dm_SpiritTemple", "Dm_DodongoCave",
                                 "Dm_InsideJabu", "Demo_", "Boss", "Navi", "Hint", "MiniGame", "Sequence_IsChildhood",
                                 "SageRoom", "Dm_Awake_"}) {
+            // Lake Hylia's own scene: the crystal that opens the gate to the temple.
+            if (name == "HavePlayedEvent.Dm_WaterTemple_0000") continue;
             CHECK_MESSAGE(name.find(out) == std::string::npos, name);
         }
         // The Chamber of Sages is left out (the first sword pull, the awakenings after a
@@ -334,6 +336,60 @@ TEST_CASE("story: the Kakariko guard's gate and the letter scene are shared (iss
         CHECK(std::string(f->name) == name);
     }
     CHECK(host::flag_hash("Npc_Hylia_Soldier_003_GateOpen") == 0x19898d14u);
+}
+
+TEST_CASE("story: the royal tomb's Keese room and Lake Hylia's temple gate open for all (saved-flag census)") {
+    const auto tomb = Key("RoyalFamilyTomb_Room00_Cleared");        // the one lock of the room's two shutters
+    const auto gate = Key("HavePlayedEvent.Dm_WaterTemple_0000");   // what the gate and its crystal read
+    REQUIRE(CoopStory::Find(tomb.hash) != nullptr);
+    CHECK(CoopStory::Find(tomb.hash)->kind == CoopStory::Kind::world);
+    REQUIRE(CoopStory::Find(gate.hash) != nullptr);
+    CHECK(CoopStory::Find(gate.hash)->kind == CoopStory::Kind::scene);
+    // The gate's other half, the water pillar, is on the dungeon list.
+    const auto dungeon = CoopDungeon::Flags();
+    CHECK(std::any_of(dungeon.begin(), dungeon.end(),
+                      [](const auto& f) { return std::string_view(f.name) == "WaterTemple_EmitGatePillar"; }));
+    std::optional<host::SharedFlags> list;
+    CoopStory::Merge(list, true);
+    REQUIRE(list.has_value());
+    for (const auto key : {tomb, gate}) {
+        for (int first = 0; first < 2; ++first) {  // either player does it
+            INFO(key.hash, " ", first);
+            Game games[2];
+            games[0].set(key, 0);
+            games[1].set(key, 0);
+            Game& a = games[first];
+            Game& b = games[1 - first];
+            host::FlagWatcher wa(*list, host::FlagRole::player);
+            host::FlagWatcher wb(*list, host::FlagRole::player);
+            wa.frame(a);
+            wb.frame(b);
+            a.set(key, 1);
+            const auto out = wa.frame(a);
+            REQUIRE(out.size() == 1);
+            proto::Message m;
+            REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+            const auto* set = std::get_if<proto::FlagSet>(&m);
+            REQUIRE(set);
+            REQUIRE(set->flags.size() == 1);
+            wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+            wb.frame(b);
+            CHECK(b.get(key) == 1);
+        }
+    }
+    // A late join: open at once, and nothing goes back.
+    Game late;
+    late.set(tomb, 0);
+    late.set(gate, 0);
+    host::FlagWatcher wl(*list, host::FlagRole::player);
+    wl.frame(late);
+    proto::FlagSnapshot snap;
+    snap.flags = {{tomb, proto::FlagKind::boolean, 1}, {gate, proto::FlagKind::boolean, 1}};
+    wl.receive(proto::Message{snap});
+    wl.frame(late);
+    CHECK(late.get(tomb) == 1);
+    CHECK(late.get(gate) == 1);
+    CHECK(wl.frame(late).empty());
 }
 
 TEST_CASE("story: Zora's River waterfall opens for every player, with its scene (issue 61)") {
@@ -922,4 +978,56 @@ TEST_CASE("story: the clock gate's two flags are on no shared list (docs/time.md
     CHECK(host::flag_hash("HyruleField_ArriveEntrance") == 0x804aec99u);
     CHECK_FALSE(all->contains(Key("HrlField_HasEnteredFirstTime_Adult")));
     CHECK_FALSE(all->contains(Key("HyruleField_ArriveEntrance")));
+}
+
+TEST_CASE("story: saved overworld results no list named are shared, a player's own stay out (sync-holes sweep p3)") {
+    // Each a saved Bool (ResetTypeValue 8) set by a room graph from what one player did.
+    for (const char* n : {"DessertClossus_IsStormSongPlayed",          // the Colossus oasis (its water group's flag)
+                          "DesertColossus_IsStormSongPlayed_01",       // its fairies: a game with the flag above cannot set it
+                          "LakeHylia_secretHole_appearTreasureBox",    // the hole's timed-torch chest
+                          "GoronCity_CandleStickNearGoron_IsOn",       // the torch that stays lit
+                          "HrlField_IsGetRupeeFromTree"}) {            // the tree's one rupee
+        const auto* f = CoopStory::Find(host::flag_hash(n));
+        REQUIRE_MESSAGE(f != nullptr, n);
+        CHECK(f->kind == CoopStory::Kind::world);
+    }
+    // Each way: what one player's game sets reaches the other's.
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopStory::Merge(list, true);
+    REQUIRE(list);
+    for (const char* n : {"DessertClossus_IsStormSongPlayed", "DesertColossus_IsStormSongPlayed_01",
+                          "LakeHylia_secretHole_appearTreasureBox", "GoronCity_CandleStickNearGoron_IsOn", "HrlField_IsGetRupeeFromTree"}) {
+        const auto key = host::FlagKey(host::flag_hash(n), 0);
+        for (const bool from_a : {true, false}) {
+            Game a;
+            Game b;
+            for (Game* g : {&a, &b}) g->values[key] = {key, proto::FlagKind::boolean, 0};
+            host::FlagWatcher wa(*list, host::FlagRole::player);
+            host::FlagWatcher wb(*list, host::FlagRole::player);
+            wa.frame(a);
+            wb.frame(b);
+            Game& from = from_a ? a : b;
+            Game& to = from_a ? b : a;
+            from.values[key].value = 1;
+            const auto out = (from_a ? wa : wb).frame(from);
+            REQUIRE_MESSAGE(out.size() == 1, n);
+            proto::Message m;
+            REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+            const auto* sent = std::get_if<proto::FlagSet>(&m);
+            REQUIRE(sent);
+            (from_a ? wb : wa).receive(proto::Message{proto::FlagState{1, sent->flags}});
+            (from_a ? wb : wa).frame(to);
+            CHECK_MESSAGE(to.values[key].value == 1, n);
+        }
+    }
+    // The scarecrow (your own song), a fountain's fairies (not saved: ResetTypeValue 9) and a write-only flag.
+    for (const char* n : {"SubEvent_GetScarecrow_ScarecrowMarker_Appear", "HidingHole_DisappearFairy",
+                          "HidingHole_EnteredFairySpring", "Gimmick_RedIce_Melted",
+                          "DesertColossus_IsStormSongPlayed_02"}) {
+        CHECK_MESSAGE(CoopStory::Find(host::flag_hash(n)) == nullptr, n);
+    }
+    std::set<std::string> dungeon;
+    for (const auto& f : CoopDungeon::Flags()) dungeon.insert(f.name);
+    CHECK_FALSE(dungeon.contains("Gimmick_RedIce_Melted"));
 }

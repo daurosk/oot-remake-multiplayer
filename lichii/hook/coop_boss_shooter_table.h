@@ -339,7 +339,8 @@ private:
     void TakeOrphans(Entry& e, std::uint64_t now_ms);
     void PutBackOrphan(Entry& e, const Orphan& o);
     // Row 2207 (mutex_ held). Follow: once a frame, what the game itself did to the records we count as prepared.
-    // AskAgain: puts the owner's refused prepare back in the queue, before the next call of its record. True: it
+    // AskAgain: puts the owner's refused prepare back in the queue, before the next call of its record; the calls of
+    // other keys go on before both. True: it
     // waits there (or the owner put it back meanwhile: over); false: refused for kRetryMs.
     void Follow(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms);
     bool AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_flight);

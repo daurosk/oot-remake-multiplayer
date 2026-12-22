@@ -263,7 +263,11 @@ bool Table::AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_fligh
         }
         break;
     }
-    e.queue.insert(e.queue.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
+    // The calls behind it that are not of its key do not wait for it.
+    const std::uint32_t key = t.shot.key;
+    const auto from = e.queue.insert(e.queue.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
+    std::stable_partition(from, e.queue.end(),
+                          [key](const Todo& q) { return q.put_back || q.end || q.shot.key != key; });
     return true;
 }
 

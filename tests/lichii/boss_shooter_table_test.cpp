@@ -1609,7 +1609,29 @@ TEST_CASE("row 2207: a refused prepare is asked again once a frame, its shoot wa
     CHECK(t.GetCounts().asked_again == 1);
 }
 
-TEST_CASE("row 2207: a call of another key goes on past a refused prepare") {
+TEST_CASE("row 2207: calls of another key behind a refused prepare's own shoot do not wait for it") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    OwnPrepare(t, g, kOther, kNone, 1100);  // the other key's block
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 1), ShootShot(7, kLightBall, 1),
+                              PrepareShot(8, kOther, 0)}));
+    REQUIRE(t.Step(g, false, 0, kMain, 2000));
+    const auto other = t.Step(g, true, kNone, kMain, 2000);
+    REQUIRE(other);
+    CHECK(other->function == kMain + addr::kPrepare);
+    CHECK(g.Get<std::uint32_t>(other->x[1] + addr::kPrepareKey) == kOther);
+    CHECK_FALSE(t.Step(g, true, 0, kMain, 2000));
+    const auto again = t.Step(g, false, 0, kMain, 2016);
+    REQUIRE(again);
+    CHECK(g.Get<std::uint32_t>(again->x[1] + addr::kPrepareKey) == kLightBall);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2016));  // made; its shoot is still behind it (no shoot block here)
+    CHECK(t.GetCounts().not_prepared == 0);
+    CHECK(t.GetCounts().refused == 0);
+}
+
+TEST_CASE("row 2207: a call of another record goes on past a refused prepare") {
     Table t;
     t.SetOn(true);
     FakeGuest g;

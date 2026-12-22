@@ -339,7 +339,7 @@ public:
     // moves nothing (it reads the wall's speed for its plugs); one looping animation (AS "Auto") does, from the room's
     // load, so their clock is the AS slot 0 frame, and a place written into one would last a frame. A climber hangs
     // beside the wall, up to 3 m from its middle and 2.5 m up, so no footprint says who is on it: the plug IsClimbed
-    // does (its sensor meets this game's Link).
+    // does (its sensor meets this game's Link). A pair slides as mirrors, so our Link on one holds both (Tick).
     static bool ClimbWall(std::string_view name);
     static bool OnFootprint(const coop::protocol::Vec3& platform, const coop::protocol::Vec3& who);
     // room-objects (coop_room_objects.h): why this driver is moved by its own logic (a switch, sensor or event input

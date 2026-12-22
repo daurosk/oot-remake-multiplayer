@@ -50,6 +50,8 @@ struct Game {
     proto::Vec3 driver_at{1.0f, 0.0f, 0.0f};
     std::optional<bool> ride_plug;
     std::optional<bool> climb_plug;  // a climb wall's IsClimbed
+    bool twin = false;               // a second wall at the same place, in this game only (never written here)
+    std::optional<bool> twin_climb;  // the twin's IsClimbed
     proto::Vec3 link{0.0f, 0.0f, 0.0f};
     // #196: where the clock is (the AS frame by default; a GroundControl node's phase for the wave tests).
     std::uint64_t clock_key = kClockKey;
@@ -105,8 +107,11 @@ struct Game {
 
     // `time_us`: the one true time of the test; the server is time + 10 s.
     void Tick(std::uint64_t time_us, const std::string& scene = "DodongoCavern") {
-        const std::vector<PlatformSync::Driver> drivers{
+        std::vector<PlatformSync::Driver> drivers{
             {0x1000, kHash, driver_name, driver_at, ride_plug, false, climb_plug}};
+        if (twin) {
+            drivers.push_back({0x2000, kHash + 1, driver_name, driver_at, ride_plug, false, twin_climb});
+        }
         Frame(time_us, scene);
         PlatformSync::Out out;
         sync.Tick(scene, self, time_us + steady_offset, time_us + 10'000'000, drivers, link,
@@ -836,6 +841,22 @@ TEST_CASE("platforms: a sliding climb wall follows the owner's animation, never 
     CHECK(b.sync.Writes() >= 1);
     CHECK(off(a, b) < 0.15);
     CHECK_FALSE(has(b, "do not hold"));
+
+    // The walls come in pairs sliding as mirrors: our Link on one holds the other too.
+    Game c;
+    Game e;
+    start(c, e);
+    e.twin = true;
+    e.twin_climb = true;
+    time = 0;
+    c.Tick(time, scene);
+    Play(c, e, time, 12'000, 80, scene);
+    CHECK(e.sync.Writes() == 0);
+    CHECK(off(c, e) > 2.0);
+    e.twin_climb = false;
+    Play(c, e, time, 6'000, 80, scene);
+    CHECK(e.sync.Writes() >= 1);
+    CHECK(off(c, e) < 0.15);
 }
 
 TEST_CASE("platforms: a jump on the platform keeps the hold, a longer time off it does not (#194 review)") {

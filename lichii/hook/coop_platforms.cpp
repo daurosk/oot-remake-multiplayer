@@ -1031,7 +1031,14 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
     for (const auto& [m, d] : near) {
         State& s = states_[d->hash];
         // Issue 194: no clock write moves our Link; a jump on it (the plug 0 in the air) keeps the hold.
-        if (OurLinkRides(*d, *player)) {
+        // A climb wall is held with its twin (same name, same place): they slide as mirrors, and the game opens each
+        // one's climb by the other's IsClimbed and IsMoving, so one moved alone would part them under our Link.
+        const bool rides =
+            OurLinkRides(*d, *player) ||
+            (ClimbWall(d->name) && std::any_of(near.begin(), near.end(), [d = d, &player](const auto& e) {
+                 return e.second->name == d->name && OurLinkRides(*e.second, *player);
+             }));
+        if (rides) {
             s.ride_until_us = steady_us + kRideGraceUs;
         }
         const bool ridden = steady_us < s.ride_until_us;

@@ -320,7 +320,7 @@ public:
         // Another player stands on its footprint (their samples): what else a plug of 1 can mean.
         bool other_on = false;
         // A climb wall's own word that our Link is on it: its AI's bool plug IsClimbed (ClimbWall below).
-        std::optional<bool> climb_plug;
+        std::optional<bool> climb_plug = std::nullopt;
     };
     // Issue 194: our Link rides this platform, so a write of its clock would move him with it (the
     // platform jumped, and bounced back each time the game took a write back). The plug RideOnPlayer

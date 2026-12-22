@@ -69,9 +69,13 @@ TEST_CASE("boss rally P-C: a close player keeps the pick from a random pick fart
             CHECK(pick->player == 0);
             CHECK(pick->changed == (frame == 0));
         }
-        // The close player walks off: the random pick has it.
+        // A step past 3 m keeps it (no trade at the edge); past 5 m the random pick has it.
         auto off = at;
         off[0].at[0] = 4.0f;
+        const auto step = policy.Choose(1, {}, off, mood);
+        REQUIRE(step);
+        CHECK(step->player == 0);
+        off[0].at[0] = 5.5f;
         const auto pick = policy.Choose(1, {}, off, mood);
         REQUIRE(pick);
         CHECK(pick->player == 2);

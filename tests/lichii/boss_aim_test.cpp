@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "coop_boss_aim.h"
@@ -210,6 +211,13 @@ TEST_CASE("boss aim P2: the last hitter for 4 s, a stunned boss the nearest") {
     CHECK(pick->player == 2);
     CHECK(pick->changed);
     CHECK(pick->why == CoopBossAim::Why::hitter);
+    // And stays at P2 while that hit counts, our Link right beside her or not (no trade frame by frame).
+    for (int frame = 0; frame < 10; ++frame) {
+        pick = p.Choose(kBoss, boss, c, mood);
+        REQUIRE(pick);
+        CHECK(pick->player == 2);
+        CHECK_FALSE(pick->changed);
+    }
     // Stunned: the nearest again, hitter or not.
     mood.stunned = true;
     pick = p.Choose(kBoss, boss, c, mood);
@@ -237,6 +245,7 @@ TEST_CASE("boss aim P2: the board keeps the hitter for kHitterUs and the stun as
     b.HitBy(kBoss, 2, 1000);
     CHECK(b.MoodOf(kBoss, 1000).hitter == std::optional<std::uint8_t>(2));
     CHECK(b.MoodOf(kBoss, 1000 + CoopBossAim::kHitterUs - 1).hitter == std::optional<std::uint8_t>(2));
+    CHECK(b.MoodOf(kBoss, 1000 + CoopBossAim::kHitterUs - 1).hit_at == 1000);
     CHECK_FALSE(b.MoodOf(kBoss, 1000 + CoopBossAim::kHitterUs).hitter);
     b.HitBy(kBoss, 0, 2000);  // our Link
     CHECK(b.MoodOf(kBoss, 2000).hitter == std::optional<std::uint8_t>(0));
@@ -915,6 +924,97 @@ TEST_CASE("boss aim T1b: a player who comes within 3 m takes the pick at once, h
     CHECK(gate.Judge(kBoss, 33'000, {kP2, kP1, true, false, true}) == V::set);
     gate.Did(kBoss, kP2, 33'000);
     CHECK(gate.Judge(kBoss, 49'000, {kP2, kP2, true, false, true}) == V::none);
+}
+
+TEST_CASE("boss aim: a close player and a hitter farther off never trade the pick frame by frame") {
+    const proto::Vec3 boss{0, 0, 0};
+    const auto run = [&](Policy& p, const std::vector<Candidate>& c, const CoopBossAim::Mood& mood, int frames) {
+        std::pair<std::uint8_t, int> last{0, 0};  // who at the end, how often the pick changed
+        for (int f = 0; f < frames; ++f) {
+            const auto pick = p.Choose(kBoss, boss, c, mood);
+            REQUIRE(pick);
+            last.first = pick->player;
+            last.second += pick->changed ? 1 : 0;
+        }
+        return last;
+    };
+    using Is = std::pair<std::uint8_t, int>;
+    CoopBossAim::Mood none, hit, again;
+    hit.hitter = again.hitter = std::uint8_t{2};
+    hit.hit_at = 1'000;
+    again.hit_at = 2'000;
+    SUBCASE("P1 stands close, P2 hits from afar: one change to P2, one back when the hit is over") {
+        Policy p;
+        const std::vector<Candidate> c{At(1, 1.0f), At(2, 12.0f)};
+        CHECK(run(p, c, none, 5) == Is{1, 1});
+        CHECK(run(p, c, hit, 240) == Is{2, 1});
+        CHECK(run(p, c, again, 240) == Is{2, 0});  // a next hit keeps P2
+        CHECK(run(p, c, none, 60) == Is{1, 1});
+    }
+    SUBCASE("P1 comes close after P2's hit: P1 until P2 hits again") {
+        Policy p;
+        std::vector<Candidate> c{At(1, 14.0f), At(2, 12.0f)};
+        CHECK(run(p, c, hit, 5) == Is{2, 1});
+        c[0] = At(1, 2.0f);
+        CHECK(run(p, c, hit, 200) == Is{1, 1});
+        CHECK(run(p, c, again, 200) == Is{2, 1});
+        // P1 at the edge of 3 m does not come close anew each step; from past 5 m P1 does.
+        int changes = 0;
+        for (int f = 0; f < 60; ++f) {
+            c[0] = At(1, f % 2 == 0 ? 3.2f : 2.8f);
+            changes += run(p, c, again, 1).second;
+        }
+        CHECK(changes == 0);
+        c[0] = At(1, 5.5f);
+        CHECK(run(p, c, again, 1) == Is{2, 0});
+        c[0] = At(1, 2.8f);
+        CHECK(run(p, c, again, 60) == Is{1, 1});
+    }
+    SUBCASE("two players crossing the 3 m edge in turns keep the one picked") {
+        Policy p;
+        int changes = 0;
+        for (int f = 0; f < 60; ++f) {
+            const bool odd = f % 2 != 0;
+            changes += run(p, {At(1, odd ? 3.1f : 2.9f), At(2, odd ? 2.9f : 3.1f)}, none, 1).second;
+        }
+        CHECK(changes == 1);
+    }
+    SUBCASE("a hit in the boss's attack counts when the attack ends") {
+        Policy p;
+        const std::vector<Candidate> c{At(1, 1.0f), At(2, 12.0f)};
+        CHECK(run(p, c, none, 1) == Is{1, 1});
+        auto pick = p.Choose(kBoss, boss, c, hit, true);
+        REQUIRE(pick);
+        CHECK(pick->player == 1);
+        CHECK(run(p, c, hit, 60) == Is{2, 1});
+    }
+    SUBCASE("through the gate: P2 shoots every 2 s at a boss P1 stands beside: slot 0 changes once") {
+        using CoopBossAim::TargetGate;
+        using V = TargetGate::Verdict;
+        Policy p;
+        TargetGate gate;
+        const std::vector<Candidate> c{At(1, 1.0f), At(2, 12.0f)};
+        std::uint64_t slot = 0xC0, t = 1'000'000;
+        int sets = 0;
+        for (int f = 0; f < 60 * 20; ++f, t += 16'666) {
+            CoopBossAim::Mood mood;
+            if (f >= 60) {
+                mood.hitter = std::uint8_t{2};
+                mood.hit_at = static_cast<std::uint64_t>(f / 120 + 1);
+            }
+            const auto pick = p.Choose(kBoss, boss, c, mood);
+            REQUIRE(pick);
+            const std::uint64_t want = 0xA0u + pick->player;
+            const auto v = gate.Judge(kBoss, t, {want, slot, false, false, pick->close});
+            if (v == V::set || v == V::reassert) {
+                gate.Did(kBoss, want, t);
+                slot = want;
+                ++sets;
+            }
+        }
+        CHECK(slot == 0xA2);
+        CHECK(sets == 2);  // P1 at the start, then P2
+    }
 }
 
 TEST_CASE("boss aim T1b: slot 0 overwritten by the game -> exactly one re-set the next frame, none when it matches") {

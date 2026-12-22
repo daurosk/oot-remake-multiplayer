@@ -17,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
@@ -137,6 +138,7 @@ inline std::optional<Candidate> FromPlace(std::uint8_t player, bool unfightable,
 // Phase 2: what the owner's game knows of the boss this frame besides places (Board::MoodOf).
 struct Mood {
     std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
+    std::uint64_t hit_at = 0;            // when that hit was (Policy tells a new hit from an old one by it)
     bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
     std::optional<std::uint8_t> volley;  // a boss with a ball rally: its random pick (CoopBossRally::FirstPick)
 };
@@ -159,14 +161,24 @@ public:
     // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
     // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
     // fix-boss-target-t1b-0151: before all of these, the nearest within kCloseM takes the pick while the kept one is
-    // farther than kCloseM (or there is none), and with mood.volley keeps it while that near.
+    // not close (or there is none).
+    // fix-boss-aim-close-player-0152: close = came within kCloseM and has not gone past kCloseM + kHysteresisM since.
+    // A close kept player and a hitter or volley pick farther off do not trade the pick every frame: the later event
+    // has it. A hit takes it from the close player until kHitterUs after the last hit; a player who comes close after
+    // the hit takes it until the next hit. A random volley pick never takes it from a close player.
     std::optional<Pick> Choose(std::uint64_t boss, const coop::protocol::Vec3& boss_at,
                                std::span<const Candidate> candidates, const Mood& mood = {}, bool hold = false);
     void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
-    void Forget() { current_.clear(); }
+    void Forget() { state_.clear(); }
 
 private:
-    std::map<std::uint64_t, std::uint8_t> current_;
+    struct State {
+        std::optional<std::uint8_t> player;  // the pick of the frame before
+        std::uint32_t close = 0;             // bit n: player n is close
+        std::optional<std::pair<std::uint8_t, std::uint64_t>> hit;  // the last hit seen (who, Mood::hit_at)
+        bool hit_leads = false;  // that hit came after the last player who took the pick by coming close
+    };
+    std::map<std::uint64_t, State> state_;
 };
 
 float Distance(const coop::protocol::Vec3& a, const coop::protocol::Vec3& b);

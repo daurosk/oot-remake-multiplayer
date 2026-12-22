@@ -498,24 +498,38 @@ inline constexpr std::array<Source, 14> kGuarded{{
     {0x893fa7cb, "MiniGame_HitTarget_HrlCity_Get_BulletBag", Family::seed_bag},      // the Market gallery
     {0xdda8aaf7, "MiniGame_HitTarget_Kakariko_Get_Quiver", Family::quiver},          // the Kakariko gallery
     {0x7c6e3b6b, "MiniGame_HorseBackArchery_Get_Quiver", Family::quiver},            // horseback archery
-    {0x19e5a36b, "MiniGame_BombchuBowling_ClearFirstTime", Family::bomb_bag},        // bombchu bowling's first prize
+    {0xcdd1c1dd, "MiniGame_BombchuBowling_ClearSecondTime", Family::bomb_bag},       // bombchu bowling's second prize
     {0x1fb5294d, "GoronCity_GetBombBag_fromGoron006", Family::bomb_bag},             // the rolling Goron
     {0x5db0e8ed, "LostWood_ScrubForestStage_SkullMaskEventLaunched", Family::stick_bag},  // Deku Theater
     {0xcdf86c43, "LostWood_ScrubForestStage_TrueMaskEventLaunched", Family::nut_bag},     // Deku Theater
 }};
 // Other once-per-save rewards: shared only (a heart piece is a count: two at once still add up, docs/items.md).
-inline constexpr std::array<Source, 10> kOther{{
+// audit-rando-coop-locations-0152: the last five were each player's own, so each player got the prize again (in a
+// randomizer seed the seed's item there). Each flow asks its Bool, pays, and sets it (read from the romfs).
+inline constexpr std::array<Source, 15> kOther{{
     {0x6b8fc751, "DeathMountain_Enemy_Scrub_Business_HeartPiece_01", Family::none},
     {0xe41e1597, "HyruleField_Enemy_Scrub_Business_HeartPiece_01", Family::none},
     {0x1d1793e9, "GoronLargePot_IsGetHeartPiece", Family::none},
     {0x1657d7d8, "Minigame_SkullKidSession_IsGetHeartPiece", Family::none},
-    {0xcdd1c1dd, "MiniGame_BombchuBowling_ClearSecondTime", Family::none},         // a heart piece
+    {0x19e5a36b, "MiniGame_BombchuBowling_ClearFirstTime", Family::none},          // bombchus
     {0x39dad76d, "KakarikoVillage_GatheringTokenGold_GetReward20", Family::none},  // the Stone of Agony
     {0x8dc37ac6, "KakarikoVillage_GatheringTokenGold_GetReward40", Family::none},  // bombchus
     {0xe3c6e4a3, "KakarikoVillage_GatheringTokenGold_GetReward50", Family::none},  // a heart piece
     {0x3f43245b, "MiniGame_HorsebackArchery_GotaHeart", Family::none},             // horseback archery: a heart piece
     {0x46e5bc53, "MiniGame_HorsebackArchery_ISGetSpecialPrize", Family::none},
+    {0x61cf7ba1, "MiniGame_BombchuBowling_ClearThirdTime", Family::none},          // a heart piece
+    {0xb5127e75, "GraveYard_DiggingHoleTour_Drop_HeartPiece", Family::none},       // Dampé's tour: a heart piece
+    {0xad7a21ce, "Npc_Hylia_045_HasDived", Family::none},                          // the lab dive: a heart piece
+    {0xa666baa8, "Npc_Hylia_001_IsGetHeartPiece", Family::none},                   // Kakariko's roof man: a heart piece
+    {0x5ff7aa30, "Npc_SkullKid_Child_IsGetHeartPiece", Family::none},              // the Lost Woods Skull Kid
 }};
+// Bombchu bowling pays by its clear Bools and only then counts the clear by reading them again (its flow's
+// MiniGameClearCount: the first one still 0 is set). Another player's first or second clear that landed between the
+// two made ours count as the next one, and that one's prize (the bomb bag, the heart piece, or the seed's item) was
+// never paid to anybody. So those two wait while our Link is in an event.
+inline constexpr bool waits(std::uint32_t hash, bool in_event) {
+  return in_event && (hash == 0x19e5a36b || hash == 0xcdd1c1dd);  // ClearFirstTime, ClearSecondTime
+}
 // A family's units, each one or more keys got together: a bottle slot (PouchData.Bottle<X>.StockNum and
 // BottleInfo.Bottle<X>.IsValid, A to E); an upgrade's tiers (PouchData.<tier>.StockNum and IsGet.<tier>, small
 // to large).

@@ -741,6 +741,9 @@ public:
     // be taken a second time (41 -> 42). The key is the fact that crosses
     // every game; the token's actor is what it removes.
     void TakenKey(std::uint64_t placement);
+    // A randomizer's Gold Skulltula item we delete with nothing saved (coop_gs_item.h, the NET): its going is not sent as
+    // taken, or its Skulltula, back with the scene, would give nothing any more.
+    void NotTaken(std::uint64_t address);
     // Row 63, Gold Skulltulas Shared (coop_gold_mode.h): another game's player killed this placement's
     // Gold Skulltula, whose copy was here at `at`. Its token is owed to our game: if no token of it shows
     // in our walk within kTokenOwedUs (our copy's death did not run: far, asleep, or deleted after the
@@ -886,6 +889,7 @@ private:
         bool twin = false;    // IsGoldTwin: broken here only by life 0, never deleted, never "back"
         bool key = false;     // IsLyingKey or IsGoldToken: its taking is a break
         bool named = false;   // TellDrops named it to the other games
+        bool not_taken = false;  // NotTaken: gone is no break
         std::string count;    // the count it adds to (KeyCountOf, kTokenCount)
         bool shifter = false; // IsShifter
         bool hold = false;    // HoldsPlace: a given place is held for good

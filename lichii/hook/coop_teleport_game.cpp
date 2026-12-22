@@ -291,12 +291,23 @@ struct Glue {
     // started from the svc cave on the game's calc thread.
     std::mutex event_mutex;
     CoopLiveEvents::Requester events;
+    // The cave's calls (the game's main thread ran), and the game's answer to the map change event asked last (-1: it
+    // was not put to the game yet): fix-arrival-giveup-residual-0152.
+    std::atomic<std::uint64_t> steps{0};
+    std::atomic<int> answer_seen{-1};
+    GameClock clock;
+
+    const char* AnswerText() const {
+        const int a = answer_seen.load();
+        return a < 0 ? "never put to the game" : a == 0 ? "the game refused it" : "the game said yes";
+    }
 
     Glue() {
         if (on) {
             CoopSvc::AddCaller(kEventCallerOrder, [this](CoopPuppet::Guest& guest, bool after_call,
                                                          std::uint64_t result, std::uint64_t) {
                 std::lock_guard lock(event_mutex);
+                if (!after_call) steps.fetch_add(1);
                 // Only while a trip waits for its scene change and nothing
                 // loads (#197): a queued event must never start in the middle
                 // of a load or after the trip ended. A call chain under way
@@ -306,6 +317,9 @@ struct Glue {
                 }
                 auto call = events.Step(guest, after_call, result, main);
                 for (const auto& note : events.TakeNotes()) {
+                    if (note.find(" asked of the game (result ") != std::string::npos) {
+                        answer_seen = note.ends_with("(result 0)") ? 0 : 1;
+                    }
                     LOG_INFO(Core, "coop: teleport: {}", note);
                 }
                 return call;
@@ -869,7 +883,7 @@ bool MapChange(std::string scene, std::string start) {
     }
     // (replaces an arrival watch retry still waiting)
     LOG_INFO(Core, "coop: teleport: map change to {} at {}: held until our Link stands free", scene, start);
-    g.map_ask.Want(std::move(scene), std::move(start), false, SteadyUs());
+    g.map_ask.Want(std::move(scene), std::move(start), false, g.clock.now());
     return true;
 }
 
@@ -981,13 +995,19 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         local.link = reading->link_actor;   // rca-trial-start-warp-0144: the place outlives Link (issue #341)
     }
     g.grounded.Add(local, now);
+    bool load_runs = local.loading_banc;
+    if (main_base != 0 && !reading) {  // (a load has no reading)
+        CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_base);
+        load_runs = coop::host::GameFlags(memory).get_bool(RequestFlags().loading).value_or(false);
+    }
+    const std::uint64_t game_now = g.clock.Tick(now, g.steps.load(), load_runs);
     if (g.starter.active() && main_base != 0) {
         // Also during the load (no reading then): the game reads the starter right after it. A plain write into the
         // flag's own text, nothing queued (#197).
         CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_base);
         coop::host::GameFlags flags(memory);
         const bool write = g.starter.Tick(flags.get_string64(RequestFlags().banc), flags.get_string64(kReservedStarter),
-                                          flags.get_bool(RequestFlags().loading).value_or(false), now);
+                                          flags.get_bool(RequestFlags().loading).value_or(false), game_now);
         if (write) {
             const bool ok = coop::host::GameFlags::set_string64_now(memory, kReservedStarter, "");
             if (g.starter.writes() == 1 || !ok) {
@@ -1006,7 +1026,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_base);
         coop::host::GameFlags flags(memory);
         const bool loading = flags.get_bool(RequestFlags().loading).value_or(false);
-        switch (g.watch.Tick(flags.get_string64(RequestFlags().banc), loading, local.event, now)) {
+        switch (g.watch.Tick(flags.get_string64(RequestFlags().banc), loading, local.event, game_now)) {
         case ArrivalWatch::Act::none:
         case ArrivalWatch::Act::untaken:  // the Trip's and the respawn's own fallbacks handle a change never taken
             break;
@@ -1014,6 +1034,10 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
             if (g.watch.retries() > 0) {
                 LOG_INFO(Core, "coop: teleport: arrival watch: {} at {} arrived after {} retry(s)", g.watch.scene(),
                          g.watch.start(), g.watch.retries());
+                std::lock_guard lock(g.mutex);
+                if (g.map_ask.retry()) {
+                    g.map_ask.Drop();  // (a late arrival: the retry is not asked into the play after it)
+                }
             }
             break;
         case ArrivalWatch::Act::retry:
@@ -1023,7 +1047,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
                         g.watch.scene(), g.watch.start(), ArrivalWatch::kStuckUs / 1'000'000, g.watch.retries(),
                         ArrivalWatch::kMaxRetries);
             std::lock_guard lock(g.mutex);
-            g.map_ask.Want(g.watch.scene(), g.watch.start(), true, now);
+            g.map_ask.Want(g.watch.scene(), g.watch.start(), true, game_now);
         }
             break;
         case ArrivalWatch::Act::gave_up:
@@ -1055,21 +1079,22 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         // rca-trial-start-warp-0144: held while no Link stands (a run file's load: the place is read ~90 frames
         // before his actor), asked on a free frame, asked again while the game does not take it (MapAsk).
         const auto phase = g.map_ask.phase();
-        switch (g.map_ask.Tick(local, main_base != 0, now)) {
+        // (a stalled game takes nothing: no ask is made nor counted until its main thread runs again)
+        switch (g.clock.stalled() ? MapAsk::Act::none : g.map_ask.Tick(local, main_base != 0, game_now)) {
         case MapAsk::Act::ask:
             want_map = std::make_pair(g.map_ask.scene(), g.map_ask.start());
             map_retry = g.map_ask.retry();
-            g.map_ask.Asked(now);
+            g.map_ask.Asked(game_now);
             map_try = g.map_ask.asks();
             break;
         case MapAsk::Act::again:
             LOG_WARNING(Core, "coop: teleport: map change to {} at {}: not taken {} s after its ask: asked again on "
-                        "the next free frame ({} of {})", g.map_ask.scene(), g.map_ask.start(),
-                        MapAsk::kAgainUs / 1'000'000, g.map_ask.asks() + 1, MapAsk::kMaxAsks);
+                        "the next free frame ({} of {}); {}", g.map_ask.scene(), g.map_ask.start(),
+                        MapAsk::kAgainUs / 1'000'000, g.map_ask.asks() + 1, MapAsk::kMaxAsks, g.AnswerText());
             break;
         case MapAsk::Act::failed:
-            LOG_WARNING(Core, "coop: teleport: map change to {} at {}: given up, {}", g.map_ask.scene(),
-                        g.map_ask.start(), g.map_ask.why());
+            LOG_WARNING(Core, "coop: teleport: map change to {} at {}: given up, {}; {}", g.map_ask.scene(),
+                        g.map_ask.start(), g.map_ask.why(), g.AnswerText());
             break;
         case MapAsk::Act::none:
             if (phase == MapAsk::Phase::asked && g.map_ask.phase() == MapAsk::Phase::taken) {
@@ -1285,11 +1310,12 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
                              "(MapIconDeactivateByAreaActor): {}", cleared ? "restore queued" : "NOT cleared");
                 }
                 std::lock_guard lock(g.event_mutex);
+                g.answer_seen = -1;
                 g.events.WantWith(kBancChangeEvent, BancChangeArgs(g.event_scene, g.event_start), link);
-                g.watch.Begin(g.event_scene, g.event_start, now, act.no_starter);
+                g.watch.Begin(g.event_scene, g.event_start, game_now, act.no_starter);
                 if (g.fix_starter || act.no_starter) {
                     // The watch's retry empties the starter whatever the start: the arrival never began with it.
-                    g.starter.Begin(g.event_scene, g.event_start, now, act.no_starter);
+                    g.starter.Begin(g.event_scene, g.event_start, game_now, act.no_starter);
                 } else if (!ArrivalHasStarter(g.event_scene, g.event_start)) {
                     LOG_INFO(Core, "coop: teleport: {} has no entrance actor named {}: the starter is kept "
                              "(LICHII_COOP_ARRIVAL_STARTER=keep)", g.event_scene, g.event_start);

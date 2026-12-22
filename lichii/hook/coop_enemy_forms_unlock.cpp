@@ -77,6 +77,9 @@ bool CountGate() {
 }
 
 bool SharedKill(std::string_view actor) {
+    if (std::find(std::begin(kSharedKills), std::end(kSharedKills), actor) != std::end(kSharedKills)) {
+        return CounterFor(actor).has_value();
+    }
     if (!actor.starts_with("Enemy_DungeonBoss_") && !actor.starts_with("Enemy_MiddleBoss_")) {
         return false;
     }

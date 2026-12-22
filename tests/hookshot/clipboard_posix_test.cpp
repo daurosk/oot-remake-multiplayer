@@ -240,11 +240,13 @@ std::optional<CoopClipboard::Done> Wait(std::uint64_t ticket) {
 TEST_CASE("Linux clipboard: CopyLater and PasteLater do not wait for a slow tool (the game's frames go on)") {
     Desktop d("wayland-0", "");
     const std::string clip = (d.dir / "clip.txt").string();
-    d.Tool("wl-copy", "sleep 1\ncat > '" + clip + "'\n");   // (as a tool that waits under Steam Deck Game Mode)
-    const auto start = std::chrono::steady_clock::now();
+    // (as a tool that waits under Steam Deck Game Mode: until the file `go` is there, made below once CopyLater is back.
+    // A CopyLater that waited for the tool would find it stopped at the module's deadline, and nothing copied.)
+    const std::string go = (d.dir / "go").string();
+    d.Tool("wl-copy", "while [ ! -e '" + go + "' ]; do sleep 0.05; done\ncat > '" + clip + "'\n");
     const std::uint64_t copy = CoopClipboard::CopyLater("ABCD-EFGH-1234");
-    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
     CHECK_FALSE(CoopClipboard::Take(copy).has_value());   // (still running)
+    std::ofstream(go) << "go";
     const auto copied = Wait(copy);
     REQUIRE(copied.has_value());
     CHECK(copied->ok);

@@ -125,6 +125,7 @@ private:
     Snapshot now_;
     std::thread thread_;
     std::atomic<bool> stop_{false}, ask_{false}, running_{false}, failed_{false};
+    bool again_ = false;   // (mutex_) Refresh, or the page left, since the link's why was shown: its end is no "failed"
 };
 
 }  // namespace CoopSteamLink

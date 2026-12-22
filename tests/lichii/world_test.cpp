@@ -3090,6 +3090,20 @@ TEST_CASE("world: a randomizer seed's Gold Skulltula drop is its token (audit-ra
         REQUIRE(sent.size() == 1);
         CHECK(sent[0].hash == CoopWorld::TokenId(kGoldHash));
     }
+    {   // One we deleted ourselves with nothing saved (coop_gs_item.h, the NET): not taken, nothing sent, and the
+        // Skulltula's next item stays (design-rando-ammo-no-room-0152).
+        WorldSync a;
+        GraveWalk(a, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+        GraveWalk(a, 1100 * kMs, {Thing(0x200, 0, std::nullopt, kDrop, at)});
+        a.NotTaken(0x200);
+        a.NotTaken(0x999);  // (not known: nothing)
+        for (std::uint64_t t = 1200; t <= 2700; t += 100) {
+            CHECK(Sent<proto::WorldBreak>(GraveWalk(a, t * kMs, {})).empty());
+        }
+        GraveWalk(a, 20000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+        GraveWalk(a, 20100 * kMs, {Thing(0x300, 0, std::nullopt, kDrop, at)});
+        CHECK_FALSE(Removed(a, 0x300));
+    }
     {   // B's own copy (its Skulltula's shared death made one there too) goes on A's break.
         WorldSync b;
         GraveWalk(b, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});

@@ -151,6 +151,8 @@ enum class MessageType : std::uint16_t {
   hv_preflight = 587,
   hv_score = 588,
   hv_setup = 589,
+  malice_state = 600,  // 600 to 604: Heroes vs Villains, the Malice raise (protocol 30; 602 to 604 kept)
+  raise_ask = 601,
   emote = 615,  // 615 to 619: emotes and pings (docs/protocol.md, "Emotes")
   player_name = 630,  // 630 to 634: names (docs/protocol.md, "Changing the name")
   flag_digest = 640,  // 640 to 644: flag heal (docs/protocol.md, "Flag heal"; design-flag-heal-0142)
@@ -188,7 +190,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              OcarinaBend, StoryEnd, Whisper, FlagDigest, FlagDigestAsk, PickupShare, FlagLoad,
                              HvReady, HvPreflight, HvSetup, GrabState, EventRing, EnemySound,
                              PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody,
-                             LobbyBans, LobbyBanEdit>;
+                             LobbyBans, LobbyBanEdit, MaliceState, RaiseAsk>;
 
 MessageType type_of(const Message& message);
 // A message type's name as docs/protocol.md writes it (PLAYER_POSE); "type N" for a number this build does not name.

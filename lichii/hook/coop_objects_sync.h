@@ -514,6 +514,10 @@ std::optional<bool> BossAliveKept(const std::vector<Seen>& walk, std::span<const
 // last reading this scene (T1: of several bodies, only bodies[0]'s). False for a boss none of whose bodies was read here (a save that beat it, or the walk
 // never saw it): dead for the pull, never proof of a death (G2 review: a beaten set must never come from it).
 bool BossReadDead(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
+// fix-phantom-intro-replay-0152: whether our game has no body of the boss any more: none on this walk, and each one read
+// this scene deleted since (or none read). BossAliveKept says "alive" for a boss removed alive (no death); this says he
+// is not there, so his room has to make him again. A body the game only took off its list (no delete) is not gone.
+bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
 
 // boss-copy-b: whether a boss is still in its pre-battle phase in one walk,
 // from its body actors' own animation (AS slot 0): Gohma's `Sleep` and
@@ -1331,6 +1335,8 @@ public:
     }
     static constexpr std::uint64_t kExtrapolateUs = 150'000;
     static constexpr float kCopyMovingSq = 0.2f * 0.2f;  // P3: a copy moving over 0.2 m/s counts for its owner's delay
+    // gohma-drop-copy: a step between two walks faster than this (m/s) is the game putting the actor elsewhere, no speed.
+    static constexpr float kPlacedSpeedSq = 100.0f * 100.0f;
     static constexpr std::uint64_t kPoseStaleUs = 2'500'000;  // no sample this long: let it be
     // Row 178 (the Forest playtest): Phantom Ganon fell ~3 km in his owner's game, and our copy followed him
     // there, so the next owner (the hand-over after a down, then 'left') had no boss in the room either. A boss
@@ -2056,10 +2062,20 @@ public:
     // body without its IsRunTimeSpawn wait or SpawnTwin), sent as OBJECT_SPAWN, then an ordinary shared enemy.
     // `elite` (Trial P2): its id says so to every game (kRogueEliteBit), so the one that counts the kill pays it.
     void ShareMade(std::uint64_t address, std::string name, bool elite = false) {
-        share_made_[address] = {std::move(name), elite};
+        share_made_[address] = {std::move(name), elite, false};
+    }
+    // design-hv-open-options-0152 M2 (coop_hv_raise.h): the same for the enemy our Malice raised: no run's (IsRogue), and
+    // its id says what it is (kRaisedBit). Another game's own spawn of that kind near it is no twin of it (row 348).
+    void ShareRaised(std::uint64_t address, std::string name) {
+        share_made_[address] = {std::move(name), false, true};
     }
     // A made id's value is its maker's counter (under 2^32); this bit above it marks a run's elite.
     static constexpr std::uint64_t kRogueEliteBit = std::uint64_t{1} << 40;
+    // The next bit: a Malice raise.
+    static constexpr std::uint64_t kRaisedBit = std::uint64_t{1} << 41;
+    static bool IsRaised(const coop::protocol::ObjectId& id) {
+        return id.kind == coop::protocol::ObjectKind::made && (id.value & kRaisedBit) != 0;
+    }
     // Whether `id` is one of those (P1: the kill intake, the kill gate's rule).
     bool IsRogue(const coop::protocol::ObjectId& id) const { return rogue_ids_.contains(id); }
     // Field arena F1 (design-rogue-field-arena rule 4): the run as the walk reads it; while a run is on in a circle
@@ -2354,6 +2370,7 @@ private:
         bool sent_once = false;
         std::optional<coop::protocol::ObjectLife> sent_life;
         coop::protocol::Vec3 sent_position{};
+        coop::protocol::Vec3 sent_velocity{};  // gohma-drop-copy: a stop is sent at once
         std::optional<coop::protocol::Quat> sent_rotation;
         std::optional<coop::protocol::ObjectLook> sent_look;  // row 344
         std::optional<coop::protocol::StatusLook> sent_status;  // design-enemy-status-looks P1
@@ -2902,8 +2919,9 @@ private:
     struct MadeHere {
         std::string name;
         bool elite = false;
+        bool raised = false;
     };
-    std::map<std::uint64_t, MadeHere> share_made_;         // ShareMade: actor to its name, until its first walk
+    std::map<std::uint64_t, MadeHere> share_made_;         // ShareMade, ShareRaised: actor to its name, until its first walk
     std::set<coop::protocol::ObjectId> rogue_ids_;         // IsRogue
     bool rogue_run_on_ = false;                            // SetRogueRun
     // fix-spawn-grief-0144: when each maker's refused made spawn was last noted (one note a minute per maker).

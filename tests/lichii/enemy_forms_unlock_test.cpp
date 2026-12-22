@@ -375,8 +375,8 @@ TEST_CASE("forms gate: Frame on an Unlock forms flip: rebase, one rule line, the
 }
 
 TEST_CASE("forms gate: all unlocked offers every finished kind with no kill, and writes nothing") {
-    // Every kind of the forms table (kForms, the 49 finished kinds: 20 + the flyers, floaters, ground kinds, shooters,
-    // water, wall kinds and mini-bosses of design-form-kinds-families-0143 phases 1 to 7, Sharp and Flat, Big Green Bubble, Bari), nothing killed on this save.
+    // Every kind of the forms table (kForms, the 50 finished kinds: 20 + the flyers, floaters, ground kinds, shooters,
+    // water, wall kinds and mini-bosses of design-form-kinds-families-0143 phases 1 to 7, Sharp and Flat, Big Green Bubble, Bari, Dead Hand), nothing killed on this save.
     std::vector<std::string_view> kinds;
     Save save;
     int counters = 0;
@@ -387,7 +387,7 @@ TEST_CASE("forms gate: all unlocked offers every finished kind with no kill, and
             ++counters;
         }
     }
-    REQUIRE(kinds.size() == 49);
+    REQUIRE(kinds.size() == 50);
     CHECK(counters == static_cast<int>(kinds.size() + std::size(kAliases)));
     int reads = 0;
     const ReadInt read = [&](std::uint32_t h) {
@@ -766,13 +766,16 @@ TEST_CASE("forms gate: SharedKill only for a boss or mini-boss the game keeps de
     CHECK_FALSE(SharedKill("Enemy_MiddleBoss_DarkLink"));
     CHECK_FALSE(SharedKill("Enemy_Guay_Boss"));        // not boss-named (and its counter's row is endless)
     CHECK_FALSE(SharedKill("Enemy_IronKnuckle_Black"));  // not boss-named
+    CHECK(SharedKill("Enemy_DeadHand"));  // named in kSharedKills (design-forms-missing-kinds-0152 phase 4)
+    CHECK_FALSE(SharedKill("Enemy_DeadHand_Hand"));  // (its hands are no kill)
     CHECK_FALSE(SharedKill("Enemy_MiddleBoss_NoSuchThing"));  // no counter
     CHECK_FALSE(SharedKill(""));
     for (const auto& t : Thresholds()) {
         if (t.endless) {
             CHECK_FALSE(SharedKill(t.counter));
         }
-        if (SharedKill(t.counter)) {
+        const bool named = std::find(std::begin(kSharedKills), std::end(kSharedKills), t.counter) != std::end(kSharedKills);
+        if (SharedKill(t.counter) && !named) {
             CHECK(t.once);
             const bool boss_named = t.counter.starts_with("Enemy_DungeonBoss_") || t.counter.starts_with("Enemy_MiddleBoss_");
             CHECK(boss_named);

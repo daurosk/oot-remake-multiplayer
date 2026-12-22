@@ -483,6 +483,8 @@ struct MendClocks {
     std::array<bool, CoopStory::kMends> mended{};
     std::array<bool, CoopStory::kMends> set_back_said{};
     std::array<std::uint64_t, CoopStory::kStepFloors> floors{};  // row 145
+    std::uint64_t zelda = 0;     // CoopStory::ZeldaMetMend's hold
+    bool zelda_mended = false;  // once per load
     std::uint64_t effects = 0;
     CoopStory::EffectsGiven given;  // once per flag per load (review of owl-time)
     std::array<std::uint64_t, CoopStory::kGiftsMax> gifts{};  // rows 195/204: hold clocks
@@ -494,6 +496,8 @@ struct MendClocks {
         mended = {};
         set_back_said = {};
         floors = {};
+        zelda = 0;
+        zelda_mended = false;
         effects = 0;
         given.NewLoad();
     }
@@ -608,6 +612,19 @@ void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle) {
             LOG_INFO(Core, "coop: story: quest {:#010x} {:#010x} -> {:#010x}: {} (row 145)", floor.quest,
                      at.value_or(0), *raise, floor.what);
         }
+    }
+    // Only outside events: the event's own flag is set at its end, a while after its last scene's.
+    if (!idle || clocks.zelda_mended ||
+        !CoopStory::ZeldaMetMend(flags.get_bool(CoopStory::zelda::kLastScene), flags.get_bool(CoopStory::zelda::kMet))) {
+        clocks.zelda = 0;
+    } else if (clocks.zelda == 0) {
+        clocks.zelda = now_us;
+    } else if (now_us - clocks.zelda >= kHoldUs &&
+               coop::host::GameFlags::set_bool(memory, CoopStory::zelda::kMet, true)) {
+        clocks.zelda = 0;
+        clocks.zelda_mended = true;
+        LOG_INFO(Core, "coop: story: the meeting with Zelda was played by the group but not marked here: set to 1 "
+                       "(the beds' dream world)");
     }
     MendGifts(memory, flags, clocks, idle, now_us, kHoldUs);
     std::array<const CoopStory::Effect*, CoopStory::kEffectsMax> due{};
@@ -1079,6 +1096,9 @@ public:
                 session_->share_one_way(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
             session_->share_pickup_named(coop::protocol::FlagKey(CoopDungeon::kLiftUpRuto.hash, std::uint16_t{0}));
+            for (const auto& k : CoopDungeon::LiveKeys()) {  // cow bones: the rupee is had, the bone stays
+                session_->share_one_way(coop::protocol::FlagKey::key64_flag(k.key));
+            }
         }
         if (item_pickups_ && CoopChests::On()) {  // one way: an opened chest never closes again
             for (const auto& k : CoopChests::Keys()) {
@@ -2228,6 +2248,7 @@ public:
         }
         }
         for (const auto& line : report.heal_lines) LOG_INFO(Core, "{}", line);  // design-flag-heal-0142
+        for (const auto& line : report.progress_lines) LOG_INFO(Core, "coop: {}", line);  // design-progress-loss-0152
         if (const coop::host::FlagStats fs = session_->flag_stats(); fs.away_given != away_told_) {
             away_told_ = fs.away_given;  // rca-trial-outsider-flags-0144: once per way home (0 again: a new session)
             if (fs.away_given != 0) {
@@ -2321,8 +2342,8 @@ public:
         for (const auto& f : session_->take_keeps_failing()) {  // row 140: the key of a write that keeps failing
             const auto* item = f.key.kind == coop::protocol::FlagKeyKind::named ? coop::host::find_item(f.key.hash)
                                                                                 : nullptr;
-            LOG_WARNING(Core, "coop: flags: write of {} keeps failing: {} tries ({}) (row 140)",
-                        FlagKeyText(f.key, item), f.count, f.site);
+            LOG_WARNING(Core, "coop: flags: write of {} keeps failing: {} tries ({}; refused by {}) (row 140)",
+                        FlagKeyText(f.key, item), f.count, f.site, *f.why != '\0' ? f.why : "a layer that does not say");
         }
         for (const auto& g : session_->take_counts_guarded()) {  // issue 89 (docs/items.md)
             LOG_INFO(Core,
@@ -3356,6 +3377,9 @@ public:
         }
         if (CoopHvSideGame::OnChat(text, *session_)) {
             return true;  // /side and /round: the same (docs/heroes-villains.md)
+        }
+        if (CoopHvGame::OnChat(text)) {
+            return true;  // /malice, /raise: the Villain's meter and raise (docs/heroes-villains.md)
         }
         if (CoopHvSetupGame::OnChat(text, *session_)) {
             return true;  // /hv start, /hv stop: the setup page's Start (design-hv-setup-menu-0144)
@@ -4823,11 +4847,13 @@ private:
         if (s.top_write_failure_count > 0) {
             const coop::protocol::FlagKey& k = s.top_write_failure;
             if (k.kind == coop::protocol::FlagKeyKind::key64) {
-                LOG_INFO(Core, "coop: flags: top write failure: key64 0x{:016x} table {} ({} of {}, in {})", k.key,
-                         k.table, s.top_write_failure_count, s.write_failures, s.top_write_failure_site);
+                LOG_INFO(Core, "coop: flags: top write failure: key64 0x{:016x} table {} ({} of {}, in {}; {})", k.key,
+                         k.table, s.top_write_failure_count, s.write_failures, s.top_write_failure_site,
+                         s.top_write_failure_why);
             } else {
-                LOG_INFO(Core, "coop: flags: top write failure: named 0x{:08x}[{}] ({} of {}, in {})", k.hash,
-                         k.index, s.top_write_failure_count, s.write_failures, s.top_write_failure_site);
+                LOG_INFO(Core, "coop: flags: top write failure: named 0x{:08x}[{}] ({} of {}, in {}; {})", k.hash,
+                         k.index, s.top_write_failure_count, s.write_failures, s.top_write_failure_site,
+                         s.top_write_failure_why);
             }
         }
     }

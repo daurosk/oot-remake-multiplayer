@@ -881,6 +881,7 @@ void ItemFlagStore::grant(std::uint32_t item, bool new_item) {
 }
 
 bool ItemFlagStore::write(const protocol::FlagEntry& entry) {
+  why_ = nullptr;
   const FlagKey key = key_of(entry);
   const bool named = key.kind == protocol::FlagKeyKind::named && key.index == 0;
   const ItemFlag* item = named ? find_item(key.hash) : nullptr;
@@ -892,6 +893,8 @@ bool ItemFlagStore::write(const protocol::FlagEntry& entry) {
     const auto now = takes ? inner_.read(key) : std::nullopt;
     if (!now || now->kind != protocol::FlagKind::int32) {
       ++stats_.refused;
+      why_ = takes ? "ItemFlagStore: a count change on a value that is not read"
+                   : "ItemFlagStore: a count change this flag does not take";
       return false;
     }
     const std::int64_t sum = std::int64_t{as_int(now->value)} + as_int(entry.value);
@@ -905,6 +908,8 @@ bool ItemFlagStore::write(const protocol::FlagEntry& entry) {
   if (item == nullptr) return inner_.write(entry);
   if (entry.kind != item->kind || item->rule == ItemRule::per_player) {
     ++stats_.refused;
+    why_ = item->rule == ItemRule::per_player ? "ItemFlagStore: a per-player item"
+                                              : "ItemFlagStore: not this item's kind";
     return false;
   }
   const auto now = inner_.read(key);

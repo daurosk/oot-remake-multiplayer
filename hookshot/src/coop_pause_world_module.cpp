@@ -173,7 +173,12 @@ struct OtherHold {
 };
 std::array<OtherHold, 16> g_other{};
 
+// The clock every time rule here reads; unit tests hand their own (SetClockForTest) so they step time themselves
+// instead of sleeping past a margin. The game never sets it: the steady clock, as before.
+std::atomic<std::uint64_t (*)()> g_clock_for_test{nullptr};
+
 std::uint64_t NowUs() {
+    if (const auto clock = g_clock_for_test.load(std::memory_order_relaxed)) return clock();
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count());
@@ -1361,5 +1366,7 @@ bool OcarinaOpen(const std::uint64_t* screens, std::uint32_t count) noexcept {
     }
     return false;
 }
+
+void SetClockForTest(std::uint64_t (*now_us)()) noexcept { g_clock_for_test.store(now_us, std::memory_order_relaxed); }
 
 }  // namespace CoopPauseWorld

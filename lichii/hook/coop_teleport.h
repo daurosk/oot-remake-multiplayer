@@ -36,6 +36,8 @@
 // a scene of the other age (X_Child / X_Adult) than our Link's.
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -161,6 +163,10 @@ private:
 // map change is asked again (Retry) with the arrival's starter emptied: the reservation the game's own entries make
 // where no entrance actor answers, the one that let the arrival begin in game (row 289). At most kMaxRetries; then
 // given up with a line for the player. Pure: the glue reads the flags and acts.
+//
+// fix-arrival-giveup-residual-0152 (row 2104): a retry the game never took ended as untaken, in silence, with the
+// picture still black: now the next retry, or gave_up with its line. And an event that begins while the retry waits
+// (or after its ask, our scene not reserved) is the first arrival, late: arrived, the retry is not asked any more.
 class ArrivalWatch {
 public:
     enum class Act : std::uint8_t {
@@ -199,6 +205,9 @@ private:
     bool seen_ = false;     // the game's reservation of our scene was read
     bool loaded_ = false;   // a load ran since
     bool pending_ = false;  // Act::retry handed out, waiting for its Begin(retry)
+    bool again_ = false;    // this ask is a retry: the picture is black already
+    bool event_ = false;    // again_, not seen_: an event ran since the ask
+    Act Again(std::uint64_t now_us);  // the next retry, or gave_up
     int retries_ = 0;
     std::uint64_t since_us_ = 0;     // Begin, then the reservation seen, then the load's end
     std::uint64_t load_us_ = 0;      // the load began
@@ -318,6 +327,37 @@ Answer AnswerFor(const Local& local, const Grounded& grounded);
 // The chat line for a refusal from `name`.
 std::string RefusedLine(std::string_view name, coop::protocol::JoinRefuseReason reason);
 
+// fix-arrival-giveup-residual-0152: the time the waits on the game are counted in (ArrivalStarter, ArrivalWatch,
+// MapAsk). It stands still while the game's main thread does not run (`steps`, the svc cave's calls, does not move for
+// kStallUs) outside a load: nothing of ours can be taken then, and an arrival cannot begin. In wall time a stall of
+// 20 s after a load used up the 8 s of the watch and all three asks of its retry. One tick adds kStallUs at most.
+class GameClock {
+public:
+    static constexpr std::uint64_t kStallUs = 1'000'000;
+    // Present thread, each frame. steps 0: the cave never called (not known): runs as wall time.
+    std::uint64_t Tick(std::uint64_t wall_us, std::uint64_t steps, bool loading) {
+        if (steps != steps_ || steps == 0 || loading || last_us_ == 0) {
+            steps_ = steps;
+            step_us_ = wall_us;
+        }
+        stalled_ = wall_us - step_us_ >= kStallUs;
+        if (last_us_ != 0 && !stalled_) {
+            now_us_ += std::min(wall_us - last_us_, kStallUs);
+        }
+        last_us_ = wall_us;
+        return now_us_;
+    }
+    bool stalled() const { return stalled_; }
+    std::uint64_t now() const { return now_us_; }  // any thread
+
+private:
+    std::atomic<std::uint64_t> now_us_{1};
+    std::uint64_t last_us_ = 0;
+    std::uint64_t steps_ = 0;
+    std::uint64_t step_us_ = 0;
+    bool stalled_ = false;
+};
+
 // Our own teleport, the asker's side. One at a time; a new /teleport ends
 // the old one.
 class Trip {
@@ -400,6 +440,13 @@ private:
     std::string name_;
     std::string scene_;           // travelling: where to
     std::string start_;           // travelling: the start point there
+    bool arrival_ = false;        // map_event: an event (the arrival) ran in scene_ since the load
+    // map_event: the reservation of scene_ stands and the game has not played its arrival there yet: the game's to
+    // empty (fix-arrival-giveup-residual-0152: emptied before, no arrival event begins and the picture stays black).
+    bool ArrivalDue(const Local& local) const;
+    // map_event: the game's map change event reserved scene_ and its load has not begun yet: emptied now, that load
+    // comes with no scene, or not at all, under the event's closed fade.
+    bool LoadDue(const Local& local) const;
     Vec at_{};                    // travelling: the first answer's place, the fallback
     std::uint64_t since_us_ = 0;  // travelling: since the first ask
     std::uint64_t asked_us_ = 0;  // travelling: the last ask

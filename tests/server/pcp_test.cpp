@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -91,6 +92,10 @@ struct FakeRouter {
       const int got = enet_socket_receive(socket, &from, &in, 1);
       if (got <= 0) continue;
       const std::vector<std::uint8_t> request(data, data + got);
+      if (got == 1) {  // settle()'s mark
+        ++marks;
+        continue;
+      }
       {
         std::lock_guard lock(mutex);
         requests.push_back(request);
@@ -123,7 +128,23 @@ struct FakeRouter {
       enet_socket_send(socket, &from, &out, 1);
     }
   }
+  // Every request sent so far, also the ones still in the socket: a mark is sent after them and waited for.
   std::vector<std::vector<std::uint8_t>> seen() {
+    const int before = marks;
+    ENetSocket s = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+    REQUIRE(s != ENET_SOCKET_NULL);
+    ENetAddress to{};
+    enet_address_set_host_ip(&to, "127.0.0.1");
+    to.port = port;
+    std::uint8_t mark = 0xFF;
+    ENetBuffer out{};
+    out.data = &mark;
+    out.dataLength = 1;
+    const int sent = enet_socket_send(s, &to, &out, 1);
+    enet_socket_destroy(s);
+    REQUIRE(sent == 1);
+    for (int i = 0; i < 60'000 && marks == before; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    REQUIRE(marks != before);
     std::lock_guard lock(mutex);
     return requests;
   }
@@ -132,18 +153,26 @@ struct FakeRouter {
   ENetSocket socket = ENET_SOCKET_NULL;
   std::uint16_t port = 0;
   std::atomic<bool> stop{false};
+  std::atomic<int> marks{0};
   std::thread thread;
   std::mutex mutex;
   std::vector<std::vector<std::uint8_t>> requests;
 };
+
+// A router that answers is waited for until its answer is here: the counts below are of requests, and one sent again
+// because a loaded PC ran this router's thread late is not what they are about.
+constexpr std::uint32_t kUntilAnsweredMs = 120'000;
 
 Config config_for(const FakeRouter& router) {
   Config c;
   c.internal_port = 27510;
   c.external_port = 27510;
   c.routers = {{router.address(), 0x7F000001u}};
-  c.waits_ms = {150, 150};
-  c.renew_waits_ms = {150};
+  // Not answered (at all, or with nothing that counts): the time has to run out, twice per protocol.
+  const bool answers = router.mode != FakeRouter::Mode::kSilent && router.mode != FakeRouter::Mode::kPcpPortZero;
+  const std::uint32_t wait = answers ? kUntilAnsweredMs : 150;
+  c.waits_ms = {wait, wait};
+  c.renew_waits_ms = {wait};
   c.bind = 0x7F000001u;  // (127.0.0.1 only)
   return c;
 }
@@ -262,6 +291,20 @@ TEST_CASE("pcp router: a router that says no, and one that does not answer") {
     CHECK_FALSE(m.open());
     CHECK(router.seen().size() == 4);  // PCP twice, then NAT-PMP twice
   }
+}
+
+TEST_CASE("pcp router: an answer that waits in the socket is read although the time is over") {
+  // Waits of 0 ms: the time is over at every look, as for a thread that stood still. The router answers during them.
+  EnetLife enet;
+  FakeRouter router(FakeRouter::Mode::kPcp);
+  Config c = config_for(router);
+  c.waits_ms.assign(1'000'000, 0);
+  // (the removal at the end is not waited for: it can be lost behind the many requests the router still has to read)
+  c.renew_waits_ms = {0};
+  Mapping m(c);
+  REQUIRE(m.open());
+  CHECK_FALSE(m.natpmp());
+  CHECK(m.external() == Addr{kRouterInternet, 40001});
 }
 
 TEST_CASE("local networks: broadcast addresses and masks") {

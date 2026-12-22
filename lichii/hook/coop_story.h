@@ -139,6 +139,16 @@ struct Mend {
 inline constexpr std::size_t kMends = 2;
 std::span<const Mend, kMends> Mends();
 
+// The meeting with Zelda (HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda): due when its last scene
+// (HavePlayedEvent.Dm_HrlCastle_0060, played by that event only) is played here and the event's own flag is 0. A group
+// that met her before the flag was shared (0.15.2), or whose starter left between the two, has it so, and a host's
+// save like that takes the 1 of a guest who joins it: no bed gives the dream world then. Unread counts as not due.
+namespace zelda {
+inline constexpr std::uint32_t kMet = 0xe4938d0eu;        // the event
+inline constexpr std::uint32_t kLastScene = 0x8e15ffd6u;  // HavePlayedEvent.Dm_HrlCastle_0060
+} // namespace zelda
+bool ZeldaMetMend(std::optional<bool> last_scene, std::optional<bool> met);
+
 // Row 145: a quest step the game's own flows set back below a step that a
 // played story scene proves. Get_StoneOfWater (romfs Event/EventFlow/
 // Get_StoneOfWater.bfevfl): StoneOfWater_ClearDivingGame sets Step05,

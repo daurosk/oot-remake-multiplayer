@@ -175,7 +175,9 @@ std::optional<Record> FindRecord(CoopPuppet::Guest& guest, std::uint64_t maker, 
     return std::nullopt;
 }
 
-std::uint64_t RecordShot(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key, std::int32_t index) {
+namespace {
+// The address of record `index` of `key` in `shooter`'s map; 0: none.
+std::uint64_t RecordAt(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key, std::int32_t index) {
     std::uint64_t map = 0;
     std::uint32_t slots = 0;
     if (shooter == 0 || key == 0 || index < 0 || !Get(guest, shooter + addr::kShooterMap, map) || map == 0 ||
@@ -193,9 +195,26 @@ std::uint64_t RecordShot(CoopPuppet::Guest& guest, std::uint64_t shooter, std::u
         if (static_cast<std::uint32_t>(index) >= std::min(count, kMaxRecords)) {
             return 0;
         }
-        return HandleActor(guest, records + static_cast<std::uint64_t>(index) * addr::kRecordSize + addr::kRecordShot);
+        return records + static_cast<std::uint64_t>(index) * addr::kRecordSize;
     }
     return 0;
+}
+}  // namespace
+
+std::uint64_t RecordShot(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key, std::int32_t index) {
+    const std::uint64_t record = RecordAt(guest, shooter, key, index);
+    return record != 0 ? HandleActor(guest, record + addr::kRecordShot) : 0;
+}
+
+std::optional<std::uint8_t> RecordState(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key,
+                                        std::int32_t index) {
+    const std::uint64_t record = RecordAt(guest, shooter, key, index);
+    std::uint8_t state = 0, asked = 0, has_asked = 0;
+    if (record == 0 || !Get(guest, record + addr::kRecordState, state) ||
+        !Get(guest, record + addr::kRecordAsked, asked) || !Get(guest, record + addr::kRecordHasAsked, has_asked)) {
+        return std::nullopt;
+    }
+    return has_asked == 1 ? asked : state;
 }
 
 CoopPuppet::Call ReflectCall(std::uint64_t main_base, const Record& record) {

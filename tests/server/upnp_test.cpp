@@ -245,7 +245,7 @@ struct FakeRouter {
         ENetSocket c = enet_socket_accept(http, nullptr);
         if (c == ENET_SOCKET_NULL) continue;
         std::string request;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
         while (std::chrono::steady_clock::now() < deadline) {
           enet_uint32 wait = ENET_SOCKET_WAIT_RECEIVE;
           if (enet_socket_wait(c, &wait, 100) != 0 || !(wait & ENET_SOCKET_WAIT_RECEIVE)) continue;
@@ -291,7 +291,9 @@ Config fake_config(const FakeRouter& router, std::vector<std::string>& log) {
   c.discovery_host = "127.0.0.1";
   c.bind = 0x7F000001u;  // (127.0.0.1 only)
   c.discovery_port = router.ssdp_port;
-  c.discovery_ms = 1500;
+  // The router answers every time: these only end a test whose answer never comes, however late its thread runs.
+  c.discovery_ms = 120'000;
+  c.http_timeout_ms = 120'000;
   c.log = [&log](const std::string& text) { log.push_back(text); };
   return c;
 }

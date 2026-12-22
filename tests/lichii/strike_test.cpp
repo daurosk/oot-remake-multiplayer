@@ -106,3 +106,22 @@ TEST_CASE("strike: a Not shared Gold Skulltula is this game's own mob, which a t
     CHECK(by_id.result == kDone);
     CHECK(own[by_id.index].address == 0x50);
 }
+
+TEST_CASE("strike: a real hit is refused while no player's sword or arrow could hit the boss") {
+    // Two hidden states the game's own guard reads as open (Phantom Ganon reacted to a scripted hit in his painting,
+    // Volvagia read "takes it" in 'InGroundWait'): they go by the boss's own move.
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_PhantomGanon", "Run", false).find("painting") != std::string::npos);
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_Volvagia", "InGroundWait", false).find("hole") != std::string::npos);
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_PhantomGanon", "Appear", false).empty());
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_Volvagia", "GroundAttackLoop", false).empty());
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_Volvagia", "ChanceTimeDamageLoop", false).empty());
+    // A move name of one boss says nothing about another (Gohma's 'Run' is a walk on the floor).
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_Gohma", "Run", false).empty());
+    // Every boss: the game's own "takes no hit now" refuses, and the text names the move to wait out.
+    const std::string why = OutOfReachWhy("Enemy_DungeonBoss_Morpha", "Test_Move", true);
+    CHECK(why.find("Test_Move") != std::string::npos);
+    CHECK(why.find("wait") != std::string::npos);
+    CHECK_FALSE(OutOfReachWhy("Enemy_DungeonBoss_Morpha", "", true).empty());
+    // The walk's answer for the bridge starts with kOutOfReach, never kDone.
+    CHECK(std::string(kOutOfReach) != std::string(kDone));
+}

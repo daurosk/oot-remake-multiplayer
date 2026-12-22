@@ -5,6 +5,7 @@
 
 #include <cstdio>  // std::snprintf (TurnLine)
 #include "coop/protocol/animation_words.hpp"
+#include "coop/protocol/heroes_villains.hpp"  // hv_kind: a Malice raise
 #include "coop/protocol/spawn_guard.hpp"  // fix-spawn-grief-0144
 #include "coop_core_switches.h"
 #include "coop_seen.h"
@@ -50,6 +51,10 @@ bool Moved(const proto::Vec3& a, const proto::Vec3& b) {
         }
     }
     return false;
+}
+
+float SpeedSq(const proto::Vec3& v) {
+    return v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
 }
 
 bool Turned(const std::optional<proto::Quat>& a, const std::optional<proto::Quat>& b) {
@@ -272,6 +277,17 @@ bool BossReadDead(const std::vector<Seen>& walk, std::span<const std::string_vie
         }
     }
     return false;
+}
+
+bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last) {
+    for (const Seen& s : walk) {
+        if (std::find(bodies.begin(), bodies.end(), s.name) != bodies.end()) return false;
+    }
+    return std::all_of(bodies.begin(), bodies.end(), [&](std::string_view body) {
+        const auto it = last.find(body);
+        return it == last.end() ||
+               std::all_of(it->second.begin(), it->second.end(), [](const BossLifeSeen& b) { return b.removed; });
+    });
 }
 
 std::optional<bool> BossOurs(const std::vector<Seen>& walk, std::span<const std::uint64_t> ours,
@@ -1936,7 +1952,7 @@ bool Sync::SpawnTwin(std::uint8_t self, const Seen& s, std::uint64_t /*now_us: n
     float best_d = kSpawnTwinReachM;
     for (auto& [key, d] : decided_) {
         if (d.removed || d.dead || d.name != s.name || d.id.kind != proto::ObjectKind::made || d.id.maker == self ||
-            d.id.maker == 0) {
+            d.id.maker == 0 || IsRaised(d.id)) {
             continue;
         }
         if (d.twin == s.address) {
@@ -3591,6 +3607,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             for (std::size_t i = 0; i < 3; ++i) {
                 o.velocity[i] = (s.position[i] - o.position[i]) / dt;
             }
+            // gohma-drop-copy: the game put it elsewhere (Gohma at her event's start: 17.6 m in one walk). That is no
+            // speed: a copy ran on with it, 35 m past her place and through the floor.
+            if (SpeedSq(o.velocity) > kPlacedSpeedSq) {
+                o.velocity = {};
+            }
         } else {
             o.velocity = {};
         }
@@ -4362,18 +4383,22 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                    made != share_made_.end() && made->second.name == s->name) {
             // Trial of Courage P0 (ShareMade): an enemy our dev command made, bound by the director: ours, a made id
             // at once (not the run-time spawn rule's late wait or SpawnTwin: it is no spawn of the game's).
-            const std::uint64_t elite = made->second.elite ? kRogueEliteBit : 0;
+            // design-hv-open-options-0152 M2 (ShareRaised): or the one our Malice raised.
+            const bool raised = made->second.raised;
+            const std::uint64_t bits = (made->second.elite ? kRogueEliteBit : 0) | (raised ? kRaisedBit : 0);
             share_made_.erase(made);
-            o.id = {proto::ObjectKind::made, self, ++made_counter_ | elite};
+            o.id = {proto::ObjectKind::made, self, ++made_counter_ | bits};
             o.spawned_us = now_us;
             owners_[o.id] = {self, 0};
-            rogue_ids_.insert(o.id);
+            if (!raised) {
+                rogue_ids_.insert(o.id);
+            }
             proto::ObjectSpawn spawn;
             spawn.id = o.id;
             spawn.actor = o.name;
             spawn.state = StateOf(o, now_us);
             send.emplace_back(std::move(spawn));
-            notes_.emplace_back("rogue: made here: shared " + s->name);
+            notes_.emplace_back((raised ? "hv raise: shared " : "rogue: made here: shared ") + s->name);
         } else if (s->hash != 0 && s->hash != kNoHash) {
             o.id = {proto::ObjectKind::placed, 0, s->hash};
             o.late = (IsAnnounced(s->name) && now_us - scene_since_ >= kLateUs) || IsLateEncounter(s->name);
@@ -4957,7 +4982,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             bool ask_fresh = false;
             const auto ask = CoopBossAsk::On() ? CoopBossAsk::TheBook().OutFor(address, now_us, &ask_fresh)
                                                : std::nullopt;
-            const bool changed = aim_fresh || ask_fresh || life != o.sent_life || Moved(o.position, o.sent_position) ||
+            // gohma-drop-copy: an enemy that stopped is said at once. Its place is the one last sent, so only the 1 s still
+            // sample said it, and until then the copies rested where the last speed ran them on to.
+            const bool stopped = SpeedSq(o.sent_velocity) > kCopyMovingSq && SpeedSq(o.velocity) <= kCopyMovingSq;
+            const bool changed = stopped || aim_fresh || ask_fresh || life != o.sent_life ||
+                                 Moved(o.position, o.sent_position) ||
                                  Turned(rotation, o.sent_rotation) ||
                                  animation != o.sent_animation || slots != o.sent_slots ||
                                  (o.bsa && o.sent_bsa_seq != o.bsa->seq) ||  // native boss sync: a new boss verb at once
@@ -4987,6 +5016,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 o.sent_once = true;
                 o.sent_life = life;
                 o.sent_position = o.position;
+                o.sent_velocity = o.velocity;
                 o.sent_rotation = rotation;
                 o.sent_animation = animation;
                 o.sent_slots = std::move(slots);
@@ -5822,8 +5852,10 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             // a run is on (story play: a made boss is never ours to make).
             const bool trial_boss =
                 made && rogue_run_on_ && coop::protocol::spawn_guard::IsTrialBoss(spawn->actor);
+            // design-hv-open-options-0152 M2: a Villain's Malice raise, any kind a Villain may take.
+            const bool raised = IsRaised(spawn->id) && proto::hv_kind(spawn->actor);
             if (made && (spawn->id.maker == self || spawn->id.maker == 0 ||
-                         !(by_slot || IsRolled(spawn->actor) || IsHatchling(spawn->actor) ||
+                         !(by_slot || raised || IsRolled(spawn->actor) || IsHatchling(spawn->actor) ||
                            IsSplitPart(spawn->actor) || !MinionMaker(spawn->actor).empty() ||
                            IsRunTimeSpawn(spawn->actor) || trial_boss))) {
                 continue;
@@ -5868,7 +5900,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (rogue_share || trial_boss) {
                 rogue_ids_.insert(spawn->id);  // (design-rogue-bosses: a Trial boss is a run enemy: kill gate, clean-up)
             }
-            if (made && !by_slot && IsRunTimeSpawn(spawn->actor) && !rogue_share && find(spawn->id) == nullptr) {
+            if (made && !by_slot && IsRunTimeSpawn(spawn->actor) && !rogue_share && !raised && find(spawn->id) == nullptr) {
                 // Row 348: two games made the same enemy at once and each shared its own (a wave both games'
                 // Links set off). The lower player number's is the one: a higher one's is not made here (it
                 // deletes its own when ours reaches it); ours goes for a lower one's (OBJECT_REMOVE gone), one
@@ -5879,7 +5911,8 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     const Object& o = it->second;
                     if (o.id.kind != proto::ObjectKind::made || o.id.maker != self || o.spawned_us == 0 ||
                         o.name != spawn->actor || o.dead_at != 0 || now_us - o.spawned_us > kSpawnTwinUs ||
-                        rogue_ids_.contains(o.id)) {  // (field arena F2: a run enemy of ours is no twin)
+                        rogue_ids_.contains(o.id) || IsRaised(o.id)) {  // (field arena F2: a run enemy of ours is no
+                                                                        // twin; nor one our Malice raised)
                         continue;
                     }
                     const float d = Distance(o.first_position, *spawn->state.position);
@@ -6014,7 +6047,8 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             // boss-sync-2 (issue 178): the owner's hatchling, and our game
             // already hatched its own out of our copy of that egg: ours is
             // its copy (no second larva is made, ours is not deleted).
-            if (made && IsHatchling(spawn->actor) && find(spawn->id) == nullptr) {
+            // (A Malice raise is out of no egg: it takes no larva of ours.)
+            if (made && !raised && IsHatchling(spawn->actor) && find(spawn->id) == nullptr) {
                 if (Object* own = OwnHatchling(*spawn->state.position, now_us); own != nullptr) {
                     own->id = spawn->id;
                     own->own_hatch_us = 0;
@@ -7366,7 +7400,7 @@ void Sync::ShareKill(Object& o, std::uint8_t self, std::uint64_t now_us, std::ve
     if (theirs && credit_self) {
         credit_self(o.name);
     }
-    notes_.emplace_back(std::string("shared kill (a boss the game keeps dead): credited to every player in the scene") +
+    notes_.emplace_back(std::string("shared kill (a boss the game keeps dead, or a mini-boss fight): credited to every player in the scene") +
                         (theirs ? " and to us" : "") + ": " + o.name);
 }
 

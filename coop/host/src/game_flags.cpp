@@ -856,6 +856,24 @@ bool GameFlagStore::busy(FlagKey key) {
 
 bool GameFlagStore::write(const protocol::FlagEntry& entry) {
   const FlagKey& key = entry.key;
+  // Row 2207: why a write is refused, for the log. A set's own refusal: its checks asked again, in its order.
+  why_ = "";
+  const auto no = [this](const char* why) {
+    why_ = why;
+    return false;
+  };
+  const auto put = [&](bool ok, const auto& in_table) {
+    if (ok) return true;
+    const auto mgr = manager(memory_);
+    if (!mgr) return no("GameFlagStore: the game's flag tables are not in");
+    if (!in_table(*mgr)) return no("GameFlagStore: not in the game's table of this kind");
+    return no(g_calls.load(std::memory_order_acquire) != nullptr
+                  ? "GameFlagStore: put refused, our list for the game's setters is full"
+                  : "GameFlagStore: put refused by the game's write queue");
+  };
+  const auto in = [&](const Table& table) {
+    return [&](std::uint64_t mgr) { return find(memory_, mgr, table, key.hash).has_value(); };
+  };
   // A value the game already holds (or has queued) takes no queue slot: a join
   // snapshot is mostly such values (issue 175). Only for what this store
   // writes: a BoolArray element is refused below whatever it holds.
@@ -867,22 +885,24 @@ bool GameFlagStore::write(const protocol::FlagEntry& entry) {
   }
   if (key.kind == FlagKeyKind::key64) {
     if (key.table != 0 || entry.kind != protocol::FlagKind::boolean || entry.value > 1) {
-      return false;
+      return no("GameFlagStore: a kind or value this flag does not take");
     }
-    return GameFlags::set_key64(memory_, key.key, entry.value != 0);
+    return put(GameFlags::set_key64(memory_, key.key, entry.value != 0),
+               [&](std::uint64_t mgr) { return find_key(memory_, mgr, key.key).has_value(); });
   }
-  if (key.kind != FlagKeyKind::named || key.index != 0) return false;
+  if (key.kind != FlagKeyKind::named || key.index != 0) return no("GameFlagStore: an array element is read only");
   switch (entry.kind) {
     case protocol::FlagKind::boolean:
-      if (entry.value > 1) return false;
-      return GameFlags::set_bool(memory_, key.hash, entry.value != 0);
+      if (entry.value > 1) return no("GameFlagStore: a kind or value this flag does not take");
+      return put(GameFlags::set_bool(memory_, key.hash, entry.value != 0), in(kBool));
     case protocol::FlagKind::int32:
-      return GameFlags::set_int(memory_, key.hash, static_cast<std::int32_t>(entry.value));
+      return put(GameFlags::set_int(memory_, key.hash, static_cast<std::int32_t>(entry.value)), in(kInt));
     case protocol::FlagKind::uint32:
       // Through the game's UInt setter (0x57af30), as read above: shared UInt items only.
-      return is_shared_uint_item(key.hash) && GameFlags::set_uint(memory_, key.hash, entry.value);
+      if (!is_shared_uint_item(key.hash)) return no("GameFlagStore: a UInt that is no shared item");
+      return put(GameFlags::set_uint(memory_, key.hash, entry.value), in(kUInt));
     default:
-      return false;
+      return no("GameFlagStore: a kind or value this flag does not take");
   }
 }
 

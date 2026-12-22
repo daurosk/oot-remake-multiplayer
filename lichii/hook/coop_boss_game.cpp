@@ -698,7 +698,11 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
     for (const auto& r : requests.Since(requests_cursor)) {
         if (debug) {
             // Every event the game asked, as the wrap names it (the boss's own may be a setting, not its flow).
-            LOG_INFO(Core, "coop: boss: the game asked the event '{}' ({})", r.name, r.taken ? "taken" : "not taken");
+            // A refusal once, not at every frame it is asked again (AskLines).
+            static CoopBossScenes::AskLines asked;
+            if (const auto line = asked.Line(r.name, r.taken, CoopBossScenes::RefuseAsk(r.name))) {
+                LOG_INFO(Core, "coop: boss: {}", *line);
+            }
         }
         ours.push_back({r.name, r.taken});
     }
@@ -729,6 +733,7 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
         here.boss_alive = CoopObjects::LastBossAlive(bodies);
         if (sb->room != nullptr) {
             here.boss_made = CoopObjects::LastBossAlive(sb->appear);  // row 361
+            here.boss_gone = CoopObjects::LastBossGone(sb->appear);
         }
     }
     // fix-boss-end-hold-0144: which rows' boss is on our walk, wherever we are (a stage too).

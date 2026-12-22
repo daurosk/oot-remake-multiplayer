@@ -92,7 +92,7 @@ struct Glue {
         std::uint64_t at_us = 0;
     };
     std::array<std::optional<ThreatIn>, proto::kMaxPlayers + 1> threats{};  // their DBNO_THREAT
-    std::optional<Vec3> spectate_offset;  // frame -> the camera
+    std::optional<SpectateFeet> spectate;  // frame -> the camera
     std::vector<std::string> lines;   // any thread -> chat
     std::optional<View> view;         // frame -> the screen
     coop::host::Session* session = nullptr;  // the last frame's, for Change
@@ -741,16 +741,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Spectating: the camera follows the one watched while the game can draw
     // where they are: our scene, and in a dungeon our room (rooms load one at
     // a time: coop_teleport.h CheckMove; the camera moves, Link does not, so his room stays the one loaded).
-    std::optional<Vec3> offset;
+    std::optional<SpectateFeet> spectate;
     if (out.state == State::spectating && reading && scene && !own_event_pad) {
         for (const Teammate& t : in.team) {   // (design-trial-seats-0145 P5: our seats too, where they stand)
             if (t.number == out.watching && t.here) {
-                offset = Vec3{(*t.position)[0] - in.position[0], (*t.position)[1] - in.position[1],
-                              (*t.position)[2] - in.position[2]};
+                spectate = SpectateFeet{in.position, *t.position};
             }
         }
     }
-    const bool watched_here = offset.has_value();
+    const bool watched_here = spectate.has_value();
 
     std::vector<std::string> lines;
     std::optional<View> view;
@@ -863,7 +862,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         g.Line(std::move(l));
     }
     g.view = std::move(view);
-    g.spectate_offset = offset;
+    g.spectate = spectate;
 }
 
 std::vector<std::string> TakeLines() {
@@ -907,10 +906,16 @@ void NoteBottledFairy(bool held) {
     }
 }
 
-std::optional<Vec3> SpectateOffset() {
+std::optional<SpectateFeet> SpectatePlaces() {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
-    return g.spectate_offset;
+    return g.spectate;
+}
+
+std::optional<Vec3> SpectateOffset() {
+    const auto at = SpectatePlaces();
+    if (!at) return std::nullopt;
+    return Vec3{at->watched[0] - at->ours[0], at->watched[1] - at->ours[1], at->watched[2] - at->ours[2]};
 }
 
 // --- The game's threads ---

@@ -23,7 +23,7 @@ inline constexpr std::uint8_t kHvUnlimited = 255;  // a count with no limit (as 
 inline constexpr std::uint8_t kHvByMode = 254;     // Hero respawns not set: unlimited in free play, 3 in rounds
 inline constexpr std::uint8_t kHvRoundRespawns = 3;
 inline constexpr std::uint16_t kHvMaliceRaise = 100;  // one raise, in Malice points
-inline constexpr std::uint16_t kHvMaliceMax = 300;    // a Villain's meter holds three
+inline constexpr std::uint16_t kHvMaliceMax = kMaxMalicePoints;  // a Villain's meter holds three
 
 // When Heroes see who is in an enemy (the Lens of Truth shows it whatever this says).
 enum class HvNames : std::uint8_t { always = 0, after_hit = 1, never = 2 };
@@ -95,7 +95,7 @@ std::uint8_t hv_hero_respawns(const HvSettings& s);
 // the three Iron Knuckles and the Like Like (its Foe swallows with its own AttackParam, design-form-grab phase 3) are in.
 // Only names are compared (hv_kind, the pack's "hv" list), so the order is KINDS' and no index is sent.
 // tools/puppet_pack/tests/test_hv_kinds.py checks this list against KINDS by that rule.
-inline constexpr std::array<std::string_view, 45> kHvKinds = {
+inline constexpr std::array<std::string_view, 46> kHvKinds = {
     "Enemy_Stalchild", "Enemy_Moblin",       "Enemy_Stalfos",      "Enemy_Wolfos",   "Enemy_Dinolfos",
     "Enemy_IronKnuckle_Black", "Enemy_LikeLike",
     "Enemy_TorchSlug", "Enemy_ReDead",       "Enemy_Gibdo",        "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White",
@@ -116,7 +116,9 @@ inline constexpr std::array<std::string_view, 45> kHvKinds = {
     // design-forms-missing-kinds-0152 phase 2 (the composer brothers).
     "Enemy_Poe_Sharp", "Enemy_Poe_Flat",
     // design-forms-missing-kinds-0152 phase 3.
-    "Enemy_Bubble_Green_Big", "Enemy_Bari"};
+    "Enemy_Bubble_Green_Big", "Enemy_Bari",
+    // design-forms-missing-kinds-0152 phase 4.
+    "Enemy_DeadHand"};
 bool hv_kind(std::string_view actor);
 
 // The rules presets (the setup page's Rules row): 0 Casual (the defaults), 1 Hunt (free play, tougher Villains), 2 Match

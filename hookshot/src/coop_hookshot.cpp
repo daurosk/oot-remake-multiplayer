@@ -122,6 +122,7 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
+#include "coop_spectate_view.h"
 #include "coop_form_swap_screen.h"
 #include "coop_form_copies_game.h"
 #include "coop_enemy_shots.h"
@@ -515,12 +516,10 @@ thread_local bool t_copy_game = false;
 bool HeldFreeHere() {
     return CoopLiftPlayerGame::HeldFree() && !CoopPauseWorld::OurInputOff();
 }
-// Our Link's BSA, from the action-verb wrap's held asks (crawl.IsOurs), for the aim fallback's main-verb read.
-std::atomic<std::uint64_t> g_held_bsa{0};
 // The aim fallback (LICHII_COOP_CARRY_FREE_AIMSTICK=1, off): held free and our Link's main verb aims (121 / 5).
 bool HeldAimPass(bool held_free) {
     if (!held_free || !CoopLiftPlayerGame::CarryFreeAimStick()) return false;
-    const std::uint64_t bsa = g_held_bsa.load(std::memory_order_relaxed);
+    const std::uint64_t bsa = CoopDbno::Body::TheCrawl().OurBsa();  // (this Link's: none kept from an old one)
     std::int32_t main_now = 0;
     return bsa != 0 &&
            CoopRuntime::Read(CoopBossNative::addr::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), &main_now,
@@ -1040,7 +1039,8 @@ void LogBossShooter() {
         c.kept_given == said.kept_given && c.own_put_back == said.own_put_back && c.open_made == said.open_made &&
         c.kept_sent == said.kept_sent && c.prepare_carried == said.prepare_carried && c.parked == said.parked &&
         c.orphan_kept == said.orphan_kept && c.orphan_taken == said.orphan_taken &&
-        c.orphan_put_back == said.orphan_put_back) {
+        c.orphan_put_back == said.orphan_put_back && c.asked_again == said.asked_again &&
+        c.owner_put_back == said.owner_put_back && c.remade == said.remade && c.reclaimed == said.reclaimed) {
         return;
     }
     said_ms = now;
@@ -1052,11 +1052,14 @@ void LogBossShooter() {
                    "AI, {} of our own AI's open records put back, {} kept prepares sent; started again with {} of "
                    "the owner's open prepares; {} own prepares carried the owner's, {} shoots waited for our own AI's; "
                    "records our own AI held at a copy change: {} kept awake, {} taken by the owner's prepare, {} put "
-                   "back; {} made from the owner's body, {} carried with it",
+                   "back; {} made from the owner's body, {} carried with it; prepares refused at first: {} asked "
+                   "again, {} over meanwhile; records put back by the game itself: {} of ours sent, {} of a copy's "
+                   "prepared again, {} the owner freed unsaid",
              c.owner_kept, c.owner_refused, c.copy_skipped, c.copy_own_ran, c.made, c.refused, c.no_template,
              c.not_prepared, c.dropped, c.restarts, c.put_back, c.own_given, c.own_carried, c.own_shot, c.kept_given,
              c.own_put_back, c.kept_sent, c.open_made, c.prepare_carried, c.parked, c.orphan_kept, c.orphan_taken,
-             c.orphan_put_back, c.body_made, c.body_carried);
+             c.orphan_put_back, c.body_made, c.body_carried, c.asked_again, c.prepare_over, c.owner_put_back, c.remade,
+             c.reclaimed);
 }
 
 // Row 222: how many plugs of the action-verb wrap read as a name (the owner's variations), and how many did not.
@@ -6400,7 +6403,6 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // taken while it is in Wait already, else rewritten in place to Wait and let through (HeldVerb, RequestToWait).
         // After the PvP stun (a stunned Link stays stunned) and before the boss table (our Link is no boss).
         if (!t_own_call && crawl.IsOurs(x[0]) && HeldFreeHere()) {
-            g_held_bsa.store(x[0], std::memory_order_relaxed);
             std::int32_t main_now = 0;
             const auto ask = CoopBossNative::ActionFromRequest(r);
             if (ask && ask->slot == static_cast<std::int32_t>(CoopLiftPlayer::kMainSlot) &&
@@ -7925,16 +7927,27 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
         // tags-jitter-0121: the view this frame is drawn with, as it leaves here (ours when we frame it), for what is
         // placed over the world (CoopCamera::Now: the name tags, the edge arrows).
         int framed = 0;
+        static CoopSpectateView::LogGate spectate_log;  // (one game thread calls this export: the patch's word)
+        const auto spectate = CoopDbno::SpectatePlaces();
+        if (!spectate) spectate_log.Off();
         if (CoopLookView::Camera(eye, target)) {
             framed = 1;
-        } else if (const auto off = CoopDbno::SpectateOffset()) {
+        } else if (spectate) {
             // Down but not out, spectating (coop_dbno_game.h): the game's own camera, as it follows our Link, moved
-            // onto the player we watch, so it follows them the same way (the right stick still turns it).
-            for (int i = 0; i < 3; ++i) {
-                eye[i] += (*off)[i];
-                target[i] += (*off)[i];
-            }
+            // onto the player we watch, so it follows them the same way (the right stick still turns it), and held
+            // above their ground: the game placed it against our lying Link's (coop_spectate_view.h).
+            const std::array<double, 3> e{eye[0], eye[1], eye[2]}, t{target[0], target[1], target[2]};
+            const auto fixed = CoopSpectateView::Onto(eye, target, spectate->ours, spectate->watched);
             framed = 1;
+            if (spectate_log.Step(fixed, SteadyMs())) {
+                const auto &o = spectate->ours, &w = spectate->watched;
+                LOG_INFO(Core, "coop: dbno: spectate view: our feet ({:.2f}, {:.2f}, {:.2f}), watched feet ({:.2f}, "
+                               "{:.2f}, {:.2f}); the game's eye ({:.2f}, {:.2f}, {:.2f}) aim ({:.2f}, {:.2f}, {:.2f}); "
+                               "raised:{}{}{}{}; shown eye {:.2f} m, aim {:.2f} m over the watched feet",
+                         o[0], o[1], o[2], w[0], w[1], w[2], e[0], e[1], e[2], t[0], t[1], t[2],
+                         fixed.aim ? " aim" : "", fixed.pitch ? " pitch" : "", fixed.distance ? " distance" : "",
+                         fixed.Any() ? "" : " nothing", eye[1] - w[1], target[1] - w[1]);
+            }
         } else {
             // design-form-move P1 (6): while a form is live (no event), the game's view moved onto the body by
             // d = body place - Link place, both read here (Link is carried on the body a frame at a time).

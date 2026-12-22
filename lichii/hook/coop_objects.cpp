@@ -100,6 +100,7 @@
 #include "coop_shooter_probe.h"
 #include "coop_stance.h"
 #include "coop_puppet.h"
+#include "coop_shop_sale.h"
 #include "coop_shot_reflect.h"
 #include "coop_pvp.h"
 #include "coop_pvp_game.h"
@@ -353,6 +354,13 @@ static_assert(IsRogueEnemyKey(kRogueEnemyKey | 5) && !IsRogueEnemyKey(kEnemyKey 
                   !IsRogueEnemyKey(kExtraKey | 5) && !IsRogueEnemyKey(kHordeKey | 5) &&
                   !IsRogueEnemyKey(kTokenKey | kRogueEnemyBit) && !IsRogueEnemyKey(kRogueEnemyBit),
               "only the rogue's keys are rogue keys (a token's placement may have bit 56)");
+// Heroes vs Villains, the enemies our Malice raised (coop_hv_raise.h): bit 55 under a rogue key (the rogue's counter stays
+// far under it), so every test above that leaves the rogue's out leaves these out too.
+constexpr u64 kRaiseEnemyKey = kRogueEnemyKey | u64{1} << 55;
+constexpr bool IsRaiseEnemyKey(u64 key) { return (key >> 55) == (kRaiseEnemyKey >> 55); }
+static_assert(IsRogueEnemyKey(kRaiseEnemyKey | 5) && IsRaiseEnemyKey(kRaiseEnemyKey | 5) &&
+                  !IsRaiseEnemyKey(kRogueEnemyKey | 5),
+              "a raise's key is out of the others' tests, a rogue key is no raise's");
 static_assert((CoopSpawn::Director::kRogueKeyBit & kRogueEnemyBit) == 0 &&
                   (CoopSpawn::Director::kFormKeyBit & kRogueEnemyBit) == 0 &&
                   (CoopSpawn::Director::kFormCopyKeyBit & kRogueEnemyBit) == 0,
@@ -2576,13 +2584,15 @@ Mover& TheMover() {
     return mover;
 }
 
-// A randomizer's Gold Skulltula items (coop_gs_item.h): the deaths GsWalk asked, made through the game's own function on
-// the game's thread, each once, only while the address still holds that actor and no death of it is asked.
+// A randomizer's Gold Skulltula items (coop_gs_item.h): what GsWalk wanted, made on the game's thread, each once and only
+// while the address still holds that actor: its death through the game's own function (no death of it asked yet), the
+// pickup's "event played" bit, and the delete of one stuck dying as picked up.
 class GsCaller {
 public:
     struct Ask {
         u64 actor = 0;
         ActorStamp stamp;
+        CoopGsItem::Want want;
     };
     void Want(u64 main, std::vector<Ask> asks) {
         std::lock_guard lock(mutex_);
@@ -2611,11 +2621,34 @@ public:
             const u64 table = read(ask.actor + kActorComponents);
             const u64 life = table != 0 ? read(table + CoopGsItem::kLifeSlot) : 0;
             u32 word = 0;
-            if (life == 0 || !guest.Read(life + CoopGsItem::kLifeWord, &word, sizeof word) ||
-                CoopGsItem::DeathAsked(word)) {
+            if (life == 0 || !guest.Read(life + CoopGsItem::kLifeWord, &word, sizeof word)) {
                 continue;
             }
             CoopPuppet::Call c;
+            if (ask.want.remove) {
+                if (!CoopGsItem::DyingPickedUp(word)) {
+                    continue;
+                }
+                c.function = main_ + kRequestDelete;
+                c.x[0] = ask.actor;
+                c.x[1] = 0;
+                return c;
+            }
+            if (CoopGsItem::DeathAsked(word)) {
+                continue;
+            }
+            if (ask.want.flag) {
+                const u64 pickup = read(table + CoopGsItem::kPickupSlot);
+                u32 flags = 0;
+                if (pickup != 0 && read(pickup + CoopGsItem::kPickupOwner) == ask.actor &&
+                    guest.Read(pickup + CoopGsItem::kPickupFlags, &flags, sizeof flags)) {
+                    flags |= CoopGsItem::kEventPlayed;
+                    guest.Write(pickup + CoopGsItem::kPickupFlags, &flags, sizeof flags);
+                }
+            }
+            if (!ask.want.ask) {
+                continue;
+            }
             c.function = main_ + CoopPuppet::addr::kRequestDeath;
             c.x[0] = life;
             c.x[1] = CoopGsItem::kDeathLifeDepleted;
@@ -4694,6 +4727,7 @@ public:
             }
             PlanRogue(system, r, *scene, self, seen, enemies);  // Trial of Courage P0: returns at once, dev switch off
             PlanTokens(enemies);
+            PlanRaised(enemies);
             CoopSpawn::TheDirector().SetEnemies(main_, std::move(enemies));
         }
         for (const auto& note : sync_.TakeNotes()) {
@@ -4777,7 +4811,7 @@ public:
                 send.emplace_back(std::move(m));
             }
             writes.insert(writes.end(), world.lives.begin(), world.lives.end());
-            TestKills(seen, writes, self);
+            TestKills(r, seen, writes, self);
             if (!world.key_lends.empty() || !world.lend_returns.empty()) {
                 std::lock_guard lock(KeyRefundMutex());
                 auto& lends = KeyLendQueue();
@@ -6046,6 +6080,7 @@ private:
             extras_.Reset();  // difficulty: that run's extra enemies are gone with it
             horde_.Reset();
             rogue_.Reset();  // Trial of Courage P0: the dev command's too
+            CoopHvGame::ForgetRaised();
             rogue_spots_.Reset();
             gs_items_.Clear();  // coop_gs_item.h: the old game's actors
             {
@@ -6335,14 +6370,16 @@ private:
     CoopEvery::Every world_every_{100'000};
 
     // A randomizer's Gold Skulltula items with no session (coop_gs_item.h): the present thread, every frame. Nothing is
-    // read of the actors but while one is known, or in an event of our game and 3 s after it (the get event).
+    // read of the actors but while one is known, in an event of our game and 3 s after it (the get event), or, 10 times a
+    // second, while a seed that shuffles the Skulltulas is played (an ammo item with no room has no get event).
+    // Only the module sets that flag: in an emulator build solo keeps the event's window alone.
 public:
     void GsSolo(Core::System& system, bool event_running) {
         const u64 now = CoopEvery::NowUs();
         if (event_running) {
             gs_until_us_ = now + kGsAfterEventUs;
         }
-        if (gs_items_.Empty() && now >= gs_until_us_) {
+        if (gs_items_.Empty() && now >= gs_until_us_ && !CoopShopSale::SeedTokensElsewhere()) {
             gs_names_.clear();
             return;
         }
@@ -6400,10 +6437,23 @@ private:
             s.member_state = member.state;
             s.life_word = word.value_or(0);
             s.refuse = CoopGsItem::Refuses(refuse.value_or(0));
-            s.ready = member.member != 0 && word && refuse &&
-                      r.Get<u32>(f.actor + kActorState).value_or(0) == kStateAlive;
-            if (gs_items_.Step(s)) {
-                asks.push_back({f.actor, f.stamp});
+            s.awake = word && r.Get<u32>(f.actor + kActorState).value_or(0) == kStateAlive;
+            s.ready = s.awake && member.member != 0 && refuse;
+            if (const auto pickup = table ? r.Ptr(*table + CoopGsItem::kPickupSlot) : std::nullopt) {
+                s.pickup = *pickup;
+                s.pickup_owner = r.Get<u64>(*pickup + CoopGsItem::kPickupOwner).value_or(0);
+                const auto flags = r.Get<u32>(*pickup + CoopGsItem::kPickupFlags);
+                s.pickup_flags = flags.value_or(0);
+                if (!flags) {
+                    s.pickup = 0;
+                }
+            }
+            const CoopGsItem::Want want = gs_items_.Step(s);
+            if (want.remove) {
+                world_.NotTaken(f.actor);  // its going is no take: the Skulltula comes back, here and for the others
+            }
+            if (want.ask || want.flag || want.remove) {
+                asks.push_back({f.actor, f.stamp, want});
             }
         }
         gs_items_.Keep(alive);
@@ -7443,6 +7493,8 @@ private:
         std::unordered_map<u64, std::pair<std::string, u64>> names;
         std::unordered_map<u64, ActorStamp> stamps;
         std::unordered_map<u64, u64> life_components;
+        std::vector<std::string> raises_waiting;  // coop_heroes_villains_game.h RaiseWalk
+        std::vector<u64> raised_now;
         {
             // Difficulty: the extra enemies the director made so far (coop_difficulty.h Extras).
             std::map<u64, u64> live;
@@ -7464,6 +7516,22 @@ private:
             if (RogueOn()) {
                 rogue_actors_ = actors;  // Trial of Courage P0: the whole walk, for PlanRogue's Keep
             }
+            // Heroes vs Villains: the enemies our Malice raised; one made now is shared as ours in this walk.
+            if (collect_scene_ != nullptr) {
+                CoopHvGame::RaiseScene(*collect_scene_);
+            }
+            std::map<u64, u64> raised;
+            for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
+                if (IsRaiseEnemyKey(key)) {
+                    raised[key & ~kRaiseEnemyKey] = actor;
+                }
+            }
+            CoopHvGame::RaiseWalk walk = CoopHvGame::OnRaiseWalk(actors, raised);
+            for (auto& m : walk.bound) {
+                sync_.ShareRaised(m.address, std::move(m.name));
+                raised_now.push_back(m.address);
+            }
+            raises_waiting = std::move(walk.waiting);
         }
         const u64 now_ms = SteadyNowMs();
         std::vector<std::string> rally_balls;  // row 211: the boss balls a sword sends back, alive in this walk
@@ -7526,7 +7594,11 @@ private:
             // Trial of Courage P0: the same for an enemy our dev command asked (coop_rogue_spawn.h Holds).
             const bool extra_unbound = (known.second == 0 || known.second == ~u64{0}) &&
                                        (extras_.Holds(known.first, now_ms) ||
-                                        (RogueOn() && !rogue_.Ours(a) && rogue_.Holds(known.first, now_ms)));
+                                        (RogueOn() && !rogue_.Ours(a) && rogue_.Holds(known.first, now_ms)) ||
+                                        // (a Malice raise still being made: not one already shared, nor one known now)
+                                        (!raises_waiting.empty() && !sync_.IdOf(a) &&
+                                         std::ranges::find(raised_now, a) == raised_now.end() &&
+                                         std::ranges::find(raises_waiting, known.first) != raises_waiting.end()));
             if (CoopDifficulty::IsEnemy(known.first, false)) {
                 // Down but not out (CoopDbno::NoteEnemiesNear): where the living enemies stand.
                 if (const auto value = LifeValue(r, a); value && r.Get<s32>(value->first + 8).value_or(0) > 0) {
@@ -9128,6 +9200,21 @@ private:
         }
     }
 
+    // Heroes vs Villains, the enemies our Malice raised (coop_hv_raise.h): the game's own, made once, their own AI's.
+    static void PlanRaised(std::vector<CoopSpawn::Copy>& enemies) {
+        for (CoopHvRaise::Made& m : CoopHvGame::Raised()) {
+            CoopSpawn::Copy c;
+            c.key = kRaiseEnemyKey | m.key;
+            c.actor = std::move(m.name);
+            c.position = {m.at[0], m.at[1], m.at[2]};
+            c.act = m.address != 0 ? CoopSpawn::Act::release : CoopSpawn::Act::show;
+            c.place = false;
+            c.remakes = 0;
+            c.real = true;
+            enemies.push_back(std::move(c));
+        }
+    }
+
     // Difficulty (coop_difficulty.h Horde): more night Stalchild beside the
     // rolls this game keeps and shares, the more players stand near each.
     void PlanHorde(const std::string& scene, std::uint8_t self, u64 server_now_us, const std::vector<Seen>& seen,
@@ -9148,8 +9235,9 @@ private:
             }
             ++alive;
             const auto id = sync_.IdOf(s.address);
-            if (!id || id->kind != coop::protocol::ObjectKind::made || id->maker != self || horde_.Ours(s.address)) {
-                continue;  // another game's roll (a copy here), or one we made: no horde of its own
+            if (!id || id->kind != coop::protocol::ObjectKind::made || id->maker != self || horde_.Ours(s.address) ||
+                Sync::IsRaised(*id)) {
+                continue;  // another game's roll (a copy here), or one we made or raised: no horde of its own
             }
             const bool dead = s.life && s.life->life <= 0;
             rolls.push_back({s.address, s.name, {s.position[0], s.position[1], s.position[2]},
@@ -9362,7 +9450,7 @@ private:
         }
         std::map<u64, u64> live;
         for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
-            if (IsRogueEnemyKey(key)) {
+            if (IsRogueEnemyKey(key) && !IsRaiseEnemyKey(key)) {
                 live[key & ~kRogueEnemyKey] = actor;
             }
         }
@@ -10019,7 +10107,7 @@ private:
         }
     }
 
-    void TestKills(const std::vector<Seen>& seen, std::vector<LifeWrite>& writes, std::uint8_t self) {
+    void TestKills(Reader& r, const std::vector<Seen>& seen, std::vector<LifeWrite>& writes, std::uint8_t self) {
         std::vector<TestStrike> strikes;
         {
             std::lock_guard lock(KeyRefundMutex());
@@ -10063,8 +10151,26 @@ private:
             if (pick.result != CoopStrike::kDone && strike.amount == 0 && KillOwnMob(strike, writes)) {
                 continue;
             }
+            // A real hit is a player's sword or arrow: refused while neither could hit that boss (kit only).
+            std::string why;
+            if (pick.result == CoopStrike::kDone && strike.real && strike.amount > 0) {
+                const Seen& s = seen[pick.index];
+                if (CoopObjects::IsBossOrPart(s.name)) {
+                    const std::string_view move =
+                        s.animation ? CoopObjects::AnimationBase(s.animation->name) : std::string_view();
+                    why = CoopStrike::OutOfReachWhy(s.name, move, ReadHitGuard(r, s.address).TakesNoHit());
+                }
+            }
             if (strike.seq != 0) {
-                CoopStrike::TheBook().Record({strike.seq, std::string(pick.result), name, strike.id});
+                CoopStrike::TheBook().Record(
+                    {strike.seq,
+                     why.empty() ? std::string(pick.result) : fmt::format("{}: {}", CoopStrike::kOutOfReach, why), name,
+                     strike.id});
+            }
+            if (!why.empty()) {
+                LOG_INFO(Core, "coop: test hit {} {:#x}: refused, {}: {}", name, seen[pick.index].address,
+                         CoopStrike::kOutOfReach, why);
+                continue;
             }
             if (pick.result != CoopStrike::kDone) {
                 LOG_INFO(Core, "coop: test {} {}{}: {}", strike.amount > 0 ? "hit" : "kill",
@@ -12737,6 +12843,15 @@ bool LastBossReadDead(std::span<const std::string_view> bodies) {
         return false;
     }
     return BossReadDead(g_bosses, bodies, g_boss_lives);
+}
+
+bool LastBossGone(std::span<const std::string_view> bodies) {
+    std::lock_guard lock(g_bosses_mutex);
+    const std::uint64_t now = CoopEvery::NowUs();
+    if (g_bosses_at == 0 || now < g_bosses_at || now - g_bosses_at > kBossesFreshUs) {
+        return false;
+    }
+    return BossGone(g_bosses, bodies, g_boss_lives);
 }
 
 void ForgetBosses() {

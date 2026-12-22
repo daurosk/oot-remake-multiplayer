@@ -1640,3 +1640,220 @@ TEST_CASE("boss rally P-A: a copy makes the owner's reflect, ends it at its boss
     t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), reflect, sleep}));
     CHECK_FALSE(t.Step(g, false, 0, kMain, 1400));
 }
+
+// Row 2207 (Barinade: "the game refused our prepare of key 0xf9cc0b80"; the same for every boss with a Shooter).
+namespace {
+
+// What the game's record `index` of kLightBall is now: its state, and one asked for (< 0: none).
+void RecordIs(FakeGuest& g, std::int32_t index, std::uint8_t state, int asked = -1) {
+    namespace R = CoopShotReflect::addr;
+    MapRecord(g, kLightBall, index, kBall);
+    const std::uint64_t record = g.Get<std::uint64_t>(g.Get<std::uint64_t>(kShooter + R::kShooterMap) + R::kEntryRecords) +
+                                 static_cast<std::uint64_t>(index) * R::kRecordSize;
+    g.Put<std::uint8_t>(record + R::kRecordState, state);
+    g.Put<std::uint8_t>(record + R::kRecordAsked, static_cast<std::uint8_t>(asked < 0 ? 0 : asked));
+    g.Put<std::uint8_t>(record + R::kRecordHasAsked, asked < 0 ? 0 : 1);
+}
+
+constexpr std::uint64_t kNone = ~std::uint64_t{0};  // prepare's -1
+
+}  // namespace
+
+TEST_CASE("row 2207: a refused prepare is asked again once a frame, its shoot waits, another record's call does not") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);  // the owner's 2 is our 7
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 1), ShootShot(7, kLightBall, 1),
+                              ShootShot(8, kLightBall, 2)}));
+    auto call = t.Step(g, false, 0, kMain, 2000);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    // Refused: in the same frame only the calls of other records go on; its own shoot waits behind it.
+    call = t.Step(g, true, kNone, kMain, 2000);
+    CHECK_FALSE(call);
+    CHECK(t.GetCounts().asked_again == 1);
+    CHECK(t.GetCounts().refused == 0);
+    call = t.Step(g, false, 0, kMain, 2016);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    const auto made = t.GetCounts().made;
+    t.Step(g, true, 4, kMain, 2016);
+    CHECK(t.GetCounts().made == made + 1);
+    CHECK(t.GetCounts().asked_again == 1);
+}
+
+TEST_CASE("row 2207: calls of another key behind a refused prepare's own shoot do not wait for it") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    OwnPrepare(t, g, kOther, kNone, 1100);  // the other key's block
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 1), ShootShot(7, kLightBall, 1),
+                              PrepareShot(8, kOther, 0)}));
+    REQUIRE(t.Step(g, false, 0, kMain, 2000));
+    const auto other = t.Step(g, true, kNone, kMain, 2000);
+    REQUIRE(other);
+    CHECK(other->function == kMain + addr::kPrepare);
+    CHECK(g.Get<std::uint32_t>(other->x[1] + addr::kPrepareKey) == kOther);
+    CHECK_FALSE(t.Step(g, true, 0, kMain, 2000));
+    const auto again = t.Step(g, false, 0, kMain, 2016);
+    REQUIRE(again);
+    CHECK(g.Get<std::uint32_t>(again->x[1] + addr::kPrepareKey) == kLightBall);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2016));  // made; its shoot is still behind it (no shoot block here)
+    CHECK(t.GetCounts().not_prepared == 0);
+    CHECK(t.GetCounts().refused == 0);
+}
+
+TEST_CASE("row 2207: a call of another record goes on past a refused prepare") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    Shot sleep = ShootShot(7, kLightBall, 2);
+    sleep.kind = Kind::sleep;
+    t.Receive(kBoss, List(7, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 1), sleep}));
+    REQUIRE(t.Step(g, false, 0, kMain, 2000));
+    const auto call = t.Step(g, true, kNone, kMain, 2000);  // the owner's sleep of its 2 (our 7): it frees a record
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kSleep);
+    CHECK(static_cast<std::int32_t>(call->x[2]) == 7);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2000));  // not asked again in the same frame
+    const auto again = t.Step(g, false, 0, kMain, 2016);
+    REQUIRE(again);
+    CHECK(again->function == kMain + addr::kPrepare);
+}
+
+TEST_CASE("row 2207: a prepare refused for kRetryMs is given up, counted once, with the records' states") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    t.TakeNotes();
+    RecordIs(g, 7, 1);
+    t.Receive(kBoss, List(7, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 1), ShootShot(7, kLightBall, 1)}));
+    for (std::uint64_t now = 2000; now <= 2000 + Table::kRetryMs; now += 100) {
+        REQUIRE(t.Step(g, false, 0, kMain, now));
+        CHECK_FALSE(t.Step(g, true, kNone, kMain, now));
+    }
+    CHECK(t.GetCounts().refused == 1);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 4000));  // its shoot is of no record of ours: not made
+    CHECK(t.GetCounts().not_prepared == 1);
+    bool said = false;
+    for (const std::string& n : t.TakeNotes()) {
+        said = said || n.find("record states 0 0 0 0 0 0 0 1") != std::string::npos;
+    }
+    CHECK(said);
+}
+
+TEST_CASE("row 2207: a refused prepare the owner put back meanwhile is not made") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    Shot sleep = ShootShot(7, kLightBall, 1);
+    sleep.kind = Kind::sleep;
+    t.Receive(kBoss, List(7, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 1), sleep}));
+    REQUIRE(t.Step(g, false, 0, kMain, 2000));
+    CHECK_FALSE(t.Step(g, true, kNone, kMain, 2000));
+    CHECK(t.GetCounts().prepare_over == 1);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2016));
+    CHECK(t.GetCounts().refused == 0);
+}
+
+TEST_CASE("row 2207: ours: a prepared record the game put back with its attack is sent as a sleep, once") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Boss(kBoss, kShooter);
+    t.Publish(Part(Role::owner, 1));
+    OwnPrepare(t, g, kLightBall, 2, 1000);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1010));  // its records cannot be read: nothing guessed
+    CHECK(t.OwnerShots(kBoss, 1010)->seq == 1);
+    RecordIs(g, 2, 0, 1);  // asked prepared, not taken over yet
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1020));
+    CHECK(t.OwnerShots(kBoss, 1020)->seq == 1);
+    RecordIs(g, 2, 1);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1030));
+    CHECK(t.OwnerShots(kBoss, 1030)->seq == 1);
+    RecordIs(g, 2, 1, 0);  // OneShotPrapreShooterSleep
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1040));
+    RecordIs(g, 2, 0);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1050));
+    const auto shots = t.OwnerShots(kBoss, 1050);
+    REQUIRE(shots);
+    CHECK(shots->seq == 2);
+    CHECK(shots->recent.back().kind == Kind::sleep);
+    CHECK(shots->recent.back().asked == 2);
+    CHECK(shots->recent.back().key == kLightBall);
+}
+
+TEST_CASE("row 2207: a copy's game puts back a record the owner still holds: prepared again, once") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    RecordIs(g, 7, 1);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2000));
+    RecordIs(g, 7, 1, 0);
+    const auto call = t.Step(g, false, 0, kMain, 2010);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    RecordIs(g, 7, 0, 1);
+    CHECK_FALSE(t.Step(g, true, 7, kMain, 2010));
+    CHECK(t.GetCounts().remade == 1);
+    RecordIs(g, 7, 0);  // and again: not a second time
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2020));
+    CHECK(t.GetCounts().remade == 1);
+}
+
+TEST_CASE("row 2207: an owner that prepares a record we still hold for it: ours goes back first, then it is made") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    t.Receive(kBoss, List(6, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 2)}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2000));
+    auto call = t.Step(g, false, 0, kMain, 2016);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kSleep);
+    CHECK(static_cast<std::int32_t>(call->x[2]) == 7);
+    call = t.Step(g, true, 1, kMain, 2016);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    CHECK(t.GetCounts().reclaimed == 1);
+}
+
+TEST_CASE("row 2207: the same with our own AI's node waiting on it: the node keeps it, no call is made") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyWithPrepared(t, g);
+    CHECK(OwnPrepare(t, g, kLightBall, 0, 1500).x0 == 7);  // given to our node
+    t.Receive(kBoss, List(6, {PrepareShot(5, kLightBall, 2), PrepareShot(6, kLightBall, 2)}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2000));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2016));
+    CHECK(t.GetCounts().reclaimed == 1);
+    CHECK(t.GetCounts().refused == 0);
+}
+
+TEST_CASE("row 2207: a prepare our own AI's node carried and the game refused is asked again") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Boss(kBoss, kShooter);
+    t.Publish(Part(Role::copy));
+    t.Receive(kBoss, List(0, {}));
+    t.Receive(kBoss, List(1, {PrepareShot(1, kLightBall, 2)}));
+    for (const std::uint64_t answer : {kNone, std::uint64_t{3}}) {
+        g.Prepare(kParams, kLightBall, -1, 8.5f);
+        Seen seen;
+        const Answer a = t.OnCall(ReaderOf(g), Kind::prepare, kShooter, kParams, 0, false, &seen, WriterOf(g));
+        CHECK_FALSE(a.skip);
+        REQUIRE(seen.carry);
+        t.OnDone(seen, answer, 1000);
+    }
+    CHECK(t.GetCounts().prepare_carried == 1);
+    CHECK(t.GetCounts().refused == 0);
+    CHECK(t.GetCounts().asked_again == 1);
+}

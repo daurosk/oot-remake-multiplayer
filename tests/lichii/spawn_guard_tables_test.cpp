@@ -10,6 +10,7 @@
 #include "coop_enemy_shots.h"
 #include "coop_objects_sync.h"
 #include "coop_spawn.h"
+#include "coop/protocol/heroes_villains.hpp"
 #include "coop/protocol/spawn_guard.hpp"
 
 namespace guard = coop::protocol::spawn_guard;
@@ -68,4 +69,11 @@ TEST_CASE("fix-spawn-grief-0144: the guard's drops are the module's (CoopDrops::
     CHECK(CoopDrops::IsDrop(name));
   }
   CHECK_FALSE(guard::IsDropActor("Obj_HeartContainer"));
+}
+
+TEST_CASE("hv raise: every kind a Villain may raise is a plain made enemy to the guard") {
+  for (const std::string_view name : coop::protocol::kHvKinds) {
+    INFO(std::string(name));
+    CHECK(guard::KindOf(name, false) == guard::Kind::enemy);
+  }
 }

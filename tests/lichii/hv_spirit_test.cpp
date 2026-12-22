@@ -414,6 +414,8 @@ TEST_CASE("hv spirit glue: the pad keeps the sticks, ZL and pause, A only when t
     CHECK_FALSE(asks.down);
     CHECK(asks.hop);
     CHECK(g::AsksOf(pad::b).down);
+    CHECK(g::AsksOf(pad::y).raise);  // Y: the Malice raise, never the game's (SpiritPad above)
+    CHECK_FALSE(asks.raise);
     // design-form-buttons-0143: with the right stick as the forms button its press is the hop, never the camera's;
     // the left stick press is then the game's nothing (not passed, not a hop).
     CHECK(g::SpiritPad(all, false, pad::stick_r) == (passed & ~pad::stick_r));

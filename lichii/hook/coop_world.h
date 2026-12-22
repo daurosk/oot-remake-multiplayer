@@ -720,6 +720,10 @@ public:
     // kTriggerSpotM across from it; only the stretch onto the switch waits for the event, as before.
     void SetTriggerSpots(std::map<std::uint64_t, std::array<float, 3>> spots) { trigger_spots_ = std::move(spots); }
     static constexpr float kTriggerSpotM = 2.5f;
+    // The actors ending here by their own end for another player's take (CoopObjects::Sync::Endings): their break is
+    // not made a second time, never deleted, and their fall neither follows the other game's moves nor is sent. Present
+    // thread, before Tick.
+    void SetEnding(std::set<std::uint64_t> actors) { ending_ = std::move(actors); }
     // Present thread: the host loaded a save (host-save's FLAG_RESET): kept
     // breaks (locks) are forgotten, so our locks come back with their rooms.
     void ForgetKept();
@@ -940,6 +944,7 @@ private:
     // is set when one near it belongs to another block or a shared grid base.
     std::uint64_t OwnAnchor(const Object& o, const coop::protocol::Vec3& from, bool& shared);
     std::set<std::uint64_t> trigger_keepers_;
+    std::set<std::uint64_t> ending_;  // by address (SetEnding)
     std::set<std::uint64_t> trigger_said_;  // keepers logged
     std::map<std::uint64_t, std::array<float, 3>> trigger_spots_;  // SetTriggerSpots
     std::set<std::uint64_t> trigger_spot_said_;  // keepers logged as followed away from their switch

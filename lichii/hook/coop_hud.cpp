@@ -24,6 +24,7 @@
 #include "coop_every.h"
 #include "coop_hud_hearts.h"
 #include "coop_hud_places.h"
+#include "coop_life_gauge.h"
 #include "coop_mod_data.h"
 #include "coop_objects.h"
 
@@ -174,7 +175,8 @@ void Frame(coop::host::Session* session) {
     if (const auto form = CoopEnemyFormsGame::OurFormLifePair(); form && form->life > 0) {
         // design-form-damage D1: formed, the others' HUD shows the form's own life and max; never 0 (a dead form's
         // death plays with our Link's pair, then his lethal loss sends 0 as any death).
-        now = Life{clamp(form->life), clamp(form->max)};
+        const auto row = CoopLifeGauge::RowPair({form->life, form->max});  // (a possessed enemy's can pass 20 hearts)
+        now = Life{clamp(row.life), clamp(row.max)};
     }
     const std::uint64_t t = CoopEvery::NowUs();
     const bool resend = g_resend.load();

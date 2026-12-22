@@ -391,6 +391,79 @@ fetch_verified() {
     return 1
 }
 
+# squadala_last_line TEXT: a tool's last word for a "why" line: its last line that is not empty, no control characters,
+# the home folder as ~, 120 characters at most.
+squadala_last_line() {
+    local l last=''
+    while IFS= read -r l || [[ -n $l ]]; do
+        l=${l//[[:cntrl:]]/ }
+        [[ $l == *[![:space:]]* ]] && last=$l
+    done <<<"${1//$'\r'/$'\n'}"
+    [[ -z ${HOME-} || $HOME == / ]] || last=${last//"$HOME"/\~}
+    printf '%s' "${last:0:120}"
+}
+
+# squadala_appimage_unpack FILE DIR (fix-linux-appimage-python-0152, row 2133): FILE, an AppImage, unpacked into
+# DIR/squashfs-root by its own runtime (--appimage-extract: no FUSE, no root). Fails with SQUADALA_UNPACK_WHY.
+# The runtime is a static program, so it runs on every x86-64 Linux, NixOS too; but where the system has a handler for
+# AppImages (binfmt_misc: NixOS's programs.appimage.binfmt = appimage-run, AppImageLauncher), the kernel gives the FILE to
+# that handler by the three bytes "AI\x02" at offset 8, and appimage-run starts the program inside with
+# --appimage-extract as ITS argument: exit 0 or not, nothing unpacked. So those bytes are 0 while it runs (the runtime does
+# not read them) and put back after it: a file kept for a retry has its pinned SHA-256 again.
+SQUADALA_UNPACK_WHY=''
+squadala_appimage_unpack() {
+    local f=$1 dir=$2 err rc=0 magic=''
+    SQUADALA_UNPACK_WHY=''
+    f=$(cd "$(dirname "$f")" && pwd)/${f##*/}
+    if [[ $(dd if="$f" bs=1 skip=8 count=3 2>/dev/null | tr -d '\0') == $'AI\x02' ]]; then
+        magic=1
+        printf '\0\0\0' | dd of="$f" bs=1 seek=8 conv=notrunc 2>/dev/null || true
+    fi
+    err=$( { cd "$dir" && "$f" --appimage-extract 2>&1 >/dev/null </dev/null; } 2>&1 ) || rc=$?
+    [[ -z $magic ]] || printf 'AI\002' | dd of="$f" bs=1 seek=8 conv=notrunc 2>/dev/null || true
+    ((rc != 0)) || [[ ! -d $dir/squashfs-root ]] || return 0
+    err=$(squadala_last_line "$err")
+    SQUADALA_UNPACK_WHY=${err:-it said nothing, code $rc}
+    return 1
+}
+
+# squadala_python_fit PY (row 2133): the unpacked builder Python (.../usr/python/bin/python3) made to run on this PC, or 1
+# with SQUADALA_FIT_WHY. It is a common Linux program: it asks for /lib64/ld-linux-x86-64.so.2, which NixOS without nix-ld
+# does not have (or has as a stub that only prints a message). There python3 (a link to python3.12) becomes a small script
+# that starts the same program with the loader and C library this PC's bash runs on, found anew at each start (a system
+# update moves them). The path stays, so everything that runs it is served: the pack, Character Select's tool, the
+# module's merge, problem reports. Where the Python runs as it is, nothing is changed.
+SQUADALA_FIT_WHY=''
+squadala_python_fit() {
+    local py=$1 real err
+    SQUADALA_FIT_WHY=''
+    err=$("$py" -I -c '' 2>&1 </dev/null) && return 0
+    if [[ -L $py ]] && real=$(readlink -f -- "$py") && [[ -f $real ]]; then
+        real=${real##*/}
+        sed "s|@REAL@|$real|" >"$py.new" <<'WRAP' && chmod +x "$py.new" && mv -fT -- "$py.new" "$py"
+#!/usr/bin/env bash
+# Made by Squadala's start (lib.sh squadala_python_fit): this PC has no /lib64/ld-linux-x86-64.so.2 that runs common Linux
+# programs (NixOS), so Longshot's builder Python is started with the loader this bash runs on. The gcc and zlib folders:
+# numpy and Character Select's tool need libstdc++ and libz (32-bit ones are passed over by the loader).
+ld=''
+while read -r _ _ _ _ _ f; do
+    if [[ $f == */ld-linux-x86-64.so.2 ]]; then ld=$f; break; fi
+done </proc/$$/maps
+if [[ -z $ld ]]; then echo "no glibc loader found for Longshot's builder Python" >&2; exit 127; fi
+libs=${ld%/*}
+for f in /nix/store/*-gcc-*-lib/lib/libstdc++.so.6 /nix/store/*-zlib-*/lib/libz.so.1; do
+    [[ ! -e $f ]] || libs+=:${f%/*}
+done
+exec "$ld" --library-path "$libs" --argv0 "$0" "${0%/*}/@REAL@" "$@"
+WRAP
+        err=$("$py" -I -c '' 2>&1 </dev/null) && return 0
+        rm -f "$py.new"; ln -sfn -- "$real" "$py" || true   # (no use here: the link back as it was)
+    fi
+    err=$(squadala_last_line "$err")
+    SQUADALA_FIT_WHY="it does not run on this PC${err:+: $err}"
+    return 1
+}
+
 # fetch_fail_text FILE TEST_URL HAD_MIRROR: what a player reads when fetch_verified failed everywhere.
 fetch_fail_text() {
     local tried="Longshot's servers"

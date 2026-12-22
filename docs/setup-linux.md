@@ -78,7 +78,8 @@ read, never changed.**
   profile's `mods/coop-puppet` (1 to 4 minutes; with the Character Select mod about 20 minutes the first time, its voices
   need `numpy`). It is made with Longshot's builder Python (its AppImage downloaded once, about 95 MB, and unpacked into
   Squadala's `python/`; it has the `zstandard` package the pack tool needs; Character Select's tool runs on it too), or
-  with your python3 when it has `zstandard`. It is made again when the pack tool or the Character Select characters change, or with
+  with your python3 when it has `zstandard`. On NixOS that Python is started with your system's own loader; nothing to
+  set up. It is made again when the pack tool or the Character Select characters change, or with
   `bash start-squadala.sh --pack`, which makes it and builds the game with it, without starting the game. It is also
   made again when a file in it is missing. Without the pack the title has no **Multiplayer** row (press **−** on the title,
   **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each

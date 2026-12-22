@@ -38,7 +38,8 @@ namespace {
 //   out; the medallions are shared items), system scenes (Dm_SY_*, DmF_*: item gets, Game Over), the title,
 //   credits and ending, Ganon's Castle and the final battle, every scene in a
 //   dungeon (Dm_<dungeon>_*, Demo_*; a dungeon's own state is
-//   coop_dungeon.cpp's), bosses (their beaten state stays each game's own,
+//   coop_dungeon.cpp's; Dm_WaterTemple_0000 is Lake Hylia's and is shared,
+//   below), bosses (their beaten state stays each game's own,
 //   docs/sync-coverage.md D9), and Navi, talks, hints, minigames, arrivals.
 // owl: `HaveTalked_Special.Npc_Kaepora_*`.
 // world: named flags that an overworld placement's `Presence` tests (Banc),
@@ -70,6 +71,36 @@ namespace {
 //   raises it (but the gravestone's, see kOneWays).
 //   Left out: minigames, the scarecrow, Gossip Stone fairies, where one
 //   player is (IsEntered, ArriveFrom), weather and age (Sequence_IsChildhood).
+//   Saved room results no list named (design-sync-holes-sweep phase 3, each
+//   checked ResetTypeValue 8 and read from its Logic module): the Desert
+//   Colossus oasis filled by the Song of Storms (DessertClossus_IsStormSongPlayed,
+//   Logic/DesertColossus_Common_89ff; the water group's flag, kGroupFlags) and its
+//   seven fairies (DesertColossus_IsStormSongPlayed_01, set later in the same event,
+//   makes them once the water has moved; without it a game that got the first flag
+//   could never have them: that flag deletes the song spot and sets _02, which ends
+//   the event before it sets _01), the Hyrule Field hole's chest that its four timed torches reveal
+//   (LakeHylia_secretHole_appearTreasureBox, HidingHole_Level_Hole_30: set when
+//   the chest event ends, read as the chest module's Clear),
+//   the Goron City torch that stays lit (GoronCity_CandleStickNearGoron_IsOn:
+//   set by its Burning, read as its Burn/ForceControl) and the Hyrule Field tree
+//   that gives one rupee (HrlField_IsGetRupeeFromTree: set by the tree's IsShake,
+//   swaps it for the empty tree). Left out of the same sweep, each a player's
+//   own: SubEvent_GetScarecrow_ScarecrowMarker_Appear (the scarecrow: your own
+//   song), HidingHole_DisappearFairy and HidingHole_EnteredFairySpring
+//   (ResetTypeValue 9, not saved: a fountain's fairies per visit), and
+//   Gimmick_RedIce_Melted (written by Gimmick_RedIce_Any_01 as the ice melts,
+//   read by no room graph, event flow or actor pack; the ice itself is a shared
+//   world breakable). DesertColossus_IsStormSongPlayed_02 is not listed: each game
+//   sets it from the shared flag.
+//   Two results of the saved-flag census (audit-census-flags-dungeons): the
+//   Royal Family's Tomb room 00 (RoyalFamilyTomb_Room00_Cleared: its two
+//   shutters are locked by this flag alone, Logic/RoyalFamilyTomb_Common_eea8,
+//   and set by the all-Keese-dead event, which a game that was not in the
+//   fight never plays), and the scene
+//   HavePlayedEvent.Dm_WaterTemple_0000, played by the crystal at the bottom of
+//   Lake Hylia (Logic/HyruleField_LakeHylia_Common_Prefab_6a9d): the gate to the
+//   Water Temple opens from its played flag and the crystal stays lit by it.
+//   Its other half, WaterTemple_EmitGatePillar, was shared already.
 // talk: a talk Alex's play-test asked to be shared (2026-11-12): the Kokiri
 //   Shop keeper's first talk and her Deku Shield talk. Other talks stay each
 //   player's own.
@@ -77,11 +108,13 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x007d38a2u, Kind::scene, "HavePlayedEvent.Dm_LostWood_0010"},
     {0x00a58feeu, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Fire"},
     {0x01a718c3u, Kind::scene, "HavePlayedEvent.Dm_LonLon_0010"},
+    {0x042c604bu, Kind::world, "RoyalFamilyTomb_Room00_Cleared"},  // census-flags-dungeons: the tomb's Keese room, both shutters
     {0x069c4cc7u, Kind::scene, "HavePlayedEvent.Dm_Kakariko_0030"},
     {0x06d7f245u, Kind::world, "GerudoFortress_IsAfterHelpCarpenter_Npc_Hylia_014_Adult"},  // player report 99
     {0x079b10a1u, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Sun_01"},
     {0x0895a9ffu, Kind::world, "Market_Adult_GetLightPrelude"},
     {0x0b450ae4u, Kind::scene, "HavePlayedEvent.Dm_Goron_0010"},
+    {0x0b6b12d4u, Kind::world, "DesertColossus_IsStormSongPlayed_01"},  // sync-holes sweep p3: the oasis's fairies
     {0x0bc2dc95u, Kind::world, "GoronCity_secretHole_AppearTreasureBox_clear"},
     {0x0bc9161fu, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0080"},
     {0x0bf7ce9du, Kind::world, "KakarikoVillage_LeaveKakariko_Npc_Hylia_Talon_Adult"},
@@ -93,6 +126,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x1330a253u, Kind::scene, "HavePlayedEvent.Dm_FairyFountain_Courage"},
     {0x13e870d1u, Kind::scene, "HavePlayedEvent.GoTo_DeathMountainCrater"},
     {0x13f3c149u, Kind::scene, "HavePlayedEvent.Dm_HrlField_0073"},
+    {0x14024ac2u, Kind::world, "DessertClossus_IsStormSongPlayed"},  // sync-holes sweep p3: the Colossus oasis (kGroupFlags)
     // Issue 193: the Threads of Time tab is masked until this is set, and only
     // the owl's Goto_HyruleCastle event (Dm_HrlField_0010, shared) sets it.
     {0x1450c74fu, Kind::scene, "UI_IsFinishChallengeMenuOpenEvent"},
@@ -133,6 +167,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x3690868du, Kind::scene, "HavePlayedEvent.Dm_HrlField_0071"},
     {0x3725522fu, Kind::scene, "HavePlayedEvent.Dm_LakeHrl_0000"},
     {0x38f16559u, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0110"},
+    {0x392b86fbu, Kind::scene, "HavePlayedEvent.Dm_WaterTemple_0000"},  // census-flags-dungeons: Lake Hylia's gate to the Water Temple
     {0x397957cau, Kind::world, "IsGet_SmallKey_GerudoFortress.SmallKey04"},  // player report 99
     {0x3b320c55u, Kind::world, "KokiriForest_Npc_Kokiri_Mido_Adult_Blocker"},
     {0x3cd8eff5u, Kind::scene, "HavePlayedEvent.Dm_Goron_0040"},
@@ -217,6 +252,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x8ab78984u, Kind::scene, "HavePlayedEvent.Dm_Goron_0000"},
     {0x8b591e04u, Kind::scene, "HavePlayedEvent.Goto_KakarikoWells"},
     {0x8bb76427u, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0045"},  // Alex's play-test 2026-11-12 (issue 173)
+    {0x8bb7f3ceu, Kind::world, "LakeHylia_secretHole_appearTreasureBox"},  // sync-holes sweep p3: the hole's timed-torch chest
     {0x8c9a392fu, Kind::scene, "HavePlayedEvent.Dm_HrlField_0080"},
     {0x8e15ffd6u, Kind::scene, "HavePlayedEvent.Dm_HrlCastle_0060"},
     {0x8f02a43bu, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0162"},
@@ -304,7 +340,6 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xdbb40c10u, Kind::scene, "HavePlayedEvent.Dm_DeathMtTrail_0050"},
     {0xdc0010f6u, Kind::world, "IsGet_SmallKey_GerudoFortress.SmallKey01"},  // player report 99
     {0xdcf49939u, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Sun_05"},
-    {0xdfe86ab1u, Kind::world, "GoronCity_Shop_WallCrack_Broke_Left"},
     {0xe0fc0275u, Kind::scene, "HavePlayedEvent.Dm_LostWood_0025"},
     {0xe2c6b142u, Kind::scene, "HavePlayedEvent.Dm_Kakariko_0040"},
     {0xe2e01efdu, Kind::scene, "HavePlayedEvent.Dm_LostWood_0000_GoronCity"},
@@ -320,6 +355,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xe88f015eu, Kind::scene, "HavePlayedEvent.Dm_Goron_0030"},
     {0xe8ec37e2u, Kind::scene, "HavePlayedEvent.KokiriForest_Get_StoneOfForest_Completed_Event"},
     {0xe93c9183u, Kind::world, "SacredForestMeadow_Field_WolfosDefeat_02"},
+    {0xe9bffa9au, Kind::world, "GoronCity_CandleStickNearGoron_IsOn"},  // sync-holes sweep p3: the torch stays lit
     {0xea8d5887u, Kind::scene, "HavePlayedEvent.Dm_ZoraFountain_0040"},
     {0xebaec07fu, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0140"},
     {0xed6f23f4u, Kind::world, "Gimmick_MagicBeanSoil_KokiriForest_LostWood"},
@@ -336,6 +372,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xf16a3d82u, Kind::world, "Zorariver_TheWaterfallsplits"},  // issue 61, above
     {0xf1826d42u, Kind::scene, "HavePlayedEvent.Dm_LonLon_0020"},
     {0xf1eb5977u, Kind::world, "GerudoFortress_IsAfterHelpCarpenter_Npc_Hylia_013_Adult"},  // player report 99
+    {0xf23dea14u, Kind::world, "HrlField_IsGetRupeeFromTree"},  // sync-holes sweep p3: the tree's one rupee
     {0xf38be607u, Kind::scene, "HavePlayedEvent.Dm_Kakariko_0000"},
     {0xf495670cu, Kind::world, "GoronLargePot_isMoving"},
     {0xf5be8a94u, Kind::world, "Npc_Hylia_009_Child_IsStormSongPlayed"},
@@ -469,6 +506,8 @@ constexpr std::array kOneWays = std::to_array<OneWay>({
     // The royal tomb (Dm_Graveyard_0010, Zelda's Lullaby on the Triforce).
     {0xcf7dad5cu, Way::up, "GraveYard_RoyalFamilyTomb_Open"},
     {0x3eac8adau, Way::up, "GraveYard_RoyalFamilyTomb_Breaked"},
+    // Its Keese room's shutters (RoyalFamilyTomb_00_EnemyAnnihilation_Clear).
+    {0x042c604bu, Way::up, "RoyalFamilyTomb_Room00_Cleared"},
     // Zora's River waterfall (Dm_ZoraRiver_0010, Get_StoneOfWater); the adult
     // one has no writer in flows or logic and is only ever read.
     {0xf16a3d82u, Way::up, "Zorariver_TheWaterfallsplits"},
@@ -487,7 +526,6 @@ constexpr std::array kOneWays = std::to_array<OneWay>({
     {0x48e3cec0u, Way::up, "DarniaDoor_Opened"},
     {0x56f40096u, Way::up, "SageOfFire_Step02_DoorOpen"},
     {0xa61c116du, Way::up, "GoronCity_LostWood_WallCrack_Broke"},
-    {0xdfe86ab1u, Way::up, "GoronCity_Shop_WallCrack_Broke_Left"},
     {0x82935a4bu, Way::up, "MountainTrail_FairyRockBreak"},
     {0x17750982u, Way::up, "WallCrack_Broke_DesertColossus_FairyFountain"},
     {0xd0c73a0cu, Way::up, "Zorariver_BrokenRock_Broken"},

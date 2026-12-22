@@ -88,16 +88,18 @@ TEST_CASE("heroes villains: the host's settings from MOD_SETTINGS, defaults, ran
   CHECK(hv_settings_of(hv_setting_entries(s)) == s);
   CHECK(hv_kind("Enemy_Stalchild"));
   CHECK_FALSE(hv_kind("Enemy_Gohma"));
-  // design-hv-villain-world-0143 V3: the phase 3 kinds and the White Wolfos; never a mini-boss, an Iron Knuckle or the
-  // Like Like (its Foe swings no attack), nor an enemy with no forms row.
+  // design-hv-villain-world-0143 V3: the phase 3 kinds and the White Wolfos; never a mini-boss (Nabooru's Iron Knuckle
+  // is one), nor an enemy with no forms row.
   for (const char* k : {"Enemy_Wolfos_White", "Enemy_TorchSlug", "Enemy_ReDead", "Enemy_Gibdo", "Enemy_Dodongo",
                         "Enemy_BabyDodongo", "Enemy_Freezard", "Enemy_Tektite_Blue", "Enemy_Tektite_Red",
                         // design-form-kinds-families-0143 phases 4-7 (the mini-bosses Dark Link and Meg are not).
-                        "Enemy_Octorok", "Enemy_Dekubaba", "Enemy_Stinger", "Enemy_Skulltula", "Enemy_Poe_Joelle"}) {
+                        "Enemy_Octorok", "Enemy_Dekubaba", "Enemy_Stinger", "Enemy_Skulltula", "Enemy_Poe_Joelle",
+                        // design-forms-missing-kinds-0152 phase 1.
+                        "Enemy_IronKnuckle_Black", "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White",
+                        "Enemy_LikeLike"}) {
     CHECK_MESSAGE(hv_kind(k), k);
   }
-  for (const char* k : {"Enemy_MiddleBoss_Lizalfos", "Enemy_MiddleBoss_BigOcto", "Enemy_IronKnuckle_Black",
-                        "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White", "Enemy_LikeLike",
+  for (const char* k : {"Enemy_MiddleBoss_Lizalfos", "Enemy_MiddleBoss_BigOcto", "Enemy_MiddleBoss_IronKnuckle_Nabooru",
                         "Enemy_MiddleBoss_DarkLink", "Enemy_MiddleBoss_Poe_Meg", "Enemy_Peahat", "Enemy_DekuBaba", ""}) {
     CHECK_FALSE_MESSAGE(hv_kind(k), k);
   }

@@ -2507,6 +2507,46 @@ class MergeMembersTest(unittest.TestCase):
         self.assertIn("co-op's part made on", line)
         self.assertFalse(any(mt.LIFT_NOTE in l for l in self.lines))
 
+    WORN = "Component/ModelInfo/CoopSkin_SS_Child.engine__component__ModelInfo.bgyml"
+
+    def test_the_worn_model_shows_in_the_pause_menu_under_character_select(self):
+        # fix-custom-model-pause-preview-0152: he ships PouchPlayer_<Age> too and wins it. While the pack has it (a
+        # model worn) his copy names the model, his cloth kept; with Link again his file is as he shipped it.
+        rel = mt.MODEL_ARCHIVES[0]
+        ap = mt.player_actor_param(rel)
+        cloth = "Phive/ClothParam/Player_Child.phive__ClothParam.bgyml"
+        doc = {"Components": {"ModelInfoRef": "?Component/ModelInfo/Player_Child.bgyml", "ASRef": "?AS/P.asb"}}
+        game = {ap: byml.dumps(doc), cloth: b"game cloth"}
+        worn = {"Components": dict(doc["Components"], ModelInfoRef="?" + self.WORN)}
+        ours = os.path.join(self.pack, "romfs", *rel.split("/"))
+        self.put(os.path.join(self.romfs, *rel.split("/")), self.archive(game))
+        for his_ap in (game[ap], byml.dumps(dict(doc, SeedKey=7))):   # (left as the game's, or changed by him too)
+            self.put(ours, self.archive(dict(game, **{ap: byml.dumps(worn), self.WORN: b"the model"})))
+            his = self.archive(dict(game, **{ap: his_ap, cloth: b"his cloth"}))
+            self.put(os.path.join(self.mod, "romfs", *rel.split("/")), his)
+            self.assertEqual(self.merge()[0], 0)
+            got = self.served_members(rel)
+            self.assertEqual(byml.loads(got[ap])["Components"], worn["Components"])
+            self.assertEqual(byml.loads(got[ap]).get("SeedKey"), byml.loads(his_ap).get("SeedKey"))
+            self.assertEqual((got[self.WORN], got[cloth]), (b"the model", b"his cloth"))
+            os.remove(ours)
+            self.merge()
+            self.assertEqual(read(os.path.join(self.mod, "romfs", *rel.split("/"))), his)
+
+    def test_a_seed_that_changed_links_actor_param_keeps_the_worn_model(self):
+        rel, ap = self.liftable_packs(his_ap_changed=True)
+        path = os.path.join(self.pack, "romfs", *rel.split("/"))
+        mine = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(read(path)))
+        doc = byml.loads(mine[ap])
+        doc["Components"]["ModelInfoRef"] = "?" + self.WORN
+        self.put(path, self.archive(dict(mine, **{ap: byml.dumps(doc), self.WORN: b"the model"})))
+        self.assertEqual(self.merge()[0], 0)
+        got = self.served_members(rel)
+        comps = byml.loads(got[ap])["Components"]
+        self.assertEqual((comps["ModelInfoRef"], comps["LiftableRef"], comps["SeedRef"]),
+                         ("?" + self.WORN, "?" + self.LIFT_PARAM, "?Component/Seed.bgyml"))
+        self.assertEqual(got[self.WORN], b"the model")
+
     def test_a_game_built_seed_winning_player_child_gets_links_liftable_at_every_start(self):
         # fix-lift-rando-seed-pack-0144 (rows 1149 1150, v0.14.2): a seed the game built (randomizer-*, coop-rando.txt:
         # is_ours, 'left alone' by the size tables only) wins Player_Child over Character Select and the pack. The

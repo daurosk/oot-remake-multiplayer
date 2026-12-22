@@ -755,7 +755,8 @@ public:
         shop_sale_ = once_.shop_sale;
         if (flag_error.empty() && once_.gifts) {  // one-time gifts (coop_shop_sale.h kOnceGifts): once for the group
             const std::size_t added = CoopShopSale::MergeGifts(session.shared);
-            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs)", added);
+            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs, "
+                           "randomizer: silver rupee items)", added);
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
@@ -1073,6 +1074,9 @@ public:
         }
         if (sharing_ && once_.gifts) {  // a one-time gift (coop_shop_sale.h kOnceGifts): given once for everyone
             for (const auto& f : CoopShopSale::kOnceGifts) {
+                session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
+            }
+            for (const auto& f : CoopShopSale::kSilverCounts) {  // a seed's silver rupee items count for everyone
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
         }
@@ -1533,6 +1537,7 @@ public:
             const bool sale_on = once_.scrub_sale;
             const bool shop_on = shop_sale_;
             const bool gift_on = once_.gifts;
+            const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
             // to wait for its replay) of a class-asker event not set here and not played waits.
@@ -1583,7 +1588,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1606,6 +1611,9 @@ public:
                 }
                 if (gift_on && CoopShopSale::GiftWaits(key.hash, sale_here.in_event)) {
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
+                }
+                if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
+                    return true;  // bombchu bowling's clears: our own prize is paid and counted first
                 }
                 if (sale_on) {
                     CoopScrubSale::Here here = sale_here;
@@ -4085,7 +4093,10 @@ private:
             }
             round_ms = now_round_ms;
             // fix-native-adopt-freeze-0144: a stalled game main thread named from here (it cannot log itself).
-            if (const auto line = CoopFreezeWatch::The().Check(now_round_ms)) LOG_WARNING(Core, "{}", *line);
+            if (const auto line = CoopFreezeWatch::The().Check(now_round_ms)) {
+                if (line->problem) LOG_WARNING(Core, "{}", line->text);
+                else LOG_INFO(Core, "{}", line->text);   // (the whole picture stood still a while)
+            }
             if (const auto slow = session_->take_slow_hold()) {
                 LOG_WARNING(Core, "coop: the network lock was held {} ms by {}", slow->ms, slow->where);
             }
@@ -5990,12 +6001,15 @@ void OnFrame(Core::System& system) {
     // fix-onframe-map-key-0144 (row 1558): the line names the step: the throw came in the part after the last one
     // marked (CoopFrameTop::Here, coop_frame_top.h), so one line locates the next one.
     CoopFrameTop::HereFrom("frame-start");
+    // fix-freeze-watch-load-stall-0152: a present, for the freeze watch (solo too); its end also after a throw.
+    CoopFreezeWatch::The().PresentBegin(SteadyMs());
     CoopBoundary::Run(site, [&] { OnFrameBody(system); },
                       [](const char* where, const char* what, std::uint64_t n) {
                           LOG_ERROR(Core, "coop: {} threw ({}, {} so far): this frame's co-op work skipped (in the "
                                           "step after '{}')",
                                     where, what, n, CoopFrameTop::LastHere());
                       });
+    CoopFreezeWatch::The().PresentEnd();
 }
 
 namespace {

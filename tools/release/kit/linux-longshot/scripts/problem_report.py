@@ -629,6 +629,17 @@ def pack_tail(path, shown, mask, user, pc):
     return out
 
 
+def update_lines(logs_dir, most=3):
+    """The newest lines of logs/update-starts.txt (start.sh / play.ps1: one 'update: checked|skipped|failed: <why>' line
+    per start, with its UTC time and the kit's release), at most most, each cut to 240 characters; [] without the file."""
+    try:
+        with open(os.path.join(str(logs_dir), "update-starts.txt"), encoding="utf-8", errors="replace") as f:
+            rows = [l.strip() for l in f if l.strip()]
+    except OSError:
+        return []
+    return [r[:240] for r in rows[-most:]]
+
+
 def new_report(logs, state, out_dir, version="", user="", pc="", names=None, installed=None, crash_tails=None, has_crash=False,
                pack_tail_file=None):
     """The new problems of the logs not read before: (zip path, count, text) or None. state is brought up to date;
@@ -691,6 +702,10 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
     lines = [f"Squadala! problem report: {len(counted)} new problem(s) from {len(read)} session(s)" + (f", {seen} seen kind(s)" if seen else ""),
              f"Kit at send: {protect(version, mask, user, pc)}",
              "Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.", ""]
+    # (rca-old-version-installs-0152: the update step of the newest starts, start.sh kit_update_line, so a report from an
+    # old kit says why it was not updated)
+    upd = update_lines(out_dir)
+    lines += [f"Update at start: {protect(u, mask, user, pc)}" for u in upd] + ([""] if upd else [])
     if older:
         lines += [f"{len(older)} older session(s) of an earlier kit not sent.", ""]
     # (the module that made each session: the kit's own version above is only the one at send time)

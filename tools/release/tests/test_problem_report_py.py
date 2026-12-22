@@ -578,6 +578,31 @@ class Masking(unittest.TestCase):
         self.assertNotEqual(pr.fingerprint("coop: x"), pr.fingerprint("coop: y"))
 
 
+class UpdateLines(unittest.TestCase):
+    """rca-old-version-installs-0152: the newest 3 lines of logs/update-starts.txt (start.sh kit_update_line) go in the
+    report as 'Update at start:' lines, masked as the rest; none without the file."""
+
+    def test_update_lines_in_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(pr.update_lines(d), [])
+            Path(d, "update-starts.txt").write_text("\n".join([
+                "2026-12-20 10:00 UTC kit v0.14.3-linux: update: checked: no newer release for this kit (v0.14.3-linux)",
+                "2026-12-20 11:00 UTC kit v0.14.3-linux: update: failed: the check: GitHub did not answer", "",
+                "2026-12-20 12:00 UTC kit v0.14.3-linux: update: skipped: v0.15.0 is out; the player said no",
+                "2026-12-20 13:00 UTC kit v0.14.3-linux: update: failed: the update to v0.15.0 ended 1 (said why above) /home/%s/x" % USER]) + "\n",
+                encoding="utf-8")
+            got = pr.update_lines(d)
+            self.assertEqual(len(got), 3)
+            self.assertIn("failed: the check", got[0])
+            log = Path(d) / "longshot_log.txt"
+            log.write_text("[hos host] run_id: %032d\n[hos host] coop: boss: could not hand Gohma to Saria or Ruto\n" % 152,
+                           encoding="utf-8")
+            text = pr.new_report([str(log)], pr.read_report_state(Path(d) / "s.json"), Path(d), "kit: v0.14.3", USER, PC)[2]
+            self.assertEqual(len(re.findall(r"(?m)^Update at start: ", text)), 3)
+            self.assertIn("the player said no", text)
+            self.assertNotIn(USER, text)
+
+
 class Kit(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()

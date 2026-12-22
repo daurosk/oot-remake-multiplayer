@@ -69,7 +69,17 @@ std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value);
 // Every shared quest, sorted by hash.
 std::span<const Quest> Quests();
 
-// The quest of `hash`, or nullptr.
+// fix-rando-once-gifts-0152: quests whose Complete is all that says a randomizer seed's prize is paid, sorted by hash;
+// shared only in a seed (CoopShopSale::PlaysSeed), by their end alone (complete_only): Market's Lost Dog, Lake
+// Hylia's sun, the Skulltula House's 100 tokens. A game still at NotReady waits (its own quest manager readies the
+// quest first; a Complete written before that would be lost to its Ready).
+std::span<const Quest> SeedQuests();
+bool IsSeedQuest(std::uint32_t hash);
+inline constexpr std::uint32_t kTokenQuest = 0x8c5e9f84u;     // Enum Step_GatheringTokenGold
+inline constexpr std::uint32_t kQuestComplete = 0x4c0a63f4u;  // every quest's Complete
+std::size_t MergeSeedQuests(std::optional<coop::host::SharedFlags>& shared, bool on);
+
+// The quest of `hash` (Quests or SeedQuests), or nullptr.
 const Quest* Find(std::uint32_t hash);
 
 // The place of `value` (a step name's hash) in `quest`, or nothing.

@@ -604,6 +604,7 @@ void Start() {
     g_rando = std::make_unique<CoopRando::Rando>(*g_loader, std::move(rando));
     g_rando->Start();  // before the list for co-op is made: it may switch seeds
     g_rando_tool->LoadSchema();  // (its log line: "randomizer: OOTRR v0.9.1 has 144 settings on 13 pages, 6 presets")
+    CoopShopSale::SetPlaysSeed(g_rando->PlaysSeed());  // fix-rando-once-gifts-0152: kSeedGifts, SeedQuests
     CoopShopSale::SetSeedHasShops(g_rando->SeedHasShops());  // docs/items.md "One-time sales": read at Host/Join
     CoopShopSale::SetSeedTradeShuffle(g_rando->SeedShufflesTrade());  // OOTRR >= 0.9.0: the trade step is OOTRR's own
     {

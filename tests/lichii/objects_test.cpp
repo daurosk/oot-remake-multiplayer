@@ -30,6 +30,7 @@
 #include "coop_hold.h"
 #include "coop_objects_sync.h"
 #include "coop_sensor_claim.h"
+#include "coop_shop_sale.h"  // kTreasurePrizeChest
 
 namespace proto = coop::protocol;
 using CoopObjects::LifeWrite;
@@ -6303,6 +6304,24 @@ TEST_CASE("objects: a taken enemy counter or hammer pillar stays, and so does a 
         Tick(sync, t * kMs, {counter, pillar, chest, Enemy(0x100, 0x11, 2)});
     }
     CHECK(sync.Removes().empty());
+}
+
+TEST_CASE("objects: the Treasure Chest Game's prize chest goes once its prize is paid, though our Link is beside it") {
+    // fix-rando-once-gifts-0152: only that chest; the Red Rupee chest in the same place and the shop's others stay.
+    Sync sync;
+    Seen prize = Chest(0x500, CoopShopSale::kTreasurePrizeChest);
+    prize.name = "Obj_HrlCity_Shop_TBox_A_02";
+    Seen again = Chest(0x510, 6781536951709667179ull);
+    again.name = prize.name;
+    prize.position = again.position = {0.5f, 0.0f, 0.0f};
+    Tick(sync, 0, {prize, Enemy(0x100, 0x11, 2)});
+    CHECK(sync.Removes().empty());
+    sync.Take(CoopShopSale::kTreasurePrizeChest);
+    Tick(sync, 10 * kMs, {prize, again, Enemy(0x100, 0x11, 2)});
+    Tick(sync, 20 * kMs, {prize, again, Enemy(0x100, 0x11, 2)});
+    const auto removes = sync.Removes();
+    CHECK(std::find(removes.begin(), removes.end(), 0x500) != removes.end());
+    CHECK(std::find(removes.begin(), removes.end(), 0x510) == removes.end());
 }
 
 TEST_CASE("objects: a boss is alive while a body actor has life left, unknown without life (issue 109)") {

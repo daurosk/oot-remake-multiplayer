@@ -102,6 +102,69 @@ TEST_CASE("quests: the table is sorted by hash, once, each from NotReady to Comp
     CHECK(CoopQuests::Find(0x12345678u) == nullptr);
 }
 
+TEST_CASE("seed quests: only their end is shared, only in a seed (fix-rando-once-gifts-0152)") {
+    std::optional<host::SharedFlags> base;
+    CoopQuests::Merge(base, true);
+    std::uint32_t last = 0;
+    for (const auto& q : CoopQuests::SeedQuests()) {
+        CHECK(last < q.hash);
+        last = q.hash;
+        CHECK(host::flag_hash("Step_" + std::string(q.name)) == q.hash);
+        CHECK(CoopQuests::Find(q.hash) == &q);
+        CHECK(CoopQuests::IsSeedQuest(q.hash));
+        CHECK(q.complete_only);
+        CHECK(host::flag_hash(q.steps.back()) == CoopQuests::kQuestComplete);
+        CHECK_FALSE(base->contains(Key(q.hash)));  // the base game's list: unchanged
+    }
+    CHECK_FALSE(CoopQuests::IsSeedQuest(kEpona));
+    CHECK(CoopQuests::Find(CoopQuests::kTokenQuest) != nullptr);
+    CHECK(CoopQuests::MergeSeedQuests(base, false) == 0);
+    CHECK(CoopQuests::MergeSeedQuests(base, true) == 3);
+}
+
+TEST_CASE("seed quests: A's Lost Dog ends B's, a game not ready yet takes it once it is (fix-rando-once-gifts-0152)") {
+    constexpr std::uint32_t kDog = 0x93e84ee3u;
+    std::optional<host::SharedFlags> list;
+    CoopQuests::MergeSeedQuests(list, true);
+    Game a, b, late;
+    for (Game* g : {&a, &b, &late}) {
+        for (const auto& q : CoopQuests::SeedQuests()) g->step(q.hash, "Ready");
+    }
+    b.step(kDog, "Step01");  // B walks the dog now
+    late.step(kDog, "NotReady");
+    host::FlagWatcher wa(*list, host::FlagRole::player), wb(*list, host::FlagRole::player),
+        wl(*list, host::FlagRole::player);
+    wa.frame(a.store);
+    wb.frame(b.store);
+    wl.frame(late.store);
+    std::vector<proto::FlagEntry> sent;
+    const auto collect = [&](const std::vector<host::Outgoing>& out) {
+        for (const auto& o : out) {
+            proto::Message m;
+            REQUIRE(proto::decode(o.bytes, m) == proto::Error::none);
+            if (const auto* s = std::get_if<proto::FlagSet>(&m)) sent.insert(sent.end(), s->flags.begin(), s->flags.end());
+        }
+    };
+    a.step(kDog, "Step01");
+    collect(wa.frame(a.store));
+    CHECK(sent.empty());  // a step before the end stays A's own
+    a.step(kDog, "Complete");
+    collect(wa.frame(a.store));
+    REQUIRE(sent.size() == 1);
+    CHECK(sent[0].key == Key(kDog));
+    const proto::FlagState state{1, sent};
+    wb.receive(proto::Message{state});
+    wl.receive(proto::Message{state});
+    wb.frame(b.store);
+    wl.frame(late.store);
+    CHECK(b.at(kDog, "Complete"));  // the lady pays B rupees, not the seed's item again
+    CHECK(late.at(kDog, "NotReady"));
+    late.step(kDog, "Ready");  // its quest manager readied it
+    for (int i = 0; i < 3; ++i) wl.frame(late.store);
+    CHECK(late.at(kDog, "Complete"));
+    CHECK(b.at(CoopQuests::kTokenQuest, "Ready"));  // no other quest moved
+}
+
 TEST_CASE("quests: Rank and ValueAt are each other's inverse") {
     const auto& q = Q(kGotoCastle);
     for (std::int32_t i = 0; i < static_cast<std::int32_t>(q.steps.size()); ++i) {

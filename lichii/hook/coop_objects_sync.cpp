@@ -8,6 +8,7 @@
 #include "coop/protocol/spawn_guard.hpp"  // fix-spawn-grief-0144
 #include "coop_core_switches.h"
 #include "coop_seen.h"
+#include "coop_shop_sale.h"  // fix-rando-once-gifts-0152: kTreasurePrizeChest
 #include "coop_sensor_claim.h"
 #include "coop_bomb_share.h"
 #include "coop_boss.h"
@@ -3226,13 +3227,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // Row 219: a listed one-time placement goes by its key whatever its actor now is (a seed's
             // swapped pickup, its one-time pot): CoopPickups::IsOneTime.
             if (const auto t = taken_.find(s.hash);
-                t != taken_.end() && (RemovedWhenTaken(s.name) || CoopPickups::IsOneTime(s.hash))) {
+                t != taken_.end() && (RemovedWhenTaken(s.name) || CoopPickups::IsOneTime(s.hash) ||
+                                       s.hash == CoopShopSale::kTreasurePrizeChest)) {
                 // A chest has no near rule (issue 87): it is bound beside our
                 // Link too, and shown open (below, issue 195).
                 const bool chest = s.name.starts_with("Obj_TBox_");
                 const bool beside = player_ && Finite(*player_) && Finite(s.position) &&
                                     CoopGuard::Near(player_, s.position, kTakeNearM);
-                const bool obstacle = !chest && IsTakenObstacle(s.name);
+                // The Treasure Chest Game's prize chest too: its game puts the Red Rupee chest in the same place
+                // (fix-rando-once-gifts-0152), and it is never taken here while our Link is in an event (opens it).
+                const bool obstacle =
+                    !chest && (IsTakenObstacle(s.name) || s.hash == CoopShopSale::kTreasurePrizeChest);
                 const bool near = !chest && !obstacle && beside;
                 const bool in_window = t->second.ticks < kTakeBindTicks;
                 const std::string animation = s.animation ? s.animation->name : std::string();

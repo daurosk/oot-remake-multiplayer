@@ -2694,6 +2694,7 @@ TEST_CASE("hookshot: the mods start before co-op at the game's start (start-orde
     REQUIRE(share != std::string::npos);
     CHECK(shops < share);
     CHECK(runtime.find("CoopShopSale::SetSeedTokensElsewhere(") < share);
+    CHECK(runtime.find("CoopShopSale::SetPlaysSeed(") < share);
 }
 
 TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's F1 menu with co-op's tabs") {

@@ -217,6 +217,28 @@ std::optional<Message> local_inner(const Message& envelope);
 std::uint8_t channel_of(const Message& message);
 std::uint8_t channel_of(MessageType type);
 
+// design-sync-smoothness-0152 P2: a type sent order-free (ENet unsequenced) on its unreliable channel. ENet's
+// sequenced mode throws away a packet that arrives after a later-sent one on the same channel, and channel 3 carries
+// every player's samples and poses, channel 4 every object's samples: one reorder cost some other stream its sample.
+// True only for a type whose every receiver places a message by its own stamp or drops one older than the newest it
+// took (late_stamp), so a late one is never taken as the newest: presence (server time + sequence), the object copies
+// (epoch + time), the pose tracks, the platform clocks (server time), voice (its jitter buffer by sequence), and the
+// server's own state for PLAYER_SAMPLE and OBJECT_SAMPLE. NAVI_SAMPLE, LIFT_PLACE, PLAYER_INPUT, PLAYER_RIDE,
+// MIRROR_BODY, FORM_MOVES, LOCAL_SAMPLE, WORLD_MOVE, PLATFORM_COUNTER stay sequenced (no such receiver check yet).
+// Flip a type here and nowhere else; no protocol change (the flag is per packet, an older receiver takes it).
+constexpr bool order_free(MessageType type) {
+  switch (type) {
+    case MessageType::player_sample:
+    case MessageType::player_pose:
+    case MessageType::object_sample:
+    case MessageType::platform_clock:
+    case MessageType::voice_frame:
+      return true;
+    default:
+      return false;
+  }
+}
+
 // Whether a message of this type may arrive on this channel. False for a type
 // this build does not know.
 bool allowed_on_channel(MessageType type, std::uint8_t channel);

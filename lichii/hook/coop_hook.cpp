@@ -1138,6 +1138,7 @@ public:
         CoopTeleport::OnEvent(event, client);  // /teleport (docs/setup.md "Chat commands")
         CoopPvp::OnEvent(event, client);  // PvP (docs/play-online.md "PvP")
         CoopHvSideGame::OnEvent(event, client);  // Heroes vs Villains sides and rounds (docs/heroes-villains.md)
+        CoopHvSpiritGame::OnEvent(event);  // who is in a boss room, for a spirit at its door
         CoopHvSetupGame::OnEvent(event, client);  // its setup page: HV_READY, HV_PREFLIGHT, HV_SETUP (design-hv-setup-menu-0144)
         CoopHvGame::OnEvent(event, client);  // Heroes vs Villains possession (step 3)
         CoopPartyWait::OnEvent(event, client);  // wait for the party (docs/party-wait.md)
@@ -1557,7 +1558,9 @@ public:
                 // Row 336: a lock-only event (class live in 0.12.0) whose set is given up lands as it did there.
                 // B1 (Dark Link's room): another game's room lock waits at the door until our Link is inside.
                 std::optional<CoopEventResult::FightHere> fight;
+                std::optional<std::array<float, 3>> link_at;  // fix-lockroom-clear-0152: the nearest asker for a replay
                 if (reading && reading->scene) {
+                    link_at = std::array<float, 3>{reading->position[0], reading->position[1], reading->position[2]};
                     fight = CoopEventResult::FightHere{
                         {reading->position[0], reading->position[1], reading->position[2]},
                         coop::host::GameFlags(*memory)
@@ -1566,7 +1569,9 @@ public:
                 }
                 result_hold = CoopEventResult::HoldFor(hold_scene_, event_result_.Applied(), played, have_key,
                                                        event_result_.GivenUp(result_held_events_, SteadyMs(),
-                                                                             OurLinkInEvent(reading)),
+                                                                             OurLinkInEvent(reading),
+                                                                             CoopEventResult::AllDead(hold_scene_),
+                                                                             link_at),
                                                        fight);
                 const std::pair<std::size_t, std::size_t> waits{result_hold.waiting_keys.size(),
                                                                 result_hold.waiting.size()};
@@ -4281,10 +4286,12 @@ private:
             LOG_WARNING(Core,
                         "coop: connection lost; reconnecting (nothing from the server for {} ms, "
                         "round trip {} ms, loss {}%, datagram {} bytes, largest message sent {} "
-                        "bytes, ENet waiting {} bytes, lost fragment bytes taken off its count {})",
+                        "bytes, ENet waiting {} bytes, lost fragment bytes taken off its count {}; ended: {}, "
+                        "on its {} way)",
                         event.link.quiet_ms, event.link.round_trip_ms, event.link.loss_percent,
                         event.link.mtu, event.link.largest_sent, event.link.waiting_bytes,
-                        event.link.mended_bytes);
+                        event.link.mended_bytes, coop::net::to_string(event.drop_reason),
+                        event.link.on_steam_way ? "Steam" : "first");
             break;
         case EventKind::player_joined:
             LOG_INFO(Core, "coop: player {} '{}' joined", event.player, event.nickname);
@@ -6035,6 +6042,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
             mend_since_us.NewLoad();  // the title or a load: nothing to read yet
         }
     }
+    CoopObjects::GsItemsSolo(system, solo_running);  // a randomizer's Gold Skulltula items (coop_gs_item.h)
     // map-icons-255-4: the play-test bridge's map change warps (an entrance, a boss stage, the other age) with no
     // session: CoopTeleport::MapChange only stores the ask, and only CoopTeleport::Frame carries it out (and keeps the
     // arrival's starter and the event window), which the session's frame calls. Called here while it has one under

@@ -280,6 +280,18 @@ std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
 // is worth it: still absent, or gone after its death here (its Dead was counted).
 std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before);
 
+// fix-lockroom-clear-0152 (3.5, dauro's rule: when every enemy in a lock room is dead, the room clear replays for
+// everyone). The enemy clears of `foes` (EnemyClearFoes) every kill actor of which died here: dead in our walk now, or
+// gone from it after it was dead there (`died_here`: placement hashes seen dead this visit, not alive again since). One
+// that left our walk alive (unloaded) did not die here (pure). The object sync publishes them each walk (SetAllDead); the hook passes them to Setter::GivenUp.
+std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here);
+void SetAllDead(const std::string& scene, std::set<std::string> events);
+std::set<std::string> AllDead(const std::string& scene);
+// How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own and our Link
+// in no event, before our asker's result is set (our own clear, when its kills landed, starts well within it: the
+// death, then its camera).
+inline constexpr std::uint64_t kClearReplayMs = 5000;
+
 // Row 160 (b) (run 20261120-132403): a kept kill's copy (another game killed it, the kill waits here for the event)
 // played its owner's death and then stood at full life, and our Link could hit it again. While its kill is kept its
 // Life holds our key in the game's own no-reaction invincibility (main+0x8d75e0, as our downed Link's: nothing is
@@ -359,7 +371,14 @@ public:
     // without a set, or `held` (their played flag waits here: another player played them) for kLockFallbackMs from the
     // first frame seen held without a set. Each is noted once ("its flags land as a class-live event's").
     // An enemy clear (IsEnemyClear) waits kClearFallbackMs instead, its clock started again while `in_event`.
-    std::set<std::string> GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event = false);
+    // fix-lockroom-clear-0152: an enemy clear is not given up at once then: our asker's result is set (the room clear
+    // replays here: door, chest), kClearReplayMs after every one of its enemies is dead in our walk (`all_dead`,
+    // AllDead) or at the kClearFallbackMs fallback; only a set that ends without landing gives it up (its flags land).
+    std::set<std::string> GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event = false,
+                                  const std::set<std::string>& all_dead = {},
+                                  std::optional<std::array<float, 3>> link = std::nullopt);
+    // The events waiting to be set or being set now (Want, Repulse, GivenUp's clear replays), front first.
+    std::vector<std::string> Wanted();
     // The calc thread (CoopSvc caller contract).
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t main, std::uint64_t now_ms);
@@ -418,6 +437,10 @@ private:
     // fallback our Link's event held back past kClearFallbackMs (said once each).
     std::map<std::string, std::uint64_t> clear_held_first_;
     std::set<std::string> clear_postponed_said_;
+    // fix-lockroom-clear-0152: enemy clears whose result was asked this visit (GivenUp), and since when every enemy of
+    // one has been dead in our walk.
+    std::set<std::string> clear_replayed_;
+    std::map<std::string, std::uint64_t> all_dead_since_;
     std::uint64_t block_ = 0;
     enum class Next { none, malloc, execute, play };
     Next next_ = Next::none;

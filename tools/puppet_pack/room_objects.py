@@ -53,8 +53,29 @@ from .eye_switches import SWITCH, _int, _place, _prefix, load_guard, read_graph,
 PARTS = ("ElevatorLift", "_Elevator_", "MoveFloor", "RotateFloor", "RotateBlade", "MoveSpike",
          "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown",
          "FloatFloor_HookShot")
+# design-sync-holes-sweep-0152 phase 4: hazards whose loop is timed by a pause counter (ExecuteGenericCounter in their
+# pack's root AI: the Shadow Temple guillotines' top and bottom waits, the spike boards' wait, the fans' on/off). They are
+# no clock driver (CoopPlatforms::IsDriver leaves them out); they get a placement so CoopCounters knows which wait a pause
+# is and lines it up pause by pause (AlignPause), and their wired inputs say whether their own player drives them.
+PAUSE_PARTS = ("ShadowTemple_Guillotine_", "ShadowTemple_SpikeBoard_", "Obj_Fan_")
 NOT_DRIVING = {"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp"}
 RIDER_PLUG = "RideOnPlayer"
+# sync-holes p1 (design-sync-holes-sweep-0152, phase 1): the fire plugs a player's own action sets. Each family's AI
+# lights it from a player's fire (QueryChemicalIsContactFire / QueryChemicalIsContactPlayerEmitChemicalE /
+# QueryChemicalFireHitPos in its root.ainb) and nothing saves it, so a room whose graph ANDs several of them completes
+# only in a game that sees all of them burn. Left out on purpose: the fire walls (Obj_*FireWall*: their Burning follows
+# their own wired Burn input, the room's switches and flags, already shared, and they burn by default, so an "on" would
+# carry nothing) and the Deku Tree spider webs (their key path, fix-owner-deku-spider-web-0152).
+FIRE_PLUGS = (
+    (re.compile(r"^Obj_(?:[A-Za-z]+_)*CandleStick(?:_TimeExtinguish|_GlassTruth)?_[A-Z]_\d\d$"), "Burning"),
+    (re.compile(r"^Obj_SwitchCandleStick_[A-Z]_\d\d$"), "Burning"),
+    (re.compile(r"^Obj_ShadowTemple_SpikeBoard_[A-Z]_\d\d$"), "isBurning"),
+)
+
+
+def is_fire(name, plug):
+    """A fire plug the switch share carries (FIRE_PLUGS)."""
+    return any(rx.match(name) and plug == p for rx, p in FIRE_PLUGS)
 
 
 def is_driver(name):
@@ -66,6 +87,16 @@ def is_driver(name):
     return any(p in name for p in PARTS)
 
 
+def is_paused_hazard(name):
+    """A hazard placed for CoopCounters only (PAUSE_PARTS); not a CoopPlatforms::IsDriver name."""
+    return name.startswith("Obj_") and any(p in name for p in PAUSE_PARTS)
+
+
+def is_placed(name):
+    """A name kPlacements lists: a platform driver or a paused hazard."""
+    return is_driver(name) or is_paused_hazard(name)
+
+
 def wired_inputs(node):
     """The input names of a logic node that the graph feeds (not a constant, not reset-only)."""
     out = set()
@@ -74,6 +105,23 @@ def wired_inputs(node):
             if name not in NOT_DRIVING and (src >= 0 or src <= -100):
                 out.add(name)
     return out
+
+
+PLAYER_SENSOR = "PlayerSensor"
+OBSERVER = "HoldActorObserverBySensorHitInfo"
+
+
+def player_sensed(nodes, node):
+    """An input of `node` fed by a sensor of the local player: an OBSERVER of an area whose Layer is Player (the
+    Shadow Temple spike walls' isActive). That game's own Link starts it, like a rider or IsInPlayer: never lined up."""
+    for t in ("bool", "int", "float", "vec3"):
+        for name, src, _ in node["in"][t]:
+            if name in NOT_DRIVING or not 0 <= src < len(nodes) or nodes[src]["type"] != OBSERVER:
+                continue
+            for _, area, _ in nodes[src]["in"].get("udt", []) + nodes[src]["in"].get("bool", []):
+                if 0 <= area < len(nodes) and nodes[area]["imm"].get("Layer") == "Player":
+                    return True
+    return False
 
 
 def is_rider(node, name):
@@ -156,7 +204,7 @@ def room_objects(romfs, dicts=None):
         why = {}
         for a in actors:
             name = str(a.get("Gyaml", ""))
-            if is_driver(name) and "Hash" in a:
+            if is_placed(name) and "Hash" in a:
                 why.setdefault(_int(a["Hash"]), set())
         by_hash = {_int(a["Hash"]): a for a in actors if "Hash" in a}
         for g in groups:
@@ -178,6 +226,8 @@ def room_objects(romfs, dicts=None):
                     if h not in why:
                         continue
                     why[h] |= wired_inputs(node)
+                    if player_sensed(g_[0], node):
+                        why[h].add(PLAYER_SENSOR)
                     if rider:
                         why[h].add(RIDER_PLUG)
         # A part with no logic of its own placed where a driven one is (the Deku Tree's ElevatorLiftLim_A_0n on its
@@ -225,7 +275,7 @@ def leaf_kind(leaf, eye_lines):
     return f"{ntype}: own logic node"
 
 
-def room_switches(romfs, eye_lines=frozenset(), dicts=None, shared_flags=None):
+def room_switches(romfs, eye_lines=frozenset(), dicts=None, shared_flags=None, fire=None):
     """(shared switch plugs, delivery) from the room graphs.
 
     `shared_flags` (coop_dungeon.cpp's flag names, g3-objects): a flag leaf not in it is followed on to its setters' inputs
@@ -235,6 +285,9 @@ def room_switches(romfs, eye_lines=frozenset(), dicts=None, shared_flags=None):
     switch, not an event asker) reads, straight or through gates, timers, delays and module inputs, and that is not a
     CoopEyeSwitch line (`eye_lines`: (scene, name, place, plug)). These are the presses SWITCH_STATE carries.
     Delivery: {(scene, name, place): [(input, leaf kind)]} for the platform placements (is_driver).
+    fire (sync-holes p1): when a dict, filled {(scene, name, place, plug): {"readers": set, "asks": set}} for every
+    fire plug (is_fire) that any node of a room graph reads (an object, a gate's flag setter, a room step, an event
+    asker), other than the plug's own object: readers what reads it, asks the events of the askers it raises.
     """
     if dicts is None:
         dicts = zs.Dicts.from_romfs(romfs)
@@ -313,12 +366,32 @@ def room_switches(romfs, eye_lines=frozenset(), dicts=None, shared_flags=None):
                     return [("node", node["type"], dict(node["imm"]))]
                 return [x for a, b in wired for x in leaves(pre, g_, a, b, depth + 1, seen)]
 
+            def fire_readers(pre, g_, node, obj):
+                me = (str(obj.get("Gyaml", "")), _place(obj)) if obj is not None else None
+                for _, a, b in node["in"]["bool"]:
+                    if not (a >= 0 or a <= -100):
+                        continue
+                    for x in leaves(pre, g_, a, b, 0, set()):
+                        if x[0] != "actor" or not is_fire(x[2], x[4]) or (x[2], x[3]) == me:
+                            continue
+                        got = fire.setdefault((x[1], x[2], x[3], x[4]), {"readers": set(), "asks": set()})
+                        if node["type"] in ASKERS:
+                            event = (obj or {}).get("Dynamic", {}).get("RequestEventName")
+                            got["asks"].add(str(event) if event else "?")
+                        elif me is not None:
+                            got["readers"].add(me[0])
+                        else:
+                            what = node["sdef"].get("GameDataNameBool", "")
+                            got["readers"].add(f"{node['type']}[{what}]" if what else node["type"])
+
             for pre, logic, _ in mods:
                 g_ = graph(logic) if logic else None
                 if g_ is None:
                     continue
                 for node in g_[0]:
                     obj = by_id.get((pre, node["imm"].get("InstanceName")))
+                    if fire is not None:
+                        fire_readers(pre, g_, node, obj)
                     if obj is None or node["type"] in ASKERS:
                         continue
                     name = str(obj.get("Gyaml", ""))
@@ -414,6 +487,54 @@ def asking_lines(wiring, driven=frozenset()):
     return {(line[1], line[2], line[3], line[4]) for line in wiring} - set(driven)
 
 
+FIRE_HEADER = ("    // sync-holes p1: the fire plugs (FIRE_PLUGS). A line that raises an event asker has the guard \"own\": held only\n"
+               "    // while our own player's torch of the same event burns (CoopRoomObjects::kOwnGuard).")
+
+
+TWIN_M = 0.5  # two placements of one fire object this close are the same torch (fire_lines)
+
+
+def flag_asks(askers):
+    """{(scene, flag): events} whose asker's trigger reads the flag straight (not negated), from switch_events'
+    `askers`: a torch whose room sets such a flag raises the asker through it (Zora's Domain: the torches' AND sets
+    Unlocked_ZoraDomain_01, which asks TreasureBoxAppear_Magic_Big_Distance)."""
+    out = {}
+    for (event, scene, _), asker in askers.items():
+        for leaf in asker["trigger"]:
+            if leaf[0] == "flag" and not leaf[4]:
+                out.setdefault((scene, leaf[1]), set()).add(event)
+    return out
+
+
+def fire_lines(fire, by_flag=None):
+    """The kSwitchPlugs lines of room_switches' `fire` dict, sorted. A plug that raises an event asker gets the guard
+    "own" (coop_room_objects.h kOwnGuard): a follower holds another player's torch only while one of its own player's
+    torches of the same event burns, so two players who each light part of a room complete it in both games (each asks
+    its own event: its player took part), and a game whose player lit nothing gets the result only, as before (the event's
+    played flags and result path; owner 07:40 UTC 2026-11-17: no replay of a gimmick event)."""
+    out, kept = [], []
+    for (scene, name, p, plug) in sorted(fire):
+        got = fire[(scene, name, p, plug)]
+        set_flags = re.findall(r"TriggerGameDataSetBoolTrue\[([^\]]+)\]", "+".join(got["readers"]))
+        got = {"readers": got["readers"], "asks": got["asks"].union(*((by_flag or {}).get((scene, f), ()) for f in set_flags))}
+        # One torch placed in two of a scene's files (Zora's Domain: its prefab and the map, 0.1 m apart) is one line:
+        # SwitchPlugsOf matches within kSwitchMatchM (1.5 m), so two lines would send and hold the same plug twice.
+        twin = next((k for k in kept if k[0] == (scene, name, plug)
+                     and sum((a - b) ** 2 for a, b in zip(k[1], p)) < TWIN_M ** 2), None)
+        if twin is not None:
+            twin[2]["readers"] |= got["readers"]
+            twin[2]["asks"] |= got["asks"]
+            continue
+        kept.append(((scene, name, plug), p, {"readers": set(got["readers"]), "asks": set(got["asks"])}, (scene, name, p, plug)))
+    for _, _, got, (scene, name, p, plug) in kept:
+        asks = "+".join(sorted(got["asks"]))
+        what = "+".join(sorted(r for r in got["readers"] if r)) or "-"
+        guard = "own" if asks else ""
+        note = f"{what}; asks {asks}" if asks else what
+        out.append(f'    {{"{scene}", "{name}", {{{p[0]}f, {p[1]}f, {p[2]}f}}, "{plug}", "{guard}", "{asks}"}},  // {note}')
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--romfs", required=True)
@@ -434,7 +555,8 @@ def main(argv=None):
     rows, riders = room_objects(args.romfs)
     eye = eye_switch_lines(args.eye_switches) if args.eye_switches else frozenset()
     flags = shared_names(args.dungeon) if args.dungeon else None
-    switches, delivery = room_switches(args.romfs, eye, shared_flags=flags)
+    fire = {}
+    switches, delivery = room_switches(args.romfs, eye, shared_flags=flags, fire=fire)
     if args.delivery:
         for scene, name, p, why in rows:
             if why and not why.startswith("with "):
@@ -451,7 +573,8 @@ def main(argv=None):
         print(f'    "{name}",')
     print()
     wiring = {}
-    switch_events(args.romfs, wiring=wiring)
+    askers = {}
+    switch_events(args.romfs, wiring=wiring, askers=askers)
     asking = asking_lines(wiring, eye)
     not_held = []
     for scene, name, p, plug, users in switches:
@@ -466,6 +589,9 @@ def main(argv=None):
         print(f'    {{"{scene}", "{name}", {{{p[0]}f, {p[1]}f, {p[2]}f}}, "{plug}", "{"+".join(guards)}", '
               f'"{"+".join(events)}"}},  '
               f'// {users}; asks {"+".join(events)}')
+    print(FIRE_HEADER)
+    for line in fire_lines(fire, flag_asks(askers)):
+        print(line)
     print("// read by room objects, but the plug also raises an event asker that no flag stops: not held")
     for (scene, name, p, plug), users, events, native in not_held:
         how = ", ".join(f"{inp} <- {flag}" for inp, flag in native) or "OPEN: no shared flag reaches the switch"

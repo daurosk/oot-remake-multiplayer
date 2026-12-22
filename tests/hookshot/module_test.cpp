@@ -2707,6 +2707,9 @@ TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's 
     CHECK(module.find("CoopPause::WantClose();") != std::string::npos);
     CHECK(module.find("CoopPause::WantMultiplayerTab();") != std::string::npos);
     CHECK(module.find("const int tabs = CoopMenuTabsRule::LongshotTabs(MenuNow(), CoopPause::Tabs());") != std::string::npos);
+    // (the Squadala window's own count: with Longshot's it opened empty in free play)
+    CHECK(module.find("return CoopMenuTabsRule::WindowTabs(g_on, longshot, CoopPause::Tabs());") != std::string::npos);
+    CHECK(module.find("menu.tabs = [] { return hos_coop_menu_tabs(); };") == std::string::npos);
     CHECK(module.find("now.minus_now = now.minus_tabs && CoopPauseTab::MinusMenuNow();") != std::string::npos);
     CHECK(module.find("!CoopTitle::Up() && CoopPauseTab::OpenMultiplayer()") == std::string::npos);   // (the title too)
     CHECK(module.find("if (!g_on) return g_original_on ? 1 : 0;") != std::string::npos);   // (original game: its tab)
@@ -2727,6 +2730,8 @@ TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's 
     CHECK(follow_body.find("if (const int go = g_tree_go.exchange(-1); go >= 0) {") != std::string::npos);
     CHECK(follow_body.find("CoopPause::NativeGo(page);") != std::string::npos);
     CHECK(follow_body.find("g_page.MinusEnterList();") != std::string::npos);
+    // (the Squadala window over the - menu moves the same menu: its page is not sent back to the first one while it shows)
+    CHECK(follow_body.find("if (!first && !CoopPause::TabShown()) CoopPause::NativeGo(P::kMain)") != std::string::npos);
     CHECK(tab.find("WantLobby(1, NowMs());") != std::string::npos);   // (F6: the Lobby tab's Players page; native-tabs P3 L6: kept until our tabs show)
     CHECK(tab.find("View::k") == std::string::npos);   // (G3b: the old views are gone, one home per thing)
 }

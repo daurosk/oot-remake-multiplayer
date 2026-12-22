@@ -188,6 +188,52 @@ std::vector<ModDiff> mod_diffs(const ModList& host, const ModList& mine) {
   return out;
 }
 
+std::vector<std::string> mod_fix_lines(const ModList& host, const ModList& mine, std::size_t max) {
+  // (a version is the other game's text: nothing that is no printable character goes into a chat line)
+  const auto plain = [](std::string text) {
+    for (char& c : text) {
+      if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = '?';
+    }
+    return text;
+  };
+  const auto named = [&](const ModEntry& e) {
+    if (is_seed_id(e.id)) return "randomizer seed " + seed_word_of(e.id);
+    return e.version.empty() ? e.id : e.id + " " + plain(e.version);
+  };
+  const auto version = [&](const ModEntry& e) { return e.version.empty() ? std::string("no version") : plain(e.version); };
+  std::vector<std::string> out;
+  std::size_t more = 0;
+  for (const ModDiff& d : mod_diffs(host, mine)) {
+    std::string line;
+    switch (d.kind) {
+      case ModDiffKind::missing:
+        line = named(*d.host) + (is_seed_id(d.host->id)
+                                     ? ": the host plays it and you do not: join again to get it"
+                                     : ": the host has it on: switch it on, or ask the host for its mod folder");
+        break;
+      case ModDiffKind::version:
+        line = d.host->id + ": you have " + version(*d.mine) + ", the host " + version(*d.host) + ": get the host's";
+        break;
+      case ModDiffKind::files:
+        line = named(*d.host) + ": your files differ from the host's: ask the host for its mod folder";
+        break;
+      case ModDiffKind::extra:
+        line = named(*d.mine) + ": the host does not have it on: switch it off";
+        break;
+      case ModDiffKind::host_kit_older:
+      case ModDiffKind::own_kit_older:
+        continue;
+    }
+    if (out.size() < max) {
+      out.push_back(std::move(line));
+    } else {
+      ++more;
+    }
+  }
+  if (more > 0) out.push_back("and " + std::to_string(more) + " more");
+  return out;
+}
+
 MatchPlan match_plan(const ModList& host, const std::vector<InstalledMod>& installed, const ModList* mine) {
   MatchPlan plan;
   const auto seed_gates = [](const std::string& id) { return is_seed_id(id) || id == kRandoModId; };

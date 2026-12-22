@@ -45,6 +45,8 @@ struct ServerOptions {
 // fragments, not reliably (ENet's default), so a lost fragment on a lossy
 // VPN cannot hold the channel until the timeout (issue 143).
 std::uint32_t packet_flags(std::uint8_t channel);
+// design-sync-smoothness-0152 P2: plus ENet's unsequenced flag for a type sent order-free (protocol::order_free).
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type);
 
 class EnetServer {
  public:

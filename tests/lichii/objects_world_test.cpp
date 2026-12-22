@@ -136,3 +136,22 @@ TEST_CASE("world snapshot: the store is off until enabled, holds one snapshot, a
     CHECK_FALSE(store.Enabled());
     CHECK_FALSE(store.Get());
 }
+
+TEST_CASE("world snapshot: Nearest finds the closest actor of the exact name, and none in a stale list") {
+    const auto actor = [](std::uint64_t id, const char* name, float dist) {
+        WorldActor a;
+        a.id = id;
+        a.name = name;
+        a.dist = dist;
+        return a;
+    };
+    Snapshot s;
+    s.frame = 10;
+    s.taken_ms = 1000;
+    s.actors = {actor(1, "Enemy_A2", 1), actor(2, "Enemy_A", 9), actor(3, "Enemy_A", 4)};
+    REQUIRE(Nearest(s, "Enemy_A", 10, 1000));
+    CHECK(Nearest(s, "Enemy_A", 10, 1000)->id == 3);
+    CHECK_FALSE(Nearest(s, "Enemy", 10, 1000));
+    CHECK(Nearest(s, "Enemy_A", 10, 1000 + kStaleMs + 1));  // a held game keeps its list
+    CHECK_FALSE(Nearest(s, "Enemy_A", 10 + kStaleFrames, 1000 + kStaleMs + 1));  // the scene we left
+}

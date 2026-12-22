@@ -12,7 +12,9 @@
 // (no wired control input, no rider plug): the Deku Tree's water-room wave, the loops.
 //
 // The table is generated from the romfs: tools/puppet_pack/room_objects.py. Each placement of a platform name
-// (CoopPlatforms::IsDriver) with why it is driven (the wired inputs, RideOnPlayer, or "with <name>": a part placed on
+// (CoopPlatforms::IsDriver), and of a hazard whose loop is a pause counter (room_objects.py PAUSE_PARTS: the Shadow
+// Temple guillotines and spike boards, the fans; design-sync-holes-sweep-0152 phase 4: CoopCounters reads its wait from
+// the placement and lines it up pause by pause), with why it is driven (the wired inputs, RideOnPlayer, or "with <name>": a part placed on
 // a driven one), or "" when free. A live actor is the placement of its name nearest to it in its scene; a name or
 // scene not in the table is free.
 //
@@ -42,7 +44,8 @@ const Placement* Nearest(std::string_view scene, std::string_view name, const st
 bool Driven(std::string_view scene, std::string_view name, const std::array<float, 3>& at);
 
 // Row 164: a `why` with an input one game's own player sets (RideOnPlayer, IsInPlayer, IsTargetFloor: a rider's lift,
-// a player sensor): that game's mover runs on its own player, so no other game's timing applies to it. The other
+// a player sensor; PlayerSensor: an input the room graph feeds from an area of the player's layer, as the Shadow Temple
+// spike walls' isActive): that game's mover runs on its own player, so no other game's timing applies to it. The other
 // inputs (IsShortCutMove, IsOn, MoveToPosX, ...) come from a switch or an event whose state every game shares, so the
 // mover runs the same logic in every game (Dodongo's Cavern's shortcut lift loops like its two neighbours).
 bool PlayerDriven(std::string_view why);
@@ -100,12 +103,28 @@ struct SwitchPlug {
 };
 std::span<const SwitchPlug> SwitchPlugs();
 inline constexpr std::string_view kLoadGuard = "load:";
+// sync-holes p1 (design-sync-holes-sweep-0152 phase 1): the fire plugs (timed torches, torches, the Shadow Temple's
+// spike boards; room_objects.py FIRE_PLUGS) are lines of this table too. A room whose graph ANDs several torches
+// completed only in a game that saw all of them burn, so two players who each lit part of them never opened it. A
+// torch line that raises an event asker has the guard "own" (no flag): it is held only while one of OUR player's own
+// torches of the same event (asks) burns. Then our player took part, so our asker asking its own event is no replay;
+// a game whose player lit nothing holds nothing and gets the result as before (the event's flags and result path).
+inline constexpr std::string_view kOwnGuard = "own";
+// The line's guard has "own" (kOwnGuard).
+bool OwnGuarded(const SwitchPlug& line);
+// A fire plug line (Burning, isBurning): its log lines say "torch".
+bool FireLine(const SwitchPlug& line);
+// sync-holes p2 (design-sync-holes-sweep-0152 phase 2): a light plug line (isLightMax, LightHit): its log lines say
+// "light". The Spirit Temple's big mirror (LightHit) makes the beam below it in every game while one game's light
+// falls on it. The goddess face and the lift's sun switch raise an event asker and have no line: their results come
+// by shared flags (room_objects.py light_lines prints each).
+bool LightLine(const SwitchPlug& line);
 struct GuardFlag {
     std::string_view flag;
     bool at_load = false;  // written "load:<flag>": read by the room only when it loads
     bool operator==(const GuardFlag&) const = default;
 };
-// A line's guard flags, split ("" none), the "load:" mark taken off into at_load.
+// A line's guard flags, split ("" none), the "load:" mark taken off into at_load; "own" is no flag and is left out.
 std::vector<GuardFlag> GuardFlags(const SwitchPlug& line);
 // The lines of a live switch `name` at `at` in `scene` (its placement within kSwitchMatchM).
 inline constexpr float kSwitchMatchM = 1.5f;

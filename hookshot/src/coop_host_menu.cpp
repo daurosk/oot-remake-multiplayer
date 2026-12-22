@@ -776,7 +776,7 @@ int Menu::Join(const HosCoopJoinOptions* o, const std::string& asker) {
         return 1;
     }
     if (invite.error != nat::CodeError::kNotACode) {
-        Fail("invite code not used: " + nat::explain(invite.error), HOS_COOP_PROBLEM_BAD_CODE);
+        Fail("invite code not used: " + nat::explain_invite(invite.error), HOS_COOP_PROBLEM_BAD_CODE);
         return 0;
     }
     // Through a relay (issue 261): "<join code or room>@relay[:port]". The relay lets this PC's address in
@@ -876,8 +876,8 @@ void Menu::RunJoin(JoinJob job, const std::atomic<bool>& stop) {
         nat::JoinHelper helper(config);
         std::string why;
         if (!helper.start(why)) {
-            // Join.bat's helper window may have the port.
-            Fail(why + " (is a Join.bat helper window open? close it)", HOS_COOP_PROBLEM_HELPER_PORT_TAKEN);
+            // Another game's join helper (or an older kit's Join.bat window) may have the port.
+            Fail(why + " (is another co-op window open? close it, then press Join again)", HOS_COOP_PROBLEM_HELPER_PORT_TAKEN);
             return;
         }
         {

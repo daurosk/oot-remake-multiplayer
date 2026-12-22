@@ -58,7 +58,7 @@ A mod marked `"coop": "own"` (a HUD, a camera) is your own business and is not c
 - Your own choices are kept: before switching, your game writes what you had into `<profile>\squadala\coop-match-host.txt`. The start right after the match keeps the host's set (also when you join again by hand). After that, a start that does not join a game by itself (you play alone or host) puts every mod back as you had it; a start that joins again (`rejoin_once`, or Auto-rejoin on with a last game) keeps the host's set.
 - The host's list is the truth. A host who changes mods mid-session: everyone matches again at their next title.
 - `match_host_mods = off` in coop-options.ini turns the switching off (you are only told, as before 0.15.0).
-- **Public games** are stricter: the server closes a player whose mods still differ 20 s after it saw them differ (mods differ). Your game then matches at the title anyway; join again after the restart. The list a game sends is its own word (a changed game can lie), so this stops ordinary mods; the server's own checks guard against the rest.
+- **Public games** are stricter: the server closes a player whose mods still differ 20 s after it saw them differ (mods differ). The chat names each mod and what to do about it, and your game does not join again by itself. It then matches at the title anyway; join again after the restart. The list a game sends is its own word (a changed game can lie), so this stops ordinary mods; the server's own checks guard against the rest.
 - A mod with code may need the Squadala window and a second restart to switch (the Mods tab says "Restart needed").
 
 ### Custom player models

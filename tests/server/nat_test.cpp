@@ -231,6 +231,14 @@ TEST_CASE("answer code: found anywhere in what a player copied from a chat") {
     CHECK_FALSE(explain_answer(e).empty());
   }
   CHECK(explain_answer(CodeError::kStale).find("10 minutes") != std::string::npos);
+  // fix-refusal-text-in-game-0152: the game's own Join has no Join.bat and no server window.
+  for (CodeError e : {CodeError::kNotACode, CodeError::kBadChecksum, CodeError::kWrongKind, CodeError::kNewerCode,
+                      CodeError::kMalformed, CodeError::kBadSignature, CodeError::kStale, CodeError::kNotPublic}) {
+    CHECK_FALSE(explain_invite(e).empty());
+    CHECK(explain_invite(e).find(".bat") == std::string::npos);
+    CHECK(explain_invite(e).find("server window") == std::string::npos);
+    CHECK(explain_answer(e).find(".bat") == std::string::npos);
+  }
 }
 
 TEST_CASE("stun: request and answers") {

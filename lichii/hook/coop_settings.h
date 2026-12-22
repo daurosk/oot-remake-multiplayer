@@ -45,6 +45,9 @@ struct Settings {
     // Steam ways (design-direct-connection-0144): how the way this game joined by is called in the "ways" line
     // (coop::net::ClientConfig::first_way). Not read from coop.ini.
     std::string first_way = "server";
+    // Started from the game's menu (CoopHook::Begin), not with the game's start: a refusal then names the menu's rows,
+    // not Join.bat (coop::net::refuse_text). Not read from coop.ini.
+    bool from_menu = false;
     bool enabled() const { return !server.empty(); }
 };
 

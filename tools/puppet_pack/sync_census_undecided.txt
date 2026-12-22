@@ -12,7 +12,6 @@ family FireWall
 family FireWallPlane
 family FireWallTrap
 family ForestTemple_SwitchCandleStick
-family GanonCastle_BrokenRubble
 family GanonCastle_FireWall
 family GanonCastle_FireWallCircle
 family GanonCastle_MasterSword
@@ -41,6 +40,5 @@ flag HavePlayedEvent.Dm_FinalBattle_0010
 plug FireTemple_MoveFloor.RequestMove
 plug FireTemple_RiseFloor.RequestMove
 plug FireWallPlane.Burning
-plug GanonCastle_BrokenRubble.Dead
 plug Tree.IsShake
 plug Tree_Tutorial.IsShake

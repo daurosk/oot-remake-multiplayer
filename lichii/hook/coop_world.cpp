@@ -43,11 +43,15 @@ constexpr std::array<std::string_view, 7> kPrefixes{
     "Obj_RedIce_",       // red ice (melted with blue fire: it goes, no life)
     "Obj_Gerudo_PalmFruit_",  // the Desert Colossus palms' fruit (IsHungFruit)
 };
-constexpr std::array<std::string_view, 10> kParts{
+constexpr std::array<std::string_view, 11> kParts{
     "SignBoard_",  "Signboard_",  "GuidePost_",  // cuttable signs, every region's
     "CrackWall_",  "CrackFloor_",     // bombable walls and floors
     "BrokenRock_",                    // Goron and Death Mountain rocks
     "BrokenIcePillar_", "SkullPot_", "Beehive_", "SpiderWeb_",
+    // The last field's rubble (Obj_GanonCastle_BrokenRubble_A_01..05, 14 in FinalBattleField and 14 in GanonStage; romfs:
+    // parent WallCrack, life 6, a DestructionRef, no saved key): it hides hearts, arrows, magic and fairies for the fight.
+    // Its room makes it again on a retry, and every break is forgotten then as a respawning pot's is.
+    "BrokenRubble_",
 };
 
 // The grass that is an actor without an Obj_Plant_Grass_ name: every pack

@@ -19,7 +19,7 @@ Every `Obj_` actor pack with a `LifeRef` and a `DestructionRef` (checked: all 8,
 | Signs | `Obj_SignBoard_*`, `Obj_*_Signboard_*`, `Obj_GuidePost_*` | 100 of 100 |
 | Walls and floors | `Obj_*_CrackWall_*`, `Obj_*_CrackFloor_*` (bombable) | |
 | Palm fruit | `Obj_Gerudo_PalmFruit_*` (Desert Colossus, 40 placed; life 1) | |
-| Others | `Obj_BrokenIcePillar_*`, `Obj_Kokiri_Beehive_*`, `Obj_*_SpiderWeb_*` | Beehive 1 of 1 |
+| Others | `Obj_BrokenIcePillar_*`, `Obj_Kokiri_Beehive_*`, `Obj_*_SpiderWeb_*`, the last field's `Obj_GanonCastle_BrokenRubble_*` | Beehive 1 of 1 |
 
 Left out on purpose: the chest `Obj_TBox_A_04` (opening is a flag, [flags.md](flags.md)), shop targets and the moving obstacle (minigames), the horseback archery's pots (`Obj_Gerudo_HorsebackArcheryPot_*`: they stand only while a player's own round runs, so a kept break would empty another rider's course), icicles and hammer pillars (they fall or tilt; both are shared as *fallers* instead, table below), `Obj_Well_CandleStick_A_03`. `Land_*_Plants_*` are scenery with no life. The list is `lichii/hook/coop_world.cpp`.
 

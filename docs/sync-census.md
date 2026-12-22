@@ -10,8 +10,8 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (235 carried, 129 per player, 90 scenery, 75 derived, 37 undecided)
-- Plugs read by room graphs: 382 (260 carried, 72 derived, 44 per player, 6 undecided)
+- Families: 566 (236 carried, 129 per player, 90 scenery, 75 derived, 36 undecided)
+- Plugs read by room graphs: 382 (261 carried, 72 derived, 44 per player, 5 undecided)
 - Saved flags read or set by room graphs: 1621 (918 named by a shared list, 702 per player, 1 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
@@ -241,7 +241,7 @@ on the way needs another object's state too.
 | `ForestTemple_WaterPlaneDynamic` | 1 | 0 | ForestTemple | carried | group flag, presence gates |
 | `GanonCastle_Barrier` | 1 | 1 | InsideGanonCastle | derived | Its room deletes it by the shared flag InsideGanonCastle_IsAllBarrierClear, read live (derived per game). |
 | `GanonCastle_Bridge` | 1 | 1 | GanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Create) |
-| `GanonCastle_BrokenRubble` | 28 | 28 | DreamWorld, GanonCastle | undecided |  |
+| `GanonCastle_BrokenRubble` | 28 | 28 | DreamWorld, GanonCastle | carried | world, take |
 | `GanonCastle_CandleStick` | 16 | 0 | GanonCastle | scenery | no logic node, no life, no AI in its pack |
 | `GanonCastle_CastleGate` | 2 | 2 | GanonCastle | per player | The gate outside opens for everyone by the shared flag GanonCastle_IsOpenMainGate; the escape's last gate opens when your own Zelda reaches it. |
 | `GanonCastle_FallingRockManager` | 1 | 1 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
@@ -727,7 +727,7 @@ on the way needs another object's state too.
 | `ForestTemple_SwitchShutter.OpenKey` | 4 | carried | boss door |
 | `ForestTemple_TwistedCorridor.IsConstraint` | 2 | derived | only drives ForestTemple_TwistCorridor01_IsConstraint, ForestTemple_TwistCorridor02_IsConstraint |
 | `ForestTemple_TwistedCorridor.Logic_Alive` | 2 | derived | only drives ForestTemple_TwistCorridor01_IsConstraint, ForestTemple_TwistCorridor02_IsConstraint |
-| `GanonCastle_BrokenRubble.Dead` | 10 | undecided |  |
+| `GanonCastle_BrokenRubble.Dead` | 10 | carried | world, take |
 | `GerudoTrainingGround_FireWall.Burning` | 2 | derived | only drives StepSwitch.ForceTrunOff, GerudoTrainingGround_Dungeon_Room06_Fire |
 | `Gerudo_HorsebackArcheryPot.Dead` | 7 | per player | A minigame round is each player's own. |
 | `Gerudo_StoneStatue.IsOn_Xm` | 1 | carried | switch share |

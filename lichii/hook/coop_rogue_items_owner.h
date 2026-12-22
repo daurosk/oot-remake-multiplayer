@@ -35,11 +35,16 @@ struct Due {
     // W3 (ours only): a hit of an actor our weapon row 'of' made (Bomb Bloom's frost / flame rows; the table's own
     // text); cause 0. Never on the wire: a made actor's hit sends no cause (no chains, design 4.1).
     std::string_view of{};
+    // design-cool-abilities-owner-request-0152: not a hit but another player's area ability on its copy (DAMAGE's area
+    // cause): the condition type it asks for (cause 0); -1: a hit.
+    std::int8_t area = -1;
 };
 
 // Any thread. A cause that is no item's (0, killed, reflected ...) or actor 0 is not noted; 'of' (ours only) names a
 // weapon row of the table whose made actor struck (cause 0).
 void Note(std::uint8_t player, std::uint8_t cause, std::uint64_t actor, bool ours, std::string_view of = {});
+// Any thread: 'player's area ability asks for condition 'type' (0, 1 or 6; any other is not noted) on our enemy 'actor'.
+void NoteArea(std::uint8_t player, int type, std::uint64_t actor);
 namespace detail {
 inline std::atomic<std::size_t> g_due{0};   // the queue's size (written under its lock)
 }
@@ -70,6 +75,11 @@ bool HasCond(std::span<const CoopRogueItems::Owned> owned, CoopRogueItems::Item 
 // The item rows a player's picks own: their arsenal rows by id (CoopRogueLevel::ArsenalId; filler, grant and unknown
 // ids left out), live rows only, each level clamped to its row.
 std::vector<CoopRogueItems::Owned> OwnedOf(const CoopRogueLevel::Picks& picks);
+// Every arsenal row a player's picks own (weapons and combos too), live rows only, each level clamped to its row.
+std::vector<CoopRogueItems::Owned> AllOwnedOf(const CoopRogueLevel::Picks& picks);
+// The first row of 'owned' whose area starts condition 'type' (a weapon's or combo's CoopRogueCombos::Areas, an item
+// row's on-hit make through CoopRogueArsenal::CarrierOf); nullptr: none, so an area ask of that player is refused.
+const CoopRogueArsenal::Row* AreaCondRow(std::span<const CoopRogueItems::Owned> owned, int type);
 // The cond rows of 'owned' a hit of 'cause' starts (Plan's roll by 'seed'; 'of' set: a made actor of that weapon row,
 // its effect rows); never an on_attacker row (P4).
 std::vector<CoopRogueItems::Strike::Cond> Conds(std::span<const CoopRogueItems::Owned> owned, std::uint8_t cause,

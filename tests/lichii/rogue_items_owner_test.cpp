@@ -4,9 +4,11 @@
 // the picks' rows, the roll of a hitter's cond rows on the owner's enemy, the due queue.
 #include <doctest/doctest.h>
 
+#include <initializer_list>
 #include <iterator>
 #include <set>
 #include <string_view>
+#include <vector>
 
 #include "../../lichii/hook/coop_rogue_items_owner.h"
 
@@ -207,4 +209,59 @@ TEST_CASE("rca-frost-real-hit-0144: each refusal of the owner's roll has its own
     for (O o : all) words.insert(ro::OutcomeWord(o));
     CHECK(words.size() == std::size(all));
     CHECK(std::string_view(ro::OutcomeWord(O::not_living)).starts_with("not living"));
+}
+
+// ---- design-cool-abilities-owner-request-0152: another player's area ability on its copy of our enemy ----
+
+TEST_CASE("rogue items owner-request: an area ask is due with its condition type, and wakes the owner") {
+    ro::Clear();
+    ro::NoteArea(2, 0, 0);        // (no actor)
+    ro::NoteArea(2, 2, 0x7000);   // (no area condition)
+    ro::NoteArea(2, -1, 0x7000);
+    CHECK_FALSE(ro::Pending());
+    ro::NoteArea(2, 0, 0x7000);
+    ro::NoteArea(3, 1, 0x7000);
+    ro::NoteArea(3, 6, 0x7100);
+    ro::Note(2, 9, 0x7200, false);
+    CHECK(ro::StepRuns(false, false, ro::Pending()));
+    const auto due = ro::Take(0);
+    REQUIRE(due.size() == 4);
+    CHECK(due[0].area == 0);
+    CHECK(due[0].player == 2);
+    CHECK(due[0].cause == 0);
+    CHECK_FALSE(due[0].ours);
+    CHECK(due[1].area == 1);
+    CHECK(due[2].area == 6);
+    CHECK(due[2].actor == 0x7100);
+    CHECK(due[3].area == -1);     // (a hit)
+}
+
+TEST_CASE("rogue items owner-request: the asking player's picks must hold a live row whose area starts that type") {
+    const auto row = [](std::initializer_list<std::string_view> ids, int type) -> std::string_view {
+        lv::Picks p;
+        for (const auto id : ids) p.rows.emplace_back(IdOf(id), 1);
+        const auto owned = ro::AllOwnedOf(p);
+        const ra::Row* const r = ro::AreaCondRow(owned, type);
+        return r != nullptr ? r->id : std::string_view{};
+    };
+    CHECK(row({"bomb_bloom", "dins_ember"}, 0) == "dins_ember");
+    CHECK(row({"dins_ember"}, 6).empty());
+    CHECK(row({"megaton_tremor"}, 6) == "megaton_tremor");
+    CHECK(row({"nut_burst"}, 6) == "nut_burst");
+    CHECK(row({"sunburst"}, 0) == "sunburst");      // (a combo's parts)
+    CHECK(row({"sunburst"}, 6) == "sunburst");
+    CHECK(row({"dins_echo"}, 0) == "dins_echo");    // (an item row's on-hit make)
+    CHECK(row({"quake_hammer"}, 6) == "quake_hammer");
+    CHECK(row({"bomb_bloom", "might", "nayrus_ward", "spin_burst"}, 0).empty());
+    CHECK(row({"flame_blade"}, 0).empty());         // (its cond comes with a hit, never as an area)
+    CHECK(row({}, 0).empty());
+    CHECK(row({"dins_ember"}, -1).empty());
+}
+
+TEST_CASE("rogue items owner-request: one enemy is asked at most once per cooldown (a 500 ms timer)") {
+    ri::Gate gate;
+    int asks = 0;
+    for (std::uint64_t t = 10000; t < 10000 + 2 * ri::kCondCooldownMs; t += 500) asks += gate.Cond(0x10, false, t) ? 1 : 0;
+    CHECK(asks == 2);
+    CHECK_FALSE(gate.Cond(0x20, true, 10000));   // (it shows on our copy: not asked)
 }

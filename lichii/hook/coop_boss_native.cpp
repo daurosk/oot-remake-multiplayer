@@ -1621,6 +1621,23 @@ std::string UpdateText(CoopPuppet::Guest& guest, std::uint64_t bsa) {
 }
 }  // namespace
 
+// fix-enemy-verb233-residual-0152 (rows 2056 2066 2068 2074 2083 2099): the facts a heal's give-up was missing, in few
+// values so the problem report still groups the line: why the last try was let go (HealHeld), its slot's record
+// (kRecordTookRequest: a request taken since its last update, which answers every ask busy), its update and actor state,
+// and how far it is from our Link in bands (the ambush kinds of those rows wake by our Link's nearness). Short words,
+// said first in the line: the problem report keeps 300 chars of a line (problem-report.ps1 Get-ProblemLineCut).
+std::string Table::HealGiveUpFacts(CoopPuppet::Guest& guest, std::uint64_t bsa, const Entry& e) const {
+    const std::optional<bool> took = TookRequestSinceUpdate(guest, bsa, e.put_action ? e.put_action->slot : -1);
+    const std::string record = !took ? std::string("not known") : *took ? std::string("took a request")
+                                                                       : std::string("free");
+    std::string near = "not known";
+    if (e.apart) {
+        near = *e.apart < 5.0f ? "under 5 m" : *e.apart < 15.0f ? "5-15 m" : *e.apart < 30.0f ? "15-30 m" : "30 m or more";
+    }
+    return std::string("let go: ") + e.heal_let_go + "; record " + record + "; update " + UpdateText(guest, bsa) +
+           "; our Link " + near;
+}
+
 std::string AsleepHow(std::optional<std::uint32_t> state, const SleepRead& sleep, std::optional<float> apart) {
     const auto padded = [](std::uint32_t v, std::size_t digits) {
         std::string h = Hex(v).substr(2);
@@ -1726,11 +1743,13 @@ bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
     const bool named = e.put_variant && !e.put_variant->empty();
     if (!read || runs <= 0 || (runs == e.put_action->verb && !named)) {
         e.heal_held_verb = -1;
+        e.heal_let_go = !read ? "slot not read" : runs <= 0 ? "nothing runs" : "runs the owner's verb";
         return false;
     }
     if (runs != e.heal_held_verb) {
         e.heal_held_verb = runs;  // (this try is made: the hold, if any, starts here)
         e.heal_held_since = steps_;
+        e.heal_let_go = "new verb in its slot";
         return false;
     }
     const bool busy_since = e.busy_step != ~std::uint64_t{0} && e.busy_step >= e.heal_held_since;
@@ -1738,6 +1757,11 @@ bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
     const bool ai_asked = ask != e.game_asks.end() && ask->second.second > e.heal_held_since;
     const bool past = steps_ - e.heal_held_since >= kHealHoldSteps;
     if (!busy_since || ai_asked || (took && !*took) || (past && !not_updated)) {  // (a free slot: asked now)
+        // fix-enemy-verb233-residual-0152: which test let it go (the first that holds, in this order)
+        e.heal_let_go = !busy_since         ? "no busy answer"
+                        : ai_asked           ? "its AI asked"
+                        : (took && !*took)   ? "record free"
+                                             : "hold ended";
         return false;
     }
     if (past && std::find(update_held_kinds_.begin(), update_held_kinds_.end(), e.name) == update_held_kinds_.end()) {
@@ -3294,9 +3318,9 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                     : "verb " + std::to_string(game_ask->second.first) +
                           (steps_ - game_ask->second.second <= kOwnMoveSteps ? " recent" : " old");
             Note(e.name + ": the owner's move (verb " + std::to_string(e.wanted->action->verb) + ") was asked again " +
-                 std::to_string(kHealTries) + " times, not taken: left until its next change (its slot runs verb " +
-                 std::to_string(runs) + ", its AI's own run of it: " + own_run + ", its AI's last ask there: " +
-                 last_ask + ", the owner's variation: " +
+                 std::to_string(kHealTries) + " times, not taken (" + HealGiveUpFacts(guest, bsa, e) + "; slot runs verb " +
+                 std::to_string(runs) + ", own run " + own_run + ", its AI's last ask " +
+                 last_ask + ", variation " +
                  (!e.put_variant ? std::string("not known") : e.put_variant->empty() ? std::string("plain") : *e.put_variant) +
                  ")");
             // build-enemy-copy-awake-p0c-0145 (design-enemy-copy-awake-0145 phase 0c): a copy read PRESENT (state 4) and

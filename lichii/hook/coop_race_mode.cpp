@@ -11,6 +11,8 @@ namespace {
 std::atomic<bool> g_choice{false};
 std::atomic<bool> g_in_force{false};
 std::atomic<bool> g_told{false};
+std::atomic<bool> g_kept{false};       // the mode of the session the link lost (OnLeft), back on a reconnect (OnRejoined)
+std::atomic<bool> g_kept_told{false};
 }  // namespace
 
 void SetChoice(bool on) { g_choice.store(on); }
@@ -25,6 +27,18 @@ void OnWelcomed(bool hosting) {
 void OnHosting() {
     // A host after a migration keeps the mode its old host told it.
     if (!g_told.exchange(true)) g_in_force.store(g_choice.load());
+}
+
+// audit-solo-works-0152: the session is over (Leave, the host closed, the link lost): a game alone plays no race.
+// Kept until here, the mode stayed in force with no session and Trial of Courage's Start said "Not with Race on" solo.
+void OnLeft() {
+    g_kept.store(g_in_force.exchange(false));
+    g_kept_told.store(g_told.exchange(false));
+}
+
+void OnRejoined() {
+    g_in_force.store(g_kept.load());
+    g_told.store(g_kept_told.load());
 }
 
 void OnHostSettings(const std::vector<coop::protocol::ModSetting>& settings) {

@@ -5610,6 +5610,58 @@ TEST_CASE("a player entering a scene later gets the spawns still alive in it") {
   CHECK(messages_to<ObjectSpawn>(h, 1).empty());
 }
 
+TEST_CASE("fix-trial-down-adult-0152: a load that ends in the scene it began in gets the scene's spawns again") {
+  // Owner 12-20: player two, downed in the Trial, was made adult by the Adult Link pick, which reloads the arena it is
+  // in. Its game forgot every copy with the load; its scene name never changed, so it never saw the wave again.
+  OwnerHarness h;
+  const ObjectId tektite{ObjectKind::made, 1, 1};
+  h.receive(1, present_in("BarinadeStage", {}), kChannelOwnership);
+  h.receive(1, ObjectSpawn{0, tektite, "Enemy_Tektite_Red", 0, state_at(3, 2)}, kChannelOwnership);
+  h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 1);  // the entry's own replay
+  h.clear();
+  SUBCASE("a reload of the same scene: sent again once, at its next list") {
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);  // a list while still loading: not yet
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // not before its game lists the scene again
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2) ==
+          std::vector<ObjectSpawn>{{1, tektite, "Enemy_Tektite_Red", object_spawn::settled, state_at(3, 2)}});
+    CHECK(h.session.stats().same_scene_reloads == 1);
+    h.clear();
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // once
+    CHECK(messages_to<ObjectSpawn>(h, 1).empty());  // its maker never gets its own
+  }
+  SUBCASE("a load into another scene: that scene's entry alone, no second replay") {
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // nothing alive in Field
+    CHECK(h.session.stats().same_scene_reloads == 0);
+  }
+  SUBCASE("a load into another scene whose status ends before the new scene is named: no reload counted") {
+    // The sampler sends the cleared status just before the first sample of the new scene.
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // nothing alive in Field
+    CHECK(h.session.stats().same_scene_reloads == 0);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);  // back: the entry's replay, once
+    CHECK(messages_to<ObjectSpawn>(h, 2).size() == 1);
+  }
+  SUBCASE("other status bits (a pause) are no load") {
+    h.receive(2, PlayerStatus{0, status::paused}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());
+    CHECK(h.session.stats().same_scene_reloads == 0);
+  }
+}
+
 TEST_CASE("a made enemy goes on with a player who has its copy when its owner leaves") {
   OwnerHarness h;
   const ObjectId stalchild{ObjectKind::made, 1, 1};
@@ -16721,4 +16773,28 @@ TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, n
   h.run(3 * kSecond);
   CHECK(h.root_asks(1).empty());
   CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+}
+
+// design-cool-abilities-owner-request-0152: an area ability on a copy asks the owner's game for a condition: relayed to
+// the owner only, no stun hand-over (a plain DAMAGE of 0 there is one: "ai-stuns").
+TEST_CASE("area conditions: a DAMAGE area cause goes to the owner only, never a stun or a hand-over") {
+  for (const DamageCause cause : {DamageCause::area_burn, DamageCause::area_freeze, DamageCause::area_stun}) {
+    CAPTURE(static_cast<int>(cause));
+    OwnerHarness h;
+    h.join(3, "Saria");
+    h.receive(3, present_in("Field", {placed(7)}), kChannelOwnership);
+    h.stand(1, 4);
+    h.stand(2, 6);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, static_cast<std::uint8_t>(cause), {}, {}}, kChannelOwnership);
+    const auto got = messages_to<Damage>(h, 1);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].cause == static_cast<std::uint8_t>(cause));
+    CHECK(got[0].player_number == 2);
+    CHECK(messages_to<Damage>(h, 2).empty());
+    CHECK(messages_to<Damage>(h, 3).empty());
+    CHECK(h.asks() == 0);
+    CHECK(h.session.stats().stun_to_stunner == 0);
+    CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+  }
 }

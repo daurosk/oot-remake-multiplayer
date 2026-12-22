@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace CoopRogueCombos {
 
@@ -31,23 +32,44 @@ std::uint32_t Count(const Row& row) {
 
 namespace {
 
+// A combo's part as a row of its own (its thing, aim and times; the combo's pct).
+Row PartRow(const Row& row, const Part& p) {
+    Row r = row;
+    r.thing = p.thing;
+    r.aim = p.aim;
+    r.set_off = p.set_off;
+    r.lift_dm = p.lift_dm;
+    r.stagger_ms = p.stagger_ms;
+    return r;
+}
+
 // P1: one part's (or a part-less row's) orders through its carrier. 'count': its own actors; 'most': the room left.
-void Carry(const Row& r, const CoopRogueArsenal::Carried& c, const Vec3& link, std::optional<float> facing_yaw,
-           const std::vector<Vec3>& foes, std::uint32_t count, std::uint32_t most, std::uint32_t delay_ms,
-           std::vector<PartOrder>& out) {
+// design-cool-abilities-owner-request-0152 4: a carried thing at the foes with a stagger makes 'count' RINGS, the k-th
+// k x stagger_ms later on the same nearest enemies; without one, one bomb on each enemy of the area.
+void Carry(const Row& r, int level, const Vec3& link, std::optional<float> facing_yaw, const std::vector<Vec3>& foes,
+           std::uint32_t count, std::uint32_t most, std::uint32_t delay_ms, std::vector<PartOrder>& out) {
+    const CoopRogueArsenal::Carried c = CoopRogueArsenal::Carrier(r, level);
     if (c.thing.empty() || most == 0) {
         return;  // (a condition-only carrier: nothing made)
     }
     if (c.at_foes) {
         // One on each enemy of the area (never at Link: design 7 "area bombs near Link"); none in reach: none.
         const auto targets = CoopRogueEffects::AreaTargets(link, foes, static_cast<float>(c.radius_dm) / 10.0f,
-                                                           std::min(most, count));
-        for (const int t : targets) {
-            CoopRogueEffects::MakeOrder o;
-            o.at = foes[static_cast<std::size_t>(t)];
-            o.target = t;
-            o.delay_ms = delay_ms;
-            out.push_back(PartOrder{o, c.thing, c.set_off, c.fuse});
+                                                           CoopRogueArsenal::AreaMost(r, level, count));
+        const std::uint32_t rings = CoopRogueArsenal::Rings(r, c) ? count : 1;
+        std::uint32_t made = 0;
+        for (std::uint32_t ring = 0; ring < rings; ++ring) {
+            for (const int t : targets) {
+                if (made == most) {
+                    return;
+                }
+                CoopRogueEffects::MakeOrder o;
+                o.at = foes[static_cast<std::size_t>(t)];
+                o.target = t;
+                o.delay_ms = delay_ms + ring * r.stagger_ms;
+                out.push_back(PartOrder{o, c.thing, c.set_off, c.fuse});
+                ++made;
+            }
         }
         return;
     }
@@ -71,31 +93,22 @@ std::vector<PartOrder> Orders(const Row& row, const Vec3& link, std::optional<fl
     std::vector<PartOrder> out;
     const auto parts = Parts(row.id);
     if (parts.empty()) {
-        const auto c = CoopRogueArsenal::Carrier(row, level);
-        // (at the foes: the fire's count x kAreaFoesPerActor enemies, each one; else the fire's count by the row's Aim)
+        // (at the foes: AreaMost enemies, by rings with a stagger; else the fire's count by the row's Aim)
         // (the caller cuts the orders to the room under LiveCap: CoopRogueEffectsGame's fire)
-        const std::uint32_t count = c.at_foes ? CoopRogueArsenal::AreaMost(row, level, most) : most;
-        Carry(row, c, link, facing_yaw, foes, count, count, 0, out);
+        const bool at_foes = CoopRogueArsenal::Carrier(row, level).at_foes;
+        Carry(row, level, link, facing_yaw, foes, most, at_foes ? std::numeric_limits<std::uint32_t>::max() : most, 0, out);
         return out;
     }
     for (const Part& p : parts) {
         if (out.size() >= most) {
             break;
         }
-        Row r = row;
-        r.thing = p.thing;
-        r.aim = p.aim;
-        r.set_off = p.set_off;
-        r.lift_dm = p.lift_dm;
-        r.stagger_ms = p.stagger_ms;
-        const auto c = CoopRogueArsenal::CarrierOf(p.thing, p.set_off);
-        const std::uint32_t count = c.at_foes ? CoopRogueArsenal::AreaMost(r, level, p.count) : p.count;
-        Carry(r, c, link, facing_yaw, foes, count, Room(most, out), p.delay_ms, out);
+        Carry(PartRow(row, p), level, link, facing_yaw, foes, p.count, Room(most, out), p.delay_ms, out);
     }
     return out;
 }
 
-std::vector<Area> Areas(const Row& row, int level) {
+std::vector<Area> Areas(const Row& row, int level, std::uint32_t of_pct) {
     std::vector<Area> out;
     const auto add = [&out](const CoopRogueArsenal::Carried& c, std::uint32_t most) {
         if (c.cond < 0 || c.radius_dm == 0 || most == 0) {
@@ -112,12 +125,13 @@ std::vector<Area> Areas(const Row& row, int level) {
     };
     const auto parts = Parts(row.id);
     if (parts.empty()) {
-        add(CoopRogueArsenal::Carrier(row, level),
-            CoopRogueArsenal::AreaMost(row, level, CoopRogueArsenal::At(row, row.count, level)));
+        add(CoopRogueArsenal::Carrier(row, level, of_pct),
+            CoopRogueArsenal::AreaMost(row, level, CoopRogueArsenal::At(row, row.count, level), of_pct));
         return out;
     }
     for (const Part& p : parts) {
-        add(CoopRogueArsenal::CarrierOf(p.thing, p.set_off), CoopRogueArsenal::AreaMost(row, level, p.count));
+        const Row r = PartRow(row, p);
+        add(CoopRogueArsenal::Carrier(r, level, of_pct), CoopRogueArsenal::AreaMost(r, level, p.count, of_pct));
     }
     return out;
 }

@@ -466,6 +466,9 @@ bool IsGuardReaction(std::string_view name);
 // going away, so its actor stays; the room shows it done when it loads again
 // (issue 138).
 bool RemovedWhenTaken(std::string_view name);
+// fix-owner-deku-spider-web-0152: of those, an obstacle (a web, a cracked wall or floor, a rock, red ice): removed
+// even beside our Link and whenever it loads in the scene of its take (no item to take twice).
+bool IsTakenObstacle(std::string_view name);
 
 // Issue 109: whether a boss is alive in one walk, from its body actors
 // `bodies` (Twinrova: Koume, Kotake and Twinrova; never its eggs, minions or
@@ -2010,6 +2013,10 @@ public:
     // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
     // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
     void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // design-cool-abilities-owner-request-0152 (the walk's thread, before Tick): an area ability of ours reached the enemy
+    // at `address`, another player's: DAMAGE amount 0 with the area cause of condition `type` to its owner with the next
+    // Tick (dropped if it is not a copy then). False: not in the walk, or no area condition.
+    bool SendAreaCond(std::uint64_t address, int type);
     // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
     // call.
     struct RallyIn {
@@ -2362,6 +2369,7 @@ private:
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
         std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
+        std::uint8_t area_out = 0;  // the area conditions still to ask its owner (SendAreaCond; bit = the type)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)
         bool picture_replayed = false;     // row 175: its death seen again after that: no more replays
@@ -2395,12 +2403,18 @@ private:
         std::uint64_t zero_hit_at = 0;
         std::optional<coop::protocol::HitRecord> zero_hit_record;
         std::optional<coop::protocol::HitRecord> stun_record;  // the record our next stun DAMAGE 0 carries
+        // fix-owner-boss-guest-stun-0152: where that hit landed (the Life's hit place, Seen::hit_at: King Dodongo's
+        // mouth, Gohma's eye, Barinade's body, Big Octo's back). The stun's DAMAGE 0 carries it as hit_at, as a life
+        // hit's DAMAGE does, so the owner's replay lands on the weak point, not at the boss's origin.
+        std::optional<coop::protocol::Vec3> zero_hit_place;
+        std::optional<coop::protocol::Vec3> stun_place;  // the place our next stun DAMAGE 0 carries
         // design-enemy-sync phase 4 (step 3), owner side: the newest DAMAGE 0 with a hit record (another game's stun
         // on its copy), when it came and from whom; and the last HANDOVER_ASK we answered for it (0: none since its
         // last owner news).
         std::uint64_t stun_in_at = 0;
         std::optional<coop::protocol::HitRecord> stun_in_record;
         std::uint8_t stun_in_from = 0;
+        std::optional<coop::protocol::Vec3> stun_in_place;  // fix-owner-boss-guest-stun-0152: its DAMAGE's hit_at
         std::uint64_t asked_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
         // A hurt asked of the game: drops up to this much are not our hits.
@@ -2922,6 +2936,7 @@ private:
         unsigned ticks = 0;
         std::set<std::uint64_t> addresses;
         bool near_said = false;
+        std::set<std::uint64_t> late;  // obstacles bound after the window (IsTakenObstacle): removed without a burn
         std::map<std::uint64_t, std::uint64_t> broke_at;  // address: when life 0 was written
         std::uint64_t since_us = 0;          // when the take came
         std::set<std::uint64_t> shown_open;  // chests that showed themselves open
@@ -2975,6 +2990,7 @@ private:
         bool failed = false;         // never took: broken as before
     };
     std::map<std::uint64_t, WebBurn> web_burns_;
+    std::set<std::uint64_t> own_web_burns_;  // webs our own game burns, said once (fix-owner-deku-spider-web-0152)
     unsigned chests_opened_twice_ = 0;
     std::map<std::uint64_t, ChestShow> chest_shown_;
     std::uint64_t last_tick_us_ = 0;

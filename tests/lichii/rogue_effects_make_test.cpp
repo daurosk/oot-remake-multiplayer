@@ -127,3 +127,28 @@ TEST_CASE("rogue make P1: at LiveCap a condition row still fires (count 0), any 
     CHECK_FALSE(b.Step(0, {}, 12, 12));
     CHECK(b.Step(1, {}, 11, 12));   // (its timer was kept ready)
 }
+
+TEST_CASE("rogue make owner-request: a stagger at the foes is rings, one bomb on each of the nearest three per ring") {
+    const re::Vec3 link{0.0f, 0.0f, 0.0f};
+    const std::vector<re::Vec3> one{{0.0f, 0.0f, 2.0f}};
+    const ra::Row& tremor = *ra::Find("megaton_tremor");
+    const auto l4 = rc::Orders(tremor, link, std::nullopt, one, 2, 4);
+    REQUIRE(l4.size() == 2);   // (one enemy takes both rings: L4 deals twice L3)
+    CHECK(l4[0].order.delay_ms == 0);
+    CHECK(l4[1].order.delay_ms == 400);
+    CHECK(l4[1].order.at == one[0]);
+    CHECK(rc::Orders(tremor, link, std::nullopt, one, 1, 3).size() == 1);
+    const std::vector<re::Vec3> five{{0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.5f}, {0.0f, 0.0f, 2.0f}, {0.0f, 0.0f, 2.5f},
+                                     {0.0f, 0.0f, 3.0f}};
+    const auto many = rc::Orders(tremor, link, std::nullopt, five, 2, 5);
+    REQUIRE(many.size() == 6);   // (the most bombs as before: 2 x 3)
+    CHECK(many[2].order.delay_ms == 0);
+    CHECK(many[3].order.delay_ms == 400);
+    CHECK(many[3].order.target == many[0].order.target);
+    CHECK(rc::Orders(*ra::Find("shatter"), link, std::nullopt, one, 2, 1).size() == 2);
+    const auto areas = rc::Areas(tremor, 5);
+    REQUIRE(areas.size() == 1);
+    CHECK(areas[0].most == 3);   // (the rings' own enemies)
+    // no stagger: one bomb on each enemy, as before (mountain_roar's wave part, ward_breaker)
+    CHECK(rc::Orders(*ra::Find("ward_breaker"), link, std::nullopt, five, 1, 1).size() == 3);
+}

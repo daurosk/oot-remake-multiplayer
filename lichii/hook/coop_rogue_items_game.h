@@ -104,9 +104,13 @@ HitCause TakeHitCause(std::uint64_t life);
 void Clear();
 // design-trial-cool-abilities-0152 P1 (the calc thread: the Runner's fire): the AREA carrier's condition 'type' started
 // on 'actors' (the enemies of the fire's area, nearest first) for 'row', as an item row's cond (CondFor, the Gate,
-// CoopStatus' start request, its proof lines); in a session only on the enemies our game owns. Returns the starts.
+// CoopStatus' start request, its proof lines); in a session an enemy another player owns is asked of its owner's game
+// (CoopObjects::AskAreaCond). Returns the starts in our game.
 std::size_t AreaCond(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link,
                      std::span<const std::uint64_t> actors, int type, std::string_view row, std::size_t players,
                      std::uint64_t now_ms);
+// design-cool-abilities-owner-request-0152 3 (any thread): our owned effect rows' scale for weapon row 'of' in percent
+// (CoopRogueItems::OfPct; 100: none), for the power of an area that makes nothing.
+std::uint32_t OfPct(std::string_view of);
 
 }  // namespace CoopRogueItemsGame

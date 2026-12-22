@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "coop_rogue_arsenal.h"
+#include "coop_rogue_combos.h"
 
 namespace CoopRogueLevel {
 
@@ -390,6 +391,159 @@ std::vector<int> Ledger::Due(int party_level) {
     for (int l = queued_ + 1; l <= party_level; ++l) out.push_back(l);
     queued_ = std::max(queued_, party_level);
     return out;
+}
+
+// ---- build-trial-ability-abouts-0152: the pick card's line ----
+
+namespace {
+
+// Thousandths as a plain number: 4750 -> "4.75", 3500 -> "3.5", 5000 -> "5".
+std::string Thousandths(std::uint32_t v) {
+    std::string s = std::to_string(v / 1000);
+    if (const std::uint32_t f = v % 1000; f != 0) {
+        std::string d = std::to_string(1000 + f).substr(1);
+        while (!d.empty() && d.back() == '0') d.pop_back();
+        s += "." + d;
+    }
+    return s;
+}
+
+std::string Signed(std::int64_t v) { return (v < 0 ? "-" : "+") + std::to_string(v < 0 ? -v : v) + "%"; }
+
+std::string Hearts(std::uint32_t n) { return std::to_string(n) + (n == 1 ? " heart" : " hearts"); }
+
+// Quarter hearts: 1 -> "1/4 heart", 4 -> "1 heart", 6 -> "1 1/2 hearts".
+std::string Quarters(std::uint32_t q) {
+    static constexpr std::array<std::string_view, 4> kPart{"", "1/4", "1/2", "3/4"};
+    const std::uint32_t whole = q / 4, part = q % 4;
+    if (part == 0) return Hearts(whole);
+    if (whole == 0) return std::string(kPart[part]) + " heart";
+    return std::to_string(whole) + " " + std::string(kPart[part]) + " hearts";
+}
+
+// A non-item row's caption with the level's numbers in its {tokens} (coop_rogue_arsenal.h Row::caption). An unknown
+// token stays as written (the test finds it).
+std::string Fill(std::string_view text, const ar::Row& r, int level) {
+    const auto at = [&](const ar::Levels& l) { return ar::At(r, l, level); };
+    std::string out;
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t close = text[i] == '{' ? text.find('}', i) : std::string_view::npos;
+        if (close == std::string_view::npos) {
+            out += text[i++];
+            continue;
+        }
+        const std::string_view t = text.substr(i + 1, close - i - 1);
+        const std::uint32_t amount = at(r.amount), ward = at(r.ward_ms);
+        const std::uint32_t cut = amount < 1000 ? (1000 - amount) / 10 : 0;
+        if (t == "cd") out += Thousandths(at(r.cooldown_ms)) + " s";
+        else if (t == "n") out += std::to_string(at(r.count));
+        else if (t == "s") out += at(r.count) == 1 ? "" : "s";
+        else if (t == "pct") out += std::to_string(at(r.pct)) + "%";
+        else if (t == "+pct") out += Signed(static_cast<std::int64_t>(at(r.pct)) - 100);
+        else if (t == "amt") out += std::to_string(amount);
+        else if (t == "amt_s") out += Thousandths(amount) + " s";
+        else if (t == "+amt") out += Signed(static_cast<std::int64_t>(amount) - 100);
+        else if (t == "less") out += std::to_string(amount < 100 ? 100 - amount : 0) + "%";
+        else if (t == "cut") out += std::to_string(cut) + "%";
+        else if (t == "cut_opt") out += cut == 0 ? std::string() : ", their timers -" + std::to_string(cut) + "%";
+        else if (t == "qh") out += Quarters(amount);
+        else if (t == "hearts") out += Hearts(amount);
+        else if (t == "reach") out += Thousandths(amount * 100) + " m";
+        else if (t == "ward") out += Thousandths(ward) + " s";
+        else if (t == "ward_opt") out += ward == 0 ? std::string() : ", then a " + Thousandths(ward) + " s ward";
+        else if (t == "every") out += Thousandths(at(r.ward_every_ms)) + " s";
+        else if (t == "frozen") out += std::to_string(r.frozen_pct) + "%";
+        else if (t == "nth") out += std::to_string(r.every_nth);
+        else if (t == "foes" || t == "area") {
+            std::uint32_t foes = 0, radius_dm = 0;
+            for (const CoopRogueCombos::Area& a : CoopRogueCombos::Areas(r, level)) {
+                foes = std::max(foes, a.most);
+                radius_dm = std::max(radius_dm, a.radius_dm);
+            }
+            out += t == "foes" ? std::to_string(foes) : Thousandths(radius_dm * 100) + " m";
+        }
+        else {
+            out += text.substr(i, close - i + 1);
+        }
+        i = close + 1;
+    }
+    return out;
+}
+
+// An item row's on-hit numbers at `level` (its caption is plain words): ": +150%" for a scale row, then in brackets
+// how often it acts, how many it makes and its least gap.
+std::string HitNumbers(const ar::Row& r, int level) {
+    const ar::OnHit& h = r.on_hit;
+    const auto at = [&](const ar::Levels& l) { return ar::At(r, l, level); };
+    std::string out;
+    if (h.block == ar::HitBlock::scale) out += ": " + Signed(static_cast<std::int64_t>(at(h.pct)) - 100);
+    std::vector<std::string> parts;
+    if (at(h.chance) < 100) parts.push_back(std::to_string(at(h.chance)) + "% of hits");
+    else if (ar::At(r, h.chance, 1) < 100) parts.emplace_back("every hit");
+    if (h.block == ar::HitBlock::make && at(h.count) > 1) parts.push_back("x" + std::to_string(at(h.count)));
+    if (h.block == ar::HitBlock::make && at(h.cooldown_ms) > 0) {
+        parts.push_back("at most every " + Thousandths(at(h.cooldown_ms)) + " s");
+    }
+    for (std::size_t i = 0; i < parts.size(); ++i) out += (i == 0 ? " (" : ", ") + parts[i];
+    return parts.empty() ? out : out + ")";
+}
+
+std::string Leveled(std::string text, int level, int max_level) {
+    return max_level > 1 ? "Lv " + std::to_string(level) + ": " + text : text;
+}
+
+std::string_view ArsenalName(std::string_view id) {
+    const ar::Row* r = ar::Find(id);
+    return r != nullptr ? r->name : id;
+}
+
+// A grant's or filler's line at `level` ("" none: its Row::caption or name then).
+std::string_view GrantWords(std::uint8_t id, int level) {
+    switch (id) {
+    case kGrantHeart: return "Max life +1 heart, then your life filled";
+    case kGrantMagic: return level <= 1 ? "Gives the magic meter" : "Doubles the magic meter";
+    case kGrantDefence: return "Link takes half from enemy hits";
+    case kGrantBow: return level <= 1 ? "The Fairy Bow and its arrows" : level == 2 ? "A bigger quiver" : "The biggest quiver";
+    case kGrantSlingshot:
+        return level <= 1 ? "The Fairy Slingshot and its seeds" : level == 2 ? "A bigger bullet bag" : "The biggest bullet bag";
+    case kGrantBombs: return level <= 1 ? "A bomb bag and its bombs" : level == 2 ? "A bigger bomb bag" : "The biggest bomb bag";
+    case kGrantDekuShield: return "The Deku Shield to block with";
+    case kGrantHylianShield: return "The Hylian Shield to block with";
+    case kGrantMirrorShield: return "The Mirror Shield: it blocks and casts back magic";
+    case kGrantBiggoron: return "Biggoron's Sword: a two-handed blade that hits hard";
+    case kGrantHammer: return "The Megaton Hammer: heavy blows that break rock";
+    case kGrantSticks: return "Deku Sticks, as many as you can carry";
+    case kGrantBoomerang: return "The Boomerang: it stuns what it strikes";
+    case kGrantFairy: return "A fairy in a bottle: it revives Link once";
+    case kFillerHeart: return "Fills your life";
+    case kFillerMagic: return "Fills your magic";
+    case kFillerAmmo: return "Fills all your ammo";
+    default: return {};
+    }
+}
+
+}  // namespace
+
+std::string ArsenalAbout(std::size_t index, int level) {
+    if (index >= ar::kRows.size()) return {};
+    const ar::Row& r = ar::kRows[index];
+    level = ar::ClampLevel(r, level);
+    std::string text = r.kind == ar::Kind::item ? std::string(r.caption) + HitNumbers(r, level) : Fill(r.caption, r, level);
+    if (text.empty()) text = std::string(r.name);
+    if (r.kind == ar::Kind::combo) {
+        text += " (replaces " + std::string(ArsenalName(r.partner_a)) + " + " + std::string(ArsenalName(r.partner_b)) + ")";
+    }
+    return Leveled(std::move(text), level, r.max_level);
+}
+
+std::string AboutOf(const Row& row, int level) {
+    if (row.kind != Kind::grant && row.id >= 1 && row.id <= ar::kRows.size()) {
+        return ArsenalAbout(static_cast<std::size_t>(row.id - 1), level);
+    }
+    level = std::clamp(level, 1, std::max(row.max_level, 1));
+    std::string_view words = GrantWords(row.id, level);
+    if (words.empty()) words = !row.caption.empty() ? row.caption : row.name;
+    return Leveled(std::string(words), level, row.max_level);
 }
 
 }  // namespace CoopRogueLevel

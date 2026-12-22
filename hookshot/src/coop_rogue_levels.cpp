@@ -76,6 +76,7 @@ struct Levels {
     CoopRogueScreens::Lifetime hud_life{CoopRogueHud::kScreen, CoopRogueHud::kOwnPane};
     CoopRogueHud::TextScreen hud{"hud", CoopRogueHud::Panes(), nui::addr::kInfoOpenDirect};
     CoopRogueHud::Bar bar;             // P5: the party level bar on the HUD
+    CoopRogueHud::Icons icons;         // design-trial-hud-icons-0152: my picks as the HUD's item buttons
     CoopRogueScreens::Lifetime result_life{CoopRogueResult::kScreen, CoopRogueResult::kOwnPane};
     CoopRogueHud::TextScreen result{"result", CoopRogueResult::Panes(), nui::addr::kInfoOpenMode};
     CoopRogueResult::Pad result_pad;
@@ -178,7 +179,7 @@ pk::Pick RollPick(const Levels& L, const CoopRogue::RunInfo& info, int level, st
         if (p.pictures.back().empty()) {   // (fault 12: never silent)
             if (const auto line = CoopRoguePickUi::NoPictureLine(o.id, p.names.back()); !line.empty()) Log(line);
         }
-        p.abouts.push_back(r != nullptr && !r->caption.empty() ? CoopI18n::Tr(r->caption) : std::string());
+        p.abouts.push_back(r != nullptr ? lv::AboutOf(*r, becomes) : std::string());   // (abouts-0152: the level's numbers)
         ids += (ids.empty() ? "" : ",") + std::to_string(o.id);
     }
     return p;
@@ -326,6 +327,28 @@ std::vector<std::string> PickNames(const Levels& L) {
     return out;
 }
 
+// My picks as the HUD's buttons (design-trial-hud-icons-0152): each row's picture the one its pick card shows.
+CoopRogueHud::SlotList HudSlots(const Levels& L) {
+    const std::vector<std::string> pack = CoopRoguePickUi::Pack();
+    const auto find_row = [](std::uint8_t id) -> std::optional<CoopRogueHud::RowInfo> {
+        const lv::Row* r = lv::Find(id);
+        if (r == nullptr) return std::nullopt;
+        return CoopRogueHud::RowInfo{r->max_level, r->kind == lv::Kind::combo, r->partner_a, r->partner_b, r->filler};
+    };
+    const auto picture_of = [&pack](std::uint8_t id, int level) {
+        std::string p(CoopRoguePickUi::PictureFor(id, level, pack));
+        if (p.empty()) {   // (fault 12: never silent)
+            const lv::Row* r = lv::Find(id);
+            if (const auto line = CoopRoguePickUi::NoPictureLine(id, r != nullptr ? NameOf(*r) : std::string("?"));
+                !line.empty()) {
+                Log(line);
+            }
+        }
+        return p;
+    };
+    return CoopRogueHud::SlotsFor(L.picks.rows, find_row, picture_of, L.icons.Slots());
+}
+
 CoopRogueHud::Words HudWords() {
     return {CoopI18n::Tr("Wave"), CoopI18n::Tr("Level"), CoopI18n::Tr("Get ready!")};
 }
@@ -364,15 +387,21 @@ void StepHud(Levels& L, nui::Game& game, const std::optional<CoopRogueModule::Ru
              bool down, std::string_view build, std::uint64_t now_ms) {
     if (!down) {
         std::optional<std::vector<std::string>> texts;
+        CoopRogueHud::SlotList slots;
         if (playing && L.hud_life.Now() == CoopRogueScreens::State::made) {
-            texts = CoopRogueHud::TextsFor(run->info, PickNames(L), HudWords());
+            slots = HudSlots(L);   // (the buttons the layout found last; none yet: the names line)
+            texts = CoopRogueHud::TextsFor(run->info, PickNames(L), HudWords(),
+                                           slots.text ? std::nullopt : std::optional<int>(slots.more));
         }
         L.hud.Step(game, L.hud_life.Screen(), texts, now_ms);
         for (auto& l : L.hud.TakeLines()) Log(l);
         L.bar.Step(game, texts ? L.hud.Layout() : 0, texts ? run->info.xp : 0, texts ? run->info.xp_need : 0);
         for (auto& l : L.bar.TakeLines()) Log(l);
+        L.icons.Step(game, texts ? L.hud.Layout() : 0, slots, now_ms);
+        for (auto& l : L.icons.TakeLines()) Log(l);
     } else {
         L.bar.Step(game, 0, 0, 0);   // (a load: what it found is forgotten, no call made)
+        L.icons.Drop();              // (a load: written again after it; the picture objects kept on the same layout)
     }
     L.hud_life.Step(game, playing, build, now_ms);
     for (auto& l : L.hud_life.TakeLines()) Log(l);

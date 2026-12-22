@@ -388,7 +388,8 @@ std::string BannerText(const Shown& page) {
 namespace {
 // The width left on the banner's line after "speaker: " (a speaker is at most kNameWidth).
 std::size_t TextWidth(std::string_view speaker) {
-    return speaker.empty() ? kBannerWidth : kBannerWidth - std::min(Width(std::string(speaker) + ": "), kBannerWidth);
+    const std::size_t room = BannerWidth();
+    return speaker.empty() ? room : room - std::min(Width(std::string(speaker) + ": "), room);
 }
 // A dropped line the unread notice counts: chat from others. Our own line ("you: ", lichii/hook/coop_hook.cpp SendChat)
 // was typed here, and a notice is never in the chat window (msg-notice-0131: "N new messages" names only lines
@@ -938,11 +939,129 @@ bool Banner::Set(Game& game, std::uint64_t screen, std::uint64_t ref, bool openi
         ++g_stats.type_resets;
     }
     if (!SetPane(game, screen, addr::kNameT_Text_00, ref)) return false;
+    Widen(game, screen);   // (owner-top-text-cut-short-0152: ours on the wide line from its first frame)
     // What the text box holds after our set: ours from now on, even when the game keeps a copy of its own.
     const std::uint64_t box = PaneTextBox(game, screen, addr::kNameT_Text_00);
     std::uint64_t text = 0;
     ours_ = box != 0 && ReadValue(game, box + addr::kBoxText, text) ? text : 0;
     return true;
+}
+
+namespace {
+std::atomic<bool> g_banner_wide{false};
+std::uint64_t g_wide_block = 0;   // game memory (the game's malloc, once): "W_Bg_00" at +0, a size (two f32) at +16
+constexpr char kFrameName[] = "W_Bg_00";
+constexpr std::uint64_t kWideSizeAt = 16;
+constexpr float kPicture = 3840.0f;   // the layout's width (3840x2160)
+
+// The game's SetSize on `pane`, then read back: false (and the size written back as it was asked) when the game did
+// not keep it.
+bool SetSize(Game& game, std::uint64_t pane, float w, float h) {
+    const float size[2] = {w, h};
+    if (g_wide_block == 0 || !game.Write(g_wide_block + kWideSizeAt, size, sizeof size)) return false;
+    const auto done = game.Call(game.At(addr::kPaneSetSize), {pane, g_wide_block + kWideSizeAt, 0, 0, 0});
+    float back[2] = {-1.0f, -1.0f};
+    if (done && game.Read(pane + addr::kPaneSizeAt, back, sizeof back) && back[0] == w && back[1] == h) return true;
+    return false;
+}
+}  // namespace
+
+std::size_t BannerWidth() { return g_banner_wide.load() ? kBannerWideWidth : kBannerWidth; }
+void ResetBannerWidth() {
+    g_banner_wide = false;
+    g_wide_block = 0;
+}
+
+bool Banner::FindWide(Game& game, std::uint64_t screen) {
+    if (wide_failed_) return false;
+    if (screen == wide_screen_) return wide_found_;
+    wide_screen_ = screen;
+    wide_found_ = widened_ = false;
+    wide_ = {};
+    const std::uint64_t layout = ScreenLayout(game, screen);
+    if (layout == 0) return false;
+    const auto text = game.Call(game.At(addr::kPaneByName), {layout, game.At(addr::kNameT_Text_00), 0, 0, 0});
+    float t[2] = {};
+    // (the text pane first: no game memory taken for a banner whose line has no size of its own)
+    if (!text || *text == 0 || !game.Read(*text + addr::kPaneSizeAt, t, sizeof t) || !(t[0] > 100.0f) ||
+        !(t[0] < kPicture) || !(t[1] > 0.0f)) {
+        g_banner_wide = false;   // (this banner's line: the game's width)
+        std::lock_guard lock(g_stats_mutex);
+        AddLine("wide line: T_Text_00 not found with a size (the line stays " + std::to_string(kBannerWidth) + ")");
+        return false;
+    }
+    if (g_wide_block == 0) {
+        const auto block = game.Call(game.At(addr::kMalloc), {32, 0, 0, 0, 0});
+        if (!block || *block == 0 || !game.Write(*block, kFrameName, sizeof kFrameName)) {
+            g_banner_wide = false;
+            return false;
+        }
+        g_wide_block = *block;
+    }
+    const auto frame = game.Call(game.At(addr::kPaneByName), {layout, g_wide_block, 0, 0, 0});
+    float f[2] = {};
+    if (!frame || *frame == 0 || *frame == *text || !game.Read(*frame + addr::kPaneSizeAt, f, sizeof f) ||
+        !(f[0] > 100.0f) || !(f[0] < kPicture) || !(f[1] > 0.0f)) {
+        g_banner_wide = false;
+        std::lock_guard lock(g_stats_mutex);
+        AddLine("wide line: W_Bg_00 not found with a size (the line stays " + std::to_string(kBannerWidth) + ")");
+        return false;
+    }
+    // Still at the wide size we set (the same banner object back after a load): its own size is the one seen first.
+    const float own_t = (set_w_[0] > 0.0f && t[0] == set_w_[0]) ? own_w_[0] : t[0];
+    const float own_f = (set_w_[1] > 0.0f && f[0] == set_w_[1]) ? own_w_[1] : f[0];
+    widened_ = own_t != t[0] || own_f != f[0];   // (so Narrow gives it back for the game's own line)
+    wide_[0] = {*text, own_t, t[1]};
+    wide_[1] = {*frame, own_f, f[1]};
+    own_w_ = {own_t, own_f};
+    wide_found_ = true;
+    g_banner_wide = true;
+    return true;
+}
+
+void Banner::Widen(Game& game, std::uint64_t screen) {
+    if (!FindWide(game, screen)) return;
+    const float text_w = std::min(wide_[0].w * static_cast<float>(kBannerWideWidth) / static_cast<float>(kBannerWidth),
+                                  kPicture);
+    const float frame_w = std::min(wide_[1].w + (text_w - wide_[0].w), 0.95f * kPicture);
+    const std::array<float, 2> want{text_w, frame_w};
+    set_w_ = want;
+    bool changed = false;
+    for (std::size_t k = 0; k < wide_.size(); ++k) {
+        float now = 0.0f;
+        if (game.Read(wide_[k].pane + addr::kPaneSizeAt, &now, sizeof now) && now == want[k]) continue;
+        if (!SetSize(game, wide_[k].pane, want[k], wide_[k].h)) {
+            widened_ = true;   // (so Narrow gives back both, whatever the game kept)
+            Narrow(game);
+            wide_failed_ = true;
+            wide_found_ = false;
+            g_banner_wide = false;
+            std::lock_guard lock(g_stats_mutex);
+            AddLine(std::string("wide line: SetSize not kept on ") + (k == 0 ? "T_Text_00" : "W_Bg_00") +
+                    ": own sizes back, the line stays " + std::to_string(kBannerWidth));
+            return;
+        }
+        changed = true;
+    }
+    if (changed && !widened_) {
+        std::lock_guard lock(g_stats_mutex);
+        AddLine("wide line: T_Text_00 " + std::to_string(static_cast<int>(wide_[0].w)) + " -> " +
+                std::to_string(static_cast<int>(text_w)) + ", W_Bg_00 " + std::to_string(static_cast<int>(wide_[1].w)) +
+                " -> " + std::to_string(static_cast<int>(frame_w)) + " (room " + std::to_string(kBannerWideWidth) + ")");
+    }
+    widened_ = true;
+}
+
+void Banner::Narrow(Game& game) {
+    if (!widened_) return;
+    widened_ = false;
+    for (const auto& p : wide_) {
+        if (p.pane == 0) continue;
+        if (!SetSize(game, p.pane, p.w, p.h)) {
+            const float own[2] = {p.w, p.h};   // (the game did not keep a set: its own size written back as it was)
+            game.Write(p.pane + addr::kPaneSizeAt, own, sizeof own);
+        }
+    }
 }
 
 void Banner::Close(Game& game, std::uint64_t screen) {
@@ -1016,11 +1135,18 @@ bool Banner::Step(Game& game, TextRing& ring, const std::optional<std::string>& 
         }
         noted_ = Holds::kNothing;
         up_ = page_ = false;   // (no banner now: the title, a load; shown again once it is back)
+        wide_screen_ = 0;      // (its panes looked for again on the next banner)
+        wide_found_ = widened_ = false;
         shown_.clear();
         return held.has_value();
     }
     Holds holds = Holding(game, ring);
     Note(game, screen, holds);
+    // owner-top-text-cut-short-0152: the panes looked for before any line of ours is paged (BannerWidth), wide while
+    // ours is up (again if the game set its own size back), their own size for the game's lines and once shut.
+    FindWide(game, screen);
+    if (holds == Holds::kOurs && (page_ || up_)) Widen(game, screen);
+    else if (holds != Holds::kOurs) Narrow(game);
     if (holds != Holds::kOurs && tint_.tinted()) {
         tint_.Restore(game, ring);   // (the game's own banner, or shut: its own colour)
     }
@@ -1050,7 +1176,7 @@ bool Banner::Step(Game& game, TextRing& ring, const std::optional<std::string>& 
     page_ = false;   // (the held line takes the banner over from a page of ours)
     // One line: what fits the banner; a longer held line ends " ..." on its first page (as a page of BannerPages), never
     // a silent cut.
-    const auto pages = BannerPages(Clean(*held, kTextBytes), kBannerWidth);
+    const auto pages = BannerPages(Clean(*held, kTextBytes), BannerWidth());
     const std::string text = pages.empty() ? std::string() : pages.front();
     if (holds == Holds::kGames) {
         up_ = false;   // the game's own banner: the held line waits for it, set again once it is gone

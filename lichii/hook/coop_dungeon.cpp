@@ -2199,6 +2199,15 @@ constexpr std::string_view kCorridor[] = {
 // class-asker event (the Deku slingshot room's RoomC_Cleared, once held here by hand) is a generated result guard now
 // (CoopEventResult::HoldFor): it waits only until our result is set, instead of until we leave the dungeon.
 
+// Played scenes whose room results are all made from the played flag itself, read live, and which no room asker of
+// that name waits for (so nothing is lost when the flag comes first): not held. Ganon's Castle's last trial
+// (Defeat_Ganon's BarrierRemove_All plays Dm_InsideGanonCastle_0090): room 01 makes the tower lift's upper sensor
+// (Room_01_Prefab_e183 node 9 -> Area_725e) and the lobby's four pots (_75af node 1) from it. Held, a player in
+// another trial's room had the tower barrier gone (InsideGanonCastle_IsAllBarrierClear is live) but no lift sensor
+// and no pots until they left the castle. A player in the starter's room still plays the scene with them: its start
+// goes out at once (DUNGEON_EVENT), the played flag only at its end.
+constexpr std::string_view kLiveScenes[] = {"Dm_InsideGanonCastle_0090"};
+
 std::string_view SceneOfEvent(std::string_view event) {
     // The game's own spellings, and the scene names that are not prefixes.
     if (event.starts_with("SpritTemple_")) return "SpiritTemple";
@@ -2241,6 +2250,9 @@ std::optional<std::string_view> HeldIn(std::uint32_t hash) {
         if (name.starts_with(kPlayed)) {
             const std::string_view event = name.substr(kPlayed.size());
             if (CoopEventResult::IsLive(event)) return std::nullopt;
+            for (const std::string_view live : kLiveScenes) {
+                if (event == live) return std::nullopt;
+            }
             return SceneOfEvent(event);
         }
         for (const std::string_view c : kCorridor) {

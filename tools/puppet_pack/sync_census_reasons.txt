@@ -119,6 +119,26 @@ flag WaterTemple_FocusOnGimmick Each game sets it from the shared switch once it
 flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
 flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.
 
+# Ganon's Castle, the escape and the last field (design-final-castle-escape-0152 section 4.5; each wiring read from the
+# room graph named). "derived per game" = its room computes it from the shared flags the reason names.
+family InsideGanonCastle_Core Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game).
+family GanonCastle_Barrier Its room deletes it by the shared flag InsideGanonCastle_IsAllBarrierClear, read live (derived per game).
+family InsideGanonCastle_RayShaft Its room makes it once the room's spider web is gone, and the web is shared (derived per game).
+family InsideGanonCastle_SinkFloor A sinking floor sinks under the player standing on it.
+family InsideGanonCastle_GlassTruth The Lens of Truth shows hidden things only to the player using it; room 08's glass floors follow each game's own torch, and the event it starts is shared.
+family GanonCastle_CastleGate The gate outside opens for everyone by the shared flag GanonCastle_IsOpenMainGate; the escape's last gate opens when your own Zelda reaches it.
+family CrumblingGanonCastle_CrumblingBackground The tower falls apart around each player's own run.
+family CrumblingGanonCastle_CrumblingRubble The tower falls apart around each player's own run.
+flag EscapeFromCrumblingGanonCastle_* The escape is each player's own run with their own Zelda.
+flag Step_EscapeFromCrumblingGanonCastle The escape is each player's own run with their own Zelda.
+flag FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos Zelda's place in the last fight is each game's own.
+flag FinalBattleField_ZeldaPos_* Zelda's place in the last fight is each game's own.
+flag FinalBattleField_Cloud The last field's own sky, set by each game's fight.
+flag FinalBattleField_ShouldDeleteMasterSword The dropped Master Sword is each player's own to pick up.
+flag FinalBattleField_WhileGanonDown Set by each game's own Ganon as he goes down.
+flag InsideGanonCastle_NaviHint_* Navi's hints are each player's own.
+flag InsideGanonCastle_Dungeon_Room08_CandleWasReset Never read by the game; one player's own failed try (docs/dungeon.md).
+flag InsideGanonCastele_Dungeon_Room13_Ocarina Read by one room node whose value nothing uses; the room's result, Room13_Cleared, is shared.
 # Overworld flags (audit census-flags-overworld, 0.15.2). A flag the game sets and clears again is a state, not a result.
 flag Action_Obj_LakeHrl_StoneTablet_A_01 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
 flag Cow_Near_Hole Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.

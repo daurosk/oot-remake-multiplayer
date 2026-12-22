@@ -2348,11 +2348,11 @@ class OneTimeKeysTest(unittest.TestCase):
     def test_every_chest_a_seed_can_fill_is_shared(self):
         """A seed makes a chest of a trap chest and of a boss's heart container, and gives it an unused saved Bool of
         its own pick, so CoopChests::OpenedFlags cannot have it: the opened flag was shared by no list, and each
-        player took the item there. Every location of a seed (data/seed_chests.txt) must be in OpenedFlags or be
+        player took the item there. Every location of a seed (seed_chests.txt) must be in OpenedFlags or be
         listed here from the seed's own opened table; only the Treasure Chest Game's are left to each player."""
         here = os.path.dirname(os.path.abspath(__file__))
         spots = {}
-        for l in read(os.path.join(here, "data", "seed_chests.txt")).decode("utf-8").splitlines():
+        for l in read(os.path.join(here, "seed_chests.txt")).decode("utf-8").splitlines():
             if l and not l.startswith("#"):
                 kind, h, name = l.split(" ", 2)
                 spots[int(h, 16)] = (kind, name)

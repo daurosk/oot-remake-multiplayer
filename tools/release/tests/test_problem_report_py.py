@@ -1603,6 +1603,9 @@ class Kit(unittest.TestCase):
             "[hos host] coop: boss aim guess: Barinade's beam aims at her own Target slot 0 (refused: none seen)",
             "[hos host] coop: objects: look guess: Enemy_X torch expected off: no line refused it",
             "[hos host] coop: enemy form: form root guess: a root-only move no AI asks plays when asked; overturned by it refused",
+            "[hos host] coop: enemy form: form shot guess: verb 112 asked blind shoots the pack's CoopFormShot (N4); overturned by no shot (kind CoopForm_Octarock)",
+            "[hos host] coop: enemy form: form water guess: a water kind made on land moves by its own Walk / Swim (N6); overturned by 'form loco: STALLED' or speed 0 (kind CoopForm_Tektite)",
+            "[hos host] coop: enemy form: form wall guess: a wall / thread body made on the ground turns and bites (N5); overturned by it refused or the body falling (kind CoopForm_Skulltula)",
             "[hos host] coop: navi: our Npc_Navi is not on the actor list, sending NAVI_SAMPLE (not sent)",
             "[hos host] coop: drops: asked for the drops of Spot04 (not sent)",
             "[hos host] coop: objects: rolled Enemy_Keese shared as made 7 (not sent)",
@@ -1613,6 +1616,7 @@ class Kit(unittest.TestCase):
             self.assertFalse(pr.is_problem(line), line)
         for line in (
             "[hos host] coop: copy ctx: named 0x1a2b3c (Enemy_X, P2) wrote set(w3) hash 0x1234abcd at main+0x7ae3c4 (refused)",
+            "[hos host] coop: enemy form: form move: slot B verb 112 asked, refused",
             "[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 2, own asks refused 0; sample spacing avg 50 max 60 ms",
             "[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 0, own asks refused 10; sample spacing avg 50 max 60 ms",
             "[hos host] coop: objects: share remove 0x1a reason 2 (not sent)",

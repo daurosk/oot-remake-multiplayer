@@ -56,7 +56,7 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: hv preflight: .+ fail\s*$|' +
     'coop: copy ctx: .*\(seen, not refused\)\s*$|' +
     'coop: puppet: P\d+ \S+: carried: its player''s AS variables \(row 307\) are not written while carried|' +
-    'coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form root guess: |' +
+    'coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form (shot|water|wall|root) guess: |' +
     'coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|' +
     'coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|' +
     'coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|' +

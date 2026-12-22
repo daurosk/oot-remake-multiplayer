@@ -54,7 +54,8 @@ bool Has(const std::vector<std::string>& notes, const char* text) {
 
 TEST_CASE("switch share: the generated lines are the timed switches no CoopEyeSwitch line covers") {
     // 12 timed + 4 behind an asker guard (g3-objects) + 55 fire plugs (sync-holes p1) + 1 light plug (p2)
-    CHECK(CoopRoomObjects::SwitchPlugs().size() == 72);
+    // + 4 eyes of a statue (census-families-rest p10)
+    CHECK(CoopRoomObjects::SwitchPlugs().size() == 76);
     CHECK(Plate()->plug == "OnState");
     // The Water Temple fountain reads one switch's OffState.
     CHECK(CoopRoomObjects::SwitchPlugsOf("WaterTemple", "Obj_SwitchHit_A_06", {52.1f, 110.0f, -23.2f}).size() == 1);

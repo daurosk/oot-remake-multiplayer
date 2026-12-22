@@ -1172,6 +1172,65 @@ TEST_CASE("objects: a copy is placed where the owner's enemy was 100 ms ago") {
     CHECK(poses.empty());
 }
 
+TEST_CASE("objects: gohma-drop-copy: a boss put elsewhere in one walk is not run past her place on the copy") {
+    // Queen Gohma's own event puts her 17.6 m off, from the ceiling down, between two walks, and she stands there.
+    // Before, the copy ran on with that step as a speed (471 m/s) and rested 35 m further, under the floor, for ~1 s.
+    std::uint64_t walk = 37 * kMs;
+    SUBCASE("in one short walk") { walk = 37 * kMs; }
+    SUBCASE("in one long walk (a hitch: the step is slow enough to be a speed)") { walk = 300 * kMs; }
+    CoopCopyDelay::Instance().Reset();
+    Sync owner;
+    Sync other;
+    const auto gohma = [](std::uint64_t address, const proto::Vec3& at) {
+        Seen s = Enemy(address, 0x11, 48);
+        s.name = "Enemy_DungeonBoss_Gohma";
+        s.position = at;
+        return s;
+    };
+    const proto::Vec3 before{18.5f, 60.0f, 67.8f};
+    const proto::Vec3 after{6.7f, 47.0f, 67.6f};
+    Tick(owner, 0, {gohma(0x100, before)}, 1);
+    Tick(other, 0, {gohma(0x200, before)}, 2);
+    const proto::ObjectId id = *owner.IdOf(0x100);
+    REQUIRE(*other.IdOf(0x200) == id);
+    Own(owner, id, 1);
+    Own(other, id, 1);
+
+    const std::uint64_t drop = 1000 * kMs + walk;
+    std::uint64_t now = 940 * kMs;
+    const proto::Vec3 way{after[0] - before[0], after[1] - before[1], after[2] - before[2]};
+    const float jump = std::hypot(way[0], way[1], way[2]);
+    float past = 0.0f;     // how far past her new place, along the way she was put
+    float settled = 0.0f;  // how far from it once the jump's own easing (coop/presence/blend.hpp) is over
+    std::size_t placed = 0;
+    std::size_t still_samples = 0;
+    while (now < drop + 900 * kMs) {
+        // (walks 20 ms apart, but for the one she is put elsewhere in)
+        now = now == 1000 * kMs ? drop : now + 20 * kMs;
+        for (const auto& s : All<proto::ObjectSample>(Tick(owner, now, {gohma(0x100, now < drop ? before : after)}, 1))) {
+            still_samples += s.state.time.server_time_us > drop ? 1 : 0;
+            other.Receive(s);
+        }
+        Tick(other, now, {gohma(0x200, before)}, 2);
+        std::vector<CoopObjects::PoseWrite> poses;
+        other.Poses(now, poses);
+        if (now < drop || poses.empty()) {
+            continue;
+        }
+        ++placed;
+        const proto::Vec3& p = poses[0].position;
+        const proto::Vec3 off{p[0] - after[0], p[1] - after[1], p[2] - after[2]};
+        past = std::max(past, (off[0] * way[0] + off[1] * way[1] + off[2] * way[2]) / jump);
+        if (now >= drop + 500 * kMs) {
+            settled = std::max(settled, std::hypot(off[0], off[1], off[2]));
+        }
+    }
+    CHECK(placed > 0);
+    CHECK(past < 0.1f);
+    CHECK(settled < 0.1f);
+    CHECK(still_samples <= 1);  // her stop is said once, not at every walk
+}
+
 TEST_CASE("design-sync-smoothness-0152 P3: a turning copy with a lost sample is drawn on its curve, no kink or hop") {
     // Late 0: the sample after the lost one is here in time (the curve spans 100 ms). Late 40 ms: it is not, the copy
     // runs on past 1150 for ~33 ms first, slowing (up to ~2 cm behind), then takes that up without a hop.

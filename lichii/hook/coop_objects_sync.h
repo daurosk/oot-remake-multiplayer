@@ -1327,6 +1327,8 @@ public:
     }
     static constexpr std::uint64_t kExtrapolateUs = 150'000;
     static constexpr float kCopyMovingSq = 0.2f * 0.2f;  // P3: a copy moving over 0.2 m/s counts for its owner's delay
+    // gohma-drop-copy: a step between two walks faster than this (m/s) is the game putting the actor elsewhere, no speed.
+    static constexpr float kPlacedSpeedSq = 100.0f * 100.0f;
     static constexpr std::uint64_t kPoseStaleUs = 2'500'000;  // no sample this long: let it be
     // Row 178 (the Forest playtest): Phantom Ganon fell ~3 km in his owner's game, and our copy followed him
     // there, so the next owner (the hand-over after a down, then 'left') had no boss in the room either. A boss
@@ -2334,6 +2336,7 @@ private:
         bool sent_once = false;
         std::optional<coop::protocol::ObjectLife> sent_life;
         coop::protocol::Vec3 sent_position{};
+        coop::protocol::Vec3 sent_velocity{};  // gohma-drop-copy: a boss's stop is sent at once
         std::optional<coop::protocol::Quat> sent_rotation;
         std::optional<coop::protocol::ObjectLook> sent_look;  // row 344
         std::optional<coop::protocol::StatusLook> sent_status;  // design-enemy-status-looks P1

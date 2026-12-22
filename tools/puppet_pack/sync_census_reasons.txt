@@ -1,0 +1,47 @@
+# Why a family, a plug or a saved flag stays each player's own (sync_census.py reads this; fnmatch patterns).
+# <family|plug|flag> <pattern> <reason a player can read>. A family line covers its plugs. Never list an object here
+# to silence the census without a reason: add the hook's rule to the census instead (design-sync-holes-sweep-0152).
+
+# Doors and shutters open in each game from what they read (shared flags, keys, switches, kills): derived per game.
+family *SwitchShutter* Opens in each game from the shared flags, keys and switches it reads (derived per game).
+family *_Door Opens in each game from the shared flags and keys it reads (derived per game).
+family Door_* Opens in each game from the shared flags and keys it reads (derived per game).
+family *DoorChainLock A lock's state is its saved flag and the shared small keys (derived per game).
+
+# design-sync-holes-sweep-0152 section 4.5 verdicts (KEEP per player).
+family Fairy_HidingHole_FairyFountain A fairy heals the player who catches it; a fountain refills each time you enter.
+family Fairy A fairy heals the player who catches it.
+family FairySpirit A fairy heals the player who catches it.
+family FairySpirit_AppearPoint_* Each player's song calls their own fairy.
+plug GossipStone.IsCreateCompleteFairySpirit Each player's song calls their own fairy at a gossip stone.
+family CrumblingGanonCastle_CrumblingPlatform They fall under the player who walks there. A path never closes for a player who has not used it.
+family *FallingRockManager They fall under the player who walks there. A path never closes for a player who has not used it.
+family HookShotTarget Targets are scenery; the ones a switch reveals come with the switch.
+family *_HookShotTarget Targets are scenery; the ones a switch reveals come with the switch.
+family ScarecrowMarker Your own song calls your own scarecrow.
+family WarpPoint Each player warps on their own.
+family *_WarpPoint Each player warps on their own.
+
+# Minigames, tutorials and one player's own events (appendix A, "per player").
+family HrlCity_Shop_* A shop minigame is played by one player in their own game.
+family Shop_* A shop minigame is played by one player in their own game.
+family LonLon_Hurdle One player's own horse course.
+family LostWood_Target One player's own target game.
+family AttentionRock One player's own lesson (the Z-target tutorial).
+family Common_Bed Each player sleeps in their own game.
+family SinkingLure The fishing pond is each player's own.
+family ZoraDomain_DivingGame One player's own diving game.
+family Animal_Dog_* A dog follows its own player; each game runs its own (coop_objects_sync.cpp IsOwnFollower).
+family Animal_Epona_* Epona comes to her own rider; the ride sync shows the other player's (IsOwnFollower, coop_ride.h).
+family Animal_Horse A horse comes to the player who called it; each game runs its own (IsOwnFollower).
+family Animal_Horse_For_Ingo A horse comes to the player who called it; each game runs its own (IsOwnFollower).
+plug Animal_Cucco*.IsLifted Each player carries their own cucco (design appendix A: per player).
+plug Animal_Cucco_HrlCity.IsActiveAngryMode The cuccos turn on the player who hit them (design appendix A: per player).
+plug Animal_Dog_*.IsTakenAway A lost dog follows the player who found it (design appendix A: per player).
+plug Animal_Epona_Adult.IsFollowingRider Epona follows the player who rides her (design appendix A: per player).
+plug Animal_SuperCucco.IsLifted Each player carries their own cucco (design appendix A: per player).
+plug TimeTemple_MasterSword.ReceiveDoAction Each player draws the sword in their own game (design appendix A: per player).
+
+# Saved flags that are one player's own.
+flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
+flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.

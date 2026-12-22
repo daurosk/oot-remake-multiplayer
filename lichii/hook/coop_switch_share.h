@@ -45,6 +45,10 @@
 // switch, so the beam it throws (Obj_SpiritTemple_RayShaft_A_06) is there in every game while one game's light falls on
 // it. Log: "sync: light from P<n>: ...".
 //
+// census-families-rest p10: and the four eyes of the Gerudo Training Ground's statue (IsOn_*), with the guard "own"
+// as a room's torches: two players who each hit some of them finish it in both games. The statue's AI writes each plug
+// every frame from its own eye state, so a hold that is let go reads 0 again. Log: "sync: eye from P<n>: ...".
+//
 // Solo: no other player in the scene, nothing is sent; no SWITCH_STATE received, nothing is held. Reads only.
 // LICHII_COOP_SWITCH_SHARE=0 turns it off; =probe sends and logs but never sets. No emulator code
 // (tests/lichii/switch_share_test.cpp).
@@ -92,10 +96,12 @@ struct Seen {
     std::optional<bool> asker_here;
 };
 
-// A plug to set this frame (another player's switch is on, ours is not).
+// A plug to set this frame (another player's switch is on, ours is not). `value` 0: a line's opposite plug
+// (SwitchPlug::clears), kept off while the hold is on.
 struct Hold {
     std::uint64_t address = 0;
     std::uint32_t key = 0;
+    std::uint8_t value = 1;
     bool operator==(const Hold&) const = default;
 };
 

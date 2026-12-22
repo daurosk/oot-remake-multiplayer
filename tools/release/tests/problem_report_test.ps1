@@ -195,6 +195,39 @@ Check (-not (Test-ProblemLine '[hos host] coop: objects: 0x1a2b3c4d: its own pla
 Check (-not (Test-ProblemLine '[hos host] coop: world: 0123456789abcdef Obj_Tombstone_A_01 moved here with no Link of ours at it: not a push of ours, not sent (the pusher''s game owns it); our Link 12.0 m across')) 'filter-42: routine line 5'
 Check (Test-ProblemLine '[hos host] coop: awake: held now 6 (cap 6), holds 9, cap skips 3, refused skip asks 216 calc, 216 level, 0 tier') 'filter-42: problem line 1 stays a problem'
 Check (Test-ProblemLine '[hos host] coop: host: spawn guard: refused player 2 (Bob) in Kokiri Forest: placed announce 5: far from its Link') 'filter-42: problem line 2 stays a problem'
+# filter-43 (0152): routine lines of kit v0.15.1; their failing forms stay problems
+Check (-not (Test-ProblemLine '[hos host] coop: hv preflight: Saria no ready fail')) 'filter-43: routine line 1'
+Check (-not (Test-ProblemLine '[hos host] coop: copy ctx: named 0x1a2b3c (Enemy_X, P2) wrote set(w3) hash 0x1234abcd at main+0x7ae3c4 (seen, not refused)')) 'filter-43: routine line 2'
+Check (-not (Test-ProblemLine '[hos host] coop: puppet: P2 CoopPuppet_Adult_Red: carried: its player''s AS variables (row 307) are not written while carried, as its bones are not (its AS shows its player''s command alone, as a Link copy''s)')) 'filter-43: routine line 3'
+Check (-not (Test-ProblemLine '[hos host] coop: boss aim guess: Barinade''s beam aims at her own Target slot 0 (refused: none seen)')) 'filter-43: routine line 4'
+Check (-not (Test-ProblemLine '[hos host] coop: objects: look guess: Enemy_X torch expected off: no line refused it')) 'filter-43: routine line 5'
+Check (-not (Test-ProblemLine '[hos host] coop: enemy form: form root guess: a root-only move no AI asks plays when asked; overturned by it refused')) 'filter-43: routine line 6'
+Check (-not (Test-ProblemLine '[hos host] coop: enemy form: form shot guess: verb 112 asked blind shoots the pack''s CoopFormShot (N4); overturned by no shot (kind CoopForm_Octarock)')) 'filter-43: routine line 6 shot'
+Check (-not (Test-ProblemLine '[hos host] coop: enemy form: form water guess: a water kind made on land moves by its own Walk / Swim (N6); overturned by ''form loco: STALLED'' or speed 0 (kind CoopForm_Tektite)')) 'filter-43: routine line 6 water'
+Check (-not (Test-ProblemLine '[hos host] coop: enemy form: form wall guess: a wall / thread body made on the ground turns and bites (N5); overturned by it refused or the body falling (kind CoopForm_Skulltula)')) 'filter-43: routine line 6 wall'
+Check (Test-ProblemLine '[hos host] coop: enemy form: form move: slot B verb 112 asked, refused') 'filter-43: problem line 3 stays a problem'
+Check (-not (Test-ProblemLine '[hos host] coop: navi: our Npc_Navi is not on the actor list, sending NAVI_SAMPLE (not sent)')) 'filter-43: routine line 7'
+Check (-not (Test-ProblemLine '[hos host] coop: drops: asked for the drops of Spot04 (not sent)')) 'filter-43: routine line 8'
+Check (-not (Test-ProblemLine '[hos host] coop: objects: rolled Enemy_Keese shared as made 7 (not sent)')) 'filter-43: routine line 9'
+Check (-not (Test-ProblemLine '[hos host] coop: ocarina heard: our game started ''Note_A'' on user 0x12 (cmd ''Wait''): note, not sent (our command is not playing the Ocarina)')) 'filter-43: routine line 10'
+Check (-not (Test-ProblemLine '[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 0, own asks refused 0; sample spacing avg 50 max 60 ms')) 'filter-43: routine line 11'
+Check (-not (Test-ProblemLine '[hos host] coop: boss aim: Enemy_X not steered (N4 failed: no target): one owner, it goes at the owner''s Link')) 'filter-43: routine line 12'
+Check (Test-ProblemLine '[hos host] coop: copy ctx: named 0x1a2b3c (Enemy_X, P2) wrote set(w3) hash 0x1234abcd at main+0x7ae3c4 (refused)') 'filter-43: problem line 1 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 2, own asks refused 0; sample spacing avg 50 max 60 ms') 'filter-43: problem line 2 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 0, own asks refused 10; sample spacing avg 50 max 60 ms') 'filter-43: problem line 3 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: objects: share remove 0x1a reason 2 (not sent)') 'filter-43: problem line 4 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: drops: sent take P1#0x2 reason 1 (not sent)') 'filter-43: problem line 5 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: ocarina heard: our game started ''Song'' on user 0x12 (cmd ''Wait''): id 4 not sent (limiter)') 'filter-43: problem line 6 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: net: Steam way lost: back on LAN') 'filter-43: problem line 7 stays a problem'
+Check ((Get-ProblemKind '[hos host] coop: net: ways: straight 40 ms, Steam 90 ms (3 of 20 lost): using straight') -eq 'way') 'filter-43: way line 1'
+Check ((Get-ProblemKind '[hos host] coop: net: ways: back on the straight way') -eq 'way') 'filter-43: way line 2'
+# quiet-mod-label-refused-0152
+Check (-not (Test-ProblemLine '[hos host] coop: mod save-profiles: label_set refused: a slot is 0 to 7 (said once)')) 'mod label refusal is the mod''s note'
+Check (Test-ProblemLine '[hos host] coop: mod save-profiles: data_set refused: too big (said once)') 'mod label: neighbour 1 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: labels: label_set refused: a slot is 0 to 7') 'mod label: neighbour 2 stays a problem'
+Check (-not (Test-ProblemLine '[hos host] coop: bosses: a boss copy''s CCT move state has one writer, its owner (wrap 63, patch 0102 / patches-v4 0093): its own asks refused')) 'cct writer: the gate on is routine'
+Check (-not $script:ProblemRoutineRx.IsMatch('[hos host] coop: bosses: a boss copy''s CCT move state wrapped, off by LICHII_COOP_CCT_GATE: its own asks run')) 'cct writer: the routine rule leaves the gate off by env alone'
+Check (-not $script:ProblemRoutineRx.IsMatch('[hos host] coop: bosses: a boss copy''s CCT move state not wrapped in this hookshot.exe: its own asks run (put back each frame)')) 'cct writer: the routine rule leaves the change not wrapped alone'
 Check (-not (Test-ProblemLine '[hos host] coop: guard: crash handler is on')) 'a note that mentions a crash is not a problem'
 Check (-not (Test-ProblemLine '[hos host] coop: actors: unfailing wrongness')) 'the words are whole words'
 Check (Test-ProblemLine '[hos host] coop: link: lost the server') 'lost, as the module writes it, is a problem'
@@ -249,6 +282,10 @@ Check ($null -ne $rw2 -and $rw2.Count -eq 1) 'beside a problem the direct way li
 Check ($null -ne $rw2 -and $rw2.Text.Contains('Ways to the host (how room guests reached the host; not problems):')) 'beside a problem the direct way lines are their own section'
 $rwTail = if ($null -ne $rw2) { ($rw2.Text -split 'Ways to the host', 2)[1] } else { '' }
 Check (@('guest let through, after', 'no, another join password', 'result punched', 'silent 10 s, now through the relay' | Where-Object { $rwTail.Contains($_) }).Count -eq 4 -and -not $rwTail.Contains('could not answer')) 'all four direct way lines are in "Ways to the host", the problem is not'
+$netWays = @('[hos host] coop: net: ways: straight 40 ms, Steam 90 ms (3 of 20 lost): using straight', '[hos host] coop: net: ways: back on the straight way')
+Check ($null -eq (Get-Report13 'w3' $netWays)) 'filter-43: the net ways lines alone make no report'
+$rw4 = Get-Report13 'w4' ($netWays + @($near13))
+Check ($null -ne $rw4 -and $rw4.Count -eq 1 -and ($rw4.Text -split 'Ways to the host', 2)[1].Contains('3 of 20 lost')) 'filter-43: net ways lines are listed under Ways, not counted'
 Check ($null -ne $r4 -and $r4.Count -eq 2 -and $r4.Text -match 'timed out before it gave an actor') 'a pair line beside its abandon line is a problem'
 $r5 = Get-Report13 '5' @($pair13, $near13)
 Check ($null -ne $r5 -and $r5.Count -eq 1 -and $r5.Text -notmatch 'timed out before it gave an actor') 'a pair line beside another problem is dropped'
@@ -542,6 +579,7 @@ foreach ($c in @(
     @{ l = '[hos host] coop: link ended: left (this game stopped co-op: Leave, another Host or Join, or its exit; up 90 s; path relay)'; k = 'context' }
     @{ l = '[hos host] coop: rejoin try 2 failed: no answer to the join (the host''s server did not answer the join in time; last packet 4000 ms ago; path direct (server))'; k = 'context' }
     @{ l = '[hos host] coop: rejoin try 3 got back in'; k = '' }
+    @{ l = '[hos host] warning: coop: link loop: stopped after 4 drops in 62 s (timeout)'; k = 'problem' }
     @{ l = '[hos host] warning: coop: link keeps ending: timeout, 3 times in 5 min (the lines ''coop: link ended:'' above say more)'; k = 'problem' }
     @{ l = '[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)'; k = 'context' }
     @{ l = '[hos Presentation Thread] coop: teleport: stopped: the connection was lost'; k = 'context' }
@@ -746,6 +784,42 @@ $seen = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 [void](New-ProblemReport @($ctLog) $seen (Join-Path $tmp 'seen') '' 'Testuser' 'TESTPC-01')
 $againTails = New-Object 'System.Collections.Generic.List[string]'
 Check ($null -eq (New-ProblemReport @($again) $seen (Join-Path $tmp 'seen') '' 'Testuser' 'TESTPC-01' $null $null $againTails) -and $againTails.Count -eq 32) 'a crash seen before: no report, the lines kept for the record'
+
+# fix-crash-line-never-deduped-0152 (report 2197 came without its "CRASH: exception" line): a crash is known by where it
+# stopped; one not reported before brings all its lines, one reported before makes no report (as the Linux kit)
+function New-CrashLog([int]$N, [string]$Off = '0x12d53c0', [string]$Read = '0x10', [string[]]$More = @()) {
+    New-Log "cr0152_$N.txt" ('{0:d32}' -f $N) ($More + @(
+        "[hos Presentation Thread] CRASH: exception 0xc0000005 (read $Read, guest 0xfffff00000000010) at hookshot_coop.dll+$Off",
+        '[hos Presentation Thread] CRASH: host backtrace: hookshot_coop.dll+0x12d53c0 longshot-game.exe+0x3e47b11',
+        "[hos Presentation Thread] CRASH: thread Presentation Thread, sp $Read",
+        '[hos Presentation Thread] CRASH:   x0  0000000000000001  x1  0000000000000002',
+        '[hos Presentation Thread] CRASH: guest backtrace: lr 0x80547f7c 0x805904b8 0'))
+}
+function New-CrashReport([string[]]$Logs, [switch]$HasCrash) {
+    $r = New-ProblemReport $Logs $script:crState (Join-Path $tmp 'cr0152') '' 'Testuser' 'TESTPC-01' -HasCrash:$HasCrash
+    if ($null -eq $r) { return $null }
+    @{ Count = $r.Count; Text = (Read-ReportZip $r.Zip) }
+}
+$crState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+foreach ($e in (Read-ProblemRun (New-CrashLog 1) (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values) { $crState.sent[(Get-ProblemFingerprint $e.Line)] = '2026-12-01' }
+$cr = New-CrashReport @(New-CrashLog 2)
+Check ($cr.Count -eq 4 -and $cr.Text -match 'read 0x10, guest 0xfffff00000000010\) at hookshot_coop\.dll\+0x12d53c0') '0152: prints an older kit kept hide no crash line'
+Check ($null -eq (New-CrashReport @(New-CrashLog 3 '0x12d53c0' '0x7f0012345678'))) '0152: the same place again: no report'
+$cr = New-CrashReport @(New-CrashLog 4 '0x12d5400')
+Check ($cr.Count -eq 4 -and $cr.Text -match '\+0x12d5400' -and $cr.Text -match 'guest backtrace' -and $cr.Text -match 'thread Presentation') '0152: another place: every line of it'
+$cr = New-CrashReport @(New-CrashLog 5 '0x12d5400' '0x20' @('[hos host] warning: coop: flags: could not apply'))
+Check ($cr.Count -eq 1 -and $cr.Text -match '\(read 0x20,') '0152: a known crash goes with a new problem, not counted'
+$cr = New-CrashReport @(New-CrashLog 6 '0x12d5400' '0x30') -HasCrash
+Check ($cr.Count -eq 0 -and $cr.Text -match '\(read 0x30,') '0152: a known crash goes with its new record'
+$cr = New-CrashReport @((New-CrashLog 7 '0x77'), (New-CrashLog 8 '0x99'), (New-CrashLog 9 '0x77' '0x44'))
+Check ($cr.Count -eq 8 -and $cr.Text -match '2x \[hos Presentation Thread\] CRASH: exception .*\+0x77' -and $cr.Text -match '1x \[hos Presentation Thread\] CRASH: exception .*\+0x99') '0152: two crashes in one report, both whole'
+$crKey = { param($h, $t) Get-ProblemCrashKey @("[hos a] CRASH: $h", "[hos a] CRASH: host backtrace: $t") }
+$crAbort = 'abort() on thread ModuleSystemWorker{0} at ucrtbase.dll+0x7a: the process ends here'
+$crTrace = 'ntdll.dll+0x1 ucrtbase.dll+0x7a hookshot_coop.dll+0x{0} longshot-game.exe+0x7'
+Check ((& $crKey ($crAbort -f 3) ($crTrace -f 5)) -eq (& $crKey ($crAbort -f 5) ($crTrace -f 5))) '0152: abort() from one caller is one crash'
+Check ((& $crKey ($crAbort -f 3) ($crTrace -f 5)) -ne (& $crKey ($crAbort -f 3) ($crTrace -f 6))) '0152: abort() from another caller is another'
+Check ((Get-ProblemKind '[hos host] CRASH: exception 0xc0000005 (read 0) at /home/x/.local/share/squadala/s/longshot-game+0x12') -eq 'problem') '0152: no routine rule takes a CRASH line'
+Check ((Get-ProblemKind '[hos host] CRASH: [x1+00000] 00 11') -eq '' -and (Get-ProblemKind '[hos host] coop: samples: 3.0 written/s, 0 refused/s') -eq '') '0152: dumps and rates stay routine'
 
 # tooling-crash-record-boss-brains-0144 (row 1313): every boss brain line before the crash (the newest 60) goes with the
 # last 30 coop: lines, each once, in the log's order; other boss lines do not

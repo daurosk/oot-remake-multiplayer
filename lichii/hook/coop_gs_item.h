@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// A randomizer's Gold Skulltula item ("<pickup>_GS") ends after its get event (design-rando-gs-item-stays-0152).
+// A randomizer's Gold Skulltula item ("<pickup>_GH", in old seeds "<pickup>_GS") ends after its get event
+// (design-rando-gs-item-stays-0152, fix-gs-hanging-item-0152).
 //
 // With shuffled Skulltulas the randomizer puts a pickup in the token's place and saves the Skulltula only when that
 // actor dies with reason 10 (LifeDepleted), as the token does. The game's pickup update asks for that death once, in
@@ -38,8 +39,23 @@ inline constexpr unsigned kGsAskEvery = 5;         // walks between two asks
 inline constexpr unsigned kGsAskMost = 12;
 inline constexpr unsigned kLinesMost = 24;         // state lines an actor may write
 
-// The randomizer's names: a pickup's own name and "_GS".
-inline bool IsGsItem(std::string_view name) { return name.size() > 3 && name.ends_with("_GS"); }
+// The randomizer's names (pickup_pack/kit.rs): a pickup's own name and "_GH" (HANG, hangs where the token hangs: every
+// Skulltula's item since v0.7.0, slice/skull_kit.rs kit_actor) or "_GS" (SUFFIX, falls to the floor: before v0.7.0).
+// Both carry the token's graph and death table, so both are saved by death reason 10 alone. The one name test: the world
+// sync's (CoopWorld::IsSeedGoldDrop) is this one.
+inline constexpr std::array<std::string_view, 2> kGsSuffixes{"_GH", "_GS"};
+inline constexpr std::string_view kGsPrefix = "Obj_";
+inline bool IsGsItem(std::string_view name) {
+    if (!name.starts_with(kGsPrefix)) {
+        return false;
+    }
+    for (const std::string_view suffix : kGsSuffixes) {
+        if (name.size() > kGsPrefix.size() + suffix.size() && name.ends_with(suffix)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Whether a death is under way, as the game's pickup update tests it before it asks (main+0x2e891f0, 0x2e89b14): bit 0
 // alone is a death asked before and over (its steps, bits 1-3, are 0 again), and the game asks again then.
@@ -50,7 +66,7 @@ inline bool Refuses(std::uint16_t bits) { return (bits & 0x20) != 0; }
 
 using Stamp = std::array<std::uint64_t, 3>;  // what tells an actor from another at the same address
 
-// One "_GS" actor as a walk read it.
+// One such actor as a walk read it.
 struct Seen {
     std::uint64_t address = 0;
     std::string name;

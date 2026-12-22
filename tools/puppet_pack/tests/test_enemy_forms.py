@@ -576,7 +576,7 @@ class CheckFormTest(unittest.TestCase):
         for _, actor in enemy_forms.FORMS[20:24]:
             self.assertEqual(enemy_forms.MOVES[actor], (("Walk", 1, False), ("BasicAttack", 112, False)))
         self.assertEqual(enemy_forms.COMMON_MOVES, (("Wait", 40, False),))  # (every row's rest, unchanged)
-        self.assertEqual(len(enemy_forms.KINDS), 45)  # (+ phase 2's five floaters, phase 3's three ground kinds, phase 4's four)
+        self.assertEqual(len(enemy_forms.KINDS), 47)  # (+ phase 2's five floaters, phase 3's three ground kinds, phase 4's four)
 
     def test_the_floaters_ask_their_own_moves(self):
         # design-form-kinds-families-0143 phase 2 (appendix B): the five floaters, after the flyers.
@@ -681,7 +681,15 @@ class CheckFormTest(unittest.TestCase):
                          (("Walk", 1, True), ("BasicAttack", 112, False), ("Provoke", 80, False), ("Cower", 89, False)))
         for sister in ("CoopForm_Poe_Amy", "CoopForm_Poe_Beth", "CoopForm_Poe_Joelle"):
             self.assertEqual(enemy_forms.MOVES[sister], enemy_forms.MOVES["CoopForm_Poe"], sister)
-        self.assertEqual(len(enemy_forms.KINDS), 45)
+
+    def test_the_composer_brothers_ask_the_poes_moves(self):
+        # design-forms-missing-kinds-0152 phase 2: Sharp and Flat after the mini-bosses. The Big Poe and the field Poe are
+        # no rows (no EnemyAttack sensor; the romfs test pins it).
+        self.assertEqual([a for _, a in enemy_forms.FORMS[45:]], ["CoopForm_Poe_Sharp", "CoopForm_Poe_Flat"])
+        for brother in ("CoopForm_Poe_Sharp", "CoopForm_Poe_Flat"):
+            self.assertEqual(enemy_forms.MOVES[brother], enemy_forms.MOVES["CoopForm_Poe"], brother)
+            self.assertNotIn(brother, enemy_forms.FORM_SHOTS)
+        self.assertEqual(len(enemy_forms.KINDS), 47)
 
     def test_the_rest_is_root_only_only_for_rest_root_only_kinds(self):
         # design-form-kinds-families-0143 R1: Wait 40 stays every kind's rest; check_form takes it as root_only only
@@ -734,6 +742,22 @@ class CheckFormTest(unittest.TestCase):
             with self.assertRaisesRegex(enemy_forms.FormError, "no AI of Enemy_Biri asks Wait"):
                 enemy_forms.check_form(packs["Enemy_Biri"], "Enemy_Biri", "CoopForm_Biri", gai,
                                        build.flatten_actor_param, build.ref_to_member)
+        # design-forms-missing-kinds-0152 phase 2: Sharp's and Flat's Vanish is refused too; the Big Poe and the field Poe
+        # have no EnemyAttack body sensor, so they are not rows (the rest of the check passes: root-only moves).
+        for brother in ("Enemy_Poe_Sharp", "Enemy_Poe_Flat"):
+            actor = "CoopForm_" + brother[len("Enemy_"):]
+            with mock.patch.dict(enemy_forms.MOVES, {actor: poe}):
+                with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Vanish"):
+                    enemy_forms.check_form(packs[brother], brother, actor, gai, build.flatten_actor_param,
+                                           build.ref_to_member)
+        for enemy in ("Enemy_Poe_Big", "Enemy_Poe_Hyrule"):
+            actor = "CoopForm_" + enemy[len("Enemy_"):]
+            pack = read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
+            row = (("Walk", 1, True), ("BasicAttack", 112, True), ("Transform", 100, True))
+            with mock.patch.dict(enemy_forms.MOVES, {actor: row}), \
+                    mock.patch.object(enemy_forms, "REST_ROOT_ONLY", (actor,)):
+                with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
+                    enemy_forms.check_form(pack, enemy, actor, gai, build.flatten_actor_param, build.ref_to_member)
         holder = build.ref_to_member(dict(build.flatten_actor_param(packs["Enemy_Poe"], "Enemy_Poe"))["ActorHolderRef"])
         self.assertIn(b"Weapon_PoeCantera", packs["Enemy_Poe"][holder])
         # design-form-kinds-families-0143 phase 3: the Floormaster's Hide (its divide) and the Leevers' Disappear are

@@ -123,6 +123,24 @@ constexpr SheetRow kSheet[]{
     {"dins_ember", {9000, 8000, 7000, 6000, 5500}, {1, 1, 1, 1, 1}, {67, 83, 100, 117, 133}, 6},
     {"nut_burst", {7000, 6500, 6000, 5500, 5000}, {1, 2, 3, 4, 5}, {0, 0, 0, 0, 0}, 0},
     {"chu_pack", {8000, 7000, 6000, 5500, 5000}, {1, 1, 2, 2, 3}, {300, 350, 200, 250, 200}, 2},
+    // design-trial-cool-abilities-0152 P2 (section 3 table): the condition rows have no hit of their own (pct 0 here,
+    // 100 in the table: the game's), spin_tempest's bombs are bomb_bloom's Item_Bomb, the orbit copies hit nothing.
+    {"storm_call", {6000, 5500, 5000, 4500, 4000}, {2, 3, 4, 5, 6}, {0, 0, 0, 0, 0}, 0},
+    {"frost_nova", {10000, 9500, 9000, 8000, 7000}, {3, 4, 5, 6, 8}, {0, 0, 0, 0, 0}, 0},
+    {"fire_trail", {500, 500, 500, 500, 500}, {2, 2, 3, 3, 4}, {0, 0, 0, 0, 0}, 0},
+    {"spin_tempest", {8000, 7500, 7000, 6500, 6000}, {1, 2, 2, 3, 4}, {250, 150, 200, 150, 150}, 1},
+    {"boomerang_orbit", {3000, 2750, 2500, 2250, 2000}, {1, 1, 2, 2, 3}, {0, 0, 0, 0, 0}, 0},
+    {"fairy_guardian", {15000, 13500, 12000, 10500, 9000}, {1, 1, 1, 1, 1}, {0, 0, 0, 0, 0}, 0},
+};
+// P2: the base hit of a row the generated block above does not read (its actor: none, a pack model, or another
+// row's): {row, the row whose actor it makes ({}: no hit of its own)}.
+struct MadeAs {
+    std::string_view row;
+    std::string_view as;
+};
+constexpr MadeAs kMadeAs[]{
+    {"storm_call", {}}, {"frost_nova", {}}, {"fire_trail", {}}, {"spin_tempest", "bomb_bloom"},
+    {"boomerang_orbit", {}}, {"fairy_guardian", {}},
 };
 // Might and Haste are appendix A3's as they are (every assert passes with them); Bloom and the Ward are this sheet's
 // (A3's bloom fails assert 1, A2's ward assert 4), and the table (coop_rogue_arsenal.h) holds the same numbers.
@@ -153,6 +171,11 @@ int BaseHit(std::string_view row) {
     for (const EffectHit& e : kEffectHits) {
         if (e.row == row) {
             return e.hit;
+        }
+    }
+    for (const MadeAs& m : kMadeAs) {
+        if (m.row == row) {
+            return m.as.empty() ? 0 : BaseHit(m.as);
         }
     }
     return -1;

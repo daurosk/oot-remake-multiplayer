@@ -449,7 +449,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             r.address = it->second;
             copy_addresses_.insert(r.address);
             r.live = true;
-        } else if (r.live && !r.blasted && Explodes(r.actor) &&
+        } else if (r.live && !r.blasted && !r.in_our_round && Explodes(r.actor) &&  // (a stand-in's going is no blast)
                    (!r.removed || *r.removed == proto::RemoveReason::exploded)) {
             // Our copy bomb went off by itself (its own fuse, or a hit): its
             // blast may hurt this game's enemies. Not one the owner removed
@@ -893,7 +893,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (due && !r.blasted) {
             ++blown_on_time_;
         }
-        const bool explode = due || (r.removed && *r.removed == proto::RemoveReason::exploded);
+        // audit-minigames-coop-0152: during our own bowling round another player's bombchu is a stand-in (no body, no
+        // blast: it must not hit our targets). It changes kind when the round starts or ends, not once it is gone
+        // (one gone before our director made it still takes the round's word: no blast).
+        if ((!r.removed || r.address == 0) && CoopBombShare::IsBombchu(r.actor) && r.in_our_round != own_bowling_) {
+            r.in_our_round = own_bowling_;
+            if (!r.held) {
+                Rekey(r, false);
+            }
+        }
+        const bool explode =
+            !r.in_our_round && (due || (r.removed && *r.removed == proto::RemoveReason::exploded));
         if (explode && r.held) {
             // Issue 169: it went off in the owner's hands. The held stand-in
             // cannot explode: the game's own bomb is made there, then blown.
@@ -949,7 +959,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             c.rotation = CoopPuppet::QuatToMatrix(*r.rotation);
         }
         c.setter = setter_;
-        c.held = r.held;
+        c.held = r.held || r.in_our_round;
         if (r.held) {
             c.holder = r.player;  // row 414 step 2
         }
@@ -1068,14 +1078,15 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             CoopProjectiles::TheBlasts().Add(c.position, now_us);
             r.blasted = true;
         }
-        if (c.act == Act::show && CoopBombShare::HiddenWhileHeld(r.actor, r.held, held_chu_stand_in_)) {
+        if (c.act == Act::show && CoopBombShare::HiddenWhileHeld(r.actor, c.held, held_chu_stand_in_)) {
             // fix-owner5b-u4: another player's bombchu in their hands is not made here when the pack has no
             // liftless stand-in (fix-owner5c-u6: CoopShot_Bombchu; the game's own one fell through the hands). A
             // live one of an earlier key is deleted (not listed); the let-go's new key (Rekey) makes it there.
             if (!r.hidden_said) {
                 r.hidden_said = true;
                 bomb_notes_.push_back("bombchu copy " + std::to_string(r.key) + " of P" + std::to_string(r.player) +
-                                      ": held by its owner, not made here (made when let go)");
+                                      (r.held ? ": held by its owner, not made here (made when let go)"
+                                              : ": our bowling round runs, not made here"));
             }
             ++it;
             continue;
@@ -1360,6 +1371,11 @@ void Sync::Adopt(std::uint64_t now_us) {
         mine_[r.address] = std::move(m);
         it = copies_.erase(it);
     }
+}
+
+bool Sync::HasBombchuCopy() const {
+    return std::any_of(copies_.begin(), copies_.end(),
+                       [](const auto& e) { return CoopBombShare::IsBombchu(e.second.actor); });
 }
 
 void Sync::Rekey(Remote& r, bool held) {
@@ -2482,6 +2498,15 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         given_up_.clear();
     }
     std::erase_if(remade_, [this](const auto& e) { return Wanted(e.first) == nullptr; });
+    // fix-hv-combat-0152: another player's form keeps one key for the whole form, but its copy goes and is wanted again
+    // under it (they were not heard for a while, PvP switched, they fell and stood up). Kept as started, it was never
+    // made again: no body to strike, their game dropping our geometric hits. Not wanted and out of its slot: forgotten.
+    // One that went by itself while wanted, or was given up, stays as it was.
+    std::erase_if(started_, [this](std::uint64_t key) {
+        return (key & kFormCopyKeyBit) != 0 && (key >> 59) == 0 && Wanted(key) == nullptr &&
+               given_up_.count(key) == 0 &&
+               std::none_of(slots_.begin(), slots_.end(), [key](const Slot& s) { return s.key == key; });
+    });
     // Row 392: followed copies (Copy::velocity) no longer wanted or followed: they start again when they are.
     std::erase_if(follow_, [this](const auto& f) {
         const Copy* c = Wanted(f.first);
@@ -2973,7 +2998,9 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         if (!Due(copy, now_ms)) {
             continue;
         }
-        if (CoopProjectiles::IsImpact(copy.actor) || copy.actor == CastFieldStandIn("DinFire")) {
+        if (CoopProjectiles::IsImpact(copy.actor) || copy.actor == CastFieldStandIn("DinFire") ||
+            copy.actor == StandIn("Weapon_Boomerang")) {
+            // (design-trial-cool-abilities-0152 P2: boomerang_orbit asks for the pack's boomerang model by its name)
             // Issue 166: ours only; a pack without them never gets the create (row 343: nor the cast fields',
             // never the game's own ExpandFireField, which would burn and hit here).
             std::lock_guard lock(mutex_);
@@ -3171,6 +3198,7 @@ Director& TheDirector() {
 #include "coop_objects.h"  // OurLinkActor (row 177)
 #include "coop_flags.h"  // EmulatorMemory
 #include "coop_pvp_game.h"
+#include "coop_quest.h"  // LiveStep (audit-minigames-coop-0152)
 #include "coop_core_switches.h"
 #include "coop_svc.h"
 #include "coop_rogue_effects_make.h"  // Trial of Courage P1b: effect copies (N4)
@@ -3277,6 +3305,16 @@ public:
         sync_.SetOurHeld(TheDirector().OurHeld());  // row 390: our own bombs' hold, the game's word
         sync_.SetHeldStandIns(TheDirector().HeldStandInsLive());  // row 501 F3a
         sync_.SetHeldChuStandIn(TheDirector().HeldStandInReady("Item_Bombchu"));  // fix-owner5c-u6
+        sync_.SetOwnBowling(sync_.HasBombchuCopy() &&
+                            CoopBombShare::OwnBowlingRound(CoopQuest::LiveStep(
+                                [&memory](std::uint64_t at, void* out, std::size_t size) {
+                                    if (at < 0x1000 || !memory.IsValidVirtualAddressRange(at, size)) {
+                                        return false;
+                                    }
+                                    memory.ReadBlockUnsafe(at, out, size);
+                                    return true;
+                                },
+                                main_, CoopBombShare::kBowling)));
         const auto live = TheDirector().Live();
         sync_.SetRunnerMade(Director::RogueAddresses(live));  // Trial of Courage P1b: the Runner's own (empty: no run)
         {

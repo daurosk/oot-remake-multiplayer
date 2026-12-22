@@ -75,6 +75,84 @@ def hearted():
                                new_id=lambda name: 0x7777)
 
 
+def shared_list():
+    """A layout with two parts whose override lists are one block, as a randomizer seed's PaSystemMenu_00.buil had
+    (fix-seed-layout-boot-crash-0152)."""
+    lay = sl.Layout(make_layout())
+    items = lay.root.ptr[0xC0].items
+    for name in ("Pa_Src_00", "Pa_Two_00"):
+        part = sl.Node("Part", bytes(0x48))
+        prop = sl.Node("PartProp", bytes(24))
+        prop.ptr[0x0] = sl.Arr(null=True)
+        part.ptr[0x0] = sl.cstr("PaHeart_00")
+        part.ptr[0x8], part.ptr[0x28] = sl.Arr([sl.Node("leaf", b"override")]), sl.Arr(null=True)
+        part.ptr[0x18] = sl.Arr([prop])
+        partx = sl.Node("PartX", bytes(16))
+        partx.ptr[0x0] = sl.Arr(null=True)
+        part.ptr[0x38] = partx
+        items[:] = [it for it in items if it[0].text != name] + [[sl.cstr(name), part, None]]
+    d = bytearray(sl.build(lay))
+    one, two = (p.record for p in ui_pack.read_layout(bytes(d))[1])
+    d[two + 0x8:two + 0x28] = d[one + 0x8:one + 0x28]
+    return bytes(d)
+
+
+class OwnObjectsTest(unittest.TestCase):
+    def test_every_pointer_gets_an_object_of_its_own(self):
+        d = shared_list()
+        with self.assertRaises(AssertionError):
+            sl.Layout(d)
+        out, shared = sl.own_objects(d)
+        self.assertGreater(shared, 0)
+        parts = ui_pack.read_layout(out)[1]
+        self.assertEqual([p.name for p in parts], ["Pa_Src_00", "Pa_Two_00"])
+        lists = [struct.unpack_from("<Q", out, p.record + at)[0] for p in parts for at in (0x8, 0x18)]
+        self.assertEqual(len(set(lists)), 4)
+        held = [struct.unpack_from("<Q", out, at)[0] for at in lists]
+        self.assertEqual(len(set(held)), 4)
+        self.assertEqual([out[held[i]:held[i] + 8] for i in (0, 2)], [b"override"] * 2)
+        self.assertEqual(sl.build(sl.Layout(out)), out)      # (reads as a layout of the game's own does)
+        self.assertEqual(sl.own_objects(out), (out, 0))
+
+    def test_a_shared_list_before_the_object_that_has_it_too_is_repaired(self):
+        # (the second part's own +0x38 object has the first part's list, which lies before it in the file)
+        d = bytearray(shared_list())
+        one, two = (p.record for p in ui_pack.read_layout(bytes(d))[1])
+        at = struct.unpack_from("<Q", d, two + 0x38)[0]
+        self.assertLess(struct.unpack_from("<Q", d, one + 0x8)[0], at)
+        d[at:at + 16] = d[one + 0x8:one + 0x18]
+        out, shared = sl.own_objects(bytes(d))
+        self.assertGreater(shared, 0)
+        self.assertEqual(sl.build(sl.Layout(out)), out)
+
+    def test_a_whole_layout_and_other_bytes_stay_as_they_are(self):
+        for d in (make_layout(), hearted(), b"no layout", b"BFFH" + bytes(64)):
+            self.assertEqual(sl.own_objects(d), (d, 0))
+
+    def test_a_shared_layout_that_cannot_be_written_says_so(self):
+        from unittest import mock
+        d = shared_list()
+        with mock.patch.object(sl, "build", side_effect=AssertionError("x")):
+            with self.assertRaises(ValueError):
+                sl.own_objects(d)
+
+    def test_a_part_at_a_4_aligned_place_is_read(self):
+        d = bytearray(make_layout())
+        part = ui_pack.read_layout(bytes(d))[1][0].record
+        vals = struct.unpack_from("<Q", d, sl.ROOT_OFFSET + 0xC8)[0]
+        pool = len(d)
+        d += bytes(4 - pool % 8 if pool % 8 < 4 else 12 - pool % 8)
+        at = len(d)
+        self.assertEqual(at % 8, 4)
+        d += d[part:part + 0x48]
+        struct.pack_into("<Q", d, vals, at)
+        lay = sl.Layout(make_layout())
+        struct.pack_into("<I", d, 8, len(d))
+        struct.pack_into("<I", d, 0xA8 + 0x28 + 8, len(d) - lay.pool_start)
+        out = sl.build(sl.Layout(bytes(d)))
+        self.assertEqual(ui_pack.read_layout(out)[1][0].record % 8, 0)
+
+
 class ReaderTest(unittest.TestCase):
     def test_the_made_up_layout_reads_and_rebuilds_byte_for_byte(self):
         d = make_layout()

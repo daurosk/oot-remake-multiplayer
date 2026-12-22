@@ -91,6 +91,10 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
         CAPTURE(name);
         CHECK_FALSE(CoopWorld::IsBreakable(name));
     }
+    // audit-minigames-coop-0152: a horseback archery round's pots are each player's own (a kept break would take
+    // them from another rider's round).
+    CHECK_FALSE(CoopWorld::IsBreakable("Obj_Gerudo_HorsebackArcheryPot_A_01"));
+    CHECK_FALSE(CoopObjects::IsShared("Obj_Gerudo_HorsebackArcheryPot_A_01"));
     CHECK(CoopObjects::IsShared("Enemy_Stalchild"));
 }
 
@@ -4010,6 +4014,105 @@ TEST_CASE("world: a seed with shuffled Skulltulas gets no vanilla token made her
     CopyGoesWithNoDeath(b);
     for (std::uint64_t t = 1200; t < 1500 + WorldSync::kTokenOwedUs / 1000; t += 100) {
         GraveWalk(b, t * kMs, {});
+        CHECK(b.MadeTokens().empty());
+    }
+}
+
+namespace {
+struct TokensMoved {  // a seed that places tokens off the Skulltulas
+    TokensMoved() { CoopShopSale::SetSeedTokensElsewhere(true); }
+    ~TokensMoved() { CoopShopSale::SetSeedTokensElsewhere(false); }
+};
+proto::DropSpawn Named(const char* actor, std::uint64_t placement = kGoldHash) {
+    proto::DropSpawn d;
+    d.player_number = 1;
+    d.id = {proto::ObjectKind::made, 1, placement};
+    d.scene = kGrave;
+    d.actor = actor;
+    d.position = kGoldAt;
+    d.flags = proto::drop_spawn::sourced;
+    d.source = {proto::ObjectKind::placed, 0, placement};
+    return d;
+}
+} // namespace
+
+TEST_CASE("world: a seed's item at a Gold Skulltula is named to the other games (fix-rando-owed-token-item-0152)") {
+    CoopGoldMode::ResetForTest();
+    const Seen item = Thing(0x200, 0, std::nullopt, "Obj_Hookshot_GS", kGoldAt);
+    const auto named = [&](WorldSync& a, std::uint64_t t) { return Sent<proto::DropSpawn>(GraveWalk(a, t * kMs, {item})); };
+    {
+        TokensMoved seed;
+        WorldSync a;
+        GraveWalk(a, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+        const auto first = named(a, 1100);
+        REQUIRE(first.size() == 1);
+        CHECK(first[0].actor == "Obj_Hookshot_GS");
+        CHECK(first[0].source == proto::ObjectId{proto::ObjectKind::placed, 0, kGoldHash});
+        CHECK(first[0].flags == proto::drop_spawn::sourced);
+        CHECK(named(a, 1200).empty());  // once
+        a.Receive(proto::DropAsk{3, kGrave});
+        CHECK(named(a, 1300).size() == 1);  // again for a player who came in
+        CHECK(named(a, 1400).empty());
+    }
+    WorldSync plain;  // no seed, or every token at its Skulltula: nothing to name
+    GraveWalk(plain, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+    CHECK(named(plain, 1100).empty());
+}
+
+TEST_CASE("world: the owed drop of a seed's Gold Skulltula is the item its killer's game named") {
+    CoopGoldMode::ResetForTest();
+    TokensMoved seed;
+    for (const std::uint64_t word_at : {std::uint64_t{1300}, std::uint64_t{9000}}) {  // before it is due, and after
+        CAPTURE(word_at);
+        WorldSync b;
+        CopyGoesWithNoDeath(b);
+        std::uint64_t t = 1100;
+        while (b.MadeTokens().empty() && t < 20000) {
+            t += 100;
+            if (t == word_at) b.Receive(Named("Obj_Hookshot_GS"));
+            GraveWalk(b, t * kMs, {});
+        }
+        REQUIRE(b.MadeTokens().size() == 1);
+        CHECK(t >= word_at);
+        CHECK(t >= 1100 + WorldSync::kTokenOwedUs / 1000);
+        CHECK(b.MadeTokens()[0].name == "Obj_Hookshot_GS");
+        // Taken here: gone for the group, and the Skulltula's key is ours to write.
+        b.BindMadeToken(kGoldHash, 0x300);
+        const Seen item = Thing(0x300, 0, std::nullopt, "Obj_Hookshot_GS", kGoldAt);
+        GraveWalk(b, (t += 100) * kMs, {item});
+        GraveWalk(b, (t += 100) * kMs, {item});
+        std::size_t breaks = 0;
+        std::vector<std::uint64_t> keys;
+        for (int i = 0; i < 20; ++i) {
+            const auto out = GraveWalk(b, (t += 100) * kMs, {});
+            breaks += Sent<proto::WorldBreak>(out).size();
+            keys.insert(keys.end(), out.token_keys.begin(), out.token_keys.end());
+        }
+        CHECK(breaks == 1);
+        REQUIRE(keys.size() == 1);
+        CHECK(keys[0] == kGoldHash);
+    }
+}
+
+TEST_CASE("world: an owed seed item is not made when taken first, for another Skulltula's name, or for a wrong actor") {
+    CoopGoldMode::ResetForTest();
+    TokensMoved seed;
+    for (int kind = 0; kind < 3; ++kind) {
+        CAPTURE(kind);
+        WorldSync b;
+        CopyGoesWithNoDeath(b);
+        if (kind == 0) {
+            b.Receive(Named("Obj_Hookshot_GS"));
+            GraveWalk(b, 1200 * kMs, {});
+            b.TakenKey(kGoldHash);
+        } else if (kind == 1) {
+            auto other = Named("Obj_Hookshot_GS");
+            other.source.value = 0x1234;  // no Gold Skulltula
+            b.Receive(other);
+        } else {
+            b.Receive(Named("Enemy_Moblin"));
+        }
+        for (std::uint64_t t = 1300; t <= 12000; t += 100) GraveWalk(b, t * kMs, {});
         CHECK(b.MadeTokens().empty());
     }
 }

@@ -370,8 +370,10 @@ squadala_set_profile_game() {
 
 # squadala_write_install HOME KEY VALUE...: install.json, what was found and made; written beside, then moved over.
 squadala_write_install() {
-    local to=$1/install.json sep=
+    local to=$1/install.json sep= seen
     shift
+    # (the lost-device mark, problem_report.py mark_devlost_seen, is kept: no caller names it)
+    seen=$(json_str "$to" devlost_seen) && [[ $seen ]] && set -- "$@" devlost_seen "$seen"
     {
         printf '{'
         while (($# >= 2)); do

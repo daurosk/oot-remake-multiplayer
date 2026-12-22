@@ -130,7 +130,9 @@ them on needs no new pack. Solo and in a session alike (nothing needs Host or Jo
 - **A move plays to its end**: an attack or other move is over when the form's animation says so (back on a rest clip,
   or the game's own "finished"), never before 12 game frames. If the animation does not say, the kind's own frame count
   ends it (48 to 108), four times that while its clip is still playing. A press made in the last 20 frames plays right
-  after it. A hit reaction from a player's hit takes 30 frames. Nothing else is asked meanwhile.
+  after it. A hit reaction from a player's hit takes 30 frames. Nothing else is asked meanwhile. A hit reaction the
+  game asks itself, or a bounce off a guard, is over when the game says it finished, or when nothing has run it for
+  10 frames; the form then walks and attacks again. A freeze, a stun or a knock-down ends only when the game says so.
 - **Aim**: an attack or a jump goes at the lock-on target, else where the stick points, else where the form faces.
   While ZL is held in a form with nothing locked, a player in reach (PvP on) goes before the stick (newer than 0.14.3).
 
@@ -207,7 +209,7 @@ Link is shown again where the form was. Each end is one `coop: enemy form: back 
 
 ## The kinds (P2, `lichii/hook/coop_enemy_forms_kinds.h`, `tools/puppet_pack/enemy_forms.py` KINDS)
 
-45 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
+47 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
 the enemy's own action root (most are ones its own AI asks; a few are only in the action root). Moves are asked with a
 place ahead of the form, or at the lock-on target, where the enemy's AI puts its foe (each ask node's `TargetPos`); the
 Stalchild's take none.
@@ -263,6 +265,10 @@ player in PvP besides taking hearts.
 | Amy (`Poe_Amy`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Beth (`Poe_Beth`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Joelle (`Poe_Joelle`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
+| Sharp (`Poe_Sharp`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
+| Flat (`Poe_Flat`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
+
+A Tektite's B or Y pressed during a travelling hop is asked when that hop ends.
 
 The flyers (design-form-kinds-families-0143 phase 1): the enemy's own Walk module flies it and its Wait hovers; the
 stick asks Walk toward a place ahead at the body's own height, so nothing of ours sets a height and there is no up /
@@ -311,6 +317,10 @@ them (it mirrors Link), so they are asked root only; its sword and shield are it
 Meg's Walk is root only; her Disappear is not mapped (it splits her into dummies, which would be on the owner's game
 only). Amy, Beth and Joelle have the Poe's row. Not read: that a root-only move plays when asked; Dark Link and Meg
 say it once per form (`form root guess:`). Dark Link and Meg are mini-bosses: not Heroes vs Villains kinds yet.
+
+The composer brothers (design-forms-missing-kinds-0152 phase 2): Sharp and Flat have the Poe's row. The Big Poe and the
+field Poe (`Poe_Hyrule`) are no kinds: neither has an attack body of its own. The Big Poe has no shot either. The field
+Poe only throws a fireball, and that fireball's body meets ground, objects and players, never an enemy.
 
 ### The jump button and the status effects (owner 12-09, fix-owner8-form-attacks)
 
@@ -475,6 +485,8 @@ run with the forms on, whether the gate is on or not.
   bites, the mash prompt and the release are the game's; `lichii/hook/coop_form_grab.h`), and the scream is judged by
   the victim's game. The Like Like's Foe swallows and spits a player and keeps none of their gear
   (design-form-grab phase 3). A PvP hit on a formed player goes to the form's Life.
+  The older hit message (`PVP_HIT`, from a game that has no body of the player yet) does too. A copy that went, because
+  its player was not heard for a while, is made again when that player is heard again in the same form.
 - **Heroes vs Villains** ([heroes-villains.md](heroes-villains.md)) uses forms: a possessed enemy is a
   form of the enemy's kind (the `CoopFormVillain_<X>` variant), whatever the forms switch says, with no kill gate.
 - **Kills.** An enemy one game owns, killed by another player's hit (their `DAMAGE` takes it from above 0 to 0), dies

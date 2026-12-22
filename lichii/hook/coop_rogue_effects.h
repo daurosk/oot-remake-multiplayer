@@ -16,6 +16,7 @@
 //   P1a: `/rogue wave` stands in for a new wave (the hordes' director calls it in a run).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -39,9 +40,19 @@ inline constexpr float kSpreadM = 1.5f;     // CHOICE (P0a builder): more actors
 inline constexpr std::size_t kCapAll = 12;  // design 4.1: 16 copy slots, 4 left for real arrows / bombs
 inline constexpr float kRingM = 2.0f;       // Aim::ring: this far round Link (appendix A2 nut_burst)
 inline constexpr float kOutM = 1.0f;        // CHOICE (P0b builder): Aim::toward_foe: this far from Link
+// design-trial-cool-abilities-0152 P2 Aim::orbit: the circle (20 dm) and one turn's time (1 turn / 2 s).
+inline constexpr float kOrbitM = 2.0f;
+inline constexpr std::uint64_t kOrbitTurnMs = 2000;
 
 // Design 4.1: live shared effect actors per player = max(1, 12 / max(1, players - 1)). Solo (1 player): 12.
 std::size_t LiveCap(std::size_t players);
+// design-trial-cool-abilities-0152 P2: how many more actors may be made now. 'live': all our made actors, 'orbit' of
+// them circling us (Aim::orbit: on our own screen only and there as long as their row is armed, so they never take the
+// shared cap's places from the other rows; all together stay within kCapAll, the copy slots).
+constexpr std::size_t Room(std::size_t live, std::size_t orbit, std::size_t cap) {
+    const std::size_t shared = live - std::min(orbit, live);
+    return std::min(cap - std::min(shared, cap), kCapAll - std::min(live, kCapAll));
+}
 
 // design-rogue-core-p2-rows-0145 phase C: a row fires from our enemy form unless it needs Link's own body or items:
 // an item row (Kind::item: Link's bow, bombs ... do not exist on a form) and a KEY row (Nayru's Ward: the game's key
@@ -51,7 +62,9 @@ constexpr bool FiresInForm(const Row& row) {
     if (row.kind == CoopRogueArsenal::Kind::item) {
         return false;
     }
-    return row.block == CoopRogueArsenal::Block::make || row.block == CoopRogueArsenal::Block::vitals;
+    // design-trial-cool-abilities-0152 4.4: an AREA row fires too, centred on the form (its look on Link skipped).
+    return row.block == CoopRogueArsenal::Block::make || row.block == CoopRogueArsenal::Block::vitals ||
+           row.block == CoopRogueArsenal::Block::area;
 }
 
 // What stops a fire (design 4.1); the timer is kept while any holds.
@@ -61,8 +74,13 @@ struct Hold {
     bool menu = false;
     bool loading = false;  // no Link in the world: a load, the title
     bool in_form = false;  // our enemy form is on: not a blanket hold (phase C), each row asks FiresInForm
+    // design-trial-cool-abilities-0152 P2: the fire's centre stood still this frame (Moved): a Row::moving_only row
+    // waits (not a blanket hold).
+    bool still = false;
     bool Any() const { return downed || event || menu || loading; }
-    bool Holds(const Row& row) const { return Any() || (in_form && !FiresInForm(row)); }
+    bool Holds(const Row& row) const {
+        return Any() || (in_form && !FiresInForm(row)) || (still && row.moving_only);
+    }
 };
 
 // Phase C: where a fire starts and which way it faces: our Link's place and forward, in an enemy form the form
@@ -99,6 +117,10 @@ public:
     const Row* row() const { return armed_.empty() ? nullptr : armed_.front().row; }
     int level() const { return armed_.empty() ? 1 : armed_.front().level; }
     int Level(std::string_view id) const;  // 0: not armed
+    // An armed row has a percent of its own on a frozen / stunned enemy (Row::frozen_pct, Row::stunned_pct).
+    bool Wants(std::uint32_t Row::*pct) const;
+    // P2: an armed row's cooldown at its level with Haste x Bloom (0: not armed); boomerang_orbit's touch gap.
+    std::uint32_t Cooldown(std::string_view id) const;
     std::size_t Size() const { return armed_.size(); }
     std::string Show() const;              // "bomb_bloom 2, chu_pack 1" (none: empty)
     // A scene swap: every timer starts again at a full cooldown from `now_ms`.
@@ -113,8 +135,13 @@ public:
         extra_ = extra;
     }
     // The fire due at `now_ms`, if any (one a Step: the rows take turns, so one row never starves another under the
-    // cap). `live`: our made actors still live; `cap`: LiveCap.
-    std::optional<Fire> Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap);
+    // cap). `live`: our made actors still live; `cap`: LiveCap. design-trial-cool-abilities-0152 4.4: at the cap a row
+    // whose carrier starts a condition (CoopRogueArsenal::Carrier) still fires, count 0 (the make skipped, the condition
+    // started: a row never fires nothing); any other row is skipped, its timer kept ready.
+    // P2: 'orbit' of 'live' are Aim::orbit copies (Room). An Aim::orbit row's count is its whole circle, the copies
+    // already there with it (the caller makes the missing ones), cut only to kCapAll.
+    std::optional<Fire> Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap,
+                             std::size_t orbit = 0);
 
 private:
     struct Entry {
@@ -136,6 +163,18 @@ std::vector<Vec3> Places(const Vec3& link, std::optional<float> facing_yaw, cons
                          std::uint32_t count);
 // The index in `foes` of each place's enemy (-1: ahead of Link), same order as Places.
 std::vector<int> Targets(const Vec3& link, const std::vector<Vec3>& foes, std::uint32_t count);
+// design-trial-cool-abilities-0152 P1 (the AREA carrier, CoopRogueArsenal::Carrier): the enemies of a fire's area:
+// their indices in `foes` within `radius_m` of `at` (the fire's centre: our Link, our form, or an item's hit place),
+// nearest first (ties: list order), at most `most`; each once.
+std::vector<int> AreaTargets(const Vec3& at, const std::vector<Vec3>& foes, float radius_m, std::uint32_t most);
+// P1 the chu fuse (design F4: the chu's blast is proven whether it runs or not): a made Bombchu is set off (life 0) once
+// it is within kChuFuseM of an enemy, or kChuFuseMs after it was made. `nearest_m`: the nearest living enemy (none: no
+// enemy).
+inline constexpr float kChuFuseM = 1.0f;
+inline constexpr std::uint64_t kChuFuseMs = 3000;
+constexpr bool ChuFuse(std::uint64_t made_ms_ago, std::optional<float> nearest_m) {
+    return made_ms_ago >= kChuFuseMs || (nearest_m && *nearest_m <= kChuFuseM);
+}
 
 // One actor of a fire (P0b): where it is made, which way it faces (none: the create's own unturned), how long after
 // the fire, and the index in `foes` it is aimed at (-1: none).
@@ -144,6 +183,34 @@ struct MakeOrder {
     std::optional<float> yaw;
     std::uint32_t delay_ms = 0;
     int target = -1;
+    float phase = 0.0f;  // design-trial-cool-abilities-0152 P2 Aim::orbit: its place on the circle (OrbitAt)
+};
+// P2 Aim::orbit: a copy's place 'ms' after it was put at 'phase' (radians, as a yaw: 0 is +z) on the kOrbitM circle
+// round 'centre', turning once every kOrbitTurnMs (the same way as a yaw grows).
+Vec3 OrbitAt(const Vec3& centre, float phase, std::uint64_t ms);
+// P2 moving_only: the fire's centre moved from 'before' to 'now' this frame: along the ground at least kMovedLeastM
+// (Link standing still is not), at most kMovedMostM (a warp or a load is not).
+inline constexpr float kMovedLeastM = 0.005f;
+inline constexpr float kMovedMostM = 1.0f;
+bool Moved(const Vec3& before, const Vec3& now);
+// P2 Row::look_gap_ms: a fire's look is started now (gap 0: every fire; none started yet: now).
+constexpr bool LookDue(std::uint32_t gap_ms, std::optional<std::uint64_t> last_ms, std::uint64_t now_ms) {
+    return gap_ms == 0 || !last_ms || now_ms - *last_ms >= gap_ms;
+}
+// P2 Row::touch_dm (boomerang_orbit): the enemies a row's orbiting copies touch now. Due: the indices in 'foes'
+// ('keys': each enemy's actor, same order) within 'touch_m' of any of 'copies', each enemy at most once a 'gap_ms'
+// (marked when given). Entries older than kForgetMs are forgotten (no growth over a run).
+class Touches {
+public:
+    static constexpr std::uint64_t kForgetMs = 60000;
+    std::vector<int> Due(const std::vector<Vec3>& copies, const std::vector<Vec3>& foes,
+                         const std::vector<std::uint64_t>& keys, float touch_m, std::uint32_t gap_ms,
+                         std::uint64_t now_ms);
+    void Clear() { last_.clear(); }
+    std::size_t Size() const { return last_.size(); }
+
+private:
+    std::map<std::uint64_t, std::uint64_t> last_;
 };
 // The actors of a fire of `row` (its Aim, lift and stagger; see coop_rogue_arsenal.h Aim).
 std::vector<MakeOrder> Orders(const Row& row, const Vec3& link, std::optional<float> facing_yaw,
@@ -161,26 +228,30 @@ struct Judged {
     std::int32_t sum = 0;    // what the game takes
     std::uint64_t fire = 0;  // enemy_hit / self_dropped: the fire whose actor hit
     bool shattered = false;  // enemy_hit on a frozen enemy at the row's frozen_pct (P2c shatter)
+    bool stunned = false;    // enemy_hit on a stunned enemy at pct x the row's stunned_pct (P3 thunderclap)
 };
 
 class Attribution {
 public:
     // `frozen_pct` (P2c shatter, Row::frozen_pct): its hit on a frozen enemy at that percent instead (0: pct always).
-    void Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct = 0);
+    // `stunned_pct` (P3 thunderclap, Row::stunned_pct): its hit on a stunned enemy at pct x that percent (0: pct).
+    void Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct = 0,
+              std::uint32_t stunned_pct = 0);
     void Gone(std::uint64_t actor);
     void Clear() { made_.clear(); }
     bool Holds(std::uint64_t actor) const { return made_.count(actor) != 0; }
     std::size_t Size() const { return made_.size(); }
     // The Life step's sum on `life` whose record names `attacker` (0: none or unreadable). `frozen`: `life`'s enemy is
-    // frozen now (CoopRogueCombos::FrozenSlot).
+    // frozen now (CoopRogueCombos::Frozen), `stunned`: stunned now (CoopRogueCombos::Stunned).
     Judged Judge(std::uint64_t life, std::uint64_t attacker, std::int32_t sum, std::uint64_t our_link_life,
-                 bool pvp, bool frozen = false) const;
+                 bool pvp, bool frozen = false, bool stunned = false) const;
 
 private:
     struct Entry {
         std::uint64_t fire = 0;
         std::uint32_t pct = 100;
         std::uint32_t frozen_pct = 0;
+        std::uint32_t stunned_pct = 0;
     };
     std::map<std::uint64_t, Entry> made_;
 };

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace CoopAutoRejoin {
 
@@ -21,6 +22,13 @@ inline constexpr std::uint64_t kStartDelayMs = 4000;   // after the game's first
 inline constexpr std::uint64_t kFirstRetryMs = 5000;   // after a drop, the first try
 inline constexpr std::uint64_t kRetryMs = 15000;       // between the tries after that
 inline constexpr int kTries = 5;
+
+// The one rule for a join the player did not press (the start's, a drop's tries, a taken name's "(2)", a PC name tried as
+// a room): none once a session turned this game away for a reason joining again cannot change (CoopLobby::StopsRejoin,
+// counted by Seen::refusals) since the player's own last Host or Join.
+inline bool MayJoinByItself(std::uint32_t refusals_at_own_join, std::uint32_t refusals_now) {
+    return refusals_now == refusals_at_own_join;
+}
 
 // What co-op is doing now, as the planner needs it.
 struct Facts {
@@ -49,6 +57,8 @@ public:
     const std::string& Why() const { return why_; }
     // A drop is being tried again (for the page's row: "Rejoining...").
     bool Retrying() const { return next_ms_ != 0; }
+    // True once after the drop's last try failed: the player is told (fix-reconnect-loop-breaker-0152).
+    bool TakeGaveUp() { return std::exchange(gave_up_, false); }
 
 private:
     std::uint64_t first_ms_ = 0;
@@ -56,6 +66,7 @@ private:
     bool was_in_ = false;       // this game was in a friend's game: a drop is noticed when it is idle again
     int tries_ = 0;
     std::uint64_t next_ms_ = 0; // the next try after a drop (0: none planned)
+    bool gave_up_ = false;
     bool turned_away_ = false;  // the session turned this game away; until the player's own Host or Join
     std::string why_;
 };

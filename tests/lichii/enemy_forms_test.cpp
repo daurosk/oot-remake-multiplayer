@@ -1210,7 +1210,7 @@ TEST_CASE("enemy forms kinds P6: each new kind maps only moves its own AI asks (
 }
 
 TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_enemy_forms_kinds.h top)") {
-    CHECK(kKinds.size() == 45);  // (design-form-kinds-families-0143 phases 1-7 add 4 + 5 + 3 + 4 + 2 + 2 + 5 rows after them)
+    CHECK(kKinds.size() == 47);  // (design-form-kinds-families-0143 phases 1-7 add 4 + 5 + 3 + 4 + 2 + 2 + 5 rows after them)
     const Kind& octo = Row("CoopForm_MiddleBoss_BigOcto");
     CHECK(octo.walk == verb::kWalk);
     CHECK(octo.run == 0);  // no Run asked: the stick walks
@@ -1234,7 +1234,7 @@ TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_
 
 TEST_CASE("enemy forms kinds families P1: the flyers ask their own Walk, swoop and Wait, nothing else") {
     // design-form-kinds-families-0143 phase 1 (appendix A): rows 20-23, after the 20 shipped ones (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[19].actor == "CoopForm_MiddleBoss_BigOcto");
     const char* const flyers[] = {"CoopForm_Keese", "CoopForm_Keese_Fire", "CoopForm_Keese_Ice", "CoopForm_Guay"};
     for (std::size_t i = 0; i < 4; ++i) {
@@ -1281,7 +1281,7 @@ TEST_CASE("enemy forms kinds families P1: the flyers ask their own Walk, swoop a
 
 TEST_CASE("enemy forms kinds families P2: the floaters ask their own Walk, attack and A / ZR move, nothing else") {
     // design-form-kinds-families-0143 phase 2 (appendix B): rows 24-28, after the flyers (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[23].actor == "CoopForm_Guay");
     const char* const floaters[] = {"CoopForm_Bubble_Blue", "CoopForm_Bubble_White", "CoopForm_Bubble_Red",
                                     "CoopForm_Poe", "CoopForm_Biri"};
@@ -1345,7 +1345,7 @@ TEST_CASE("enemy forms kinds families P2: the floaters ask their own Walk, attac
 
 TEST_CASE("enemy forms kinds families P3: the ground kinds ask their own walk and a root-only attack, no A") {
     // design-form-kinds-families-0143 phase 3 (appendix C): rows 29-31, after the floaters (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[28].actor == "CoopForm_Biri");
     const char* const ground[] = {"CoopForm_Floormaster", "CoopForm_Gohma_Larva", "CoopForm_Amos"};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -1523,7 +1523,7 @@ TEST_CASE("enemy forms kinds families P6: the wall and thread kinds turn with th
 
 TEST_CASE("enemy forms kinds families P7: the mini-bosses ask their own moves, the root-only ones say their guess") {
     // design-form-kinds-families-0143 phase 7 (appendix G): rows 40-44, after the wall kinds (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[39].actor == "CoopForm_Skulltula");
     const char* const bosses[] = {"CoopForm_MiddleBoss_DarkLink", "CoopForm_MiddleBoss_Poe_Meg", "CoopForm_Poe_Amy",
                                   "CoopForm_Poe_Beth", "CoopForm_Poe_Joelle"};
@@ -1570,6 +1570,36 @@ TEST_CASE("enemy forms kinds families P7: the mini-bosses ask their own moves, t
         CHECK((k.guess.empty() || k.guess == kShotGuess || k.guess == kWaterGuess || k.guess == kWallGuess ||
                k.guess == kRootGuess));
     }
+}
+
+TEST_CASE("enemy forms missing kinds P2: Sharp and Flat ask the Poe's moves") {
+    // design-forms-missing-kinds-0152 phase 2: rows 45-46, after the mini-bosses (unchanged).
+    REQUIRE(kKinds.size() == 47);
+    CHECK(kKinds[44].actor == "CoopForm_Poe_Joelle");
+    CHECK(kKinds[45].actor == "CoopForm_Poe_Sharp");
+    CHECK(kKinds[46].actor == "CoopForm_Poe_Flat");
+    const Kind& poe = Row("CoopForm_Poe");
+    for (std::size_t i = 45; i < 47; ++i) {
+        const Kind& k = kKinds[i];
+        CAPTURE(k.actor);
+        CHECK(k.enemy == "Enemy_" + std::string(k.actor.substr(std::string_view("CoopForm_").size())));
+        CHECK(k.walk == verb::kWalk);
+        CHECK(k.run == 0);
+        CHECK(k.attack == poe.attack);
+        CHECK(k.jump == poe.jump);  // Transform
+        CHECK(k.attack2.Empty());
+        CHECK(k.special.Empty());
+        CHECK(k.PoseCount() == 0);
+        CHECK_FALSE(k.Hides());  // (Vanish ends the actor: never mapped)
+        CHECK(k.guess.empty());
+        CHECK(k.age == Age::any);
+        CHECK(KindOf(k.actor) == &k);
+    }
+    CHECK(Row("CoopForm_Poe_Sharp").camera_radius_m == 2.2f);
+    CHECK(Row("CoopForm_Poe_Flat").camera_radius_m == 2.3f);
+    // No body sensor to hit with: not kinds (enemy_forms.py check_form refuses them).
+    CHECK(KindOf("CoopForm_Poe_Big") == nullptr);
+    CHECK(KindOf("CoopForm_Poe_Hyrule") == nullptr);
 }
 
 TEST_CASE("enemy forms P2: a do-action prompt ends the form only with A") {
@@ -1980,6 +2010,34 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
     CHECK(at == 21);
 }
 
+// fix-hv-combat-0152: with the stick held the next travelling hop starts as the last one ends, so a press early in a hop
+// was too old (kPressKeepFrames) at every hop's end: B / Y did nothing on a moving Tektite.
+TEST_CASE("hv combat: a Tektite's B / Y pressed early in a travelling hop is asked when that hop ends") {
+    const Kind& k = Row("CoopForm_Tektite_Blue");
+    Driver d(k);
+    std::optional<Move> next;
+    std::uint64_t at = 0;
+    for (std::uint64_t f = 1; f <= 80 && !next; ++f) {
+        Pad p = LinkPad(1.0f);
+        p.attack = f == 5;
+        if (d.Playing()) {
+            const bool landed = f > 58;  // (the hop's clip ran its 58 frames)
+            p.anim_command = std::string(landed ? "Wait" : "Jump");
+            p.anim_rest = landed;
+            p.anim_frame = 0.0f;
+        }
+        const auto m = d.Step(p, f, Slot{d.Playing() ? k.walk : verb::kWait, false});
+        if (m && !d.AskedCarryOn() && f > 5) {
+            next = m;
+            at = f;
+        }
+        d.Answer(true, f);
+    }
+    REQUIRE(next);
+    CHECK(at == 59);
+    CHECK(next->verb == k.attack.verb);
+}
+
 TEST_CASE("form move P1: no kind's locomotion ask carries more than its verb and place (no desired distance)") {
     for (const Kind& k : kKinds) {
         CAPTURE(k.actor);
@@ -2380,6 +2438,55 @@ TEST_CASE("forms glide-stuck F2: a finished reaction in the slot is left: Wait a
     CHECK_FALSE(f.LeftReaction());
     CHECK_FALSE(f.Step(fall, 8, Slot{32, true, false}));
     CHECK_FALSE(f.LeftReaction());
+}
+
+// fix-hv-stuck-form: a Tektite form hit by a Hero stood in InterruptSmallHit for good. The game asks the hit each frame
+// while it plays, its finished word shows for one frame, then nothing runs it (word 4): over all the same.
+TEST_CASE("forms hit stuck: a hit nothing runs any more is over, and the form attacks again") {
+    const Kind& k = Row("CoopForm_Tektite_Blue");
+    const Slot hit{verb::kInterruptSmallHit, true, true};
+    Driver d(k);
+    Run(d, LinkPad(0.0f), 1, 5);
+    ReactionEnd end;
+    std::uint64_t frame = 6, asks = 0;
+    const auto step = [&](std::uint32_t word, bool attack) {
+        end.Step(hit.verb, word, asks);
+        Pad p = LinkPad(0.0f);
+        p.attack = attack;
+        p.world_done = end.Done();
+        return d.Step(p, frame++, hit);
+    };
+    for (int i = 0; i < 20; ++i) {
+        ++asks;
+        CHECK_FALSE(step(i % 2 == 0 ? 0 : 4, false));  // (playing: the game's asks go on)
+    }
+    CHECK_FALSE(step(2, false));
+    for (std::uint64_t i = 2; i < ReactionEnd::kIdleFrames; ++i) {
+        CHECK_FALSE(step(4, false));
+    }
+    const auto m = step(4, true);
+    REQUIRE(m);
+    CHECK(m->verb == k.attack.verb);
+    // A new hit plays again; a freeze that stands still is the game's, not over.
+    ++asks;
+    CHECK_FALSE(step(0, false));
+    ReactionEnd frozen;
+    for (int i = 0; i < 100; ++i) frozen.Step(148, 4, 1);
+    CHECK_FALSE(frozen.Done());
+    // A Repelled whose finished word never shows on two frames in a row (4 / 2 by turns) is over too; not while asked.
+    ReactionEnd repelled;
+    std::uint64_t repels = 0;
+    for (int i = 0; i < 100; ++i) repelled.Step(verb::kInterruptRepelled, i % 2 == 0 ? 4 : 2, ++repels);
+    CHECK_FALSE(repelled.Done());
+    for (std::uint64_t i = 0; i < ReactionEnd::kIdleFrames; ++i) {
+        CHECK_FALSE(repelled.Done());
+        repelled.Step(verb::kInterruptRepelled, i % 2 == 0 ? 4 : 2, repels);
+    }
+    CHECK(repelled.Done());
+    // A death is never cut by the count.
+    ReactionEnd dying;
+    for (int i = 0; i < 100; ++i) dying.Step(verb::kInterruptDie, 4, 1);
+    CHECK_FALSE(dying.Done());
 }
 
 // fix-torch-slug-glide-stuck-0144 F3: the victim's guard asks the Repelled once (Pad::repel), as Pad::hit asks the

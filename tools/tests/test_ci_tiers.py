@@ -111,6 +111,8 @@ def evaluate(expr, ctx):
                 return str(args[0] or "").casefold().startswith(str(args[1] or "").casefold())
             if name == "format":
                 return re.sub(r"\{(\d+)\}", lambda m: str(args[1 + int(m.group(1))]), args[0])
+            if name == "cancelled":
+                return False
             raise ValueError("function %s" % name)
         cur = ctx
         for part in name.split("."):
@@ -159,8 +161,9 @@ class Tiers(unittest.TestCase):
 
     def legs(self, c):
         c = dict(c)
-        c["needs"] = {"scope": {"outputs": {"full": "true", "kit": "true", "longshot": "true", "same_tree": "",
-                                            "tier": evaluate(unwrap(self.tier_expr), c)}}}
+        c["needs"] = {"scope": {"result": "success",
+                                "outputs": {"full": "true", "kit": "true", "longshot": "true", "same_tree": "",
+                                            "objects": "true", "tier": evaluate(unwrap(self.tier_expr), c)}}}
         out = set()
         for name, (cond, matrix) in self.jobs.items():
             if name == "same-tree" or (cond is not None and not evaluate(unwrap(cond), c)):
@@ -178,8 +181,8 @@ class Tiers(unittest.TestCase):
 
     def test_fast_dev_push_has_no_long_leg(self):
         fast = self.legs(ctx("push", "refs/heads/dev", {}))
-        self.assertEqual(fast, {"scope", "python-tools (ubuntu-latest, 3.12)", "windows", "windows-kit", "windows-hook",
-                                "linux (clang)", "linux-longshot", "linux-longshot-tests"})
+        self.assertEqual(fast, {"scope", "python-tools (ubuntu-latest, 3.12)", "windows", "windows-objects", "windows-kit",
+                                "windows-hook", "linux (clang)", "linux-longshot", "linux-longshot-tests"})
         self.assertFalse(fast & LONG_LEGS)
         self.assertFalse([x for x in fast if re.search(r"gcc|asan|tsan|3\.10|windows-latest", x)], fast)
 
@@ -193,11 +196,11 @@ class Tiers(unittest.TestCase):
         fast = self.legs(ctx("push", "refs/heads/dev", {}))
         full = self.legs(ctx("push", "refs/heads/dev", {"tier": "full", "sha": "", "full_run": False}, "Build full"))
         manual = self.legs(ctx("workflow_dispatch", "refs/heads/dev", {"base": "auto", "full_run": False}))
-        self.assertEqual(fast | full, manual)
+        self.assertEqual((fast | full) - {"windows-objects"}, manual)   # (it only fills the cache: pushes only)
         self.assertEqual(len(manual), 15)        # scope + 14 build/test jobs
         # main and integrate-* pushes keep every leg (no tier)
         for ref in ("refs/heads/main", "refs/heads/integrate-0141"):
-            self.assertEqual(self.legs(ctx("push", ref, {})), manual, ref)
+            self.assertEqual(self.legs(ctx("push", ref, {})) - {"windows-objects"}, manual, ref)
 
     def group(self, text, c):
         g = re.search(r"^  group: (\$\{\{ .* \}\})$", text, re.M).group(1)

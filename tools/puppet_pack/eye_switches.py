@@ -664,6 +664,13 @@ def clear_events(askers, locks):
     return out
 
 
+def inert(wire):
+    """An asker that names an event but has no trigger wired and no output read (design-census-ship-0152: the Shadow
+    Temple ship's ShadowTemple_Gimmick_Departure, beside the nameless proxy that really starts the ship). With no result
+    to miss it read as "live": a false green."""
+    return "trigger" in wire and not wire["trigger"] and not wire.get("outputs") and not wire["results"]
+
+
 def asker_class(key, wire, shared, plays=()):
     """(class, why) of one asker for result only (row 98(2), owner 07:40 UTC 2026-11-17: a gimmick event another
     player played is never replayed here). "live": every room result of the asker reaches the room through a shared
@@ -671,8 +678,11 @@ def asker_class(key, wire, shared, plays=()):
     hangs on our asker's outputs (an actor input, an unshared flag, a flag the room reads only at its load), so our
     asker's outputs are set (the game's set-bool, what the event flow's EventTriggerSetEventBool does) before its held
     flags land. `plays` (performer_plays(), row 165): a performer's AS is a result no shared flag gives (the room reads
-    the played state only at its load), so such an asker is "asker" too."""
+    the played state only at its load), so such an asker is "asker" too. "inert" (inert()): it asks and gives nothing,
+    so its event is never a live place."""
     event, scene, at = key
+    if inert(wire):
+        return "inert", "no trigger wired and no output read: how its room gets the result is not known from here"
     cls, _, why = classify((event, scene, "", at, "", at), {"on": [], "results": wire["results"],
                                                              "delete": wire["delete"]}, shared, locks=True)
     if plays:
@@ -814,8 +824,10 @@ def trigger_guards(askers, keep, shared, keys, one_way, plugs, world=None):
             if near and all(guard == "own" for _, guard in near):
                 # sync-holes p1 (coop_room_objects.h kOwnGuard): the hold can complete our trigger, but only when our
                 # own player lit part of it: our own play of the event, no replay.
-                proofs.add((event, scene, f"{name}.{plug}: held by the switch share only while our own player's torch "
-                                          "of this event burns (our player took part: our own play)"))
+                what = ("our own player's torch of this event burns" if plug in ("Burning", "isBurning")
+                        else "an eye of this event our own player hit is on")
+                proofs.add((event, scene, f"{name}.{plug}: held by the switch share only while {what} "
+                                          "(our player took part: our own play)"))
             elif near and all(guard for _, guard in near):
                 # g3-objects' guarded line: the share holds the plug only once the guard flags are all on in our
                 # game, and those disarm our asker, so the shared plug cannot make it ask the event.
@@ -856,12 +868,13 @@ def one_way_flags(path):
 def switch_plugs(path):
     """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. All line
     forms: {scene, name, {x, y, z}, plug}, g3-objects' {scene, name, {x, y, z}, plug, guard} (guard "" = none;
-    flags joined by '+', "load:<flag>" allowed; "own" a fire plug) and the one with the askers' events after it."""
+    flags joined by '+', "load:<flag>" allowed; "own" a fire plug), the one with the askers' events after
+    it and the one with the opposite plug after those."""
     out = {}
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             for scene, name, x, y, z, plug, guard in re.findall(
-                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)")?(?:, "[^"]*")?\}', f.read()):
+                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)"(?:, "[^"]*"){0,2})?\}', f.read()):
                 out.setdefault((scene, name), []).append(((float(x), float(y), float(z)), plug, guard))
     return out
 

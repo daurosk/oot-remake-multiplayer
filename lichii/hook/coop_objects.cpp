@@ -182,6 +182,7 @@
 #include <atomic>
 #include <unordered_map>
 #include "coop_world.h"
+#include "coop/protocol/spawn_guard.hpp"
 #include "coop_race_mode.h"
 #include "coop_switch_stand_mode.h"
 #include "coop_lift_player.h"
@@ -189,6 +190,7 @@
 #include "coop_lift_probe.h"
 #include "coop_lift_ride.h"
 #include "coop_platform_carry.h"
+#include "coop_ride_start.h"  // design-census-ship-0152: the Shadow Temple ship's place
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
 #include "coop_torch_flame.h"
@@ -257,6 +259,33 @@ int MadeLately(std::uint64_t window_ms) noexcept {
     return n;
 }
 namespace {
+
+// design-trial-cool-abilities-0152 P1: the enemies our game owns at the last collect walk (Sync::Owned), for OwnsEnemy.
+struct OwnedEnemies {
+    std::mutex mutex;
+    std::set<u64> actors;
+};
+OwnedEnemies& TheOwnedEnemies() {
+    static OwnedEnemies o;
+    return o;
+}
+
+// design-cool-abilities-owner-request-0152: the area conditions to ask of their enemies' owners (AskAreaCond), until the
+// next walk; an ask older than kAreaAskKeepMs (no walk: a load) is dropped.
+constexpr u64 kAreaAskKeepMs = 1500;
+struct AreaAsk {
+    u64 address = 0;
+    int type = -1;
+    u64 at_ms = 0;
+};
+struct AreaAsks {
+    std::mutex mutex;
+    std::vector<AreaAsk> asks;
+};
+AreaAsks& TheAreaAsks() {
+    static AreaAsks a;
+    return a;
+}
 
 constexpr u64 kOcarinaProgramId = 0x0400486024DEC000ULL;
 constexpr std::array<u8, 8> kGameBuildId{0xe0, 0xf3, 0xcc, 0xfa, 0xf5, 0x00, 0x65, 0xae};
@@ -3662,7 +3691,15 @@ public:
         sync_.SetEvent(TheLocalEvent().load(), server_now_us, TheOwnEvent().load());
         // fix-527-boss K2: our room (coop_fairy publishes it), stamped on the same clock as the walk's deletes.
         sync_.SetOurRoom(TheOurRoom().load(), server_now_us);
-        NoteBosses(seen, sync_.Owned(), *scene);
+        const auto owned_now = sync_.Owned();
+        NoteBosses(seen, owned_now, *scene);
+        {  // design-trial-cool-abilities-0152 P1: published for OwnsEnemy (the Runner's area condition, any thread)
+            std::set<u64> owned_set;
+            for (const auto& [address, name] : owned_now) owned_set.insert(address);
+            OwnedEnemies& oe = TheOwnedEnemies();
+            std::lock_guard lock(oe.mutex);
+            oe.actors = std::move(owned_set);
+        }
         {  // design-battle-stance-per-player-0142 P1 (coop_stance.h): the walk's enemies, whose they are and whether
            // they are on us, for our Link's answer to the game's "in battle" state.
             std::vector<CoopStance::Fight> fights;
@@ -3888,6 +3925,17 @@ public:
             sync_.SetBeingMade(std::move(being_made));
         }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
+        {  // design-cool-abilities-owner-request-0152: our area abilities' asks, sent by this Tick
+            std::vector<AreaAsk> asks;
+            {
+                AreaAsks& a = TheAreaAsks();
+                std::lock_guard lock(a.mutex);
+                asks.swap(a.asks);
+            }
+            for (const AreaAsk& ask : asks) {
+                if (SteadyNowMs() - ask.at_ms <= kAreaAskKeepMs) sync_.SendAreaCond(ask.address, ask.type);
+            }
+        }
         CoopFrameTop::Here("objects-sync-prep");  // fix-onframe-map-key-0144: a throw in Tick names its step
         sync_.SetInSight([link = player_, camera = CoopCamera::Now()](const coop::protocol::Vec3& at) {
             // Seen, or near enough to be heard and turned to: the reach a falling piece is shared over.
@@ -4992,17 +5040,22 @@ public:
         // Never in race mode: each player's world is their own there, and a puppet on our lift moved it (the same
         // rule as the switch stander below; the puppets' places are public, so no message gate stops this path).
         const bool world_answers_puppets = !CoopRaceMode::InForce();
+        CoopRideStart::TheShips().Set(std::move(ships_seen_));  // at its dock or not, for another player's start
         // N5 (coop_platform_carry.h): the same lifts' places, so a copy standing on one is drawn on it. Never in
         // race mode: the lifts are not in step there.
         if (puppet_carry_on_ && world_answers_puppets) {
-            std::vector<CoopPlatformCarry::Lift> carry;
-            carry.reserve(ride_lifts_.size());
+            std::vector<CoopPlatformCarry::Lift> carry = ride_ships_;  // (the ship: its own footprint and yaw)
+            carry.reserve(ride_ships_.size() + ride_lifts_.size());
             for (const auto& l : ride_lifts_) {
                 carry.push_back({l.address, {l.position[0], l.position[1], l.position[2]}});
             }
             CoopPlatformCarry::TheStore().Feed(carry, SteadyNowMs());
+            for (const auto& line : CoopPlatformCarry::TheSolids().Feed(motor_lifts_, SteadyNowMs())) {
+                LOG_INFO(Core, "coop: motor lift: {}", line);
+            }
         } else if (puppet_carry_on_) {
             CoopPlatformCarry::TheStore().Clear();
+            CoopPlatformCarry::TheSolids().Clear();
         }
         if (lift_ride_on_ && world_answers_puppets) {
             auto& rider = CoopLiftRide::TheRider();
@@ -5345,7 +5398,13 @@ public:
                 }
             }
             return;
-        }        sync_.Receive(m);
+        } else if (std::holds_alternative<coop::protocol::DropAsk>(m) ||
+                   (std::holds_alternative<coop::protocol::DropSpawn>(m) &&
+                    coop::protocol::spawn_guard::IsSkulltulaDropActor(std::get<coop::protocol::DropSpawn>(m).actor))) {
+            world_.Receive(m);  // a seed's item at a Gold Skulltula, named (the drop sync takes its own kinds only)
+            return;
+        }
+        sync_.Receive(m);
     }
 
     bool debug_ = false;
@@ -5444,6 +5503,9 @@ public:
     std::map<std::string, std::vector<std::uint64_t>> slot_learned_;   // "maker/holder" -> the holder block's path
     std::set<std::string> slot_said_;                                  // kinds said once: no slot found
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
+    std::vector<CoopPlatformCarry::MotorLift> motor_lifts_;  // this walk's motor lifts (coop_platform_carry.h Solids)
+    std::vector<CoopPlatformCarry::Lift> ride_ships_;  // design-census-ship-0152: this walk's Shadow Temple ship
+    CoopRideStart::Ships::Seen ships_seen_;            // ... and its place by name
     bool lift_ride_on_ = true;                    // LICHII_COOP_LIFT_RIDE=0 turns it off
     bool puppet_carry_on_ = true;                 // N5: LICHII_COOP_PUPPET_CARRY=0 turns it off
     std::vector<CoopLiftRide::Lift> stand_switches_;  // ai-switches: this walk's step switches
@@ -6158,6 +6220,7 @@ private:
             const std::vector<coop::protocol::Vec3> others = sync_.OthersHere(server_now_us);
             for (auto& d : platform_drivers_) {
                 d.ride_plug.reset();  // read fresh each tick
+                d.climb_plug.reset();
                 d.other_on = std::any_of(others.begin(), others.end(), [&d](const coop::protocol::Vec3& o) {
                     return CoopPlatforms::PlatformSync::OnFootprint(d.position, o);
                 });
@@ -6172,9 +6235,11 @@ private:
                 if (!plugs) {
                     continue;
                 }
+                const bool climb = CoopPlatforms::PlatformSync::ClimbWall(d.name);
+                const std::uint32_t key = (climb ? CoopSwitchShare::PlugKey("IsClimbed") : CoopLiftRide::kRideOnPlayer) ^ 7u;
                 for (const CoopLogicProbe::Plug& p : *plugs) {
-                    if (p.key == (CoopLiftRide::kRideOnPlayer ^ 7u) && p.type == CoopLogicProbe::kBool && p.value) {
-                        d.ride_plug = *p.value != 0;
+                    if (p.key == key && p.type == CoopLogicProbe::kBool && p.value) {
+                        (climb ? d.climb_plug : d.ride_plug) = *p.value != 0;
                         break;
                     }
                 }
@@ -6307,7 +6372,7 @@ private:
         std::string name;
         ActorStamp stamp;
     };
-    // The "_GS" actors of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
+    // The seed's Skulltula items (IsGsItem) of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
     void GsWalk(Reader& r, const std::vector<GsFound>& found) {
         if (found.empty() && gs_items_.Empty()) {
             return;
@@ -7243,6 +7308,9 @@ private:
     bool Collect(Reader& r, std::vector<Seen>& out) {
         gimmicks_.clear();  // dungeon gimmicks for the probe
         ride_lifts_.clear();  // jabu-lifts (#65)
+        motor_lifts_.clear();  // fix-owner-dodongo-entry-pillar-0152
+        ride_ships_.clear();  // design-census-ship-0152
+        ships_seen_.clear();
         stand_switches_.clear();  // ai-switches
         share_switches_.clear();  // room-objects
         share_askers_.clear();    // issue 194: the room's event askers, for a load-guarded switch line
@@ -7756,6 +7824,31 @@ private:
                     l.position[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
                 }
                 ride_lifts_.push_back(std::move(l));
+            }
+            if (const auto* solid = puppet_carry_on_ ? CoopPlatformCarry::SolidOf(known.first) : nullptr) {
+                CoopPlatformCarry::MotorLift l;  // fix-owner-dodongo-entry-pillar-0152: no copy's body inside it
+                l.address = a;
+                l.solid = solid;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    l.at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                // Rows of 3, turned about the up axis only: row 0 is (cos, 0, sin).
+                l.yaw = std::atan2(r.Get<float>(a + kActorRotation + 4 * 2).value_or(0.0f),
+                                   r.Get<float>(a + kActorRotation + 4 * 8).value_or(1.0f));
+                motor_lifts_.push_back(l);
+            }
+            if (CoopRideStart::IsRideActor(known.first)) {  // design-census-ship-0152
+                CoopPlatformCarry::Lift l;
+                l.address = a;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    l.at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                if (const auto m = r.Get<std::array<float, 9>>(a + kActorRotation)) {
+                    l.yaw = CoopMirrorBodies::YawOf(*m);
+                }
+                l.footprint = CoopPlatformCarry::kShipFootprint;
+                ships_seen_.emplace_back(known.first, l.at);
+                ride_ships_.push_back(l);
             }
             if (switch_stand_on_ && CoopLiftRide::IsStandSwitch(known.first)) {  // ai-switches
                 CoopLiftRide::Lift l;
@@ -9013,14 +9106,14 @@ private:
             for (const auto& t : made) {
                 if ((t.placement & kTokenKeyMask) == (key & kTokenKeyMask) && t.actor == 0) {
                     world_.BindMadeToken(t.placement, actor);
-                    LOG_INFO(Core, "coop: world: token {:016x} made here by the share", t.placement);
+                    LOG_INFO(Core, "coop: world: token {:016x} ({}) made here by the share", t.placement, t.name);
                 }
             }
         }
         for (const auto& t : world_.MadeTokens()) {
             CoopSpawn::Copy c;
             c.key = kTokenKey | (t.placement & kTokenKeyMask);
-            c.actor = "Obj_Token_Gold";
+            c.actor = t.name;  // the token, or the seed's item another game named (fix-rando-owed-token-item-0152)
             c.position = t.at;
             c.act = t.actor != 0 ? CoopSpawn::Act::release : CoopSpawn::Act::show;
             c.place = true;   // where the Skulltula's copy was; let go once made
@@ -12313,6 +12406,22 @@ std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life) {
     return 0;
 }
 
+bool OwnsEnemy(std::uint64_t address) {
+    if (address == 0) return false;
+    OwnedEnemies& oe = TheOwnedEnemies();
+    std::lock_guard lock(oe.mutex);
+    return oe.actors.contains(address);
+}
+
+bool AskAreaCond(std::uint64_t address, int type) {
+    if (address == 0 || coop::protocol::area_cause(type) == coop::protocol::DamageCause::unknown) return false;
+    AreaAsks& a = TheAreaAsks();
+    std::lock_guard lock(a.mutex);
+    if (a.asks.size() >= kMaxAreaAsks) return false;
+    a.asks.push_back({address, type, SteadyNowMs()});
+    return true;
+}
+
 bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at) {
     const auto link = OurLinkActor();
     if (!link) return false;
@@ -12405,6 +12514,13 @@ void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float
     hit.record = KindRecord(kind);
     hit.strength = CoopPvpNative::KindStrength(kind);
     TheMover().AddHit(hit);
+}
+
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from) {
+    std::array<std::uint32_t, kPvpKindWords> kind{};
+    std::copy_n(CoopHitReplay::kHitTemplate.begin() + CoopHitReplay::kRecKind, kPvpKindWords, kind.begin());
+    HurtOurForm(form, amount, at, from, CoopPvpNative::RecordKind(kind));  // (strength 0: the template's own)
 }
 
 void OnFrame(Core::System& system) {

@@ -435,8 +435,8 @@ bool IsOwnPuzzle(std::string_view name);
 bool IsScrubBrother(std::string_view name);
 
 // Row 214: an actor whose own AI goes with the local Link (waits for it, runs ahead of it, comes to it, is
-// carried by it): the Ganon's Castle escape's Zelda (Npc_Hylia_Zelda_Adult*), child Ruto, the dogs, Epona
-// and the ranch horses. Each game runs its own, never shared, so no owner's escort is put over a game whose
+// carried by it): the Ganon's Castle escape's Zelda (Npc_Hylia_Zelda_Adult*), child Ruto, the dogs, Epona,
+// the ranch horses and the Ingo who races on one. Each game runs its own, never shared, so no owner's escort is put over a game whose
 // own Link and story flags are elsewhere, and a leave, a join or an owner change mid-escort moves nothing.
 bool IsOwnFollower(std::string_view name);
 
@@ -2031,6 +2031,10 @@ public:
     // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
     // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
     void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // design-cool-abilities-owner-request-0152 (the walk's thread, before Tick): an area ability of ours reached the enemy
+    // at `address`, another player's: DAMAGE amount 0 with the area cause of condition `type` to its owner with the next
+    // Tick (dropped if it is not a copy then). False: not in the walk, or no area condition.
+    bool SendAreaCond(std::uint64_t address, int type);
     // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
     // call.
     struct RallyIn {
@@ -2389,6 +2393,7 @@ private:
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
         std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
+        std::uint8_t area_out = 0;  // the area conditions still to ask its owner (SendAreaCond; bit = the type)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)
         bool picture_replayed = false;     // row 175: its death seen again after that: no more replays
@@ -2745,6 +2750,20 @@ private:
     bool MinionMakerJustLost(std::string_view maker, const coop::protocol::Vec3& at) const;
     std::uint64_t walk_ = 0;  // fix-527-boss K4: Ticks so far (raised at each Tick's start)
     std::set<std::uint64_t> being_made_;  // SetBeingMade
+    // fix-brain-root-null-c9a58-0152: a placed enemy whose owner's game has another kind of enemy at its id (a
+    // randomizer seed or a mod on one side only): id -> the owner's kind (component 43). Ours of another kind is off the
+    // walk (not shared: our own game's, its own AI), until an owner with our kind sends, that owner is quiet for
+    // kEncounterStaleUs (it left: the games with our kind, all off its presence, share it among them again) or the
+    // scene ends. Dead there: kept off (listed again, the server would say ours dead too).
+    struct OtherKind {
+        std::uint32_t kind = 0;
+        std::uint64_t heard_us = 0;  // its last sample (an owner sends one each kStillEveryUs at least)
+        bool dead = false;
+    };
+    std::map<coop::protocol::ObjectId, OtherKind> other_kind_;
+    bool OtherKindHere(const Seen& s) const;
+    // The owner's state says another kind than our `o`: no longer shared (true; `o` is gone from objects_).
+    bool LeaveOtherKind(const Object& o, const coop::protocol::ObjectState& state, std::uint64_t now_us);
     std::map<coop::protocol::ObjectId, std::uint64_t> lost_ours_;  // K4: boss id -> the walk_ our ownership ended in
     // Eggs we owned that left the walk alive, waiting kHatchWindowUs for the
     // hatchling that came out of them.

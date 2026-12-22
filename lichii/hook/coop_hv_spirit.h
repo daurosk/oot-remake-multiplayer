@@ -37,6 +37,12 @@ inline bool SpiritOn(bool villain, bool formed, bool carried, bool carrying) {
     return villain && !formed && !carried && !carrying;
 }
 
+// The forms button as Spirit::Step reads it (Input::button): seen in an enemy too, or the press that leaves the enemy,
+// still down when the spirit comes on, looks like a new press and also hops (fix-hv-stuck-form).
+inline bool ButtonSeen(bool villain, bool formed, bool active, bool yielding, bool held) {
+    return held && ((villain && formed) || (active && !yielding));
+}
+
 // The spirit's fairy for the other games (CoopFormCopiesGame::SetOurs, sent as PLAYER_FORM): on while the spirit is
 // on; off once, on the frame the spirit ends, unless an enemy form took over (the forms' frame says ours then). With
 // Enemy forms off the forms' frame does not run, so nothing else turns the fairy off: without the off the others

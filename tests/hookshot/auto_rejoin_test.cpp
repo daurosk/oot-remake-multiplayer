@@ -449,3 +449,51 @@ TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with rec
         CHECK_FALSE(p.Retrying());
     }
 }
+
+TEST_CASE("auto-rejoin: no join by itself after a refusal joining again cannot change, until the player's own") {
+    CHECK(MayJoinByItself(0, 0));         // (the start's join; a full game or a taken name is not counted)
+    CHECK_FALSE(MayJoinByItself(0, 1));   // (another version: StopsRejoin)
+    CHECK(MayJoinByItself(1, 1));         // (the player's own Join since)
+    // The planner: at the start and after a drop, one refused join and never another.
+    for (const bool drop : {false, true}) {
+        Planner p;
+        Facts f = IdleOn();
+        std::uint64_t t = 1000;
+        if (drop) {
+            f.idle = false, f.guest_in = true;
+            CHECK_FALSE(p.Tick(f, t));
+            f.idle = true, f.guest_in = false;
+        }
+        int joins = 0;
+        for (; t < 600000; t += 250) {
+            f.turned_away = false;
+            if (p.Tick(f, t)) {
+                ++joins;
+                f.turned_away = true;
+                p.Tick(f, t += 250);
+            }
+        }
+        CHECK(joins == 1);
+    }
+}
+
+// fix-reconnect-loop-breaker-0152: the last failed try is told on screen, each time (it was one log line per game run).
+TEST_CASE("auto-rejoin: giving up is told once per drop") {
+    Planner p;
+    Facts f = IdleOn();
+    std::uint64_t t = 1000;
+    p.Tick(f, t);
+    for (int drop = 0; drop < 2; ++drop) {
+        CAPTURE(drop);
+        Facts in = f;
+        in.idle = false, in.guest_in = true;
+        p.Tick(in, t += 10000);
+        int told = 0;
+        for (int i = 0; i < 400; ++i) {
+            p.Tick(f, t += 500);
+            told += p.TakeGaveUp() ? 1 : 0;
+        }
+        CHECK(told == 1);
+        CHECK(p.Why() == "gave up after 5 tries");
+    }
+}

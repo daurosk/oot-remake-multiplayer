@@ -15,7 +15,11 @@
 namespace CoopAimStick {
 
 enum class Mode : std::uint8_t { kOff = 0, kOn = 1, kInverted = 2 };
-inline constexpr int kSeats = 4;   // seat 0 the first Link, 1-3 local co-op's extra players
+inline constexpr int kSeats = 4;   // seat 0 this game's first Link, 1-3 local co-op's extra players in this game
+
+// The up/down sign "On" gives the aim (the move stick's Y times this); "Inverted" is always the other one. Flip this one
+// constant to -1.0f to swap what the two words mean (N3 of the design: waits for the owner's check).
+inline constexpr float kOnYSign = 1.0f;
 
 // The aim verbs (the same numbers as CoopLiftPlayer::verb, static_asserted in coop_hookshot.cpp).
 inline constexpr std::int32_t kRangedAttack = 121;
@@ -24,12 +28,12 @@ inline constexpr bool IsAimVerb(std::int32_t verb) { return verb == kRangedAttac
 
 // sticks = {s0, s1, s12, s11} as the pad site reads them: move X, move Y, aim X, aim Y. Mode on: per axis the move
 // stick's value goes to the aim stick unless the aim stick is already pushed further on that axis (a pad with two
-// sticks still aims with either), Y negated for kInverted; the move stick then reads 0. Mode off: untouched.
+// sticks still aims with either), Y times kOnYSign (kInverted: negated); the move stick then reads 0. Mode off: untouched.
 inline void Swap(std::array<float, 4>& sticks, Mode mode) {
     if (mode == Mode::kOff) return;
     const auto finite = [](float f) { return std::isfinite(f) ? f : 0.0f; };
     const float mx = finite(sticks[0]);
-    const float my = mode == Mode::kInverted ? -finite(sticks[1]) : finite(sticks[1]);
+    const float my = finite(sticks[1]) * (mode == Mode::kInverted ? -kOnYSign : kOnYSign);
     if (std::fabs(mx) > std::fabs(finite(sticks[2]))) sticks[2] = mx;
     if (std::fabs(my) > std::fabs(finite(sticks[3]))) sticks[3] = my;
     sticks[0] = 0.0f;
@@ -54,7 +58,8 @@ inline Mode ModeFromText(std::string_view t) {
 }
 
 using Modes = std::array<Mode, kSeats>;
-// LICHII_COOP_AIM_STICK = "on,off,inverted,off" (seat order; a missing entry is off).
+// LICHII_COOP_AIM_STICK = "on,off,inverted,off" (seat order; a missing entry is off). The seats are the players of ONE
+// game: another game of this PC has its own line, in its coop-player.ini (CoopTitleMenu::PlayerKey).
 inline Modes FromKey(std::string_view value) {
     Modes out{};
     for (int seat = 0; seat < kSeats; ++seat) {
@@ -85,6 +90,13 @@ inline std::string ToKey(const Modes& m) {
 // Each seat's mode in this game, as the menu or the options set it (any thread; one relaxed load per pad read).
 class Seats {
 public:
+    // Whether an extra player's seat may swap here (the pad site looks no further when none does).
+    static bool AnyExtra() {
+        for (int seat = 1; seat < kSeats; ++seat) {
+            if (Of(seat) != Mode::kOff) return true;
+        }
+        return false;
+    }
     static void Set(int seat, Mode m) {
         if (seat >= 0 && seat < kSeats) At(seat).store(static_cast<std::uint8_t>(m), std::memory_order_relaxed);
     }

@@ -1269,6 +1269,38 @@ TEST_CASE("pause tab: Settings > Controls > Aim with the left stick (design-n64-
     for (const auto& r : m.view().rows) CHECK(r.name != "Aim with the left stick");
 }
 
+TEST_CASE("pause tab: Settings > Controls: one left stick aim row per extra local player in play (design-n64-aim-stick-0152)") {
+    using CoopAimStick::Mode;
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetInputRows("Controller: 1 - Pad", "Keyboard and mouse: Window in front");
+    m.Open(Page::kSetControls);
+    const auto seats = [&] {
+        std::vector<std::string> out;
+        for (const auto& r : m.view().rows) {
+            if (r.name.find("left stick aim") != std::string::npos) out.push_back(r.name);
+        }
+        return out;
+    };
+    CHECK(seats().empty());   // (no extra local player: the page as it was)
+    m.SetAimSeats({false, true, false, true});
+    CHECK(seats() == std::vector<std::string>{"Player 2: left stick aim", "Player 4: left stick aim"});
+    m.SetAimSeats({false, true, true, true});
+    CHECK(seats().size() == 3);
+    CHECK(m.view().rows.size() <= 7u);
+    for (const auto& r : m.view().rows) CHECK(r.name.size() <= 24u);
+    SelectRow(m, "Player 3: left stick aim");
+    CHECK(m.view().help.size() <= 160);
+    m.Press(Input::kDecide);
+    CHECK(m.options().aim_stick == CoopAimStick::Modes{Mode::kOff, Mode::kOff, Mode::kOn, Mode::kOff});   // its own entry alone
+    CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
+    m.Press(Input::kRight);
+    CHECK(m.options().aim_stick[2] == Mode::kInverted);
+    CHECK(m.view().rows[static_cast<std::size_t>(m.view().selected)].value == "Inverted");
+    m.Press(Input::kRight);
+    CHECK(m.options().aim_stick == CoopAimStick::Modes{});
+}
+
 TEST_CASE("name tags switch (player-markers-toggle-0144): off hides every other player's marker, on hides nothing more") {
     CoopHook::Markers in;
     CoopHook::Marker hero, edge, self;
@@ -5972,6 +6004,53 @@ TEST_CASE("pause menu: Trial of Courage: a guest's Leave run, Back and Rejoin ru
     solo.trial.host_state = 3;
     g.SetSession(solo);
     CHECK(Names(g) == std::vector<std::string>{"Arena", "Start run"});
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P3: the run's owner gone: its line and Back, with or without a session") {
+    for (const bool joined : {true, false}) {
+        Menu g;
+        g.Show(CoopTitleMenu::Options{});
+        Session s = TrialShown(joined ? Joined() : Session{});
+        s.trial.state = 5;
+        s.trial.result = "Wave 5   3:07   14 kills";
+        s.trial.orphan = "The host left the game.";
+        g.SetSession(s);
+        g.Open(Page::kTrial);
+        CHECK(Names(g) == std::vector<std::string>{"Arena", "Result", "Wave 5   3:07   14 kills",
+                                                   "The host left the game.", "Back"});
+        SelectRow(g, "Back");
+        g.Press(Input::kDecide);
+        const auto r = g.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == Request::Kind::kTrialLeave);
+    }
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P3: Start hosting is fixed in a run, with its reason") {
+    for (const bool title : {false, true}) {
+        Menu m;
+        m.Show(CoopTitleMenu::Options{});
+        m.SetTitle(title);
+        for (int st = 1; st <= 6; ++st) {
+            Session s = TrialShown(Session{});
+            s.trial.state = st;
+            m.SetSession(s);
+            m.Open(Page::kHost);
+            REQUIRE(RowNamed(m.view(), "Start hosting") != nullptr);
+            CHECK(RowNamed(m.view(), "Start hosting")->fixed);
+            SelectRow(m, "Start hosting");
+            CHECK(m.view().help == "Not during a Trial of Courage run.");
+            m.Press(Input::kDecide);
+            CHECK_FALSE(m.TakeRequest().has_value());
+        }
+        m.SetSession(TrialShown(Session{}));   // home: it hosts again
+        CHECK_FALSE(RowNamed(m.view(), "Start hosting")->fixed);
+        SelectRow(m, "Start hosting");
+        m.Press(Input::kDecide);
+        const auto r = m.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == Request::Kind::kHost);
+    }
 }
 
 TEST_CASE("pause menu: Heroes vs Villains setup Phase 2: the Place row, only entered dungeons, Start waits for the save") {

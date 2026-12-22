@@ -182,7 +182,7 @@ std::string_view PictureOf(std::uint8_t id, int level) {
     default: break;
     }
     // (P2 combos: a partner's picture; fairy_fountain and embrace: the stand-ins above)
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 68> kArsenal{{
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 78> kArsenal{{
         {"bomb_bloom", "Item_Bomb"},
         {"megaton_tremor", "Item_Hammer"},
         {"dins_ember", "Item_DinFire"},
@@ -201,6 +201,18 @@ std::string_view PictureOf(std::uint8_t id, int level) {
         {"iron_hide", "Armor_Child_Gauntlet_Goron"},
         {"ice_arrow", "Item_Arrow_Ice"},
         {"shatter", "Item_Hammer"},
+        // design-trial-cool-abilities-0152 P2: the game's own item nearest to what the row does
+        {"storm_call", "Item_Arrow_Light"},
+        {"frost_nova", "Item_Arrow_Ice"},
+        {"fire_trail", "Item_Arrow_Fire"},
+        {"spin_tempest", "Weapon_Sword_Kokiri"},
+        {"farores_step", "Item_FaroreWind"},
+        {"boomerang_orbit", "Item_Boomerang"},
+        {"fairy_guardian", "Item_Bottle_Fairy"},
+        // P3's combos (a partner's picture)
+        {"avalanche", "Item_Arrow_Ice"},
+        {"thunderclap", "Item_Arrow_Light"},
+        {"blazing_stride", "Item_Arrow_Fire"},
         // item upgrades (design-rogue-item-upgrades appendix A2): the item's own picture
         {"razor_boomerang", "Item_Boomerang"},
         {"frost_boomerang", "Item_Boomerang"},

@@ -192,6 +192,7 @@
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
 #include "coop_torch_flame.h"
+#include "coop_obstacle_end.h"
 #include "coop_live_events.h"
 #include "coop_logic_probe.h"
 #include "coop_logic_set.h"  // row 362: kInputType
@@ -3787,6 +3788,12 @@ public:
                                       std::uint64_t now_ms) {
                                        return CoopTorchFlame::TheFlame().Step(guest, after_call, result, now_ms);
                                    });
+                // Issue 177: an obstacle another player ended is asked for its own end here.
+                CoopSvc::AddCaller(CoopCallerOrders::kObstacleEnd,
+                                   [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
+                                      std::uint64_t now_ms) {
+                                       return CoopObstacleEnd::TheEnder().Step(guest, after_call, result, now_ms);
+                                   });
                 // Issue 149: another player's hit on a Scrub Brother, given to our manager.
                 CoopSvc::AddCaller(kScrubsCallerOrder,
                                    [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -3864,7 +3871,19 @@ public:
         }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
         CoopFrameTop::Here("objects-sync-prep");  // fix-onframe-map-key-0144: a throw in Tick names its step
+        sync_.SetInSight([link = player_, camera = CoopCamera::Now()](const coop::protocol::Vec3& at) {
+            // Seen, or near enough to be heard and turned to: the reach a falling piece is shared over.
+            if (link && std::hypot((*link)[0] - at[0], (*link)[1] - at[1], (*link)[2] - at[2]) <=
+                            CoopObstacleEnd::kInSightM) {
+                return true;
+            }
+            return camera && CoopCopyAwake::InView(camera->clip_from_world, at);
+        });
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
+        CoopObstacleEnd::TheEnder().Want(obstacle_end_on_ ? sync_.EndAsks(server_now_us)
+                                                          : std::vector<CoopObstacleEnd::Ask>{},
+                                         main_, SteadyNowMs());
+        world_.SetEnding(sync_.Endings());
         CoopFrameTop::Here("objects-sync-tick");
         {
             // bsc-watch (design-boss-sync-complete phase 1): this walk's bosses for coop_boss_game's watch.
@@ -5307,6 +5326,7 @@ public:
     // room-objects (coop_switch_share.h): the timed switches' presses. LICHII_COOP_SWITCH_SHARE: on unless 0;
     // "probe" sends and logs, never sets.
     int switch_share_mode_ = 1;  // 0 off, 1 on, 2 probe
+    bool obstacle_end_on_ = true;  // issue 177 (coop_obstacle_end.h); LICHII_COOP_OBSTACLE_END, on unless 0
     bool torch_flame_on_ = true;  // sync-holes p6 (coop_torch_flame.h); LICHII_COOP_TORCH_FLAME, on unless 0
     struct ShareSwitch {
         u64 address = 0;
@@ -11671,6 +11691,7 @@ Objects& Instance() {
             const std::string share = EnvText("LICHII_COOP_SWITCH_SHARE");  // room-objects
             objects.switch_share_mode_ = share == "0" ? 0 : share == "probe" ? 2 : 1;
             objects.torch_flame_on_ = EnvOnUnlessZero("LICHII_COOP_TORCH_FLAME");  // sync-holes p6
+            objects.obstacle_end_on_ = EnvOnUnlessZero("LICHII_COOP_OBSTACLE_END");  // issue 177
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0
         objects.door_seen_on_ = EnvText("LICHII_COOP_DOOR_SEEN") != "0";  // build-sync-world-0144 P1: on unless 0

@@ -89,7 +89,9 @@ $script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop:
     'coop: server refused: the host did not let you in|coop: host: refused a connection, reason \d+: the game speaks protocol \d+, older than this server''s \d+|coop: look: no puppet pack at [^\n]*(?:a whole new pack waits in _coop-puppet\.new|the kit''s start said: made while a Squadala game was running)|coop: voice: microphone .*\((?:only silence|Off in Longshot)\): the others hear nothing\s*$|' +
     'coop: teleport: stopped: the connection was lost\s*$|' +
     # filter-37 (0144): the designed keep of a dungeon event start after a lost connection
-    'coop: dungeon: our game started the event \S+: not sent \(reconnecting\): kept until we are back\s*$|coop: dungeon: our event \S+ begun while not connected: not sent \(its event is over\)\s*$'
+    'coop: dungeon: our game started the event \S+: not sent \(reconnecting\): kept until we are back\s*$|coop: dungeon: our event \S+ begun while not connected: not sent \(its event is over\)\s*$|' +
+    # quiet-cutscene-theirs-0152: the designed keep of a cutscene another player started here first (row 176)
+    'coop: cutscene: our game started the story cutscene \S+, which player \d+ started here earlier \(held for us\): theirs, not sent\s*$'
 $script:ProblemPair = 'coop: puppet: P\d+: request 0x\w+ in handle slot 0x\w+ timed out before it gave an actor'
 $script:ProblemPairNeeds = 'its create timed out'
 # CENSUS lines (flag census, design-flag-census-0142): the flags the game wrote that no list of ours has. Never a problem

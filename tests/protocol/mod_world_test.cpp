@@ -208,6 +208,24 @@ TEST_CASE("mod world: the setup's place (hv_place): read, written, kept by a pre
 }
 
 
+TEST_CASE("mod world: what a player does about each mod that differs (mod_fix_lines)") {
+  const auto mod = [](const char* id, const char* version, std::uint8_t hash) {
+    ModEntry e{id, version, {}};
+    e.hash[0] = hash;
+    return e;
+  };
+  const ModList host{1, {mod("chests", "1", 1), mod("hud", "2", 2), mod("tunic", "", 3), mod("same", "1", 4)}};
+  const ModList mine{2, {mod("chests", "1\n", 1), mod("tunic", "", 9), mod("same", "1", 4), mod("grief", "3", 5)}};
+  const std::vector<std::string> all = mod_fix_lines(host, mine, 10);
+  REQUIRE(all.size() == 4);
+  CHECK(all[0] == "chests: you have 1?, the host 1: get the host's");
+  CHECK(all[1] == "hud 2: the host has it on: switch it on, or ask the host for its mod folder");
+  CHECK(all[2] == "tunic: your files differ from the host's: ask the host for its mod folder");
+  CHECK(all[3] == "grief 3: the host does not have it on: switch it off");
+  CHECK(mod_fix_lines(host, mine, 2) == std::vector<std::string>{all[0], all[1], "and 2 more"});
+  CHECK(mod_fix_lines(host, host, 10).empty());
+}
+
 TEST_CASE("mod world: match the host (design-mods-match-host-0144): what a guest switches, tells, and never touches") {
   using namespace coop::protocol;
   const ModList host{1, {entry("hud", 7, true), entry("chests", 3, true), entry("gone", 1, true),

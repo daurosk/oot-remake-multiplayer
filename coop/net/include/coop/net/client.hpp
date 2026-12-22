@@ -325,6 +325,9 @@ enum class DropReason : std::uint8_t {
   send_refused,
 };
 
+// fix-owner-online-kick-rejoin-loop-0152: a DropReason in words, for the log's "connection lost" line.
+std::string_view to_string(DropReason reason);
+
 // How the link to the server looked (issue 143), for the log. Read from
 // ENet while a connection is up; a lost connection reports the last values.
 struct LinkInfo {
@@ -341,6 +344,8 @@ struct LinkInfo {
   // What ENet counted for unassembled messages it threw away and we took off
   // again on this connection (lost fragments; issue 175).
   std::uint64_t mended_bytes = 0;
+  // fix-owner-online-kick-rejoin-loop-0152: the connection was on its Steam way when it ended (a disconnected event).
+  bool on_steam_way = false;
 };
 
 struct Event {
@@ -350,6 +355,9 @@ struct Event {
   // refused: during an automatic reconnect (this client was welcomed before),
   // not on the join the player started.
   bool reconnecting = false;
+  // refused: the server took this game out of a session it was in (REFUSED after WELCOME: kicked, banned, its mods
+  // differ in a public game), not a join turned away.
+  bool taken_out = false;
   // refused: this client answered with the same-network key
   // (protocol::kSameNetworkPassword: a host on this network, no password
   // typed), so a wrong password means that host asks for its password on its
@@ -725,6 +733,12 @@ class Client {
   std::uint32_t first_host_ = 0;
   std::uint16_t first_port_ = 0;
   bool steam_attempt_ = false;
+  // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection of this session ended while it was on its Steam way.
+  // From then on every rejoin goes over the first way first, and a Steam way the server offers is not moved onto again:
+  // v0.15.1 rejoined over the Steam way the drop happened on, and a connection made over it had that way as its
+  // "first", with no room to fall back to, so a Steam way that carries a join but not the game could drop it again and
+  // again. (A possible loop, from the code: the one in the players' logs is REFUSED mods_differ, on_connected_message.)
+  bool steam_way_failed_ = false;
   void on_steam_path(const protocol::SteamPath& path);
   void service_path_pair(std::uint64_t now);
   // ENet's peer sends on the way the path pair uses (none: the first way); in-flight reliable data goes again at once.

@@ -673,6 +673,7 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
       const std::string name = connections_.at(*idle).nickname;
       const std::uint64_t minutes = (now_us - game_active_at(*idle)) / 60'000'000;
       ++stats_.idle_taken_out;
+      say_to(*idle, "you were taken out: idle for " + std::to_string(minutes) + " minutes, and the game is full");
       send(*idle, kChannelSession, Refused{RefuseReason::kicked});
       actions_.push_back(DisconnectAction{*idle});
       remove_player(*idle, LeaveReason::kicked, now_us, "idle in a full game: " + hello.nickname + " gets the seat");
@@ -1891,6 +1892,12 @@ void Session::mods_gate_check(std::uint64_t now_us) {
     const auto it = connections_.find(cid);
     if (it == connections_.end()) continue;
     ++stats_.mods_differ;
+    // fix-owner-online-kick-rejoin-loop-0152: which mods and what to do, before the REFUSED (its text cannot name them).
+    say_to(cid, "your mods differ from the host's, so this public game took you out:");
+    for (const std::string& line : mod_fix_lines(*connections_.at(*host_).mods, *it->second.mods, 6)) {
+      log("player " + std::to_string(it->second.number) + " is told: " + line);
+      say_to(cid, line);
+    }
     send(cid, kChannelSession, Refused{RefuseReason::mods_differ});
     actions_.push_back(DisconnectAction{cid});
     remove_player(cid, LeaveReason::kicked, now_us,
@@ -5572,7 +5579,9 @@ std::optional<LobbyResultCode> Session::apply_lobby(const LobbyAction& a, std::o
       send(*t.parent, kChannelSession, PlayerLeft{t.number, LeaveReason::kicked});
     } else {
       // REFUSED first, so the game knows not to join again, then the close;
-      // the others get PLAYER_LEFT, kicked.
+      // the others get PLAYER_LEFT, kicked. fix-owner-online-kick-rejoin-loop-0152: the game taken out is told who
+      // and why too (its REFUSED alone said "the host took you out" for the server's own kicks as well).
+      say_to(*target, std::string(ban ? "you were banned by " : "you were kicked by ") + by);
       send(*target, kChannelSession, Refused{ban ? RefuseReason::banned : RefuseReason::kicked});
       actions_.push_back(DisconnectAction{*target});
     }
@@ -5656,6 +5665,7 @@ void Session::run_auto_kicks(std::uint64_t now_us) {
   }
   for (const ConnectionId id : banned_out) {
     ++stats_.lobby_banned;
+    say_to(id, "you were banned by the host");
     send(id, kChannelSession, Refused{RefuseReason::banned});
     actions_.push_back(DisconnectAction{id});
     const std::string name = connections_.at(id).nickname;

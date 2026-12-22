@@ -812,8 +812,11 @@ TEST_CASE("client: another co-op release than the host's tells the player to upd
   CHECK(text.find("Update.bat") != std::string_view::npos);
 }
 
-TEST_CASE("client: kicked or banned by the host after WELCOME, it stops and does not join again") {
-  for (const auto reason : {proto::RefuseReason::kicked, proto::RefuseReason::banned}) {
+// fix-owner-online-kick-rejoin-loop-0152: any REFUSED, the public game's mods gate (mods_differ) and a reason this
+// client does not know too: ignored, the close after it was a lost connection and the game rejoined over and over.
+TEST_CASE("client: taken out after WELCOME (kicked, banned, its mods, any reason), it stops and does not join again") {
+  for (const auto reason : {proto::RefuseReason::kicked, proto::RefuseReason::banned, proto::RefuseReason::mods_differ,
+                            proto::RefuseReason::server_full, static_cast<proto::RefuseReason>(99)}) {
     CAPTURE(static_cast<int>(reason));
     FakeServer server;
     Client client(config_for(server));
@@ -824,28 +827,16 @@ TEST_CASE("client: kicked or banned by the host after WELCOME, it stops and does
     server.send(proto::Refused{reason}, proto::kChannelSession);
     REQUIRE(wait_event(client, server, events, EventKind::refused));
     CHECK(events.all[*events.find(EventKind::refused)].refuse_reason == reason);
+    CHECK(events.all[*events.find(EventKind::refused)].taken_out);
     CHECK(client.state() == State::refused);
     CHECK(client.players().empty());
     CHECK_FALSE(client.send(proto::Chat{0, "still here?"}));
-    CHECK(refuse_reason_text(reason).find("host") != std::string_view::npos);
     // Well past the first retry delay: no second attempt.
     pump(client, server, [] { return false; }, 400);
     CHECK(server.connects == 1);
+    CHECK(events.count(EventKind::refused) == 1);
     CHECK(events.count(EventKind::disconnected) == 0);
   }
-}
-
-TEST_CASE("client: another REFUSED after WELCOME is still ignored") {
-  FakeServer server;
-  Client client(config_for(server));
-  Events events;
-  REQUIRE(client.start());
-  welcome_client(client, server);
-  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
-  server.send(proto::Refused{proto::RefuseReason::server_full}, proto::kChannelSession);
-  pump(client, server, [] { return false; }, 100);
-  CHECK(client.state() == State::connected);
-  CHECK(events.count(EventKind::refused) == 0);
 }
 
 TEST_CASE("client: comes back after the server drops it") {

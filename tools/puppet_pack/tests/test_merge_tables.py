@@ -1366,6 +1366,68 @@ class MergeRowsBetweenModsTest(MergeRowsTest):
         self.assertEqual(self.heaps(self.HAND), {"Npc_Mido": 1, "Player_Child": 22, "Rando_Item": 5})
         self.assertFalse(os.path.exists(self.path(self.HAND, mt.ROWS_MARK)))   # (no pack rows: the module keeps no mark)
 
+    def main_with_seed_change(self, change, times=1):
+        """main() while `change` runs under the first `times` hashes of the seed's ActorInfo (where the player's log had
+        it: fnv64 reads the file, hashes for seconds, then asks for it again). (exit code, output)."""
+        from unittest import mock
+        self.both_mods()
+        self.put_rows(PACK, self.pack_rows())
+        real, left = mt.fnv64_bytes, [times]
+        seed = read(self.path(self.HAND, "romfs", "RSDB", AI))
+
+        def hashing(data):
+            if data == seed and left[0]:
+                left[0] -= 1
+                change()
+            return real(data)
+
+        with mock.patch.object(mt, "fnv64_bytes", hashing), mock.patch.object(mt, "mods_settled", lambda root: None), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = mt.main(["--mods", self.mods, "--romfs", self.romfs])
+        self.assertEqual(left[0], 0, out.getvalue())
+        return code, out.getvalue()
+
+    def test_a_seed_taken_away_during_the_merge_leaves_the_other_mods_merged(self):
+        """fix-merge-seed-gone-0152 (row 2143): the winning seed's folder was deleted under the merge; the pack's and the
+        Character Select mod's rows were not merged with each other and the merge ended with 1."""
+        _, out = self.main_with_seed_change(lambda: shutil.rmtree(self.path(self.HAND)))
+        self.assertNotIn("could not be merged", out)
+        self.assertEqual(out.count("your mods changed while they were merged"), 1, out)
+        self.assertIn(f"{self.HAND} went away", out)
+        self.assertFalse(os.path.exists(self.path(self.HAND)))
+        order = [n for n, _ in mt.load_order(self.mods)]
+        rows = self.heaps(order[-1])
+        self.assertEqual(rows["Player_Child"], 22)                               # (the Character Select mod's row)
+        self.assertTrue({r["__RowId"] for r in self.pack_rows()} <= set(rows))   # (and every row of the pack's)
+
+    @unittest.skipUnless(os.name == "nt", "folder ids are read on Windows only")
+    def test_a_seed_made_again_during_the_merge_is_merged(self):
+        def again():
+            shutil.copytree(self.path(self.HAND), self.path("_new"))
+            shutil.rmtree(self.path(self.HAND))
+            os.rename(self.path("_new"), self.path(self.HAND))
+
+        _, out = self.main_with_seed_change(again)
+        self.assertIn(f"{self.HAND} was put in, switched on or replaced", out)
+        rows = self.heaps(self.HAND)
+        self.assertEqual((rows["Player_Child"], rows["Rando_Item"]), (22, 5))
+        self.assertTrue({r["__RowId"] for r in self.pack_rows()} <= set(rows))
+
+    def test_mods_that_never_settle_end_the_merge_with_a_plain_line(self):
+        from unittest import mock
+        calls = []
+
+        def changing(root):
+            calls.append(root)
+            return {f"mod{len(calls)}": ("", 1)}, [], ""
+
+        self.both_mods()
+        with mock.patch.object(mt, "mods_now", changing), mock.patch.object(mt, "mods_settled", lambda root: None), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mt.main(["--mods", self.mods, "--romfs", self.romfs]), 1)
+        self.assertEqual(len(calls), 2 * mt.MERGE_PASSES)
+        self.assertIn("start Squadala again once your mods folder is as you want it", out.getvalue())
+
     def test_the_screens_table_has_no_row_id_its_rows_are_keyed_by_name(self):
         """The pack's Title_00 (Common added to its archives) and its CoopMenu_00 row, Character Select's CharacterMenu_00
         row: all in the winner's UIScreen table, in the game's order then added rows, the winner's own rows kept."""

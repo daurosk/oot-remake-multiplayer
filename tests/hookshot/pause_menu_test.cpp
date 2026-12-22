@@ -6006,6 +6006,53 @@ TEST_CASE("pause menu: Trial of Courage: a guest's Leave run, Back and Rejoin ru
     CHECK(Names(g) == std::vector<std::string>{"Arena", "Start run"});
 }
 
+TEST_CASE("design-trial-midrun-players-0152 P3: the run's owner gone: its line and Back, with or without a session") {
+    for (const bool joined : {true, false}) {
+        Menu g;
+        g.Show(CoopTitleMenu::Options{});
+        Session s = TrialShown(joined ? Joined() : Session{});
+        s.trial.state = 5;
+        s.trial.result = "Wave 5   3:07   14 kills";
+        s.trial.orphan = "The host left the game.";
+        g.SetSession(s);
+        g.Open(Page::kTrial);
+        CHECK(Names(g) == std::vector<std::string>{"Arena", "Result", "Wave 5   3:07   14 kills",
+                                                   "The host left the game.", "Back"});
+        SelectRow(g, "Back");
+        g.Press(Input::kDecide);
+        const auto r = g.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == Request::Kind::kTrialLeave);
+    }
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P3: Start hosting is fixed in a run, with its reason") {
+    for (const bool title : {false, true}) {
+        Menu m;
+        m.Show(CoopTitleMenu::Options{});
+        m.SetTitle(title);
+        for (int st = 1; st <= 6; ++st) {
+            Session s = TrialShown(Session{});
+            s.trial.state = st;
+            m.SetSession(s);
+            m.Open(Page::kHost);
+            REQUIRE(RowNamed(m.view(), "Start hosting") != nullptr);
+            CHECK(RowNamed(m.view(), "Start hosting")->fixed);
+            SelectRow(m, "Start hosting");
+            CHECK(m.view().help == "Not during a Trial of Courage run.");
+            m.Press(Input::kDecide);
+            CHECK_FALSE(m.TakeRequest().has_value());
+        }
+        m.SetSession(TrialShown(Session{}));   // home: it hosts again
+        CHECK_FALSE(RowNamed(m.view(), "Start hosting")->fixed);
+        SelectRow(m, "Start hosting");
+        m.Press(Input::kDecide);
+        const auto r = m.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == Request::Kind::kHost);
+    }
+}
+
 TEST_CASE("pause menu: Heroes vs Villains setup Phase 2: the Place row, only entered dungeons, Start waits for the save") {
     namespace proto = coop::protocol;
     Menu m;

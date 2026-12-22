@@ -457,7 +457,8 @@ CoopPauseMenu::Session SessionNow() {
         CoopRogueModule::SetArena(g_menu.options().trial_arena);
         const CoopRogueModule::MenuTrial t = CoopRogueModule::MenuState();
         s.trial = {t.offered,  t.state,  t.wave,  t.elapsed_ms, t.arena,      t.problem,   t.result,
-                   t.record,   t.shown,  t.own,   t.host_state, t.host_wave,  t.trip_busy, t.never_in};
+                   t.record,   t.shown,  t.own,   t.host_state, t.host_wave,  t.trip_busy, t.never_in,
+                   t.orphan};
         // (design 4.6: Resync from host is refused in a run)
         if (s.state == State::kJoined && t.state != 0 && s.resync_held.empty()) {
             s.resync_held = CoopRogue::kNotInRunLine;

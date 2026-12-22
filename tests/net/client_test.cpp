@@ -2834,6 +2834,8 @@ std::function<bool(std::size_t)> lose_some_fragments() {
 
 TEST_CASE("ENet alone: lost fragments fill its waiting count until it refuses the server's reliable packets (issue 175)") {
   FakeServer server;
+  enet_uint32 enet_ms = 100'000;  // (ENet reads a time of 0 as "not set")
+  enet_time_set(enet_ms);
   SmallPath path_link(server.port(), 1500);
   server.also_service = [&] { path_link.service(); };
 
@@ -2847,7 +2849,12 @@ TEST_CASE("ENet alone: lost fragments fill its waiting count until it refuses th
   ENetPeer* peer = enet_host_connect(host, &to, proto::kChannelCount, 0);
   REQUIRE(peer != nullptr);
   std::vector<proto::Message> got;
+  // ENet's clock is stepped here, 1 ms a step (as SimClock, small_path_test.cpp): what ENet sends again when, and what
+  // it throttles, came from the wall clock (gettimeofday on Linux), so 3 s of it did not always hold the resend the
+  // last check waits for. Never back: it goes on from what it ran on to since the last step.
   auto step = [&] {
+    enet_ms = (std::max)(enet_ms, enet_time_get()) + 1;
+    enet_time_set(enet_ms);
     ENetEvent event;
     while (enet_host_service(host, &event, 0) > 0) {
       if (event.type == ENET_EVENT_TYPE_RECEIVE) {
@@ -2863,15 +2870,15 @@ TEST_CASE("ENet alone: lost fragments fill its waiting count until it refuses th
     server.service();
   };
   auto run = [&](const std::function<bool()>& done, int ms) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    while (std::chrono::steady_clock::now() < end) {
+    for (int i = 0; i < ms; ++i) {
       step();
       if (done()) return true;
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return false;
   };
   REQUIRE(run([&] { return server.last_peer != nullptr && peer->state == ENET_PEER_STATE_CONNECTED; }, 3000));
+  // (the refused PING is not acknowledged for a while: the server must not give the peer up meanwhile)
+  enet_peer_timeout(server.last_peer, 0, 60'000, 60'000);
 
   path_link.lose_to_client = lose_some_fragments();
   for (std::uint32_t i = 0; i < 120; ++i) {

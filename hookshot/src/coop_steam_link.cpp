@@ -347,8 +347,10 @@ FriendsList::~FriendsList() {
 
 void FriendsList::Look(const std::string& program, bool on) {
     if (!on || program.empty()) {
+        std::lock_guard lock(mutex_);
         stop_ = true;
         failed_ = false;   // (the page left: opened again, it tries again)
+        again_ = true;     // (also when the link is still ending: its end must not say "failed" over this)
         return;
     }
     if (running_) {
@@ -364,14 +366,17 @@ void FriendsList::Look(const std::string& program, bool on) {
     running_ = true;
     {
         std::lock_guard lock(mutex_);
+        again_ = false;
         now_ = Snapshot{{}, "Asking Steam...", false};
     }
     thread_ = std::thread([this, program] { Run(program); });
 }
 
 void FriendsList::AskNow() {
+    std::lock_guard lock(mutex_);
     ask_ = true;
     failed_ = false;   // (after a failed link: the next Look starts it again)
+    again_ = true;     // (a failed link still ending: the same, once it has ended)
 }
 
 FriendsList::Snapshot FriendsList::Now() const {
@@ -380,13 +385,21 @@ FriendsList::Snapshot FriendsList::Now() const {
 }
 
 void FriendsList::Run(std::string program) {
+    // The link ends with this why. What the player asks from here on is about the ended link, so it starts a new one.
     const auto set_state = [this](const std::string& state) {
         std::lock_guard lock(mutex_);
         now_.state = state;
+        again_ = false;
+    };
+    // The thread's end: without the page left or a Refresh since the why, Look waits for one of them.
+    const auto ended_now = [this] {
+        std::lock_guard lock(mutex_);
+        failed_ = !stop_ && !again_;
+        running_ = false;
     };
     if (enet_initialize() != 0) {
         set_state("The network did not start");
-        running_ = false;
+        ended_now();
         return;
     }
     {
@@ -437,8 +450,7 @@ void FriendsList::Run(std::string program) {
         }
     }
     enet_deinitialize();
-    failed_ = !stop_;   // (ended without the page being left: Steam's why; Look waits for Refresh)
-    running_ = false;
+    ended_now();
 }
 
 void Helper::Stop() {

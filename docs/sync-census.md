@@ -10,9 +10,9 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (220 carried, 108 per player, 84 scenery, 28 derived, 126 undecided)
-- Plugs read by room graphs: 382 (250 carried, 79 per player, 53 undecided)
-- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 68 per player, 695 undecided)
+- Families: 566 (219 carried, 109 per player, 84 scenery, 28 derived, 126 undecided)
+- Plugs read by room graphs: 382 (249 carried, 80 per player, 53 undecided)
+- Saved flags read or set by room graphs: 1621 (860 named by a shared list, 164 per player, 597 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -259,7 +259,7 @@ which are census lines themselves.
 | `Gerudo_FlyingCarpetFloor` | 2 | 0 | HountedWasteland | undecided |  |
 | `Gerudo_GlassTruth` | 3 | 0 | GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_HangingSign` | 8 | 0 | GerudoFortress, GerudoValley | undecided |  |
-| `Gerudo_HorsebackArcheryPot` | 7 | 7 | GerudoFortress | carried | world, take |
+| `Gerudo_HorsebackArcheryPot` | 7 | 7 | GerudoFortress | per player | A minigame round is each player's own. |
 | `Gerudo_PalmFruit` | 40 | 0 | DesertColossus | undecided |  |
 | `Gerudo_PalmTree` | 26 | 0 | DesertColossus | undecided |  |
 | `Gerudo_PotFurnace` | 1 | 0 | GerudoFortress | scenery | no logic node, no life, no AI in its pack |
@@ -723,7 +723,7 @@ which are census lines themselves.
 | `ForestTemple_TwistedCorridor.Logic_Alive` | 2 | undecided |  |
 | `GanonCastle_BrokenRubble.Dead` | 10 | undecided |  |
 | `GerudoTrainingGround_FireWall.Burning` | 2 | undecided |  |
-| `Gerudo_HorsebackArcheryPot.Dead` | 7 | carried | world, take |
+| `Gerudo_HorsebackArcheryPot.Dead` | 7 | per player | A minigame round is each player's own. |
 | `Gerudo_StoneStatue.IsOn_Xm` | 1 | undecided |  |
 | `Gerudo_StoneStatue.IsOn_Xp` | 1 | undecided |  |
 | `Gerudo_StoneStatue.IsOn_Zm` | 1 | undecided |  |
@@ -1240,7 +1240,7 @@ Flags a hook or host list names are only counted above.
 | `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | undecided |  |
 | `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | undecided |  |
-| `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | undecided |  |
+| `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | per player | A minigame round is each player's own. |
 | `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | undecided |  |
 | `HavePlayedEvent.NaviTips_Gauntlet_01` | Bool | GerudoTrainingGround | GerudoTrainingGround | undecided |  |
 | `HavePlayedEvent.Npc_GuidePoe_Adult_Appearance` | Bool | HountedWasteland |  | undecided |  |
@@ -1446,20 +1446,20 @@ Flags a hook or host list names are only counted above.
 | `LiftUp_SuperCucco2` | Bool | HyruleField | HyruleField | undecided |  |
 | `LiftUp_SuperCucco3` | Bool | HyruleField | HyruleField | undecided |  |
 | `LonLonRanch_ClearBlockPuzzle` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceGoaledIngo` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceGoaledPlayer` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceLoseOtherThanEpona` | Bool | HyruleField |  | undecided |  |
-| `LonLonRanch_GambleRaceProgressIngo` | Int | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceProgressPlayer` | Int | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRace_NearChair` | Bool |  | HyruleField | undecided |  |
-| `LonLonRanch_GambleRace_RideSideFence` | Bool |  | HyruleField | undecided |  |
+| `LonLonRanch_GambleRaceGoaledIngo` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceGoaledPlayer` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceLoseOtherThanEpona` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceProgressIngo` | Int | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceProgressPlayer` | Int | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRace_NearChair` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRace_RideSideFence` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
 | `LonLonRanch_IsNearBed` | Bool |  | HyruleField | undecided |  |
-| `LonLonRanch_PlayingGambleRace` | Bool | HyruleField |  | undecided |  |
-| `LostWood_HitTargetOfDekuScrub_InvalidHit` | Bool |  | LostWood | undecided |  |
-| `LostWood_HitTargetOfDekuScrub_IsReverseHit` | Bool |  | LostWood | undecided |  |
+| `LonLonRanch_PlayingGambleRace` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `LostWood_HitTargetOfDekuScrub_InvalidHit` | Bool |  | LostWood | per player | A minigame round is each player's own. |
+| `LostWood_HitTargetOfDekuScrub_IsReverseHit` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `LostWood_ScrubForestStage_NaviChat_SameMask` | Bool | LostWood |  | undecided |  |
 | `LostWood_SkullkidArea_NaviChat_Check` | Bool |  | LostWood | undecided |  |
-| `Lostwood_HitTargetOfDekuScrub_IsEdgeHit` | Bool |  | LostWood | undecided |  |
+| `Lostwood_HitTargetOfDekuScrub_IsEdgeHit` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `Lostwood_Npc_SkullKid_Child_03` | Bool |  | LostWood | undecided |  |
 | `Market_Child_FoundMasterSword` | Bool |  | Market | undecided |  |
 | `Market_Child_TimeTempleDoor_Opened` | Bool | Market |  | undecided |  |
@@ -1470,7 +1470,7 @@ Flags a hook or host list names are only counted above.
 | `Market_Item_Bottle_TutorialEvent_LotOfInsect` | Bool |  | Market | undecided |  |
 | `Market_Item_Bottle_TutorialEvent_Started` | Bool | Market |  | undecided |  |
 | `Market_MemberAssembled` | Bool |  | Market | undecided |  |
-| `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | undecided |  |
+| `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | per player | A minigame round is each player's own. |
 | `Market_Npc_Hylia_005_Child_ArrivedAction1` | Bool |  | Market | undecided |  |
 | `Market_Npc_Hylia_052_Child_AND_Richard_ArrivedHome` | Bool |  | Market | undecided |  |
 | `Market_Npc_Hylia_052_Child_BringDog` | Bool |  | Market | undecided |  |
@@ -1489,82 +1489,82 @@ Flags a hook or host list names are only counted above.
 | `Market_OneOfMemberAssembled` | Bool |  | Market | undecided |  |
 | `Market_StreetShop_IgnoreAttentionArea` | Bool |  | Market | undecided |  |
 | `Meet_Ruto_First` | Bool | InsideJabuJabuBelly |  | undecided |  |
-| `MiniGame_BombchuBowling_CounterSpawnFlag` | Bool | Market |  | undecided |  |
-| `MiniGame_BombchuBowling_GimickRegeneration` | Bool | Market |  | undecided |  |
-| `MiniGame_BombchuBowling_Progress` | Int | Market | Market | undecided |  |
-| `MiniGame_BombchuBowling_SecondTargetType` | Int | Market |  | undecided |  |
-| `MiniGame_CatchCucco_CuccoLifting` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_HasCrateAlive` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_HasCuccoBeenMovedFromBrick` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_InFenceCount` | Int | KakarikoVillage | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_IsCuccoIntheFence` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_IsLifting` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_PlayerInfrontFence` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_PutsInFence` | BoolArray |  | KakarikoVillage | undecided |  |
-| `MiniGame_ChoiceTreasure_GimickRegeneration` | Bool | Market |  | undecided |  |
+| `MiniGame_BombchuBowling_CounterSpawnFlag` | Bool | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_BombchuBowling_GimickRegeneration` | Bool | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_BombchuBowling_Progress` | Int | Market | Market | per player | A minigame round is each player's own. |
+| `MiniGame_BombchuBowling_SecondTargetType` | Int | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_CuccoLifting` | Bool | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_HasCrateAlive` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_HasCuccoBeenMovedFromBrick` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_InFenceCount` | Int | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_IsCuccoIntheFence` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_IsLifting` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_PlayerInfrontFence` | Bool | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_PutsInFence` | BoolArray |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_ChoiceTreasure_GimickRegeneration` | Bool | Market |  | per player | A minigame round is each player's own. |
 | `MiniGame_ChoiceTreasure_IsClear` | Bool | Market |  | undecided |  |
-| `MiniGame_DampeRace_PlayerPassedShutterClosepoints` | BoolArray | Graveyard | Graveyard | undecided |  |
-| `MiniGame_DampeRace_TreasureBoxOpened` | Bool | Graveyard |  | undecided |  |
-| `MiniGame_Diving_IsNearWater` | Bool |  | ZoraDomain | undecided |  |
-| `MiniGame_Diving_IsNearWaterFall` | Bool |  | ZoraDomain | undecided |  |
-| `MiniGame_Diving_LimitDoArea` | Bool | ZoraDomain |  | undecided |  |
-| `MiniGame_Diving_PlayerWatch` | Bool |  | ZoraDomain | undecided |  |
-| `MiniGame_Diving_Playing` | Bool | ZoraDomain |  | undecided |  |
-| `MiniGame_FindOutCucco_PlayerInside` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_AfterGameOver` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_CanRainyTalk` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_CancelTutorialByTakeHat` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_HintSinkLure_AtStart` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_In_AttentionDisableArea` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsActiveTutorial` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsDawnOrDusk` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLPlayerInRoom` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLureDropInNoFishWater` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLureDropInRoom` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLureDropNearFishman` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsPlayInSouthWest` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsRevenged` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_OnceCatchFish` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_PlayCountUntileRainy` | Int | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_Rainy` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_RecordFishSize_Adult` | Int | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_RecordFishSize_Child` | Int | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_ShowedTutorial_Interested` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_SpawnedLoach` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_TalkedTutorial_Battle` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_TalkedTutorial_Chance` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_TalkedTutorial_Hooking` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_Tutorial_LureOnGround` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_WaitTutorial_Chance` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_isInCorner` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HitTarget_HrlCity_OutShop` | Bool | KakarikoVillage, Market | KakarikoVillage, Market | undecided |  |
-| `MiniGame_HitTarget_IsAskedFinishBecauseOfZeroRemain` | Bool | KakarikoVillage, Market |  | undecided |  |
-| `MiniGame_HorseRace_Around1stLap` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_CheckPoint1` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_CheckPoint2` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_CheckPoint3` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_Establishing` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_HorseRace_GoalRailPointIndex` | Int | HyruleField |  | undecided |  |
-| `MiniGame_HorseRace_Goaled` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_IsHurdleCleared` | BoolArray |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_IsNearEpona` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_IsNewRecord` | Bool | KokiriForest |  | undecided |  |
-| `MiniGame_HorseRace_IsRoundOne` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_LimitDoArea` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_ProgressRound` | Int | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_Timeup` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_HorseRace_WrongWay` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorsebackArchery_Establishing` | Bool | GerudoFortress |  | undecided |  |
-| `MiniGame_HorsebackArchery_Progress` | Int | GerudoFortress | GerudoFortress | undecided |  |
-| `MiniGame_SkullKidSession_IsAttackHit` | Bool | LostWood |  | undecided |  |
-| `MiniGame_SmallKeyNum` | Int | Market |  | undecided |  |
-| `MiniGame_TimerMinute` | Int | Graveyard |  | undecided |  |
-| `MiniGame_TimerSecond` | Int | Graveyard |  | undecided |  |
-| `MinigGame_HorseRace_Permission` | Bool |  | HyruleField | undecided |  |
-| `Minigame_DampeRace_TreasureBoxState` | Enum | Graveyard |  | undecided |  |
-| `Minigame_HorseRace_MalonSayStart` | Bool | HyruleField |  | undecided |  |
-| `Minigame_SkullKidSession_OnCenter` | Bool |  | LostWood | undecided |  |
-| `Minigame_SkullKidSession_OnPoint` | Bool |  | LostWood | undecided |  |
+| `MiniGame_DampeRace_PlayerPassedShutterClosepoints` | BoolArray | Graveyard | Graveyard | per player | A minigame round is each player's own. |
+| `MiniGame_DampeRace_TreasureBoxOpened` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_IsNearWater` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_IsNearWaterFall` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_LimitDoArea` | Bool | ZoraDomain |  | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_PlayerWatch` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_Playing` | Bool | ZoraDomain |  | per player | A minigame round is each player's own. |
+| `MiniGame_FindOutCucco_PlayerInside` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_Fishing_AfterGameOver` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_CanRainyTalk` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_CancelTutorialByTakeHat` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_HintSinkLure_AtStart` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_In_AttentionDisableArea` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsActiveTutorial` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsDawnOrDusk` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLPlayerInRoom` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLureDropInNoFishWater` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLureDropInRoom` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLureDropNearFishman` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsPlayInSouthWest` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsRevenged` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_OnceCatchFish` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_PlayCountUntileRainy` | Int | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_Rainy` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_RecordFishSize_Adult` | Int | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_RecordFishSize_Child` | Int | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_ShowedTutorial_Interested` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_SpawnedLoach` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_TalkedTutorial_Battle` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_TalkedTutorial_Chance` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_TalkedTutorial_Hooking` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_Tutorial_LureOnGround` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_WaitTutorial_Chance` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_isInCorner` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_HitTarget_HrlCity_OutShop` | Bool | KakarikoVillage, Market | KakarikoVillage, Market | per player | A minigame round is each player's own. |
+| `MiniGame_HitTarget_IsAskedFinishBecauseOfZeroRemain` | Bool | KakarikoVillage, Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Around1stLap` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_CheckPoint1` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_CheckPoint2` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_CheckPoint3` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Establishing` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_GoalRailPointIndex` | Int | HyruleField |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Goaled` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsHurdleCleared` | BoolArray |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsNearEpona` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsNewRecord` | Bool | KokiriForest |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsRoundOne` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_LimitDoArea` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_ProgressRound` | Int | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Timeup` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_WrongWay` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorsebackArchery_Establishing` | Bool | GerudoFortress |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorsebackArchery_Progress` | Int | GerudoFortress | GerudoFortress | per player | A minigame round is each player's own. |
+| `MiniGame_SkullKidSession_IsAttackHit` | Bool | LostWood |  | per player | A minigame round is each player's own. |
+| `MiniGame_SmallKeyNum` | Int | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_TimerMinute` | Int | Graveyard |  | per player | A minigame round is each player's own. |
+| `MiniGame_TimerSecond` | Int | Graveyard |  | per player | A minigame round is each player's own. |
+| `MinigGame_HorseRace_Permission` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `Minigame_DampeRace_TreasureBoxState` | Enum | Graveyard |  | per player | A minigame round is each player's own. |
+| `Minigame_HorseRace_MalonSayStart` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `Minigame_SkullKidSession_OnCenter` | Bool |  | LostWood | per player | A minigame round is each player's own. |
+| `Minigame_SkullKidSession_OnPoint` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `MountainTrail_AdultFallingRockDemoActivated` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
 | `MountainTrail_AdultFallingRockDemoEnded` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
 | `MountainTrail_Adult_DropFirstFallingRock` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
@@ -1662,8 +1662,7 @@ Flags a hook or host list names are only counted above.
 | `Npc_Kokiri_Saria_Child_ScheduleChange` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
 | `Npc_Kokiri_Saria_Child_WarpDone` | Bool | KokiriForest |  | undecided |  |
 | `Npc_Kokiri_Saria_Child_WarpStandby` | Bool |  | KokiriForest | undecided |  |
-| `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | undecided |  |
-| `Npc_SkullKid_Child_IsGetHeartPiece` | Bool | LostWood |  | undecided |  |
+| `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `Npc_Talon_Act_Farmear_Now` | Bool |  | HyruleField | undecided |  |
 | `Npc_Talon_Act_RestingPlace_Near` | Bool |  | HyruleField | undecided |  |
 | `Npc_Zora_001_Child_Near` | Bool |  | ZoraDomain | undecided |  |
@@ -1702,7 +1701,7 @@ Flags a hook or host list names are only counted above.
 | `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | undecided |  |
 | `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | undecided |  |
 | `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | undecided |  |
-| `SkullKid_OnCenter` | Bool |  | LostWood | undecided |  |
+| `SkullKid_OnCenter` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | undecided |  |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | undecided |  |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | undecided |  |
@@ -1722,13 +1721,12 @@ Flags a hook or host list names are only counted above.
 | `Third_Daughter_Generate` | Bool | ForestTemple |  | undecided |  |
 | `UI_DungeonMapPlayerAreaNo` | Int |  | BottomOfTheWell, ShadowTemple | undecided |  |
 | `UI_FieldMapPlayerAreaNo` | Int |  | GerudoFortress, SacredForestMeadow | undecided |  |
-| `UnderTheGrave_DampeRace_HeartGetClearTime` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_DampeRace_HeartGeted` | Bool | Graveyard | Graveyard | undecided |  |
-| `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | undecided |  |
-| `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | undecided |  |
-| `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | undecided |  |
+| `UnderTheGrave_DampeRace_HeartGetClearTime` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | per player | A minigame round is each player's own. |
+| `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | per player | A minigame round is each player's own. |
+| `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | per player | A minigame round is each player's own. |
 | `Unlocked_ZoraDomain_00` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `Unlocked_ZoraDomain_01` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `WallCrack_Broke_DesertColossus_FairyFountain` | Bool | DesertColossus | DesertColossus | undecided |  |

@@ -40,7 +40,7 @@ Code paths are under `lichii/hook/` unless they say otherwise.
 
 | Object | Actors (romfs) | Path | Live | Proven | Risk if not shared live | P |
 |---|---|---|---|---|---|---|
-| Pots | `Obj_Pot_*` (15), `Obj_ShadowTemple_SkullPot_*`, `Obj_Gerudo_HorsebackArcheryPot_*` | objects (life) + world `WORLD_BREAK`; code `coop_world.cpp:84` | ? | unit | Two drops, or a pot whole on one screen. A Shadow Temple skull pot holding a key is a *keys* row, kept, not removed | P2 |
+| Pots | `Obj_Pot_*` (15), `Obj_ShadowTemple_SkullPot_*` (not `Obj_Gerudo_HorsebackArcheryPot_*`: each player's own round) | objects (life) + world `WORLD_BREAK`; code `coop_world.cpp:84` | ? | unit | Two drops, or a pot whole on one screen. A Shadow Temple skull pot holding a key is a *keys* row, kept, not removed | P2 |
 | Crates | `Obj_BrokenBox_*` (5) | objects + world; code `coop_world.cpp:84` | live (4.6 s late) | game (`pots`, 2026-11-09, 3 runs) | - | P3 |
 | Liftable rocks | `Obj_LiftRock_*` (7) | objects (gone near Link) + world; code `coop_world.cpp:84` | live | game (`rock`, thrown; chunk 3 lift) | Carried rock not seen moving | P2 |
 | Bomb and hammer rocks | `Obj_BrokenRock_*`, `Obj_*_BrokenRock_*`, `Obj_Common_Fragment_Broken*Rock` | objects + world; dungeon ones also *keys* + *take*; code `coop_world.cpp:84`; overworld ones that stay done `coop_dungeon.cpp:1616` | ? | unit | A rock that blocks a path (Dodongo, Death Mountain): open in A, closed in B. B can bomb its own | **P1** COVERED (not seen in a game) |

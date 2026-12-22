@@ -945,7 +945,7 @@ TEST_CASE("objects: every actor whose AI goes with the local Link is each game's
     for (const char* own : {"Npc_Hylia_Zelda_Adult", "Npc_Hylia_Zelda_Adult_Scalable", "Animal_Dog_Brown",
                             "Animal_Dog_White", "Animal_Dog_Richard_01", "Animal_Dog_Richard_03", "Animal_Dog_Base",
                             "Animal_Epona_Adult", "Animal_Epona_Child", "Animal_Horse", "Animal_Horse_For_Ingo",
-                            "Npc_Hylia_Dampe_002"}) {
+                            "Npc_Hylia_Dampe_002", "Npc_Hylia_Ingo_003_Adult"}) {
         CHECK_MESSAGE(CoopObjects::IsOwnFollower(own), own);
         CHECK_FALSE_MESSAGE(CoopObjects::IsShared(own), own);
     }
@@ -955,6 +955,7 @@ TEST_CASE("objects: every actor whose AI goes with the local Link is each game's
                                "Animal_Horse_Archery", "Animal_Cucco", "Npc_Pierre_CallOcarina",
                                "Npc_Goron_011_Shop_Child", "Npc_Hylia_051", "Npc_Kaepora",
                                "Npc_Kaepora_LakeHylia", "Npc_Kaepora_DeathMountainTrail", "Npc_Hylia_Dampe_001",
+                               "Npc_Hylia_Ingo_001_Adult",  // (not the one who races)
                                "Npc_Zora_Ruto_Child_001"}) {  // row 304: carried, by the carry claim
         CHECK_FALSE_MESSAGE(CoopObjects::IsOwnFollower(shared), shared);
         CHECK_MESSAGE(CoopObjects::IsShared(shared), shared);

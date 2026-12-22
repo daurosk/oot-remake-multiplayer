@@ -91,6 +91,10 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
         CAPTURE(name);
         CHECK_FALSE(CoopWorld::IsBreakable(name));
     }
+    // audit-minigames-coop-0152: a horseback archery round's pots are each player's own (a kept break would take
+    // them from another rider's round).
+    CHECK_FALSE(CoopWorld::IsBreakable("Obj_Gerudo_HorsebackArcheryPot_A_01"));
+    CHECK_FALSE(CoopObjects::IsShared("Obj_Gerudo_HorsebackArcheryPot_A_01"));
     CHECK(CoopObjects::IsShared("Enemy_Stalchild"));
 }
 

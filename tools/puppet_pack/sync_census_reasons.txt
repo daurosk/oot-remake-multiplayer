@@ -42,6 +42,36 @@ plug Animal_Epona_Adult.IsFollowingRider Epona follows the player who rides her 
 plug Animal_SuperCucco.IsLifted Each player carries their own cucco (design appendix A: per player).
 plug TimeTemple_MasterSword.ReceiveDoAction Each player draws the sword in their own game (design appendix A: per player).
 
+# audit-minigames-coop-0152: a minigame round runs in the player's own game (docs/known-issues.md "Minigames with two
+# players"); the prize Bools are shared (coop/host game_items.hpp rewards, coop_shop_sale.h kOnceGifts).
+flag MiniGame_BombchuBowling_* A minigame round is each player's own.
+flag MiniGame_CatchCucco_* A minigame round is each player's own.
+flag MiniGame_ChoiceTreasure_GimickRegeneration A minigame round is each player's own.
+flag MiniGame_DampeRace_* A minigame round is each player's own.
+flag Minigame_DampeRace_* A minigame round is each player's own.
+flag MiniGame_Diving_* A minigame round is each player's own.
+flag MiniGame_FindOutCucco_* A minigame round is each player's own.
+flag MiniGame_HitTarget_* A minigame round is each player's own.
+flag Market_Minigame_* A minigame round is each player's own.
+flag MiniGame_HorseRace_* A minigame round is each player's own.
+flag MinigGame_HorseRace_Permission A minigame round is each player's own.
+flag Minigame_HorseRace_* A minigame round is each player's own.
+flag MiniGame_HorsebackArchery_* A minigame round is each player's own.
+flag MiniGame_SkullKidSession_* A minigame round is each player's own.
+flag Minigame_SkullKidSession_* A minigame round is each player's own.
+flag Npc_SkullKidSession_* A minigame round is each player's own.
+flag SkullKid_OnCenter A minigame round is each player's own.
+flag MiniGame_SmallKeyNum A minigame round is each player's own.
+flag MiniGame_Timer* A minigame round is each player's own.
+flag HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox A minigame round is each player's own.
+flag UnderTheGrave_* A minigame round is each player's own.
+flag LonLonRanch_GambleRace* A minigame round is each player's own.
+flag LonLonRanch_PlayingGambleRace A minigame round is each player's own.
+flag LostWood_HitTargetOfDekuScrub_* A minigame round is each player's own.
+flag Lostwood_HitTargetOfDekuScrub_* A minigame round is each player's own.
+flag MiniGame_Fishing_* Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared).
+family Gerudo_HorsebackArcheryPot A minigame round is each player's own.
+
 # Saved flags that are one player's own.
 flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
 flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.

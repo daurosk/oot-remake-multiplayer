@@ -12,7 +12,7 @@ Every `Obj_` actor pack with a `LifeRef` and a `DestructionRef` (checked: all 8,
 
 | Kind | Packs (name parts) | Life seen live (Kakariko) |
 |---|---|---|
-| Pots | `Obj_Pot_*` (15, the respawning and dream ones too), `Obj_ShadowTemple_SkullPot_*`, `Obj_Gerudo_HorsebackArcheryPot_*` | |
+| Pots | `Obj_Pot_*` (15, the respawning and dream ones too), `Obj_ShadowTemple_SkullPot_*` | |
 | Crates | `Obj_BrokenBox_*` | 5 of 5 |
 | Rocks | `Obj_LiftRock_*` (lifted and thrown), `Obj_BrokenRock_*`, `Obj_*_BrokenRock_*` (bomb or hammer) | 1 of 1 |
 | Grass | `Obj_Plant_Grass_*`; by full name `Land_kokiri_Plant_A_02_DropFixed_03`, `Land_Kokiri_Plant_G_01`, `Land_Kokiri_Zenmai_A_02`, `Obj_Plant_DestructibleGrass_Base` (the packs with the life of `Obj_Plant_DestructibleGrass_Base`: a pot's life, 1, and no `DestructionRef`, so the first scan missed them) | |
@@ -20,7 +20,7 @@ Every `Obj_` actor pack with a `LifeRef` and a `DestructionRef` (checked: all 8,
 | Walls and floors | `Obj_*_CrackWall_*`, `Obj_*_CrackFloor_*` (bombable) | |
 | Others | `Obj_BrokenIcePillar_*`, `Obj_Kokiri_Beehive_*`, `Obj_*_SpiderWeb_*` | Beehive 1 of 1 |
 
-Left out on purpose: the chest `Obj_TBox_A_04` (opening is a flag, [flags.md](flags.md)), shop targets and the moving obstacle (minigames), icicles and hammer pillars (they fall or tilt), `Obj_Well_CandleStick_A_03`. `Land_*_Plants_*` are scenery with no life. The list is `lichii/hook/coop_world.cpp`.
+Left out on purpose: the chest `Obj_TBox_A_04` (opening is a flag, [flags.md](flags.md)), shop targets and the moving obstacle (minigames), the horseback archery's pots (`Obj_Gerudo_HorsebackArcheryPot_*`: they stand only while a player's own round runs, so a kept break would empty another rider's course), icicles and hammer pillars (they fall or tilt), `Obj_Well_CandleStick_A_03`. `Land_*_Plants_*` are scenery with no life. The list is `lichii/hook/coop_world.cpp`.
 
 ### How
 
@@ -104,7 +104,7 @@ Randomizer gold twins (fix-gold-twin-look-sync-0144, replacing row 484's "each g
 |---|---|---|---|---|
 | Field grass | none (foliage) | sword, spin, AI cut | `GRASS_CUT`, server list per scene | unit tests; not in a game |
 | Grass tufts | `Obj_Plant_Grass_*`, `Land_kokiri_Plant_A_02_DropFixed_03`, 3 more | sword | life + `WORLD_BREAK`, deleted 0.4 s later | unit tests; life 0 alone failed in a game |
-| Pots | `Obj_Pot_*`, `*SkullPot_*`, `*ArcheryPot_*` | sword, thrown | life, `WORLD_BREAK`; carried: `WORLD_MOVE` | unit tests; not in a game |
+| Pots | `Obj_Pot_*`, `*SkullPot_*` | sword, thrown | life, `WORLD_BREAK`; carried: `WORLD_MOVE` | unit tests; not in a game |
 | Randomizer gold twins | OOTRR's `<pot, crate, beehive, lift rock, grass>_Gold` (`IsGoldTwin`, 13 kinds) | broken (their check's pickup appears), lifted, carried, thrown | `WORLD_BREAK` made by life 0 only, never deleted (`TwinBreak`, above), kept by the server until the scene empties, never `restored`; carried: `WORLD_MOVE`; their check is taken once by the seed's flag + pick key (row 471). Log once a scene: `world: N gold twins here: carry and break shared, a break made by life 0 only` | unit tests only (fix-gold-twin-look-sync-0144); that life 0 breaks a gold grass tuft or lift rock is not proven in a game |
 | Crates | `Obj_BrokenBox_*` | sword (life 5) | life, `WORLD_BREAK` | life path seen in a game (3 runs) |
 | Liftable rocks | `Obj_LiftRock_*` | lifted, thrown | gone-near-Link, `WORLD_BREAK`; carried: `WORLD_MOVE` | thrown break seen in a game; carry not |

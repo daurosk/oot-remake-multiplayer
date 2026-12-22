@@ -349,6 +349,19 @@ In 0.11.8. Watched working in a two-game run (marked *seen*): the Gold Skulltula
 
 ## Not yet checked in a game, or only partly
 
+- **Minigames with two players** (0.15.2): a round is each player's own, so a friend can stand in the room or play the same game at the same time, and the world does not pause for either. A prize that is given once is given once for the group; the next player gets the game's later prize. In the code and unit tests, **not yet seen in a game**:
+  - **Bombchu Bowling**: each player has their own targets. A friend's bombchu is seen in your round but hits nothing of yours. The first clear (bombchus), the second (bomb bag) and the third (heart piece) are each given once for the group.
+  - **Shooting galleries** (Market, Kakariko): own targets; the seed bag and the quiver come once.
+  - **Treasure Chest Shop**: own chests, keys and doors; each player can win its heart piece.
+  - **Cuccos**: Anju's may stand in other places in each game, and each player fills their own fence; Talon's are found by the player who lifts them. Each bottle comes once.
+  - **Diving game**: own rupees and timer.
+  - **Fishing pond**: own rod, fee and records; the fish are shared; the heart piece and the Golden Scale come once.
+  - **Dampé's race**: each player races their own ghost. The heart piece comes once; a later winner gets rupees.
+  - **Races with Ingo and Malon**: own race, horse and hurdles. You see a friend ride, not their Ingo.
+  - **Horseback archery**: own pots and score; the heart piece and the quiver come once.
+  - **Skull Kid's songs, the frogs and the Lost Woods target**: own round; each prize comes once.
+  - If two players win the same heart piece at the very same moment, both count.
+
 - **"Use Steam?" (0.15.1)**: Squadala no longer uses your Steam account by itself. The first time you open Host a game or Join a game (or join a Steam code) it asks once; No (the default) keeps everything of Steam off, and Settings > Use Steam changes it later ([play-online.md](play-online.md), "Steam"). Kits that used Steam before are asked once too. In the code and unit tests; **not yet seen in a game**.
 
 - **Twinrova's first phase stops after one hit** (Discord, 12-08; tracker row 532): after the first Mirror Shield blast the sisters circled forever and the fused Twinrova never came, when the player who blasted was not the one the fight's game was aiming at. Each player's shield charges in their own game, and the fight only read the shield of the Link it aimed at. Since 0.14.1 (tag v0.14.1) the fight follows the shield of whichever player is charging and firing (online, LAN and local co-op; solo unchanged). In the code and unit tests; **not yet seen in a game**. If the sisters still circle after a blast, send `/bugreport` from both games: the `Mirror Shield query` lines say whose shield the fight followed.

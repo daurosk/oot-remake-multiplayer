@@ -26,7 +26,10 @@ namespace {
 // Every Obj_ pack of build e0f3ccfaf50065ae that has LifeRef and
 // DestructionRef (read from the romfs, 2026-11-09), by name part. Left out:
 // the chest Obj_TBox_A_04 (opening a chest is a flag, flags.md), shop
-// targets and moving obstacles (minigames), icicles and hammer pillars
+// targets and moving obstacles (minigames), the horseback archery's pots
+// Obj_Gerudo_HorsebackArcheryPot_* (audit-minigames-coop-0152: they stand
+// only while our own round runs and come back at its start, so one rider's
+// kept breaks would empty another rider's course), icicles and hammer pillars
 // (they fall or tilt rather than break), Obj_Well_CandleStick_A_03.
 constexpr std::array<std::string_view, 6> kPrefixes{
     "Obj_Pot_",          // pots, the respawning and dream ones too
@@ -36,11 +39,11 @@ constexpr std::array<std::string_view, 6> kPrefixes{
     "Obj_Plant_Grass_",  // grass
     "Obj_RedIce_",       // red ice (melted with blue fire: it goes, no life)
 };
-constexpr std::array<std::string_view, 11> kParts{
+constexpr std::array<std::string_view, 10> kParts{
     "SignBoard_",  "Signboard_",  "GuidePost_",  // cuttable signs, every region's
     "CrackWall_",  "CrackFloor_",     // bombable walls and floors
     "BrokenRock_",                    // Goron and Death Mountain rocks
-    "BrokenIcePillar_", "SkullPot_", "ArcheryPot_", "Beehive_", "SpiderWeb_",
+    "BrokenIcePillar_", "SkullPot_", "Beehive_", "SpiderWeb_",
 };
 
 // The grass that is an actor without an Obj_Plant_Grass_ name: every pack

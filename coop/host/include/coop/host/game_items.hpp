@@ -506,7 +506,7 @@ inline constexpr std::array<Source, 14> kGuarded{{
 // Other once-per-save rewards: shared only (a heart piece is a count: two at once still add up, docs/items.md).
 // audit-rando-coop-locations-0152: the last five were each player's own, so each player got the prize again (in a
 // randomizer seed the seed's item there). Each flow asks its Bool, pays, and sets it (read from the romfs).
-inline constexpr std::array<Source, 15> kOther{{
+inline constexpr std::array<Source, 16> kOther{{
     {0x6b8fc751, "DeathMountain_Enemy_Scrub_Business_HeartPiece_01", Family::none},
     {0xe41e1597, "HyruleField_Enemy_Scrub_Business_HeartPiece_01", Family::none},
     {0x1d1793e9, "GoronLargePot_IsGetHeartPiece", Family::none},
@@ -522,6 +522,9 @@ inline constexpr std::array<Source, 15> kOther{{
     {0xad7a21ce, "Npc_Hylia_045_HasDived", Family::none},                          // the lab dive: a heart piece
     {0xa666baa8, "Npc_Hylia_001_IsGetHeartPiece", Family::none},                   // Kakariko's roof man: a heart piece
     {0x5ff7aa30, "Npc_SkullKid_Child_IsGetHeartPiece", Family::none},              // the Lost Woods Skull Kid
+    // audit-minigames-coop-0152: Dampé's race (adult). The heart piece's chest is shared (opened for all), but this was
+    // each player's own: another player who won in time got that opened chest and nothing, not the rupee chest.
+    {0x5a66513c, "UnderTheGrave_DampeRace_HeartGeted", Family::none},
 }};
 // A family's units, each one or more keys got together: a bottle slot (PouchData.Bottle<X>.StockNum and
 // BottleInfo.Bottle<X>.IsValid, A to E); an upgrade's tiers (PouchData.<tier>.StockNum and IsGet.<tier>, small

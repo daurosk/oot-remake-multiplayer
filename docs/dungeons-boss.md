@@ -599,6 +599,16 @@ reload brought the fight back with no container to win (#241, row 52).
   | `InsideGanonCastle` | Ganondorf dead (the record, boss 8) | `CrumblingGanonCastle`, `CrumblingGanonCastle_StartPos` | `CrumblingGanonCastle_Arrive` |
   | `CrumblingGanonCastle`, or `InsideGanonCastle` with Ganondorf dead | another player stands on `FinalBattleField` | `FinalBattleField`, `FinalBattleField_Entrance` | `InsideGanonCaslte_Dungeon_Escape` (sets Step07 and the restart point) |
 
+  **What the last gate's own event leaves (fix-final-follow-escape-complete-0152).** The gate is an entrance actor
+  that first plays `EscapeFromCrumblingGanonCastle:CrumblingGanonCastle_EscapeComplete`, the only setter of the
+  escape's quest to Complete, and only then changes the scene; the follow skips it. Each step of the escape's run
+  (Reset, Step01..Step13) names `Npc_Hylia_Zelda_Adult` as participant with an escape schedule, and Ganon's
+  appearance waits for the field's Zelda (`EventAIScheduleWarpToAnchor`). So a game that stands on the last field in
+  the story's end with that quest still at a step of its run gets Complete: the GameData step, and the manager's
+  entry through the game's own `ChallengeMgr::setStep` (what an NPC's schedule follows), in events too, on every
+  quest list while it stands there (a reload of the last battle's restart save is put right again). Ready (straight
+  from the castle), NotReady and Complete are left alone. Log: `coop: end stage: quest EscapeFromCrumblingGanonCastle
+  ... -> Complete` and `coop: story: quest EscapeFromCrumblingGanonCastle ... asked of the game's ChallengeMgr`.
   From the castle, Ganondorf's set above is given with the ask. Never alone, in a race, a Trial of Courage run or a
   Heroes vs Villains round, nor once Ganon is dead. The proof for the last field is the other player's scene, not
   Ganon's intro: the server keeps no intro for a player who joins later or restarts the escape after a game over.

@@ -351,7 +351,7 @@ TEST_CASE("end stage: the escape's quest is the game's names, and its run leaves
     CHECK(kEscapeRun[0] == Name("NotReady"));
     CHECK(kEscapeRun[1] == Name("Reset"));
     for (int i = 1; i <= 13; ++i) {
-        char step[8];
+        char step[16];
         std::snprintf(step, sizeof step, "Step%02d", i);
         CAPTURE(step);
         CHECK(kEscapeRun[static_cast<std::size_t>(i) + 1] == Name(step));

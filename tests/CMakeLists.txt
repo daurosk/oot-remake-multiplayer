@@ -11,6 +11,20 @@ foreach(source IN LISTS coop_test_sources)
   endif()
 endforeach()
 
+# MSVC compiles the test programs without the optimizer (ci-windows-header-heavy-build-time-0152): on test files /O2 took
+# 3 to 7 times the CPU of /Od (objects_test.cpp 245 s against 36 s), and a merge that changes a wide header compiles
+# hundreds of them. Only C++ compiled for targets made in this folder and tests/server changes. hookshot_coop, the server
+# and the co-op libraries keep /O2, also where the tests link their objects (coop_tests_shared_names, below), so the
+# tests still run the optimized code of those. Undo: -DCOOP_TESTS_OPTIMIZE=ON.
+option(COOP_TESTS_OPTIMIZE "Compile the test programs with the build type's optimizer flags on MSVC, too" OFF)
+if(MSVC AND NOT COOP_TESTS_OPTIMIZE)
+  # (this folder's copy of the variables; replaced, not appended: cl warns D9025 for /O2 and /Od together)
+  foreach(config IN ITEMS RELEASE RELWITHDEBINFO MINSIZEREL)
+    string(REGEX REPLACE "[/-]O[12]" "/Od" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+    string(REGEX REPLACE " *[/-]Ob[0-3]" "" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+  endforeach()
+endif()
+
 # One ctest test per doctest case (doctest_discover_tests) runs a CMake script after every relink of a test program
 # that lists every case (21 s of the 26 s step) and starts the program once per case. OFF (tools/dev/dev-build.ps1,
 # build-seconds bs-1): one ctest test per program, labelled doctest_program; tools/dev/run_tests.py runs those in

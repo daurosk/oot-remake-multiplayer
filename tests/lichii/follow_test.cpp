@@ -656,3 +656,35 @@ TEST_CASE("idle: the still meter counts only still frames and reads a drawn wobb
     CHECK(report->drawn_step == doctest::Approx(0.001f));
     CHECK(report->in_turn == 0.0f);
 }
+
+TEST_CASE("puts: a copy's own movement is measured only between two puts really made") {
+    // fix-boss-copy-selfmove-0152: Bongo's copy in its own appear (no put of ours) stands ~20 m from its owner's place.
+    CoopFollow::Puts puts;
+    constexpr std::uint64_t kBongo = 0x1000, kPlain = 0x2000;
+    const Vec3 owner{0.0f, 0.0f, 0.0f}, event{0.0f, 20.0f, 0.0f};
+    puts.Put(kBongo, owner, owner);  // a first put: nothing before it
+    CHECK(puts.TakeMoved().empty());
+    puts.Put(kBongo, Vec3{0.03f, 0.0f, 0.0f}, owner);  // its root motion moved it 3 cm
+    puts.Put(kBongo, owner, owner);
+    puts.Put(kPlain, owner, owner);
+    // The event: its puts are skipped, the other copy's go on.
+    for (int i = 0; i < 30; ++i) {
+        puts.Keep([](std::uint64_t a) { return a == kPlain; });
+        CHECK_FALSE(puts.At().contains(kBongo));  // nothing to say it was pulled from
+        puts.Put(kPlain, owner, owner);
+    }
+    puts.Put(kBongo, event, owner);  // back from its event: not a movement between two puts
+    puts.Put(kBongo, owner, owner);
+    auto moved = puts.TakeMoved();
+    CHECK(moved[kBongo].n == 3);
+    CHECK(moved[kBongo].max == doctest::Approx(0.03f));
+    CHECK(moved[kBongo].sum == doctest::Approx(0.03f));
+    CHECK(moved[kPlain].n == 30);
+    CHECK(moved[kPlain].max == 0.0f);
+    CHECK(puts.TakeMoved().empty());
+    // Not alive this frame, and a place not read: no measure either.
+    puts.Forget(kBongo);
+    puts.Put(kBongo, event, owner);
+    puts.Put(kBongo, std::nullopt, owner);
+    CHECK(puts.TakeMoved().empty());
+}

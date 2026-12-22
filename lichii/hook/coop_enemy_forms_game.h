@@ -30,6 +30,7 @@
 #include "coop_boss_native.h"
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_ui.h"
+#include "coop_hv_life.h"
 
 namespace CoopEnemyFormsGame {
 
@@ -224,8 +225,13 @@ bool ChooseKind(std::string_view actor) noexcept;
 // forms button would, the kill gate skipped. False: not a kind, or a form is already on (nothing changes). The
 // Session's own start rules still apply (event, menu, downed, carried ...: it refuses with its line).
 // Step 3: `villain` makes the Villain variant (CoopFormVillain_<X>, CoopEnemyForms::VillainActor); `at` (none: our
-// Link's place) is where the form is made: the taken enemy's place.
-bool StartFor(std::string_view enemy, bool villain = false, const std::array<float, 3>* at = nullptr) noexcept;
+// Link's place) is where the form is made: the taken enemy's place. A `villain` form never takes our Link's hearts:
+// its Life is given `life` (none: it keeps its own actor's), and nothing of it goes back to Link (bonus life, L1).
+bool StartFor(std::string_view enemy, bool villain = false, const std::array<float, 3>* at = nullptr,
+              std::optional<CoopHvLife::Pair> life = std::nullopt) noexcept;
+// The last life of the last `villain` form that held the given `life` (none: not held, or no such form yet). Stays
+// after its end, until the next StartFor.
+std::optional<std::int32_t> PossessedLife() noexcept;
 // End the form that is on, as the forms button would; with none on, a possession's start asked by StartFor is taken
 // back (no form comes after a refused or ended take).
 void EndForm() noexcept;

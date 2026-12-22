@@ -63,17 +63,20 @@ std::optional<protocol::FlagEntry> LentPouchStore::read(FlagKey key) {
 }
 
 bool LentPouchStore::write(const protocol::FlagEntry& entry) {
-  if (lends(key_of(entry))) return false;  // holds(): the watcher keeps it until we leave
+  ours_ = lends(key_of(entry));
+  if (ours_) return false;  // holds(): the watcher keeps it until we leave
   return inner_.write(entry);
 }
 
 bool LentPouchStore::write_exact(const protocol::FlagEntry& entry) {
-  if (lends(key_of(entry))) return false;
+  ours_ = lends(key_of(entry));
+  if (ours_) return false;
   return inner_.write_exact(entry);
 }
 
 bool LentPouchStore::write_load_back(const protocol::FlagEntry& entry) {
-  if (lends(key_of(entry))) return false;
+  ours_ = lends(key_of(entry));
+  if (ours_) return false;
   return inner_.write_load_back(entry);
 }
 

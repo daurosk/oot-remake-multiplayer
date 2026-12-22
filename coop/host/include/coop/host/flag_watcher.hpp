@@ -85,6 +85,7 @@ struct FlagStats {
   FlagKey top_write_failure{};
   std::uint64_t top_write_failure_count = 0;
   const char* top_write_failure_site = "";
+  const char* top_write_failure_why = "";  // row 2207: which layer refused it last (FlagStore::refusal)
   std::uint64_t bad_snapshots = 0;     // parts out of order: the snapshot is dropped
   std::uint64_t ignored_messages = 0;  // not a flag message, or not for this role
   std::uint64_t load_reverts = 0;      // the game's load undid a group value: written back
@@ -291,6 +292,7 @@ class FlagWatcher {
     FlagKey key;
     const char* site = "";
     std::uint64_t count = 0;
+    const char* why = "";  // row 2207: which layer refused it (FlagStore::refusal)
   };
   static constexpr std::uint64_t kFailureSayAt = 60;
   std::vector<KeepsFailing> take_keeps_failing() { return std::exchange(keeps_failing_, {}); }
@@ -1077,7 +1079,8 @@ class FlagWatcher {
   static constexpr std::size_t kWriteFailureKeys = 256;
   std::map<FlagKey, std::uint64_t> write_failure_keys_;
   // A refused write: held_retries when the store holds the key (and the hold refuses this write: hold_applies) or
-  // is busy, else a write failure named by key and site.
+  // is busy, else a write failure named by key, site and the layer that refused it (FlagStore::refusal). After a
+  // write_exact: hold_applies = FlagStore::holds_exact of what was written.
   void note_write_failure(FlagStore& store, const FlagKey& key, const char* site, bool hold_applies = true);
   // Row 275: an exact (host's save / join snapshot) value that waits for a hold: group_ and last_ (see the .cpp).
   void note_waiting(FlagStore& store, const protocol::FlagEntry& entry);

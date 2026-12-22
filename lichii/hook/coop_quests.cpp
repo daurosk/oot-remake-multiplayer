@@ -407,16 +407,19 @@ bool Store::put(const Quest& quest, const coop::protocol::FlagEntry& entry, bool
 
 bool Store::write(const coop::protocol::FlagEntry& entry) {
     const Quest* quest = Plain(entry.key) ? Find(entry.key.hash) : nullptr;
+    ours_ = quest != nullptr;
     return quest != nullptr ? put(*quest, entry, false) : inner_.write(entry);
 }
 
 bool Store::write_exact(const coop::protocol::FlagEntry& entry) {
     const Quest* quest = Plain(entry.key) ? Find(entry.key.hash) : nullptr;
+    ours_ = quest != nullptr;
     return quest != nullptr ? put(*quest, entry, true) : inner_.write_exact(entry);
 }
 
 bool Store::write_load_back(const coop::protocol::FlagEntry& entry) {
     const Quest* quest = Plain(entry.key) ? Find(entry.key.hash) : nullptr;
+    ours_ = quest != nullptr;
     return quest != nullptr ? put(*quest, entry, true) : inner_.write_load_back(entry);
 }
 

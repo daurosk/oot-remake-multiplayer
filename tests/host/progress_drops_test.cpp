@@ -97,6 +97,25 @@ TEST_CASE("progress drops: only a lower of a protected value is recorded, one wi
   CHECK(drops.take_lines().empty());
 }
 
+TEST_CASE("progress drops: what a store under the gate refuses for now, and why, is asked through it (row 2207)") {
+  class Hall final : public FlagStore {  // as LentPouchStore in the Boss Rush hall: takes no write at all, a 0 neither
+   public:
+    std::optional<proto::FlagEntry> read(FlagKey k) override { return boolean(k, 1); }
+    bool write(const proto::FlagEntry&) override { return false; }
+    bool holds(FlagKey) override { return true; }
+    bool holds_exact(const proto::FlagEntry&) override { return true; }
+    const char* refusal() override { return "the hall"; }
+  };
+  Hall hall;
+  ProgressDrops drops;
+  const std::set<FlagKey> pickups;
+  ProgressStore store(hall, drops, pickups);
+  CHECK_FALSE(store.write_exact(boolean(kBoss, 0)));
+  CHECK(store.holds_exact(boolean(kBoss, 0)));
+  CHECK(std::string(store.refusal()) == "the hall");
+  CHECK(drops.drops().empty());
+}
+
 TEST_CASE("progress drops: a write tried again later keeps the cause it was first made for") {
   Game game;
   ItemFlagStore store(game);

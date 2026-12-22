@@ -1556,7 +1556,9 @@ public:
                 // Row 336: a lock-only event (class live in 0.12.0) whose set is given up lands as it did there.
                 // B1 (Dark Link's room): another game's room lock waits at the door until our Link is inside.
                 std::optional<CoopEventResult::FightHere> fight;
+                std::optional<std::array<float, 3>> link_at;  // fix-lockroom-clear-0152: the nearest asker for a replay
                 if (reading && reading->scene) {
+                    link_at = std::array<float, 3>{reading->position[0], reading->position[1], reading->position[2]};
                     fight = CoopEventResult::FightHere{
                         {reading->position[0], reading->position[1], reading->position[2]},
                         coop::host::GameFlags(*memory)
@@ -1565,7 +1567,9 @@ public:
                 }
                 result_hold = CoopEventResult::HoldFor(hold_scene_, event_result_.Applied(), played, have_key,
                                                        event_result_.GivenUp(result_held_events_, SteadyMs(),
-                                                                             OurLinkInEvent(reading)),
+                                                                             OurLinkInEvent(reading),
+                                                                             CoopEventResult::AllDead(hold_scene_),
+                                                                             link_at),
                                                        fight);
                 const std::pair<std::size_t, std::size_t> waits{result_hold.waiting_keys.size(),
                                                                 result_hold.waiting.size()};

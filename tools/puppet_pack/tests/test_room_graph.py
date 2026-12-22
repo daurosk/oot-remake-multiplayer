@@ -308,10 +308,10 @@ class TriggerGuardsTest(unittest.TestCase):
     def test_is_followed_matches_coop_world(self):
         for name in ("Obj_MovableBox_A_01", "Obj_SliderBox_A_01", "Obj_AmosStatue_A_01", "Obj_RollingRock_A_01",
                      "Obj_HammerSwitch_A_01", "Obj_FireTemple_HammerDropPillar_A_01", "Obj_Deku_MoveFloor_A_01",
-                     "Obj_InsideTheDekuTree_FallingLadder_A_01"):
+                     "Obj_InsideTheDekuTree_FallingLadder_A_01", "Obj_FallingIcicle_A_01", "Obj_FallingIcicle_A_02"):
             self.assertTrue(eye_switches.is_followed(name), name)
         for name in ("Obj_MovableBox_BasePosAnchor", "Obj_StepSwitch_A_01", "Obj_RollingRockArea_A_01",
-                     "Enemy_Wolfos", "Obj_Pot_A_01"):
+                     "Enemy_Wolfos", "Obj_Pot_A_01", "Land_IceCave_Icicles_B_01"):
             self.assertFalse(eye_switches.is_followed(name), name)
 
     def test_a_shared_flag_waits_and_an_unshared_or_negated_one_is_proved(self):
@@ -384,6 +384,21 @@ class TriggerGuardsTest(unittest.TestCase):
         self.assertIn("Obj_EyeSwitch_A_05.OnState: held by the switch share only behind its guard "
                       "DodongoCavern_NaviHelp_17_00", text)
         self.assertIn("Obj_StepSwitch_A_01.OnState: HELD BY THE SWITCH SHARE (not covered)", text)
+
+    def test_switch_plugs_reads_the_line_with_events_and_a_torch_is_proved_as_our_own_play(self):
+        line = ('    {"Scene", "Obj_CandleStick_TimeExtinguish_A_01", {1.0f, 2.0f, 3.0f}, "Burning", "own", "Ev"},  // x\n'
+                '    {"Scene", "Obj_StepSwitch_A_01", {4.0f, 5.0f, 6.0f}, "OnState", "", ""},  // y\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "coop_room_objects.cpp")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(line)
+            plugs = eye_switches.switch_plugs(path)
+        self.assertEqual(plugs[("Scene", "Obj_CandleStick_TimeExtinguish_A_01")], [((1.0, 2.0, 3.0), "Burning", "own")])
+        self.assertEqual(plugs[("Scene", "Obj_StepSwitch_A_01")], [((4.0, 5.0, 6.0), "OnState", "")])
+        _, proofs = self.guards([("actor", "Obj_CandleStick_TimeExtinguish_A_01", 9, "Burning", False, 0,
+                                  (1.0, 2.0, 3.0), ())], plugs=plugs)
+        text = " ".join(t for _, _, t in proofs)
+        self.assertIn("held by the switch share only while our own player's torch of this event burns", text)
 
     def test_the_results_output_prints_the_trigger_table(self):
         text = ResultsOutputTest().run_main(0)

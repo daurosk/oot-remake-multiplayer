@@ -701,11 +701,12 @@ def is_movable(name):
 
 def is_followed(name):
     """coop_world.cpp's followers whose state another game's sync changes here other than by a kill or a key:
-    IsMovable (moves, rest place), IsFaller (life 0: a pillar falls, a hammer switch is pressed), IsShifter (put where
+    IsMovable (moves, rest place), IsFaller (life 0: a pillar falls, a hammer switch is pressed, an icicle breaks), IsShifter (put where
     another game left it), IsGimmickMover (the Deku Tree's moving floor). Breakables go by the kill guard (their
     break is a life write or a remove), lying keys and tokens by their keys."""
     return (is_movable(name) or name.startswith("Obj_FireTemple_HammerSlipPillar_")
-            or name.startswith("Obj_HammerSwitch_") or name.startswith("Obj_FireTemple_HammerDropFloor_")
+            or name.startswith("Obj_HammerSwitch_") or name.startswith("Obj_FallingIcicle_")
+            or name.startswith("Obj_FireTemple_HammerDropFloor_")
             or name.startswith("Obj_FireTemple_HammerDropPillar_") or name.startswith("Obj_FireTemple_HammerStair_")
             or name.startswith("Obj_InsideTheDekuTree_FallingLadder_")
             or name.startswith("Obj_InsideTheDekuTree_FallingFloor_") or name == "Obj_ShadowTemple_FallingFloor_A_03"
@@ -810,7 +811,12 @@ def trigger_guards(askers, keep, shared, keys, one_way, plugs, world=None):
                 continue
             near = [(p, guard) for at, p, guard in plugs.get((scene, name), [])
                     if p == plug and sum((a - b) ** 2 for a, b in zip(at, place)) < 1.5 ** 2]
-            if near and all(guard for _, guard in near):
+            if near and all(guard == "own" for _, guard in near):
+                # sync-holes p1 (coop_room_objects.h kOwnGuard): the hold can complete our trigger, but only when our
+                # own player lit part of it: our own play of the event, no replay.
+                proofs.add((event, scene, f"{name}.{plug}: held by the switch share only while our own player's torch "
+                                          "of this event burns (our player took part: our own play)"))
+            elif near and all(guard for _, guard in near):
                 # g3-objects' guarded line: the share holds the plug only once the guard flags are all on in our
                 # game, and those disarm our asker, so the shared plug cannot make it ask the event.
                 proofs.add((event, scene, f"{name}.{plug}: held by the switch share only behind its guard "
@@ -848,14 +854,14 @@ def one_way_flags(path):
 
 
 def switch_plugs(path):
-    """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. Both line
-    forms: {scene, name, {x, y, z}, plug} and g3-objects' {scene, name, {x, y, z}, plug, guard} (guard "" = none;
-    flags joined by '+', "load:<flag>" allowed)."""
+    """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. All line
+    forms: {scene, name, {x, y, z}, plug}, g3-objects' {scene, name, {x, y, z}, plug, guard} (guard "" = none;
+    flags joined by '+', "load:<flag>" allowed; "own" a fire plug) and the one with the askers' events after it."""
     out = {}
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             for scene, name, x, y, z, plug, guard in re.findall(
-                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)")?\}', f.read()):
+                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)")?(?:, "[^"]*")?\}', f.read()):
                 out.setdefault((scene, name), []).append(((float(x), float(y), float(z)), plug, guard))
     return out
 

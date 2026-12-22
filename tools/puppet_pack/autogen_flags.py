@@ -3,6 +3,7 @@
 Run by a developer against their own romfs dump; nothing from the game is in this tool:
 
     python -m puppet_pack.autogen_flags --romfs <romfs> --saves <progress.sav>... [--all]
+    python -m puppet_pack.autogen_flags --romfs <romfs> --capstans   (kCapstanDirs, the mirrors' saved Ints)
 
 Every scene of Banc is read (the dungeons' and, since flag-census phase 2, the overworld's). A name is
 only right if the game saves it: with --saves, a scene with any hash missing from the Bool table of any
@@ -45,6 +46,7 @@ Only "room" ones are shared (--all prints both).
 import argparse
 import glob
 import os
+import re
 import struct
 import sys
 
@@ -233,13 +235,107 @@ def autogen_flags(romfs, dicts=None, scenes=None):
     return sorted(found.values(), key=lambda r: (r[1], r[0]))
 
 
+# The Spirit Temple's turning mirrors' saved direction (coop_dungeon.cpp kCapstanDirs, design-sync-holes-sweep
+# phase 3). The mirror's AI (Obj_SpiritTemple_CapstanMirror_A_01.root: QueryGetGameDataInt, OneShotSetGameDataInt,
+# GameBancParam) keeps one saved Int per placement, a member of the GameDataList struct CapstanMirrorDirIndex:
+#     CapstanMirrorDirIndex.<the mirror placement's Hash, decimal>
+# with member Hash = murmur3(str(placement Hash)) and Value = murmur3(full name), as the locked doors' bools.
+CAPSTAN = "Obj_SpiritTemple_CapstanMirror_A_01"
+CAPSTAN_STRUCT = "CapstanMirrorDirIndex"
+SAVED = 8  # GameDataList ResetTypeValue of a saved flag
+SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                      "lichii", "hook", "coop_dungeon.cpp")
+
+
+def capstans(bancs):
+    """bancs: [(scene, Banc document)] -> [(Int hash, room, placement Hash)] sorted by hash, one per mirror."""
+    rows = {}
+    for _scene, root in bancs:
+        for a in root.get("Actors", []) or []:
+            if a.get("Gyaml", "") != CAPSTAN:
+                continue
+            mirror = _int(a["Hash"])
+            room = int((a.get("Dynamic", {}) or {}).get("DefaultDungeonRoomIndex", 0))
+            rows[mirror] = (murmur3(f"{CAPSTAN_STRUCT}.{mirror}"), room, mirror)
+    return sorted(rows.values())
+
+
+def capstan_table(source):
+    """coop_dungeon.cpp's text -> [(Int hash, room, placement Hash)] of kCapstanDirs."""
+    m = re.search(r"kCapstanDirs\s*=[^\n]*\n(.*?)\n\}\);", source, re.S)
+    if not m:
+        raise ValueError("no kCapstanDirs table")
+    rows = re.findall(r"\{(0x[0-9a-f]+), (\d+), (\d+)ull\}", m.group(1))
+    if len(rows) != m.group(1).count("{0x"):
+        raise ValueError("a kCapstanDirs row did not parse")
+    return [(int(h, 16), int(room), int(mirror)) for h, room, mirror in rows]
+
+
+def check_capstans(rows, members, ints, tab):
+    """rows: capstans(); members: {member Hash: Value} of the struct; ints: {Int hash: ResetTypeValue};
+    tab: capstan_table(). -> list of errors (empty: the table is the game's)."""
+    errors = []
+    seen = set()
+    for h, _room, mirror in rows:
+        m = murmur3(str(mirror))
+        if members.get(m) != h:
+            errors.append(f"mirror {mirror}: not in {CAPSTAN_STRUCT} as {h:#010x}")
+        if ints.get(h) != SAVED:
+            errors.append(f"mirror {mirror}: Int {h:#010x} is not a saved Int ({ints.get(h)})")
+        seen.add(m)
+    for m, v in sorted(members.items()):
+        if m not in seen:
+            errors.append(f"{CAPSTAN_STRUCT} member {m:#010x} (Int {v:#010x}) has no mirror")
+    if sorted(tab) != list(tab):
+        errors.append("the table is not sorted by hash")
+    for row in sorted(set(rows) ^ set(tab)):
+        errors.append(f"{'not in the table' if row in rows else 'not a placed mirror'}: {row}")
+    return errors
+
+
+def read_capstans(romfs, dicts=None):
+    """-> (rows, members, ints) read from the romfs."""
+    if dicts is None:
+        dicts = zs.Dicts.from_romfs(romfs)
+
+    def load(path):
+        with open(path, "rb") as f:
+            return byml.loads(dicts.decompress(f.read()))
+
+    bancs = [(os.path.basename(os.path.dirname(p)), load(p))
+             for p in sorted(glob.glob(os.path.join(romfs, "Banc", "*", "*.bcett.byml.zs")))]
+    data = load(os.path.join(romfs, "GameData", "GameDataList.Product.110.byml.zs"))["Data"]
+    want = murmur3(CAPSTAN_STRUCT)
+    for s in data.get("Struct", []) or []:
+        if _int(s["Hash"]) == want:
+            members = {_int(m["Hash"]): _int(m["Value"]) for m in s.get("DefaultValue", []) or []}
+            ints = {_int(r["Hash"]): r.get("ResetTypeValue") for r in data.get("Int", []) or []}
+            return capstans(bancs), members, ints
+    raise ValueError(f"no struct {CAPSTAN_STRUCT} in GameDataList")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--romfs", required=True)
-    p.add_argument("--saves", nargs="+", required=True,
+    p.add_argument("--saves", nargs="+",
                    help="progress.sav files: a scene with a hash missing from any of their Bool tables is left out")
     p.add_argument("--all", action="store_true", help="also the player-own ones (as comments)")
+    p.add_argument("--capstans", action="store_true",
+                   help="check coop_dungeon.cpp's kCapstanDirs against the romfs (the mirrors' saved Ints) and print it")
     a = p.parse_args(argv)
+    if a.capstans:
+        rows, members, ints = read_capstans(a.romfs)
+        with open(SOURCE, encoding="utf-8") as f:
+            errors = check_capstans(rows, members, ints, capstan_table(f.read()))
+        for h, room, mirror in rows:
+            print(f"    {{{h:#010x}, {room}, {mirror}ull}},")
+        if errors:
+            print("autogen_flags --capstans: FAIL\n" + "\n".join(errors), file=sys.stderr)
+            return 1
+        print(f"autogen_flags --capstans: OK, {len(rows)} mirrors", file=sys.stderr)
+        return 0
+    if not a.saves:
+        p.error("--saves is required (unless --capstans)")
     bool_sets = []
     for path in a.saves:
         with open(path, "rb") as f:

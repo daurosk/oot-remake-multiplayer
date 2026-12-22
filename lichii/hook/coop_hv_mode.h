@@ -19,7 +19,7 @@ namespace CoopHvMode {
 void SetChoice(const coop::protocol::HvSettings& s);
 coop::protocol::HvSettings Choice();
 // The connection events (CoopModShare, the network thread), as CoopPauseWorldMode's.
-void OnWelcomed(bool hosting);
+void OnWelcomed(bool hosting, bool rejoined = false);  // rejoined: the same session again after a drop
 void OnHosting();
 void OnHostSettings(const std::vector<coop::protocol::ModSetting>& settings);
 void OnLeft();

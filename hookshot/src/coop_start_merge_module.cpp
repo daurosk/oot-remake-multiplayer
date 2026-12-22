@@ -11,11 +11,13 @@
 #include <system_error>
 #include <vector>
 
+#include "coop/protocol/ini_text.hpp"
 #include "coop_match_host.h"
 #include "coop_original.h"
 #include "coop_profile_mods.h"
 #include "coop_start_merge.h"
 #include "coop_start_merge_os.h"
+#include "coop_child_env.h"
 #include "hos_coop_mods.h"
 
 #if defined(_WIN32)   // (coop_hookshot.h's COOP_HOOKSHOT_EXPORT; that header is not needed here)
@@ -141,7 +143,7 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
             std::ifstream in(t, std::ios::binary);
             std::ostringstream s;
             s << in.rdbuf();
-            options = s.str();
+            options = coop::protocol::ini_text(s.str());   // (fix-coop-ini-bom-0152)
             break;
         }
     }
@@ -168,7 +170,7 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
                 std::ifstream in(t, std::ios::binary);
                 std::ostringstream s;
                 s << in.rdbuf();
-                coop_ini = s.str();
+                coop_ini = coop::protocol::ini_text(s.str());   // (fix-coop-ini-bom-0152)
                 break;
             }
             for (auto& l : CoopMatchHost::BootRestore(profile, SavedHome(profile), coop_ini, options)) Say(std::move(l));
@@ -254,9 +256,13 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
     if (ran != 0) {
         std::ifstream in(out, std::ios::binary);
         std::string line;
-        for (int n = 0; n < 60 && std::getline(in, line); ++n) {
+        // (200: one pass says 30 to 60 lines and merge_tables.py merges up to MERGE_PASSES times when the mods change
+        // under it; at 60 its last lines, what the player has to do, were cut. fix-merge-seed-gone-0152)
+        for (int n = 0; n < 200 && std::getline(in, line); ++n) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (!line.empty()) Say("coop: merge: " + line);
+            // (a loader notice of the Python's own start, e.g. Steam's 32-bit overlay in LD_PRELOAD, is said as a note,
+            // never as the merge's ERROR: coop_child_env.h LoaderNote, fix-linux-child-env-steam-0152)
+            if (!line.empty()) Say("coop: merge: " + CoopChildEnv::LoaderNote(line));
         }
     }
     if (ran == 1) {

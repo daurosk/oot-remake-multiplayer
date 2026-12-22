@@ -162,6 +162,62 @@ TEST_CASE("settings: each bad ini line is an error with its line number") {
   }
 }
 
+TEST_CASE("settings: a hand-saved coop.ini (UTF-8 mark, CRLF, UTF-16) keeps every setting") {
+  // fix-coop-ini-bom-0152 (row 2003: '2x warning: coop: coop.ini line 1: expected key = value').
+  const std::string bom = "\xEF\xBB\xBF";
+  {
+    Settings s;
+    std::vector<std::string> errors;
+    ApplyIni(bom + "# Squadala co-op\r\nserver = 10.0.0.1\r\nname = Saria\r\n", s, errors);
+    CHECK(errors.empty());
+    CHECK(s.server == "10.0.0.1");
+    CHECK(s.name == "Saria");
+  }
+  {
+    Settings s;
+    std::vector<std::string> errors;
+    ApplyIni(bom + "name = Saria\r\nport = 4000\r\n", s, errors);
+    CHECK(errors.empty());
+    CHECK(s.name == "Saria");
+    CHECK(s.port == 4000);
+  }
+  for (const bool le : {true, false}) {
+    std::string utf16 = le ? "\xFF\xFE" : "\xFE\xFF";
+    for (const char c : std::string("# comment\r\nserver = 10.0.0.2\r\nname = Mido\r\n")) {
+      if (!le) utf16 += '\0';
+      utf16 += c;
+      if (le) utf16 += '\0';
+    }
+    Settings s;
+    std::vector<std::string> errors;
+    ApplyIni(utf16, s, errors);
+    CHECK(errors.empty());
+    CHECK(s.server == "10.0.0.2");
+    CHECK(s.name == "Mido");
+  }
+  {
+    // A name past ASCII in UTF-16 comes out as its UTF-8 (U+00E9, U+1F600 as a surrogate pair).
+    Settings s;
+    std::vector<std::string> errors;
+    ApplyIni(std::string("\xFF\xFEn\0=\0\xE9\0", 8), s, errors);   // "n=\u00e9": an unknown key, read whole
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].find("unknown key 'n'") != std::string::npos);
+    Settings t;
+    std::vector<std::string> errors2;
+    ApplyIni(std::string("\xFF\xFEn\0a\0m\0e\0=\0\x3D\xD8\x00\xDE", 16), t, errors2);
+    CHECK(errors2.empty());
+    CHECK(t.name == "\xF0\x9F\x98\x80");
+  }
+  {
+    // A clean file reads as before.
+    Settings s;
+    std::vector<std::string> errors;
+    ApplyIni("name = Saria\nport = 4000\n", s, errors);
+    CHECK(errors.empty());
+    CHECK(s.name == "Saria");
+  }
+}
+
 TEST_CASE("settings: port bounds") {
   Settings s;
   std::vector<std::string> errors;

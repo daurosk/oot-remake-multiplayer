@@ -66,6 +66,13 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     CHECK_FALSE(m::OwnKey({"mymod", "hv_villains", "2"}));
     m::OnLeft();
     CHECK_FALSE(m::InForce().on);
+    CHECK(m::Choice() == mine);  // alone again: our own choice, not the old host's (Trial of Courage's Start reads it)
+    m::OnWelcomed(true, true);   // the link was only lost: the session's values go on
+    CHECK(m::Wanted() == host);
+    m::OnLeft();
+    m::OnWelcomed(true);  // a new session of ours: our own choice
+    CHECK(m::Wanted() == mine);
+    m::OnLeft();
     CoopRaceMode::SetChoice(true);  // a host with both chosen races: the mode stays off
     CoopRaceMode::OnWelcomed(true);
     m::SetChoice(mine);
@@ -77,4 +84,25 @@ TEST_CASE("heroes villains mode: off outside a session, staged until started, gu
     CoopRaceMode::OnWelcomed(false);  // (the other tests see no race)
     CoopRaceMode::SetChoice(false);
     m::OnLeft();
+}
+
+// audit-solo-works-0152: a race session that ends (Leave, the host closed) leaves no race in force: solo has no session.
+TEST_CASE("race mode: off once the session is over, back on a reconnect") {
+    namespace r = CoopRaceMode;
+    r::SetChoice(false);
+    r::OnWelcomed(false);
+    r::OnHostSettings({{"coop", "race", "on"}});   // a guest of a race
+    CHECK(r::InForce());
+    r::OnLeft();   // the host closed
+    CHECK_FALSE(r::InForce());
+    r::OnRejoined();   // the same session again
+    CHECK(r::InForce());
+    r::OnLeft();
+    r::SetChoice(true);
+    r::OnWelcomed(true);   // our own race, hosted
+    CHECK(r::InForce());
+    r::OnLeft();   // Leave: solo again, the choice kept for the next Host
+    CHECK_FALSE(r::InForce());
+    CHECK(r::Choice());
+    r::SetChoice(false);   // (the other tests see no race)
 }

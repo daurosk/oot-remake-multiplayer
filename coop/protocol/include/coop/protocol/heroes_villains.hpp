@@ -91,12 +91,15 @@ std::uint8_t hv_hero_respawns(const HvSettings& s);
 
 // The enemies a Villain may take (actor names, as POSSESS_ASK's kind). design-hv-villain-world-0143 V3 (owner Q2, 12-13):
 // every enemy forms kind (tools/puppet_pack/enemy_forms.py KINDS, the order kept) whose Foe copy swings its attacks, but
-// for the mini-bosses (Enemy_MiddleBoss_*) and the Iron Knuckles (docs/heroes-villains.md "First kinds": later). Left out
-// so: Enemy_LikeLike (FOE_ATTACK_OFF: its Foe swings none), the three Iron Knuckles, Enemy_MiddleBoss_Lizalfos and
-// Enemy_MiddleBoss_BigOcto. tools/puppet_pack/tests/test_hv_kinds.py checks this list against KINDS by that rule.
-inline constexpr std::array<std::string_view, 37> kHvKinds = {
+// for the mini-bosses (Enemy_MiddleBoss_*: Lizalfos, Big Octo, Dark Link, Meg). design-forms-missing-kinds-0152 phase 1:
+// the three Iron Knuckles and the Like Like (its Foe swallows with its own AttackParam, design-form-grab phase 3) are in.
+// Only names are compared (hv_kind, the pack's "hv" list), so the order is KINDS' and no index is sent.
+// tools/puppet_pack/tests/test_hv_kinds.py checks this list against KINDS by that rule.
+inline constexpr std::array<std::string_view, 41> kHvKinds = {
     "Enemy_Stalchild", "Enemy_Moblin",       "Enemy_Stalfos",      "Enemy_Wolfos",   "Enemy_Dinolfos",
-    "Enemy_TorchSlug", "Enemy_ReDead",       "Enemy_Gibdo",        "Enemy_Wolfos_White", "Enemy_Dodongo",
+    "Enemy_IronKnuckle_Black", "Enemy_LikeLike",
+    "Enemy_TorchSlug", "Enemy_ReDead",       "Enemy_Gibdo",        "Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White",
+    "Enemy_Wolfos_White", "Enemy_Dodongo",
     "Enemy_BabyDodongo", "Enemy_Freezard",   "Enemy_Tektite_Blue", "Enemy_Tektite_Red",
     // design-form-kinds-families-0143 phases 1 to 3 (V3: appended in KINDS' order, the indices above kept).
     "Enemy_Keese",     "Enemy_Keese_Fire",   "Enemy_Keese_Ice",    "Enemy_Guay",     "Enemy_Bubble_Blue",

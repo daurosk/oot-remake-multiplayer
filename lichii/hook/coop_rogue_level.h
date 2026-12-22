@@ -3,7 +3,7 @@
 // Trial of Courage (code prefix rogue): the level rules (reports/design-rogue-levelup.md section 4.0; phase P0).
 // Pure: no game memory, no emulator code; tests/lichii/rogue_level_test.cpp.
 //  - The curve: to leave level L (from 1) a party needs base(L) = 6 + 5(L-1) + (L-1)(L-1)/2 XP (integer division),
-//    times the party: need = base x (10 + 6(p-1)) / 10 x kXpNeedTimes, p = the players in the run when the level
+//    times the party: need = base x (10 + 6(p-1)) / 10 x kXpNeedTenths[L] / 10, p = the players in the run when the level
 //    began (1..16).
 //    Overflow XP carries; several levels can fall due at once (the pick queue takes one pick per level).
 //  - The roll: MY game rolls MY offers: rng = SplitMix64(run_seed ^ player x 0x9E3779B97F4A7C15 ^ level << 8 ^ reroll).
@@ -38,7 +38,16 @@ inline constexpr int kOffers = 3;
 // live caps, not the budget (co-op own cap 8 -> 20 a game, solo awake 18 -> 32/48: 1.8-2.7x; past them entries wait
 // and drop). Need x 2 keeps level ups at least as frequent as before (owner: the horde, not slower upgrades) and
 // never back to back; x 5 would have halved their pace.
-inline constexpr std::uint32_t kXpNeedTimes = 2;
+// build-trial-xp-strength-0152: a kill gives cost x tier (1/2/4/6, boss 10) x LifePct(wave) (CoopRogueWaves::XpOf).
+// Early waves give what they gave before (small kinds, LifePct ~100), later waves several times more (wave 10 ~5x), so
+// one flat factor either slows the early level ups or speeds the late ones. The factor ramps with the level instead:
+// x 2 (as before) to leave L1-L2, then up to x 10.9 from L11 on. Fitted so no wave is really slower (owner: no slower level
+// ups): per wave 1-20, parties 1/2/3/4/8 and live caps 20/30/40, the average level is at most 0.5 (from wave 11 0.75) under
+// the old rule's and about 1 over it; the first level up still comes in wave 1 (tests/lichii/
+// rogue_level_test.cpp "the pace"): who gives the XP changes, not how fast a party levels.
+inline constexpr std::array<std::uint32_t, 11> kXpNeedTenths{20, 20, 24, 26, 32, 44, 64, 78, 80, 96, 109};
+// The need factor (in tenths) to leave level `level` (below 1 counts as 1; past the table its last value).
+std::uint32_t NeedTenthsFor(int level);
 inline constexpr int kDefaultWeaponSlots = 4, kDefaultAbilitySlots = 4;
 
 // XP needed to leave level `level` (1..; below 1 counts as 1) with `party` players (clamped 1..kMaxParty).
@@ -195,6 +204,9 @@ Me MeOf(const Picks& p, std::uint8_t age, bool hearts_low,
 inline constexpr int kJoinMostPicks = 5;
 class Ledger {
 public:
+    Ledger() = default;
+    // A rejoin with my picks kept (Kept): the levels up to `answered` are done, only later ones are owed (the same cap).
+    explicit Ledger(int answered) : queued_(answered > 1 ? answered : 1) {}
     // The levels newly due at `party_level`, oldest first, each once.
     std::vector<int> Due(int party_level);
     int Dropped() const { return dropped_; }
@@ -205,6 +217,26 @@ private:
     bool seen_ = false;
     int dropped_ = 0;
 };
+
+// design-trial-midrun-players-0152 phase 4: a guest who left a run (Leave run, a lost link) keeps his picks for a Rejoin
+// of that same run (this game's memory only; another run id: nothing kept).
+struct Kept {
+    std::uint32_t run_id = 0;   // 0: nothing kept
+    Picks picks;
+    int rerolls_left = 0;
+    bool For(std::uint32_t run) const { return run_id != 0 && run_id == run; }
+    // Run `run` begins for me: true = a rejoin of the run kept (the keep stays: this trip can still be given up);
+    // another run drops it.
+    bool Began(std::uint32_t run) {
+        if (For(run)) return true;
+        *this = Kept{};
+        return false;
+    }
+};
+// The gifts my picks stand for, given again into a fresh kit: each grant row's levels from 1 up (a Heart Container
+// level is one more heart), in the order first taken; the ice_arrow row's Ice Arrows item. Arsenal rows are armed at
+// their level by the glue, not given.
+std::vector<std::pair<std::uint8_t, int>> GiftsOf(const Picks& p);
 
 // Design 4.4 Shield: while my pick screen is open my Link takes 0 of an enemy's hit; a player's hit (PvP) and a heal
 // pass as they are.

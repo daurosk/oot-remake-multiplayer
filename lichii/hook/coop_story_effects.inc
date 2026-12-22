@@ -193,6 +193,7 @@ constexpr Effect kEffects[] = {
 //   Dm_MelodyGet_Storm: KakarikoVillage_Windmill_StartSlowdown = 1: behind a switch
 //   Dm_MelodyGet_Storm: Npc_Hylia_009_Adult_IsStormSongPlayed = 1: behind a switch
 //   Dm_MelodyGet_Water: AllSage_MeetSheik_And_Gone = 1: behind a switch
+//   Dm_WaterTemple_0000: WaterTemple_EmitGatePillar = 1: shared: the sync carries it
 //   Dm_ZoraRiver_0010: Zorariver_TheWaterfallsplits = 1: shared: the sync carries it
 //   DodongoCavern_Gimmick_StatueSwitch: DodongoCavern_Room02_StepSwitchOnPlayer = 1: shared: the sync carries it
 //   DodongoCavern_Gimmick_SwitchShutter_Room19: DodongoCavern_Room19_StepSwitchOnPlayer = 1: shared: the sync carries it

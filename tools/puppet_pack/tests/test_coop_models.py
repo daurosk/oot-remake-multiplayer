@@ -232,6 +232,85 @@ class CoopModelsTest(unittest.TestCase):
 
     # ---- N1 / r2.5: the hash ----
 
+    # ---- fix-custom-model-pause-preview-0152: the pause menu's own Link (PouchPlayer_<Age>) ----
+
+    def game_pouch(self, v):
+        actor = f"PouchPlayer_{v}"
+        ap = f"Actor/{actor}.engine__actor__ActorParam.bgyml"
+        info = f"Component/ModelInfo/{v}.engine__component__ModelInfo.bgyml"
+        members = {ap: byml.dumps({"Components": {"ModelInfoRef": "?" + info, "ASRef": "?AS/Player_Pouch.root.asb"}}),
+                   info: byml.dumps({"FmdbName": f"Player_{v}", "ModelProjectName": f"Player_{v}"}),
+                   "Phive/Cloth.bgyml": b"cloth"}
+        self.put(self.romfs, f"Pack/Actor/{actor}.pack.zs", self.dicts.compress(sarc.write(members), "pack.zsdic"))
+        self.table.set(ap, 7000)
+        self.table.set(f"Pack/Actor/{actor}.pack", 30000)
+        return members
+
+    def test_pause_menu_link_wears_the_model(self):
+        games = {v: self.game_pouch(v) for v in ("Child", "Adult")}
+        self_dir = os.path.join(self.dir, "out", "coop_skin_self")
+        [(_, _, entry)], said, out = self.skins([("SS", self.model(child=True))], self_dir)
+        for v, game in games.items():
+            rel = f"Pack/Actor/PouchPlayer_{v}.pack.zs"
+            self.assertEqual(entry["self_files"][rel], f"coop_skin_self/SS/PouchPlayer_{v}.pack.zs", said)
+            self.assertFalse(os.path.exists(os.path.join(out, *rel.split("/"))))   # (the wearer's only: the kit's)
+            menu, world = (sarc.read(self.dicts.decompress(build.read(os.path.join(self_dir, "SS", f"{a}_{v}.pack.zs"))))
+                           for a in ("PouchPlayer", "Player"))
+            ap = f"Actor/PouchPlayer_{v}.engine__actor__ActorParam.bgyml"
+            comps = byml.loads(menu[ap])["Components"]
+            info = coop_models.model_info_path("SS", v)
+            self.assertEqual(comps, {"ModelInfoRef": "?" + info, "ASRef": "?AS/Player_Pouch.root.asb"})
+            self.assertEqual(menu[info], world[info])   # the model the Link in the world is
+            self.assertEqual({k: d for k, d in menu.items() if k not in (ap, info)},
+                             {k: d for k, d in game.items() if k != ap})
+            self.assertGreater(self.table.get(ap), 7000)
+            self.assertGreaterEqual(self.table.get(rel[:-3]), 30000)
+
+    def test_pause_menu_link_of_the_models_age_only(self):
+        for v in ("Child", "Adult"):
+            self.game_pouch(v)
+        [(_, _, entry)], _, _ = self.skins([("SS", self.model())], os.path.join(self.dir, "self"))
+        self.assertIn("Pack/Actor/PouchPlayer_Adult.pack.zs", entry["self_files"])
+        self.assertNotIn("Pack/Actor/PouchPlayer_Child.pack.zs", entry["self_files"])
+
+    def test_no_pause_menu_pack_keeps_the_model(self):
+        # (a dump without it: the world's Link still wears the model, the menu keeps Link, said)
+        [(_, _, entry)], said, _ = self.skins([("SS", self.model())], os.path.join(self.dir, "self"))
+        self.assertEqual(list(entry["self_files"]), ["Pack/Actor/Player_Adult.pack.zs"])
+        self.assertTrue(any("pause menu shows Link's own Adult model" in s for s in said), said)
+
+    def pack_form(self, own_pouch=False, **kw):
+        """A pack-form mod: its own Player_Adult pack naming its own project, that model, maybe its PouchPlayer pack."""
+        root = os.path.join(self.dir, "packform")
+        info = "Component/ModelInfo/Adult.engine__component__ModelInfo.bgyml"
+        named = byml.dumps({"FmdbName": "Player_Adult", "ModelProjectName": "Npc_Mod"})
+        self.put(root, "romfs/Pack/Actor/Player_Adult.pack.zs",
+                 self.dicts.compress(sarc.write(dict(player_pack("Adult"), **{info: named})), "pack.zsdic"))
+        self.put(root, "romfs/Model/Npc_Mod.Player_Adult.bfres.zs", self.plain(fake_model(**kw)))
+        if own_pouch:
+            members = dict(self.game_pouch("Adult"), **{info: named, "Phive/Cloth.bgyml": b"the maker's cloth"})
+            self.put(root, "romfs/Pack/Actor/PouchPlayer_Adult.pack.zs",
+                     self.dicts.compress(sarc.write(members), "pack.zsdic"))
+        return root
+
+    def pack_form_menu(self, **kw):
+        self.game_pouch("Adult")
+        self_dir = os.path.join(self.dir, "self")
+        [(_, _, entry)], said, _ = self.skins([("Mod", self.pack_form(**kw))], self_dir)
+        if "Pack/Actor/PouchPlayer_Adult.pack.zs" not in entry["self_files"]:
+            return None, said
+        return sarc.read(self.dicts.decompress(build.read(os.path.join(self_dir, "Mod", "PouchPlayer_Adult.pack.zs")))), said
+
+    def test_pack_form_pause_menu(self):
+        info = "Component/ModelInfo/Adult.engine__component__ModelInfo.bgyml"
+        menu, said = self.pack_form_menu()
+        self.assertEqual(byml.loads(menu[info])["ModelProjectName"], "Npc_Mod", said)
+        self.assertEqual(menu["Phive/Cloth.bgyml"], b"cloth")
+        self.setUp_table_again()
+        menu, said = self.pack_form_menu(own_pouch=True)
+        self.assertEqual(byml.loads(menu[info])["ModelProjectName"], "Npc_Mod", said)
+        self.assertEqual(menu["Phive/Cloth.bgyml"], b"the maker's cloth")
+
     def test_hash_same_on_every_pc(self):
         """The same folder copied elsewhere, built with other models beside it, in another order: the same hash."""
         a = self.model("pc1")

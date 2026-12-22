@@ -570,12 +570,13 @@ constexpr Trigger kTriggers[] = {
 // The tool's proof lines: every other trigger leaf (of the events with a live place), and why shared state cannot
 // raise it. Four leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
 // behind its guard, which is on once our asker is disarmed, so the hold cannot raise our trigger ('held by the switch
-// share only behind its guard').
+// share only behind its guard'). A torch's Burning is held only while our own player's torch of the event burns
+// (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play.
 //   BottomOfTheWell_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   Dm_DodongoCave_0010: BombFlowerChainExplosionManager.IsSuccessSameTimeExplodeNum: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   Dm_FireTemple_0029: flag FireTemple_Room14_HammmerStair_Complete: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   Dm_InsideGanonCastle_0035: Obj_LiftRock_C_01.ReceiveDoAction: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   DodongoCavern_Gimmick_CandleStickShutter: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   DodongoCavern_Gimmick_CandleStickShutter: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   DodongoCavern_Gimmick_DefeatLizalfos01: flag Gimmick_DefeatEnemy_Open_DodongoCave_01: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   DodongoCavern_Gimmick_DefeatLizalfos02: flag Gimmick_DefeatEnemy_Open_DodongoCave_02: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   DodongoCavern_Gimmick_EyeSwitch: Obj_EyeSwitch_A_05.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -639,8 +640,8 @@ constexpr Trigger kTriggers[] = {
 //   InsideGanonCastle_Dungeon_EnemyAppear01: Obj_SolarSwitch_A_03.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_EnemyAppear02: Obj_SolarSwitch_A_03.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_EnemyAppear03: Obj_SolarSwitch_A_03.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideGanonCastle_Dungeon_FocusOnGimmick_08_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideGanonCastle_Dungeon_ShutterOpen_02_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   InsideGanonCastle_Dungeon_FocusOnGimmick_08_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
+//   InsideGanonCastle_Dungeon_ShutterOpen_02_01: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   InsideGanonCastle_Dungeon_ShutterOpen_08_01: Obj_StepSwitch_A_01.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_ShutterOpen_17_01: Obj_SwitchHit_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideGanonCastle_Dungeon_ShutterOpen_17_02: Obj_SolarSwitch_A_02.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -662,7 +663,7 @@ constexpr Trigger kTriggers[] = {
 //   InsideTheDekuTree_Gimmick_RoomD_PlatformUp: Obj_StepSwitch_A_02.OnState: held by the switch share only behind its guard load:InsideTheDekuTree_RoomD_StepSwitch_On_01 (on: our asker is disarmed)
 //   InsideTheDekuTree_Gimmick_RoomF_EyeSwitch: Obj_EyeSwitch_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideTheDekuTree_Gimmick_RoomG_WaterLevelDrop: Obj_DiveSwitch_A_01.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideTheDekuTree_Gimmick_RoomH_CandleStick: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (a followed block in its room cannot drive it: a block rests only on press switches; no shared flag, key, kill or switch share line)
+//   InsideTheDekuTree_Gimmick_RoomH_CandleStick: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   InsideTheDekuTree_Gimmick_RoomH_CandleStick: flag InsideTheDekuTree_RoomH_Cleared: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   ShadowTemple_01_BeakStatue_Clear: flag ShadowTemple_Level_Room_01_Clear_A: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   ShadowTemple_04_EnemyAnnihilation_Clear: flag ShadowTemple_RoomB1FD_Cleared: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
@@ -690,9 +691,9 @@ constexpr Trigger kTriggers[] = {
 //   SpiritTemple_Level_Room_32_SwitchOn_01: Obj_SolarSwitch_A_02.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   SpiritTemple_Room19_SunSwitchShutterOpen: HoldPlayerrCheckEventQueryPlayerState.IsNotState: our own game's state (our Link, our room)
 //   SpiritTemple_Room19_SunSwitchShutterOpen: Obj_SolarSwitch_A_02.isLightMax: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   SpritTemple_Room05_AppearTreasure: Obj_CandleStick_A_02.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   SpritTemple_Room05_AppearTreasure: Obj_CandleStick_A_02.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   SpritTemple_Room07_AppearTreasure: Obj_SwitchHit_A_05.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   SpritTemple_Room08_AppearTreasureBox: Obj_CandleStick_A_02.Burning: each game's own (a followed block in its room cannot drive it: a block rests only on press switches; no shared flag, key, kill or switch share line)
+//   SpritTemple_Room08_AppearTreasureBox: Obj_CandleStick_A_02.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   SpritTemple_Room12_OpenShutter: Enemy_IronKnuckle_Silver.Logic_Alive: a kill or remove only lowers it
 //   SpritTemple_Room14_OpenShutter: Obj_SwitchHit_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   SpritTemple_Room22_StepSwitch: Obj_StepSwitch_A_01.FirstOn: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -707,7 +708,7 @@ constexpr Trigger kTriggers[] = {
 //   WaterTemple_FocusonGimmick_02: flag WaterTemple_Room02_00: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   WaterTemple_Room06_Waterlevelrise_FocusOnGimmick: Obj_SwitchHit_A_06.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   WaterTemple_Room06_Waterlevelrise_FocusOnGimmick: flag WaterTemple_Waterlevelrise_Room06: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
-//   WaterTemple_Room17_FocusOnGimmick: Obj_CandleStick_TimeExtinguish_A_01.Burning: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   WaterTemple_Room17_FocusOnGimmick: Obj_CandleStick_TimeExtinguish_A_01.Burning: held by the switch share only while our own player's torch of this event burns (our player took part: our own play)
 //   WaterTemple_Room17_FocusOnGimmick: flag WaterTemple_Room17_Cleared: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   WaterTemple_Waterlevelrise_FocusOnGimmick: Obj_StepSwitch_A_01.FirstOn: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   WaterTemple_Waterlevelrise_FocusOnGimmick: flag WaterTemple_Room03_FocusOnGimmick: not shared (each game's own)
@@ -962,6 +963,37 @@ std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<C
     return std::nullopt;
 }
 
+std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here) {
+    std::map<std::string_view, bool> of;  // event -> every enemy of it died here
+    for (const auto& f : foes) {
+        const bool died = f.state == ClearFoe::dead || (f.state == ClearFoe::absent && died_here.contains(f.hash));
+        const auto [it, fresh] = of.try_emplace(f.event, died);
+        if (!fresh) it->second = it->second && died;
+    }
+    std::set<std::string> out;
+    for (const auto& [event, all] : of) {
+        if (all) out.emplace(event);
+    }
+    return out;
+}
+
+namespace {
+std::mutex g_all_dead_mutex;
+std::string g_all_dead_scene;
+std::set<std::string> g_all_dead;
+}  // namespace
+
+void SetAllDead(const std::string& scene, std::set<std::string> events) {
+    std::lock_guard lock(g_all_dead_mutex);
+    g_all_dead_scene = scene;
+    g_all_dead = std::move(events);
+}
+
+std::set<std::string> AllDead(const std::string& scene) {
+    std::lock_guard lock(g_all_dead_mutex);
+    return scene == g_all_dead_scene ? g_all_dead : std::set<std::string>{};
+}
+
 std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::uint64_t>& dead,
                                     const std::set<std::uint64_t>& kept,
                                     const std::function<bool(const std::string&)>& played) {
@@ -1131,6 +1163,29 @@ bool Setter::Repulse(const std::string& event, const std::string& scene, std::op
     return true;
 }
 
+void Setter::Leave() {
+    std::lock_guard lock(mutex_);
+    if (scene_.empty()) return;
+    notes_.push_back("result: our game is on the title or loads a save: the visit in " + scene_ +
+                     " ends (the room loads again; its results are set anew)");
+    scene_.clear();
+    applied_.clear();
+    ended_.clear();
+    swaps_.clear();
+    held_since_.clear();
+    given_up_.clear();
+    clear_held_first_.clear();
+    clear_postponed_said_.clear();
+    clear_replayed_.clear();  // a replay dropped below is asked anew (else its flags would wait for good)
+    all_dead_since_.clear();
+    // The front may be mid-set on the calc thread: it ends there (Frame), counted nowhere; the rest go now.
+    if (wanted_.size() > 1) wanted_.erase(wanted_.begin() + 1, wanted_.end());
+    if (!wanted_.empty()) {
+        wanted_.front().left = true;
+        wanted_.front().until_ms = 1;
+    }
+}
+
 void Setter::Visit(const std::string& scene, const std::function<bool(const std::string&)>& played) {
     std::lock_guard lock(mutex_);
     if (!scene.empty() && scene != scene_) {  // a new visit: the room loads again, nothing of ours is set in it
@@ -1142,6 +1197,8 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         given_up_.clear();
         clear_held_first_.clear();
         clear_postponed_said_.clear();
+        clear_replayed_.clear();
+        all_dead_since_.clear();
     }
     // The front may be mid-set on the calc thread: it ends there (Frame sees the scene or the played flag) so its
     // execute's after-call stays paired; only the ones behind it are dropped here.
@@ -1164,7 +1221,15 @@ std::set<std::string> Setter::Applied() {
     return applied_;
 }
 
-std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event) {
+std::vector<std::string> Setter::Wanted() {
+    std::lock_guard lock(mutex_);
+    std::vector<std::string> out;
+    for (const auto& t : wanted_) out.push_back(t.event);
+    return out;
+}
+
+std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event,
+                                      const std::set<std::string>& all_dead, std::optional<std::array<float, 3>> link) {
     std::lock_guard lock(mutex_);
     const auto give_up = [&](const std::string& event, const char* why) {
         if (given_up_.insert(event).second) {
@@ -1172,8 +1237,33 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
                              ": its flags land now, as a class-live event's (row 336 fallback)");
         }
     };
+    // fix-lockroom-clear-0152 (3.5): another player cleared a lock room and ours did not play its own clear. Each
+    // reason is its own line, so the next log says which guess was right.
+    const auto replay = [&](const std::string& event, const std::string& why) {
+        if (!clear_replayed_.insert(event).second) return;
+        if (AskerLines(event, scene_).empty()) {
+            give_up(event, "no asker output of ours to set");
+            return;
+        }
+        notes_.push_back("result: " + event + ": " + why +
+                         ": setting our asker's result here (the room clear replays for everyone: door, chest)");
+        Try t;
+        t.event = event;
+        t.scene = scene_;
+        t.link = link;
+        wanted_.push_back(std::move(t));
+    };
+    for (auto it = all_dead_since_.begin(); it != all_dead_since_.end();) {
+        it = all_dead.contains(it->first) ? std::next(it) : all_dead_since_.erase(it);  // one came alive again
+    }
+    for (const auto& event : all_dead) {
+        const auto [since, fresh] = all_dead_since_.try_emplace(event, now_ms);
+        // While our Link is in an event our room's own clear waits behind it (or is that event): its time starts after.
+        if (!fresh && in_event) since->second = now_ms;
+    }
     for (const auto& event : ended_) {
-        if (IsLockOnly(event)) give_up(event, "not set here");
+        // fix-lockroom-clear-0152: a replayed clear whose set ended without landing: its flags land, as before.
+        if (IsLockOnly(event) || (IsEnemyClear(event) && clear_replayed_.contains(event))) give_up(event, "not set here");
     }
     for (const auto& event : held) {
         if (!(IsLockOnly(event) || IsEnemyClear(event)) || applied_.contains(event)) continue;  // B1: own clears too
@@ -1189,8 +1279,20 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
                                      " s after another player's played flag came: our Link is in an event, so its "
                                      "fallback waits (its clock starts again after the event)");
                 }
+            } else if (clear_replayed_.contains(event)) {
+                // being set: given up above only if that set ends without landing (ended_)
+            } else if (const auto dead = all_dead_since_.find(event);
+                       dead != all_dead_since_.end() && now_ms >= dead->second &&
+                       now_ms - dead->second >= kClearReplayMs) {
+                replay(event, "every enemy of the room is dead in our walk, and our room did not play its own clear "
+                              "within " + std::to_string(kClearReplayMs / 1000) +
+                              " s (guess: our game did not count a death it was shown)");
             } else if (!fresh && now_ms >= it->second && now_ms - it->second >= kClearFallbackMs) {
-                give_up(event, "our room did not play its own clear within 30 s of another player's played flag");
+                replay(event, std::string("our room did not play its own clear within 30 s of another player's "
+                                          "played flag (guess: ") +
+                                  (all_dead.contains(event) ? "our game did not count a death it was shown)"
+                                                            : "an enemy of it never died in our walk, or our Link "
+                                                              "is not in its room)"));
             }
             continue;
         }
@@ -1220,7 +1322,7 @@ void Setter::End(const std::string& why, bool applied) {
     const Try& t = wanted_.front();
     notes_.push_back("result: " + t.event + (t.repulse ? ": re-pulse: " : ": ") + why);
     // A re-pulse's event is in applied_ already; one that fails is no given-up result (its first set stands).
-    if (t.scene == scene_ && !(t.repulse && !applied)) (applied ? applied_ : ended_).insert(t.event);
+    if (t.scene == scene_ && !t.left && !(t.repulse && !applied)) (applied ? applied_ : ended_).insert(t.event);
     wanted_.pop_front();
 }
 
@@ -1256,6 +1358,21 @@ std::optional<CoopPuppet::Call> Setter::Step(CoopPuppet::Guest& guest, bool afte
 
 std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
     Try& t = wanted_.front();
+    if (t.retry_at_ms != 0 && t.until_ms != 1) {
+        // fix-owner-deku-blocks-resync-0152: its next try waits; the others behind it go first meanwhile.
+        if (now_ms < t.retry_at_ms) {
+            if (wanted_.size() > 1) {
+                Try later = std::move(t);
+                wanted_.pop_front();
+                wanted_.push_back(std::move(later));
+            }
+            return std::nullopt;
+        }
+        t.retry_at_ms = 0;
+        char text[160];
+        std::snprintf(text, sizeof text, "result: %s: try %d of %d", t.event.c_str(), t.tries + 1, kSetTries);
+        notes_.push_back(text);
+    }
     if (t.until_ms == 0) t.until_ms = now_ms + kTryMs;
     const auto lines = AskerLines(t.event, t.scene, t.link);
     // Issue 194: while an event of ours runs (its flow owns the askers now) the try's clock waits too; before, a door
@@ -1281,6 +1398,28 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
                       t.asker == 0 ? "our asker not found" : t.zeroed ? "no 1 after the 0" : "no 0",
                       t.output, t.zero_sets, t.sets);
         End(text, false);
+        return std::nullopt;
+    }
+    if (now_ms > t.until_ms && t.until_ms != 1 && !lines.empty() && !t.repulse && t.tries + 1 < kSetTries) {
+        // fix-owner-deku-blocks-resync-0152: not given up after one miss (its room not loaded yet when our Link came
+        // near, an output the room wrote back meanwhile): its flags, and the follow keepers of its block (the Deku
+        // basement block on its switch), would wait for the whole visit. Its performers' plays stay done.
+        char text[240];
+        std::snprintf(text, sizeof text,
+                      "result: %s: not set yet (%s; output %zu: %d set-bools, read 0 after a set on %d frames): try %d "
+                      "of %d ended, again in %.0f s",
+                      t.event.c_str(), t.asker == 0 ? "our asker not found" : "an output did not stay 1", t.output,
+                      t.sets, t.zeros_after_set, t.tries + 1, kSetTries, static_cast<double>(kRetryGapMs) / 1000.0);
+        notes_.push_back(text);
+        ++t.tries;
+        t.retry_at_ms = now_ms + kRetryGapMs;
+        t.until_ms = 0;
+        t.waited_from_ms = 0;
+        t.asker = 0;
+        t.output = 0;
+        t.ones = 0;
+        t.sets = 0;
+        t.zeros_after_set = 0;
         return std::nullopt;
     }
     if (now_ms > t.until_ms || lines.empty()) {

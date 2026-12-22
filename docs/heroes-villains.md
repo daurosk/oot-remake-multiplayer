@@ -30,8 +30,9 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 - Pick a side with the Your side row on that page or `/side villain` / `/side hero`, unless the host assigns sides.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
-- Take 37 kinds (five up to 0.14.2, 14 in 0.14.3, 37 from 0.15.0; `kHvKinds`): Stalchild, Moblin, club Moblin, Stalfos,
-  Wolfos, White Wolfos, Dinolfos, Torch Slug, ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
+- Take 41 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 41 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
+  Moblin, Stalfos, Wolfos, White Wolfos, Dinolfos, Iron Knuckle (black, silver and white), Like Like, Torch Slug,
+  ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
   Keese (plain, fire and ice), Guay, Bubble (blue, white, red and green), Poe, the Poe sisters Amy, Beth and Joelle,
   Biri, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
 - As a spirit, climb ladders, vines and crawlspaces and close text boxes; picking a side with a Hero in the scene moves
@@ -40,11 +41,10 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 **Open:**
 
-- Bosses, mini-bosses (the Lizalfos and Big Octo ones too), Iron Knuckles, Like Like and the other enemy kinds cannot
-  be taken.
+- Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
+  too), nor the enemy kinds that are no forms kind.
 - The enemy's life is not handed to the form and back, so the Bonus life option does nothing.
 - Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
-- A spirit cannot fly through a boss door, even with a Hero already in the boss room.
 - Invasion and Dungeon-entrance spawn are designs only.
 
 ## The idea
@@ -249,9 +249,12 @@ feeds them is MVP step 3.
    game: nothing is asked of the door, our Link is only put 1.8 m past its middle (`CoopBoss::MoveLink`). The room
    beyond loads as for Link, because the game loads rooms around him and that move is the one `/teleport` already
    uses into another dungeon room **[game, U15]**. Crawlspaces and ladders are used as Link uses them.
-6. **Boss rooms** (the coordinator's default, for the human to change): a boss door lets a fairy through only while a
-   Hero is already in that boss room (`BOSS_ROOM`, states 1 to 3), so a Villain never gets there first. A fairy that
-   finds itself in a boss room with no Hero in it (a way in with no door, or the Heroes left) is moved to a Hero.
+6. **Boss rooms** (the coordinator's default, for the human to change): a boss door lets a fairy in only while a Hero is
+   past it (`BOSS_ROOM`: their intro started or their fight is on, not only near the room), so a Villain never gets
+   there first; out of the room it always lets it through. A fairy in a boss room, past its door, with no Hero in it (a
+   way in with no door, or the Heroes left) is moved to a Hero. Jabu-Jabu's door makes Barinade by its own event: until
+   our game has made it, that door holds, as for the other co-op moves (`CoopBoss::MayMoveIn`). The door is told by
+   its place (`CoopHvSpiritGame::BossRoomBehind`).
 
 ### Names and the Lens (human decisions 2026-12-08)
 
@@ -272,8 +275,9 @@ game's normal camera, on its hidden Link.
 ### First kinds
 
 The possessable kinds (`kHvKinds`, coop/protocol heroes_villains.hpp) are the forms kinds whose Foe copy in the pack
-swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses and the Iron
-Knuckles: 37 from 0.15.0 (design-hv-villain-world-0143 V3; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
+swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 41 from 0.15.2
+(design-hv-villain-world-0143 V3; the Iron Knuckles and the Like Like joined in design-forms-missing-kinds-0152
+phase 1; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
 in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
 kind a Villain takes)", once per enemy per 5 s.
 
@@ -281,14 +285,15 @@ kind a Villain takes)", once per enemy per 5 s.
 |---|---|---|
 | **Stalchild** (MVP) | The first form, the most run; endless spawns at night, so a Villain always has a body | Hyrule Field, child, night |
 | **Moblin** (MVP) | Big, readable attacks (rush, dodge); both ages | Sacred Forest Meadow (child), Lost Woods |
-| Stalfos, Wolfos, Dinolfos (MVP), Iron Knuckles | Already kinds; good duel enemies; the dungeon cases | Stalfos, Wolfos, Dinolfos in the MVP (dungeons on); Iron Knuckles later |
+| Stalfos, Wolfos, Dinolfos (MVP), Iron Knuckles | Already kinds; good duel enemies; the dungeon cases | Stalfos, Wolfos, Dinolfos in the MVP (dungeons on); Iron Knuckles from 0.15.2 |
 | White Wolfos, Tektites, Dodongos, Freezard, Torch Slug, Gibdo, ReDead | Already kinds; ReDead and Gibdo grab (design-form-grab) | Phase 3 (0.14.3) |
 
 Hard or not possible now, and why:
 
 - **Deku Scrub, Peahat** and any other kind not in `kHvKinds`: not takeable.
-- **Like Like**: not in `kHvKinds`. It was left out while its Foe swung no attack; its Foe swallows again since
-  design-form-grab phase 3, but the list has not taken it yet.
+- **Like Like**: in `kHvKinds` from 0.15.2. Its Foe swallows and spits a Hero with its own AttackParam (design-form-grab
+  phase 3); a pack whose Like Like AttackParam is not as read keeps the old rule (its Foe swings no attack, the build
+  says so).
 - **Bosses and mini-bosses**: groups with parts, the boss room move (`BOSS_ROOM`), boss native sync, intros and
   cutscenes, and the dungeon's own flags. Never in the MVP; mini-bosses (two are form kinds) only behind a host
   setting later.
@@ -632,7 +637,8 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
 18. U13 hop: B presses the left stick: B appears beside A; a second press within the host's hop wait does nothing.
 19. U12 doors: B flies into a closed `Obj_Door*` or a shutter: B is on the other side (log `coop: hv spirit:`).
 20. Spirit code: `lichii/hook/coop_hv_spirit_game.{h,cpp}` (pad filter, flight, hop, doors, the fairy copy 1 m up;
-    test `tests/lichii/hv_spirit_test.cpp`). Not built: a boss door (no state yet for a Hero in the boss room).
+    test `tests/lichii/hv_spirit_test.cpp`). A boss door that holds says
+    `coop: hv spirit: boss door: held (no Hero past it)`, at most once in 5 s.
 
 ## Design only (not built)
 
@@ -739,7 +745,7 @@ The list is the dungeon's own enemies that have a form and a Foe, plus one or tw
   to a Hero, and a spirit with little life left never gets a Game Over.
 - **U12**: which actors are the doors (candidates `Obj_Door_*`, `Obj_SwitchShutter_*`): the fairy's door pass finds
   a plain, a locked, a barred and a boss door by name and takes its middle and facing from the actor; a boss door is
-  told by its lock (`CoopDungeon::LockDoors`) or by the boss room beyond it.
+  told by its place (`CoopLiveEvents::BossDoors`).
 - **U13**: the stripped `Obj_Fairy` actor loads and shows, stays where it is put, and moves on the other games; nothing
   can hit, target, catch, bottle or talk to it, it gives no heal and it pushes nobody.
 - **U14**: flight: with gravity scale 0 and its speed set each frame, Link rises, sinks and flies, and walls, floors and

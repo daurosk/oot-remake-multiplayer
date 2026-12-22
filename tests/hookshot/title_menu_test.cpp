@@ -25,6 +25,23 @@ TEST_CASE("title menu: ini lines are read past comments, the last one wins") {
     CHECK(IniGet("server = 1.2.3.4:27510\n", "server") == "1.2.3.4:27510");
 }
 
+TEST_CASE("title menu: a hand-saved coop.ini (UTF-8 mark, UTF-16) keeps its keys, written back once and without a mark") {
+    // fix-coop-ini-bom-0152: Notepad's "UTF-8 with BOM" and "Unicode" saves.
+    const std::string bom = "\xEF\xBB\xBF";
+    CHECK(IniGet(bom + "name = Saria\r\nport = 1\r\n", "name") == "Saria");
+    CHECK(IniSet(bom + "name = A\r\nport = 1\r\n", "name", "Saria", true) == "name = Saria\r\nport = 1\r\n");
+    CHECK(IniSet(bom + "# comment\r\nname = A\r\n", "port", "2", true) == "# comment\r\nname = A\r\nport = 2\r\n");
+    std::string utf16 = "\xFF\xFE";
+    for (const char c : std::string("name = Saria\r\n")) {
+        utf16 += c;
+        utf16 += '\0';
+    }
+    CHECK(IniGet(utf16, "name") == "Saria");
+    CHECK(IniSet(utf16, "name", "Navi", true) == "name = Navi\r\n");
+    // a clean file reads and writes exactly as before
+    CHECK(IniSet("name = A\nport = 1\n", "name", "B", true) == "name = B\nport = 1\n");
+}
+
 TEST_CASE("title menu: setting a key replaces its line, else uncomments it, else appends") {
     CHECK(IniSet("name = A\r\nport = 1\r\n", "name", "Saria", true) == "name = Saria\r\nport = 1\r\n");
     CHECK(IniSet("# Pick one:\n# color = blue\n", "color", "red", true) == "# Pick one:\ncolor = red\n");
@@ -728,6 +745,46 @@ TEST_CASE("title menu: name tags (player-markers-toggle-0144) are on unless turn
     o.Write(c, opt);
     CHECK_FALSE(IniGet(opt, "LICHII_COOP_NAME_TAGS").has_value());
     CHECK(Options::Read("", "LICHII_COOP_NAME_TAGS=off\r\n").name_tags == false);
+}
+
+TEST_CASE("title menu: aim with the left stick (design-n64-aim-stick-0152): off writes no line, a seat on writes the key") {
+    using CoopAimStick::Mode;
+    Options o;
+    CHECK(o.aim_stick == CoopAimStick::Modes{});
+    CHECK(Options::Read("", "").aim_stick == CoopAimStick::Modes{});
+    std::string c, opt = "upnp = no\r\n";
+    const std::string untouched = opt;
+    o.Write(c, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_AIM_STICK").has_value());
+    o.aim_stick[0] = Mode::kInverted;
+    o.Write(c, opt);
+    CHECK(IniGet(opt, "LICHII_COOP_AIM_STICK") == "inverted,off,off,off");
+    CHECK(Options::Read("", opt).aim_stick[0] == Mode::kInverted);
+    int seen = 0;
+    for (const auto& [k, v] : o.Environment()) {
+        if (k == "LICHII_COOP_AIM_STICK") {
+            CHECK(v == "inverted,off,off,off");
+            ++seen;
+        }
+    }
+    CHECK(seen == 1);
+    CHECK(Options::Read("", "LICHII_COOP_AIM_STICK=on\r\n").aim_stick[0] == Mode::kOn);
+    // Several games sharing one kit: it goes with the controller, each game's own, never another game's.
+    CHECK(PlayerKey("LICHII_COOP_AIM_STICK"));
+    const std::string kit = "LICHII_COOP_AIM_STICK=on,off,off,off\r\n";
+    CHECK(Options::Read("", WithPlayerOptions(kit, "")).aim_stick[0] == Mode::kOff);
+    std::string kit_out = kit, player_out;
+    SplitPlayerOptions("LICHII_COOP_AIM_STICK=inverted,off,off,off\r\n", kit_out, player_out);
+    CHECK(IniGet(kit_out, "LICHII_COOP_AIM_STICK") == "on,off,off,off");
+    CHECK(Options::Read("", WithPlayerOptions(kit_out, player_out)).aim_stick[0] == Mode::kInverted);
+    o.aim_stick[0] = Mode::kOff;
+    o.Write(c, opt);
+    CHECK_FALSE(IniGet(opt, "LICHII_COOP_AIM_STICK").has_value());
+    // WriteChanges from a menu that changed nothing else: an untouched file stays byte-identical.
+    std::string c2, opt2 = untouched;
+    Options base = Options::Read("", opt2);
+    base.WriteChanges(base, c2, opt2);
+    CHECK(opt2 == untouched);
 }
 
 TEST_CASE("title menu: enemy hearts are off unless turned on: on writes 1, off takes the line away") {

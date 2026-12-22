@@ -29,6 +29,10 @@ bool Choice();
 void OnWelcomed(bool hosting);
 void OnHosting();
 void OnHostSettings(const std::vector<coop::protocol::ModSetting>& settings);
+// The session is over here (the disconnected event): no mode in force, as with no session at all (Solo works). A
+// reconnect to the same session (OnRejoined) takes back what it had until the host's settings come again.
+void OnLeft();
+void OnRejoined();
 // The mode in force for this session (off until told, or our own choice once we host). Any thread.
 bool InForce();
 // The setting a host sends (always: "off" too, so a guest knows the host has the setting).

@@ -186,9 +186,10 @@ std::atomic<bool> g_view_on{false};   // g_view holds a run (mode off: RunNow is
 // design-rogue-hordes P2 (coop_rogue_elite.h): the run owner's wave clock with the champion hold, and the run it is of.
 CoopRogueElite::ChampionClock g_champion_clock;
 // design-rogue-bosses B2: how many boss entries the clock's wave holds for, fixed when that wave begins, with the
-// party size the director planned it with. party_size moves at every level-up (AddXp takes the session's size then),
-// so a plan made again at a kill could count 1 boss of a 2-boss wave (a player left: the wave goes on with one alive)
-// or 2 of a 1-boss wave (a player joined: the wave waits the whole hold).
+// party size the director planned it with. party_size moves at every wave start (design-trial-midrun-players-0152 P1:
+// SetParty, the arena's head count), so a plan made again at a kill of an older wave could count 1 boss of a 2-boss
+// wave (a player left: the wave goes on with one alive) or 2 of a 1-boss wave (a player joined: the wave waits the
+// whole hold).
 std::uint16_t g_boss_of_wave = 0;
 unsigned g_boss_of = 1;
 template <class RunNowT>
@@ -199,6 +200,9 @@ unsigned BossesOf(const RunNowT& r, std::uint16_t wave) {
     return static_cast<unsigned>(std::max<std::size_t>(CoopRogueWaves::BossEntries(plan), 1));
 }
 std::uint32_t g_champion_clock_run = 0;
+// design-trial-midrun-players-0152 P1 (G7): the most players (party_size) the run g_party_most_run had, for its record.
+std::uint32_t g_party_most_run = 0;
+int g_party_most = 0;
 bool g_champion_held = false;   // the "held" line said for the current wave
 
 std::uint64_t NowMs() {
@@ -1384,7 +1388,8 @@ void Result(const CoopRogue::RunInfo& r) {
                (r.kills == 1 ? " kill" : " kills");
     CoopRogue::Record rec;
     rec.arena = std::string(CoopRogue::ArenaName(r.arena));
-    rec.players = std::max<int>(1, r.party_size);
+    const int most = r.run_id == g_party_most_run ? std::max<int>(g_party_most, r.party_size) : r.party_size;
+    rec.players = std::max(1, most);
     rec.wave = r.wave;
     rec.time_ms = r.elapsed_ms;
     rec.kills = r.kills;
@@ -1582,12 +1587,23 @@ void RunFrame(State& s, std::uint64_t now) {
         }
         if (const std::uint16_t w = g_champion_clock.Tick(clock.elapsed_ms); w > clock.wave) {
             g_run.SetWave(w);
+            // design-trial-midrun-players-0152 P1: the arena's head count, read once here at the wave start (trial_me
+            // in_arena + seats), before this wave's plan: its budget, its bosses, the next level's need, the records.
+            const int in_arena = std::max(PartyNow().in_arena, 1);
+            const bool moved = g_run.SetParty(in_arena);
+            Log("run: party " + std::to_string(in_arena) + " at wave " + std::to_string(w) + (moved ? " (changed)" : ""));
             g_champion_held = false;
             g_boss_of_wave = w;
             g_boss_of = BossesOf(g_run.Now(RunMs()), w);   // (the party size the director plans wave w with)
         }
     }
     const auto r = g_run.Now(RunMs());
+    // design-trial-midrun-players-0152 P1 (G7): the records' bucket is the most players this run had (each game its own).
+    if (r.run_id != g_party_most_run) {
+        g_party_most_run = r.run_id;
+        g_party_most = 0;
+    }
+    g_party_most = std::max<int>(g_party_most, r.party_size);
     SetSafe(CoopRogue::TripSafe(r.state, TripStepOf(s)), s, r.state);
     if (r.state != g_said_state) {
         Log(std::string("run: ") + CoopRogue::StateName(r.state) + " (wave " + std::to_string(r.wave) + ", " +
@@ -1697,9 +1713,8 @@ void PublishView(std::uint64_t run_now) {   // (run_now: RunMs)
 
 // (under g_mutex) design-rogue-levelup 4.0: the host's (solo: our) party pool.
 int AddXpLocked(std::uint32_t points) {
-    // (the players in the run: everyone in the session; solo 1. P1a runs solo only.)
-    const int party = std::max<int>(1, static_cast<int>(CoopModData::Players().size()));
-    const int gained = g_run.AddXp(points, party);
+    // (each new level takes the run's party_size: the arena's head count at the last wave start, SetParty)
+    const int gained = g_run.AddXp(points);
     // (the 'rogue: level L xp X/N party P' line is the levels' (Owe), on every game: one line a level, rca fault 9)
     PublishView(RunMs());
     return gained;
@@ -1960,7 +1975,7 @@ void MenuRejoin() {
     const auto in = HostRun();
     if (!CoopRogue::RejoinOpen(in, g_done_run_id)) return Say("the run is ending: wait for the host's next one.");
     Log("run: rejoin asked (run " + std::to_string(in->run_id) + ")");
-    g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit and the owed picks)
+    g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit, my own picks: levels Kept)
     g_busy.store(true, std::memory_order_relaxed);
 }
 

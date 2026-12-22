@@ -673,6 +673,7 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
       const std::string name = connections_.at(*idle).nickname;
       const std::uint64_t minutes = (now_us - game_active_at(*idle)) / 60'000'000;
       ++stats_.idle_taken_out;
+      say_to(*idle, "you were taken out: idle for " + std::to_string(minutes) + " minutes, and the game is full");
       send(*idle, kChannelSession, Refused{RefuseReason::kicked});
       actions_.push_back(DisconnectAction{*idle});
       remove_player(*idle, LeaveReason::kicked, now_us, "idle in a full game: " + hello.nickname + " gets the seat");
@@ -1541,7 +1542,18 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   }
   // Where the player is and whether its game runs, for the ownership rules.
   // The place of a sample from a scene it has just left is not its place.
+  // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free; a late one (older than the newest taken from
+  // this player) is relayed as it came (presence places it by its stamp) but says nothing of where the player is now.
+  const PlayerSample* newest_sample = nullptr;
   if (const auto* sample = std::get_if<PlayerSample>(&message)) {
+    if (late_stamp(sample->time, c.newest_sample)) {
+      ++stats_.late_samples;
+    } else {
+      if (sample->time.server_time_us != 0) c.newest_sample = sample->time;
+      newest_sample = sample;
+    }
+  }
+  if (const auto* sample = newest_sample) {
     const bool here = !sample->scene || (!stale_scene(c.sample_scene, c, *sample->scene) &&
                                          set_scene(id, c, *sample->scene, now_us));
     if (here && sample->position) {
@@ -1891,6 +1903,12 @@ void Session::mods_gate_check(std::uint64_t now_us) {
     const auto it = connections_.find(cid);
     if (it == connections_.end()) continue;
     ++stats_.mods_differ;
+    // fix-owner-online-kick-rejoin-loop-0152: which mods and what to do, before the REFUSED (its text cannot name them).
+    say_to(cid, "your mods differ from the host's, so this public game took you out:");
+    for (const std::string& line : mod_fix_lines(*connections_.at(*host_).mods, *it->second.mods, 6)) {
+      log("player " + std::to_string(it->second.number) + " is told: " + line);
+      say_to(cid, line);
+    }
     send(cid, kChannelSession, Refused{RefuseReason::mods_differ});
     actions_.push_back(DisconnectAction{cid});
     remove_player(cid, LeaveReason::kicked, now_us,
@@ -2872,6 +2890,20 @@ void Session::replay_spawns(ConnectionId id, const Connection& c) {
 
 void Session::on_object_present(ConnectionId id, Connection& c, const ObjectPresent& p,
                                 std::uint64_t now_us) {
+  if (p.scene.empty()) {
+    // fix-owner-deku-blocks-resync-0152: its game is on the title: it left its scene (the game unloads it). Both
+    // streams' last scene words are forgotten, so the first sample or listing of the scene its save loads into is an
+    // entry (set_scene's replay of the world, the spawns and the relays), also when that is the scene it left.
+    c.sample_scene.clear();
+    c.present_scene.clear();
+    set_scene(id, c, std::string(), now_us);
+    // Nor is the scene it left "late" (name_scene): its save may load back into it, and the first switch, room event
+    // or platform there comes before its first sample.
+    c.named_scene.clear();
+    c.named_before.clear();
+    c.replay_due = false;  // nothing to replay into no scene
+    return;
+  }
   if (stale_scene(c.present_scene, c, p.scene) || !set_scene(id, c, p.scene, now_us)) return;
   if (c.replay_due) {
     c.replay_due = false;
@@ -3093,6 +3125,16 @@ void Session::on_object_message(ConnectionId id, Connection& c, std::uint8_t cha
       return;
     }
     Object& o = it->second;
+    // design-sync-smoothness-0152 P2: OBJECT_SAMPLE comes order-free. One older than the newest of this epoch came
+    // late: everything it says the newer one said later (life, hold, fight), and every game drops it too
+    // (coop_objects_sync's newest_sample): not taken, not relayed.
+    const std::uint64_t sent = sample->state.time.server_time_us;
+    if (o.sample_epoch == sample->epoch && late_stamp(sent, o.sample_us)) {
+      ++stats_.late_samples;
+      return;
+    }
+    o.sample_epoch = sample->epoch;
+    if (sent != 0) o.sample_us = sent;
     const bool life_changed = sample->state.life && o.last_state && o.last_state->life &&
                               sample->state.life->life != o.last_state->life->life;
     const bool says_fight =
@@ -5558,7 +5600,9 @@ std::optional<LobbyResultCode> Session::apply_lobby(const LobbyAction& a, std::o
       send(*t.parent, kChannelSession, PlayerLeft{t.number, LeaveReason::kicked});
     } else {
       // REFUSED first, so the game knows not to join again, then the close;
-      // the others get PLAYER_LEFT, kicked.
+      // the others get PLAYER_LEFT, kicked. fix-owner-online-kick-rejoin-loop-0152: the game taken out is told who
+      // and why too (its REFUSED alone said "the host took you out" for the server's own kicks as well).
+      say_to(*target, std::string(ban ? "you were banned by " : "you were kicked by ") + by);
       send(*target, kChannelSession, Refused{ban ? RefuseReason::banned : RefuseReason::kicked});
       actions_.push_back(DisconnectAction{*target});
     }
@@ -5642,6 +5686,7 @@ void Session::run_auto_kicks(std::uint64_t now_us) {
   }
   for (const ConnectionId id : banned_out) {
     ++stats_.lobby_banned;
+    say_to(id, "you were banned by the host");
     send(id, kChannelSession, Refused{RefuseReason::banned});
     actions_.push_back(DisconnectAction{id});
     const std::string name = connections_.at(id).nickname;

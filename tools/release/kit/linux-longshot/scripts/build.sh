@@ -86,13 +86,13 @@ if [[ $(cat "$B/image.stamp" 2>/dev/null) != "$want" || ! -x $PY ]]; then
             fail "$(fetch_fail_text "$name" "$url" "$([[ -n $mirror ]] && echo 1)")"
     fi
     chmod +x "$B/$name"
-    # (--appimage-extract is the AppImage runtime's own unpacker: no FUSE, no root)
-    (cd "$B" && "./$name" --appimage-extract >/dev/null) || fail "$name could not be unpacked (is this an x86-64 PC?)."
+    squadala_appimage_unpack "$B/$name" "$B" || fail "$name could not be unpacked (is this an x86-64 PC?): $SQUADALA_UNPACK_WHY"
     mv "$B/squashfs-root" "$IMG"
     [[ -x $PY && -f $IMG/usr/share/longshot/nx2/make_game.py ]] || fail "$name has no Python or no nx2/make_game.py: not the builder we expect."
     printf '%s' "$want" >"$B/image.stamp"
     rm -f "$B/$name"   # (unpacked: the 95 MB file is not needed any more)
 fi
+squadala_python_fit "$PY" || fail "Longshot's builder Python: $SQUADALA_FIT_WHY"
 ((!builder_only)) || exit 0
 
 # --- 2: the patched source ----------------------------------------------------------------------

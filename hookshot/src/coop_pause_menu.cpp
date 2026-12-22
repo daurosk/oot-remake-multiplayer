@@ -224,6 +224,11 @@ const LocalWord& LocalLayoutRow(const std::string& word, bool split) {
     return kLocalLayouts[5];   // (no line: tile, as the launcher takes it; split screen: a one-monitor word too)
 }
 
+// design-n64-aim-stick-0152: the Aim with the left stick row's value.
+const char* AimStickWords(CoopAimStick::Mode m) {
+    return m == CoopAimStick::Mode::kOn ? "On" : m == CoopAimStick::Mode::kInverted ? "Inverted" : "Off";
+}
+
 // A CoopInput label ("Controller: 2 - Xbox Wireless Controller") as a choice row: the words after ": " are the value.
 Row InputChoice(const char* name, const std::string& label) {
     const auto colon = label.find(": ");
@@ -828,8 +833,8 @@ void Menu::TrialLines(std::vector<Line>& out) const {
             const bool ending = h >= 4;
             out.push_back({Action("Rejoin run", "", ending), Act::kTrialRejoin,
                            ending ? std::string("The run is ending: wait for the host's next one.")
-                                  : std::string("Saves, then the title screen and a fresh starter kit. You get the "
-                                                "picks the party has earned.")});
+                                  : std::string("Saves, then the title screen and a fresh starter kit. You keep your "
+                                                "picks.")});
             return;
         }
         if (s == 0) {
@@ -1630,6 +1635,12 @@ std::vector<Menu::Line> Menu::Lines() const {
         std::erase_if(out, [this](const Line& l) { return SettingsGroup(l.act) != page_; });
         if (page_ == Page::kSetControls) {
             out.push_back({PageRow("Commands", ChatKeyWords(options_.chat_key)), Act::kOpenCommands, kCommandsHelp});
+            // design-n64-aim-stick-0152: this player's own setting (never sent), the first Link only (phase 1); counts at once.
+            // Last, so the presses to the rows before it stay as they were.
+            out.push_back({Choice("Aim with the left stick", AimStickWords(options_.aim_stick[0])), Act::kAimStick,
+                           "For a controller with one stick: while the slingshot, bow, boomerang, hookshot or longshot "
+                           "is out, the left stick aims instead of moving Link. Inverted: up and down swapped while "
+                           "aiming. Off: the left stick always moves Link."});
         }
         break;
     case Page::kSettings:   // (6 groups, each a page: design-menu-ux 3.1)
@@ -3424,6 +3435,7 @@ void Menu::Decide(Act act) {
     case Act::kChatKey:
     case Act::kController:
     case Act::kKeyboard:
+    case Act::kAimStick:
     case Act::kNgPlus:
     case Act::kSaveSet:
     case Act::kDifficulty:
@@ -3684,6 +3696,13 @@ void Menu::Change(Act act, int step) {
     case Act::kKeyboard:
         request_ = Request{Request::Kind::kKeyboard, {}};
         break;
+    case Act::kAimStick: {   // (design-n64-aim-stick-0152: Off, On, Inverted; Right and A go on, Left back)
+        auto& m = options_.aim_stick[0];
+        const int n = 3, i = static_cast<int>(m);
+        m = static_cast<CoopAimStick::Mode>((i + (step < 0 ? n - 1 : 1)) % n);
+        request_ = Request{Request::Kind::kSave, {}};
+        break;
+    }
     case Act::kMapPlayers:
         options_.map_players = step > 0 ? true : step < 0 ? false : !options_.map_players;
         request_ = Request{Request::Kind::kSave, {}};
@@ -4294,6 +4313,15 @@ bool Menu::PasteText(std::string_view text) {
 
 // ---------------------------------------------------------------------------
 
+std::optional<std::string> Menu::Field() const {
+    const std::string* t = const_cast<Menu*>(this)->Typed();   // (read only)
+    if (t == nullptr) return std::nullopt;
+    // A join password is never drawn, and its stars must never come back as the password: the field starts empty (the
+    // row's stars are its hint), what is typed replaces the password, Enter alone keeps it.
+    if (typing_act_ == Act::kJoinPassword || typing_act_ == Act::kNewPassword) return std::string();
+    return *t;
+}
+
 View Menu::view() const {
     View v;
     if (page_ == Page::kCustomize && snail_home_) {   // (one home: Your name, and where Link's colours are)
@@ -4306,6 +4334,7 @@ View Menu::view() const {
         v.rows.push_back(Note(kSnailHomeNote));
         v.selected = 0;
         v.typing = typing_;
+        v.field = Field();
         v.help_title = CoopI18n::Tr("Your name");
         v.help = !note_.empty() ? JoinedTr(note_)
                                 : CoopI18n::Tr("The name the other players see over your Link and in the chat: 1 to 16 "
@@ -4334,6 +4363,7 @@ View Menu::view() const {
         }
         v.selected = !name_row ? c.selected : customize_name_ || typing_ ? 0 : c.selected + 1;
         v.typing = typing_;
+        v.field = Field();
         v.help_title = name_row && (customize_name_ || typing_) ? CoopI18n::Tr("Your name") : CoopI18n::Tr(c.help_title);
         v.help = !note_.empty() ? JoinedTr(note_)
                  : name_row && (customize_name_ || typing_)
@@ -4351,6 +4381,7 @@ View Menu::view() const {
     const Line* line = selected_ < lines.size() && Selectable(lines[selected_]) ? &lines[selected_] : nullptr;
     v.selected = line != nullptr ? static_cast<int>(selected_) : -1;
     v.typing = typing_;
+    v.field = Field();
     const bool mine = InSession() && !session_.by_launcher;
     // What Host or Join is doing, or why it failed, on its own page: there the row's help gives way to it.
     const bool your_game = page_ == Page::kYourGame;
@@ -4904,7 +4935,7 @@ Page Menu::SettingsGroup(Act act) {
     switch (act) {
     case Act::kName: case Act::kLook: case Act::kCharAges: case Act::kCharChild: case Act::kCharAdult: case Act::kChatKey:
         return Page::kSetYou;
-    case Act::kController: case Act::kKeyboard: case Act::kOpenCommands:
+    case Act::kController: case Act::kKeyboard: case Act::kAimStick: case Act::kOpenCommands:
         return Page::kSetControls;
     case Act::kMapPlayers: case Act::kMapNames: case Act::kNameTags:
         return Page::kSetMap;

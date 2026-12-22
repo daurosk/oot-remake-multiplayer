@@ -5734,6 +5734,78 @@ TEST_CASE("a late message does not take back a scene the player left, a real ret
   CHECK(messages_to<ObjectSample>(h, 1).empty());  // player 1 is in Kakariko
 }
 
+TEST_CASE("a late player sample (order-free) is relayed but never takes the player back to a scene it left") {
+  OwnerHarness h;
+  PlayerSample now = standing("Kakariko", 0);
+  now.time.server_time_us = 2'000'000;
+  h.receive(1, now, kChannelPlayerSamples);
+  REQUIRE(h.session.object_owner(placed(7)) == owned(2, 1));
+  h.clear();
+  // Sent 10 ms before the Kakariko one, still in the Field; it came after it (design-sync-smoothness-0152 P2).
+  PlayerSample before = standing("Field", 3);
+  before.time.server_time_us = 1'990'000;
+  h.receive(1, before, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(messages_to<ObjectOwner>(h, 1).empty());
+  CHECK(h.session.object_owner(placed(7)) == owned(2, 1));
+  h.receive(2, ObjectSample{0, placed(7), 1, state_at(1, 12)}, kChannelObjectSamples);
+  CHECK(messages_to<ObjectSample>(h, 1).empty());  // player 1 is still in Kakariko
+  // Its clock moved back a little: an older stamp, but sent later (a newer sequence): where it is now.
+  PlayerSample moved = standing("Kakariko", 0);
+  moved.time = {2'050'000, 7};
+  h.receive(1, moved, kChannelPlayerSamples);
+  moved.time = {2'020'000, 8};
+  h.receive(1, moved, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  // A real return is taken at once.
+  PlayerSample back = standing("Field", 3);
+  back.time.server_time_us = 2'100'000;
+  h.receive(1, back, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  h.receive(1, present_in("Field", {placed(7)}), kChannelOwnership);
+  CHECK(messages_to<ObjectOwner>(h, 1) == std::vector<ObjectOwner>{{placed(7), 2, 1, 0}});
+}
+
+TEST_CASE("a late player sample in the same place still goes to the others") {
+  ObjectHarness h;
+  h.receive(1, present_in("Graveyard", {}), kChannelOwnership);
+  h.receive(2, present_in("Graveyard", {}), kChannelOwnership);
+  PlayerSample newer = standing("Graveyard", 1);
+  newer.time.server_time_us = 3'000'000;
+  PlayerSample older = standing("Graveyard", 0);
+  older.time.server_time_us = 2'980'000;
+  h.receive(1, newer, kChannelPlayerSamples);
+  h.receive(1, older, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(messages_to<PlayerSample>(h, 2).size() == 2);  // presence there places the late one by its stamp
+}
+
+TEST_CASE("an object sample older than its object's newest (order-free, late) is neither taken nor relayed") {
+  ObjectHarness h;
+  h.receive(1, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+  h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+  h.clear();
+  ObjectState newer = state_at(2, 10);
+  newer.time.server_time_us = 5'000'000;
+  ObjectState older = state_at(1, 12);  // its life before the hit: taken, it would read as a refill
+  older.time.server_time_us = 4'950'000;
+  h.receive(1, ObjectSample{0, placed(7), 0, newer}, kChannelObjectSamples);
+  h.receive(1, ObjectSample{0, placed(7), 0, older}, kChannelObjectSamples);
+  auto to2 = messages_to<ObjectSample>(h, 2);
+  REQUIRE(to2.size() == 1);
+  CHECK(to2[0].state.time.server_time_us == 5'000'000);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(h.session.stats().object_relayed == 1);
+  // The same stamp again is no late one (taken as before); a stamp further back than kLateStampUs is the owner's
+  // clock set back: taken.
+  h.receive(1, ObjectSample{0, placed(7), 0, newer}, kChannelObjectSamples);
+  ObjectState reset = state_at(3, 10);
+  reset.time.server_time_us = 1'000'000;
+  h.receive(1, ObjectSample{0, placed(7), 0, reset}, kChannelObjectSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(h.session.stats().object_relayed == 3);
+}
+
 TEST_CASE("owners are said again every 10 s, for a game that forgot them") {
   OwnerHarness h;
   h.run(9 * kSecond);
@@ -8374,7 +8446,18 @@ TEST_CASE("lobby: a kicked player is told, closed, reported as kicked, and may j
   h.join(3, "Saria");
   h.clear();
   h.receive(1, LobbyAction{LobbyActionKind::kick, 2}, kChannelSession);
-  CHECK(only_message_to<Refused>(h, 2) == Refused{RefuseReason::kicked});
+  // fix-owner-online-kick-rejoin-loop-0152: told who took it out (a server line), then REFUSED, in that order.
+  {
+    const auto msgs = h.to(2);
+    REQUIRE(msgs.size() == 2);
+    const auto* said = std::get_if<Chat>(&msgs[0].message);
+    REQUIRE(said != nullptr);
+    CHECK(said->player_number == kPlayerSelf);
+    CHECK(said->text.rfind("you were kicked by ", 0) == 0);
+    const auto* refused = std::get_if<Refused>(&msgs[1].message);
+    REQUIRE(refused != nullptr);
+    CHECK(*refused == Refused{RefuseReason::kicked});
+  }
   CHECK(was_dropped(h, 2));
   CHECK(all_to<PlayerLeft>(h, 3) == std::vector<PlayerLeft>{PlayerLeft{2, LeaveReason::kicked}});
   CHECK(all_to<LobbyResult>(h, 1) ==
@@ -8398,7 +8481,16 @@ TEST_CASE("lobby: a banned player's name and address are refused until the sessi
   h.join(2, "Zelda", kHome);
   h.clear();
   h.receive(1, LobbyAction{LobbyActionKind::ban, 2}, kChannelSession);
-  CHECK(only_message_to<Refused>(h, 2) == Refused{RefuseReason::banned});
+  {   // (fix-owner-online-kick-rejoin-loop-0152: who banned it, then REFUSED)
+    const auto msgs = h.to(2);
+    REQUIRE(msgs.size() == 2);
+    const auto* said = std::get_if<Chat>(&msgs[0].message);
+    REQUIRE(said != nullptr);
+    CHECK(said->text.rfind("you were banned by ", 0) == 0);
+    const auto* refused = std::get_if<Refused>(&msgs[1].message);
+    REQUIRE(refused != nullptr);
+    CHECK(*refused == Refused{RefuseReason::banned});
+  }
   CHECK(was_dropped(h, 2));
   CHECK(h.session.player_count() == 1);
   // The same name from elsewhere, any case: refused.
@@ -15046,6 +15138,7 @@ TEST_CASE("idle seats: a full public game gives the longest idle new player's se
     CHECK(h.session.player_count() == 4);                          // idle, but nobody asks for the seat
     CHECK_FALSE(new_player(h, 11, 11));                            // 3 goes (2 is idle too, for less long)
     CHECK(all_to<Refused>(h, 3).front() == Refused{RefuseReason::kicked});
+    CHECK(said(h, 3, "you were taken out: idle for 11 minutes, and the game is full"));
     CHECK(all_to<Refused>(h, 2).empty());
     CHECK(said(h, 2, "N3 was taken out: idle for 11 minutes, and the game is full"));
     CHECK(h.session.player_count() == 4);
@@ -15196,6 +15289,11 @@ TEST_CASE("mods gate (public games, design-mods-match-host-0144): a player whose
   const auto r = refused_of(h.to(2));
   REQUIRE(r);
   CHECK(r->reason == RefuseReason::mods_differ);
+  // (told which mods and what to do, in the chat, before the REFUSED)
+  CHECK(said(h, 2, "your mods differ from the host's, so this public game took you out:"));
+  CHECK(said(h, 2, "grief 1: the host does not have it on: switch it off"));
+  CHECK_FALSE(said(h, 2, "chests"));
+  CHECK(server_lines(h, 3).empty());
   CHECK(std::find(h.dropped.begin(), h.dropped.end(), ConnectionId{2}) != h.dropped.end());
   CHECK_FALSE(refused_of(h.to(3)));   // the same mods stay
   CHECK_FALSE(refused_of(h.to(1)));   // the host is never checked
@@ -16751,6 +16849,46 @@ TEST_CASE("steam ways: a lost player stays EXPECTed for its rejoin over the Stea
   r.h.session.set_steam_host(0);
   r.h.run(3'000'000);
   CHECK(r.h.session.take_steam_orders().empty());
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a player back from the title in the scene it left gets its world again") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(1, rested("InsideTheDekuTree", 0x83, 4.0f), kChannelSession);
+  h.receive(1, broke("InsideTheDekuTree", 0x0181), kChannelSession);
+  h.clear();
+  // The same scene again with no title between is no entry: nothing replayed.
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+  // Player 2's game goes to the title (an empty listing, no scene) and its save loads back into the Deku Tree: the
+  // first sample there is an entry, also before its first listing, and the block's rest and the web's break come.
+  h.receive(2, ObjectPresent{}, kChannelOwnership);
+  h.clear();
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2) == std::vector<WorldPlace>{by(1, rested("InsideTheDekuTree", 0x83, 4.0f))});
+  CHECK(messages_to<WorldBreak>(h, 2) == std::vector<WorldBreak>{by(1, broke("InsideTheDekuTree", 0x0181))});
+  // Its first listing of the scene right after is no second entry.
+  h.clear();
+  h.receive(2, present_in("InsideTheDekuTree", {}), kChannelOwnership);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a switch before the first sample after a same-scene save load is not late") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, ObjectPresent{}, kChannelOwnership);  // the title
+  h.clear();
+  SwitchState s;
+  s.scene = "InsideTheDekuTree";
+  s.name = "Obj_StepSwitch_A_05";
+  s.place = {17.2f, 112.3f, -23.0f};
+  s.plug = 0x1234abcdu;
+  s.on = true;
+  h.receive(2, s, kChannelSession);
+  CHECK(messages_to<SwitchState>(h, 1).size() == 1);
+  CHECK(h.session.stats().scene_relay_late == 0);
 }
 
 // design-boss-rally-0151 P-A: a copy's Link sent Phantom Ganon's rally ball back. The DAMAGE rally_return is a notice for

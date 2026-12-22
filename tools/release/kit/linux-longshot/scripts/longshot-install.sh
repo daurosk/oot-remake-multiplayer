@@ -642,6 +642,10 @@ squadala_builder_python() {
         fi
     else lk=''; fi
     squadala_builder_python_get "$@" || rc=$?
+    # (row 2133: there is not enough, it must run here too; one unpacked by an earlier kit as well)
+    if ((rc == 0)) && ! squadala_python_fit "$SQUADALA_BUILDER_PY"; then
+        SQUADALA_BUILDER_PY='' SQUADALA_BUILDER_PY_WHY=$SQUADALA_FIT_WHY rc=1
+    fi
     [[ -z $lk ]] || exec {lk}>&-
     return $rc
 }
@@ -676,10 +680,13 @@ squadala_builder_python_get() {
     chmod +x "$dl/$name"
     rm -rf "$new" "$old"
     mkdir -p "$new" || { SQUADALA_BUILDER_PY_WHY="$new could not be made"; return 1; }
-    # (--appimage-extract is the AppImage runtime's own unpacker: no FUSE, no root)
-    if ! (cd "$new" && "$dl/$name" --appimage-extract >/dev/null 2>&1 </dev/null) || [[ ! -x $new/squashfs-root/usr/python/bin/python3 ]]; then
+    if ! squadala_appimage_unpack "$dl/$name" "$new"; then
         rm -rf "$new"
-        SQUADALA_BUILDER_PY_WHY="$name could not be unpacked, or has no usr/python (is the disk full?)"; return 1
+        SQUADALA_BUILDER_PY_WHY="its AppImage could not be unpacked: $SQUADALA_UNPACK_WHY"; return 1
+    fi
+    if [[ ! -x $new/squashfs-root/usr/python/bin/python3 ]]; then
+        rm -rf "$new"
+        SQUADALA_BUILDER_PY_WHY="$name was unpacked but has no usr/python/bin/python3"; return 1
     fi
     printf '%s' "$want" >"$new/squashfs-root/.stamp"
     # (the new folder REPLACES python/: the old one kept aside until the new one is in, as Get-SquadalaPackPython)
@@ -718,6 +725,7 @@ squadala_pack_python() {
         bpy=''
         squadala_builder_python "$kit" && bpy=$SQUADALA_BUILDER_PY
         if [[ -z $bpy ]] || ! squadala_py_zstd "$bpy"; then
+            [[ -z $bpy ]] || SQUADALA_BUILDER_PY_WHY="its zstandard does not load: $(squadala_last_line "$("$bpy" -I -c 'import zstandard' 2>&1 </dev/null)")"
             if [[ -n $pc ]]; then
                 SQUADALA_PACK_PY_WHY="$pc has no zstandard package and Longshot's builder Python could not be had${SQUADALA_BUILDER_PY_WHY:+ ($SQUADALA_BUILDER_PY_WHY)}"
             else
@@ -784,6 +792,10 @@ if "green" in (m.get("tunics") or {}):
 gone = [f for f in want if f and not os.path.isfile(os.path.join(d, f))]
 if gone:
     print(gone[0])
+# (design-trial-hud-icons-0152 phase 2: every pack the tool makes now says "hud_icons", 0 when it made none; a manifest
+# without the key is from an older tool, so the Trial HUD shows names only. The key only, never its files: no loop)
+elif "hud_icons" not in m:
+    print("the Trial HUD icons (coop_puppet.json \"hud_icons\")")
 ' "$2" 2>/dev/null </dev/null || true
 }
 # design-pack-parts-0144 phase 4: squadala_pack_held NOTE: 0 while a make started beside the game at an earlier start runs
@@ -907,7 +919,7 @@ squadala_pack_make() {
         say "  puppet pack: $gap is missing from it, so it is made again."
     fi
     squadala_pack_python "$kit" || {
-        say "  No puppet pack this time ($SQUADALA_PACK_PY_WHY): the title has no Multiplayer row (press - on the title, View on a Steam Deck, for the Multiplayer tab) and the other players show as names only. Install it (your distro's python3-zstandard package: a pip install --user one is not seen, the pack runs its Python isolated), or start again to retry."
+        say "  No puppet pack this time ($SQUADALA_PACK_PY_WHY): the title has no Multiplayer row (press - on the title, View on a Steam Deck, for the Multiplayer tab) and the other players show as names only. Install it (your distro's python3-zstandard package; on NixOS python3.withPackages (p: [ p.zstandard ]) in environment.systemPackages: a pip install --user one is not seen, the pack runs its Python isolated), or start again to retry."
         SQUADALA_PACK_WHY="$SQUADALA_PACK_PY_WHY (the pack tool needs zstandard)"
         return 0
     }

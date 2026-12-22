@@ -51,6 +51,7 @@
   {"name": "Room objects (own logic) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_room_objects.py", "-v"], "cost": 3.5},
   {"name": "Unnamed room bools tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_autogen_flags.py", "-v"], "cost": 3.7},
   {"name": "Flag census rows tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_census_rows.py", "-v"]},
+  {"name": "Sync census gate tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_sync_census.py", "-v"]},
   {"name": "Locked door open bools tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_lock_doors.py", "-v"], "cost": 3.2},
   {"name": "Song of Time signs' bools tests (the game's files need COOP_TEST_ROMFS)", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_song_of_time.py", "-v"], "cost": 1.0},
   {"name": "Boss beaten sets tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_boss_beaten.py", "-v"], "cost": 1.1},

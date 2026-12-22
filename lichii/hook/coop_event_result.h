@@ -14,8 +14,11 @@
 //   (UpdateOnce: the Deku ladder's RoomC_Cleared). Our asker's outputs are set with the game's own set-bool
 //   (ExecuteLogicSetBool, coop_logic_set.h; the eye switch path's shape, coop_eye_switch.h), one output at a time in
 //   table order, each until it reads back 1 for kApplyFrames frames. Then the event's held flags land (Hold below).
-//   Asker not found, or an output that never stays 1 within kTryMs: the flags stay held until we leave the dungeon or
-//   load (the safe floor of issue 129), one log line.
+//   Asker not found, or an output that never stays 1 within kTryMs: tried again kRetryGapMs later, kSetTries tries in
+//   all (fix-owner-deku-blocks-resync-0152: one miss used to hold the flags, and the follow keepers of the event's
+//   block, for the whole visit: the Deku basement block stayed unmoved for the partner); after the last, the flags stay
+//   held until we leave the dungeon or load (the safe floor of issue 129), one log line. A save load (the title, Game
+//   Over's Try Again) is a new visit (Setter::Leave): the room loads again.
 // - performer plays (row 165): an event flow's EventPlayAS on a room actor whose Logic_Delete reads the event's played
 //   state (Dodongo's broken stair, the Forest Temple's box puzzle boxes, Ganon's Castle's lift rock). The room swaps
 //   that actor for its end actor only when it loads with the event played, so the other player's played flag changes
@@ -277,6 +280,18 @@ std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
 // is worth it: still absent, or gone after its death here (its Dead was counted).
 std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before);
 
+// fix-lockroom-clear-0152 (3.5, dauro's rule: when every enemy in a lock room is dead, the room clear replays for
+// everyone). The enemy clears of `foes` (EnemyClearFoes) every kill actor of which died here: dead in our walk now, or
+// gone from it after it was dead there (`died_here`: placement hashes seen dead this visit, not alive again since). One
+// that left our walk alive (unloaded) did not die here (pure). The object sync publishes them each walk (SetAllDead); the hook passes them to Setter::GivenUp.
+std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here);
+void SetAllDead(const std::string& scene, std::set<std::string> events);
+std::set<std::string> AllDead(const std::string& scene);
+// How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own and our Link
+// in no event, before our asker's result is set (our own clear, when its kills landed, starts well within it: the
+// death, then its camera).
+inline constexpr std::uint64_t kClearReplayMs = 5000;
+
 // Row 160 (b) (run 20261120-132403): a kept kill's copy (another game killed it, the kill waits here for the event)
 // played its owner's death and then stood at full life, and our Link could hit it again. While its kill is kept its
 // Life holds our key in the game's own no-reaction invincibility (main+0x8d75e0, as our downed Link's: nothing is
@@ -322,6 +337,10 @@ inline constexpr std::uint64_t kSwapWaitMs = 4000;
 // set, or nullptr when it is. `main` is the game's image base.
 const char* SwapByteNot(const CoopLogicProbe::Plug& plug, std::uint64_t main);
 inline constexpr std::uint64_t kTryMs = 3000;
+// fix-owner-deku-blocks-resync-0152: a set that ended unset (our asker not found yet, an output that did not stay 1) is
+// tried again this long after, kSetTries tries in all, before its flags stay held for the visit.
+inline constexpr int kSetTries = 3;
+inline constexpr std::uint64_t kRetryGapMs = 5000;
 
 // The svc caller: one event's result at a time.
 class Setter {
@@ -343,13 +362,23 @@ public:
     // The hook thread, once a frame: a new scene is a new visit (nothing set yet); a wanted event of another scene, or
     // one `played(event)` says our game has played, is dropped.
     void Visit(const std::string& scene, const std::function<bool(const std::string&)>& played = nullptr);
+    // fix-owner-deku-blocks-resync-0152: our game is on the title or loads a save: the visit ends (the room loads again,
+    // nothing of ours is set in it); the next Visit starts a new one, also in the same scene.
+    void Leave();
     // The events whose result was set this visit.
     std::set<std::string> Applied();
     // Row 336 (pure but for the clock): the lock-only events (IsLockOnly) of this visit whose set is given up: ended
     // without a set, or `held` (their played flag waits here: another player played them) for kLockFallbackMs from the
     // first frame seen held without a set. Each is noted once ("its flags land as a class-live event's").
     // An enemy clear (IsEnemyClear) waits kClearFallbackMs instead, its clock started again while `in_event`.
-    std::set<std::string> GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event = false);
+    // fix-lockroom-clear-0152: an enemy clear is not given up at once then: our asker's result is set (the room clear
+    // replays here: door, chest), kClearReplayMs after every one of its enemies is dead in our walk (`all_dead`,
+    // AllDead) or at the kClearFallbackMs fallback; only a set that ends without landing gives it up (its flags land).
+    std::set<std::string> GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event = false,
+                                  const std::set<std::string>& all_dead = {},
+                                  std::optional<std::array<float, 3>> link = std::nullopt);
+    // The events waiting to be set or being set now (Want, Repulse, GivenUp's clear replays), front first.
+    std::vector<std::string> Wanted();
     // The calc thread (CoopSvc caller contract).
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t main, std::uint64_t now_ms);
@@ -373,6 +402,9 @@ private:
         bool repulse = false;        // issue 194: a re-pulse of a result set this visit (Repulse)
         bool zeroed = false;         // repulse: this output read 0 for kApplyFrames (its falling edge is in)
         int zero_sets = 0;           // repulse: our set-bools of 0 on this output
+        int tries = 0;               // fix-owner-deku-blocks-resync-0152: tries that ended unset (kSetTries)
+        std::uint64_t retry_at_ms = 0;  // the next try waits until then (0: none waiting)
+        bool left = false;           // Leave: ends with the old visit, counted nowhere
     };
     // Row 335: one performer to swap for its end actor once its AS is done.
     struct Swap {
@@ -405,6 +437,10 @@ private:
     // fallback our Link's event held back past kClearFallbackMs (said once each).
     std::map<std::string, std::uint64_t> clear_held_first_;
     std::set<std::string> clear_postponed_said_;
+    // fix-lockroom-clear-0152: enemy clears whose result was asked this visit (GivenUp), and since when every enemy of
+    // one has been dead in our walk.
+    std::set<std::string> clear_replayed_;
+    std::map<std::string, std::uint64_t> all_dead_since_;
     std::uint64_t block_ = 0;
     enum class Next { none, malloc, execute, play };
     Next next_ = Next::none;

@@ -432,7 +432,8 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         }
     } else if (const auto* sample = std::get_if<proto::ObjectSample>(&event.message)) {
         if (sample->id.maker != client.player_number()) {
-            g.made.Sample(sample->id, sample->state.position, sample->state.velocity, SteadyUs());
+            g.made.Sample(sample->id, sample->state.position, sample->state.velocity, SteadyUs(),
+                          sample->state.time.server_time_us);
         }
     } else if (const auto* removed = std::get_if<proto::ObjectRemove>(&event.message)) {
         if (removed->id.maker != client.player_number()) {
@@ -639,8 +640,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // where our copies show them now, for our own form's ZL hold (CoopFormAnchor::NearPlayerAhead).
     {
         std::vector<CoopFormAnchor::NearPlayer> near;
-        for (std::uint8_t n = 1; pvp_on && scene && n <= proto::kMaxPlayers; ++n) {
-            if (n != self && (wants & Bit(n)) != 0 && shown[n].known && shown[n].scene == scene) {
+        // fix-hv-issue-400-0152: wants already holds PvP on OR Heroes vs Villains between the sides (pvp_for); the
+        // session's PvP alone no longer gates the list (with H&V on and PvP off a Hero was never offered).
+        for (std::uint8_t n = 1; scene && n <= proto::kMaxPlayers; ++n) {
+            if (CoopHvSide::FormLockOffered(wants, n, self, shown[n].known && shown[n].scene == scene)) {
                 near.push_back({n, shown[n].position, {}});
             }
         }

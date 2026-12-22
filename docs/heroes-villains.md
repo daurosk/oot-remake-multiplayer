@@ -30,8 +30,9 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 - Pick a side with the Your side row on that page or `/side villain` / `/side hero`, unless the host assigns sides.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
-- Take 37 kinds (five up to 0.14.2, 14 in 0.14.3, 37 from 0.15.0; `kHvKinds`): Stalchild, Moblin, club Moblin, Stalfos,
-  Wolfos, White Wolfos, Dinolfos, Torch Slug, ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
+- Take 41 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 41 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
+  Moblin, Stalfos, Wolfos, White Wolfos, Dinolfos, Iron Knuckle (black, silver and white), Like Like, Torch Slug,
+  ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
   Keese (plain, fire and ice), Guay, Bubble (blue, white, red and green), Poe, the Poe sisters Amy, Beth and Joelle,
   Biri, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
 - As a spirit, climb ladders, vines and crawlspaces and close text boxes; picking a side with a Hero in the scene moves
@@ -40,8 +41,8 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 **Open:**
 
-- Bosses, mini-bosses (the Lizalfos and Big Octo ones too), Iron Knuckles, Like Like and the other enemy kinds cannot
-  be taken.
+- Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
+  too), nor the enemy kinds that are no forms kind.
 - Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
 - A spirit cannot fly through a boss door, even with a Hero already in the boss room.
 - Invasion and Dungeon-entrance spawn are designs only.
@@ -271,8 +272,9 @@ game's normal camera, on its hidden Link.
 ### First kinds
 
 The possessable kinds (`kHvKinds`, coop/protocol heroes_villains.hpp) are the forms kinds whose Foe copy in the pack
-swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses and the Iron
-Knuckles: 37 from 0.15.0 (design-hv-villain-world-0143 V3; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
+swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 41 from 0.15.2
+(design-hv-villain-world-0143 V3; the Iron Knuckles and the Like Like joined in design-forms-missing-kinds-0152
+phase 1; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
 in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
 kind a Villain takes)", once per enemy per 5 s.
 
@@ -280,14 +282,15 @@ kind a Villain takes)", once per enemy per 5 s.
 |---|---|---|
 | **Stalchild** (MVP) | The first form, the most run; endless spawns at night, so a Villain always has a body | Hyrule Field, child, night |
 | **Moblin** (MVP) | Big, readable attacks (rush, dodge); both ages | Sacred Forest Meadow (child), Lost Woods |
-| Stalfos, Wolfos, Dinolfos (MVP), Iron Knuckles | Already kinds; good duel enemies; the dungeon cases | Stalfos, Wolfos, Dinolfos in the MVP (dungeons on); Iron Knuckles later |
+| Stalfos, Wolfos, Dinolfos (MVP), Iron Knuckles | Already kinds; good duel enemies; the dungeon cases | Stalfos, Wolfos, Dinolfos in the MVP (dungeons on); Iron Knuckles from 0.15.2 |
 | White Wolfos, Tektites, Dodongos, Freezard, Torch Slug, Gibdo, ReDead | Already kinds; ReDead and Gibdo grab (design-form-grab) | Phase 3 (0.14.3) |
 
 Hard or not possible now, and why:
 
 - **Deku Scrub, Peahat** and any other kind not in `kHvKinds`: not takeable.
-- **Like Like**: not in `kHvKinds`. It was left out while its Foe swung no attack; its Foe swallows again since
-  design-form-grab phase 3, but the list has not taken it yet.
+- **Like Like**: in `kHvKinds` from 0.15.2. Its Foe swallows and spits a Hero with its own AttackParam (design-form-grab
+  phase 3); a pack whose Like Like AttackParam is not as read keeps the old rule (its Foe swings no attack, the build
+  says so).
 - **Bosses and mini-bosses**: groups with parts, the boss room move (`BOSS_ROOM`), boss native sync, intros and
   cutscenes, and the dungeon's own flags. Never in the MVP; mini-bosses (two are form kinds) only behind a host
   setting later.

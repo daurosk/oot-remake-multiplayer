@@ -3557,6 +3557,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         o.own_stun = own_stun;
         o.animation = s.animation;
+        StunGuessNotes(o, s, self, now_us);
         if (o.picture_die_at == 0 && s.animation) {
             MarkOwnDeath(o, s.animation->name, now_us, self);
         } else if (s.animation && IsDeathAnimation(s.animation->name)) {
@@ -3904,6 +3905,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                     // fix-owner-boss-guest-stun-0152: and where it landed (a boss's or part's: Seen::hit_at, read
                     // by NewOwnHitAt for a hit that took no life too), so the owner's replay hits the weak point.
                     o.zero_hit_place = s.hit_at;
+                }
+            } else if (s.own_hit && !ours_hit && fell == 0 && held == 0 && IsBossOrPart(o.name) && !o.stun_due &&
+                       !(shot_hit_near_ && shot_hit_near_(s.position, now_us)) &&
+                       (o.not_ours_said_at == 0 || now_us - o.not_ours_said_at >= kStunEveryUs)) {
+                // fix-boss-stun-0152 (3.7): cause guess E (a bomb or boomerang of ours not read as ours). Not when
+                // another player's shot copy hit there (that hit is the thrower's) or this walk's own stun goes out.
+                const auto own = owners_.find(o.id);
+                if (own != owners_.end() && own->second.player != 0 && own->second.player != self) {
+                    o.not_ours_said_at = std::max<std::uint64_t>(now_us, 1);
+                    notes_.emplace_back("boss stun guess E: a hit on our copy of " + o.name +
+                                        " took no life and is not read as ours (no Link or shot of ours its "
+                                        "attacker): no stun said to its owner P" +
+                                        std::to_string(own->second.player));
                 }
             }
             o.life = life->life;
@@ -6519,6 +6533,19 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 if (scrub_hits_shared_ && IsScrubBrother(o->name)) {
                     continue;  // design-deku-scrubs-231-0144: its hit reached our manager as a WORLD_HIT already
                 }
+                if (damage->player_number != self && IsBossOrPart(o->name) &&
+                    !(damage->hit_record && o->reacts && o->life)) {
+                    // fix-boss-stun-0152 (3.7): cause guesses A and B, each its own line.
+                    const std::string who = "P" + std::to_string(damage->player_number);
+                    notes_.emplace_back(
+                        !damage->hit_record
+                            ? "boss stun guess A: " + who + "'s stun on its copy of our " + o->name +
+                                  " came with no hit record: nothing to replay, our boss is not stunned (its "
+                                  "weak-point hit there moved no hit id)"
+                            : "boss stun guess B: " + who + "'s stun on its copy of our " + o->name +
+                                  " has a hit record, but ours " + (o->life ? "takes no hits" : "has no life read") +
+                                  " here: not replayed, our boss is not stunned");
+                }
                 if (damage->player_number != self && damage->hit_record && o->reacts && o->life) {
                     o->stun_in_at = std::max<std::uint64_t>(now_us, 1);
                     o->stun_in_record = damage->hit_record;
@@ -6768,6 +6795,71 @@ void Sync::TakeTakeoverPlaces(std::uint64_t now_us, std::vector<PoseWrite>& out)
     }
 }
 
+std::string Sync::StunShownBy(const Object& o) const {
+    if (o.animation && IsStunFor(o.name, o.animation->name)) {
+        return o.animation->name;
+    }
+    const Object* boss = HeldByItsBoss(o);
+    return boss != nullptr && boss->animation && IsStunFor(boss->name, boss->animation->name) ? boss->animation->name
+                                                                                             : std::string();
+}
+
+void Sync::StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint64_t now_us) {
+    // fix-boss-stun-0152 (3.7): a stun replayed on our boss, and whether our game then stunned it (guess D if not).
+    // Called with o.animation as this walk read it. Handed on or dead meanwhile: no word on the replay.
+    if (o.stun_watch_until != 0) {
+        const auto own = owners_.find(o.id);
+        const std::string who = "P" + std::to_string(o.stun_watch_from);
+        if (own == owners_.end() || own->second.player != self || o.dead_at != 0) {
+            o.stun_watch_until = 0;
+        } else if (const std::string shown = StunShownBy(o); !shown.empty()) {
+            notes_.emplace_back("boss stun: " + who + "'s replayed stun stunned our " + s.name + " here ('" + shown +
+                                "')");
+            o.stun_watch_until = 0;
+        } else if (now_us >= o.stun_watch_until) {
+            notes_.emplace_back("boss stun guess D: " + who + "'s replayed stun on our " + s.name +
+                                " was written, but our game played no stun in 1.5 s (now '" +
+                                (s.animation ? s.animation->name : std::string("?")) +
+                                "'): the replayed hit does not reach its weak-point interrupt");
+            o.stun_watch_until = 0;
+        }
+    }
+    // fix-boss-stun-0152 (3.8): a boss copy (not a part) off its owner's newest place or animation for a second
+    // (Gohma left hanging in the air at the fight's start): cause guess F, at most once per 10 s.
+    if (!(s.name.starts_with("Enemy_DungeonBoss_") || s.name.starts_with("Enemy_MiddleBoss_")) || IsBossPart(s.name)) {
+        return;
+    }
+    const auto owner = owners_.find(o.id);
+    if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self ||
+        o.received.empty() || o.own_stun || !Finite(s.position)) {
+        o.off_since = 0;
+        return;
+    }
+    const Received& r = o.received.back();
+    const float off = Distance(s.position, r.position);
+    const std::string_view ours = s.animation ? AnimationBase(s.animation->name) : std::string_view();
+    const std::string_view theirs = r.animation ? AnimationBase(r.animation->name) : std::string_view();
+    // (an animation not read here or not sent is unknown, no difference)
+    if (!(off > kOffPlaceM) && (ours.empty() || theirs.empty() || ours == theirs)) {
+        o.off_since = 0;
+        return;
+    }
+    if (o.off_since == 0) {
+        o.off_since = std::max<std::uint64_t>(now_us, 1);
+        return;
+    }
+    if (now_us - o.off_since < kOffSayAfterUs ||
+        (o.off_said_at != 0 && now_us - o.off_said_at < kOffSayEveryUs)) {
+        return;
+    }
+    o.off_said_at = std::max<std::uint64_t>(now_us, 1);
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%.1f m off its owner's newest place (height ours %.1f, P%u's %.1f)", off,
+                  s.position[1], static_cast<unsigned>(owner->second.player), r.position[1]);
+    notes_.emplace_back("boss copy guess F: our copy of " + s.name + " is " + buf + ", playing '" +
+                        std::string(ours) + "' while its owner plays '" + std::string(theirs) + "', for 1 s");
+}
+
 void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes) {
     for (auto& [address, o] : objects_) {
         if (o.stun_in_at == 0 || now_us < o.stun_in_at || now_us - o.stun_in_at < kStunReplayUs) {
@@ -6791,6 +6883,14 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
             continue;
         }
         if (!record || !o.life || !hurt_ || !o.reacts || o.dead_at != 0 || *o.life <= 0) {
+            if (record && IsBossOrPart(o.name)) {
+                // fix-boss-stun-0152 (3.7): cause guess C.
+                notes_.emplace_back("boss stun guess C: " + who + "'s stun on its copy of our " + o.name +
+                                    " was not replayed here (" +
+                                    (!o.life ? "no life read" : !hurt_ ? "no hurt writer" : !o.reacts ? "takes no hits"
+                                                                                                       : "dead") +
+                                    "): our boss is not stunned");
+            }
             continue;
         }
         LifeWrite w;
@@ -6812,6 +6912,11 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
             if (place != places_.end() && (at <= now_us ? now_us - at : at - now_us) < kPlaceStaleUs) {
                 w.from = place->second.first;
             }
+        }
+        if (IsBossOrPart(o.name) && StunShownBy(o).empty()) {
+            // fix-boss-stun-0152: did our game stun it? (guess D; not told apart when it is in a stun already)
+            o.stun_watch_until = now_us + kStunWatchUs;
+            o.stun_watch_from = from;
         }
         writes.push_back(w);
         o.fight_until = now_us + kFightUs;

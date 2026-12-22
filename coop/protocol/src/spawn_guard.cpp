@@ -125,7 +125,7 @@ bool IsDropActor(std::string_view actor) { return In(kDrops, actor); }
 std::span<const std::string_view> DropActors() { return kDrops; }
 
 bool IsSkulltulaDropActor(std::string_view actor) {
-  if (actor == "Obj_Token_Gold" || actor == "Obj_Token_Gold_Fall") return true;
+  if (actor == "Obj_Token_Gold") return true;
   if (actor.size() <= 7 || !actor.starts_with("Obj_") || !(actor.ends_with("_GS") || actor.ends_with("_GH"))) return false;
   for (const char c : actor) {
     const bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';

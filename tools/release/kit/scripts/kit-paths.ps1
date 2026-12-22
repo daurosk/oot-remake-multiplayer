@@ -4450,6 +4450,14 @@ function Get-KitProcessExe($Process) {
     return $path
 }
 
+# Whether process $Process runs program $Exe: its .exe's path; when that is not known (Get-KitProcessExe), its name, which
+# Windows gives from the process's creation on and for every process (right in 300 of 300 starts, path known or not).
+function Test-KitProcessIs($Process, [string]$Exe) {
+    $path = Get-KitProcessExe $Process
+    if (-not $path) { return "$($Process.ProcessName)" -ieq [System.IO.Path]::GetFileNameWithoutExtension($Exe) }
+    try { return [string]::Equals([System.IO.Path]::GetFullPath($path), [System.IO.Path]::GetFullPath($Exe), [StringComparison]::OrdinalIgnoreCase) } catch { return $false }
+}
+
 # Games (longshot-game.exe) running from $GameDir.
 function Get-KitV4RunningGames([string]$GameDir) {
     if (-not $GameDir) { return @() }

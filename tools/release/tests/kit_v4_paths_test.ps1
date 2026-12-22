@@ -279,8 +279,9 @@ try {
     try { $holder.WaitForExit(10000) | Out-Null } catch { }
 
     # (a process just started: for a moment Windows PowerShell's Path names the first module loaded, ntdll.dll, not its
-    # program (Build 51062914822). The program is not known yet then: never "another program", on v3 and v4. Another
-    # .exe still is one.)
+    # program (Build 51062914822). The program is not known yet then and its name decides: the game is never "another
+    # program", on v3 and v4; another .exe, or another name with no .exe known, still is one and is not asked to close.)
+    $old = Start-Process -FilePath $ping -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
     $script:early = Join-Path $env:SystemRoot 'System32\ntdll.dll'
     & {
         function Get-Process {
@@ -289,16 +290,25 @@ try {
             $p.PSObject.Members.Add((New-Object System.Management.Automation.PSNoteProperty 'Path', $script:early), $true)   # (Add-Member does not replace a type's own member)
             return $p
         }
-        $r = Restart-KitLocalHostV4 $lr $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
+        $r = Restart-KitLocalHostV4 $lr $old.Id 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
         Check ($r.State -eq 'kept' -and $r.Why -match 'did not take the close') "restart v4: a process just started is not another program ($($r.Why))"
-        $r = Restart-KitLocalHost $ping $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
+        $r = Restart-KitLocalHost $ping $old.Id 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
         Check ($r.State -eq 'kept' -and $r.Why -match 'did not take the close') "restart v3: a process just started is not another program ($($r.Why))"
+        $script:asked = 0
+        foreach ($script:early in @($script:early, '')) {
+            $r = Restart-KitLocalHostV4 $lr $PID 1 'pw' 0 @{} -Close { param($g) $script:asked++; $false } -Launch { 'never' }
+            Check ($r.Why -match 'another program') 'restart v4: another name with no .exe known is another program'
+            $r = Restart-KitLocalHost $ping $PID 1 'pw' 0 @{} -Close { param($g) $script:asked++; $false } -Launch { 'never' }
+            Check ($r.Why -match 'another program') 'restart v3: another name with no .exe known is another program'
+        }
+        Check ($script:asked -eq 0) 'restart: another program is not asked to close'
         $script:early = Join-Path $env:SystemRoot 'System32\cmd.exe'
         $r = Restart-KitLocalHostV4 $lr $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
         Check ($r.Why -match 'another program') 'restart v4: another .exe is another program'
         $r = Restart-KitLocalHost $ping $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
         Check ($r.Why -match 'another program') 'restart v3: another .exe is another program'
     }
+    $old.Kill()
 
     # --- row 508 on v4: a game 1 that closes at once (after its restart, or at the start) starts no other game
     $dead = Start-Process -FilePath $ping -ArgumentList '-n', '1', '127.0.0.1' -WindowStyle Hidden -PassThru

@@ -111,7 +111,6 @@ flag ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered A lift that crushes y
 flag InsidejaubjabuBelly_gimic_GetoffLift Where your own Link stands on the lift.
 flag InsidejaubjabuBelly_gimic_Liftposition_On Where your own Link stands on the lift.
 flag DmF_SY_FallDown_Elevator_Reset Your own fall puts your own lift back.
-flag MiniGame_HorseRace_Establishing One player's own horse race.
 flag GossipStone_FairySpiritEventCheck Each player's song calls their own fairy at a gossip stone.
 flag KakarikoVillage_Windmill_DoorOpened Your own Link at the windmill's door.
 flag KakarikoVillage_Windmill_PlayerInFrontDoor Your own Link at the windmill's door.

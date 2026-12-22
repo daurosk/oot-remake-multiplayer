@@ -2,6 +2,7 @@
 #include "coop_boss_aim.h"  // design-boss-target-steer-0142 P1
 #include "coop_boss_ask.h"  // design-boss-event-flag-0142 P1
 #include "coop_objects_sync.h"
+#include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
 
 #include <cstdio>  // std::snprintf (TurnLine)
 #include "coop/protocol/animation_words.hpp"
@@ -4583,6 +4584,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 notes_.emplace_back("hatched here out of a copy egg (waits for its owner's): " + s->name);
             }
         }
+        o.seen_us = now_us;  // design-sync-smoothness-0152 P0
+        const auto own_from_start = owners_.find(o.id);
+        o.sampled = own_from_start != owners_.end() && own_from_start->second.player == self;  // ours: waits for none
         const auto made = objects_.emplace(s->address, o);
         if (made.second && o.id.kind == proto::ObjectKind::placed && copy_killed_.contains(o.id)) {
             // Report 99 review: its copy was killed here, so our own one is
@@ -6309,6 +6313,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->most_tries = 0;
             o->most_given_up = false;
             if (owner->owner == self) {
+                o->sampled = true;  // design-sync-smoothness-0152 P0: ours: a later hand-over is no first sample
                 // Ours now, where it stands here: nothing pulls it. A hit of
                 // ours not yet sent is already in its life, and the others
                 // get its state at once.
@@ -6447,6 +6452,11 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     if (o->owner_anim_since == 0 || !was || !now_anim ||
                         AnimationBase(was->name) != AnimationBase(now_anim->name)) {
                         o->owner_anim_since = t;
+                    }
+                    // design-sync-smoothness-0152 P0: a copy's first owner sample after our game saw it (C6).
+                    if (!std::exchange(o->sampled, true) && o->seen_us != 0 && own != owners_.end() &&
+                        own->second.player != self) {
+                        CoopSmoothStats::Instance().FirstSample(now_us > o->seen_us ? now_us - o->seen_us : 0);
                     }
                     o->received.push_back({t, *sample->state.position, sample->state.rotation,
                                            sample->state.velocity, sample->state.animation,
@@ -7590,8 +7600,12 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
             blend.Reset();
         }
         bl::V3 shown_speed{};
+        const std::uint32_t blends_before = blend.blends;
         w.position = blend.Draw(at.position, moving ? at.velocity : bl::V3{}, explained, now_us,
                                   IsBossOrPart(o.name) ? bl::kBlendMaxBossM : bl::kBlendMaxM, &shown_speed);
+        if (draws && blend.blends != blends_before) {
+            CoopSmoothStats::Instance().Blend(bl::Length(blend.offset));  // design-sync-smoothness-0152 P0
+        }
         if ((moving || blend.offset != bl::V3{}) && Finite(shown_speed)) {
             w.velocity = shown_speed;  // the derivative actually shown
         }

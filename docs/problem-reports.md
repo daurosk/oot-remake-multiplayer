@@ -174,6 +174,22 @@ others came.
 A line or more with `queued` and `skipped` growing means our upload does not keep up; a big `late` with a small round
 trip points at the other player's path to the server.
 
+Beside it goes one `coop: smooth:` line for the same time (`lichii/hook/coop_smooth_stats.h`), how evenly the others moved:
+
+    coop: smooth: 30 s: clock moved 3 (max 41 ms, held 52 ms); copies draws 5400: run-on 4.1 %, starved 1.2 %,
+    blends 0 (max 0.00 m), jumps 6 (max 0.72 m); first sample after seen 9 avg 250 max 380 ms (over 10 s 0);
+    platforms writes 1, glided 24 frames (max drift 0.140 s)
+
+- **clock**: how often and how far our estimate of the server's clock moved, and how long it was held still after a
+  drop. Everything remote is shown by that clock, so a big move or hold is seen as one hitch of everything.
+- **copies**: enemy and object places drawn. **run-on**: past the newest sample. **starved**: the same while it moves.
+  **jumps**: a step longer than its own speed allows. **blends**: jumps of the owner's place taken up
+  smoothly instead.
+- **first sample after seen**: from our game seeing a shared object to its owner's first sample of it (not
+  counted for one that was ours before).
+- **platforms**: writes in one go to follow the shared clock (the platform steps), frames one was nudged toward it
+  instead (it glides), and the largest drift either was fixing.
+
 `tools/net_hop.py P1=a.log P2=b.log ...` reads these lines from the logs of one session's players: per pair, the
 server path one way as (both round trips) / 2, the median over the lines after the first, upload backlog lines left out.
 

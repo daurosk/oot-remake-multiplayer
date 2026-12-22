@@ -12,6 +12,7 @@
 // view_mutex. OnFrame never holds two at once.
 
 #include "coop_hook.h"
+#include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
 #include "coop_freeze_watch.h"  // fix-native-adopt-freeze-0144
 #include "coop_mem_probe.h"
 #include "coop_fresh.h"
@@ -4390,10 +4391,12 @@ private:
             std::optional<std::uint64_t> round_trip_us;
             std::uint64_t server_now_us;
             std::vector<coop::net::Player> players;
+            coop::net::ClockMoves clock;  // design-sync-smoothness-0152 P0
         };
         Net net = session_->with_client([](coop::net::Client& c) {
             const bool on = c.state() == coop::net::State::connected;
-            return Net{c.traffic(), c.link(), c.round_trip_us(), on ? c.server_now_us() : 0, c.players()};
+            return Net{c.traffic(), c.link(), c.round_trip_us(), on ? c.server_now_us() : 0, c.players(),
+                       c.take_clock_moves()};
         });
         coop::net::TrafficLineExtras extras;
         extras.ms = ms;
@@ -4414,6 +4417,9 @@ private:
             }
         });
         LOG_INFO(Core, "coop: net: {}", coop::net::traffic_line(net.traffic, extras));
+        // design-sync-smoothness-0152 P0: the smoothness counters for the same part (coop_smooth_stats.h).
+        LOG_INFO(Core, "coop: smooth: {}",
+                 CoopSmoothStats::Line(CoopSmoothStats::Instance().Take(), net.clock, ms));
         // build-sync-net-lanes-0144 P1: one line per lane (KB/s each way, skipped over the send cap, lost).
         for (const std::string& line : coop::net::lane_lines(net.traffic.lanes, ms)) {
             LOG_INFO(Core, "coop: net lane {}", line);

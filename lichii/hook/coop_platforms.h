@@ -393,6 +393,7 @@ public:
         float value = 0.0f;
         float was = 0.0f;
         bool glide = false;  // sync-smoothness P4: one frame's nudge (Frame), not a log line each
+        float drift_s = 0.0f;  // design-sync-smoothness-0152 P0: the drift this write fixes, seconds of the clock
     };
     // floor-place: our floor put at `position` by the game's own setter, carried on at `velocity` each frame.
     struct Place {

@@ -111,6 +111,7 @@
 #include <vector>
 
 #include "coop/net/clock.hpp"
+#include "coop/net/clock_watch.hpp"
 #include "coop/net/how_to_update.hpp"
 #include "coop/net/path_pair.hpp"
 #include "coop/net/peer_links.hpp"
@@ -625,6 +626,9 @@ class Client {
   // From the PINGs since the last WELCOME; nothing before the first sample.
   std::optional<std::uint64_t> round_trip_us() const { return clock_.round_trip_us(); }
   std::optional<std::int64_t> clock_offset_us() const { return clock_.offset_us(); }
+  // design-sync-smoothness-0152 P0: how the shared clock moved (clock_watch.hpp): since the last take, and in all.
+  ClockMoves take_clock_moves() { return clock_watch_.take(); }
+  ClockMoves clock_moves() const { return clock_watch_.total(); }
 
   std::uint64_t now_us() const;
   // The server's clock now, estimated; the client's clock before any sample. Its offset is slewed toward the
@@ -810,6 +814,7 @@ class Client {
   bool stamp_is_sure(std::uint64_t stamp_us) const;
   mutable SlewedTime used_offset_;  // server_now_us(), to_server_time, to_client_time; reset with clock_ at a WELCOME
   std::int64_t used_offset_us(std::uint64_t local_now_us) const;
+  mutable ClockWatch clock_watch_;  // design-sync-smoothness-0152 P0: server_now_us() reads, offset moves
   std::vector<Player> players_;  // sorted by number
   std::string hello_name_;              // the nickname the last HELLO carried
   std::deque<std::string> names_asked_;  // PLAYER_NAMEs sent and not yet answered

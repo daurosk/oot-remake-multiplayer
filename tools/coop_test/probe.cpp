@@ -33,6 +33,7 @@ net::ClientConfig client_config(const ProbeConfig& config) {
   c.hello.game_version = "1.1.1";
   c.hello.nickname = config.nickname;
   c.join_password = config.password;
+  c.now_us = config.now_us;
   if (config.player_id) {
     proto::IdSeed secret{};
     proto::os_random(secret);
@@ -103,6 +104,8 @@ ShownError& ShownError::operator+=(const ShownError& other) {
   extrapolated += other.extrapolated;
   held += other.held;
   hidden += other.hidden;
+  errors.insert(errors.end(), other.errors.begin(), other.errors.end());
+  step_ratio_max = std::max(step_ratio_max, other.step_ratio_max);
   return *this;
 }
 
@@ -232,6 +235,7 @@ void Probe::on_message(const proto::Message& message, std::uint8_t channel) {
     const std::uint8_t player = sample->player_number;
     heard(player);
     remote(player).samples.add(sample->time.sequence);
+    if (config_.aged_delay) presence_.seen(player, sample->time.server_time_us, client_.server_now_us());
   } else if (const auto* test = std::get_if<proto::TestPayload>(&message)) {
     if (test->filler.empty() || test->filler[0] < 1 || test->filler[0] > proto::kMaxPlayers) {
       ++unattributed_;
@@ -324,8 +328,19 @@ void Probe::render(std::uint64_t now) {
     if (!pose) continue;
     const PathPoint truth = true_point(player, pose->at_us);
     const Vec shown_at{pose->position[0], pose->position[1], pose->position[2]};
-    ShownError& e = remote(player).shown;
-    e.units.add(distance(shown_at, truth.position));
+    Remote& rm = remote(player);
+    ShownError& e = rm.shown;
+    const double error = distance(shown_at, truth.position);
+    e.units.add(error);
+    e.errors.push_back(error);
+    if (rm.last_shown) {  // design-sync-smoothness-0152 P0
+      const double step = distance(shown_at, *rm.last_shown);
+      constexpr double kStepFloor =
+          0.25 * 6.283185307179586 * kRadius * static_cast<double>(kRenderPeriodUs) / static_cast<double>(kPeriodUs);
+      if (rm.last_step) e.step_ratio_max = std::max(e.step_ratio_max, step / std::max(*rm.last_step, kStepFloor));
+      rm.last_step = step;
+    }
+    rm.last_shown = shown_at;
     switch (pose->how) {
       case presence::How::interpolated: ++e.interpolated; break;
       case presence::How::extrapolated: ++e.extrapolated; break;

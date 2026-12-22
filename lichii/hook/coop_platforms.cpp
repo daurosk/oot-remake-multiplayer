@@ -916,7 +916,8 @@ void PlatformSync::Frame(const std::string& scene, std::uint64_t steady_us, cons
             continue;
         }
         if (step != 0.0f) {
-            out.writes.push_back({d.address, d.hash, g.key, g.seen, *now, true});
+            out.writes.push_back({d.address, d.hash, g.key, g.seen, *now, true,
+                                  g.rate != 0.0f ? std::fabs(g.left / g.rate) : 0.0f});
             g.left -= step;
             s.glide_moved += step;
             ++writes_;
@@ -1129,7 +1130,8 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                                   static_cast<unsigned long long>(d->hash), d->name.c_str(), Where(clock->key).c_str(),
                                   static_cast<double>(clock->value), static_cast<double>(want));
                     out.notes.emplace_back(text);
-                    out.writes.push_back({d->address, d->hash, clock->key, want, clock->value, false});
+                    out.writes.push_back({d->address, d->hash, clock->key, want, clock->value, false,
+                                          DriftSeconds(clock->value, want, clock->rate, clock->cycle)});
                     ++writes_;
                     clock->value = want;
                     resumed = true;
@@ -1301,7 +1303,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                           static_cast<double>(drift));
             out.notes.emplace_back(text);
         }
-        out.writes.push_back({d->address, d->hash, h.tick.key, want, mine->second, false});
+        out.writes.push_back({d->address, d->hash, h.tick.key, want, mine->second, false, drift});
         s.finder.Wrote(h.tick.key);  // floor-phase-2: the step across our write is not judged as the game's
         if (s.told_readback < kMaxReadbackLines) {
             ++s.told_readback;

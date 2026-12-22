@@ -824,6 +824,30 @@ TEST_CASE("switch share: sync-holes p6: a fire that began under a hold is never 
     CHECK(out[0].on);
 }
 
+TEST_CASE("switch share: sync-holes p6: our own torch that went out under a hold and is lit again is the other's") {
+    const auto* t = Torch("ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {-14.3f, 103.8f, 17.8f});
+    Sharer b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    std::uint64_t now = 1000;
+    const auto walk = [&](bool plug) { b.Tick("ZoraDomain", {At(t, 0x20, plug)}, true, 2, now += 100, out, notes); };
+    walk(true);  // our player's: sent
+    REQUIRE(out.size() == 1);
+    b.Receive(TorchState(t, 1, true), now);
+    walk(true);
+    walk(false);  // our fire's own 15 s ended under the hold; ours is lit again for player 1
+    walk(true);
+    b.Receive(TorchState(t, 1, false), now);
+    walk(true);
+    out.clear();
+    now += kEchoMs;
+    for (int i = 0; i < 30; ++i) walk(true);
+    CHECK(out.empty());
+    walk(false);  // out: our own press is told off, once
+    REQUIRE(out.size() == 1);
+    CHECK_FALSE(out[0].on);
+}
+
 TEST_CASE("switch share: sync-holes p6: a torch lit for another player does not count as ours for its event") {
     const auto* t1 = Torch("DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {36.2f, 100.0f, -59.7f});
     const auto* t2 = Torch("DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {40.8f, 100.0f, -41.1f});

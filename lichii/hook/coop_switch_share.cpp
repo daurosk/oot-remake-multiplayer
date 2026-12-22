@@ -182,10 +182,12 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             notes.push_back("switch share: " + Describe(*v.line) + text);
         }
         if (remote) {
-            if (!s.held) {
-                s.held_since_ms = now_ms;
-                // sync-holes p6: a torch that did not burn when the hold began burns for the other player.
-                if (CoopRoomObjects::FireLine(*v.line) && v.on != std::optional<bool>(true)) s.lit_for_other = true;
+            if (!s.held) s.held_since_ms = now_ms;
+            // sync-holes p6: a torch out when the hold began, or since (our player's own fire ended under it), burns
+            // for the other player from now on.
+            if (CoopRoomObjects::FireLine(*v.line) && (s.held ? v.on == std::optional<bool>(false)
+                                                              : v.on != std::optional<bool>(true))) {
+                s.lit_for_other = true;
             }
             s.held = true;
             if (CoopRoomObjects::FireLine(*v.line)) flames_.push_back({v.address, v.line});

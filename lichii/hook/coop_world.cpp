@@ -4,6 +4,7 @@
 #include "coop_gold_mode.h"
 #include "coop_pickups.h"
 #include "coop_seen.h"
+#include "coop_shop_sale.h"
 #include "coop_show_delay.h"
 
 #include <algorithm>
@@ -26,7 +27,8 @@ namespace {
 // DestructionRef (read from the romfs, 2026-11-09), by name part. Left out:
 // the chest Obj_TBox_A_04 (opening a chest is a flag, flags.md), shop
 // targets and moving obstacles (minigames), icicles and hammer pillars
-// (they fall or tilt rather than break), Obj_Well_CandleStick_A_03.
+// (they fall or tilt rather than break: IsFaller shares their break, never
+// their fall), Obj_Well_CandleStick_A_03.
 constexpr std::array<std::string_view, 6> kPrefixes{
     "Obj_Pot_",          // pots, the respawning and dream ones too
     "Obj_BrokenBox_",    // crates
@@ -180,8 +182,14 @@ bool IsSign(std::string_view name) {
 bool IsFaller(std::string_view name) {
     // The Fire Temple's hammer pillars, and its hammer floor switches (life
     // SwitchHit: life 0 presses it once, its flag does the rest).
+    // sync-holes-sweep-0152 p5: the falling icicles (Obj_FallingIcicle_A_01/_A_02, 43 placed: Ice Cavern and
+    // Ganon's Castle; romfs: LifeRef MaxLife 4 + DestructionRef, AI isWait/isShake/isFall, no saved key, no room
+    // graph reads a plug of theirs). An icicle a player broke (a hit, or its own fall over that player's Link ending
+    // in its break) breaks in every game by its own life 0; its shake and fall are never sent or held (each
+    // player's own hazard over their own Link, objects.md), and it is never deleted (a life 0 that does not take
+    // leaves it hanging after kFallerTries, one line). Flip: drop this line and icicles are each game's own again.
     return name.starts_with("Obj_FireTemple_HammerSlipPillar_") ||
-           name.starts_with("Obj_HammerSwitch_");
+           name.starts_with("Obj_HammerSwitch_") || name.starts_with("Obj_FallingIcicle_");
 }
 
 bool IsLyingKey(std::string_view name) {
@@ -189,7 +197,30 @@ bool IsLyingKey(std::string_view name) {
 }
 
 bool IsGoldToken(std::string_view name) {
-    return name == "Obj_Token_Gold";
+    if (name == "Obj_Token_Gold") {
+        return true;
+    }
+    return IsSeedGoldDrop(name);
+}
+
+bool IsSeedGoldDrop(std::string_view name) {
+    // audit-rando-coop-locations-0152: OOTRR (pinned v0.9.1) shuffle_skulltulas has the Skulltula drop
+    // "<pickup>_GS" (pickup_pack/kit.rs SUFFIX), or "<pickup>_GH" (HANG: one that hangs where the token hangs), in
+    // place of its token. Only its pick-up sets the Skulltula's key (slice/skulls.rs NOTE), as the token's does, so
+    // it is the token for the world sync: taken once, gone everywhere. Before, only the vanilla name was known and
+    // another game's copy stayed takeable.
+    // Not "Obj_Token_Gold_Fall": only a broken pot, crate, ... drops it (pot_slice/targets.rs actor_of; a Skulltula
+    // that keeps its token drops Obj_Token_Gold, slice/skull_kit.rs kit_actor). As a Skulltula's token it was deleted
+    // near a Skulltula taken before, and its pick-up went out as that Skulltula's.
+    if (!name.starts_with("Obj_")) {
+        return false;
+    }
+    for (const std::string_view suffix : {std::string_view("_GS"), std::string_view("_GH")}) {
+        if (name.size() > 4 + suffix.size() && name.ends_with(suffix)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::uint64_t TokenId(std::uint64_t skulltula_hash) {
@@ -221,9 +252,9 @@ std::uint64_t PlacementOfTokenId(std::uint64_t id) {
 bool IsCapstan(std::string_view name) {
     // Turned in place by a player pushing a bar (CapstanParam, Capstan AI; block survey 2026-11-21): the Spirit
     // Temple's three light mirrors (8 turns a lap, CapstanMirrorDirIndex) and the Shadow Temple's room 1 statue
-    // (CorrectDirIndex). Their directions are per-placement game data with no name, read by their AI; their turn
-    // is shared as a shifter's (a turn is a move, its rotation sent) and never held. The Forest Temple's turning
-    // floor goes by its named flag instead (coop_pivot.h).
+    // (CorrectDirIndex). Their turn is shared as a shifter's (a turn is a move, its rotation sent) and never held;
+    // the mirrors' saved direction and the statue's right one are shared Ints (coop_dungeon.h CapstanDir). The Forest
+    // Temple's turning floor goes by its named flag instead (coop_pivot.h).
     return name.starts_with("Obj_SpiritTemple_CapstanMirror_") || name == "Obj_ShadowTemple_Statue_A_01";
 }
 
@@ -1072,6 +1103,14 @@ void WorldSync::OweToken(std::uint64_t placement, const proto::Vec3& at, std::ui
         IsTokenTaken(TokenId(placement)) || owed_.contains(placement) || owed_.size() >= 64) {
         return;
     }
+    if (CoopShopSale::SeedTokensElsewhere()) {
+        // audit-rando-coop-locations-0152: the seed put another item at the Skulltulas, and which one is here is not
+        // known: a token of ours would count one the seed never placed and set the spot's key, so its item was lost.
+        // The game that killed it has the item; left there, it comes back with its Skulltula.
+        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: no token made here (the "
+                                "seed's item lies in that game)");
+        return;
+    }
     Owed w;
     w.at = at;
     w.due_us = now_us + kTokenOwedUs;
@@ -1814,6 +1853,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         broken_.clear();
         held_breaks_.clear();
         twins_said_ = false;
+        seed_drops_said_ = false;
         remote_.clear();
         gone_.clear();
         went_.clear();
@@ -1847,6 +1887,11 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     }
     Drain(now_us);
     for (std::string& count : give_back_) {
+        if (count.empty()) {
+            out.notes.push_back("world: taken here and by another player at once, and it raised no count here (a "
+                                "randomizer item at a Gold Skulltula, ...): both keep it, none goes back");
+            continue;
+        }
         out.notes.push_back("world: taken here and by another player at once (" + count +
                             "): theirs came first, ours goes back");
         out.give_back.push_back(std::move(count));
@@ -1884,6 +1929,15 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     for (const CoopObjects::Seen& s : seen) {
         if (IsBlockAnchor(s.name)) {
             anchors_.push_back({s.address, s.position});
+        }
+    }
+    if (!seed_drops_said_) {
+        const auto drop = std::find_if(seen.begin(), seen.end(),
+                                       [](const CoopObjects::Seen& s) { return IsSeedGoldDrop(s.name); });
+        if (drop != seen.end()) {
+            seed_drops_said_ = true;
+            out.notes.push_back("world: randomizer: " + std::string(drop->name) +
+                                " is a Gold Skulltula's seed item: shared as its token (taken once, gone in every game)");
         }
     }
     if (!twins_said_) {
@@ -1956,7 +2010,10 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             o.twin = twin;
             o.key = key;
             if (token) {
-                o.count = kTokenCount;
+                // A seed's drop that is not a token raised no token count, so a take by two at once gives none back
+                // (what it gave stays: a shared item is one anyway; docs/items.md).
+                const bool counts = !IsSeedGoldDrop(s.name) || s.name.starts_with("Obj_Token_Gold_");
+                o.count = counts ? kTokenCount : "";
             } else if (key) {
                 o.count = KeyCountOf(scene_).value_or("");
             }

@@ -87,6 +87,17 @@ class Masking(unittest.TestCase):
         for line in loud:
             self.assertTrue(pr.is_problem(line), line)
 
+    def test_loader_preload_notice(self):
+        # fix-linux-child-env-steam-0152 (row 2098): Steam's 32-bit overlay notice in a merge helper is no problem line
+        quiet = ["[hos host] coop: merge: ERROR: ld.so: object '/var/home/u/.local/share/Steam/steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored.",
+                 "[hos host] coop: merge: ld.so note (not an error): object '/home/u/.steam/root/ubuntu12_32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored."]
+        loud = ["[hos host] coop: merge: ended with 1 after 2000 ms (failed: it said why above)",
+                "[hos host] coop: merge: ERROR: the pack is wrong"]
+        for line in quiet:
+            self.assertFalse(pr.is_problem(line), line)
+        for line in loud:
+            self.assertTrue(pr.is_problem(line), line)
+
     def test_problem_lines(self):
         self.assertTrue(pr.is_problem(PROBLEMS[2]))
         self.assertFalse(pr.is_problem(PROBLEMS[1]))
@@ -576,6 +587,31 @@ class Masking(unittest.TestCase):
     def test_fingerprint(self):
         self.assertEqual(pr.fingerprint("[a] coop: x <lan-1> 5 tries"), pr.fingerprint("[b] coop: x <lan-2> 7 tries"))
         self.assertNotEqual(pr.fingerprint("coop: x"), pr.fingerprint("coop: y"))
+
+
+class UpdateLines(unittest.TestCase):
+    """rca-old-version-installs-0152: the newest 3 lines of logs/update-starts.txt (start.sh kit_update_line) go in the
+    report as 'Update at start:' lines, masked as the rest; none without the file."""
+
+    def test_update_lines_in_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(pr.update_lines(d), [])
+            Path(d, "update-starts.txt").write_text("\n".join([
+                "2026-12-20 10:00 UTC kit v0.14.3-linux: update: checked: no newer release for this kit (v0.14.3-linux)",
+                "2026-12-20 11:00 UTC kit v0.14.3-linux: update: failed: the check: GitHub did not answer", "",
+                "2026-12-20 12:00 UTC kit v0.14.3-linux: update: skipped: v0.15.0 is out; the player said no",
+                "2026-12-20 13:00 UTC kit v0.14.3-linux: update: failed: the update to v0.15.0 ended 1 (said why above) /home/%s/x" % USER]) + "\n",
+                encoding="utf-8")
+            got = pr.update_lines(d)
+            self.assertEqual(len(got), 3)
+            self.assertIn("failed: the check", got[0])
+            log = Path(d) / "longshot_log.txt"
+            log.write_text("[hos host] run_id: %032d\n[hos host] coop: boss: could not hand Gohma to Saria or Ruto\n" % 152,
+                           encoding="utf-8")
+            text = pr.new_report([str(log)], pr.read_report_state(Path(d) / "s.json"), Path(d), "kit: v0.14.3", USER, PC)[2]
+            self.assertEqual(len(re.findall(r"(?m)^Update at start: ", text)), 3)
+            self.assertIn("the player said no", text)
+            self.assertNotIn(USER, text)
 
 
 class Kit(unittest.TestCase):

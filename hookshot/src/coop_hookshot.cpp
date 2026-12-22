@@ -7769,6 +7769,7 @@ static void StartUiWindow() {
             for (const CoopPauseMenu::Row& r : page->view.rows) out->tint.push_back(r.tint);
             out->player_rgb = page->player_rgb;
             out->end = page->view.end;
+            out->field = page->view.field;
             return true;
         });
     };

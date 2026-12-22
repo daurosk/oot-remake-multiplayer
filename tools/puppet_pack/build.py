@@ -3218,6 +3218,28 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
                 mod_size = sk.table.get(path) if sk.table is not None else None
                 if mod_size and mod_size > (t.get(path) or 0):
                     t.set(path, mod_size)
+        for v in variants if self_dir else ():
+            # The pause menu (and Character Select's page) shows your Link as another actor, PouchPlayer_<Age>, whose pack
+            # names the player's model itself: without this it stays the game's Link while the world's is the model
+            # (its tunics are actors of their own, put in below, so those did show).
+            actor = coop_models.pouch_actor(v)
+            rel_ = f"Pack/Actor/{actor}.pack.zs"
+            try:
+                got = skin_pouch(sk, v, dicts, read, game_read, renames)
+            except Exception as e:  # noqa: BLE001 - only the menu's picture: the model itself is still made
+                log(f"skin {skin_id}: the pause menu shows Link's own {v} model ({e})")
+                continue
+            pack, changed, before = got
+            fname = f"{skin_id}/{actor}.pack.zs"
+            w(os.path.join(self_dir, fname), dicts.compress(pack, PACK_DICT))
+            self_files[rel_] = f"{skin.SELF_DIR}/{fname}"
+            for path, data in changed.items():
+                t.set(path, max(t.get(path) or 0,
+                                (sk.table.get(path) if sk.table is not None else None) or 0,
+                                grown_entry(t, path, before, data) if path in before else len(data) + PACK_SIZE_MARGIN))
+            t.set(strip_zs(rel_), max(t.get(strip_zs(rel_)) or 0,
+                                      (sk.table.get(strip_zs(rel_)) if sk.table is not None else None) or 0,
+                                      ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
         gear = {}
         made_gear = {}   # item: (the members its copy is made from, FmdbName): the model-only form's self files below
         for item, g_members, fmdb, project, info_src in skin.gear_items(sk, dicts, read, game_has, game_read, log):
@@ -3307,6 +3329,34 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         written.update(mine)
         out.append((sk, as_refs, entry))
     return out
+
+
+def skin_pouch(sk, variant, dicts, read, game_read, renames):
+    """The pause menu's Link (PouchPlayer_<variant>) in a skin: (pack bytes, {member path: bytes} changed from the
+    game's, the game's members). A pack-form mod's own PouchPlayer pack is taken as its maker made it; else the game's
+    naming the model (coop_models.pouch_self_pack), for a model with Link's skeleton only. Raises BuildError (or the
+    readers' errors) where the menu keeps Link: another skeleton has no clips there, and more bones than Link's do not
+    fit the menu actor's heap, which the game sizes for Link's."""
+    actor = coop_models.pouch_actor(variant)
+    game = sarc.read(dicts.decompress(game_read(f"Pack/Actor/{actor}.pack.zs")))
+    if not sk.model_only:   # (a model-only one has Link's skeleton: K5)
+        fmdb, project = skin.model_info(sk.members[variant], flatten_actor_param(sk.members[variant], f"Player_{variant}"))
+        want = f"Model/{project}.{fmdb}.bfres.zs"
+        src = next((f for f in sk.files if skin.renamed_path(f, renames) == want), None)
+        if src is None:
+            raise BuildError(f"no {want} in the mod")
+        mine = bfres.Bfres(dicts.decompress(read(sk.path(src)))).skeleton()
+        link = bfres.Bfres(dicts.decompress(game_read(f"Model/Player_{variant}.Player_{variant}.bfres.zs"))).skeleton()
+        if len(mine) > len(link):
+            raise BuildError(f"the model has {len(mine)} bones, Link {len(link)}: too many for the menu's Link")
+        own = os.path.join(sk.romfs, "Pack", "Actor", f"{actor}.pack.zs")
+        if os.path.isfile(own):
+            members = skin.rename_projects(sarc.read(dicts.decompress(read(own))), renames)
+            return sarc.write(members), {p: d for p, d in members.items() if d != game.get(p)}, game
+        if [(b.name, b.parent) for b in mine] != [(b.name, b.parent) for b in link]:
+            raise BuildError("the model's skeleton is not Link's")
+    pack, changed = coop_models.pouch_self_pack(game, sk.members[variant], variant)
+    return pack, changed, game
 
 
 def skin_bones(sk, variants, dicts, read, game_read=None, log=print):

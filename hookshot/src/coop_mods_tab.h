@@ -130,6 +130,8 @@ private:
     void Say(std::string line);
     static bool IsText(const Line& l);
     std::size_t MaxLength(const std::string& key) const;  // the text setting's max_length (and kMaxSettingValue)
+    // Why this page's text setting cannot take `text` (the randomizer's Settings string: not one); "" it can.
+    std::string Refused(const std::string& key, const std::string& text) const;
     void AskPaste(const Line& l);
 
     Sources src_;

@@ -592,6 +592,32 @@ def gear_self_pack(game_members, item, skin_id, fmdb):
     return sarc.write(out), out[ap], info
 
 
+def pouch_actor(variant):
+    """The pause menu's own Link of that age (and Character Select's page's): an actor of its own beside
+    Player_<Age>, whose pack names the player's model by itself (RSDB ActorInfo's PouchPlayer rows)."""
+    return f"PouchPlayer_{variant}"
+
+
+def pouch_self_pack(pouch_members, player_members, variant):
+    """(pack bytes, {member path: bytes} of what changed) of the pause menu's Link in the model: the game's
+    PouchPlayer_<variant> pack, its ActorParam naming the ModelInfo the worn model's own Player pack names
+    (player_members), that member put in as it is. Its idle clips, cloth and gear stay the game's: only for a model
+    with Link's skeleton. Put over Pack/Actor/PouchPlayer_<Age> for the wearer only (the kit), as the body's."""
+    from .build import actor_param_path, flatten_actor_param, ref_to_member
+    from . import sarc
+    ref = flatten_actor_param(player_members, f"Player_{variant}").get("ModelInfoRef")
+    info = ref_to_member(ref)
+    if info not in player_members:
+        raise ModelError(f"the model's Player_{variant} pack names no ModelInfo")
+    ap = actor_param_path(pouch_actor(variant))
+    if ap not in pouch_members:
+        raise ModelError(f"the game's {pouch_actor(variant)} pack has no {ap}")
+    doc = byml.loads(pouch_members[ap])
+    doc.setdefault("Components", {})["ModelInfoRef"] = ref
+    changed = {ap: byml.dumps(doc), info: player_members[info]}
+    return sarc.write(dict(pouch_members, **changed)), changed
+
+
 def read_meta(mod_dir):
     """coop-model.json ({"id", "name", "version"}), {} when none or unreadable (never refused for it)."""
     try:

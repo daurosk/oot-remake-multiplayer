@@ -27,7 +27,7 @@ import type { Mounted, UiNode } from "longshot/ui";
 import { Choice, Column, Row as KitRow, Tabs, TextInput } from "longshot/ui/kit";
 import {
   CAPS, CHOICE, DIM_OPACITY, Frames, HEADING, NOTE, TOGGLE, VERSION, choiceStep, endpoints, frame, liveRect, rgba,
-  shapePoints, tintLook,
+  fieldHint, fieldText, shapePoints, tintLook,
 } from "./proto.ts";
 import { handle } from "./mods.ts";
 import type { FromModule, InputEv, Page, Picture, Row } from "./proto.ts";
@@ -435,7 +435,7 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
     return (
       <KitRow style={look}>
         <Text style={s.name}>{row.name}</Text>
-        <TextInput value={row.value} label={row.name} focusKey={key} autoFocus
+        <TextInput value={fieldText(page, row)} placeholder={fieldHint(row)} label={row.name} focusKey={key} autoFocus
           onChange={(v) => send({ t: "text", seq: ++seq, tab: page.tab, row: index, value: v })}
           onSubmit={() => press("confirm")} />
       </KitRow>

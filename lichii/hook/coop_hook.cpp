@@ -755,7 +755,8 @@ public:
         shop_sale_ = once_.shop_sale;
         if (flag_error.empty() && once_.gifts) {  // one-time gifts (coop_shop_sale.h kOnceGifts): once for the group
             const std::size_t added = CoopShopSale::MergeGifts(session.shared);
-            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs)", added);
+            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs, "
+                           "randomizer: silver rupee items)", added);
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
@@ -1073,6 +1074,9 @@ public:
         }
         if (sharing_ && once_.gifts) {  // a one-time gift (coop_shop_sale.h kOnceGifts): given once for everyone
             for (const auto& f : CoopShopSale::kOnceGifts) {
+                session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
+            }
+            for (const auto& f : CoopShopSale::kSilverCounts) {  // a seed's silver rupee items count for everyone
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
         }
@@ -1456,6 +1460,19 @@ public:
             if (view.scene) {
                 hold_scene_ = *view.scene;
             }
+#ifdef COOP_HOOKSHOT
+            // fix-owner-deku-blocks-resync-0152: on the title the visit ends, also when the save loads back into
+            // the same scene (the room loads again): another player's room results are asked and set anew there.
+            // Before, the visit went on through the load, so a result not set before it was never tried again.
+            // Once as the title comes: hold_scene_ stays the last scene read, so Visit below begins it again each
+            // frame. What that asks before the room is in ends at the save load's end (report.save_load).
+            if (!CoopSave::OnTitle()) {
+                title_visit_left_ = false;
+            } else if (!std::exchange(title_visit_left_, true)) {
+                event_result_.Leave();
+                live_decider_.Leave();
+            }
+#endif
             const bool link = !no_link_since_ || view.at - *no_link_since_ < kHoldRelease;
             const std::optional<std::string> scene =
                 hold_scene_.empty() ? std::nullopt : std::optional<std::string>(hold_scene_);
@@ -1520,6 +1537,7 @@ public:
             const bool sale_on = once_.scrub_sale;
             const bool shop_on = shop_sale_;
             const bool gift_on = once_.gifts;
+            const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
             // to wait for its replay) of a class-asker event not set here and not played waits.
@@ -1570,7 +1588,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1593,6 +1611,9 @@ public:
                 }
                 if (gift_on && CoopShopSale::GiftWaits(key.hash, sale_here.in_event)) {
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
+                }
+                if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
+                    return true;  // bombchu bowling's clears: our own prize is paid and counted first
                 }
                 if (sale_on) {
                     CoopScrubSale::Here here = sale_here;
@@ -1759,6 +1780,11 @@ public:
                                "goes back into our game, nothing of it is reset (row 360)");
             }
             CoopTime::SaveLoaded(report.server_now_us);  // issue 159
+            // fix-owner-deku-blocks-resync-0152: the save is in, its room loads again: a new visit, also in the same
+            // scene. From the title: what was asked there, at our Link's old place, counts for nothing. Game Over's
+            // Try Again comes here with no title between.
+            event_result_.Leave();
+            live_decider_.Leave();
             if (report.hosting) heart_check_.Arm();  // rows 514/515: our own load (Try Again too): check again
             // Row 63: a loaded race save gets our race back, then keeps it. Another save (the player's own, still
             // in the game at the title) is never read into the race.
@@ -4067,7 +4093,10 @@ private:
             }
             round_ms = now_round_ms;
             // fix-native-adopt-freeze-0144: a stalled game main thread named from here (it cannot log itself).
-            if (const auto line = CoopFreezeWatch::The().Check(now_round_ms)) LOG_WARNING(Core, "{}", *line);
+            if (const auto line = CoopFreezeWatch::The().Check(now_round_ms)) {
+                if (line->problem) LOG_WARNING(Core, "{}", line->text);
+                else LOG_INFO(Core, "{}", line->text);   // (the whole picture stood still a while)
+            }
             if (const auto slow = session_->take_slow_hold()) {
                 LOG_WARNING(Core, "coop: the network lock was held {} ms by {}", slow->ms, slow->where);
             }
@@ -4662,6 +4691,7 @@ private:
     std::optional<Clock::time_point> no_link_since_;  // the first frame without our Link (the hold's debounce)
     CoopQuests::StepLatch quest_latch_;  // design-boss-softlocks-0144 P2: shared quest steps wait from a dungeon to free
     std::string hold_scene_;       // the last scene read, for the hold
+    bool title_visit_left_ = false;  // this title stay ended the visit (event_result_, live_decider_)
     // Row 1716 (fix-flag-window-no-link-0144): reader misses (frames without a reading, the game running) since the
     // flags' last long-window line, and the step the last one failed at (PlayerReader::miss), for that line.
     std::uint64_t read_misses_ = 0;
@@ -5971,12 +6001,15 @@ void OnFrame(Core::System& system) {
     // fix-onframe-map-key-0144 (row 1558): the line names the step: the throw came in the part after the last one
     // marked (CoopFrameTop::Here, coop_frame_top.h), so one line locates the next one.
     CoopFrameTop::HereFrom("frame-start");
+    // fix-freeze-watch-load-stall-0152: a present, for the freeze watch (solo too); its end also after a throw.
+    CoopFreezeWatch::The().PresentBegin(SteadyMs());
     CoopBoundary::Run(site, [&] { OnFrameBody(system); },
                       [](const char* where, const char* what, std::uint64_t n) {
                           LOG_ERROR(Core, "coop: {} threw ({}, {} so far): this frame's co-op work skipped (in the "
                                           "step after '{}')",
                                     where, what, n, CoopFrameTop::LastHere());
                       });
+    CoopFreezeWatch::The().PresentEnd();
 }
 
 namespace {

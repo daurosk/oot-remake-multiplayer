@@ -11,6 +11,7 @@
 #include "coop_rogue_arsenal.h"
 #include "coop_rogue_grants.h"
 #include "coop_rogue_level.h"
+#include "coop_rogue_waves.h"
 
 namespace {
 
@@ -32,7 +33,7 @@ constexpr std::array<lv::Row, 9> kTable{{
 
 std::uint32_t Formula(int l, int p) {
     const int b = 6 + 5 * (l - 1) + ((l - 1) * (l - 1)) / 2;
-    return static_cast<std::uint32_t>(b * (10 + 6 * (p - 1)) / 10) * lv::kXpNeedTimes;
+    return static_cast<std::uint32_t>(b * (10 + 6 * (p - 1)) / 10) * lv::NeedTenthsFor(l) / 10;
 }
 
 std::vector<std::uint8_t> Ids(const std::vector<lv::Offer>& o) {
@@ -44,17 +45,24 @@ std::vector<std::uint8_t> Ids(const std::vector<lv::Offer>& o) {
 }  // namespace
 
 TEST_CASE("rogue level: the curve L1..30 for 1, 2, 4 and 16 players") {
-    // build-trial-horde-5x-0144 / review-0144-kw: the curve x 2 (the horde's live caps).
-    CHECK(lv::kXpNeedTimes == 2);
+    // build-trial-xp-strength-0152: the curve x 2 to leave L1-L2 (as before, review-0144-kw), ramping to x 10.9 from L11
+    // (kills give cost x tier x LifePct, which grows with the wave).
+    CHECK(lv::NeedTenthsFor(0) == 20);
+    CHECK(lv::NeedTenthsFor(2) == 20);
+    CHECK(lv::NeedTenthsFor(3) == 24);
+    CHECK(lv::NeedTenthsFor(10) == 96);
+    CHECK(lv::NeedTenthsFor(11) == 109);
+    CHECK(lv::NeedTenthsFor(30) == 109);
+    for (int l = 2; l <= 30; ++l) CHECK(lv::NeedTenthsFor(l) >= lv::NeedTenthsFor(l - 1));
     CHECK(lv::NeedFor(1, 1) == 6 * 2);
     CHECK(lv::NeedFor(2, 1) == 11 * 2);
-    CHECK(lv::NeedFor(3, 1) == 18 * 2);
-    CHECK(lv::NeedFor(10, 1) == 91 * 2);
-    CHECK(lv::NeedFor(30, 1) == 571 * 2);
+    CHECK(lv::NeedFor(3, 1) == 18 * 24 / 10);   // 43
+    CHECK(lv::NeedFor(10, 1) == 91 * 96 / 10);
+    CHECK(lv::NeedFor(30, 1) == 571 * 109 / 10);
     CHECK(lv::NeedFor(1, 2) == 9 * 2);
     CHECK(lv::NeedFor(1, 4) == 16 * 2);
     CHECK(lv::NeedFor(1, 16) == 60 * 2);
-    CHECK(lv::NeedFor(30, 16) == 5710 * 2);
+    CHECK(lv::NeedFor(30, 16) == 5710 * 109 / 10);
     for (int p : {1, 2, 4, 16}) {
         for (int l = 1; l <= 30; ++l) {
             CHECK(lv::NeedFor(l, p) == Formula(l, p));
@@ -70,7 +78,7 @@ TEST_CASE("rogue level: XP carries over and several levels fall due at once") {
     CHECK(lv::AddXp(p, 5, 1) == 0);
     CHECK(p.level == 1);
     CHECK(p.xp_into == 5);
-    CHECK(lv::AddXp(p, 7 + 22 + 36 + 6, 1) == 3);      // 12, 22, 36 needed (x 2, review-0144-kw)
+    CHECK(lv::AddXp(p, 7 + 22 + 43 + 6, 1) == 3);    // 12, 22, 43 needed (x 2, x 2, x 2.4)
     CHECK(p.level == 4);
     CHECK(p.xp_into == 6);
     // the party size taken when a level begins
@@ -676,5 +684,62 @@ TEST_CASE("build-trial-child-start-0144: Adult Link is offered to a child once, 
     for (const lv::Row& r : lv::Table()) {
         if (r.ages != lv::kAgeAdult) continue;
         CHECK_MESSAGE(lv::Weight(r, child, lv::Table()) == 0, std::string(r.name));
+    }
+}
+
+// build-trial-xp-strength-0152 (owner trial-plus 12-20: no slower level ups): the scripted waves 1-10 mix (every
+// planned entry of each wave, bosses on, at most 20 to 40 kills a player a wave as the live caps allow) reaches within
+// 15 % of the levels the old rule (cost only; elite x 5, champion / boss x 3; need x 2) reached, for 1 to 8 players.
+TEST_CASE("build-trial-xp-strength-0152: the pace: every wave 1-20 levels as before, the first level up in wave 1") {
+    // review-build-trial-xp-strength-0152: the new XP grows with the wave (wave 1 ~ the old, wave 10 ~5x), so the pace is
+    // checked after EVERY wave, not only at the end: the average level reached is never really under the old rule's
+    // (cost only, elite x 5, champion/boss x 3; need x 2), at most about one over it, and every seed has its first level up in wave 1.
+    namespace rw = CoopRogueWaves;
+    const auto old_xp = [](const rw::KindRow& k, bool elite) -> std::uint64_t {
+        if (k.tier == rw::Tier::boss || k.tier == rw::Tier::champion) return k.cost * 3u;
+        return k.cost * (elite ? 5u : 1u);
+    };
+    const auto old_levels = [](std::uint64_t xp, int party) {
+        int l = 1;
+        for (;;) {
+            const std::uint64_t need = static_cast<std::uint64_t>(lv::BaseFor(l)) * (10 + 6 * (party - 1)) / 10 * 2;
+            if (xp < need) return l;
+            xp -= need;
+            ++l;
+        }
+    };
+    constexpr unsigned kWaves = 20;
+    constexpr int kSeeds = 100;
+    for (int party : {1, 2, 3, 4, 8}) {
+        for (unsigned cap : {20u, 30u, 40u}) {
+            std::array<double, kWaves + 1> before{}, after{};
+            for (std::uint64_t seed = 1; seed <= kSeeds; ++seed) {
+                std::uint64_t old_total = 0;
+                lv::Progress now;
+                for (unsigned w = 1; w <= kWaves; ++w) {
+                    const auto plan = rw::Plan(seed, w, static_cast<unsigned>(party), rw::PlanOptions{true, 0});
+                    for (std::size_t i = 0; i < plan.size() && i < cap * static_cast<unsigned>(party); ++i) {
+                        const rw::KindRow* row = rw::RowAt(plan[i].kind);
+                        REQUIRE(row != nullptr);
+                        old_total += old_xp(*row, plan[i].elite);
+                        lv::AddXp(now, rw::XpOf(*row, plan[i].elite, w), party);
+                    }
+                    if (w == 1) {
+                        INFO("party " << party << " cap " << cap << " seed " << seed);
+                        CHECK(now.level >= 2);   // the first level up comes in wave 1
+                    }
+                    before[w] += old_levels(old_total, party);
+                    after[w] += now.level;
+                }
+            }
+            for (unsigned w = 1; w <= kWaves; ++w) {
+                INFO("party " << party << " cap " << cap << " wave " << w << " before " << before[w] / kSeeds << " after "
+                              << after[w] / kSeeds);
+                CHECK(after[w] / kSeeds >= before[w] / kSeeds - (w <= 10 ? 0.5 : 0.75));
+                CHECK(after[w] / kSeeds <= before[w] / kSeeds + 1.05);
+            }
+            CHECK(after[10] >= before[10] * 0.85);   // (the end of wave 10 within +-15 %, the brief's line)
+            CHECK(after[10] <= before[10] * 1.15);
+        }
     }
 }

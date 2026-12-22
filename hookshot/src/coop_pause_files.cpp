@@ -26,6 +26,7 @@
 #include "coop_host_sym.h"
 #include "coop_problem_ask.h"
 #include "coop_mod_library.h"
+#include "coop/protocol/ini_text.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -95,7 +96,7 @@ std::string ReadText(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     std::ostringstream s;
     s << f.rdbuf();
-    return s.str();
+    return coop::protocol::ini_text(s.str());   // (coop.ini / coop-options.ini as Notepad may save them: fix-coop-ini-bom-0152)
 }
 
 // Written whole (CoopFileWrite::WriteWhole: a new file beside it, then moved over the old one, the move tried again for a

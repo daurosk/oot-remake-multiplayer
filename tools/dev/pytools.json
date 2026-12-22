@@ -67,6 +67,7 @@
   {"name": "Hookshot autotest driver tests", "area": "autotest", "run": ["python", "tools/autotest/tests/test_hookshot.py", "-v"], "lock": "autotest-scenarios", "cost": 57.8},
   {"name": "Ocarina key/note table tests", "area": "autotest", "run": ["python", "tools/autotest/tests/test_ocarina_notes.py", "-v"], "lock": "autotest-scenarios", "cost": 23.1},
   {"name": "Live play-test kit tests (desync check, MCP server)", "area": "autotest", "run": ["python", "tools/autotest/tests/test_playtest.py", "-v"], "cost": 24.4},
+  {"name": "Play-test tool page tests (every tool has a row in docs/playtest-agents.md)", "area": "autotest", "run": ["python", "tools/autotest/tests/test_playtest_tool_page.py", "-v"]},
   {"name": "Session server start checks + watchdog kill-on-close job", "area": "autotest", "run": ["python", "tools/autotest/tests/test_server_alive.py", "-v"], "cost": 16.7},
   {"name": "Sync digest compare tests", "area": "autotest", "run": ["python", "tools/autotest/tests/test_compare_digest.py", "-v"], "cost": 3.2},
   {"name": "Play-test bridge client and MCP tools tests (fake bridge)", "area": "autotest", "run": ["python", "tools/autotest/tests/test_playtest_bridge.py", "-v"], "xdist": 8, "cost": 46.3},

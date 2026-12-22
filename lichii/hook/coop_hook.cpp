@@ -1048,6 +1048,9 @@ public:
             for (const auto& f : CoopDungeon::LiveFlags()) {
                 session_->share_one_way(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
+            for (const auto& k : CoopDungeon::LiveKeys()) {  // cow bones: the rupee is had, the bone stays
+                session_->share_one_way(coop::protocol::FlagKey::key64_flag(k.key));
+            }
         }
         if (item_pickups_ && CoopChests::On()) {  // one way: an opened chest never closes again
             for (const auto& k : CoopChests::Keys()) {

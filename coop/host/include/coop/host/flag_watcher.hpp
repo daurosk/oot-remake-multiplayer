@@ -213,7 +213,11 @@ class FlagWatcher {
   // state, reset when the room is left: docs/dungeon.md "Live dungeon
   // actions"): shared one way like a pickup (a 1 is sent and written, a 0 is
   // never sent and never written over a 1), and never written back after a
-  // load (the room must be able to reset). False: already one way.
+  // load (the room must be able to reset). Also a 64-bit key the game resets
+  // per visit (ResetTypeValue 88) when its object stays and only its state is
+  // the group's (a cow bone that gave its rupee): never noted in
+  // take_written_for_others, which would take the object away. False: already
+  // one way, or a pickup.
   bool share_one_way(FlagKey key);
   // A named Bool the game only ever lowers (issue 84: Mido's blocker, 1 until
   // he lets Link by, never set back to 1 by the game): a 1 from the group

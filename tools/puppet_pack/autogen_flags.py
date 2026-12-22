@@ -4,6 +4,8 @@ Run by a developer against their own romfs dump; nothing from the game is in thi
 
     python -m puppet_pack.autogen_flags --romfs <romfs> --saves <progress.sav>... [--all]
     python -m puppet_pack.autogen_flags --romfs <romfs> --capstans   (kCapstanDirs, the mirrors' saved Ints)
+    python -m puppet_pack.autogen_flags --romfs <romfs> --instances [--saves <progress.sav>...]
+                                                    (kOpenHoles and kLiveKeys, what a placed object saves itself)
 
 Every scene of Banc is read (the dungeons' and, since flag-census phase 2, the overworld's). A name is
 only right if the game saves it: with --saves, a scene with any hash missing from the Bool table of any
@@ -314,6 +316,91 @@ def read_capstans(romfs, dicts=None):
     raise ValueError(f"no struct {CAPSTAN_STRUCT} in GameDataList")
 
 
+HOLE = "Obj_InsideJabu_Jabu_Hole_"
+HOLE_STRUCT = "IsOpenHole"
+BONE = "Obj_Gerudo_CowBoneDecoration_"
+ONE_TIME = 24  # ResetTypeValue of a saved flag or key the game never resets
+PER_VISIT = 88  # ResetTypeValue of a placement's key the game resets with its area (a pot's)
+OWN_SCENES = ("DreamWorld",)  # the dream battles: one player's own
+
+
+def instances(bancs, members, keys):
+    """What a placed object's own AI saves (design-census-families-rest phase 11).
+    bancs: [(scene, Banc document)]; members: {member Hash: Value} of HOLE_STRUCT; keys: {placement Hash:
+    ResetTypeValue} of Bool64bitKey. -> (holes [(Bool hash, scene, placement Hash)] sorted: every Jabu hole with a
+    member; bones [(placement Hash, scene, actor)] sorted by scene, actor, Hash: every cow bone with a key)."""
+    holes, bones = set(), set()
+    for scene, root in bancs:
+        for a in root.get("Actors", []) or []:
+            name, placement = a.get("Gyaml", ""), _int(a.get("Hash", 0))
+            if name.startswith(HOLE) and murmur3(str(placement)) in members:
+                holes.add((murmur3(f"{HOLE_STRUCT}.{placement}"), scene, placement))
+            elif name.startswith(BONE) and scene not in OWN_SCENES and placement in keys:
+                bones.add((placement, scene, name))
+    return sorted(holes), sorted(bones, key=lambda r: (r[1], r[2], r[0]))
+
+
+def instance_tables(source):
+    """coop_dungeon.cpp's text -> (rows of kOpenHoles, rows of kLiveKeys), as instances() gives them."""
+    out = []
+    for table, row in (("kOpenHoles", r'\{(0x[0-9a-f]+), "(\w+)", (\d+)ull\}'),
+                       ("kLiveKeys", r'\{(0x[0-9a-f]+), "(\w+)", "(\w+)"\}')):
+        m = re.search(table + r"\s*=[^\n]*\n(.*?)\n\}\);", source, re.S)
+        if not m:
+            raise ValueError(f"no {table} table")
+        rows = re.findall(row, m.group(1))
+        if len(rows) != m.group(1).count("{0x"):
+            raise ValueError(f"a {table} row did not parse")
+        out.append(rows)
+    return ([(int(h, 16), scene, int(p)) for h, scene, p in out[0]],
+            [(int(k, 16), scene, name) for k, scene, name in out[1]])
+
+
+def check_instances(holes, bones, members, bools, keys, tabs, bool_sets=()):
+    """holes, bones: instances(); members, keys: its inputs; bools: {Bool hash: ResetTypeValue}; tabs:
+    instance_tables(); bool_sets: save_bools() of each save. -> list of errors (empty: the tables are the game's)."""
+    errors = []
+    for h, _scene, placement in holes:
+        if members.get(murmur3(str(placement))) != h:
+            errors.append(f"hole {placement}: not in {HOLE_STRUCT} as {h:#010x}")
+        if bools.get(h) != ONE_TIME:
+            errors.append(f"hole {placement}: Bool {h:#010x} is not a saved Bool ({bools.get(h)})")
+        if not all(h in s for s in bool_sets):
+            errors.append(f"hole {placement}: Bool {h:#010x} is not in every save's Bool table")
+    for m in sorted(set(members) - {murmur3(str(p)) for _h, _s, p in holes}):
+        errors.append(f"{HOLE_STRUCT} member {m:#010x} has no hole")
+    for placement, scene, name in bones:
+        if keys[placement] != PER_VISIT:
+            errors.append(f"{scene} {name} {placement:#018x}: key of reset type {keys[placement]}, not {PER_VISIT}")
+    for what, rows, tab in (("kOpenHoles", holes, tabs[0]), ("kLiveKeys", bones, tabs[1])):
+        if list(rows) != list(tab):
+            errors.append(f"{what} is not the game's: {sorted(set(rows) ^ set(tab)) or 'order'}")
+    return errors
+
+
+def read_instances(romfs, dicts=None):
+    """-> (holes, bones, members, bools, keys) read from the romfs."""
+    if dicts is None:
+        dicts = zs.Dicts.from_romfs(romfs)
+
+    def load(path):
+        with open(path, "rb") as f:
+            return byml.loads(dicts.decompress(f.read()))
+
+    bancs = [(os.path.basename(os.path.dirname(p)), load(p))
+             for p in sorted(glob.glob(os.path.join(romfs, "Banc", "*", "*.bcett.byml.zs")))]
+    data = load(os.path.join(romfs, "GameData", "GameDataList.Product.110.byml.zs"))["Data"]
+    members = {}
+    for s in data.get("Struct", []) or []:
+        if _int(s["Hash"]) == murmur3(HOLE_STRUCT):
+            members = {_int(m["Hash"]): _int(m["Value"]) for m in s.get("DefaultValue", []) or []}
+    if not members:
+        raise ValueError(f"no struct {HOLE_STRUCT} in GameDataList")
+    bools = {_int(r["Hash"]): r.get("ResetTypeValue") for r in data.get("Bool", []) or []}
+    keys = {_int(r["Hash"]): r.get("ResetTypeValue") for r in data.get("Bool64bitKey", []) or []}
+    return (*instances(bancs, members, keys), members, bools, keys)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--romfs", required=True)
@@ -322,7 +409,27 @@ def main(argv=None):
     p.add_argument("--all", action="store_true", help="also the player-own ones (as comments)")
     p.add_argument("--capstans", action="store_true",
                    help="check coop_dungeon.cpp's kCapstanDirs against the romfs (the mirrors' saved Ints) and print it")
+    p.add_argument("--instances", action="store_true",
+                   help="check coop_dungeon.cpp's kOpenHoles and kLiveKeys against the romfs (and --saves) and print them")
     a = p.parse_args(argv)
+    if a.instances:
+        holes, bones, members, bools, keys = read_instances(a.romfs)
+        for h, scene, placement in holes:
+            print(f'    {{{h:#010x}, "{scene}", {placement}ull}},')
+        for placement, scene, name in bones:
+            print(f'    {{{placement:#018x}, "{scene}", "{name}"}},')
+        sets = []
+        for path in a.saves or []:
+            with open(path, "rb") as f:
+                sets.append(save_bools(f.read()))
+        with open(SOURCE, encoding="utf-8") as f:
+            errors = check_instances(holes, bones, members, bools, keys, instance_tables(f.read()), sets)
+        if errors:
+            print("autogen_flags --instances: FAIL\n" + "\n".join(errors), file=sys.stderr)
+            return 1
+        print(f"autogen_flags --instances: OK, {len(holes)} holes, {len(bones)} cow bones, {len(sets)} saves",
+              file=sys.stderr)
+        return 0
     if a.capstans:
         rows, members, ints = read_capstans(a.romfs)
         with open(SOURCE, encoding="utf-8") as f:
@@ -335,7 +442,7 @@ def main(argv=None):
         print(f"autogen_flags --capstans: OK, {len(rows)} mirrors", file=sys.stderr)
         return 0
     if not a.saves:
-        p.error("--saves is required (unless --capstans)")
+        p.error("--saves is required (unless --capstans or --instances)")
     bool_sets = []
     for path in a.saves:
         with open(path, "rb") as f:

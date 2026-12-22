@@ -25,7 +25,6 @@ family GanonCastle_CastleGate
 family GanonCastle_FireWall
 family GanonCastle_FireWallCircle
 family GanonCastle_MasterSword
-family Gerudo_CowBoneDecoration
 family Gerudo_PalmFruit
 family Gerudo_PalmTree
 family Gerudo_StoneStatue
@@ -38,7 +37,6 @@ family InsideGanonCastle_Core
 family InsideGanonCastle_GlassTruth
 family InsideGanonCastle_RayShaft
 family InsideGanonCastle_SinkFloor
-family InsideJabu_Jabu_Hole
 family InsideJabu_Jabu_Stone_Water
 family Kakariko_Area
 family LakeHrl_Aquarium

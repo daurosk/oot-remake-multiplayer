@@ -442,6 +442,24 @@ TEST_CASE("flag watcher: a one-way change refused after the host's save load is 
   CHECK(w.pending() == 0);
 }
 
+TEST_CASE("flag watcher: a pickup never becomes one way, and a one-way key is no pickup for the game to remove") {
+  const FlagKey taken = FlagKey::key64_flag(0x71fd2ef100000001);
+  const FlagKey state_key = FlagKey::key64_flag(0x71fd2ef100000002);
+  FakeStore store = game();
+  store.values[taken] = entry(taken, 0);
+  store.values[state_key] = entry(state_key, 0);
+  FlagWatcher w(shared(), FlagRole::player);
+  CHECK(w.share_pickup(taken));
+  CHECK_FALSE(w.share_one_way(taken));
+  CHECK(w.share_one_way(state_key));
+  w.frame(store);
+  w.receive(state({entry(taken, 1), entry(state_key, 1)}));
+  w.frame(store);
+  CHECK(store.get(taken) == 1);
+  CHECK(store.get(state_key) == 1);
+  CHECK(w.take_written_for_others() == std::vector{taken});
+}
+
 TEST_CASE("flag watcher: a snapshot is held until its last part, then written") {
   FakeStore store = game();
   store.set(kKey1, 1);

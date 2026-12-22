@@ -106,6 +106,20 @@ struct CapstanDir {
 
 std::span<const CapstanDir> CapstanDirs();
 
+// A hole of Jabu-Jabu's room 2 that opened (design-census-families-rest phase 11). Each Obj_InsideJabu_Jabu_Hole_A_01
+// keeps a saved Bool, "IsOpenHole.<the hole placement's Hash, decimal>", a member of the GameDataList struct
+// IsOpenHole: its AI writes it once it has opened and reads it when it is made (true -> it is made open). Three of the
+// four also open from a shared flag (InsideJabuJabuBelly_HoleOpend_01..03); without this one a hole another player had
+// opened played its opening again after a reload.
+struct OpenHole {
+    std::uint32_t hash;  // the Bool
+    const char* scene;   // Banc folder
+    std::uint64_t hole;  // the hole placement's Hash
+};
+
+// Shared as the named flags are (Merge). Generated and checked by autogen_flags.py --instances.
+std::span<const OpenHole> OpenHoles();
+
 // One lock placement and its door's Bool. A door has one or two locks.
 struct LockDoor {
     std::uint64_t lock;  // the lock placement's Hash
@@ -163,6 +177,13 @@ std::span<const Key> Keys();
 // (CoopPickups), chests (CoopChests), Boss Rush (DreamWorld) or the minigames' targets: each player's own. One-time,
 // as Keys(): `dungeon` is the area (Banc folder) here.
 std::span<const Key> WorldKeys();
+
+// Placement keys the game resets with their area (ResetTypeValue 88, as a pot's) whose object stays and only its state
+// changes: the cow bones of Gerudo's Fortress and the Training Ground. A hit gives one rupee (a red one in the Training
+// Ground) and the bone's AI writes its key; while it is 1 the bone only shakes. Shared one way, as LiveFlags(): the
+// first hit is everyone's, each game's own reset gives the next visit its rupee again. Not the dream battles' two
+// (one player's own). Generated and checked by autogen_flags.py --instances.
+std::span<const Key> LiveKeys();
 
 // Adds the dungeon flags and keys to `shared` when `on`, making the list when there is
 // none. Flags already there are kept once. Returns how many it added.

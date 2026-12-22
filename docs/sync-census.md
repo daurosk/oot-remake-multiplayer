@@ -10,9 +10,9 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (222 carried, 122 per player, 89 scenery, 72 derived, 61 undecided)
+- Families: 566 (224 carried, 122 per player, 89 scenery, 72 derived, 59 undecided)
 - Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
-- Saved flags read or set by room graphs: 1621 (922 named by a shared list, 590 per player, 109 undecided)
+- Saved flags read or set by room graphs: 1621 (923 named by a shared list, 589 per player, 109 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -22,7 +22,8 @@ A carrier delivers only its own plugs: world and take the life (Dead, Logic_Aliv
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
 event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's
-Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
+Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,
+open holes = coop_dungeon.cpp kOpenHoles.
 bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).
 **derived** = each game computes it from state that is shared: made and removed by its room's logic only (no
 plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that
@@ -259,7 +260,7 @@ on the way needs another object's state too.
 | `GerudoValley_Heart_Piece` | 2 | 0 | GerudoValley | carried | take |
 | `GerudoValley_SignBoard` | 4 | 0 | GerudoValley, HountedWasteland | carried | world, take |
 | `GerudoValley_WaterFall_Big` | 2 | 0 | GerudoValley | scenery | no logic node, no life, no AI in its pack |
-| `Gerudo_CowBoneDecoration` | 15 | 0 | DreamWorld, GerudoFortress, GerudoTrainingGround | undecided |  |
+| `Gerudo_CowBoneDecoration` | 15 | 0 | DreamWorld, GerudoFortress, GerudoTrainingGround | carried | keys |
 | `Gerudo_FlyingCarpetFloor` | 2 | 0 | HountedWasteland | scenery | A floor to stand on; nothing changes it (scenery). |
 | `Gerudo_GlassTruth` | 3 | 0 | GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_HangingSign` | 8 | 0 | GerudoFortress, GerudoValley | scenery | It swings in the game of the player who hits it (scenery). |
@@ -347,7 +348,7 @@ on the way needs another object's state too.
 | `InsideGanonCastle_SpiderWeb` | 1 | 1 | InsideGanonCastle | carried | world, take, keys |
 | `InsideGanonCastle_SwitchShutter` | 33 | 33 | DreamWorld, InsideGanonCastle | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `InsideJabu_Jabu_ElevatorLift` | 3 | 3 | DreamWorld, InsideJabuJabuBelly | carried | platforms, lift ride |
-| `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | undecided |  |
+| `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | carried | open holes |
 | `InsideJabu_Jabu_HoleFloorFrame` | 5 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
 | `InsideJabu_Jabu_MoveFloor` | 1 | 1 | InsideJabuJabuBelly | carried | platforms, lift ride |
 | `InsideJabu_Jabu_RoofBlackFade` | 1 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
@@ -1238,7 +1239,6 @@ Flags a hook or host list names are only counted above.
 | `HavePlayedEvent.Get_StoneOfWater_MeetRuto` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
-| `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | undecided |  |
 | `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | per player | A hint, a lesson or Navi's help for this player alone. |
 | `HavePlayedEvent.NaviTips_Gauntlet_01` | Bool | GerudoTrainingGround | GerudoTrainingGround | per player | A hint, a lesson or Navi's help for this player alone. |

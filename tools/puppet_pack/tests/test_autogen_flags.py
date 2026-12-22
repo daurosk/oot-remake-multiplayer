@@ -129,6 +129,53 @@ class CapstanTest(unittest.TestCase):
             self.assertEqual(h, af.murmur3(f"{af.CAPSTAN_STRUCT}.{m}"))
 
 
+class InstanceTest(unittest.TestCase):
+    """What a placed object saves itself: the Jabu holes and the cow bones (design-census-families-rest phase 11)."""
+
+    @staticmethod
+    def world():
+        hole, bone = af.HOLE + "A_01", af.BONE + "B_01"
+        bancs = [("InsideJabuJabuBelly", {"Actors": [{"Gyaml": hole, "Hash": 11}, {"Gyaml": af.HOLE + "A_03", "Hash": 12},
+                                                     {"Gyaml": "Obj_InsideJabu_Jabu_HoleFloorFrame_A_01", "Hash": 13}]}),
+                 ("GerudoFortress", {"Actors": [{"Gyaml": bone, "Hash": 21}, {"Gyaml": "Obj_Pot_A_01", "Hash": 22}]}),
+                 ("DreamWorld", {"Actors": [{"Gyaml": bone, "Hash": 23}]})]
+        members = {af.murmur3("11"): af.murmur3("IsOpenHole.11")}
+        bools = {v: af.ONE_TIME for v in members.values()}
+        keys = {21: af.PER_VISIT, 22: af.PER_VISIT, 23: af.PER_VISIT}
+        return bancs, members, bools, keys
+
+    def test_holes_with_a_saved_bool_and_bones_outside_the_dream(self):
+        bancs, members, bools, keys = self.world()
+        holes, bones = af.instances(bancs, members, keys)
+        self.assertEqual(holes, [(af.murmur3("IsOpenHole.11"), "InsideJabuJabuBelly", 11)])
+        self.assertEqual(bones, [(21, "GerudoFortress", af.BONE + "B_01")])
+        saves = [{holes[0][0]}]
+        self.assertEqual(af.check_instances(holes, bones, members, bools, keys, (holes, bones), saves), [])
+
+    def test_a_wrong_table_or_reset_type_fails(self):
+        bancs, members, bools, keys = self.world()
+        holes, bones = af.instances(bancs, members, keys)
+        good = (holes, bones, members, bools, keys, (holes, bones))
+
+        def bad(at, value, saves=()):
+            args = list(good)
+            args[at] = value
+            return af.check_instances(*args, saves)
+        self.assertTrue(bad(5, ([], bones)))
+        self.assertTrue(bad(5, (holes, [])))
+        self.assertTrue(bad(3, {holes[0][0]: 9}))  # reset per visit: not saved
+        self.assertTrue(bad(4, {21: af.ONE_TIME}))  # one-time: belongs with the pickups
+        self.assertTrue(bad(2, {**members, 5: 6}))  # a member with no hole
+        self.assertTrue(bad(5, (holes, bones), [set()]))  # a name no save has
+
+    def test_the_sources_tables_read(self):
+        with open(af.SOURCE, encoding="utf-8") as f:
+            holes, bones = af.instance_tables(f.read())
+        self.assertEqual((len(holes), len(bones)), (4, 13))
+        for h, _scene, placement in holes:
+            self.assertEqual(h, af.murmur3(f"{af.HOLE_STRUCT}.{placement}"))
+
+
 GAME = os.environ.get("COOP_TEST_ROMFS", "")
 TABLE = os.path.join(os.path.dirname(__file__), "..", "..", "..", "lichii", "hook", "coop_dungeon.cpp")
 
@@ -162,6 +209,13 @@ class OnTheDumpTest(unittest.TestCase):
             tab = af.capstan_table(f.read())
         self.assertEqual(af.check_capstans(rows, members, ints, tab), [])
         self.assertEqual((len(rows), len(members)), (3, 3))
+
+    def test_the_instance_tables_are_the_games(self):
+        holes, bones, members, bools, keys = af.read_instances(GAME)
+        with open(af.SOURCE, encoding="utf-8") as f:
+            tabs = af.instance_tables(f.read())
+        self.assertEqual(af.check_instances(holes, bones, members, bools, keys, tabs), [])
+        self.assertEqual((len(holes), len(bones)), (4, 13))
 
 
 if __name__ == "__main__":

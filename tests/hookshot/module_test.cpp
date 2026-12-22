@@ -1581,6 +1581,19 @@ TEST_CASE("hookshot: the event pause (patch 0067, design-pause-run-v2 phase 1): 
     CHECK(dbno.find("Step(guest, unseen_, Pending::unseen, want_.emitter, main_base, want_.lying)") != std::string::npos);
 }
 
+TEST_CASE("hookshot: the PvP stun asks with the crawl's own-ask of our Link, no copy kept (fix-stale-ai-node-new-link-0152)") {
+    // A node kept by the stun outlived its Link over a scene change or a save load. The crawl forgets it with the Link.
+    const std::string stun = ReadFile(kRepo / "lichii" / "hook" / "coop_pvp_stun_game.cpp");
+    const std::size_t from = stun.find("struct State {");
+    REQUIRE(from != std::string::npos);
+    const std::string state = stun.substr(from, stun.find("\n};", from) - from);
+    CHECK(state.find("node") == std::string::npos);
+    CHECK(state.find("bsa") == std::string::npos);
+    CHECK(stun.find("TheCrawl().LinkAsk()") != std::string::npos);
+    CHECK(stun.find("RequestFromAction(action, own.node)") != std::string::npos);
+    CHECK(stun.find("c.x[0] = own.bsa;") != std::string::npos);
+}
+
 TEST_CASE("hookshot: the camera switcher (patch 0064, cam-shake-0131) is one row after 0059's, the Crawl bit is set there, on the game's thread") {
     // patches-v4 0014 (v3 0064): one wrap site, the module's id.
     const std::string patch = V4("0014-coop-v4-world-wraps.patch");

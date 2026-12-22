@@ -515,12 +515,10 @@ thread_local bool t_copy_game = false;
 bool HeldFreeHere() {
     return CoopLiftPlayerGame::HeldFree() && !CoopPauseWorld::OurInputOff();
 }
-// Our Link's BSA, from the action-verb wrap's held asks (crawl.IsOurs), for the aim fallback's main-verb read.
-std::atomic<std::uint64_t> g_held_bsa{0};
 // The aim fallback (LICHII_COOP_CARRY_FREE_AIMSTICK=1, off): held free and our Link's main verb aims (121 / 5).
 bool HeldAimPass(bool held_free) {
     if (!held_free || !CoopLiftPlayerGame::CarryFreeAimStick()) return false;
-    const std::uint64_t bsa = g_held_bsa.load(std::memory_order_relaxed);
+    const std::uint64_t bsa = CoopDbno::Body::TheCrawl().OurBsa();  // (this Link's: none kept from an old one)
     std::int32_t main_now = 0;
     return bsa != 0 &&
            CoopRuntime::Read(CoopBossNative::addr::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), &main_now,
@@ -6404,7 +6402,6 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // taken while it is in Wait already, else rewritten in place to Wait and let through (HeldVerb, RequestToWait).
         // After the PvP stun (a stunned Link stays stunned) and before the boss table (our Link is no boss).
         if (!t_own_call && crawl.IsOurs(x[0]) && HeldFreeHere()) {
-            g_held_bsa.store(x[0], std::memory_order_relaxed);
             std::int32_t main_now = 0;
             const auto ask = CoopBossNative::ActionFromRequest(r);
             if (ask && ask->slot == static_cast<std::int32_t>(CoopLiftPlayer::kMainSlot) &&

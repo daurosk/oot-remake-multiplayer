@@ -2398,12 +2398,18 @@ private:
         std::uint64_t zero_hit_at = 0;
         std::optional<coop::protocol::HitRecord> zero_hit_record;
         std::optional<coop::protocol::HitRecord> stun_record;  // the record our next stun DAMAGE 0 carries
+        // fix-owner-boss-guest-stun-0152: where that hit landed (the Life's hit place, Seen::hit_at: King Dodongo's
+        // mouth, Gohma's eye, Barinade's body, Big Octo's back). The stun's DAMAGE 0 carries it as hit_at, as a life
+        // hit's DAMAGE does, so the owner's replay lands on the weak point, not at the boss's origin.
+        std::optional<coop::protocol::Vec3> zero_hit_place;
+        std::optional<coop::protocol::Vec3> stun_place;  // the place our next stun DAMAGE 0 carries
         // design-enemy-sync phase 4 (step 3), owner side: the newest DAMAGE 0 with a hit record (another game's stun
         // on its copy), when it came and from whom; and the last HANDOVER_ASK we answered for it (0: none since its
         // last owner news).
         std::uint64_t stun_in_at = 0;
         std::optional<coop::protocol::HitRecord> stun_in_record;
         std::uint8_t stun_in_from = 0;
+        std::optional<coop::protocol::Vec3> stun_in_place;  // fix-owner-boss-guest-stun-0152: its DAMAGE's hit_at
         std::uint64_t asked_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
         // A hurt asked of the game: drops up to this much are not our hits.

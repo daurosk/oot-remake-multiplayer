@@ -18,7 +18,6 @@ family DodongoCave_LavaFall
 family DodongoCave_StoneTablet
 family DreamWorldTimerManager
 family Dream_Battle_StoneMonument
-family FallingIcicle
 family Fan
 family Fire
 family FireTemple_Fire

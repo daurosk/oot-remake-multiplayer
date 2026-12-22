@@ -896,6 +896,9 @@ class Client {
   std::uint32_t resets_sent_ = 0;
   std::map<FlagKey, std::uint32_t> reset_counts_;
   bool take_count(const protocol::FlagDelta& delta);  // true: for our game
+  // HOST named us while we owed count changes and the room (FLAG_LOAD) was not in: taken when it is (apply_shared).
+  bool held_host_ = false;
+  void take_held_host(std::uint8_t channel);
   std::uint8_t host_number_ = 0;
   bool no_host_ = false;   // the last LOBBY_BANS carried lobby_bans::no_host (this connection)
   struct EarlyMessage {

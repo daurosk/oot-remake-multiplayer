@@ -848,16 +848,31 @@ void Client::service(std::uint32_t wait_ms) {
                        std::get<proto::Refused>(refused).reason ==
                            proto::RefuseReason::bad_password) {
               on_receive(raw.data(), raw.size(), event.channelID);
-            } else if (state_ == State::connected && event.channelID <= proto::kChannelOwnership) {
+            } else if (event.channelID <= proto::kChannelOwnership &&
+                       (state_ == State::connected ||
+                        (state_ == State::handshaking && event.channelID != proto::kChannelSession))) {
               // fix-progress-loss-count-drops-0152: on a reliable channel ENet gave us this in the place of a message
               // of the server (an old connection of ours that the server still held sent it to this socket; ENet's
               // session number is 2 bits), so that message is lost for good. Joining again brings the whole state.
+              // Before WELCOME too, but for the session channel (a plain answer there is dropped as before, and a
+              // lost one ends in the handshake's own time-out): HOST and the snapshot may come before WELCOME, and
+              // the one this took the place of would be missing from a game that is let in a moment later.
               ++rejected_;
               if (config_.log) config_.log("coop: net: a message from the server did not open; joining again");
               end_attempt(DropReason::connection_lost);
             } else {
               ++rejected_;
             }
+          } else if (proto::Message stale;
+                     state_ == State::handshaking && event.channelID != proto::kChannelSession &&
+                     event.channelID <= proto::kChannelOwnership &&
+                     proto::decode(std::span<const std::uint8_t>(event.packet->data, event.packet->dataLength),
+                                   stale) != proto::Error::none) {
+            // The same before our keys are made: the server says nothing on these channels before them, so what does
+            // not even read as a message is an old connection's, in the place of one of this connection's.
+            ++rejected_;
+            if (config_.log) config_.log("coop: net: a message from the server did not open; joining again");
+            end_attempt(DropReason::connection_lost);
           } else {
             on_receive(event.packet->data, event.packet->dataLength,
                        event.channelID);
@@ -1736,6 +1751,7 @@ void Client::clear_shared() {
   resets_sent_ = 0;
   reset_counts_.clear();
   host_number_ = 0;
+  held_host_ = false;
   no_host_ = false;   // a new session: its server says again (LOBBY_BANS at join)
   race_ = false;  // a new session: off until its host's settings say on
 }
@@ -1768,6 +1784,15 @@ bool Client::on_host(std::uint8_t number) {
     send_flags(list, false);  // still pending until the new host answers
   }
   return true;
+}
+
+void Client::take_held_host(std::uint8_t channel) {
+  if (!std::exchange(held_host_, false) || !on_host(player_number_)) return;
+  Event event;
+  event.channel = channel;
+  event.kind = EventKind::host_changed;
+  event.player = player_number_;
+  push(std::move(event));
 }
 
 void Client::owe_count(const proto::FlagEntry& delta) {
@@ -2086,6 +2111,12 @@ void Client::check_join_timeouts(std::uint64_t now) {
 
 bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
                           std::optional<Event>& out) {
+  // A HOST that names us and waits for the room (below): the room comes next on this channel. Anything else first
+  // (a server that sends this connection no room): we host from here, as before.
+  if (held_host_ && channel == proto::kChannelProgress && !std::holds_alternative<proto::Host>(message) &&
+      !std::holds_alternative<proto::FlagLoad>(message)) {
+    take_held_host(channel);
+  }
   Event event;
   event.channel = channel;
   if (const auto* reset = std::get_if<proto::FlagReset>(&message)) {
@@ -2217,11 +2248,20 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     event.player = join->player_number;
     event.request_id = join->request_id;
   } else if (const auto* host = std::get_if<proto::Host>(&message)) {
+    // fix-progress-loss-count-drops-0152: named host while we owe count changes and this connection's room is not in
+    // yet (the server sends HOST, then FLAG_LOAD; a slow or lost datagram can part them by frames): we are not the host
+    // before the room is, because what we owe cannot go before it (send_counts) and a host's table or total stated
+    // first would be without a change the server may have already (its ack lost with the old connection). The server's
+    // value then won over the table, came back, and our game added that change a second time, for good.
+    held_host_ = host->player_number == player_number_ && host_number_ != player_number_ && !room_in_ &&
+                 !owed_.empty() && channel == proto::kChannelProgress;
+    if (held_host_) return true;
     if (!on_host(host->player_number)) return true;  // the same host again
     event.kind = EventKind::host_changed;
     event.player = host->player_number;
   } else if (const auto* load = std::get_if<proto::FlagLoad>(&message)) {
     on_room(load->room);
+    take_held_host(channel);  // (its HOST waited for the room: what we owe goes first)
     return true;
   } else {
     return true;  // nothing shared

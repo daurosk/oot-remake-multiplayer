@@ -362,13 +362,11 @@ std::uint64_t Client::to_client_time(std::uint64_t server_time_us) const {
   return apply_offset(server_time_us, -offset);
 }
 
-// fix-late-stamp-title-0152: whether a stamp-only stream (protocol::stamp_only) may go out stamped stamp_us. The first
-// offset after a held WELCOME is up to half the wait ahead and steps back at the first PONG; one sample stamped before
-// that step makes the server and every game drop the later ones as late (late_stamp) until the time has passed it. So
-// none goes before the first PONG, nor one stamped before the step and sent after it (a frame reads the time once).
+// fix-late-stamp-title-0152: whether a stamp-only stream (protocol::stamp_only) may go out stamped stamp_us. One stamped
+// before our server time stepped back (another server's clock after a reconnect) and sent after it (a frame reads the
+// time once) would make the server and every game drop the later ones as late (late_stamp) until the time has passed it.
 bool Client::stamp_is_sure(std::uint64_t stamp_us) const {
   const std::uint64_t now = now_us();
-  if (!pong_since_welcome_ && elapsed(now, welcomed_us_) < kFirstPongWaitUs) return false;
   const std::uint64_t server_now = apply_offset(now, used_offset_us(now));
   return stamp_us <= server_now || stamp_us - server_now <= SlewedTime::kMaxSlewUs;
 }
@@ -1129,7 +1127,6 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     if (auto sample = clock_sample(pong->ping_sender_time_us,
                                    pong->receiver_time_us, now)) {
       clock_.add(*sample);
-      pong_since_welcome_ = true;
     } else {
       ++rejected_;
     }
@@ -1353,9 +1350,8 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // HELLO out and WELCOME back are a first round trip: a rough first sample
   // until the PINGs give better ones.
   clock_.reset();
-  pong_since_welcome_ = false;
   used_offset_.reset();  // a new estimate: maybe another server's clock; its first offset is taken at once
-  if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
+  if (auto sample = welcome_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }
   next_ping_us_ = now;  // the first PING goes out in this service()

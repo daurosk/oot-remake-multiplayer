@@ -262,7 +262,7 @@ enum class SendRefusal : std::uint8_t {
   check,          // the protocol's own check refused it: type/channel/sender, or its body in encode (last_check_error())
   switched_off,   // its sync switch is off (build-sync-net-lanes-0144 P2)
   over_budget,    // over the send cap, a sheddable lane waits (P1)
-  clock,          // a stream placed by its stamp alone, while our server time is not sure (protocol::stamp_only)
+  clock,          // a stream placed by its stamp alone, stamped ahead of our server time (protocol::stamp_only)
   link,           // the encoded send itself failed
 };
 
@@ -791,10 +791,6 @@ class Client {
   PathMark path_mark_;  // enet_path.hpp
 
   ClockEstimator clock_;
-  // fix-late-stamp-title-0152: whether a PONG has given an offset since the WELCOME (welcomed_us_). Until then our
-  // server time can be seconds ahead (a held join), so stamp-only streams wait (send_on), at most kFirstPongWaitUs.
-  static constexpr std::uint64_t kFirstPongWaitUs = 1'000'000;
-  bool pong_since_welcome_ = false;
   bool stamp_is_sure(std::uint64_t stamp_us) const;
   mutable SlewedTime used_offset_;  // server_now_us(), to_server_time, to_client_time; reset with clock_ at a WELCOME
   std::int64_t used_offset_us(std::uint64_t local_now_us) const;

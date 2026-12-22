@@ -3633,10 +3633,10 @@ TEST_CASE("client: a run is its own world: scenes on the wire and the clock acro
   client.stop();
 }
 
-// fix-late-stamp-title-0152: the host lets a joiner in after 1.2 s: WELCOME's offset is ~600 ms ahead until the first
-// PONG. A stream its receivers judge by the stamp alone sends nothing from that wrong time, or they would drop all it
-// sends after the step as late (the server's OBJECT_SAMPLE rule, replayed here).
-TEST_CASE("client: after a held join no stamp-only stream goes out before the first PONG, nor with a stamp from before it") {
+// fix-late-stamp-title-0152: the host lets a joiner in after 1.2 s: the server time is never half that wait ahead, so it
+// does not step back at the first PONG, and what a stamp-only stream sends before and after it is all taken (the
+// server's OBJECT_SAMPLE rule, replayed here).
+TEST_CASE("client: after a held join the server time does not step back, and every stamp-only sample is taken") {
   using coop::net::SendRefusal;
   FakeServer server;
   Client client(config_for(server));
@@ -3653,7 +3653,7 @@ TEST_CASE("client: after a held join no stamp-only stream goes out before the fi
   server.send(w, proto::kChannelSession);
   REQUIRE(wait_event(client, server, events, EventKind::welcomed));
   REQUIRE(client.clock_offset_us().has_value());
-  REQUIRE(*client.clock_offset_us() > 400'000);
+  CHECK(*client.clock_offset_us() < 200'000);
 
   const auto object = [](std::uint64_t stamp) {
     proto::ObjectSample s;
@@ -3664,19 +3664,16 @@ TEST_CASE("client: after a held join no stamp-only stream goes out before the fi
   };
   const std::uint64_t early = client.server_now_us();
   const std::size_t from = server.received.size();
-  CHECK_FALSE(client.send(object(early)));
-  CHECK(client.last_send_refusal() == SendRefusal::clock);
-  proto::PlayerSample player;  // told apart by its sequence: not held
-  player.time = {early, 1};
-  player.position = proto::Vec3{1.0f, 2.0f, 3.0f};
-  CHECK(client.send(player));
+  CHECK(client.send(object(early)));  // before the first PONG
 
   REQUIRE(pump(client, server, [&] { return server.find<proto::Ping>().has_value(); }));
   const auto ping = std::get<proto::Ping>(server.received[*server.find<proto::Ping>()].message);
   server.send(proto::Pong{ping.sender_time_us, steady_us()}, proto::kChannelSession);
-  REQUIRE(pump(client, server, [&] { return *client.clock_offset_us() < 200'000; }));
+  pump(client, server, [] { return false; }, 100);
+  CHECK(client.clock_steps() == 1u);  // the first estimate only
+  CHECK(client.server_now_us() > early);
 
-  // Stamped before the step, sent after it.
+  // Stamped before a step back (another server's clock), sent after it.
   CHECK_FALSE(client.send(object(client.server_now_us() + 600'000)));
   CHECK(client.last_send_refusal() == SendRefusal::clock);
   std::uint64_t newest = 0;
@@ -3693,26 +3690,7 @@ TEST_CASE("client: after a held join no stamp-only stream goes out before the fi
       ++taken;
     }
   }
-  CHECK(taken == 3);
-  client.stop();
-}
-
-TEST_CASE("client: with no PONG at all the stamp-only streams start 1 s after WELCOME") {
-  FakeServer server;
-  Client client(config_for(server));
-  Events events;
-  REQUIRE(client.start());
-  welcome_client(client, server);
-  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
-  const auto send = [&] {
-    proto::ObjectSample s;
-    s.id = {proto::ObjectKind::placed, 0, 7};
-    s.state.time.server_time_us = client.server_now_us();
-    return client.send(s);
-  };
-  CHECK_FALSE(send());
-  pump(client, server, [] { return false; }, 1100);
-  CHECK(send());
+  CHECK(taken == 4);
   client.stop();
 }
 

@@ -27,6 +27,14 @@ std::optional<ClockSample> clock_sample(std::uint64_t t0_client_send,
   return ClockSample{round_trip, offset};
 }
 
+std::optional<ClockSample> welcome_sample(std::uint64_t hello_sent_us, std::uint64_t server_us, std::uint64_t now_us) {
+  if (now_us < hello_sent_us) return std::nullopt;
+  const std::uint64_t round_trip = now_us - hello_sent_us;
+  auto sample = clock_sample(now_us - std::min(round_trip, kWelcomeRoundUs), server_us, now_us);
+  if (sample) sample->round_trip_us = round_trip;
+  return sample;
+}
+
 void ClockEstimator::add(const ClockSample& sample) {
   samples_[next_] = sample;
   next_ = (next_ + 1) % kWindow;

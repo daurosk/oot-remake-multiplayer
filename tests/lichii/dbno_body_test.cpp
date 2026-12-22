@@ -188,7 +188,7 @@ std::vector<Made> RunFrame(Crawl& c, Guest& g, std::uint64_t now_ms, std::uint64
             m.s0 = call->s0;  // (patch 0056: the game's move + turn, or its mover's stop)
         } else if (m.function == bn::addr::kRequestActionVerb) {
             CHECK_FALSE(call->copy_game);  // our own downed Link: what it makes is ours (#189 is copies only)
-            CHECK(m.x0 == kBsa);
+            CHECK(m.x0 == c.OurBsa());
             CHECK(m.x1 == kBlock);
             g.Read(kBlock + bn::addr::kReqVerb, &m.verb, sizeof m.verb);
             r = result;
@@ -1019,6 +1019,47 @@ TEST_CASE("dbno body (fix-dbno-world-check-no-work-0144): a Link torn down or re
         CHECK(g_world_calls.front().second == kActor2);
     }
     g_world_yes.clear();
+}
+
+TEST_CASE("dbno body (fix-stale-ai-node-new-link-0152): another Link is never asked with the old Link's node") {
+    constexpr std::uint64_t kBsa2 = 0x1800, kNode2 = 0x3800;
+    const auto asked_node = [](Guest& g) {
+        std::uint64_t node = 0;
+        g.Read(kBlock + bn::addr::kReqNode, &node, sizeof node);
+        return node;
+    };
+    // Remade by a scene change or a save load: elsewhere, with the BSA at the same address, or the whole Link at the
+    // same address (seen as torn down in between).
+    for (const int remade : {0, 1, 2}) {
+        CAPTURE(remade);
+        Guest g;
+        MakeAs(g, "Wait", 1.0f);
+        Crawl c;
+        CrawlingAs(c, g, false);
+        REQUIRE(asked_node(g) == kNode);
+        const std::uint64_t actor = remade == 2 ? kActor : kActor2;
+        const std::uint64_t bsa = remade == 0 ? kBsa2 : kBsa;
+        if (remade == 2) {
+            const std::uint64_t none = 0;
+            g.Write(kActor + addr::kActorComponents, &none, sizeof none);
+            RunFrame(c, g, 1050);
+        }
+        MakeAs(g, "Wait", 1.0f, actor);
+        Crawl::Wanted w = Want(true, false, false, actor);
+        w.bsa = bsa;
+        for (std::uint64_t ms = 1100; ms < 3100; ms += 100) {  // the load's fade: no ask of his seen yet
+            c.Want(w);
+            CHECK(Verbs(RunFrame(c, g, ms)).empty());
+        }
+        std::vector<std::int32_t> verbs;
+        for (std::uint64_t ms = 3100; ms < 5000 && verbs.empty(); ms += 100) {
+            c.Want(w);
+            c.Skip(bsa, Req(verb::kWait, 2, kNode2), false);
+            verbs = Verbs(RunFrame(c, g, ms));
+        }
+        CHECK(verbs == std::vector<std::int32_t>{verb::kCrawl});
+        CHECK(asked_node(g) == kNode2);
+    }
 }
 
 TEST_CASE("dbno body: nothing is asked before our Link's own node is known, nor when up") {

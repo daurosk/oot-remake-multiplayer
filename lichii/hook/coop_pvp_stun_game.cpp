@@ -5,7 +5,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstring>
 #include <mutex>
 #include <tuple>
 #include <utility>
@@ -61,13 +60,6 @@ struct State {
     std::atomic<bool> looks_any{false};   // stuns.Any(): a stun look is on (or its 0 is due), phase 3
     CoopColors::PlayerStuns stuns;        // phase 3: whose body gets the stun look
     CoopColors::StunLooks looks;          // ... written (the calc thread, Next)
-    std::atomic<std::uint64_t> bsa{0};    // our Link's BSA (learnt at the wrap)
-    // Our Link's own asking node, slot and flags (the scheduler's Walk / Wait on its main slot), as the crawl learns
-    // them (coop_dbno_body.cpp Crawl::Skip).
-    std::uint64_t node = 0;
-    std::int32_t slot = 0;
-    std::uint32_t flags = 0;
-    bool learnt = false;
     std::uint64_t block = 0;  // our request's guest memory (one malloc)
     Pending pending = Pending::none;
     std::int32_t want = 0;     // the verb this frame's ask is for
@@ -181,20 +173,21 @@ void ShowLooks(State& s, CoopPuppet::Guest& guest, std::uint64_t now_ms) {
     s.looks_any.store(s.stuns.Any(), std::memory_order_release);
 }
 
-std::optional<CoopPuppet::Call> Ask(State& s, CoopPuppet::Guest& guest, std::uint64_t main_base) {
-    // (the lock is held; the block exists) As Crawl::Ask: the scheduler's own node, slot and flags.
+std::optional<CoopPuppet::Call> Ask(State& s, const CoopDbno::Body::Crawl::OwnAsk& own, CoopPuppet::Guest& guest,
+                                    std::uint64_t main_base) {
+    // (the lock is held; the block exists) As Crawl::Ask: this Link's scheduler's own node, slot and flags.
     coop::protocol::BossAction action;
-    action.slot = s.slot;
+    action.slot = own.slot;
     action.verb = s.want;
-    action.flags = s.flags;
+    action.flags = own.flags;
     action.changed = true;
-    const bn::Request r = bn::RequestFromAction(action, s.node);
+    const bn::Request r = bn::RequestFromAction(action, own.node);
     if (!guest.Write(s.block, r.data(), r.size())) {
         return std::nullopt;
     }
     CoopPuppet::Call c;
     c.function = main_base + bn::addr::kRequestActionVerb;
-    c.x[0] = s.bsa.load(std::memory_order_acquire);
+    c.x[0] = own.bsa;
     c.x[1] = s.block;
     c.x[2] = 1;
     s.pending = Pending::ask;
@@ -312,25 +305,17 @@ bool Skip(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, b
         return false;
     }
     State& s = S();
-    s.bsa.store(bsa, std::memory_order_release);
+    if (!s.on.load(std::memory_order_acquire)) {
+        return false;  // (no round)
+    }
     const auto a = bn::ActionFromRequest(request);
     if (!a) {
         return false;
     }
     const bool ground = a->verb == CoopDbno::Body::verb::kWalk || a->verb == CoopDbno::Body::verb::kWait;
-    std::uint64_t node = 0;
-    std::memcpy(&node, request.data() + bn::addr::kReqNode, sizeof node);
-    if (!ground && !s.on.load(std::memory_order_acquire)) {
-        return false;  // (no round: only the ground asks are read, to learn the node)
-    }
+    const auto own_ask = CoopDbno::Body::TheCrawl().LinkAsk();  // (the crawl's Skip read this request first)
     std::lock_guard lock(s.mutex);
-    if (ground && node != 0) {
-        s.node = node;  // the scheduler's own node, on its main slot
-        s.slot = a->slot;
-        s.flags = a->flags;
-        s.learnt = true;
-    }
-    const bool our_slot = s.learnt && a->slot == s.slot;
+    const bool our_slot = own_ask && own_ask->bsa == bsa && a->slot == own_ask->slot;
     const auto gate = s.round.OnGame(a->verb, our_slot, ground, SteadyMs());
     return gate == CoopPvpStun::Gate::skip;
 }
@@ -338,6 +323,7 @@ bool Skip(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, b
 std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                      std::uint64_t /*now_ms*/, std::uint64_t main_base) {
     State& s = S();
+    const auto own = CoopDbno::Body::TheCrawl().LinkAsk();
     std::lock_guard lock(s.mutex);
     const std::uint64_t now = SteadyMs();
     if (!after_call) {
@@ -350,7 +336,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
         if (!want || main_base == 0) {
             return std::nullopt;
         }
-        if (!s.learnt || s.bsa.load(std::memory_order_acquire) == 0) {
+        if (!own) {
             if (!std::exchange(s.unlearnt_noted, true)) {
                 LOG_INFO(Core, "coop: pvp stun: {} not asked: our Link's own asking node is not known yet", Name(*want));
             }
@@ -364,12 +350,12 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             s.pending = Pending::malloc;
             return c;
         }
-        return Ask(s, guest, main_base);
+        return Ask(s, *own, guest, main_base);
     }
     const Pending was = std::exchange(s.pending, Pending::none);
     if (was == Pending::malloc) {
         s.block = result;
-        return s.block != 0 ? Ask(s, guest, main_base) : std::nullopt;
+        return s.block != 0 && own ? Ask(s, *own, guest, main_base) : std::nullopt;
     }
     if (was == Pending::ask) {
         s.round.Answer(s.asked, result, now);

@@ -485,6 +485,16 @@ public:
     // the game's Crawl, any verb but Crawl and kPassVerbs, not our own call).
     // Learns our Link's own asking node.
     bool Skip(std::uint64_t bsa, const CoopBossNative::Request& request, bool own);
+    // Our Link's own ask as Skip learnt it from this Link (its scheduler's node, main slot and flags); nothing until
+    // his first Walk / Wait, and again from the moment he is another Link (Want) or torn down (EndGoneLink). The one
+    // copy: whoever asks a verb of our Link reads it here and keeps none (fix-stale-ai-node-new-link-0152).
+    struct OwnAsk {
+        std::uint64_t bsa = 0;
+        std::uint64_t node = 0;
+        std::int32_t slot = 0;
+        std::uint16_t flags = 0;
+    };
+    std::optional<OwnAsk> LinkAsk() const;
     // Whether `bsa` is our Link's (no lock; the wrap reads a request only then).
     bool IsOurs(std::uint64_t bsa) const noexcept {
         return bsa != 0 && bsa == bsa_.load(std::memory_order_acquire);
@@ -834,6 +844,7 @@ private:
     std::int32_t slot_ = 0;
     std::uint16_t flags_ = 0;
     bool learnt_ = false;
+    void ForgetAsk();  // (the lock is held)
     bool crawling_ = false;      // our Crawl was taken (until up, an event or a pass verb)
     // fix-dbno-world-check-no-work-0144: want_.actor read at this frame's start with no component table or no player
     // work ([actor+0x270], its +0x358: a Link torn down or remade by a scene load, the title, Character Select's

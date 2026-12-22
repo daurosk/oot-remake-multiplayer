@@ -45,8 +45,8 @@ void Frame(bool pvp_on, const std::optional<std::string>& scene, bool downed, bo
            std::optional<std::string_view> anim);
 
 // The action verb wrap (a game thread): one of the game's own requests on `bsa`. True: skip it (answer taken). Our
-// Link's only (`our_link`: CoopDbno::Body::Crawl::IsOurs(bsa)); never our own call. Learns our Link's own asking node
-// from its Walk / Wait, as the crawl does.
+// Link's only (`our_link`: CoopDbno::Body::Crawl::IsOurs(bsa)); never our own call. Our Link's own asking node and slot
+// are the crawl's (Crawl::LinkAsk): none is kept here.
 bool Skip(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, bool our_link);
 
 // The calc thread's caller (CoopSvc::AddCaller, CoopCallerOrders::kPvpStun).

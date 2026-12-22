@@ -287,8 +287,9 @@ std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<C
 std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here);
 void SetAllDead(const std::string& scene, std::set<std::string> events);
 std::set<std::string> AllDead(const std::string& scene);
-// How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own and our Link in no event, before our
-// asker's result is set (our own clear, when its kills landed, starts well within it: the death, then its camera).
+// How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own and our Link
+// in no event, before our asker's result is set (our own clear, when its kills landed, starts well within it: the
+// death, then its camera).
 inline constexpr std::uint64_t kClearReplayMs = 5000;
 
 // Row 160 (b) (run 20261120-132403): a kept kill's copy (another game killed it, the kill waits here for the event)

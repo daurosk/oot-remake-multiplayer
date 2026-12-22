@@ -1381,4 +1381,15 @@ TEST_CASE("fix-lockroom-clear-0152: every enemy of a lock room dead here: the ro
     CHECK(t.Wanted().empty());
     CHECK(t.GivenUp(held, 4000 + 2 * CoopEventResult::kClearReplayMs, false, dead).empty());
     CHECK(t.Wanted() == std::vector<std::string>{clear});
+
+    // a save loaded back into the same scene before the set was done: the new visit asks the replay again
+    t.Leave();
+    t.TakeNotes();
+    t.Visit("DodongoCavern");
+    CHECK(t.GivenUp(held, 50000, false, dead).empty());
+    CHECK(t.TakeNotes().empty());
+    CHECK(t.GivenUp(held, 50000 + CoopEventResult::kClearReplayMs, false, dead).empty());
+    const auto again = t.TakeNotes();
+    REQUIRE(again.size() == 1);
+    CHECK(again[0].find("the room clear replays for everyone") != std::string::npos);
 }

@@ -1173,6 +1173,10 @@ void Setter::Leave() {
     swaps_.clear();
     held_since_.clear();
     given_up_.clear();
+    clear_held_first_.clear();
+    clear_postponed_said_.clear();
+    clear_replayed_.clear();  // a replay dropped below is asked anew (else its flags would wait for good)
+    all_dead_since_.clear();
     // The front may be mid-set on the calc thread: it ends there (Frame), counted nowhere; the rest go now.
     if (wanted_.size() > 1) wanted_.erase(wanted_.begin() + 1, wanted_.end());
     if (!wanted_.empty()) {

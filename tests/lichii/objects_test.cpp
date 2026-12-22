@@ -6687,10 +6687,13 @@ TEST_CASE("objects: a boss off the walk reads by its last life and its delete re
     CoopObjects::NoteBossRemoved(0x1234, last);
     CHECK(BossAliveKept({}, kGanon, last) == std::optional<bool>(true));
     // His own delete request with life left (removed alive): still no death (a Game Over is never his death).
+    CHECK_FALSE(CoopObjects::BossGone({}, kGanon, last));  // (away: his body is still our game's)
     CoopObjects::NoteBossRemoved(0x900, last);
     CHECK(BossAliveKept({}, kGanon, last) == std::optional<bool>(true));
+    CHECK(CoopObjects::BossGone({}, kGanon, last));  // (no body of him left: his room makes him again)
     // Back on the walk (a new reading): as read.
     CoopObjects::NoteBossLives({boss}, last);
+    CHECK_FALSE(CoopObjects::BossGone({boss}, kGanon, last));
     REQUIRE(last.at("Enemy_DungeonBoss_PhantomGanon").size() == 1);
     CHECK_FALSE(last.at("Enemy_DungeonBoss_PhantomGanon").front().removed);
     // His death is read at life 0 while it runs; deleted after it: dead, before and after its delete request.

@@ -502,7 +502,8 @@ void SayHits(Calc& c, CoopPuppet::Guest& guest) {
 // area request (as an area fire's), each enemy once a cooldown (Runner::Cooldown, x Haste). The touch is read every
 // kTouchEveryFrames frames.
 constexpr std::uint64_t kTouchEveryFrames = 2;
-void Orbits(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, bool loading, std::uint64_t now_ms) {
+// Held as a fire is (downed, an event, a menu, a load): the copies go on circling, but nothing is stunned.
+void Orbits(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, bool held, std::uint64_t now_ms) {
     if (std::none_of(c.bombs.begin(), c.bombs.end(), [](const Bomb& b) { return b.orbit.has_value(); })) {
         c.touches.clear();
         return;
@@ -515,7 +516,7 @@ void Orbits(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, bool loading,
             }
         }
     }
-    if (loading || main == 0 || c.frames % kTouchEveryFrames != 0) {
+    if (held || main == 0 || c.frames % kTouchEveryFrames != 0) {
         return;
     }
     std::map<std::string_view, std::vector<Vec3>> copies;
@@ -731,7 +732,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     }
     Fuses(c, guest, main, now_ms);
     Finish(c, now_ms);
-    Orbits(c, guest, main, hold.loading, now_ms);
+    Orbits(c, guest, main, hold.Any(), now_ms);
     SayHits(c, guest);
     {  // P1a: Zora's Haste and Kokiri Bloom on the make rows (1000 / 0 while not owned)
         const CoopRogueEffectsLink::Mods m = CoopRogueEffectsLinkGame::Mods();
@@ -759,12 +760,15 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
                   !hold.loading && c.runner.Wants(&CoopRogueArsenal::Row::stunned_pct));
     }
     const std::size_t cap = re::LiveCap(g_players.load(std::memory_order_acquire));
+    // (cool-abilities P2: the circling copies take none of the shared cap: Room)
+    const auto orbiting = static_cast<std::size_t>(
+        std::count_if(c.bombs.begin(), c.bombs.end(), [](const Bomb& b) { return b.orbit.has_value(); }));
     if (CoopRogueItemsGame::Armed() || CoopRogueItemsGame::Busy()) {
         // design-rogue-item-upgrades-0144 P1a: the item rows' MAKE (a blast at the hit place) through this make path,
         // each a fire of its own (its attribution, self-hit drop, LiveCap and the spawn sync's effect bit with it).
         const auto makes = CoopRogueItemsGame::Step(guest, main, hold.loading ? 0 : c.link,
                                                     g_players.load(std::memory_order_acquire),
-                                                    cap > c.bombs.size() ? cap - c.bombs.size() : 0, now_ms);
+                                                    re::Room(c.bombs.size(), orbiting, cap), now_ms);
         for (const CoopRogueItemsGame::MakeOrder& o : makes) {
             const std::uint64_t id = ++c.fires;
             {
@@ -786,7 +790,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             c.bombs.push_back(b);
         }
     }
-    if (const auto fire = from ? c.runner.Step(now_ms, hold, c.bombs.size(), cap) : std::nullopt; fire) {
+    if (const auto fire = from ? c.runner.Step(now_ms, hold, c.bombs.size(), cap, orbiting) : std::nullopt; fire) {
         const Foes foes = LivingFoes(guest, main);
         // (P2: parts; P1: each through its carrier. count 0: over LiveCap, the make skipped, the area's condition on)
         auto orders = fire->count != 0
@@ -801,7 +805,10 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
                 c.bombs.begin(), c.bombs.end(), [&](const Bomb& b) { return b.orbit && b.row == fire->row->id; }));
             orders.erase(orders.begin(), orders.begin() + static_cast<std::ptrdiff_t>(std::min(circling, orders.size())));
         }
-        if (const std::size_t room = cap > c.bombs.size() ? cap - c.bombs.size() : 0; orders.size() > room) {
+        if (const std::size_t room = fire->row->aim == CoopRogueArsenal::Aim::orbit
+                                         ? re::kCapAll - std::min(c.bombs.size(), re::kCapAll)
+                                         : re::Room(c.bombs.size(), orbiting, cap);
+            orders.size() > room) {
             orders.resize(room);  // (P1: the area's things at the foes, cut to the room under LiveCap)
         }
         const std::uint64_t id = ++c.fires;

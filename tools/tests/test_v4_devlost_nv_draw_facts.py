@@ -53,6 +53,8 @@ class DevlostNvDrawFacts(unittest.TestCase):
         self.assertIn("if (!checkpoints_on() || started.exchange(true)) return;", self.code)
         # (without the AMD words the thread must not read marker_words)
         self.assertIn("const uint32_t low = !marker_words ? n :", self.code)
+        # (a lost device's timeline may read UINT64_MAX with VK_SUCCESS: the loss, not finished work: a timeout would read as a fault)
+        self.assertIn("if (got == VK_ERROR_DEVICE_LOST || (got == VK_SUCCESS && v == UINT64_MAX)) {", self.code)
         self.assertRegex(self.text, r"     if \(dev\.buffer_marker\) buffer_markers_init\(\);\n\+    else if \(dev\.checkpoints\) checkpoint_clock_start\(\);")
         self.assertIn("if (checkpoints_on()) marker_clock_line();", self.code)
 
@@ -67,7 +69,7 @@ class DevlostNvDrawFacts(unittest.TestCase):
     def test_log_lines_only(self):
         for bad in ("vkCmd", "vkQueue", "vkWait", "Barrier", "mutex", "lock_guard", "Sleep", "getenv", "env_on", "SKIP_HERE", "device_lost("):
             self.assertNotIn(bad, self.code, bad)
-        self.assertEqual(len(self.removed), 4, self.removed)
+        self.assertEqual(len(self.removed), 5, self.removed)
 
     def test_readme_row(self):
         with open(README, encoding="utf-8") as f:

@@ -216,6 +216,7 @@ add_executable(coop_tests
   lichii/form_copies_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_copies.cpp
   lichii/mirror_bodies_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_mirror_bodies.cpp
   lichii/form_grab_test.cpp
+  lichii/spectate_view_test.cpp
   lichii/form_camera_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_camera.cpp
   lichii/form_drive_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_drive.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_shots.cpp

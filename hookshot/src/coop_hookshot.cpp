@@ -122,6 +122,7 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
+#include "coop_spectate_view.h"
 #include "coop_form_swap_screen.h"
 #include "coop_form_copies_game.h"
 #include "coop_enemy_shots.h"
@@ -7925,16 +7926,27 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
         // tags-jitter-0121: the view this frame is drawn with, as it leaves here (ours when we frame it), for what is
         // placed over the world (CoopCamera::Now: the name tags, the edge arrows).
         int framed = 0;
+        static CoopSpectateView::LogGate spectate_log;  // (one game thread calls this export: the patch's word)
+        const auto spectate = CoopDbno::SpectatePlaces();
+        if (!spectate) spectate_log.Off();
         if (CoopLookView::Camera(eye, target)) {
             framed = 1;
-        } else if (const auto off = CoopDbno::SpectateOffset()) {
+        } else if (spectate) {
             // Down but not out, spectating (coop_dbno_game.h): the game's own camera, as it follows our Link, moved
-            // onto the player we watch, so it follows them the same way (the right stick still turns it).
-            for (int i = 0; i < 3; ++i) {
-                eye[i] += (*off)[i];
-                target[i] += (*off)[i];
-            }
+            // onto the player we watch, so it follows them the same way (the right stick still turns it), and held
+            // above their ground: the game placed it against our lying Link's (coop_spectate_view.h).
+            const std::array<double, 3> e{eye[0], eye[1], eye[2]}, t{target[0], target[1], target[2]};
+            const auto fixed = CoopSpectateView::Onto(eye, target, spectate->ours, spectate->watched);
             framed = 1;
+            if (spectate_log.Step(fixed, SteadyMs())) {
+                const auto &o = spectate->ours, &w = spectate->watched;
+                LOG_INFO(Core, "coop: dbno: spectate view: our feet ({:.2f}, {:.2f}, {:.2f}), watched feet ({:.2f}, "
+                               "{:.2f}, {:.2f}); the game's eye ({:.2f}, {:.2f}, {:.2f}) aim ({:.2f}, {:.2f}, {:.2f}); "
+                               "raised:{}{}{}{}; shown eye {:.2f} m, aim {:.2f} m over the watched feet",
+                         o[0], o[1], o[2], w[0], w[1], w[2], e[0], e[1], e[2], t[0], t[1], t[2],
+                         fixed.aim ? " aim" : "", fixed.pitch ? " pitch" : "", fixed.distance ? " distance" : "",
+                         fixed.Any() ? "" : " nothing", eye[1] - w[1], target[1] - w[1]);
+            }
         } else {
             // design-form-move P1 (6): while a form is live (no event), the game's view moved onto the body by
             // d = body place - Link place, both read here (Link is carried on the body a frame at a time).

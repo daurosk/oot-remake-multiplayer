@@ -601,6 +601,20 @@ class Push(unittest.TestCase):
         self.assertEqual(r["moved_m"], 0.0)
         self.assertEqual(g.frame - 100, frames_before)    # only frames that ran are counted
 
+    def test_an_event_on_the_walk_is_not_grabbed_over(self):
+        g = Sim(actors=[block()])
+        walk = km.pc.walk_to
+
+        def walk_into_event(*a, **k):
+            return dict(walk(*a, **k), arrived=False, reason="event")
+        km.pc.walk_to = walk_into_event
+        try:
+            r = km.push(g, 3, 2.0, name="Obj_PushBlock")
+        finally:
+            km.pc.walk_to = walk
+        self.assertEqual(r["result"], "not reached", r)
+        self.assertEqual(r["moved_m"], 0.0)
+
     def test_holds_a_to_grab_before_the_stick(self):
         g = Sim(actors=[block()])
         r = km.push(g, 3, 2.0, name="Obj_PushBlock")

@@ -663,9 +663,11 @@ def push(client, ident, distance_m=None, name=None, yaw=None, max_frames=MAX_FRA
             st = pc.game_of(r["state"]) if isinstance(r.get("state"), dict) else _st(client)
             at = _pos(st)
             # A block wider than `stand_m` stops him short of the point: against the right face is near enough.
-            if not at or not r.get("frames") or abs(_across(at, start[0], start[2], face)) > 0.6 \
+            why = str(r.get("reason"))
+            if not at or not r.get("frames") or why.startswith(("scene changed", "loading", "event", "move refused")) \
+                    or abs(_across(at, start[0], start[2], face)) > 0.6 \
                     or not 0.5 < (start[0] - at[0]) * fx + (start[2] - at[2]) * fz < FACE_MAX_M:
-                return _out(out, "not reached", "the walk to the block's side: " + str(r.get("reason")), st)
+                return _out(out, "not reached", "the walk to the block's side: " + why, st)
         st, stop = _line_up(client, start[0], start[2], face, out)
         if stop:
             return _out(out, stop[0], stop[1], st)

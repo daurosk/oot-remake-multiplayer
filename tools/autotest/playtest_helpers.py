@@ -373,7 +373,9 @@ def creep_to_prompt(client, point):
     Returns the frames used."""
     used, still = 0, 0
     st = pc.game_of(client.state())
-    while no_prompt(st.get("prompt")) and used < CREEP_FRAMES and still < 2 and st.get("pos") and not st.get("event"):
+    scene = st.get("scene")
+    while no_prompt(st.get("prompt")) and used < CREEP_FRAMES and still < 2 and st.get("pos") and not st.get("event") \
+            and st.get("scene") == scene and not st.get("loading"):
         was = st["pos"]
         if not client.move(pc.yaw_to(was, point[0], point[2]) % 360, 0.5, 4, check=False).get("ok"):
             break
@@ -394,7 +396,10 @@ def interact_with(client, ident, name=None, near_m=INTERACT_M, max_frames=MAX_FR
     if not f["faced"]:
         return {"result": "not faced: %s" % f["reason"], "pressed": False, "walk": g}
     crept = creep_to_prompt(client, f["actor"]["pos"])
-    return dict(interact(client, "interact with"), walk=g, crept=crept)
+    out = dict(interact(client, "interact with"), walk=g, crept=crept)
+    if "frames" in out:
+        out["frames"] += crept
+    return out
 
 
 def _death(client, line, name, ident, out, death_frames=None):

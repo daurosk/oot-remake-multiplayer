@@ -4618,6 +4618,48 @@ class FullBuildTest(unittest.TestCase):
             f.write("coop-mods 1\noff OoT Character Select\n")
         self.assertTrue(build.charsel_native_wanted(pack))   # switched off: ours
 
+    def test_character_select_nested(self):
+        # Rows 2095-2097: his release zip extracted into mods puts the mod at <zip folder>/mods/OoT Character Select. The
+        # game and the merge tool find it there (merge_tables.find_mods); the pack tool must too, or it keeps co-op's own
+        # Characters tab beside his and both add his saved values. Each folder is found once in the contents layout.
+        mods = os.path.join(self.dir, "mods_nested")
+        pack = os.path.join(mods, "contents", "0400486024DEC000", "coop-puppet")
+        os.makedirs(os.path.join(pack, "romfs"))
+        cs = os.path.join(mods, "OoT-Character-Select-v0.2.0", "mods", "OoT Character Select")
+        os.makedirs(os.path.join(cs, "romfs", "Model"))
+        os.makedirs(os.path.join(cs, "exefs"))
+        doc = {"format": 1, "mod": "OoT Character Select",
+               "actor_heaps": {v: {"InstanceHeapSize": 1, "PreActorRenderInfoHeapSize": 1} for v in build.VARIANTS},
+               "characters": [{"number": 7, "name": "Made Up", "file": 5}]}
+        with open(os.path.join(cs, build.CHARACTERS_FILE), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        with open(os.path.join(cs, "romfs", "Model", "Player_Child_C005.Player_Child.bfres.zs"), "wb") as f:
+            f.write(b"made up")
+        self.assertTrue(build.charsel_native_wanted(pack))   # his models, no code of his
+        name = "OoT-Character-Select-v0.2.0/mods/OoT Character Select"
+        self.assertEqual([n for _r, n, _d in build.character_select_mods(pack)], [name])
+        found = build.find_characters(pack, log=lambda *_: None)
+        self.assertEqual((found["mod"], found["dir"]), (name, os.path.join(mods, name)))
+        with open(os.path.join(cs, "exefs", "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips"), "wb") as f:
+            f.write(b"IPS32EEOF")
+        self.assertFalse(build.charsel_native_wanted(pack))  # his code one folder deep: his tab
+        # (a copy under the pack's own title folder is found once, from there; one in a '_' folder never)
+        inner = os.path.join(mods, "contents", "0400486024DEC000", "zip", "mods", "CS")
+        os.makedirs(os.path.join(inner, "romfs"))
+        with open(os.path.join(inner, build.CHARACTERS_FILE), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        hidden = os.path.join(mods, "_old", "mods", "CS")
+        os.makedirs(os.path.join(hidden, "exefs"))
+        with open(os.path.join(hidden, build.CHARACTERS_FILE), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        self.assertEqual([(r, n) for r, n, _d in build.character_select_mods(pack)],
+                         [(os.path.dirname(pack), "zip/mods/CS"), (mods, name)])
+        # Switched off in the Mods tab by its own nested name: left out, co-op's tab again.
+        with open(os.path.join(mods, "coop-mods.list"), "w", encoding="utf-8") as f:
+            f.write("coop-mods 1\noff " + name + "\noff contents/0400486024DEC000/zip/mods/CS\n")
+        self.assertEqual(list(build.character_select_mods(pack)), [])
+        self.assertTrue(build.charsel_native_wanted(pack))
+
     def test_charsel_native_wanted_v4_profile(self):
         # Row 530 round 2: on Longshot 4 (<profile>/mods/coop-puppet, one root) Character Select with his code switched
         # off in profile.json wants co-op's own tab, as find_characters leaves him out and the kit's

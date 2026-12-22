@@ -208,7 +208,8 @@ def act_line(name, args):
         return "kill %s%s" % ("%d " % who if who else "", _word(args, "actor"))
     if name == "hit":
         who = _ident(args)
-        return "hit %s%s %s" % ("%d " % who if who else "", _word(args, "actor"), _num(args, "amount", 1, 80))
+        return "hit %s%s %s%s" % ("%d " % who if who else "", _word(args, "actor"), _num(args, "amount", 1, 80),
+                                  " real" if args.get("real") else "")
     if name == "hurt":
         return "hurt " + _num(args, "quarter_hearts", 1, 80)
     if name == "place":
@@ -254,10 +255,12 @@ ACT_TOOLS = [
                      "properties": {"actor": {"type": "string"}, "id": {"type": ["integer", "string"]},
                                     "wait_frames": {"type": "integer", "minimum": 0, "maximum": 600}}}},
     {"name": "hit", "description": "Hit an actor for N quarter hearts: `actor` is its NAME from get_world. `id` and the "
-     "answer are as for kill (no `id`: the nearest of that name with a life; up to 12 frames pass). " + ACT_NOTE,
+     "answer are as for kill (no `id`: the nearest of that name with a life; up to 12 frames pass). `real`: as a hit "
+     "record through the game's damage step, so a boss's own hit reaction runs (Phantom Ganon's phase change). " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["actor", "amount"],
                      "properties": {"actor": {"type": "string"}, "id": {"type": ["integer", "string"]},
-                                    "amount": {"type": "integer", "minimum": 1, "maximum": 80}}}},
+                                    "amount": {"type": "integer", "minimum": 1, "maximum": 80},
+                                    "real": {"type": "boolean"}}}},
     {"name": "hurt", "description": "Hurt Link for N quarter hearts (a hit from a metre east). " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["quarter_hearts"],
                      "properties": {"quarter_hearts": {"type": "integer", "minimum": 1, "maximum": 80}}}},

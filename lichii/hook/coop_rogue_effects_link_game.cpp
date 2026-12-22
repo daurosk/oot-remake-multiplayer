@@ -581,6 +581,10 @@ std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t re
         return c;
     }
     case Pending::emit:
+        if (s.doing) {
+            // fix-trial-effects-show-0152 E3: one line per fire, so a run's log shows each look the game started.
+            LOG_INFO(Core, "coop: rogue: look {} started", s.doing->key);
+        }
         if (s.doing && s.doing->kind == Job::Kind::ward_on) {
             s.ward_look = true;  // the timer next (Work)
             s.ward_key = true;

@@ -45,6 +45,7 @@ inline constexpr std::string_view kWardKey = "NayruLove";              // design
 inline constexpr std::string_view kHealKey = "Healing_HP";             // design fact 7
 inline constexpr std::string_view kHealFullKey = "Healing_HP_Full";    // design fact 7
 inline constexpr std::string_view kMagicFullKey = "Healing_MP_Full";   // design fact 7
+inline constexpr std::string_view kMagicKey = "Healing_MP";            // Magic Font's fill (the game's magic refill glow)
 inline constexpr std::string_view kGiftKey = "Dm_FairyFountain_Power_Up";  // design fact 7
 
 // What the owned upgrades make of the run's numbers (appendix A3).

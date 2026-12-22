@@ -657,7 +657,11 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
             // The design, C2: a copy's game asks the boss's owner to start it. Our game, the owner, in the area: our
             // own start asked (held at the request, it starts it for the area at a shared time); anyone else waits.
             const Boss& bb = kBosses[s->boss];
-            if (f.phase == Phase::none && local.boss_ours == true && local.scene && local.scene == s->scene &&
+            // (Not in the area, or our place not known: the asker starts it itself after kJoinUs. A boss with no room of
+            // its own, Ganondorf or Ganon: the whole scene is the fight's.)
+            const bool in_area = RoomOf(bb) == nullptr ||
+                                 (local.scene && local.position && InArea(bb, s->scene, at, *local.scene, *local.position));
+            if (f.phase == Phase::none && local.boss_ours == true && local.scene && local.scene == s->scene && in_area &&
                 !out.play) {
                 const std::string_view own = AskedSetting(s->boss, "Appear");
                 out.play = std::string(!own.empty() ? own : !bb.intro_asks[0].empty() ? bb.intro_asks[0] : bb.intro);

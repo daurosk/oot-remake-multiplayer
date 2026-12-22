@@ -23,6 +23,7 @@
 //   Fortitude also counts on quarter-heart hits.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -147,6 +148,31 @@ private:
     bool embraced_ = false;
     bool step_ready_ = false;
     bool stepped_ = false;
+};
+
+// farores_step between the two threads: the Step publishes the Loadout's StepReady, the Life step takes it for one hit.
+// One word, so a ready published again before the Step has seen the taken one (TakeUsed) cannot be taken twice.
+class StepGate {
+public:
+    void Publish(bool ready) {
+        std::uint8_t from = ready ? kNone : kReady;
+        word_.compare_exchange_strong(from, ready ? kReady : kNone, std::memory_order_acq_rel);  // (used: kept)
+    }
+    bool Ready() const { return word_.load(std::memory_order_acquire) == kReady; }
+    // The Life step: true for the one hit that is dropped.
+    bool Take() {
+        std::uint8_t from = kReady;
+        return word_.compare_exchange_strong(from, kUsed, std::memory_order_acq_rel);
+    }
+    // The Step: a hit was dropped since the last one (Loadout::Stepped).
+    bool TakeUsed() {
+        std::uint8_t from = kUsed;
+        return word_.compare_exchange_strong(from, kNone, std::memory_order_acq_rel);
+    }
+
+private:
+    static constexpr std::uint8_t kNone = 0, kReady = 1, kUsed = 2;
+    std::atomic<std::uint8_t> word_{kNone};
 };
 
 // `pct` percent of a hit `sum`, the parts of a point carried in `carry` (hundredths, below 100) to the next hit.

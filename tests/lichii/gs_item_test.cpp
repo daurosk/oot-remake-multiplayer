@@ -311,3 +311,12 @@ TEST_CASE("gs item: a kind with its get event left on never gets the bit") {
     CHECK_FALSE(items.Step(Ammo(0, 0, "Obj_Bombchu_GH")).flag);
     CHECK_FALSE(items.Step(Ammo(0, 0, "Obj_Rupee_Red_GH")).flag);
 }
+
+TEST_CASE("gs item: solo walks the actors only with a seed (fix-audit-low-0152)") {
+    using CoopGsItem::SoloWalks;
+    CHECK_FALSE(SoloWalks(false, false, true, false));  // the plain game's events: no walk
+    CHECK(SoloWalks(false, false, true, true));         // a seed's: the get event's window
+    CHECK_FALSE(SoloWalks(false, false, false, true));
+    CHECK(SoloWalks(true, false, false, false));  // an item followed is followed to its end
+    CHECK(SoloWalks(false, true, false, true));   // shuffled Skulltulas: always
+}

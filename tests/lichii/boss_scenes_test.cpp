@@ -2234,6 +2234,32 @@ TEST_CASE("the design C2: a copy that asks its boss's start first asks the owner
     CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossIn"));
 }
 
+TEST_CASE("fix-audit-low-0152: an owner far from the boss room is not made to start it, the copy that asked does") {
+    Director a;
+    Local owner = FireAt({200.0f, 0.0f, 200.0f}, 1);
+    owner.boss_made = true;
+    owner.boss_ours = true;
+    REQUIRE_FALSE(CoopBossScenes::InArea(CoopBossScenes::Bosses()[kVolv], kFire, std::nullopt, kFire, *owner.position));
+    proto::BossScene ask = Scene(2, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    ask.start_in_ms = proto::kBossSceneAskOwner;
+    a.Receive(ask);
+    Actions out = a.Tick(owner, {}, 1'000'000);
+    CHECK_FALSE(out.play);
+    CHECK(a.phase(kVolv) == Phase::none);
+    // The copy: no start came within kJoinUs, its boss's next ask starts it.
+    Director b;
+    Local copy = FireAt(VolvRoom(), 2);
+    copy.boss_made = true;
+    copy.boss_ours = false;
+    b.Tick(copy, {}, 1'000'000);
+    b.Tick(copy, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    out = b.Tick(copy, {Request{"SageOfFire_BossAppear", false}}, 1'050'000 + Director::kJoinUs);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms != proto::kBossSceneAskOwner);
+    CHECK(b.starter(kVolv) == 2);
+}
+
 TEST_CASE("the design C3: the starter's end skips ours only if both started within 2 s") {
     const proto::BossScene start = Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom);
     const proto::BossScene end = Scene(1, kGohma, proto::BossSceneKind::intro_end, kInRoom);

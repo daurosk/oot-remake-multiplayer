@@ -6372,14 +6372,20 @@ private:
     // A randomizer's Gold Skulltula items with no session (coop_gs_item.h): the present thread, every frame. Nothing is
     // read of the actors but while one is known, in an event of our game and 3 s after it (the get event), or, 10 times a
     // second, while a seed that shuffles the Skulltulas is played (an ammo item with no room has no get event).
-    // Only the module sets that flag: in an emulator build solo keeps the event's window alone.
+    // Only the module sets that flag: in an emulator build solo keeps the event's window alone. The module knows whether a
+    // seed is played at all: with none, solo walks nothing.
 public:
     void GsSolo(Core::System& system, bool event_running) {
         const u64 now = CoopEvery::NowUs();
         if (event_running) {
             gs_until_us_ = now + kGsAfterEventUs;
         }
-        if (gs_items_.Empty() && now >= gs_until_us_ && !CoopShopSale::SeedTokensElsewhere()) {
+#ifdef COOP_HOOKSHOT
+        const bool seed = CoopShopSale::PlaysSeed();
+#else
+        const bool seed = true;  // (not known in an emulator build)
+#endif
+        if (!CoopGsItem::SoloWalks(!gs_items_.Empty(), CoopShopSale::SeedTokensElsewhere(), now < gs_until_us_, seed)) {
             gs_names_.clear();
             return;
         }

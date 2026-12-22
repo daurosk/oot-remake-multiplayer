@@ -74,6 +74,12 @@ inline bool IsGsItem(std::string_view name) {
     return false;
 }
 
+// Solo: whether the actor list is walked now. `known`: an item is followed; `tokens`: the seed shuffles the Skulltulas;
+// `window`: our game's event runs, or ended a moment ago; `seed`: this run may play a seed (the plain game has no such item).
+inline bool SoloWalks(bool known, bool tokens, bool window, bool seed) {
+    return known || tokens || (window && seed);
+}
+
 // The kinds whose get event for a full or missing pouch the randomizer (since v0.8.0) turned off (slice/skull_kit.rs).
 // In older seeds the event plays with no room too: the bit set early changes nothing there.
 inline constexpr std::array<std::string_view, 5> kQuietAmmo{

@@ -26,7 +26,7 @@
 namespace CoopGsItem {
 
 inline constexpr std::uint64_t kLifeSlot = 0x1c0;       // component table -> the actor's death component L
-inline constexpr std::uint64_t kLifeWord = 0x20;        // L: u32, bit 0 = a death is asked, bits 4-7 its reason
+inline constexpr std::uint64_t kLifeWord = 0x20;        // L: u32, bit 0 = a death is asked, bits 1-3 its step, 4-7 its reason
 inline constexpr std::uint64_t kLifeRefuse = 0x2c;      // L: u16, bit 5 = every ask is refused
 inline constexpr std::uint32_t kDeathLifeDepleted = 10; // the reason the randomizer's token graph saves on
 inline constexpr std::uint32_t kEventRunning = 3;       // the EventMember's state while its event runs
@@ -41,7 +41,11 @@ inline constexpr unsigned kLinesMost = 24;         // state lines an actor may w
 // The randomizer's names: a pickup's own name and "_GS".
 inline bool IsGsItem(std::string_view name) { return name.size() > 3 && name.ends_with("_GS"); }
 
-inline bool DeathAsked(std::uint32_t life_word) { return (life_word & 1) != 0; }
+// Whether a death is under way, as the game's pickup update tests it before it asks (main+0x2e891f0, 0x2e89b14): bit 0
+// alone is a death asked before and over (its steps, bits 1-3, are 0 again), and the game asks again then.
+inline bool DeathAsked(std::uint32_t life_word) {
+    return (life_word & 1) != 0 && (life_word & 0x6000) != 0x2000 && (life_word & 0xe) != 0;
+}
 inline bool Refuses(std::uint16_t bits) { return (bits & 0x20) != 0; }
 
 using Stamp = std::array<std::uint64_t, 3>;  // what tells an actor from another at the same address

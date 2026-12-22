@@ -6167,7 +6167,7 @@ public:
             gs_names_.clear();
             return;
         }
-        if (!gs_solo_every_.Due(now) || !Ready(system)) {
+        if (!gs_every_.Due(now) || !Ready(system)) {
             return;
         }
         Reader r(system.ApplicationMemory());
@@ -6198,9 +6198,9 @@ private:
         std::string name;
         ActorStamp stamp;
     };
-    // The "_GS" actors of one whole walk (GsSolo's, or the session's Collect), 10 times a second.
+    // The "_GS" actors of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
     void GsWalk(Reader& r, const std::vector<GsFound>& found) {
-        if ((found.empty() && gs_items_.Empty()) || !gs_every_.Due(CoopEvery::NowUs())) {
+        if (found.empty() && gs_items_.Empty()) {
             return;
         }
         const auto read_word = [&r](std::uint64_t at) { return r.Get<u64>(at); };
@@ -6246,7 +6246,6 @@ private:
     static constexpr u64 kGsAfterEventUs = 3'000'000;
     CoopGsItem::Items gs_items_;  // kept over a session's start and end, and over a scene change (it hangs on Link)
     CoopEvery::Every gs_every_{CoopGsItem::kWalkUs};
-    CoopEvery::Every gs_solo_every_{CoopGsItem::kWalkUs};
     u64 gs_until_us_ = 0;
     std::unordered_map<u64, std::pair<ActorStamp, std::string>> gs_names_;  // GsSolo's name cache
 
@@ -7926,7 +7925,9 @@ private:
             names.emplace(a, std::move(known));
         }
         names_ = std::move(names);
-        GsWalk(r, gs_found);
+        if ((!gs_found.empty() || !gs_items_.Empty()) && gs_every_.Due(CoopEvery::NowUs())) {
+            GsWalk(r, gs_found);
+        }
         CoopHvSpiritGame::NoteActors(names_);  // Heroes vs Villains: a spirit's doors (coop_hv_spirit_game.h)
         NoteFallingRocks();  // row 234: Volvagia's rocks, per game
         if (CoopWorldSnapshot::TheStore().Enabled() &&  // the play-test bridge's world (off: this one atomic load)

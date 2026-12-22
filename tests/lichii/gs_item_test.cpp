@@ -70,8 +70,15 @@ TEST_CASE("gs item: a death already asked, or no get event: never asked") {
     for (const std::uint32_t reason : {4u, 10u}) {
         Items items;
         items.Step(At(kEventRunning));
-        CHECK(Asks(items, At(kEventEnded, 1 | reason << 4), 200) == 0);
+        CHECK(Asks(items, At(kEventEnded, 1 | 2 | reason << 4), 200) == 0);
+        // Asked before and over, the actor still there (no step runs): the game asks again, and so do we.
+        Items over;
+        over.Step(At(kEventRunning));
+        CHECK(Asks(over, At(kEventEnded, 1 | reason << 4), kGsGrace) == 1);
     }
+    CHECK_FALSE(DeathAsked(0x4000));
+    CHECK_FALSE(DeathAsked(0x2003));
+    CHECK(DeathAsked(0x4003));
     Items items;
     CHECK(Asks(items, At(0), 200) == 0);
     CHECK(Asks(items, At(1), 200) == 0);

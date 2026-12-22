@@ -517,6 +517,25 @@ class Masking(unittest.TestCase):
             self.assertIn("brain verb is 113,", tail[0])   # (the newest 60 brain lines: 113..169 and the three Guay ones)
             self.assertFalse(any("brain verb is 112," in t for t in tail))
 
+    def test_crash_context_keeps_the_boss_aim_lines(self):
+        # fix-crash-gohma-fight-update-0152: whom a boss was set at before the crash, its refills, a target that was gone
+        gohma = "[hos sead::MainThread] coop: boss aim: "
+        aim = [gohma + "Enemy_DungeonBoss_Gohma goes at P1 (nearest, 4.0 m)",
+               gohma + "Enemy_DungeonBoss_Gohma lost its target: slot 0 holds no actor for 3000 ms (kind 0)",
+               gohma + "Enemy_DungeonBoss_Gohma refill: slot 0 holds no actor (kind 0): our Link put back",
+               gohma + "refill: link bound, now put in slot 0",
+               gohma + "P1's copy is gone (its record names it no more): no boss is set at it"]
+        other = gohma + "Enemy_DungeonBoss_Gohma slot 0 = ours"
+        lines = aim + [other] + ["[hos host] coop: menu: step %d end" % i for i in range(1, 41)] + [
+            "[hos host] CRASH: exception 0xc0000005 (read 0x1f) at longshot.exe+0x1a2b3c"]
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "longshot_log.txt"
+            log.write_text("\n".join(["[hos host] run_id: %032d" % 9] + lines) + "\n", encoding="utf-8")
+            tail = []
+            pr.read_run(str(log), pr.Mask(), USER, PC, [], None, tail)
+            self.assertEqual(tail[:5], aim)
+            self.assertEqual(len(tail), 35)
+
     def test_crash_context_keeps_the_switched_exefs_lines(self):
         # fix-crash-record-fatal-text-0144: the start's switched ExeFS patch lines go with a crashed run's lines, first
         lines = (["[hos host] mods: OoT Character Select: its ExeFS patches are on at this start (built in behind a switch)",

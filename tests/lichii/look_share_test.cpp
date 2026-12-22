@@ -721,6 +721,7 @@ TEST_CASE("look share (row 198, 0.11.9): a coloured copy the game did not make i
     CHECK(CopyRefused("Weapon_Shield_Hylian_Look1", "Weapon_Shield_Hylian"));
     CHECK(CopyRefused("Weapon_Shield_Mirror_Look9", "Weapon_Shield_Mirror"));             // (the neutral copy too)
     CHECK(CopyRefused("Weapon_Sword_Kokiri_Blade3", "Weapon_Sword_Kokiri"));               // a wearer copy
+    CHECK(CopyRefused("Weapon_Shield_Hylian_Game", "Weapon_Shield_Hylian"));               // (beside a worn model)
     CHECK_FALSE(CopyRefused("Weapon_Shield_Hylian_Look1", "Weapon_Shield_Hylian_Look1"));  // made
     CHECK_FALSE(CopyRefused("Weapon_Shield_Hylian", "Weapon_Shield_Hylian"));              // no copy worn
     CHECK_FALSE(CopyRefused("Weapon_Shield_Hylian", "Weapon_Shield_Deku"));                // (not a copy: not ours)

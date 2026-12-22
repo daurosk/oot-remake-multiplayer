@@ -17,8 +17,6 @@ family GanonCastle_FireWall
 family GanonCastle_FireWallCircle
 family GanonCastle_MasterSword
 family Gerudo_CowBoneDecoration
-family Gerudo_PalmFruit
-family Gerudo_PalmTree
 family Goron_Carpet
 family Graveyard_DiggingHoleSoil
 family Graveyard_Monument

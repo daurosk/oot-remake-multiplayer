@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "coop_actor_live.h"
 #include "coop_boss_aim.h"
 
 using CoopBossAim::Board;
@@ -556,17 +557,18 @@ TEST_CASE("boss aim refill: a fake guest sees malloc once, then ActorLink::Set, 
     g.Put32(kActor + CoopBossAim::kActorGeneration, 77);
     const Refiller::Read read = [&g](std::uint64_t a, void* o, std::size_t n) { return g.Read(a, o, n); };
     const Refiller::Write write = [&g](std::uint64_t a, const void* i, std::size_t n) { return g.Write(a, i, n); };
+    const Refiller::Resolve same = [](std::uint64_t, std::uint8_t) { return Refiller::Now{kSlot, kActor}; };
     Refiller r;
-    CHECK_FALSE(r.Next(kMain, 0, read, write).has_value());  // no ask
-    r.Ask(kBoss, kSlot, kActor, 0);
-    const auto m = r.Next(kMain, 1, read, write);
+    CHECK_FALSE(r.Next(kMain, 0, same, read, write).has_value());  // no ask
+    r.Ask(kBoss, kSlot, 2, kActor, 0);
+    const auto m = r.Next(kMain, 1, same, read, write);
     REQUIRE(m);
     CHECK(m->function == kMain + CoopBossAim::kMalloc);
     CHECK(m->x[0] == CoopBossAim::kScratchSize);
-    CHECK_FALSE(r.Next(kMain, 2, read, write).has_value());  // its call in flight
+    CHECK_FALSE(r.Next(kMain, 2, same, read, write).has_value());  // its call in flight
     r.Done(kBlock);
     CHECK(r.Block() == kBlock);
-    const auto set = r.Next(kMain, 3, read, write);
+    const auto set = r.Next(kMain, 3, same, read, write);
     REQUIRE(set);
     CHECK(set->function == kMain + CoopBossAim::kActorLinkSet);
     CHECK(set->x[0] == kBlock + CoopBossAim::kSlotLink);
@@ -581,17 +583,17 @@ TEST_CASE("boss aim refill: a fake guest sees malloc once, then ActorLink::Set, 
     CHECK(g.bytes[kBlock + 0xde] == 1);
     g.Put32(kBlock + 0x18, 77);  // the game's Set bound it
     r.Done(1);
-    const auto put = r.Next(kMain, 4, read, write);
+    const auto put = r.Next(kMain, 4, same, read, write);
     REQUIRE(put);
     CHECK(put->function == kMain + CoopBossAim::kSetFromTargetInfo);
     CHECK(put->x[0] == kSlot);
     CHECK(put->x[1] == kBlock);
     r.Done(0);
     CHECK(r.Refilled() == 1);
-    CHECK_FALSE(r.Next(kMain, 5, read, write).has_value());  // done
+    CHECK_FALSE(r.Next(kMain, 5, same, read, write).has_value());  // done
     // The next ask needs no malloc: the block stays.
-    r.Ask(kBoss, kSlot, kActor, 6);
-    const auto set2 = r.Next(kMain, 7, read, write);
+    r.Ask(kBoss, kSlot, 2, kActor, 6);
+    const auto set2 = r.Next(kMain, 7, same, read, write);
     REQUIRE(set2);
     CHECK(set2->function == kMain + CoopBossAim::kActorLinkSet);
 }
@@ -603,20 +605,121 @@ TEST_CASE("boss aim refill: an unbound link (the actor went) is dropped, a call 
     g.Put32(0x60000 + CoopBossAim::kActorGeneration, 5);
     const Refiller::Read read = [&g](std::uint64_t a, void* o, std::size_t n) { return g.Read(a, o, n); };
     const Refiller::Write write = [&g](std::uint64_t a, const void* i, std::size_t n) { return g.Write(a, i, n); };
+    const Refiller::Resolve same = [](std::uint64_t, std::uint8_t) { return Refiller::Now{0x50000, 0x60000}; };
     Refiller r;
-    r.Ask(kBoss, 0x50000, 0x60000, 0);
-    REQUIRE(r.Next(kMain, 0, read, write));  // malloc
-    CHECK_FALSE(r.Next(kMain, CoopBossAim::kStepUs - 1, read, write).has_value());
-    const auto again = r.Next(kMain, CoopBossAim::kStepUs, read, write);  // never came back: asked again
+    r.Ask(kBoss, 0x50000, 2, 0x60000, 0);
+    REQUIRE(r.Next(kMain, 0, same, read, write));  // malloc
+    CHECK_FALSE(r.Next(kMain, CoopBossAim::kStepUs - 1, same, read, write).has_value());
+    const auto again = r.Next(kMain, CoopBossAim::kStepUs, same, read, write);  // never came back: asked again
     REQUIRE(again);
     CHECK(again->function == kMain + CoopBossAim::kMalloc);
     r.Done(0x70000);
-    REQUIRE(r.Next(kMain, CoopBossAim::kStepUs + 1, read, write));  // Set
+    REQUIRE(r.Next(kMain, CoopBossAim::kStepUs + 1, same, read, write));  // Set
     r.Done(1);                                                       // but the link stays unbound (-1)
     std::string said;
-    CHECK_FALSE(r.Next(kMain, CoopBossAim::kStepUs + 2, read, write, &said).has_value());
+    CHECK_FALSE(r.Next(kMain, CoopBossAim::kStepUs + 2, same, read, write, &said).has_value());
     CHECK_FALSE(said.empty());
     CHECK(r.Refilled() == 0);
+}
+
+namespace {
+// An actor of generation `gen` at `actor`, its record at `record` naming it, as the game's create leaves them.
+void PutActor(FakeGuest& g, std::uint64_t actor, std::uint64_t record, std::uint32_t gen) {
+    g.Put32(actor + CoopActorLive::kGeneration, gen);
+    g.Put32(actor + CoopActorLive::kState, 4);
+    g.Write(actor + CoopActorLive::kRecord, &record, sizeof record);
+    g.Write(record + CoopActorLive::kRecordActor, &actor, sizeof actor);
+    g.Put32(record + CoopActorLive::kRecordGeneration, gen);
+}
+}  // namespace
+
+// fix-crash-gohma-fight-update-0152: ActorLink::Set copies the record and generation of any address it is given.
+TEST_CASE("actor live: only an actor its own record still names passes") {
+    constexpr std::uint64_t kActor = 0x60000, kRecord = 0x90000;
+    FakeGuest g;
+    PutActor(g, kActor, kRecord, 77);
+    CHECK(CoopActorLive::LiveIn(g, kActor));
+    CHECK_FALSE(CoopActorLive::LiveIn(g, 0));
+    for (std::uint32_t state = 7; state <= 11; ++state) {  // being deleted
+        g.Put32(kActor + CoopActorLive::kState, state);
+        CHECK_FALSE(CoopActorLive::LiveIn(g, kActor));
+    }
+    g.Put32(kActor + CoopActorLive::kState, 6);  // asleep: still there
+    CHECK(CoopActorLive::LiveIn(g, kActor));
+    g.Put32(kRecord + CoopActorLive::kRecordGeneration, 78);  // the record went to a newer actor
+    CHECK_FALSE(CoopActorLive::LiveIn(g, kActor));
+    PutActor(g, kActor, kRecord, 77);
+    const std::uint64_t none = 0;
+    g.Write(kRecord + CoopActorLive::kRecordActor, &none, sizeof none);  // the delete cleared the record
+    CHECK_FALSE(CoopActorLive::LiveIn(g, kActor));
+    PutActor(g, kActor, kRecord, 0xffffffffu);
+    CHECK_FALSE(CoopActorLive::LiveIn(g, kActor));
+    // Freed and used again: +0x1b0 is not an address any more (the crash: a read through it).
+    const auto freed = [&g](std::uint64_t a, void* o, std::size_t n) { return a < 0x1000000 && g.Read(a, o, n); };
+    PutActor(g, kActor, kRecord, 77);
+    CHECK(CoopActorLive::Live(kActor, freed));
+    const std::uint64_t garbage = 0x3f8000003f800000;
+    g.Write(kActor + CoopActorLive::kRecord, &garbage, sizeof garbage);
+    CHECK_FALSE(CoopActorLive::Live(kActor, freed));
+}
+
+TEST_CASE("boss aim refill: a boss or a player no longer this frame's gets no call") {
+    using CoopBossAim::Refiller;
+    constexpr std::uint64_t kMain = 0x8000000, kActor = 0x60000, kBlock = 0x70000, kSlot = 0x50000;
+    FakeGuest g;
+    g.Put32(kActor + CoopBossAim::kActorGeneration, 77);
+    const Refiller::Read read = [&g](std::uint64_t a, void* o, std::size_t n) { return g.Read(a, o, n); };
+    const Refiller::Write write = [&g](std::uint64_t a, const void* i, std::size_t n) { return g.Write(a, i, n); };
+    // The player gone, their actor another one, the boss gone (a scene change), its slot elsewhere.
+    for (const Refiller::Now later : {Refiller::Now{kSlot, 0}, {kSlot, 0x61000}, {0, kActor}, {0x51000, kActor}}) {
+        for (const int steps : {0, 1, 2}) {  // calls made before it goes: none, malloc, malloc + link
+            Refiller::Now now{kSlot, kActor};
+            const Refiller::Resolve frame = [&now](std::uint64_t boss, std::uint8_t player) {
+                CHECK(boss == kBoss);
+                CHECK(player == 2);
+                return now;
+            };
+            Refiller r;
+            r.Ask(kBoss, kSlot, 2, kActor, 0);
+            if (steps >= 1) {
+                REQUIRE(r.Next(kMain, 1, frame, read, write));
+                r.Done(kBlock);
+            }
+            if (steps >= 2) {
+                REQUIRE(r.Next(kMain, 2, frame, read, write));
+                g.Put32(kBlock + 0x18, 77);  // the game's Set bound it: block and freed actor still agree
+                r.Done(1);
+            }
+            now = later;
+            std::string said;
+            CHECK_FALSE(r.Next(kMain, 3, frame, read, write, &said).has_value());
+            CHECK_FALSE(said.empty());
+            now = {kSlot, kActor};
+            CHECK_FALSE(r.Next(kMain, 4, frame, read, write).has_value());  // dropped, not kept
+            CHECK(r.Refilled() == 0);
+        }
+    }
+}
+
+TEST_CASE("boss aim refill: a forgotten ask makes no call, and a call in flight never counts for a new ask") {
+    using CoopBossAim::Refiller;
+    constexpr std::uint64_t kMain = 0x8000000, kActor = 0x60000, kBlock = 0x70000, kSlot = 0x50000;
+    FakeGuest g;
+    const Refiller::Read read = [&g](std::uint64_t a, void* o, std::size_t n) { return g.Read(a, o, n); };
+    const Refiller::Write write = [&g](std::uint64_t a, const void* i, std::size_t n) { return g.Write(a, i, n); };
+    const Refiller::Resolve same = [](std::uint64_t, std::uint8_t) { return Refiller::Now{kSlot, kActor}; };
+    Refiller r;
+    r.Ask(kBoss, kSlot, 2, kActor, 0);
+    REQUIRE(r.Next(kMain, 1, same, read, write));
+    r.Done(kBlock);
+    r.Forget();
+    CHECK_FALSE(r.Next(kMain, 2, same, read, write).has_value());
+    r.Ask(kBoss, kSlot, 2, kActor, 3);
+    REQUIRE(r.Next(kMain, 4, same, read, write));  // link, in flight
+    r.Ask(kBoss, 0x52000, 3, 0x62000, 5);          // not taken
+    r.Done(1);
+    const auto put = r.Next(kMain, 6, same, read, write);
+    CHECK((!put || put->x[0] == kSlot));
 }
 
 // design-boss-darklink-morpha-0144 phase C1: Morpha and her tentacles go at every player on land; the grab keeps ours.

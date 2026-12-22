@@ -18,6 +18,7 @@
 //   event = [[S+0xeb8] + 8 * u32 [S+0xf18]]; 0x3b3af30(event).
 // We do the same from the cave.
 
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_boss.h"
 #include "coop_boss_beaten.h"
 #include "coop_caller_orders.h"
@@ -1271,6 +1272,23 @@ std::map<std::uint64_t, SetCount>& SetCounts() {
     return counts;
 }
 
+// Set by ForgetFights (another thread); taken by the next Steer (calc thread), the only user of TheRefiller.
+std::atomic<bool> g_forget_refill{false};
+
+// fix-crash-gohma-fight-update-0152: `actor`, or 0 when it no longer is that actor (coop_actor_live.h). The dresser's word
+// (NativeDressedActor), our Link's (OurLinkActor, up to 1.5 s old) and the bosses' (the last walk's) all outlive a scene:
+// after a save load they may name deleted actors, and the game's ActorLink::Set takes any address. `player` 0: our Link.
+std::uint64_t LiveCopy(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint8_t player) {
+    if (actor == 0 || CoopActorLive::LiveIn(guest, actor)) return actor;
+    static std::array<std::uint64_t, coop::protocol::kMaxPlayers + 1> said{};
+    static std::uint32_t lines = 0;
+    if (player < said.size() && std::exchange(said[player], actor) != actor && (++lines <= 16 || lines % 100 == 0)) {
+        LOG_INFO(Core, "coop: boss aim: {} is gone (its record names it no more): no boss is set at it",
+                 player == 0 ? std::string("our Link") : "P" + std::to_string(player) + "'s copy");
+    }
+    return 0;
+}
+
 // One frame of steering: the owner's picks and hits, the copies' facing. At most one ActorLink::Set this frame.
 std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t main_base, std::uint64_t link,
                                       const std::vector<CoopBossWatch::AimRead>& reads,
@@ -1280,6 +1298,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                                       const std::map<std::uint64_t, std::uint64_t>& slot_links,
                                       const std::map<std::uint64_t, std::uint64_t>& signs,
                                       const std::map<std::uint64_t, std::optional<bool>>& attacks) {
+    if (g_forget_refill.exchange(false)) TheRefiller().Forget();
     if (aim_forget.exchange(false, std::memory_order_acq_rel)) {
         TheAimPolicy().Forget();  // phase 1
         TheFirstPick().Forget();
@@ -1289,6 +1308,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
     }
     const std::uint64_t now_us = CoopEvery::NowUs();
     const auto& director = CoopPuppet::TheDirector();
+    // fix-crash-gohma-fight-update-0152: player p's real-Player copy as a target, 0 when it is gone.
+    const auto copy_of = [&](std::uint8_t p) { return LiveCopy(guest, director.NativeDressedActor(p), p); };
     std::optional<CoopPuppet::Call> call;
     std::vector<std::uint64_t> steered;
     bool event = false;
@@ -1410,7 +1431,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
             const std::uint8_t p = rpick->second.our_link ? 0 : *rpick->second.player;
             CoopBossAim::TheBoard().Own(r.key, p);
-            const std::uint64_t want = p == 0 ? link : director.NativeDressedActor(p);
+            const std::uint64_t want = p == 0 ? link : copy_of(p);
             want_set(r, want, p == 0 ? std::string("our Link") : who(p) + "'s copy");
             continue;
         }
@@ -1528,7 +1549,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             TheFirstPick().Ball(r.key);
             if (rally.returner) {
                 const std::uint8_t next = CoopBossRally::NextPick(rally_fit(), *rally.returner, RallyRandom());
-                const std::uint64_t want = next == 0 ? link : director.NativeDressedActor(next);
+                const std::uint64_t want = next == 0 ? link : copy_of(next);
                 const auto l = slot_links.find(r.key);
                 if (!call && (main_base == 0 || want == 0 || l == slot_links.end() ||
                               r.kind != CoopBossWatch::aim_addr::kKindActor)) {
@@ -1635,9 +1656,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                                              [](const CoopBossAim::Candidate& c) { return c.player == 0; });
             const auto who = CoopBossAim::RefillWho(link_up, pick);
             const auto l = slot_links.find(r.key);
-            const std::uint64_t actor = !who ? 0 : *who == 0 ? link : director.NativeDressedActor(*who);
+            const std::uint64_t actor = !who ? 0 : *who == 0 ? link : copy_of(*who);
             if (who && actor != 0 && l != slot_links.end()) {
-                TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, actor, now_us);
+                TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, *who, actor, now_us);
                 static std::uint32_t asked = 0;
                 if (++asked <= 16 || asked % 100 == 0) {
                     LOG_INFO(Core, "coop: boss aim: {} refill: slot 0 holds no actor (kind {}): {} put back with the "
@@ -1652,7 +1673,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                      pick->player == 0 ? std::string("our Link") : "P" + std::to_string(pick->player),
                      CoopBossAim::WhyName(pick->why), pick->metres);
         }
-        const std::uint64_t want = pick->player == 0 ? link : director.NativeDressedActor(pick->player);
+        const std::uint64_t want = pick->player == 0 ? link : copy_of(pick->player);
         want_set(r, want, pick->player == 0 ? std::string("our Link") : "P" + std::to_string(pick->player) + "'s copy",
                  force, pick->close);
     }
@@ -1676,7 +1697,15 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         std::string said;
         const auto read = [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); };
         const auto write = [&guest](std::uint64_t a, const void* i, std::size_t n) { return guest.Write(a, i, n); };
-        if (const auto step = TheRefiller().Next(main_base, now_us, read, write, &said)) {
+        // Only a boss of ours read this frame has a slot; a player only while live (copy_of; link is checked by AimFrame).
+        const auto resolve = [&](std::uint64_t boss, std::uint8_t player) {
+            const bool here = std::any_of(reads.begin(), reads.end(),
+                                          [boss](const CoopBossWatch::AimRead& r) { return r.key == boss; });
+            const auto l = slot_links.find(boss);
+            return CoopBossAim::Refiller::Now{!here || l == slot_links.end() ? 0 : l->second - CoopBossAim::kSlotLink,
+                                              player == 0 ? link : copy_of(player)};
+        };
+        if (const auto step = TheRefiller().Next(main_base, now_us, resolve, read, write, &said)) {
             CoopPuppet::Call c;
             c.function = step->function;
             c.x[0] = step->x[0];
@@ -1696,7 +1725,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
     for (const auto& r : copy_reads) {
         const auto p = CoopBossAim::TheBoard().AimedAt(r.key);
         if (!p || self == 0) continue;
-        const std::uint64_t want = *p == self ? link : director.NativeDressedActor(*p);
+        const std::uint64_t want = *p == self ? link : copy_of(*p);
         want_set(r, want, *p == self ? std::string("our Link") : "P" + std::to_string(*p) + "'s copy");
     }
     {
@@ -1764,7 +1793,7 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
     std::vector<CoopBossWatch::AimBody> bodies;
     const auto& director = CoopPuppet::TheDirector();
     for (std::uint8_t n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
-        const std::uint64_t real = director.NativeDressedActor(n);
+        const std::uint64_t real = LiveCopy(guest, director.NativeDressedActor(n), n);
         for (const std::uint64_t actor :
              {real, director.LivePvpActor(n), director.LivePvpParkedActor(n), director.LiveSeenActor(n)}) {
             if (actor == 0 || std::any_of(bodies.begin(), bodies.end(),
@@ -1784,10 +1813,12 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
     std::vector<CoopBossWatch::AimRead> reads, copy_reads;
     std::vector<std::uint64_t> keys;
     std::map<std::uint64_t, std::uint64_t> slot_links;  // boss -> its slot 0's ActorLink (phase 1's Set)
-    const std::uint64_t link = CoopObjects::OurLinkActor().value_or(0);
+    const std::uint64_t link = LiveCopy(guest, CoopObjects::OurLinkActor().value_or(0), 0);
     const auto read_slot = [&](std::uint64_t key, const std::string& name) -> std::optional<CoopBossWatch::AimRead> {
         std::uint64_t table = 0, target = 0;
         std::array<std::uint8_t, A::kSlotSize> slot{};
+        // The walk's list may be older than the boss (a save load): no slot of a deleted one is read or set.
+        if (!CoopActorLive::LiveIn(guest, key)) return std::nullopt;
         if (!guest.Read(key + A::kActorComponents, &table, 8) || table == 0 ||
             !guest.Read(table + A::kComponentTarget, &target, 8) || target == 0 ||
             !guest.Read(target + A::kSlots, slot.data(), slot.size())) {
@@ -1957,6 +1988,7 @@ void ForgetFights(bool guest) {
         aim_copies.clear();
         TheAimWatch().Forget();  // design-boss-target-steer-0142 phase 0: no end lines for a forgotten fight
         aim_forget.store(true, std::memory_order_release);  // the calc thread's own (Steer): policy, first pick, ...
+        g_forget_refill.store(true);  // fix-crash-gohma-fight-update-0152: G1's ask of the old save's boss
         CoopBossRally::TheRally().Forget();  // design-boss-rally-0151 P-C
         CoopBossAim::TheBoard().Forget();
         CoopBossAsk::TheBook().Forget();  // design-boss-event-flag-0142 P1

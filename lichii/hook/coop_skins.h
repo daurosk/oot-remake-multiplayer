@@ -58,6 +58,9 @@ struct PackSkin {
     // design-model-folder-weapons-0152: its swords ("gear": {item: [<item>_Skin_<id>_W1, ...]}): a copy a wearer in view
     // (CopySlots), as a sword's blade values live with its model resource, which two wearers must not share.
     std::vector<std::pair<std::string, std::vector<std::string>>> swords{};
+    // design-model-folder-weapons-0152 phase 3 ("game_gear": {item: <item>_Game}): the pieces our own Link has in this
+    // model through a file over the game's item, and the game's piece under a name of its own (KeepGameGear).
+    std::vector<std::pair<std::string, std::string>> game_gear{};
     bool operator==(const PackSkin&) const = default;
 };
 
@@ -241,6 +244,11 @@ inline std::vector<PackSkin> PackSkins(std::string_view manifest) {
                         std::string actor = detail::Text(name);
                         if (!item.empty() && !actor.empty()) s.gear.emplace_back(item, std::move(actor));
                     });
+                } else if (k == "game_gear") {
+                    detail::Members(v, 0, [&](const std::string& item, std::string_view name) {
+                        std::string actor = detail::Text(name);
+                        if (!item.empty() && !actor.empty()) s.game_gear.emplace_back(item, std::move(actor));
+                    });
                 } else if (k == "form") {
                     s.own_skeleton = detail::Text(v) == "pack";
                 }
@@ -348,6 +356,31 @@ bool DressInGear(GearArray& gear, const PackSkin& skin, std::size_t nth = 1) {
         }
     }
     return all;
+}
+
+// design-model-folder-weapons-0152 phase 3: while we wear a model, the plain item in this game IS our model's piece (the
+// kit's self file). A puppet's piece still the plain item after every copy step (texture overrides off, or no copy for
+// them) becomes the game's own under its kept name. 'pairs': the worn model's PackSkin::game_gear; empty: nothing.
+template <class GearArray>
+void KeepGameGear(GearArray& gear, const std::vector<std::pair<std::string, std::string>>& pairs) {
+    for (auto& piece : gear) {
+        if (!piece) continue;
+        for (const auto& [item, game] : pairs) {
+            if (*piece == item) {
+                piece = game;
+                break;
+            }
+        }
+    }
+}
+
+inline constexpr std::string_view kGameGearSuffix = "_Game";
+inline constexpr bool IsGameGear(std::string_view name) {
+    return name.size() > kGameGearSuffix.size() && name.ends_with(kGameGearSuffix);
+}
+// The item a kept piece is the game's own of; any other name as it is.
+inline constexpr std::string_view GameGearItem(std::string_view name) {
+    return IsGameGear(name) ? name.substr(0, name.size() - kGameGearSuffix.size()) : name;
 }
 
 // The most copies the model has of one of its swords (0: none).

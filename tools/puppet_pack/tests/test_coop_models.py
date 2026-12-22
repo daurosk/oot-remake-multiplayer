@@ -508,7 +508,7 @@ class CoopModelsTest(unittest.TestCase):
         ap = byml.loads(copy["Actor/Armor_Adult_Zora_Skin_SS.engine__actor__ActorParam.bgyml"])
         info = byml.loads(copy[ap["Components"]["ModelInfoRef"][1:]])
         self.assertEqual(info, {"FmdbName": "Armor_Adult_Zora", "ModelProjectName": "CoopSkin_SS_Armor_Adult_Zora"})
-        self.assertEqual([r["__RowId"] for r in new_ai], ["Armor_Adult_Zora_Skin_SS"])
+        self.assertEqual([r["__RowId"] for r in new_ai], ["Armor_Adult_Zora_Skin_SS", "Armor_Adult_Zora_Game"])
         self.assertEqual(new_ai[0]["ModelProjectName"], "CoopSkin_SS_Armor_Adult_Zora")
         # Your own Link's tunic: the game's pack naming the tunic, beside the pack (the kit puts it in for the wearer).
         self.assertEqual(entry["self_files"]["Pack/Actor/Armor_Adult_Zora.pack.zs"],
@@ -668,6 +668,33 @@ class CoopModelsTest(unittest.TestCase):
             self.assertIsNotNone(self.table.get(skin.strip_zs(rel)), rel)
         self.assertGreater(self.table.get(coop_models.weapon_info_path("SS", "Weapon_Sword_Kokiri")), 6000)
         self.assertNotIn("Weapon_Sword_Kokiri", ai)   # (no more shapes than the game's: its row stays)
+
+    def test_game_gear(self):
+        """Phase 3: each item a self file changes is kept as <item>_Game, the game's own, once for every model."""
+        game = self.game_swords()["Weapon_Sword_Kokiri"]
+        shield = self.game_shield()
+        one, two = self.model("one"), self.model("two")
+        self.weapon(one, "Weapon_Sword_Kokiri", shapes=[("Blade", 0, 1), ("Gem", 0, 1)])
+        self.weapon(one, "Weapon_Shield_Hylian")
+        self.weapon(two, "Weapon_Sword_Kokiri")
+        made, said, out, ai, gai = self.weapon_skins(("AA", one), ("BB", two))
+        self.assertEqual(len(made), 2, said)
+        sword, hylian = "Weapon_Sword_Kokiri", "Weapon_Shield_Hylian"
+        self.assertEqual([entry["game_gear"] for _, _, entry in made],
+                         [{sword: sword + "_Game", hylian: hylian + "_Game"}, {sword: sword + "_Game"}])
+        for item, members in ((sword, game), (hylian, shield)):
+            name = item + "_Game"
+            kept = self.pack("romfs", "Pack", "Actor", f"{name}.pack.zs")
+            path = "Actor/{}.engine__actor__ActorParam.bgyml"
+            self.assertEqual(kept[path.format(name)], members[path.format(item)])   # every param the game's own
+            self.assertEqual({p: d for p, d in kept.items() if p != path.format(name)},
+                             {p: d for p, d in members.items() if p != path.format(item)})
+            self.assertEqual((ai[name]["ActorName"], ai[name]["ModelProjectName"]), (name, item))
+            self.assertEqual(int(ai[name]["InstanceHeapSize"]), 100000)   # (not the bigger one of the model's piece)
+            self.assertIsNotNone(self.table.get(f"Pack/Actor/{name}.pack"))
+            self.assertGreaterEqual(self.table.get(path.format(name)), 6000)
+        self.assertEqual(gai[sword + "_Game"]["HoldAnimationType"], "SmallSword")
+        self.assertEqual(len([line for line in said if "the game's own pieces" in line]), 1)
 
     def test_sheath_alone_and_clips(self):
         """A sheath without its sword: the game's sword names it. One with clips keeps the game's model project."""

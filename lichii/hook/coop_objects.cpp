@@ -49,6 +49,7 @@
 // dropped, and an actor counts as gone only when two walks in a row miss it.
 
 #include "coop_objects.h"
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_made_diff.h"  // fix-title-stuck-quiet-0144: the always-on made count (Collect)
 #include "coop_child_probe.h"
 #include "coop_mirror_bodies_game.h"  // design-boss-darklink-morpha-0144 B2: our Dark Link for the others
@@ -3041,7 +3042,7 @@ private:
             return std::nullopt;
         }
         const auto to = CoopPvpNative::LockHandOverTo(lock_id, bodies);
-        if (!to) {
+        if (!to || !CoopActorLive::LiveIn(guest, *to)) {  // (fix-crash-gohma-fight-update-0152)
             hand_tries_ = 0;
             return std::nullopt;
         }
@@ -4759,11 +4760,14 @@ public:
                     row.lifeless = m.lifeless;
                     row.moved_by_us = world_.MovesHere(m.address);
                     row.moved_by_other = world_.MovedByOther(m.address, server_now_us);
-                    row.died_by_word = m.died_by_word || world_.BreakWritten(m.address);
+                    const bool break_word = break_words_.IsWord(m.address, world_.BreakWritten(m.address), m.owned,
+                                                                row.moved_by_other);
+                    row.died_by_word = m.died_by_word || break_word;
                     row.name = m.name;
                     row.awaited = m.awaited;
                     rows.emplace(m.address, row);
                 }
+                break_words_.Keep(rows);
                 CoopDrops::TheMakers().Publish(std::move(rows));
             }
             for (const u64 placement : world.token_keys) {
@@ -5412,6 +5416,7 @@ public:
     u64 aggro_at_ = 0;
     u64 grass_made_logged_ = 0;
     CoopWorld::WorldSync world_;
+    CoopDrops::BreakWords break_words_;  // whose word a written break is (drop verdict rule 2)
     CoopWorld::GimmickProbe gimmick_probe_;  // LICHII_COOP_GIMMICK_PROBE=1 turns it on
     // Moving platforms (coop_platforms.h, issues 196 and 194).
     // LICHII_COOP_PLATFORMS: on unless 0; "probe" finds and sends, never writes.

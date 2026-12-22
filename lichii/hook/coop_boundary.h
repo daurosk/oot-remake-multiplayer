@@ -39,35 +39,31 @@ constexpr bool ShouldLog(std::uint64_t n) {
     return n == 1 || n % 1024 == 0;
 }
 
-// What a throw was, for the log line ("std::bad_alloc: bad allocation", "unknown").
-inline const char* What(const std::exception_ptr& e) noexcept {
+// Counts one throw at site and, when ShouldLog, calls log(site.name, what, count); a log that throws too is dropped. what
+// may belong to the exception being handled, so this runs inside the catch, never after it.
+template <class Log>
+void Thrown(Site& site, const char* what, Log&& log) noexcept {
+    const std::uint64_t n = site.thrown.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!ShouldLog(n)) return;
     try {
-        if (e) std::rethrow_exception(e);
-    } catch (const std::bad_alloc&) {
-        return "out of memory (std::bad_alloc: the PC's commit limit?)";
-    } catch (const std::exception& x) {
-        return x.what();
+        log(site.name, what, n);
     } catch (...) {
     }
-    return "an unknown exception";
 }
 
-// Runs f(); a throw counts at site and, when ShouldLog, calls log(site.name, what, count) (itself guarded: a log that
-// throws too is dropped). Returns f's value or fallback. Never throws.
+// Runs f(); a throw is counted and logged (Thrown) while the exception is still alive. Its text is not kept past the
+// catch: MSVC's std::rethrow_exception throws a copy that dies with its catch, so a what() kept from it is freed memory.
+// Returns f's value or fallback. Never throws.
 template <class R, class F, class Log>
 R Call(Site& site, R fallback, F&& f, Log&& log) noexcept {
-    std::exception_ptr e;
     try {
         return std::forward<F>(f)();
+    } catch (const std::bad_alloc&) {
+        Thrown(site, "out of memory (std::bad_alloc: the PC's commit limit?)", log);
+    } catch (const std::exception& x) {
+        Thrown(site, x.what(), log);
     } catch (...) {
-        e = std::current_exception();
-    }
-    const std::uint64_t n = site.thrown.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (ShouldLog(n)) {
-        try {
-            log(site.name, What(e), n);
-        } catch (...) {
-        }
+        Thrown(site, "an unknown exception", log);
     }
     return fallback;
 }

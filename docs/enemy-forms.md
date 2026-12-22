@@ -209,7 +209,7 @@ Link is shown again where the form was. Each end is one `coop: enemy form: back 
 
 ## The kinds (P2, `lichii/hook/coop_enemy_forms_kinds.h`, `tools/puppet_pack/enemy_forms.py` KINDS)
 
-47 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
+49 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
 the enemy's own action root (most are ones its own AI asks; a few are only in the action root). Moves are asked with a
 place ahead of the form, or at the lock-on target, where the enemy's AI puts its foe (each ask node's `TargetPos`); the
 Stalchild's take none.
@@ -267,6 +267,8 @@ player in PvP besides taking hearts.
 | Joelle (`Poe_Joelle`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Sharp (`Poe_Sharp`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Flat (`Poe_Flat`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
+| Big Green Bubble (`Bubble_Green_Big`) | both | Walk (floats) | BasicAttack (root only) | RushAttack (root only) | JumpAttack (root only) | - | Dash:Patrol | Tired | two attributes in its AttackParam, not named yet |
+| Bari (`Bari`) | both | Walk (floats) | BasicAttack | - | Disappear / Appear (hides, drops back in) | - | - | Shout | shocks |
 
 A Tektite's B or Y pressed during a travelling hop is asked when that hop ends.
 
@@ -321,6 +323,13 @@ say it once per form (`form root guess:`). Dark Link and Meg are mini-bosses: no
 The composer brothers (design-forms-missing-kinds-0152 phase 2): Sharp and Flat have the Poe's row. The Big Poe and the
 field Poe (`Poe_Hyrule`) are no kinds: neither has an attack body of its own. The Big Poe has no shot either. The field
 Poe only throws a fireball, and that fireball's body meets ground, objects and players, never an enemy.
+
+The Big Green Bubble and the Bari (design-forms-missing-kinds-0152 phase 3): the Big Green Bubble's three attacks are in
+its action root, asked by none of its AI (`form root guess:`). A real Bari splits into three Biris when it dies; a form
+does not (`enemy_forms.py` FORM_DROP_HOLDER), because they would be real enemies on one player's game only. Its Shout is
+a pose: the game switches its attack sensors off while it plays. The Skull Kid is no kind: its only attack is a shot, and
+by the game's code an enemy's shot leaves on the enemies' attack layer (`OneShotShooterShoot`'s LayerSensor input), so a
+form's needles would hurt players and no enemy. That was read, not seen in a game.
 
 ### The jump button and the status effects (owner 12-09, fix-owner8-form-attacks)
 

@@ -31,11 +31,11 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
   Pick before the host's Start too (it needs a Hero and a Villain): until then a Villain plays on as a Hero.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
-- Take 43 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 43 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
+- Take 45 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 45 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
   Moblin, Stalfos, Wolfos, White Wolfos, Dinolfos, Iron Knuckle (black, silver and white), Like Like, Torch Slug,
   ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
-  Keese (plain, fire and ice), Guay, Bubble (blue, white, red and green), Poe, the Poe sisters Amy, Beth and Joelle, Sharp, Flat,
-  Biri, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
+  Keese (plain, fire and ice), Guay, Bubble (blue, white, red, green and big green), Poe, the Poe sisters Amy, Beth and Joelle, Sharp, Flat,
+  Biri, Bari, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
 - As a spirit, climb ladders, vines and crawlspaces and close text boxes; picking a side with a Hero in the scene moves
   nobody.
 - Play free or in rounds (`/round` says the time left or who won), with the host's values on the Game modes pages.
@@ -275,10 +275,10 @@ game's normal camera, on its hidden Link.
 ### First kinds
 
 The possessable kinds (`kHvKinds`, coop/protocol heroes_villains.hpp) are the forms kinds whose Foe copy in the pack
-swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 43 from 0.15.2
+swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 45 from 0.15.2
 (design-hv-villain-world-0143 V3; the Iron Knuckles and the Like Like joined in design-forms-missing-kinds-0152
-phase 1, Sharp and Flat in phase 2; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
-in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
+phase 1, Sharp and Flat in phase 2, the Big Green Bubble and the Bari in phase 3;
+`tools/puppet_pack/tests/test_hv_kinds.py` keeps the list in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
 kind a Villain takes)", once per enemy per 5 s.
 
 | Kind | Why | Where to meet it |

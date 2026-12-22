@@ -76,6 +76,7 @@ family WaterTemple_Fountain It follows the shared switches and flags; its first 
 family *_LavaFall It only burns what touches it, the same in every game (scenery).
 family Gerudo_FlyingCarpetFloor A floor to stand on; nothing changes it (scenery).
 family Gerudo_HangingSign It swings in the game of the player who hits it (scenery).
+family Gerudo_PalmTree It sways in the game of the player who hits it; the fruit it lets go is shared (scenery).
 
 # audit-minigames-coop-0152: a minigame round runs in the player's own game (docs/known-issues.md "Minigames with two
 # players"); the prize Bools are shared (coop/host game_items.hpp rewards, coop_shop_sale.h kOnceGifts).

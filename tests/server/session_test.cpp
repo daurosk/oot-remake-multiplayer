@@ -16917,9 +16917,20 @@ TEST_CASE("fix-owner-deku-blocks-resync-0152: a player back from the title in th
   CHECK(messages_to<WorldPlace>(h, 2).empty());
   // Player 2's game goes to the title (an empty listing, no scene) and its save loads back into the Deku Tree: the
   // first sample there is an entry, also before its first listing, and the block's rest and the web's break come.
+  PlayerSample in_flight = sample_in("InsideTheDekuTree");
+  in_flight.time = {h.now, 1};
+  h.now += 20'000;
   h.receive(2, ObjectPresent{}, kChannelOwnership);
   h.clear();
-  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  // fix-late-stamp-title-0152: its last sample before the title comes after the notice (another channel): it is
+  // relayed, but does not put the player back in the scene, or the save load below would be no entry.
+  h.receive(2, in_flight, kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+  CHECK(h.session.stats().late_samples == 1);
+  h.now += 500'000;
+  PlayerSample loaded = sample_in("InsideTheDekuTree");
+  loaded.time = {h.now, 2};
+  h.receive(2, loaded, kChannelPlayerSamples);
   CHECK(messages_to<WorldPlace>(h, 2) == std::vector<WorldPlace>{by(1, rested("InsideTheDekuTree", 0x83, 4.0f))});
   CHECK(messages_to<WorldBreak>(h, 2) == std::vector<WorldBreak>{by(1, broke("InsideTheDekuTree", 0x0181))});
   // Its first listing of the scene right after is no second entry.

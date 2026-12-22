@@ -270,6 +270,7 @@ enum class SendRefusal : std::uint8_t {
   check,          // the protocol's own check refused it: type/channel/sender, or its body in encode (last_check_error())
   switched_off,   // its sync switch is off (build-sync-net-lanes-0144 P2)
   over_budget,    // over the send cap, a sheddable lane waits (P1)
+  clock,          // a stream placed by its stamp alone, stamped ahead of our server time (protocol::stamp_only)
   link,           // the encoded send itself failed
 };
 
@@ -806,6 +807,7 @@ class Client {
   PathMark path_mark_;  // enet_path.hpp
 
   ClockEstimator clock_;
+  bool stamp_is_sure(std::uint64_t stamp_us) const;
   mutable SlewedTime used_offset_;  // server_now_us(), to_server_time, to_client_time; reset with clock_ at a WELCOME
   std::int64_t used_offset_us(std::uint64_t local_now_us) const;
   std::vector<Player> players_;  // sorted by number

@@ -34,13 +34,14 @@ namespace {
 // kept breaks would empty another rider's course), icicles and hammer pillars
 // (they fall or tilt rather than break: IsFaller shares their break, never
 // their fall), Obj_Well_CandleStick_A_03.
-constexpr std::array<std::string_view, 6> kPrefixes{
+constexpr std::array<std::string_view, 7> kPrefixes{
     "Obj_Pot_",          // pots, the respawning and dream ones too
     "Obj_BrokenBox_",    // crates
     "Obj_LiftRock_",     // rocks Link lifts and throws
     "Obj_BrokenRock_",   // rocks a bomb or hammer breaks
     "Obj_Plant_Grass_",  // grass
     "Obj_RedIce_",       // red ice (melted with blue fire: it goes, no life)
+    "Obj_Gerudo_PalmFruit_",  // the Desert Colossus palms' fruit (IsHungFruit)
 };
 constexpr std::array<std::string_view, 10> kParts{
     "SignBoard_",  "Signboard_",  "GuidePost_",  // cuttable signs, every region's
@@ -121,6 +122,14 @@ bool IsBreakableName(std::string_view name) {
     return false;
 }
 }  // namespace
+
+bool IsHungFruit(std::string_view name) {
+    // census-families-rest-0152 p12 (romfs 1.1.1): Obj_Gerudo_PalmFruit_A_01, 40 placed in DesertColossus, life 1,
+    // DestructionRef, DropRef (a heart, a nut or a rupee). Its AI (PalmFruit.root.ainb) binds it to a bone of its palm
+    // (QueryActorGetReferenceLinkSrcActor, OneShotModelBindSetModelBind). A hit on the palm (Obj_PalmTree.root.ainb:
+    // OneShotPalmTreeSendMessage; the palm itself has no drop node) lets it go, and it dies where it lands.
+    return name.starts_with("Obj_Gerudo_PalmFruit_");
+}
 
 bool IsMovable(std::string_view name) {
     if (!name.starts_with("Obj_") || name.find("BasePosAnchor") != std::string_view::npos) {
@@ -1381,6 +1390,12 @@ void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
             out.lives.push_back({o.address, 0, 0, {}});
         }
         o.life_written_us = now_us;
+        // census-families-rest-0152 p12 review: the breaker threw it and its moves came with its break (both in one
+        // walk after a stall, or held by KeepsForTrigger), so Move never followed them: still its mover's roll.
+        if (const auto r = remote_.find(o.hash); !o.ours && !o.hung && r != remote_.end() && !r->second.place &&
+                                                 !r->second.samples.empty() && r->second.player == b.player) {
+            o.followed_us = now_us;
+        }
         out.notes.push_back(Line("world: %016llx %s broken by another player%s", o.hash, o.name,
                                  o.life ? "" : " (no life: deleted after a wait)"));
         if (b.player != 0 && o.name.starts_with("Obj_Pot_")) {
@@ -1611,8 +1626,9 @@ bool WorldSync::KeepsForTrigger(const Object& o, const char* what, Out& out) {
 
 void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
                      const std::optional<proto::Vec3>& player, Out& out) {
-    if (o.faller || o.key || o.kept) {
-        // Its fall (or its taking) is the break, not a move. A door's lock is
+    if (o.faller || o.key || o.kept || o.hung) {
+        // Its fall (or its taking) is the break, not a move (a palm fruit in the other games still hangs from its
+        // palm's bone, which would fight every place written). A door's lock is
         // moved by its own game only: the two locks of a door part by 0.25 m
         // when a player comes near (run lock-open, 2026-11-12: sent as moves
         // and held in place in the other game).
@@ -2118,6 +2134,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             o.grass = IsGrassActor(s.name);
             o.sign = IsSign(s.name);
             o.faller = faller;
+            o.hung = IsHungFruit(s.name);
             o.twin = twin;
             o.key = key;
             if (token) {

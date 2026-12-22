@@ -834,6 +834,15 @@ $brTail = @((Read-ProblemRun (New-Log 'crash_brain.txt' 'acac0000acac0000acac000
 Check ($brTail.Count -eq 89 -and $brTail[-32] -like "*brain verb is 0, the owner's 18*" -and $brTail[-31] -like '*put back 3 times, refused*' -and $brTail[-30] -like '*step 12 end' -and $brTail[-1] -like '*brain verb is 12,*') 'the boss brain lines before the crash, then the last 30, each once in order'
 Check ($brTail[0] -like '*brain verb is 113,*' -and -not ($brTail -match 'brain verb is 112,|action stream|\(after\)')) 'the newest 60 brain lines; no other boss line, none after the crash'
 
+# fix-crash-gohma-fight-update-0152: the boss aim lines (whom a boss was set at, its refills, a target that was gone) go too
+$aimLines = @('[hos host] coop: boss aim: Enemy_DungeonBoss_Gohma goes at P1 (nearest, 4.0 m)',
+    '[hos host] coop: boss aim: refill: link bound, now put in slot 0',
+    '[hos host] coop: boss aim: P1''s copy is gone (its record names it no more): no boss is set at it',
+    '[hos host] coop: boss aim: Enemy_DungeonBoss_Gohma slot 0 = ours') + @(1..40 | ForEach-Object { "[hos host] coop: menu: step $_ end" }) + @(
+    '[hos host] CRASH: exception 0xc0000005 (read 0x1f) at longshot.exe+0x1a2b3c')
+$aimTail = @((Read-ProblemRun (New-Log 'crash_aim.txt' 'acad0000acad0000acad0000acad0000' $aimLines) (New-MaskState) 'Testuser' 'TESTPC-01').CrashTail)
+Check ($aimTail.Count -eq 33 -and $aimTail[0] -like '*goes at P1*' -and $aimTail[1] -like '*refill: link bound*' -and $aimTail[2] -like '*copy is gone*') 'the boss aim lines before the crash go with the last 30'
+
 # tooling-problem-mem-lines-0144 (rca-crash-boot-guest-window-0144): Longshot's own commit-limit lines ("mem: commit of .. failed
 # (error 1455)", "mem: Windows is out of memory", "still refused after 5 s at the commit limit") are problem lines (they have no
 # "coop:"), masked of the user and PC name, and go with a crash's lines (the newest 10) before the coop: lines

@@ -196,6 +196,16 @@ KINDS = (
      (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
     ("Enemy_Poe_Flat", "CoopForm_Poe_Flat",
      (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
+    # design-forms-missing-kinds-0152 phase 3: the Big Green Bubble (its three attacks are in its root, asked by none of
+    # its AI) and the Bari (all asked; its split holder dropped, FORM_DROP_HOLDER). The Skull Kid is left out: its only
+    # attack is a shot, and by the code read an enemy's shot leaves on EnemyAttack, whatever its sensor file says
+    # (coop_enemy_forms_kinds.h top), so a form's needles would not hurt an enemy.
+    ("Enemy_Bubble_Green_Big", "CoopForm_Bubble_Green_Big",
+     (("Walk", 1, False), ("BasicAttack", 112, _R), ("RushAttack", 116, _R), ("JumpAttack", 114, _R),
+      ("Dash:Patrol", 169, False), ("Tired", 215, False))),
+    ("Enemy_Bari", "CoopForm_Bari",
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Disappear", 96, False), ("Appear", 95, False),
+      ("Shout", 207, False))),
 )
 # (the enemy's actor, the form's actor). The hook (coop_enemy_forms.h kForms) makes these same ones.
 FORMS = tuple((enemy, actor) for enemy, actor, _ in KINDS)
@@ -251,6 +261,18 @@ AI_GLOBAL_GLOB = "AI.Global.Product.*.pack.zs"
 FORM_DROP_COMPONENTS = ("ActorGameDataSetting", "DropRef", "PerceptionReceiverRef", "AttentionSenderRef",
                         "GameLifeConditionRef")
 FORM_LIFE_CONDITION = "GameLifeConditionRef"
+# design-forms-missing-kinds-0152 R-holder: kinds whose ActorHolder makes whole enemies out of them (the Bari's death: 3
+# Enemy_Biri). They would be real enemies on one game only, so the form, its copy, its Foe and its Villain have no
+# ActorHolderRef. The two nodes its InterruptDie runs take that (main+0x29ac010 QueryActorHolderGetMaxSizeOfActorHolderData
+# answers 0, main+0x93f340 OneShotActorHolderTryCancelSleepActor fails: both test the component for null).
+FORM_DROP_HOLDER = ("CoopForm_Bari",)
+
+
+def drops_holder(name):
+    """Whether form actor `name` (CoopForm_<X>, or its Copy, Foe or Villain) is of a FORM_DROP_HOLDER kind."""
+    return "CoopForm_" + name.partition("_")[2] in FORM_DROP_HOLDER
+
+
 # The form's brain root: the player's own (Player_Child's and Player_Adult's BSAParam BrainAinPath; their packs hold
 # the same 581-byte AI/Player.brain.root.ainb: one command `Root`, one node ExecuteGenericSetResultSuccess). It sets
 # no brain verb, so the form's BSA stays in the verb it is made in (0: lichii/hook/coop_enemy_forms.h
@@ -849,6 +871,8 @@ def build_form(members, source, name, player_members, player_components, flatten
     comps = dict(flatten(members, source))
     for k in FORM_DROP_COMPONENTS:
         comps.pop(k, None)
+    if drops_holder(name):
+        comps.pop("ActorHolderRef", None)
     if FORM_BATTLE_PRESENTATION not in members:
         raise FormError(f"{source}'s pack has no {FORM_BATTLE_PRESENTATION} (the no-battle presentation)")
     comps["BattlePresentationRef"] = "?" + FORM_BATTLE_PRESENTATION
@@ -1423,11 +1447,14 @@ def holder_source(members, source, flatten, ref_to_member):
 
 def check_form_holder(files, name, actor_param_path, ref_to_member):
     """A FORM_HOLDER_SHOTS form's holder must name its own bubble and never the enemy's (whose attack sensor is on
-    EnemyAttack: it would hurt players, not enemies). FormError else."""
+    EnemyAttack: it would hurt players, not enemies); a FORM_DROP_HOLDER kind's form, Foe and Villain have none.
+    FormError else."""
+    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
+    if drops_holder(name) and comps.get("ActorHolderRef"):
+        raise FormError(f"{name} keeps an ActorHolder (FORM_DROP_HOLDER)")
     want = FORM_HOLDER_SHOTS.get(name)
     if not want:
         return
-    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
     own = ref_to_member(comps.get("ActorHolderRef"))
     if not own or own not in files:
         raise FormError(f"{name}'s ActorHolder is not its own")
@@ -1628,6 +1655,8 @@ def make_villain_variant(files, form_name, members, source, flatten, ref_to_memb
         raise FormError(f"{form_name} has no ActorParam")
     comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
     enemy = dict(flatten(members, source))
+    if drops_holder(name):
+        enemy.pop("ActorHolderRef", None)
     for key in VILLAIN_KEEP_COMPONENTS:
         if enemy.get(key):
             comps[key] = enemy[key]
@@ -1644,6 +1673,8 @@ def check_villain(files, name, members, source, flatten, actor_param_path, ref_t
     enemy `source` of `members` has them) and its SensorHitRef is its form's own with IsThroughSameAffiliation false."""
     comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
     enemy = dict(flatten(members, source))
+    if drops_holder(name):
+        enemy.pop("ActorHolderRef", None)
     for key in VILLAIN_KEEP_COMPONENTS:
         if comps.get(key) != (enemy.get(key) or None):
             raise FormError(f"{name}'s {key} is not the enemy's")
@@ -1767,6 +1798,8 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     form_own |= {own for _, own in life_plan(members, source, form_name, flatten, ref_to_member, shared).values()}
     out = {k: v for k, v in files.items() if k != form_ap and k not in form_own}
     enemy = dict(flatten(members, source))
+    if drops_holder(name):
+        enemy.pop("ActorHolderRef", None)
     comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
     for key in FOE_KEEP_COMPONENTS:
         if enemy.get(key):
@@ -1824,6 +1857,7 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     comps["PhysicsRef"] = "?" + phys_own
     out[actor_param_path(name)] = byml.dumps({"Components": comps})
     check_foe(out, name, actor_param_path, ref_to_member, shared, attack_off=plan["attack_off"])
+    check_form_holder(out, name, actor_param_path, ref_to_member)
     return name, out
 
 

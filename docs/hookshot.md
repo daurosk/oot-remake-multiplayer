@@ -615,6 +615,17 @@ reached an actor with no ModelBind ...` (at most 8 a run). Build e0f3ccfa only; 
 finds its signature once, in f_82657340, its guards matching. The module side (why a copy's jellyfish was there without
 one): docs/dungeons-boss.md, "A boss part another game killed".
 
+## Barinade arm cut and unbind guard
+
+patches-v4 0096 (rows 2199-2201: the same write, guest lr main+0x960a04 / main+0x960494 / main+0x295e60c / main+0x295d988).
+Barinade's OneshotBarinadeCutArm (main+0x295d8a0) cuts the arm the last hit named (bits 4-6 of the damage component's
++0x132c): main+0x295e4e0 plays that Arm actor's `Break`, unbinds it from her bone and throws it, its ModelBind unchecked.
+The game turns the arm's hit off behind the cut, so an arm with no ModelBind is one the same hit already cut. Two `jump`
+sites: `coop.boss.armCut` (before main+0x295e5cc, x0 the arm -> main+0x295e764, its own return: the arm stays where it
+fell) and `coop.bind.unbindNone` (in the unbind main+0x960340 itself, x0 the ModelBind -> its own return), which covers
+all 22 callers. Logs: `coop: bosses: Barinade's arm ... is off already` and `an unbind with no ModelBind (caller lr ...)`.
+Tests: `tools/hookshot/null_guards_v4_test.py` part 4. Build e0f3ccfa only.
+
 ## Save picture guard
 
 Patch 0088 (`nx2/coop_save_picture_guard.py`, row 651: a crash in ModuleSystemWorker1, 698 s into a v0.14.0 session, a

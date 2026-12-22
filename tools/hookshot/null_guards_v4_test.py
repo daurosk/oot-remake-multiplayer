@@ -11,6 +11,8 @@ Checked:
      the destination register; a real base loads 1, 4 or 8 bytes at base + offset into it (zero-extended); return 0.
   3. heap_null: x0 != 0 (the pool was made) returns 0 and leaves every register; x0 == 0 returns 1 (the jump to the
      game's own null return), also with a frame chain to read for the log.
+  4. the ModelBind guards (patches-v4 0050, 0096: jellyfish_unstick, arm_cut, unbind_none): wired as in 1; with a ModelBind
+     0 (as shipped), with none (no actor, no parts, no bind) 1 (the jump to the function's own return).
 The Rust side (the sites crate's tests: builder/crates/sites/tests/repository.rs reads site_owners.txt; host-sys and
 game-core) runs in longshot-crates' cargo tests on the same tree. Exit status 0 when all hold.
 """
@@ -21,7 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HANDLER = re.compile(r"^int (hos_coop_site_(?:null_\w+|heap_null))\(Ctx \*c\) \{", re.M)
+HANDLER = re.compile(r"^int (hos_coop_site_(?:null_\w+|heap_null|jellyfish_unstick|arm_cut|unbind_none))\(Ctx \*c\) \{", re.M)
 SHAPE = re.compile(r"null_([bwx])(\d+)_x(\d+)_([0-9a-f]+)$")
 SIZE = {"b": 1, "w": 4, "x": 8}
 
@@ -32,6 +34,7 @@ PRELUDE = r'''
 typedef struct { uint64_t x[32]; } Ctx;
 #define A64_PTR(a) ((void *)(uintptr_t)(a))
 static int logged;
+#define COOP_U64(a) (*(uint64_t *)A64_PTR(a))
 static void hos_log(const char *f, ...) { (void)f; logged++; }
 '''
 
@@ -58,12 +61,15 @@ def wiring(src):
     owners = (src / "builder/crates/sites/tests/site_owners.txt").read_text(encoding="utf-8")
     header = (src / "host/game_host.h").read_text(encoding="utf-8")
     bridge = (src / "host/coop_bridge.c").read_text(encoding="utf-8")
-    calls = re.findall(r'site: "(coop\.(?:null\.at[0-9a-f]+|heapNull))", handler: Handler::C\(host_sys::sites::(\w+)\(\)\)',
+    calls = re.findall(r'site: "(coop\.(?:null\.at[0-9a-f]+|heapNull|boss\.jellyfishUnstick|boss\.armCut|bind\.unbindNone))", handler: Handler::C\(host_sys::sites::(\w+)\(\)\)',
                        engine)
     if not calls:
         fail("game-core's engine.rs has no coop.null.* site (patches-v4 0009 not applied)")
     if not any(s == "coop.heapNull" for s, _ in calls):
         fail("engine.rs has no coop.heapNull site (v3 0076's part of patches-v4 0009)")
+    for bind in ("coop.boss.jellyfishUnstick", "coop.boss.armCut", "coop.bind.unbindNone"):
+        if not any(s == bind for s, _ in calls):
+            fail("engine.rs has no %s site (patches-v4 0050, 0096)" % bind)
     defined = set(HANDLER.findall(bridge))
     for site, fn in calls:
         if not re.search(r'^name = "%s"' % re.escape(site), toml, re.M):
@@ -114,6 +120,16 @@ def harness(handlers):
                   "      memset(&c, 0, sizeof c); c.x[29] = (uint64_t)(uintptr_t)f1;",
                   '      EXPECT(hos_coop_site_heap_null(&c) == 1, "heap_null takes the null return (a frame chain)"); }',
                   '    EXPECT(logged > 0, "the guards say what they did");']
+    for h, reg in (("hos_coop_site_jellyfish_unstick", 19), ("hos_coop_site_arm_cut", 0)):
+        lines += ["    { static uint64_t actor[0x60], parts[8]; actor[0x270 / 8] = (uint64_t)(uintptr_t)parts; parts[3] = 0x200000;",
+                  "      memset(&c, 0, sizeof c); c.x[%d] = (uint64_t)(uintptr_t)actor;" % reg,
+                  '      EXPECT(%s(&c) == 0, "%s: bound, as shipped");' % (h, h),
+                  '      parts[3] = 0; EXPECT(%s(&c) == 1, "%s: no ModelBind");' % (h, h),
+                  '      actor[0x270 / 8] = 0; EXPECT(%s(&c) == 1, "%s: no parts");' % (h, h),
+                  '      c.x[%d] = 0; EXPECT(%s(&c) == 1, "%s: no actor"); }' % (reg, h, h)]
+    lines += ["    memset(&c, 0, sizeof c); c.x[0] = 0x200000;",
+              '    EXPECT(hos_coop_site_unbind_none(&c) == 0, "unbind_none: a ModelBind, as shipped");',
+              '    c.x[0] = 0; EXPECT(hos_coop_site_unbind_none(&c) == 1, "unbind_none: none");']
     lines += ['    if (!bad) puts("ok: %d handlers run");' % len(handlers), "    return bad;", "}"]
     return "\n".join(lines) + "\n", shaped
 

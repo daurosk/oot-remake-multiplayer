@@ -691,7 +691,7 @@ TEST_CASE("presence: after a hole in a runner's samples the drawn place slides b
     INFO("hole " << hole << " ms: largest step " << r.before << " run steps before, " << r.after << " after");
     CHECK(r.before > 3.0);  // the jump
     // A step grows by at most half the one before (the design's bar, a 300 ms hole); a longer hole a little more.
-    CHECK(r.grew < (hole <= 300 ? 1.5 : 1.65));
+    CHECK(r.grew <= (hole <= 300 ? 1.501 : 1.65));  // (0.001: float rounding)
     CHECK(r.after < 2.6);
     CHECK(r.largest_slide > 0.1);
     CHECK(r.end_slide == 0.0);

@@ -38,7 +38,12 @@ in a game from start to end. A report with your log helps (Report a problem).
   for the players still there, so it is smaller and the level bar fills faster.
 - A player who falls and is not revived watches a standing player (A shows the next one) and is back up beside one
   at the next wave's start, with 3 hearts. A boss wave lasts until its boss is down, at most 3 minutes.
-- A player who left can pick **Rejoin run** on the Trial of Courage page. They come back with a fresh kit and the
+- A friend who joins the game while a run is on is not pulled into it: a banner says which wave it is at, at most three
+  times, and their story goes on. **Join run** (Game rules > Game modes > Trial of Courage) saves, goes to the title
+  screen and brings them to the arena with a starter kit. They cannot be hurt until the next wave starts; from then
+  on they are in the run, with the picks of the party's newest 5 levels. That wave was sized without them; the one after
+  counts them. Again takes everyone in the game along, as Start run does.
+- A player who left can pick **Rejoin run** on the Trial of Courage page. They come in at the next wave too, with a fresh kit and the
   picks of the party's newest 5 levels.
 - When the host's game closes and the session names a new host, that player's game carries the run on: same wave,
   same clock.

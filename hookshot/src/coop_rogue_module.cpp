@@ -137,6 +137,10 @@ State g_state;
 // The run (design-rogue-core 4.1; P1a: solo, our game owns it) and what the frame step last said of it.
 CoopRogue::Run g_run;
 bool g_in_arena = false;          // our trip reached the arena (trial_me phase in_arena)
+// design-trial-midrun-players-0152 P2: our trip reached the arena while a wave ran (a guest): shielded and not in yet
+// (trial_me travelling) until the next wave's start (CoopRogue::ArriveAt).
+bool g_waiting = false;
+std::uint16_t g_arrived_wave = 0;
 bool g_left = false;              // design-trial-guest-page-0145: our run ended by GuestDrop (until home)
 CoopRogue::RunState g_said_state = CoopRogue::RunState::idle;
 std::uint16_t g_said_wave = 0;
@@ -163,6 +167,13 @@ constexpr std::uint64_t kTitleLoadMs = 180000;   // Start on the title: the stor
 constexpr std::uint64_t kPollMs = 250;
 std::uint64_t g_poll_at = 0;      // (the emulator thread only: Frame before its lock)
 std::uint32_t g_done_run_id = 0;  // a guest: the run it has left (the host's value for it is not taken again)
+// design-trial-midrun-players-0152 P2 (a guest): the host's run that is ours to take unasked: we were there for its
+// gather, or asked for it (Join / Rejoin run, a failed Again); and the run already on when we came (out of it,
+// g_done_run_id, until Join run; 0 once we have been in its arena), with its banner's count and last wave.
+std::uint32_t g_ours_run_id = 0;
+std::atomic<std::uint32_t> g_late_run_id{0};
+int g_late_said = 0;
+std::uint16_t g_late_wave = 0;
 // rca-trial-stale-run-rejoin-0144: an owner its session names a guest: since when another player hosts (OwnerUnderHost)
 bool g_other_host = false;
 std::uint64_t g_other_host_at = 0;
@@ -294,6 +305,12 @@ std::optional<std::pair<std::string, fs::file_time_type>> NewSlot(const State& s
     return out;
 }
 
+// Our trip is out of the arena, or not in it yet.
+void NotInArena() {
+    g_in_arena = false;
+    g_waiting = false;
+}
+
 void Back(State& s);
 void RunHome(bool rejoin = false);
 void GuestDrop(std::uint64_t now, const std::string& why);
@@ -332,7 +349,7 @@ void Abort(State& s, const std::string& why) {
     Say("the run is cancelled.");
     g_done_run_id = g_run.Now(RunMs()).run_id;   // (a guest: out of this run, not pulled into it again)
     g_run.Cancel();
-    g_in_arena = false;
+    NotInArena();
     g_left = false;
 }
 
@@ -386,7 +403,7 @@ void TitleStuck(State& s, std::uint64_t now) {
     if (!g_run.Idle()) {
         g_done_run_id = g_run.Now(RunMs()).run_id;   // (a guest: out of this run, not pulled into it again)
         g_run.Cancel();
-        g_in_arena = false;
+        NotInArena();
         g_left = false;
     }
     s = State{};
@@ -778,12 +795,25 @@ void KitIn(State& s, std::uint64_t now) {
     Log("run: arena " + scene + " asked");
 }
 
+// Our trip reached the arena. design-trial-midrun-players-0152 P2: a guest that comes while a wave runs is in from the
+// next wave's start (RunFrame); the run's owner, and a guest in the gather or countdown, at once.
+void Arrived() {
+    const auto r = g_run.Now(RunMs());
+    g_late_run_id = 0;
+    g_arrived_wave = r.wave;
+    g_in_arena = g_run.Owner() || CoopRogue::ArriveAt(r.wave, r.wave, r.state);   // (trial_me in_arena)
+    g_waiting = !g_in_arena;
+    if (!g_waiting || r.state != CoopRogue::RunState::waves) return;
+    Log("run: we came in wave " + std::to_string(r.wave) + ": in from the next wave's start");
+    CoopHook::LocalNotice("Trial of Courage: you join at the next wave.");
+}
+
 void ArenaStep(State& s, std::uint64_t now) {
     CoopHook::MapView v;
     const bool in = InGame(v);
     if (in && v.scene == s.scene) {
         Log("arena " + s.scene + " age " + (v.adult ? "adult" : "child") + " in");
-        if (s.run) g_in_arena = true;   // (trial_me phase in_arena: the gather's count)
+        if (s.run) Arrived();
         s = State{};
         return;
     }
@@ -876,9 +906,11 @@ void RunHome(bool rejoin) {
     CoopTeleport::DropMapChange("the trial's run is over");
     // (a guest: the host's value for this run is not taken again; rca-trial-guest-again-0144 F4: after a failed Again
     // it is: the mid-run join (SessionFrame) takes us in late; a second failure is Abort's cancel, which marks it)
-    g_done_run_id = rejoin ? 0 : g_run.Now(RunMs()).run_id;
+    const std::uint32_t id = g_run.Now(RunMs()).run_id;
+    g_done_run_id = rejoin ? 0 : id;
+    if (rejoin) g_ours_run_id = id;
     g_run.Home();
-    g_in_arena = false;
+    NotInArena();
     g_left = false;
     Log("run: idle");
     if (rejoin) {
@@ -893,7 +925,7 @@ void RunHome(bool rejoin) {
 void GuestDrop(std::uint64_t /*now*/, const std::string& why) {   // (the drop takes the run clock: RunMs)
     Log(why);
     g_run.Drop(RunMs());   // (fix-trial-clock-in-hold-0145: the run clock, never the wall)
-    g_in_arena = false;
+    NotInArena();
     g_left = true;
 }
 
@@ -1014,7 +1046,7 @@ bool BeginRun(State& s) {
                                                          (CoopCoreSwitches::TrialArenaBoss() ? CoopRogue::kFlagArenaBoss : 0u));
     g_run.Start(RunMs(), NewRunId(), NewSeed(), g_arena, flags);
     CoopRogue::SetFlagsLocal(true);   // (before the trip to the title: design 3 REVIEW FIX, timing)
-    g_in_arena = false;
+    NotInArena();
     g_said_state = CoopRogue::RunState::gather;
     g_said_wave = 0;
     g_said_count = 0;
@@ -1213,7 +1245,7 @@ void GuestAgain(State& s, std::uint64_t now) {
         GuestDrop(now, "again (guest): the story slot is not known: our run ends");
         return;
     }
-    g_in_arena = false;
+    NotInArena();
     g_said_wave = 0;
     g_said_count = 0;
     CoopTeleport::DropMapChange("the trial's run starts again");
@@ -1264,6 +1296,26 @@ void OwnerUnderHostFrame(const State& s, std::uint64_t now, bool live) {
     }
 }
 
+// design-trial-midrun-players-0152 P2 (under g_mutex): the banner of a run already on when we came, in our own story
+// play (never on the title): once, then at each of its next two waves (LateLineDue).
+void LateLine() {
+    if (g_late_run_id.load(std::memory_order_relaxed) == 0 || !g_run.Idle() || g_state.step != Step::idle) return;
+    const auto in = HostRun();
+    if (!in || in->run_id != g_late_run_id || !CoopRogue::LateLineDue(g_late_said, g_late_wave, *in)) return;
+    CoopHook::MapView v;
+    if (!InGame(v)) return;
+    ++g_late_said;
+    g_late_wave = in->wave;
+    std::string host = "The host";
+    const std::uint8_t number = HostNumber();
+    for (const auto& [n, name] : CoopModData::Players()) {
+        if (n == number && !name.empty()) host = name;
+    }
+    CoopHook::LocalNotice(host + "'s Trial of Courage run is on" +
+                          (in->wave > 0 ? " (wave " + std::to_string(in->wave) + ")" : std::string()) +
+                          ". Join it: Game rules > Game modes > Trial of Courage.");
+}
+
 // Each busy frame (under g_mutex): the host's trial_run mirrored, migration, our own end, a guest's trips.
 void SessionFrame(State& s, std::uint64_t now) {
     using RS = CoopRogue::RunState;
@@ -1303,6 +1355,7 @@ void SessionFrame(State& s, std::uint64_t now) {
         return;
     }
     if (in->run_id == g_done_run_id) return;   // (that run is over for us: the host is on its way back too)
+    if (in->state == RS::gather) g_ours_run_id = in->run_id;   // (here for its start, also while still on our way home)
     // trial-saves-trips-0144: the host's next run while we are still on the way home from the last one: taken once we are
     // home (else the way home marked the new run as done, RunHome, and we stayed out of it).
     // rca-trial-guest-again-0144 F2: on our way home (back_to_title) nothing is mirrored, whatever the run id (a failed
@@ -1317,6 +1370,18 @@ void SessionFrame(State& s, std::uint64_t now) {
             "): we stay out (LICHII_COOP_TEST_TRIAL_OUT=1, tests only)");
         return;
     }
+    // design-trial-midrun-players-0152 P2: a run already on when we came: out of it (the done-run state, told to the
+    // others at once) until the player picks Join run.
+    if (CoopRogue::LateJoin(g_run.Idle(), in->state, in->run_id == g_ours_run_id)) {
+        g_done_run_id = in->run_id;
+        g_late_run_id = in->run_id;
+        g_late_said = 0;
+        g_late_wave = 0;
+        SetMe(now, true);
+        Log("run: the host's run " + std::to_string(in->run_id) + " (" + CoopRogue::StateName(in->state) + ", wave " +
+            std::to_string(in->wave) + ") was on when we came: ours to join (Join run)");
+        return;
+    }
     const bool was_idle = g_run.Idle();
     const std::uint32_t was_id = was_idle ? 0 : g_run.Now(RunMs()).run_id;
     g_run.Mirror(*in, RunMs(), now);
@@ -1325,7 +1390,7 @@ void SessionFrame(State& s, std::uint64_t now) {
         g_said_state = RS::idle;
         g_said_wave = 0;
         g_said_count = 0;
-        g_in_arena = false;
+        NotInArena();
         g_left = false;
         g_result.clear();
         g_record = false;
@@ -1445,7 +1510,7 @@ void AgainRun(State& s) {
     if (g_base.slot_dir.empty()) return Say("Again: the story slot is not known: Back, then Start run.");
     const std::uint64_t now = NowMs();
     if (!g_run.Again(RunMs(), NewRunId(), NewSeed())) return;
-    g_in_arena = false;
+    NotInArena();
     g_said_wave = 0;
     g_said_count = 0;
     CoopTeleport::DropMapChange("the trial's run starts again");
@@ -1604,7 +1669,17 @@ void RunFrame(State& s, std::uint64_t now) {
         g_party_most = 0;
     }
     g_party_most = std::max<int>(g_party_most, r.party_size);
-    SetSafe(CoopRogue::TripSafe(r.state, TripStepOf(s)), s, r.state);
+    // design-trial-midrun-players-0152 P2: a guest that came mid-wave is in from this wave's start (before the wave is
+    // said and published: its picks and its share begin with it); one that hosts the run now: at once.
+    if (g_waiting && (g_run.Owner() ? r.state == RS::waves : CoopRogue::ArriveAt(g_arrived_wave, r.wave, r.state))) {
+        g_waiting = false;
+        g_in_arena = true;
+        Log("run: in the arena from wave " + std::to_string(r.wave) + " (came in wave " +
+            std::to_string(g_arrived_wave) + ")");
+    }
+    // (and shielded while its run file is in and it is not: the loads, the arrival, the wait for the wave)
+    const bool joining = !g_run.Owner() && r.state == RS::waves && !g_in_arena && CoopSave::TrialOn();
+    SetSafe(joining || CoopRogue::TripSafe(r.state, TripStepOf(s)), s, r.state);
     if (r.state != g_said_state) {
         Log(std::string("run: ") + CoopRogue::StateName(r.state) + " (wave " + std::to_string(r.wave) + ", " +
             std::to_string(r.elapsed_ms) + " ms)");
@@ -1647,31 +1722,38 @@ void RunFrame(State& s, std::uint64_t now) {
 
 // design-trial-guest-page-0145 4.2: every game still in the run reads the others' trial_me once a second: a player who
 // says he is out of this run (Leave run, a lost link, a cancelled trip) gets one banner per run, and one when he says
-// in_arena again (Rejoin). No new message: trial_me's phase and out_run as sent since build-trial-edge-gate-0144.
+// in_arena again (Rejoin); a late joiner's first in_arena: "joined the run" (NewsOf). No new message: trial_me's phase and out_run as sent since build-trial-edge-gate-0144.
 void Notices(std::uint64_t now) {
     static std::uint32_t run = 0;
-    static std::set<std::uint8_t> left;
+    static std::map<std::uint8_t, CoopRogue::PlayerSeen> seen;
     static std::uint64_t at = 0;
     if (!CoopSave::SessionLive() || g_run.Idle() || g_run.State() == CoopRogue::RunState::leaving) return;
     if (now - at < 1000) return;
     at = now;
-    const std::uint32_t id = g_run.Now(RunMs()).run_id;
-    if (id != run) run = id, left.clear();
+    const auto r = g_run.Now(RunMs());
+    const std::uint32_t id = r.run_id;
+    const bool first = id != run;
+    if (first) run = id, seen.clear();
     const std::uint8_t me = CoopModData::MyNumber();
     for (const auto& [n, name] : CoopModData::Players()) {
         if (n == me) continue;
         const auto b = CoopModData::Get(n, CoopModData::kCoopModId, "trial_me");
         const auto m = b ? CoopRogue::UnpackMe(*b) : std::nullopt;
         if (!m) continue;
-        const bool said = left.count(n) != 0;
-        if (CoopRogue::LeftRun(said, *m, id)) {
-            left.insert(n);
+        switch (CoopRogue::NewsOf(seen[n], *m, id, r.state, first)) {
+        case CoopRogue::RunNews::none: break;
+        case CoopRogue::RunNews::left:
             Log("run: player " + std::to_string(n) + " (" + name + ") left run " + std::to_string(id));
             CoopHook::LocalNotice(name + " left the run.");
-        } else if (CoopRogue::BackInRun(said, *m)) {
-            left.erase(n);
+            break;
+        case CoopRogue::RunNews::back:
             Log("run: player " + std::to_string(n) + " (" + name + ") is back in run " + std::to_string(id));
             CoopHook::LocalNotice(name + " is back in the run.");
+            break;
+        case CoopRogue::RunNews::joined:   // (design-trial-midrun-players-0152 P2)
+            LOG_INFO(Core, "coop: trial: P{} joined the run at wave {}", static_cast<int>(n), r.wave);
+            CoopHook::LocalNotice(name + " joined the run.");
+            break;
         }
     }
 }
@@ -1694,7 +1776,7 @@ void PublishRun(std::uint64_t run_now) {   // (run_now: RunMs)
         v.bosses = (r.flags & CoopRogue::kFlagBosses) != 0;  // design-rogue-bosses B1
         v.arena_boss = (r.flags & CoopRogue::kFlagArenaBoss) != 0;  // B3
         v.share = ShareNow();
-        v.in_arena = g_in_arena;   // (the edge rule waits for our trip: the run file's load is no arena yet)
+        v.in_arena = g_in_arena || g_waiting;   // (the edge rule waits for our trip: the run file's load is no arena yet)
     }
     if (v == said) return;
     if (said.waves && !v.waves) CoopRogueDirector::DropKills();   // (a kill after the waves' end counts nothing)
@@ -1815,7 +1897,13 @@ void Frame() {
         if (now - g_poll_at < kPollMs) return;   // (a guest: the host's trial_run looked at 4 times a second)
         g_poll_at = now;
         if (!CoopSave::SessionLive()) return;
-        if (!HostRunHeard()) return;
+        if (!HostRunHeard()) {
+            if (g_late_run_id.load(std::memory_order_relaxed) != 0) {   // (a run on we were never in: its banner)
+                std::lock_guard lock(g_mutex);
+                LateLine();
+            }
+            return;
+        }
         g_busy.store(true, std::memory_order_relaxed);
     }
     std::lock_guard lock(g_mutex);
@@ -1845,6 +1933,7 @@ void Frame() {
     if (g_run.Idle()) SetSafe(false, g_state, CoopRogue::RunState::idle);
     Publish(now);
     Notices(now);      // (design-trial-guest-page-0145: the others' leave and return)
+    LateLine();        // (design-trial-midrun-players-0152 P2: the banner of a run already on when we came)
     PublishRun(RunMs());   // (design-rogue-hordes P1: the objects' side's run view)
     PublishView(RunMs());  // (design-rogue-levelup P1: RunNow's view; the frame the run goes idle clears it)
     LocalFlags(g_state, now);
@@ -1893,6 +1982,7 @@ MenuTrial MenuState() {
         if (const auto h = HostRun(); CoopRogue::OutRunOf(h, g_done_run_id) != 0) {
             t.host_state = static_cast<int>(h->state);
             t.host_wave = h->wave;
+            t.never_in = g_late_run_id != 0 && g_late_run_id == g_done_run_id;
         }
     }
     t.trip_busy = TripAtOf(g_state) == CoopRogue::TripAt::busy;
@@ -1970,11 +2060,13 @@ void MenuLeave() {
 void MenuRejoin() {
     if (!CoopCoreSwitches::TrialSwitch()) return;
     std::lock_guard lock(g_mutex);
-    Log("menu: Rejoin run");
+    Log("menu: Join / Rejoin run");
     if (!g_run.Idle() || g_state.step != Step::idle) return Say("busy: the last trip is still under way.");
     const auto in = HostRun();
     if (!CoopRogue::RejoinOpen(in, g_done_run_id)) return Say("the run is ending: wait for the host's next one.");
-    Log("run: rejoin asked (run " + std::to_string(in->run_id) + ")");
+    g_ours_run_id = in->run_id;   // (asked for: not a late joiner any more)
+    g_late_said = CoopRogue::kLateLines;
+    Log(std::string("run: ") + (g_late_run_id != 0 ? "join" : "rejoin") + " asked (run " + std::to_string(in->run_id) + ")");
     g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit and the owed picks)
     g_busy.store(true, std::memory_order_relaxed);
 }

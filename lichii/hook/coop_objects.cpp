@@ -99,6 +99,7 @@
 #include "coop_shooter_probe.h"
 #include "coop_stance.h"
 #include "coop_puppet.h"
+#include "coop_shop_sale.h"
 #include "coop_shot_reflect.h"
 #include "coop_pvp.h"
 #include "coop_pvp_game.h"
@@ -2546,13 +2547,15 @@ Mover& TheMover() {
     return mover;
 }
 
-// A randomizer's Gold Skulltula items (coop_gs_item.h): the deaths GsWalk asked, made through the game's own function on
-// the game's thread, each once, only while the address still holds that actor and no death of it is asked.
+// A randomizer's Gold Skulltula items (coop_gs_item.h): what GsWalk wanted, made on the game's thread, each once and only
+// while the address still holds that actor: its death through the game's own function (no death of it asked yet), the
+// pickup's "event played" bit, and the delete of one stuck dying as picked up.
 class GsCaller {
 public:
     struct Ask {
         u64 actor = 0;
         ActorStamp stamp;
+        CoopGsItem::Want want;
     };
     void Want(u64 main, std::vector<Ask> asks) {
         std::lock_guard lock(mutex_);
@@ -2581,11 +2584,34 @@ public:
             const u64 table = read(ask.actor + kActorComponents);
             const u64 life = table != 0 ? read(table + CoopGsItem::kLifeSlot) : 0;
             u32 word = 0;
-            if (life == 0 || !guest.Read(life + CoopGsItem::kLifeWord, &word, sizeof word) ||
-                CoopGsItem::DeathAsked(word)) {
+            if (life == 0 || !guest.Read(life + CoopGsItem::kLifeWord, &word, sizeof word)) {
                 continue;
             }
             CoopPuppet::Call c;
+            if (ask.want.remove) {
+                if (!CoopGsItem::DyingPickedUp(word)) {
+                    continue;
+                }
+                c.function = main_ + kRequestDelete;
+                c.x[0] = ask.actor;
+                c.x[1] = 0;
+                return c;
+            }
+            if (CoopGsItem::DeathAsked(word)) {
+                continue;
+            }
+            if (ask.want.flag) {
+                const u64 pickup = read(table + CoopGsItem::kPickupSlot);
+                u32 flags = 0;
+                if (pickup != 0 && read(pickup + CoopGsItem::kPickupOwner) == ask.actor &&
+                    guest.Read(pickup + CoopGsItem::kPickupFlags, &flags, sizeof flags)) {
+                    flags |= CoopGsItem::kEventPlayed;
+                    guest.Write(pickup + CoopGsItem::kPickupFlags, &flags, sizeof flags);
+                }
+            }
+            if (!ask.want.ask) {
+                continue;
+            }
             c.function = main_ + CoopPuppet::addr::kRequestDeath;
             c.x[0] = life;
             c.x[1] = CoopGsItem::kDeathLifeDepleted;
@@ -6249,14 +6275,16 @@ private:
     CoopEvery::Every world_every_{100'000};
 
     // A randomizer's Gold Skulltula items with no session (coop_gs_item.h): the present thread, every frame. Nothing is
-    // read of the actors but while one is known, or in an event of our game and 3 s after it (the get event).
+    // read of the actors but while one is known, in an event of our game and 3 s after it (the get event), or, 10 times a
+    // second, while a seed that shuffles the Skulltulas is played (an ammo item with no room has no get event).
+    // Only the module sets that flag: in an emulator build solo keeps the event's window alone.
 public:
     void GsSolo(Core::System& system, bool event_running) {
         const u64 now = CoopEvery::NowUs();
         if (event_running) {
             gs_until_us_ = now + kGsAfterEventUs;
         }
-        if (gs_items_.Empty() && now >= gs_until_us_) {
+        if (gs_items_.Empty() && now >= gs_until_us_ && !CoopShopSale::SeedTokensElsewhere()) {
             gs_names_.clear();
             return;
         }
@@ -6314,10 +6342,23 @@ private:
             s.member_state = member.state;
             s.life_word = word.value_or(0);
             s.refuse = CoopGsItem::Refuses(refuse.value_or(0));
-            s.ready = member.member != 0 && word && refuse &&
-                      r.Get<u32>(f.actor + kActorState).value_or(0) == kStateAlive;
-            if (gs_items_.Step(s)) {
-                asks.push_back({f.actor, f.stamp});
+            s.awake = word && r.Get<u32>(f.actor + kActorState).value_or(0) == kStateAlive;
+            s.ready = s.awake && member.member != 0 && refuse;
+            if (const auto pickup = table ? r.Ptr(*table + CoopGsItem::kPickupSlot) : std::nullopt) {
+                s.pickup = *pickup;
+                s.pickup_owner = r.Get<u64>(*pickup + CoopGsItem::kPickupOwner).value_or(0);
+                const auto flags = r.Get<u32>(*pickup + CoopGsItem::kPickupFlags);
+                s.pickup_flags = flags.value_or(0);
+                if (!flags) {
+                    s.pickup = 0;
+                }
+            }
+            const CoopGsItem::Want want = gs_items_.Step(s);
+            if (want.remove) {
+                world_.NotTaken(f.actor);  // its going is no take: the Skulltula comes back, here and for the others
+            }
+            if (want.ask || want.flag || want.remove) {
+                asks.push_back({f.actor, f.stamp, want});
             }
         }
         gs_items_.Keep(alive);

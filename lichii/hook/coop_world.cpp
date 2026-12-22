@@ -1205,6 +1205,12 @@ void WorldSync::TakenKey(std::uint64_t placement) {
     }
 }
 
+void WorldSync::NotTaken(std::uint64_t address) {
+    if (const auto it = objects_.find(address); it != objects_.end()) {
+        it->second.not_taken = true;
+    }
+}
+
 void WorldSync::RememberTakenPlace(const proto::Vec3& at) {
     if (!Finite(at)) {
         return;
@@ -2145,7 +2151,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         if (life) {
             const bool died = o.life && *o.life > 0 && *life <= 0;
             o.life = life;
-            if (died && o.breakable) {
+            if (died && o.breakable && !o.not_taken) {
                 LocalBreak(o, now_us, "life 0", out);
             }
         }
@@ -2182,7 +2188,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
                                (!taken_skulltulas_.empty() && o.name == "Enemy_Skulltula_Gold" &&
                                 IsSkulltulaTaken(o.hash));
             const bool moved = Distance(o.position, o.first_position) >= 0.5f;
-            if (!taken && from_link <= (moved ? kBreakNearM : kBreakReachM)) {
+            if (!taken && !o.not_taken && from_link <= (moved ? kBreakNearM : kBreakReachM)) {
                 gone_.push_back({o, now_us});
             }
         }

@@ -458,7 +458,7 @@ foreach ($c in @(
 foreach ($c in @(
     @{ l = '[hos host] coop: sound count 60 s: ours 22 emits (steps 0), copies'' own 105 (steps 102), relayed started 19 / still playing 1 / dropped 0; system-actor pauses kept 0 (a 0, b 0); copy event asks refused 0 ('''')'; r = $true }
     @{ l = '[hos host] coop: bosses: Gohma: the owner''s move was not taken by the game (3: its slot had taken a request this frame)'; r = $true }
-    @{ l = '[hos host] coop: bosses: Gohma: the owner''s move (verb 233) was asked again 3 times, not taken: left until its next change'; r = $false }
+    @{ l = '[hos host] coop: bosses: Gohma: the owner''s move (verb 233) was asked again 3 times, not taken (let go: record free; record free; update full, actor state 4; our Link 15-30 m; slot runs verb 40)'; r = $false }
     @{ l = '[hos host] coop: bosses: Gohma: the owner''s move was not taken by the game (2)'; r = $false }
     @{ l = '[hos host] coop: bosses: Gohma: its own move made late was not taken by the game (3: its slot had taken a request this frame)'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-18 routine=$($c.r): $($c.l)" }

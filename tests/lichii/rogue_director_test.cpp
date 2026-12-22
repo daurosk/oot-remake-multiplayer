@@ -263,7 +263,7 @@ TEST_CASE("rogue director: a kill counts once, only a bound one, with its kind's
     REQUIRE(k.has_value());
     CHECK(k->kind == asks[0].kind);
     CHECK(k->wave == 1);
-    CHECK(k->xp == W::XpOf(W::kKinds[asks[0].kind], false));
+    CHECK(k->xp == W::XpOf(W::kKinds[asks[0].kind], false, 1));
     CHECK_FALSE(d.Died(asks[0].tag).has_value());   // once
     CHECK_FALSE(d.WaveOf(asks[0].tag).has_value());
     CHECK(d.Kills() == 1);

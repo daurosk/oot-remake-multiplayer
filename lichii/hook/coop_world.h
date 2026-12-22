@@ -34,6 +34,10 @@ namespace CoopWorld {
 // True for the breakable world objects (by actor name). False for a gold twin.
 bool IsBreakable(std::string_view name);
 
+// A fruit bound to its palm (Desert Colossus). A breakable like a pot, but its sway and its fall are its own game's
+// and never sent as moves: only its break is shared, so its drop is its owner's one roll.
+bool IsHungFruit(std::string_view name);
+
 // A randomizer gold twin (OOTRR `<breakable>_Gold`, pot_slice/twin.rs KINDS +
 // SUFFIX): the shuffled pot, crate, beehive, lift rock or grass tuft that
 // always respawns and makes its check's pickup when broken (row 484). Not
@@ -862,6 +866,7 @@ private:
         bool grass = false;
         bool sign = false;
         bool faller = false;  // IsFaller: falls and stays, never moved or deleted
+        bool hung = false;    // IsHungFruit: a breakable whose sway and fall are never a move
         bool twin = false;    // IsGoldTwin: broken here only by life 0, never deleted, never "back"
         bool key = false;     // IsLyingKey or IsGoldToken: its taking is a break
         std::string count;    // the count it adds to (KeyCountOf, kTokenCount)

@@ -26,8 +26,6 @@ family GanonCastle_FireWall
 family GanonCastle_FireWallCircle
 family GanonCastle_MasterSword
 family Gerudo_CowBoneDecoration
-family Gerudo_PalmFruit
-family Gerudo_PalmTree
 family Gerudo_StoneStatue
 family GoronCity_LargePot
 family Goron_Carpet

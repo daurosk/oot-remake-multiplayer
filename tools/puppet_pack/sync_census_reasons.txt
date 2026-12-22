@@ -75,6 +75,7 @@ family WaterTemple_Fountain It follows the shared switches and flags; its first 
 family *_LavaFall It only burns what touches it, the same in every game (scenery).
 family Gerudo_FlyingCarpetFloor A floor to stand on; nothing changes it (scenery).
 family Gerudo_HangingSign It swings in the game of the player who hits it (scenery).
+family Gerudo_PalmTree It sways in the game of the player who hits it; the fruit it lets go is shared (scenery).
 
 # Saved flags that are one player's own.
 flag ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp).

@@ -31,6 +31,7 @@
 #include "coop_rogue_aura.h"
 #include "coop_rogue_effects.h"
 #include "coop_rogue_effects_link_game.h"
+#include "coop_rogue_fx_game.h"
 #include "coop_rogue_items_game.h"
 #include "coop_rogue_items_owner.h"   // rca-frost-real-hit-0144: a due item hit wakes the calc step (Frame)
 #include "coop_spawn.h"
@@ -767,6 +768,9 @@ std::optional<std::string> OnChat(std::string_view text) {
     if (!DevOn()) {
         return std::nullopt;
     }
+    if (auto fx = CoopRogueFxGame::OnChat(text)) {   // /rogue fx (design-element-fx-0152 P2)
+        return fx;
+    }
     if (auto item = CoopRogueItemsGame::OnChat(text)) {   // /rogue item, /rogue cond (design-rogue-item-upgrades-0144)
         if (CoopRogueItemsGame::Armed() || CoopRogueItemsGame::Busy()) {
             UseCaller();
@@ -841,6 +845,7 @@ bool Active() {
 
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu, std::size_t players,
            std::uint64_t /*now_ms*/, std::optional<std::int32_t> magic_most) {
+    CoopRogueFxGame::Frame(main_base, scene, event, menu);
     if (!g_active.load(std::memory_order_acquire)) {
         // rca-frost-real-hit-0144 cause 2: another player's item hit on an enemy we own is due (CoopRogueItemsOwner,
         // noted by the objects sync) while nothing is armed here: wake the calc step for it (one load while idle; never

@@ -40,6 +40,7 @@ add_executable(coop_tests
   protocol/traffic_crypto_test.cpp
   net/clock_test.cpp
   net/client_test.cpp
+  net/link_end_test.cpp
   net/pc_id_test.cpp
   net/small_path_test.cpp
   net/lag_path_test.cpp
@@ -53,6 +54,7 @@ add_executable(coop_tests
   net/sync_switches_test.cpp
   presence/presence_test.cpp
   presence/show_delay_test.cpp
+  presence/blend_test.cpp
   voice/jitter_test.cpp
   voice/gate_test.cpp
   voice/spatial_test.cpp
@@ -211,6 +213,7 @@ add_executable(coop_tests
   lichii/shooter_probe_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_shooter_probe.cpp
   lichii/stance_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_stance.cpp
   lichii/boss_scenes_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_scenes.cpp
+  lichii/end_stage_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_end_stage.cpp
   lichii/boss_door_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_door.cpp
   lichii/boss_watch_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_watch.cpp
   lichii/boss_aim_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_aim.cpp
@@ -311,6 +314,7 @@ add_executable(coop_tests
   lichii/room_objects_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_room_objects.cpp
   lichii/switch_share_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_switch_share.cpp
   lichii/torch_flame_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_torch_flame.cpp
+  lichii/obstacle_end_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_obstacle_end.cpp
   lichii/caller_orders_test.cpp
   lichii/call_note_test.cpp
   lichii/horse_call_test.cpp

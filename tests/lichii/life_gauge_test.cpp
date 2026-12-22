@@ -567,3 +567,14 @@ TEST_CASE("life gauge: the magic watch says each change, then only bounces") {
     for (int i = 0; i < CoopLifeGauge::MagicWatch::kChangeLines; ++i) w.See(i, 480, 100000 + 2000 * i);
     CHECK_FALSE(w.See(1, 480, 900000));
 }
+
+TEST_CASE("life gauge: a life over 20 hearts shows its share of a full row") {
+    using CoopLifeGauge::FormPair;
+    using CoopLifeGauge::RowPair;
+    CHECK(RowPair({9, 9}) == FormPair{9, 9});
+    CHECK(RowPair({72, 80}) == FormPair{72, 80});
+    CHECK(RowPair({200, 200}) == FormPair{80, 80});
+    CHECK(RowPair({100, 200}) == FormPair{40, 80});
+    CHECK(RowPair({1, 200}) == FormPair{1, 80});  // alive: never an empty row
+    CHECK(RowPair({0, 200}) == FormPair{0, 80});
+}

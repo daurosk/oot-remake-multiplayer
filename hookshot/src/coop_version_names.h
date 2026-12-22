@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include "coop/net/how_to_update.hpp"
+
 namespace CoopVersionNames {
 
 // The last release of each past protocol (coop::protocol::kProtocolVersion at each tag), nullptr for one never
@@ -49,7 +51,8 @@ inline std::string Cell(int protocol, int mine) {
 
 // Why it cannot be joined, and what to do (the row's help; "Not now." goes before it when it is pressed).
 inline std::string Why(int protocol, int mine) {
-    if (protocol > mine) return "This game runs a newer version of co-op. Update yours (Update.bat) to join it.";
+    if (protocol > mine) return "This game runs a newer version of co-op. Update yours to join it: " +
+                                std::string(coop::net::how_to_update()) + ".";
     const char* r = ReleaseOf(protocol);
     return r != nullptr ? std::string("This game runs co-op ") + r +
                               ", an older version. Its host needs to update before you can join."

@@ -10,9 +10,9 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (228 carried, 122 per player, 89 scenery, 71 derived, 56 undecided)
-- Plugs read by room graphs: 382 (255 carried, 71 derived, 42 per player, 14 undecided)
-- Saved flags read or set by room graphs: 1621 (866 named by a shared list, 182 per player, 573 undecided)
+- Families: 566 (229 carried, 123 per player, 89 scenery, 72 derived, 53 undecided)
+- Plugs read by room graphs: 382 (256 carried, 71 derived, 43 per player, 12 undecided)
+- Saved flags read or set by room graphs: 1621 (922 named by a shared list, 590 per player, 109 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -84,7 +84,7 @@ on the way needs another object's state too.
 | `BlueFirePedestalLid` | 2 | 1 | IceCavern | carried | event result |
 | `BombFlower` | 87 | 16 | DeathMountainTrail, DodongoCavern, DreamWorld, FireTemple +1 | carried | bomb fruit |
 | `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock` | 1 | 1 | DeathMountainTrail | carried | world, take |
-| `Bottle_Letter` | 1 | 1 | HyruleField | undecided | reads flags nobody shares: Get_StoneOfWater_GetRutoLetter |
+| `Bottle_Letter` | 1 | 1 | HyruleField | undecided |  |
 | `BrokenBox` | 52 | 17 | DeathMountainCrater, DreamWorld, FireTemple, GerudoFortress +7 | carried | world, take |
 | `BrokenIcePillar` | 178 | 15 | DreamWorld, IceCavern, InsideGanonCastle | carried | world, take |
 | `BrokenRock` | 106 | 36 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, FireTemple +5 | carried | world, take, keys |
@@ -274,7 +274,7 @@ on the way needs another object's state too.
 | `Gerudo_StoneTablet` | 2 | 0 | HountedWasteland | per player | A sign, tablet or statue is read by the player who checks it. |
 | `Gerudo_SwitchShutter` | 53 | 52 | DreamWorld, GerudoFortress, GerudoTrainingGround | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Gimmick_AnswerPosAnchor` | 71 | 11 | DodongoCavern, DreamWorld, FireTemple, ForestTemple +9 | derived | made and removed by its room's logic only (inputs: none) |
-| `GoronCity_LargePot` | 1 | 1 | GoronCity | undecided | reads flags nobody shares: GoronLargePot_isMoving |
+| `GoronCity_LargePot` | 1 | 1 | GoronCity | derived | follows GoronLargePot_isMoving |
 | `GoronCity_LargePotLid` | 1 | 1 | GoronCity | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
 | `Goron_BrokenRock` | 2 | 2 | GoronCity | carried | world, take, keys |
 | `Goron_Carpet` | 1 | 1 | GoronCity | undecided |  |
@@ -422,8 +422,8 @@ on the way needs another object's state too.
 | `OcarinaPoint_SkullKidSession` | 1 | 1 | LostWood | per player | Your own song at your own spot; what it opens is shared. |
 | `Ocarina_Time` | 1 | 1 | HyruleField | carried | story item |
 | `Plant_Grass` | 292 | 24 | BottomOfTheWell, DeathMountainTrail, DreamWorld, HyruleField +6 | carried | world, take |
-| `Plant_MagicBeanBud` | 2 | 2 | KokiriForest | undecided | reads flags nobody shares: Gimmick_MagicBeanSoil_KokiriForest_LostWood |
-| `Plant_MagicBeanLeaf` | 75 | 75 | DeathMountainCrater, DeathMountainTrail, DesertColossus, GerudoFortress +11 | undecided | reads flags nobody shares: Gimmick_MagicBeanSoil_KokiriForest_LostWood |
+| `Plant_MagicBeanBud` | 2 | 2 | KokiriForest | undecided |  |
+| `Plant_MagicBeanLeaf` | 75 | 75 | DeathMountainCrater, DeathMountainTrail, DesertColossus, GerudoFortress +11 | undecided |  |
 | `Pot` | 564 | 85 | BottomOfTheWell, DeathMountainCrater, DodongoCavern, DreamWorld +22 | carried | world, take, presence gates |
 | `RedIce` | 18 | 17 | IceCavern, InsideGanonCastle, ZoraDomain | carried | world, take, keys, presence gates |
 | `RollingRock` | 4 | 4 | InsideGanonCastle, WaterTemple | carried | world |
@@ -523,9 +523,9 @@ on the way needs another object's state too.
 | `SpiritTemple_CrackWall` | 2 | 2 | SpiritTemple | carried | world, take, event result, keys |
 | `SpiritTemple_DoorChainLock` | 9 | 9 | SpiritTemple | carried | world, take |
 | `SpiritTemple_FallNet` | 4 | 4 | GerudoTrainingGround, SpiritTemple | derived | follows GerudoTrainingGround_08_FenceFallDown.EventBool, SpiritTemple_Level_Room_03_BoardNetFall.EventBool, SpiritTemple_Level_Room_05_SilverToken_Unlock.EventBool +4 |
-| `SpiritTemple_GoddessStatueFace` | 1 | 1 | SpiritTemple | undecided |  |
+| `SpiritTemple_GoddessStatueFace` | 1 | 1 | SpiritTemple | per player | Goes in each game from the shared flag SpiritTemple_Room08_Unlocked_04 (derived per game); holding its light would replay the event. |
 | `SpiritTemple_HangingFloor` | 1 | 0 | SpiritTemple | carried | group flag |
-| `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | undecided |  |
+| `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | carried | switch share |
 | `SpiritTemple_MovableBox` | 5 | 3 | SpiritTemple | carried | world |
 | `SpiritTemple_MoveClimbWall` | 4 | 4 | SpiritTemple | undecided |  |
 | `SpiritTemple_RayShaft` | 6 | 2 | SpiritTemple | undecided |  |
@@ -903,8 +903,8 @@ on the way needs another object's state too.
 | `SpiritTemple_CrackWall.IsDeathProcedureComplete` | 2 | carried | world, take, keys |
 | `SpiritTemple_DoorChainLock.Dead` | 10 | carried | world, take |
 | `SpiritTemple_DoorChainLock.ReceiveDoAttention` | 17 | derived | A lock's state is its saved flag and the shared small keys (derived per game). |
-| `SpiritTemple_GoddessStatueFace.isLightMax` | 5 | undecided |  |
-| `SpiritTemple_Mirror.LightHit` | 1 | undecided |  |
+| `SpiritTemple_GoddessStatueFace.isLightMax` | 5 | per player | Goes in each game from the shared flag SpiritTemple_Room08_Unlocked_04 (derived per game); holding its light would replay the event. |
+| `SpiritTemple_Mirror.LightHit` | 1 | carried | switch share |
 | `SpiritTemple_MovableBox.IsStop` | 1 | carried | world |
 | `SpiritTemple_MoveClimbWall.IsClimbed` | 5 | per player | It only blocks and frees the climb of the player on the wall. |
 | `SpiritTemple_MoveClimbWall.IsMoving` | 7 | per player | It only blocks and frees the climb of the player on the wall. |
@@ -1011,29 +1011,25 @@ Flags a hook or host list names are only counted above.
 
 | Flag | Table | Read in | Set in | Verdict | Reason |
 |---|---|---|---|---|---|
-| `Action_Obj_LakeHrl_StoneTablet_A_01` | Bool |  | HyruleField | undecided |  |
-| `Animal_Cow_HaveTalked` | Bool |  | GerudoValley | undecided |  |
-| `Area_InterestDisplay_01` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `Area_JumpDisplay_01` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `Area_LookAroundDisplay_01` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `Barrinade_doorFlag` | Bool | DreamWorld, InsideJabuJabuBelly |  | undecided |  |
-| `BgmLocalProperty_BGM_EscapeFromGanonTower` | Int |  | GanonCastle | undecided |  |
-| `BlowingOcarinaForBonooru` | Bool | HyruleField |  | undecided |  |
+| `Action_Obj_LakeHrl_StoneTablet_A_01` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Animal_Cow_HaveTalked` | Bool |  | GerudoValley | per player | This player's own talk or first meeting; the quest step is shared. |
+| `Area_InterestDisplay_01` | Bool | KokiriForest | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Area_JumpDisplay_01` | Bool | KokiriForest | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Area_LookAroundDisplay_01` | Bool | KokiriForest | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Barrinade_doorFlag` | Bool | DreamWorld, InsideJabuJabuBelly |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `BgmLocalProperty_BGM_EscapeFromGanonTower` | Int |  | GanonCastle | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `BlowingOcarinaForBonooru` | Bool | HyruleField |  | per player | What this player's own song calls up while it lasts; the game clears it again. |
 | `BottomOfTheWell_Level_Room_01_InTheCenterArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `BottomOfTheWell_Level_Room_01_InTheDivingArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `BottomOfTheWell_Level_Room_01_InTheReturnArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `BottomOfTheWell_Level_Room_01_InTheWaterSource` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `BottomOfTheWell_Level_Room_09_NearRock` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `Cow_Near_Hole` | Bool |  | DeathMountainTrail, HyruleField | undecided |  |
-| `Cow_Near_LonLonRanch` | Bool |  | HyruleField | undecided |  |
-| `DarniaDoor_Opened` | Bool | GoronCity | GoronCity | undecided |  |
-| `DeathMountainCrater_BubbleRedSwitching` | Bool | DeathMountainCrater | DeathMountainCrater | undecided |  |
-| `DeathMountainCrater_OpenTresureBox` | Bool | DeathMountainCrater | DeathMountainCrater | undecided |  |
-| `DefeatedEnemyNum.Enemy_ShellBlade` | Int | WaterTemple |  | undecided |  |
-| `DesertColossus_IsSecretHole_TreasureBoxAppear` | Bool | DesertColossus | DesertColossus | undecided |  |
+| `Cow_Near_Hole` | Bool |  | DeathMountainTrail, HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Cow_Near_LonLonRanch` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `DeathMountainCrater_BubbleRedSwitching` | Bool | DeathMountainCrater | DeathMountainCrater | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `DefeatedEnemyNum.Enemy_ShellBlade` | Int | WaterTemple |  | per player | This player's own screen, counter or gear. |
 | `DesertColossus_IsStormSongPlayed_02` | Bool |  | DesertColossus | per player | Each game sets it from the shared oasis flag (DessertClossus_IsStormSongPlayed). |
-| `DesertColossus_PlayerPosCheck` | Bool |  | HountedWasteland | undecided |  |
-| `DesertColossus_Tbox_On` | Bool | DesertColossus | DesertColossus | undecided |  |
+| `DesertColossus_PlayerPosCheck` | Bool |  | HountedWasteland | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `DmF_SY_FallDown_Elevator_Reset` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Your own fall puts your own lift back. |
 | `Dm_ForestTemple_0007_ENV_Change` | Bool | ForestTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `Dm_Kokiri_0050_After_Near_End` | Bool | KokiriForest | KokiriForest | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
@@ -1060,7 +1056,7 @@ Flags a hook or host list names are only counted above.
 | `DodongoCavern_NaviHelp_Room19_05` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_Room05_NearTreasureBox` | Bool |  | DodongoCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `DodongoCavern_Room10_PlayerOutOfRoom` | Bool |  | DodongoCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `DontShowLocation` | Bool |  | HyruleField | undecided |  |
+| `DontShowLocation` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `DreamBossStage_DarkLink_DisappearShadow` | Bool | DreamWorld | DreamWorld | per player | Follows this game's own Dark Link; only the room's light or its arena area reads it. |
 | `DreamBossStage_Meg_Switch` | Bool | DreamWorld |  | per player | Only read by the arena's switch as it loads; nothing in the game sets it. |
 | `DreamWorld_BossRush` | Bool | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
@@ -1068,10 +1064,9 @@ Flags a hook or host list names are only counted above.
 | `DreamWorld_BossRush_Mode` | Int | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
 | `DreamWorld_DefeatStalfos` | Bool |  | ShadowTemple | per player | Written as the ice melts or the boat's Stalfos die, read by nothing; the ice and the kills are shared themselves. |
 | `DreamWorld_ResetPositionDekuSeed` | Bool | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
-| `Eldest_Daughter_Generate` | Bool | ForestTemple |  | undecided |  |
-| `EnemyInfo_SelectBattle` | Bool | DreamWorld |  | undecided |  |
-| `Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `Enemy_MiddleBoss_IronKnuckle_Nabooru_BossAppear` | Bool | SpiritTemple |  | undecided |  |
+| `EnemyInfo_SelectBattle` | Bool | DreamWorld |  | per player | This player's own screen, counter or gear. |
+| `Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish` | Bool | DreamWorld, GanonCastle |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `Enemy_MiddleBoss_IronKnuckle_Nabooru_BossAppear` | Bool | SpiritTemple |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
 | `EscapeFromCrumblingGanonCastle_2F_FallDown` | Bool | GanonCastle |  | undecided |  |
 | `EscapeFromCrumblingGanonCastle_4F_BreakRoom` | Bool | GanonCastle | GanonCastle | undecided |  |
 | `EscapeFromCrumblingGanonCastle_AreYouOkCheck` | Bool | GanonCastle |  | undecided |  |
@@ -1097,7 +1092,7 @@ Flags a hook or host list names are only counted above.
 | `FinalBattleField_ZeldaPos_SecondHalf` | Bool |  | DreamWorld, GanonCastle | undecided |  |
 | `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FireArrow_HasPass1stTarget` | Bool | HyruleField | HyruleField | undecided |  |
+| `FireArrow_HasPass1stTarget` | Bool | HyruleField | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `FireTemple_BossGroundChange` | Bool | FireTemple |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `FireTemple_NaviHelp_Room0_02` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
@@ -1108,7 +1103,7 @@ Flags a hook or host list names are only counted above.
 | `FireTemple_Room10_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); the result it helps set (FireTemple_Room12_GimmickClear) is shared itself. |
 | `FireTemple_Room13_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
-| `Forbid_MelodyGet_Epona` | Bool |  | HyruleField | undecided |  |
+| `Forbid_MelodyGet_Epona` | Bool |  | HyruleField | per player | What this player's own song calls up while it lasts; the game clears it again. |
 | `ForestTemple_FirstMessage_02` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `ForestTemple_IsInFallingCeilingRoom` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `ForestTemple_IsLeftOfTimeBLock` | Bool |  | FireTemple, ForestTemple, SacredForestMeadow | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
@@ -1137,129 +1132,118 @@ Flags a hook or host list names are only counted above.
 | `ForestTemple_NaviHelp_29_01` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_Room06_CameraInArea` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `ForestTemple_Room08_ClimbIvy_Near` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `Found_Npc_Hylia_013_Adult` | Bool | GerudoFortress |  | undecided |  |
-| `Found_Npc_Hylia_014_Adult` | Bool | GerudoFortress |  | undecided |  |
-| `Found_Npc_Hylia_015_Adult` | Bool | GerudoFortress |  | undecided |  |
-| `Found_Npc_Hylia_016_Adult` | Bool | GerudoFortress |  | undecided |  |
-| `Fourth_daughter_Generate` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `GatheringTokenGold_Father_BacktoHuman` | Bool | KakarikoVillage |  | undecided |  |
-| `GerudoFortress_AppearGerudoThief_Npc_Hylia_013_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_AppearGerudoThief_Npc_Hylia_014_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_AppearGerudoThief_Npc_Hylia_015_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_AppearGerudoThief_Npc_Hylia_016_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_CloseShutter_Npc_Hylia_013_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_CloseShutter_Npc_Hylia_014_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_CloseShutter_Npc_Hylia_015_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_CloseShutter_Npc_Hylia_016_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_GetOnTable_Room02` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_GetOnTable_Room06` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_GoToPrison` | Bool | GerudoFortress |  | undecided |  |
-| `GerudoFortress_IgnoreCarpenter_013` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_IgnoreCarpenter_014` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_IgnoreCarpenter_015` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_IgnoreCarpenter_016` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_IsAfterStopEvent_Npc_Hylia_016_Adult` | Bool | GerudoFortress |  | undecided |  |
-| `GerudoFortress_IsAfterStopEvent_PlayerCenter` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_IsAfterStopEvent_PlayerLeft` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_IsAfterStopEvent_PlayerRight` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_IsInPrison` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_LinkIsInTheRoom` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_NPCGerudo018_LookPrison` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_NpcGerudo004_GettingInTheWay` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Gerudo_013_TowardHidingHole` | Bool | GerudoFortress |  | undecided |  |
-| `GerudoFortress_Npc_Hylia_013_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_013_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_014_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_014_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_015_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_015_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_016_Adult_HaveHearCallingHelp` | Bool |  | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_016_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoFortress_Npc_Hylia_016_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | undecided |  |
+| `Found_Npc_Hylia_013_Adult` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `Found_Npc_Hylia_014_Adult` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `Found_Npc_Hylia_015_Adult` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `Found_Npc_Hylia_016_Adult` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `Fourth_daughter_Generate` | Bool | ForestTemple | ForestTemple | per player | Set on and off by this game's own block puzzle; the solved puzzle and Amy's defeat are shared. |
+| `GerudoFortress_AppearGerudoThief_Npc_Hylia_013_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_AppearGerudoThief_Npc_Hylia_014_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_AppearGerudoThief_Npc_Hylia_015_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_AppearGerudoThief_Npc_Hylia_016_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_CloseShutter_Npc_Hylia_013_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_CloseShutter_Npc_Hylia_014_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_CloseShutter_Npc_Hylia_015_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_CloseShutter_Npc_Hylia_016_Adult` | Bool | GerudoFortress | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_GetOnTable_Room02` | Bool |  | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_GetOnTable_Room06` | Bool |  | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_GoToPrison` | Bool | GerudoFortress |  | per player | Only the player the guards caught is in the cell. |
+| `GerudoFortress_IgnoreCarpenter_013` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IgnoreCarpenter_014` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IgnoreCarpenter_015` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IgnoreCarpenter_016` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IsAfterStopEvent_Npc_Hylia_016_Adult` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IsAfterStopEvent_PlayerCenter` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IsAfterStopEvent_PlayerLeft` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IsAfterStopEvent_PlayerRight` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_IsInPrison` | Bool | GerudoFortress | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_LinkIsInTheRoom` | Bool | GerudoFortress | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_NPCGerudo018_LookPrison` | Bool |  | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_NpcGerudo004_GettingInTheWay` | Bool |  | GerudoFortress | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoFortress_Npc_Gerudo_013_TowardHidingHole` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_013_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_013_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_014_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_014_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_015_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_015_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_016_Adult_HaveHearCallingHelp` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_016_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `GerudoFortress_Npc_Hylia_016_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
 | `GerudoTrainingGround_Dungeon_Room03_InSecretRoom` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `GerudoTrainingGround_Dungeon_Room08_InSecretRoom` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `GerudoTrainingGround_Dungeon_Room09_IsInWater` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `GerudoValley_IsNearTreasureBox` | Bool | GerudoValley | GerudoValley | undecided |  |
-| `GerudoValley_Npc_Gerudo_002_Angry` | Bool |  | GerudoValley | undecided |  |
-| `GerudoValley_Npc_Gerudo_002_PlayerComeBridge` | Bool |  | GerudoValley | undecided |  |
-| `GerudoValley_Npc_Gerudo_003_NowTerror` | Bool |  | GerudoValley | undecided |  |
-| `GerudoValley_Npc_Gerudo_003_Terror` | Bool |  | GerudoValley | undecided |  |
-| `GerudoValley_Npc_Hylia_012_Adult_GarudoIntroduce` | Bool | GerudoValley |  | undecided |  |
-| `GerudoValley_Npc_Hylia_012_Adult_GerudoNear` | Bool |  | GerudoValley | undecided |  |
-| `Gerudo_phantomdesert_gate` | Bool | GerudoFortress |  | undecided |  |
-| `GetSwordBigGoron_CancelHandoverOddPowder_Hylian_012` | Bool | GerudoValley | GerudoValley | undecided |  |
-| `GetSwordBigGoron_CancelHandoverOddPowder_Hylian_012_beforeStep01` | Bool | GerudoValley | GerudoValley | undecided |  |
-| `GetSwordBigGoron_CancelHandoverOddPowder_Hylian_017` | Bool |  | LostWood | undecided |  |
-| `GetSwordBigGoron_CancelHandoverOddPowder_toFado` | Bool |  | LostWood | undecided |  |
-| `GetSwordBigGoron_CancelHandover_Hylian_049` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `GetSwordBigGoron_Fado_ChangeScheduleArea` | Bool | LostWood |  | undecided |  |
-| `GetSwordBigGoron_Hylia_012_ChangeScheduleArea` | Bool | GerudoValley |  | undecided |  |
-| `GetSwordBigGoron_Hylia_017_ChangeScheduleArea` | Bool | LostWood |  | undecided |  |
-| `GetSwordBigGoron_Hylia_049_ChangeScheduleArea` | Bool | KakarikoVillage |  | undecided |  |
-| `GetSwordBigGoron_Start_Hylian_045` | Bool | HyruleField | HyruleField | undecided |  |
-| `Get_Epona_AfterWonGambleRaceAndBeforeTalonBacked` | Bool |  | HyruleField | undecided |  |
-| `Get_StoneOfWater_Animal_Fish_Blue` | Bool |  | ZoraFountain | undecided |  |
-| `Get_StoneOfWater_BigOctoAppear` | Bool | InsideJabuJabuBelly |  | undecided |  |
-| `Get_StoneOfWater_EnteredFlowerRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Get_StoneOfWater_GetRutoLetter` | Bool | HyruleField |  | undecided |  |
+| `GerudoValley_IsNearTreasureBox` | Bool | GerudoValley | GerudoValley | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoValley_Npc_Gerudo_002_Angry` | Bool |  | GerudoValley | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoValley_Npc_Gerudo_002_PlayerComeBridge` | Bool |  | GerudoValley | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GerudoValley_Npc_Gerudo_003_NowTerror` | Bool |  | GerudoValley | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `GerudoValley_Npc_Gerudo_003_Terror` | Bool |  | GerudoValley | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `GerudoValley_Npc_Hylia_012_Adult_GarudoIntroduce` | Bool | GerudoValley |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `GerudoValley_Npc_Hylia_012_Adult_GerudoNear` | Bool |  | GerudoValley | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GetSwordBigGoron_CancelHandoverOddPowder_Hylian_012` | Bool | GerudoValley | GerudoValley | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_CancelHandoverOddPowder_Hylian_012_beforeStep01` | Bool | GerudoValley | GerudoValley | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_CancelHandoverOddPowder_Hylian_017` | Bool |  | LostWood | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_CancelHandoverOddPowder_toFado` | Bool |  | LostWood | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_CancelHandover_Hylian_049` | Bool | KakarikoVillage | KakarikoVillage | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_Fado_ChangeScheduleArea` | Bool | LostWood |  | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_Hylia_012_ChangeScheduleArea` | Bool | GerudoValley |  | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_Hylia_017_ChangeScheduleArea` | Bool | LostWood |  | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_Hylia_049_ChangeScheduleArea` | Bool | KakarikoVillage |  | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `GetSwordBigGoron_Start_Hylian_045` | Bool | HyruleField | HyruleField | per player | The timing of this player's own trade talk; the trade item and its quest step are shared. |
+| `Get_Epona_AfterWonGambleRaceAndBeforeTalonBacked` | Bool |  | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Get_StoneOfWater_Animal_Fish_Blue` | Bool |  | ZoraFountain | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `Get_StoneOfWater_BigOctoAppear` | Bool | InsideJabuJabuBelly |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `Get_StoneOfWater_EnteredFlowerRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Get_StoneOfWater_InRoom06_TogetherwithRuto` | Bool | InsideJabuJabuBelly |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
-| `Get_StoneOfWater_MeetImpa` | Bool | HyruleCastle |  | undecided |  |
-| `Get_StoneOfWater_TalkWithImpa_AiScheduleControl` | Bool | HyruleCastle | HyruleCastle | undecided |  |
+| `Get_StoneOfWater_MeetImpa` | Bool | HyruleCastle |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `Get_StoneOfWater_TalkWithImpa_AiScheduleControl` | Bool | HyruleCastle | HyruleCastle | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `Gimmick_Insidejabujabu_Updown_MoveWaterSwitch` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Each game's own "the switch was let go" memory that arms its next press; the water's place and both played flags are shared. |
-| `Gimmick_MagicBeanSoil_KokiriForest_LostWood` | Bool | KokiriForest | LostWood | undecided |  |
 | `Gimmick_RedIce_Melted` | Bool |  | IceCavern | per player | Nothing in the game reads it; the melted ice itself is shared. |
-| `Gohma_IsLightingForBattle` | Bool | InsideTheDekuTree |  | undecided |  |
-| `GoronCity_BombHitsGoron006` | Bool | GoronCity |  | undecided |  |
-| `GoronCity_DekuStickBehindGoron` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_DekuStickPot_Broke` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_DekuStickPot_BrokeOutOfArea` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronCity_DekuStickStolenEvent_Done` | Bool | GoronCity |  | undecided |  |
-| `GoronCity_DekuStick_LinkNotSeen` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_DekuStick_WasThereInScene` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronCity_Goron006_ArrivalStatus` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_LostWood_WallCrack_Broke` | Bool | GoronCity, LostWood | GoronCity | undecided |  |
-| `GoronCity_Shop_In` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronCity_Shop_WallCrack_Broke_Left` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronCity_StopGoron006` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_SwitchShutter_OnCenter` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_SwitchShutter_OnLeft` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_SwitchShutter_OnRight` | Bool |  | GoronCity | undecided |  |
-| `GoronCity_secretHole_AppearTreasureBox_OutOfService` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronCity_secretHole_AppearTreasureBox_clear` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronCity_secretHole_AppearTreasureBox_faild` | Bool | GoronCity | GoronCity | undecided |  |
-| `GoronLargePot_isMoving` | Bool | GoronCity | GoronCity | undecided |  |
-| `GossipStone_CloseBy` | Bool |  | DeathMountainCrater, DeathMountainTrail, DesertColossus | undecided |  |
-| `GossipStone_FairySpiritAppearOk` | Bool |  | DeathMountainCrater, DeathMountainTrail, DesertColossus | undecided |  |
+| `Gohma_IsLightingForBattle` | Bool | InsideTheDekuTree |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `GoronCity_BombHitsGoron006` | Bool | GoronCity |  | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_DekuStickBehindGoron` | Bool |  | GoronCity | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_DekuStickPot_Broke` | Bool |  | GoronCity | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_DekuStickPot_BrokeOutOfArea` | Bool | GoronCity | GoronCity | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_DekuStickStolenEvent_Done` | Bool | GoronCity |  | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_DekuStick_LinkNotSeen` | Bool |  | GoronCity | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_DekuStick_WasThereInScene` | Bool | GoronCity | GoronCity | per player | How things stand on this player's visit; the game sets it back again. |
+| `GoronCity_Goron006_ArrivalStatus` | Bool |  | GoronCity | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `GoronCity_Shop_In` | Bool | GoronCity | GoronCity | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GoronCity_Shop_WallCrack_Broke_Left` | Bool | GoronCity | GoronCity | per player | A hint, a lesson or Navi's help for this player alone. |
+| `GoronCity_StopGoron006` | Bool |  | GoronCity | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GoronCity_SwitchShutter_OnCenter` | Bool |  | GoronCity | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GoronCity_SwitchShutter_OnLeft` | Bool |  | GoronCity | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GoronCity_SwitchShutter_OnRight` | Bool |  | GoronCity | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GoronCity_secretHole_AppearTreasureBox_OutOfService` | Bool | GoronCity | GoronCity | per player | How things stand on this player's visit; the game sets it back again. |
+| `GossipStone_CloseBy` | Bool |  | DeathMountainCrater, DeathMountainTrail, DesertColossus | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `GossipStone_FairySpiritAppearOk` | Bool |  | DeathMountainCrater, DeathMountainTrail, DesertColossus | per player | What this player's own song calls up while it lasts; the game clears it again. |
 | `GossipStone_FairySpiritEventCheck` | Bool | DeathMountainCrater, DeathMountainTrail, DesertColossus |  | per player | Each player's song calls their own fairy at a gossip stone. |
-| `GraveYard_BrothersSoul_Appears` | Bool | Graveyard |  | undecided |  |
-| `GraveYard_BrothersSoul_Appears_Flat` | Bool | Graveyard |  | undecided |  |
-| `GraveYard_DiggingHoleTour_AreaCheck_Lear` | Bool |  | Graveyard | undecided |  |
-| `GraveYard_DiggingHoleTour_End` | Bool | Graveyard | Graveyard | undecided |  |
-| `GraveYard_DiggingHoleTour_EndAnnounce_Complete` | Bool | Graveyard | Graveyard | undecided |  |
-| `GraveYard_Field_Flat_Dead` | Bool | Graveyard | Graveyard | undecided |  |
-| `GraveYard_Field_Sharp_Dead` | Bool | Graveyard | Graveyard | undecided |  |
-| `GraveYard_Hylia_030_PosCheck` | Bool |  | Graveyard | undecided |  |
-| `GraveYard_Hylia_Dampe_001_WorkPlace_Arrival` | Bool | Graveyard | Graveyard | undecided |  |
-| `GraveYard_Hylia_Dampe_002_Tombstone_Save` | Bool | Graveyard | Graveyard | undecided |  |
-| `GraveYard_Hylia_Dampe_002_Tombstone_Save_SE` | Bool | Graveyard | Graveyard | undecided |  |
-| `HaveEncountered_Token` | Bool | BottomOfTheWell, GerudoTrainingGround, IceCavern | BottomOfTheWell, GerudoTrainingGround, IceCavern | undecided |  |
+| `GraveYard_BrothersSoul_Appears` | Bool | Graveyard |  | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `GraveYard_BrothersSoul_Appears_Flat` | Bool | Graveyard |  | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `GraveYard_DiggingHoleTour_AreaCheck_Lear` | Bool |  | Graveyard | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `GraveYard_DiggingHoleTour_End` | Bool | Graveyard | Graveyard | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `GraveYard_DiggingHoleTour_EndAnnounce_Complete` | Bool | Graveyard | Graveyard | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `GraveYard_Hylia_030_PosCheck` | Bool |  | Graveyard | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GraveYard_Hylia_Dampe_001_WorkPlace_Arrival` | Bool | Graveyard | Graveyard | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `GraveYard_Hylia_Dampe_002_Tombstone_Save_SE` | Bool | Graveyard | Graveyard | per player | Only silences the gravestone's sound on this player's screen; the moved stone is shared. |
+| `HaveEncountered_Token` | Bool | BottomOfTheWell, GerudoTrainingGround, IceCavern | BottomOfTheWell, GerudoTrainingGround, IceCavern | per player | This player's own talk or first meeting; the quest step is shared. |
 | `HavePlayedEvent.Dm_FinalBattle_0010` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `HavePlayedEvent.Dm_ForestTemple_0007` | Bool | ForestTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `HavePlayedEvent.Dm_TimeTemple_0065` | Bool | Market |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `HavePlayedEvent.Dm_TimeTemple_0086` | Bool | HyruleField, Market |  | per player | Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to. |
 | `HavePlayedEvent.Dm_TimeTemple_0087` | Bool | HyruleField, Market |  | per player | Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to. |
 | `HavePlayedEvent.Dm_WaterTemple_0022` | Bool | WaterTemple |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
-| `HavePlayedEvent.Entry_LonLonRanch` | Bool | HyruleField |  | undecided |  |
-| `HavePlayedEvent.GerudoFortress_Npc_Hylia_016_Adult_PlayersMoveAway_Near` | Bool | GerudoFortress |  | undecided |  |
-| `HavePlayedEvent.Get_StoneOfFire_EscapeDungeon` | Bool | DeathMountainTrail |  | undecided |  |
-| `HavePlayedEvent.Get_StoneOfWater_MeetRuto` | Bool | InsideJabuJabuBelly |  | undecided |  |
-| `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | undecided |  |
+| `HavePlayedEvent.Entry_LonLonRanch` | Bool | HyruleField |  | per player | The way this player came in, or a place this player has been to. |
+| `HavePlayedEvent.GerudoFortress_Npc_Hylia_016_Adult_PlayersMoveAway_Near` | Bool | GerudoFortress |  | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `HavePlayedEvent.Get_StoneOfFire_EscapeDungeon` | Bool | DeathMountainTrail |  | per player | The way this player came in, or a place this player has been to. |
+| `HavePlayedEvent.Get_StoneOfWater_MeetRuto` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
-| `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | undecided |  |
+| `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | undecided |  |
-| `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | undecided |  |
-| `HavePlayedEvent.NaviTips_Gauntlet_01` | Bool | GerudoTrainingGround | GerudoTrainingGround | undecided |  |
-| `HavePlayedEvent.Npc_GuidePoe_Adult_Appearance` | Bool | HountedWasteland |  | undecided |  |
+| `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | per player | A hint, a lesson or Navi's help for this player alone. |
+| `HavePlayedEvent.NaviTips_Gauntlet_01` | Bool | GerudoTrainingGround | GerudoTrainingGround | per player | A hint, a lesson or Navi's help for this player alone. |
+| `HavePlayedEvent.Npc_GuidePoe_Adult_Appearance` | Bool | HountedWasteland |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedNaviBalloonMessage.type078` | Bool | Market |  | per player | Navi's message is each player's own. |
 | `HavePlayedNaviBalloonMessage.type121` | Bool | HyruleField |  | per player | Navi's message is each player's own. |
 | `HavePlayedNaviBalloonMessage.type122` | Bool | HyruleField |  | per player | Navi's message is each player's own. |
@@ -1284,34 +1268,31 @@ Flags a hook or host list names are only counted above.
 | `HavePlayedNaviBalloonMessage.type465` | Bool | DeathMountainTrail |  | per player | Navi's message is each player's own. |
 | `HavePlayedNaviBalloonMessage.type466` | Bool | DeathMountainTrail |  | per player | Navi's message is each player's own. |
 | `HavePlayedNaviBalloonMessage.type467` | Bool | HyruleField |  | per player | Navi's message is each player's own. |
-| `HaveReadHrlField_Note12_3` | Bool |  | HyruleField | undecided |  |
-| `HaveReadHrlField_Note12_Enemy` | Bool | HyruleField | HyruleField | undecided |  |
-| `HaveTalked.Npc_Zora_004` | Bool | ZoraDomain |  | undecided |  |
-| `HaveTalked_Special.Npc_Gerudo_004_Talk_Event64` | Bool | GerudoFortress |  | undecided |  |
-| `HaveTalked_Special.Npc_Hylia_Soldier_007_Child_NormalTalk_Event82` | Bool |  | Market | undecided |  |
-| `HaveTalked_Special.Npc_Kokiri_006_Child_Talk_Event68` | Bool | KokiriForest |  | undecided |  |
-| `HaveTalked_Special.Npc_Kokiri_010_Child_FocusOnAttentionRock_ShieldDeku_Event94` | Bool | KokiriForest |  | undecided |  |
-| `HaveTalked_Special.Npc_Kokiri_Mido_Child_Talk_Event30` | Bool | KokiriForest |  | undecided |  |
-| `HaveTalked_Special.SubEvent_GetEponaSong_GuideToLonLonRanch_Npc_Hylia_Malon_Child_Talk_Event7` | Bool | HyruleCastle |  | undecided |  |
-| `HountedWasteland_IsInSecondChallenge` | Bool |  | HountedWasteland | undecided |  |
-| `HountedWasteland_IsRespawnAtGuidePoeRuins` | Bool | HountedWasteland | HountedWasteland | undecided |  |
-| `HountedWasteland_TreasureBoxAppear` | Bool | HountedWasteland | HountedWasteland | undecided |  |
-| `HyruleCastle_ImperialSoldier_EnableRetaliation_TargetPlayer` | Bool |  | HyruleCastle | undecided |  |
-| `HyruleCastle_InsideCourtyard` | Bool |  | HyruleCastle | undecided |  |
-| `HyruleCastle_IsBombExist` | Bool |  | HyruleCastle | undecided |  |
-| `HyruleCastle_IsBoxMoveCorrectPos` | Bool | HyruleCastle | HyruleCastle | undecided |  |
-| `HyruleCastle_MalonArea` | Bool | HyruleField | HyruleField | undecided |  |
-| `HyruleCastle_NearImpa_01` | Bool |  | HyruleCastle | undecided |  |
-| `HyruleCastle_NearZelda_01` | Bool |  | HyruleCastle | undecided |  |
-| `HyruleCastle_StopWeirdEggHatchTimer` | Bool |  | HyruleCastle | undecided |  |
-| `HyruleCastle_Zelda_CanbeStopped_Impa_Reset` | Bool | HyruleCastle | HyruleCastle | undecided |  |
-| `HyruleField_Cave_IsEntered_00` | Bool |  | HyruleField | undecided |  |
-| `HyruleField_Cave_IsEntered_01` | Bool |  | HyruleField | undecided |  |
-| `HyruleField_GetOcarinaOfTime_Area` | Bool |  | HyruleField | undecided |  |
+| `HaveReadHrlField_Note12_3` | Bool |  | HyruleField | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `HaveTalked.Npc_Zora_004` | Bool | ZoraDomain |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HaveTalked_Special.Npc_Gerudo_004_Talk_Event64` | Bool | GerudoFortress |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HaveTalked_Special.Npc_Hylia_Soldier_007_Child_NormalTalk_Event82` | Bool |  | Market | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HaveTalked_Special.Npc_Kokiri_006_Child_Talk_Event68` | Bool | KokiriForest |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HaveTalked_Special.Npc_Kokiri_010_Child_FocusOnAttentionRock_ShieldDeku_Event94` | Bool | KokiriForest |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HaveTalked_Special.Npc_Kokiri_Mido_Child_Talk_Event30` | Bool | KokiriForest |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HaveTalked_Special.SubEvent_GetEponaSong_GuideToLonLonRanch_Npc_Hylia_Malon_Child_Talk_Event7` | Bool | HyruleCastle |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `HountedWasteland_IsInSecondChallenge` | Bool |  | HountedWasteland | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `HountedWasteland_IsRespawnAtGuidePoeRuins` | Bool | HountedWasteland | HountedWasteland | per player | The way this player came in, or a place this player has been to. |
+| `HyruleCastle_ImperialSoldier_EnableRetaliation_TargetPlayer` | Bool |  | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `HyruleCastle_InsideCourtyard` | Bool |  | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `HyruleCastle_IsBombExist` | Bool |  | HyruleCastle | per player | How things stand on this player's visit; the game sets it back again. |
+| `HyruleCastle_MalonArea` | Bool | HyruleField | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `HyruleCastle_NearImpa_01` | Bool |  | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `HyruleCastle_NearZelda_01` | Bool |  | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `HyruleCastle_StopWeirdEggHatchTimer` | Bool |  | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `HyruleCastle_Zelda_CanbeStopped_Impa_Reset` | Bool | HyruleCastle | HyruleCastle | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `HyruleField_Cave_IsEntered_00` | Bool |  | HyruleField | per player | The way this player came in, or a place this player has been to. |
+| `HyruleField_Cave_IsEntered_01` | Bool |  | HyruleField | per player | The way this player came in, or a place this player has been to. |
+| `HyruleField_GetOcarinaOfTime_Area` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `IceCavern_Room01Demo_Far` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `IceCavern_Room07_RightSide` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `Impa_InterestZeldaLullaby_NoCheckFlag` | Bool |  | HyruleCastle | undecided |  |
+| `Impa_InterestZeldaLullaby_NoCheckFlag` | Bool |  | HyruleCastle | per player | What this player's own song calls up while it lasts; the game clears it again. |
 | `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | undecided |  |
 | `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_IsEnterBossRoom` | Bool | InsideGanonCastle |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
@@ -1336,10 +1317,10 @@ Flags a hook or host list names are only counted above.
 | `InsideTheDekuTree_OnTheRoomI_MainRoom` | Bool |  | InsideTheDekuTree | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `InsideTheDekuTree_RoomA_NearScaffold` | Bool | InsideTheDekuTree | InsideTheDekuTree | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `InsideTheDekuTree_RoomK_Failure` | Bool |  | InsideTheDekuTree | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
-| `InsideTheRoom_Npc_Hylia_013_Adult` | Bool |  | GerudoFortress | undecided |  |
-| `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | undecided |  |
-| `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | undecided |  |
-| `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | undecided |  |
+| `InsideTheRoom_Npc_Hylia_013_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
 | `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
@@ -1354,155 +1335,151 @@ Flags a hook or host list names are only counted above.
 | `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly_02` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
 | `InsidejaubjabuBelly_gimic_switchOn_Stone` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `Insidejaubjabu_Room06_OffRigLight` | Bool | InsideJabuJabuBelly |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
-| `IsArrived_LonLonRanch_AfterMalonAppear` | Bool |  | HyruleField | undecided |  |
-| `IsSettingMapPlayerIconAnchor` | Bool |  | Graveyard, HyruleField | undecided |  |
-| `IsVisitLocation.GerudoValley` | Bool | HyruleField |  | undecided |  |
-| `IsZeldaLullabyPlayed_DaruniaEntrance` | Bool | GoronCity |  | undecided |  |
-| `KakarikoVillage_CarpentersArrived_MeetingPosition` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Child_NaviGuideSkulltulaHouse` | Bool | KakarikoVillage |  | undecided |  |
-| `KakarikoVillage_Child_NaviGuide_TokenGold_Over10` | Bool | KakarikoVillage |  | undecided |  |
-| `KakarikoVillage_GatheringTokenGold_CleanUp` | Bool | KakarikoVillage |  | undecided |  |
-| `KakarikoVillage_GatheringTokenGold_DoorClosed` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Gimmick_IsReDeadDestroyed` | Bool | HyruleField | HyruleField | undecided |  |
-| `KakarikoVillage_IchiroArrived_Action3` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_IchiroArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_IchiroArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Ichiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Ichiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_JiroArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_JiroArrived_Action6` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_JiroArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Jiro_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Jiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Jiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_NPCNearWell` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_005_Adult_ArrivedCocco` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_005_Adult_ArrivedHome` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction2` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction4` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction9` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_007_Adult_GroupTalk_2` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_1stFloor` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_2ndFloor` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_010_Adult_ArrivedAction2` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_010_Adult_ArrivedAction3` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_010_Child_ArrivedAction2` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_010_Child_ArrivedAction3` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_012_Child_AriivedHome` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_013_Child_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_051_Adult_ArrivedAction2` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_051_Adult_ArrivedAction3` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_051_Adult_ArrivedAction4` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_051_Adult_Assembled` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_051_Child_ArrivedAction2` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_051_Child_Assembled` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_052_Adult_RunningRichard` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Npc_Hylia_052_Child_DisableInterestDog` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_SaburoArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_SaburoArrived_GasaGosoPosition` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_SaburoArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Saburo_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Saburo_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Saburo_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_ShiroArrived_Action1` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_ShiroArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_ShiroArrived_Action6` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_ShiroArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Shiro_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Shiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Shiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | undecided |  |
+| `IsArrived_LonLonRanch_AfterMalonAppear` | Bool |  | HyruleField | per player | The way this player came in, or a place this player has been to. |
+| `IsSettingMapPlayerIconAnchor` | Bool |  | Graveyard, HyruleField | per player | This player's own screen, counter or gear. |
+| `IsVisitLocation.GerudoValley` | Bool | HyruleField |  | per player | The way this player came in, or a place this player has been to. |
+| `KakarikoVillage_CarpentersArrived_MeetingPosition` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Child_NaviGuideSkulltulaHouse` | Bool | KakarikoVillage |  | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KakarikoVillage_Child_NaviGuide_TokenGold_Over10` | Bool | KakarikoVillage |  | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KakarikoVillage_GatheringTokenGold_DoorClosed` | Bool |  | KakarikoVillage | per player | How things stand on this player's visit; the game sets it back again. |
+| `KakarikoVillage_IchiroArrived_Action3` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_IchiroArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_IchiroArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Ichiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Ichiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_JiroArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_JiroArrived_Action6` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_JiroArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Jiro_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Jiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Jiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_NPCNearWell` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Npc_Hylia_005_Adult_ArrivedCocco` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_005_Adult_ArrivedHome` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction2` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction4` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction9` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_007_Adult_GroupTalk_2` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_1stFloor` | Bool |  | KakarikoVillage | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_2ndFloor` | Bool |  | KakarikoVillage | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `KakarikoVillage_Npc_Hylia_010_Adult_ArrivedAction2` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_010_Adult_ArrivedAction3` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_010_Child_ArrivedAction2` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_010_Child_ArrivedAction3` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_012_Child_AriivedHome` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_013_Child_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Npc_Hylia_051_Adult_ArrivedAction2` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_051_Adult_ArrivedAction3` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_051_Adult_ArrivedAction4` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_051_Adult_Assembled` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_051_Child_ArrivedAction2` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_051_Child_Assembled` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_052_Adult_RunningRichard` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Npc_Hylia_052_Child_DisableInterestDog` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_SaburoArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_SaburoArrived_GasaGosoPosition` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_SaburoArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Saburo_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Saburo_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Saburo_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_ShiroArrived_Action1` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_ShiroArrived_Action4` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_ShiroArrived_Action6` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_ShiroArrived_MeetingPosition` | Bool | KakarikoVillage | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KakarikoVillage_Shiro_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Shiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KakarikoVillage_Shiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `KakarikoVillage_Windmill_DoorOpened` | Bool | KakarikoVillage | KakarikoVillage | per player | Your own Link at the windmill's door. |
 | `KakarikoVillage_Windmill_PlayerInFrontDoor` | Bool | KakarikoVillage | KakarikoVillage | per player | Your own Link at the windmill's door. |
-| `Kakariko_Sighboard_Break_01` | Bool |  | KakarikoVillage | undecided |  |
-| `KingZora_Child_DeactivateInterestToPlayer` | Bool | ZoraDomain | ZoraDomain | undecided |  |
-| `KokiriForest_Adult_Arrived` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Kokiri_011_NaviAttentionFirstZL` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Kokiri_011_NaviAttentionNow` | Bool | KokiriForest |  | undecided |  |
-| `KokiriForest_LinkHouseGoDown` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_NaviHint_HaveBeenToTheCave` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_004_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_005_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_005_Child_IsMowingTalked` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_005_Child_Talk_01` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeB_OperatedBackStep` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeD_AttentionHit` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeD_NotAttetion` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeZero_AttentionMove` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeZero_NotAttention` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_AttentionAction` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_OnceBalloonGetSwordPlayer` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_TurnToPlayerGotSword` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_HiddenPos` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_Left` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_NpcRoute` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_Right` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_Self` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_008_Child_LiftRock_AllBroken` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_010_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_011_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_011_Child_LockOnAttentionFlag` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_011_Child_Near` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Left` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Right` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Under` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_013_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Npc_Kokiri_Fado_Child_AttentionFlag` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_PlayerAtLinkHouse` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Success_RollAttack_Tree` | Bool |  | KokiriForest | undecided |  |
-| `KokiriForest_Tutorial_AttackGuide` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `KokiriForest_Tutorial_BasicGuide` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `LakeHylia_IsOnHouseOutside` | Bool | HyruleField | HyruleField | undecided |  |
-| `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | undecided |  |
-| `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | undecided |  |
-| `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | undecided |  |
-| `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | undecided |  |
-| `LiftUp_SuperCucco2` | Bool | HyruleField | HyruleField | undecided |  |
-| `LiftUp_SuperCucco3` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_ClearBlockPuzzle` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceGoaledIngo` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceGoaledPlayer` | Bool | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceLoseOtherThanEpona` | Bool | HyruleField |  | undecided |  |
-| `LonLonRanch_GambleRaceProgressIngo` | Int | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRaceProgressPlayer` | Int | HyruleField | HyruleField | undecided |  |
-| `LonLonRanch_GambleRace_NearChair` | Bool |  | HyruleField | undecided |  |
-| `LonLonRanch_GambleRace_RideSideFence` | Bool |  | HyruleField | undecided |  |
-| `LonLonRanch_IsNearBed` | Bool |  | HyruleField | undecided |  |
-| `LonLonRanch_PlayingGambleRace` | Bool | HyruleField |  | undecided |  |
-| `LostWood_HitTargetOfDekuScrub_InvalidHit` | Bool |  | LostWood | undecided |  |
-| `LostWood_HitTargetOfDekuScrub_IsReverseHit` | Bool |  | LostWood | undecided |  |
-| `LostWood_ScrubForestStage_NaviChat_SameMask` | Bool | LostWood |  | undecided |  |
-| `LostWood_SkullkidArea_NaviChat_Check` | Bool |  | LostWood | undecided |  |
-| `Lostwood_HitTargetOfDekuScrub_IsEdgeHit` | Bool |  | LostWood | undecided |  |
-| `Lostwood_Npc_SkullKid_Child_03` | Bool |  | LostWood | undecided |  |
-| `Market_Child_FoundMasterSword` | Bool |  | Market | undecided |  |
-| `Market_Child_TimeTempleDoor_Opened` | Bool | Market |  | undecided |  |
-| `Market_Child_TimeTemple_DeleteLightShaft_FirstTime_00` | Bool | Market |  | undecided |  |
-| `Market_GossipMemberAssembled_01` | Bool |  | Market | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_Cleared` | Bool | Market |  | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_Insect_Delete` | Bool | Market |  | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_LotOfInsect` | Bool |  | Market | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_Started` | Bool | Market |  | undecided |  |
-| `Market_MemberAssembled` | Bool |  | Market | undecided |  |
-| `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | undecided |  |
-| `Market_Npc_Hylia_005_Child_ArrivedAction1` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_AND_Richard_ArrivedHome` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_BringDog` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_BringRichard` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_DisableInterestDog` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_IsArriving` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_IsInHome` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_052_Child_RichardGoHome` | Bool | Market |  | undecided |  |
-| `Market_Npc_Hylia_052_Child_RunningRichard` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_065_Child_IsCuccoAngry` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_065_Child_IsCuccoInFountain` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_065_Child_IsCuccoLifted` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_066_Child_ArrivedAction1` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_Soldier_029_Child_BreakAllPot` | Bool |  | Market | undecided |  |
-| `Market_Npc_Hylia_Soldier_029_Child_BreakPot` | Bool |  | Market | undecided |  |
-| `Market_OneOfMemberAssembled` | Bool |  | Market | undecided |  |
-| `Market_StreetShop_IgnoreAttentionArea` | Bool |  | Market | undecided |  |
-| `Meet_Ruto_First` | Bool | InsideJabuJabuBelly |  | undecided |  |
+| `Kakariko_Sighboard_Break_01` | Bool |  | KakarikoVillage | per player | How things stand on this player's visit; the game sets it back again. |
+| `KingZora_Child_DeactivateInterestToPlayer` | Bool | ZoraDomain | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Adult_Arrived` | Bool |  | KokiriForest | per player | The way this player came in, or a place this player has been to. |
+| `KokiriForest_Kokiri_011_NaviAttentionFirstZL` | Bool | KokiriForest | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Kokiri_011_NaviAttentionNow` | Bool | KokiriForest |  | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_LinkHouseGoDown` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_NaviHint_HaveBeenToTheCave` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Npc_Kokiri_004_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_005_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_005_Child_IsMowingTalked` | Bool |  | KokiriForest | per player | This player's own talk or first meeting; the quest step is shared. |
+| `KokiriForest_Npc_Kokiri_005_Child_Talk_01` | Bool |  | KokiriForest | per player | This player's own talk or first meeting; the quest step is shared. |
+| `KokiriForest_Npc_Kokiri_006_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeB_OperatedBackStep` | Bool |  | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeD_AttentionHit` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeD_NotAttetion` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeZero_AttentionMove` | Bool |  | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_ActionTypeZero_NotAttention` | Bool |  | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_AttentionAction` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_OnceBalloonGetSwordPlayer` | Bool |  | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_TurnToPlayerGotSword` | Bool |  | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_HiddenPos` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_Left` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_NpcRoute` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_Right` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_Self` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Npc_Kokiri_008_Child_LiftRock_AllBroken` | Bool |  | KokiriForest | per player | How things stand on this player's visit; the game sets it back again. |
+| `KokiriForest_Npc_Kokiri_010_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_011_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Npc_Kokiri_011_Child_LockOnAttentionFlag` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Npc_Kokiri_011_Child_Near` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Left` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Right` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Under` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Npc_Kokiri_013_Adult_SuprisedFlag` | Bool | KokiriForest | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `KokiriForest_Npc_Kokiri_Fado_Child_AttentionFlag` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_PlayerAtLinkHouse` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `KokiriForest_Success_RollAttack_Tree` | Bool |  | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Tutorial_AttackGuide` | Bool | KokiriForest | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `KokiriForest_Tutorial_BasicGuide` | Bool | KokiriForest | KokiriForest | per player | A hint, a lesson or Navi's help for this player alone. |
+| `LakeHylia_IsOnHouseOutside` | Bool | HyruleField | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | per player | How things stand on this player's visit; the game sets it back again. |
+| `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LiftUp_SuperCucco2` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LiftUp_SuperCucco3` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRaceGoaledIngo` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRaceGoaledPlayer` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRaceLoseOtherThanEpona` | Bool | HyruleField |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRaceProgressIngo` | Int | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRaceProgressPlayer` | Int | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRace_NearChair` | Bool |  | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRace_RideSideFence` | Bool |  | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_IsNearBed` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `LonLonRanch_PlayingGambleRace` | Bool | HyruleField |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LostWood_HitTargetOfDekuScrub_InvalidHit` | Bool |  | LostWood | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LostWood_HitTargetOfDekuScrub_IsReverseHit` | Bool |  | LostWood | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LostWood_ScrubForestStage_NaviChat_SameMask` | Bool | LostWood |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LostWood_SkullkidArea_NaviChat_Check` | Bool |  | LostWood | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Lostwood_HitTargetOfDekuScrub_IsEdgeHit` | Bool |  | LostWood | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Lostwood_Npc_SkullKid_Child_03` | Bool |  | LostWood | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `Market_Child_FoundMasterSword` | Bool |  | Market | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
+| `Market_Child_TimeTempleDoor_Opened` | Bool | Market |  | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
+| `Market_Child_TimeTemple_DeleteLightShaft_FirstTime_00` | Bool | Market |  | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
+| `Market_GossipMemberAssembled_01` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_Item_Bottle_TutorialEvent_Cleared` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Market_Item_Bottle_TutorialEvent_Insect_Delete` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Market_Item_Bottle_TutorialEvent_LotOfInsect` | Bool |  | Market | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Market_Item_Bottle_TutorialEvent_Started` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
+| `Market_MemberAssembled` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Market_Npc_Hylia_005_Child_ArrivedAction1` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_052_Child_AND_Richard_ArrivedHome` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_Npc_Hylia_052_Child_BringDog` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_052_Child_BringRichard` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_052_Child_DisableInterestDog` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_052_Child_IsArriving` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_Npc_Hylia_052_Child_IsInHome` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_Npc_Hylia_052_Child_RichardGoHome` | Bool | Market |  | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_052_Child_RunningRichard` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_Npc_Hylia_065_Child_IsCuccoAngry` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_065_Child_IsCuccoInFountain` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_Npc_Hylia_065_Child_IsCuccoLifted` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_066_Child_ArrivedAction1` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_Npc_Hylia_Soldier_029_Child_BreakAllPot` | Bool |  | Market | per player | How things stand on this player's visit; the game sets it back again. |
+| `Market_Npc_Hylia_Soldier_029_Child_BreakPot` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Market_OneOfMemberAssembled` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Market_StreetShop_IgnoreAttentionArea` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Meet_Ruto_First` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `MiniGame_BombchuBowling_CounterSpawnFlag` | Bool | Market |  | undecided |  |
 | `MiniGame_BombchuBowling_GimickRegeneration` | Bool | Market |  | undecided |  |
 | `MiniGame_BombchuBowling_Progress` | Int | Market | Market | undecided |  |
@@ -1579,171 +1556,139 @@ Flags a hook or host list names are only counted above.
 | `Minigame_HorseRace_MalonSayStart` | Bool | HyruleField |  | undecided |  |
 | `Minigame_SkullKidSession_OnCenter` | Bool |  | LostWood | undecided |  |
 | `Minigame_SkullKidSession_OnPoint` | Bool |  | LostWood | undecided |  |
-| `MountainTrail_AdultFallingRockDemoActivated` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_AdultFallingRockDemoEnded` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_Adult_DropFirstFallingRock` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_ArriveFromDodongoCavern` | Bool | DeathMountainTrail |  | undecided |  |
-| `MountainTrail_ArriveFromGoronCity` | Bool | DeathMountainTrail |  | undecided |  |
-| `MountainTrail_ArriveFromKakarikoVillage` | Bool | DeathMountainTrail |  | undecided |  |
-| `MountainTrail_ArriveFromMountainCrater` | Bool | DeathMountainTrail |  | undecided |  |
-| `MountainTrail_ChildFallingRockDemoActivated` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_Child_DropFirstFallingRock` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_Child_PlayerIsInLargeRockDemo` | Bool |  | DeathMountainTrail | undecided |  |
-| `MountainTrail_FairyRockBreak` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_HasReachedPeak_Adult` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_HasReachedPeak_Child` | Bool | DeathMountainTrail | DeathMountainTrail | undecided |  |
-| `MountainTrail_isInsideFallingRockArea` | Bool |  | DeathMountainTrail | undecided |  |
-| `NPC_Zora_006_NearEvent00` | Bool |  | ZoraDomain | undecided |  |
-| `NPC_Zora_006_NearEvent01` | Bool |  | ZoraDomain | undecided |  |
-| `NPC_Zora_006_NearEvent02` | Bool |  | ZoraDomain | undecided |  |
-| `NPC_Zora_006_TalkArea` | Bool |  | ZoraDomain | undecided |  |
-| `NaviChat_BottomOfTheWater_With_HeavyBoot` | Bool |  | HyruleField, IceCavern, ZoraFountain | undecided |  |
-| `NaviChat_IsArrived_LakeHylia_Adult` | Bool | HyruleField | HyruleField | undecided |  |
+| `MountainTrail_AdultFallingRockDemoActivated` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_AdultFallingRockDemoEnded` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_Adult_DropFirstFallingRock` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_ArriveFromDodongoCavern` | Bool | DeathMountainTrail |  | per player | The way this player came in, or a place this player has been to. |
+| `MountainTrail_ArriveFromGoronCity` | Bool | DeathMountainTrail |  | per player | The way this player came in, or a place this player has been to. |
+| `MountainTrail_ArriveFromKakarikoVillage` | Bool | DeathMountainTrail |  | per player | The way this player came in, or a place this player has been to. |
+| `MountainTrail_ArriveFromMountainCrater` | Bool | DeathMountainTrail |  | per player | The way this player came in, or a place this player has been to. |
+| `MountainTrail_ChildFallingRockDemoActivated` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_Child_DropFirstFallingRock` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_Child_PlayerIsInLargeRockDemo` | Bool |  | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_HasReachedPeak_Adult` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_HasReachedPeak_Child` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `MountainTrail_isInsideFallingRockArea` | Bool |  | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
+| `NPC_Zora_006_NearEvent00` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `NPC_Zora_006_NearEvent01` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `NPC_Zora_006_NearEvent02` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `NPC_Zora_006_TalkArea` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `NaviChat_BottomOfTheWater_With_HeavyBoot` | Bool |  | HyruleField, IceCavern, ZoraFountain | per player | A hint, a lesson or Navi's help for this player alone. |
+| `NaviChat_IsArrived_LakeHylia_Adult` | Bool | HyruleField | HyruleField | per player | A hint, a lesson or Navi's help for this player alone. |
 | `NaviHelp_ShadowTemple_17_A_01` | Bool |  | ShadowTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
-| `Npc_Gerudo_004_TerrorReceived` | Bool |  | GerudoFortress | undecided |  |
-| `Npc_Goron_001_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_001_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_002_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_002_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_003_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_003_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_004_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_004_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_005_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_005_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_006_Child_NearWallPlayer` | Bool |  | GoronCity | undecided |  |
-| `Npc_Goron_007_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_007_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_008_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_008_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_009_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_009_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_010_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_010_Delete` | Bool | FireTemple |  | undecided |  |
-| `Npc_Goron_011_Shop_Adult_StopSurprise` | Bool |  | GoronCity | undecided |  |
-| `Npc_Goron_Biggoron_Adult_DoArea_Far` | Bool |  | DeathMountainTrail | undecided |  |
-| `Npc_Goron_Biggoron_Adult_DoArea_Left` | Bool |  | DeathMountainTrail | undecided |  |
-| `Npc_Goron_Biggoron_Adult_DoArea_Near` | Bool |  | DeathMountainTrail | undecided |  |
-| `Npc_Goron_Biggoron_Adult_DoArea_Ocarina` | Bool |  | DeathMountainTrail | undecided |  |
-| `Npc_Goron_Biggoron_Adult_DoArea_Right` | Bool |  | DeathMountainTrail | undecided |  |
-| `Npc_Goron_DaruniaJr_SageOfFireClearTalked` | Bool | GoronCity |  | undecided |  |
-| `Npc_Hylia_001_IsOnTheRoof` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_013_Child_Act_RestingPlace_Near` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_015_Child_Act_RestingPlace_Near` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_033_Child_InHome` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_035_Child_CustomerArrived` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_035_Child_CustomerArrivedNum` | Int |  | Market | undecided |  |
-| `Npc_Hylia_035_Child_Inside` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_036_Child_Act_RestingPlace_Near` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_036_Child_Act_RestingPlace_Near_02` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_036_Child_CustomerArrived` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_036_Child_CustomerArrivedNum` | Int |  | Market | undecided |  |
-| `Npc_Hylia_036_Child_Inside` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_037_DontStopInterestSpot` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_042_Child_TurnSchedule` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_043_Child_nullAttention` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_049_Adult_RailPoint3_Arrived` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_049_Child_Cucco01_IsInTheCage` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `Npc_Hylia_049_Child_Cucco06_IsInTheCage` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_049_Child_IsCompleted` | Bool | KakarikoVillage |  | undecided |  |
-| `Npc_Hylia_052_DogRun_Now` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_059_Child_InHome` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_Fishman_InSinkHatArea` | Bool |  | HyruleField | undecided |  |
-| `Npc_Hylia_Fishman_SinkHat` | Bool | HyruleField |  | undecided |  |
-| `Npc_Hylia_Fishman_TakeOffHat` | Bool | HyruleField |  | undecided |  |
-| `Npc_Hylia_Malon_Child_NotAttentionEria` | Bool |  | Market | undecided |  |
-| `Npc_Hylia_Soldier_003_nullAttention` | Bool |  | KakarikoVillage | undecided |  |
-| `Npc_Hylia_Zelda_Adult_EndlessRailPointWaitAS` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction01` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction03` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction04` | Bool |  | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction07` | Bool | GanonCastle |  | undecided |  |
-| `Npc_Hylia_Zelda_Adult_ReachedCastleGate` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `Npc_Hylia_Zelda_Child_Positioning_01` | Bool | HyruleCastle | HyruleCastle | undecided |  |
-| `Npc_Hylia_Zelda_Child_Positioning_02` | Bool | HyruleCastle | HyruleCastle | undecided |  |
-| `Npc_Ingo_Act_Farmear_Now` | Bool |  | HyruleField | undecided |  |
-| `Npc_Kaepora_DeathMountainTrail_TurnCheck1st` | Bool | DeathMountainTrail |  | undecided |  |
-| `Npc_KingZora_Far` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_KingZora_Near` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_KingZora_Right` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Kokiri_005_Child_NpcFairy_AvoidPlayer` | Bool |  | KokiriForest | undecided |  |
-| `Npc_Kokiri_008_Child_AttentionFlag` | Bool |  | KokiriForest | undecided |  |
-| `Npc_Kokiri_011_FocusEvent_NearLeftWall` | Bool |  | KokiriForest | undecided |  |
-| `Npc_Kokiri_Mido_Adult_OcarinaReactionStop` | Bool |  | LostWood | undecided |  |
-| `Npc_Kokiri_Mido_IgnoreAttentionArea` | Bool |  | KokiriForest | undecided |  |
-| `Npc_Kokiri_Saria_Child_InHome_ChangeSchedule` | Bool | KokiriForest | KokiriForest | undecided |  |
-| `Npc_Kokiri_Saria_Child_OcarinaReactionStop` | Bool |  | SacredForestMeadow | undecided |  |
-| `Npc_Kokiri_Saria_Child_ScheduleChange` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
-| `Npc_Kokiri_Saria_Child_WarpDone` | Bool | KokiriForest |  | undecided |  |
-| `Npc_Kokiri_Saria_Child_WarpStandby` | Bool |  | KokiriForest | undecided |  |
-| `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | undecided |  |
-| `Npc_Talon_Act_Farmear_Now` | Bool |  | HyruleField | undecided |  |
-| `Npc_Talon_Act_RestingPlace_Near` | Bool |  | HyruleField | undecided |  |
-| `Npc_Zora_001_Child_Near` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_001_Child_Near01` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_004_MoveToJabujabuMural` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_004_MoveToKingRoom` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_004_isFrontOfJabujabuMural` | Bool | ZoraDomain | ZoraDomain | undecided |  |
-| `Npc_Zora_004_isInEntrance` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_004_isInKingRoom` | Bool | ZoraDomain | ZoraDomain | undecided |  |
-| `Npc_Zora_008_CaptureFish` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_008_ExistFish` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_011_IsRedIce` | Bool | ZoraDomain | ZoraDomain | undecided |  |
-| `Npc_Zora_011_IsRedIcejustafter` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_KingZora_IrregularTalk` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_KingZora_PlayerCameraIn` | Bool |  | ZoraDomain | undecided |  |
-| `Npc_Zora_Ruto_Adult_FastTouch` | Bool | WaterTemple |  | undecided |  |
-| `PlayerStatus.IsActiveGlassTruth` | Bool | HountedWasteland |  | undecided |  |
-| `SacredForestMeadow_Field_WolfosDefeat_01` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
-| `SacredForestMeadow_Field_WolfosDefeat_02` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
-| `SageOfFire_FromCrater` | Bool | GoronCity | GoronCity | undecided |  |
-| `SageOfFire_FromDeathMt` | Bool | GoronCity | GoronCity | undecided |  |
-| `SageOfFire_Step01_DaruniaJr_BombHit` | Bool | GoronCity |  | undecided |  |
-| `SageOfFire_Step02_DaruniaJr_FirstTalked` | Bool | GoronCity |  | undecided |  |
-| `SageOfFire_Step02_DoorOpen` | Bool | GoronCity |  | undecided |  |
-| `SageOfFire_Step02_TalkedSchedule` | Bool |  | GoronCity | undecided |  |
-| `SageOfSpirit_ApproarchedBridge` | Bool |  | GerudoValley | undecided |  |
-| `SageOfSpirit_BossIn` | Bool | SpiritTemple |  | undecided |  |
-| `SageOfSpirit_DungeonBoss_KotakeKoume_Off` | Bool | SpiritTemple |  | undecided |  |
-| `SageOfWater_EscapeFromWaterTemple` | Bool | HyruleField |  | undecided |  |
-| `SageOfWater_KingZora_RedIce` | Bool | IceCavern, ZoraDomain | ZoraDomain | undecided |  |
-| `SageOfWater_KingZora_RedIce_02` | Bool | ZoraDomain |  | undecided |  |
-| `Second_Daughter_Appears` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `Second_Daughter_Generate` | Bool | ForestTemple | ForestTemple | undecided |  |
+| `Npc_Gerudo_004_TerrorReceived` | Bool |  | GerudoFortress | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Goron_006_Child_NearWallPlayer` | Bool |  | GoronCity | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Goron_011_Shop_Adult_StopSurprise` | Bool |  | GoronCity | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Goron_Biggoron_Adult_DoArea_Far` | Bool |  | DeathMountainTrail | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Goron_Biggoron_Adult_DoArea_Left` | Bool |  | DeathMountainTrail | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Goron_Biggoron_Adult_DoArea_Near` | Bool |  | DeathMountainTrail | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Goron_Biggoron_Adult_DoArea_Ocarina` | Bool |  | DeathMountainTrail | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Goron_Biggoron_Adult_DoArea_Right` | Bool |  | DeathMountainTrail | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Goron_DaruniaJr_SageOfFireClearTalked` | Bool | GoronCity |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `Npc_Hylia_001_IsOnTheRoof` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_013_Child_Act_RestingPlace_Near` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_015_Child_Act_RestingPlace_Near` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_033_Child_InHome` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_035_Child_CustomerArrived` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_035_Child_CustomerArrivedNum` | Int |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_035_Child_Inside` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_036_Child_Act_RestingPlace_Near` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_036_Child_Act_RestingPlace_Near_02` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_036_Child_CustomerArrived` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_036_Child_CustomerArrivedNum` | Int |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_036_Child_Inside` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_037_DontStopInterestSpot` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_042_Child_TurnSchedule` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_043_Child_nullAttention` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_049_Adult_RailPoint3_Arrived` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_049_Child_Cucco01_IsInTheCage` | Bool | KakarikoVillage | KakarikoVillage | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Npc_Hylia_049_Child_Cucco06_IsInTheCage` | Bool |  | KakarikoVillage | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Npc_Hylia_049_Child_IsCompleted` | Bool | KakarikoVillage |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Npc_Hylia_052_DogRun_Now` | Bool |  | KakarikoVillage | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_059_Child_InHome` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_Fishman_InSinkHatArea` | Bool |  | HyruleField | per player | How things stand on this player's visit; the game sets it back again. |
+| `Npc_Hylia_Fishman_SinkHat` | Bool | HyruleField |  | per player | How things stand on this player's visit; the game sets it back again. |
+| `Npc_Hylia_Fishman_TakeOffHat` | Bool | HyruleField |  | per player | How things stand on this player's visit; the game sets it back again. |
+| `Npc_Hylia_Malon_Child_NotAttentionEria` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_Soldier_003_nullAttention` | Bool |  | KakarikoVillage | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_Zelda_Adult_EndlessRailPointWaitAS` | Bool |  | GanonCastle | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction01` | Bool |  | GanonCastle | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction03` | Bool |  | GanonCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction04` | Bool |  | GanonCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction07` | Bool | GanonCastle |  | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_Zelda_Adult_ReachedCastleGate` | Bool | GanonCastle | GanonCastle | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Hylia_Zelda_Child_Positioning_01` | Bool | HyruleCastle | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Hylia_Zelda_Child_Positioning_02` | Bool | HyruleCastle | HyruleCastle | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Ingo_Act_Farmear_Now` | Bool |  | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Kaepora_DeathMountainTrail_TurnCheck1st` | Bool | DeathMountainTrail |  | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_KingZora_Far` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_KingZora_Near` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_KingZora_Right` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Kokiri_005_Child_NpcFairy_AvoidPlayer` | Bool |  | KokiriForest | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Kokiri_008_Child_AttentionFlag` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Kokiri_011_FocusEvent_NearLeftWall` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Kokiri_Mido_Adult_OcarinaReactionStop` | Bool |  | LostWood | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `Npc_Kokiri_Mido_IgnoreAttentionArea` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Kokiri_Saria_Child_InHome_ChangeSchedule` | Bool | KokiriForest | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Kokiri_Saria_Child_OcarinaReactionStop` | Bool |  | SacredForestMeadow | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `Npc_Kokiri_Saria_Child_ScheduleChange` | Bool | SacredForestMeadow | SacredForestMeadow | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Kokiri_Saria_Child_WarpDone` | Bool | KokiriForest |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `Npc_Kokiri_Saria_Child_WarpStandby` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `Npc_Talon_Act_Farmear_Now` | Bool |  | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Talon_Act_RestingPlace_Near` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_001_Child_Near` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_001_Child_Near01` | Bool |  | ZoraDomain | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Zora_004_MoveToJabujabuMural` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_004_MoveToKingRoom` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_004_isFrontOfJabujabuMural` | Bool | ZoraDomain | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_004_isInEntrance` | Bool |  | ZoraDomain | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
+| `Npc_Zora_004_isInKingRoom` | Bool | ZoraDomain | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_008_CaptureFish` | Bool |  | ZoraDomain | per player | How things stand on this player's visit; the game sets it back again. |
+| `Npc_Zora_008_ExistFish` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_011_IsRedIcejustafter` | Bool |  | ZoraDomain | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `Npc_Zora_KingZora_IrregularTalk` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `Npc_Zora_KingZora_PlayerCameraIn` | Bool |  | ZoraDomain | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `Npc_Zora_Ruto_Adult_FastTouch` | Bool | WaterTemple |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `PlayerStatus.IsActiveGlassTruth` | Bool | HountedWasteland |  | per player | This player's own screen, counter or gear. |
+| `SageOfFire_FromCrater` | Bool | GoronCity | GoronCity | per player | The way this player came in, or a place this player has been to. |
+| `SageOfFire_FromDeathMt` | Bool | GoronCity | GoronCity | per player | The way this player came in, or a place this player has been to. |
+| `SageOfFire_Step02_DaruniaJr_FirstTalked` | Bool | GoronCity |  | per player | This player's own talk or first meeting; the quest step is shared. |
+| `SageOfFire_Step02_TalkedSchedule` | Bool |  | GoronCity | per player | This player's own talk or first meeting; the quest step is shared. |
+| `SageOfSpirit_ApproarchedBridge` | Bool |  | GerudoValley | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `SageOfSpirit_BossIn` | Bool | SpiritTemple |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `SageOfSpirit_DungeonBoss_KotakeKoume_Off` | Bool | SpiritTemple |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
+| `SageOfWater_EscapeFromWaterTemple` | Bool | HyruleField |  | per player | The way this player came in, or a place this player has been to. |
+| `SageOfWater_KingZora_RedIce` | Bool | IceCavern, ZoraDomain | ZoraDomain | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
+| `SageOfWater_KingZora_RedIce_02` | Bool | ZoraDomain |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `Sequence_IsInDreamWorld` | Bool | DreamWorld, FireTemple |  | per player | Each player's own Boss Rush run or training. |
 | `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | per player | A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp). |
 | `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `SkullKid_OnCenter` | Bool |  | LostWood | undecided |  |
+| `SkullKid_OnCenter` | Bool |  | LostWood | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | undecided |  |
-| `SubEvent_FindRichard_RichardRivival` | Bool | Market |  | undecided |  |
-| `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | undecided |  |
-| `SubEvent_GetScarecrow_Link_RightPosition` | Bool |  | HyruleField | undecided |  |
-| `SubEvent_GetScarecrow_Pierre_Appear` | Bool | HyruleField |  | undecided |  |
-| `SubEvent_GetScarecrow_ScarecrowMarker_Appear` | Bool | HyruleField |  | per player | Your own song calls your own scarecrow. |
-| `SubEvent_RunningRace_EponaArea` | Bool | GerudoFortress, GerudoValley, HyruleField | GerudoValley, HyruleField | undecided |  |
-| `SubEvent_RunningRace_IsEponaBancChangeArea` | Bool |  | GerudoValley | undecided |  |
-| `SubEvent_RunningRace_NGAreaIn` | Bool |  | HyruleField | undecided |  |
-| `SubEvent_RunnningRace_BancChangeGoAreaIn` | Bool |  | GerudoValley, HyruleField | undecided |  |
-| `Third_Daughter_Appears` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `Third_Daughter_Generate` | Bool | ForestTemple |  | undecided |  |
-| `UI_DungeonMapPlayerAreaNo` | Int |  | BottomOfTheWell, ShadowTemple | undecided |  |
-| `UI_FieldMapPlayerAreaNo` | Int |  | GerudoFortress, SacredForestMeadow | undecided |  |
-| `UnderTheGrave_DampeRace_HeartGetClearTime` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_DampeRace_HeartGeted` | Bool | Graveyard | Graveyard | undecided |  |
-| `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | undecided |  |
+| `SubEvent_FindRichard_RichardRivival` | Bool | Market |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `SubEvent_GetScarecrow_Link_RightPosition` | Bool |  | HyruleField | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `SubEvent_GetScarecrow_Pierre_Appear` | Bool | HyruleField |  | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `SubEvent_GetScarecrow_ScarecrowMarker_Appear` | Bool | HyruleField |  | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `SubEvent_RunningRace_EponaArea` | Bool | GerudoFortress, GerudoValley, HyruleField | GerudoValley, HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `SubEvent_RunningRace_IsEponaBancChangeArea` | Bool |  | GerudoValley | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `SubEvent_RunningRace_NGAreaIn` | Bool |  | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `SubEvent_RunnningRace_BancChangeGoAreaIn` | Bool |  | GerudoValley, HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `UI_DungeonMapPlayerAreaNo` | Int |  | BottomOfTheWell, ShadowTemple | per player | This player's own screen, counter or gear. |
+| `UI_FieldMapPlayerAreaNo` | Int |  | GerudoFortress, SacredForestMeadow | per player | This player's own screen, counter or gear. |
+| `UnderTheGrave_DampeRace_HeartGetClearTime` | Bool | Graveyard |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `Unlocked_ZoraDomain_00` | Bool | ZoraDomain | ZoraDomain | undecided |  |
-| `Unlocked_ZoraDomain_01` | Bool | ZoraDomain | ZoraDomain | undecided |  |
-| `WallCrack_Broke_DesertColossus_FairyFountain` | Bool | DesertColossus | DesertColossus | undecided |  |
 | `WaterTemple_DarkLinkRoom_DoorSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `WaterTemple_DarkLinkRoom_RightSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `WaterTemple_DarkLink_InBattle` | Bool | WaterTemple | WaterTemple | per player | Follows this game's own Dark Link; only the room's light or its arena area reads it. |
@@ -1760,9 +1705,8 @@ Flags a hook or host list names are only counted above.
 | `WaterTemple_Room23_DeleteFrontRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
 | `WaterTemple_Room23_ResetDeletedRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
 | `WaterTemple_SwitchDarkLinkDome` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
-| `ZoraDomain_ActivateRutoReaction` | Bool |  | ZoraDomain | undecided |  |
-| `ZoraDomain_fallingWater` | Bool |  | ZoraDomain | undecided |  |
-| `ZoraRutoChild_ProhibitSaveSpawnInfo` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Zorariver_BrokenRock_Broken` | Bool | ZoraRiver | ZoraRiver | undecided |  |
-| `market_Npc_Hylia_Soldier_007_Child_BreakAllPot` | Bool |  | Market | undecided |  |
-| `market_Npc_Hylia_Soldier_007_Child_BreakPot` | Bool |  | Market | undecided |  |
+| `ZoraDomain_ActivateRutoReaction` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `ZoraDomain_fallingWater` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `ZoraRutoChild_ProhibitSaveSpawnInfo` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `market_Npc_Hylia_Soldier_007_Child_BreakAllPot` | Bool |  | Market | per player | How things stand on this player's visit; the game sets it back again. |
+| `market_Npc_Hylia_Soldier_007_Child_BreakPot` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |

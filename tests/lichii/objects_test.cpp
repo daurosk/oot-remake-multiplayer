@@ -1141,21 +1141,22 @@ TEST_CASE("objects: a copy is placed where the owner's enemy was 100 ms ago") {
     Tick(sync, 1100 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
 
     poses.clear();
-    sync.Poses(1125 * kMs, poses);  // shows 1025: halfway
+    sync.Poses(1125 * kMs, poses);  // shows 1025: halfway in time, on the curve from 0 m/s to 20 m/s (P3)
     REQUIRE(poses.size() == 1);
     CHECK(poses[0].address == 0x100);
-    CHECK(poses[0].position[0] == doctest::Approx(0.5f));
+    CHECK(poses[0].position[0] == doctest::Approx(0.375f));
     REQUIRE(poses[0].rotation);
     CHECK((*poses[0].rotation)[0] == doctest::Approx(1.0f));
 
     poses.clear();
-    sync.Poses(1200 * kMs, poses);  // shows 1100: 50 ms past the last, at 20 m/s
+    sync.Poses(1200 * kMs, poses);  // shows 1100: 50 ms past the last, from 20 m/s slowing to rest at 150 ms (P3)
     REQUIRE(poses.size() == 1);
-    CHECK(poses[0].position[0] == doctest::Approx(2.0f));
+    CHECK(poses[0].position[0] == doctest::Approx(1.0f + 20.0f * (0.05f - 0.05f * 0.05f / 0.3f)));
     poses.clear();
-    sync.Poses(1900 * kMs, poses);  // never more than 150 ms ahead
+    sync.Poses(1900 * kMs, poses);  // rests where the eased run-on ends: half of 150 ms at full speed
     REQUIRE(poses.size() == 1);
-    CHECK(poses[0].position[0] == doctest::Approx(4.0f));
+    CHECK(poses[0].position[0] == doctest::Approx(2.5f));
+    CHECK_FALSE(poses[0].velocity);
 
     // Long silence: the copy is left to itself.
     poses.clear();
@@ -1169,6 +1170,197 @@ TEST_CASE("objects: a copy is placed where the owner's enemy was 100 ms ago") {
     poses.clear();
     sync.Poses(4100 * kMs, poses);
     CHECK(poses.empty());
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: a turning copy with a lost sample is drawn on its curve, no kink or hop") {
+    // Late 0: the sample after the lost one is here in time (the curve spans 100 ms). Late 40 ms: it is not, the copy
+    // runs on past 1150 for ~33 ms first, slowing (up to ~2 cm behind), then takes that up without a hop.
+    std::uint64_t late = 0;
+    float most_error = 0.0f;
+    SUBCASE("the next sample is in time") {
+        late = 0;
+        most_error = 0.003f;  // a straight line across the 100 ms is 1.6 cm inside the circle
+    }
+    SUBCASE("the next sample is late: run on") {
+        late = 40 * kMs;
+        most_error = 0.03f;
+    }
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    // Its owner runs a circle (r 2 m, 5 m/s) and samples it 20 times a second; the one at 1200 is lost.
+    constexpr float kR = 2.0f, kW = 2.5f;
+    const auto angle = [&](std::uint64_t t_us) { return 0.2f + kW * (static_cast<float>(t_us) / 1e6f - 1.0f); };
+    std::vector<std::uint64_t> sent;
+    for (std::uint64_t t = 1000; t <= 1450; t += 50) {
+        if (t != 1200) sent.push_back(t);
+    }
+    std::size_t next = 0;
+    std::vector<CoopObjects::PoseWrite> poses;
+    proto::Vec3 before{};
+    float step_before = 0.0f, worst_ratio = 1.0f, worst_error = 0.0f;
+    int draws = 0;
+    for (std::uint64_t now = 1150'000; now <= 1500'000; now += 16'667) {
+        while (next < sent.size() && sent[next] * kMs + late <= now) {
+            const float a = angle(sent[next] * kMs);
+            proto::ObjectSample s;
+            s.player_number = 2;
+            s.id = id;
+            s.state.time = {sent[next] * kMs, 0};
+            s.state.position = proto::Vec3{kR * std::cos(a), 0.0f, kR * std::sin(a)};
+            s.state.velocity = proto::Vec3{-kR * kW * std::sin(a), 0.0f, kR * kW * std::cos(a)};
+            s.state.rotation = proto::Quat{0, 0, 0, 1};
+            sync.Receive(s);
+            ++next;
+        }
+        Tick(sync, now, {Enemy(0x100, 0x11, 2, 50.0f)});
+        poses.clear();
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        const proto::Vec3 p = poses[0].position;
+        const float a = angle(now - 100 * kMs);  // shown 100 ms late
+        worst_error = std::max(worst_error, std::hypot(p[0] - kR * std::cos(a), p[2] - kR * std::sin(a)));
+        if (draws > 0) {
+            const float step = std::hypot(p[0] - before[0], p[2] - before[2]);
+            if (draws > 1 && step_before > 0.0f) {
+                const float r = step / step_before;
+                worst_ratio = std::max(worst_ratio, std::max(r, 1.0f / r));
+            }
+            step_before = step;
+        }
+        before = p;
+        ++draws;
+    }
+    CHECK(worst_ratio < 1.5f);
+    CHECK(worst_error < most_error);
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: an enemy whose new owner's copy is 1 m back does not hop") {
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    proto::Vec3 shown{0.0f, 0.0f, 0.0f};
+    const auto walk = [&](std::uint64_t t) { Tick(sync, t, {Enemy(0x100, 0x11, 2, shown[0])}); };
+    walk(0);
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    // It walks +x at 2 m/s. Player 2's samples say where it is; player 3's game drew it 1 m back. Samples come 60 ms
+    // after they are made: the first of player 3's is only 40 ms after our stand-in (row 392), 1 m away.
+    constexpr std::uint64_t kLate = 60'000;
+    const auto sample = [&](std::uint8_t player, std::uint16_t epoch, std::uint64_t t_us, float x) {
+        proto::ObjectSample s;
+        s.player_number = player;
+        s.id = id;
+        s.epoch = epoch;
+        s.state.time = {t_us, 0};
+        s.state.position = proto::Vec3{x, 0.0f, 0.0f};
+        s.state.velocity = proto::Vec3{2.0f, 0.0f, 0.0f};
+        s.state.rotation = proto::Quat{0, 0, 0, 1};
+        sync.Receive(s);
+    };
+    std::vector<CoopObjects::PoseWrite> poses;
+    float worst_excess = 0.0f;
+    int draws = 0;
+    std::uint64_t sampled = 0;
+    for (std::uint64_t now = 1000'000; now <= 2500'000; now += 16'667) {
+        const bool handed = now >= 1600'000;
+        if (handed && sampled < 1600'000) {
+            Own(sync, id, 3, 1);
+        }
+        if (now >= sampled + 50'000) {
+            sampled = now;
+            const float x = 2.0f * static_cast<float>(now - kLate) / 1e6f;
+            if (handed) {
+                sample(3, 1, now - kLate, x - 1.0f);
+            } else {
+                sample(2, 0, now - kLate, x);
+            }
+        }
+        walk(now);
+        poses.clear();
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        if (draws > 0) {
+            const float step = std::fabs(poses[0].position[0] - shown[0]);
+            worst_excess = std::max(worst_excess, step - 2.0f * 0.016667f);
+        }
+        shown = poses[0].position;
+        ++draws;
+    }
+    CHECK(worst_excess < 0.15f);
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: a running copy whose samples stop for 250 ms does not stop and then jump") {
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    // 5 m/s along x; the samples of 1200 to 1350 are lost, each other one comes 40 ms late.
+    std::uint64_t next = 1000;
+    std::vector<CoopObjects::PoseWrite> poses;
+    float before = 0.0f, largest = 0.0f, last_error = 0.0f;
+    bool first = true;
+    for (std::uint64_t now = 1150'000; now <= 2000'000; now += 16'667) {
+        for (; (next + 40) * kMs <= now; next += 50) {
+            if (next >= 1200 && next <= 1350) continue;
+            proto::ObjectSample s;
+            s.player_number = 2;
+            s.id = id;
+            s.state.time = {next * kMs, 0};
+            s.state.position = proto::Vec3{5.0f * static_cast<float>(next) / 1e3f, 0.0f, 0.0f};
+            s.state.velocity = proto::Vec3{5.0f, 0.0f, 0.0f};
+            sync.Receive(s);
+        }
+        Tick(sync, now, {Enemy(0x100, 0x11, 2, 50.0f)});
+        poses.clear();
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        const float x = poses[0].position[0];
+        if (!first) largest = std::max(largest, std::fabs(x - before));
+        first = false;
+        before = x;
+        last_error = std::fabs(x - 5.0f * static_cast<float>(now - 100 * kMs) / 1e6f);
+    }
+    CHECK(largest < 2.5f * 5.0f * 0.016667f);  // (a full-speed run-on, a dead stop and a snap: over 3 x a frame's way)
+    CHECK(last_error < 0.02f);                 // and it is back in its place
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-sync-smoothness-0152 P3: a look at the places between two draws leaves the drawn blend alone") {
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    const auto sample = [&](std::uint64_t t, float x) {
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.state.time = {t, 0};
+        s.state.position = proto::Vec3{x, 0.0f, 0.0f};
+        s.state.velocity = proto::Vec3{};
+        sync.Receive(s);
+    };
+    std::vector<CoopObjects::PoseWrite> poses;
+    const auto place = [&](std::uint64_t now, bool draws) {
+        poses.clear();
+        sync.Poses(now, poses, draws);
+        REQUIRE(poses.size() == 1);
+        return poses[0].position[0];
+    };
+    sample(1000 * kMs, 0.0f);
+    Tick(sync, 1200 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    CHECK(place(1200 * kMs, true) == doctest::Approx(0.0f));
+    sample(1050 * kMs, 1.0f);  // late: the target is 1 m on at the next draw
+    Tick(sync, 1210 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    CHECK(place(1210 * kMs, true) == doctest::Approx(0.0f).epsilon(0.001));
+    // The walk looks with an older and a newer clock: neither moves nor resets what is drawn.
+    place(1205 * kMs, false);
+    place(1260 * kMs, false);
+    CHECK(place(1270 * kMs, true) == doctest::Approx(0.5f).epsilon(0.001));
 }
 
 TEST_CASE("build-sync-enemies-0144 P3: a copy whose owner stopped sending counts as starved only while it is run on") {
@@ -6484,8 +6676,8 @@ TEST_CASE("objects: a breakable taken elsewhere plays its own break, and is dele
     web.life = proto::ObjectLife{1, 1};
     Tick(sync, 0, {web});
     sync.Take(web.hash);
-    // deku-visuals-b: a web first gets its own Burn played; this one never
-    // shows it (no animation here), so after kWebBurnTryUs it breaks as before.
+    // Issue 177: a web is first asked to burn by itself; this one never does
+    // (no Burn here), so after kEndAskUs it breaks as before.
     auto step = Tick(sync, 10 * kMs, {web});
     CHECK(step.writes.empty());
     step = Tick(sync, 1100 * kMs, {web});
@@ -6503,7 +6695,7 @@ TEST_CASE("objects: a breakable taken elsewhere plays its own break, and is dele
     CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
 
     // One with no life (the floor web you fall through) goes once its burn
-    // had its try (deku-visuals-b; before: at once).
+    // had its try.
     Sync other;
     Seen floor = web;
     floor.name = "Obj_InsideTheDekuTree_SpiderWeb_A_01";
@@ -6541,9 +6733,9 @@ TEST_CASE("objects: a taken web is removed beside our Link and when it loads lat
     CHECK(sync.Removes().empty());  // its burn has its try first
     Tick(sync, 1100 * kMs, {floor});
     CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
-    bool beside = false;
-    for (const auto& n : sync.TakeNotes()) beside |= n.find("though our Link is beside it") != std::string::npos;
-    CHECK(beside);
+    bool refused = false;
+    for (const auto& n : sync.TakeNotes()) refused |= n.find("did not burn by itself here") != std::string::npos;
+    CHECK(refused);
     // The other web of the scene loads long after the take (its room entered later), still standing: removed at
     // once, with no burn.
     Seen other = floor;
@@ -6577,7 +6769,7 @@ TEST_CASE("objects: a pickup loaded after its take's window is still left alone 
     CHECK(sync.Removes().empty());
 }
 
-TEST_CASE("objects: a taken falling floor or web part stays 4 s so its fall shows, then goes (issue 176)") {
+TEST_CASE("objects: a taken falling floor or web part has 6 s for its own end, then goes (issues 176, 177)") {
     // Issue 177: the slingshot room's bridge and the webs vanished in the other game.
     for (const char* name : {"Obj_InsideTheDekuTree_FallingFloor_A_01",
                              "Obj_InsideTheDekuTree_InteractiveSpiderWebParts_A_02"}) {
@@ -6595,7 +6787,9 @@ TEST_CASE("objects: a taken falling floor or web part stays 4 s so its fall show
         CHECK(sync.Removes().empty());
         Tick(sync, 3000 * kMs, {part});
         CHECK(sync.Removes().empty());
-        Tick(sync, 4100 * kMs, {part});
+        Tick(sync, 5900 * kMs, {part});
+        CHECK(sync.Removes().empty());
+        Tick(sync, 6100 * kMs, {part});
         CHECK(sync.Removes() == std::vector<std::uint64_t>{0x710});
     }
 }
@@ -8632,7 +8826,123 @@ TEST_CASE("objects: a chest whose opening never takes gets the open idle after a
     CHECK(sync.Removes().empty());
 }
 
-// deku-visuals-b (0.10.1 playtest: webs went in the other game, but did not burn).
+// Issue 177: what one game's player ends, the other's ends by its own end, not by a delete.
+TEST_CASE("objects: an obstacle taken in sight is asked for its own end, and never deleted while it ends") {
+    using CoopObstacleEnd::End;
+    const struct {
+        const char* name;
+        End end;
+        bool life;
+    } kinds[] = {{"Obj_InsideTheDekuTree_SpiderWeb_A_02", End::burn, true},
+                 {"Obj_DodongoCave_CrackWall_A_01", End::burst, true},
+                 {"WallCrack", End::burst, true},
+                 {"Obj_BrokenRock_A_01", End::burst, true},
+                 {"Obj_RedIce_A_01", End::melt, false},
+                 {"Obj_InsideTheDekuTree_FallingFloor_A_01", End::fall, false}};
+    for (const auto& k : kinds) {
+        CAPTURE(k.name);
+        Sync sync;
+        Seen thing;
+        thing.address = 0x700;
+        thing.name = k.name;
+        thing.hash = 0xe9f286aa47fef9b1;
+        thing.position = {5.0f, 2.0f, 1.0f};
+        if (k.life) thing.life = proto::ObjectLife{6, 6};
+        sync.SetPlayer(proto::Vec3{5.5f, 2.0f, 1.0f});  // both players stand at it
+        sync.SetInSight([](const proto::Vec3&) { return true; });
+        Tick(sync, 0, {thing});
+        CHECK(sync.EndAsks(0).empty());
+        sync.Take(thing.hash);
+        auto step = Tick(sync, 10 * kMs, {thing});
+        const auto asks = sync.EndAsks(10 * kMs);
+        REQUIRE(asks.size() == 1);
+        CHECK(asks[0].address == 0x700);
+        CHECK(asks[0].end == k.end);
+        CHECK(asks[0].at == thing.position);
+        CHECK(step.writes.size() == (k.end == End::burst ? 1u : 0u));  // life 0 too
+        CHECK(sync.Endings() == std::set<std::uint64_t>{0x700});
+        // It dies: its life reads 0, a web shows its Burn. The delete that cut this short stays away.
+        if (k.life && k.end == End::burst) thing.life = proto::ObjectLife{0, 6};
+        if (k.end == End::burn) thing.animation = proto::Animation{"Burn", 0.0f, 1.0f};
+        for (const std::uint64_t t : {200, 900, 1600, 3000}) {
+            Tick(sync, t * kMs, {thing});
+            CHECK(sync.Removes().empty());
+        }
+        CHECK(sync.EndAsks(3000 * kMs).empty());
+        Tick(sync, 3100 * kMs, {});
+        CHECK(sync.Endings().empty());
+        bool native = false;
+        for (const auto& n : sync.TakeNotes()) native |= n.starts_with("obstacle ended natively: ");
+        CHECK(native);
+    }
+}
+
+TEST_CASE("objects: an obstacle taken out of sight or loaded later is deleted, with no end asked") {
+    for (const bool later : {false, true}) {
+        CAPTURE(later);
+        Sync sync;
+        Seen ice;
+        ice.address = 0x700;
+        ice.name = "Obj_RedIce_A_01";
+        ice.hash = 0x1234;
+        ice.position = {90.0f, 0.0f, 0.0f};
+        sync.SetInSight([later](const proto::Vec3&) { return later; });
+        const std::vector<Seen> none, there{ice};
+        Tick(sync, 0, later ? none : there);
+        sync.Take(ice.hash);
+        for (const std::uint64_t t : {10, 20, 30, 40}) Tick(sync, t * kMs, later ? none : there);
+        Tick(sync, 50 * kMs, there);
+        CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
+        CHECK(sync.EndAsks(50 * kMs).empty());
+        CHECK(sync.Endings().empty());
+        bool late = false;
+        for (const auto& n : sync.TakeNotes()) late |= n.starts_with("obstacle removed (late): ");
+        CHECK(late);
+    }
+}
+
+TEST_CASE("objects: an obstacle that refuses its own end is still deleted (never a softlock)") {
+    Sync sync;
+    Seen wall;
+    wall.address = 0x700;
+    wall.name = "Obj_DodongoCave_CrackWall_A_01";
+    wall.hash = 0x1234;
+    wall.position = {5.0f, 2.0f, 1.0f};
+    wall.life = proto::ObjectLife{6, 6};
+    Tick(sync, 0, {wall});
+    sync.Take(wall.hash);
+    for (std::uint64_t t = 10; t < 6000; t += 100) {
+        Tick(sync, t * kMs, {wall});
+        CHECK(sync.Removes().empty());
+    }
+    for (std::uint64_t t = 6100; t < 7900; t += 100) Tick(sync, t * kMs, {wall});  // life 0 once more, then
+    CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
+    CHECK(sync.Endings().empty());
+}
+
+TEST_CASE("objects: the Forest Temple's ice plays its Melt, then is asked to die") {
+    Sync sync;
+    Seen ice;
+    ice.address = 0x700;
+    ice.name = "Obj_Ice_A_01";
+    ice.hash = 0x1234;
+    ice.position = {5.0f, 2.0f, 1.0f};
+    Tick(sync, 0, {ice});
+    sync.Take(ice.hash);
+    Tick(sync, 10 * kMs, {ice});
+    std::vector<PlayWish> plays;
+    sync.Plays(20 * kMs, plays);
+    REQUIRE(plays.size() == 1);
+    CHECK(plays[0].name == "Melt");
+    CHECK(sync.EndAsks(20 * kMs).empty());
+    ice.animation = proto::Animation{"Melt", 0.0f, 1.0f};
+    Tick(sync, 100 * kMs, {ice});
+    plays.clear();
+    sync.Plays(100 * kMs, plays);
+    CHECK(plays.empty());
+    CHECK(sync.EndAsks(1100 * kMs).size() == 1);
+}
+
 TEST_CASE("objects: a web burnt elsewhere burns here before it goes") {
     CHECK(CoopObjects::IsWeb("Obj_InsideTheDekuTree_SpiderWeb_A_01"));
     CHECK(CoopObjects::IsWeb("Obj_InsideTheDekuTree_InteractiveSpiderWebParts_A_02"));
@@ -8651,27 +8961,24 @@ TEST_CASE("objects: a web burnt elsewhere burns here before it goes") {
     Tick(sync, 20 * kMs, {web, Enemy(0x100, 0x11, 2)});
     std::vector<PlayWish> plays;
     sync.Plays(30 * kMs, plays);
-    REQUIRE(plays.size() == 1);
-    CHECK(plays[0].address == 0x800);
-    CHECK(plays[0].name == "Burn");
-    CHECK(plays[0].frame == 0.0f);
+    CHECK(plays.empty());  // its own AI plays its Burn, once it burns
+    REQUIRE(sync.EndAsks(30 * kMs).size() == 1);
+    CHECK(sync.EndAsks(30 * kMs)[0].end == CoopObstacleEnd::End::burn);
     // No life 0 and no remove while it burns.
     web.animation->name = "Burn";
     auto step = Tick(sync, 100 * kMs, {web, Enemy(0x100, 0x11, 2)});
     CHECK(step.writes.empty());
     CHECK(sync.Removes().empty());
-    plays.clear();
-    sync.Plays(100 * kMs, plays);
-    CHECK(plays.empty());  // asked once: it never restarts
+    CHECK(sync.EndAsks(100 * kMs).empty());  // it burns: asked no more
     step = Tick(sync, 2000 * kMs, {web, Enemy(0x100, 0x11, 2)});
     CHECK(step.writes.empty());
-    // Burnt: then its own break (life 0) as before.
-    step = Tick(sync, 2700 * kMs, {web, Enemy(0x100, 0x11, 2)});
+    // Burnt and still there after all its time: its own break (life 0) as before.
+    step = Tick(sync, 6100 * kMs, {web, Enemy(0x100, 0x11, 2)});
     REQUIRE(step.writes.size() == 1);
     CHECK(step.writes[0].address == 0x800);
     CHECK(step.writes[0].life == 0);
     bool said = false;
-    for (const auto& n : sync.TakeNotes()) said |= n.find("burns here ('Burn' played)") != std::string::npos;
+    for (const auto& n : sync.TakeNotes()) said |= n.find("burns here") != std::string::npos;
     CHECK(said);
 }
 

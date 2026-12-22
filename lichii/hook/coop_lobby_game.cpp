@@ -223,8 +223,9 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         g.Copy(client);
         g.seen.held = false;   // (the wait for the host's answer, if any, ended here)
         g.seen.refused = event.kind == EventKind::refused
-                             ? std::string(coop::net::refuse_text(event))
+                             ? coop::net::refuse_text(event)
                              : std::string();
+        g.seen.refused_next = event.kind == EventKind::refused ? coop::net::refuse_next_step(event) : std::string();
         g.seen.banned = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::banned;
         g.seen.mods_differ = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::mods_differ;
         g.seen.host_ended = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::host_ended;

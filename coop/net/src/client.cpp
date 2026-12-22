@@ -83,6 +83,8 @@ constexpr std::uint64_t kPongIntervalUs = 125'000;
 // Held for the host's answer (JOIN_KNOCK): the server turns us away itself
 // when its time is up; we wait this much longer for that REFUSED.
 constexpr std::uint64_t kKnockMarginUs = 5'000'000;
+// fix-client-disconnect-why-0152: a server line older than this before a kick is not its why.
+constexpr std::uint32_t kServerSaidFreshMs = 10'000;
 
 // Seed gate: how often an attempt asks again for ClientConfig::seeds while the game still hashes its mods.
 constexpr std::uint64_t kSeedPollUs = 250'000;
@@ -234,16 +236,81 @@ std::string_view refuse_reason_text(proto::RefuseReason reason) {
   return "unknown reason";
 }
 
-std::string_view refuse_text(const Event& event) {
+namespace {
+
+// The refusals whose next step depends on how the player joined; the others say the same to all.
+bool other_release(proto::RefuseReason reason) {
+  return reason == proto::RefuseReason::wrong_protocol_version || reason == proto::RefuseReason::wrong_coop_version;
+}
+
+// The reason's words before its next step ("wrong join password").
+std::string head_of(std::string_view text) { return std::string(text.substr(0, text.find(':'))); }
+
+}  // namespace
+
+std::string refuse_text(const Event& event, bool on_linux) {
+  const bool launcher_bat = !event.from_menu && !on_linux;   // (Join.bat and Update.bat are the Windows kit's)
+  if (other_release(event.refuse_reason) && !launcher_bat) {
+    const bool protocol = event.refuse_reason == proto::RefuseReason::wrong_protocol_version;
+    return head_of(refuse_reason_text(event.refuse_reason)) + ": this game and the " +
+           (protocol ? "server" : "host's") + " are different releases; the player with the older one: " +
+           std::string(how_to_update(on_linux));
+  }
   if (event.same_network_key && event.refuse_reason == proto::RefuseReason::bad_password) {
     return "this host asks for its join password on its own network too: type the "
            "password the host sent you, then join again";
   }
   if (event.reconnecting && event.refuse_reason == proto::RefuseReason::bad_password) {
-    return "the host restarted its server (it has a new join password now): ask the host "
-           "for the new invite, then start Join.bat again with it";
+    return std::string("the host restarted its server (it has a new join password now): ask the host "
+                       "for the new invite, then ") +
+           (launcher_bat ? "start Join.bat again with it" : "join with it in the Multiplayer tab");
   }
-  return refuse_reason_text(event.refuse_reason);
+  if (event.refuse_reason == proto::RefuseReason::bad_password && !launcher_bat) {
+    return head_of(refuse_reason_text(event.refuse_reason)) +
+           (event.from_menu ? ": ask the host for it, type it in the Password row and press Join again"
+                            : ": ask the host for it, then join again in the Multiplayer tab");
+  }
+  return std::string(refuse_reason_text(event.refuse_reason));
+}
+
+std::string refuse_next_step(const Event& event, bool on_linux) {
+  const bool bad_password = event.refuse_reason == proto::RefuseReason::bad_password;
+  if (!event.from_menu) {
+    if (other_release(event.refuse_reason)) {
+      return on_linux ? "In the older kit, start start-squadala.sh from a terminal and say yes to the update."
+                      : "Run Update.bat in the older kit.";
+    }
+    if (bad_password && !on_linux && !event.same_network_key) {
+      return event.reconnecting ? "Start Join.bat again with the new invite."
+                                : "Start Join.bat again and type the right one.";
+    }
+    return {};
+  }
+  switch (event.refuse_reason) {
+    case proto::RefuseReason::wrong_protocol_version:
+    case proto::RefuseReason::wrong_coop_version:
+      return "The player with the older one: " + std::string(how_to_update(on_linux)) + ".";
+    case proto::RefuseReason::wrong_game_build: return "Both games need the same version of the game.";
+    case proto::RefuseReason::server_full: return "Join again when someone leaves.";
+    case proto::RefuseReason::name_taken:
+      return "Pick another name in Multiplayer, Settings, You, then Join again.";
+    case proto::RefuseReason::bad_name: return "Type a name in Multiplayer, Settings, You, then Join again.";
+    case proto::RefuseReason::bad_password:
+      if (event.same_network_key) return "Type the password the host sent you in the Password row, then Join again.";
+      if (event.reconnecting) return "Ask the host for the new invite, then Join with it.";
+      return "Ask the host for it, type it in the Password row, then Join again.";
+    case proto::RefuseReason::kicked: return "You can Join again.";
+    case proto::RefuseReason::banned: return "You cannot join that game again.";
+    case proto::RefuseReason::not_let_in: return "Ask the host, or try again later.";
+    case proto::RefuseReason::wrong_world: return "Only games on the host's seed can join.";
+    case proto::RefuseReason::mods_differ:
+      return "Your game switches its mods to match at the title. Then Join again.";
+    case proto::RefuseReason::world_not_ready: return "Join again in a moment.";
+    case proto::RefuseReason::no_player_key: return "Start the game again so it makes one, then Join again.";
+    case proto::RefuseReason::not_encrypted: return "Ask the host to update, then Join again.";
+    case proto::RefuseReason::host_ended: break;   // (no refusal: said on its own)
+  }
+  return {};
 }
 
 Client::Client(ClientConfig config)
@@ -610,6 +677,14 @@ void Client::end_attempt(DropReason reason) {
   event.drop_reason = reason;
   event.link = link();  // state_ is still the one that ended
   event.link.on_steam_way = on_steam;
+  note_end(event);
+  if (on_steam) event.way = "Steam";
+  // Nothing heard for half the time-out or more: ENet timed the link out (a close by the server comes at once).
+  event.silent = reason == DropReason::connection_lost &&
+                 event.link.quiet_ms >= (was_connected ? link_timeout_ms(config_) : config_.timeout_ms) / 2;
+  // (the drop itself counted as one, so after a WELCOME the first rejoin try finds 1 here)
+  event.tries = ever_welcomed_ ? std::max(failed_attempts_, 1u) : failed_attempts_ + 1;
+  event.reconnecting = ever_welcomed_;
   push(std::move(event));
 
   ++failed_attempts_;
@@ -627,6 +702,17 @@ void Client::end_attempt(DropReason reason) {
   if (reason == DropReason::small_path) retry_delay_ms_ = config_.retry_first_ms;
   retry_at_us_ = now_us() + ms_to_us(retry_delay_ms_);
   state_ = State::waiting_retry;
+}
+
+void Client::note_end(Event& event) const {
+  if (state_ == State::connected) {
+    // (at least 1: 0 means it was never up)
+    event.up_ms = static_cast<std::uint32_t>(
+        std::clamp<std::uint64_t>(elapsed(now_us(), welcomed_us_) / 1000, 1, 0xffffffffu));
+  }
+  const bool steam = steam_way_port_ != 0 && ((path_pair_ && path_pair_->using_way() == PathPair::Way::steam) ||
+                                              (first_host_ == kLoopback && first_port_ == steam_way_port_));
+  event.way = steam ? std::string("Steam") : config_.first_way;
 }
 
 std::uint32_t link_timeout_ms(const ClientConfig& config) {
@@ -921,8 +1007,10 @@ void Client::on_receive(const std::uint8_t* data, std::size_t size,
         }
       }
       name_taken_since_us_ = 0;
-      state_ = State::refused;
       Event event;
+      note_end(event);   // (the way; up_ms stays 0: not welcomed on this connection)
+      event.link = link();
+      state_ = State::refused;
       event.kind = EventKind::refused;
       event.refuse_reason = refused->reason;
       event.reconnecting = ever_welcomed_;
@@ -1052,6 +1140,16 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
                   std::to_string(static_cast<unsigned>(refused->reason)) + ": " +
                   std::string(refuse_reason_text(refused->reason)) + "): no rejoin by itself");
     }
+    Event event;
+    note_end(event);   // (state_ still connected)
+    event.link = link();
+    // A kick's or ban's why: the server says it in its own chat line right before (server/session.cpp apply_lobby), on
+    // the same channel, so in order. Only that line ("you were kicked by ...", "you were taken out: ..."), just now: an
+    // older server sends none, and any other line of the server's is not this end's why.
+    if (server_said_us_ != 0 && server_said_.starts_with("you were ") &&
+        elapsed(now_us(), server_said_us_) < ms_to_us(kServerSaidFreshMs)) {
+      event.text = server_said_;
+    }
     if (peer_ != nullptr) {
       enet_peer_disconnect_now(peer_, 0);
       peer_ = nullptr;
@@ -1060,7 +1158,6 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     clear_shared();
     early_.clear();
     state_ = State::refused;
-    Event event;
     event.kind = EventKind::refused;
     event.refuse_reason = refused->reason;
     event.taken_out = true;
@@ -1190,6 +1287,10 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
     event.kind = EventKind::chat;
     event.player = chat->player_number;
     event.text = chat->text;
+    if (chat->player_number == proto::kPlayerSelf) {   // (fix-client-disconnect-why-0152: a kick's why, refused below)
+      server_said_ = chat->text;
+      server_said_us_ = now_us();
+    }
   } else if (const auto* whisper = std::get_if<proto::Whisper>(&message)) {
     const Player* known = find_player(whisper->player_number);
     if (known == nullptr || known->self) return false;
@@ -1209,7 +1310,10 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   state_ = State::connected;
   welcomed_us_ = now;
   player_number_ = welcome.player_number;
+  const std::uint32_t tries_before = failed_attempts_;   // (the reconnected event's count)
   failed_attempts_ = 0;
+  server_said_.clear();
+  server_said_us_ = 0;
   name_taken_since_us_ = 0;
 
   players_.clear();
@@ -1246,6 +1350,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   Event event;
   event.kind = ever_welcomed_ ? EventKind::reconnected : EventKind::welcomed;
   event.welcome = welcome;
+  event.tries = std::max(tries_before, 1u);   // (the drop itself counted as one: this try's number)
   ever_welcomed_ = true;
   push(std::move(event));
 
@@ -1353,6 +1458,9 @@ bool Client::send_whisper(std::uint8_t number, std::string_view text) {
 void Client::refuse_unencrypted() { refuse_for_good(proto::RefuseReason::not_encrypted); }
 
 void Client::refuse_for_good(proto::RefuseReason reason) {
+  Event event;
+  note_end(event);   // (state_ still the one that ended)
+  event.link = link();
   if (peer_ != nullptr) {
     enet_peer_disconnect_now(peer_, 0);
     peer_ = nullptr;
@@ -1363,7 +1471,6 @@ void Client::refuse_for_good(proto::RefuseReason reason) {
     early_.clear();
   }
   state_ = State::refused;
-  Event event;
   event.kind = EventKind::refused;
   event.refuse_reason = reason;
   event.reconnecting = ever_welcomed_;
@@ -1505,7 +1612,10 @@ Traffic Client::traffic() {
   return out;
 }
 
-void Client::push(Event event) { events_.push_back(std::move(event)); }
+void Client::push(Event event) {
+  if (event.kind == EventKind::refused) event.from_menu = config_.from_menu;
+  events_.push_back(std::move(event));
+}
 
 bool Client::is_other_player(std::uint8_t number) const {
   const Player* known = find_player(number);

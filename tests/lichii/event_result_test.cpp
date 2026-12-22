@@ -1264,6 +1264,23 @@ TEST_CASE("owner option A: an enemy clear is given up kClearFallbackMs after it 
     CHECK(s.Wanted().size() == 1);  // asked once
 }
 
+TEST_CASE("fix-deku-blocks-0152: a follow keeper's step switch is known, a hammer switch's is not") {
+    const auto deku = CoopEventResult::FollowSpots("InsideTheDekuTree");
+    REQUIRE(deku.contains(0x83a1177e914c9c03ULL));
+    CHECK(deku.at(0x83a1177e914c9c03ULL)[0] == doctest::Approx(-10.2f));
+    CHECK(deku.at(0x83a1177e914c9c03ULL)[2] == doctest::Approx(-9.0f));
+    CHECK(!CoopEventResult::FollowSpots("FireTemple").contains(0x036315ba2c3705b6ULL));  // hammer switch: held whole
+    // The only other one: Dodongo room 12's Amos statue. A new switch line that lets one more keeper follow shows here.
+    CHECK(deku.size() == 1);
+    const auto dodongo = CoopEventResult::FollowSpots("DodongoCavern");
+    CHECK(dodongo.size() == 1);
+    REQUIRE(dodongo.contains(0x8342f68da2a61311ULL));
+    CHECK(dodongo.at(0x8342f68da2a61311ULL)[0] == doctest::Approx(-49.0f));
+    for (const char* scene : {"FireTemple", "ForestTemple", "InsideGanonCastle", "SpiritTemple", "WaterTemple"}) {
+        CHECK(CoopEventResult::FollowSpots(scene).empty());
+    }
+}
+
 TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's kill actors as our walk shows them, one line a change") {
     const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos02";
     REQUIRE(CoopEventResult::IsEnemyClear(clear));

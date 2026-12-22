@@ -5938,6 +5938,20 @@ TEST_CASE("pause menu: Trial of Courage: a guest's Leave run, Back and Rejoin ru
     s.trial.host_state = 1;
     g.SetSession(s);
     CHECK(Names(g) == std::vector<std::string>{"Arena", "You left the run.", "The host's run: Travelling", "Rejoin run"});
+    // design-trial-midrun-players-0152 P2: a run on when we came: Join run, the same request
+    s.trial.host_state = 3;
+    s.trial.never_in = true;
+    g.SetSession(s);
+    CHECK(Names(g) == std::vector<std::string>{"Arena", "A run is on.", "The host's run: Wave 5", "Join run"});
+    SelectRow(g, "Join run");
+    g.Press(Input::kDecide);
+    r = g.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->kind == Request::Kind::kTrialRejoin);
+    s.trial.host_state = 5;
+    g.SetSession(s);
+    CHECK(RowNamed(g.view(), "Join run")->fixed);
+    s.trial.never_in = false;
     // the host's run is ending: fixed, nothing asked
     s.trial.host_state = 5;
     g.SetSession(s);

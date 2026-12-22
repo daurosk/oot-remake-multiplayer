@@ -1986,6 +1986,11 @@ const char* DeathHold(std::uint8_t boss) {
     return TheGlue().scenes.DeathHold(boss);
 }
 
+DeathScenes DeathScenesOf(std::uint8_t boss) {
+    const auto& scenes = TheGlue().scenes;
+    return {scenes.OutroRan(boss), scenes.phase(boss) == CoopBossScenes::Director::Phase::outro};
+}
+
 std::vector<std::string> TakeLines() {
     return std::exchange(TheGlue().lines, {});
 }

@@ -5,6 +5,7 @@ set(_coop_hook "${LICHII_COOP_DIR}/lichii/hook")
 target_sources(core PRIVATE
     "${_coop_hook}/coop_boss.cpp"
     "${_coop_hook}/coop_boss_beaten.cpp"
+    "${_coop_hook}/coop_end_stage.cpp"
     "${_coop_hook}/coop_boss_game.cpp"
     "${_coop_hook}/coop_boss_native.cpp"
     "${_coop_hook}/coop_brain_state.cpp"
@@ -167,6 +168,7 @@ target_sources(core PRIVATE
     "${_coop_hook}/coop_room_objects.cpp"
     "${_coop_hook}/coop_switch_share.cpp"
     "${_coop_hook}/coop_torch_flame.cpp"
+    "${_coop_hook}/coop_obstacle_end.cpp"
     "${_coop_hook}/coop_eye_switch.cpp"
     "${_coop_hook}/coop_event_result.cpp"
     "${_coop_hook}/coop_ocarina.cpp"

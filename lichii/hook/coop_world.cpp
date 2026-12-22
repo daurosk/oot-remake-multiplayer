@@ -580,6 +580,7 @@ void WorldSync::Receive(const proto::Message& message) {
 
 void WorldSync::Reset() {
     trigger_said_.clear();
+    trigger_spot_said_.clear();
     scene_.clear();
     scene_since_ = 0;
     objects_.clear();
@@ -1236,6 +1237,9 @@ bool WorldSync::NearTakenPlace(const proto::Vec3& at) const {
 }
 
 void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
+    if (ending_.contains(o.address)) {
+        return;  // it burns, breaks or melts by its own end (a web or red ice has no life: deleted 0.4 s in before)
+    }
     if (o.twin) {
         TwinBreak(o, b, now_us, out);
         return;
@@ -1516,6 +1520,15 @@ void WorldSync::Poses(std::uint64_t now_us, std::vector<CoopObjects::PoseWrite>&
         if (!o.following || o.remove) {
             continue;
         }
+        if (o.back_until != 0 && o.follow_rest) {  // fix-deku-blocks-0152: back to its last rest place (Move)
+            CoopObjects::PoseWrite w;
+            w.address = address;
+            w.position = o.follow_rest->position;
+            w.rotation = CoopObjects::MatOf(o.follow_rest->rotation);
+            w.still = true;
+            out.push_back(w);
+            continue;
+        }
         const auto r = remote_.find(o.hash);
         if (r == remote_.end()) {
             continue;
@@ -1561,6 +1574,14 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
         // and held in place in the other game).
         return;
     }
+    if (ending_.contains(o.address)) {
+        // fix-taken-obstacle-native-break-0152: it falls here by its own AI; the other game's fall is not laid over it.
+        o.ours = false;
+        o.following = false;
+        o.rest = o.position;
+        o.rest_rotation = o.rotation;
+        return;
+    }
     const std::optional<proto::Vec3> before = o.last_walk;
     o.last_walk = Finite(o.position) ? std::optional<proto::Vec3>(o.position) : std::nullopt;
     const auto found = remote_.find(o.hash);
@@ -1581,8 +1602,33 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
     }
     // Row 98(2): a keeper does not start following another game (its moves and its new rest place wait); one it
     // already follows (it became a keeper on the way) goes on to its rest place.
-    const bool kept = !o.ours && !o.following && r != nullptr &&
-                      (remote || (r->place && o.place_seen != r->place_serial)) && KeepsForTrigger(o, "move", out);
+    // fix-deku-blocks-0152 (3.1): a keeper with a step switch (SetTriggerSpots) follows them while they stay away
+    // from it; its stretch onto the switch waits, whether or not it follows already (that follow ends here, back at
+    // its last rest place: stopped where it was in the push, it would stand off its push grid).
+    bool kept = false;
+    if (!o.ours && r != nullptr && (remote || (r->place && o.place_seen != r->place_serial))) {
+        const auto spot = trigger_keepers_.contains(o.hash) ? trigger_spots_.find(o.hash) : trigger_spots_.end();
+        if (spot != trigger_spots_.end()) {
+            // A rest place still here is newer than the moves (Receive drops it at a newer move). Moves may be lost, so
+            // it counts first: the last move we had can be far from the switch and the rest place on it.
+            const proto::Vec3 to = r->place ? r->place->position : r->samples.back().position;
+            const float dx = to[0] - spot->second[0];
+            const float dz = to[2] - spot->second[2];
+            const float across = std::sqrt(dx * dx + dz * dz);
+            if (across <= kTriggerSpotM) {
+                kept = KeepsForTrigger(o, "move onto its switch", out);
+            } else if (trigger_spot_said_.insert(o.hash).second) {
+                char more[96];
+                std::snprintf(more, sizeof more, "%.1f m from its step switch; the last %.1f m onto it", across,
+                              kTriggerSpotM);
+                out.notes.push_back(Line("world: trigger: %016llx %s: another game's move followed %s waits until our "
+                                         "game played the event",
+                                         o.hash, o.name, more));
+            }
+        } else {
+            kept = !o.following && KeepsForTrigger(o, "move", out);
+        }
+    }
     if (kept) {
         remote = false;
     }
@@ -1599,7 +1645,8 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
                                    o.rotation ? UnitQuat(o.rotation) : first.rotation});
         }
     }
-    if (!kept && !o.ours && r != nullptr && r->place && o.place_seen != r->place_serial) {
+    const bool placed = !kept && !o.ours && r != nullptr && r->place && o.place_seen != r->place_serial;
+    if (placed) {
         o.place_seen = r->place_serial;
         o.settle_us = now_us;
         if (!o.following) {
@@ -1633,7 +1680,12 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
             o.seen_from = o.position;  // (a rest place with no moves before it: drawn as a jump, 0 ms)
             o.seen_from_us = now_us;
             o.seen_player = r != nullptr ? r->player : 0;
+            o.follow_rest = Sample{now_us, o.rest, UnitQuat(o.rest_rotation)};
         }
+        if (placed) {
+            o.follow_rest = r->place;
+        }
+        o.back_until = 0;
         o.following = true;
         if (remote) {
             o.followed_us = now_us;  // live moves only: a settling copy's breaks are ours to send at once
@@ -1643,8 +1695,22 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
         o.quiet_until = now_us + kQuietUs;
         return;
     }
+    if (o.following && kept && o.follow_rest && (o.back_until == 0 || now_us < o.back_until)) {
+        if (o.back_until == 0) {
+            o.back_until = now_us + kSettleUs;
+            out.notes.push_back(Line("world: trigger: %016llx %s goes back to its last rest place while the stretch onto "
+                                     "its switch waits%s",
+                                     o.hash, o.name, ""));
+        }
+        o.rest = o.position;
+        o.rest_rotation = o.rotation;
+        o.quiet_until = now_us + kQuietUs;
+        return;
+    }
     if (o.following) {
         o.following = false;
+        o.back_until = 0;
+        o.follow_rest.reset();
         SeenMove(o, now_us, out.notes);
         o.seen_from_us = 0;
         o.rest = o.position;

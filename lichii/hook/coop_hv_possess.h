@@ -120,12 +120,15 @@ inline std::array<float, 3> FormPlace(const std::array<float, 3>& held, const st
 // The Villain's end: died (`killer`: the last Hero to hit the form within kKillerMs; 0 nobody, the server also clears
 // a killer that is not a Hero) or released. A release by the player's own press (`by_press`: the forms button) is
 // reason none, which the server holds 3 s after a hit; every other release (a door, a loading zone, an event, the
-// enemy gone, the form never made) is reason forced, taken at once.
-inline proto::PossessState Ended(const proto::ObjectId& id, bool died, std::uint8_t killer, bool by_press) {
+// enemy gone, the form never made) is reason forced, taken at once. So is a press that gave the enemy a lower life back
+// (`life_back`, bonus life L1): the server reads that fall on the enemy it still holds as a fresh hit and would hold
+// the leave 3 s, the enemy hidden for the others meanwhile. The press itself already waited (HoldPress, the same 3 s).
+inline proto::PossessState Ended(const proto::ObjectId& id, bool died, std::uint8_t killer, bool by_press,
+                                 bool life_back = false) {
     proto::PossessState m;
     m.id = id;
     m.status = died ? proto::PossessStatus::died : proto::PossessStatus::released;
-    m.reason = died || by_press ? proto::PossessReason::none : proto::PossessReason::forced;
+    m.reason = died || (by_press && !life_back) ? proto::PossessReason::none : proto::PossessReason::forced;
     m.killer = died ? killer : 0;
     return m;
 }

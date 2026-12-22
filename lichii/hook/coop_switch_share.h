@@ -41,6 +41,10 @@
 // began under a hold is never our player's: until the plug has read 0 once it is neither sent nor counted as a torch of
 // ours (State::lit_for_other), else two games would light each other's torch for ever.
 //
+// sync-holes p2 (phase 2): and the Spirit Temple's big mirror (LightHit), which raises no asker: held like a timed
+// switch, so the beam it throws (Obj_SpiritTemple_RayShaft_A_06) is there in every game while one game's light falls on
+// it. Log: "sync: light from P<n>: ...".
+//
 // Solo: no other player in the scene, nothing is sent; no SWITCH_STATE received, nothing is held. Reads only.
 // LICHII_COOP_SWITCH_SHARE=0 turns it off; =probe sends and logs but never sets. No emulator code
 // (tests/lichii/switch_share_test.cpp).

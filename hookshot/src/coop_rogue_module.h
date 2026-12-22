@@ -68,6 +68,7 @@ struct MenuTrial {
     int host_state = 0;
     int host_wave = 0;
     bool trip_busy = false;
+    bool never_in = false;   // design-trial-midrun-players-0152 P2: ... and we were never in it (Join run, not Rejoin run)
 };
 MenuTrial MenuState();
 // coop-options.ini's trial_arena (the menu's Options, read each time the tab shows): the arena the next Start uses.
@@ -80,7 +81,8 @@ void MenuEnd();
 // Again (P1c, at the result): a fresh run with the kit (Back is MenuEnd: the trip home).
 void MenuAgain();
 // design-trial-guest-page-0145 P2, a guest: Leave run (also the result's Back): the disconnect path (Run::Drop) asked by
-// the row: our trip home, the others play on. Rejoin run: the run we left is ours to take again (the mid-run join).
+// the row: our trip home, the others play on. Rejoin run: the run we left is ours to take again (the mid-run join);
+// Join run (design-trial-midrun-players-0152 P2: a run already on when we came): the same.
 void MenuLeave();
 void MenuRejoin();
 

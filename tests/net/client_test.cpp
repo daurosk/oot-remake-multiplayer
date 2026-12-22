@@ -26,6 +26,7 @@
 #include "coop/net/client.hpp"
 #include "coop/net/enet_path.hpp"
 #include "coop/net/enet_waiting.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
@@ -630,6 +631,7 @@ TEST_CASE("client: a JOIN_CHALLENGE is answered once with the proof of the join 
   FakeServer server;
   ClientConfig config = config_for(server);
   config.join_password = "hunter2";
+  config.from_menu = true;
   Client client(config);
   Events events;
   REQUIRE(client.start());
@@ -661,6 +663,7 @@ TEST_CASE("client: a JOIN_CHALLENGE is answered once with the proof of the join 
   CHECK(refuse_reason_text(refused.refuse_reason).starts_with("wrong join password"));
   // A join the player started keeps the plain wrong-password text.
   CHECK_FALSE(refused.reconnecting);
+  CHECK(refused.from_menu);
   CHECK(refuse_text(refused).starts_with("wrong join password"));
   CHECK(client.state() == State::refused);
 }
@@ -800,6 +803,65 @@ TEST_CASE("client: an unknown refusal reason is kept") {
   CHECK(refuse_reason_text(refused.refuse_reason) == "unknown reason");
 }
 
+// fix-refusal-text-in-game-0152: the next step names what the player used to join: the menu's rows, or the launcher's
+// files, on this system. The words before the first ':' (menu rows, problem report filters) are the same for all.
+TEST_CASE("client: a refusal's next step follows how the player joined, and the system") {
+  using R = proto::RefuseReason;
+  const auto has = [](const std::string& text, const char* word) { return text.find(word) != std::string::npos; };
+  const auto head = [](std::string_view text) { return std::string(text.substr(0, text.find(':'))); };
+  Event e;
+  e.kind = EventKind::refused;
+  for (const R reason : {R::wrong_protocol_version, R::wrong_game_build, R::server_full, R::name_taken, R::bad_name,
+                         R::bad_password, R::kicked, R::banned, R::not_let_in, R::wrong_coop_version, R::wrong_world,
+                         R::world_not_ready, R::mods_differ, R::no_player_key, R::not_encrypted, R::host_ended}) {
+    e.refuse_reason = reason;
+    for (const bool menu : {false, true}) {
+      for (const bool on_linux : {false, true}) {
+        for (const bool reconnecting : {false, true}) {
+          INFO("reason ", static_cast<int>(reason), " menu ", menu, " linux ", on_linux, " again ", reconnecting);
+          e.from_menu = menu;
+          e.reconnecting = reconnecting;
+          const std::string text = refuse_text(e, on_linux);
+          const std::string next = refuse_next_step(e, on_linux);
+          if (menu || on_linux) {   // (a .bat file is the Windows launcher's only)
+            CHECK_FALSE(has(text, ".bat"));
+            CHECK_FALSE(has(next, ".bat"));
+          }
+          if (!on_linux) CHECK_FALSE(has(text + next, ".sh"));
+          if (!(reason == R::bad_password && reconnecting)) CHECK(head(text) == head(refuse_reason_text(reason)));
+          if (menu) CHECK(next.empty() == (reason == R::host_ended));
+          // The Windows launcher keeps its words.
+          if (!menu && !on_linux && !reconnecting) CHECK(text == refuse_reason_text(reason));
+        }
+      }
+    }
+  }
+  e.reconnecting = false;
+  e.refuse_reason = R::bad_password;
+  e.from_menu = true;
+  CHECK(has(refuse_text(e, false), "Password row"));
+  CHECK(has(refuse_next_step(e, false), "Password row"));
+  e.from_menu = false;
+  CHECK(has(refuse_text(e, false), "Join.bat"));
+  CHECK(has(refuse_next_step(e, false), "Join.bat"));
+  CHECK(refuse_next_step(e, true).empty());
+  e.refuse_reason = R::wrong_protocol_version;
+  for (const bool menu : {false, true}) {
+    e.from_menu = menu;
+    CHECK(has(refuse_text(e, true), "start-squadala.sh"));
+    CHECK(has(refuse_next_step(e, true), "start-squadala.sh"));
+  }
+  // The host's own password on its network, and a reason of a newer server.
+  e.refuse_reason = R::bad_password;
+  e.same_network_key = true;
+  CHECK(refuse_text(e, false).starts_with("this host asks for its join password on its own network too"));
+  CHECK(has(refuse_next_step(e, false), "Password row"));
+  e.same_network_key = false;
+  e.refuse_reason = static_cast<R>(99);
+  CHECK(refuse_text(e, false) == "unknown reason");
+  CHECK(refuse_next_step(e, false).empty());
+}
+
 TEST_CASE("client: a version refusal tells the player to update every kit (0.11.5 vs 0.11.6)") {
   const std::string_view text = refuse_reason_text(proto::RefuseReason::wrong_protocol_version);
   CHECK(text.starts_with("wrong protocol version"));
@@ -839,6 +901,57 @@ TEST_CASE("client: taken out after WELCOME (kicked, banned, its mods, any reason
   }
 }
 
+TEST_CASE("client: a kick after WELCOME carries the server's why, its up time and way (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::Chat{proto::kPlayerSelf, "you were kicked by the server (too many refused spawns or world changes)"},
+              proto::kChannelSession);
+  server.send(proto::Refused{proto::RefuseReason::kicked}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& kicked = events.all[*events.find(EventKind::refused)];
+  CHECK(kicked.text == "you were kicked by the server (too many refused spawns or world changes)");
+  CHECK(kicked.way == "server");
+  const auto line = link_end_line(kicked);
+  REQUIRE(line.has_value());
+  CHECK(line->starts_with("coop: link ended: kicked (you were kicked by the server (too many refused spawns"));
+  CHECK(line->find("; path direct (server))") != std::string::npos);
+  CHECK(link_end_cause(kicked) == "kicked");
+}
+
+TEST_CASE("client: a kick with no server line before it says no why was sent") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::Refused{proto::RefuseReason::banned}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& banned = events.all[*events.find(EventKind::refused)];
+  CHECK(banned.text.empty());
+  CHECK(link_end_line(banned).value_or("").starts_with("coop: link ended: banned (by the host; no why sent; up "));
+}
+
+TEST_CASE("client: taken out for its mods after WELCOME logs that, not a lost link (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::Chat{proto::kPlayerSelf, "grief 1: the host does not have it on: switch it off"}, proto::kChannelSession);
+  server.send(proto::Refused{proto::RefuseReason::mods_differ}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& out = events.all[*events.find(EventKind::refused)];
+  CHECK(out.up_ms != 0);
+  CHECK(link_end_line(out).value_or("").starts_with(
+      "coop: link ended: taken out by the host's server (your mods differ from the host's"));
+}
+
 TEST_CASE("client: comes back after the server drops it") {
   FakeServer server;
   Client client(config_for(server));
@@ -851,6 +964,11 @@ TEST_CASE("client: comes back after the server drops it") {
   REQUIRE(wait_event(client, server, events, EventKind::disconnected));
   CHECK(events.all[*events.find(EventKind::disconnected)].drop_reason ==
         DropReason::connection_lost);
+  // fix-client-disconnect-why-0152: a close by the server, not a time-out.
+  CHECK_FALSE(events.all[*events.find(EventKind::disconnected)].silent);
+  CHECK(link_end_line(events.all[*events.find(EventKind::disconnected)])
+            .value_or("")
+            .starts_with("coop: link ended: closed by the host's server ("));
   CHECK(client.state() != State::connected);
   CHECK_FALSE(client.send(proto::Chat{0, "while down"}));
 
@@ -861,6 +979,7 @@ TEST_CASE("client: comes back after the server drops it") {
   CHECK(client.state() == State::connected);
   CHECK(events.count(EventKind::welcomed) == 1);
   CHECK(client.send(proto::Chat{0, "back"}));
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::reconnected)]) == "coop: rejoin try 1 got back in");
 }
 
 TEST_CASE("client: a wrong join password on an automatic reconnect says the host restarted") {
@@ -906,6 +1025,12 @@ TEST_CASE("client: a server that vanishes is noticed by the timeout") {
 
   server.vanish();
   REQUIRE(wait_event(client, server, events, EventKind::disconnected, 5000));
+  // fix-client-disconnect-why-0152: nothing came: a time-out, said so.
+  const Event& lost = events.all[*events.find(EventKind::disconnected)];
+  CHECK(lost.silent);
+  CHECK(lost.link.quiet_ms >= 500);
+  CHECK(link_end_cause(lost) == "timeout");
+  CHECK(link_end_line(lost).value_or("").starts_with("coop: link ended: timeout (nothing came from the host's server"));
   // The server is still there, so the client gets back in.
   welcome_client(client, server);
   REQUIRE(wait_event(client, server, events, EventKind::reconnected));
@@ -949,6 +1074,26 @@ TEST_CASE("client: no answer to HELLO counts as a failed attempt and retries") {
   CHECK(server.connects == 2);
   REQUIRE(wait_event(client, server, events, EventKind::welcomed));
   CHECK(client.failed_attempts() == 0);
+}
+
+TEST_CASE("client: rejoin tries are numbered from 1 after a drop (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.handshake_timeout_ms = 500;
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.drop();
+  REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  REQUIRE(wait_event(client, server, events, EventKind::connect_failed));  // the first try's HELLO is not answered
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::connect_failed)])
+            .value_or("")
+            .starts_with("coop: rejoin try 1 failed: no answer to the join ("));
+  welcome_client(client, server, 0, server.received.size());
+  REQUIRE(wait_event(client, server, events, EventKind::reconnected));
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::reconnected)]) == "coop: rejoin try 2 got back in");
 }
 
 TEST_CASE("client: a packet bigger than any message is never assembled") {

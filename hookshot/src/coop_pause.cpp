@@ -357,6 +357,7 @@ std::vector<std::string> StatusLines(const HosCoopStatus& st, const CoopLobby::S
     v.in_session = seen.connected;
     v.refused = seen.refused;
     v.banned = seen.banned;
+    v.message = st.message;
     v.host = g_doing == "hosting";
     v.state = st.state;
     v.problem = st.problem;
@@ -454,7 +455,7 @@ CoopPauseMenu::Session SessionNow() {
         CoopRogueModule::SetArena(g_menu.options().trial_arena);
         const CoopRogueModule::MenuTrial t = CoopRogueModule::MenuState();
         s.trial = {t.offered,  t.state,  t.wave,  t.elapsed_ms, t.arena,      t.problem,   t.result,
-                   t.record,   t.shown,  t.own,   t.host_state, t.host_wave,  t.trip_busy};
+                   t.record,   t.shown,  t.own,   t.host_state, t.host_wave,  t.trip_busy, t.never_in};
         // (design 4.6: Resync from host is refused in a run)
         if (s.state == State::kJoined && t.state != 0 && s.resync_held.empty()) {
             s.resync_held = CoopRogue::kNotInRunLine;
@@ -926,9 +927,10 @@ void Follow(const HosCoopStatus& st) {
                      CoopTitleMenu::ShortReason(seen.refused));
             Leave();
             g_menu.SetNote({"Turned away: " + CoopTitleMenu::ShortReason(seen.refused),
-                            seen.banned ? "You cannot join that game again."
-                            : seen.mods_differ ? "Match the host's mods (Mods tab), then Join again."
-                                               : "Check the room and the join password, then Join again."});
+                            !seen.refused_next.empty() ? seen.refused_next
+                            : seen.banned ? std::string("You cannot join that game again.")
+                            : seen.mods_differ ? std::string("Match the host's mods (Mods tab), then Join again.")
+                                               : std::string("Check the room and the join password, then Join again.")});
             // (the pause page's Session view says it only for a join made there: one made on the title said it on the
             // title's Join page, and the page opened later in the game on that old line)
             if (!g_native || !CoopTitle::Up()) SayOnPage(why.c_str());
@@ -1230,7 +1232,7 @@ bool Join(const std::string& text_in, bool keeps_game, const std::string& asker)
         if (r.error == nat::CodeError::kOk) {
             code.invite = CoopTitleMenu::JoinInvite{nat::show(r.invite.host), r.invite.password};
         } else {
-            code.error = nat::explain(r.error);
+            code.error = nat::explain_invite(r.error);
         }
     }
     const auto target = CoopTitleMenu::ReadJoin(text, code);

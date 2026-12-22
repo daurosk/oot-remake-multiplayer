@@ -77,6 +77,7 @@ struct PlayerSeen {
 struct Seen {
     bool connected = false;              // the session took this game in (WELCOME came)
     std::string refused;                 // why the session turned this game away, in full ("" it did not)
+    std::string refused_next;            // what to do then, a sentence (coop::net::refuse_next_step); "" none of its own
     bool banned = false;                 // that reason is the host's ban (joining again cannot work)
     bool mods_differ = false;            // that reason is a public game's mods gate (RefuseReason::mods_differ)
     bool host_ended = false;             // that reason is the host's own stop (RefuseReason::host_ended): no tries

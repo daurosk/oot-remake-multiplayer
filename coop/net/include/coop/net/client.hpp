@@ -109,6 +109,7 @@
 #include <vector>
 
 #include "coop/net/clock.hpp"
+#include "coop/net/how_to_update.hpp"
 #include "coop/net/path_pair.hpp"
 #include "coop/net/peer_links.hpp"
 #include "coop/net/path_mark.hpp"
@@ -217,6 +218,9 @@ struct ClientConfig {
   // Steam ways (design-direct-connection-0144): how the way this game joined by is called in the "ways" line
   // ("straight", "room", "LAN"; path_pair.hpp).
   std::string first_way = "server";
+  // The player joined (or hosted) in the game's own menu, not with the game's start (Join.bat, coop.ini): only the
+  // words of a refusal follow it (Event::from_menu, refuse_text).
+  bool from_menu = false;
   // The game's log for the links' lines ("coop: net: Steam link with P3 up"); empty: none.
   std::function<void(const std::string&)> log;
 };
@@ -367,6 +371,8 @@ struct Event {
   // typed), so a wrong password means that host asks for its password on its
   // own network too (docs/protocol.md "Same network").
   bool same_network_key = false;
+  // refused: ClientConfig::from_menu, so refuse_text says what to do in the way this player joined.
+  bool from_menu = false;
   // refused wrong_world (seed gate, docs/seed-gate.md): what the host plays (its seeds, its randomizer settings).
   std::optional<protocol::JoinWorld> world;
   DropReason drop_reason = DropReason::none;  // connect_failed, disconnected
@@ -386,6 +392,15 @@ struct Event {
   protocol::JoinRefuseReason join_reason{};  // join_refused; raw value kept
   protocol::Equipment equipment;             // player_equip
   LinkInfo link;  // disconnected, connect_failed: the link just before
+  // fix-client-disconnect-why-0152, for the "coop: link ended:" line (link_end.hpp). disconnected, connect_failed,
+  // refused: how long the connection was up (0: it never was), the way in use (ClientConfig::first_way, or "Steam"),
+  // and whether nothing came from the server for half the link's time-out or more (ENet's time-out: the server did
+  // not close it). connect_failed, reconnected: this try's number since the last WELCOME, from 1.
+  // refused kicked or banned: the server's own chat line just before it (its why: a host, a vote, a guard), if any.
+  std::uint32_t up_ms = 0;
+  std::string way;
+  bool silent = false;
+  std::uint32_t tries = 0;
 };
 
 // A shared flag's place in the table: a name's hash and array index, or a
@@ -421,15 +436,24 @@ std::uint32_t link_timeout_ms(const ClientConfig& config);
 // Longest chat text in characters (code points), as in the protocol.
 inline constexpr std::size_t kMaxChatChars = protocol::kMaxChatChars;
 
-// Text to show for a refusal, "unknown reason" for one this build does not know.
+// Text to show for a refusal, "unknown reason" for one this build does not know. The Windows launcher's words;
+// a game shows refuse_text.
 std::string_view refuse_reason_text(protocol::RefuseReason reason);
 
 // Text to show for a `refused` event. A wrong join password on an automatic
 // reconnect means the host started its server again (each start makes a new
 // password and invite; issue 85), so it says that; a wrong password for the
 // same-network key means the host on this network asks for its password
-// (row 251), so it says that; else refuse_reason_text.
-std::string_view refuse_text(const Event& event);
+// (row 251), so it says that; else refuse_reason_text. The part after the
+// first ':' says what to do in the way the player joined (Event::from_menu:
+// the menu's rows, else the launcher's files) on this system; the part before
+// it is the same for all (the menus' rows, the problem report's filters).
+std::string refuse_text(const Event& event, bool on_linux = kOnLinux);
+
+// What the player does next after a `refused` event, one sentence for the menus' row under the reason; "" for none of
+// its own (the caller's plain "join again" words). From the menu nearly every reason has one; from the launcher only
+// those that joining again cannot help.
+std::string refuse_next_step(const Event& event, bool on_linux = kOnLinux);
 
 class Client {
  public:
@@ -643,6 +667,16 @@ class Client {
   void use_small_datagrams();
   void begin_attempt();
   void end_attempt(DropReason reason);
+  // fix-client-disconnect-why-0152: an end event's up_ms and way (state_ still the one that ended).
+  void note_end(Event& event) const;
+ public:
+  // The way in use now ("Steam", or ClientConfig::first_way), for this game's own end's line (link_end.hpp).
+  std::string way() const {
+    Event event;
+    note_end(event);
+    return event.way;
+  }
+ private:
   void on_receive(const std::uint8_t* data, std::size_t size, std::uint8_t channel);
   void on_welcome(const protocol::Welcome& welcome);
   void on_connected_message(protocol::Message message, std::uint8_t channel);
@@ -711,6 +745,9 @@ class Client {
   // each later HELLO to this server.
   std::optional<protocol::RejoinTokenBytes> rejoin_token_;
   std::uint64_t welcomed_us_ = 0;
+  // fix-client-disconnect-why-0152: the server's last own chat line (player 0) and when; a kick's why rides on it.
+  std::string server_said_;
+  std::uint64_t server_said_us_ = 0;
   std::uint64_t pong_due_us_ = 0;  // PONG budget: the next free slot's time
   std::uint64_t next_ping_us_ = 0;
   std::uint64_t retry_at_us_ = 0;

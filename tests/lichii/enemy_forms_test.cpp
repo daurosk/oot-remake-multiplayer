@@ -2410,6 +2410,55 @@ TEST_CASE("forms glide-stuck F2: a finished reaction in the slot is left: Wait a
     CHECK_FALSE(f.LeftReaction());
 }
 
+// fix-hv-stuck-form: a Tektite form hit by a Hero stood in InterruptSmallHit for good. The game asks the hit each frame
+// while it plays, its finished word shows for one frame, then nothing runs it (word 4): over all the same.
+TEST_CASE("forms hit stuck: a hit nothing runs any more is over, and the form attacks again") {
+    const Kind& k = Row("CoopForm_Tektite_Blue");
+    const Slot hit{verb::kInterruptSmallHit, true, true};
+    Driver d(k);
+    Run(d, LinkPad(0.0f), 1, 5);
+    ReactionEnd end;
+    std::uint64_t frame = 6, asks = 0;
+    const auto step = [&](std::uint32_t word, bool attack) {
+        end.Step(hit.verb, word, asks);
+        Pad p = LinkPad(0.0f);
+        p.attack = attack;
+        p.world_done = end.Done();
+        return d.Step(p, frame++, hit);
+    };
+    for (int i = 0; i < 20; ++i) {
+        ++asks;
+        CHECK_FALSE(step(i % 2 == 0 ? 0 : 4, false));  // (playing: the game's asks go on)
+    }
+    CHECK_FALSE(step(2, false));
+    for (std::uint64_t i = 2; i < ReactionEnd::kIdleFrames; ++i) {
+        CHECK_FALSE(step(4, false));
+    }
+    const auto m = step(4, true);
+    REQUIRE(m);
+    CHECK(m->verb == k.attack.verb);
+    // A new hit plays again; a freeze that stands still is the game's, not over.
+    ++asks;
+    CHECK_FALSE(step(0, false));
+    ReactionEnd frozen;
+    for (int i = 0; i < 100; ++i) frozen.Step(148, 4, 1);
+    CHECK_FALSE(frozen.Done());
+    // A Repelled whose finished word never shows on two frames in a row (4 / 2 by turns) is over too; not while asked.
+    ReactionEnd repelled;
+    std::uint64_t repels = 0;
+    for (int i = 0; i < 100; ++i) repelled.Step(verb::kInterruptRepelled, i % 2 == 0 ? 4 : 2, ++repels);
+    CHECK_FALSE(repelled.Done());
+    for (std::uint64_t i = 0; i < ReactionEnd::kIdleFrames; ++i) {
+        CHECK_FALSE(repelled.Done());
+        repelled.Step(verb::kInterruptRepelled, i % 2 == 0 ? 4 : 2, repels);
+    }
+    CHECK(repelled.Done());
+    // A death is never cut by the count.
+    ReactionEnd dying;
+    for (int i = 0; i < 100; ++i) dying.Step(verb::kInterruptDie, 4, 1);
+    CHECK_FALSE(dying.Done());
+}
+
 // fix-torch-slug-glide-stuck-0144 F3: the victim's guard asks the Repelled once (Pad::repel), as Pad::hit asks the
 // small hit: it cuts what plays, plays kHitFrames, then the want; refused for good: never asked again.
 TEST_CASE("forms glide-stuck F3: AskRepelled asks the Repelled once, then the want, never once refused") {

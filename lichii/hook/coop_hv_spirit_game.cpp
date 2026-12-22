@@ -525,7 +525,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         boss_alone = !s.bosses.AnyIn(*room, server_now_us, is_hero) &&
                      std::none_of(heroes.begin(), heroes.end(), [&](const CoopDbno::Teammate& t) {
                          return t.scene && t.position && proto::same_place(*t.scene, *scene) &&
-                                InBossRoom(*room, *t.position);
+                                HeroInBossRoom(*room, *t.position);
                      });
     }
     if (boss_alone && !g.boss_alone) Say("alone in the boss room of " + *scene + ": back to a Hero");

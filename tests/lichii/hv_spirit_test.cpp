@@ -428,6 +428,13 @@ TEST_CASE("hv spirit glue: every boss door is found by its place, with the room 
         CHECK_FALSE(g::InBossRoom(room, at(-0.5f)));
         CHECK(g::RoomSide(room, at(sp::kDoorOutM)));
         CHECK(g::InBossRoom(room, {room.centre_x, (room.y_low + room.y_high) / 2.0f, room.centre_z}));
+        CHECK(g::HeroInBossRoom(room, {room.centre_x, (room.y_low + room.y_high) / 2.0f, room.centre_z}));
+        CHECK_FALSE(g::HeroInBossRoom(room, at(-0.5f)));  // before the door: not in, though StillInside has slack
+        // The far corner, just outside the circle (Morpha's square room): a Hero there is still in.
+        const CoopDbno::Vec3 corner{room.centre_x + way * door->forward_x * (room.radius + 5.0f), room.y_low,
+                                    room.centre_z + way * door->forward_z * (room.radius + 5.0f)};
+        CHECK_FALSE(g::InBossRoom(room, corner));
+        CHECK(g::HeroInBossRoom(room, corner));
         using Hold = g::BossDoorHold;
         CHECK(g::HoldAtBossDoor(room, at(-0.5f), false, true) == Hold::no_hero);
         CHECK(g::HoldAtBossDoor(room, at(-0.5f), true, true) == Hold::open);

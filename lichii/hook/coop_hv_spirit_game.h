@@ -107,6 +107,11 @@ inline bool RoomSide(const CoopBoss::Room& room, const CoopDbno::Vec3& p) {
 inline bool InBossRoom(const CoopBoss::Room& room, const CoopDbno::Vec3& p) {
     return CoopBoss::Inside(room, CoopBoss::Vec{p[0], p[1], p[2]}) && RoomSide(room, p);
 }
+// Whether a Hero at `p` is in there: as his own game tells it (CoopBoss::StillInside), also in a corner outside the
+// circle (Morpha's square walkway), so a spirit is not moved to him again and again once the boss is beaten.
+inline bool HeroInBossRoom(const CoopBoss::Room& room, const CoopDbno::Vec3& p) {
+    return CoopBoss::StillInside(room, CoopBoss::Vec{p[0], p[1], p[2]}) && RoomSide(room, p);
+}
 
 // Whether a boss door lets the spirit at `at` through, or what holds it. Out of the room: always. In: once a Hero is
 // past the door; and never past a door whose own event makes the boss (Jabu-Jabu's) before our game has made it

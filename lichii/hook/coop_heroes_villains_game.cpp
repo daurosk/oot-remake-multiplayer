@@ -20,11 +20,13 @@
 #include "common/logging.h"
 #include "coop_boss_native.h"
 #include "coop_caller_orders.h"
+#include "coop_difficulty.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_enemy_forms_kinds.h"
 #include "coop_fairy.h"
 #include "coop_form_copies.h"
 #include "coop_heroes_villains.h"
+#include "coop_hv_life.h"
 #include "coop_hv_mode.h"
 #include "coop_hv_possess.h"
 #include "coop_hv_side_game.h"
@@ -45,6 +47,9 @@ namespace proto = coop::protocol;
 constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;  // 0x270
 constexpr std::uint64_t kComponentBsa = bn::addr::kComponentBsa;        // 0x188
 constexpr std::uint64_t kBsaBrainVerb = bn::addr::kBsaBrainVerb;        // 0x28
+constexpr std::uint64_t kComponentLife = bn::addr::kComponentLife;      // 0x2b8
+constexpr std::uint64_t kLifeValue = 0x1c10;  // its value entry, the life at its +8 (coop_objects.cpp kLifeValue)
+constexpr std::uint64_t kLifeMax = 0x1c18;    // its max entry, the max at its +8 (coop_objects.cpp kLifeMax)
 constexpr std::uint64_t kAskWaitMs = 3000;    // no answer to our POSSESS_ASK this long: asked again on the next touch
 constexpr std::uint64_t kAfterMs = 1000;      // after a refusal or an end: no touch counted
 constexpr std::uint64_t kFormWaitMs = 5000;   // the form not on this long after "possessed": the enemy put back
@@ -162,10 +167,12 @@ private:
         std::int32_t old_verb = 0;
         std::array<float, 3> form_at{};
         std::int32_t life = 0;
+        std::optional<CoopHvLife::HandOver> over;  // bonus life L1: read once it is hidden (none: not read)
         bool form_seen = false;
         bool died = false;
         bool server_ended = false;  // the server ended it (leash, round) or we left the session: no message back
         bool by_press = false;      // the player's own forms-button end (reason none; any other end is forced)
+        bool life_back = false;     // a lower life was written back into it (hp::Ended: the leave is then forced)
         std::uint64_t since_ms = 0;
     };
     struct Copy {  // another player's possession: our copy of the enemy hidden
@@ -313,7 +320,7 @@ private:
                                          std::uint64_t main) {
         if (release_sent_ && release_again_ms_ != 0 && now >= release_again_ms_) {
             release_again_ms_ = 0;
-            Send(hp::Ended(taken_->id, taken_->died, 0, taken_->by_press));
+            Send(hp::Ended(taken_->id, taken_->died, 0, taken_->by_press, taken_->life_back));
         }
         if (release_sent_ && now - release_at_ms_ > hp::kReleaseWaitMs) {  // no answer: given up
             release_sent_ = false;
@@ -483,7 +490,7 @@ private:
                 return c;
             }
         }
-        return Resume(main);
+        return Resume(guest, main);
     }
 
     // The enemy's entity layer calls this frame (hp::CarriedBodies), chained through Answer (State::layering).
@@ -530,12 +537,74 @@ private:
         return c;
     }
 
-    std::optional<CoopPuppet::Call> Resume(std::uint64_t main) {
+    // The enemy's Life component's value and max words (0: not read).
+    struct LifeAt {
+        std::uint64_t component = 0, value = 0, max = 0;
+        CoopHvLife::Pair now;
+    };
+    static std::optional<LifeAt> ReadLife(CoopPuppet::Guest& guest, std::uint64_t actor) {
+        LifeAt l;
+        std::uint64_t table = 0;
+        if (!guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
+            !guest.Read(table + kComponentLife, &l.component, sizeof l.component) || l.component == 0 ||
+            !guest.Read(l.component + kLifeValue, &l.value, sizeof l.value) || l.value == 0 ||
+            !guest.Read(l.component + kLifeMax, &l.max, sizeof l.max) || l.max == 0 ||
+            !guest.Read(l.value + 8, &l.now.life, sizeof l.now.life) ||
+            !guest.Read(l.max + 8, &l.now.max, sizeof l.now.max)) {
+            return std::nullopt;
+        }
+        return l;
+    }
+
+    // Bonus life L1 (design-hv-open-options-0152): the hidden enemy's life in force plus the host's bonus, for the form.
+    void TakeLife(CoopPuppet::Guest& guest, Taken& t) {
+        const auto l = ReadLife(guest, t.actor);
+        if (l) {
+            t.over = CoopHvLife::HandOver::Of(
+                l->now, CoopHvMode::InForce().bonus_pct,
+                CoopDifficulty::TheKinds().PctFor(l->component, CoopDifficulty::Now()));
+        }
+        if (!t.over) {
+            Say("hv life: " + t.name + "'s life not read: the form keeps its actor's own");
+            return;
+        }
+        t.life = t.over->enemy.life;
+        const CoopHvLife::Pair form = t.over->Form();
+        Say("hv life: form takes " + std::to_string(form.life) + " of " + std::to_string(form.max) + " (enemy " +
+            std::to_string(t.over->enemy.life) + " of " + std::to_string(t.over->enemy.max) + ", bonus " +
+            std::to_string(t.over->bonus_pct) + " %, difficulty " + std::to_string(t.over->pct) + " %)");
+    }
+
+    // The enemy let go alive: what the form has left, the bonus spent first, into its Life before its brain verb.
+    void GiveLifeBack(CoopPuppet::Guest& guest, Taken& t) {
+        if (t.died || !t.form_seen || !t.over) return;
+        const auto left = CoopEnemyFormsGame::PossessedLife();
+        const auto l = ReadLife(guest, t.actor);
+        if (!left || !l) {
+            Say(std::string("hv life: no hand-back (") + (left ? "the enemy's life not read" : "the form never held it") +
+                ")");
+            return;
+        }
+        const auto back = t.over->Back(left, l->now.life);
+        std::int32_t held = l->now.life;
+        if (back && (!guest.Write(l->value + 8, &*back, sizeof *back) ||
+                     !guest.Read(l->value + 8, &held, sizeof held) || held != *back)) {
+            Say("hv life: the enemy's Life did not take " + std::to_string(*back) + " (read back " +
+                std::to_string(held) + ")");
+            return;
+        }
+        t.life_back = back.has_value();
+        Say("hv life: handed back " + std::to_string(held) + " of " + std::to_string(l->now.max) + " (the form had " +
+            std::to_string(*left) + " left)");
+    }
+
+    std::optional<CoopPuppet::Call> Resume(CoopPuppet::Guest& guest, std::uint64_t main) {
+        GiveLifeBack(guest, *taken_);
         state_ = State::resuming;
         return Verb2(taken_->bsa, taken_->old_verb, main);
     }
 
-    std::optional<CoopPuppet::Call> Answer(CoopPuppet::Guest& /*guest*/, std::uint64_t /*result*/,
+    std::optional<CoopPuppet::Call> Answer(CoopPuppet::Guest& guest, std::uint64_t /*result*/,
                                            std::uint64_t main) {
         const std::uint64_t now = NowMs();
         switch (state_) {
@@ -545,10 +614,12 @@ private:
         case State::hiding: {
             if (taken_->server_ended) {  // ended while it was being hidden: no form, the enemy back
                 Say("the possession ended before the form: " + taken_->name + " is put back");
-                return Resume(main);
+                return Resume(guest, main);
             }
             const std::array<float, 3> at = taken_->form_at;
-            if (!CoopEnemyFormsGame::StartFor(taken_->name, true, &at)) {
+            TakeLife(guest, *taken_);
+            if (!CoopEnemyFormsGame::StartFor(taken_->name, true, &at,
+                                              taken_->over ? std::optional(taken_->over->Form()) : std::nullopt)) {
                 Say("the Villain form was refused at once: " + taken_->name + " is put back");
             }
             taken_->since_ms = now;
@@ -562,7 +633,7 @@ private:
             carried_.Done();
             return NextLayer(main);
         case State::placing:
-            return Resume(main);
+            return Resume(guest, main);
         case State::resuming: {
             Taken& t = *taken_;
             if (t.died) {
@@ -590,7 +661,7 @@ private:
                 killer = s.last_hit.Killer(now);
                 s.last_hit.Reset();
             }
-            Send(hp::Ended(t.id, t.died, killer, t.by_press));
+            Send(hp::Ended(t.id, t.died, killer, t.by_press, t.life_back));
             Say(std::string(t.died ? "died" : "released") + ": " + t.name + " at " + At(t.form_at) +
                 (t.died ? ", killer P" + std::to_string(killer) : std::string()));
             release_sent_ = true;

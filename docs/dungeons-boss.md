@@ -1751,8 +1751,9 @@ height and the distance worked out this way match the guest's log line; the spee
 
 - A step faster than 100 m/s between two walks (`kPlacedSpeedSq`) is the game putting the actor elsewhere: it is sent
   with no speed, so a copy goes to the place and stays there. This holds for every shared enemy.
-- A boss or boss part that stops (its last sent speed over 0.2 m/s, now not) sends one sample at once. This also covers
-  the same jump in a long frame, where the speed comes out under 100 m/s. Other enemies still wait for the still sample.
+- An enemy that stops (its last sent speed over 0.2 m/s, now not) sends one sample at once, not before 50 ms after its
+  last one. This also covers the same jump in a long frame, where the speed comes out under 100 m/s. This too holds for
+  every shared enemy.
 
 Test: "gohma-drop-copy" in `tests/lichii/objects_test.cpp`. **Not yet seen in a game.** The players' report that Gohma
 "hangs in the air" at the start may be another fault: this one puts her too low.

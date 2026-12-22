@@ -273,9 +273,15 @@ TEST_CASE("objects: the owner sends samples at most 20 a second, once a second w
     REQUIRE(samples.size() == 1);
     CHECK((*samples[0].state.position)[0] == doctest::Approx(2.0f));
     CHECK(samples[0].state.time.sequence == 2);
+    // It stopped: said once at once (gohma-drop-copy), or the copies rest where its last speed ran them on to.
+    samples = All<proto::ObjectSample>(Tick(sync, 500 * kMs, {Enemy(0x100, 0x11, 2, 2.0f)}));
+    REQUIRE(samples.size() == 1);
+    CHECK((*samples[0].state.position)[0] == doctest::Approx(2.0f));
+    CHECK(samples[0].state.time.sequence == 3);
     // Still: nothing until a second has passed.
-    CHECK(All<proto::ObjectSample>(Tick(sync, 500 * kMs, {Enemy(0x100, 0x11, 2, 2.0f)})).empty());
-    CHECK(All<proto::ObjectSample>(Tick(sync, 1070 * kMs, {Enemy(0x100, 0x11, 2, 2.0f)})).size() == 1);
+    CHECK(All<proto::ObjectSample>(Tick(sync, 1070 * kMs, {Enemy(0x100, 0x11, 2, 2.0f)})).empty());
+    CHECK(All<proto::ObjectSample>(Tick(sync, 1490 * kMs, {Enemy(0x100, 0x11, 2, 2.0f)})).empty());
+    CHECK(All<proto::ObjectSample>(Tick(sync, 1500 * kMs, {Enemy(0x100, 0x11, 2, 2.0f)})).size() == 1);
 }
 
 TEST_CASE("objects: a hit on a copy goes to the owner as DAMAGE, summed over 100 ms") {
@@ -1201,6 +1207,7 @@ TEST_CASE("objects: gohma-drop-copy: a boss put elsewhere in one walk is not run
     const proto::Vec3 way{after[0] - before[0], after[1] - before[1], after[2] - before[2]};
     const float jump = std::hypot(way[0], way[1], way[2]);
     float past = 0.0f;     // how far past her new place, along the way she was put
+    float easing = 0.0f;   // how far from it from 200 ms on: she does not hang where she was
     float settled = 0.0f;  // how far from it once the jump's own easing (coop/presence/blend.hpp) is over
     std::size_t placed = 0;
     std::size_t still_samples = 0;
@@ -1221,12 +1228,17 @@ TEST_CASE("objects: gohma-drop-copy: a boss put elsewhere in one walk is not run
         const proto::Vec3& p = poses[0].position;
         const proto::Vec3 off{p[0] - after[0], p[1] - after[1], p[2] - after[2]};
         past = std::max(past, (off[0] * way[0] + off[1] * way[1] + off[2] * way[2]) / jump);
+        const float away = std::hypot(off[0], off[1], off[2]);
+        if (now >= drop + 200 * kMs) {
+            easing = std::max(easing, away);
+        }
         if (now >= drop + 500 * kMs) {
-            settled = std::max(settled, std::hypot(off[0], off[1], off[2]));
+            settled = std::max(settled, away);
         }
     }
     CHECK(placed > 0);
     CHECK(past < 0.1f);
+    CHECK(easing < 1.0f);
     CHECK(settled < 0.1f);
     CHECK(still_samples <= 1);  // her stop is said once, not at every walk
 }

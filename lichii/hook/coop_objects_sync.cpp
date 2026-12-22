@@ -4858,10 +4858,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             bool ask_fresh = false;
             const auto ask = CoopBossAsk::On() ? CoopBossAsk::TheBook().OutFor(address, now_us, &ask_fresh)
                                                : std::nullopt;
-            // gohma-drop-copy: a boss that stopped is said at once. Its place is the one last sent, so only the 1 s still
+            // gohma-drop-copy: an enemy that stopped is said at once. Its place is the one last sent, so only the 1 s still
             // sample said it, and until then the copies rested where the last speed ran them on to.
-            const bool stopped = IsBossOrPart(o.name) && SpeedSq(o.sent_velocity) > kCopyMovingSq &&
-                                 SpeedSq(o.velocity) <= kCopyMovingSq;
+            const bool stopped = SpeedSq(o.sent_velocity) > kCopyMovingSq && SpeedSq(o.velocity) <= kCopyMovingSq;
             const bool changed = stopped || aim_fresh || ask_fresh || life != o.sent_life ||
                                  Moved(o.position, o.sent_position) ||
                                  Turned(rotation, o.sent_rotation) ||

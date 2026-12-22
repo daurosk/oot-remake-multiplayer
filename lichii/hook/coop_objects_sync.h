@@ -2336,7 +2336,7 @@ private:
         bool sent_once = false;
         std::optional<coop::protocol::ObjectLife> sent_life;
         coop::protocol::Vec3 sent_position{};
-        coop::protocol::Vec3 sent_velocity{};  // gohma-drop-copy: a boss's stop is sent at once
+        coop::protocol::Vec3 sent_velocity{};  // gohma-drop-copy: a stop is sent at once
         std::optional<coop::protocol::Quat> sent_rotation;
         std::optional<coop::protocol::ObjectLook> sent_look;  // row 344
         std::optional<coop::protocol::StatusLook> sent_status;  // design-enemy-status-looks P1

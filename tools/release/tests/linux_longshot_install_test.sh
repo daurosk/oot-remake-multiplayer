@@ -114,6 +114,14 @@ check 'our profile: their language and upscaler' eq \
 check 'issue 435: their DLSS is not copied (only the builder writes it, with its license)' eq "$(squadala_profile_upscalers "$sq/profile")" fsr3
 check 'issue 435: no one to ask: nothing asked, nothing recorded' eq "$(squadala_install_get upscalers_asked)" ''
 check 'install.json names the game folder' eq "$(squadala_install_get game_dir)" "$ver/builds/sq"
+# (row 2147: problem_report.py's lost-device mark outlives the starts that write install.json again)
+mark=$(mktemp -d)
+squadala_write_install "$mark" v 1 game_dir /g
+check 'the lost-device mark: none without a loss' eq "$(cat "$mark/install.json")" "$(printf '{\n  "v": "1",\n  "game_dir": "/g"\n}')"
+printf '{\n  "devlost_seen": "2026-12-01",\n  "v": "1"\n}\n' >"$mark/install.json"
+squadala_write_install "$mark" v 2 game_dir /g
+check 'the lost-device mark is kept' eq "$(json_str "$mark/install.json" v) $(json_str "$mark/install.json" devlost_seen)" '2 2026-12-01'
+rm -rf -- "$mark"
 check 'nothing written under their Longshot' eq "$(tree "$data")" "$before"
 
 # --- Issue 435: a profile listing DLSS without NVIDIA's license (a 0.14.0/0.14.1 kit copied it) builds without it --------

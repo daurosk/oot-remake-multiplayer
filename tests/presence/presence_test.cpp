@@ -633,3 +633,119 @@ TEST_CASE("presence: a 600 ms show delay at 60 samples a second still finds its 
   CHECK(pose->how == How::interpolated);
   CHECK(pose->position[0] == doctest::Approx(21.5f));
 }
+
+// design-sync-smoothness-0152 P5: a hole in a runner's samples, drawn as the hook draws a posed puppet.
+namespace {
+
+struct HoleRun {
+  double before = 0.0;       // the largest step of Pose::position alone (as drawn before P5), in run steps
+  double after = 0.0;        // the largest step of position + slide, in run steps
+  double grew = 0.0;         // the largest step over the one before it (at least a run step)
+  double largest_slide = 0.0;
+  double end_slide = 0.0;    // left at the end
+  double end_off = 0.0;      // drawn off where its player is, at the end
+};
+
+// Player 2 runs along x at 7 m/s with 60 samples a second, 40 ms on the way, none made in the hole; one drawn frame
+// each 16 ms. `shift`: how far the player is put aside in the hole (a teleport no sample shows).
+HoleRun run_hole(std::uint64_t hole_ms, float shift = 0.0f, Settings st = {}) {
+  constexpr float kRun = 7.0f;
+  constexpr std::uint64_t kFrame = 16, kTrip = 40, kHole = 1600;
+  Presence p = two_players(st);
+  const auto at = [&](std::uint64_t ms) {
+    return Vec3{kRun * static_cast<float>(ms) / 1000.0f, 0.0f, ms >= kHole + hole_ms ? shift : 0.0f};
+  };
+  HoleRun r;
+  std::optional<Vec3> last_place, last_drawn;
+  const double run = kRun * kFrame / 1000.0;
+  double step_before = run;
+  std::uint32_t seq = 0;
+  for (std::uint64_t now = 1008; now < 4000; now += kFrame) {
+    const std::uint64_t made = now - kTrip;
+    if (made < kHole || made >= kHole + hole_ms) p.on_sample(sample(2, made * kMs, ++seq, at(made), Vec3{kRun, 0, 0}));
+    const auto pose = p.shown(2, now * kMs);
+    if (!pose) continue;
+    const Vec3 drawn{pose->position[0] + pose->slide[0], pose->position[1] + pose->slide[1],
+                     pose->position[2] + pose->slide[2]};
+    if (last_drawn) {
+      const double step = dist(drawn, *last_drawn);
+      r.before = std::fmax(r.before, dist(pose->position, *last_place) / run);
+      r.after = std::fmax(r.after, step / run);
+      r.grew = std::fmax(r.grew, step / std::fmax(step_before, run));
+      step_before = step;
+    }
+    last_place = pose->position;
+    last_drawn = drawn;
+    r.end_slide = dist(pose->slide, Vec3{});
+    r.largest_slide = std::fmax(r.largest_slide, r.end_slide);
+    r.end_off = dist(drawn, at(pose->at_us / kMs));
+  }
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("presence: after a hole in a runner's samples the drawn place slides back, no jump (sync-smoothness P5)") {
+  for (const std::uint64_t hole : {250u, 300u, 350u}) {
+    const HoleRun r = run_hole(hole);
+    INFO("hole " << hole << " ms: largest step " << r.before << " run steps before, " << r.after << " after");
+    CHECK(r.before > 3.0);  // the jump
+    // A step grows by at most half the one before (the design's bar, a 300 ms hole); a longer hole a little more.
+    CHECK(r.grew <= (hole <= 300 ? 1.501 : 1.65));  // (0.001: float rounding)
+    CHECK(r.after < 2.6);
+    CHECK(r.largest_slide > 0.1);
+    CHECK(r.end_slide == 0.0);
+    CHECK(r.end_off < 0.01);
+  }
+}
+
+TEST_CASE("presence: no hole and no slide, a hole over max_gap_us and a jump of 3 m (sync-smoothness P5)") {
+  CHECK(run_hole(0).largest_slide == 0.0);
+  // Moved 1 m aside in the hole: slid. 4 m: a real teleport, shown at once.
+  CHECK(run_hole(300, 1.0f).largest_slide > 0.5);
+  CHECK(run_hole(300, 1.0f).end_off < 0.01);
+  CHECK(run_hole(300, 4.0f).after > 20.0);
+  // Not joined (max_gap_us) but still on screen: slid too.
+  Settings unjoined;
+  unjoined.max_gap_us = 260 * kMs;
+  const HoleRun r = run_hole(350, 0.0f, unjoined);
+  CHECK(r.before > 6.0);
+  CHECK(r.after < 4.0);
+  CHECK(r.end_slide == 0.0);
+  // Faded out in the hole: it comes back where its player is, nothing to slide from.
+  CHECK(run_hole(700).largest_slide < 0.01);
+}
+
+TEST_CASE("presence: a slide is one per player however often it is asked, never into a new scene (sync-smoothness P5)") {
+  const auto hole = [](Presence& p, float x, const char* scene) {
+    proto::PlayerSample a = sample(2, 1000 * kMs, 1, {0, 0, 0}, Vec3{0, 0, 0});
+    a.scene = "KokiriForest_Child";
+    p.on_sample(a);
+    REQUIRE(p.shown(2, 1300 * kMs));  // held
+    proto::PlayerSample b = sample(2, 1210 * kMs, 2, {x, 0, 0}, Vec3{0, 0, 0});
+    b.scene = scene;
+    p.on_sample(b);
+  };
+  Presence p = two_players();
+  hole(p, 2.0f, "KokiriForest_Child");
+  const auto first = p.shown(2, 1316 * kMs);  // past b
+  REQUIRE(first);
+  CHECK(first->position[0] == doctest::Approx(2.0));  // the true place stays the true place
+  CHECK(first->slide[0] < -1.5f);
+  CHECK(first->slide_velocity[0] > 0.0f);
+  const auto again = p.shown(2, 1316 * kMs);
+  const auto older = p.shown(2, 1314 * kMs);  // a caller a moment behind: a look
+  REQUIRE(again);
+  REQUIRE(older);
+  CHECK(again->slide[0] == first->slide[0]);
+  CHECK(older->slide[0] == first->slide[0]);
+  const auto next = p.shown(2, 1376 * kMs);  // one half life on
+  REQUIRE(next);
+  CHECK(next->slide[0] == doctest::Approx(first->slide[0] / 2).epsilon(0.01));
+
+  Presence q = two_players();
+  hole(q, 2.0f, "HyruleField_Child");
+  const auto scene = q.shown(2, 1316 * kMs);
+  REQUIRE(scene);
+  CHECK(scene->slide[0] == 0.0f);
+}

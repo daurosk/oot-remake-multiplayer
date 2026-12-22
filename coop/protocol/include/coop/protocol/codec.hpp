@@ -52,6 +52,10 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out);
 std::optional<std::uint16_t> hello_protocol_version(
     std::span<const std::uint8_t> bytes);
 
+// The fields every HELLO starts with (version, build id, game build, game version, nickname), read from one of another
+// protocol version whose later fields this build may not know; those stay empty. Nothing when even these do not read.
+std::optional<Hello> hello_opening(std::span<const std::uint8_t> bytes);
+
 // Checks a decoded message against where it came from, before acting on it:
 // that side may send this type (may_send), on this channel
 // (allowed_on_channel), and the player field of PLAYER_STATUS, CHAT,

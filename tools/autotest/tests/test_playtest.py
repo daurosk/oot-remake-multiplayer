@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import desync_check  # noqa: E402
 import hookshot  # noqa: E402
 import lanes  # noqa: E402
+import kit_session  # noqa: E402
 import live  # noqa: E402
 import mcp_playtest  # noqa: E402
 import playtest_client as pc  # noqa: E402
@@ -108,7 +109,7 @@ class Mcp(unittest.TestCase):
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual([t["name"] for t in out[1]["result"]["tools"]],
                          ["state", "act", "shot", "checkpoint", "desync_check", "quit_game", "server", "relaunch", "client",
-                          "wait_log", "sleep"])
+                          "wait_log", "sleep", *(t["name"] for t in kit_session.TOOLS)])
         self.assertTrue(out[2]["result"]["isError"])
         self.assertEqual(out[3]["error"]["code"], -32601)
 

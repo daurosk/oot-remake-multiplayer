@@ -85,7 +85,7 @@ void Gate::AtFrame() {
             *job = nullptr;  // (done: RunHeld waits for this)
             cv_.notify_all();
         }
-        if (idle_s_ > 0 && std::chrono::duration<double>(Clock::now() - touched_).count() >= idle_s_) {
+        if (idle_s_ > 0 && std::chrono::duration<double>(now_() - touched_).count() >= idle_s_) {
             want_hold_ = false;
             HoldDone();
             end_note_ = "idle";
@@ -115,7 +115,7 @@ bool Gate::Holding() const {
 
 bool Gate::Pause(std::chrono::milliseconds timeout) {
     std::unique_lock lock(mu_);
-    touched_ = Clock::now();
+    touched_ = now_();
     want_hold_ = true;
     HoldAsked();
     if (!held_) budget_ = 0;  // (a step not yet begun is cancelled: the hold comes at the next frame)
@@ -165,7 +165,7 @@ bool Gate::RunHeld(std::function<void()> job, std::chrono::milliseconds timeout)
 
 void Gate::Touch() {
     std::lock_guard lock(mu_);
-    touched_ = Clock::now();
+    touched_ = now_();
 }
 
 std::string Gate::TakeEndNote() {
@@ -176,14 +176,14 @@ std::string Gate::TakeEndNote() {
 void Gate::HoldAsked() {
     if (hold_on_) return;
     hold_on_ = true;
-    hold_since_ = Clock::now();
+    hold_since_ = now_();
     hold_frame0_ = frame_;
 }
 
 void Gate::HoldDone() {
     if (!hold_on_) return;
     hold_on_ = false;
-    hold_end_ = HoldSpan{std::chrono::duration<double>(Clock::now() - hold_since_).count(), frame_ - hold_frame0_};
+    hold_end_ = HoldSpan{std::chrono::duration<double>(now_() - hold_since_).count(), frame_ - hold_frame0_};
 }
 
 std::optional<Gate::HoldSpan> Gate::TakeHoldEnd() {

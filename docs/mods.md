@@ -67,7 +67,7 @@ You can play as a model of your own and see the others in theirs (0.15.0). A mod
 
 - **Wearing one:** the Multiplayer page's **Model** row (Link, then each installed model). It is worn from the next start (the Restart row restarts now).
 - **Seeing others in theirs:** only when you installed the same model, the same files (another version shows them as Link). Settings > You > **Show others' custom models** turns them off; yours is still shown to others.
-- **A model's tunics** go into the same folder as its body; the other players' tunics stay theirs.
+- **A model's tunics, swords, sheaths and shields** go into the same folder as its body. Your Link and your character on the other players' screens wear them; the other players' own stay theirs. Hits, reach, sounds and the item icons stay the game's, and your gear colours do not paint a model's piece. When more than 4 players wear one model with a sword of its own, the rest hold the game's sword.
 - **A refused folder** (code or scripts in it, a texture that would change everyone's look, a texture it names but does not bring, more than 400 MB) is left out with one line in the log; your other models and the game are not touched.
 - Up to 4 different models are shown at once; more players in models: the lowest player numbers keep theirs.
 
@@ -220,12 +220,25 @@ Make it a folder of its own, put in `<profile>\coop-models`:
 <ModId>\romfs\Model\Player_Adult.Player_Adult.bfres.zs
 <ModId>\romfs\Model\Player_Child.Player_Child.bfres.zs
 <ModId>\romfs\Model\Armor_Adult_Zora.Armor_Adult_Zora.bfres.zs   (a tunic made for it, optional)
+<ModId>\romfs\Model\Weapon_Sword_Kokiri.Weapon_Sword_Kokiri.bfres.zs   (a sword, sheath or shield, optional)
 <ModId>\romfs\Tex\*.bntx.zs
 ```
 
 - Keep the game's model names: the game builds each player's copy under names of its own.
 - Link's skeleton, exactly (bone names and parents in order): the game's own animations, sword and shield play on it. A tunic's bones are the game tunic's or Link's.
-- Every texture file has a name the game does not have, with the model's tag in it (4 to 12 letters, such as `MyHro`); a tunic's too (`Mt_Vest_<tag>_Adult_Zora_Alb`, never the game's `Mt_Vest_Armor_Adult_Zora_Alb`). A new version that changes a texture's pixels changes its name or tag.
+- Swords, sheaths and shields, each optional, under the game's own file names, beside the body (a folder with only weapons is refused):
+
+  | Piece | File in `romfs\Model` (each ends in `.bfres.zs`) |
+  |---|---|
+  | Kokiri Sword | `Weapon_Sword_Kokiri.Weapon_Sword_Kokiri` |
+  | Master Sword | `Weapon_Sword_Master.Weapon_Sword_Master` |
+  | Biggoron's Sword and the Giant's Knife | `Weapon_Sword_Biggoron.Weapon_Sword_Biggoron` |
+  | The broken Giant's Knife | `Weapon_Sword_Biggoron.Weapon_Sword_BrokenBiggoron` |
+  | Sheaths | `Weapon_Sheath_Kokiri.Weapon_Sheath_Kokiri`, `Weapon_Sheath_Master.Weapon_Sheath_Master`, `Weapon_Sheath_Biggoron.Weapon_Sheath_Biggoron` |
+  | Shields | `Weapon_Shield_Deku.Weapon_Shield_Deku`, `Weapon_Shield_Hylian.Weapon_Shield_Hylian`, `Weapon_Shield_Mirror.Weapon_Shield_Mirror` |
+
+  Each has the bones of the game's piece exactly (names and parents in order), or it would not sit in the hand or on the back, and the model inside keeps the game's model name. A piece you leave out stays the game's. The pieces of a broken shield (`_fracture`) stay the game's; an enemy's weapon, a clip or any other item (the bow, the hammer, the Deku Stick) refuses the folder.
+- Every texture file has a name the game does not have, with the model's tag in it (4 to 12 letters, such as `MyHro`); a tunic's too (`Mt_Vest_<tag>_Adult_Zora_Alb`, never the game's `Mt_Vest_Armor_Adult_Zora_Alb`) and a weapon's. A new version that changes a texture's pixels changes its name or tag.
 - Every texture the model names is in the folder or in the base game: none from another mod or from co-op's own colour copies.
 - Only model and texture files (and notes, `.md`/`.txt`, at the top): no code, scripts or links.
 

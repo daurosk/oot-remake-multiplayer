@@ -815,6 +815,71 @@ TEST_CASE("spawn: row 479: a form list emptied deletes its live body, with base 
     }
 }
 
+// fix-hv-combat-0152: a player's form keeps one key for the whole form. Its copy went (they were not heard for 12 s) and
+// was wanted again under the same key: it was never made, so our Link had no body to strike.
+TEST_CASE("spawn: hv combat: a form copy no longer wanted is made again when its key is wanted again") {
+    namespace addr = CoopPuppet::addr;
+    constexpr std::uint64_t base = 0x8000000;
+    constexpr std::uint64_t block = 0x30000000;
+    constexpr std::uint64_t actor = 0x40000000;
+    constexpr std::uint64_t request = 0x50000000;
+    // The second case: wanted again while its first create is still loading: that create is kept, no second one.
+    for (const bool loading : {false, true}) {
+        CAPTURE(loading);
+        FakeGuest guest;
+        guest.Map(base + addr::kActorManagerPtr, 8);
+        guest.Map(base + addr::kGotCreateDefault, 8);
+        guest.Set(base + addr::kActorManagerPtr, std::uint64_t{0x20000000});
+        guest.Map(block, CoopSpawn::Director::kSlots * CoopSpawn::Director::kSlotSize);
+        guest.Map(actor, 0x600);
+        guest.Map(request, 0x10);
+        guest.Set(actor, std::uint64_t{0xabc});
+        guest.Set(actor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+
+        CoopSpawn::Director d;
+        Copy foe;
+        foe.key = CoopSpawn::Director::kFormCopyKeyBit | (1ull << 40) | (2ull << 32) | 5;
+        foe.actor = "CoopFormFoe_Tektite_Blue";
+        d.SetFormCopies(base, {foe});
+        REQUIRE(d.Step(guest, false, 0, 0));
+        auto c = d.Step(guest, true, block, 0);
+        REQUIRE(c);
+        REQUIRE(c->function == base + addr::kCreate);
+        const std::uint64_t handle = c->x[3];
+        d.Step(guest, true, 0, 0);
+        if (loading) {
+            d.SetFormCopies(base, {});
+            CHECK_FALSE(d.Step(guest, false, 0, 8));
+            d.SetFormCopies(base, {foe});
+            CHECK_FALSE(d.Step(guest, false, 0, 12));  // no second create
+        }
+        guest.Set(handle, request);
+        guest.Set(request, std::uint32_t{addr::kRequestReady});
+        REQUIRE(d.Step(guest, false, 0, 16));
+        d.Step(guest, true, actor, 16);
+        CHECK_FALSE(d.Step(guest, false, 0, 25));
+        CHECK(d.Live().count(foe.key) == 1);
+        if (loading) {
+            continue;
+        }
+        d.SetFormCopies(base, {});
+        c = d.Step(guest, false, 0, 33);
+        REQUIRE(c);
+        CHECK(c->function == base + addr::kRequestDelete);
+        CHECK_FALSE(d.Step(guest, true, 0, 33));
+        CHECK_FALSE(d.Step(guest, false, 0, 50));
+
+        d.SetFormCopies(base, {foe});  // heard again, the same form
+        c = d.Step(guest, false, 0, 66);
+        REQUIRE(c);
+        if (c->function == base + addr::kMalloc) {
+            c = d.Step(guest, true, block, 66);
+            REQUIRE(c);
+        }
+        CHECK(c->function == base + addr::kCreate);
+    }
+}
+
 TEST_CASE("spawn: enemy copies never take the shot lane: a shot is made with 16 of them live (fix-longshot-water-unmade-0144)") {
     // A v0.14.3 Water Temple session: every Longshot of another player was "drawn 0 ms" (never made) while the
     // shared enemies' and drops' copies held every slot ("16 busy: 0 being made, 16 live" in other v0.14.3 logs).
@@ -3608,6 +3673,111 @@ TEST_CASE("spawn: fix-owner5c-u6: another player's held bombchu is made in their
     CHECK(run.copies[0].actor == "Item_Bombchu");
     CHECK(run.copies[0].held);  // the director makes it as CoopShot_Bombchu (HeldStandIn)
     CHECK(run.copies[0].act == Act::show);
+}
+
+TEST_CASE("spawn: another player's bombchu is a stand-in without a blast while our own bowling round runs") {
+    CHECK(coop::protocol::flag_hash("MiniGame_BombchuBowling") == CoopBombShare::kBowling);
+    CHECK(coop::protocol::flag_hash("Playing") == CoopBombShare::kBowlingPlaying);
+    CHECK(CoopBombShare::OwnBowlingRound(coop::protocol::flag_hash("Playing")));
+    CHECK_FALSE(CoopBombShare::OwnBowlingRound(coop::protocol::flag_hash("Ready")));
+    CHECK_FALSE(CoopBombShare::OwnBowlingRound(std::nullopt));
+    const auto thrown = [](BombRun& run, const char* actor) {
+        proto::ObjectSpawn spawn;
+        spawn.id = kTheirs;
+        spawn.actor = actor;
+        spawn.flags = proto::object_spawn::projectile;
+        spawn.state.time = {run.now, 0};
+        spawn.state.position = proto::Vec3{10.0f, 0.0f, 2.0f};
+        spawn.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+        spawn.state.state = std::uint8_t{0};
+        run.sync.Receive(Wire(spawn, 1));
+    };
+    const auto exploded = [](BombRun& run) {
+        proto::ObjectRemove gone;
+        gone.id = kTheirs;
+        gone.reason = proto::RemoveReason::exploded;
+        run.sync.Receive(Wire(gone, 1));
+        bool blown = false;
+        for (int i = 0; i < 120; ++i) {
+            run.Tick();
+            for (const Copy& c : run.copies) blown = blown || c.act == Act::explode;
+        }
+        return blown;
+    };
+    for (const bool stand_in : {true, false}) {
+        CAPTURE(stand_in);
+        BombRun run;
+        run.sync.SetHeldChuStandIn(stand_in);
+        CHECK_FALSE(run.sync.HasBombchuCopy());
+        run.Tick();
+        thrown(run, "Item_Bombchu");
+        run.Tick();
+        REQUIRE(run.copies.size() == 1);
+        CHECK(run.sync.HasBombchuCopy());
+        CHECK_FALSE(run.copies[0].held);  // no round of ours: the game's own bombchu, as before
+        const auto real = run.copies[0].key;
+        run.sync.SetOwnBowling(true);
+        run.Tick();
+        if (stand_in) {
+            REQUIRE(run.copies.size() == 1);
+            CHECK(run.copies[0].held);        // made as CoopShot_Bombchu
+            CHECK(run.copies[0].key != real);  // the director deletes the real one
+        } else {
+            CHECK(run.copies.empty());  // no stand-in in the pack: not made at all
+        }
+        CHECK_FALSE(exploded(run));
+        CHECK(run.copies.empty());
+    }
+    // The stand-in made by the director, then deleted once its owner's went off: that is no blast either (a noted one
+    // keeps back our own hits beside it, CoopProjectiles::Blasts).
+    CoopProjectiles::TheBlasts().Reset();
+    BombRun drawn;
+    drawn.sync.SetHeldChuStandIn(true);
+    drawn.sync.SetOwnBowling(true);
+    drawn.Tick();
+    thrown(drawn, "Item_Bombchu");
+    drawn.Tick();
+    REQUIRE(drawn.copies.size() == 1);
+    drawn.live[drawn.copies[0].key] = 0x9000;
+    drawn.Tick();
+    proto::ObjectRemove off;
+    off.id = kTheirs;
+    off.reason = proto::RemoveReason::exploded;
+    drawn.sync.Receive(Wire(off, 1));
+    drawn.Tick();
+    drawn.live.clear();
+    drawn.Tick();
+    drawn.Tick();
+    CHECK(CoopProjectiles::TheBlasts().Size() == 0);
+    // Thrown and gone before our next frame: no blast either.
+    BombRun quick;
+    quick.sync.SetHeldChuStandIn(true);
+    quick.sync.SetOwnBowling(true);
+    quick.Tick();
+    thrown(quick, "Item_Bombchu");
+    CHECK_FALSE(exploded(quick));
+    // The round ends while it still runs: the game's own bombchu again, which goes off.
+    BombRun after;
+    after.sync.SetHeldChuStandIn(true);
+    after.sync.SetOwnBowling(true);
+    after.Tick();
+    thrown(after, "Item_Bombchu");
+    after.Tick();
+    REQUIRE(after.copies.size() == 1);
+    CHECK(after.copies[0].held);
+    after.sync.SetOwnBowling(false);
+    after.Tick();
+    REQUIRE(after.copies.size() == 1);
+    CHECK_FALSE(after.copies[0].held);
+    CHECK(exploded(after));
+    // A bomb is not a bombchu: as before.
+    BombRun bomb;
+    bomb.sync.SetOwnBowling(true);
+    bomb.Tick();
+    thrown(bomb, "Item_Bomb");
+    bomb.Tick();
+    REQUIRE(bomb.copies.size() == 1);
+    CHECK_FALSE(bomb.copies[0].held);
 }
 
 TEST_CASE("spawn: fix-owner5c-u6: a held bombchu copy is created as CoopShot_Bombchu, never the game's own one") {

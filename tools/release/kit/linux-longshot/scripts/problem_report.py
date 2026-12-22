@@ -66,7 +66,7 @@ PROBLEM_ROUTINE = re.compile(
     r'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, game files)?(?:, code)?\s*$|coop: mods: .+: "[^"]*" changes at the next start\.\s*$|'
     r"coop: enemy form: form gauge: the containers are stuck \([^)]*\): the game's refresh asked|"
     r"coop: host: boss fight: .* owner changes \d+ \(|coop: pose: |coop: actors: in \d+ s|invite code is made|camera lost, markers off|"
-    r"coop: flags: (by the game's events|native)|so far; |coop: objects: list head|/s.*/s|"
+    r"coop: flags: (by the game's events|native)|so far; |coop: objects: list head|[\w)]/s\b.*[\w)]/s\b|"
     r"local co-op: launcher: \d+ started, \d+ ran already, [1-9]\d* did not start; [^:]*\blost \[\], [^:]*: Local co-op: \d+ games need about 4 GB of video memory each; this PC's .* has [\d.,]+ GB\. Play with fewer players on this PC, or online with a second PC\.\s*$|"
     r"local co-op: launcher: \d+ started, \d+ ran already, [1-9]\d* did not start; [^:]*\blost \[\], [^:]*: Local co-op on one Steam Deck needs Desktop Mode \(or a docked screen in Desktop Mode\): Game Mode shows one game window at a time\.\s*$|"
     r"coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: (?:ended|our Link plays )|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: '.*' not made: a copy enemy's own shot|coop: save: our game's gate took the autosave ask( \(an earlier ask was still marked\))? after \d+ refusals|coop: ocarina heard: .*: a replay \(its cell is in a puppet block\): not sent|coop: world: .*: the mover put it down whole: ours not sent|coop: pvp: our Link's life -?\d+ -> -?\d+ \(the game's hit was not taken\)|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player's poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason 11\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+'s copy is left to our Link's lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod's saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link's lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+.s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover's break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game's hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+'s copy's own PreAbyss .*its player's game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host's save load|coop: seed gate: the host's game refused this one for the randomizer seed|coop: flags: reward .* got here while another player's copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted|coop: save: player \d+ asked for our save again within 10 s: ignored|coop: lift probe: the manager refused our Link's request|coop: bosses: .*: copy key .* \(0x[0-9a-f]+\): \d+ put back, 0 refused|coop: world: .*: another game's life 0 not written: our Link moves it|coop: save: our game's gate refused the autosave ask \((?:step 3, )?its cooldown after a save, \+0x15c = [\d.]+\): asked again every|server refused: the host restarted its server \(it has a new join password now\)|coop: server refused: the host took you out of the game|coop: save: the host's save not written: this game uses its own saves \(|coop: refused\s*$|coop: cutscene: our game started the story cutscene .*: not sent|coop: save: resync from host: refused \(not a guest in a session|coop: host: refused a connection, reason 4\s*$|coop: hearts: save check: MaxLife (?P<ml>\d+) expected (?P=ml)\b.*refused: no one-time list|coop: sound count |the owner's move was not taken by the game \(3: its slot had taken a request this frame\)|Multiplayer page says: Turned away: wrong protocol version|the join was turned away \(wrong protocol version\)|server refused: wrong protocol version|(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()the host plays another randomizer seed than this game|"
@@ -97,6 +97,19 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|"
     r"coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|"
     r"coop: awake: held \S+ of player \d+: its game's far-skip is refused \(requests |"
+    # filter-43 (0152): routine lines of kit v0.15.1 rows 2014-2130 (red setup checks, watched copy writes, guess notes, lines not sent while the link is down, unsteered boss)
+    r"coop: hv preflight: .+ fail\s*$|"
+    r"coop: copy ctx: .*\(seen, not refused\)\s*$|"
+    r"coop: puppet: P\d+ \S+: carried: its player's AS variables \(row 307\) are not written while carried|"
+    r"coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form (?:shot|water|wall|root) guess: |"
+    r"coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|"
+    r"coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|"
+    r"coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|"
+    r"coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner's Link\s*$|"
+    # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
+    r"coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$|"
+    # quiet-cct-writer-line-0152 (row 2196): the gate is on; the rule does not cover "not wrapped" / "off by LICHII_COOP_CCT_GATE"
+    r"coop: bosses: a boss copy's CCT move state has one writer, |"
     # fix-linux-child-env-steam-0152 (row 2098): the loader's notice of Steam's 32-bit overlay in a helper's LD_PRELOAD (a
     # v0.15.0 module said it as the merge's "ERROR: ld.so: ..."; later ones as "ld.so note (not an error): ...")
     r"coop: merge: (?:ERROR: ld\.so|ld\.so note \(not an error\)): object .* from LD_PRELOAD cannot be preloaded .*: ignored\.?\s*$", re.I)
@@ -139,7 +152,7 @@ PROBLEM_CENSUS_CUT = 1000
 # WAY lines (design-room-direct-way-0144 E): how each room guest reached the host (the host's "direct way: guest let
 # through" / "direct way: no, <why>", the guest's "direct way: result" / "direct way: silent"). Never a problem and not
 # counted; in a report sent for other lines they are their own section, "Ways to the host". (as problem-report.ps1)
-PROBLEM_WAY = re.compile(r"coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent ))")
+PROBLEM_WAY = re.compile(r"coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent )|net: ways: )")
 # A start merge that failed or timed out: the report keeps the last PROBLEM_MERGE_KEPT lines of the tool's own output
 # before it (context: in the text, not counted).
 PROBLEM_MERGE_END = re.compile(r"coop: merge: (?:ended with \d+ after|did not end in \d+ ms|could not be started)")
@@ -155,9 +168,11 @@ CRASH_TAIL_LINES = 30
 CRASH_TAIL_RUNS = 3
 # (tooling-crash-record-boss-brains-0144, row 1313: every boss brain line of the run before the crash goes with them, the
 # newest CRASH_BRAIN_LINES, in the log's order: the 523 discriminator "a copy's brain verb is N, the owner's M", "its own
-# AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N")
+# AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N";
+# fix-crash-gohma-fight-update-0152: and whom a boss was set at, its refills and a target that was gone ("boss aim: ...")
 CRASH_BRAIN_LINES = 60
-CRASH_BRAIN = re.compile(r"coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner's first state)")
+CRASH_BRAIN = re.compile(r"coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner's first state)"
+                         r"|coop: boss aim: .*(?: refill|refill: | is gone| goes at |lost its target)")
 # fix-crash-record-fatal-text-0144 (rca-crash-hos-fatal-ai-0144): Longshot's own start lines of the mods' switched ExeFS
 # patches ('mods: <mod>: its ExeFS patches are on/off at this start (built in behind a switch)', then 'mods: ExeFS patches:
 # N of M switched mods on; ...') go with them too: which code mods were on in the run that crashed. The run's first
@@ -359,9 +374,53 @@ def fingerprint(masked, exact=False):
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
 
 
+# fix-crash-line-never-deduped-0152 (report 2197): a crash's own lines ("[hos <thread>] CRASH: ..."), the register and stack
+# dumps left out. No routine or context rule is asked about them: a module's path in one (/home/x/.local/share/squadala/)
+# matched a rule for rates.
+CRASH_LINE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+CRASH:")
+CRASH_DUMP = re.compile(r"CRASH:\s+(?:x\d+\b|\[x\d+)")
+CRASH_PATH = re.compile(r"( at )/[^\n]*/(?=[^/\n]+\+0x[0-9a-f]+)")   # (Linux: the faulting module with its folders)
+CRASH_PART = re.compile(r"CRASH: (?:host backtrace|guest backtrace|host registers|thread )")   # (what follows a crash's first line)
+CRASH_FRAME = re.compile(r"([^\s/\\]+)\+(0x[0-9a-fA-F]+)")
+CRASH_OWN = re.compile(r"(?i)longshot|hookshot")
+
+
+def crash_groups(lines):
+    """The CRASH lines of a run (masked, in order) as one list per crash: a new one starts at each first line."""
+    groups, headed = [], False
+    for t in lines:
+        head = not CRASH_PART.search(t)
+        if not groups or (head and headed):
+            groups.append([])
+            headed = False
+        groups[-1].append(t)
+        headed = headed or head
+    return groups
+
+
+def crash_key(group):
+    """Which crash it is: its first line with the module+offset it stopped at, every other number blanked. Stopped in
+    another module (libc, a driver: memcpy or abort() is one place for many crashes) or nowhere known: our first four
+    frames of the host backtrace too."""
+    head = next((t for t in group if not CRASH_PART.search(t)), group[0])
+    s = re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", head)
+    at = CRASH_FRAME.search(s)
+    s = re.sub(r"on thread .*? at ", "on thread # at ", s)
+    s = re.sub(r"(?<![\w.])\?\+0x[0-9a-fA-F]+", "?+#", s)
+    s = re.sub(r"(?<!\+)(?<!exception )\b(?:0x[0-9a-fA-F]+|[0-9a-f]{8,}|\d+(?:\.\d+)?)\b", "#", s)
+    if not at or not CRASH_OWN.match(at.group(1)):
+        frames = CRASH_FRAME.findall(next((t for t in group if "CRASH: host backtrace" in t), ""))
+        if at and at.groups() in frames:
+            frames = frames[frames.index(at.groups()) + 1:]
+        s += "".join(" %s+%s" % f for f in [f for f in frames if CRASH_OWN.match(f[0])][:4])
+    return "crash-" + hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
+
+
 def line_kind(line):
     """"" (not a problem), "problem", "context", "pair" (see PROBLEM_CONTEXT), "census" (PROBLEM_CENSUS) or "way"
     (PROBLEM_WAY)."""
+    if CRASH_LINE.match(line):
+        return "" if CRASH_DUMP.search(line) else "problem"
     if PROBLEM_CENSUS in line:
         return "census"
     if PROBLEM_WAY.search(line):
@@ -518,7 +577,7 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
                     mem_tail.append((n, line))
                 elif "coop:" in line:
                     coop_tail.append((n, line))
-                    if "coop: bosses: " in line and CRASH_BRAIN.search(line):
+                    if "coop: boss" in line and CRASH_BRAIN.search(line):
                         brain_tail.append((n, line))
             if not module and "coop: build " in line:
                 mm = PROBLEM_MODULE.search(line)
@@ -558,12 +617,18 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
                 kinds[t] = kind
             if t in lines:
                 lines[t] += 1
-            elif len(lines) < 20000:
+            elif len(lines) < (20100 if CRASH_LINE.match(t) else 20000):   # (a crash is a full run's last lines)
                 lines[t] = 1
     if lock_line and lock_line not in lines:
         lines[lock_line] = 1
     events = {}
+    crash = {}   # a crash's masked line -> its count
     for t, count in lines.items():
+        if CRASH_LINE.match(t):
+            masked = protect_names(protect(CRASH_PATH.sub(r"\1", t), mask, user, pc), names)
+            if not has_address(masked):
+                crash[masked] = crash.get(masked, 0) + count
+            continue
         masked = protect_names(protect(t, mask, user, pc), names)
         if has_address(masked):
             continue
@@ -573,6 +638,14 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
         else:
             cut = 2000 if "CRASH:" in masked else PROBLEM_CENSUS_CUT if kinds.get(t) == "census" else line_cut(masked)
             events[fp] = {"line": masked[:cut], "count": count, "kind": kinds.get(t, "problem")}
+    for group in crash_groups(crash):
+        key_of = crash_key(group)
+        for masked in group:
+            fp = key_of + "-" + fingerprint(masked)
+            if fp in events:
+                events[fp]["count"] += crash[masked]
+            else:
+                events[fp] = {"line": masked[:2000], "count": crash[masked], "kind": "problem", "crash": key_of}
     if crash_tail is not None:
         for t in before_crash or []:
             masked = protect_names(protect(t.strip(), mask, user, pc), names)
@@ -682,6 +755,10 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
         if tail:
             crashed.append((len(read), tail))
         for fp, e in events.items():
+            # (fix-crash-line-never-deduped-0152: a crash is known by where it stopped, not by its lines' prints. One
+            # reported before makes no report, but its lines go with a report made for something else, as context does)
+            if e.get("crash") in state["sent"]:
+                e["kind"] = "context"
             # (filter-21: context is never marked sent, so a print left in sent from when its line was a problem does not
             # hide it)
             if fp in state["sent"] and e.get("kind") != "context":
@@ -745,7 +822,7 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
             pass
     today = time.strftime("%Y-%m-%d")
     for fp in counted:
-        state["sent"][fp] = today
+        state["sent"][new[fp].get("crash") or fp] = today
     return zip_path, len(counted), text
 
 
@@ -763,6 +840,7 @@ class Kit:
         self.send_dir = self.logs / "problem-send"
         self.report_state = self.logs / "problem-reports.json"
         self.send_state = self.logs / "problem-send.json"
+        self.squadala_dir = None   # (Squadala's home, once squadala_game found it)
 
     def version(self):
         try:
@@ -1031,7 +1109,7 @@ def stuck_lines(logs):
 
 
 DEVLOST_TAIL = 60
-DEVLOST_GPU_MAX = 16
+DEVLOST_GPU_MAX = 22
 # (as problem-send.ps1's DevLostGpuFirst / DevLostGpuLast: the first line of each start line that names the GPU's path, and
 # the run's last line of each memory kind before the loss; fix-devlost-writeback-gap-0144, rows 957 and 1152, added the
 # sparse mirrors', imports', write-backs left out and drawn parts lines and the device-lost report's memory line;
@@ -1040,7 +1118,8 @@ DEVLOST_GPU_FIRST = ("vk: native matrix multiplies", "vk: GPU hang watch", "vk: 
                      "vk: switches set (", "vk: fault map:")
 DEVLOST_GPU_LAST = ("vk: over the driver's video-memory allowance", "mem: commit_free=", "vk: sparse mirrors:", "vk: imports:",
                     "vk: write-backs left out", "vk: drawn parts", "vk: device lost: memory:",
-                    "vk: test allowance (RX_VK_TEST_ALLOWED_FILE)")
+                    "vk: test allowance (RX_VK_TEST_ALLOWED_FILE)", "vk: device lost: heaps:", "vk: device lost: give-backs:",
+                    "vk: device lost: sparse:", "vk: the driver's allowance is the count itself")
 _DEVLOST_RE = re.compile(r"device[ _]lost|vulkan fatal", re.I)
 
 
@@ -1234,7 +1313,7 @@ def _first_line(path):
 
 def devlost_lines(path, logs):
     """For a 'device lost' crash record: (the 60 lines of that run's log before its last 'device lost' line, that line
-    included; at most 16 GPU lines: the first of each DEVLOST_GPU_FIRST line and the last before the loss of each
+    included; at most DEVLOST_GPU_MAX GPU lines: the first of each DEVLOST_GPU_FIRST line and the last before the loss of each
     DEVLOST_GPU_LAST line, then the log's other GPU / driver / VRAM lines, in the log's order), raw (the caller masks
     them). The run is crashed_run's. ([], []) for another reason or no such log."""
     rec = devlost_record(path)
@@ -1314,7 +1393,84 @@ def crash_hint(game_dirs, version, installed, state_file):
 # records of the game folders (pending or sent, any version) says the GPU device was lost: its 'reason:' line is 'device
 # lost', or an unclean record says 'log_tail_device_lost: yes'. Only those lines are read (the record is data). As the
 # Windows kit's longshot-install.ps1 Test-SquadalaDevLostRecent.
+# fix-devlost-w5700-over-share-r2-0152 (row 2147: a start without the map after four losses, their records gone): such a record,
+# or a sent one, also leaves devlost_seen = <UTC yyyy-MM-dd> in Squadala's install.json, and the map is on while that mark is
+# under DEVLOST_SEEN_DAYS days old. longshot-install.sh squadala_write_install keeps it (kit-paths.ps1 Set-KitV4DevLostSeen).
 FAULT_MAP_RECORDS = 5
+DEVLOST_SEEN_DAYS = 60
+_DEVLOST_SEEN_RE = re.compile(r'"devlost_seen"\s*:\s*"(\d{4}-\d{2}-\d{2})"')
+
+
+def devlost_record_text(name, lines):
+    """Whether a crash record (its file name, its lines) says the GPU device was lost: the first 'reason:' line is 'device lost',
+    or an unclean record's 'log_tail_device_lost:' says yes."""
+    unclean = name.startswith("unclean-")
+    for line in lines:
+        m = re.match(r"\s*log_tail_device_lost:\s*(\S+)" if unclean else r"\s*reason:\s*(.*?)\s*$", line, re.I)
+        if m:
+            return m.group(1).lower() == "yes" if unclean else bool(re.fullmatch(r"device[ _]lost", m.group(1), re.I))
+    return False
+
+
+def devlost_seen(home, now=None):
+    """Whether Squadala's install.json in home has the mark, under DEVLOST_SEEN_DAYS days old."""
+    try:
+        m = _DEVLOST_SEEN_RE.search((Path(home) / "install.json").read_text(encoding="utf-8"))
+        day = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%d")) if m else None
+    except (OSError, ValueError):
+        return False
+    return day is not None and (time.time() if now is None else now) // 86400 - day // 86400 < DEVLOST_SEEN_DAYS
+
+
+def mark_devlost_seen(home, now=None):
+    """Writes the mark (only that value, the rest of install.json stays as it is). False with no install.json."""
+    path = Path(home) / "install.json"
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    try:
+        text = path.read_text(encoding="utf-8")
+        if not re.match(r'\s*\{\s*"', text):
+            return False
+        m = _DEVLOST_SEEN_RE.search(text)
+        if m and m.group(1) >= day:
+            return True
+        if re.search(r'"devlost_seen"\s*:', text):
+            text = re.sub(r'"devlost_seen"\s*:\s*(?:"[^"]*"|null)', f'"devlost_seen": "{day}"', text, count=1)
+        else:
+            text = re.sub(r"^\s*\{", f'{{\n  "devlost_seen": "{day}",', text, count=1)
+        tmp = path.with_name("install.json.seen")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    return True
+
+
+def sent_devlost(zip_path):
+    """Whether a sent zip holds a crash record of a lost GPU device (its first line is the record's own file name)."""
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            for n in z.namelist():
+                if re.fullmatch(r"crash-record-\d\.txt", n):
+                    lines = z.read(n).decode("utf-8", "replace").splitlines()[:200]
+                    if lines and devlost_record_text(lines[0], lines):
+                        return True
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return False
+
+
+def fault_map_wanted(kit):
+    """start.sh's question: a recent record of any seat's game folder, or the mark. A record found renews the mark."""
+    dirs = kit.game_dirs()
+    sq = kit.squadala_game()
+    home = kit.squadala_dir   # (squadala_game found it)
+    if sq is not None and sq.parent.name == "builds":   # (each seat's profile may have a game folder of its own beside it)
+        dirs += [d for d in sorted(sq.parent.iterdir()) if d.is_dir() and d not in dirs]
+    if devlost_recent(dirs):
+        if home is not None:
+            mark_devlost_seen(home)
+        return True
+    return home is not None and devlost_seen(home)
 
 
 def devlost_recent(game_dirs, n=FAULT_MAP_RECORDS):
@@ -1327,18 +1483,10 @@ def devlost_recent(game_dirs, n=FAULT_MAP_RECORDS):
                     if re.match(r"^(?:crash|unclean)-\d{8}T\d{6}Z", f.name):
                         found.setdefault(f.name, f)
     for f in sorted(found.values(), key=lambda f: re.sub(r"^(crash|unclean)-", "", f.name))[-n:]:
-        if f.name.startswith("unclean-"):
-            if unclean_devlost(f):
-                return True
-            continue
         try:
             with open(f, encoding="utf-8", errors="replace") as h:
-                for _, line in zip(range(200), h):
-                    m = re.match(r"\s*reason:\s*(.*?)\s*$", line)
-                    if m:
-                        if re.fullmatch(r"device[ _]lost", m.group(1), re.I):
-                            return True
-                        break
+                if devlost_record_text(f.name, [line for _, line in zip(range(200), h)]):
+                    return True
         except OSError:
             pass
     return False
@@ -1845,6 +1993,13 @@ def send_queue(kit, url=None, send=None, user="", pc="", wait=5):
                 if t >= SEND_MAX_TRIES or z.stat().st_mtime < time.time() - SEND_MAX_DAYS * 86400:
                     result, why, move = "gave up", f"not sent after {t} tries", "held"
             if move == "sent":
+                if sent_devlost(z):   # (row 2147: the record may be gone at the next start)
+                    try:
+                        kit.squadala_game()
+                        if kit.squadala_dir is not None:
+                            mark_devlost_seen(kit.squadala_dir)
+                    except Exception:  # noqa: BLE001 (never stops a send)
+                        pass
                 sent_crashes(z)
             if move:
                 try:
@@ -2061,7 +2216,7 @@ def main(argv=None):
     kit = Kit(kit_path)
     if cmd == "fault-map":   # (start.sh: 0 sets RX_VK_FAULT_MAP=1 for the game, build-devlost-fault-map-0144)
         try:
-            return 0 if devlost_recent(kit.game_dirs()) else 1
+            return 0 if fault_map_wanted(kit) else 1
         except Exception:  # noqa: BLE001 (never stops the start)
             return 1
     user = os.environ.get("USER") or ""

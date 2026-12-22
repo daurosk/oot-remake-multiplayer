@@ -576,7 +576,7 @@ class CheckFormTest(unittest.TestCase):
         for _, actor in enemy_forms.FORMS[20:24]:
             self.assertEqual(enemy_forms.MOVES[actor], (("Walk", 1, False), ("BasicAttack", 112, False)))
         self.assertEqual(enemy_forms.COMMON_MOVES, (("Wait", 40, False),))  # (every row's rest, unchanged)
-        self.assertEqual(len(enemy_forms.KINDS), 45)  # (+ phase 2's five floaters, phase 3's three ground kinds, phase 4's four)
+        self.assertEqual(len(enemy_forms.KINDS), 50)  # (+ phase 2's five floaters, phase 3's three ground kinds, phase 4's four)
 
     def test_the_floaters_ask_their_own_moves(self):
         # design-form-kinds-families-0143 phase 2 (appendix B): the five floaters, after the flyers.
@@ -618,7 +618,7 @@ class CheckFormTest(unittest.TestCase):
         self.assertNotIn("Hide", [c for c, _, _ in enemy_forms.MOVES["CoopForm_Floormaster"]])
         for actor, moves in enemy_forms.MOVES.items():
             if any(c == "Disappear" for c, _, _ in moves):
-                self.assertIn(actor, ("CoopForm_Stalchild", "CoopForm_Freezard"), actor)
+                self.assertIn(actor, ("CoopForm_Stalchild", "CoopForm_Freezard", "CoopForm_Bari"), actor)
         self.assertEqual(enemy_forms.REST_ROOT_ONLY, ("CoopForm_Biri",))  # (the Leevers' rows are out)
 
     def test_the_shooters_and_turrets_ask_their_own_turn_and_attack(self):
@@ -681,7 +681,73 @@ class CheckFormTest(unittest.TestCase):
                          (("Walk", 1, True), ("BasicAttack", 112, False), ("Provoke", 80, False), ("Cower", 89, False)))
         for sister in ("CoopForm_Poe_Amy", "CoopForm_Poe_Beth", "CoopForm_Poe_Joelle"):
             self.assertEqual(enemy_forms.MOVES[sister], enemy_forms.MOVES["CoopForm_Poe"], sister)
-        self.assertEqual(len(enemy_forms.KINDS), 45)
+
+    def test_the_composer_brothers_ask_the_poes_moves(self):
+        # design-forms-missing-kinds-0152 phase 2: Sharp and Flat after the mini-bosses. The Big Poe and the field Poe are
+        # no rows (no EnemyAttack sensor; the romfs test pins it).
+        self.assertEqual([a for _, a in enemy_forms.FORMS[45:47]], ["CoopForm_Poe_Sharp", "CoopForm_Poe_Flat"])
+        for brother in ("CoopForm_Poe_Sharp", "CoopForm_Poe_Flat"):
+            self.assertEqual(enemy_forms.MOVES[brother], enemy_forms.MOVES["CoopForm_Poe"], brother)
+            self.assertNotIn(brother, enemy_forms.FORM_SHOTS)
+        self.assertEqual(len(enemy_forms.KINDS), 50)
+
+    def test_the_big_green_bubble_and_the_bari_ask_their_own_moves(self):
+        # design-forms-missing-kinds-0152 phase 3, after Flat. The Skull Kid is no row (its one attack is a shot).
+        self.assertEqual([a for _, a in enemy_forms.FORMS[47:49]], ["CoopForm_Bubble_Green_Big", "CoopForm_Bari"])
+        self.assertEqual({c for c, _, root_only in enemy_forms.MOVES["CoopForm_Bubble_Green_Big"] if root_only},
+                         {"BasicAttack", "RushAttack", "JumpAttack"})
+        self.assertFalse(any(root_only for _, _, root_only in enemy_forms.MOVES["CoopForm_Bari"]))
+        self.assertEqual(enemy_forms.FORM_DROP_HOLDER, ("CoopForm_Bari", "CoopForm_DeadHand"))
+        for actor in ("CoopForm_Bubble_Green_Big", "CoopForm_Bari"):
+            self.assertIsNone(enemy_forms.form_shot_source(actor))
+        self.assertNotIn("CoopForm_SkullKid", enemy_forms.MOVES)
+
+    def test_dead_hand_never_maps_its_appear(self):
+        # design-forms-missing-kinds-0152 phase 4, after the Bari: its Appear writes the save. The Mad Scrub is no row (its
+        # one attack is a shot).
+        self.assertEqual([a for _, a in enemy_forms.FORMS[49:]], ["CoopForm_DeadHand"])
+        self.assertEqual(enemy_forms.MOVES["CoopForm_DeadHand"],
+                         (("Walk", 1, True), ("BasicAttack", 112, False), ("Walk:Crouch", 1, True),
+                          ("StandUp", 85, False)))
+        self.assertIsNone(enemy_forms.form_shot_source("CoopForm_DeadHand"))
+        self.assertNotIn("CoopForm_Scrub_Mad", enemy_forms.MOVES)
+
+    def test_a_refused_node_only_an_unmapped_command_reaches_is_not_the_forms(self):
+        # design-forms-missing-kinds-0152 R-reach (Dead Hand's Appear): the hook never runs an ask on a form that is not
+        # ours, so a save write only an unmapped command reaches can not run. Mapped, or reached by a hit reaction, Land,
+        # another command of the form or another kept root, it is refused as before.
+        from unittest import mock
+        bad = "OneShotSetGameDataBool"
+        module = "AI/Fake.action.record.module.ainb"
+        nodes = ("ExecuteGenericDummyAction", "SelectorBool", "Fake.action.record.module")
+
+        def made(extra, links=None, **more):
+            m, gai = checked_members()
+            cmds = [(c, 0) for c in STALCHILD_MOVES] + [(c, 1) for c in extra]
+            m[AI] = fake_tree_ainb(cmds, nodes, links or {1: [2]})
+            m[module] = fake_tree_ainb([("Root", 0)], ("Sequential", bad), {0: [1]})
+            m.update(more.get("members", {}))
+            gai.update(more.get("shared", {}))
+            return m, gai
+
+        def refused(m, gai):
+            with self.assertRaisesRegex(enemy_forms.FormError, "record.module.ainb " + bad):
+                check(m, gai)
+
+        self.assertEqual(check(*made(["Hide"])), 2)  # (the action root and the module: both still kept files)
+        m, gai = made(["Hide"])
+        bsa, sched = byml.loads(m[BSA]), byml.loads(m[SCHED])
+        self.assertEqual(enemy_forms.refused_nodes(m, gai, bsa, sched, build.ref_to_member), [(module, bad)])
+        with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Stalchild": tuple(enemy_forms.MOVES["CoopForm_Stalchild"])
+                                                 + (("Hide", 92, True),)}):
+            refused(*made(["Hide"]))
+        for world in ("InterruptDie", "InterruptSmallHit:Back", "Land", "Fall", "None"):
+            with self.subTest(command=world):
+                refused(*made(["Hide", world]))
+        refused(*made(["Hide"], links={0: [2], 1: [2]}))  # (a move of the row runs the module too)
+        refused(*made([]))  # (a pack file no command reaches: nothing proves it never runs)
+        interrupt = {"AI/EnemyCommon.interruptseq.root.ainb": fake_ainb(nodes=("Fake.action.record.module",))}
+        refused(*made(["Hide"], shared=interrupt))
 
     def test_the_rest_is_root_only_only_for_rest_root_only_kinds(self):
         # design-form-kinds-families-0143 R1: Wait 40 stays every kind's rest; check_form takes it as root_only only
@@ -734,6 +800,52 @@ class CheckFormTest(unittest.TestCase):
             with self.assertRaisesRegex(enemy_forms.FormError, "no AI of Enemy_Biri asks Wait"):
                 enemy_forms.check_form(packs["Enemy_Biri"], "Enemy_Biri", "CoopForm_Biri", gai,
                                        build.flatten_actor_param, build.ref_to_member)
+        # design-forms-missing-kinds-0152 phase 2: Sharp's and Flat's Vanish is refused too; the Big Poe and the field Poe
+        # have no EnemyAttack body sensor, so they are not rows (the rest of the check passes: root-only moves).
+        for brother in ("Enemy_Poe_Sharp", "Enemy_Poe_Flat"):
+            actor = "CoopForm_" + brother[len("Enemy_"):]
+            with mock.patch.dict(enemy_forms.MOVES, {actor: poe}):
+                with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Vanish"):
+                    enemy_forms.check_form(packs[brother], brother, actor, gai, build.flatten_actor_param,
+                                           build.ref_to_member)
+        # Phase 3: nor has the Skull Kid (its one attack is its shot); the Bari's holder is what makes its Biris.
+        poes = (("Walk", 1, True), ("BasicAttack", 112, True), ("Transform", 100, True))
+        skull = (("Walk", 1, True), ("BasicAttack:once", 112, True), ("Jump", 13, False))
+        scrub = (("Run", 4, True), ("BasicAttack", 112, True), ("Hide", 92, False), ("GetUp", 90, False))
+        for enemy, row in (("Enemy_Poe_Big", poes), ("Enemy_Poe_Hyrule", poes), ("Enemy_SkullKid", skull),
+                           ("Enemy_Scrub_Mad", scrub)):  # (phase 4: the Mad Scrub's one attack is a shot too)
+            actor = "CoopForm_" + enemy[len("Enemy_"):]
+            pack = read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
+            with mock.patch.dict(enemy_forms.MOVES, {actor: row}), \
+                    mock.patch.object(enemy_forms, "REST_ROOT_ONLY", (actor,)):
+                with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
+                    enemy_forms.check_form(pack, enemy, actor, gai, build.flatten_actor_param, build.ref_to_member)
+        # Phase 4 (R-reach): the rows before Dead Hand hold no refused node at all, so the rule changes none of their answers;
+        # Dead Hand is refused with its Appear mapped, the Mad Scrub's Do too, and a hit reaction's write (the Deku Scrub's
+        # small hit) stays refused.
+        def refused(enemy, moves=None):
+            pack = packs.get(enemy) or read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
+            bsa = byml.loads(pack[build.ref_to_member(dict(build.flatten_actor_param(pack, enemy))["BSARef"])])
+            sched = byml.loads(pack[build.ref_to_member(bsa["SchedulerParamPath"])])
+            return [t for _, t in enemy_forms.refused_nodes(pack, gai, bsa, sched, build.ref_to_member, moves)]
+
+        for enemy, _ in enemy_forms.FORMS[:49]:
+            self.assertEqual(refused(enemy), [], enemy)
+        hand = enemy_forms.MOVES["CoopForm_DeadHand"]
+        self.assertEqual(refused("Enemy_DeadHand"), ["OneShotSetGameDataBool"])
+        self.assertEqual(refused("Enemy_DeadHand", hand), [])
+        with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_DeadHand": hand + (("Appear", 95, False),)}):
+            with self.assertRaisesRegex(enemy_forms.FormError, "appear.module.ainb OneShotSetGameDataBool"):
+                enemy_forms.check_form(packs["Enemy_DeadHand"], "Enemy_DeadHand", "CoopForm_DeadHand", gai,
+                                       build.flatten_actor_param, build.ref_to_member)
+        self.assertEqual(refused("Enemy_Scrub_Mad", scrub), [])
+        self.assertEqual(refused("Enemy_Scrub_Mad", scrub + (("Do", 0, True),)), ["OneShotSetNonStructGameDataBool"])
+        self.assertEqual(refused("Enemy_Scrub_Deku", scrub), ["OneShotSetNonStructGameDataBool"])
+        hands = build.ref_to_member(
+            dict(build.flatten_actor_param(packs["Enemy_DeadHand"], "Enemy_DeadHand"))["ActorHolderRef"])
+        self.assertIn(b"Enemy_DeadHand_Hand", packs["Enemy_DeadHand"][hands])
+        split = build.ref_to_member(dict(build.flatten_actor_param(packs["Enemy_Bari"], "Enemy_Bari"))["ActorHolderRef"])
+        self.assertIn(b"Enemy_Biri", packs["Enemy_Bari"][split])
         holder = build.ref_to_member(dict(build.flatten_actor_param(packs["Enemy_Poe"], "Enemy_Poe"))["ActorHolderRef"])
         self.assertIn(b"Weapon_PoeCantera", packs["Enemy_Poe"][holder])
         # design-form-kinds-families-0143 phase 3: the Floormaster's Hide (its divide) and the Leevers' Disappear are
@@ -755,6 +867,50 @@ class CheckFormTest(unittest.TestCase):
                     mock.patch.object(enemy_forms, "REST_ROOT_ONLY", (actor,)):
                 with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Disappear"):
                     enemy_forms.check_form(pack, enemy, actor, gai, build.flatten_actor_param, build.ref_to_member)
+        # design-forms-missing-kinds-0152 phase 5: why neither the Leevers nor the Peahat are rows. The Leevers hurt by an
+        # entity attack, but their Run asks for sand; the Peahat hurts by bodies on layer AttackAll, by no entity attack.
+        common = read(os.path.join(romfs, *enemy_forms.FORM_SENSOR_HIT_PACK.split("/")))
+
+        def hit_and_layers(enemy):
+            pack = read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
+            comps = dict(build.flatten_actor_param(pack, enemy))
+            merged = lambda ref: enemy_forms._merged(build.ref_to_member(ref), build.ref_to_member, pack, common)
+            sensors = merged(merged(comps["PhysicsRef"])["ControllerSetPath"])["RigidBodySensorNamePathAry"]
+            layers = {e["Name"]: merged(e["FilePath"]).get("LayerSensor") for e in sensors}
+            return pack, merged(comps["SensorHitRef"]).get("IsUseAlwaysEntityAt"), layers
+
+        for enemy in ("Enemy_Leever", "Enemy_Leever_Big"):
+            pack, entity_at, layers = hit_and_layers(enemy)
+            self.assertIs(entity_at, True, enemy)
+            self.assertFalse({"EnemyAttack", "AttackAll"} & set(layers.values()), enemy)
+            run = {**gai, **pack}["AI/Leever.action.Run.module.ainb"]
+            self.assertIn(b"QueryPhysicsIsMaterialContactToSphere", run)
+        pack, entity_at, layers = hit_and_layers("Enemy_Peahat")
+        self.assertIsNot(entity_at, True)
+        self.assertEqual({n for n, layer in layers.items() if layer == "AttackAll"}, {"Head", "Kick", "Tail"})
+        self.assertNotIn("EnemyAttack", layers.values())
+        with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Peahat": (("Run", 4, False),)}):
+            with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
+                enemy_forms.check_form(pack, "Enemy_Peahat", "CoopForm_Peahat", gai, build.flatten_actor_param,
+                                       build.ref_to_member)
+        # design-forms-missing-kinds-0152 phase 6: why the Flare Dancer is no row. Its core has nothing that hurts; its fire
+        # body does, but has no action root and runs round a centre by its own AI.
+        flare = "Enemy_MiddleBoss_FlareDancer"
+        pack, entity_at, layers = hit_and_layers(flare)
+        self.assertIsNot(entity_at, True)
+        self.assertFalse({"EnemyAttack", "AttackAll"} & set(layers.values()))
+        with mock.patch.dict(enemy_forms.MOVES,
+                             {"CoopForm_MiddleBoss_FlareDancer": (("Run", 4, False), ("Jump", 13, False))}):
+            with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
+                enemy_forms.check_form(pack, flare, "CoopForm_MiddleBoss_FlareDancer", gai, build.flatten_actor_param,
+                                       build.ref_to_member)
+        fire, entity_at, layers = hit_and_layers(flare + "_FireBody")
+        self.assertIs(entity_at, True)
+        self.assertIn("EnemyAttack", layers.values())
+        self.assertNotIn("BSARef", dict(build.flatten_actor_param(fire, flare + "_FireBody")))
+        self.assertIn(b"MoveCenterPos", fire["AI/" + flare + "_FireBody.root.ainb"])
+        self.assertTrue(any(b"QueryFlareDancerFireBodyCalcCircleMoveDir" in data for member, data in fire.items()
+                            if member.endswith(".ainb")))
         guay = enemy_forms.MOVES["CoopForm_Guay"] + (("Disappear", 96, False),)
         with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Guay": guay}):
             with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Disappear"):
@@ -2192,6 +2348,36 @@ class FormShotKindsTest(unittest.TestCase):
                                                                   build.actor_param_path)
         self.assertEqual(byml.loads(villain_files[build.actor_param_path(villain)])["Components"]["ActorHolderRef"],
                          "?" + HOLDER)
+
+    def test_a_split_kind_has_no_holder_in_any_variant(self):
+        # design-forms-missing-kinds-0152 R-holder (the Bari): no Biri is made by the form, its copy, Foe or Villain.
+        from unittest import mock
+        m = holder_members(actor="Enemy_Biri")
+        with mock.patch.dict(enemy_forms.FORM_HOLDER_SHOTS, {}, clear=True):
+            kept = form(m)  # (any other kind keeps the enemy's holder)
+            ap = build.actor_param_path("CoopForm_Stalchild")
+            self.assertEqual(byml.loads(kept[ap])["Components"]["ActorHolderRef"], "?" + HOLDER)
+            with mock.patch.object(enemy_forms, "FORM_DROP_HOLDER", ("CoopForm_Stalchild",)):
+                with self.assertRaisesRegex(enemy_forms.FormError, "keeps an ActorHolder"):
+                    enemy_forms.check_form_holder(kept, "CoopForm_Stalchild", build.actor_param_path,
+                                                  build.ref_to_member)
+                files = form(m)
+                made = {"CoopForm_Stalchild": files}
+                name, made_files = enemy_forms.make_copy_variant(files, "CoopForm_Stalchild", build.actor_param_path)
+                made[name] = made_files
+                name, made_files = enemy_forms.make_foe_variant(files, "CoopForm_Stalchild", m, "Enemy_Stalchild",
+                                                                build.flatten_actor_param, build.ref_to_member,
+                                                                build.actor_param_path, shared_members())
+                made[name] = made_files
+                name, made_files = enemy_forms.make_villain_variant(files, "CoopForm_Stalchild", m, "Enemy_Stalchild",
+                                                                    build.flatten_actor_param, build.ref_to_member,
+                                                                    build.actor_param_path)
+                made[name] = made_files
+                self.assertEqual(len(made), 4)
+                for actor, pack in made.items():
+                    self.assertTrue(enemy_forms.drops_holder(actor), actor)
+                    comps = byml.loads(pack[build.actor_param_path(actor)])["Components"]
+                    self.assertNotIn("ActorHolderRef", comps, actor)
 
     def test_a_holder_not_making_the_bubble_leaves_the_kind_out(self):
         with self.assertRaisesRegex(enemy_forms.FormError, "never makes Fake_Bubble"):

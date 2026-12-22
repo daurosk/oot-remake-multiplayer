@@ -87,8 +87,22 @@ def parse_durations(text):
     return out
 
 
+def without_subcase_stack(block):
+    """A case's lines without doctest's "DEEPEST SUBCASE STACK REACHED" header and the indented names under it."""
+    out, stack = [], False
+    for line in block:
+        if line.startswith("DEEPEST SUBCASE STACK REACHED"):
+            stack = True
+        elif not (stack and line.startswith("  ")):
+            stack = False
+            out.append(line)
+    return out
+
+
 def failure_text(text):
-    """The output without the per-case duration lines and the case headers that carry nothing else."""
+    """The output without the per-case duration lines and the case headers that carry nothing else. A passed case with
+    subcases has more header under --duration ("DEEPEST SUBCASE STACK REACHED ..." and the subcases' names): that is no
+    failure either (it read as one: "rogue_hud_test 544 failed", fix-flaky-ctest-trio-0152)."""
     blocks, cur = [], []
     for line in text.splitlines():
         if SEPARATOR_RE.match(line):
@@ -99,8 +113,10 @@ def failure_text(text):
     blocks.append(cur)
     keep = []
     for b in blocks:
-        rest = [l for l in b if l.strip() and not DURATION_RE.match(l.rstrip("\r"))
+        rest = [l for l in without_subcase_stack(b) if l.strip() and not DURATION_RE.match(l.rstrip("\r"))
                 and not l.startswith("TEST CASE:") and not re.match(r"^.+(\(\d+\)|:\d+):\s*$", l)]
+        if any("): MESSAGE: " in l for l in rest) and not any("ERROR:" in l for l in rest):
+            continue   # (what a passed case says: enough of them pushed the failure itself out of the printed tail)
         if rest:
             keep.append("\n".join(l for l in b if not DURATION_RE.match(l.rstrip("\r"))).strip("\n"))
     return ("\n" + "=" * 79 + "\n").join(keep)

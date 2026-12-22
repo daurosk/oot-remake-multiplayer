@@ -69,8 +69,8 @@
 //   though both ask their moves (the Thief asks no Wait: its fight AI asks Search 73 instead). No shipped kind has
 //   such a node.
 // - Still not kinds (P7): Big Leever (asks only Run, RushAttack, Disappear, Appear: no stand-still move to ask on
-//   let go), Dark Link (no attack asked: its swings come from mirroring Link, no AI asks them), Flare Dancer (no
-//   attack asked; its fire is the second actor _FireBody, whose RideFireBody_* moves no AI asks), Poe Meg (no Walk
+//   let go), Dark Link (no attack asked: its swings come from mirroring Link, no AI asks them), Flare Dancer (its
+//   attacks are the second actor _FireBody's: phase 6 of design-forms-missing-kinds-0152 below), Poe Meg (no Walk
 //   or Run asked), the water ones (Stinger: Walk, BasicAttack, Wait: a water form puts Link in deep water, design-form-
 //   kinds-families-0143 phase 5, N6). Biri (no Wait asked),
 //   Peahat (no attack), Shell Blade (Swim only), Octorok/Skulltula/Amos/Deku Baba (no Walk or Run asked).
@@ -92,8 +92,8 @@
 // InterruptSpecialAction01 47, ...) are all in kInterruptVerbs already (check_form names none unknown). Not mapped:
 // Vanish 101 (Bubbles and Poe: the Poe's reaches OneShotDeathRequestDeath), Fly 7, Appear 95 (asked by the Bubbles'
 // and Biri's AI: the Appear ask of new rows is design-form-swap-effect's). Camera radius: each Enemy_<X>_Dictionary
-// (Bubble Blue / White 1.4, Red 1.5 and Biri 1.4 through $parent, Poe 1.8). Bari is left out (it splits into Biris on
-// death, an ActorHolder of its own).
+// (Bubble Blue / White 1.4, Red 1.5 and Biri 1.4 through $parent, Poe 1.8). Bari was left out here (it splits into Biris
+// on death, an ActorHolder of its own); design-forms-missing-kinds-0152 phase 3 below has it, without the holder.
 // design-form-kinds-families-0143 phase 3 (appendix C; the dump romfs read 2026-12-13): the ground kinds the old rules
 // left out, reached by root_only moves (design F3: in the action root, asked by none of the kind's AI). Asked
 // (asked_verbs): Floormaster Walk 1, Run 4, Wait 40, Hide 92, Appear 95; Gohma Larva Walk 1, Wait 40; Armos Wait 40,
@@ -133,6 +133,53 @@
 // row. All pass check_form. Not read: that a root-only swing or walk plays when asked (phase 7's read; the game code
 // is not on this PC); built by the guess rule, Dark Link and Meg log kRootGuess once per form. Camera radius:
 // Enemy_<X>_Dictionary (Dark Link 1.5, Meg 1.5, Amy 1.4, Beth 1.5, Joelle 1.5).
+// design-forms-missing-kinds-0152 phase 2 (the 1.1.1 romfs read 2026-12-22): Sharp and Flat ask Walk 1, BasicAttack 112,
+// Transform 100, Wait 40: the Poe's row; Vanish 101 is never mapped (OneShotDeathRequestDeath). Camera radius: each
+// Enemy_<X>_Dictionary (Sharp 2.2, Flat 2.3).
+// - Not kinds: Big Poe (its ControllerSet has only a Tgt sensor and it has no Shooter: its BasicAttack can hurt nobody)
+//   and the field Poe, Enemy_Poe_Hyrule (only a Tgt sensor too; its one attack is Strafe 3, which shoots
+//   PoeHyrule_Bullet_FireBall: that shot's body meets ground, objects and players only, so a form's would never hit an
+//   enemy). check_form refuses both ("no EnemyAttack sensor").
+// design-forms-missing-kinds-0152 phase 3 (the 1.1.1 romfs and main read 2026-12-22): the Big Green Bubble asks Walk 1,
+// Dash 169, Tired 215, Wait 40; its BasicAttack 112, RushAttack 116 and JumpAttack 114 are root only (kRootGuess); its one
+// attack body is a sensor (no shot, unlike the Green Bubble). The Bari asks Walk 1, BasicAttack 112, Disappear 96,
+// Appear 95, Shout 207, Wait 40; its Disappear only shuts its hurt sensor, so it is a hide pair. Its Shout is a pose: it
+// moves the attack sensors to layer 18, NoHit, while it plays (OneShotSensorHitRequestChangeAtLayer), so it hurts nobody.
+// Its split into three Biris is dropped (enemy_forms.py FORM_DROP_HOLDER). Camera radius: each Enemy_<X>_Dictionary (Big
+// Green Bubble 2.2, Bari 2.1).
+// - Not a kind: the Skull Kid. It has no attack body, only its shot SkullKid_Bullet, and by the code read a form's shot
+//   would not hurt an enemy (not seen in a game): OneShotShooterShoot (main+0x29408a0) hands the shot its LayerSensor
+//   input, which its AI leaves at 8, EnemyAttack; the shot keeps it (main+0x2eb2ca8, main+0x3036fd8) and the hit setup
+//   takes any layer but 18 over the pack's own (main+0x8d32a8, main+0x8d33c0); EnemyReceipt's mask (42487489) has no bit
+//   8. Not read to the end: two shot states take the shooter's side instead (main+0x303aa00, a player's is 7), and whether
+//   this bullet uses one. (Its Run has no clip in its AS: a row of it would only walk.)
+// design-forms-missing-kinds-0152 phase 4 (the 1.1.1 romfs and main read 2026-12-22): Dead Hand's AI asks BasicAttack 112,
+// StandUp 85, Wait 40 (also Dive, Flee, Hide, Turn, Appear); its Walk 1 and Walk:Crouch are root only (kRootGuess). Its bite's
+// body is a sensor (AtkHead). Never mapped: Appear 95, whose module writes the save (OneShotSetGameDataBool). Only that
+// command reaches the write, and an ask on a form that is not ours never runs (OnRequest), so the pack takes the row
+// (enemy_forms.py R-reach). So no hide pair: it would not come back up without Appear. Its hands (ActorHolder) are dropped.
+// Asked with no ZL target its bite and crouch are safe by the code: QueryIsBadConditionTargetActor (main+0x2a2a860) and
+// QueryTargetGetTargetPosActor (main+0x2af1aa0) answer an empty slot without reading it, and
+// QueryEnemyCheckEnableAttackFromPerceptionData (main+0x29ec8b0) tests the dropped perception receiver for null.
+// - Not a kind: the Mad Scrub. It has no attack body, only its shot ScrubDeku_DekuNut, shot as the Skull Kid's is
+//   (OneShotShooterShoot's LayerSensor input left at 8, EnemyAttack; the nut's own sensor is EnemyAttack too): the same
+//   reading, the same open point. If a form's shot is seen to hurt an enemy, both can join.
+// design-forms-missing-kinds-0152 phase 5 (the 1.1.1 romfs and main read 2026-12-22; nothing seen in a game): no row.
+// - Not a kind: Leever, Big Leever. Their touch does hurt (an entity attack: SensorHitParam IsUseAlwaysEntityAt), but their
+//   Run works on sand only: its module asks QueryPhysicsIsMaterialContactToSphere (main+0x2abb860: does the body touch
+//   ground that is not Sand), and then it plays Repel with no speed. Off sand a form would bounce in place, and they have
+//   no walk clip to use instead. Their Disappear ends the actor (OneShotActorSleepThis).
+// - Not a kind (open): Peahat. It has real attack bodies (Head, Kick, Tail), but on layer AttackAll, not EnemyAttack: a form
+//   needs a rule that takes those (enemy_forms.py attack_plan), and its Foe and Villain too. Not read: what a plain Wait 40
+//   does to it in the air (EnemyCommon.action.wait.module has no nodes). Its larvae are a shot: the Skull Kid's point.
+// design-forms-missing-kinds-0152 phase 6 (the 1.1.1 romfs and main read 2026-12-22; nothing seen in a game): no row.
+// - Not a kind: Flare Dancer. It is two actors. The core has no attack body and no entity attack, so it can hurt nothing
+//   (check_form refuses it). All its attacks are the fire body's (Enemy_MiddleBoss_FlareDancer_FireBody: a body on
+//   EnemyAttack, an entity attack, two fireballs), which has no action root: it is moved by its own AI. The core's
+//   RideFireBody_Run does hand it the place we ask, but its run goes round a centre: QueryFlareDancerFireBodyCalcCircle-
+//   MoveDir (main+0x29fade0) heads for centre + radius at an angle that grows every frame, and uses our place only once,
+//   for a first radius. The centre (MoveCenterPos) is set once, when the core gets on. So the stick could not steer it.
+//   Its fireballs also leave as the Skull Kid's shot does (LayerSensor 8, EnemyAttack).
 // Every kind is held in the fight brain verb LandBattle (860217336, kDrivenBrainVerb), whose AI names the node our
 // moves are asked with. Every ask node passes a TargetPos (the node's input of that name, same files): the moves get
 // a place ahead of the form (`places`), where the enemy's AI puts its foe.
@@ -293,7 +340,7 @@ inline constexpr std::string_view kRootGuess =
     "form root guess: a root-only move no AI asks plays when asked (phase 7); confirmed by 'form move: slot B verb "
     "112 asked and taken' with the swing seen, overturned by it refused or ending at once (then the row is out)";
 
-inline constexpr std::array<Kind, 45> kKinds{{
+inline constexpr std::array<Kind, 50> kKinds{{
     // design-form-move P1 (3) R1: run 0 (its AS has no Run clip, design-form-kinds-a R1).
     {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 0,
      .attack = {.verb = 112}, .sink = 96, .rise = 95,
@@ -564,6 +611,38 @@ inline constexpr std::array<Kind, 45> kKinds{{
      .attack = {.verb = 112}, .jump = {.verb = 100},
      .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
      .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    // design-forms-missing-kinds-0152 phase 2: Sharp and Flat, the Poe's row (all asked).
+    {.enemy = "Enemy_Poe_Sharp", .actor = "CoopForm_Poe_Sharp", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    {.enemy = "Enemy_Poe_Flat", .actor = "CoopForm_Poe_Flat", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    // design-forms-missing-kinds-0152 phase 3. Big Green Bubble: Y / B BasicAttack, X RushAttack, A JumpAttack (owner
+    // 12-09: every jump attack is on the jump button), ZR its Dash:Patrol, L its Tired. Move times: 90 frames when unread
+    // (a CHOICE, as the rows above).
+    {.enemy = "Enemy_Bubble_Green_Big", .actor = "CoopForm_Bubble_Green_Big", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112, .root_only = true}, .attack2 = {.verb = 116, .root_only = true},
+     .special = {.verb = 169, .variant = "Patrol"}, .jump = {.verb = 114, .root_only = true},
+     .poses = {{{.ask = {.verb = 215}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 60, .guess = kRootGuess},
+    // Bari: A its hide pair Disappear / Appear, L its Shout; made with its Appear (it drops into view).
+    {.enemy = "Enemy_Bari", .actor = "CoopForm_Bari", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .sink = 96, .rise = 95,
+     .poses = {{{.ask = {.verb = 207}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.1f, .appear = 95,
+     .attack_frames = 90, .a_frames = 72, .r_frames = 60},
+    // design-forms-missing-kinds-0152 phase 4. Dead Hand: Y / B its bite, L Walk:Crouch (its neck comes down as it creeps
+    // on), the next L StandUp. No A (its rise writes the save). reach: its bite's AttackAnimMaxDistance 3.8 m
+    // (DeadHandParam). r_frames: StandUp lifts the neck 0.013 a frame (AttackBeforeChaseAnimRateSpeed), 77 frames.
+    {.enemy = "Enemy_DeadHand", .actor = "CoopForm_DeadHand", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112},
+     .poses = {{{.ask = {.verb = 1, .variant = "Crouch", .root_only = true}, .leave = {.verb = 85}}}},
+     .places = true, .reach_m = 3.8f, .camera_radius_m = 3.2f, .appear = 0,
+     .attack_frames = 90, .a_frames = 0, .r_frames = 80, .guess = kRootGuess},
 }};
 
 // The row of form actor `actor` (none: not a kind).

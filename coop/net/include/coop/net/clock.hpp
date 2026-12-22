@@ -31,6 +31,14 @@ std::optional<ClockSample> clock_sample(std::uint64_t t0_client_send,
                                         std::uint64_t t1_server,
                                         std::uint64_t t2_client_receive);
 
+// The first rough sample, from HELLO out and WELCOME back. A join held for the host's answer (or the seed check) stamps
+// WELCOME at the let-in, near the end of that wait, so the midpoint would be half the wait ahead: at most the last
+// kWelcomeRoundUs count as the way there and back. Our server time is then at most half of that ahead, under
+// SlewedTime's step bound: it never steps back at the first PONG, so nothing stamped or timed by it before stands in the
+// way of what comes after (review-fix-late-stamp-title-0152). The round trip stays the whole one: any PONG is better.
+inline constexpr std::uint64_t kWelcomeRoundUs = 200'000;
+std::optional<ClockSample> welcome_sample(std::uint64_t hello_sent_us, std::uint64_t server_us, std::uint64_t now_us);
+
 // Keeps the last few samples. The round trip it reports is the latest one;
 // the offset is the one from the sample with the shortest round trip in the
 // window, which is the least wrong.

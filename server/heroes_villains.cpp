@@ -126,6 +126,21 @@ void HeroesVillains::add_malice(Player& p, double points, std::uint64_t now_us) 
 void HeroesVillains::start_malice(Player& p, std::uint64_t now_us) const {
   p.malice = rules().malice_start * double(kHvMaliceRaise);
   p.malice_at = now_us;
+  p.malice_told.reset();  // (a new meter is told though the number of raises is the old one's)
+}
+
+void HeroesVillains::tell_malice(HvResult& r, std::uint64_t now_us) {
+  for (auto& [n, p] : players_) {
+    if (!on() || !rules().malice || p.side != HvSide::villain) {
+      p.malice_told.reset();
+      continue;
+    }
+    const std::uint16_t points = malice(n, now_us);
+    const std::uint16_t raises = points / kHvMaliceRaise;
+    if (p.malice_told == raises) continue;
+    p.malice_told = raises;
+    r.out.push_back({n, MaliceState{n, points, 0, PossessReason::none}});
+  }
 }
 
 std::uint16_t HeroesVillains::malice(std::uint8_t player, std::uint64_t now_us) const {
@@ -147,6 +162,45 @@ bool HeroesVillains::spend_malice(std::uint8_t player, std::uint64_t now_us) {
   if (malice(player, now_us) < kHvMaliceRaise) return false;
   add_malice(players_[player], -double(kHvMaliceRaise), now_us);
   return true;
+}
+
+bool HeroesVillains::raise_due(std::uint8_t player, std::uint64_t now_us) {
+  auto it = players_.find(player);
+  if (it == players_.end()) return false;
+  Player& p = it->second;
+  if (p.raise_at && now_us < *p.raise_at + kRaiseGapUs) return false;
+  p.raise_at = now_us;
+  return true;
+}
+
+PossessReason HeroesVillains::check_raise(std::uint8_t player, std::string_view kind, const HvTarget& t,
+                                          std::uint64_t now_us) const {
+  if (!on() || !rules().malice) return PossessReason::mode_off;
+  auto it = players_.find(player);
+  if (it == players_.end() || it->second.side != HvSide::villain) return PossessReason::not_villain;
+  const Player& p = it->second;
+  if (p.villain_left == 0) return PossessReason::lives_spent;
+  if (p.taken) return PossessReason::taken;
+  if (t.outside || t.boss_room || t.busy) return PossessReason::event_or_boss_room;
+  if (!hv_kind(kind)) return PossessReason::kind;
+  if (!t.in_reach) return PossessReason::range;
+  if (near_hero(t)) return PossessReason::near_hero;
+  if (malice(player, now_us) < kHvMaliceRaise) return PossessReason::no_malice;
+  return PossessReason::none;
+}
+
+HvResult HeroesVillains::raise_answer(std::uint8_t player, std::uint8_t ask, PossessReason why, std::uint64_t now_us) {
+  HvResult r;
+  if (why == PossessReason::none && !spend_malice(player, now_us)) why = PossessReason::no_malice;
+  const std::uint16_t points = malice(player, now_us);
+  if (why == PossessReason::none) players_[player].malice_told = points / kHvMaliceRaise;  // (the answer tells it)
+  r.out.push_back({player, MaliceState{player, points, ask, why}});
+  return r;
+}
+
+bool HeroesVillains::near_hero(const HvTarget& t) const {
+  return (settings_.near_m > 0 && t.hero_m && *t.hero_m <= settings_.near_m) ||
+         (t.shielded_m && *t.shielded_m <= std::max<double>(settings_.near_m, kShieldTakeM));
 }
 
 void HeroesVillains::become(std::uint8_t player, HvSide side, SideReason why, std::uint64_t now_us) {
@@ -441,8 +495,7 @@ PossessReason HeroesVillains::check_take(std::uint8_t player, const ObjectId& id
   }
   if (!t.in_reach) return PossessReason::range;
   if (t.busy) return PossessReason::event_or_boss_room;
-  if (settings_.near_m > 0 && t.hero_m && *t.hero_m <= settings_.near_m) return PossessReason::near_hero;
-  if (t.shielded_m && *t.shielded_m <= std::max<double>(settings_.near_m, kShieldTakeM)) return PossessReason::near_hero;
+  if (near_hero(t)) return PossessReason::near_hero;
   if (t.engaged) return PossessReason::engaged;
   return PossessReason::none;
 }
@@ -630,6 +683,7 @@ bool HeroesVillains::round_from(bool host, std::uint8_t phase, std::uint64_t now
 
 HvResult HeroesVillains::tick(std::uint64_t now_us) {
   HvResult r;
+  tell_malice(r, now_us);
   if (!on() || phase_ != RoundPhase::running) return r;
   bool forfeited = false;
   for (auto& [n, p] : players_) {

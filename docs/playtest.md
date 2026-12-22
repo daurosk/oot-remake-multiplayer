@@ -341,7 +341,7 @@ lists all of them. In a session the sharing walk makes it. In solo play a light 
 places only, every 100 ms, only while the bridge is on): `solo` is `true` then, `owner` is `null`, and a `kill` or
 `hit` with an id is refused (strikes run in the sharing walk only).
 
-**`strike`** (in `state`, after a `kill` or `hit`): `{"seq":4,"result":"done","name":"Enemy_Example","id":2147483648}`, the objects walk's answer to the strike with that `seq` (the `strike_seq` of the `act` reply). `result` is `done` (the strike was made), `gone` (an id was given and no actor with that id and that name is in the walk's list now: nothing else is struck, there is no fallback to another actor of the name), `not shared` (the actor is in `get_world`'s list, but co-op does not share it, as with enemy shots and the Scrub Brothers: the walk does not see it as a target, so nothing is struck; this is not `gone`. One exception: a `kill` of a Gold Skulltula in Not shared mode (race, docs/world.md) is `done` on this game's own Skulltula, in this game only, since there it is each game's own enemy; the log line ends `this game's own (not shared)`), or `none with a life` (no actor to strike). The queue holds 16 strikes: a 17th is refused with "the strike queue is full" and has no `strike_seq`. It is absent until a strike was sent. Only the last strike is kept: a newer one replaces it.
+**`strike`** (in `state`, after a `kill` or `hit`): `{"seq":4,"result":"done","name":"Enemy_Example","id":2147483648}`, the objects walk's answer to the strike with that `seq` (the `strike_seq` of the `act` reply). `result` is `done` (the strike was made), `gone` (an id was given and no actor with that id and that name is in the walk's list now: nothing else is struck, there is no fallback to another actor of the name), `not shared` (the actor is in `get_world`'s list, but co-op does not share it, as with enemy shots and the Scrub Brothers: the walk does not see it as a target, so nothing is struck; this is not `gone`. One exception: a `kill` of a Gold Skulltula in Not shared mode (race, docs/world.md) is `done` on this game's own Skulltula, in this game only, since there it is each game's own enemy; the log line ends `this game's own (not shared)`), `none with a life` (no actor to strike), or `out of reach: ...` (only `hit ... real` on a boss: no player's sword or arrow could hit it now, so nothing is struck; the text says what to wait for. It is refused while the boss's own guard takes no hit (an invincibility count or every body in no-hit mode), while Phantom Ganon rides in a painting (`Run`) and while Volvagia is down a hole (`InGroundWait`); the last two go by the boss's move, because its guard does not refuse there. Other bosses' hidden moves are not measured: only their guard refuses). The queue holds 16 strikes: a 17th is refused with "the strike queue is full" and has no `strike_seq`. It is absent until a strike was sent. Only the last strike is kept: a newer one replaces it.
 
 **An empty `actors` list does not mean "nothing here".** Each empty list carries a `why`:
 
@@ -611,6 +611,42 @@ Standard library only; tested without a game by `tools/autotest/tests/test_kit_t
   `python -I tools/autotest/live.py replay [FILE ...] --session DIR [--lane N] [--log-dir DIR] [--dry-run] [--keep-going] [--delay S] [--include-reads] [--include-failed]`
 
   With no FILE it reads `calls.jsonl` of `--session`; several files are merged by time. It runs the calls in order, each as the server that made it (a player server: that game's bridge, on `--lane`'s ports; `oot-playtest` and `live`: the session's tools, so those need `--session`). Calls that only looked (`get_state`, `get_world`, `log`, `screenshot`, ...) and calls that failed the first time are left out unless you ask; it stops at the first call that fails now unless `--keep-going`; `--dry-run` lists what it would run. The calls are the same, the game is not: a replay starts from the state the first run started from (a save, the same warp), and a `step_until` or a walk may land on other frames. It is not logged again. Exit code 1 when a call failed; the progress goes to stderr, the result (`ran`, `skipped`, `failed`) to stdout.
+
+### Two games in one call (`tools/autotest/kit_session.py`)
+
+Tools of the session server (`mcp_playtest.py --session DIR`), for the steps testers wrote by hand in every run. They work
+on both games at once. Tested without a game by `tools/autotest/tests/test_live_session.py`; not yet run in one.
+
+- **`brief`**: one line for each game: map, position, life, age, event or loading, prompt, new co-op log lines.
+- **`both`**: script lines in both games at the same time (`script`, or `a` and `b`), then the brief and the new log
+  lines. The lines are `act`'s, so a button or the stick is held for a time with `hold ZL+B 30` or `stick 0 1 60`.
+- **`mark`** and **`lines`**: remember where both logs are, then read only what came after, with `match` and `drop`.
+  A log that was started again since the mark is read whole.
+- **`wait`**: until a log line or a state (`event == false and loading == false`) holds in A, B, both or either.
+  `hold_s` makes it last, `fail` ends the wait at once. On a time-out it says what each game last showed. Use it instead of a sleep.
+  A log line counts since the mark; without a mark, from the call on (`since` `start`: the whole log). `read_from` says which.
+  A state counts only while the game's frames move: a held or frozen game ends the wait as failed.
+- **`arrive`**: both players to a fight in one call: `preset`, `life`, `place`, `script`, then wait until every game sees
+  `boss` and hit it down to `boss_life` in all of them. It uses the session's own play-test ports only. It names the step that failed and stops there. The test hits are a set-up, never the proof of a kill.
+- **`shots`**: both games' screenshots at the same moment, and one enlarged picture of a piece of both (`crop`: `hearts`,
+  `bottom_right`, ... or `[x, y, width, height]` at 1280x720). A picture that was not made is an error.
+- **`compare`**: the actors of both games read at the same moment and matched: distance, life, and those only one game has.
+  Different maps are an error, and `left_out` says how many rows were cut.
+- **`longshot`**: one request of Longshot's own control bridge for what no other tool does: `sequence`, `option_get`,
+  `option_set`, `age`, `saves`, `record`, `play`, `mem_read_many`, `wait`. It has no memory writes, and a
+  recording is a bare file name in the session's `recordings` folder.
+- **`watch`**: what one game sends as it happens for some seconds: map, state, log and flag changes, in order.
+  Log lines come without the home folder and the user's name.
+
+Errors of the tools say what to do next where the kit knows it.
+
+**Games that `live.py` did not start.** `live.py attach --session DIR --pipe-a NAME --pipe-b NAME --port-a N --port-b N
+--log-a FILE --log-b FILE --commands-a FILE --commands-b FILE` writes a `session.json` for them, so these tools work there
+too. It starts nothing, and there is no watchdog, server or relaunch for such a session. A folder that already has a session, a
+pipe no game answers on, or a log file that is not there is refused.
+
+**One call per process.** `mcp_playtest.py --keep-setup` remembers the last `setup` of its `--log-dir`, for a shell script
+that starts the server once for each call.
 
 ### Kit doctor (`tools/autotest/kit_doctor.py`)
 

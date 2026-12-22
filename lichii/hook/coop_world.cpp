@@ -2,6 +2,7 @@
 #include "coop_world.h"
 #include "coop_dungeon.h"
 #include "coop_gold_mode.h"
+#include "coop_gs_item.h"
 #include "coop_pickups.h"
 #include "coop_seen.h"
 #include "coop_shop_sale.h"
@@ -17,6 +18,7 @@
 #include "coop/host/game_items.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop/protocol/spawn_guard.hpp"
 #include "coop/presence/show_delay.hpp"
 
 namespace CoopWorld {
@@ -26,22 +28,26 @@ namespace {
 // Every Obj_ pack of build e0f3ccfaf50065ae that has LifeRef and
 // DestructionRef (read from the romfs, 2026-11-09), by name part. Left out:
 // the chest Obj_TBox_A_04 (opening a chest is a flag, flags.md), shop
-// targets and moving obstacles (minigames), icicles and hammer pillars
+// targets and moving obstacles (minigames), the horseback archery's pots
+// Obj_Gerudo_HorsebackArcheryPot_* (audit-minigames-coop-0152: they stand
+// only while our own round runs and come back at its start, so one rider's
+// kept breaks would empty another rider's course), icicles and hammer pillars
 // (they fall or tilt rather than break: IsFaller shares their break, never
 // their fall), Obj_Well_CandleStick_A_03.
-constexpr std::array<std::string_view, 6> kPrefixes{
+constexpr std::array<std::string_view, 7> kPrefixes{
     "Obj_Pot_",          // pots, the respawning and dream ones too
     "Obj_BrokenBox_",    // crates
     "Obj_LiftRock_",     // rocks Link lifts and throws
     "Obj_BrokenRock_",   // rocks a bomb or hammer breaks
     "Obj_Plant_Grass_",  // grass
     "Obj_RedIce_",       // red ice (melted with blue fire: it goes, no life)
+    "Obj_Gerudo_PalmFruit_",  // the Desert Colossus palms' fruit (IsHungFruit)
 };
-constexpr std::array<std::string_view, 11> kParts{
+constexpr std::array<std::string_view, 10> kParts{
     "SignBoard_",  "Signboard_",  "GuidePost_",  // cuttable signs, every region's
     "CrackWall_",  "CrackFloor_",     // bombable walls and floors
     "BrokenRock_",                    // Goron and Death Mountain rocks
-    "BrokenIcePillar_", "SkullPot_", "ArcheryPot_", "Beehive_", "SpiderWeb_",
+    "BrokenIcePillar_", "SkullPot_", "Beehive_", "SpiderWeb_",
 };
 
 // The grass that is an actor without an Obj_Plant_Grass_ name: every pack
@@ -116,6 +122,14 @@ bool IsBreakableName(std::string_view name) {
     return false;
 }
 }  // namespace
+
+bool IsHungFruit(std::string_view name) {
+    // census-families-rest-0152 p12 (romfs 1.1.1): Obj_Gerudo_PalmFruit_A_01, 40 placed in DesertColossus, life 1,
+    // DestructionRef, DropRef (a heart, a nut or a rupee). Its AI (PalmFruit.root.ainb) binds it to a bone of its palm
+    // (QueryActorGetReferenceLinkSrcActor, OneShotModelBindSetModelBind). A hit on the palm (Obj_PalmTree.root.ainb:
+    // OneShotPalmTreeSendMessage; the palm itself has no drop node) lets it go, and it dies where it lands.
+    return name.starts_with("Obj_Gerudo_PalmFruit_");
+}
 
 bool IsMovable(std::string_view name) {
     if (!name.starts_with("Obj_") || name.find("BasePosAnchor") != std::string_view::npos) {
@@ -212,15 +226,7 @@ bool IsSeedGoldDrop(std::string_view name) {
     // Not "Obj_Token_Gold_Fall": only a broken pot, crate, ... drops it (pot_slice/targets.rs actor_of; a Skulltula
     // that keeps its token drops Obj_Token_Gold, slice/skull_kit.rs kit_actor). As a Skulltula's token it was deleted
     // near a Skulltula taken before, and its pick-up went out as that Skulltula's.
-    if (!name.starts_with("Obj_")) {
-        return false;
-    }
-    for (const std::string_view suffix : {std::string_view("_GS"), std::string_view("_GH")}) {
-        if (name.size() > 4 + suffix.size() && name.ends_with(suffix)) {
-            return true;
-        }
-    }
-    return false;
+    return CoopGsItem::IsGsItem(name);
 }
 
 std::uint64_t TokenId(std::uint64_t skulltula_hash) {
@@ -527,6 +533,12 @@ const std::string* SceneOfMessage(const proto::Message& m) {
     if (const auto* c = std::get_if<proto::SignCut>(&m)) {
         return &c->scene;
     }
+    if (const auto* d = std::get_if<proto::DropSpawn>(&m)) {
+        return &d->scene;
+    }
+    if (const auto* a = std::get_if<proto::DropAsk>(&m)) {
+        return &a->scene;
+    }
     return nullptr;
 }
 
@@ -594,6 +606,7 @@ void WorldSync::Reset() {
     skulltulas_.clear();
     skulltulas_seen_us_.clear();
     skulltulas_dead_.clear();
+    seed_items_.clear();
     owed_.clear();
     token_spots_.clear();
     // What TakenKey remembered belongs to the session that took it (review of
@@ -774,7 +787,17 @@ void WorldSync::Drain(std::uint64_t now_us) {
             }
             continue;
         }
-        if (const auto* b = std::get_if<proto::WorldBreak>(&m)) {
+        if (const auto* d = std::get_if<proto::DropSpawn>(&m)) {
+            if (CoopShopSale::SeedTokensElsewhere() && (d->flags & proto::drop_spawn::sourced) != 0 &&
+                d->source.kind == proto::ObjectKind::placed && IsGoldSkulltulaKey(d->source.value) &&
+                proto::spawn_guard::IsSkulltulaDropActor(d->actor)) {
+                seed_items_[d->source.value] = d->actor;
+            }
+        } else if (std::holds_alternative<proto::DropAsk>(m)) {
+            for (auto& [address, o] : objects_) {
+                o.named = false;  // a player came in: TellDrops says them again
+            }
+        } else if (const auto* b = std::get_if<proto::WorldBreak>(&m)) {
             if ((b->flags & proto::world_break::restored) != 0) {
                 broken_.erase(b->hash);
                 for (auto& [address, o] : objects_) {
@@ -1105,12 +1128,9 @@ void WorldSync::OweToken(std::uint64_t placement, const proto::Vec3& at, std::ui
         return;
     }
     if (CoopShopSale::SeedTokensElsewhere()) {
-        // audit-rando-coop-locations-0152: the seed put another item at the Skulltulas, and which one is here is not
-        // known: a token of ours would count one the seed never placed and set the spot's key, so its item was lost.
-        // The game that killed it has the item; left there, it comes back with its Skulltula.
-        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: no token made here (the "
-                                "seed's item lies in that game)");
-        return;
+        // The seed may have put another item here: a token of ours would count one the seed never placed and set the
+        // spot's key, so its item was lost. It waits for the name from a game that has it lying (SettleOwed).
+        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: its seed item is owed here");
     }
     Owed w;
     w.at = at;
@@ -1122,7 +1142,7 @@ std::vector<WorldSync::MadeToken> WorldSync::MadeTokens() const {
     std::vector<MadeToken> made;
     for (const auto& [placement, w] : owed_) {
         if (w.made) {
-            made.push_back({placement, w.at, w.actor});
+            made.push_back({placement, w.at, w.actor, w.name});
         }
     }
     return made;
@@ -1151,15 +1171,21 @@ void WorldSync::SettleOwed(std::uint64_t now_us, Out& out) {
         }
         if (!w.made) {
             if (!tokens.empty()) {
-                out.notes.push_back(Line("world: %016llx %s owed here: our game made it itself", placement, "Obj_Token_Gold", ""));
+                out.notes.push_back(Line("world: %016llx %s owed here: our game made it itself", placement, tokens.front()->name, ""));
                 it = owed_.erase(it);
                 continue;
             }
-            if (now_us >= w.due_us) {
+            if (CoopShopSale::SeedTokensElsewhere()) {
+                const auto item = seed_items_.find(placement);
+                w.name = item != seed_items_.end() ? item->second : std::string();
+            } else {
+                w.name = "Obj_Token_Gold";
+            }
+            if (now_us >= w.due_us && !w.name.empty()) {
                 w.made = true;
                 out.notes.push_back(Line("world: %016llx %s owed here (its Gold Skulltula died in another game, "
                                          "none made here): made by us",
-                                         placement, "Obj_Token_Gold", ""));
+                                         placement, w.name, ""));
             }
             ++it;
             continue;
@@ -1168,10 +1194,37 @@ void WorldSync::SettleOwed(std::uint64_t now_us, Out& out) {
         for (Object* o : tokens) {
             if (w.actor != 0 && o->address != w.actor) {
                 o->remove = true;
-                out.notes.push_back(Line("world: %016llx %s made twice here: our game's own deleted", placement, "Obj_Token_Gold", ""));
+                out.notes.push_back(Line("world: %016llx %s made twice here: our game's own deleted", placement, o->name, ""));
             }
         }
         ++it;
+    }
+}
+
+void WorldSync::TellDrops(std::uint64_t now_us, Out& out) {
+    if (!CoopShopSale::SeedTokensElsewhere() || CoopGoldMode::OwnSkulltulas()) {
+        return;  // every Skulltula leaves a token: nothing to name
+    }
+    for (auto& [address, o] : objects_) {
+        if (o.named || o.remove || !IsGoldToken(o.name) || !Finite(o.position) ||
+            !proto::spawn_guard::IsSkulltulaDropActor(o.name)) {
+            continue;
+        }
+        const std::uint64_t placement = PlacementOfTokenId(o.hash);
+        if (placement == 0 || IsSkulltulaTaken(placement)) {
+            continue;
+        }
+        o.named = true;
+        proto::DropSpawn d;
+        d.id = {proto::ObjectKind::made, self_, placement};
+        d.scene = scene_;
+        d.actor = o.name;
+        d.position = o.position;
+        d.time_us = now_us;
+        d.flags = proto::drop_spawn::sourced;
+        d.source = {proto::ObjectKind::placed, 0, placement};
+        out.send.emplace_back(std::move(d));
+        out.notes.push_back(Line("world: randomizer: %016llx left %s here: named to the other games", placement, o.name, ""));
     }
 }
 
@@ -1209,6 +1262,12 @@ void WorldSync::TakenKey(std::uint64_t placement) {
         o.remove = true;
         refund_notes_.push_back(gold ? "world: a Gold Skulltula here goes (its key is 1)"
                                     : "world: a Gold Skulltula's token here goes (its key is 1)");
+    }
+}
+
+void WorldSync::NotTaken(std::uint64_t address) {
+    if (const auto it = objects_.find(address); it != objects_.end()) {
+        it->second.not_taken = true;
     }
 }
 
@@ -1337,6 +1396,12 @@ void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
             out.lives.push_back({o.address, 0, 0, {}});
         }
         o.life_written_us = now_us;
+        // census-families-rest-0152 p12 review: the breaker threw it and its moves came with its break (both in one
+        // walk after a stall, or held by KeepsForTrigger), so Move never followed them: still its mover's roll.
+        if (const auto r = remote_.find(o.hash); !o.ours && !o.hung && r != remote_.end() && !r->second.place &&
+                                                 !r->second.samples.empty() && r->second.player == b.player) {
+            o.followed_us = now_us;
+        }
         out.notes.push_back(Line("world: %016llx %s broken by another player%s", o.hash, o.name,
                                  o.life ? "" : " (no life: deleted after a wait)"));
         if (b.player != 0 && o.name.starts_with("Obj_Pot_")) {
@@ -1567,8 +1632,9 @@ bool WorldSync::KeepsForTrigger(const Object& o, const char* what, Out& out) {
 
 void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
                      const std::optional<proto::Vec3>& player, Out& out) {
-    if (o.faller || o.key || o.kept) {
-        // Its fall (or its taking) is the break, not a move. A door's lock is
+    if (o.faller || o.key || o.kept || o.hung) {
+        // Its fall (or its taking) is the break, not a move (a palm fruit in the other games still hangs from its
+        // palm's bone, which would fight every place written). A door's lock is
         // moved by its own game only: the two locks of a door part by 0.25 m
         // when a player comes near (run lock-open, 2026-11-12: sent as moves
         // and held in place in the other game).
@@ -1929,6 +1995,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         skulltulas_seen_us_.clear();
         skulltulas_dead_.clear();
         owed_.clear();  // a token we made goes with its room; the keys say the rest
+        seed_items_.clear();
         anchor_holds_.clear();
         anchor_of_.clear();  // the next room's anchors are new actors
         std::lock_guard lock(inbox_mutex_);
@@ -2073,6 +2140,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             o.grass = IsGrassActor(s.name);
             o.sign = IsSign(s.name);
             o.faller = faller;
+            o.hung = IsHungFruit(s.name);
             o.twin = twin;
             o.key = key;
             if (token) {
@@ -2152,7 +2220,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         if (life) {
             const bool died = o.life && *o.life > 0 && *life <= 0;
             o.life = life;
-            if (died && o.breakable) {
+            if (died && o.breakable && !o.not_taken) {
                 LocalBreak(o, now_us, "life 0", out);
             }
         }
@@ -2189,7 +2257,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
                                (!taken_skulltulas_.empty() && o.name == "Enemy_Skulltula_Gold" &&
                                 IsSkulltulaTaken(o.hash));
             const bool moved = Distance(o.position, o.first_position) >= 0.5f;
-            if (!taken && from_link <= (moved ? kBreakNearM : kBreakReachM)) {
+            if (!taken && !o.not_taken && from_link <= (moved ? kBreakNearM : kBreakReachM)) {
                 gone_.push_back({o, now_us});
             }
         }
@@ -2199,6 +2267,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         it = objects_.erase(it);
     }
     SettleOwed(now_us, out);
+    TellDrops(now_us, out);
     if (!player) {
         for (const Gone& g : gone_) {
             if (const auto b = broken_.find(g.object.hash); b != broken_.end() && b->second.lent) {

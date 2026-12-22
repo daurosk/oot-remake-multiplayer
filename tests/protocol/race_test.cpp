@@ -64,7 +64,7 @@ using Public = List<Hello, Welcome, Refused, PlayerJoined, PlayerLeft, Ping, Pon
                     LocalJoin, LocalJoined, LocalLeave, LinkSound, LinkEffect, EnemySound, PlayerLook, JoinKnock, JoinAllow, PvpStrike,
                     PvpResult, PvpNative, Emote, PartyWaitMode, NaviSample, NaviState, PlayerInput, PlayerForm, FormMoves, KillCredit,
                     HorseHit, PlayerName, OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore, OcarinaBend, Whisper,
-                    HvReady, HvPreflight, HvSetup, GrabState, EventRing,
+                    HvReady, HvPreflight, HvSetup, MaliceState, RaiseAsk, GrabState, EventRing,
                     PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody, LobbyBans, LobbyBanEdit>;
 using Envelope = List<LocalSample, LocalMessage>;   // judged by what they carry
 

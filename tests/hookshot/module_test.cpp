@@ -1581,6 +1581,19 @@ TEST_CASE("hookshot: the event pause (patch 0067, design-pause-run-v2 phase 1): 
     CHECK(dbno.find("Step(guest, unseen_, Pending::unseen, want_.emitter, main_base, want_.lying)") != std::string::npos);
 }
 
+TEST_CASE("hookshot: the PvP stun asks with the crawl's own-ask of our Link, no copy kept (fix-stale-ai-node-new-link-0152)") {
+    // A node kept by the stun outlived its Link over a scene change or a save load. The crawl forgets it with the Link.
+    const std::string stun = ReadFile(kRepo / "lichii" / "hook" / "coop_pvp_stun_game.cpp");
+    const std::size_t from = stun.find("struct State {");
+    REQUIRE(from != std::string::npos);
+    const std::string state = stun.substr(from, stun.find("\n};", from) - from);
+    CHECK(state.find("node") == std::string::npos);
+    CHECK(state.find("bsa") == std::string::npos);
+    CHECK(stun.find("TheCrawl().LinkAsk()") != std::string::npos);
+    CHECK(stun.find("RequestFromAction(action, own.node)") != std::string::npos);
+    CHECK(stun.find("c.x[0] = own.bsa;") != std::string::npos);
+}
+
 TEST_CASE("hookshot: the camera switcher (patch 0064, cam-shake-0131) is one row after 0059's, the Crawl bit is set there, on the game's thread") {
     // patches-v4 0014 (v3 0064): one wrap site, the module's id.
     const std::string patch = V4("0014-coop-v4-world-wraps.patch");
@@ -2694,6 +2707,7 @@ TEST_CASE("hookshot: the mods start before co-op at the game's start (start-orde
     REQUIRE(share != std::string::npos);
     CHECK(shops < share);
     CHECK(runtime.find("CoopShopSale::SetSeedTokensElsewhere(") < share);
+    CHECK(runtime.find("CoopShopSale::SetPlaysSeed(") < share);
 }
 
 TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's F1 menu with co-op's tabs") {
@@ -3670,7 +3684,7 @@ TEST_CASE("hookshot: rca-trial-start-warp-0144: the trial's steps wait for our L
     // The teleport glue: no hold only for the arrival watch's retry any more; Local::link from the reading.
     const std::string glue = ReadFile(kRepo / "lichii" / "hook" / "coop_teleport_game.cpp");
     CHECK(glue.find("map_retry &&") == std::string::npos);
-    CHECK(glue.find("g.map_ask.Tick(local, main_base != 0, now)") != std::string::npos);
+    CHECK(glue.find("g.map_ask.Tick(local, main_base != 0, game_now)") != std::string::npos);
     CHECK(glue.find("local.link = reading->link_actor;") != std::string::npos);
     CHECK(glue.find("if (CoopSave::OnTitle()) DropMapChange(") != std::string::npos);
     // Heroes vs Villains: the session over, another setup, arrived or given up: its ask ends too.

@@ -47,7 +47,8 @@ TEST_CASE("rogue effects phase C: FiresInForm over every row of the arsenal") {
     for (const re::Row& row : CoopRogueArsenal::kRows) {
         CAPTURE(row.id);
         const bool want = row.kind != CoopRogueArsenal::Kind::item &&
-                          (row.block == CoopRogueArsenal::Block::make || row.block == CoopRogueArsenal::Block::vitals);
+                          (row.block == CoopRogueArsenal::Block::make || row.block == CoopRogueArsenal::Block::vitals ||
+                           row.block == CoopRogueArsenal::Block::area);  // (cool-abilities 4.4: centred on the form)
         CHECK(re::FiresInForm(row) == want);
         (want ? fire : rest) += 1;
         re::Hold form;

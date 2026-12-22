@@ -301,10 +301,12 @@ void Run::Cancel() {
     owner_ = true;
     left_ms_ = 0;
     level_party_ = 0;
+    orphaned_ = false;
     dirty_ = dirty_ || was_on;   // (the cleared value goes out once)
 }
 
 void Run::Mirror(const RunInfo& in, std::uint64_t now, std::uint64_t wall) {
+    orphaned_ = false;
     if (in.state == RunState::idle) {
         info_ = RunInfo{};
         owner_ = true;
@@ -323,7 +325,7 @@ void Run::Mirror(const RunInfo& in, std::uint64_t now, std::uint64_t wall) {
 }
 
 bool Run::TakeOver(std::uint64_t now) {
-    if (owner_ || info_.state == RunState::idle) return false;
+    if (owner_ || orphaned_ || info_.state == RunState::idle) return false;
     const RunInfo at = Now(now);
     const std::uint32_t in = InState(now);
     const std::uint32_t left = in >= left_ms_ ? 0 : left_ms_ - in;   // (the state's time left, as run on)
@@ -345,12 +347,31 @@ bool Run::TakeOver(std::uint64_t now) {
 }
 
 bool Run::HostCancelled(bool cleared) const {
-    return cleared && !owner_ && info_.state != RunState::idle && info_.state != RunState::leaving;
+    return cleared && !owner_ && !orphaned_ && info_.state != RunState::idle && info_.state != RunState::leaving;
 }
 
 bool Run::HostLost(std::uint64_t wall) const {
-    return !owner_ && info_.state != RunState::idle && info_.state != RunState::leaving && wall >= heard_at_ &&
-           wall - heard_at_ >= kNoHostMs;
+    return !owner_ && !orphaned_ && info_.state != RunState::idle && info_.state != RunState::leaving &&
+           wall >= heard_at_ && wall - heard_at_ >= kNoHostMs;
+}
+
+bool Run::Orphan(std::uint64_t now, std::uint64_t wall) {
+    if (owner_ || orphaned_) return false;
+    switch (info_.state) {
+    case RunState::countdown:
+    case RunState::waves:
+    case RunState::over: Enter(RunState::result, now); break;
+    case RunState::result: break;
+    default: return false;
+    }
+    orphaned_ = true;
+    orphan_at_ = wall;
+    dirty_ = false;   // (ours alone: nothing on the wire)
+    return true;
+}
+
+bool Run::OrphanDone(std::uint64_t wall) const {
+    return orphaned_ && wall >= orphan_at_ && wall - orphan_at_ >= kOrphanResultMs;
 }
 
 UnderHost OwnerUnderHost(bool owner, RunState state, bool connected, std::uint8_t host, std::uint8_t self,
@@ -364,6 +385,7 @@ UnderHost OwnerUnderHost(bool owner, RunState state, bool connected, std::uint8_
 void Run::Drop(std::uint64_t now) {
     if (info_.state == RunState::idle) return;
     owner_ = true;
+    orphaned_ = false;
     info_ = Now(now);
     if (info_.state != RunState::leaving) Enter(RunState::leaving, now);
     ever_sent_ = false;   // (a guest's own end: nothing to clear on the wire)

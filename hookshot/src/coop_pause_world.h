@@ -942,5 +942,8 @@ std::uint64_t QuestionStartUs() noexcept;
 // The ocarina's notes screen among `screens` (patch 0018's running screens, CoopMapPage::Menu::screens): OcarinaShows
 // on each screen's vtable and state, read from the game. Any thread.
 bool OcarinaOpen(const std::uint64_t* screens, std::uint32_t count) noexcept;
+// Unit tests only: the module's clock (microseconds) becomes now_us, so a test steps time itself; nullptr = the steady
+// clock again. The game never calls it.
+void SetClockForTest(std::uint64_t (*now_us)()) noexcept;
 
 }  // namespace CoopPauseWorld

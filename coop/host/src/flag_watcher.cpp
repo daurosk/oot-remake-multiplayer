@@ -181,7 +181,7 @@ std::size_t FlagWatcher::keep_local(std::span<const FlagKey> keys) {
 }
 
 bool FlagWatcher::share_one_way(FlagKey key) {
-  if (key.kind != FlagKeyKind::named || local_.contains(key) || !one_way_.insert(key).second) return false;
+  if (local_.contains(key) || pickups_.contains(key) || !one_way_.insert(key).second) return false;
   shared_.add(key);
   return true;
 }
@@ -488,7 +488,8 @@ bool FlagWatcher::share_pickup_named(FlagKey key) {
 void FlagWatcher::note_for_others(FlagStore& store, const FlagEntry& entry) {
   note_reward_received(store, entry);  // row 272
   const FlagKey key = key_of(entry);
-  const bool noted = key.kind == FlagKeyKind::key64 || pickups_.contains(key);
+  // (a one-way key's object stays where it is: only its room state came, nothing was taken)
+  const bool noted = (key.kind == FlagKeyKind::key64 && !one_way_.contains(key)) || pickups_.contains(key);
   if (!noted || entry.kind != protocol::FlagKind::boolean || entry.value == 0) return;
   const auto source = guard_source_.find(key);
   if (source == guard_source_.end() && written_for_others_.size() >= kMaxWrittenForOthers) return;

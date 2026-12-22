@@ -37,6 +37,12 @@ inline bool SpiritOn(bool villain, bool formed, bool carried, bool carrying) {
     return villain && !formed && !carried && !carrying;
 }
 
+// The forms button as Spirit::Step reads it (Input::button): seen in an enemy too, or the press that leaves the enemy,
+// still down when the spirit comes on, looks like a new press and also hops (fix-hv-stuck-form).
+inline bool ButtonSeen(bool villain, bool formed, bool active, bool yielding, bool held) {
+    return held && ((villain && formed) || (active && !yielding));
+}
+
 // The spirit's fairy for the other games (CoopFormCopiesGame::SetOurs, sent as PLAYER_FORM): on while the spirit is
 // on; off once, on the frame the spirit ends, unless an enemy form took over (the forms' frame says ours then). With
 // Enemy forms off the forms' frame does not run, so nothing else turns the fairy off: without the off the others
@@ -131,6 +137,8 @@ private:
 // The chat line a player gets on becoming a spirit (Q5: no automatic rise on stairs or ledges, X rises).
 inline constexpr std::string_view kButtonsLine =
     "Spirit: stick flies, X up, B down, A at a ladder or crawlspace, left stick press hops to a Hero";
+// After it, with Malice spawns on (design-hv-open-options-0152 M2).
+inline constexpr std::string_view kRaiseLine = "Spirit: Y beside an enemy raises one more of it (Malice)";
 inline constexpr std::uint64_t kButtonsLineGapMs = 30000;  // (not again this soon: every possession's end is one)
 
 // design-hv-villain-world-0143 L2 (row 941: what a side change did), said once kSideLineMs after it.

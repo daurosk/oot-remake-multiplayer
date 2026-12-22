@@ -707,6 +707,7 @@ struct Stats {
   std::uint64_t new_players_asked = 0;   // joins held for the host after a ban: a player it does not know
   std::uint64_t old_games_asked = 0;     // ... of them, an old game (no PLAYER_ID: never known)
   std::uint64_t joins_known = 0;         // let in without asking: a player the host knows (coop-known.txt)
+  std::uint64_t version_refused_again = 0;  // refused for their version again: counted, not logged or told
   std::uint64_t old_games_refused = 0;   // a dedicated server with a ban: an old game refused (wrong_coop_version)
   std::uint64_t newcomers_refused = 0;   // a dedicated server's newcomers door closed: a newcomer refused
   std::uint64_t newcomers_closed = 0;    // times the door closed by itself (auto_close)
@@ -897,6 +898,9 @@ struct Stats {
   std::uint64_t hv_start_refused = 0;     // HV_SETUP Start while the preflight fails (design-hv-setup-menu-0144)
   std::uint64_t hv_takes = 0;
   std::uint64_t hv_take_refused = 0;
+  std::uint64_t hv_raises = 0;            // RAISE_ASK allowed and paid
+  std::uint64_t hv_raise_refused = 0;     // answered with a reason
+  std::uint64_t hv_raise_dropped = 0;     // within a second of that player's last one: no answer
   std::uint64_t kept_by_possession = 0;   // a hand-over refused: a Villain holds the enemy
   std::uint64_t horse_hits_relayed = 0;   // HORSE_HIT passed on to the horse's player
   std::uint64_t horse_hits_dropped = 0;   // no fresh ride, other scene, ridden with PvP off, to itself
@@ -1284,6 +1288,8 @@ class Session {
     std::string sample_scene;
     // design-sync-smoothness-0152 P2: its newest PLAYER_SAMPLE taken (protocol::late_stamp).
     protocol::SampleTime newest_sample;
+    // fix-late-stamp-title-0152: when its game last said it is on the title (an empty OBJECT_PRESENT; 0: never).
+    std::uint64_t title_us = 0;
     std::string present_scene;
     // fix-scene-relay-order-0143: the newest scene it has named in any message (a sample, OBJECT_PRESENT, a scene
     // relay), as they came, and the one before it. A scene relay naming the newest is its own even before the first
@@ -1764,6 +1770,9 @@ class Session {
   void on_pvp_hit(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
   // Heroes vs Villains (docs/heroes-villains.md): sides, takes and rounds in hv_.
   void on_possess_ask(ConnectionId id, Connection& c, const protocol::PossessAsk& m, std::uint64_t now_us);
+  void on_raise_ask(Connection& c, const protocol::RaiseAsk& m, std::uint64_t now_us);
+  // Its own game's BOSS_ROOM says it is in a boss room of its scene now.
+  static bool in_boss_room(const Connection& c, std::uint64_t now_us);
   void hv_send(const HvResult& r);
   // Heroes vs Villains setup (design-hv-setup-menu-0144): the preflight from what the server holds, sent to all on a
   // change while staged or started (at most once a second); the stage to all when it changed; the host's HV_SETUP.
@@ -2014,7 +2023,27 @@ class Session {
   // why: more for the server's log (which version is older), or empty.
   void refuse(ConnectionId id, Connection& c, protocol::RefuseReason reason,
               std::uint64_t now_us, const std::string& why = {},
-              std::optional<protocol::JoinWorld> world = std::nullopt);
+              std::optional<protocol::JoinWorld> world = std::nullopt, bool logged = true);
+  // fix-version-mismatch-told-0152: a game refused for its version (or its game build) may knock again and again, and
+  // joining again cannot help. The log says it once per player name and version, with a count of the rest; the hosting
+  // player's chat says `line` ("" nothing) once. A dedicated server has no host to tell: its log, once per
+  // kVersionToldUs. `name` came before any password: checked, and the chat lines are capped.
+  struct VersionTold {
+    std::uint64_t since = 0;
+    std::uint32_t again = 0;  // refusals since the last log line
+    bool said = false;        // the host's chat has it
+    protocol::RefuseReason reason{};
+  };
+  // True the first time (the log line is due).
+  bool tell_version_once(protocol::RefuseReason reason, const std::string& name, const std::string& version,
+                         const std::string& line, std::uint64_t now_us);
+  void refuse_version(ConnectionId id, Connection& c, protocol::RefuseReason reason, std::uint64_t now_us,
+                      const std::string& why, const protocol::Hello& hello);
+  // The counts due (`all`: every one now, the session is empty).
+  void count_version_refusals(std::uint64_t now_us, bool all = false);
+  std::map<std::string, VersionTold> version_told_;
+  std::uint64_t version_chats_since_ = 0;
+  std::uint32_t version_chats_ = 0;
   // `why` goes into the log line: every drop says its reason.
   void remove_player(ConnectionId id, protocol::LeaveReason reason, std::uint64_t now_us,
                      const std::string& why = {});
@@ -2061,6 +2090,10 @@ class Session {
   // The client a joiner runs, for the server's log (docs/crossplay.md): its HELLO's build_id, printable ASCII only, at
   // most 48 characters; "unnamed" when none.
   static std::string client_label(const std::string& build_id);
+  // Version refusals (tell_version_once):
+  static constexpr std::uint64_t kVersionToldUs = 600'000'000;  // 10 minutes
+  static constexpr std::size_t kMaxVersionTold = 32;            // names kept; those past it share one entry, untold
+  static constexpr std::uint32_t kMaxVersionChats = 4;          // host chat lines per kVersionToldUs
 
  private:
   SessionConfig config_;

@@ -863,6 +863,14 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
             }
             return;
         }
+        if (kind == Kind::intro && f.intro_refused) {  // (its room may ask every frame: said once per fight)
+            if (!std::exchange(f.intro_refused_said, true)) {
+                out.log.push_back(label + ": our game asked it again " +
+                                  std::to_string((now_us - std::min(now_us, played_at_[b][0])) / 1'000'000) +
+                                  " s after it ended here, not taken (refused at the request): one intro per fight");
+            }
+            return;
+        }
         if (++f.not_taken <= 2) {  // fix-boss-end-hold-0144: a held ask is refused every frame
             out.log.push_back(label + ": our game did not take it");
         }
@@ -1201,6 +1209,8 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         Fight& f = fights_[b];
         played_at_[b][playing_->kind == Kind::intro ? 0 : 1] = now_us;  // C4
         if (playing_->kind == Kind::intro) {
+            f.intro_over = true;  // fix-phantom-intro-replay-0152
+            f.unmade_since = 0;
             if (f.phase == Phase::intro && f.starter == local.self) {
                 f.phase = Phase::fight;
                 f.at = now_us;
@@ -1369,7 +1379,31 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
     // refuses those itself, as it always has: hs-gohma-death 20261115-191432 B, about 50 asks.)
     for (std::size_t i = 0; i < fights_.size(); ++i) {
         if (!local.event && fights_[i].death_played && Here(static_cast<std::uint8_t>(i), local)) {
-            out.refuse_deaths |= static_cast<std::uint16_t>(1u << i);
+            out.refuse_deaths |= 1u << i;
+        }
+    }
+    // fix-phantom-intro-replay-0152: one intro per fight too. The Forest Temple's room asked Phantom Ganon's appear
+    // setting again and again in his fight; taken, it replayed his intro over it (Skip never skips a boss's own
+    // setting: skipping it left the player held, report #30), and the watch took that long event for his death.
+    for (std::size_t i = 0; i < fights_.size(); ++i) {
+        Fight& f = fights_[i];
+        f.intro_refused = false;
+        if (!f.intro_over) {
+            continue;
+        }
+        // (Only in his area, with a body of his in our game: a Link who walked out needs the room's ask to make him.)
+        const CoopBoss::Room* room = RoomOf(kBosses[i]);
+        if (room != nullptr && local.scene == room->scene && local.boss_made == true && !local.boss_gone &&
+            Here(static_cast<std::uint8_t>(i), local)) {
+            f.unmade_since = 0;
+            if (!local.event && !playing_ && (f.phase == Phase::intro || f.phase == Phase::fight)) {
+                f.intro_refused = true;
+                out.refuse_deaths |= 1u << (i + 16);
+            }
+        } else if (f.unmade_since == 0) {
+            f.unmade_since = std::max<std::uint64_t>(now_us, 1);
+        } else if (now_us - f.unmade_since >= kIntroUnmadeUs) {
+            f.intro_over = false;
         }
     }
     MergeStep(local, now_us, out);  // fix-twinrova-merge-0144
@@ -1393,6 +1427,13 @@ const char* Director::DeathHold(std::uint8_t boss) const {
         return "the boss director plays its death";
     }
     const Fight& f = fights_[boss];
+    // fix-volvagia-death: a death held for its shared start is not asked yet. The beaten set given in that wait marks
+    // the death event as played, so every game dropped its ask of it at the shared time. Both waits end by themselves
+    // (ScheduleStep: the held ask taken, or asked again and given up; the join at its time).
+    if ((!f.held.empty() && !f.held_done && f.held_kind == Kind::outro) ||
+        (f.join_at != 0 && f.join_kind == Kind::outro)) {
+        return "the wait for its death's shared start";
+    }
     if (f.wait_copy_since != 0) {
         return "the wait for our copy of it to read dead";
     }
@@ -1407,8 +1448,8 @@ const char* Director::DeathHold(std::uint8_t boss) const {
     return start ? "an outro_start of it not yet taken by the boss director" : nullptr;
 }
 
-std::atomic<std::uint16_t>& RefusedDeaths() {
-    static std::atomic<std::uint16_t> mask{0};
+std::atomic<std::uint32_t>& RefusedDeaths() {
+    static std::atomic<std::uint32_t> mask{0};
     return mask;
 }
 
@@ -1427,8 +1468,23 @@ std::atomic<std::uint32_t>& HeldAsks() {
     return mask;
 }
 
+std::optional<std::string> AskLines::Line(std::string_view name, bool taken, bool by_us) {
+    const auto it = refused_.find(name);
+    if (taken) {
+        if (it != refused_.end()) {
+            refused_.erase(it);
+        }
+    } else if (it != refused_.end() && it->second == by_us) {
+        return std::nullopt;
+    } else {
+        refused_.insert_or_assign(std::string(name), by_us);
+    }
+    return "the game asked the event '" + std::string(name) + "' " +
+           (taken ? "(taken)" : by_us ? "(not taken): refused by co-op" : "(not taken)");
+}
+
 bool RefuseAsk(std::string_view name) {
-    const std::uint16_t mask = RefusedDeaths().load(std::memory_order_acquire);
+    const std::uint32_t mask = RefusedDeaths().load(std::memory_order_acquire);
     const std::uint32_t held = HeldAsks().load(std::memory_order_acquire);
     if (mask == 0 && held == 0) {
         return false;
@@ -1437,7 +1493,7 @@ bool RefuseAsk(std::string_view name) {
     if (!of) {
         return false;
     }
-    if (of->second == Kind::outro && (mask >> of->first & 1u) != 0) {
+    if ((mask >> (of->first + (of->second == Kind::intro ? 16 : 0)) & 1u) != 0) {
         return true;
     }
     // build-boss-rally-pd: held for the area's shared start (the Director notes the refusal and starts it).

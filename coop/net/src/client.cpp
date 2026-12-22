@@ -26,6 +26,7 @@
 #include "coop/net/enet_path.hpp"
 #include "coop/net/enet_throttle.hpp"
 #include "coop/net/enet_waiting.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/os_random.hpp"
@@ -179,6 +180,7 @@ std::string_view to_string(EventKind kind) {
     case EventKind::player_equip: return "player equip";
     case EventKind::waiting_for_host: return "waiting for host";
     case EventKind::checking_seeds: return "checking seeds";
+    case EventKind::link_loop: return "link loop";
   }
   return "unknown";
 }
@@ -362,6 +364,15 @@ std::uint64_t Client::to_client_time(std::uint64_t server_time_us) const {
   // Negating the most negative i64 does not fit; it is never a real offset.
   if (offset == std::numeric_limits<std::int64_t>::min()) return server_time_us;
   return apply_offset(server_time_us, -offset);
+}
+
+// fix-late-stamp-title-0152: whether a stamp-only stream (protocol::stamp_only) may go out stamped stamp_us. One stamped
+// before our server time stepped back (another server's clock after a reconnect) and sent after it (a frame reads the
+// time once) would make the server and every game drop the later ones as late (late_stamp) until the time has passed it.
+bool Client::stamp_is_sure(std::uint64_t stamp_us) const {
+  const std::uint64_t now = now_us();
+  const std::uint64_t server_now = apply_offset(now, used_offset_us(now));
+  return stamp_us <= server_now || stamp_us - server_now <= SlewedTime::kMaxSlewUs;
 }
 
 bool Client::start() {
@@ -657,6 +668,8 @@ void Client::end_attempt(DropReason reason) {
                                                  (first_host_ == kLoopback && first_port_ == steam_way_port_));
   path_pair_.reset();   // (Steam ways: the server forgot this connection's path; a rejoin's STEAM_HERE gets a new one)
   const bool was_connected = state_ == State::connected;
+  // (this PC's own game: its link to its own server on 127.0.0.1; a dedicated server names a host too, no_host)
+  const bool own_game = is_host() && !no_host_ && first_host_ == kLoopback;
   // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection that ended on its Steam way: that way carried a join
   // but not the game (steam_way_failed_). Said once, with why.
   if (was_connected && on_steam && !steam_way_failed_) {
@@ -689,6 +702,24 @@ void Client::end_attempt(DropReason reason) {
   // (the drop itself counted as one, so after a WELCOME the first rejoin try finds 1 here)
   event.tries = ever_welcomed_ ? std::max(failed_attempts_, 1u) : failed_attempts_ + 1;
   event.reconnecting = ever_welcomed_;
+  // fix-reconnect-loop-breaker-0152: a loop of welcomes and drops ends here (small_path is no failure: below).
+  std::optional<LinkLoopRule::Loop> loop;
+  if (was_connected && !own_game && config_.link_loop && reason != DropReason::small_path) {
+    loop = config_.link_loop->note(event.up_ms - std::min(event.up_ms, event.link.quiet_ms), now_us() / 1000);
+  }
+  if (loop) {
+    event.last_try = true;
+    Event stopped = event;
+    stopped.kind = EventKind::link_loop;
+    stopped.last_try = false;
+    stopped.tries = loop->drops;
+    stopped.loop_ms = loop->span_ms;
+    push(std::move(event));
+    ++failed_attempts_;
+    state_ = State::refused;
+    push(std::move(stopped));
+    return;
+  }
   push(std::move(event));
 
   ++failed_attempts_;
@@ -1359,7 +1390,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // until the PINGs give better ones.
   clock_.reset();
   used_offset_.reset();  // a new estimate: maybe another server's clock; its first offset is taken at once
-  if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
+  if (auto sample = welcome_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }
   next_ping_us_ = now;  // the first PING goes out in this service()
@@ -1421,6 +1452,10 @@ bool Client::send_on(const proto::Message& message, std::uint8_t channel) {
   if (switched_off(proto::type_of(message))) {  // P2: its sync switch is off
     lanes_.off(lane);
     last_refusal_ = SendRefusal::switched_off;
+    return false;
+  }
+  if (const auto stamp = proto::stamp_only(message); stamp && !stamp_is_sure(*stamp)) {
+    last_refusal_ = SendRefusal::clock;  // unreliable: the stream's next sample replaces it
     return false;
   }
   if (sheddable(message) && !budget_.allow(shed_tier(lane), now_us())) {

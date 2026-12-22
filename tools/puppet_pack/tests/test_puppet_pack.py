@@ -849,7 +849,7 @@ class BuildPackTest(unittest.TestCase):
         self.assertEqual(comps["LiftableRef"], "?" + path)
         self.assertEqual(comps["ASRef"], "?AS/Player_Child_Skin_x.as")
         self.assertEqual(byml.loads(worn[path]), lift[1])
-        self.assertIn("lift_param=lift_param) if skins else []", inspect.getsource(build))
+        self.assertIn("effects=skin_effects, lift_param=lift_param,", inspect.getsource(build))
         # build-carry-any-age-0144: the real Player_Adult the same way, its own param file.
         self.assertEqual(build.PLAYER_LIFT_ACTORS, ("Player_Child", "Player_Adult"))
         adult = fake_player_pack("Adult")

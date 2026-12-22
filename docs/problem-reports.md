@@ -42,7 +42,7 @@ protocol P`; `module version not in the log` when a log has none), then one line
 with every boss brain line before them (the newest 60), not counted):` gives, as `Session N:`, the last 30 `coop:` lines written
 before the first `CRASH:` line, in their order, so the report says what led up to it (scene loads, menus, events), and with them
 every `coop: bosses:` brain line of that run before it (a copy's brain verb against its owner's, its own AI started again, a
-put-back refused, a copy held from its owner's first state, ours held in a brain verb; the newest 60), each once, in the log's
+put-back refused, a copy held from its owner's first state, ours held in a brain verb; and the `coop: boss aim:` lines of whom a boss was set at, its refills and a target that was gone; the newest 60), each once, in the log's
 order (row 1313: the crash record's own `coop_note:` lines name every boss entry's brain verb at the crash). They are masked as every line is (a line that still holds an
 address is replaced by a note), cut at 300 characters, not counted as problems, and given for the newest 3 crashed sessions.
 A crash seen before makes no report by itself; when its new crash record is sent, the same lines go in that zip's
@@ -138,6 +138,14 @@ fingerprint. `logs\problem-reports.json` keeps the sessions read (each log's `ru
 64 KB) and the fingerprints reported, oldest first (the newest 5000 are kept): a session is read once, and a problem
 reported once is never in a later report, from any session. The log of a game still running is left for the next start.
 
+A crash is not known by its lines' fingerprints (two crashes differ only in their numbers) but by where it stopped: the
+module and offset of its first `CRASH:` line, and, when that is in another module (libc, a driver, `abort()`), our first
+four frames of its host backtrace. A crash not reported before brings all its `CRASH:` lines (not the register and stack
+dumps). One reported before makes no report by itself; its lines go, not counted, with a report made for something else
+(a new problem or its new crash record). No routine or context rule is asked about a `CRASH:` line. On Linux
+`CRASH: host registers:` gives the fault address and the stopped thread's registers. A new version moves the offsets, so a
+crash can be reported once per version.
+
 ## Reading the logs
 
 A session's key comes from the start of its log only, so a session read before is not read again (a start with nothing
@@ -229,7 +237,7 @@ last 60 lines of that run's log before the `device lost` line and up to 16 GPU l
 name, driver version and VRAM lines, the first line of each start line that names the card's path, and the last line
 before the loss of each memory kind (the video-memory allowance, `mem: commit_free=`, `vk: sparse mirrors:`,
 `vk: imports:`, `vk: write-backs left out`, `vk: drawn parts` and the device-lost report's own
-`vk: device lost: memory:` line, 0.15.0; its second line, `... late recordings ...`, counts recordings replayed late and the frees their fence held; and the renderer's `vk: fault map:` start line, on after a lost device, 0.15.0, patches-v4 0086), so the team can see what the game was doing and on which card. On
+`vk: device lost: memory:` line, 0.15.0; its second line, `... late recordings ...`, counts recordings replayed late and the frees their fence held; and the renderer's `vk: fault map:` start line, on after a lost device, 0.15.0, patches-v4 0086; and the device-lost report's `heaps:`, `give-backs:` and `sparse:` lines, 0.15.2, patches-v4 0094: the video memory per heap and what was given back last), so the team can see what the game was doing and on which card. On
 Windows (0.15.0) it also holds the System log's display events of the 10 minutes before the record (id 4101, the
 display driver was reset, and any event of NVIDIA's driver `nvlddmkm`): each only as its UTC time, id and source,
 never the event's text. On Linux (0.15.0) it holds the kernel's GPU lines from 10 minutes before the record to 1 minute
@@ -328,3 +336,7 @@ Filter-38 (0144) makes the Mods start list line routine when only the mod's own 
 Filter-37 (0144) makes the two designed dungeon-event lines after a lost connection context: `coop: dungeon: our game started the event <name>: not sent (reconnecting): kept until we are back` and `coop: dungeon: our event <name> begun while not connected: not sent (its event is over)` (they only follow `connection lost; reconnecting`, already context). The other drop reasons (`older than 20 s`, `we left its scene`), `not sent (joining: ...)`, refusals and every other `dungeon:` line stay problems. The `cutscene:` twin has different text and is unchanged.
 
 Filter-42 (0151) quiets five designed notes that kit v0.15.0 still counted (routine, both filters): the `copy ctx: feel (totals): ...` counter line, `awake: held now N (cap N), holds N, cap skips 0, refused skip asks ...` (a non-zero `cap skips` stays a problem), a copy's refused feel ask `copy ctx: feel: ... (refused: skipped with its own nothing answer)`, `objects: ...: its own play '...' was refused in the frame it became ours: played now`, and `world: ... moved here with no Link of ours at it: not a push of ours, not sent`. `host: spawn guard: refused player ...` stays a problem (a real signal).
+
+Filter-43 (0152) quiets routine lines of v0.15.1 reports: the setup page's `hv preflight: <player> <check> fail`; `copy ctx: ... (seen, not refused)`; a carried puppet's `AS variables (row 307) are not written while carried`; the `boss aim guess:`, `objects: look guess:` and `enemy form: form shot|water|wall|root guess:` notes; `navi: ... is not out / not on the actor list ... (not sent)`, `drops: asked for the drops of ... (not sent)` and `objects: rolled ... (not sent)` (each is sent again once the game is back in the room); an ocarina `note, not sent (our command is not playing the Ocarina)`; `boss copy anim` lines with `gave up 0, own asks refused 0`; and `boss aim: ... not steered (N4 failed: ...)`. The `net: ways:` lines are way lines, listed under `Ways to the host` and never counted. Refused writes, non-zero counts and a lost Steam way stay problems. A code mod's own `coop: mod <name>: label_set refused: ... (said once)` is quiet too (a note for the mod's author); its other refusals (for example of data_set) stay problems.
+
+Filter for row 2196 (0152): `coop: bosses: a boss copy's CCT move state has one writer, ...` says the gate is on, so it is routine (both filters).

@@ -103,6 +103,14 @@ inline constexpr std::array kRowKinds{
     RowKinds{"fairys_favor", Bit(Kind::life)},
     RowKinds{"magic_font", Bit(Kind::magic)},
     RowKinds{"great_fairys_gift", Bit(Kind::magic)},
+    // design-trial-cool-abilities-0152 P2's rows
+    RowKinds{"storm_call", Bit(Kind::arsenal)},
+    RowKinds{"frost_nova", Bit(Kind::frost)},
+    RowKinds{"fire_trail", Bit(Kind::arsenal)},
+    RowKinds{"spin_tempest", Bit(Kind::arsenal)},
+    RowKinds{"farores_step", Bit(Kind::guard)},
+    RowKinds{"boomerang_orbit", Bit(Kind::arsenal)},
+    RowKinds{"fairy_guardian", Bit(Kind::life)},
 };
 
 constexpr Kinds KindsOfBase(std::string_view row_id) {

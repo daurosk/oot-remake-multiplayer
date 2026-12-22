@@ -755,7 +755,13 @@ private:
 // shown body in our game (a native twin or a Foe copy of their form: U4's cond=yes; a _Pvp donor and a pack puppet
 // have no Condition component, U4 cond=no in the 12-15 logs, so nothing is shown on them) wears it by the same
 // StatusLooks. Both boards stamp their own steady clock, so any thread may set and read them.
+// Tests: this time instead of the steady clock (0 = the clock). The game never sets it.
+inline std::atomic<std::uint64_t>& BoardClockForTest() {
+    static std::atomic<std::uint64_t> ms{0};
+    return ms;
+}
 inline std::uint64_t BoardNowMs() {
+    if (const std::uint64_t ms = BoardClockForTest().load(std::memory_order_relaxed); ms != 0) return ms;
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());

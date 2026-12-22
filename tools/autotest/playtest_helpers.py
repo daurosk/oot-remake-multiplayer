@@ -410,8 +410,9 @@ def strike(client, line, name, ident=None, frames=STRIKE_FRAMES, death_frames=No
     number (no retry, no other actor). `ident` (the id in the line) is for the words and, for a `kill`, to see the actor
     die. Replies result: `ok` (a `hit`: the walk struck it; a `kill`: it struck and the actor was then seen dead, `died`
     true), `struck: ...` (a kill that struck but the actor was not seen dead: `died` false, or null when not checked), `refused: actor 7 (NAME) is gone`, `refused: actor 7 (NAME) has no life left`, `refused: actor 7 (NAME) is
-    here, but co-op does not share it ...`, `refused: no world list ...` (solo refuses an id), `refused: the strike queue
-    is full ...`, or `unknown: no result after 12 frames` (the strike may still land: look with get_world)."""
+    here, but co-op does not share it ...`, `refused: actor 7 (NAME) is out of reach: ...` (a real hit on a boss no sword or
+    arrow could hit now; it says what to wait for), `refused: no world list ...` (solo refuses an id), `refused: the strike
+    queue is full ...`, or `unknown: no result after 12 frames` (the strike may still land: look with get_world)."""
     who = "%d " % ident if ident else ""
     label = "actor %s (%s)" % (who.strip(), name) if who else "an actor named %s" % name
     try:
@@ -447,6 +448,8 @@ def strike(client, line, name, ident=None, frames=STRIKE_FRAMES, death_frames=No
     if word == "none with a life":
         return {"result": "refused: %s has no life left" % label if who else "refused: none of that name has a life",
                 "line": line, "seq": seq, "frames": used}
+    if str(word).startswith("out of reach"):  # a real hit on a boss no sword or arrow could hit now
+        return {"result": "refused: %s is %s" % (label, word), "line": line, "seq": seq, "frames": used}
     return {"result": "unknown: the walk said %r" % word, "line": line, "seq": seq, "frames": used}
 
 

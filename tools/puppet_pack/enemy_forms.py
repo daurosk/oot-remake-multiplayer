@@ -143,8 +143,9 @@ KINDS = (
     # OneShotDeathRequestDeath (the divide into small hands: FORM_FATAL_NODES), so it has no hide pair. Gohma Larva:
     # Walk (asked), BasicAttack root_only (its leap). Armos: BattleRun root_only (its hop), BasicAttack root_only, L its
     # Rest (the statue, asked) left by its GetUp (asked). Leever and Big Leever are left out: check_form refuses them
-    # (no EnemyAttack body sensor, attack_plan: their ControllerSet has only the Tgt and Chemical sensors), and their
-    # Disappear ends the actor (FORM_FATAL_NODES).
+    # (no EnemyAttack body sensor, attack_plan: their touch hurts by an entity attack, SensorHitParam
+    # IsUseAlwaysEntityAt), their Run moves on sand only (design-forms-missing-kinds-0152 phase 5), and their Disappear
+    # ends the actor (FORM_FATAL_NODES).
     ("Enemy_Floormaster", "CoopForm_Floormaster",
      (("Walk", 1, False), ("Run", 4, False), ("RushAttack", 116, _R))),
     ("Enemy_Gohma_Larva", "CoopForm_Gohma_Larva", (("Walk", 1, False), ("BasicAttack", 112, _R))),
@@ -155,7 +156,7 @@ KINDS = (
     # asks it): it never walks (design Q3). Octorok: A hides (Hide 92) and, hidden, Wait rises it. Moblin with club: L
     # its Search. Green Bubble: Walk, ZR Dash:Patrol as the other Bubbles. Deku Baba: its bite is a body sensor, A Dive
     # 93. The Octorok's, the club's and the Green Bubble's attack is a shot: FORM_SHOTS (R3). Peahat is left out:
-    # check_form refuses it (no EnemyAttack body sensor, as the Leevers).
+    # check_form refuses it (its attack bodies are on layer AttackAll, not EnemyAttack; coop_enemy_forms_kinds.h).
     ("Enemy_Octorok", "CoopForm_Octorok",
      (("Turn", 22, _R), ("BasicAttack", 112, False), ("Hide", 92, False), ("Wait", 40, False))),
     ("Enemy_Moblin_Club", "CoopForm_Moblin_Club",
@@ -188,6 +189,29 @@ KINDS = (
     ("Enemy_Poe_Beth", "CoopForm_Poe_Beth", (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
     ("Enemy_Poe_Joelle", "CoopForm_Poe_Joelle",
      (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
+    # design-forms-missing-kinds-0152 phase 2: the composer brothers, the Poe's moves, all asked. The Big Poe and the
+    # field Poe (Enemy_Poe_Hyrule) are left out: neither has an EnemyAttack body sensor (attack_plan refuses them). The
+    # Big Poe has no Shooter either; the field Poe's one attack is Strafe's PoeHyrule_Bullet_FireBall, whose body meets
+    # ground, objects and players only (HitOnlyGroundAndObjectAndPlayer), never an enemy.
+    ("Enemy_Poe_Sharp", "CoopForm_Poe_Sharp",
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
+    ("Enemy_Poe_Flat", "CoopForm_Poe_Flat",
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
+    # design-forms-missing-kinds-0152 phase 3: the Big Green Bubble (its three attacks are in its root, asked by none of
+    # its AI) and the Bari (all asked; its split holder dropped, FORM_DROP_HOLDER). The Skull Kid is left out: its only
+    # attack is a shot, and by the code read an enemy's shot leaves on EnemyAttack, whatever its sensor file says
+    # (coop_enemy_forms_kinds.h top), so a form's needles would not hurt an enemy.
+    ("Enemy_Bubble_Green_Big", "CoopForm_Bubble_Green_Big",
+     (("Walk", 1, False), ("BasicAttack", 112, _R), ("RushAttack", 116, _R), ("JumpAttack", 114, _R),
+      ("Dash:Patrol", 169, False), ("Tired", 215, False))),
+    ("Enemy_Bari", "CoopForm_Bari",
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Disappear", 96, False), ("Appear", 95, False),
+      ("Shout", 207, False))),
+    # design-forms-missing-kinds-0152 phase 4: Dead Hand (R-reach: only its Appear writes GameData, never mapped; its hands'
+    # holder dropped). Its Walk and Walk:Crouch are asked by no ActionVerb of its AI. The Mad Scrub is left out for the
+    # Skull Kid's reason: no attack body, one shot (ScrubDeku_DekuNut) that leaves on EnemyAttack (coop_enemy_forms_kinds.h top).
+    ("Enemy_DeadHand", "CoopForm_DeadHand",
+     (("Walk", 1, _R), ("BasicAttack", 112, False), ("Walk:Crouch", 1, _R), ("StandUp", 85, False))),
 )
 # (the enemy's actor, the form's actor). The hook (coop_enemy_forms.h kForms) makes these same ones.
 FORMS = tuple((enemy, actor) for enemy, actor, _ in KINDS)
@@ -211,6 +235,12 @@ def common_moves(name):
 # InterruptDie: OneShotSetNonStructGameDataBool, its "defeated" record). A form is the player, made by the game
 # at his place: it must never start its enemy's fight event or change the save. Matched as parts of the type name.
 FORM_REFUSED_NODES = ("StartEvent", "SetNonStructGameData", "SetGameData")
+# design-forms-missing-kinds-0152 R-reach: the commands of the main action root a form can run besides its row's moves
+# (and every Interrupt*): the asks the hook leaves to the game (coop_enemy_forms_game.h WorldVerb: Land, Fall, the hit
+# reactions) and the slot's empty None. Every other ask on a form that is not ours is answered "taken" and never runs
+# (coop_enemy_forms_game.cpp OnRequest; a copy, Foe or Villain: coop_form_copies_game.cpp OnRequest), so a refused node only
+# an unmapped command reaches (Dead Hand's Appear: OneShotSetGameDataBool) can not run on a form (refused_nodes).
+FORM_WORLD_COMMANDS = ("Land", "Fall", "None")
 # design-form-kinds-families-0143 R2 (F6): node types that END the actor (Guay, Leever and Big Leever Disappear:
 # OneShotGenericDeleteThisActor / OneShotActorSleepThis; Poe Vanish: OneShotDeathRequestDeath). A kind's mapped
 # command whose tree (fatal_moves: its root node, every link, every module it runs) holds one would delete the form
@@ -243,6 +273,20 @@ AI_GLOBAL_GLOB = "AI.Global.Product.*.pack.zs"
 FORM_DROP_COMPONENTS = ("ActorGameDataSetting", "DropRef", "PerceptionReceiverRef", "AttentionSenderRef",
                         "GameLifeConditionRef")
 FORM_LIFE_CONDITION = "GameLifeConditionRef"
+# design-forms-missing-kinds-0152 R-holder: kinds whose ActorHolder makes whole enemies out of them (the Bari's death: 3
+# Enemy_Biri). They would be real enemies on one game only, so the form, its copy, its Foe and its Villain have no
+# ActorHolderRef. The two nodes its InterruptDie runs take that (main+0x29ac010 QueryActorHolderGetMaxSizeOfActorHolderData
+# answers 0, main+0x93f340 OneShotActorHolderTryCancelSleepActor fails: both test the component for null).
+# Dead Hand's holder makes its hands (Enemy_DeadHand_Hand, up to 6), asked by its brain only (DeadHand.brain.hide), which a
+# form has not: no command of its action root takes the holder.
+FORM_DROP_HOLDER = ("CoopForm_Bari", "CoopForm_DeadHand")
+
+
+def drops_holder(name):
+    """Whether form actor `name` (CoopForm_<X>, or its Copy, Foe or Villain) is of a FORM_DROP_HOLDER kind."""
+    return "CoopForm_" + name.partition("_")[2] in FORM_DROP_HOLDER
+
+
 # The form's brain root: the player's own (Player_Child's and Player_Adult's BSAParam BrainAinPath; their packs hold
 # the same 581-byte AI/Player.brain.root.ainb: one command `Root`, one node ExecuteGenericSetResultSuccess). It sets
 # no brain verb, so the form's BSA stays in the verb it is made in (0: lichii/hook/coop_enemy_forms.h
@@ -841,6 +885,8 @@ def build_form(members, source, name, player_members, player_components, flatten
     comps = dict(flatten(members, source))
     for k in FORM_DROP_COMPONENTS:
         comps.pop(k, None)
+    if drops_holder(name):
+        comps.pop("ActorHolderRef", None)
     if FORM_BATTLE_PRESENTATION not in members:
         raise FormError(f"{source}'s pack has no {FORM_BATTLE_PRESENTATION} (the no-battle presentation)")
     comps["BattlePresentationRef"] = "?" + FORM_BATTLE_PRESENTATION
@@ -1079,15 +1125,47 @@ def asked_verbs(members, ai_global, bsa, ref_to_member, names):
     return out
 
 
-def refused_nodes(members, ai_global, bsa, sched, ref_to_member):
-    """[(AI file, node type)] of the form's kept AI files whose node type holds a FORM_REFUSED_NODES part, sorted."""
+def form_commands(root_commands, moves):
+    """The commands of a main action root (`root_commands`) a form with these `moves` can run: its moves, every hit
+    reaction (Interrupt*, each variation) and FORM_WORLD_COMMANDS (R-reach)."""
+    mapped = {c for c, _, _ in moves}
+    return {c for c in root_commands
+            if c in mapped or c.startswith("Interrupt") or c.split(":")[0] in FORM_WORLD_COMMANDS}
+
+
+def unreached_nodes(members, ai_global, bsa, sched, ref_to_member, moves):
+    """{(AI file, node type)} only the commands of the main action root (ActionSlotMainAin) that a form with these
+    `moves` never runs (form_commands) reach (R-reach). Not in it: a node one of the form's commands reaches too, a node of
+    a file another kept root runs (ai_roots: the other action slots, the interrupt root), and a node no command reaches
+    (nothing here proves it never runs)."""
+    main = _ai_member(bsa.get("ActionSlotMainAin"))
+    data = _from(members, ai_global, main) if main else None
+    if not data:
+        return set()
+    try:
+        commands = ainb.command_names(data)
+        runs = form_commands(commands, moves)
+        ran, rest = set(), set()
+        for c in commands:
+            (ran if c in runs else rest).update(command_nodes(members, ai_global, main, data, c))
+    except (ainb.AinbError, struct.error):
+        return set()  # (unreadable: every kept file counts, as before)
+    kept, _ = ai_roots(members, bsa, sched, ref_to_member)
+    others = _reach(members, ai_global, kept - {main})
+    return {(f, t) for f, t in rest - ran if f not in others}
+
+
+def refused_nodes(members, ai_global, bsa, sched, ref_to_member, moves=None):
+    """[(AI file, node type)] of the form's kept AI files whose node type holds a FORM_REFUSED_NODES part, sorted; with
+    the row's `moves`, less those only a command the form never runs reaches (R-reach, unreached_nodes)."""
+    unreached = (unreached_nodes(members, ai_global, bsa, sched, ref_to_member, moves) if moves is not None else set())
     out = set()
     for f, data in kept_ai_files(members, ai_global, bsa, sched, ref_to_member).items():
         try:
             types = ainb.node_names(data)
         except ainb.AinbError:
             continue
-        out.update((f, t) for t in types if any(part in t for part in FORM_REFUSED_NODES))
+        out.update((f, t) for t in types if any(part in t for part in FORM_REFUSED_NODES) and (f, t) not in unreached)
     return sorted(out)
 
 
@@ -1117,12 +1195,17 @@ def _command_root(f, c):
 
 
 def command_tree(members, ai_global, data, command):
-    """The node types command `command` of AI file `data` (an action root) runs: its root node, every node linked
-    from it, and every command of each module (`<X>.module`) one of them runs, from the pack or else AI.Global, each
-    module opened once (as the design's fsum.py collects them). An unreadable module is left out."""
+    """The node types command `command` of AI file `data` (an action root) runs (command_nodes)."""
+    return {t for _, t in command_nodes(members, ai_global, None, data, command)}
+
+
+def command_nodes(members, ai_global, member, data, command):
+    """{(AI file, node type)} command `command` of AI file `data` (an action root, `member`) runs: its root node, every
+    node linked from it, and every command of each module (`<X>.module`) one of them runs, from the pack or else
+    AI.Global, each module opened once (as the design's fsum.py collects them). An unreadable module is left out."""
     out, opened = set(), set()
 
-    def walk(fdata, roots):
+    def walk(file, fdata, roots):
         f = ainb._File(fdata)
         names = f.node_names()
         seen, todo = set(), list(roots)
@@ -1131,22 +1214,22 @@ def command_tree(members, ai_global, data, command):
             if i in seen or not 0 <= i < f.nodes:
                 continue
             seen.add(i)
-            out.add(names[i])
-            member = _module_member(names[i])
-            if member and member not in opened:
-                opened.add(member)
-                sub = _from(members, ai_global, member)
+            out.add((file, names[i]))
+            module = _module_member(names[i])
+            if module and module not in opened:
+                opened.add(module)
+                sub = _from(members, ai_global, module)
                 if sub:
                     try:
                         sf = ainb._File(sub)
-                        walk(sub, [_command_root(sf, c) for c in range(sf.commands)])
+                        walk(module, sub, [_command_root(sf, c) for c in range(sf.commands)])
                     except (ainb.AinbError, struct.error):
                         pass
             todo.extend(_node_children(f, i))
 
     names = ainb.command_names(data)
     if command in names:
-        walk(data, [_command_root(ainb._File(data), names.index(command))])
+        walk(member, data, [_command_root(ainb._File(data), names.index(command))])
     return out
 
 
@@ -1170,7 +1253,7 @@ def check_form(members, source, name, ai_global, flatten, ref_to_member):
     the game has no such move to play), each but a root_only row asked by the enemy's own AI (asked_verbs, the plain
     verb number: the game itself asks it; read from the enemy's AI though the form keeps none of it), and none of the
     AI files the form keeps (kept_ai_files: the action layer) holds a FORM_REFUSED_NODES node (an event start or a
-    GameData write), no mapped command ends the actor (fatal_moves, FORM_FATAL_NODES; FATAL_KEPT aside), and its attack
+    GameData write) but where only a command the form never runs reaches it (R-reach, unreached_nodes), no mapped command ends the actor (fatal_moves, FORM_FATAL_NODES; FATAL_KEPT aside), and its attack
     is a body sensor (attack_plan). `ai_global` is the game's AI.Global pack ({member:
     bytes}, empty when the
     romfs has none). Returns how many AI files the form keeps."""
@@ -1220,7 +1303,7 @@ def check_form(members, source, name, ai_global, flatten, ref_to_member):
     if unasked:
         raise FormError(f"no AI of {source} asks {', '.join(unasked)}")
     attack_plan(members, source, name, flatten, ref_to_member)  # (its attack is a body sensor: design-form-attack A1)
-    refused = refused_nodes(members, ai_global, bsa, sched, ref_to_member)
+    refused = refused_nodes(members, ai_global, bsa, sched, ref_to_member, every)
     if refused:
         raise FormError(f"{source}'s kept AI starts an event or writes GameData: "
                         + ", ".join(f"{f} {t}" for f, t in refused))
@@ -1415,11 +1498,14 @@ def holder_source(members, source, flatten, ref_to_member):
 
 def check_form_holder(files, name, actor_param_path, ref_to_member):
     """A FORM_HOLDER_SHOTS form's holder must name its own bubble and never the enemy's (whose attack sensor is on
-    EnemyAttack: it would hurt players, not enemies). FormError else."""
+    EnemyAttack: it would hurt players, not enemies); a FORM_DROP_HOLDER kind's form, Foe and Villain have none.
+    FormError else."""
+    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
+    if drops_holder(name) and comps.get("ActorHolderRef"):
+        raise FormError(f"{name} keeps an ActorHolder (FORM_DROP_HOLDER)")
     want = FORM_HOLDER_SHOTS.get(name)
     if not want:
         return
-    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
     own = ref_to_member(comps.get("ActorHolderRef"))
     if not own or own not in files:
         raise FormError(f"{name}'s ActorHolder is not its own")
@@ -1620,6 +1706,8 @@ def make_villain_variant(files, form_name, members, source, flatten, ref_to_memb
         raise FormError(f"{form_name} has no ActorParam")
     comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
     enemy = dict(flatten(members, source))
+    if drops_holder(name):
+        enemy.pop("ActorHolderRef", None)
     for key in VILLAIN_KEEP_COMPONENTS:
         if enemy.get(key):
             comps[key] = enemy[key]
@@ -1636,6 +1724,8 @@ def check_villain(files, name, members, source, flatten, actor_param_path, ref_t
     enemy `source` of `members` has them) and its SensorHitRef is its form's own with IsThroughSameAffiliation false."""
     comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
     enemy = dict(flatten(members, source))
+    if drops_holder(name):
+        enemy.pop("ActorHolderRef", None)
     for key in VILLAIN_KEEP_COMPONENTS:
         if comps.get(key) != (enemy.get(key) or None):
             raise FormError(f"{name}'s {key} is not the enemy's")
@@ -1759,6 +1849,8 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     form_own |= {own for _, own in life_plan(members, source, form_name, flatten, ref_to_member, shared).values()}
     out = {k: v for k, v in files.items() if k != form_ap and k not in form_own}
     enemy = dict(flatten(members, source))
+    if drops_holder(name):
+        enemy.pop("ActorHolderRef", None)
     comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
     for key in FOE_KEEP_COMPONENTS:
         if enemy.get(key):
@@ -1816,6 +1908,7 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     comps["PhysicsRef"] = "?" + phys_own
     out[actor_param_path(name)] = byml.dumps({"Components": comps})
     check_foe(out, name, actor_param_path, ref_to_member, shared, attack_off=plan["attack_off"])
+    check_form_holder(out, name, actor_param_path, ref_to_member)
     return name, out
 
 

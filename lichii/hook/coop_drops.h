@@ -208,6 +208,28 @@ private:
     std::map<std::uint64_t, MakerRow> rows_;
     std::deque<RollSource> rolls_;
 };
+// Verdict rule 2 for a WORLD_BREAK written into one of our actors: is it the roller's word? Decided once, in the walk
+// it is written. Not for a thing we own that nobody else moves: that is a copy's break told to its owner, the
+// breaker's own roll was stopped (rule 7) and ours is the only one (rule 5; without this neither game rolled and a pot
+// or a palm fruit broken by a player whose game does not own it left no rupee). Kept until the actor goes: an owner
+// that broke its own thing may hand us the id before our copy is done breaking (a crate takes seconds).
+class BreakWords {
+public:
+    bool IsWord(std::uint64_t address, bool written, bool owned, bool moved_by_other) {
+        if (!written) {
+            words_.erase(address);
+            return false;
+        }
+        return words_.emplace(address, !owned || moved_by_other).first->second;
+    }
+    // Forgets the actors that are no longer in the walk's rows.
+    void Keep(const std::map<std::uint64_t, MakerRow>& rows) {
+        std::erase_if(words_, [&rows](const auto& w) { return !rows.contains(w.first); });
+    }
+
+private:
+    std::map<std::uint64_t, bool> words_;
+};
 inline Makers& TheMakers() {
     static Makers makers;
     return makers;

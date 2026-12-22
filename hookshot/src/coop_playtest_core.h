@@ -53,7 +53,9 @@ char KeyTyped(std::string_view name);
 class Gate {
 public:
     using Clock = std::chrono::steady_clock;
-    explicit Gate(double idle_s = kDefaultIdleS) : idle_s_(idle_s) {}
+    // `now`: the clock the idle time and a hold's span read (a unit test steps its own; the game's is the steady clock).
+    explicit Gate(double idle_s = kDefaultIdleS, Clock::time_point (*now)() = &Clock::now)
+        : now_(now), touched_(now()), idle_s_(idle_s) {}
 
     // (calc thread) One frame hook: counts the frame, and holds while asked.
     void AtFrame();
@@ -96,7 +98,8 @@ private:
     bool want_hold_ = false;
     bool held_ = false;
     std::deque<std::function<void()>*> jobs_;
-    Clock::time_point touched_ = Clock::now();
+    Clock::time_point (*now_)();
+    Clock::time_point touched_;
     double idle_s_;
     std::string end_note_;
     std::function<void(bool)> on_held_;

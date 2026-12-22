@@ -240,6 +240,94 @@ void Table::TakeOrphans(Entry& e, std::uint64_t now_ms) {
     }
 }
 
+bool Table::AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_flight) {
+    if (t.refused_ms == 0) {
+        t.refused_ms = std::max<std::uint64_t>(now_ms, 1);
+        ++counts_.asked_again;
+    } else if (now_ms - t.refused_ms >= kRetryMs) {
+        return false;
+    }
+    std::size_t at = std::min<std::size_t>(front_in_flight ? 1 : 0, e.queue.size());
+    for (; at < e.queue.size(); ++at) {
+        const Todo& q = e.queue[at];
+        if (q.put_back || q.end || q.shot.key != t.shot.key) {
+            continue;
+        }
+        const std::int32_t record = q.shot.kind == Kind::prepare ? q.shot.index : q.shot.asked;
+        if (record >= 0 && record != t.shot.index) {
+            continue;
+        }
+        if (q.shot.kind == Kind::sleep && record == t.shot.index) {
+            ++counts_.prepare_over;
+            return true;  // the owner put it back unshot: nothing to make any more
+        }
+        break;
+    }
+    // The calls behind it that are not of its key do not wait for it.
+    const std::uint32_t key = t.shot.key;
+    const auto from = e.queue.insert(e.queue.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
+    std::stable_partition(from, e.queue.end(),
+                          [key](const Todo& q) { return q.put_back || q.end || q.shot.key != key; });
+    return true;
+}
+
+void Table::Follow(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms) {
+    const bool ours = e.member.role == Role::owner;
+    if (e.leftover || (ours ? e.own_open.empty() : e.member.role != Role::copy || e.held.empty())) {
+        return;
+    }
+    std::uint64_t components = 0, shooter = 0, maker = 0;
+    if (!guest.Read(e.member.actor + addr::kActorComponents, &components, sizeof components) || components == 0 ||
+        !guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter) || shooter == 0 ||
+        !guest.Read(shooter + addr::kShooterOwner, &maker, sizeof maker) || maker != e.member.actor) {
+        return;
+    }
+    const auto asleep = [&](std::uint32_t key, std::int32_t local) {
+        const auto state = CoopShotReflect::RecordState(guest, shooter, key, local);
+        return state && *state == 0;
+    };
+    if (ours) {
+        for (auto o = e.own_open.begin(); o != e.own_open.end();) {
+            if (!asleep(o->first, o->second)) {
+                ++o;
+                continue;
+            }
+            Add(e.mine, Kind::sleep, o->first, o->second, o->second, nullptr, 0);
+            e.mine_at.push_back(now_ms);
+            while (e.mine_at.size() > e.mine.recent.size()) {
+                e.mine_at.pop_front();
+            }
+            if (++counts_.owner_put_back == 1) {
+                Note(e.member.name + ": shots: our game put record " + std::to_string(o->second) + " of key " +
+                     Hex(o->first) + " back with its attack: sent as a sleep");
+            }
+            o = e.own_open.erase(o);
+        }
+        return;
+    }
+    std::vector<std::pair<RecordKey, Held>> gone;
+    for (const auto& [record, h] : e.held) {
+        if (asleep(record.first, h.local)) {
+            gone.emplace_back(record, h);
+        }
+    }
+    for (const auto& [record, h] : gone) {
+        EraseHeld(e, record);
+        e.records.Slept(record.first, record.second);
+        if (h.remade || e.queue.size() >= kMaxQueued) {
+            continue;  // (once: a boss whose game keeps putting it back)
+        }
+        if (++counts_.remade == 1) {
+            Note(e.member.name + ": shots: our game put back record " + std::to_string(h.local) + " of key " +
+                 Hex(record.first) + ", which the owner still holds: prepared again");
+        }
+        Todo t;
+        t.shot = h.prepare;
+        t.remade = true;
+        (void)AskAgain(e, std::move(t), now_ms, false);
+    }
+}
+
 void Table::EraseHeld(Entry& e, RecordKey record) {
     // A shoot or sleep that asked < 0 ("the first prepared one") ends the key's lowest record, as IndexMap::Local.
     auto h = record.second >= 0 ? e.held.find(record) : e.held.lower_bound({record.first, 0});
@@ -463,6 +551,8 @@ Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint6
                 write(x1 + addr::kPrepareTail, f.shot.tail.data(), kPrepareTailSize)) {
                 s.carry = true;
                 s.owner = f.shot;
+                s.refused_ms = f.refused_ms;
+                s.remade = f.remade;
                 s.valid = true;
                 e.queue.pop_front();
                 *seen = s;
@@ -549,7 +639,14 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
             // Our own AI's prepare that carried the owner's: the node holds the answer (given), and the owner's
             // shoot of that record maps to it.
             if (!Took(Kind::prepare, x0)) {
-                ++counts_.refused;
+                Todo t;
+                t.shot = seen.owner;
+                t.refused_ms = seen.refused_ms;
+                t.remade = seen.remade;
+                if (!AskAgain(e, std::move(t), now_ms, pending_ == Pending::call && pending_actor_ == seen.actor)) {
+                    ++counts_.refused;
+                    e.records.Slept(seen.owner.key, seen.owner.index);
+                }
                 return;
             }
             const auto local = static_cast<std::int32_t>(x0);
@@ -559,8 +656,17 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
                      ", owner seq " + std::to_string(seen.owner.seq) + ", our record " + std::to_string(local) + ")");
             }
             const RecordKey record{seen.owner.key, seen.owner.index};
+            if (const auto old = e.held.find(record); old != e.held.end() && old->second.local != local) {
+                // The owner freed it unsaid; our node asked again, so it holds the old one no more: it goes back.
+                Orphan o;
+                o.key = record.first;
+                o.local = old->second.local;
+                ++counts_.reclaimed;
+                EraseHeld(e, record);
+                PutBackOrphan(e, o);
+            }
             e.records.Took(record.first, record.second, local);
-            e.held[record] = Held{local, seen.owner};
+            e.held[record] = Held{local, seen.owner, seen.remade};
             e.given.insert(local);
             return;
         }
@@ -637,6 +743,13 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
     e.mine_at.push_back(now_ms);
     while (e.mine_at.size() > e.mine.recent.size()) {
         e.mine_at.pop_front();
+    }
+    if (seen.kind == Kind::sleep) {
+        for (auto& [record, back] : e.returned) {
+            if (record.first == seen.key && (index < 0 || record.second == index)) {
+                back.slept = true;
+            }
+        }
     }
     if (seen.kind == Kind::shoot) {
         e.shoot_seq[{seen.key, index}] = e.mine.seq;  // design-boss-rally-0151 P-A: a return names it
@@ -793,7 +906,7 @@ std::optional<std::uint32_t> SeqOf(const std::map<std::pair<std::uint32_t, std::
 }  // namespace
 
 Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::RallyReturn& r, std::uint8_t from,
-                                  std::optional<std::uint8_t> target, std::uint64_t now_ms) {
+                                  std::optional<std::uint8_t> target, std::uint64_t now_ms, bool hold) {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
     if (!on_ || it == entries_.end() || it->second.member.role != Role::owner || it->second.leftover) {
@@ -830,13 +943,21 @@ Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::Ral
     t.shot.asked = r.index;
     t.shot.index = r.index;
     t.local = r.index;
-    t.wait_until = now_ms + kPickWaitMs;  // R2: the next pick first (Picked)
+    if (hold) {
+        t.shot.kind = Kind::sleep;  // the final volley: it never reaches the boss
+        t.end = true;
+        t.from = from;
+        t.since_ms = now_ms;
+        ++counts_.returns_held;
+    } else {
+        t.wait_until = now_ms + kPickWaitMs;  // R2: the next pick first (Picked)
+    }
     // Before our own later calls (the ball is in flight now), but after a call already issued and not answered.
     const bool front_in_flight = pending_ == Pending::call && pending_actor_ == actor && !e.queue.empty();
     e.queue.insert(front_in_flight ? e.queue.begin() + 1 : e.queue.begin(), t);
     if (++counts_.returns_applied == 1) {
         Note(e.member.name + ": rally: P" + std::to_string(from) + " sent our ball back (key " + Hex(r.key) +
-             " record " + std::to_string(r.index) + "): made here, its copies follow");
+             " record " + std::to_string(r.index) + (hold ? "): held, ended here" : "): made here, its copies follow"));
     }
     return v;
 }
@@ -852,7 +973,8 @@ void Table::Picked(std::uint64_t actor) {
     }
 }
 
-bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms) {
+bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms,
+                      bool hold) {
     std::lock_guard lock(mutex_);
     if (!on_ || ball == 0) {
         return false;
@@ -874,6 +996,22 @@ bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_d
                 return false;  // ours made by our caller (another player's), or listed already
             }
             e.returned[record] = Returned{*seq, now_ms};
+            if (hold) {
+                // The final volley: our game has sent it back already, so it is put to sleep on its way to the boss.
+                Todo t;
+                t.shot.kind = Kind::sleep;
+                t.shot.key = found->key;
+                t.shot.asked = found->index;
+                t.shot.index = found->index;
+                t.local = found->index;
+                t.end = true;
+                t.since_ms = now_ms;
+                const bool front_in_flight = pending_ == Pending::call && pending_actor_ == actor && !e.queue.empty();
+                e.queue.insert(front_in_flight ? e.queue.begin() + 1 : e.queue.begin(), t);
+                ++counts_.returns_applied;
+                ++counts_.returns_held;
+                return true;
+            }
             Add(e.mine, Kind::reflect, found->key, found->index, found->index, nullptr, 0);
             e.mine_at.push_back(now_ms);
             while (e.mine_at.size() > e.mine.recent.size()) {
@@ -923,6 +1061,19 @@ std::vector<Table::Return> Table::TakeReturns() {
     return std::exchange(returns_, {});
 }
 
+bool Table::HeldFlies(const Entry& e, const Todo& t) {
+    const RecordKey record{t.shot.key, t.shot.asked};
+    const auto done = e.returned.find(record);
+    const auto seq = SeqOf(e.shoot_seq, record);
+    return done != e.returned.end() && !done->second.slept && seq && *seq == done->second.seq &&
+           !e.own_open.contains(record);
+}
+
+std::vector<Table::Unheld> Table::TakeUnheld() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(unheld_, {});
+}
+
 std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                             std::uint64_t main_base, std::uint64_t now_ms) {
     std::lock_guard lock(mutex_);
@@ -960,7 +1111,31 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 e.queue.pop_front();
                 const bool took = Took(t.shot.kind, result);
                 const RecordKey owner_record{t.shot.key, t.shot.kind == Kind::prepare ? t.shot.index : t.shot.asked};
-                if (t.end) {
+                if (t.end && e.member.role == Role::owner) {
+                    // The final volley's held return. Listed for the copies as the game's own sleep would be.
+                    if (took) {
+                        Add(e.mine, Kind::sleep, t.shot.key, t.shot.asked, t.shot.asked, nullptr, 0);
+                        e.mine_at.push_back(now_ms);
+                        while (e.mine_at.size() > e.mine.recent.size()) {
+                            e.mine_at.pop_front();
+                        }
+                    }
+                    if (took ? counts_.returns_held <= 4 : t.wait_until == 0 || now_ms - t.since_ms >= kHeldKeepMs) {
+                        Note(e.member.name + ": shots: a held return of key " + Hex(t.shot.key) + " (record " +
+                             std::to_string(t.local) + ") " + (took ? "ended before the boss" : "not ended: the game refused"));
+                    }
+                    if (!took && HeldFlies(e, t)) {
+                        if (now_ms - t.since_ms < kHeldKeepMs) {
+                            Todo again = t;
+                            again.wait_until = now_ms + kHeldAgainMs;
+                            e.queue.push_back(again);
+                        } else {
+                            // The ball flies on: neither this table nor the final volley counts its return.
+                            e.returned.erase(owner_record);
+                            unheld_.push_back({pending_actor_, t.from});
+                        }
+                    }
+                } else if (t.end) {
                     // design-boss-rally-0151 P-A (PA-5): the reflected ball reached its boss here: ended.
                     e.reflected.erase(owner_record);
                     e.records.Slept(owner_record.first, owner_record.second);
@@ -992,6 +1167,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     }
                 } else if (t.put_back) {
                     ++counts_.put_back;
+                } else if (!took && t.shot.kind == Kind::prepare && e.member.role == Role::copy &&
+                           AskAgain(e, [&t] { Todo again = t; again.asked_now = true; return again; }(), now_ms, false)) {
+                    // Refused: asked again next frame, as the game's own Prepare node does (row 2207).
                 } else {
                     ++(took ? counts_.made : counts_.refused);
                     if (took && t.by_body && ++counts_.body_made == 1) {
@@ -1003,9 +1181,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     if (t.shot.kind == Kind::prepare) {
                         if (took && t.shot.index >= 0) {
                             e.records.Took(record.first, record.second, static_cast<std::int32_t>(result));
-                            e.held[record] = Held{static_cast<std::int32_t>(result), t.shot};
+                            e.held[record] = Held{static_cast<std::int32_t>(result), t.shot, t.remade};
                             e.reflected.erase(record);
                             e.ended.erase(record);
+                        } else if (!took) {
+                            e.records.Slept(record.first, record.second);  // (its shoot is not another bullet's)
                         }
                     } else {
                         EraseHeld(e, record);
@@ -1034,12 +1214,29 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                         };
                         const auto orphans = std::count_if(e.orphans.begin(), e.orphans.end(),
                                                            [&t](const Orphan& o) { return o.key == t.shot.key; });
+                        // Each record's state in the game (0 asleep, 1 prepared, 2 shot, 4 reflected).
+                        const auto states = [&] {
+                            std::string out;
+                            std::uint64_t components = 0, shooter = 0;
+                            if (guest.Read(pending_actor_ + addr::kActorComponents, &components, sizeof components) &&
+                                components != 0 &&
+                                guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter)) {
+                                for (std::int32_t i = 0; i < 8; ++i) {
+                                    const auto s = CoopShotReflect::RecordState(guest, shooter, t.shot.key, i);
+                                    if (!s) {
+                                        break;
+                                    }
+                                    out += " " + std::to_string(*s);
+                                }
+                            }
+                            return out.empty() ? std::string(" not read") : out;
+                        };
                         Note(e.member.name + ": shots: the game refused our " + Name(t.shot.kind) + " of key " +
                              Hex(t.shot.key) + " (owner seq " + std::to_string(t.shot.seq) + "; asked " +
                              std::to_string(t.shot.kind == Kind::prepare ? t.shot.asked : t.local) + ", answer " +
                              std::to_string(static_cast<std::int32_t>(result)) + "; of that key: " +
                              std::to_string(of_key(e.held)) + " held for the owner, " + std::to_string(orphans) +
-                             " kept for our own AI)");
+                             " kept for our own AI; record states" + states() + ")");
                     }
                 }
             }
@@ -1055,6 +1252,14 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     });
     if (!on_ || main_base == 0) {
         return std::nullopt;
+    }
+    if (!after_call) {
+        for (auto& [actor, e] : entries_) {
+            for (Todo& t : e.queue) {
+                t.asked_now = false;
+            }
+            Follow(guest, e, now_ms);
+        }
     }
     for (auto& [actor, e] : entries_) {
         // A parked shoot our own AI's Shoot node did not carry in kKeepMs: missed (nothing is guessed).
@@ -1128,6 +1333,15 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         }
         Todo& t = e.queue.front();
         const Kind kind = t.shot.kind;
+        if (t.end && e.member.role == Role::owner) {
+            if (!HeldFlies(e, t)) {
+                e.queue.pop_front();  // slept, or its record is another ball by now: nothing left to end
+                continue;
+            }
+            if (now_ms < t.wait_until) {
+                continue;  // asked again after a refusal
+            }
+        }
         CoopPuppet::Call c;
         c.x[0] = shooter;
         if (t.put_back || t.end) {
@@ -1149,6 +1363,33 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             if (kind == Kind::sleep && e.ended.erase({t.shot.key, t.shot.asked}) != 0) {
                 e.queue.pop_front();  // the owner's sleep of a ball we ended at our boss: done already
                 continue;
+            }
+            if (kind == Kind::prepare) {
+                if (t.asked_now) {
+                    continue;  // refused this frame
+                }
+                if (const auto h = e.held.find({t.shot.key, t.shot.index}); h != e.held.end()) {
+                    // The owner's game freed it unsaid and prepares it again (row 2207). Our node waits with it: it
+                    // goes on with it as this prepare's; else it goes back, then this prepare is made.
+                    if (++counts_.reclaimed == 1) {
+                        Note(e.member.name + ": shots: the owner prepares its record " + std::to_string(t.shot.index) +
+                             " of key " + Hex(t.shot.key) + " again, ours (" + std::to_string(h->second.local) +
+                             ") was still held for it");
+                    }
+                    if (e.given.contains(h->second.local)) {
+                        h->second.prepare = t.shot;
+                        e.queue.pop_front();
+                        continue;
+                    }
+                    Todo back;
+                    back.shot.kind = Kind::sleep;
+                    back.shot.key = t.shot.key;
+                    back.put_back = true;
+                    back.local = h->second.local;
+                    EraseHeld(e, h->first);
+                    e.queue.push_front(back);
+                    continue;  // (made from the next frame on)
+                }
             }
             std::optional<std::int32_t> local;
             if (kind != Kind::prepare) {
@@ -1273,6 +1514,7 @@ void Table::Reset() {
     counts_ = {};
     notes_.clear();
     returns_.clear();
+    unheld_.clear();
 }
 
 Counts Table::GetCounts() const {

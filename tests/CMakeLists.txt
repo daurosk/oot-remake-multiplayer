@@ -11,6 +11,21 @@ foreach(source IN LISTS coop_test_sources)
   endif()
 endforeach()
 
+# MSVC compiles the test programs without the optimizer (ci-windows-header-heavy-build-time-0152): on test files /O2 took
+# 3 to 7 times the CPU of /Od (objects_test.cpp 245 s against 36 s), and a merge that changes a wide header compiles
+# hundreds of them. Only C++ compiled for targets made in this folder and tests/server changes. hookshot_coop, the server
+# and the co-op libraries keep /O2, also where the tests link their objects (coop_tests_shared_names, below), so the
+# tests still run the optimized code of those. The files the tests compile themselves (coop_tests_per_build_files, below)
+# run optimized only on Linux (gcc and clang Release). Undo: -DCOOP_TESTS_OPTIMIZE=ON.
+option(COOP_TESTS_OPTIMIZE "Compile the test programs with the build type's optimizer flags on MSVC, too" OFF)
+if(MSVC AND NOT COOP_TESTS_OPTIMIZE)
+  # (this folder's copy of the variables; replaced, not appended: cl warns D9025 for /O2 and /Od together)
+  foreach(config IN ITEMS RELEASE RELWITHDEBINFO MINSIZEREL)
+    string(REGEX REPLACE "[/-]O[12]" "/Od" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+    string(REGEX REPLACE " *[/-]Ob[0-3]" "" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+  endforeach()
+endif()
+
 # One ctest test per doctest case (doctest_discover_tests) runs a CMake script after every relink of a test program
 # that lists every case (21 s of the 26 s step) and starts the program once per case. OFF (tools/dev/dev-build.ps1,
 # build-seconds bs-1): one ctest test per program, labelled doctest_program; tools/dev/run_tests.py runs those in
@@ -202,6 +217,7 @@ add_executable(coop_tests
   lichii/form_copies_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_copies.cpp
   lichii/mirror_bodies_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_mirror_bodies.cpp
   lichii/form_grab_test.cpp
+  lichii/spectate_view_test.cpp
   lichii/form_camera_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_camera.cpp
   lichii/form_drive_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_drive.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_shots.cpp
@@ -224,6 +240,8 @@ add_executable(coop_tests
   lichii/teleport_test.cpp
   lichii/heroes_villains_test.cpp
   lichii/hv_possess_test.cpp
+  lichii/hv_malice_test.cpp
+  lichii/hv_raise_test.cpp
   lichii/emote_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_emote.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_emote_body.cpp
   lichii/hallway_test.cpp
   lichii/pivot_test.cpp
@@ -328,6 +346,7 @@ add_executable(coop_tests
   lichii/char_ages_test.cpp
   lichii/eye_switch_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_eye_switch.cpp
   lichii/event_result_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_event_result.cpp
+  lichii/ride_start_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ride_start.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ocarina.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ocarina_sound.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_look_share.cpp
@@ -342,6 +361,8 @@ add_executable(coop_tests
   lichii/puppet_flame_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_burn_look.cpp
   lichii/burn_look_test.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_fx.cpp
+  lichii/rogue_fx_test.cpp
   lichii/weapon_look_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_pickups.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_testinput.cpp
@@ -668,6 +689,20 @@ foreach(area IN ITEMS protocol host hook)
 endforeach()
 set_property(TARGET coop_tests PROPERTY SOURCES "${coop_tests_main}" ${coop_tests_hookshot_files})
 target_link_libraries(coop_tests PRIVATE coop_tests_code)
+
+# ENet with a clock a test can hold (net/enet_clock.hpp), for coop_protocol_tests only: the three ENet files that read
+# the time, compiled to read the test's function. As objects of the program they come before the enet library, whose
+# own copies of them are then not linked; everything else of ENet stays the library's.
+add_library(coop_enet_test_clock OBJECT
+  "${enet_SOURCE_DIR}/host.c" "${enet_SOURCE_DIR}/peer.c" "${enet_SOURCE_DIR}/protocol.c")
+target_include_directories(coop_enet_test_clock SYSTEM PRIVATE "${enet_SOURCE_DIR}/include")
+target_compile_definitions(coop_enet_test_clock PRIVATE enet_time_get=coop_test_enet_time_get)
+target_compile_options(coop_enet_test_clock PRIVATE $<IF:$<BOOL:${MSVC}>,/w,-w>)
+if(COOP_SANITIZE)
+  target_compile_options(coop_enet_test_clock PRIVATE -fno-sanitize=null,shift-base)   # (as cmake/enet.cmake)
+endif()
+target_sources(coop_protocol_tests PRIVATE $<TARGET_OBJECTS:coop_enet_test_clock>
+  "${CMAKE_CURRENT_SOURCE_DIR}/net/enet_clock.cpp")
 
 # Trial of Courage's trips (trial-saves-trips-0144): coop_save.cpp and coop_rogue_module.cpp with a fake game. A program
 # of its own: it compiles both files in, with stand-ins for the emulator's log and for the game's side they call.

@@ -7,28 +7,87 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_boss_aim.h"
 #include "coop_boss_rally.h"
 
-using CoopBossRally::Fit;
+using CoopBossRally::FirstPick;
 using CoopBossRally::NextPick;
 using CoopBossRally::Rally;
 
 namespace {
 constexpr std::string_view kBoss = "Enemy_DungeonBoss_Ganondorf";
-Fit At(std::uint8_t player, float x) { return Fit{player, {x, 0.0f, 0.0f}}; }
 }  // namespace
 
-TEST_CASE("boss rally P-C: the next pick is the nearest other fit player within 20 m, else the returner") {
-    const coop::protocol::Vec3 boss{0.0f, 0.0f, 0.0f};
-    // Three players, P2 returns: the nearer of our Link (0, 12 m) and P3 (8 m); never P2 again.
-    const std::vector<Fit> three{At(0, 12.0f), At(2, 1.0f), At(3, 8.0f)};
-    CHECK(NextPick(boss, three, 2) == 3);
-    CHECK(NextPick(boss, three, 3) == 2);
-    // Nobody else within 20 m (P3 at 30 m, P4 past 40 m): the returner again.
-    CHECK(NextPick(boss, std::vector<Fit>{At(2, 5.0f), At(3, 30.0f), At(4, 50.0f)}, 2) == 2);
-    // Solo: our Link.
-    CHECK(NextPick(boss, std::vector<Fit>{At(0, 5.0f)}, 0) == 0);
-    CHECK(NextPick(boss, std::vector<Fit>{}, 0) == 0);
+TEST_CASE("boss rally P-C: the next pick is any fit player with the same chance, the returner too") {
+    // Our Link (0), P2 and P3, P2 returns: each number picks one of the three in turn.
+    const std::vector<std::uint8_t> three{0, 2, 3};
+    int picked[4]{};
+    for (std::uint32_t random = 0; random < 30; ++random) {
+        ++picked[NextPick(three, 2, random)];
+    }
+    CHECK(picked[0] == 10);
+    CHECK(picked[1] == 0);
+    CHECK(picked[2] == 10);
+    CHECK(picked[3] == 10);
+    // Solo: our Link. Nobody fits: the returner.
+    CHECK(NextPick(std::vector<std::uint8_t>{0}, 0, 7) == 0);
+    CHECK(NextPick(std::vector<std::uint8_t>{}, 2, 7) == 2);
+}
+
+TEST_CASE("boss rally P-C: a volley's first ball goes at a random player, kept until a ball or an attack ends") {
+    FirstPick p;
+    const std::vector<std::uint8_t> three{0, 2, 3};
+    CHECK(p.Of(1, three, false, 1) == 2);
+    CHECK(p.Of(1, three, true, 2) == 2);   // kept into and through its attack
+    CHECK(p.Of(1, three, false, 2) == 3);  // the attack ended: anew
+    CHECK(p.Of(1, three, false, 0) == 3);
+    p.Ball(1);
+    CHECK(p.Of(1, three, false, 0) == 0);  // a ball flew: anew
+    CHECK(p.Of(1, std::vector<std::uint8_t>{2, 3}, true, 1) == 3);  // our Link went down
+    CHECK_FALSE(p.Of(1, std::vector<std::uint8_t>{}, true, 1));
+    // The boss goes at that pick before its last hitter and the nearest.
+    CoopBossAim::Policy policy;
+    const std::vector<CoopBossAim::Candidate> at{{0, {5.0f, 0.0f, 0.0f}, true}, {2, {30.0f, 0.0f, 0.0f}, true}};
+    CoopBossAim::Mood mood;
+    mood.hitter = 0;
+    mood.volley = 2;
+    const auto pick = policy.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 2);
+}
+
+TEST_CASE("boss rally P-C: a close player keeps the pick from a random pick farther off, hit or not") {
+    const std::vector<CoopBossAim::Candidate> at{{0, {2.0f, 0.0f, 0.0f}, true}, {2, {10.0f, 0.0f, 0.0f}, true}};
+    for (const bool hit : {false, true}) {
+        CoopBossAim::Policy policy;
+        CoopBossAim::Mood mood;
+        mood.volley = 2;
+        if (hit) mood.hitter = 2;
+        for (int frame = 0; frame < 4; ++frame) {
+            const auto pick = policy.Choose(1, {}, at, mood);
+            REQUIRE(pick);
+            CHECK(pick->player == 0);
+            CHECK(pick->changed == (frame == 0));
+        }
+        // A step past 3 m keeps it (no trade at the edge); past 5 m the random pick has it.
+        auto off = at;
+        off[0].at[0] = 4.0f;
+        const auto step = policy.Choose(1, {}, off, mood);
+        REQUIRE(step);
+        CHECK(step->player == 0);
+        off[0].at[0] = 5.5f;
+        const auto pick = policy.Choose(1, {}, off, mood);
+        REQUIRE(pick);
+        CHECK(pick->player == 2);
+    }
+    // A random pick outside the boss's area (another room of the castle) is not gone at.
+    CoopBossAim::Policy policy;
+    CoopBossAim::Mood mood;
+    mood.volley = 2;
+    const std::vector<CoopBossAim::Candidate> far{{0, {5.0f, 0.0f, 0.0f}, true}, {2, {50.0f, 0.0f, 0.0f}, true}};
+    const auto pick = policy.Choose(1, {}, far, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 0);
 }
 
 TEST_CASE("boss rally P-C: a flying ball locks slot 0, a return waits for its next pick, then the reflect may go") {
@@ -66,4 +125,196 @@ TEST_CASE("boss rally P-C: a flying ball locks slot 0, a return waits for its ne
     CHECK_FALSE(r.Target(kBoss, 1500 + CoopBossRally::kLockKeepMs));
     // A boss Steer does not steer: no next pick comes.
     CHECK_FALSE(r.Returned("Enemy_DungeonBoss_Other", 2, 1600));
+}
+
+TEST_CASE("boss rally: the final volley waits for every player, one goes down in it") {
+    using Players = std::vector<std::uint8_t>;
+    const Players three{0, 2, 3};
+    Rally r;
+    r.See(kBoss, 1000);
+    r.Fit(kBoss, three);
+    // More than a quarter of his life: any player, and every return reaches him.
+    r.Life(kBoss, 26, 100);
+    CHECK_FALSE(r.Hold(kBoss, 2, 1000));
+    CHECK(r.Returned(kBoss, 2, 1000));
+    CHECK(r.StillToReturn(kBoss, three, 1000) == three);
+    // A quarter: the final volley. Only its own returns count; our Link last.
+    r.Life(kBoss, 25, 100);
+    CHECK(r.StillToReturn(kBoss, three, 1100) == Players{2, 3});
+    CHECK(r.Hold(kBoss, 2, 1100));
+    CHECK(r.Returned(kBoss, 2, 1100));
+    CHECK(r.StillToReturn(kBoss, three, 1110) == Players{3});
+    CHECK(r.Hold(kBoss, 2, 1110));  // (he sends another one back: still held)
+    // Our Link hits P3's ball: held too.
+    CHECK(r.Hold(kBoss, 0, 1110));
+    // P3 goes down (or leaves): only our Link is left, so his return reaches the boss.
+    r.Fit(kBoss, Players{0, 2});
+    CHECK(r.StillToReturn(kBoss, Players{0, 2}, 1120) == Players{0});
+    CHECK_FALSE(r.Hold(kBoss, 0, 1120));
+    // P3 up again: counts again. A miss keeps the count.
+    r.Fit(kBoss, three);
+    CHECK(r.Hold(kBoss, 0, 1130));
+    CHECK_FALSE(r.See(kBoss, 1130 + CoopBossRally::kLockKeepMs).locked);
+    CHECK(r.StillToReturn(kBoss, three, 2700) == Players{3});
+    CHECK(r.Returned(kBoss, 0, 2700));
+    CHECK_FALSE(r.Hold(kBoss, 3, 2710));  // the last one
+    CHECK(r.Returned(kBoss, 3, 2710));
+    CHECK_FALSE(r.Hold(kBoss, 2, 2720));  // all have: every return reaches him, any player is picked
+    CHECK(r.StillToReturn(kBoss, three, 2720) == three);
+    // He goes down and lives: the next volley is a final one again, counted anew.
+    r.Down(kBoss);
+    CHECK(r.Hold(kBoss, 3, 2730));
+    // Alone: nothing is held.
+    r.Fit(kBoss, Players{0});
+    CHECK_FALSE(r.Hold(kBoss, 0, 2740));
+    CHECK(r.StillToReturn(kBoss, Players{0}, 2740) == Players{0});
+}
+
+TEST_CASE("boss rally: a hand-over in the final volley keeps who has returned a ball") {
+    using Players = std::vector<std::uint8_t>;
+    Rally old_owner;  // P1's game
+    old_owner.See(kBoss, 1000);
+    old_owner.Life(kBoss, 20, 100);
+    CHECK_FALSE(old_owner.DoneMask(kBoss, 1));
+    old_owner.Returned(kBoss, 0, 1000);
+    old_owner.Returned(kBoss, 3, 1100);
+    const auto mask = old_owner.DoneMask(kBoss, 1);
+    REQUIRE(mask);
+    CHECK(*mask == 0b101);
+    Rally next;  // P3's game: its own Link is 0 there
+    next.Handed(kBoss, *mask, 3, 8900);
+    next.See(kBoss, 9000);
+    next.Life(kBoss, 20, 100);
+    next.Fit(kBoss, Players{0, 1, 2});
+    CHECK(next.StillToReturn(kBoss, Players{0, 1, 2}, 9000) == Players{2});
+    CHECK(next.Hold(kBoss, 0, 9000));
+    CHECK_FALSE(next.Hold(kBoss, 2, 9000));
+    CHECK(next.DoneMask(kBoss, 3) == mask);
+    next.Handed(kBoss, 0, 3, 9100);  // (the owner's count is empty again)
+    CHECK_FALSE(next.DoneMask(kBoss, 3));
+}
+
+TEST_CASE("boss rally: a Villain is never the ball's target and never waited for, our own Link too") {
+    using Players = std::vector<std::uint8_t>;
+    using CoopBossAim::Candidate;
+    const auto fit = [](const std::vector<Candidate>& at) {
+        Players out;
+        for (const Candidate& c : at) {
+            if (c.ok) out.push_back(c.player);
+        }
+        return out;
+    };
+    for (const std::uint8_t villain : {std::uint8_t{0}, std::uint8_t{2}}) {
+        CAPTURE(villain);
+        const std::uint8_t hero = villain == 0 ? 2 : 0;
+        std::vector<Candidate> at{{0, {9.0f, 0.0f, 0.0f}, true}, {2, {9.0f, 0.0f, 0.0f}, true}, {3, {8.0f, 0.0f, 0.0f}, true}};
+        at[villain == 0 ? 0 : 1].at = {1.0f, 0.0f, 0.0f};  // the Villain stands at the boss
+        CoopBossAim::FilterVillains(at, 1u << villain);
+        CHECK(fit(at) == (villain == 0 ? Players{2, 3} : Players{0, 3}));
+        // Not by being close, nor as the last hitter.
+        CoopBossAim::Policy policy;
+        CoopBossAim::Mood mood;
+        mood.hitter = villain;
+        const auto pick = policy.Choose(1, {}, at, mood);
+        REQUIRE(pick);
+        CHECK(pick->player != villain);
+        // The final volley: both Heroes have returned one, so the last return is not held for the Villain.
+        Rally r;
+        r.See(kBoss, 1000);
+        r.Life(kBoss, 25, 100);
+        r.Fit(kBoss, fit(at));
+        CHECK(r.Hold(kBoss, 3, 1000));
+        CHECK(r.Returned(kBoss, 3, 1000));
+        CHECK_FALSE(r.Hold(kBoss, hero, 1010));
+    }
+    // Only a Villain is here: nobody is picked.
+    std::vector<Candidate> alone{{0, {1.0f, 0.0f, 0.0f}, true}};
+    CoopBossAim::FilterVillains(alone, 1u);
+    CHECK_FALSE(CoopBossAim::Policy{}.Choose(1, {}, alone));
+}
+
+TEST_CASE("boss rally: in the final volley a close player who has returned a ball does not take the pick") {
+    const std::vector<CoopBossAim::Candidate> at{{2, {1.0f, 0.0f, 0.0f}, true}, {3, {20.0f, 0.0f, 0.0f}, true}};
+    CoopBossAim::Mood mood;
+    mood.volley = 3;
+    // An ordinary volley: the close one takes it, as before.
+    CoopBossAim::Policy ordinary;
+    auto pick = ordinary.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 2);
+    // The final one, P2 has returned his: P3 gets the ball.
+    mood.not_close = 1u << 2;
+    CoopBossAim::Policy last;
+    pick = last.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 3);
+    // The same when P2 already had the pick: it does not stay with them (the close player keeps it only while waited for).
+    pick = ordinary.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 3);
+    // Stunned (no ball): the nearest, as before.
+    mood.stunned = true;
+    pick = last.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 2);
+}
+
+TEST_CASE("boss rally: a held return the game did not end is not counted") {
+    using Players = std::vector<std::uint8_t>;
+    const Players two{0, 2};
+    Rally r;
+    r.See(kBoss, 1000);
+    r.Fit(kBoss, two);
+    r.Life(kBoss, 25, 100);
+    CHECK(r.Returned(kBoss, 2, 1000));
+    CHECK_FALSE(r.Hold(kBoss, 0, 1010));
+    r.NotHeld(kBoss, 2);
+    CHECK(r.Hold(kBoss, 0, 1020));  // P2 is missing again: our Link's return does not bring him down
+    CHECK(r.StillToReturn(kBoss, two, 1020) == Players{2});
+    // An earlier ball of P2's that did end still counts.
+    CHECK(r.Returned(kBoss, 2, 1100));
+    CHECK(r.Returned(kBoss, 2, 1200));
+    r.NotHeld(kBoss, 2);
+    CHECK_FALSE(r.Hold(kBoss, 0, 1210));
+}
+
+TEST_CASE("boss rally: the final volley does not wait forever for a player who is up and never returns a ball") {
+    using Players = std::vector<std::uint8_t>;
+    using CoopBossRally::kWaitForOthersMs;
+    const Players three{0, 2, 3};
+    Rally r;
+    r.See(kBoss, 1000);
+    r.Fit(kBoss, three);
+    r.Life(kBoss, 20, 100);
+    CHECK(r.Hold(kBoss, 2, 1000));
+    r.Returned(kBoss, 2, 1000);
+    // Our Link's, late: a new one counted, so P3 gets the whole wait again.
+    const std::uint64_t second = 1000 + kWaitForOthersMs;
+    r.See(kBoss, second);
+    CHECK(r.Hold(kBoss, 0, second));
+    r.Returned(kBoss, 0, second);
+    // P2 again: held, and no new wait.
+    r.See(kBoss, second + 9000);
+    CHECK(r.Hold(kBoss, 2, second + 9000));
+    r.Returned(kBoss, 2, second + 9000);
+    CHECK(r.StillToReturn(kBoss, three, second + kWaitForOthersMs) == Players{3});
+    // P3 stands idle: the next return reaches him, and any player is aimed at again.
+    const std::uint64_t over = second + kWaitForOthersMs + 1;
+    r.See(kBoss, over);
+    CHECK_FALSE(r.Hold(kBoss, 2, over));
+    CHECK(r.StillToReturn(kBoss, three, over) == three);
+    // He goes down and lives: a new final volley, with its own wait.
+    r.Down(kBoss);
+    CHECK(r.Hold(kBoss, 2, over));
+
+    // A copy hears the same count on every sample: the wait runs from the first time, and a new player renews it.
+    Rally next;
+    next.Handed(kBoss, 0b010, 1, 1000);
+    next.Handed(kBoss, 0b010, 1, 30'000);
+    next.See(kBoss, over);
+    next.Fit(kBoss, three);
+    next.Life(kBoss, 20, 100);
+    CHECK_FALSE(next.Hold(kBoss, 2, over));
+    next.Handed(kBoss, 0b011, 1, over);
+    CHECK(next.Hold(kBoss, 2, over));
 }

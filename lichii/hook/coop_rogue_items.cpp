@@ -209,6 +209,17 @@ std::int32_t Scale(std::span<const Owned> owned, Item item, std::int32_t sum, st
     return sum;
 }
 
+std::uint32_t OfPct(std::span<const Owned> owned, std::string_view of) {
+    std::uint32_t pct = 100;
+    if (of.empty()) return pct;
+    const Blow blow{kWeaponNone, 0, of};
+    for (const Owned& o : Effects(owned, Item::effect, kWeaponNone, of)) {
+        if (o.row->on_hit.block != HitBlock::scale || !Acts(*o.row, Item::effect, blow)) continue;
+        pct = pct * ra::At(*o.row, o.row->on_hit.pct, o.level) / 100;
+    }
+    return pct;
+}
+
 bool NeedsWord(std::span<const Owned> owned, Item item, std::uint32_t weapon) {
     for (const Owned& o : owned) {
         if (o.row != nullptr && item != Item::none && Covered(*o.row, item, weapon) &&

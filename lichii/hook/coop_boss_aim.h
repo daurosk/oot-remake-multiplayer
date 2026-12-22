@@ -17,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
@@ -137,9 +138,14 @@ inline std::optional<Candidate> FromPlace(std::uint8_t player, bool unfightable,
 // Phase 2: what the owner's game knows of the boss this frame besides places (Board::MoodOf).
 struct Mood {
     std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
+    std::uint64_t hit_at = 0;            // when that hit was (Policy tells a new hit from an old one by it)
     bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
+    std::optional<std::uint8_t> volley;  // a boss with a ball rally: its random pick (CoopBossRally::FirstPick)
+    // The final volley (bit n: player n, bit 0 our Link): not one of those it still waits for, so being close does not
+    // take the pick from `volley`. 0 in every other volley.
+    std::uint32_t not_close = 0;
 };
-enum class Why : std::uint8_t { nearest, hitter, stunned };
+enum class Why : std::uint8_t { nearest, hitter, stunned, volley };
 struct Pick {
     std::uint8_t player = 0;
     float metres = 0.0f;
@@ -153,19 +159,29 @@ std::string_view WhyName(Why why);
 class Policy {
 public:
     // Phase 2: stunned -> the nearest; else a hitter who may be chosen (ok, in the area) -> the hitter; else the
-    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b) use this rule too; a
-    // ball-returner rule of their own is not built.
+    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b): mood.volley comes before
+    // the hitter and the nearest, so the first ball of a volley goes at a random player.
     // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
     // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
     // fix-boss-target-t1b-0151: before all of these, the nearest within kCloseM takes the pick while the kept one is
-    // farther than kCloseM (or there is none).
+    // not close (or there is none).
+    // fix-boss-aim-close-player-0152: close = came within kCloseM and has not gone past kCloseM + kHysteresisM since.
+    // A close kept player and a hitter or volley pick farther off do not trade the pick every frame: the later event
+    // has it. A hit takes it from the close player until kHitterUs after the last hit; a player who comes close after
+    // the hit takes it until the next hit. A random volley pick never takes it from a close player.
     std::optional<Pick> Choose(std::uint64_t boss, const coop::protocol::Vec3& boss_at,
                                std::span<const Candidate> candidates, const Mood& mood = {}, bool hold = false);
     void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten
-    void Forget() { current_.clear(); }
+    void Forget() { state_.clear(); }
 
 private:
-    std::map<std::uint64_t, std::uint8_t> current_;
+    struct State {
+        std::optional<std::uint8_t> player;  // the pick of the frame before
+        std::uint32_t close = 0;             // bit n: player n is close
+        std::optional<std::pair<std::uint8_t, std::uint64_t>> hit;  // the last hit seen (who, Mood::hit_at)
+        bool hit_leads = false;  // that hit came after the last player who took the pick by coming close
+    };
+    std::map<std::uint64_t, State> state_;
 };
 
 float Distance(const coop::protocol::Vec3& a, const coop::protocol::Vec3& b);
@@ -220,11 +236,20 @@ public:
     using Read = std::function<bool(std::uint64_t, void*, std::size_t)>;
     using Write = std::function<bool(std::uint64_t, const void*, std::size_t)>;
     enum class Step : std::uint8_t { none, malloc, link, set };
-    // Put actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked.
-    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us);
-    // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one.
-    std::optional<RefillCall> Next(std::uint64_t main, std::uint64_t now_us, const Read& read, const Write& write,
-                                   std::string* said = nullptr);
+    // fix-crash-gohma-fight-update-0152: what an ask's boss and player are in the frame a step runs: the boss's slot 0
+    // (0: it is not a live boss of this frame's reads) and the player's actor (0: none live).
+    struct Now {
+        std::uint64_t slot = 0, actor = 0;
+    };
+    using Resolve = std::function<Now(std::uint64_t boss, std::uint8_t player)>;
+    // Put player's actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked (never one whose call is in
+    // flight: that call's answer is the old ask's).
+    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor, std::uint64_t now_us);
+    // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one. The ask lives
+    // for frames, its addresses do not: each step runs only while `resolve` gives the same slot and actor again, so a
+    // scene change, the title or a save load drops it.
+    std::optional<RefillCall> Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve, const Read& read,
+                                   const Write& write, std::string* said = nullptr);
     void Done(std::uint64_t result);  // the call of this frame came back (x0)
     Step Pending() const { return pending_; }
     std::uint64_t Block() const { return block_; }
@@ -237,6 +262,7 @@ public:
 private:
     struct AskOf {
         std::uint64_t boss = 0, slot = 0, actor = 0, at = 0;
+        std::uint8_t player = 0;
         bool linked = false;
     };
     std::optional<AskOf> ask_;
@@ -382,6 +408,10 @@ void FilterOurLink(std::span<Candidate> candidates);
 // message and without calling the predation node on a copy (N3). Her body may then pick any player whose bit is set
 // in `runners` (bit n: player n runs a tentacle in their game); our Link (0) stays ok; nobody else.
 void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners);
+// Heroes vs Villains, a boss with a ball rally: its ball is the Heroes' to send back. A Villain (bit n: player n, bit 0
+// our own Link) is never its target and never waited for. The server picks a boss's owner without a look at sides, so
+// our own Link may be one.
+void FilterVillains(std::span<Candidate> candidates, std::uint32_t villains);
 // B-GRAB: a tentacle we run whose body is a copy here (its owner steers her): our Link when her owner picked us
 // (aimed == self); else nothing (its own search, as before: never set at another player's copy, which a Spin would
 // grab in the wrong game). self 0 (not known): nothing.

@@ -234,6 +234,29 @@ TEST_CASE("server time near zero with a negative offset: saturates, never wraps"
   CHECK(apply_offset(10'000, s.offset(10'000, -5'000)) == 5'000);
 }
 
+// review-fix-late-stamp-title-0152: the WELCOME of a held join (20 s) gives a time at most 100 ms ahead: the first PONG
+// steps nothing, and no read is before an earlier one. A join not held is the plain midpoint.
+TEST_CASE("welcome_sample: a held join is never far ahead, a plain one is the midpoint") {
+  CHECK(welcome_sample(1'000'000, 5'020'000, 1'040'000) == clock_sample(1'000'000, 5'020'000, 1'040'000));
+  CHECK_FALSE(welcome_sample(2, 5, 1).has_value());
+  const auto held = welcome_sample(0, 20'020'000, 20'040'000);  // server = client, 20 ms each way
+  REQUIRE(held.has_value());
+  CHECK(held->round_trip_us == 20'040'000u);  // any PONG is better
+  CHECK(held->offset_us == 80'000);
+  ClockEstimator e;
+  e.add(*held);
+  SlewedTime s;
+  std::uint64_t last = apply_offset(20'040'000, s.offset(20'040'000, *e.offset_us()));
+  e.add(*clock_sample(20'040'000, 20'060'000, 20'080'000));
+  for (std::uint64_t now = 20'080'000; now < 21'000'000; now += 16'000) {
+    const std::uint64_t at = apply_offset(now, s.offset(now, *e.offset_us()));
+    CHECK(at > last);
+    last = at;
+  }
+  CHECK(s.steps() == 1u);
+  CHECK(s.offset(21'000'000, *e.offset_us()) == 0);
+}
+
 // review-0144-kq: a join held for the host's answer: the WELCOME sample is half the wait ahead; the first PONG lowers
 // the offset by seconds. Slewed at 2 %, that would take minutes; held, every puppet, stamp and timer would stand
 // still: it steps back once instead.

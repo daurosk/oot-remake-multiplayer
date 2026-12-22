@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "coop_rogue_arsenal.h"
+#include "coop_rogue_combos.h"
 
 namespace CoopRogueLevel {
 
@@ -468,7 +469,16 @@ std::string Fill(std::string_view text, const ar::Row& r, int level) {
         else if (t == "ward_opt") out += ward == 0 ? std::string() : ", then a " + Thousandths(ward) + " s ward";
         else if (t == "every") out += Thousandths(at(r.ward_every_ms)) + " s";
         else if (t == "frozen") out += std::to_string(r.frozen_pct) + "%";
+        else if (t == "stunned") out += std::to_string(at(r.pct) * r.stunned_pct / 100) + "%";
         else if (t == "nth") out += std::to_string(r.every_nth);
+        else if (t == "foes" || t == "area") {
+            std::uint32_t foes = 0, radius_dm = 0;
+            for (const CoopRogueCombos::Area& a : CoopRogueCombos::Areas(r, level)) {
+                foes = std::max(foes, a.most);
+                radius_dm = std::max(radius_dm, a.radius_dm);
+            }
+            out += t == "foes" ? std::to_string(foes) : Thousandths(radius_dm * 100) + " m";
+        }
         else {
             out += text.substr(i, close - i + 1);
         }

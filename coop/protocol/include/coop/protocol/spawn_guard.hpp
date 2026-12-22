@@ -9,7 +9,9 @@
 //   enemy: a regular enemy the game made in play (rolls, splits, hatchlings, a boss's minions, run-time spawns, a
 //          Trial run's waves) or a made child named by its maker slot (coop_holders.inc);
 //   trial_boss: design-rogue-bosses B0: one of the mini-bosses a Trial of Courage boss wave makes (kTrialBosses),
-//          accepted only while the host's Trial run is on, at most 2 alive per maker.
+//          accepted only while the host's Trial run is on, at most 2 alive per maker;
+//   trail_rock: fix-dmt-rocks-0144: a rolling rock of Death Mountain Trail's spawners, sent by the trail's rock owner
+//          (coop_spawn.cpp), accepted only from a player on the trail.
 // Anything else (a boss body, an NPC, an object, a picture-book actor) is refused. A legal kind is still capped per
 // player: live count and rate (a burst, then one each refill), higher while the host's Trial of Courage run is on.
 // tests/lichii/spawn_guard_tables_test.cpp keeps these lists equal to the module's tables.
@@ -22,7 +24,7 @@
 
 namespace coop::protocol::spawn_guard {
 
-enum class Kind : std::uint8_t { refused = 0, shot = 1, enemy = 2, trial_boss = 3 };
+enum class Kind : std::uint8_t { refused = 0, shot = 1, enemy = 2, trial_boss = 3, trail_rock = 4 };
 
 // The class of a made actor. by_slot: the spawn names its maker slot (ObjectState::slot, design-child-ids-0142).
 Kind KindOf(std::string_view actor, bool by_slot);
@@ -35,6 +37,11 @@ std::span<const std::string_view> BossMinions();
 // design-rogue-bosses: the mini-bosses a Trial run's boss wave may make (the module's CoopRogueWaves::kBossKinds).
 std::span<const std::string_view> TrialBosses();
 bool IsTrialBoss(std::string_view actor);
+// fix-dmt-rocks-spawn-guard-0152: the two rocks Death Mountain Trail's spawners make, and the scenes they are in (the
+// module's CoopEnemyShots::IsTrailRock and IsRockScene read these). Any other rolling rock is placed, never made.
+std::span<const std::string_view> TrailRocks();
+bool IsTrailRock(std::string_view actor);
+bool IsTrailRockScene(std::string_view scene);
 
 struct Limits {
   std::size_t live = 0;        // made objects of this kind alive at once, per maker
@@ -50,6 +57,10 @@ std::string_view Text(Verdict v);  // "ok", "actor not allowed", "too many alive
 // DROP_SPAWN (fix-spawn-grief-0144 item 3): the pickups a game shares (coop_drops.cpp kDrops); anything else refused.
 bool IsDropActor(std::string_view actor);
 std::span<const std::string_view> DropActors();
+// fix-rando-owed-token-item-0152: what a Gold Skulltula leaves: its token (Obj_Token_Gold) or a seed's item in
+// its place (Obj_<pickup>_GS, Obj_<pickup>_GH); a falling token (Obj_Token_Gold_Fall) is a pot's. In a DROP_SPAWN only
+// with a placed source, the Skulltula: it names the item for a game whose own copy left none.
+bool IsSkulltulaDropActor(std::string_view actor);
 
 // A plain rate: a burst, then one each refill_us (the theoretical arrival time of the next one). Not thread safe.
 class Rate {
@@ -135,6 +146,7 @@ class Budget {
   Rate shots_;
   Rate enemies_;
   Rate bosses_;  // trial_boss
+  Rate rocks_;   // trail_rock
 };
 
 }  // namespace coop::protocol::spawn_guard

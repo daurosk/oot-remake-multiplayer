@@ -195,12 +195,19 @@ std::optional<MapReply> Mapping::exchange(Addr to, std::span<const std::uint8_t>
     out.dataLength = request.size();
     enet_socket_send(s, &where, &out, 1);
     const std::uint64_t until = steady_ms() + wait;
-    for (;;) {
+    // The time is judged after the socket: this thread can stand still past `until` (a loaded PC) with the router's
+    // answer already waiting. At most kLateReads then, so a flood of other datagrams cannot hold it.
+    constexpr int kLateReads = 16;
+    for (int late = 0; late < kLateReads;) {
       const std::uint64_t now = steady_ms();
-      if (now >= until) break;
+      const bool over = now >= until;
+      if (over) ++late;
       enet_uint32 condition = ENET_SOCKET_WAIT_RECEIVE;
-      if (enet_socket_wait(s, &condition, static_cast<enet_uint32>(until - now)) != 0) break;
-      if (!(condition & ENET_SOCKET_WAIT_RECEIVE)) continue;
+      if (enet_socket_wait(s, &condition, over ? 0u : static_cast<enet_uint32>(until - now)) != 0) break;
+      if (!(condition & ENET_SOCKET_WAIT_RECEIVE)) {
+        if (over) break;
+        continue;
+      }
       std::uint8_t data[1100];
       ENetAddress from{};
       ENetBuffer in;

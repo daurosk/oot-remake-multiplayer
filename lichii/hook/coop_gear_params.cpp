@@ -13,8 +13,9 @@ bool WearsPart(std::string_view actor_name, const ParamPart& part) {
     const std::string_view prefix = part.actor;
     if (actor_name.substr(0, prefix.size()) != prefix) return false;
     const std::string_view rest = actor_name.substr(prefix.size());
-    // (the game's item, or a co-op copy: _Look<k> for a colour slot, _Blade<n> for a player number)
-    return rest.empty() || rest.substr(0, 5) == "_Look" || rest.substr(0, 6) == "_Blade";
+    // (the game's item, or a co-op copy: _Look<k> for a colour slot, _Blade<n> for a player number, _Game: the game's
+    // piece kept beside the model your own Link wears)
+    return rest.empty() || rest == "_Game" || rest.substr(0, 5) == "_Look" || rest.substr(0, 6) == "_Blade";
 }
 
 std::array<float, 3> Linear(std::uint32_t rgb) {

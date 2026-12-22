@@ -2,6 +2,7 @@
 //
 // Enemy forms, the game's side (coop_enemy_forms_game.h; the rules: coop_enemy_forms.h).
 
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_core_switches.h"
 #include "coop_enemy_forms_game.h"
 
@@ -800,7 +801,7 @@ private:
             reactions_said_ = 0;
             world_verb_ = 0;  // fix-torch-slug-glide-stuck-0144 F2
             world_frames_ = 0;
-            world_done_run_ = 0;
+            world_end_.Reset();
             world_probed_ = false;
             world_probes_ = 0;
             left_noted_ = 0;
@@ -1623,45 +1624,45 @@ private:
     // the record [bsa + 0x1c0 + 8 * 0]: coop_boss_native.h kActionNoSlot's note; F7: 4 = not read this update, 2 / 3
     // = finished) each frame, and the first frame it is 2 or 3.
     // fix-torch-slug-glide-stuck-0144 F2: also while the slot holds a world verb and no move plays: the reaction's
-    // word, counted per verb (world_verb_: its frames, and its 2 / 3 run of frames in a row).
+    // word, counted per verb (world_verb_: its frames; world_end_: whether it is over).
     void NoteResult(CoopPuppet::Guest& guest, std::uint64_t bsa) {
         const bool world = !driver_.Playing() && slot_ && slot_->world;
         if (!world) {
             world_verb_ = 0;
             world_frames_ = 0;
-            world_done_run_ = 0;
+            world_end_.Reset();
         } else if (slot_->verb != world_verb_) {
             world_verb_ = slot_->verb;
             world_frames_ = 0;
-            world_done_run_ = 0;
             world_probed_ = false;
         }
         if (!driver_.Playing() && !world) {
             result_word_.reset();
             return;
         }
+        const std::uint64_t asks = TheShared().world_asks.load(std::memory_order_acquire);
         std::uint64_t record = 0;
         std::uint32_t w = 0;
         if (!guest.Read(bsa + kBsaSlotRecords, &record, sizeof record) || record == 0 ||
             !guest.Read(record + kRecordResult, &w, sizeof w)) {
             result_word_.reset();
-            world_done_run_ = 0;
+            if (world) world_end_.Step(world_verb_, std::nullopt, asks);
             return;
         }
         result_word_ = w;
         if (world) {
             ++world_frames_;
-            world_done_run_ = w == 2 || w == 3 ? world_done_run_ + 1 : 0;
+            world_end_.Step(world_verb_, w, asks);
             return;
         }
         if ((w == 2 || w == 3) && !result_done_at_) {
             result_done_at_ = frame_no_;
         }
     }
-    // F2: the slot's reaction finished (kClipSettleFrames frames of 2 / 3, the slot on it all along), never a death.
+    // F2: the slot's reaction is over (ef::ReactionEnd, the slot on it all along), never a death.
     bool WorldDone() const {
         return ReactionVerb(world_verb_) && world_verb_ != ef::verb::kInterruptDie &&  // (never Land / Fall)
-               world_done_run_ >= ef::Driver::kClipSettleFrames;
+               world_end_.Done();
     }
     static std::string ResultText(std::optional<std::uint32_t> w) { return w ? std::to_string(*w) : "unread"; }
     static std::string VerbText(std::int32_t verb, std::string_view variant) {
@@ -2119,7 +2120,8 @@ private:
         if (aim_due_ && form_ != 0 && aim_actor_ == 0 && aim_place_) {
             return AimPlaceNext(guest, main);
         }
-        if (!aim_due_ || form_ == 0 || aim_actor_ == 0 || !CoopFairy::ActorPresent(guest, aim_actor_)) {
+        if (!aim_due_ || form_ == 0 || aim_actor_ == 0 || !CoopFairy::ActorPresent(guest, aim_actor_) ||
+            !CoopActorLive::LiveIn(guest, aim_actor_)) {  // (fix-crash-gohma-fight-update-0152)
             aim_due_ = false;
             return std::nullopt;
         }
@@ -3101,7 +3103,7 @@ private:
     static constexpr std::uint64_t kWorldProbeFrames = 180;
     std::int32_t world_verb_ = 0;
     std::uint64_t world_frames_ = 0;
-    std::uint64_t world_done_run_ = 0;
+    ef::ReactionEnd world_end_;
     bool world_probed_ = false;
     int world_probes_ = 0;
     int left_noted_ = 0;

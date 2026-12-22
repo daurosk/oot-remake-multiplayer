@@ -189,7 +189,8 @@ class HoldFlagStore final : public FlagStore {
 // Only persistent 64-bit keys belong in the list: ResetTypeValue 24 in the
 // game's flag list (chests). Pots and enemies (88, 280) reset on a scene
 // change; shared, one player's broken pot would break for everyone
-// (docs/flags.md).
+// (docs/flags.md). The exception goes one way (FlagWatcher::share_one_way):
+// CoopDungeon::LiveKeys.
 class SharedFlags {
  public:
   // Most flags one list may hold; a longer list is refused.

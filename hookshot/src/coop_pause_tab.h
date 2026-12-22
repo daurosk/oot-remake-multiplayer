@@ -38,6 +38,11 @@ namespace CoopPauseTab {
 // its row and header read "Session ended", not "Could not start" (nothing failed to start; lane 2 shot 01:0x 11-30).
 inline constexpr const char* kHostEndedSays = "The host ended the session.";
 inline constexpr const char* kHostEndedHeader = "Session ended";
+// fix-reconnect-loop-breaker-0152: what it says (and the chat) when the tries to join again after a drop all failed;
+// its header, and the Join row's text, then and when the link kept dropping (coop::net::kLinkLoopSays).
+inline constexpr const char* kGaveUpSays =
+    "The connection was lost and could not be made again. Co-op stopped: choose Join again to retry.";
+inline constexpr const char* kLinkLostHeader = "Connection lost";
 
 
 // The game's screens, by their class's vtable (offsets in main, build e0f3ccfaf50065ae; docs/game-ui.md).
@@ -739,6 +744,7 @@ struct SessionView {
     std::string turned_next;              // what helps instead of joining again, for co-op the launcher started
                                           // (coop::net::refuse_next_step: another release, a wrong password); "" none
     bool banned = false;                  // (by the host's ban: joining again cannot work)
+    bool link_loop = false;               // (not by the host: the link kept dropping, CoopLobby::Seen::link_loop)
     std::string host_password;            // the host's Session view: the join password, once A asked for it
     std::string says;                     // the Session view: why the page's last Host or Join did not start
                                           // (CoopPause::PageSays), while that view shows after it; "" none.

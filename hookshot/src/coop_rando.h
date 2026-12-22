@@ -459,6 +459,9 @@ std::string OotrrMissingText(const std::filesystem::path& game_dir, const std::f
 // What to do about a failed `ootrr build`, from its output: game files of another version than 1.1.1 (OOTRR says
 // "the game folder has no ...") say so plainly; anything else is empty (the caller gives the exit code).
 std::string BuildFailureHint(std::string_view ootrr_output);
+// What a failed OOTRR run said, for the one logged line a problem report keeps: its first error line and its last
+// line, absolute paths cut to their file names, at most 200 bytes.
+std::string OotrrSaid(std::string_view ootrr_output);
 // Which presets an OOTRR builds (player report #16: OOTRR 0.5.0's own full_shuffle preset exits 1, "This build cannot
 // apply these settings yet"). Tried once per OOTRR (its size and write time: `key`), kept in kPresetsFile as
 // "ootrr <key>" then "<preset> ok" or "<preset> bad" lines.
@@ -639,7 +642,7 @@ private:
     void NoteMergeSeed(const Plan& plan);     // kMergeSeedFile = plan.merge_seed (removed when empty)
     void Work(Plan plan, Want want);      // the worker: builds until the settings stop changing
     void Build(const Plan& plan, const Want& want);
-    void Say(std::string line);
+    void Say(std::string line, std::string_view log_detail = {});
     void TellOthers();                    // sends tell_ and outside_tell_ (Hooks::tell_others)
     void SayOutside();                    // outside_line_ into the chat again, outside_tell_ armed (mutex_ not held)
     void SayRestart(std::string line);    // a restart line for the chat, kept to repeat (mutex_ not held)

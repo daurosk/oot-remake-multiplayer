@@ -16,7 +16,13 @@
 // castle, Ganondorf dead) makes the gate's own scene change: FinalBattleField_Entrance with its arrival event
 // Defeat_Ganon:InsideGanonCaslte_Dungeon_Escape, which sets Step07 and the restart point itself. The proof is that
 // player's scene, not Ganon's intro (BOSS_SCENE): the server keeps no intro for a player who joins later or whose game
-// restarts its escape. To let everyone finish their own run instead, drop Follow's party_on_field line.
+// restarts its escape.
+// OFF (fix/final-follow-off-0152): Follow no longer leads onto the last field. The gate is an entrance actor that
+// first plays EscapeFromCrumblingGanonCastle:CrumblingGanonCastle_EscapeComplete, the only setter of the escape's
+// quest to Complete, and only then changes the scene; our change skipped it, so a follower stood on the last field
+// with the quest at a step whose participant is Zelda with an escape schedule, while Ganon's appearance waits for
+// the field's Zelda. Everyone finishes their own escape; the follow into the escape stays. Stage::field, kField and
+// Local::party_on_field are kept for its return.
 // Pure: the hook reads the game, writes the set and asks the change.
 #pragma once
 

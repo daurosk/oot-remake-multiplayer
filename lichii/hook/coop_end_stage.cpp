@@ -8,7 +8,10 @@ namespace CoopEndStage {
 Stage Follow(std::string_view scene, bool ganondorf_dead, bool ganon_dead, bool party_on_field) {
     const bool past_him = scene == kEscape || (scene == kCastle && ganondorf_dead);
     if (!past_him || ganon_dead) return Stage::none;
-    if (party_on_field) return Stage::field;
+    // fix/final-follow-off-0152: the follow onto the last field is off. Its scene change skips the last gate's own
+    // event, the only setter of the escape's quest to Complete (coop_end_stage.h); until a follower arrives with that
+    // result, everyone finishes their own escape, as before 0.15.2.
+    (void)party_on_field;
     return scene == kCastle ? Stage::escape : Stage::none;
 }
 

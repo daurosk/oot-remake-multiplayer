@@ -599,6 +599,10 @@ reload brought the fight back with no container to win (#241, row 52).
   | `InsideGanonCastle` | Ganondorf dead (the record, boss 8) | `CrumblingGanonCastle`, `CrumblingGanonCastle_StartPos` | `CrumblingGanonCastle_Arrive` |
   | `CrumblingGanonCastle`, or `InsideGanonCastle` with Ganondorf dead | another player stands on `FinalBattleField` | `FinalBattleField`, `FinalBattleField_Entrance` | `InsideGanonCaslte_Dungeon_Escape` (sets Step07 and the restart point) |
 
+  **The second row is off (fix/final-follow-off-0152):** the gate's scene change skips the gate's own event
+  (`EscapeFromCrumblingGanonCastle:CrumblingGanonCastle_EscapeComplete`), the only setter of the escape's quest to
+  Complete, so a follower reached the last field with Zelda's escape schedule still on; everyone finishes their own
+  escape, and a player in the castle past Ganondorf goes into their own escape.
   From the castle, Ganondorf's set above is given with the ask. Never alone, in a race, a Trial of Courage run or a
   Heroes vs Villains round, nor once Ganon is dead. The proof for the last field is the other player's scene, not
   Ganon's intro: the server keeps no intro for a player who joins later or restarts the escape after a game over.

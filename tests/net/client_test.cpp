@@ -3632,3 +3632,107 @@ TEST_CASE("client: a run is its own world: scenes on the wire and the clock acro
   }
   client.stop();
 }
+
+// fix-late-stamp-title-0152: the host lets a joiner in after 1.2 s: WELCOME's offset is ~600 ms ahead until the first
+// PONG. A stream its receivers judge by the stamp alone sends nothing from that wrong time, or they would drop all it
+// sends after the step as late (the server's OBJECT_SAMPLE rule, replayed here).
+TEST_CASE("client: after a held join no stamp-only stream goes out before the first PONG, nor with a stamp from before it") {
+  using coop::net::SendRefusal;
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  key_client(client, server);
+  pump(client, server, [] { return false; }, 1200);  // the host has not answered yet
+  proto::Welcome w;
+  w.player_number = 2;
+  w.server_time_us = steady_us();
+  w.tick_rate = 30;
+  w.players = {{1, "Saria"}};
+  server.send(w, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  REQUIRE(client.clock_offset_us().has_value());
+  REQUIRE(*client.clock_offset_us() > 400'000);
+
+  const auto object = [](std::uint64_t stamp) {
+    proto::ObjectSample s;
+    s.id = {proto::ObjectKind::placed, 0, 7};
+    s.state.time.server_time_us = stamp;
+    s.state.position = proto::Vec3{1.0f, 2.0f, 3.0f};
+    return s;
+  };
+  const std::uint64_t early = client.server_now_us();
+  const std::size_t from = server.received.size();
+  CHECK_FALSE(client.send(object(early)));
+  CHECK(client.last_send_refusal() == SendRefusal::clock);
+  proto::PlayerSample player;  // told apart by its sequence: not held
+  player.time = {early, 1};
+  player.position = proto::Vec3{1.0f, 2.0f, 3.0f};
+  CHECK(client.send(player));
+
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Ping>().has_value(); }));
+  const auto ping = std::get<proto::Ping>(server.received[*server.find<proto::Ping>()].message);
+  server.send(proto::Pong{ping.sender_time_us, steady_us()}, proto::kChannelSession);
+  REQUIRE(pump(client, server, [&] { return *client.clock_offset_us() < 200'000; }));
+
+  // Stamped before the step, sent after it.
+  CHECK_FALSE(client.send(object(client.server_now_us() + 600'000)));
+  CHECK(client.last_send_refusal() == SendRefusal::clock);
+  std::uint64_t newest = 0;
+  for (int i = 0; i < 3; ++i) {
+    CHECK(client.send(object(client.server_now_us())));
+    CHECK(client.last_send_refusal() == SendRefusal::none);
+    pump(client, server, [] { return false; }, 20);
+  }
+  int taken = 0;
+  for (std::size_t i = from; i < server.received.size(); ++i) {
+    if (const auto* s = std::get_if<proto::ObjectSample>(&server.received[i].message)) {
+      CHECK_FALSE(proto::late_stamp(s->state.time.server_time_us, newest));
+      newest = s->state.time.server_time_us;
+      ++taken;
+    }
+  }
+  CHECK(taken == 3);
+  client.stop();
+}
+
+TEST_CASE("client: with no PONG at all the stamp-only streams start 1 s after WELCOME") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  const auto send = [&] {
+    proto::ObjectSample s;
+    s.id = {proto::ObjectKind::placed, 0, 7};
+    s.state.time.server_time_us = client.server_now_us();
+    return client.send(s);
+  };
+  CHECK_FALSE(send());
+  pump(client, server, [] { return false; }, 1100);
+  CHECK(send());
+  client.stop();
+}
+
+TEST_CASE("stamp_only: the streams told late by their stamp alone, never one with a sequence or no stamp") {
+  proto::ObjectSample object;
+  CHECK_FALSE(proto::stamp_only(proto::Message{object}).has_value());
+  object.state.time.server_time_us = 5;
+  CHECK(proto::stamp_only(proto::Message{object}) == 5u);
+  proto::PlatformClock clock;
+  clock.server_time_us = 6;
+  CHECK(proto::stamp_only(proto::Message{clock}) == 6u);
+  proto::PlatformCounter counter;
+  counter.server_time_us = 7;
+  CHECK(proto::stamp_only(proto::Message{counter}) == 7u);
+  proto::PlayerPose pose;
+  pose.time = {8, 0};  // a held piece, a copy's body
+  CHECK(proto::stamp_only(proto::Message{pose}) == 8u);
+  pose.time = {8, 1};  // Link's body
+  CHECK_FALSE(proto::stamp_only(proto::Message{pose}).has_value());
+  proto::PlayerSample player;
+  player.time = {9, 1};
+  CHECK_FALSE(proto::stamp_only(proto::Message{player}).has_value());
+}

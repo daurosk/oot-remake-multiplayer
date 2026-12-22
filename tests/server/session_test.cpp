@@ -74,6 +74,7 @@ struct Harness {
   Session session;
   std::vector<Sent> sent;
   std::vector<ConnectionId> dropped;
+  std::vector<ConnectionId> dropped_now;   // of those: closed at once (DisconnectAction::now)
   // Connections the session switched to encrypted traffic (EncryptAction).
   std::vector<ConnectionId> encrypted;
   // The server's key share sent with each JOIN_CHALLENGE nonce.
@@ -198,6 +199,7 @@ struct Harness {
         sent.push_back({s->to, s->channel, m});
       } else if (auto* d = std::get_if<DisconnectAction>(&a)) {
         dropped.push_back(d->who);
+        if (d->now) dropped_now.push_back(d->who);
       } else {
         encrypted.push_back(std::get<EncryptAction>(a).who);
       }
@@ -1492,16 +1494,33 @@ TEST_CASE("count changes: a player that becomes host: the server adds what no ho
   h.join(3, "Saria");
   h.receive(1, FlagSnapshot{0, 1, {count_total(8, 2)}}, kChannelProgress);
   h.session.disconnected(1, h.now);
-  h.receive(2, FlagSnapshot{0, 1, {count_total(8, 3), count_total(9, 1)}}, kChannelProgress);  // its game has both
   h.clear();
+  // Its changes come before its table (its client sends what it owes first): added to the server's value at once.
   h.receive(2, count_change(0xaau, 1, 1), kChannelProgress);
+  CHECK(h.session.stats().count_early == 0);
   CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, 0xaau, 1, count_total(8, 3)}});
   CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(8, 3)}}});
   h.receive(2, count_change(0xaau, 1, 1), kChannelProgress);  // again
   CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(8, 3));
-  // A count the server had no value for came with the host's table, the change in it.
+  // A count the server has no value for: settled, not added. The host's table brings it, the change in it.
   h.receive(2, count_change(0xaau, 2, 1, 0, 9), kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == FlagEntry{9, 0, FlagKind::count_delta, 0});
+  h.clear();
+  h.receive(2, FlagSnapshot{0, 1, {count_total(8, 3), count_total(9, 1)}}, kChannelProgress);  // its game has both
+  h.collect();
+  CHECK(messages_of<FlagState>(h, 2).empty());  // no clash: the server's 3 is the table's
+  CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(9, 1)}}});
+  h.receive(2, count_change(0xaau, 2, 1, 0, 9), kChannelProgress);  // that one again: still not added
   CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(9, 1));
+  // fix-progress-loss-count-drops-0152: the host's own change in play (it hosts, its table is in) is added the same
+  // way, once, and everyone else is told the total: a total alone was lost with the host's connection.
+  h.clear();
+  h.receive(2, count_change(0xaau, 3, -1, 0, 9), kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, 0xaau, 3, count_total(9, 0)}});
+  CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(9, 0)}}});
+  h.receive(2, count_change(0xaau, 3, -1, 0, 9), kChannelProgress);  // its ack was lost in a drop
+  CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(9, 0));
+  CHECK(messages_of<FlagState>(h, 3).size() == 1);
 }
 
 TEST_CASE("report 138 (4): the host's own changes are never fenced, a guest's that waited over its rate are") {
@@ -2351,6 +2370,10 @@ TEST_CASE("issue 163: without the rejoin token a quiet player's place is never t
   CHECK(std::get<Welcome>(msgs[0].message).player_number == 1);
   CHECK(h.session.stats().rejoined == 1);
   CHECK(h.session.player_number(2) == std::optional<std::uint8_t>{2});
+  // fix-progress-loss-count-drops-0152: the link it left is closed at once (it would send its unacked messages to the
+  // new connection's socket for as long as it stayed open); the refused ones close once their REFUSED is out.
+  CHECK(h.dropped_now == std::vector<ConnectionId>{1});
+  CHECK(std::count(h.dropped.begin(), h.dropped.end(), ConnectionId{1}) == 1);
 }
 
 TEST_CASE("issue 163: every WELCOME comes with a fresh token, an old one is spent") {

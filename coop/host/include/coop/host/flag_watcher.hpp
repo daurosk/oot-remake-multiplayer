@@ -879,6 +879,7 @@ class FlagWatcher {
   void age_cap_holds(FlagStore& store, std::uint32_t step);
   std::map<FlagKey, FlagKey> guard_source_;  // a source: its count
   Table added_;                              // count deltas add() put in this frame
+  Table own_counts_;                         // host: our game's own count changes this frame, as changes (diff())
   std::vector<CountGuarded> counts_guarded_;  // take_counts_guarded
   // guard_reward (row 272).
   static constexpr std::uint8_t kRewardSelf = 0xff;  // our own game, as a sender

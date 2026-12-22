@@ -66,6 +66,16 @@ foreach ($n in $wanted) {
     if ($why) { Fail "download of $(Split-Path -Leaf $parts[$n].File) failed: $why" }
 }
 
+# CI restores the newest older cache when TOOLS.txt changed (build.yml restore-keys) and saves this folder under the new key:
+# drop what the pin no longer names, or every bump would carry all older toolchains along
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $keep = @($lock) + @($wanted | ForEach-Object { $parts[$_].File }) | ForEach-Object { Split-Path -Leaf $_ }
+    foreach ($old in @(Get-ChildItem -LiteralPath $Cache -File | Where-Object { $keep -notcontains $_.Name })) {
+        Write-Host "dropping $($old.Name) from the cache: not in $($toolsPin.release)"
+        Remove-Item -LiteralPath $old.FullName -Force
+    }
+}
+
 # unpacked as the kit lays them out: each tool in its tools.lock folder
 $tools = Join-Path $Work 'tools'
 if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }

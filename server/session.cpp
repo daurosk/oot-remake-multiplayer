@@ -2876,6 +2876,20 @@ void Session::replay_spawns(ConnectionId id, const Connection& c) {
 
 void Session::on_object_present(ConnectionId id, Connection& c, const ObjectPresent& p,
                                 std::uint64_t now_us) {
+  if (p.scene.empty()) {
+    // fix-owner-deku-blocks-resync-0152: its game is on the title: it left its scene (the game unloads it). Both
+    // streams' last scene words are forgotten, so the first sample or listing of the scene its save loads into is an
+    // entry (set_scene's replay of the world, the spawns and the relays), also when that is the scene it left.
+    c.sample_scene.clear();
+    c.present_scene.clear();
+    set_scene(id, c, std::string(), now_us);
+    // Nor is the scene it left "late" (name_scene): its save may load back into it, and the first switch, room event
+    // or platform there comes before its first sample.
+    c.named_scene.clear();
+    c.named_before.clear();
+    c.replay_due = false;  // nothing to replay into no scene
+    return;
+  }
   if (stale_scene(c.present_scene, c, p.scene) || !set_scene(id, c, p.scene, now_us)) return;
   if (c.replay_due) {
     c.replay_due = false;

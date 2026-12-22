@@ -99,6 +99,17 @@ TEST_CASE("live events: the decider starts a held event once per visit, near its
     CHECK(named.Next({"WaterTemple_X"}, "WaterTemple", false) == std::optional<std::string>("WaterTemple_X"));
 }
 
+TEST_CASE("fix-owner-deku-blocks-resync-0152: after the title the decider asks again in the same scene") {
+    CoopLiveEvents::Decider d;
+    const std::vector<std::string> held{"InsideTheDekuTree_Gimmick_FallingLadder"};
+    REQUIRE(d.Next(held, "InsideTheDekuTree", false, kSlingDoor).has_value());
+    CHECK_FALSE(d.Next(held, "InsideTheDekuTree", false, kSlingDoor).has_value());  // once a visit
+    d.Leave();  // the title: a save loads back into the Deku Tree
+    CHECK_FALSE(d.Next(held, "InsideTheDekuTree", false).has_value());  // no Link yet
+    CHECK(d.Next(held, "InsideTheDekuTree", false, kSlingDoor) ==
+          std::optional<std::string>("InsideTheDekuTree_Gimmick_FallingLadder"));
+}
+
 TEST_CASE("live events: the tester's Deku Tree switches each start in their own room only") {
     // Issue 176: the slingshot room eye (ladder), the 2nd eye, the compass
     // room's plate and the plate + torch that burns a web.

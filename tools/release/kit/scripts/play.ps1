@@ -103,12 +103,38 @@ function Wait-AnyKey([int]$Seconds) {
     Write-Host ''
 }
 
+# One line per start about the update step (rca-old-version-installs-0152): 'update: checked|skipped|failed: <why>', in
+# the start log (this window) and in logs\update-starts.txt (the newest 10, each with its UTC time and this kit's
+# release), which every problem report carries (problem-report.ps1 New-ProblemReport): a report from an old kit then
+# says why its starts did not update. Never stops the start.
+function Write-KitUpdateLine([string]$Kit, [string]$Line) {
+    Write-Host $Line -ForegroundColor DarkGray
+    try {
+        $ver = ''
+        try { $ver = [string](Get-Content -LiteralPath (Join-Path $Kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }
+        $ver = if ($ver -match '\(release ([^)\s]+)\)') { $Matches[1] } elseif ($ver) { 'not a release' } else { '?' }
+        $dir = Join-Path $Kit 'logs'
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $file = Join-Path $dir 'update-starts.txt'
+        $old = @()
+        if (Test-Path -LiteralPath $file) { $old = @([System.IO.File]::ReadAllLines($file) | Where-Object { $_ }) }
+        $new = @($old) + "$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC kit $($ver): $Line"
+        [System.IO.File]::WriteAllLines($file, [string[]]@($new | Select-Object -Last 10))
+    } catch { }
+}
+
 # A newer co-op release? One short question to GitHub (update.ps1 -Status), given 15 s at
 # most: a slow name lookup or proxy search is not bounded by the request's own timeout, so it
 # is stopped when it takes longer. No answer, or an update that fails, is said in one line
 # with what to do, and this kit starts as it is; a failed update waits for a key first, so
 # its message is read before the game window covers it.
 $updater = Join-Path $PSScriptRoot 'update.ps1'
+if ($NoUpdate -and -not $env:OOT_COOP_UPDATED_TO) {
+    # (right after an update by this play.ps1 the line is written already: OOT_COOP_UPDATED_TO; an older kit's updater
+    # starts this play.ps1 with -NoUpdate too, after an update it did)
+    Write-KitUpdateLine $kit 'update: skipped: started with -NoUpdate (right after an update by an older kit, or a start told not to check)'
+}
+if (-not $NoUpdate -and -not (Test-Path $updater)) { Write-KitUpdateLine $kit 'update: skipped: this kit has no scripts\update.ps1' }
 if ($NoUpdate -and (Test-Path $updater)) {
     # No -Status this time (as right after an update by an older updater, which removed "Start OoT Co-op.bat"): the
     # player's shortcuts are still pointed at the kit's start file (-Status does it on the other starts).
@@ -132,6 +158,20 @@ if (-not $NoUpdate -and (Test-Path $updater)) {
         }
     } catch { $status = "failed $($_.Exception.Message)" }
     Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    $mineWas = ''
+    try { $mineWas = [string](Get-Content -LiteralPath (Join-Path $kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }
+    $mineWas = if ($mineWas -match '\(release ([^)\s]+)\)') { $Matches[1] } else { 'not a release' }
+    if ($status -eq 'current') {
+        $stayLine = ''
+        foreach ($l in @(Get-Content -LiteralPath (Join-Path $kit 'stay-on-version.txt') -ErrorAction SilentlyContinue)) {
+            if ($l -match '^\s*left\s*=\s*(\S+)\s*$') { $stayLine = " (you went back on purpose from $($Matches[1]): stay-on-version.txt; Update.bat goes forward)" }
+        }
+        Write-KitUpdateLine $kit "update: checked: no newer release for this kit ($mineWas)$stayLine"
+    } elseif ($status -match '^failed (.*)') {
+        Write-KitUpdateLine $kit "update: failed: the check: $($Matches[1])"
+    } elseif ($status -notmatch '^(newer \S+|unfinished)$') {
+        Write-KitUpdateLine $kit "update: failed: the check gave no answer it knows ('$(if ($status.Length -gt 80) { $status.Substring(0, 80) } else { $status })')"
+    }
     if ($status -match '^failed (.*)') {
         Write-Host "Could not check for a new co-op version: $($Matches[1])."
         Write-Host 'Every player needs the same version. To check again, run Update.bat; releases: https://github.com/daurosk/oot-remake-multiplayer/releases'
@@ -147,16 +187,35 @@ if (-not $NoUpdate -and (Test-Path $updater)) {
             'no' { Write-Host "$what Close the games and run Update.bat to update (auto_update = no)."; $false }
             default { Read-YesNo "$what Update now? Your saves, keys and settings are kept." 10 }
         }
+        $to = 'the unfinished update'
+        if ($status -eq 'unfinished') { $to = 'the unfinished update' } elseif ($status -match '^newer (\S+)$') { $to = $Matches[1] }
+        if (-not $go) {
+            Write-KitUpdateLine $kit $(if ($when -eq 'no') { "update: skipped: $to is out; auto_update = no in coop-options.ini" } else { "update: skipped: $to is out; the player said no" })
+        }
         if ($go) {
             # The update replaces this script, so it runs from a copy, and the new kit's own
             # play.ps1 starts the game afterwards.
             $copy = Join-Path ([System.IO.Path]::GetTempPath()) ('oot-coop-update-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
             Copy-Item -LiteralPath $updater -Destination $copy
+            # (the updater's one-line reason when it fails: update.ps1 writes it to OOT_COOP_UPDATE_RESULT)
+            $why = [System.IO.Path]::GetTempFileName()
+            $env:OOT_COOP_UPDATE_RESULT = $why
             $logWas = Suspend-KitStartLog   # (the update writes the start log itself meanwhile)
             & $ps -NoProfile -ExecutionPolicy Bypass -File $copy -Kit $kit -Launch
             $code = $LASTEXITCODE
             Resume-KitStartLog $logWas
-            Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:OOT_COOP_UPDATE_RESULT -ErrorAction SilentlyContinue
+            $whyText = ''
+            try { $whyText = ([System.IO.File]::ReadAllText($why)).Trim() } catch { }
+            Remove-Item -LiteralPath $why, $copy -Force -ErrorAction SilentlyContinue
+            if ($code -eq 3) {
+                Write-KitUpdateLine $kit "update: checked: updated from $mineWas to $to"
+                $env:OOT_COOP_UPDATED_TO = $to   # (the new play.ps1 -NoUpdate below: its line is this one)
+            } elseif ($code -eq 0) {
+                Write-KitUpdateLine $kit "update: skipped: $to is out; the updater changed nothing (its window says why)"
+            } else {
+                Write-KitUpdateLine $kit "update: failed: the update to $to ended $code$(if ($whyText) { ": $whyText" } else { ' (its window says why)' })"
+            }
             if ($code -eq 3) {
                 $next = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'play.ps1'))
                 foreach ($pair in @(@('-Mode', $Mode), @('-Server', $Server), @('-Name', $Name), @('-Port', $Port))) {

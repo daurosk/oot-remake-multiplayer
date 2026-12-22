@@ -351,6 +351,19 @@ try {
     Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
     [void](Set-KitCoopModelEnv $cmoProfile)
     Check (-not (Test-Path (Join-Path $cmoActor 'Armor_Adult_Zora.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Player_Adult.pack.zs')) -eq 'pack own adult') 'coop-models P3: back to Link: the game''s own tunic again (the model''s file gone)'
+    # fix-custom-model-pause-preview-0152: the pause menu's own Link (PouchPlayer_<Age>) wears the model too, and is the
+    # game's again (no file) with Link; a model of one age brings that age's only.
+    Write-File (Join-Path $cmoPack 'coop_skin_self\SSLinkv2\PouchPlayer_Adult.pack.zs') 'menu adult'
+    Write-File (Join-Path $cmoPack 'coop_puppet.json') ('{"actors": [], "skins": [{"id": "SSLinkv2", "self_files": {' +
+        '"Pack/Actor/Player_Adult.pack.zs": "coop_skin_self/SSLinkv2/Player_Adult.pack.zs", ' +
+        '"Pack/Actor/PouchPlayer_Adult.pack.zs": "coop_skin_self/SSLinkv2/PouchPlayer_Adult.pack.zs"}}]}')
+    Write-File (Join-Path $cmoProfile 'coop-model.txt') 'SSLinkv2'
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    Check ((Get-Content -Raw (Join-Path $cmoActor 'PouchPlayer_Adult.pack.zs')) -eq 'menu adult' -and -not (Test-Path (Join-Path $cmoActor 'PouchPlayer_Child.pack.zs'))) 'coop-models: the pause menu Link wears the model too (its age only)'
+    Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    Check (-not (Test-Path (Join-Path $cmoActor 'PouchPlayer_Adult.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Player_Adult.pack.zs')) -eq 'pack own adult') 'coop-models: back to Link: the pause menu Link is the game own again'
     foreach ($v in 'LICHII_COOP_SKIN', 'LICHII_COOP_MODELS', 'LICHII_COOP_MODEL_FILE') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $pa526 = @(Get-KitPackArgs 'T' '' '')
     Check ($pa526.Count -ge 4 -and $pa526[0] -eq '-I' -and $pa526[1] -eq '-B' -and $pa526[2] -eq '-u' -and $pa526[3] -eq 'T') "row 526: the kit's pack command runs python -I -B -u <tool> [$pa526]"
@@ -614,6 +627,11 @@ try {
         $script:seconds = $sw.Elapsed.TotalSeconds
     }
     function Get-Played([string]$Kit) { @(Get-Content -LiteralPath (Join-Path $Kit 'played.txt') -ErrorAction SilentlyContinue | ForEach-Object { $_.Trim() }) }
+    # The start's one line about its update step (play.ps1 Write-KitUpdateLine, logs\update-starts.txt): one, and what it says.
+    function Test-UpdateLine([string]$Kit, [string]$Want, [string]$Run) {
+        $rows = @(Get-Content -LiteralPath (Join-Path $Kit 'logs\update-starts.txt') -ErrorAction SilentlyContinue)
+        Check ($rows.Count -eq 1 -and $rows[0] -match $Want) "${Run}: one update line says so [$($rows -join ' | ')]"
+    }
     function Test-Started([string]$Kit, [string]$Run) {
         Check (($out -join ' ') -match 'Emulator started') "${Run}: the game starts"
         Check ((Read-File "$Kit\emulator\user\config\coop.ini") -match '(?m)^name = Saria') "${Run}: coop.ini is written"
@@ -632,6 +650,7 @@ try {
     Check ((Read-File "$kit\emulator\lichii.exe") -match 'coop: loaded v0\.1\.0-beta4') 'the emulator is the new one'
     Check ((Read-File "$kit\emulator\user\keys\prod.keys") -eq 'my keys') 'the keys are kept'
     Test-Started $kit 'asked, yes'
+    Test-UpdateLine $kit 'update: checked: updated from v0\.1\.0-beta3 to v0\.1\.0-beta4$' 'asked, yes'
 
     # No key at all (an unattended start): yes.
     $kit = Join-Path $tmp 'kit default'; New-Kit $kit 'v0.1.0-beta3' 'old'
@@ -644,6 +663,7 @@ try {
     Check (((Get-Played $kit) -join '|') -eq 'old') "declined: only the old play.ps1 ran [$((Get-Played $kit) -join '|')]"
     Check ((Get-Content "$kit\VERSION.txt" -TotalCount 1) -match 'v0\.1\.0-beta3') 'declined: the kit is unchanged'
     Test-Started $kit 'declined'
+    Test-UpdateLine $kit 'update: skipped: v0\.1\.0-beta4 is out; the player said no$' 'declined'
 
     # auto_update = yes: no question.
     $kit = Join-Path $tmp 'kit auto yes'; New-Kit $kit 'v0.1.0-beta3' 'old'
@@ -665,6 +685,7 @@ try {
     Start-Play $kit 'y' $good
     Check (($out -join ' ') -notmatch 'is out' -and ((Get-Played $kit) -join '|') -eq 'old') 'nothing newer: no question, the kit starts'
     Test-Started $kit 'nothing newer'
+    Test-UpdateLine $kit 'update: checked: no newer release for this kit \(v0\.1\.0-beta4\)$' 'nothing newer'
 
     # No network (the list cannot be read): starts as now, quickly.
     $kit = Join-Path $tmp 'kit offline'; New-Kit $kit 'v0.1.0-beta3' 'old'
@@ -672,6 +693,7 @@ try {
     Check (($out -join ' ') -notmatch 'is out' -and ((Get-Played $kit) -join '|') -eq 'old') 'no network: no question, the kit starts'
     Check ($seconds -lt 15) ("no network: started in {0:N1} s" -f $seconds)
     Test-Started $kit 'no network'
+    Test-UpdateLine $kit 'update: failed: the check: \S' 'no network'
 
     # A damaged download: the update fails, nothing changes, the old kit starts.
     $kit = Join-Path $tmp 'kit damaged'; New-Kit $kit 'v0.1.0-beta3' 'old'
@@ -679,6 +701,7 @@ try {
     Check (($out -join ' ') -match 'damaged' -and ($out -join ' ') -match 'this version starts as it is') 'a failed update says so'
     Check (((Get-Played $kit) -join '|') -eq 'old' -and (Get-Content "$kit\VERSION.txt" -TotalCount 1) -match 'beta3') 'a failed update: the old kit starts unchanged'
     Test-Started $kit 'failed update'
+    Test-UpdateLine $kit 'update: failed: the update to v0\.1\.0-beta4 ended 1: .*damaged' 'failed update'
 
     # An update that did not finish (update-in-progress.txt): asked again, and done.
     $kit = Join-Path $tmp 'kit unfinished'; New-Kit $kit 'v0.1.0-beta4' 'old'

@@ -141,6 +141,9 @@ struct Mood {
     std::uint64_t hit_at = 0;            // when that hit was (Policy tells a new hit from an old one by it)
     bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
     std::optional<std::uint8_t> volley;  // a boss with a ball rally: its random pick (CoopBossRally::FirstPick)
+    // The final volley (bit n: player n, bit 0 our Link): not one of those it still waits for, so being close does not
+    // take the pick from `volley`. 0 in every other volley.
+    std::uint32_t not_close = 0;
 };
 enum class Why : std::uint8_t { nearest, hitter, stunned, volley };
 struct Pick {
@@ -405,6 +408,10 @@ void FilterOurLink(std::span<Candidate> candidates);
 // message and without calling the predation node on a copy (N3). Her body may then pick any player whose bit is set
 // in `runners` (bit n: player n runs a tentacle in their game); our Link (0) stays ok; nobody else.
 void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners);
+// Heroes vs Villains, a boss with a ball rally: its ball is the Heroes' to send back. A Villain (bit n: player n, bit 0
+// our own Link) is never its target and never waited for. The server picks a boss's owner without a look at sides, so
+// our own Link may be one.
+void FilterVillains(std::span<Candidate> candidates, std::uint32_t villains);
 // B-GRAB: a tentacle we run whose body is a copy here (its owner steers her): our Link when her owner picked us
 // (aimed == self); else nothing (its own search, as before: never set at another player's copy, which a Spin would
 // grab in the wrong game). self 0 (not known): nothing.

@@ -28,6 +28,8 @@
 #include "coop_boss_watch.h"
 #include "coop_boss_aim.h"  // design-boss-target-steer-0142 phase 1
 #include "coop_boss_rally.h"  // design-boss-rally-0151 P-C
+#include "coop_hv_mode.h"  // a Villain is no target of a rally ball
+#include "coop_hv_side_game.h"
 #include "coop_dbno_game.h"  // design-boss-twinrova-ganondorf-0144 G1: OurState
 #include "coop_core_switches.h"  // design-boss-owner-model-0144 phase 1b: BossSteerAll
 #include "coop_boss_ask.h"  // design-boss-event-flag-0142 phase 1
@@ -1453,6 +1455,17 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 candidates.push_back(*c);
             }
         }
+        std::uint32_t villains = 0;  // (bit 0: our own Link)
+        if (CoopBossRally::HasRally(r.actor) && CoopHvMode::InForce().on) {
+            using coop::protocol::HvSide;
+            if (CoopHvSideGame::MySide() == HvSide::villain) villains |= 1u;
+            for (const auto& c : candidates) {
+                if (c.player != 0 && c.player < 32 && CoopHvSideGame::SideOf(c.player) == HvSide::villain) {
+                    villains |= 1u << c.player;
+                }
+            }
+            CoopBossAim::FilterVillains(candidates, villains);
+        }
         // design-boss-darklink-morpha-0144 C1: a land-only boss (Morpha): swimmers are no candidates; her attack keys
         // hold her pick through an attack and keep our Link in the Spin (grab).
         RootPick& root = root_picks[r.actor];
@@ -1511,8 +1524,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         const std::uint64_t now_ms = now_us / 1000;
         // Whom a rally ball may go at: every player in the boss's area who is not down, our Link too. The area
         // (kAreaM) stands for the room: Ganondorf's scene is the whole castle, and a player's room is not known.
+        // In his final volley: those of them who have not returned a ball yet (Rally::StillToReturn).
         const bool we_are_up = CoopDbno::OurState() == CoopDbno::State::up;
-        const auto rally_fit = [&candidates, &boss_at, we_are_up] {
+        const auto up_and_here = [&candidates, &boss_at, we_are_up] {
             std::vector<std::uint8_t> fit;
             for (const auto& c : candidates) {
                 if (c.ok && (c.player != 0 || we_are_up) &&
@@ -1522,14 +1536,20 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
             return fit;
         };
+        const auto rally_fit = [&up_and_here, &r, now_ms] {
+            return CoopBossRally::TheRally().StillToReturn(r.actor, up_and_here(), now_ms);
+        };
         // Our Link down is no candidate of a rally boss while another player fits, however near it lies (the other
         // players' downed Links never are: UnfightablePlayers).
-        if (!we_are_up && CoopBossRally::HasRally(r.actor) && !rally_fit().empty()) {
+        if (!we_are_up && CoopBossRally::HasRally(r.actor) && !up_and_here().empty()) {
             for (auto& c : candidates) {
                 if (c.player == 0) c.ok = false;
             }
         }
-        if (const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms); rally.locked) {
+        if (CoopBossAim::TheBoard().MoodOf(r.key, now_us).stunned) CoopBossRally::TheRally().Down(r.actor);
+        const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms);
+        CoopBossRally::TheRally().Fit(r.actor, up_and_here());
+        if (rally.locked) {
             static std::uint32_t rally_said = 0;
             TheFirstPick().Ball(r.key);
             if (rally.returner) {
@@ -1611,6 +1631,10 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             const auto first = TheFirstPick().Of(r.key, fit, a == attacks.end() ? std::nullopt : a->second,
                                                  RallyRandom());
             if (candidates.size() > 1) mood.volley = first;  // (alone: as before)
+            // The final volley: who is up but not waited for (StillToReturn) does not take the pick by being close.
+            for (const std::uint8_t p : up_and_here()) {
+                if (p < 32 && std::find(fit.begin(), fit.end(), p) == fit.end()) mood.not_close |= 1u << p;
+            }
         }
         const auto pick = TheAimPolicy().Choose(r.key, *boss_at, candidates, mood, hold);
         CoopBossAim::TheBoard().Own(r.key, pick ? std::optional(pick->player) : std::nullopt);
@@ -1631,7 +1655,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         }
         if (refill) {
             // G1: our Link first when it is up and here (its attack permission is sure), else the policy's pick.
-            const bool link_up = link != 0 && CoopDbno::OurState() == CoopDbno::State::up &&
+            const bool link_up = link != 0 && (villains & 1u) == 0 &&
+                                 CoopDbno::OurState() == CoopDbno::State::up &&
                                  std::any_of(candidates.begin(), candidates.end(),
                                              [](const CoopBossAim::Candidate& c) { return c.player == 0; });
             const auto who = CoopBossAim::RefillWho(link_up, pick);

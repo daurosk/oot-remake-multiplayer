@@ -4432,6 +4432,16 @@ public:
                         if (b.name == name) shooter.Picked(b.actor);
                     }
                 }
+                // A held return the game did not let us end: its ball flies on, so it does not count.
+                for (const CoopBossShooter::Table::Unheld& u : shooter.TakeUnheld()) {
+                    if (const auto boss = name_of(u.actor); !boss.empty()) rally.NotHeld(boss, u.from);
+                }
+                // The final volley's count of a boss another game owns: kept, so a hand-over to us goes on with it.
+                for (const auto& [address, done] : sync_.RallyDoneIn()) {
+                    if (const auto boss = name_of(address); CoopBossRally::HasRally(boss)) {
+                        rally.Handed(boss, done, CoopBossAim::TheBoard().Self(), SteadyNowMs());
+                    }
+                }
                 for (const Sync::RallyIn& in : sync_.TakeRallyIn()) {
                     const std::string_view boss = name_of(in.address);
                     std::optional<std::uint8_t> target;
@@ -4439,10 +4449,16 @@ public:
                         target = *t == 0 ? CoopBossAim::TheBoard().Self() : *t;  // (local 0: our Link)
                         if (*target == 0) target.reset();  // (our number not known yet)
                     }
-                    const auto verdict = shooter.ApplyReturn(in.address, in.rally, in.from, target, SteadyNowMs());
-                    LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}, aimed at {}): {}", in.from,
+                    // The final volley: others have yet to send one back, so this ball ends before it reaches him.
+                    const bool hold = !boss.empty() && rally.Hold(boss, in.from, SteadyNowMs());
+                    const auto verdict =
+                        shooter.ApplyReturn(in.address, in.rally, in.from, target, SteadyNowMs(), hold);
+                    LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}, aimed at {}): {}{}", in.from,
                              in.rally.index, in.rally.seq, target ? "P" + std::to_string(*target) : std::string("?"),
-                             CoopBossShooter::Table::NameOf(verdict));
+                             CoopBossShooter::Table::NameOf(verdict),
+                             hold && verdict == CoopBossShooter::Table::Verdict::applied
+                                 ? ", counted, held: the final volley waits for the others"
+                                 : "");
                     if (verdict == CoopBossShooter::Table::Verdict::applied &&
                         (boss.empty() || !rally.Returned(boss, in.from, SteadyNowMs()))) {
                         shooter.Picked(in.address);  // not steered: no next pick comes, the reflect goes now
@@ -8101,6 +8117,7 @@ private:
                     s.part_orders = CoopBossOrders::TheTable().RootOrders(a);  // S4: a root's orders per part, ours
                     s.shooter = CoopBossShooter::TheTable().OwnerShots(a, SteadyNowMs());  // rows 222, 286: ours
                     s.shooter_body = CoopBossShooter::TheTable().OwnerBodies(a, SteadyNowMs());  // (component 39)
+                    s.rally_done = CoopBossRally::TheRally().DoneMask(s.name, CoopBossAim::TheBoard().Self());
                     s.shots = CoopBossShots::TheTable().OwnerShots(a, CoopEvery::NowUs());  // PR #335: its shots, ours
                     if (own_hit_life) {
                         s.hit_at = NewOwnHitAt(r, a, *own_hit_life, s.position, own_hit_took_life);
@@ -8248,8 +8265,12 @@ private:
                     }
                 }
                 ReaderGuest guest(r);
-                const bool said =
-                    CoopBossShooter::TheTable().OurReturn(guest, rally_returned_at[i], distance, SteadyNowMs());
+                bool hold = false;  // the final volley: others have yet to send one back
+                for (const std::string_view maker : CoopEnemyShots::MakersOf(rally_returned[i])) {
+                    hold = hold || CoopBossRally::TheRally().Hold(maker, 0, SteadyNowMs());
+                }
+                const bool said = CoopBossShooter::TheTable().OurReturn(guest, rally_returned_at[i], distance,
+                                                                        SteadyNowMs(), hold);
                 if (said) {
                     // design-boss-rally-0151 P-C: the owner: our Link's own return; its boss's next pick (Steer). (A
                     // copy's boss is not steered here: Returned leaves it.)
@@ -12738,6 +12759,7 @@ void NoteBosses(const std::vector<Seen>& seen, const std::vector<std::pair<u64, 
         g_boss_scene = scene;
     }
     for (const Seen& s : g_bosses) {
+        if (s.life) CoopBossRally::TheRally().Life(s.name, s.life->life, s.life->max);  // (the final volley)
         // Every boss body's death as our walk reads it (the LANE1 checks look for this line in each game).
         // Once per body: by its own last reading (row 191: several eggs share the name).
         const BossLifeSeen* was = BossLifeOf(g_boss_lives, s.name, s.address);

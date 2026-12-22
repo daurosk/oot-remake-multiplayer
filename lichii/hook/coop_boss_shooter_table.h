@@ -157,6 +157,7 @@ struct Counts {
     std::uint64_t returns_sent = 0;      // a copy: our Link sent the ball back, said to the owner
     std::uint64_t returns_unsent = 0;    // a copy: not said (the ball was reflected by the owner's call, a repeat, unknown)
     std::uint64_t returns_applied = 0;   // the owner: a return made (another player's, or our own Link's listed)
+    std::uint64_t returns_held = 0;      // the owner: of those, the ball ended before the boss (the final volley)
     std::uint64_t returns_refused = 0;   // the owner: a return refused (repeat, too soon, too far, stale)
     // Row 2207.
     std::uint64_t asked_again = 0;     // the owner's prepares refused at first and asked again
@@ -232,6 +233,9 @@ public:
 
     // design-boss-rally-0151 P-A: a rally ball (IsRallyBall) sent back by a player's Link.
     static constexpr std::uint64_t kReturnGuardMs = 300;  // the owner: one return per record in this long
+    // The owner: a held return whose sleep the game refused is asked again this often, this long at most.
+    static constexpr std::uint64_t kHeldAgainMs = 30;
+    static constexpr std::uint64_t kHeldKeepMs = 2000;
     static constexpr float kNearM = 2.0f;   // the owner: a player not the ball's target counts only this near it (PA-6)
     static constexpr float kEndM = 1.5f;    // a copy: a reflected ball ends this near its boss (PA-5)
     static constexpr std::uint64_t kReflectedKeepMs = 5000;  // a copy: a reflected ball not ended is let go
@@ -243,20 +247,31 @@ public:
     // The owner: another player's return (DAMAGE cause rally_return). `target`: the player the boss aims at now
     // (nothing: not known, any player counts). The first return of the owner's shoot seq wins; made by our caller
     // with RequestChangeStateReflected, then listed as a reflect for the copies.
+    // `hold` (the final volley, CoopBossRally::Rally::Hold): the return is taken, but the ball ends here with the
+    // game's sleep in place of the reflect, so it never reaches the boss; listed as a sleep, so every copy's ends too.
     Verdict ApplyReturn(std::uint64_t actor, const coop::protocol::RallyReturn& r, std::uint8_t from,
-                        std::optional<std::uint8_t> target, std::uint64_t now_ms);
+                        std::optional<std::uint8_t> target, std::uint64_t now_ms, bool hold = false);
     // R2: the next pick of `actor`'s rally is in its target slot 0 (CoopBossRally, Steer): its waiting reflects go.
     void Picked(std::uint64_t actor);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
     // Its record is looked up in each part's shooter (CoopShotReflect::FindRecord). The owner: the game did it,
     // listed as a reflect (once per shoot). A copy: said to the owner (TakeReturns), with the owner's record and
     // seq; never for a ball our caller reflected for the owner. True: listed or said.
-    bool OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms);
+    // `hold` (the owner only): as ApplyReturn's; the ball our game sent back is put to sleep on its way to the boss.
+    bool OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms,
+                   bool hold = false);
     struct Return {
         std::uint64_t actor = 0;
         coop::protocol::RallyReturn rally;
     };
     std::vector<Return> TakeReturns();
+    // The owner: held returns the game never let us end (kHeldKeepMs): the ball flies on, so the shoot may be returned
+    // again, and the final volley must not count this one (CoopBossRally::Rally::NotHeld). `from`: 0 our own Link.
+    struct Unheld {
+        std::uint64_t actor = 0;
+        std::uint8_t from = 0;
+    };
+    std::vector<Unheld> TakeUnheld();
 
     // The caller (coop_callers.h contract).
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -274,10 +289,12 @@ private:
         std::uint64_t since_ms = 0;  // waiting for a template since (0: not yet)
         bool by_body = false;        // our caller's call was built from the owner's body
         bool end = false;            // a copy: our sleep of a reflected ball that reached its boss (local)
+                                     // the owner: our sleep of a held return
         std::uint64_t wait_until = 0;  // R2: the owner's reflect waits for Picked until then (0: goes now)
         std::uint64_t refused_ms = 0;  // a prepare the game refused first then (0: not refused; AskAgain)
         bool asked_now = false;        // refused this frame: asked again in the next
         bool remade = false;           // a prepare made again because our game put the record back (Follow)
+        std::uint8_t from = 0;         // a held return: whose (0: our own Link's)
     };
     struct Reflected {
         std::int32_t local = -1;     // our record
@@ -287,6 +304,7 @@ private:
     struct Returned {
         std::uint32_t seq = 0;       // the owner's shoot seq of the ball
         std::uint64_t at_ms = 0;
+        bool slept = false;          // the owner: its own AI has put the ball to sleep since
     };
     struct Kept {
         Template block;
@@ -344,6 +362,8 @@ private:
     // waits there (or the owner put it back meanwhile: over); false: refused for kRetryMs.
     void Follow(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms);
     bool AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_flight);
+    // A held return's ball is still the one that was sent back: not slept, not shot or prepared anew (mutex_ held).
+    static bool HeldFlies(const Entry& e, const Todo& t);
     void DropGame();               // (mutex_ held)
     const Body* BodyOf(const Entry& e, const Shot& shot) const;  // (mutex_ held)
     // Where a prepare's name lies: main's own "" or our name area (written once). 0: the area is full (mutex_ held).
@@ -359,6 +379,7 @@ private:
     Counts counts_{};
     std::vector<std::string> notes_;
     std::vector<Return> returns_;  // a copy's returns for the owners
+    std::vector<Unheld> unheld_;
     std::uint64_t main_base_ = 0;
     std::uint64_t block_ = 0;
     bool allocating_ = false;

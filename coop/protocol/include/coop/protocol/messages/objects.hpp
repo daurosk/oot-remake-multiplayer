@@ -98,6 +98,9 @@ enum class ObjectComponent : std::uint16_t {
   // mod on one side only) took this one's moves: a brain verb its own AI has no case for is a crash. A copy of another
   // kind takes nothing (CoopObjects::Sync, docs/objects.md). Older builds skip it by its length.
   actor = 43,
+  // A boss's final rally volley: who has sent a ball back (ObjectState::rally_done). Older builds skip it by its
+  // length (no version change).
+  rally_done = 44,
 };
 
 // Component 43's value: FNV-1a (32 bits) of the actor name, never 0.
@@ -536,6 +539,7 @@ struct ObjectState {
   std::optional<ObjectSlot> slot{};                 // design-child-ids-0142 P1: a made child's maker slot (37)
   std::optional<std::uint8_t> guard{};              // design-boss-owner-model-0144 P2: object_guard bits (38)
   std::optional<BossShooterBodies> shooter_body{};  // design-ganon-copy-shots-0144: the shooter calls' bodies (39)
+  std::optional<std::uint16_t> rally_done{};        // the final rally volley: bit n - 1 player n returned a ball (44)
   std::optional<std::uint8_t> shot_look{};          // design-trial-weapon-looks-0144 P5: its Trial look bits (40)
   std::optional<std::vector<std::uint8_t>> anim_plays{};  // design-boss-copy-smooth-0151 S1: play count per slot (41)
   std::optional<std::uint32_t> actor{};              // fix-brain-root-null-c9a58-0152: a placed enemy's ActorKind (43)

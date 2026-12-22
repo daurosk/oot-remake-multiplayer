@@ -1342,6 +1342,9 @@ void write_object_state(const ObjectState& s, Writer& w) {
       }
     });
   }
+  if (s.rally_done) {
+    component(ObjectComponent::rally_done, [&] { w.u16(*s.rally_done); });  // the final rally volley (2 bytes)
+  }
   if (s.guard) {
     component(ObjectComponent::guard, [&] { w.u8(*s.guard); });  // design-boss-owner-model-0144 P2 (1 byte)
   }
@@ -2626,6 +2629,9 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
       }
       return Error::none;
     }
+    case ObjectComponent::rally_done:  // the final rally volley
+      COOP_READ(c.u16(s.rally_done.emplace()));
+      return Error::none;
     case ObjectComponent::guard:  // design-boss-owner-model-0144 P2
       COOP_READ(c.u8(s.guard.emplace()));
       return Error::none;

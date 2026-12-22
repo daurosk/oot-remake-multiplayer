@@ -310,17 +310,24 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
     Seen near, came;  // the nearest within kCloseM; the nearest of those who came that near this frame
     State& s = state_[boss];
     std::uint32_t close = 0;
+    // The final volley: a player it does not wait for (Mood::not_close) is never close, so its ball goes at `volley`.
+    const bool volley_here = !mood.stunned && mood.volley &&
+                             std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& c) {
+                                 return c.ok && c.player == *mood.volley && Distance(c.at, boss_at) <= kAreaM;
+                             });
+    const std::uint32_t not_close = volley_here ? mood.not_close : 0;
     for (const Candidate& c : candidates) {
         if (!c.ok || c.player >= 32) continue;
         const float m = Distance(c.at, boss_at);
         if (!std::isfinite(m) || m > kAreaM) continue;
         const std::uint32_t bit = 1u << c.player;
         const bool was_close = (s.close & bit) != 0;
-        if (m <= kCloseM) {
+        const bool may_close = (not_close & bit) == 0;
+        if (may_close && m <= kCloseM) {
             near.Nearer(c, m);
             if (!was_close) came.Nearer(c, m);
         }
-        if (m <= kCloseM || (was_close && m <= kCloseM + kHysteresisM)) close |= bit;
+        if (may_close && (m <= kCloseM || (was_close && m <= kCloseM + kHysteresisM))) close |= bit;
         nearest.Nearer(c, m);
         if (s.player == c.player) kept = {&c, m};
         if (!mood.stunned && mood.volley == c.player) volley = {&c, m};
@@ -396,6 +403,12 @@ void FilterOurLink(std::span<Candidate> candidates) {
 void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners) {
     for (Candidate& c : candidates) {
         if (c.player != 0 && (c.player >= 32 || (runners >> c.player & 1u) == 0)) c.ok = false;
+    }
+}
+
+void FilterVillains(std::span<Candidate> candidates, std::uint32_t villains) {
+    for (Candidate& c : candidates) {
+        if (c.player < 32 && (villains >> c.player & 1u) != 0) c.ok = false;
     }
 }
 

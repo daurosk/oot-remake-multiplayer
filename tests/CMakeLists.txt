@@ -15,7 +15,8 @@ endforeach()
 # 3 to 7 times the CPU of /Od (objects_test.cpp 245 s against 36 s), and a merge that changes a wide header compiles
 # hundreds of them. Only C++ compiled for targets made in this folder and tests/server changes. hookshot_coop, the server
 # and the co-op libraries keep /O2, also where the tests link their objects (coop_tests_shared_names, below), so the
-# tests still run the optimized code of those. Undo: -DCOOP_TESTS_OPTIMIZE=ON.
+# tests still run the optimized code of those. The files the tests compile themselves (coop_tests_per_build_files, below)
+# run optimized only on Linux (gcc and clang Release). Undo: -DCOOP_TESTS_OPTIMIZE=ON.
 option(COOP_TESTS_OPTIMIZE "Compile the test programs with the build type's optimizer flags on MSVC, too" OFF)
 if(MSVC AND NOT COOP_TESTS_OPTIMIZE)
   # (this folder's copy of the variables; replaced, not appended: cl warns D9025 for /O2 and /Od together)

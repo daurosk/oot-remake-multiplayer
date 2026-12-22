@@ -62,7 +62,7 @@ while (($#)); do
         --problem-reports)
             pr_py=$(squadala_home)/python/usr/python/bin/python3   # (longshot-install.sh squadala_builder_python's)
             [[ -x $pr_py ]] || pr_py=$DATA/builder/image/usr/python/bin/python3   # (a 0.13 kit's)
-            [[ -x $pr_py ]] || pr_py=$(command -v python3 || true)
+            [[ -x $pr_py ]] && squadala_python_fit "$pr_py" || pr_py=$(command -v python3 || true)
             [[ -n $pr_py ]] || fail 'Problem reports need Python 3 (python3), which this PC does not have.'
             case ${2-} in send | nosend | on | off | note-on | note-off) ;; *) fail 'Use: --problem-reports send, nosend, on, off, note-on or note-off' ;; esac
             exec "$pr_py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" "$2" ;;

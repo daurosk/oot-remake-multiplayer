@@ -1,6 +1,7 @@
 # Why a family, a plug or a saved flag stays each player's own (sync_census.py reads this; fnmatch patterns).
 # <family|plug|flag> <pattern> <reason a player can read>. A family line covers its plugs. Never list an object here
 # to silence the census without a reason: add the hook's rule to the census instead (design-sync-holes-sweep-0152).
+# A reason that ends "(derived per game)." shows as derived, one that ends "(scenery)." as scenery, any other as per player.
 
 # Doors and shutters open in each game from what they read (shared flags, keys, switches, kills): derived per game.
 family *SwitchShutter* Opens in each game from the shared flags, keys and switches it reads (derived per game).
@@ -13,7 +14,6 @@ family Fairy_HidingHole_FairyFountain A fairy heals the player who catches it; a
 family Fairy A fairy heals the player who catches it.
 family FairySpirit A fairy heals the player who catches it.
 family FairySpirit_AppearPoint_* Each player's song calls their own fairy.
-plug GossipStone.IsCreateCompleteFairySpirit Each player's song calls their own fairy at a gossip stone.
 family CrumblingGanonCastle_CrumblingPlatform They fall under the player who walks there. A path never closes for a player who has not used it.
 family *FallingRockManager They fall under the player who walks there. A path never closes for a player who has not used it.
 family HookShotTarget Targets are scenery; the ones a switch reveals come with the switch.
@@ -40,26 +40,62 @@ plug Animal_Cucco_HrlCity.IsActiveAngryMode The cuccos turn on the player who hi
 plug Animal_Dog_*.IsTakenAway A lost dog follows the player who found it (design appendix A: per player).
 plug Animal_Epona_Adult.IsFollowingRider Epona follows the player who rides her (design appendix A: per player).
 plug Animal_SuperCucco.IsLifted Each player carries their own cucco (design appendix A: per player).
-plug TimeTemple_MasterSword.ReceiveDoAction Each player draws the sword in their own game (design appendix A: per player).
+
+# design-census-families-rest-0152 phase 8 (its appendix A and B): each player's own.
+family *_StoneTablet A sign, tablet or statue is read by the player who checks it.
+family Well_Monument A sign, tablet or statue is read by the player who checks it.
+family ShadowTemple_AreaStart A sign, tablet or statue is read by the player who checks it.
+family Kokiri_MessageBoard A sign, tablet or statue is read by the player who checks it.
+family HrlCastle_StoneBirdStatue A sign, tablet or statue is read by the player who checks it.
+family TimeTemple_SpiritStoneBase A sign, tablet or statue is read by the player who checks it.
+family InsideJabu_Jabu_SwayingFloor A swaying floor shocks and calms in each game on its own; it never closes the way.
+family Spirit_Poe_Imprisoned_* The caged Poes react to the player who hits them.
+family BlueFire Each player bottles their own blue fire; the flame never runs out.
+family LonLon_Fence One player's own horse escape.
+family LonLon_Gate One player's own horse race.
+family HrlField_BigPoeFence* A Big Poe appears for the rider who jumps its fence.
+family GossipStone Each player's song calls their own fairy at a gossip stone.
+family TimeTemple_MasterSword Each player draws the sword in their own game.
+family OcarinaPoint_MiniGame_FrogTenors The frog game is one player's own.
+family OcarinaPoint_* Your own song at your own spot; what it opens is shared.
+family Kokiri_Bed Each player sleeps in their own game.
+family Dream_Battle_StoneMonument The dream battles are one player's own.
+family DreamWorldTimerManager The dream battles are one player's own.
+plug BombFlower*.* The plant regrows in each game; the thrown bomb and the rock it breaks are shared.
+plug ShadowTemple_MoveFloor.IsCrushPlayer A lift that crushes you resets your own boat ride.
+plug SpiritTemple_MoveClimbWall.Is* It only blocks and frees the climb of the player on the wall.
+plug GroundControlActor_SimpleMoveTo.StoppingAt* The bowling game is played by one player in their own game.
+
+# The same phase: follows shared state through something the room graphs do not show.
+family CameraShakeManager Each game shakes its own camera (derived per game).
+family FldObj_AirWall_HidingHoleCover A wall by a hidden hole's cover; it follows the cover, whose break is shared (derived per game).
+family FireTemple_Lava It spouts with the shared floor, fire and pushed box; coming in from upstairs starts your own (derived per game).
+family Kakariko_Windmill The mill speeds up in the Song of Storms scene, which is shared (derived per game).
+family WaterTemple_Fountain It follows the shared switches and flags; its first camera look is each game's own (derived per game).
+family *_LavaFall It only burns what touches it, the same in every game (scenery).
+family Gerudo_FlyingCarpetFloor A floor to stand on; nothing changes it (scenery).
+family Gerudo_HangingSign It swings in the game of the player who hits it (scenery).
 
 # Saved flags that are one player's own.
+flag ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp).
+flag InsidejaubjabuBelly_gimic_GetoffLift Where your own Link stands on the lift.
+flag InsidejaubjabuBelly_gimic_Liftposition_On Where your own Link stands on the lift.
+flag DmF_SY_FallDown_Elevator_Reset Your own fall puts your own lift back.
+flag MiniGame_HorseRace_Establishing One player's own horse race.
+flag GossipStone_FairySpiritEventCheck Each player's song calls their own fairy at a gossip stone.
+flag KakarikoVillage_Windmill_DoorOpened Your own Link at the windmill's door.
+flag KakarikoVillage_Windmill_PlayerInFrontDoor Your own Link at the windmill's door.
+flag WaterTemple_FocusOnGimmick Each game sets it from the shared switch once its own camera has looked.
 flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
 flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.
 
 # Ganon's Castle, the escape and the last field (design-final-castle-escape-0152 section 4.5; each wiring read from the
 # room graph named). "derived per game" = its room computes it from the shared flags the reason names.
 family InsideGanonCastle_Core Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game).
-family InsideGanonCastle_SageSymbol Its room lights it from the trial's shared BarrierRemove flag, read live (derived per game).
-family InsideGanonCastle_LobbyTube Its room turns it off from the trial's shared BarrierRemove flag, read live (derived per game).
-family InsideGanonCastle_SageRoomTube Its room turns it off from the trial's shared BarrierRemove flag, read live (derived per game).
 family GanonCastle_Barrier Its room deletes it by the shared flag InsideGanonCastle_IsAllBarrierClear, read live (derived per game).
 family InsideGanonCastle_RayShaft Its room makes it once the room's spider web is gone, and the web is shared (derived per game).
-family InsideGanonCastle_IronKnuckle_Chair Its room deletes it by the shared Room24 ChairBroken flags, set when it breaks (derived per game).
-family IronKnuckle_Chair Its room deletes it by the Spirit Temple's shared ChairBroken flags, set when it breaks (derived per game).
-family IronKnuckle_Pillar Its room deletes it by the Spirit Temple's shared PillarBroken flags, set when it breaks (derived per game).
 family InsideGanonCastle_SinkFloor A sinking floor sinks under the player standing on it.
 family InsideGanonCastle_GlassTruth The Lens of Truth shows hidden things only to the player using it; room 08's glass floors follow each game's own torch, and the event it starts is shared.
-plug InsideGanonCastle_ElevatedFloor.StoppingAtBase Only brings the lift to a player who already stands at its other end in their own game; the ride itself is shared.
 family GanonCastle_CastleGate The gate outside opens for everyone by the shared flag GanonCastle_IsOpenMainGate; the escape's last gate opens when your own Zelda reaches it.
 family CrumblingGanonCastle_CrumblingBackground The tower falls apart around each player's own run.
 family CrumblingGanonCastle_CrumblingRubble The tower falls apart around each player's own run.

@@ -1761,6 +1761,22 @@ TEST_CASE("title menu: an unchanged relay or room name line is kept as the playe
 TEST_CASE("title menu: a player's own settings over the shared kit's, and back into both files") {
     // (local co-op's local-players\playerN and Nucleus instances: coop-player.ini beside the game, the kit's file shared)
     CHECK(PlayerKey("LICHII_COOP_PAD"));
+    CHECK(PlayerKey("LICHII_COOP_AIM_STICK"));
+    {   // design-n64-aim-stick-0152: player 1's line in the kit never counts in game 2; game 2's own never changes player 1's
+        const std::string shared = "race = on\r\nLICHII_COOP_AIM_STICK=on,off,off,off\r\n";
+        std::string text = WithPlayerOptions(shared, "");
+        CHECK(Options::Read("", text).aim_stick == CoopAimStick::Modes{});
+        const Options base = Options::Read("", text);
+        Options changed = base;
+        changed.aim_stick[0] = CoopAimStick::Mode::kInverted;
+        std::string coop, kit_file = shared, own;
+        changed.WriteChanges(base, coop, text);
+        SplitPlayerOptions(text, kit_file, own);
+        CHECK(kit_file == shared);
+        CHECK(IniGet(own, "LICHII_COOP_AIM_STICK") == "inverted,off,off,off");
+        CHECK(Options::Read("", WithPlayerOptions(kit_file, own)).aim_stick[0] == CoopAimStick::Mode::kInverted);
+        CHECK(Options::Read("", kit_file).aim_stick[0] == CoopAimStick::Mode::kOn);
+    }
     CHECK(PlayerKey("LICHII_COOP_KEYBOARD"));
     CHECK(PlayerKey("color"));
     CHECK(PlayerKey("look_hat"));

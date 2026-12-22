@@ -1635,12 +1635,23 @@ std::vector<Menu::Line> Menu::Lines() const {
         std::erase_if(out, [this](const Line& l) { return SettingsGroup(l.act) != page_; });
         if (page_ == Page::kSetControls) {
             out.push_back({PageRow("Commands", ChatKeyWords(options_.chat_key)), Act::kOpenCommands, kCommandsHelp});
-            // design-n64-aim-stick-0152: this player's own setting (never sent), the first Link only (phase 1); counts at once.
-            // Last, so the presses to the rows before it stay as they were.
+            // design-n64-aim-stick-0152: this player's own setting (never sent); counts at once. Last, so the presses to
+            // the rows before it stay as they were.
             out.push_back({Choice("Aim with the left stick", AimStickWords(options_.aim_stick[0])), Act::kAimStick,
                            "For a controller with one stick: while the slingshot, bow, boomerang, hookshot or longshot "
                            "is out, the left stick aims instead of moving Link. Inverted: up and down swapped while "
                            "aiming. Off: the left stick always moves Link."});
+            // One more for each extra player in this game (split screen); the row names keep within the page's width.
+            static constexpr std::array<const char*, CoopAimStick::kSeats> kNames{
+                "", "Player 2: left stick aim", "Player 3: left stick aim", "Player 4: left stick aim"};
+            for (int seat = 1; seat < CoopAimStick::kSeats; ++seat) {
+                const auto i = static_cast<std::size_t>(seat);
+                if (!aim_seats_[i]) continue;
+                out.push_back({Choice(kNames[i], AimStickWords(options_.aim_stick[i])),
+                               static_cast<Act>(static_cast<int>(Act::kAimStick) + seat),
+                               "Aim with the left stick, for this player's controller: On or Inverted (up and down "
+                               "swapped) while the slingshot, bow, boomerang, hookshot or longshot is out."});
+            }
         }
         break;
     case Page::kSettings:   // (6 groups, each a page: design-menu-ux 3.1)
@@ -3435,7 +3446,7 @@ void Menu::Decide(Act act) {
     case Act::kChatKey:
     case Act::kController:
     case Act::kKeyboard:
-    case Act::kAimStick:
+    case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4:
     case Act::kNgPlus:
     case Act::kSaveSet:
     case Act::kDifficulty:
@@ -3696,8 +3707,9 @@ void Menu::Change(Act act, int step) {
     case Act::kKeyboard:
         request_ = Request{Request::Kind::kKeyboard, {}};
         break;
-    case Act::kAimStick: {   // (design-n64-aim-stick-0152: Off, On, Inverted; Right and A go on, Left back)
-        auto& m = options_.aim_stick[0];
+    case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4: {
+        // (design-n64-aim-stick-0152: Off, On, Inverted; Right and A go on, Left back; the seat is the Act's place)
+        auto& m = options_.aim_stick[static_cast<std::size_t>(static_cast<int>(act) - static_cast<int>(Act::kAimStick))];
         const int n = 3, i = static_cast<int>(m);
         m = static_cast<CoopAimStick::Mode>((i + (step < 0 ? n - 1 : 1)) % n);
         request_ = Request{Request::Kind::kSave, {}};
@@ -4923,7 +4935,8 @@ Page Menu::SettingsGroup(Act act) {
     switch (act) {
     case Act::kName: case Act::kLook: case Act::kCharAges: case Act::kCharChild: case Act::kCharAdult: case Act::kChatKey:
         return Page::kSetYou;
-    case Act::kController: case Act::kKeyboard: case Act::kAimStick: case Act::kOpenCommands:
+    case Act::kController: case Act::kKeyboard: case Act::kOpenCommands:
+    case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4:
         return Page::kSetControls;
     case Act::kMapPlayers: case Act::kMapNames: case Act::kNameTags:
         return Page::kSetMap;

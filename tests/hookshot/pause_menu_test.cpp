@@ -1269,6 +1269,38 @@ TEST_CASE("pause tab: Settings > Controls > Aim with the left stick (design-n64-
     for (const auto& r : m.view().rows) CHECK(r.name != "Aim with the left stick");
 }
 
+TEST_CASE("pause tab: Settings > Controls: one left stick aim row per extra local player in play (design-n64-aim-stick-0152)") {
+    using CoopAimStick::Mode;
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetInputRows("Controller: 1 - Pad", "Keyboard and mouse: Window in front");
+    m.Open(Page::kSetControls);
+    const auto seats = [&] {
+        std::vector<std::string> out;
+        for (const auto& r : m.view().rows) {
+            if (r.name.find("left stick aim") != std::string::npos) out.push_back(r.name);
+        }
+        return out;
+    };
+    CHECK(seats().empty());   // (no extra local player: the page as it was)
+    m.SetAimSeats({false, true, false, true});
+    CHECK(seats() == std::vector<std::string>{"Player 2: left stick aim", "Player 4: left stick aim"});
+    m.SetAimSeats({false, true, true, true});
+    CHECK(seats().size() == 3);
+    CHECK(m.view().rows.size() <= 7u);
+    for (const auto& r : m.view().rows) CHECK(r.name.size() <= 24u);
+    SelectRow(m, "Player 3: left stick aim");
+    CHECK(m.view().help.size() <= 160);
+    m.Press(Input::kDecide);
+    CHECK(m.options().aim_stick == CoopAimStick::Modes{Mode::kOff, Mode::kOff, Mode::kOn, Mode::kOff});   // its own entry alone
+    CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
+    m.Press(Input::kRight);
+    CHECK(m.options().aim_stick[2] == Mode::kInverted);
+    CHECK(m.view().rows[static_cast<std::size_t>(m.view().selected)].value == "Inverted");
+    m.Press(Input::kRight);
+    CHECK(m.options().aim_stick == CoopAimStick::Modes{});
+}
+
 TEST_CASE("name tags switch (player-markers-toggle-0144): off hides every other player's marker, on hides nothing more") {
     CoopHook::Markers in;
     CoopHook::Marker hero, edge, self;

@@ -497,6 +497,44 @@ TEST_CASE("player input: aim with the left stick (design-n64-aim-stick-0152): th
     CHECK((local[0].sticks == std::array<float, 4>{0.0f, 0.0f, 0.5f, -0.25f}));   // the others' copy stands
 }
 
+TEST_CASE("player input: aim with the left stick, seat 2 on and aiming, seat 1 off: only seat 2's sticks change") {
+    using namespace pad;
+    Memory m;
+    Wraps w;
+    constexpr std::uint64_t kPad2 = 0x8000;
+    m.Set(kLocalComp + addr::kComponentActor, kLocal);
+    m.Set(kOtherComp + addr::kComponentActor, kOther);
+    w.SetLocal(kLocal);
+    w.SetLocalPads(+[](std::uint64_t a) { return a == kOther ? 1 : 0; });
+    m.Set<std::uint32_t>(kPad2 + addr::kPadPressed, 0x0);
+    m.Set<std::uint32_t>(kPad2 + addr::kPadReleased, 0x0);
+    m.Set<std::uint32_t>(kPad2 + addr::kPadHeld, 0x0);
+    m.Set(kPad2 + addr::kPadSticks, std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f});
+    const auto controller = [&](int k) -> std::uint64_t { return k == 1 ? kPad2 : 0; };
+    const CoopAimStick::Modes modes = CoopAimStick::FromKey("off,on");
+    // One seat's read as the hookshot site runs it: the first Link's swap before PadSite, an extra player's after it.
+    const auto read = [&](int seat, std::uint64_t component, std::int32_t verb) {
+        Regs r;
+        r.x[19] = component;
+        CoopPlayerInput::SetSReg(r.v, 0, 0.75f), CoopPlayerInput::SetSReg(r.v, 1, -0.5f);   // (player 1's pad)
+        CoopPlayerInput::SetSReg(r.v, 12, 0.125f), CoopPlayerInput::SetSReg(r.v, 11, 0.0f);
+        const auto swap = [&] {
+            const CoopAimStick::Mode mode = modes[static_cast<std::size_t>(seat)];
+            if (!CoopAimStick::Applies(mode, verb)) return;
+            std::array<float, 4> s = Sticks(r);
+            CoopAimStick::Swap(s, mode);
+            for (int i = 0; i < 4; ++i) CoopPlayerInput::SetSReg(r.v, i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 12 : 11, s[i]);
+        };
+        if (seat == 0) swap();
+        w.PadSite(CoopPlayerInput::kPadSticks, r.x.data(), r.v, m.Guest(), controller);
+        if (seat != 0) swap();
+        return Sticks(r);
+    };
+    CHECK((read(0, kLocalComp, 121) == std::array<float, 4>{0.75f, -0.5f, 0.125f, 0.0f}));   // seat 1: as it was
+    CHECK((read(1, kOtherComp, 121) == std::array<float, 4>{0.0f, 0.0f, 0.25f, 0.5f}));      // seat 2: its own pad, aiming
+    CHECK((read(1, kOtherComp, 40) == std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f}));       // seat 2 walks again
+}
+
 TEST_CASE("player input: at the real pad read a copy never gets our pad, only its player's move stick (rows 368/369)") {
     using namespace pad;
     Memory m;

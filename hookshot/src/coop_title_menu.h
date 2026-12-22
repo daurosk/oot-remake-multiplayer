@@ -179,7 +179,8 @@ struct Options {
     bool map_names = true;         // LICHII_COOP_MAP_NAMES (0: their icons without names)
     bool name_tags = true;         // LICHII_COOP_NAME_TAGS (0: no other player's name tag or edge arrow on this screen)
     // LICHII_COOP_AIM_STICK (design-n64-aim-stick-0152, "Aim with the left stick"): each seat's mode, "on,off,inverted,off"
-    // in seat order; no line = every seat off (the default). Never sent: this player's own setting.
+    // in seat order (this game's first Link, then its extra local players); no line = every seat off (the default).
+    // Never sent, and each game's own (PlayerKey).
     CoopAimStick::Modes aim_stick{};
     // LICHII_COOP_OTHERS_MODELS (design-custom-models-0145 phase 2, "Show others' custom models"; 0: every other player as
     // without a model, ours still worn and sent; from the next start). On by default: it shows only files this PC has.

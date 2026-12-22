@@ -90,11 +90,13 @@ void Runner::Rearm(std::uint64_t now_ms) {
     }
 }
 
-std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap) {
+std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap,
+                                 std::size_t orbit) {
     if (armed_.empty() || hold.Any()) {
         return std::nullopt;
     }
-    const bool room = live < cap;
+    const std::size_t shared_room = Room(live, orbit, cap);
+    const std::size_t circle_room = kCapAll - std::min(live - std::min(orbit, live), kCapAll);
     for (std::size_t n = 0; n < armed_.size(); ++n) {
         const std::size_t i = (next_ + n) % armed_.size();
         Entry& e = armed_[i];
@@ -106,16 +108,16 @@ std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::si
             continue;  // (P2: a ward combo waits on its ward; a poke waits out the least gap; phase C: a row that
                        // rests in a form; each kept)
         }
-        if (!room && CoopRogueArsenal::Carrier(row, e.level).cond < 0) {
+        const std::size_t room = row.aim == CoopRogueArsenal::Aim::orbit ? circle_room : shared_room;
+        if (room == 0 && CoopRogueArsenal::Carrier(row, e.level).cond < 0) {
             continue;  // (over the cap: skipped, its timer kept ready; P1: a condition row fires, its make skipped)
         }
         e.poked = false;
         Fire f;
         f.row = e.row;
         f.level = e.level;
-        f.count = room ? std::min<std::uint32_t>(CoopRogueArsenal::At(row, row.count, e.level) + extra_,
-                                                 static_cast<std::uint32_t>(cap - live))
-                       : 0;
+        f.count = std::min<std::uint32_t>(CoopRogueArsenal::At(row, row.count, e.level) + extra_,
+                                          static_cast<std::uint32_t>(room));
         f.pct = CoopRogueArsenal::At(row, row.pct, e.level);
         e.last = now_ms;
         next_ = (i + 1) % armed_.size();

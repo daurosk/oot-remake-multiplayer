@@ -16,6 +16,7 @@
 //   P1a: `/rogue wave` stands in for a new wave (the hordes' director calls it in a run).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -45,6 +46,13 @@ inline constexpr std::uint64_t kOrbitTurnMs = 2000;
 
 // Design 4.1: live shared effect actors per player = max(1, 12 / max(1, players - 1)). Solo (1 player): 12.
 std::size_t LiveCap(std::size_t players);
+// design-trial-cool-abilities-0152 P2: how many more actors may be made now. 'live': all our made actors, 'orbit' of
+// them circling us (Aim::orbit: on our own screen only and there as long as their row is armed, so they never take the
+// shared cap's places from the other rows; all together stay within kCapAll, the copy slots).
+constexpr std::size_t Room(std::size_t live, std::size_t orbit, std::size_t cap) {
+    const std::size_t shared = live - std::min(orbit, live);
+    return std::min(cap - std::min(shared, cap), kCapAll - std::min(live, kCapAll));
+}
 
 // design-rogue-core-p2-rows-0145 phase C: a row fires from our enemy form unless it needs Link's own body or items:
 // an item row (Kind::item: Link's bow, bombs ... do not exist on a form) and a KEY row (Nayru's Ward: the game's key
@@ -128,7 +136,10 @@ public:
     // cap). `live`: our made actors still live; `cap`: LiveCap. design-trial-cool-abilities-0152 4.4: at the cap a row
     // whose carrier starts a condition (CoopRogueArsenal::Carrier) still fires, count 0 (the make skipped, the condition
     // started: a row never fires nothing); any other row is skipped, its timer kept ready.
-    std::optional<Fire> Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap);
+    // P2: 'orbit' of 'live' are Aim::orbit copies (Room). An Aim::orbit row's count is its whole circle, the copies
+    // already there with it (the caller makes the missing ones), cut only to kCapAll.
+    std::optional<Fire> Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap,
+                             std::size_t orbit = 0);
 
 private:
     struct Entry {

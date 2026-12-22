@@ -162,6 +162,29 @@ TEST_CASE("rogue make P2: orbit position (20 dm circle, 1 turn / 2 s) and the or
     CHECK(f[0].at[1] == doctest::Approx(6.2f));  // 1.2 m up
 }
 
+TEST_CASE("rogue make P2: circling copies take no place under the shared cap") {
+    CHECK(re::Room(0, 0, 12) == 12);
+    CHECK(re::Room(3, 3, 3) == 3);    // 5 players, 3 boomerangs: all 3 shared places free
+    CHECK(re::Room(4, 3, 3) == 2);
+    CHECK(re::Room(1, 1, 1) == 1);    // 8 players
+    CHECK(re::Room(2, 1, 1) == 0);
+    CHECK(re::Room(10, 3, 12) == 2);  // all together within the 12 copy places
+    CHECK(re::Room(12, 3, 12) == 0);
+    CHECK(re::Room(14, 0, 12) == 0);
+    re::Runner bloom;
+    REQUIRE(bloom.Arm("bomb_bloom", 1) == re::Runner::Armed::ok);
+    CHECK_FALSE(bloom.Step(0, {}, 3, 3));    // 3 shared actors live: waits
+    CHECK(bloom.Step(1, {}, 3, 3, 3));       // 3 circling ones: fires
+    re::Runner orbit;
+    REQUIRE(orbit.Arm("boomerang_orbit", 5) == re::Runner::Armed::ok);
+    const auto f = orbit.Step(0, {}, 1, 1);  // the shared cap full: still its whole circle
+    REQUIRE(f);
+    CHECK(f->count == 3);
+    const auto again = orbit.Step(2000, {}, 3, 1, 2);  // 2 circling, 1 shared: the count keeps the 2 in it
+    REQUIRE(again);
+    CHECK(again->count == 3);
+}
+
 TEST_CASE("rogue make P2: a touch stuns each enemy once a gap") {
     re::Touches t;
     const std::vector<re::Vec3> copies{{0, 0, 2}};

@@ -17,6 +17,7 @@
 #include "coop/host/game_items.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop/protocol/spawn_guard.hpp"
 #include "coop/presence/show_delay.hpp"
 
 namespace CoopWorld {
@@ -527,6 +528,12 @@ const std::string* SceneOfMessage(const proto::Message& m) {
     if (const auto* c = std::get_if<proto::SignCut>(&m)) {
         return &c->scene;
     }
+    if (const auto* d = std::get_if<proto::DropSpawn>(&m)) {
+        return &d->scene;
+    }
+    if (const auto* a = std::get_if<proto::DropAsk>(&m)) {
+        return &a->scene;
+    }
     return nullptr;
 }
 
@@ -594,6 +601,7 @@ void WorldSync::Reset() {
     skulltulas_.clear();
     skulltulas_seen_us_.clear();
     skulltulas_dead_.clear();
+    seed_items_.clear();
     owed_.clear();
     token_spots_.clear();
     // What TakenKey remembered belongs to the session that took it (review of
@@ -774,7 +782,17 @@ void WorldSync::Drain(std::uint64_t now_us) {
             }
             continue;
         }
-        if (const auto* b = std::get_if<proto::WorldBreak>(&m)) {
+        if (const auto* d = std::get_if<proto::DropSpawn>(&m)) {
+            if (CoopShopSale::SeedTokensElsewhere() && (d->flags & proto::drop_spawn::sourced) != 0 &&
+                d->source.kind == proto::ObjectKind::placed && IsGoldSkulltulaKey(d->source.value) &&
+                proto::spawn_guard::IsSkulltulaDropActor(d->actor)) {
+                seed_items_[d->source.value] = d->actor;
+            }
+        } else if (std::holds_alternative<proto::DropAsk>(m)) {
+            for (auto& [address, o] : objects_) {
+                o.named = false;  // a player came in: TellDrops says them again
+            }
+        } else if (const auto* b = std::get_if<proto::WorldBreak>(&m)) {
             if ((b->flags & proto::world_break::restored) != 0) {
                 broken_.erase(b->hash);
                 for (auto& [address, o] : objects_) {
@@ -1105,12 +1123,9 @@ void WorldSync::OweToken(std::uint64_t placement, const proto::Vec3& at, std::ui
         return;
     }
     if (CoopShopSale::SeedTokensElsewhere()) {
-        // audit-rando-coop-locations-0152: the seed put another item at the Skulltulas, and which one is here is not
-        // known: a token of ours would count one the seed never placed and set the spot's key, so its item was lost.
-        // The game that killed it has the item; left there, it comes back with its Skulltula.
-        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: no token made here (the "
-                                "seed's item lies in that game)");
-        return;
+        // The seed may have put another item here: a token of ours would count one the seed never placed and set the
+        // spot's key, so its item was lost. It waits for the name from a game that has it lying (SettleOwed).
+        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: its seed item is owed here");
     }
     Owed w;
     w.at = at;
@@ -1122,7 +1137,7 @@ std::vector<WorldSync::MadeToken> WorldSync::MadeTokens() const {
     std::vector<MadeToken> made;
     for (const auto& [placement, w] : owed_) {
         if (w.made) {
-            made.push_back({placement, w.at, w.actor});
+            made.push_back({placement, w.at, w.actor, w.name});
         }
     }
     return made;
@@ -1151,15 +1166,21 @@ void WorldSync::SettleOwed(std::uint64_t now_us, Out& out) {
         }
         if (!w.made) {
             if (!tokens.empty()) {
-                out.notes.push_back(Line("world: %016llx %s owed here: our game made it itself", placement, "Obj_Token_Gold", ""));
+                out.notes.push_back(Line("world: %016llx %s owed here: our game made it itself", placement, tokens.front()->name, ""));
                 it = owed_.erase(it);
                 continue;
             }
-            if (now_us >= w.due_us) {
+            if (CoopShopSale::SeedTokensElsewhere()) {
+                const auto item = seed_items_.find(placement);
+                w.name = item != seed_items_.end() ? item->second : std::string();
+            } else {
+                w.name = "Obj_Token_Gold";
+            }
+            if (now_us >= w.due_us && !w.name.empty()) {
                 w.made = true;
                 out.notes.push_back(Line("world: %016llx %s owed here (its Gold Skulltula died in another game, "
                                          "none made here): made by us",
-                                         placement, "Obj_Token_Gold", ""));
+                                         placement, w.name, ""));
             }
             ++it;
             continue;
@@ -1168,10 +1189,37 @@ void WorldSync::SettleOwed(std::uint64_t now_us, Out& out) {
         for (Object* o : tokens) {
             if (w.actor != 0 && o->address != w.actor) {
                 o->remove = true;
-                out.notes.push_back(Line("world: %016llx %s made twice here: our game's own deleted", placement, "Obj_Token_Gold", ""));
+                out.notes.push_back(Line("world: %016llx %s made twice here: our game's own deleted", placement, o->name, ""));
             }
         }
         ++it;
+    }
+}
+
+void WorldSync::TellDrops(std::uint64_t now_us, Out& out) {
+    if (!CoopShopSale::SeedTokensElsewhere() || CoopGoldMode::OwnSkulltulas()) {
+        return;  // every Skulltula leaves a token: nothing to name
+    }
+    for (auto& [address, o] : objects_) {
+        if (o.named || o.remove || !IsGoldToken(o.name) || !Finite(o.position) ||
+            !proto::spawn_guard::IsSkulltulaDropActor(o.name)) {
+            continue;
+        }
+        const std::uint64_t placement = PlacementOfTokenId(o.hash);
+        if (placement == 0 || IsSkulltulaTaken(placement)) {
+            continue;
+        }
+        o.named = true;
+        proto::DropSpawn d;
+        d.id = {proto::ObjectKind::made, self_, placement};
+        d.scene = scene_;
+        d.actor = o.name;
+        d.position = o.position;
+        d.time_us = now_us;
+        d.flags = proto::drop_spawn::sourced;
+        d.source = {proto::ObjectKind::placed, 0, placement};
+        out.send.emplace_back(std::move(d));
+        out.notes.push_back(Line("world: randomizer: %016llx left %s here: named to the other games", placement, o.name, ""));
     }
 }
 
@@ -1929,6 +1977,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         skulltulas_seen_us_.clear();
         skulltulas_dead_.clear();
         owed_.clear();  // a token we made goes with its room; the keys say the rest
+        seed_items_.clear();
         anchor_holds_.clear();
         anchor_of_.clear();  // the next room's anchors are new actors
         std::lock_guard lock(inbox_mutex_);
@@ -2199,6 +2248,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         it = objects_.erase(it);
     }
     SettleOwed(now_us, out);
+    TellDrops(now_us, out);
     if (!player) {
         for (const Gone& g : gone_) {
             if (const auto b = broken_.find(g.object.hash); b != broken_.end() && b->second.lent) {

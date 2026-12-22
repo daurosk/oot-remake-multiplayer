@@ -209,6 +209,7 @@ add_executable(coop_tests
   lichii/shooter_probe_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_shooter_probe.cpp
   lichii/stance_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_stance.cpp
   lichii/boss_scenes_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_scenes.cpp
+  lichii/end_stage_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_end_stage.cpp
   lichii/boss_door_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_door.cpp
   lichii/boss_watch_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_watch.cpp
   lichii/boss_aim_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_aim.cpp

@@ -70,6 +70,7 @@
 #include "coop_own_record.h"
 #include "coop_race_mode.h"
 #include "coop_boss_beaten.h"
+#include "coop_end_stage.h"
 #include "coop_frame_clock.h"
 #include "coop_show_delay.h"  // interactions-smooth P6: the show delay's floor
 #include "coop_boss_scenes.h"
@@ -2400,6 +2401,48 @@ public:
             for (const std::string& line : boss_beaten_.TakeNotes()) {
                 LOG_INFO(Core, "coop: boss: {}", line);
             }
+            // The group's Ganondorf is dead and our Link stands in his castle with no death event of ours: into the
+            // escape, by the scene change his death setting asks (coop_end_stage.h). Alone, in a race, a Trial of
+            // Courage run or a Heroes vs Villains round: never (no record, or not the story's end).
+            {
+                const auto dead = [&](std::uint8_t boss) {
+                    return std::find(beaten.begin(), beaten.end(), boss) != beaten.end();
+                };
+                const bool story = report.connected && !report.race && !CoopRogue::RunOn() &&
+                                   !CoopHvSideGame::RoundRunning();
+                CoopEndStage::Local end;
+                end.scene = view.scene;
+                end.ganondorf_dead = story && dead(CoopEndStage::kGanondorf);
+                end.ganon_dead = dead(CoopEndStage::kGanon);
+                if (end.ganondorf_dead && view.scene && *view.scene == CoopEndStage::kCastle) {
+                    end.free = at && reading && reading->link_actor && !reading->event_running.value_or(true) &&
+                               !reading->in_menu.value_or(false) && CoopDbno::OurState() == CoopDbno::State::up;
+                    end.death_may_run = CoopBoss::DeathMayRun(CoopEndStage::kGanondorf);
+                    if (const auto boss = CoopBoss::BossOfScene(*view.scene)) {
+                        end.boss_here = CoopObjects::LastBossAlive(boss->bodies).has_value();
+                    }
+                    const auto phase = CoopTeleport::MapChangePhase(CoopEndStage::kEscape);
+                    end.asking = phase == CoopTeleport::MapAsk::Phase::held ||
+                                 phase == CoopTeleport::MapAsk::Phase::asked || CoopTeleport::Underway();
+                }
+                const CoopBoss::DeathScenes scenes = CoopBoss::DeathScenesOf(CoopEndStage::kGanondorf);
+                end.death_ran = scenes.ran;
+                end.hitter_watching = scenes.playing;
+                const auto step = end_stage_.Tick(end, CoopEvery::NowUs());
+                if (!step.log.empty()) {
+                    LOG_INFO(Core, "coop: {}", step.log);
+                }
+                if (step.ask) {
+                    // His death setting's own order: Defeat_Ganon to Step06, then the escape reserved.
+                    for (const CoopBossBeaten::Write& w :
+                         CoopBossBeaten::GiveNow(CoopEndStage::kGanondorf, read_flag)) {
+                        const bool ok = CoopBossBeaten::WriteTo(boss_io, w);
+                        LOG_INFO(Core, "coop: end stage: {} {}", w.name, ok ? "written" : "could not be written");
+                    }
+                    CoopTeleport::MapChange(std::string(CoopEndStage::kEscape),
+                                            std::string(CoopEndStage::kEscapeStart));
+                }
+            }
         }
         {  // our own key spends, for the locks' give-back (docs/dungeon.md, "Locked doors")
             std::vector<std::uint32_t> drops;
@@ -4444,6 +4487,7 @@ private:
     bool sharing_ = false;  // a flag list is shared; set by Begin
     CoopBoss::StaleBossFlags stale_boss_;  // issue 148: shut boss doors from older builds
     CoopBossBeaten::AliveDue boss_alive_;  // rows 159/669: BOSS_ALIVE due after our own save load until sent (host)
+    CoopEndStage::Follower end_stage_;     // design-final-castle-escape-0152: into the escape with the party
     CoopBossBeaten::Apply boss_beaten_;    // G2: a boss the group beat, given to a game that did not see it die
     std::string_view boss_shut_in_name_;  // issue 148: CoopBoss::ShutInFlag, and its hash
     std::uint32_t boss_shut_in_hash_ = 0;

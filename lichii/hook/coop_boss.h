@@ -553,5 +553,12 @@ std::vector<std::string> TakeLines();
 bool DeathMayRun(std::uint8_t boss);
 // - U14: the same as the hold's name for the log (nullptr: none).
 const char* DeathHold(std::uint8_t boss);
+// - design-final-castle-escape-0152: whether our game ran boss `boss`'s death event in this fight, and whether that
+//   death scene still plays as far as our game heard (Director phase outro: no game's end of it yet).
+struct DeathScenes {
+    bool ran = false;
+    bool playing = false;
+};
+DeathScenes DeathScenesOf(std::uint8_t boss);
 
 } // namespace CoopBoss

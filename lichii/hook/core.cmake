@@ -5,6 +5,7 @@ set(_coop_hook "${LICHII_COOP_DIR}/lichii/hook")
 target_sources(core PRIVATE
     "${_coop_hook}/coop_boss.cpp"
     "${_coop_hook}/coop_boss_beaten.cpp"
+    "${_coop_hook}/coop_end_stage.cpp"
     "${_coop_hook}/coop_boss_game.cpp"
     "${_coop_hook}/coop_boss_native.cpp"
     "${_coop_hook}/coop_brain_state.cpp"

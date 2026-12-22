@@ -124,6 +124,16 @@ constexpr std::array<std::string_view, 21> kDrops{{
 bool IsDropActor(std::string_view actor) { return In(kDrops, actor); }
 std::span<const std::string_view> DropActors() { return kDrops; }
 
+bool IsSkulltulaDropActor(std::string_view actor) {
+  if (actor == "Obj_Token_Gold") return true;
+  if (actor.size() <= 7 || !actor.starts_with("Obj_") || !(actor.ends_with("_GS") || actor.ends_with("_GH"))) return false;
+  for (const char c : actor) {
+    const bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    if (!plain) return false;
+  }
+  return true;
+}
+
 bool Rate::Take(std::uint64_t now_us, std::uint32_t burst, std::uint64_t refill_us) {
   if (burst == 0) return false;
   const std::uint64_t from = std::max(due_us_, now_us);

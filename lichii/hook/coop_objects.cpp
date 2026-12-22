@@ -182,6 +182,7 @@
 #include <atomic>
 #include <unordered_map>
 #include "coop_world.h"
+#include "coop/protocol/spawn_guard.hpp"
 #include "coop_race_mode.h"
 #include "coop_switch_stand_mode.h"
 #include "coop_lift_player.h"
@@ -5291,7 +5292,13 @@ public:
                 }
             }
             return;
-        }        sync_.Receive(m);
+        } else if (std::holds_alternative<coop::protocol::DropAsk>(m) ||
+                   (std::holds_alternative<coop::protocol::DropSpawn>(m) &&
+                    coop::protocol::spawn_guard::IsSkulltulaDropActor(std::get<coop::protocol::DropSpawn>(m).actor))) {
+            world_.Receive(m);  // a seed's item at a Gold Skulltula, named (the drop sync takes its own kinds only)
+            return;
+        }
+        sync_.Receive(m);
     }
 
     bool debug_ = false;
@@ -8953,14 +8960,14 @@ private:
             for (const auto& t : made) {
                 if ((t.placement & kTokenKeyMask) == (key & kTokenKeyMask) && t.actor == 0) {
                     world_.BindMadeToken(t.placement, actor);
-                    LOG_INFO(Core, "coop: world: token {:016x} made here by the share", t.placement);
+                    LOG_INFO(Core, "coop: world: token {:016x} ({}) made here by the share", t.placement, t.name);
                 }
             }
         }
         for (const auto& t : world_.MadeTokens()) {
             CoopSpawn::Copy c;
             c.key = kTokenKey | (t.placement & kTokenKeyMask);
-            c.actor = "Obj_Token_Gold";
+            c.actor = t.name;  // the token, or the seed's item another game named (fix-rando-owed-token-item-0152)
             c.position = t.at;
             c.act = t.actor != 0 ? CoopSpawn::Act::release : CoopSpawn::Act::show;
             c.place = true;   // where the Skulltula's copy was; let go once made

@@ -321,6 +321,8 @@ inline constexpr std::uint32_t kBottleBugGone = 0x90fc9481u;
 inline constexpr std::uint32_t kBottleCleared = 0x4d62de75u;
 inline constexpr std::uint64_t kTreasurePrizeChest = 16881481538337649070ull;  // Obj_HrlCity_Shop_TBox_A_02, Market
 
+// The two house Bools are story flags too (coop_story.cpp: the family is cured for all, base game included); listed here
+// for a seed's wait (SeedGiftWaits): cured before our quest's Complete, nobody could be paid.
 inline constexpr std::array<GiftFlag, 7> kSeedGifts{{
     {kDivingCleared, "MiniGame_Diving_Cleared", "the Zora diving game's prize"},
     {kTreasureCleared, "MiniGame_ChoiceTreasure_IsClear", "the Treasure Chest Game's prize"},

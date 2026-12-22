@@ -764,10 +764,10 @@ public:
         // fix-rando-once-gifts-0152 (docs/items.md, "Every location of a randomizer seed"): only in a seed.
         seed_gifts_ = once_.gifts && CoopShopSale::PlaysSeed();
         if (flag_error.empty() && seed_gifts_) {
-            const std::size_t gifts = CoopShopSale::MergeSeedGifts(session.shared);
+            CoopShopSale::MergeSeedGifts(session.shared);  // (two are story flags too: already in the list)
             const std::size_t ends = CoopQuests::MergeSeedQuests(session.shared, CoopQuests::On());
             LOG_INFO(Core, "coop: gifts: randomizer: sharing {} paid flags and {} quest ends (diving game, Treasure "
-                           "Chest Game, 100 tokens, Lost Dog, Lake Hylia's sun, potion shop)", gifts, ends);
+                           "Chest Game, 100 tokens, Lost Dog, Lake Hylia's sun, potion shop)", CoopShopSale::kSeedGifts.size(), ends);
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);

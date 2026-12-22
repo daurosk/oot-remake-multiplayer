@@ -186,7 +186,9 @@ TEST_CASE("seed prizes: hashes, one list each, shared only when merged (fix-rand
         CHECK_FALSE(CoopShopSale::IsGift(f.hash));
         CHECK_FALSE(base->contains(FlagKey(f.hash, std::uint16_t{0})));  // the base game's list: unchanged
         CHECK_FALSE(items.contains(FlagKey(f.hash, std::uint16_t{0})));
-        CHECK(CoopStory::Find(f.hash) == nullptr);
+        // The Skulltula House's two Bools are shared story flags in every game; a seed adds their wait.
+        const bool house = f.hash == CoopShopSale::kSkullFatherHealed || f.hash == CoopShopSale::kSkullHouseClean;
+        CHECK((CoopStory::Find(f.hash) != nullptr) == house);
         for (const auto& d : CoopDungeon::Flags()) CHECK(d.hash != f.hash);
     }
     CHECK(proto::flag_hash("MiniGame_Diving_Playing") == CoopShopSale::kDivingPlaying);

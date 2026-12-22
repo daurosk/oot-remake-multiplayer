@@ -1116,6 +1116,7 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
   if (!loading_ && settle_left_ > 0) settle_left_ -= (std::min)(settle_left_, static_cast<int>(step));
   restate_.clear();
   added_.clear();
+  Table own_counts = std::exchange(own_counts_, {});  // host: our game's own count changes of this frame
   stats_.pending_now = pending_.size();
 
   if (role_ == FlagRole::player) {
@@ -1139,6 +1140,8 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
       push_list<protocol::FlagSet>(out, resend, stats_.entries_unsent);
     }
   } else {
+    // Our own count changes first: the totals below have them (diff()).
+    push_list<protocol::FlagSet>(out, own_counts, stats_.entries_unsent);
     // Answers already updated last_, so the two never hold the same flag.
     answers.merge(changes);
     ack_counts(store, answers, out);  // before the totals: a player's game adds what it is still owed to a total
@@ -2217,7 +2220,7 @@ void FlagWatcher::add(FlagStore& store, const FlagEntry& delta) {
   ++stats_.applied;
   ++stats_.deltas_added;
   if (was) say_gain(key, as_int(was->value), as_int(was->value) + as_int(delta.value), from_);
-  if (guards_.contains(key)) {
+  {  // every count: the host's diff takes it off the change it sees, the rest is our game's own (own_counts_)
     auto [a, fresh] = added_.try_emplace(key, delta);
     if (!fresh) a->second.value = as_bits(as_int(a->second.value) + as_int(delta.value));
   }
@@ -2666,6 +2669,17 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
       say_gain(key, as_int(before.value), as_int(now->value), 0);
       continue;
     }
+    if (role_ == FlagRole::host && store.is_count(key) && before.kind == protocol::FlagKind::int32 &&
+        now->kind == protocol::FlagKind::int32) {
+      // fix-progress-loss-count-drops-0152: our own change of a count goes as a change too, before the total it is
+      // in: numbered and kept by our client until the server has it, as a player's is. The total alone was sent
+      // once: lost with a dropped connection, the rejoin took the server's count and our key or its use was gone.
+      std::int64_t own = std::int64_t{as_int(now->value)} - as_int(before.value);
+      if (const auto a = added_.find(key); a != added_.end()) own -= as_int(a->second.value);
+      if (own != 0) {
+        own_counts_[key] = FlagEntry{key, protocol::FlagKind::count_delta, as_bits(static_cast<std::int32_t>(own))};
+      }
+    }
     changes[key] = *now;
     if (store.is_count(key) && !restate_.contains(key)) say_gain(key, as_int(before.value), as_int(now->value), 0);
     if (!store.is_count(key)) note_group(*now, &before);  // sent: the group's value now
@@ -2861,6 +2875,9 @@ void FlagWatcher::settle_guards(FlagStore& store, Table& changes) {
     // The host sends its total, without a gain still held, when the group's
     // changed: our own change sent, or a player's delta added (restate_).
     if (send == 0 && !restate_.contains(key)) continue;
+    if (send != 0) {  // our own part as a change, before that total (diff())
+      own_counts_[key] = FlagEntry{key, protocol::FlagKind::count_delta, as_bits(static_cast<std::int32_t>(send))};
+    }
     std::optional<FlagEntry> now = store.read(key);
     if (!now || now->kind != protocol::FlagKind::int32) continue;
     now->key = key;

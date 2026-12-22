@@ -3762,8 +3762,17 @@ struct TwoGames {
   void run(int frames = 4) {
     for (int i = 0; i < frames; ++i) {
       for (const auto& o : guest.frame(guest_store)) CHECK(host.receive(o.bytes));
-      for (const auto& o : host.frame(host_store)) CHECK(guest.receive(o.bytes));
+      for (const auto& o : host.frame(host_store)) {
+        if (own_change(o)) continue;
+        CHECK(guest.receive(o.bytes));
+      }
     }
+  }
+  // The host's own count change (a FLAG_SET): for its client, which numbers it for the server; never a guest's.
+  static bool own_change(const coop::host::Outgoing& o) {
+    proto::Message m;
+    REQUIRE(proto::decode(o.bytes, m) == proto::Error::none);
+    return std::holds_alternative<proto::FlagSet>(m);
   }
 };
 
@@ -6259,7 +6268,10 @@ struct KeyInLoad {
           CHECK(t.host.receive(m));
         }
       }
-      for (const auto& o : t.host.frame(t.host_store)) CHECK(t.guest.receive(o.bytes));
+      for (const auto& o : t.host.frame(t.host_store)) {
+        if (TwoGames::own_change(o)) continue;
+        CHECK(t.guest.receive(o.bytes));
+      }
     }
   }
   void guest_finds() { t.keys(t.guest_game, t.keys(t.guest_game) + 1); }

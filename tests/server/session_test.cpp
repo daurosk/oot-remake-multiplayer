@@ -1492,16 +1492,33 @@ TEST_CASE("count changes: a player that becomes host: the server adds what no ho
   h.join(3, "Saria");
   h.receive(1, FlagSnapshot{0, 1, {count_total(8, 2)}}, kChannelProgress);
   h.session.disconnected(1, h.now);
-  h.receive(2, FlagSnapshot{0, 1, {count_total(8, 3), count_total(9, 1)}}, kChannelProgress);  // its game has both
   h.clear();
+  // Its changes come before its table (its client sends what it owes first): added to the server's value at once.
   h.receive(2, count_change(0xaau, 1, 1), kChannelProgress);
+  CHECK(h.session.stats().count_early == 0);
   CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, 0xaau, 1, count_total(8, 3)}});
   CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(8, 3)}}});
   h.receive(2, count_change(0xaau, 1, 1), kChannelProgress);  // again
   CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(8, 3));
-  // A count the server had no value for came with the host's table, the change in it.
+  // A count the server has no value for: settled, not added. The host's table brings it, the change in it.
   h.receive(2, count_change(0xaau, 2, 1, 0, 9), kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == FlagEntry{9, 0, FlagKind::count_delta, 0});
+  h.clear();
+  h.receive(2, FlagSnapshot{0, 1, {count_total(8, 3), count_total(9, 1)}}, kChannelProgress);  // its game has both
+  h.collect();
+  CHECK(messages_of<FlagState>(h, 2).empty());  // no clash: the server's 3 is the table's
+  CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(9, 1)}}});
+  h.receive(2, count_change(0xaau, 2, 1, 0, 9), kChannelProgress);  // that one again: still not added
   CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(9, 1));
+  // fix-progress-loss-count-drops-0152: the host's own change in play (it hosts, its table is in) is added the same
+  // way, once, and everyone else is told the total: a total alone was lost with the host's connection.
+  h.clear();
+  h.receive(2, count_change(0xaau, 3, -1, 0, 9), kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, 0xaau, 3, count_total(9, 0)}});
+  CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(9, 0)}}});
+  h.receive(2, count_change(0xaau, 3, -1, 0, 9), kChannelProgress);  // its ack was lost in a drop
+  CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(9, 0));
+  CHECK(messages_of<FlagState>(h, 3).size() == 1);
 }
 
 TEST_CASE("report 138 (4): the host's own changes are never fenced, a guest's that waited over its rate are") {

@@ -2651,7 +2651,6 @@ void Session::on_flag_snapshot(ConnectionId id, Connection& c, const FlagSnapsho
       // Sent on even past max_flags, as a FLAG_STATE past it would be.
       keep_flag(e);
       added.flags.push_back(e);
-      if (e.kind == FlagKind::int32) host_added_.insert(e.key);
     } else if (!(it->second == e)) {
       ++stats_.flag_clashes;
       kept.flags.push_back(it->second);
@@ -2665,7 +2664,6 @@ void Session::on_flag_snapshot(ConnectionId id, Connection& c, const FlagSnapsho
 void Session::set_host(std::optional<ConnectionId> id) {
   host_ = id;
   host_table_in_ = false;
-  host_added_.clear();
 }
 
 // design-progress-loss-0152 phase 3 (docs/protocol.md, "Counts"): a count change is added once, whatever drops on the way.
@@ -2710,17 +2708,14 @@ void Session::on_flag_delta(ConnectionId id, Connection& c, FlagDelta delta) {
       return;
     }
   }
-  if (!host_table_in_) {
-    ++stats_.count_early;
-    return;
-  }
   if (id == *host_) {
-    // Made while it was a player, never answered by the host of then: in its game and so in its table, but the
-    // server's value won over that (on_flag_snapshot). Added to that value here; a count the server took from this
-    // host's own table has it already.
+    // The host's own change: made in its game as host (a total alone is sent once and was lost with a dropped
+    // connection: fix-progress-loss-count-drops-0152), or as a player and never answered by the host of then. Its
+    // client sends it before any total or table that has it, so it is added to the server's value here, also before
+    // that host's table is in. A count the server has no value for yet comes with that table, the change in it.
     ++stats_.count_acks;
     const auto it = flags_.find(key);
-    if (it != flags_.end() && it->second.kind == FlagKind::int32 && !host_added_.contains(key)) {
+    if (it != flags_.end() && it->second.kind == FlagKind::int32) {
       const std::int64_t sum = std::int64_t{static_cast<std::int32_t>(it->second.value)} +
                                static_cast<std::int32_t>(delta.entry.value);
       it->second.value = static_cast<std::uint32_t>(static_cast<std::int32_t>(
@@ -2730,6 +2725,10 @@ void Session::on_flag_delta(ConnectionId id, Connection& c, FlagDelta delta) {
       return;
     }
     answer();
+    return;
+  }
+  if (!host_table_in_) {
+    ++stats_.count_early;
     return;
   }
   delta.player_number = c.number;

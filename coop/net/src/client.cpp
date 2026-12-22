@@ -1435,6 +1435,11 @@ bool Client::send(const proto::Message& message) {
     // Our game has added it, whether the ack can go now or not.
     CountTaken& taken = taken_[{ack->stream, key_of(ack->entry)}];
     if (ack->seq >= taken.seq) taken = {ack->seq, true};
+    if (owed_.contains(key_of(ack->entry))) {  // its total, as every total we state (take_unsent)
+      proto::FlagDeltaAck stated = *ack;
+      take_unsent(stated.entry);
+      return send_on(stated, proto::channel_of(message));
+    }
   }
   return send_on(message, proto::channel_of(message));
 }
@@ -1723,7 +1728,6 @@ void Client::clear_shared() {
   std::erase_if(taken_, [](const auto& t) { return !t.second.added; });
   resets_sent_ = 0;
   reset_counts_.clear();
-  table_sent_ = false;
   host_number_ = 0;
   no_host_ = false;   // a new session: its server says again (LOBBY_BANS at join)
   race_ = false;  // a new session: off until its host's settings say on
@@ -1739,7 +1743,6 @@ bool Client::on_host(std::uint8_t number) {
   if (number == host_number_) return false;
   host_number_ = number;
   flush_steam_here();   // (Steam ways: the first HOST of a connection)
-  table_sent_ = false;
   reset_counts_.clear();
   if (number != player_number_) taken_.clear();  // the new host's from here
   for (auto& [key, owed] : owed_) owed.sent = false;
@@ -1800,11 +1803,20 @@ void Client::add_owed(std::vector<proto::FlagEntry>& flags) const {
   }
 }
 
+void Client::take_unsent(proto::FlagEntry& flag) const {
+  if (flag.kind != proto::FlagKind::int32) return;
+  const auto it = owed_.find(key_of(flag));
+  if (it == owed_.end()) return;
+  // Sent on this connection, it reaches the server before this total does. The rest the server adds when it comes.
+  std::uint32_t unsent = it->second.seq != 0 && !it->second.sent ? it->second.change : 0;
+  for (const auto& later : it->second.later) unsent = add_delta(unsent, later.change);
+  flag.value = static_cast<std::uint32_t>(static_cast<std::int32_t>(flag.value) - static_cast<std::int32_t>(unsent));
+}
+
 void Client::send_counts(bool again) {
-  // Not before this connection's room is known (a change of another room's is not this one's), nor as host before our
-  // table: the server adds ours to the value it kept over it.
+  // Not before this connection's room is known (a change of another room's is not this one's). As host too, and
+  // before our table and totals (take_unsent): the server adds ours to the value it has.
   if (owed_.empty() || state_ != State::connected || !room_in_ || host_number_ == 0) return;
-  if (is_host() && !table_sent_) return;
   const std::uint64_t now = now_us();
   for (auto& [key, owed] : owed_) {
     if (!again && owed.sent && elapsed(now, owed.sent_us) < ms_to_us(kCountResendMs)) continue;
@@ -1843,7 +1855,9 @@ void Client::on_count_ack(const proto::FlagDeltaAck& ack, std::uint8_t channel) 
     next_count(owed, later.load, later.change);
     send_counts(false);
   }
-  if (ack.entry.kind != proto::FlagKind::int32) return;
+  // As host our game is the count: the server's total here is from before what our game added and stated since (a
+  // player's change taken while this ack was on its way went out of our game again, for good).
+  if (ack.entry.kind != proto::FlagKind::int32 || is_host()) return;
   // The total with it: our game took the last one (a rejoin's snapshot) as without it.
   const std::array<proto::FlagEntry, 1> total{ack.entry};
   store_flags(total);
@@ -1859,12 +1873,9 @@ void Client::on_count_ack(const proto::FlagDeltaAck& ack, std::uint8_t channel) 
 bool Client::take_count(const proto::FlagDelta& delta) {
   const FlagKey key = key_of(delta.entry);
   const auto answer = [&] {
-    // Our last stated total; without one the server puts its own in.
-    const auto known = find_flag(key);
+    // No total: the server puts in its own, which has all we stated and every change of ours it added since.
     send_raw(proto::FlagDeltaAck{delta.player_number, delta.stream, delta.seq,
-                                 known && known->kind == proto::FlagKind::int32
-                                     ? *known
-                                     : proto::FlagEntry{key, proto::FlagKind::count_delta, 0}},
+                                 proto::FlagEntry{key, proto::FlagKind::count_delta, 0}},
              proto::kChannelProgress);
   };
   CountTaken& taken = taken_[{delta.stream, key}];
@@ -1908,30 +1919,40 @@ bool Client::send_flags(std::span<const proto::FlagEntry> flags, bool as_state) 
 
 bool Client::set_flags(std::span<const proto::FlagEntry> flags) {
   if (flags.empty()) return false;
-  // One entry per (hash, index) with the last value given, in first-seen order.
+  // One entry per (hash, index) with the last value given, in first-seen order. A count's changes add up, apart from
+  // its total: a host's game gives both (its own change, then the total that has it).
   std::vector<proto::FlagEntry> list;
+  std::vector<proto::FlagEntry> deltas;
   std::map<FlagKey, std::size_t> seen;
+  std::map<FlagKey, std::size_t> seen_deltas;
   for (const proto::FlagEntry& flag : flags) {
     if (!valid_flag(flag)) return false;
+    if (is_delta(flag)) {
+      const auto [it, fresh] = seen_deltas.try_emplace(key_of(flag), deltas.size());
+      if (fresh) {
+        deltas.push_back(flag);
+      } else {
+        deltas[it->second].value = add_delta(deltas[it->second].value, flag.value);
+      }
+      continue;
+    }
     const auto [it, fresh] = seen.try_emplace(key_of(flag), list.size());
     if (fresh) {
       list.push_back(flag);
-    } else if (is_delta(flag) && is_delta(list[it->second])) {
-      list[it->second].value = add_delta(list[it->second].value, flag.value);
     } else {
       list[it->second] = flag;
     }
   }
-  // Count changes are owed until settled, also when made (or handed over) in a drop, and when the server has just
-  // made us the host: our game was a player when it made them.
-  for (const proto::FlagEntry& flag : list) {
-    if (is_delta(flag)) owe_count(flag);
-  }
-  std::erase_if(list, is_delta);
+  // Count changes are owed until settled, also when made (or handed over) in a drop, and as host: sent before the
+  // totals below.
+  for (const proto::FlagEntry& flag : deltas) owe_count(flag);
   send_counts(false);
   if (state_ != State::connected) return false;
   if (list.empty()) return true;
   const bool host = is_host();
+  if (host) {
+    for (proto::FlagEntry& flag : list) take_unsent(flag);
+  }
   if (!send_flags(list, host)) return false;
   if (host) {
     store_flags(list);
@@ -1962,14 +1983,18 @@ bool Client::send_flag_reset(std::span<const proto::FlagEntry> flags) {
   }
   store_flags(flags);
   for (const proto::FlagEntry& flag : flags) owed_.erase(key_of(flag));  // our save's counts are the group's
-  table_sent_ = true;
   send_counts(false);
   return true;
 }
 
 bool Client::send_flag_snapshot(std::span<const proto::FlagEntry> flags) {
   if (!is_host()) return false;
-  const auto parts = proto::split_snapshot(flags);
+  // What we owe goes first, and the table without the part of it not sent yet: the server adds each once, to the
+  // value it has or to ours.
+  send_counts(false);
+  std::vector<proto::FlagEntry> table(flags.begin(), flags.end());
+  for (proto::FlagEntry& flag : table) take_unsent(flag);
+  const auto parts = proto::split_snapshot(table);
   if (!parts) return false;
   for (const proto::FlagSnapshot& part : *parts) {
     if (proto::check_received(part, proto::Sender::client,
@@ -1980,7 +2005,6 @@ bool Client::send_flag_snapshot(std::span<const proto::FlagEntry> flags) {
   for (const proto::FlagSnapshot& part : *parts) {
     if (!send_raw(part, proto::kChannelProgress)) return false;
   }
-  table_sent_ = true;
   send_counts(false);
   return true;
 }

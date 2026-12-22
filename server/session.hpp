@@ -2304,11 +2304,9 @@ class Session {
   std::map<CountStream, CountSeen> count_seen_;
   std::deque<CountStream> count_order_;
   CountSeen& count_seen(std::uint64_t stream, const protocol::FlagKey& key);
-  // The host's whole table is in (its snapshot or a FLAG_RESET since it hosts): only then is a count change passed to
-  // it. One that came before would be overwritten by the server's answer to that table. host_added_: the counts the
-  // server had no value for and took from that table.
+  // The host's whole table is in (its snapshot or a FLAG_RESET since it hosts): only then is a player's count change
+  // passed to it. One that came before would be overwritten by the server's answer to that table.
   bool host_table_in_ = false;
-  std::set<protocol::FlagKey> host_added_;
   void set_host(std::optional<ConnectionId> id);
   // The count's total as the server has it, as an ack's entry.
   protocol::FlagEntry count_total(const protocol::FlagKey& key) const;

@@ -1558,6 +1558,7 @@ public:
             const bool gift_on = once_.gifts;
             const bool seed_on = seed_gifts_;
             CoopShopSale::SeedGiftHere seed_here;  // fix-rando-once-gifts-0152: where a seed's paid flags may land
+            std::vector<std::uint32_t> seed_unready;  // CoopQuests::SeedQuestsNotReady
             if (seed_on) {
                 coop::host::GameFlags now(*memory);
                 // The Treasure Chest Game was won elsewhere (a take or a join's snapshot landed): our prize chest goes,
@@ -1577,6 +1578,7 @@ public:
                 if (const auto step = now.get_enum(CoopQuests::kTokenQuest)) {
                     seed_here.tokens_complete = *step == CoopQuests::kQuestComplete;
                 }
+                seed_unready = CoopQuests::SeedQuestsNotReady([&now](std::uint32_t h) { return now.get_enum(h); });
             }
             const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
@@ -1629,7 +1631,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   seed_on, seed_here, rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   seed_on, seed_here, seed_unready, rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1654,7 +1656,8 @@ public:
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
                 }
                 if (seed_on && (CoopShopSale::SeedGiftWaits(key.hash, seed_here) ||
-                                (seed_here.in_event && CoopQuests::IsSeedQuest(key.hash)))) {
+                                (seed_here.in_event && CoopQuests::IsSeedQuest(key.hash)) ||
+                                std::find(seed_unready.begin(), seed_unready.end(), key.hash) != seed_unready.end())) {
                     return true;  // a seed's prize another player got waits (kSeedGifts, SeedQuests)
                 }
                 if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {

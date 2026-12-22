@@ -531,8 +531,8 @@ Not the cause of row 100's "See you later." (Lost Woods grotto, 0.11.2 randomize
   - Zora diving game: `MiniGame_Diving_Cleared`, not while our own round runs (it raises the target from 5 to 10). After it a win pays a Red Rupee.
   - Treasure Chest Game: `MiniGame_ChoiceTreasure_IsClear`. A prize chest still loaded here is removed as it lands (the game's own flow deletes it on a win and puts the Red Rupee chest in the same place).
   - Kakariko's 100 tokens: the quest `GatheringTokenGold` at `Complete`, then the healed father and the clean house. With Gold Skulltulas Not shared they stay each racer's own.
-  - Market Lost Dog and Lake Hylia's sun: the quests `SubEvent_FindRichard` and `SubEvent_GetFireArrow` at `Complete`.
-  - Market potion shop (free bottle, Red Potion): the three `Market_Item_Bottle_TutorialEvent_*` Bools land together once the shop is open somewhere; the start alone would shut the shop on a player with no empty bottle. Not in our own running tutorial.
+  - Market Lost Dog and Lake Hylia's sun: the quests `SubEvent_FindRichard` and `SubEvent_GetFireArrow` at `Complete`. All three quests wait while our own game has them at `NotReady` (`SeedQuestsNotReady`), also after a save load.
+  - Market potion shop (free bottle, Red Potion): the three `Market_Item_Bottle_TutorialEvent_*` Bools land together once the shop is open somewhere; the start alone would shut the shop on a player with no empty bottle. Not in our own running tutorial. Until the first player has caught the bug, another player can still be paid the free bottle's item.
   - Left: two players in the same prize's talk, round or tutorial at the same moment are both paid. Log: `coop: gifts: randomizer: sharing 7 paid flags and 3 quest ends`.
 
 ## Loot: one rule for every drop (issue 102)

@@ -1,6 +1,7 @@
 // Tests for the shared Threads of Time quests (lichii/hook/coop_quests.cpp, issue 193).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <optional>
@@ -163,6 +164,48 @@ TEST_CASE("seed quests: A's Lost Dog ends B's, a game not ready yet takes it onc
     for (int i = 0; i < 3; ++i) wl.frame(late.store);
     CHECK(late.at(kDog, "Complete"));
     CHECK(b.at(CoopQuests::kTokenQuest, "Ready"));  // no other quest moved
+}
+
+TEST_CASE("seed quests: a save loaded with the quest at NotReady keeps the group's Complete for it (review of "
+          "fix-rando-once-gifts-0152)") {
+    constexpr std::uint32_t kDog = 0x93e84ee3u;
+    for (const bool retry_host : {false, true}) {
+        CAPTURE(retry_host);
+        std::optional<host::SharedFlags> list;
+        CoopQuests::MergeSeedQuests(list, true);
+        Game g;
+        for (const auto& q : CoopQuests::SeedQuests()) g.step(q.hash, "Ready");
+        host::HoldFlagStore store(g.store, [&](host::FlagKey key) {
+            const auto wait = CoopQuests::SeedQuestsNotReady(
+                [&](std::uint32_t h) { return std::optional<std::uint32_t>(g.enums.at(h)); });
+            return std::find(wait.begin(), wait.end(), key.hash) != wait.end();
+        });
+        host::FlagWatcher w(*list, retry_host ? host::FlagRole::host : host::FlagRole::player);
+        w.set_native_loads(true);
+        const auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) w.frame(store);
+        };
+        frames(200);
+        if (retry_host) {
+            g.step(kDog, "Complete");  // the host's own prize
+        } else {
+            w.receive(proto::Message{proto::FlagState{1, {{Key(kDog), proto::FlagKind::int32, 3}}}});
+        }
+        frames(200);
+        REQUIRE(g.at(kDog, "Complete"));
+        // A guest's own load, or the host's Try Again: a save from before the quest was readied.
+        w.set_loading(true);
+        frames(40);
+        g.step(kDog, "NotReady");
+        w.note_save_loaded(retry_host);
+        frames(40);
+        w.set_loading(false);
+        frames(300);
+        CHECK(g.at(kDog, "NotReady"));  // not written before its own quest manager readied it
+        g.step(kDog, "Ready");
+        frames(10);
+        CHECK(g.at(kDog, "Complete"));  // not paid a second time
+    }
 }
 
 TEST_CASE("quests: Rank and ValueAt are each other's inverse") {

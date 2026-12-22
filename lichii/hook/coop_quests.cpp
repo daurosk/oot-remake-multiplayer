@@ -287,6 +287,15 @@ std::size_t MergeSeedQuests(std::optional<coop::host::SharedFlags>& shared, bool
     return on ? MergeTable(SeedTable(), shared) : 0;
 }
 
+std::vector<std::uint32_t> SeedQuestsNotReady(const CoopQuest::ReadEnum& value) {
+    std::vector<std::uint32_t> out;
+    for (const Quest& quest : SeedTable()) {
+        const auto now = value(quest.hash);
+        if (!now || Rank(quest, *now) == 0) out.push_back(quest.hash);
+    }
+    return out;
+}
+
 bool On() {
     return !EnvOff("LICHII_COOP_QUESTS");
 }

@@ -94,6 +94,41 @@ class AutogenFlagsTest(unittest.TestCase):
         self.assertEqual(left, {})
 
 
+class CapstanTest(unittest.TestCase):
+    """The Spirit Temple mirrors' saved direction (kCapstanDirs, design-sync-holes-sweep phase 3)."""
+
+    @staticmethod
+    def world():
+        mirrors = [11, 22, 33]
+        banc = {"Actors": [{"Gyaml": af.CAPSTAN, "Hash": m, "Dynamic": {"DefaultDungeonRoomIndex": m // 11}}
+                           for m in mirrors] + [{"Gyaml": "Obj_Other", "Hash": 44}]}
+        rows = af.capstans([("SpiritTemple", banc)])
+        members = {af.murmur3(str(m)): af.murmur3(f"{af.CAPSTAN_STRUCT}.{m}") for m in mirrors}
+        ints = {v: af.SAVED for v in members.values()}
+        return rows, members, ints, list(rows)
+
+    def test_a_good_table_passes(self):
+        rows, members, ints, tab = self.world()
+        self.assertEqual([r[2] for r in sorted(rows, key=lambda r: r[2])], [11, 22, 33])
+        self.assertEqual(af.check_capstans(rows, members, ints, tab), [])
+
+    def test_a_wrong_table_or_unsaved_int_fails(self):
+        rows, members, ints, tab = self.world()
+        h, room, m = tab[0]
+        for bad in (tab[1:], [(h, room + 1, m)] + tab[1:], [(h ^ 1, room, m)] + tab[1:], tab[::-1]):
+            self.assertTrue(af.check_capstans(rows, members, ints, bad), bad)
+        self.assertTrue(af.check_capstans(rows, members, {**ints, h: 9}, tab))  # reset per visit: not saved
+        self.assertTrue(af.check_capstans(rows, {**members, 5: 6}, ints, tab))  # a member with no mirror
+        self.assertTrue(af.check_capstans(rows, {k: v for k, v in members.items() if v != h}, ints, tab))
+
+    def test_the_sources_table_reads(self):
+        with open(af.SOURCE, encoding="utf-8") as f:
+            tab = af.capstan_table(f.read())
+        self.assertEqual(len(tab), 3)
+        for h, _room, m in tab:
+            self.assertEqual(h, af.murmur3(f"{af.CAPSTAN_STRUCT}.{m}"))
+
+
 GAME = os.environ.get("COOP_TEST_ROMFS", "")
 TABLE = os.path.join(os.path.dirname(__file__), "..", "..", "..", "lichii", "hook", "coop_dungeon.cpp")
 
@@ -120,6 +155,13 @@ class OnTheDumpTest(unittest.TestCase):
                 self.assertEqual(r[4] == "room", shutter, r)
                 if not shutter:
                     self.assertTrue(r[2].startswith("GossipStoneWithFairySpirit"), r)
+
+    def test_the_capstan_table_is_the_games(self):
+        rows, members, ints = af.read_capstans(GAME)
+        with open(af.SOURCE, encoding="utf-8") as f:
+            tab = af.capstan_table(f.read())
+        self.assertEqual(af.check_capstans(rows, members, ints, tab), [])
+        self.assertEqual((len(rows), len(members)), (3, 3))
 
 
 if __name__ == "__main__":

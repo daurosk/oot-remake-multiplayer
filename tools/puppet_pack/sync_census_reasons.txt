@@ -1,6 +1,7 @@
 # Why a family, a plug or a saved flag stays each player's own (sync_census.py reads this; fnmatch patterns).
 # <family|plug|flag> <pattern> <reason a player can read>. A family line covers its plugs. Never list an object here
 # to silence the census without a reason: add the hook's rule to the census instead (design-sync-holes-sweep-0152).
+# A reason that ends "(derived per game)." shows as derived, one that ends "(scenery)." as scenery, any other as per player.
 
 # Doors and shutters open in each game from what they read (shared flags, keys, switches, kills): derived per game.
 family *SwitchShutter* Opens in each game from the shared flags, keys and switches it reads (derived per game).
@@ -13,7 +14,6 @@ family Fairy_HidingHole_FairyFountain A fairy heals the player who catches it; a
 family Fairy A fairy heals the player who catches it.
 family FairySpirit A fairy heals the player who catches it.
 family FairySpirit_AppearPoint_* Each player's song calls their own fairy.
-plug GossipStone.IsCreateCompleteFairySpirit Each player's song calls their own fairy at a gossip stone.
 family CrumblingGanonCastle_CrumblingPlatform They fall under the player who walks there. A path never closes for a player who has not used it.
 family *FallingRockManager They fall under the player who walks there. A path never closes for a player who has not used it.
 family HookShotTarget Targets are scenery; the ones a switch reveals come with the switch.
@@ -40,8 +40,151 @@ plug Animal_Cucco_HrlCity.IsActiveAngryMode The cuccos turn on the player who hi
 plug Animal_Dog_*.IsTakenAway A lost dog follows the player who found it (design appendix A: per player).
 plug Animal_Epona_Adult.IsFollowingRider Epona follows the player who rides her (design appendix A: per player).
 plug Animal_SuperCucco.IsLifted Each player carries their own cucco (design appendix A: per player).
-plug TimeTemple_MasterSword.ReceiveDoAction Each player draws the sword in their own game (design appendix A: per player).
+
+# design-census-families-rest-0152 phase 8 (its appendix A and B): each player's own.
+family *_StoneTablet A sign, tablet or statue is read by the player who checks it.
+family Well_Monument A sign, tablet or statue is read by the player who checks it.
+family ShadowTemple_AreaStart A sign, tablet or statue is read by the player who checks it.
+family Kokiri_MessageBoard A sign, tablet or statue is read by the player who checks it.
+family HrlCastle_StoneBirdStatue A sign, tablet or statue is read by the player who checks it.
+family TimeTemple_SpiritStoneBase A sign, tablet or statue is read by the player who checks it.
+family InsideJabu_Jabu_SwayingFloor A swaying floor shocks and calms in each game on its own; it never closes the way.
+family Spirit_Poe_Imprisoned_* The caged Poes react to the player who hits them.
+family BlueFire Each player bottles their own blue fire; the flame never runs out.
+family LonLon_Fence One player's own horse escape.
+family LonLon_Gate One player's own horse race.
+family HrlField_BigPoeFence* A Big Poe appears for the rider who jumps its fence.
+family GossipStone Each player's song calls their own fairy at a gossip stone.
+family TimeTemple_MasterSword Each player draws the sword in their own game.
+family OcarinaPoint_MiniGame_FrogTenors The frog game is one player's own.
+family OcarinaPoint_* Your own song at your own spot; what it opens is shared.
+family Kokiri_Bed Each player sleeps in their own game.
+family Dream_Battle_StoneMonument The dream battles are one player's own.
+family DreamWorldTimerManager The dream battles are one player's own.
+plug BombFlower*.* The plant regrows in each game; the thrown bomb and the rock it breaks are shared.
+plug ShadowTemple_MoveFloor.IsCrushPlayer A lift that crushes you resets your own boat ride.
+plug SpiritTemple_MoveClimbWall.Is* It only blocks and frees the climb of the player on the wall.
+plug GroundControlActor_SimpleMoveTo.StoppingAt* The bowling game is played by one player in their own game.
+
+# The same phase: follows shared state through something the room graphs do not show.
+family CameraShakeManager Each game shakes its own camera (derived per game).
+family FldObj_AirWall_HidingHoleCover A wall by a hidden hole's cover; it follows the cover, whose break is shared (derived per game).
+family FireTemple_Lava It spouts with the shared floor, fire and pushed box; coming in from upstairs starts your own (derived per game).
+family Kakariko_Windmill The mill speeds up in the Song of Storms scene, which is shared (derived per game).
+family WaterTemple_Fountain It follows the shared switches and flags; its first camera look is each game's own (derived per game).
+family *_LavaFall It only burns what touches it, the same in every game (scenery).
+family Gerudo_FlyingCarpetFloor A floor to stand on; nothing changes it (scenery).
+family Gerudo_HangingSign It swings in the game of the player who hits it (scenery).
 
 # Saved flags that are one player's own.
+flag ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp).
+flag InsidejaubjabuBelly_gimic_GetoffLift Where your own Link stands on the lift.
+flag InsidejaubjabuBelly_gimic_Liftposition_On Where your own Link stands on the lift.
+flag DmF_SY_FallDown_Elevator_Reset Your own fall puts your own lift back.
+flag MiniGame_HorseRace_Establishing One player's own horse race.
+flag GossipStone_FairySpiritEventCheck Each player's song calls their own fairy at a gossip stone.
+flag KakarikoVillage_Windmill_DoorOpened Your own Link at the windmill's door.
+flag KakarikoVillage_Windmill_PlayerInFrontDoor Your own Link at the windmill's door.
+flag WaterTemple_FocusOnGimmick Each game sets it from the shared switch once its own camera has looked.
 flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
 flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.
+flag SubEvent_GetScarecrow_ScarecrowMarker_Appear Your own song calls your own scarecrow.
+flag DesertColossus_IsStormSongPlayed_02 Each game sets it from the shared oasis flag (DessertClossus_IsStormSongPlayed).
+flag Gimmick_RedIce_Melted Nothing in the game reads it; the melted ice itself is shared.
+
+# Saved dungeon flags read node by node (audit-census-flags-dungeons-0152).
+# Where one player's Link (or the Ruto with that player) stands: set on by an area sensor on him, most set back as he leaves.
+flag BottomOfTheWell_Level_Room_01_InTheCenterArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag BottomOfTheWell_Level_Room_01_InTheDivingArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag BottomOfTheWell_Level_Room_01_InTheReturnArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag BottomOfTheWell_Level_Room_01_InTheWaterSource This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag BottomOfTheWell_Level_Room_09_NearRock This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag DodongoCavern_Room05_NearTreasureBox This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag DodongoCavern_Room10_PlayerOutOfRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag FireTemple_Room04_IsAtCorrectArea This player's own spot in the room (an area sensor on this game's Link sets it); the results it helps set (FireTemple_Room04_GimmickClear, FireTemple_ArrivePlayer_02) are shared themselves.
+flag FireTemple_Room12_IsAtCorrectArea This player's own spot in the room (an area sensor on this game's Link sets it); the result it helps set (FireTemple_Room12_GimmickClear) is shared itself.
+flag ForestTemple_IsInFallingCeilingRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag ForestTemple_IsLeftOfTimeBLock This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag ForestTemple_Room06_CameraInArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag ForestTemple_Room08_ClimbIvy_Near This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag GerudoTrainingGround_Dungeon_Room03_InSecretRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag GerudoTrainingGround_Dungeon_Room08_InSecretRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag GerudoTrainingGround_Dungeon_Room09_IsInWater This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag IceCavern_Room01Demo_Far This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag IceCavern_Room07_RightSide This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag InsideJabuJabuBelly_Room14_IsNearGimmick This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag InsideJabuJabuBelly_Room14_PlayerIsUnder This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag InsideJabuJabuBelly_Room18_IsInHiddenArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag Insidejabujabu_Room7_NearTheSwitch* This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag Insidejabujabu_Room7_Switch?_InsideArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag InsideTheDekuTree_OnTheRoomI_MainRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag InsideTheDekuTree_RoomA_NearScaffold This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag ShadowTemple_Level_Room_09_Away This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag ShadowTemple_Level_Room_13_PlayerPosCheck This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag SpiritTemple_LevelRoom_02_PlayerPosChange* This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag SpiritTemple_Level_Room_02_PlayerPosChange1 This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag SpiritTemple_Room16_PlayerPosCheck This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag UnderTheGrave_Dampe_FarBalloon This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag UnderTheGrave_PlayerIN This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag WaterTemple_DarkLinkRoom_DoorSide This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag WaterTemple_DarkLinkRoom_RightSide This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag WaterTemple_IsPlayerInDarkLinkRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag WaterTemple_Room00_Switch_NearThePlatform This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag WaterTemple_Room00_Switch_NearTheShutter This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag WaterTemple_Room02_IsRightSide This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag InsideJabuJabuBelly_Room09_TBoxNearRuto Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it.
+flag InsideJabuJabuBelly_Room12_TBoxNearRuto Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it.
+flag Insidejabujabu_Room7_Switch2_OnlyLinkOrLuto Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared.
+flag InsidejaubjabuBelly_gimic_switchOn_PlayerOnly Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared.
+flag InsidejaubjabuBelly_gimic_switchOn_PlayerOnly_02 Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared.
+flag InsidejaubjabuBelly_gimic_PlayerOnUpstairsOfLift This player's own step on or off the lift; it feeds only the dungeon map's room step. The lift itself moves for every rider.
+# Navi's help and the dungeon map's room steps (TriggerDungeonRoomStep*): nothing in the room follows them.
+flag ForestTemple_FirstMessage_02 It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag ForestTemple_NaviHelp* It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag IceCavern_Room01_ClearNaviHelp_01 It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag InsideJabuJabuBelly_NaviHint_Room00_Nearshutter It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag InsideTheDekuTree_OnTheRoomH_MainRoom It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag NaviHelp_ShadowTemple_17_A_01 It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag WaterTemple_Room01_NaviHelp It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag WaterTemple_Room06_NaviHelp It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag Get_StoneOfWater_InRoom06_TogetherwithRuto It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag InsidejaubjabuBelly_gimic_switchOn_Stone It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+flag HavePlayedEvent.Dm_WaterTemple_0022 It only counts this player's own Navi help or dungeon map step; nothing in the room follows it.
+# Records of one try, and flags nothing reads.
+flag InsideTheDekuTree_RoomK_Failure One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared.
+flag FireTemple_Room08_SwitchWasReset One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared.
+flag FireTemple_Room10_SwitchWasReset One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared.
+flag FireTemple_Room13_SwitchWasReset One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared.
+flag DreamWorld_DefeatStalfos Written as the ice melts or the boat's Stalfos die, read by nothing; the ice and the kills are shared themselves.
+# Helpers each game sets for itself from what is shared.
+flag Gimmick_Insidejabujabu_Updown_MoveWaterSwitch Each game's own "the switch was let go" memory that arms its next press; the water's place and both played flags are shared.
+flag WaterTemple_Room03_FocusOnGimmick Each game sets it from its own switch; the results it leads to are shared (WaterTemple_Room04_00, WaterTemple_Room03_00).
+flag FireTemple_10_CameraArea Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone).
+flag InsideJabuJabuBelly_TentacleBlue_Camera Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone).
+flag InsideJabuJabuBelly_TentacleRed_Camera Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone).
+flag FairySpirit_AppearPoint_WallOn Only the camera's walls while this player's own song calls a fairy.
+# The Water Temple's Dark Link rooms: one player's passage (coop_dungeon.cpp, room survey 2026-11-21).
+flag WaterTemple_Room22_CreateDome Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself.
+flag WaterTemple_SwitchDarkLinkDome Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself.
+flag WaterTemple_Room23_DeleteBackRoom Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself.
+flag WaterTemple_Room23_DeleteFrontRoom Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself.
+flag WaterTemple_Room23_ResetDeletedRoom Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself.
+flag WaterTemple_DarkLink_InBattle Follows this game's own Dark Link; only the room's light or its arena area reads it.
+flag DreamBossStage_DarkLink_DisappearShadow Follows this game's own Dark Link; only the room's light or its arena area reads it.
+# One player's own fall or scene.
+flag HavePlayedEvent.Dm_ForestTemple_0007 Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag Dm_ForestTemple_0007_ENV_Change Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag HavePlayedEvent.Goto_WaterTemple Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag Dm_Kokiri_0050_After_Near_End Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag Insidejaubjabu_Room06_OffRigLight Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag HavePlayedEvent.Dm_TimeTemple_0065 Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave.
+flag HavePlayedEvent.Dm_TimeTemple_0086 Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to.
+flag HavePlayedEvent.Dm_TimeTemple_0087 Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to.
+# The dream world (Boss Rush and the training hall).
+flag DreamWorld_BossRush Each player's own Boss Rush run or training.
+flag DreamWorld_BossRushBossCount Each player's own Boss Rush run or training.
+flag DreamWorld_BossRush_Mode Each player's own Boss Rush run or training.
+flag DreamWorld_ResetPositionDekuSeed Each player's own Boss Rush run or training.
+flag Sequence_IsInDreamWorld Each player's own Boss Rush run or training.
+flag DreamBossStage_Meg_Switch Only read by the arena's switch as it loads; nothing in the game sets it.

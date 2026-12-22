@@ -404,6 +404,9 @@ bool IsOwnFollower(std::string_view name) {
     // - Npc_Hylia_Dampe_002 (Dampe's ghost, the Graveyard race): its own AI, outside any event, runs the race
     //   rail ahead of the player and paces by it (GetDampeRaceParam, DistWithPlayer, DistanceFromRailRatePos,
     //   HasPassFirstRailPoint). The race's prize flag stays shared.
+    // - Npc_Hylia_Ingo_003_Adult (Ingo on his horse, Lon Lon Ranch): made only while our own race runs
+    //   (LonLonRanch_PlayingGambleRace) and rides Animal_Horse_For_Ingo, each game's own above. Shared, with two
+    //   players racing at once one race's Ingo was put over the other's (audit-minigames-coop-0152).
     // Not followers: the wagon and archery horses (no follow in their AI), Navi (never shared, Npc_Navi), the
     // shop clerks and Pierre (ToPlayerDistance only turns them to the Link that talks or calls), Kaepora (only
     // the event nodes every NPC has, Event*AISchedule*: his flights are events, which the event claim gives to
@@ -411,7 +414,7 @@ bool IsOwnFollower(std::string_view name) {
     // too, EventFollowToTargetActor; his rounds stay shared, issue 200).
     return name.starts_with("Npc_Hylia_Zelda_Adult") || name == "Npc_Hylia_Dampe_002" ||
            name.starts_with("Animal_Dog_") || name.starts_with("Animal_Epona_") || name == "Animal_Horse" ||
-           name.starts_with("Animal_Horse_For_Ingo");
+           name.starts_with("Animal_Horse_For_Ingo") || name == "Npc_Hylia_Ingo_003_Adult";
 }
 
 bool IsFish(std::string_view name) {

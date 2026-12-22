@@ -228,6 +228,11 @@ public:
     // fix-owner5c-u6, present thread, before Tick: the pack has a usable held bombchu stand-in
     // (Director::HeldStandInReady): another player's held bombchu is made as it, else not made (HiddenWhileHeld).
     void SetHeldChuStandIn(bool has) { held_chu_stand_in_ = has; }
+    // audit-minigames-coop-0152, present thread, before Tick: our own Bombchu Bowling round runs
+    // (CoopBombShare::OwnBowlingRound): the other players' bombchus are stand-ins meanwhile.
+    void SetOwnBowling(bool playing) { own_bowling_ = playing; }
+    // Another player's bombchu is on the list (the round's step is read only then).
+    bool HasBombchuCopy() const;
     // Trial of Courage P1b (design-rogue-arsenal 3 "spawn sync of runner bombs"): the addresses of the Effect Runner's
     // own made actors this walk (Director::RogueAddresses of the director's Live). One of ours that is one of them
     // is sent with the object_spawn::effect bit and is never taken for a copy of another player's; a bomb or bombchu
@@ -482,6 +487,7 @@ private:
         CoopProjectiles::HeldPath held_path;
         std::optional<coop::protocol::Animation> animation;
         std::uint64_t animation_at = 0;  // server clock of its sample
+        bool in_our_round = false;  // a bombchu shown as its stand-in for our bowling round (SetOwnBowling)
         // Went off while held: the bomb is made first, then blown up.
         bool explode_once_made = false;
         // Phase 2 (bomb share): the owner's epoch as last heard; our Link
@@ -610,6 +616,7 @@ private:
     std::optional<CoopLiftPlayer::GameHeld> our_held_;  // SetOurHeld (row 390)
     std::set<std::uint64_t> held_stand_ins_;  // SetHeldStandIns (row 501 F3a)
     bool held_chu_stand_in_ = false;          // SetHeldChuStandIn (fix-owner5c-u6)
+    bool own_bowling_ = false;                // SetOwnBowling
     CoopBombShare::Announce announce_;
     std::vector<Doomed> blow_own_;
     std::vector<std::string> bomb_notes_;

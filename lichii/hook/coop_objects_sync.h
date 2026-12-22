@@ -432,8 +432,8 @@ bool IsOwnPuzzle(std::string_view name);
 bool IsScrubBrother(std::string_view name);
 
 // Row 214: an actor whose own AI goes with the local Link (waits for it, runs ahead of it, comes to it, is
-// carried by it): the Ganon's Castle escape's Zelda (Npc_Hylia_Zelda_Adult*), child Ruto, the dogs, Epona
-// and the ranch horses. Each game runs its own, never shared, so no owner's escort is put over a game whose
+// carried by it): the Ganon's Castle escape's Zelda (Npc_Hylia_Zelda_Adult*), child Ruto, the dogs, Epona,
+// the ranch horses and the Ingo who races on one. Each game runs its own, never shared, so no owner's escort is put over a game whose
 // own Link and story flags are elsewhere, and a leave, a join or an owner change mid-escort moves nothing.
 bool IsOwnFollower(std::string_view name);
 

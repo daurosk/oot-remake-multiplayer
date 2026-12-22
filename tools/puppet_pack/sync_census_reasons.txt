@@ -77,12 +77,41 @@ family *_LavaFall It only burns what touches it, the same in every game (scenery
 family Gerudo_FlyingCarpetFloor A floor to stand on; nothing changes it (scenery).
 family Gerudo_HangingSign It swings in the game of the player who hits it (scenery).
 
+# audit-minigames-coop-0152: a minigame round runs in the player's own game (docs/known-issues.md "Minigames with two
+# players"); the prize Bools are shared (coop/host game_items.hpp rewards, coop_shop_sale.h kOnceGifts).
+flag MiniGame_BombchuBowling_* A minigame round is each player's own.
+flag MiniGame_CatchCucco_* A minigame round is each player's own.
+flag MiniGame_ChoiceTreasure_GimickRegeneration A minigame round is each player's own.
+flag MiniGame_DampeRace_* A minigame round is each player's own.
+flag Minigame_DampeRace_* A minigame round is each player's own.
+flag MiniGame_Diving_* A minigame round is each player's own.
+flag MiniGame_FindOutCucco_* A minigame round is each player's own.
+flag MiniGame_HitTarget_* A minigame round is each player's own.
+flag Market_Minigame_* A minigame round is each player's own.
+flag MiniGame_HorseRace_* A minigame round is each player's own.
+flag MinigGame_HorseRace_Permission A minigame round is each player's own.
+flag Minigame_HorseRace_* A minigame round is each player's own.
+flag MiniGame_HorsebackArchery_* A minigame round is each player's own.
+flag MiniGame_SkullKidSession_* A minigame round is each player's own.
+flag Minigame_SkullKidSession_* A minigame round is each player's own.
+flag Npc_SkullKidSession_* A minigame round is each player's own.
+flag SkullKid_OnCenter A minigame round is each player's own.
+flag MiniGame_SmallKeyNum A minigame round is each player's own.
+flag MiniGame_Timer* A minigame round is each player's own.
+flag HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox A minigame round is each player's own.
+flag UnderTheGrave_DampeRace_* A minigame round is each player's own.
+flag LonLonRanch_GambleRace* A minigame round is each player's own.
+flag LonLonRanch_PlayingGambleRace A minigame round is each player's own.
+flag LostWood_HitTargetOfDekuScrub_* A minigame round is each player's own.
+flag Lostwood_HitTargetOfDekuScrub_* A minigame round is each player's own.
+flag MiniGame_Fishing_* Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared).
+family Gerudo_HorsebackArcheryPot A minigame round is each player's own.
+
 # Saved flags that are one player's own.
 flag ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp).
 flag InsidejaubjabuBelly_gimic_GetoffLift Where your own Link stands on the lift.
 flag InsidejaubjabuBelly_gimic_Liftposition_On Where your own Link stands on the lift.
 flag DmF_SY_FallDown_Elevator_Reset Your own fall puts your own lift back.
-flag MiniGame_HorseRace_Establishing One player's own horse race.
 flag GossipStone_FairySpiritEventCheck Each player's song calls their own fairy at a gossip stone.
 flag KakarikoVillage_Windmill_DoorOpened Your own Link at the windmill's door.
 flag KakarikoVillage_Windmill_PlayerInFrontDoor Your own Link at the windmill's door.
@@ -178,7 +207,6 @@ flag Npc_Zora_004_isFrontOfJabujabuMural Where this player's own Link (or an NPC
 flag Npc_Zora_004_isInKingRoom Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
 flag Npc_Zora_008_ExistFish Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
 flag Npc_Zora_KingZora_IrregularTalk Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
-flag SkullKid_OnCenter Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
 flag SubEvent_RunnningRace_BancChangeGoAreaIn Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
 flag ZoraDomain_ActivateRutoReaction Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
 flag ZoraDomain_fallingWater Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
@@ -229,7 +257,6 @@ flag KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_1stFloor What this play
 flag KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_2ndFloor What this player's own song calls up while it lasts; the game clears it again.
 flag Npc_Kokiri_Mido_Adult_OcarinaReactionStop What this player's own song calls up while it lasts; the game clears it again.
 flag Npc_Kokiri_Saria_Child_OcarinaReactionStop What this player's own song calls up while it lasts; the game clears it again.
-flag Npc_SkullKidSession_IgnoreOcarinaReaction What this player's own song calls up while it lasts; the game clears it again.
 flag SubEvent_GetScarecrow_* What this player's own song calls up while it lasts; the game clears it again.
 flag DefeatedEnemyNum.Enemy_ShellBlade This player's own screen, counter or gear.
 flag EnemyInfo_SelectBattle This player's own screen, counter or gear.
@@ -319,26 +346,11 @@ flag GraveYard_DiggingHoleTour_* One player's own round of the race, tour or gam
 flag LiftUp_SuperCucco1 One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag LiftUp_SuperCucco2 One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag LiftUp_SuperCucco3 One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRaceGoaledIngo One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRaceGoaledPlayer One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRaceLoseOtherThanEpona One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRaceProgressIngo One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRaceProgressPlayer One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRace_NearChair One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_GambleRace_RideSideFence One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LonLonRanch_PlayingGambleRace One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LostWood_HitTargetOfDekuScrub_InvalidHit One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag LostWood_HitTargetOfDekuScrub_IsReverseHit One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag LostWood_ScrubForestStage_NaviChat_SameMask One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag Lostwood_HitTargetOfDekuScrub_IsEdgeHit One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag Market_Minigame_HitHitTarget_CloseDoor One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag Npc_Hylia_049_Child_* One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag SubEvent_FindRichard_RichardRivival One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag SubEvent_FindRichard_Trespassing One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag SubEvent_RunningRace_* One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag UnderTheGrave_DampeRace_HeartGetClearTime One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag UnderTheGrave_DampeRace_TreasureAppear One player's own round of the race, tour or game; its prize is shared where the game gives it once.
-flag UnderTheGrave_DampeRace_TreasureBox_Close One player's own round of the race, tour or game; its prize is shared where the game gives it once.
 flag Get_StoneOfWater_Animal_Fish_Blue A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag Get_StoneOfWater_MeetImpa A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag Get_StoneOfWater_TalkWithImpa_AiScheduleControl A moment of a story scene in this game; the quest step and the scene's lasting result are shared.

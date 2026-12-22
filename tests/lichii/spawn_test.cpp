@@ -3610,6 +3610,111 @@ TEST_CASE("spawn: fix-owner5c-u6: another player's held bombchu is made in their
     CHECK(run.copies[0].act == Act::show);
 }
 
+TEST_CASE("spawn: another player's bombchu is a stand-in without a blast while our own bowling round runs") {
+    CHECK(coop::protocol::flag_hash("MiniGame_BombchuBowling") == CoopBombShare::kBowling);
+    CHECK(coop::protocol::flag_hash("Playing") == CoopBombShare::kBowlingPlaying);
+    CHECK(CoopBombShare::OwnBowlingRound(coop::protocol::flag_hash("Playing")));
+    CHECK_FALSE(CoopBombShare::OwnBowlingRound(coop::protocol::flag_hash("Ready")));
+    CHECK_FALSE(CoopBombShare::OwnBowlingRound(std::nullopt));
+    const auto thrown = [](BombRun& run, const char* actor) {
+        proto::ObjectSpawn spawn;
+        spawn.id = kTheirs;
+        spawn.actor = actor;
+        spawn.flags = proto::object_spawn::projectile;
+        spawn.state.time = {run.now, 0};
+        spawn.state.position = proto::Vec3{10.0f, 0.0f, 2.0f};
+        spawn.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+        spawn.state.state = std::uint8_t{0};
+        run.sync.Receive(Wire(spawn, 1));
+    };
+    const auto exploded = [](BombRun& run) {
+        proto::ObjectRemove gone;
+        gone.id = kTheirs;
+        gone.reason = proto::RemoveReason::exploded;
+        run.sync.Receive(Wire(gone, 1));
+        bool blown = false;
+        for (int i = 0; i < 120; ++i) {
+            run.Tick();
+            for (const Copy& c : run.copies) blown = blown || c.act == Act::explode;
+        }
+        return blown;
+    };
+    for (const bool stand_in : {true, false}) {
+        CAPTURE(stand_in);
+        BombRun run;
+        run.sync.SetHeldChuStandIn(stand_in);
+        CHECK_FALSE(run.sync.HasBombchuCopy());
+        run.Tick();
+        thrown(run, "Item_Bombchu");
+        run.Tick();
+        REQUIRE(run.copies.size() == 1);
+        CHECK(run.sync.HasBombchuCopy());
+        CHECK_FALSE(run.copies[0].held);  // no round of ours: the game's own bombchu, as before
+        const auto real = run.copies[0].key;
+        run.sync.SetOwnBowling(true);
+        run.Tick();
+        if (stand_in) {
+            REQUIRE(run.copies.size() == 1);
+            CHECK(run.copies[0].held);        // made as CoopShot_Bombchu
+            CHECK(run.copies[0].key != real);  // the director deletes the real one
+        } else {
+            CHECK(run.copies.empty());  // no stand-in in the pack: not made at all
+        }
+        CHECK_FALSE(exploded(run));
+        CHECK(run.copies.empty());
+    }
+    // The stand-in made by the director, then deleted once its owner's went off: that is no blast either (a noted one
+    // keeps back our own hits beside it, CoopProjectiles::Blasts).
+    CoopProjectiles::TheBlasts().Reset();
+    BombRun drawn;
+    drawn.sync.SetHeldChuStandIn(true);
+    drawn.sync.SetOwnBowling(true);
+    drawn.Tick();
+    thrown(drawn, "Item_Bombchu");
+    drawn.Tick();
+    REQUIRE(drawn.copies.size() == 1);
+    drawn.live[drawn.copies[0].key] = 0x9000;
+    drawn.Tick();
+    proto::ObjectRemove off;
+    off.id = kTheirs;
+    off.reason = proto::RemoveReason::exploded;
+    drawn.sync.Receive(Wire(off, 1));
+    drawn.Tick();
+    drawn.live.clear();
+    drawn.Tick();
+    drawn.Tick();
+    CHECK(CoopProjectiles::TheBlasts().Size() == 0);
+    // Thrown and gone before our next frame: no blast either.
+    BombRun quick;
+    quick.sync.SetHeldChuStandIn(true);
+    quick.sync.SetOwnBowling(true);
+    quick.Tick();
+    thrown(quick, "Item_Bombchu");
+    CHECK_FALSE(exploded(quick));
+    // The round ends while it still runs: the game's own bombchu again, which goes off.
+    BombRun after;
+    after.sync.SetHeldChuStandIn(true);
+    after.sync.SetOwnBowling(true);
+    after.Tick();
+    thrown(after, "Item_Bombchu");
+    after.Tick();
+    REQUIRE(after.copies.size() == 1);
+    CHECK(after.copies[0].held);
+    after.sync.SetOwnBowling(false);
+    after.Tick();
+    REQUIRE(after.copies.size() == 1);
+    CHECK_FALSE(after.copies[0].held);
+    CHECK(exploded(after));
+    // A bomb is not a bombchu: as before.
+    BombRun bomb;
+    bomb.sync.SetOwnBowling(true);
+    bomb.Tick();
+    thrown(bomb, "Item_Bomb");
+    bomb.Tick();
+    REQUIRE(bomb.copies.size() == 1);
+    CHECK_FALSE(bomb.copies[0].held);
+}
+
 TEST_CASE("spawn: fix-owner5c-u6: a held bombchu copy is created as CoopShot_Bombchu, never the game's own one") {
     using R = StandInRig;
     CHECK_FALSE(CoopSpawn::Director{}.HeldStandInReady("Item_Bombchu"));  // pack list not read: none

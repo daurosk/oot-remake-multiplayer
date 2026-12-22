@@ -2705,6 +2705,13 @@ private:
     bool MinionMakerJustLost(std::string_view maker, const coop::protocol::Vec3& at) const;
     std::uint64_t walk_ = 0;  // fix-527-boss K4: Ticks so far (raised at each Tick's start)
     std::set<std::uint64_t> being_made_;  // SetBeingMade
+    // fix-brain-root-null-c9a58-0152: a placed enemy whose owner's game has another kind of enemy at its id (a
+    // randomizer seed or a mod on one side only): id -> the owner's kind (component 43). Ours of another kind is off the
+    // walk (not shared: our own game's, its own AI), until an owner with our kind sends or the scene ends.
+    std::map<coop::protocol::ObjectId, std::uint32_t> other_kind_;
+    bool OtherKindHere(const Seen& s) const;
+    // The owner's state says another kind than our `o`: no longer shared (true; `o` is gone from objects_).
+    bool LeaveOtherKind(const Object& o, const coop::protocol::ObjectState& state);
     std::map<coop::protocol::ObjectId, std::uint64_t> lost_ours_;  // K4: boss id -> the walk_ our ownership ended in
     // Eggs we owned that left the walk alive, waiting kHatchWindowUs for the
     // hatchling that came out of them.

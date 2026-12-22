@@ -1837,6 +1837,7 @@ void Sync::Reset() {
     order_.clear();
     owners_.clear();
     lost_ours_.clear();  // fix-527-boss K4
+    other_kind_.clear();
     present_sent_.clear();
     present_at_ = 0;
     present_once_ = false;
@@ -2745,8 +2746,36 @@ std::uint8_t Sync::OwnerOf(const proto::ObjectId& id) const {
     return it == owners_.end() ? 0 : it->second.player;
 }
 
+bool Sync::OtherKindHere(const Seen& s) const {
+    if (other_kind_.empty() || s.hash == 0 || s.hash == kNoHash || !s.name.starts_with("Enemy_")) {
+        return false;
+    }
+    const auto it = other_kind_.find(proto::ObjectId{proto::ObjectKind::placed, 0, s.hash});
+    return it != other_kind_.end() && it->second != proto::ActorKind(s.name);
+}
+
+bool Sync::LeaveOtherKind(const Object& o, const proto::ObjectState& state) {
+    if (!state.actor || !o.reacts || o.id.kind != proto::ObjectKind::placed || bound_.contains(o.address) ||
+        *state.actor == proto::ActorKind(o.name)) {
+        return false;
+    }
+    char id[24];
+    std::snprintf(id, sizeof id, "%#llx", static_cast<unsigned long long>(o.id.value));
+    notes_.emplace_back(o.name + " " + id + ": its owner's game has another enemy here (a randomizer seed or a mod " +
+                        "differs): not shared, ours stays our own game's");
+    const proto::ObjectId gone = o.id;
+    const std::uint64_t address = o.address;
+    other_kind_[gone] = *state.actor;
+    owners_.erase(gone);
+    objects_.erase(address);  // (`o` ends here)
+    return true;
+}
+
 proto::ObjectState Sync::StateOf(Object& o, std::uint64_t now_us) {
     proto::ObjectState state;
+    if (o.reacts && o.id.kind == proto::ObjectKind::placed) {
+        state.actor = proto::ActorKind(o.name);  // fix-brain-root-null-c9a58-0152
+    }
     state.time = {now_us, ++o.sequence};
     state.position = o.position;
     state.velocity = o.velocity;
@@ -3486,6 +3515,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         if (!IsShared(s.name) || IsOwnInScene(s.name, scene_)) {
             continue;  // (row 212: the fortress's carpenters are each game's own)
+        }
+        if (OtherKindHere(s)) {
+            continue;  // fix-brain-root-null-c9a58-0152: another enemy than its owner's here: our own game's
         }
         now_seen[s.address] = &s;
         const auto it = objects_.find(s.address);
@@ -6177,6 +6209,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     h->second.position = *sample->state.position;
                 }
             }
+            if (const auto k = other_kind_.find(sample->id); k != other_kind_.end() && sample->state.actor) {
+                k->second = *sample->state.actor;  // (an owner with our kind: shared again from the next walk)
+            }
             Object* o = find(sample->id);
             const auto own = owners_.find(sample->id);
             if (o == nullptr || (own != owners_.end() && own->second.player == self)) {
@@ -6184,6 +6219,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             if (own != owners_.end() && sample->epoch < own->second.epoch) {
                 continue;  // from an owner before the last change
+            }
+            if (LeaveOtherKind(*o, sample->state)) {
+                continue;  // fix-brain-root-null-c9a58-0152: before any of its state is taken
             }
             // A sample that comes after a newer one (the channel does not keep the order) is as a lost one: all it
             // says, the newer one said later (verbs, orders, shots, brain list, strike, hit, life). A time far behind
@@ -6643,6 +6681,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             send.emplace_back(std::move(state));
         } else if (const auto* handed = std::get_if<proto::HandoverState>(&m)) {
             Object* o = find(handed->id);
+            if (o != nullptr && LeaveOtherKind(*o, handed->state)) {
+                continue;  // (off our presence too: the server hands it on)
+            }
             if (o != nullptr && handed->state.brain) {
                 o->brain_in = handed->state.brain;  // row 149: the old owner's blackboard move state, ours to take
             }

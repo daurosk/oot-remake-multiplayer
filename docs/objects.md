@@ -146,6 +146,8 @@ Enemy damage is set in each pack's `Life/DamageParameters` (`IsMergeSameFrameHit
 | Made by an enemy (bullets, summons) | the same, made by the enemy's owner | The enemy's owner is the only game whose copy really fires |
 | Made by the scene with no hash (spawners, waves; the night Stalchild now go by "Rolled spawns" below) | kind placed, value = `SceneSpawnId(scene, actor name, order)`: FNV-1a 64 of the three with the top bit set. `order` counts the enemies of that name seen in this scene visit, first seen first (one walk ordered by x, then z) | Stalchild were seen with hash ~0 (Alex's test, 2026-11-09). The n-th Stalchild in game A and the n-th in game B get the same id, so a hit on one shows on the other, even when each game spawned its own near its own Link. Positions are not shared yet, so the two may stand in different places; a later rule can make the scene host's game the only spawner and hide the others' extras |
 
+A placed id does not say which actor is there: a randomizer seed or a mod on one side only puts another enemy at the same placement. An enemy's samples say its owner's kind (component 43 `actor`); a game with another kind there takes nothing from them, drops the object from its `OBJECT_PRESENT` and leaves its own enemy to its own game, until an owner with its kind sends or the scene ends (fix-brain-root-null-c9a58-0152: a SkullKid copy given a brain verb its AI has no case for crashed the game at main+0xc9a58).
+
 A placed id is only good inside one scene, since a scene can be loaded on one game and not the other. Messages that name a placed object say its scene once, in `OBJECT_PRESENT`.
 
 ### Rolled spawns (the night Stalchild)

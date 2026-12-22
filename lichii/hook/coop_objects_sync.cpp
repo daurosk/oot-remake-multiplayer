@@ -5933,7 +5933,8 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             // boss-sync-2 (issue 178): the owner's hatchling, and our game
             // already hatched its own out of our copy of that egg: ours is
             // its copy (no second larva is made, ours is not deleted).
-            if (made && IsHatchling(spawn->actor) && find(spawn->id) == nullptr) {
+            // (A Malice raise is out of no egg: it takes no larva of ours.)
+            if (made && !raised && IsHatchling(spawn->actor) && find(spawn->id) == nullptr) {
                 if (Object* own = OwnHatchling(*spawn->state.position, now_us); own != nullptr) {
                     own->id = spawn->id;
                     own->own_hatch_us = 0;

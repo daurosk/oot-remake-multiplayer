@@ -8051,6 +8051,27 @@ TEST_CASE("objects: our game hatches its copy of an egg, the owner's larva takes
     }
 }
 
+TEST_CASE("hv raise: a raised larva does not take our own larva out of a copy egg (issue 178)") {
+    Sync b;
+    Tick(b, 0, {Enemy(0x100, 0, 1, 0.0f, kEgg)}, 2, kDeku);
+    Own(b, *b.IdOf(0x100), 1, 1);
+    const std::vector<Seen> seen{Enemy(0x100, 0, 1, 0.0f, kEgg), Enemy(0x300, 0, 1, 1.0f, kLarva)};
+    Tick(b, 100 * kMs, {seen[0]}, 2, kDeku);
+    Tick(b, 200 * kMs, seen, 2, kDeku);
+    proto::ObjectSpawn raise = OwnersLarva(1.5f);
+    raise.id.value |= Sync::kRaisedBit;
+    b.Receive(raise);
+    Tick(b, 300 * kMs, seen, 2, kDeku);
+    CHECK(b.Creates().size() == 1);  // the raise is one of its own
+    // The egg's own larva still finds ours waiting.
+    const proto::ObjectSpawn spawn = OwnersLarva(1.5f);
+    b.Receive(spawn);
+    Tick(b, 400 * kMs, seen, 2, kDeku);
+    REQUIRE(b.IdOf(0x300));
+    CHECK(*b.IdOf(0x300) == spawn.id);
+    CHECK(b.Creates().size() == 1);
+}
+
 TEST_CASE("objects: a larva of ours far from any copy egg is not the owner's (issue 178)") {
     Sync b;
     Tick(b, 0, {Enemy(0x100, 0, 1, 0.0f, kEgg)}, 2, kDeku);

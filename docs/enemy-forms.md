@@ -209,7 +209,7 @@ Link is shown again where the form was. Each end is one `coop: enemy form: back 
 
 ## The kinds (P2, `lichii/hook/coop_enemy_forms_kinds.h`, `tools/puppet_pack/enemy_forms.py` KINDS)
 
-45 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
+47 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
 the enemy's own action root (most are ones its own AI asks; a few are only in the action root). Moves are asked with a
 place ahead of the form, or at the lock-on target, where the enemy's AI puts its foe (each ask node's `TargetPos`); the
 Stalchild's take none.
@@ -265,6 +265,8 @@ player in PvP besides taking hearts.
 | Amy (`Poe_Amy`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Beth (`Poe_Beth`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Joelle (`Poe_Joelle`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
+| Sharp (`Poe_Sharp`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
+| Flat (`Poe_Flat`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 
 A Tektite's B or Y pressed during a travelling hop is asked when that hop ends.
 
@@ -315,6 +317,10 @@ them (it mirrors Link), so they are asked root only; its sword and shield are it
 Meg's Walk is root only; her Disappear is not mapped (it splits her into dummies, which would be on the owner's game
 only). Amy, Beth and Joelle have the Poe's row. Not read: that a root-only move plays when asked; Dark Link and Meg
 say it once per form (`form root guess:`). Dark Link and Meg are mini-bosses: not Heroes vs Villains kinds yet.
+
+The composer brothers (design-forms-missing-kinds-0152 phase 2): Sharp and Flat have the Poe's row. The Big Poe and the
+field Poe (`Poe_Hyrule`) are no kinds: neither has an attack body of its own. The Big Poe has no shot either. The field
+Poe only throws a fireball, and that fireball's body meets ground, objects and players, never an enemy.
 
 ### The jump button and the status effects (owner 12-09, fix-owner8-form-attacks)
 

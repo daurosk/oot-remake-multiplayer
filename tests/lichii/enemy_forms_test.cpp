@@ -1210,7 +1210,7 @@ TEST_CASE("enemy forms kinds P6: each new kind maps only moves its own AI asks (
 }
 
 TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_enemy_forms_kinds.h top)") {
-    CHECK(kKinds.size() == 45);  // (design-form-kinds-families-0143 phases 1-7 add 4 + 5 + 3 + 4 + 2 + 2 + 5 rows after them)
+    CHECK(kKinds.size() == 47);  // (design-form-kinds-families-0143 phases 1-7 add 4 + 5 + 3 + 4 + 2 + 2 + 5 rows after them)
     const Kind& octo = Row("CoopForm_MiddleBoss_BigOcto");
     CHECK(octo.walk == verb::kWalk);
     CHECK(octo.run == 0);  // no Run asked: the stick walks
@@ -1234,7 +1234,7 @@ TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_
 
 TEST_CASE("enemy forms kinds families P1: the flyers ask their own Walk, swoop and Wait, nothing else") {
     // design-form-kinds-families-0143 phase 1 (appendix A): rows 20-23, after the 20 shipped ones (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[19].actor == "CoopForm_MiddleBoss_BigOcto");
     const char* const flyers[] = {"CoopForm_Keese", "CoopForm_Keese_Fire", "CoopForm_Keese_Ice", "CoopForm_Guay"};
     for (std::size_t i = 0; i < 4; ++i) {
@@ -1281,7 +1281,7 @@ TEST_CASE("enemy forms kinds families P1: the flyers ask their own Walk, swoop a
 
 TEST_CASE("enemy forms kinds families P2: the floaters ask their own Walk, attack and A / ZR move, nothing else") {
     // design-form-kinds-families-0143 phase 2 (appendix B): rows 24-28, after the flyers (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[23].actor == "CoopForm_Guay");
     const char* const floaters[] = {"CoopForm_Bubble_Blue", "CoopForm_Bubble_White", "CoopForm_Bubble_Red",
                                     "CoopForm_Poe", "CoopForm_Biri"};
@@ -1345,7 +1345,7 @@ TEST_CASE("enemy forms kinds families P2: the floaters ask their own Walk, attac
 
 TEST_CASE("enemy forms kinds families P3: the ground kinds ask their own walk and a root-only attack, no A") {
     // design-form-kinds-families-0143 phase 3 (appendix C): rows 29-31, after the floaters (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[28].actor == "CoopForm_Biri");
     const char* const ground[] = {"CoopForm_Floormaster", "CoopForm_Gohma_Larva", "CoopForm_Amos"};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -1523,7 +1523,7 @@ TEST_CASE("enemy forms kinds families P6: the wall and thread kinds turn with th
 
 TEST_CASE("enemy forms kinds families P7: the mini-bosses ask their own moves, the root-only ones say their guess") {
     // design-form-kinds-families-0143 phase 7 (appendix G): rows 40-44, after the wall kinds (unchanged).
-    REQUIRE(kKinds.size() == 45);
+    REQUIRE(kKinds.size() == 47);
     CHECK(kKinds[39].actor == "CoopForm_Skulltula");
     const char* const bosses[] = {"CoopForm_MiddleBoss_DarkLink", "CoopForm_MiddleBoss_Poe_Meg", "CoopForm_Poe_Amy",
                                   "CoopForm_Poe_Beth", "CoopForm_Poe_Joelle"};
@@ -1570,6 +1570,36 @@ TEST_CASE("enemy forms kinds families P7: the mini-bosses ask their own moves, t
         CHECK((k.guess.empty() || k.guess == kShotGuess || k.guess == kWaterGuess || k.guess == kWallGuess ||
                k.guess == kRootGuess));
     }
+}
+
+TEST_CASE("enemy forms missing kinds P2: Sharp and Flat ask the Poe's moves") {
+    // design-forms-missing-kinds-0152 phase 2: rows 45-46, after the mini-bosses (unchanged).
+    REQUIRE(kKinds.size() == 47);
+    CHECK(kKinds[44].actor == "CoopForm_Poe_Joelle");
+    CHECK(kKinds[45].actor == "CoopForm_Poe_Sharp");
+    CHECK(kKinds[46].actor == "CoopForm_Poe_Flat");
+    const Kind& poe = Row("CoopForm_Poe");
+    for (std::size_t i = 45; i < 47; ++i) {
+        const Kind& k = kKinds[i];
+        CAPTURE(k.actor);
+        CHECK(k.enemy == "Enemy_" + std::string(k.actor.substr(std::string_view("CoopForm_").size())));
+        CHECK(k.walk == verb::kWalk);
+        CHECK(k.run == 0);
+        CHECK(k.attack == poe.attack);
+        CHECK(k.jump == poe.jump);  // Transform
+        CHECK(k.attack2.Empty());
+        CHECK(k.special.Empty());
+        CHECK(k.PoseCount() == 0);
+        CHECK_FALSE(k.Hides());  // (Vanish ends the actor: never mapped)
+        CHECK(k.guess.empty());
+        CHECK(k.age == Age::any);
+        CHECK(KindOf(k.actor) == &k);
+    }
+    CHECK(Row("CoopForm_Poe_Sharp").camera_radius_m == 2.2f);
+    CHECK(Row("CoopForm_Poe_Flat").camera_radius_m == 2.3f);
+    // No body sensor to hit with: not kinds (enemy_forms.py check_form refuses them).
+    CHECK(KindOf("CoopForm_Poe_Big") == nullptr);
+    CHECK(KindOf("CoopForm_Poe_Hyrule") == nullptr);
 }
 
 TEST_CASE("enemy forms P2: a do-action prompt ends the form only with A") {

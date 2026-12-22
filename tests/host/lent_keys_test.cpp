@@ -97,7 +97,12 @@ TEST_CASE("lent keys: a lent key not used is taken back, unseen, and is no spend
   CHECK(frame(lent, game, w).empty());
   CHECK(game.keys == 2);
   lent.give_back(kKeys);
+  const auto lines = lent.frame(game);
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[1] ==
+        "progress: WaterTemple.SmallKeyNum 2 -> 1 (put-back: a lent key taken back, never the group's)");
   CHECK(frame(lent, game, w).empty());
+  CHECK(w.progress_drops().empty());  // unseen by the watcher: no drop of the group's
   CHECK(game.keys == 1);
   CHECK(lent.lent(kKeys) == 0);
   CHECK(lent.take_spent().empty());

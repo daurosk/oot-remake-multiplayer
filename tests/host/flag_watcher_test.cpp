@@ -100,6 +100,17 @@ std::vector<proto::FlagEntry> only(const std::vector<Outgoing>& out) {
 
 proto::FlagState state(std::vector<proto::FlagEntry> flags) { return {1, std::move(flags)}; }
 
+// design-progress-loss-0152: a write of ours (or our game's own spend) that lowered a value, recorded for `cause`.
+bool dropped(const FlagWatcher& w, FlagKey key, std::uint32_t before, std::uint32_t after, DropCause cause) {
+  return std::any_of(w.progress_drops().begin(), w.progress_drops().end(), [&](const ProgressDrop& d) {
+    return d.key == key && d.before == before && d.after == after && d.why.cause == cause;
+  });
+}
+bool no_drop_without_cause(const FlagWatcher& w) {
+  return std::none_of(w.progress_drops().begin(), w.progress_drops().end(),
+                      [](const ProgressDrop& d) { return d.why.cause == DropCause::none; });
+}
+
 }  // namespace
 
 TEST_CASE("flag watcher: the first frame is the baseline and sends nothing") {
@@ -2849,6 +2860,7 @@ TEST_CASE("token guard: a token another player took, counted again here, is put 
   store.tokens(7);
   CHECK(run_hold(w, store).empty());  // nothing goes out
   CHECK(store.tokens() == 6);         // and the count is the group's again
+  CHECK(dropped(w, kTokens, 7, 6, DropCause::put_back));
   CHECK(w.stats().counts_guarded == 1);
   const auto told = w.take_counts_guarded();
   REQUIRE(told.size() == 1);
@@ -3172,6 +3184,7 @@ TEST_CASE("doubled chest: the next count gain is put back, not sent") {
   const auto sent = entries(w.frame(store));
   CHECK_FALSE(has(sent, token_delta(1)));
   CHECK(store.tokens() == 5);
+  CHECK(dropped(w, kTokens, 6, 5, DropCause::put_back));
   CHECK(w.stats().doubled_gains == 1);
   const auto guarded = w.take_counts_guarded();
   REQUIRE(guarded.size() == 1);
@@ -3191,6 +3204,7 @@ TEST_CASE("doubled chest: unused, it lapses, and a drop is never taken back") {
   w.expect_doubled_gain();
   store.tokens(4);  // spent one: sent as ever
   CHECK(has(entries(w.frame(store)), token_delta(-1)));
+  CHECK(dropped(w, kTokens, 5, 4, DropCause::spend));
   for (std::uint64_t f = 0; f <= FlagWatcher::kDoubledGainFrames; ++f) w.frame(store);
   store.tokens(5);  // a gain after the window: counts
   CHECK(has(entries(w.frame(store)), token_delta(1)));
@@ -3283,6 +3297,7 @@ TEST_CASE("flag watcher: a second pickup of a boss's heart container never raise
     CHECK(player_game.get(kMaxLife) == 16u);
     player_game.values[kMaxLife] = entry(kMaxLife, 20, proto::FlagKind::int32);  // B's late pickup
     exchange(5);
+    CHECK(dropped(p, kMaxLife, 20, 16, DropCause::put_back));
   }
   SUBCASE("B's pickup before A's value came") {
     host_game.values[kMaxLife] = entry(kMaxLife, 16, proto::FlagKind::int32);
@@ -3875,11 +3890,21 @@ TEST_CASE("dungeon items: the host's save load gives every game that save's keys
     CHECK(t.guest_game.get(r.boss_key) == 0);
     CHECK(t.guest_game.get(r.compass) == 0);
     CHECK(t.guest_game.get(r.map) == 1);
+    for (const FlagWatcher* w : {&t.host, &t.guest}) {
+      CHECK(dropped(*w, r.keys, 3, 1, DropCause::host_load));
+      CHECK(dropped(*w, r.boss_key, 1, 0, DropCause::host_load));
+      CHECK(dropped(*w, r.compass, 1, 0, DropCause::host_load));
+      CHECK_FALSE(dropped(*w, r.map, 1, 0, DropCause::host_load));
+    }
     // Play goes on from that file in both games.
     t.keys(t.guest_game, 0);  // the guest uses the key
     t.guest_game.set(r.boss_key, 1);
     t.run();
     CHECK(t.keys(t.host_game) == 0);
+    CHECK(dropped(t.host, r.keys, 1, 0, DropCause::spend));
+    CHECK(dropped(t.guest, r.keys, 1, 0, DropCause::spend));
+    CHECK(no_drop_without_cause(t.host));
+    CHECK(no_drop_without_cause(t.guest));
     CHECK(t.host_game.get(r.boss_key) == 1);
   }
 }
@@ -4063,6 +4088,9 @@ TEST_CASE("flag watcher: a guest with more hearts joining a host with fewer foll
     CHECK(game.get(kMaxLife) == 12u);
     CHECK(game.get(kMagic) == 48u);
   }
+  CHECK(dropped(w, kMaxLife, 16, 12, DropCause::join));
+  CHECK(dropped(w, kMagic, 96, 48, DropCause::put_back));
+  CHECK(no_drop_without_cause(w));
   w.lowered_done(kMaxLife, 12);  // the walk saw Link's own max lowered
   for (int i = 0; i <= FlagWatcher::kResetQuietFrames; ++i) CHECK(w.frame(store).empty());
   CHECK_FALSE(w.reset_lowered(kMaxLife));
@@ -6081,18 +6109,22 @@ TEST_CASE("dungeon items: the counts are said at a join, a save load and a chang
   Joiner j(r, 2);
   j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
   j.w.frame(j.store);
-  auto lines = j.w.take_count_lines();
-  REQUIRE(lines.size() == 1);
-  CHECK(lines[0].find("the group has " + dungeon + ".SmallKeyNum 4; our game had " + dungeon + ".SmallKeyNum 2") != std::string::npos);
-  t.host.take_count_lines();
+  const auto said = [&](FlagWatcher& w, const std::string& text) {
+    const auto lines = w.take_progress_lines();
+    return std::count_if(lines.begin(), lines.end(),
+                         [&](const std::string& l) { return l.find(text) != std::string::npos; });
+  };
+  const std::string keys = dungeon + ".SmallKeyNum ";
+  CHECK(said(j.w, "the join snapshot has " + keys + "4; our game had " + keys + "2") == 1);
+  t.host.take_progress_lines();
   j.keys(3);
   run3(t, j);
-  lines = j.w.take_count_lines();
-  REQUIRE(lines.size() == 1);
-  CHECK(lines[0].find("4 -> 3") != std::string::npos);
-  lines = t.host.take_count_lines();
-  REQUIRE(lines.size() == 1);
-  CHECK(lines[0].find(".SmallKeyNum -1 (we had 4)") != std::string::npos);
+  CHECK(said(j.w, keys + "4 -> 3 (spend: our own game") == 1);
+  CHECK(said(t.host, keys + "4 -> 3 (spend: another player's game") == 1);
+  j.keys(4);
+  run3(t, j);
+  CHECK(said(j.w, "our game got " + keys + "3 -> 4") == 1);
+  CHECK(said(t.host, "got " + keys + "3 -> 4") == 1);
 }
 
 // Every shared count: the 14 dungeons' keys, the gold Skulltula tokens and the heart pieces (the other items of a row

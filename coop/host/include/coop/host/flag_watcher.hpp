@@ -39,6 +39,7 @@
 
 #include "coop/host/flags.hpp"
 #include "coop/host/outgoing.hpp"
+#include "coop/host/progress_drops.hpp"
 #include "coop/host/ticks.hpp"
 #include "coop/protocol/messages.hpp"
 
@@ -517,10 +518,10 @@ class FlagWatcher {
   // What was received since the last call (at most kMaxReceived kept).
   std::vector<Received> take_received() { return std::exchange(received_, {}); }
 
-  // fix-rehost-small-keys-0152: the counts (small keys, tokens, heart pieces) in words, for the log: at a save load,
-  // a FLAG_RESET sent or taken, a join snapshot, and each change sent or added. At most kMaxCountLines a session.
-  static constexpr int kMaxCountLines = 400;
-  std::vector<std::string> take_count_lines() { return std::exchange(count_lines_, {}); }
+  // design-progress-loss-0152 phase 1: every write of ours that lowered a protected value of our game, and every count
+  // our own game lowered in play, with its numbers and cause; and all counts at a save load, a FLAG_RESET and a join.
+  const std::vector<ProgressDrop>& progress_drops() const { return progress_.drops(); }
+  std::vector<std::string> take_progress_lines() { return progress_.take_lines(); }
   static constexpr std::size_t kMaxReceived = 4096;
   // A FLAG_ORIGIN names its asker for this many frames.
   static constexpr std::uint64_t kOriginFrames = 600;
@@ -753,6 +754,11 @@ class FlagWatcher {
 
   SharedFlags shared_;
   FlagRole role_;
+  ProgressDrops progress_;
+  // Every count that is not 0, in our game now or in `table`: "ForestTemple.SmallKeyNum 2, ...".
+  std::string counts_text(FlagStore& store, const Table* table = nullptr) const;
+  // The entries of a FLAG_RESET that are counts, our game's value -> theirs; empty when none is.
+  std::string counts_change_text(FlagStore& store, const std::vector<protocol::FlagEntry>& flags) const;
   // design-reset-fence-seq-0144: the server's room (its FLAG_LOAD at our join), the highest load number of the host's
   // FLAG_RESETs our game applied, and whether this frame owes the server that number back (FLAG_LOAD, sent before
   // the frame's FLAG_SET). Not cleared by reset(): phase 2 sends them again after a reconnect.
@@ -984,11 +990,8 @@ class FlagWatcher {
   std::uint64_t join_since_ = 0;                    // frames_ at reset()
   void join_counts_done(FlagStore& store);          // the snapshot is in (or never came): counts are judged again
   void put_back_later(FlagStore& store, FlagKey key, const protocol::FlagEntry& value);
-  std::vector<std::string> count_lines_;
-  int count_lines_said_ = 0;
-  void say_count(std::string line);
-  void say_added(const protocol::FlagEntry& delta, const std::optional<protocol::FlagEntry>& had);
-  std::string counts_text(FlagStore& store, const Table* table = nullptr) const;  // the game's counts, or the table's
+  // A count that went up in play (a key found): the other half of the log's story.
+  void say_gain(const FlagKey& key, std::int64_t had, std::int64_t now, std::uint8_t player);
   Table group_;         // each shared flag as the group last had it (set_loading)
   Table group_before_;  // an Int's value in our game just before group_ took it
   bool loading_ = false;

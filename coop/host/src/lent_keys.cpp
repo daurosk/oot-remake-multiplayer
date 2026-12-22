@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <utility>
 
+#include "coop/host/progress_drops.hpp"
+
 namespace coop::host {
 namespace {
 
@@ -118,6 +120,11 @@ std::vector<std::string> LentKeys::frame(FlagStore& game) {
       c.seen = *now - 1;
       lines.push_back("doors: lent small key " + name_of(key) + " taken back (" + std::to_string(*now) + " -> " +
                       std::to_string(*now - 1) + ")");
+      // design-progress-loss-0152: below the watcher's store, so told here.
+      lines.push_back(progress_line(ProgressDrop{
+          key, protocol::FlagKind::int32, as_bits(*now), as_bits(*now - 1),
+          ProgressCause::Why{DropCause::put_back, 0, 0, "a lent key taken back, never the group's"},
+          std::nullopt, std::nullopt, true}));
     }
     if (c.lent == 0) counts_.erase(it);
   }

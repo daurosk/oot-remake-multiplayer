@@ -128,8 +128,8 @@ struct FrameReport {
   bool save_load_kept = false;
   // design-flag-heal-0142: the flag digest's lines for the log ("coop: flags: heal: ..."), this frame.
   std::vector<std::string> heal_lines;
-  // fix-rehost-small-keys-0152: the counts' lines (FlagWatcher::take_count_lines), whole log lines.
-  std::vector<std::string> count_lines;
+  // design-progress-loss-0152: "progress: ..." (FlagWatcher::take_progress_lines), this frame.
+  std::vector<std::string> progress_lines;
 };
 
 class Session {

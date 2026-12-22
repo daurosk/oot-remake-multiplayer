@@ -517,12 +517,12 @@ void OwnerArea(State& s, CoopPuppet::Guest& guest, const ro::Due& d, std::uint64
 // (life, actor), nearest first) for 'row', as an item row's cond (StartOn). In a session an enemy another player owns
 // is its owner's to start (design-cool-abilities-owner-request-0152: CoopObjects::AskAreaCond, under the same Gate: at
 // most one ask per enemy per kCondCooldownMs, none while it shows on our copy); 'asked': those. The copy's look follows
-// its owner's.
+// its owner's. An enemy the sync does not share is nobody else's: started here (fix-area-ability-unshared-enemy-0152).
 std::size_t AreaStart(State& s, CoopPuppet::Guest& guest, std::span<const std::pair<std::uint64_t, std::uint64_t>> area,
                       int type, std::string_view row, std::uint64_t now_ms, std::size_t& asked) {
     std::size_t started = 0;
     for (const auto& [life, actor] : area) {
-        if (!s.solo && !CoopObjects::OwnsEnemy(actor)) {
+        if (!s.solo && CoopObjects::IsAnothersEnemy(actor)) {
             const int shown = ri::CondFor(type, [&](int k) { return CoopStatus::Takes(guest, actor, k); }).value_or(type);
             const auto cond = CoopStatus::Read(guest, actor);
             if (s.gate.Cond(life, cond && (cond->active & (1u << shown)) != 0, now_ms) &&

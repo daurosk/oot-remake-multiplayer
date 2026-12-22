@@ -2103,7 +2103,7 @@ void MenuRejoin() {
     g_ours_run_id = in->run_id;   // (asked for: not a late joiner any more)
     g_late_said = CoopRogue::kLateLines;
     Log(std::string("run: ") + (g_late_run_id != 0 ? "join" : "rejoin") + " asked (run " + std::to_string(in->run_id) + ")");
-    g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit and the owed picks)
+    g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit, my own picks: levels Kept)
     g_busy.store(true, std::memory_order_relaxed);
 }
 

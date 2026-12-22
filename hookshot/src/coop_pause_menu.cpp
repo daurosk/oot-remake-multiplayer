@@ -838,8 +838,8 @@ void Menu::TrialLines(std::vector<Line>& out) const {
                            : t.never_in
                                ? std::string("Saves, then the title screen and a starter kit. You join at the next "
                                              "wave and get the picks the party has earned.")
-                               : std::string("Saves, then the title screen and a fresh starter kit. You get the "
-                                             "picks the party has earned.")});
+                               : std::string("Saves, then the title screen and a fresh starter kit. You keep your "
+                                             "picks.")});
             return;
         }
         if (s == 0) {
@@ -4308,6 +4308,15 @@ bool Menu::PasteText(std::string_view text) {
 
 // ---------------------------------------------------------------------------
 
+std::optional<std::string> Menu::Field() const {
+    const std::string* t = const_cast<Menu*>(this)->Typed();   // (read only)
+    if (t == nullptr) return std::nullopt;
+    // A join password is never drawn, and its stars must never come back as the password: the field starts empty (the
+    // row's stars are its hint), what is typed replaces the password, Enter alone keeps it.
+    if (typing_act_ == Act::kJoinPassword || typing_act_ == Act::kNewPassword) return std::string();
+    return *t;
+}
+
 View Menu::view() const {
     View v;
     if (page_ == Page::kCustomize && snail_home_) {   // (one home: Your name, and where Link's colours are)
@@ -4320,6 +4329,7 @@ View Menu::view() const {
         v.rows.push_back(Note(kSnailHomeNote));
         v.selected = 0;
         v.typing = typing_;
+        v.field = Field();
         v.help_title = CoopI18n::Tr("Your name");
         v.help = !note_.empty() ? JoinedTr(note_)
                                 : CoopI18n::Tr("The name the other players see over your Link and in the chat: 1 to 16 "
@@ -4348,6 +4358,7 @@ View Menu::view() const {
         }
         v.selected = !name_row ? c.selected : customize_name_ || typing_ ? 0 : c.selected + 1;
         v.typing = typing_;
+        v.field = Field();
         v.help_title = name_row && (customize_name_ || typing_) ? CoopI18n::Tr("Your name") : CoopI18n::Tr(c.help_title);
         v.help = !note_.empty() ? JoinedTr(note_)
                  : name_row && (customize_name_ || typing_)
@@ -4365,6 +4376,7 @@ View Menu::view() const {
     const Line* line = selected_ < lines.size() && Selectable(lines[selected_]) ? &lines[selected_] : nullptr;
     v.selected = line != nullptr ? static_cast<int>(selected_) : -1;
     v.typing = typing_;
+    v.field = Field();
     const bool mine = InSession() && !session_.by_launcher;
     // What Host or Join is doing, or why it failed, on its own page: there the row's help gives way to it.
     const bool your_game = page_ == Page::kYourGame;

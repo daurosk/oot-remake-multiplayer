@@ -1545,6 +1545,9 @@ private:
         std::int32_t heal_held_verb = -1;
         std::uint64_t heal_held_since = 0;
         bool heal_waiting = false;
+        // fix-enemy-verb233-residual-0152: why HealHeld last let a try go (its give-up line says it: the logs of rows
+        // 2056-2099 could not tell a free record answered busy from a hold that ended or was never seen).
+        const char* heal_let_go = "not asked";
         // design-copy-no-node-ask-0142: copy: the step its owner's move first waited for a node (never reset: the
         // grace is once per entry), and whether its first node-0 ask was noted.
         std::optional<std::uint64_t> wait_since;
@@ -1721,6 +1724,7 @@ private:
     void NoteGameAsk(Entry& e, const Request& request);  // its AI's ask the game runs: game_asks
     // fix-enemy-move-heal-residual-0142: a heal's try is due: true while the move holding its slot runs on (wait).
     bool HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e);
+    std::string HealGiveUpFacts(CoopPuppet::Guest& guest, std::uint64_t bsa, const Entry& e) const;  // (its give-up line)
 };
 
 Table& TheTable();

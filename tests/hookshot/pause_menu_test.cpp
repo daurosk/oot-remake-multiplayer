@@ -2131,6 +2131,44 @@ TEST_CASE("pause tab: Host: the join password is hidden until A, shown in groups
     CHECK(RowNamed(m.view(), "Join password") == nullptr);
 }
 
+// owner-rando-settings-string-too-long-0152, its related rows: the window's text field starts from View::field and sends
+// all it holds back (Menu::SetTyped), so a row's drawing (stars, a "_" cursor) must never be in it.
+TEST_CASE("pause tab: the window's field is the typed text, a password's starts empty and never holds its stars") {
+    const auto cps = [](const std::string& s) { return std::vector<std::uint32_t>(s.begin(), s.end()); };
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    CHECK_FALSE(m.view().field.has_value());
+    m.Open(Page::kSetYou);
+    SelectRow(m, "Your name");
+    m.Press(Input::kDecide);
+    REQUIRE(m.typing());
+    REQUIRE(m.SetTyped(cps("Saria_")));
+    CHECK(m.view().field == std::optional<std::string>("Saria_"));   // (a "_" typed is the name's own)
+    m.Press(Input::kDecide);
+    CHECK_FALSE(m.view().field.has_value());
+
+    m.Open(Page::kAddress);
+    SelectRow(m, "Type a room or address");
+    m.Press(Input::kDecide);
+    REQUIRE(m.SetTyped(cps("192.168.1.50:28000")));
+    CHECK(m.view().field == std::optional<std::string>("192.168.1.50:28000"));
+    m.Press(Input::kDecide);
+    SelectRow(m, "Password");
+    m.Press(Input::kDecide);
+    REQUIRE(m.typing());
+    REQUIRE(m.SetTyped(cps("Secret7")));
+    CHECK(m.view().field == std::optional<std::string>(""));
+    m.Press(Input::kDecide);
+    CHECK(m.join_text() == "192.168.1.50:28000 Secret7");
+    // Opened again: the field starts empty (before: "*******_", sent back as the password). Enter alone keeps it.
+    SelectRow(m, "Password");
+    m.Press(Input::kDecide);
+    REQUIRE(m.typing());
+    CHECK(m.view().field == std::optional<std::string>(""));
+    m.Press(Input::kDecide);
+    CHECK(m.join_text() == "192.168.1.50:28000 Secret7");
+}
+
 TEST_CASE("pause tab: Host: Change join password is typed as stars and handed to the host on Enter only") {
     Menu m;
     m.Show(CoopTitleMenu::Options{});

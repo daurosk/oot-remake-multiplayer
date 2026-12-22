@@ -206,10 +206,12 @@ TEST_CASE("rogue link: Magic Font gives its percent every 2 s, never past the mo
     auto o = l.Step(2000, {}, V(12, 12, 0, 50));
     REQUIRE(o.mp);
     CHECK(*o.mp == 3);  // 6 % of 50
+    CHECK(Has(o, rl::kMagicKey));  // (each fill: the game's magic glow on our Link)
     l.Arm("magic_font", 1);  // 1 % of 50 is less than 1: at least 1
     o = l.Step(4000, {}, V(12, 12, 3, 50));
     CHECK(*o.mp == 4);
     CHECK_FALSE(l.Step(6000, {}, V(12, 12, 50, 50)).mp);  // full
+    CHECK(l.Step(6001, {}, V(12, 12, 50, 50)).keys.empty());  // (no fill: no look)
     CHECK_FALSE(l.Step(8000, {}, V(12, 12, 0, 0)).mp);    // no magic (the run's kit: MPMax 0)
 }
 
@@ -223,6 +225,7 @@ TEST_CASE("rogue link: Heart Vessel adds its hearts filled, follows the level, g
     REQUIRE(o.max);
     CHECK(*o.max == 16);
     CHECK(*o.life == 16);  // filled on the pick
+    CHECK(Has(o, rl::kHealFullKey));  // (the fill: the game's full-heal look)
     CHECK_FALSE(l.Step(20, {}, V(16, 16)).max);  // once
     l.Arm("heart_vessel", 3);  // +3 hearts in all: 2 more
     o = l.Step(30, {}, V(10, 16));
@@ -231,6 +234,7 @@ TEST_CASE("rogue link: Heart Vessel adds its hearts filled, follows the level, g
     l.Disarm();
     o = l.Step(40, {}, V(20, 24));
     CHECK(*o.max == 12);
+    CHECK(o.keys.empty());  // (taken back: no look)
     CHECK(*o.life == 12);
     CHECK_FALSE(l.Busy());
     // Near the most: only what fits is added, and only that is taken back.

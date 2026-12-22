@@ -1,4 +1,5 @@
 #include "coop_settings.h"
+#include "coop/protocol/ini_text.hpp"
 
 #include "coop_colors.h"
 #include "coop/protocol/join_password.hpp"
@@ -152,6 +153,9 @@ void Set(std::string_view key, std::string_view value, const std::string& where,
 } // namespace
 
 void ApplyIni(std::string_view text, Settings& settings, std::vector<std::string>& errors) {
+    // (a hand-saved file: a UTF-8 mark dropped, UTF-16 read as UTF-8; fix-coop-ini-bom-0152)
+    const std::string decoded = coop::protocol::ini_text(text);
+    text = decoded;
     std::size_t line_number = 0;
     while (!text.empty()) {
         const auto end = text.find('\n');

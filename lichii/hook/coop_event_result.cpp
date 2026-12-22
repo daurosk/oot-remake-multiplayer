@@ -926,6 +926,42 @@ std::optional<std::string_view> KillEventOf(std::string_view scene, std::uint64_
     return std::nullopt;
 }
 
+std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
+                                         const std::function<std::optional<bool>(std::uint64_t)>& seen,
+                                         const std::function<bool(const std::string&)>& played) {
+    std::vector<ClearFoeSeen> out;
+    for (const auto& t : kTriggers) {
+        if (t.kind != Trigger::kill || t.scene != scene || !IsEnemyClear(t.event)) continue;
+        if (played && played(std::string(t.event))) continue;
+        ClearFoeSeen f{t.event, t.id, ClearFoe::absent};
+        if (const std::optional<bool> alive = seen ? seen(t.id) : std::nullopt) {
+            f.state = *alive ? ClearFoe::alive : ClearFoe::dead;
+        }
+        out.push_back(f);
+    }
+    return out;
+}
+
+std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before) {
+    char hash[24];
+    std::snprintf(hash, sizeof hash, "%#llx", static_cast<unsigned long long>(now.hash));
+    const std::string head = std::string(now.event) + ": its enemy " + hash;
+    switch (now.state) {
+    case ClearFoe::alive:
+        return head + (before == ClearFoe::dead ? " is alive again in our walk (made again: a reload)"
+                                                : " is in our walk, alive");
+    case ClearFoe::dead:
+        return head + " died here: its Dead counts for our room's own clear";
+    case ClearFoe::absent:
+        if (before == ClearFoe::alive) {
+            return head + " left our walk with no death seen here: our room cannot count it, so its own clear "
+                          "(door, chest) cannot play here";
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::uint64_t>& dead,
                                     const std::set<std::uint64_t>& kept,
                                     const std::function<bool(const std::string&)>& played) {
@@ -1095,6 +1131,25 @@ bool Setter::Repulse(const std::string& event, const std::string& scene, std::op
     return true;
 }
 
+void Setter::Leave() {
+    std::lock_guard lock(mutex_);
+    if (scene_.empty()) return;
+    notes_.push_back("result: our game is on the title or loads a save: the visit in " + scene_ +
+                     " ends (the room loads again; its results are set anew)");
+    scene_.clear();
+    applied_.clear();
+    ended_.clear();
+    swaps_.clear();
+    held_since_.clear();
+    given_up_.clear();
+    // The front may be mid-set on the calc thread: it ends there (Frame), counted nowhere; the rest go now.
+    if (wanted_.size() > 1) wanted_.erase(wanted_.begin() + 1, wanted_.end());
+    if (!wanted_.empty()) {
+        wanted_.front().left = true;
+        wanted_.front().until_ms = 1;
+    }
+}
+
 void Setter::Visit(const std::string& scene, const std::function<bool(const std::string&)>& played) {
     std::lock_guard lock(mutex_);
     if (!scene.empty() && scene != scene_) {  // a new visit: the room loads again, nothing of ours is set in it
@@ -1104,6 +1159,8 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         swaps_.clear();  // the room loads again: its graph makes the end state itself
         held_since_.clear();
         given_up_.clear();
+        clear_held_first_.clear();
+        clear_postponed_said_.clear();
     }
     // The front may be mid-set on the calc thread: it ends there (Frame sees the scene or the played flag) so its
     // execute's after-call stays paired; only the ones behind it are dropped here.
@@ -1141,8 +1198,16 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
         if (!(IsLockOnly(event) || IsEnemyClear(event)) || applied_.contains(event)) continue;  // B1: own clears too
         const auto [it, fresh] = held_since_.try_emplace(event, now_ms);
         if (IsEnemyClear(event)) {
+            const std::uint64_t first = clear_held_first_.try_emplace(event, now_ms).first->second;
             if (in_event) {
                 it->second = now_ms;  // our room's own clear waits for our Link's event (its kills wait near it)
+                // fix-owner-dodongo-lizalfos-chest-0152: said once when that hold outlasts the fallback itself.
+                if (now_ms >= first && now_ms - first >= kClearFallbackMs && clear_postponed_said_.insert(event).second) {
+                    notes_.push_back("result: " + event + ": our room's own clear still not played " +
+                                     std::to_string((now_ms - first) / 1000) +
+                                     " s after another player's played flag came: our Link is in an event, so its "
+                                     "fallback waits (its clock starts again after the event)");
+                }
             } else if (!fresh && now_ms >= it->second && now_ms - it->second >= kClearFallbackMs) {
                 give_up(event, "our room did not play its own clear within 30 s of another player's played flag");
             }
@@ -1174,7 +1239,7 @@ void Setter::End(const std::string& why, bool applied) {
     const Try& t = wanted_.front();
     notes_.push_back("result: " + t.event + (t.repulse ? ": re-pulse: " : ": ") + why);
     // A re-pulse's event is in applied_ already; one that fails is no given-up result (its first set stands).
-    if (t.scene == scene_ && !(t.repulse && !applied)) (applied ? applied_ : ended_).insert(t.event);
+    if (t.scene == scene_ && !t.left && !(t.repulse && !applied)) (applied ? applied_ : ended_).insert(t.event);
     wanted_.pop_front();
 }
 
@@ -1210,6 +1275,21 @@ std::optional<CoopPuppet::Call> Setter::Step(CoopPuppet::Guest& guest, bool afte
 
 std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
     Try& t = wanted_.front();
+    if (t.retry_at_ms != 0 && t.until_ms != 1) {
+        // fix-owner-deku-blocks-resync-0152: its next try waits; the others behind it go first meanwhile.
+        if (now_ms < t.retry_at_ms) {
+            if (wanted_.size() > 1) {
+                Try later = std::move(t);
+                wanted_.pop_front();
+                wanted_.push_back(std::move(later));
+            }
+            return std::nullopt;
+        }
+        t.retry_at_ms = 0;
+        char text[160];
+        std::snprintf(text, sizeof text, "result: %s: try %d of %d", t.event.c_str(), t.tries + 1, kSetTries);
+        notes_.push_back(text);
+    }
     if (t.until_ms == 0) t.until_ms = now_ms + kTryMs;
     const auto lines = AskerLines(t.event, t.scene, t.link);
     // Issue 194: while an event of ours runs (its flow owns the askers now) the try's clock waits too; before, a door
@@ -1235,6 +1315,28 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
                       t.asker == 0 ? "our asker not found" : t.zeroed ? "no 1 after the 0" : "no 0",
                       t.output, t.zero_sets, t.sets);
         End(text, false);
+        return std::nullopt;
+    }
+    if (now_ms > t.until_ms && t.until_ms != 1 && !lines.empty() && !t.repulse && t.tries + 1 < kSetTries) {
+        // fix-owner-deku-blocks-resync-0152: not given up after one miss (its room not loaded yet when our Link came
+        // near, an output the room wrote back meanwhile): its flags, and the follow keepers of its block (the Deku
+        // basement block on its switch), would wait for the whole visit. Its performers' plays stay done.
+        char text[240];
+        std::snprintf(text, sizeof text,
+                      "result: %s: not set yet (%s; output %zu: %d set-bools, read 0 after a set on %d frames): try %d "
+                      "of %d ended, again in %.0f s",
+                      t.event.c_str(), t.asker == 0 ? "our asker not found" : "an output did not stay 1", t.output,
+                      t.sets, t.zeros_after_set, t.tries + 1, kSetTries, static_cast<double>(kRetryGapMs) / 1000.0);
+        notes_.push_back(text);
+        ++t.tries;
+        t.retry_at_ms = now_ms + kRetryGapMs;
+        t.until_ms = 0;
+        t.waited_from_ms = 0;
+        t.asker = 0;
+        t.output = 0;
+        t.ones = 0;
+        t.sets = 0;
+        t.zeros_after_set = 0;
         return std::nullopt;
     }
     if (now_ms > t.until_ms || lines.empty()) {

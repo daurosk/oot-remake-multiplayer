@@ -493,9 +493,12 @@ TEST_CASE("event result: an output the asker writes back to 0 is not set, its fl
     s.Visit(kDeku);
     REQUIRE(s.Want(kLadder, kDeku));
     std::uint64_t now = 1000;
-    for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);  // past kTryMs
+    for (int f = 0; f < 1500; ++f) cave.Frame(s, now += 16);  // past kSetTries tries of kTryMs, kRetryGapMs apart
     CHECK_FALSE(s.Applied().contains(kLadder));
-    CHECK(Noted(s.TakeNotes(), "an output did not stay 1"));
+    const auto notes = s.TakeNotes();
+    CHECK(Noted(notes, "try 1 of 3 ended, again in 5 s"));
+    CHECK(Noted(notes, "(an output did not stay 1; output "));
+    CHECK(Noted(notes, "its flags stay held until we leave the dungeon or load"));
     // Not tried again this visit; a new visit tries again.
     const int before = cave.executes;
     s.Want(kLadder, kDeku);
@@ -515,10 +518,72 @@ TEST_CASE("event result: no asker here: nothing set, the flags stay held") {
     s.Visit(kDeku);
     REQUIRE(s.Want(kLadder, kDeku));
     std::uint64_t now = 1000;
-    for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);
+    for (int f = 0; f < 1500; ++f) cave.Frame(s, now += 16);
     CHECK_FALSE(s.Applied().contains(kLadder));
     CHECK(cave.executes == 0);
-    CHECK(Noted(s.TakeNotes(), "our asker not found"));
+    CHECK(Noted(s.TakeNotes(), "(our asker not found; output 0: 0 set-bools, read 0 after a set on 0 frames): its flags"));
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a set that missed is tried again: our asker that loads later is set") {
+    // The Deku basement block's event: our Link came near before its room was in; one miss held its flags and the
+    // block (a follow keeper) for the whole visit.
+    Cave cave;
+    cave.asker.Build(cave.g);
+    cave.present = false;
+    CoopEventResult::Setter s(cave.Finder());
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLadder, kDeku));
+    std::uint64_t now = 1000;
+    for (int f = 0; f < 250; ++f) cave.Frame(s, now += 16);  // past kTryMs: the first try ends
+    CHECK(Noted(s.TakeNotes(), "(our asker not found; output 0: 0 set-bools, read 0 after a set on 0 frames): try 1 of 3"));
+    cave.present = true;  // the room loads
+    for (int f = 0; f < 200; ++f) cave.Frame(s, now += 16);  // the gap waits: nothing set yet
+    CHECK(cave.executes == 0);
+    for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);  // the second try
+    CHECK(s.Applied().contains(kLadder));
+    const auto notes = s.TakeNotes();
+    CHECK(Noted(notes, "try 2 of 3"));
+    CHECK_FALSE(Noted(notes, "its flags stay held"));
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: the title ends the visit, also back in the same scene") {
+    Cave cave;
+    cave.asker.Build(cave.g);
+    cave.sticks = false;
+    CoopEventResult::Setter s(cave.Finder());
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLadder, kDeku));
+    std::uint64_t now = 1000;
+    for (int f = 0; f < 1500; ++f) cave.Frame(s, now += 16);  // every try ends unset
+    REQUIRE_FALSE(s.Applied().contains(kLadder));
+    const int before = cave.executes;
+    s.Want(kLadder, kDeku);
+    cave.Frame(s, now += 16);
+    CHECK(cave.executes == before);  // not again this visit
+    s.Leave();  // the title; the save loads back into the Deku Tree
+    CHECK(Noted(s.TakeNotes(), "the visit in InsideTheDekuTree ends"));
+    s.Visit(kDeku);
+    CHECK(s.Want(kLadder, kDeku));
+    cave.Frame(s, now += 16);
+    CHECK(cave.executes == before + 1);
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a set under way when the title comes counts nowhere") {
+    Cave cave;
+    cave.asker.Build(cave.g);
+    cave.present = false;
+    CoopEventResult::Setter s(cave.Finder());
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLadder, kDeku));
+    std::uint64_t now = 1000;
+    cave.Frame(s, now += 16);  // begun, our asker not loaded yet
+    s.Leave();
+    cave.Frame(s, now += 16);  // it ends now
+    s.Visit(kDeku);
+    cave.present = true;
+    CHECK(s.Want(kLadder, kDeku));  // not ended in the new visit: wanted again
+    for (int f = 0; f < 20; ++f) cave.Frame(s, now += 16);
+    CHECK(s.Applied().contains(kLadder));
 }
 
 TEST_CASE("event result: our asker gone after our set (its graph took the result) counts as set") {
@@ -1184,4 +1249,60 @@ TEST_CASE("owner option A: an enemy clear is given up kClearFallbackMs after it 
     CHECK(s.GivenUp(held, 20000 + CoopEventResult::kClearFallbackMs - 1).empty());
     CHECK(s.GivenUp(held, 20000 + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
     CHECK(s.TakeNotes().size() == 1);
+}
+
+TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's kill actors as our walk shows them, one line a change") {
+    const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos02";
+    REQUIRE(CoopEventResult::IsEnemyClear(clear));
+    constexpr std::uint64_t kA = 0x155ce1b2ba5028cf;  // its two Lizalfos (kTriggers)
+    constexpr std::uint64_t kB = 0x23456e4b5b005315;
+    std::map<std::uint64_t, bool> walk{{kA, true}};  // A alive, B not in our walk
+    const auto seen = [&walk](std::uint64_t h) -> std::optional<bool> {
+        const auto w = walk.find(h);
+        return w == walk.end() ? std::nullopt : std::optional<bool>(w->second);
+    };
+    const auto not_played = [](const std::string&) { return false; };
+    auto foes = CoopEventResult::EnemyClearFoes("DodongoCavern", seen, not_played);
+    std::map<std::uint64_t, CoopEventResult::ClearFoe> state;
+    for (const auto& f : foes) {
+        if (f.event == clear) state[f.hash] = f.state;
+    }
+    REQUIRE(state.size() == 2);
+    CHECK(state[kA] == CoopEventResult::ClearFoe::alive);
+    CHECK(state[kB] == CoopEventResult::ClearFoe::absent);
+    // another scene, or the event played here: nothing
+    for (const auto& f : CoopEventResult::EnemyClearFoes("ForestTemple", seen, not_played)) CHECK(f.event != clear);
+    const auto played = [&clear](const std::string& e) { return e == clear; };
+    for (const auto& f : CoopEventResult::EnemyClearFoes("DodongoCavern", seen, played)) CHECK(f.event != clear);
+    // the lines
+    using CoopEventResult::ClearFoe;
+    const CoopEventResult::ClearFoeSeen a{clear, kA, ClearFoe::alive};
+    CHECK(CoopEventResult::ClearFoeLine(a, std::nullopt)->find("is in our walk, alive") != std::string::npos);
+    const CoopEventResult::ClearFoeSeen gone{clear, kA, ClearFoe::absent};
+    CHECK(CoopEventResult::ClearFoeLine(gone, ClearFoe::alive)->find("no death seen here") != std::string::npos);
+    CHECK_FALSE(CoopEventResult::ClearFoeLine(gone, ClearFoe::dead));    // gone after its death: counted
+    CHECK_FALSE(CoopEventResult::ClearFoeLine(gone, std::nullopt));      // never in our walk: no line
+    const CoopEventResult::ClearFoeSeen dead{clear, kA, ClearFoe::dead};
+    CHECK(CoopEventResult::ClearFoeLine(dead, ClearFoe::alive)->find("0x155ce1b2ba5028cf died here") != std::string::npos);
+    CHECK(CoopEventResult::ClearFoeLine(a, ClearFoe::dead)->find("alive again") != std::string::npos);
+}
+
+TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's fallback held back by our Link's event is said once") {
+    CoopEventResult::Setter s([](CoopPuppet::Guest&, std::uint64_t, std::span<const std::string_view>,
+                                 const std::array<float, 3>&, float) { return std::vector<std::uint64_t>{}; });
+    const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos01";
+    REQUIRE(CoopEventResult::IsEnemyClear(clear));
+    s.Visit("DodongoCavern");
+    const std::vector<std::string> held{clear};
+    CHECK(s.GivenUp(held, 1000, true).empty());
+    CHECK(s.TakeNotes().empty());
+    CHECK(s.GivenUp(held, 1000 + CoopEventResult::kClearFallbackMs, true).empty());
+    const auto notes = s.TakeNotes();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("our Link is in an event") != std::string::npos);
+    CHECK(s.GivenUp(held, 2000 + CoopEventResult::kClearFallbackMs, true).empty());
+    CHECK(s.TakeNotes().empty());  // once
+    // the event ends: the fallback runs kClearFallbackMs from its last frame, as before
+    const std::uint64_t last = 2000 + CoopEventResult::kClearFallbackMs;
+    CHECK(s.GivenUp(held, last + CoopEventResult::kClearFallbackMs) == std::set<std::string>{clear});
 }

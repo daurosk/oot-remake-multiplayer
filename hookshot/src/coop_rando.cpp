@@ -1015,6 +1015,14 @@ std::optional<std::string> OutsideSizeTable(const fs::path& mods_root, const std
     return winner;
 }
 
+bool GatesPuppetCreate(std::string_view table) {
+    // (by the name before ".Product": a mod's copy may carry another game version's number)
+    for (const std::string_view name : {"ActorInfo.", "GameActorInfo."}) {
+        if (table.substr(0, name.size()) == name) return true;
+    }
+    return false;
+}
+
 std::vector<std::string> PackActorTables(const fs::path& mods_root) {
     std::vector<std::string> out;
     std::error_code ec;
@@ -1023,7 +1031,8 @@ std::vector<std::string> PackActorTables(const fs::path& mods_root) {
         const std::string file = CoopMods::ToUtf8(files->path().filename());
         const std::string_view tail = ".rstbl.byml.zs";
         if (std::error_code fec; files->is_regular_file(fec) && file.size() > tail.size() &&
-                                 file.compare(file.size() - tail.size(), tail.size(), tail) == 0) {
+                                 file.compare(file.size() - tail.size(), tail.size(), tail) == 0 &&
+                                 GatesPuppetCreate(file)) {
             out.push_back(file);
         }
     }
@@ -2569,7 +2578,12 @@ void Rando::Check() {
             if (!bad.empty()) {
                 lines_.push_back("Randomizer: the Settings string is not one of OOTRR's (it starts with OOTRR, "
                                  "letters, digits and '-' only): Settings is used instead");
-                if (hooks_.log) hooks_.log("randomizer: " + lines_.back());
+                if (hooks_.log) {
+                    // (owner-rando-settings-string-too-long-0152: its length and ends say whether a text field cut
+                    // it, "...<its end>" or a "_" cursor kept, or it was typed wrong)
+                    hooks_.log("randomizer: " + lines_.back() + " (" + std::to_string(bad.size()) + " characters, \"" +
+                               bad.substr(0, 12) + "\" ... \"" + bad.substr(bad.size() > 12 ? bad.size() - 12 : 0) + "\")");
+                }
             }
         }
     }

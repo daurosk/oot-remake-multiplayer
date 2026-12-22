@@ -5610,6 +5610,58 @@ TEST_CASE("a player entering a scene later gets the spawns still alive in it") {
   CHECK(messages_to<ObjectSpawn>(h, 1).empty());
 }
 
+TEST_CASE("fix-trial-down-adult-0152: a load that ends in the scene it began in gets the scene's spawns again") {
+  // Owner 12-20: player two, downed in the Trial, was made adult by the Adult Link pick, which reloads the arena it is
+  // in. Its game forgot every copy with the load; its scene name never changed, so it never saw the wave again.
+  OwnerHarness h;
+  const ObjectId tektite{ObjectKind::made, 1, 1};
+  h.receive(1, present_in("BarinadeStage", {}), kChannelOwnership);
+  h.receive(1, ObjectSpawn{0, tektite, "Enemy_Tektite_Red", 0, state_at(3, 2)}, kChannelOwnership);
+  h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 1);  // the entry's own replay
+  h.clear();
+  SUBCASE("a reload of the same scene: sent again once, at its next list") {
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);  // a list while still loading: not yet
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // not before its game lists the scene again
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2) ==
+          std::vector<ObjectSpawn>{{1, tektite, "Enemy_Tektite_Red", object_spawn::settled, state_at(3, 2)}});
+    CHECK(h.session.stats().same_scene_reloads == 1);
+    h.clear();
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // once
+    CHECK(messages_to<ObjectSpawn>(h, 1).empty());  // its maker never gets its own
+  }
+  SUBCASE("a load into another scene: that scene's entry alone, no second replay") {
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // nothing alive in Field
+    CHECK(h.session.stats().same_scene_reloads == 0);
+  }
+  SUBCASE("a load into another scene whose status ends before the new scene is named: no reload counted") {
+    // The sampler sends the cleared status just before the first sample of the new scene.
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // nothing alive in Field
+    CHECK(h.session.stats().same_scene_reloads == 0);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);  // back: the entry's replay, once
+    CHECK(messages_to<ObjectSpawn>(h, 2).size() == 1);
+  }
+  SUBCASE("other status bits (a pause) are no load") {
+    h.receive(2, PlayerStatus{0, status::paused}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());
+    CHECK(h.session.stats().same_scene_reloads == 0);
+  }
+}
+
 TEST_CASE("a made enemy goes on with a player who has its copy when its owner leaves") {
   OwnerHarness h;
   const ObjectId stalchild{ObjectKind::made, 1, 1};
@@ -16699,6 +16751,46 @@ TEST_CASE("steam ways: a lost player stays EXPECTed for its rejoin over the Stea
   r.h.session.set_steam_host(0);
   r.h.run(3'000'000);
   CHECK(r.h.session.take_steam_orders().empty());
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a player back from the title in the scene it left gets its world again") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(1, rested("InsideTheDekuTree", 0x83, 4.0f), kChannelSession);
+  h.receive(1, broke("InsideTheDekuTree", 0x0181), kChannelSession);
+  h.clear();
+  // The same scene again with no title between is no entry: nothing replayed.
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+  // Player 2's game goes to the title (an empty listing, no scene) and its save loads back into the Deku Tree: the
+  // first sample there is an entry, also before its first listing, and the block's rest and the web's break come.
+  h.receive(2, ObjectPresent{}, kChannelOwnership);
+  h.clear();
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2) == std::vector<WorldPlace>{by(1, rested("InsideTheDekuTree", 0x83, 4.0f))});
+  CHECK(messages_to<WorldBreak>(h, 2) == std::vector<WorldBreak>{by(1, broke("InsideTheDekuTree", 0x0181))});
+  // Its first listing of the scene right after is no second entry.
+  h.clear();
+  h.receive(2, present_in("InsideTheDekuTree", {}), kChannelOwnership);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a switch before the first sample after a same-scene save load is not late") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, ObjectPresent{}, kChannelOwnership);  // the title
+  h.clear();
+  SwitchState s;
+  s.scene = "InsideTheDekuTree";
+  s.name = "Obj_StepSwitch_A_05";
+  s.place = {17.2f, 112.3f, -23.0f};
+  s.plug = 0x1234abcdu;
+  s.on = true;
+  h.receive(2, s, kChannelSession);
+  CHECK(messages_to<SwitchState>(h, 1).size() == 1);
+  CHECK(h.session.stats().scene_relay_late == 0);
 }
 
 // design-boss-rally-0151 P-A: a copy's Link sent Phantom Ganon's rally ball back. The DAMAGE rally_return is a notice for

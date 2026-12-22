@@ -109,6 +109,8 @@ TEST_CASE("story: what must stay each game's own is left out") {
                                 "Dm_WaterTemple", "Dm_ShadowTemple", "Dm_SpiritTemple", "Dm_DodongoCave",
                                 "Dm_InsideJabu", "Demo_", "Boss", "Navi", "Hint", "MiniGame", "Sequence_IsChildhood",
                                 "SageRoom", "Dm_Awake_"}) {
+            // Lake Hylia's own scene: the crystal that opens the gate to the temple.
+            if (name == "HavePlayedEvent.Dm_WaterTemple_0000") continue;
             CHECK_MESSAGE(name.find(out) == std::string::npos, name);
         }
         // The Chamber of Sages is left out (the first sword pull, the awakenings after a
@@ -334,6 +336,60 @@ TEST_CASE("story: the Kakariko guard's gate and the letter scene are shared (iss
         CHECK(std::string(f->name) == name);
     }
     CHECK(host::flag_hash("Npc_Hylia_Soldier_003_GateOpen") == 0x19898d14u);
+}
+
+TEST_CASE("story: the royal tomb's Keese room and Lake Hylia's temple gate open for all (saved-flag census)") {
+    const auto tomb = Key("RoyalFamilyTomb_Room00_Cleared");        // the one lock of the room's two shutters
+    const auto gate = Key("HavePlayedEvent.Dm_WaterTemple_0000");   // what the gate and its crystal read
+    REQUIRE(CoopStory::Find(tomb.hash) != nullptr);
+    CHECK(CoopStory::Find(tomb.hash)->kind == CoopStory::Kind::world);
+    REQUIRE(CoopStory::Find(gate.hash) != nullptr);
+    CHECK(CoopStory::Find(gate.hash)->kind == CoopStory::Kind::scene);
+    // The gate's other half, the water pillar, is on the dungeon list.
+    const auto dungeon = CoopDungeon::Flags();
+    CHECK(std::any_of(dungeon.begin(), dungeon.end(),
+                      [](const auto& f) { return std::string_view(f.name) == "WaterTemple_EmitGatePillar"; }));
+    std::optional<host::SharedFlags> list;
+    CoopStory::Merge(list, true);
+    REQUIRE(list.has_value());
+    for (const auto key : {tomb, gate}) {
+        for (int first = 0; first < 2; ++first) {  // either player does it
+            INFO(key.hash, " ", first);
+            Game games[2];
+            games[0].set(key, 0);
+            games[1].set(key, 0);
+            Game& a = games[first];
+            Game& b = games[1 - first];
+            host::FlagWatcher wa(*list, host::FlagRole::player);
+            host::FlagWatcher wb(*list, host::FlagRole::player);
+            wa.frame(a);
+            wb.frame(b);
+            a.set(key, 1);
+            const auto out = wa.frame(a);
+            REQUIRE(out.size() == 1);
+            proto::Message m;
+            REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+            const auto* set = std::get_if<proto::FlagSet>(&m);
+            REQUIRE(set);
+            REQUIRE(set->flags.size() == 1);
+            wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+            wb.frame(b);
+            CHECK(b.get(key) == 1);
+        }
+    }
+    // A late join: open at once, and nothing goes back.
+    Game late;
+    late.set(tomb, 0);
+    late.set(gate, 0);
+    host::FlagWatcher wl(*list, host::FlagRole::player);
+    wl.frame(late);
+    proto::FlagSnapshot snap;
+    snap.flags = {{tomb, proto::FlagKind::boolean, 1}, {gate, proto::FlagKind::boolean, 1}};
+    wl.receive(proto::Message{snap});
+    wl.frame(late);
+    CHECK(late.get(tomb) == 1);
+    CHECK(late.get(gate) == 1);
+    CHECK(wl.frame(late).empty());
 }
 
 TEST_CASE("story: Zora's River waterfall opens for every player, with its scene (issue 61)") {

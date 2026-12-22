@@ -38,7 +38,8 @@ namespace {
 //   out; the medallions are shared items), system scenes (Dm_SY_*, DmF_*: item gets, Game Over), the title,
 //   credits and ending, Ganon's Castle and the final battle, every scene in a
 //   dungeon (Dm_<dungeon>_*, Demo_*; a dungeon's own state is
-//   coop_dungeon.cpp's), bosses (their beaten state stays each game's own,
+//   coop_dungeon.cpp's; Dm_WaterTemple_0000 is Lake Hylia's and is shared,
+//   below), bosses (their beaten state stays each game's own,
 //   docs/sync-coverage.md D9), and Navi, talks, hints, minigames, arrivals.
 // owl: `HaveTalked_Special.Npc_Kaepora_*`.
 // world: named flags that an overworld placement's `Presence` tests (Banc),
@@ -85,6 +86,15 @@ namespace {
 //   read by no room graph, event flow or actor pack; the ice itself is a shared
 //   world breakable). DesertColossus_IsStormSongPlayed_02 is not listed: each game
 //   sets it from the shared flag.
+//   Two results of the saved-flag census (audit-census-flags-dungeons): the
+//   Royal Family's Tomb room 00 (RoyalFamilyTomb_Room00_Cleared: its two
+//   shutters are locked by this flag alone, Logic/RoyalFamilyTomb_Common_eea8,
+//   and set by the all-Keese-dead event, which a game that was not in the
+//   fight never plays), and the scene
+//   HavePlayedEvent.Dm_WaterTemple_0000, played by the crystal at the bottom of
+//   Lake Hylia (Logic/HyruleField_LakeHylia_Common_Prefab_6a9d): the gate to the
+//   Water Temple opens from its played flag and the crystal stays lit by it.
+//   Its other half, WaterTemple_EmitGatePillar, was shared already.
 // talk: a talk Alex's play-test asked to be shared (2026-11-12): the Kokiri
 //   Shop keeper's first talk and her Deku Shield talk. Other talks stay each
 //   player's own.
@@ -92,6 +102,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x007d38a2u, Kind::scene, "HavePlayedEvent.Dm_LostWood_0010"},
     {0x00a58feeu, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Fire"},
     {0x01a718c3u, Kind::scene, "HavePlayedEvent.Dm_LonLon_0010"},
+    {0x042c604bu, Kind::world, "RoyalFamilyTomb_Room00_Cleared"},  // census-flags-dungeons: the tomb's Keese room, both shutters
     {0x069c4cc7u, Kind::scene, "HavePlayedEvent.Dm_Kakariko_0030"},
     {0x06d7f245u, Kind::world, "GerudoFortress_IsAfterHelpCarpenter_Npc_Hylia_014_Adult"},  // player report 99
     {0x079b10a1u, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Sun_01"},
@@ -145,6 +156,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x3690868du, Kind::scene, "HavePlayedEvent.Dm_HrlField_0071"},
     {0x3725522fu, Kind::scene, "HavePlayedEvent.Dm_LakeHrl_0000"},
     {0x38f16559u, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0110"},
+    {0x392b86fbu, Kind::scene, "HavePlayedEvent.Dm_WaterTemple_0000"},  // census-flags-dungeons: Lake Hylia's gate to the Water Temple
     {0x397957cau, Kind::world, "IsGet_SmallKey_GerudoFortress.SmallKey04"},  // player report 99
     {0x3b320c55u, Kind::world, "KokiriForest_Npc_Kokiri_Mido_Adult_Blocker"},
     {0x3cd8eff5u, Kind::scene, "HavePlayedEvent.Dm_Goron_0040"},
@@ -456,6 +468,8 @@ constexpr std::array kOneWays = std::to_array<OneWay>({
     // The royal tomb (Dm_Graveyard_0010, Zelda's Lullaby on the Triforce).
     {0xcf7dad5cu, Way::up, "GraveYard_RoyalFamilyTomb_Open"},
     {0x3eac8adau, Way::up, "GraveYard_RoyalFamilyTomb_Breaked"},
+    // Its Keese room's shutters (RoyalFamilyTomb_00_EnemyAnnihilation_Clear).
+    {0x042c604bu, Way::up, "RoyalFamilyTomb_Room00_Cleared"},
     // Zora's River waterfall (Dm_ZoraRiver_0010, Get_StoneOfWater); the adult
     // one has no writer in flows or logic and is only ever read.
     {0xf16a3d82u, Way::up, "Zorariver_TheWaterfallsplits"},

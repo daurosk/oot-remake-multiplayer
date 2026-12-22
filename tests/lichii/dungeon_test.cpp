@@ -183,8 +183,7 @@ TEST_CASE("dungeon: a room gimmick's played event is shared, story scenes and bo
     CHECK(names.count("HavePlayedEvent.ShadowTemple_Room06_SilverToken_Unlock") == 1);
     // One-way rides and camera shots that are no room's state stay out.
     for (const char* out :
-         {"HavePlayedEvent.ShadowTemple_Gimmick_Departure", "HavePlayedEvent.ForestTemple_Room11_ElevatorStart",
-          "HavePlayedEvent.ForestTemple_Room11_RoomSpin", "HavePlayedEvent.ForestTemple_Room22_RoomSpin",
+         {"HavePlayedEvent.ShadowTemple_Gimmick_Departure", "HavePlayedEvent.ForestTemple_Room11_RoomSpin", "HavePlayedEvent.ForestTemple_Room22_RoomSpin",
           "HavePlayedEvent.FocusOnGimmick_Basic", "HavePlayedEvent.FocusOnGimmick_NoSE",
           "HavePlayedEvent.TrapTreasureBoxOpen", "HavePlayedEvent.TreasureBoxAppear_Room04",
           "HavePlayedEvent.InsideGanonCastle_LookBarrierFromDoor_Fire",
@@ -882,6 +881,76 @@ TEST_CASE("dungeon: the host answers a held write with the asked value") {
     scene = "KokiriForest";
     wh.frame(store);
     CHECK(h.values[ladder].value == 1);
+}
+
+TEST_CASE("dungeon: both players get the same Forest Temple room 11 elevator, never under their feet (saved-flag census)") {
+    namespace proto = coop::protocol;
+    // The played event picks the elevator the room is made with; its switch's two flags were shared, it was not.
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list.has_value());
+    const host::FlagKey start(host::flag_hash("HavePlayedEvent.ForestTemple_Room11_ElevatorStart"), 0);
+    REQUIRE(list->contains(start));
+    for (const char* name : {"ForestTemple_SageOfForest_ElevatorSwitch_01", "ForestTemple_SageOfForest_ElevatorSwitch_02"}) {
+        CHECK(list->contains(host::FlagKey(host::flag_hash(name), 0)));
+    }
+    CHECK(CoopDungeon::HeldIn(start.hash) == std::string_view("ForestTemple"));
+    // Either player presses the switch; the other one is in the temple.
+    for (int presser = 0; presser < 2; ++presser) {
+        INFO(presser);
+        Game games[2];
+        games[0].set(start, 0);
+        games[1].set(start, 0);
+        bool link = true;
+        std::string scene = "ForestTemple";
+        Game& a = games[presser];
+        Game& b = games[1 - presser];
+        host::HoldFlagStore held(b, HoldIn(link, scene));
+        host::FlagWatcher wa(*list, host::FlagRole::player);
+        host::FlagWatcher wb(*list, host::FlagRole::player);
+        wa.frame(a);
+        wb.frame(held);
+        a.set(start, 1);
+        const auto out = wa.frame(a);
+        REQUIRE(out.size() == 1);
+        proto::Message m;
+        REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+        const auto* set = std::get_if<proto::FlagSet>(&m);
+        REQUIRE(set);
+        REQUIRE(set->flags.size() == 1);
+        CHECK(set->flags[0].key == start);
+        wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+        wb.frame(held);
+        CHECK(b.values[start].value == 0);  // the room is loaded: no lift goes away under this Link
+        scene = "SacredForestMeadow";
+        wb.frame(held);
+        CHECK(b.values[start].value == 1);  // the next load makes the same elevator
+    }
+    // A late join: the group's table gives it, and nothing goes back.
+    Game late;
+    late.set(start, 0);
+    host::FlagWatcher wl(*list, host::FlagRole::player);
+    wl.frame(late);
+    proto::FlagSnapshot snap;
+    snap.flags = {{start, proto::FlagKind::boolean, 1}};
+    wl.receive(proto::Message{snap});
+    wl.frame(late);
+    CHECK(late.values[start].value == 1);
+    CHECK(wl.frame(late).empty());
+}
+
+TEST_CASE("dungeon: one player's passage through Dark Link's rooms is not shared, his defeat is (saved-flag census)") {
+    std::set<std::string> names;
+    for (const auto& f : CoopDungeon::Flags()) names.insert(f.name);
+    for (const char* out : {"WaterTemple_Room22_CreateDome", "WaterTemple_SwitchDarkLinkDome",
+                            "WaterTemple_Room23_DeleteBackRoom", "WaterTemple_Room23_DeleteFrontRoom",
+                            "WaterTemple_Room23_ResetDeletedRoom", "WaterTemple_IsPlayerInDarkLinkRoom",
+                            "Gimmick_Insidejabujabu_Updown_MoveWaterSwitch"}) {
+        CHECK_MESSAGE(!names.contains(out), out);
+    }
+    // What puts the rooms back in every game, and Jabu-Jabu room 14's water.
+    CHECK(names.contains("WaterTemple_Room22_Cleared"));
+    CHECK(names.contains("Gimmick_Insidejabujabu_Updown_MoveWater"));
 }
 
 TEST_CASE("dungeon: which flags are held: class-asker gimmick events and the corridor, not switches or keys") {

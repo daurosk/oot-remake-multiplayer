@@ -396,6 +396,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_native_icon.cpp
   hookshot/rogue_pick_ui_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_pick_ui.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_screens.cpp
+  hookshot/rogue_about_test.cpp
   hookshot/rogue_hud_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_hud.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_result.cpp
   hookshot/host_sym_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_host_sym.cpp
@@ -477,6 +478,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/browse_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_browse.cpp
   hookshot/longshot_settings_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_longshot_settings.cpp
   hookshot/pad_order_test.cpp
+  hookshot/child_env_test.cpp
   hookshot/i18n_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_i18n.cpp)
 target_include_directories(coop_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src)
 if(NOT WIN32)   # the module's Linux clipboard (wl-copy, xclip, xsel), tried with stand-in tools

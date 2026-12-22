@@ -774,7 +774,7 @@ A player inside an enemy form sounds as that enemy and never as Link. We start a
 
 ## Emotes
 
-Chat commands that make our Link play a game gesture, on our own screen and as a puppet on the others': `/wave`, `/yes`, `/no`, `/look`, `/here` (a ping: the gesture and a call), `/wow`, or `/emote <name>` (`lichii/hook/coop_emote.{h,cpp}`, `coop_emote_game.cpp`; message `EMOTE` 615, [protocol.md](protocol.md#emotes-emote)). Nothing is drawn: it is the game's own animation and sound.
+Chat commands that make our Link play a game gesture, on our own screen and as a puppet on the others': `/wave`, `/yes`, `/no`, `/look`, `/here` (a ping: the gesture and a call), `/wow`, or `/emote <name>` (`lichii/hook/coop_emote.{h,cpp}`, `coop_emote_game.cpp`; message `EMOTE` 615, [protocol.md](protocol.md#emotes-emote-protocol-17)). Nothing is drawn: it is the game's own animation and sound.
 
 | Part | Where | What |
 |---|---|---|
@@ -1137,6 +1137,7 @@ Issue 250, (2). Each player can wear a character model mod (a "playable <charact
 - **Pose** (phase 3, N4). A pack-form model has a skeleton of its own and retargeted clips: its puppet takes no pose copy and gets its player's AS variables, as a Character Select character's (`form` in the manifest). A model-only one is posed as Link.
 - **At once** (phase 3, N2). At most 4 distinct models are shown at once, the players' numbers deciding (lowest first); a later player's model is shown as without one. `LICHII_COOP_SKINS_MAX` (1 to 8) sets it.
 - **Your own Link** (phase 2). The Model row on the Multiplayer main page (Link, then each installed model) writes `<profile>\coop-model.txt`; at the next start the kit puts the model's own Player packs (and its tunics) over the pack's for you only, and sends it. Settings > You: Show others' custom models (on by default: it can only show files you installed yourself).
+- **The pause menu's Link.** The pause menu (and Character Select's page) shows your Link as an actor of its own, `PouchPlayer_<Age>`, whose pack names Link's model itself. So the worn model has a self file for it too, per age it has: the game's pack naming the same ModelInfo as the model's Player pack (`coop_models.pouch_self_pack`). Character Select ships both packs and wins them: the start merge puts the ModelInfo into his copy (`merge_tables.py` `MODEL_ARCHIVES`), as for the Link in the world. A pack-form model takes its maker's own `PouchPlayer` pack, or the game's when its skeleton is Link's; one with more bones than Link, or another skeleton and no such pack, keeps Link there (said when the pack is made).
 - **Switch 2 (v1 add-on).** No PC kit at the start there: the skin pack is built by the PC tool (the same `build.py`) into the add-on's romfs, and the own-Link files chosen at install. Same wire value, same rule (hash match only); the exefs side is unchanged. To check on the hardware: the heap per skin.
 - **Off.** `LICHII_COOP_SKINS=0`: no model shown or sent (the pack as before when `coop-models` is empty).
 

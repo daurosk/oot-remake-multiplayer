@@ -6519,6 +6519,64 @@ TEST_CASE("objects: a breakable taken elsewhere plays its own break, and is dele
     CHECK(other.Removes() == std::vector<std::uint64_t>{0x700});
 }
 
+TEST_CASE("objects: a taken web is removed beside our Link and when it loads later (fix-owner-deku-spider-web-0152)") {
+    CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_SpiderWeb_A_01"));
+    CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_InteractiveSpiderWebParts_A_02"));
+    CHECK(CoopObjects::IsTakenObstacle("Obj_BrokenRock_A_01"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_FallingFloor_A_01"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_Heart_Piece"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_TBox_A_01"));
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_RupeeToken_Silver"));
+    // The owner's B1 floor web: burnt in the partner's game while our Link stood beside it.
+    Sync sync;
+    Seen floor;
+    floor.address = 0x700;
+    floor.name = "Obj_InsideTheDekuTree_SpiderWeb_A_01";
+    floor.hash = 0x3de66423437a955;
+    floor.position = {5.0f, 2.0f, 1.0f};
+    sync.SetPlayer(proto::Vec3{5.5f, 2.0f, 1.0f});
+    Tick(sync, 0, {floor});
+    sync.Take(floor.hash);
+    Tick(sync, 10 * kMs, {floor});
+    CHECK(sync.Removes().empty());  // its burn has its try first
+    Tick(sync, 1100 * kMs, {floor});
+    CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
+    bool beside = false;
+    for (const auto& n : sync.TakeNotes()) beside |= n.find("though our Link is beside it") != std::string::npos;
+    CHECK(beside);
+    // The other web of the scene loads long after the take (its room entered later), still standing: removed at
+    // once, with no burn.
+    Seen other = floor;
+    other.address = 0x710;
+    other.hash = 0x7fec388ff47465ad;
+    sync.Take(other.hash);
+    Tick(sync, 1200 * kMs, {});
+    Tick(sync, 1300 * kMs, {});
+    Tick(sync, 1400 * kMs, {});
+    Tick(sync, 5000 * kMs, {other});
+    CHECK(sync.Removes() == std::vector<std::uint64_t>{0x710});
+    bool late = false;
+    for (const auto& n : sync.TakeNotes()) late |= n.find("loaded here later still standing") != std::string::npos;
+    CHECK(late);
+}
+
+TEST_CASE("objects: a pickup loaded after its take's window is still left alone (fix-owner-deku-spider-web-0152)") {
+    Sync sync;
+    Seen heart;
+    heart.address = 0x720;
+    heart.name = "Obj_Heart_Piece";
+    heart.hash = 0x1234;
+    heart.position = {5.0f, 2.0f, 1.0f};
+    Tick(sync, 0, {});
+    sync.Take(heart.hash);
+    Tick(sync, 10 * kMs, {});
+    Tick(sync, 20 * kMs, {});
+    Tick(sync, 30 * kMs, {});
+    Tick(sync, 40 * kMs, {heart});
+    Tick(sync, 2000 * kMs, {heart});
+    CHECK(sync.Removes().empty());
+}
+
 TEST_CASE("objects: a taken falling floor or web part stays 4 s so its fall shows, then goes (issue 176)") {
     // Issue 177: the slingshot room's bridge and the webs vanished in the other game.
     for (const char* name : {"Obj_InsideTheDekuTree_FallingFloor_A_01",
@@ -12437,6 +12495,69 @@ TEST_CASE("objects: fix-boss-guest-hit-kd-0151: our no-life hit on a boss copy i
     }
 }
 
+// fix-owner-boss-guest-stun-0152 (owner 12-21, bubba000 + partner, v0.15.1: a guest's stun of King Dodongo let only that
+// guest hit, a guest's boomerang never stunned Barinade or Big Octo): a non-owner's stun reached the owner as a DAMAGE 0
+// with its hit record but not where it landed, and ReplayStuns put the replay at the boss's origin, which its game's
+// weak-point check misses. Now the DAMAGE 0 carries the hit place (hit_at, as a life hit's) and the replay lands there.
+TEST_CASE("objects: fix-owner-boss-guest-stun-0152: a boss copy's stun carries its hit place, the owner replays it there") {
+    const proto::HitRecord rec = StunRecord();
+    const proto::Vec3 mouth{1.5f, 2.25f, -3.0f};
+    for (const char* name : {"Enemy_DungeonBoss_Dodongo", "Enemy_DungeonBoss_Barinade", "Enemy_MiddleBoss_BigOcto"}) {
+        CAPTURE(name);
+        // The copy (player 1; the owner is player 2).
+        Sync copy;
+        copy.SetHurt(true);
+        const Seen c = Enemy(0x200, 0x11, 2, 0.0f, name);
+        Tick(copy, 0, {c}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        Own(copy, id, 2, 4);
+        Tick(copy, 50 * kMs, {c}, 1);
+        Seen hit = c;
+        hit.own_hit = true;
+        hit.boss_hit_ours = true;
+        hit.hit_record = rec;
+        hit.hit_at = mouth;
+        CHECK(All<proto::Damage>(Tick(copy, 100 * kMs, {hit})).empty());
+        CHECK(All<proto::Damage>(Tick(copy, 150 * kMs, {c})).empty());
+        copy.TakeNotes();
+        const auto damage = All<proto::Damage>(Tick(copy, 210 * kMs, {c}));
+        REQUIRE(damage.size() == 1);
+        CHECK(damage[0].amount == 0);
+        REQUIRE(damage[0].hit_record);
+        REQUIRE(damage[0].hit_at);
+        CHECK(*damage[0].hit_at == mouth);
+        // The owner (player 1 here; the stunner is player 2): its replay lands where the stun's hit landed.
+        for (const bool with_place : {true, false}) {
+            CAPTURE(with_place);
+            Sync owner;
+            owner.SetHurt(true);
+            const Seen e = Enemy(0x100, 0x11, 2, 0.0f, name);
+            Tick(owner, 0, {e}, 1);
+            const proto::ObjectId oid = *owner.IdOf(0x100);
+            Own(owner, oid, 1, 4);
+            proto::Damage d;
+            d.id = oid;
+            d.epoch = 4;
+            d.amount = 0;
+            d.player_number = 2;
+            d.hit_record = rec;
+            if (with_place) d.hit_at = mouth;
+            owner.Receive(d);
+            Tick(owner, 100 * kMs, {e});
+            Tick(owner, 300 * kMs, {e});
+            owner.TakeNotes();
+            const auto writes = StunWrites(Tick(owner, 410 * kMs, {e}));
+            REQUIRE(writes.size() == 1);
+            CHECK(writes[0].hurt == 0);
+            REQUIRE(writes[0].record);
+            CHECK(writes[0].hit_at.has_value() == with_place);
+            if (with_place) {
+                CHECK(*writes[0].hit_at == mouth);
+            }
+        }
+    }
+}
+
 // review-fix-boss-guest-hit-kd-0151: our hit on a boss copy held at 1 (its Life step cut it: no fall shows) took
 // life: it goes whole as its DAMAGE (OwedHeld), never as a DAMAGE 0 too (the owner would replay its record twice).
 TEST_CASE("objects: fix-boss-guest-hit-kd-0151: a held hit on a boss copy is its DAMAGE, no stun too") {
@@ -12459,6 +12580,144 @@ TEST_CASE("objects: fix-boss-guest-hit-kd-0151: a held hit on a boss copy is its
         }
         CHECK(hurt == 3);
         CHECK(zero == 0);
+    }
+}
+
+// fix-boss-stun-0152 (3.7, 3.8: a boss stun works only for the fight's starter; Gohma hangs in the air at the start).
+// The cause needs a game run; each cause guess is its own sync note (a "coop: objects:" log line), so one combined
+// test shows which one it is. On dev none of these lines existed.
+TEST_CASE("objects: fix-boss-stun-0152: each boss stun and copy cause guess is a log line") {
+    const proto::HitRecord rec = StunRecord();
+    const char* kKd = "Enemy_DungeonBoss_Dodongo";
+    const auto stun = [&rec](const proto::ObjectId& id, bool with_record) {
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.amount = 0;
+        d.player_number = 2;
+        if (with_record) d.hit_record = rec;
+        return d;
+    };
+    // Owner: a stun with no record (A); a replayed stun our game never plays (D); one it plays (stunned).
+    {
+        Sync owner;
+        owner.SetHurt(true);
+        const Seen boss = Enemy(0x100, 0x11, 2, 0.0f, kKd);
+        Tick(owner, 0, {boss}, 1);
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1, 4);
+        Tick(owner, 50 * kMs, {boss});
+        owner.TakeNotes();
+        owner.Receive(stun(id, false));
+        Tick(owner, 100 * kMs, {boss});
+        CHECK(Said(owner, "boss stun guess A"));
+        owner.Receive(stun(id, true));
+        Tick(owner, 200 * kMs, {boss});
+        CHECK_FALSE(StunWrites(Tick(owner, 600 * kMs, {boss})).empty());
+        Tick(owner, 1'000 * kMs, {boss});
+        CHECK_FALSE(Said(owner, "boss stun guess D"));
+        Tick(owner, 2'200 * kMs, {boss});
+        CHECK(Said(owner, "boss stun guess D"));
+        owner.Receive(stun(id, true));
+        Tick(owner, 4'700 * kMs, {boss});
+        CHECK_FALSE(StunWrites(Tick(owner, 5'100 * kMs, {boss})).empty());
+        Seen down = boss;
+        down.animation = proto::Animation{"Down_Start", 0.0f, 1.0f};
+        Tick(owner, 5'200 * kMs, {down});
+        CHECK(Said(owner, "replayed stun stunned our Enemy_DungeonBoss_Dodongo"));
+    }
+    // Copy: our game's no-life hit not read as ours (E).
+    {
+        Sync copy;
+        copy.SetHurt(true);
+        const Seen c = Enemy(0x200, 0x11, 2, 0.0f, kKd);
+        Tick(copy, 0, {c}, 1);
+        Own(copy, *copy.IdOf(0x200), 2, 4);
+        Tick(copy, 50 * kMs, {c});
+        copy.TakeNotes();
+        Seen hit = c;
+        hit.own_hit = true;
+        CHECK(All<proto::Damage>(Tick(copy, 100 * kMs, {hit})).empty());
+        CHECK(Said(copy, "boss stun guess E"));
+    }
+    // Copy: Gohma held 10 m under its owner's place for over 1 s (F), said once.
+    {
+        Sync copy;
+        const Seen c = Enemy(0x300, 0x12, 2, 0.0f, "Enemy_DungeonBoss_Gohma");
+        Tick(copy, 0, {c}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x300);
+        Own(copy, id, 2, 4);
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.epoch = 4;
+        s.state.time.server_time_us = 50 * kMs;
+        s.state.position = std::array<float, 3>{0.0f, 10.0f, 0.0f};
+        copy.Receive(s);
+        Tick(copy, 100 * kMs, {c});  // (the sample is applied after this walk)
+        Tick(copy, 200 * kMs, {c});  // off from here
+        Tick(copy, 1'100 * kMs, {c});
+        CHECK_FALSE(Said(copy, "boss copy guess F"));
+        Tick(copy, 1'300 * kMs, {c});
+        CHECK(Said(copy, "boss copy guess F: our copy of Enemy_DungeonBoss_Gohma is 10.0 m off"));
+        Tick(copy, 1'600 * kMs, {c});
+        CHECK_FALSE(Said(copy, "boss copy guess F"));
+    }
+    // review-pr-457-0152: in a stun already when the replay is written, or handed on after it: no word on the replay.
+    for (const bool handed_on : {false, true}) {
+        CAPTURE(handed_on);
+        Sync owner;
+        owner.SetHurt(true);
+        Seen boss = Enemy(0x100, 0x11, 2, 0.0f, kKd);
+        if (!handed_on) boss.animation = proto::Animation{"Down_Loop", 0.0f, 1.0f};
+        Tick(owner, 0, {boss}, 1);
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1, 4);
+        Tick(owner, 50 * kMs, {boss});
+        owner.TakeNotes();
+        owner.Receive(stun(id, true));
+        Tick(owner, 100 * kMs, {boss});
+        CHECK_FALSE(StunWrites(Tick(owner, 500 * kMs, {boss})).empty());
+        if (handed_on) Own(owner, id, 2, 5);
+        Tick(owner, 600 * kMs, {boss});
+        Tick(owner, 2'200 * kMs, {boss});
+        for (const std::string& note : owner.TakeNotes()) {
+            CHECK(note.find("boss stun guess D") == std::string::npos);
+            CHECK(note.find("replayed stun stunned") == std::string::npos);
+        }
+    }
+    // review-pr-457-0152: another player's shot copy hit there: that hit is the thrower's, no guess E.
+    {
+        Sync copy;
+        copy.SetHurt(true);
+        copy.SetShotHitNear([](const proto::Vec3&, std::uint64_t) { return true; });
+        const Seen c = Enemy(0x200, 0x11, 2, 0.0f, kKd);
+        Tick(copy, 0, {c}, 1);
+        Own(copy, *copy.IdOf(0x200), 2, 4);
+        Tick(copy, 50 * kMs, {c});
+        copy.TakeNotes();
+        Seen hit = c;
+        hit.own_hit = true;
+        Tick(copy, 100 * kMs, {hit});
+        CHECK_FALSE(Said(copy, "boss stun guess E"));
+    }
+    // review-pr-457-0152: a copy in place whose owner's sample names no animation is no difference (F).
+    {
+        Sync copy;
+        Seen c = Enemy(0x300, 0x12, 2, 0.0f, "Enemy_DungeonBoss_Gohma");
+        c.animation = proto::Animation{"Wait", 0.0f, 1.0f};
+        Tick(copy, 0, {c}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x300);
+        Own(copy, id, 2, 4);
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.epoch = 4;
+        s.state.time.server_time_us = 50 * kMs;
+        s.state.position = c.position;
+        copy.Receive(s);
+        for (std::uint64_t t = 100; t <= 1'600; t += 300) Tick(copy, t * kMs, {c});
+        CHECK_FALSE(Said(copy, "boss copy guess F"));
     }
 }
 

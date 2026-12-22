@@ -14,8 +14,11 @@
 //   (UpdateOnce: the Deku ladder's RoomC_Cleared). Our asker's outputs are set with the game's own set-bool
 //   (ExecuteLogicSetBool, coop_logic_set.h; the eye switch path's shape, coop_eye_switch.h), one output at a time in
 //   table order, each until it reads back 1 for kApplyFrames frames. Then the event's held flags land (Hold below).
-//   Asker not found, or an output that never stays 1 within kTryMs: the flags stay held until we leave the dungeon or
-//   load (the safe floor of issue 129), one log line.
+//   Asker not found, or an output that never stays 1 within kTryMs: tried again kRetryGapMs later, kSetTries tries in
+//   all (fix-owner-deku-blocks-resync-0152: one miss used to hold the flags, and the follow keepers of the event's
+//   block, for the whole visit: the Deku basement block stayed unmoved for the partner); after the last, the flags stay
+//   held until we leave the dungeon or load (the safe floor of issue 129), one log line. A save load (the title, Game
+//   Over's Try Again) is a new visit (Setter::Leave): the room loads again.
 // - performer plays (row 165): an event flow's EventPlayAS on a room actor whose Logic_Delete reads the event's played
 //   state (Dodongo's broken stair, the Forest Temple's box puzzle boxes, Ganon's Castle's lift rock). The room swaps
 //   that actor for its end actor only when it loads with the event played, so the other player's played flag changes
@@ -257,6 +260,26 @@ std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::
 // The room event whose kill actor in `scene` is `hash` (pure); none: no kill line names it.
 std::optional<std::string_view> KillEventOf(std::string_view scene, std::uint64_t hash);
 
+// fix-owner-dodongo-lizalfos-chest-0152 (log only; owner play 2026-12-21: the Dodongo's Cavern Lizalfos room cleared in
+// the host's game, and the guests got no chest and a shut door). Under option A a guest's door and chest come only from
+// its own room's clear, whose trigger reads the Dead of each of its own kill actors (IsEnemyClear: every game runs it).
+// What our walk shows of each kill actor of an enemy clear in `scene` that our game has not played (pure): `seen(hash)`
+// gives nothing when it is not in our walk, true when alive, false when dead (life 0 here). coop_objects
+// (KeepTriggerKills) says each change once a visit, so the next log names the step our clear stops at: the enemy never
+// in our walk (no line at all), alive on after its owner's death, or gone from our walk with no death seen here.
+enum class ClearFoe : std::uint8_t { absent, alive, dead };
+struct ClearFoeSeen {
+    std::string_view event;
+    std::uint64_t hash = 0;
+    ClearFoe state = ClearFoe::absent;
+};
+std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
+                                         const std::function<std::optional<bool>(std::uint64_t)>& seen,
+                                         const std::function<bool(const std::string&)>& played);
+// The line for one kill actor's state `now` after `before` (none: not said yet this visit) (pure). Nothing when no line
+// is worth it: still absent, or gone after its death here (its Dead was counted).
+std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before);
+
 // Row 160 (b) (run 20261120-132403): a kept kill's copy (another game killed it, the kill waits here for the event)
 // played its owner's death and then stood at full life, and our Link could hit it again. While its kill is kept its
 // Life holds our key in the game's own no-reaction invincibility (main+0x8d75e0, as our downed Link's: nothing is
@@ -302,6 +325,10 @@ inline constexpr std::uint64_t kSwapWaitMs = 4000;
 // set, or nullptr when it is. `main` is the game's image base.
 const char* SwapByteNot(const CoopLogicProbe::Plug& plug, std::uint64_t main);
 inline constexpr std::uint64_t kTryMs = 3000;
+// fix-owner-deku-blocks-resync-0152: a set that ended unset (our asker not found yet, an output that did not stay 1) is
+// tried again this long after, kSetTries tries in all, before its flags stay held for the visit.
+inline constexpr int kSetTries = 3;
+inline constexpr std::uint64_t kRetryGapMs = 5000;
 
 // The svc caller: one event's result at a time.
 class Setter {
@@ -323,6 +350,9 @@ public:
     // The hook thread, once a frame: a new scene is a new visit (nothing set yet); a wanted event of another scene, or
     // one `played(event)` says our game has played, is dropped.
     void Visit(const std::string& scene, const std::function<bool(const std::string&)>& played = nullptr);
+    // fix-owner-deku-blocks-resync-0152: our game is on the title or loads a save: the visit ends (the room loads again,
+    // nothing of ours is set in it); the next Visit starts a new one, also in the same scene.
+    void Leave();
     // The events whose result was set this visit.
     std::set<std::string> Applied();
     // Row 336 (pure but for the clock): the lock-only events (IsLockOnly) of this visit whose set is given up: ended
@@ -353,6 +383,9 @@ private:
         bool repulse = false;        // issue 194: a re-pulse of a result set this visit (Repulse)
         bool zeroed = false;         // repulse: this output read 0 for kApplyFrames (its falling edge is in)
         int zero_sets = 0;           // repulse: our set-bools of 0 on this output
+        int tries = 0;               // fix-owner-deku-blocks-resync-0152: tries that ended unset (kSetTries)
+        std::uint64_t retry_at_ms = 0;  // the next try waits until then (0: none waiting)
+        bool left = false;           // Leave: ends with the old visit, counted nowhere
     };
     // Row 335: one performer to swap for its end actor once its AS is done.
     struct Swap {
@@ -381,6 +414,10 @@ private:
     std::set<std::string> ended_;    // this visit: tried and not set (asked again on the next visit)
     std::map<std::string, std::uint64_t> held_since_;  // this visit: a lock-only event first seen held (row 336)
     std::set<std::string> given_up_;                   // this visit: lock-only events given up (row 336)
+    // fix-owner-dodongo-lizalfos-chest-0152: an enemy clear first seen held (never started again), and the ones whose
+    // fallback our Link's event held back past kClearFallbackMs (said once each).
+    std::map<std::string, std::uint64_t> clear_held_first_;
+    std::set<std::string> clear_postponed_said_;
     std::uint64_t block_ = 0;
     enum class Next { none, malloc, execute, play };
     Next next_ = Next::none;

@@ -25,7 +25,8 @@ class Piece:
     """A held piece's ELink user: the bone its looks sit on (None: the actor's root, as the game's own Hookshot
     assets), the length of its blade / shaft along +Z from that bone (0: every leaf on the bone), a scale on every
     leaf, and the kinds of look it wears (exactly those an item row of the arsenal gives it: test_elink.py).
-    looks: this user's own sets for a kind, in place of LOOKS (phase 5: a bomb already shows its fuse)."""
+    looks: this user's own sets for a kind, in place of LOOKS (phase 5: a bomb already shows its fuse). A set there may
+    carry a fourth item, leaf params laid over the ones leaves() makes."""
 
     def __init__(self, bone, length, scale, kinds, looks=None):
         self.bone, self.length, self.scale, self.kinds = bone, length, scale, tuple(kinds)
@@ -33,14 +34,26 @@ class Piece:
 
 
 ALL = KINDS
+# Two swords wear a theme of their own as Edge (design-element-fx-0152 P1); without its `looks=` in PIECES a sword is
+# back on the shared Edge. Only sets that keep emitting: the Farore's Wind and spin-cut light sets are single bursts.
+# Master Sword, light: the light arrow's own glow along the blade (its scale in the game: 0.9) + its flight trail at the tip.
+LIGHT_EDGE = [("Wpn_ItemArrowLight_ChargeLoop_01", 0.6, 0.9), ("Wpn_ArrowLight_Trail_00", 0.95, 0.6)]
+# Kokiri Sword, forest: Kokiri Forest's glowing insects and falling green leaves. The game spreads both over metres
+# around the camera (insects 6 x 5 x 6 m; leaves a 4.5 m circle, 4.75 m up and 7.5 m ahead of their origin), so here
+# EmitterVolumeScale brings the spread to the blade (the particles keep their size) and the leaves' position takes
+# their emitter's offset back, leaving them 0.2 m over the blade.
+LEAF_UP, LEAF_AHEAD = 4.75, 7.5
+FOREST_EDGE = [("Env_KokiriForest_Insect", 0.5, 1.0, {"EmitterVolumeScale": 0.08}),
+               ("Env_LeafFall_Ply_00", 0.5, 1.0, {"EmitterVolumeScale": 0.08, "PositionY": round(0.2 - LEAF_UP, 4),
+                                                  "PositionZ": round(0.225 + LEAF_AHEAD, 4)})]
 # Weapon user -> Piece. Bones and lengths read from the game's models (Model/<project>.bfres.zs skeletons) and the
 # users' own assets (ELink2): swords, stick, hammer and shields have Skl_Root (the stick's tip Effect_0 is +0.48 Z
 # from it, where its own fire sits); the hammer's Skl_Root is its head (+0.555 Z from Root); the boomerang's own trail
 # sits on Bind_A, the slingshot has Skl_Root (its seed point Ph_DekuSeed_1 is the game's Shoot bone); the Hookshot's
 # assets name no bone. First values, tuned on the owner's shots (design N3, P4 "a model's root sits badly").
 PIECES = {
-    "Weapon_Sword_Kokiri": Piece(BONE, 0.45, 1.0, ALL),
-    "Weapon_Sword_Master": Piece(BONE, 0.8, 1.0, ALL),
+    "Weapon_Sword_Kokiri": Piece(BONE, 0.45, 1.0, ALL, looks={"Edge": FOREST_EDGE}),
+    "Weapon_Sword_Master": Piece(BONE, 0.8, 1.0, ALL, looks={"Edge": LIGHT_EDGE}),
     "Weapon_Sword_Biggoron": Piece(BONE, 1.1, 1.0, ALL),
     "Weapon_Sword_Giant": Piece(BONE, 1.1, 1.0, ALL),
     "Weapon_Sword_BrokenGiant": Piece(BONE, 0.45, 1.0, ALL),
@@ -122,7 +135,7 @@ def leaves(piece, kind):
     if not isinstance(piece, Piece):
         piece = Piece(BONE, piece, 1.0, ALL)
     out = []
-    for eset, share, scale in piece.looks.get(kind, LOOKS[kind]):
+    for eset, share, scale, *more in piece.looks.get(kind, LOOKS[kind]):
         leaf = {"RuntimeAssetName": eset}
         if piece.bone:
             leaf["Bone"] = piece.bone
@@ -130,6 +143,8 @@ def leaves(piece, kind):
         leaf["PositionZ"] = round(piece.length * share, 4)
         leaf["BitFlag"] = elink.Raw(BITFLAG)
         leaf["ModelAlphaLink"] = 1
+        for params in more:
+            leaf.update(params)
         out.append(leaf)
     return out
 
@@ -139,39 +154,65 @@ def table():
     return {u: {KEY % k: leaves(p, k) for k in p.kinds} for u, p in PIECES.items()}
 
 
-# Trial upgrade aura (design-trial-upgrade-aura-0144 P4): three keys on Link's own effect users, so the Guard / Life /
-# Magic kinds stay on instead of pulsing (the module starts `Coop_Aura_<Kind>` as it starts the game's leaf keys).
-# Each is one leaf of a set the game itself keeps playing on Link while a state lasts (Nayru's Love's ward, the heart /
-# magic refill glow), on the bone and offset the game's own key uses, smaller. First values, tuned on the owner's look.
+# Trial upgrade aura (design-trial-upgrade-aura-0144 P4; fix-trial-effects-show-0152): a key per kind on Link's own
+# effect users, so each kind shows on any Link, any state. The game's own leaves the aura first used are bound to Link's
+# state (ELink2 Player_Adult): the shoulder water's EmissionRate is a curve of the shoulder wet rate (dry: 0 emitted),
+# the burn leaves pause outside the burn (EffectPauseGroup CalcEnable, Delay type 3), the forearm fire is '@Blank', the
+# heel steam rides the scorching-heat run row. Each leaf here copies the game key named in its comment with fixed values
+# in place of those bindings (no property, no pause group, no curve), on the same bone; scales tuned on the owner's look.
 AURA_KEY = "Coop_Aura_%s"
 AURA_USERS = ("Player", "Player_Adult")
-# Kind -> (static set, bone, {age user: (scale, PositionX)}); the game's key it copies in the comment.
+PI2 = 1.5707964
+PI = 3.1415927
+# Kind -> [(static set, bone, {age user: scale}, params)]: params are fixed leaf params (a tuple value: (child, adult)).
 AURAS = {
-    "Guard": ("Chm_Magic_Item_NayruLove_00", "Spine_2", {"Player": (0.3, 0.0), "Player_Adult": (0.36, 0.0)}),  # NayruLove
-    "Life": ("Ply_Heal_HP_01", "Spine_1", {"Player": (0.6, 0.1), "Player_Adult": (0.8, 0.15)}),           # Healing_HP
-    "Magic": ("Ply_Heal_MP_01", "Spine_2", {"Player": (0.6, 0.1), "Player_Adult": (0.8, 0.15)}),           # Healing_MP
+    # Ply_Fire_Burn_S_00 as Chemical_Fire's arm leaves (左上腕), small, at the wrists: power in the hands.
+    "Power": [("Ply_Fire_Burn_S_00", "Wrist_R", {"Player": 0.35, "Player_Adult": 0.45}, {"Matrix": 6, "ModelAlphaLink": 1}),
+              ("Ply_Fire_Burn_S_00", "Wrist_L", {"Player": 0.35, "Player_Adult": 0.45}, {"Matrix": 6, "ModelAlphaLink": 1})],
+    # Wet_Shoulder's 水ポタ_肩_左 / _右 with EmissionRate 1.0 in place of the wet-rate curve 166.
+    "Tide": [("Ply_Wet_Shoulder", "Arm_1_L", {"Player": 0.8, "Player_Adult": 1.0},
+              {"PositionX": 0.15, "RotationZ": PI2, "EmissionRate": 1.0, "FadeWhenDemo": 1}),
+             ("Ply_Wet_Shoulder", "Arm_1_R", {"Player": 0.8, "Player_Adult": 1.0},
+              {"PositionX": -0.15, "RotationZ": PI2, "EmissionRate": 1.0, "FadeWhenDemo": 1})],
+    # ScorchingDamage's run row (蒸気_右足 / _左足_立ち止まり), outside its state.
+    "Stride": [("Ply_Damage_ScorchingHeat_FootRun_01", "Toe_R", {"Player": 0.6, "Player_Adult": 0.75},
+                {"Matrix": 2, "PositionX": 0.1, "RotationX": PI, "RotationY": PI, "FadeWhenDemo": 1}),
+               ("Ply_Damage_ScorchingHeat_FootRun_01", "Toe_L", {"Player": 0.6, "Player_Adult": 0.75},
+                {"Matrix": 2, "PositionX": -0.1, "FadeWhenDemo": 1})],
+    # Chemical_Fire's 腰 with no pause group and no delay, small: a lit fuse at the belt.
+    "Arsenal": [("Ply_Fire_Burn_M_00", "Spine_2", {"Player": 0.35, "Player_Adult": 0.45},
+                 {"Matrix": 6, "PositionX": -0.2, "PositionY": 0.075, "PositionZ": 0.07, "ModelAlphaLink": 1})],
+    # NayruLove (Skl_Root, Matrix 4) with its dissolve curves 179-181 at their full values.
+    "Guard": [("Chm_Magic_Item_NayruLove_00", "Skl_Root", {"Player": 0.85, "Player_Adult": 1.0},
+               {"Matrix": 4, "ShaderParam0": 1.0, "ShaderParam1": 0.3, "ShaderParam2": 1.0})],
+    # Healing_HP / _MP (a one-shot glow: coop_rogue_aura.h pulses it), smaller; magic a little higher.
+    "Life": [("Ply_Heal_HP_01", "Spine_1", {"Player": 0.6, "Player_Adult": 0.8},
+              {"PositionX": (0.1, 0.15), "RotationY": -PI2, "RotationZ": -PI2, "ShaderParam0": 1.0, "ModelAlphaLink": 1})],
+    "Magic": [("Ply_Heal_MP_01", "Spine_2", {"Player": 0.6, "Player_Adult": 0.8},
+               {"PositionX": (0.1, 0.15), "RotationY": -PI2, "RotationZ": -PI2, "ShaderParam0": 1.0, "ModelAlphaLink": 1})],
 }
 
 
 def aura_table():
-    """{Link user: {key: [leaf params]}}: one leaf a key."""
+    """{Link user: {key: [leaf params]}}: 1-2 leaves a key, every value fixed."""
     out = {}
     for user in AURA_USERS:
         keys = {}
-        for kind, (eset, bone, by_user) in AURAS.items():
-            scale, x = by_user[user]
-            leaf = {"RuntimeAssetName": eset, "Bone": bone, "Scale": scale, "BitFlag": elink.Raw(BITFLAG)}
-            if x:
-                leaf["PositionX"] = x
-                leaf["ModelAlphaLink"] = 1   # (as the game's Healing_HP / _MP leaves)
-            keys[AURA_KEY % kind] = [leaf]
+        for kind, lv in AURAS.items():
+            leaves_ = []
+            for eset, bone, by_user, params in lv:
+                leaf = {"RuntimeAssetName": eset, "Bone": bone, "Scale": by_user[user], "BitFlag": elink.Raw(BITFLAG)}
+                for k, v in params.items():
+                    leaf[k] = v[AURA_USERS.index(user)] if isinstance(v, tuple) else v
+                leaves_.append(leaf)
+            keys[AURA_KEY % kind] = leaves_
         out[user] = keys
     return out
 
 
 def sets():
-    own = [s for p in PIECES.values() for looks in p.looks.values() for s, _, _ in looks]
-    return sorted({s for looks in LOOKS.values() for s, _, _ in looks} | set(own) | {s for s, _, _ in AURAS.values()})
+    own = [s for p in PIECES.values() for looks in p.looks.values() for s, *_ in looks]
+    return sorted({s for looks in LOOKS.values() for s, _, _ in looks} | set(own) | {lf[0] for lv in AURAS.values() for lf in lv})
 
 
 def kind_of(element, block):

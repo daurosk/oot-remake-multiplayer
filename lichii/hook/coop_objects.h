@@ -270,7 +270,10 @@ std::uint64_t QueueTestKill(std::string name, std::uint64_t id = 0);
 std::optional<std::array<float, 3>> TestPlatformPlace(const std::string& name);
 // Test only ("hit NAME N", "hit ID NAME N"): as QueueTestKill, a hit of `amount` through the game's own Life step.
 // 0 (no strike queued, no number) for an amount below 1 or a full queue.
-std::uint64_t QueueTestHit(std::string name, std::int32_t amount, std::uint64_t id = 0);
+// `real` ("hit NAME N real", pg-phase2): the hit goes in as a hit record through the game's damage step (the
+// Mover's replay, as another player's hit on our enemy does), so the boss's own hit reaction runs: Phantom Ganon's
+// phase change is in his damage reaction, which a hit given straight to the Life step never starts.
+std::uint64_t QueueTestHit(std::string name, std::int32_t amount, std::uint64_t id = 0, bool real = false);
 // Test only ("aim X Y Z", row 173): our arrow or seed in Link's hands within 10 s (one listed before the aim counts:
 // the slingshot makes its next seed right after a shot) is watched; the first frame it flies, when its flight already
 // points within CoopTestInput::kAimNudgeDeg and kAimNudgeM of the world point, it is moved sideways onto the line

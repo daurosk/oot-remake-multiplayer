@@ -2541,6 +2541,36 @@ function Get-KitCharacterSelectModels([string]$Dir, $Doc) {
     return (@($out | Sort-Object { [int]($_ -split '=')[0] }) -join ',')
 }
 
+# The folders under $Root (names with '/') a Character Select characters.json is looked for in, as the pack tool's
+# character_select_folders: each folder in $Root, then each mod folder deeper down as the game and the merge tool find
+# them (merge_tables.py find_mods: romfs or exefs in it, up to four deep, not under a mod folder or a mod.toml folder, none
+# of its folders starting with '-', '_' or '.'). Row 2095: his release zip extracted into mods puts the mod at
+# <zip folder>/mods/OoT Character Select; the pack and this key missed it. -not $Contents: no contents/<title> folders
+# (the mods root of the contents layout: the pack's own title folder is looked in as a root of its own).
+function Get-KitCharacterSelectDirs([string]$Root, [bool]$Contents = $true) {
+    $top = @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    [string[]]$top = $top; [Array]::Sort($top, [System.StringComparer]::Ordinal)
+    $deeper = [System.Collections.Generic.List[string]]::new()
+    $walk = {
+        param([string]$dir, [string]$rel, [int]$depth)
+        foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue)) {
+            if ($d.Name -match '^[-_.]') { continue }
+            $name = if ($rel) { "$rel/$($d.Name)" } else { $d.Name }
+            if ((Test-Path -LiteralPath (Join-Path $d.FullName 'romfs') -PathType Container) -or
+                (Test-Path -LiteralPath (Join-Path $d.FullName 'exefs') -PathType Container)) {
+                if ($rel) { $deeper.Add($name) }
+            } elseif (Test-Path -LiteralPath (Join-Path $d.FullName 'mod.toml') -PathType Leaf) {
+                continue
+            } elseif ($depth -lt 4 -and ($Contents -or $rel -or $d.Name -ine 'contents')) {
+                & $walk $d.FullName $name ($depth + 1)
+            }
+        }
+    }
+    & $walk $Root '' 1
+    [string[]]$deep = $deeper.ToArray(); [Array]::Sort($deep, [System.StringComparer]::Ordinal)
+    return @($top) + @($deep)
+}
+
 # The Character Select mod the pack tool would find for the pack at $Manifest, as the pack records it
 # ("<mod folder>|<colours offset>|<colours head>|<models>", or "<mod folder>||<models>" without colours; models:
 # Get-KitCharacterSelectModels): '' when there is none, $null when the pack is not in a mods\contents\<title>\<pack>
@@ -2559,20 +2589,23 @@ function Get-KitCharacterSelectSeen([string]$Manifest, [switch]$Folder) {
     elseif ($title -and (Split-Path -Leaf $title) -ieq 'mods' -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $title) 'profile.json') -PathType Leaf)) {
         $mods = $title; $roots = @($title)
     } else { return $null }
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($root in $roots) {
-        foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
-            if ($d.Name -match '^[-_.]') { continue }
+        foreach ($name in @(Get-KitCharacterSelectDirs $root ($root -eq $roots[0]))) {
+            if ($name -match '^[-_.]') { continue }
+            $d = Get-Item -LiteralPath (Join-Path $root ($name -replace '/', '\')) -ErrorAction SilentlyContinue
+            if (-not $d -or -not $seen.Add($d.FullName.TrimEnd('\'))) { continue }
             $file = Join-Path $d.FullName 'characters.json'
             if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (-not $Folder -and -not (Test-Path -LiteralPath (Join-Path $d.FullName 'romfs\Model')))) { continue }
             try { $doc = [System.IO.File]::ReadAllText($file) | ConvertFrom-Json -ErrorAction Stop } catch { continue }
             if ($doc.mod -ne 'OoT Character Select' -or $doc.format -ne 1) { continue }
-            $listName = if ($root -eq $title -and $roots.Count -gt 1) { "contents/$(Split-Path -Leaf $title)/$($d.Name)" } else { $d.Name }
+            $listName = if ($root -eq $title -and $roots.Count -gt 1) { "contents/$(Split-Path -Leaf $title)/$name" } else { $name }
             if (Test-KitModListOff $mods $listName) { continue }
             if ($Folder) { return $d.FullName }   # (-Folder: the mod's folder, on, models or not: Test-KitCharselNative)
             $models = Get-KitCharacterSelectModels $d.FullName $doc
             if (-not $models) { continue }
             $c = $doc.puppet_colours
-            return "$($d.Name)|$(if ($c) { "$($c.offset)|$("$($c.head)".ToLowerInvariant())" } else { '|' })|$models"
+            return "$name|$(if ($c) { "$($c.offset)|$("$($c.head)".ToLowerInvariant())" } else { '|' })|$models"
         }
     }
     return ''
@@ -2595,7 +2628,7 @@ function Test-KitCharselNative([string]$Manifest) {
 # The SHA-256 (lower case) of $Rel (a romfs path) in the Character Select folder $Mod, looked for where
 # Get-KitCharacterSelectSeen looks (beside the pack, and in mods for the contents layout); '' when it is not there.
 function Get-KitCharacterSelectFileHash([string]$Manifest, [string]$Mod, [string]$Rel) {
-    if (-not $Mod -or $Mod -match '[\\/]' -or $Mod -eq '.' -or $Mod -eq '..' -or -not $Rel -or $Rel -match '(^|[\\/])\.\.([\\/]|$)') { return '' }
+    if (-not $Mod -or $Mod -match '\\' -or $Mod -match '^/|/$' -or @($Mod -split '/' | Where-Object { $_ -in '', '.', '..' }).Count -or -not $Rel -or $Rel -match '(^|[\\/])\.\.([\\/]|$)') { return '' }
     $title = Split-Path -Parent (Split-Path -Parent $Manifest)
     $roots = @($title)
     $contents = Split-Path -Parent $title
@@ -3539,6 +3572,12 @@ function Get-PuppetPackHint([string]$Manifest, [string]$ToolDir) {
         if ($json.tunics -and $json.tunics.PSObject.Properties['green'] -and -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Manifest) $script:KitPackOwnGreen) -PathType Leaf)) {
             return "Puppet pack: older than this module (no own green tunic copies, $script:KitPackOwnGreen). $script:KitPackRemake"
         }
+        # design-trial-hud-icons-0152 phase 2: the pack tool writes "hud_icons" (the Trial HUD's pick icons it made, 0 when
+        # it made none) into every pack; a manifest without the key is from an older tool, so the Trial HUD shows names
+        # only. Made again, with or without the tool. Only the key counts, never the icon files (0 made never loops).
+        if ($null -eq $json.PSObject.Properties['hud_icons']) {
+            return "Puppet pack: older than this module (no Trial HUD icons). $script:KitPackRemake"
+        }
     } catch {
         return "Puppet pack: coop_puppet.json could not be read. $script:KitPackRemake"
     }
@@ -3865,7 +3904,8 @@ function Get-KitCoopModelArgs([string]$ProfileDir) {
 # romfs\Pack\Actor\Player_<Age>.pack.zs for you only, as your own tunic is (Set-KitSelfTunic). What was there before
 # (the pack's own liftable Player_Child, or nothing) is kept in coop_skin_self\_base and put back when you wear Link
 # again. Phase 3: a model's tunics too (self_files Pack/Actor/Armor_<Age>_<name>.pack.zs, the game's tunic naming the
-# model's), kept and put back the same way. Returns the files put in.
+# model's), kept and put back the same way. PouchPlayer_<Age>: the pause menu's own Link, an actor beside Player_<Age>
+# (without it the menu showed Link while the world showed the model). Returns the files put in.
 function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     $romfs = Join-Path $PackDir 'romfs'
     $base = Join-Path $PackDir 'coop_skin_self\_base'
@@ -3876,7 +3916,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
             foreach ($s in @($json.skins)) {
                 if ("$($s.id)" -ine $Id -or -not $s.self_files) { continue }
                 foreach ($f in $s.self_files.PSObject.Properties) {
-                    if ($f.Name -match '^Pack/Actor/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
+                    if ($f.Name -match '^Pack/Actor/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
                         $src = Join-Path $PackDir $f.Value
                         if (Test-Path -LiteralPath $src -PathType Leaf) { $put[$f.Name] = $src }
                     }
@@ -3885,7 +3925,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
         } catch { $put = [ordered]@{} }
     }
     # Every name worn now or kept from before (a tunic of the model worn last time is put back too).
-    $names = [ordered]@{ 'Player_Adult' = $true; 'Player_Child' = $true }
+    $names = [ordered]@{ 'Player_Adult' = $true; 'Player_Child' = $true; 'PouchPlayer_Adult' = $true; 'PouchPlayer_Child' = $true }
     foreach ($k in $put.Keys) { $names[[System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileNameWithoutExtension($k))] = $true }
     if (Test-Path -LiteralPath $base -PathType Container) {
         foreach ($f in @(Get-ChildItem -LiteralPath $base -File -ErrorAction SilentlyContinue)) {

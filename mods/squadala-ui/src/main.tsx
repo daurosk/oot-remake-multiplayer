@@ -27,7 +27,7 @@ import type { Mounted, UiNode } from "longshot/ui";
 import { Choice, Column, Row as KitRow, Tabs, TextInput } from "longshot/ui/kit";
 import {
   CAPS, CHOICE, DIM_OPACITY, Frames, HEADING, NOTE, TOGGLE, VERSION, choiceStep, endpoints, frame, liveRect, rgba,
-  shapePoints, tintLook,
+  fieldHint, fieldText, shapePoints, tintLook,
 } from "./proto.ts";
 import { handle } from "./mods.ts";
 import type { FromModule, InputEv, Page, Picture, Row } from "./proto.ts";
@@ -44,9 +44,21 @@ const NO_MODULE_ROUNDS = 10;
 const NO_MODULE_NOTE = "Co-op is not running in this game. Start it with the Squadala kit.";
 const PICTURE_SIZE = 320;   // (virtual px: the flat picture's square over the help card)
 const CHROME = 8;           // (virtual px the window's border adds round its body)
+// fix-owner-rando-menu-cut-off-0152: a page taller than the screen ran off its bottom (the randomizer's settings: the
+// rows below Shops never showed, nothing scrolled to them). A docked window is as tall as its body and the engine only
+// clamps its top to the screen (crates/ui core.rs: a Window docked at the start edge, 24 px in), so the body is held
+// to the screen's height: the window's edge room, its title bar (crates/ui layout.rs TITLE_BAR) and its border taken
+// off, and the page's rows scroll in what is left (PageView), the selected row kept in view.
+const EDGE = 24;
+const TITLE_BAR = 54;
+const ROOM_LEAST = 320;     // (virtual px: a body never held smaller than this, whatever the screen says)
 
 const s = styles({
   body: { flexDirection: "column", gap: 12, padding: 16, size: { width: 720 } },
+  // (the tabs and the page shrink into the body's room; only the rows' Scroll gives way, never the help or prompts)
+  fill: { flexDirection: "column", flexShrink: 1, minSize: { height: 0 } },
+  rows: { flexDirection: "column", gap: 4, flexShrink: 1, minSize: { height: 0 } },
+  keep: { flexShrink: 0 },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", padding: 8, gap: 16 },
   name: { flexGrow: 1 },
   value: { color: "$muted" },
@@ -235,6 +247,14 @@ function answer(yes: boolean): void {
 // ---- the live picture's place (row 0019) ----
 
 let bodyWidth = 0;    // (the window's body, virtual px, as laid out)
+let roomSeen = 0;     // (the body's room the window was last drawn with: bodyRoom())
+
+/** The body's room on this screen, virtual px: the screen's height (1080, more on a picture narrower than 16:9) less
+ *  the docked window's edge room above and below, its title bar and its border */
+export function bodyRoom(sc: { width: number; height: number; scale: number } | null): number {
+  const h = sc && sc.height > 0 && sc.scale > 0 ? sc.height / sc.scale : 1080;
+  return Math.max(ROOM_LEAST, Math.floor(h - 2 * EDGE - TITLE_BAR - CHROME));
+}
 let rectSent = "";    // (the last `rect`, to send only a change)
 
 function sendRect(): void {
@@ -249,7 +269,9 @@ function sendRect(): void {
 }
 
 every(1, () => {   // (no event says the game's window changed size: read it again)
-  if (win?.isOpen) sendRect();
+  if (!win?.isOpen) return;
+  sendRect();
+  if (bodyRoom(screen()) !== roomSeen) render();   // (a window made smaller: the page's rows scroll in less)
 });
 
 // ---- the window ----
@@ -307,7 +329,7 @@ function render(): void {
 function Squadala(_: { v: number }): UiNode {
   return (
     <Window title={TITLE} dock="start" closeOn="open" onClose={onClosed}>
-      <Column style={s.body} onLayout={(size) => {
+      <Column style={[s.body, { maxSize: { height: (roomSeen = bodyRoom(screen())) } }]} onLayout={(size) => {
         if (size.width !== bodyWidth) {
           bodyWidth = size.width;
           sendRect();
@@ -317,7 +339,7 @@ function Squadala(_: { v: number }): UiNode {
           ? <Text style={s.note}>{emptyRounds >= NO_MODULE_ROUNDS ? NO_MODULE_NOTE : "Connecting to co-op..."}</Text>
           : state.mismatch ? <Text style={s.note}>Squadala needs its matching game build.</Text>
           : state.question ? <QuestionView text={state.question.text} />
-          : <Tabs titles={state.tabs} selected={state.tab} onChange={(i) => openWindow(i, false)}>
+          : <Tabs style={s.fill} titles={state.tabs} selected={state.tab} onChange={(i) => openWindow(i, false)}>
               {state.tabs.map((_, i) => (i === state.tab
                 ? <PageView key={i} page={state.pages.get(i)} picture={state.pictures.get(i)} /> : <Column key={i} />))}
             </Tabs>}
@@ -346,7 +368,7 @@ function QuestionView({ text }: { text: string }): UiNode {
 function PictureView({ picture }: { picture: Picture | undefined }): UiNode {
   if (!picture || picture.live || picture.shapes.length === 0) return null;
   return (
-    <Canvas style={s.picture} onDraw={(d) => {
+    <Canvas style={[s.picture, s.keep]} onDraw={(d) => {
       for (const shape of picture.shapes) {
         const points = shapePoints(shape, PICTURE_SIZE);
         if (!points) continue;
@@ -361,23 +383,27 @@ function PictureView({ picture }: { picture: Picture | undefined }): UiNode {
 function PageView({ page, picture }: { page: Page | undefined; picture: Picture | undefined }): UiNode {
   if (!page) return <Text style={s.note}>...</Text>;
   return (
-    <Column style={{ gap: 4 }}>
+    <Column style={[s.fill, { gap: 4 }]}>
       {page.end ? (   // (G6: the chat opens at its newest rows and follows them; the window owns the scroll, 3.3)
-        <Scroll style={s.log} follow="end" selected={page.selected >= 0 ? page.selected : undefined}
+        <Scroll style={[s.log, s.rows]} follow="end" selected={page.selected >= 0 ? page.selected : undefined}
           page={`end:${page.tab}`}>
           {page.rows.map((r, i) => <RowView key={`${page.tab}:${i}`} row={r} index={i} page={page} />)}
         </Scroll>
-      ) : page.rows.map((r, i) => <RowView key={`${page.tab}:${i}`} row={r} index={i} page={page} />)}
+      ) : (   // (fix-owner-rando-menu-cut-off-0152: every page's rows scroll in the room the window has, the selected one in view)
+        <Scroll style={s.rows} selected={page.selected >= 0 ? page.selected : undefined} page={`rows:${page.tab}`}>
+          {page.rows.map((r, i) => <RowView key={`${page.tab}:${i}`} row={r} index={i} page={page} />)}
+        </Scroll>
+      )}
       <PictureView picture={picture} />
       {(page.help_title || page.help || page.hint || page.gold) ? (
-        <Column style={s.help}>
+        <Column style={[s.help, s.keep]}>
           {page.help_title ? <Text style={s.helpTitle}>{page.help_title}</Text> : null}
           {page.help ? <Text>{page.help}</Text> : null}
           {page.hint ? <Text style={s.note}>{page.hint}</Text> : null}
           {page.gold ? <Text style={s.gold}>{page.gold}</Text> : null}
         </Column>
       ) : null}
-      <KitRow style={s.prompts}>
+      <KitRow style={[s.prompts, s.keep]}>
         {page.change ? <KitRow style={{ gap: 6 }}><ButtonPrompt action="leftright" /><Text>{page.change}</Text></KitRow> : null}
         {page.confirm ? <KitRow style={{ gap: 6 }}><ButtonPrompt action="confirm" /><Text>{page.confirm}</Text></KitRow> : null}
         {page.back ? <KitRow style={{ gap: 6 }}><ButtonPrompt action="back" /><Text>{page.back}</Text></KitRow> : null}
@@ -409,7 +435,7 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
     return (
       <KitRow style={look}>
         <Text style={s.name}>{row.name}</Text>
-        <TextInput value={row.value} label={row.name} focusKey={key} autoFocus
+        <TextInput value={fieldText(page, row)} placeholder={fieldHint(row)} label={row.name} focusKey={key} autoFocus
           onChange={(v) => send({ t: "text", seq: ++seq, tab: page.tab, row: index, value: v })}
           onSubmit={() => press("confirm")} />
       </KitRow>

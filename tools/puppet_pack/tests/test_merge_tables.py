@@ -1021,7 +1021,8 @@ class MergeRowsTest(unittest.TestCase):
 
     def test_a_seed_with_its_own_tag_table_gets_the_pvp_rows(self):
         # pvp-cursor: the pack ships the tag table (its _Pvp actors' LockOnCursorAsEnemy). A mod with its own copy wins
-        # it; unmerged, the module's OutsideActorRows would show the others as fairies. Merged as rows by full path,
+        # it; unmerged, the _Pvp players keep the normal cursor (the module's OutsideActorRows holds no puppet for this
+        # table since fix-rando-tag-table-rows-check: GatesPuppetCreate). Merged as rows by full path,
         # written back as a tag table: the seed's rows and tags kept, the pack's _Pvp rows added.
         from puppet_pack import tag_table as tt
         tag = "Tag.Product.111.rstbl.byml.zs"
@@ -2506,6 +2507,46 @@ class MergeMembersTest(unittest.TestCase):
         self.assertIn("co-op's part made on", line)
         self.assertFalse(any(mt.LIFT_NOTE in l for l in self.lines))
 
+    WORN = "Component/ModelInfo/CoopSkin_SS_Child.engine__component__ModelInfo.bgyml"
+
+    def test_the_worn_model_shows_in_the_pause_menu_under_character_select(self):
+        # fix-custom-model-pause-preview-0152: he ships PouchPlayer_<Age> too and wins it. While the pack has it (a
+        # model worn) his copy names the model, his cloth kept; with Link again his file is as he shipped it.
+        rel = mt.MODEL_ARCHIVES[0]
+        ap = mt.player_actor_param(rel)
+        cloth = "Phive/ClothParam/Player_Child.phive__ClothParam.bgyml"
+        doc = {"Components": {"ModelInfoRef": "?Component/ModelInfo/Player_Child.bgyml", "ASRef": "?AS/P.asb"}}
+        game = {ap: byml.dumps(doc), cloth: b"game cloth"}
+        worn = {"Components": dict(doc["Components"], ModelInfoRef="?" + self.WORN)}
+        ours = os.path.join(self.pack, "romfs", *rel.split("/"))
+        self.put(os.path.join(self.romfs, *rel.split("/")), self.archive(game))
+        for his_ap in (game[ap], byml.dumps(dict(doc, SeedKey=7))):   # (left as the game's, or changed by him too)
+            self.put(ours, self.archive(dict(game, **{ap: byml.dumps(worn), self.WORN: b"the model"})))
+            his = self.archive(dict(game, **{ap: his_ap, cloth: b"his cloth"}))
+            self.put(os.path.join(self.mod, "romfs", *rel.split("/")), his)
+            self.assertEqual(self.merge()[0], 0)
+            got = self.served_members(rel)
+            self.assertEqual(byml.loads(got[ap])["Components"], worn["Components"])
+            self.assertEqual(byml.loads(got[ap]).get("SeedKey"), byml.loads(his_ap).get("SeedKey"))
+            self.assertEqual((got[self.WORN], got[cloth]), (b"the model", b"his cloth"))
+            os.remove(ours)
+            self.merge()
+            self.assertEqual(read(os.path.join(self.mod, "romfs", *rel.split("/"))), his)
+
+    def test_a_seed_that_changed_links_actor_param_keeps_the_worn_model(self):
+        rel, ap = self.liftable_packs(his_ap_changed=True)
+        path = os.path.join(self.pack, "romfs", *rel.split("/"))
+        mine = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(read(path)))
+        doc = byml.loads(mine[ap])
+        doc["Components"]["ModelInfoRef"] = "?" + self.WORN
+        self.put(path, self.archive(dict(mine, **{ap: byml.dumps(doc), self.WORN: b"the model"})))
+        self.assertEqual(self.merge()[0], 0)
+        got = self.served_members(rel)
+        comps = byml.loads(got[ap])["Components"]
+        self.assertEqual((comps["ModelInfoRef"], comps["LiftableRef"], comps["SeedRef"]),
+                         ("?" + self.WORN, "?" + self.LIFT_PARAM, "?Component/Seed.bgyml"))
+        self.assertEqual(got[self.WORN], b"the model")
+
     def test_a_game_built_seed_winning_player_child_gets_links_liftable_at_every_start(self):
         # fix-lift-rando-seed-pack-0144 (rows 1149 1150, v0.14.2): a seed the game built (randomizer-*, coop-rando.txt:
         # is_ours, 'left alone' by the size tables only) wins Player_Child over Character Select and the pack. The
@@ -3182,6 +3223,78 @@ class MergeMembersTest(unittest.TestCase):
         raw = read(os.path.join(self.mods, self.HAND, "romfs", *common.split("/")))
         got = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
         self.assertEqual(got["MenuOverlay_00.buil"], b"his strip+tabs+page")
+
+    STRIP = __import__("random").Random(152).randbytes(600)   # (a strip whose every 8 bytes are found once)
+
+    def flair_strips(self, seed_strip):
+        """(fix-owner-pause-tabs-invisible-softlock-0152) A seed that wins Common with its own strip (an OOTRR nightly's
+        Flair panes), the Character Select mod under it with his header changed in place, the pack's strip."""
+        common = mt.pause_menu.COMMON_ARCHIVE
+        game = {"PlusMenu_00.buil": b"game pages", "MenuOverlay_00.buil": self.STRIP}
+        his = bytearray(self.STRIP)
+        his[100:102] = b"\x40\x40"
+        his[400:404] = b"\x00\x80\x3f\x00"
+        self.put(os.path.join(self.romfs, *common.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"MenuOverlay_00.buil": self.STRIP + b"+tabs+page"})))
+        self.put(os.path.join(self.mod, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"MenuOverlay_00.buil": bytes(his)})))
+        self.put(os.path.join(self.mods, self.HAND, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"MenuOverlay_00.buil": seed_strip})))
+        return common, bytes(his)
+
+    def merge_strip(self):
+        from unittest import mock
+        with mock.patch.object(mt.pause_menu, "shown_page", lambda pages: ((pages, 1.0), (2.0, 3.0))), \
+                mock.patch.object(mt.pause_menu, "add_tab", lambda d: d + b"+tabs"), \
+                mock.patch.object(mt.pause_menu, "add_minus_page", lambda d, place, size: d + b"+page"):
+            return self.merge()
+
+    def test_a_seeds_strip_over_the_character_mods_keeps_his_header_and_co_ops_tabs(self):
+        # fix-owner-pause-tabs-invisible-softlock-0152 (Velvet_Charm, 0.15.1, OOTRR nightly with Flair): the seed's
+        # strip alone was served (his header lost: the - menu's tab names gone, the Characters tab soft-locked).
+        seed = b"flair panes" + self.STRIP[:250] + b"flair row" + self.STRIP[250:] + b"flair end"
+        common, his = self.flair_strips(seed)
+        failed, _ = self.merge_strip()
+        self.assertEqual(failed, 0)
+        want = bytearray(seed)
+        want[11 + 100:11 + 102] = his[100:102]                 # (his runs, where the game's bytes are in the seed's)
+        want[11 + 9 + 400:11 + 9 + 404] = his[400:404]
+        got = self.served_by(self.HAND, common)
+        self.assertEqual(got["MenuOverlay_00.buil"], bytes(want) + b"+tabs+page")   # the seed's, his, then co-op's
+        line = next(l for l in self.lines if common in l and self.HAND in l)
+        self.assertIn("%s and %s changed MenuOverlay_00.buil: the changes of each kept." % (self.HAND, self.MOD), line)
+        self.assertIn("Both changed MenuOverlay_00.buil: co-op's part made on", line)
+        self.merge_strip()   # the next start: nothing new
+        self.assertIn("already", next(l for l in self.lines if common in l and self.HAND in l))
+
+    def test_a_seeds_strip_his_header_cannot_be_put_on_keeps_his(self):
+        # (the game's bytes around his change not found in the seed's strip: his strip, which his code needs, and
+        # co-op's tabs; the seed's change of it named as missing, never his dropped)
+        from unittest import mock
+        common, his = self.flair_strips(b"a seed strip of its own")
+        with mock.patch.object(mt, "ships_snail_layout", lambda root, codec, path: os.path.normcase(os.path.normpath(path)) == os.path.normcase(os.path.normpath(self.mod))):
+            self.merge_strip()
+        got = self.served_by(self.HAND, common)
+        self.assertEqual(got["MenuOverlay_00.buil"], his + b"+tabs+page")
+        line = next(l for l in self.lines if common in l and self.HAND in l)
+        self.assertIn("changed MenuOverlay_00.buil: Character Select's kept (his - menu needs it; %s's change of it "
+                      "is missing)." % self.HAND, line)
+
+    def test_carry_in_place_puts_each_run_where_the_games_bytes_around_it_are_found_once(self):
+        game = self.STRIP
+        mod = bytearray(game)
+        mod[300] ^= 0xFF
+        target = b"head" + game + b"tail"
+        got = mt.carry_in_place(game, bytes(mod), target)
+        self.assertEqual(got, b"head" + bytes(mod) + b"tail")
+        self.assertEqual(mt.carry_in_place(game, game, target), target)                # (nothing changed)
+        self.assertIsNone(mt.carry_in_place(game, bytes(mod) + b"x", target))           # (not in place)
+        self.assertIsNone(mt.carry_in_place(game, bytes(mod), b"other bytes"))          # (not found)
+        self.assertIsNone(mt.carry_in_place(game, bytes(mod), target + target))         # (found twice: never guessed)
+        self.assertEqual(mt.combine_layouts(game, [target, bytes(mod)]), got)          # (in place onto the nearer)
+        self.assertEqual(mt.combine_layouts(game, [bytes(mod), target]), got)          # (the nearer's onto the other)
+        self.assertIsNone(mt.combine_layouts(game, [target, b"x" + game]))             # (neither in place)
 
     def test_two_mods_without_the_pack_are_merged_too(self):
         self.put_seed()

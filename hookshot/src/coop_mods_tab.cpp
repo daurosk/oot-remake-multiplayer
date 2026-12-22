@@ -1017,6 +1017,10 @@ bool Tab::Press(Input input) {
         if (input == Input::kErase) {
             EraseUtf8(typed_);
         } else if (input == Input::kDecide && selected_ < lines.size()) {
+            if (const std::string why = Refused(lines[selected_].name, typed_); !why.empty()) {
+                Say(why);   // (still typing: the player mends it, or B leaves the value as it was)
+                return true;
+            }
             std::string problem;
             if (!src_.loader->Set(mod_, lines[selected_].name, typed_, &problem)) Say(problem);
             typing_ = false;
@@ -1102,6 +1106,28 @@ bool Tab::IsText(const Line& l) {
     return l.act == Act::kSetting && l.row.kind == RowKind::kAction;
 }
 
+// owner-rando-settings-string-too-long-0152: the randomizer's Settings string is stored only when it is one (CoopRando::
+// SettingsString), so a mangled or half string is never kept, shared with the guests, or built from: the player is
+// told what is wrong with it. Empty: clearing it (the preset is used) or another setting.
+std::string Tab::Refused(const std::string& key, const std::string& text) const {
+    if (mod_ != CoopRando::kFolder || key != "settings") return {};
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos || !CoopRando::SettingsString(text).empty()) return {};
+    const std::string_view s = std::string_view(text).substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+    if (s.substr(0, 5) != "OOTRR") {
+        return "That is not a settings string: one starts with OOTRR. Copy it whole from OOTRR, then paste it here.";
+    }
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+            return "That is not a settings string: character " + std::to_string(i + 1) + " of " +
+                   std::to_string(s.size()) + " is not a letter, a digit, '-' or '_'. Copy it whole from OOTRR, then "
+                   "paste it here.";
+        }
+    }
+    return "That is not a settings string: it is too short. Copy it whole from OOTRR, then paste it here.";
+}
+
 std::size_t Tab::MaxLength(const std::string& key) const {
     if (src_.loader != nullptr) {
         for (const CoopMods::SettingRow& s : src_.loader->Settings(mod_)) {
@@ -1176,6 +1202,10 @@ void Tab::Paste(const std::optional<std::string>& clip, bool into_typing) {
     }
     if (cut) {   // not half a settings string: a cut one would be taken for the real thing
         Say("That text is longer than this setting takes (" + std::to_string(max) + "): nothing was changed.");
+        return;
+    }
+    if (const std::string why = Refused(l.name, text); !why.empty()) {
+        Say(why);
         return;
     }
     std::string problem;
@@ -1255,10 +1285,12 @@ CoopPauseMenu::View Tab::view() const {
         if (editor_.typing()) {
             v.rows[selected].value = TailShown(editor_.typed()) + "_";
             v.typing = true;
+            v.field = editor_.typed();
             v.help = CoopI18n::Tr("Type or Ctrl+V, then Enter. Esc: as it was.");
         } else if (typing_) {
             v.rows[selected].value = TailShown(typed_) + "_";   // (the end: where the next character goes)
             v.typing = true;
+            v.field = typed_;   // (the window's text field: the whole text, never the drawn end)
             v.help = CoopI18n::Tr("Type or Ctrl+V, then Enter. Esc: as it was.");   // (a line of the table: keep it whole)
             // (the module's split shape reads "12 characters (34 of 64 bytes)" whole)
             v.hint = CoopI18n::Tr(std::to_string(CharStarts(typed_).size()) + " characters (" +

@@ -2523,6 +2523,33 @@ TEST_CASE("rando: a mod whose actor table wins without the pack's rows is found 
     CHECK_FALSE(OutsideActorRows(w.mods, {}, &seed_last));
 }
 
+TEST_CASE("rando: a seed's own Tag or UIScreen table without the pack's rows holds no puppet (row 1994)") {
+    // fix-rando-tag-table-rows-check: the pack's Tag table carries only its _Pvp actors' LockOnCursorAsEnemy and its
+    // UIScreen table its menus' screens; the game creates the puppets without either. A seed that wins them with no
+    // coop-rows.txt held every puppet as a fairy ("RSDB/Tag.Product.111... the game would refuse every puppet").
+    World w;
+    const fs::path tags = fs::path("romfs") / "RSDB" / "Tag.Product.111.rstbl.byml.zs";
+    const fs::path screens = fs::path("romfs") / "RSDB" / "UIScreen.Product.111.rstbl.byml.zs";
+    const fs::path game_actors = fs::path("romfs") / "RSDB" / "GameActorInfo.Product.111.rstbl.byml.zs";
+    for (const fs::path& t : {kActors, tags, screens, game_actors}) Put(w.mods / kPackFolder / t, "pack rows");
+    CHECK(GatesPuppetCreate(kActors.filename().string()));
+    CHECK(GatesPuppetCreate(game_actors.filename().string()));
+    CHECK_FALSE(GatesPuppetCreate(tags.filename().string()));
+    CHECK_FALSE(GatesPuppetCreate(screens.filename().string()));
+    CHECK(PackActorTables(w.mods) ==
+          std::vector<std::string>{kActors.filename().string(), game_actors.filename().string()});
+    const std::vector<std::string> seed_last{"contents\\0400486024DEC000\\coop-puppet", "randomizer-S1"};
+    Put(w.mods / "randomizer-S1" / tags, "the seed's own tags");
+    Put(w.mods / "randomizer-S1" / screens, "the seed's own screens");
+    CHECK_FALSE(fs::exists(w.mods / "randomizer-S1" / kRowsFile));
+    CHECK_FALSE(OutsideActorRows(w.mods, {}, &seed_last));
+    // The real case still holds: its GameActorInfo (or ActorInfo) without the rows.
+    Put(w.mods / "randomizer-S1" / game_actors, "the seed's own actors");
+    const auto missing = OutsideActorRows(w.mods, {}, &seed_last);
+    REQUIRE(missing);
+    CHECK(missing->second == game_actors.filename().string());
+}
+
 TEST_CASE("rando: a run whose actor table lacks the pack's rows holds the pack and says why in the chat") {
     World w;
     Put(w.mods / kPackFolder / kActors, "game rows + CoopPuppet rows");

@@ -900,6 +900,7 @@ struct Stats {
   std::uint64_t handover_back_held = 0;    // not handed back so soon (handover_back_us)
   std::uint64_t fish_to_lure = 0;         // a fish asked over to the nearest lure (issue 151)
   std::uint64_t spawns_replayed = 0;      // OBJECT_SPAWN sent again to a player entering
+  std::uint64_t same_scene_reloads = 0;   // a load that ended in the scene it began in: spawns replayed (0152)
   std::uint64_t owners_refreshed = 0;     // OBJECT_OWNER repeated (owner_refresh_us)
   std::uint64_t owners_held = 0;          // objects given their first owner after owner_hold_us
   std::uint64_t ownerless_taken = 0;      // an object left with no owner, given one again (adopt_ownerless)
@@ -1344,6 +1345,12 @@ class Session {
     protocol::DbnoState dbno = protocol::DbnoState::up;
     // It entered a scene and has not been sent that scene's spawns yet.
     bool replay_due = false;
+    // fix-trial-down-adult-0152: the scene it was in when its PLAYER_STATUS loading began ("" while not loading). A
+    // load that ends in that same scene (a reload: the Trial's Adult Link pick, Character Select, a save load) made
+    // its game forget every copy, but no scene change tells the server: its spawns are replayed as for an entry.
+    std::string load_scene;
+    bool loading_seen = false;
+    bool reload_pending = false;  // its load ended; set_scene judges the first scene it names after it
     std::uint64_t owners_told_at = 0;
     // Its latest FISH_LURE (issue 151): each fish it has loaded and how near
     // its own lure is; lures_at 0: none yet.

@@ -405,6 +405,69 @@ TEST_CASE("mods tab: row 447 - a long OOTRR settings string is pasted whole and 
     }
 }
 
+// owner-rando-settings-string-too-long-0152 (Koriko, v0.15.1): the Squadala window's text field was filled with the row's
+// drawn value ("..." + the last 37 characters + "_") and sent back all it held, so a long settings string reached the
+// game as "...<its end>_" and was dropped ("not one of OOTRR's"). The page's field is the whole text now, and a string
+// that is not one is refused at Enter (or Paste) with the reason, never stored, shared or built from.
+TEST_CASE("mods tab: the window's field is the whole typed text, and a mangled settings string is refused, not stored") {
+    const std::string good = "OOTRR1-AMAQABABAAD" + std::string(676, 'Q') + "AQD365";   // 700 characters
+    Mods m;
+    Put(m.root / CoopRando::kFolder / "mod.json", CoopRando::ManifestText());
+    m.loader->Refresh();
+    Tab tab({m.loader.get(), nullptr, nullptr});
+    tab.Show();
+    tab.Click(static_cast<std::size_t>(RowNamed(tab.view(), "OoT Remake Randomizer")), 0);
+    REQUIRE(tab.on_mod_page());
+    const int row = RowNamed(tab.view(), "Settings string");
+    REQUIRE(row > 0);
+    tab.Select(static_cast<std::size_t>(row));
+    tab.Press(Input::kDecide);
+    REQUIRE(tab.typing());
+    std::vector<std::uint32_t> cps(good.begin(), good.end());
+    REQUIRE(tab.SetTyped(cps));   // (the window's text field: the whole text at once)
+    auto v = tab.view();
+    CHECK(v.rows[v.selected].value.rfind("...", 0) == 0);   // (the native list draws the end)
+    CHECK(v.rows[v.selected].value.back() == '_');
+    REQUIRE(v.field.has_value());
+    CHECK(*v.field == good);                               // (the window's field: all of it)
+    tab.Press(Input::kDecide);
+    CHECK_FALSE(tab.typing());
+    CHECK(m.loader->Value(CoopRando::kId, "settings") == good);
+
+    // What the old window sent back: the drawn value. Refused at Enter with the reason; the stored string stays.
+    tab.Press(Input::kDecide);
+    REQUIRE(tab.typing());
+    const std::string drawn = tab.view().rows[tab.view().selected].value;
+    REQUIRE(tab.SetTyped(std::vector<std::uint32_t>(drawn.begin(), drawn.end())));
+    tab.Press(Input::kDecide);
+    CHECK(tab.typing());   // (still typing: mend it, or B leaves it as it was)
+    CHECK(tab.view().gold.find("not a settings string") != std::string::npos);
+    CHECK(m.loader->Value(CoopRando::kId, "settings") == good);
+    tab.Press(Input::kBack);
+    CHECK_FALSE(tab.typing());
+
+    // A pasted one with a stray character: refused, the character named.
+    tab.Press(Input::kRight);
+    REQUIRE(tab.TakePasteRequest());
+    tab.Paste("OOTRR1-AB.CD", false);
+    CHECK(tab.view().gold.find("character 10 of 12") != std::string::npos);
+    CHECK(m.loader->Value(CoopRando::kId, "settings") == good);
+    // Not OOTRR's at all: said so.
+    tab.Press(Input::kRight);
+    REQUIRE(tab.TakePasteRequest());
+    tab.Paste("hello", false);
+    CHECK(tab.view().gold.find("starts with OOTRR") != std::string::npos);
+    CHECK(m.loader->Value(CoopRando::kId, "settings") == good);
+
+    // Emptied: taken (the preset is used again).
+    tab.Press(Input::kDecide);
+    REQUIRE(tab.typing());
+    REQUIRE(tab.SetTyped({}));
+    tab.Press(Input::kDecide);
+    CHECK_FALSE(tab.typing());
+    CHECK(m.loader->Value(CoopRando::kId, "settings").empty());
+}
+
 // design-rando-settings-menu-0143 phase 1: a pasted string's help says what it changes (the words OOTRR's decode gives,
 // CoopModsRuntime::RandoSettingsSummary), the row's own help after it; nothing asked for an empty or invalid value.
 TEST_CASE("mods tab: the Settings string row's help names what a valid settings string changes") {

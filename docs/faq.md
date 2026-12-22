@@ -2,6 +2,24 @@
 
 Short answers about Squadala!, the co-op mod. Setting up is in [setup.md](setup.md), playing over the internet in [play-online.md](play-online.md), what works in [known-issues.md](known-issues.md).
 
+## Contents
+
+- [Who is the host?](#who-is-the-host)
+- [Host in the game or start-server.cmd?](#host-in-the-game-or-start-servercmd)
+- [How do I keep a permanent server?](#how-do-i-keep-a-permanent-server)
+- [The game stutters. What can I do?](#the-game-stutters-what-can-i-do)
+- [Where are my saves?](#where-are-my-saves)
+- [I started longshot.exe and cannot see my friend](#i-started-longshotexe-and-cannot-see-my-friend)
+- [Start Squadala.bat or Start OoT Co-op.bat?](#start-squadalabat-or-start-oot-co-opbat)
+- [The update did not happen](#the-update-did-not-happen)
+- [Can I go back to the version I had?](#can-i-go-back-to-the-version-i-had)
+- [My coop-options.ini is missing a line I see in the release](#my-coop-optionsini-is-missing-a-line-i-see-in-the-release)
+- [Is it safe to share the invite code?](#is-it-safe-to-share-the-invite-code)
+- [Does co-op use my Steam account?](#does-co-op-use-my-steam-account)
+- [Emulator or Longshot?](#emulator-or-longshot)
+- [Is my game traffic encrypted?](#is-my-game-traffic-encrypted)
+- [The other players are all green, or my colours do not show](#the-other-players-are-all-green-or-my-colours-do-not-show)
+
 ## Who is the host?
 
 The **first player to join** the server is the host. The host's game is the one the others follow: time of day, and the shared progress when the host loads a save ([Playing from the host's save](play-online.md#playing-from-the-hosts-save)).

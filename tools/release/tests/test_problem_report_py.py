@@ -87,6 +87,17 @@ class Masking(unittest.TestCase):
         for line in loud:
             self.assertTrue(pr.is_problem(line), line)
 
+    def test_loader_preload_notice(self):
+        # fix-linux-child-env-steam-0152 (row 2098): Steam's 32-bit overlay notice in a merge helper is no problem line
+        quiet = ["[hos host] coop: merge: ERROR: ld.so: object '/var/home/u/.local/share/Steam/steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored.",
+                 "[hos host] coop: merge: ld.so note (not an error): object '/home/u/.steam/root/ubuntu12_32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored."]
+        loud = ["[hos host] coop: merge: ended with 1 after 2000 ms (failed: it said why above)",
+                "[hos host] coop: merge: ERROR: the pack is wrong"]
+        for line in quiet:
+            self.assertFalse(pr.is_problem(line), line)
+        for line in loud:
+            self.assertTrue(pr.is_problem(line), line)
+
     def test_problem_lines(self):
         self.assertTrue(pr.is_problem(PROBLEMS[2]))
         self.assertFalse(pr.is_problem(PROBLEMS[1]))
@@ -313,7 +324,7 @@ class Masking(unittest.TestCase):
         for line, routine in [
                 ("[hos host] coop: sound count 60 s: ours 22 emits (steps 0), copies' own 105 (steps 102), relayed started 19 / still playing 1 / dropped 0; system-actor pauses kept 0 (a 0, b 0); copy event asks refused 0 ('')", True),
                 ("[hos host] coop: bosses: Gohma: the owner's move was not taken by the game (3: its slot had taken a request this frame)", True),
-                ("[hos host] coop: bosses: Gohma: the owner's move (verb 233) was asked again 3 times, not taken: left until its next change", False),
+                ("[hos host] coop: bosses: Gohma: the owner's move (verb 233) was asked again 3 times, not taken (let go: record free; record free; update full, actor state 4; our Link 15-30 m; slot runs verb 40)", False),
                 ("[hos host] coop: bosses: Gohma: the owner's move was not taken by the game (2)", False),
                 ("[hos host] coop: bosses: Gohma: its own move made late was not taken by the game (3: its slot had taken a request this frame)", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
@@ -578,6 +589,31 @@ class Masking(unittest.TestCase):
         self.assertNotEqual(pr.fingerprint("coop: x"), pr.fingerprint("coop: y"))
 
 
+class UpdateLines(unittest.TestCase):
+    """rca-old-version-installs-0152: the newest 3 lines of logs/update-starts.txt (start.sh kit_update_line) go in the
+    report as 'Update at start:' lines, masked as the rest; none without the file."""
+
+    def test_update_lines_in_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(pr.update_lines(d), [])
+            Path(d, "update-starts.txt").write_text("\n".join([
+                "2026-12-20 10:00 UTC kit v0.14.3-linux: update: checked: no newer release for this kit (v0.14.3-linux)",
+                "2026-12-20 11:00 UTC kit v0.14.3-linux: update: failed: the check: GitHub did not answer", "",
+                "2026-12-20 12:00 UTC kit v0.14.3-linux: update: skipped: v0.15.0 is out; the player said no",
+                "2026-12-20 13:00 UTC kit v0.14.3-linux: update: failed: the update to v0.15.0 ended 1 (said why above) /home/%s/x" % USER]) + "\n",
+                encoding="utf-8")
+            got = pr.update_lines(d)
+            self.assertEqual(len(got), 3)
+            self.assertIn("failed: the check", got[0])
+            log = Path(d) / "longshot_log.txt"
+            log.write_text("[hos host] run_id: %032d\n[hos host] coop: boss: could not hand Gohma to Saria or Ruto\n" % 152,
+                           encoding="utf-8")
+            text = pr.new_report([str(log)], pr.read_report_state(Path(d) / "s.json"), Path(d), "kit: v0.14.3", USER, PC)[2]
+            self.assertEqual(len(re.findall(r"(?m)^Update at start: ", text)), 3)
+            self.assertIn("the player said no", text)
+            self.assertNotIn(USER, text)
+
+
 class Kit(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
@@ -785,8 +821,16 @@ class Kit(unittest.TestCase):
         (mods / "_hidden").mkdir()
         (mods / "coop-mods.list").write_text("coop-mods 1\noff gfx\n")
         run = "4" * 32
-        log = self.log("longshot_log.1.txt", run, ["[hos host] coop: merge: Size tables: for /home/testuser/x",
-                                                   "[hos host] CRASH: hos_fatal"])
+        log = self.log("longshot_log.1.txt", run, [
+            "[hos host] coop: merge: Size tables: for /home/testuser/x",
+            "[hos host] fs: mounted save: -> /home/testuser/s",
+            "[hos host] mods: RSDB/ActorInfo.Product.111.rstbl.byml.zs <- /home/testuser/m/x (merged)",
+            "[hos host] mods: Model/Player_Adult.bfres.zs <- /home/testuser/m/y",
+            "[hos host] mods: resource size table: 2 tables of mods merged (9 entries), 3 entries raised for mod files "
+            "(0 added files estimated), 0 for the members of 0 packs, served from modcache, 4 ms",
+            "[hos host] coop: merge: not run: no Python here has the zstandard package the merge needs",
+            "[hos host] coop: native ui: boot",
+            "[hos host] CRASH: hos_fatal"])
         for name, up in (("crash-20261217T091621Z.txt", 28), ("crash-20261217T101621Z.txt", 900)):
             (self.game / "bug-reports" / "pending" / name).write_text(
                 f"Longshot crash record 1\nrun_id: {run}\nuptime_s: {up}\nreason: hos_fatal\n"
@@ -798,8 +842,19 @@ class Kit(unittest.TestCase):
                 self.assertIn("gfx: off, serves System/GameGraphics", text)
                 self.assertNotIn("_hidden", text)
                 self.assertIn("Size tables lines of the crashed run: 1", text)
+                # (fix-boot-abort-rsdb-0152: Longshot 4's own size table lines, the RSDB it serves, the merge, the tail)
+                self.assertIn("Host lines of the crashed run (size table, RSDB, unread files, fs, start merge): 3", text)
+                self.assertIn("  [hos host] mods: RSDB/ActorInfo.Product.111.rstbl.byml.zs <- ", text)
+                self.assertIn("mods: resource size table: 2 tables of mods merged", text)
+                self.assertIn("coop: merge: not run: no Python here", text)
+                self.assertIn("The crashed run's last 9 lines:", text)   # (the log's run_id line too)
+                self.assertIn("  [hos host] CRASH: hos_fatal", text)
                 self.assertNotIn("testuser", text)
                 self.assertEqual(pr.check_zip(z, USER, PC), "")
+                rec = self.game / "bug-reports" / "pending" / name
+                short = pr.boot_context([rec], [log], pr.Mask(), USER, PC, set(), tail=False)
+                self.assertIn("Host lines of the crashed run", short)
+                self.assertNotIn("The crashed run's last", short)
             else:
                 self.assertNotIn("Mods at the start", text)
 

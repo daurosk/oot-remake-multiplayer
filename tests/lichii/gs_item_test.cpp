@@ -6,6 +6,7 @@
 
 #include "coop_game_build.h"
 #include "coop_gs_item.h"
+#include "coop_world.h"
 
 using namespace CoopGsItem;
 
@@ -44,10 +45,39 @@ bool Said(const std::vector<std::string>& lines, const std::string& text) {
 TEST_CASE("gs item: the randomizer's names only") {
     CHECK(IsGsItem("Obj_Bomb_GS"));
     CHECK(IsGsItem("Obj_Token_Gold_GS"));
+    // Since the randomizer's v0.7.0 every Skulltula's item is the hanging kind (fix-gs-hanging-item-0152).
+    CHECK(IsGsItem("Obj_Bomb_GH"));
+    CHECK(IsGsItem("Obj_Range_Bow_GH"));
+    CHECK(IsGsItem("Obj_OOTRR_SmallKey_FireTemple_GH"));
+    CHECK(IsGsItem("Obj_Melody_SariaSong_GH"));
+    CHECK(IsGsItem("Obj_AP_0123456789ab_GH"));
+    CHECK_FALSE(IsGsItem("_GH"));
+    CHECK_FALSE(IsGsItem("Obj_GH"));
+    CHECK_FALSE(IsGsItem("Obj_GS"));
+    CHECK_FALSE(IsGsItem("Enemy_Skulltula_Gold_GH"));
+    CHECK_FALSE(IsGsItem("Obj_Token_Gold_Fall"));  // a pot's token, no Skulltula's
+    CHECK_FALSE(IsGsItem("Obj_Bomb_GH_Fall"));
     CHECK_FALSE(IsGsItem("Obj_Bomb"));
     CHECK_FALSE(IsGsItem("_GS"));
     CHECK_FALSE(IsGsItem("Obj_Token_Gold"));
     CHECK_FALSE(IsGsItem(""));
+}
+
+TEST_CASE("gs item: the stays fix and the world sync know the same names") {
+    for (const char* name : {"Obj_Bomb_GH", "Obj_Bomb_GS", "Obj_Token_Gold_GS", "Obj_Token_Gold", "Obj_Token_Gold_Fall",
+                             "Obj_Bomb", "Obj_GH", "Obj_GS", "_GH", "_GS", "Enemy_Skulltula_Gold", ""}) {
+        CAPTURE(name);
+        CHECK(IsGsItem(name) == CoopWorld::IsSeedGoldDrop(name));
+    }
+}
+
+TEST_CASE("gs item: a hanging one first seen after its get event (a scene reload, a join) is ended too") {
+    Items items;
+    Seen s = At(kEventEnded);
+    s.name = "Obj_Bomb_GH";
+    CHECK(Asks(items, s, kGsGrace - 1) == 0);
+    CHECK(items.Step(s));
+    CHECK(Said(items.TakeLines(), "Obj_Bomb_GH 0x2100"));
 }
 
 TEST_CASE("gs item: alive after its get event, its death is asked once the game had its time") {

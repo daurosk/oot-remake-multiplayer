@@ -619,6 +619,7 @@ void FlagWatcher::reset() {
   join_counts_ = role_ == FlagRole::player && !last_.empty();
   join_new_room_ = false;
   join_since_ = frames_;
+  room_unsure_ = role_ == FlagRole::host && room_ != 0;
 }
 
 void FlagWatcher::set_run(bool on) {
@@ -646,6 +647,7 @@ void FlagWatcher::set_run(bool on) {
   // finished: dropped, as a held one would be.
   Away away = std::move(away_);
   reset();
+  room_unsure_ = false;  // (no reconnect)
   away_ = std::move(away);
   if (away_.part_count != 0) ++stats_.bad_snapshots;
   away_.parts.clear();
@@ -856,6 +858,8 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
   }
   const bool counts_waited = counts_wait();
   if (!counts_waited) add_waited(store, std::exchange(unadded_, {}));
+  // Another save came in after the one these were made in (two loads in one window): they went with that game.
+  if (native_loaded_) sum_into(unadded_, after_save_);
 
   Table answers;  // host: FLAG_STATE entries answering a FLAG_SET
   auto queue = std::move(queue_);
@@ -974,6 +978,8 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
       add_waited(store, std::exchange(after_save_, {}));
     }
     end_window(store, resets);
+    // What add_waited() put in above is in last_ and in the FLAG_RESET now: no part of a guarded count's next change.
+    if (moved_) added_.clear();
     note_window(Window::no);
   }
   // Row 645: what holds this window's changes, for the hook's long-window line (window_held_for / window_held_by).
@@ -1135,6 +1141,10 @@ void FlagWatcher::handle(FlagStore& store, Incoming& message, Table& answers) {
       join_new_room_ = true;
       unadded_.clear();
       std::erase_if(unwritten_, [&store](const auto& u) { return store.is_count(u.first); });
+    }
+    if (std::exchange(room_unsure_, false) && load->room != room_) {
+      unadded_.clear();
+      after_save_.clear();
     }
     room_ = load->room;
     // Phase 2: the server's join number; our game has those loads once the snapshot after it is in.
@@ -1702,7 +1712,7 @@ void FlagWatcher::send_table_reset(FlagStore& store, std::vector<Outgoing>& out,
       };
       if (now->value != 0) {
         reset_pickups_.erase(key);
-      } else if (taken(last_) || taken(group_)) {
+      } else if (!again && (taken(last_) || taken(group_))) {  // (again, in play: a taken one may only wait for room)
         reset_pickups_.insert(key);
       } else if (!reset_pickups_.contains(key)) {
         continue;

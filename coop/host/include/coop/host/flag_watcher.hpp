@@ -989,8 +989,11 @@ class FlagWatcher {
   Table dropped_counts_;  // end_window: the deltas a deciding load dropped, their counts still to be stated
   bool counts_wait() const {
     return loading_ || title_up_ || native_loading_ || native_loaded_ || (window_ && moved_) ||
-           (native_loads_ && title_load_due_);
+           (native_loads_ && title_load_due_) || (room_unsure_ && frames_ - join_since_ <= kSettleFrames);
   }
+  // Host, back after a drop (reset()): until the server names its room (FLAG_LOAD) what waited is not added. The same
+  // room: its players do not send it again, so it is ours to add. Another room (hosted again): it was the old one's.
+  bool room_unsure_ = false;
   void wait_count(const protocol::FlagEntry& delta);
   // Deltas that waited, now added; each named to the player it came from (the chat notices, the log).
   void add_waited(FlagStore& store, Table deltas);

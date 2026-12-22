@@ -6446,3 +6446,63 @@ TEST_CASE("flag watcher, host: the whole-table reset takes back a pickup the gro
   CHECK(theirs.get(had) == 0);
   CHECK(theirs.get(saved) == 1);
 }
+
+TEST_CASE("dungeon items: a key found between two loads in one window goes with the first save's game (H2)") {
+  // Its chest's Bool went with that game too: added to the second save, the key could be found twice.
+  KeyInLoad k(true);
+  k.t.host.note_save_load_start();
+  k.frames(3);
+  k.t.host.note_save_loaded(false, false);
+  k.guest_finds();
+  k.frames(5);
+  k.t.host.note_save_load_start();
+  k.frames(3);
+  k.t.keys(k.t.host_game, 1);
+  k.t.host.note_save_loaded(false, false);
+  k.frames(FlagWatcher::kSettleFrames + 10);
+  CHECK(k.t.keys(k.t.host_game) == 1);
+  CHECK(k.t.keys(k.t.guest_game) == 1);
+  CHECK(k.t.host.stats().counts_dropped == 1);
+}
+
+TEST_CASE("flag watcher: a token that came after the host's deciding save was in is no spend of the host's (H2)") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::host);
+  guard(w);
+  w.set_native_loads(true);
+  w.frame(store);
+  w.note_save_load_start();
+  w.frame(store);
+  store.tokens(7);
+  w.note_save_loaded(false, false);
+  CHECK(w.receive(proto::FlagState{2, {token_delta(1)}}));
+  w.frame(store);
+  w.take_progress_lines();
+  for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) w.frame(store);
+  CHECK(store.tokens() == 8);
+  for (const std::string& line : w.take_progress_lines()) {
+    CAPTURE(line);
+    CHECK(line.find("9 -> 8") == std::string::npos);
+  }
+}
+
+TEST_CASE("flag watcher: a host's waiting count change over a reconnect: added in the same room only (H2)") {
+  for (const std::uint32_t room : {7u, 8u}) {
+    CAPTURE(room);
+    TokenStore store = token_game();
+    FlagWatcher w(token_shared(), FlagRole::host);
+    CHECK(w.receive(proto::FlagLoad{7, 0}));
+    w.frame(store);
+    w.set_loading(true);
+    w.frame(store);
+    CHECK(w.receive(proto::FlagState{2, {token_delta(1)}}));
+    w.frame(store);
+    w.reset();  // a drop, or hosted again; our Link is back meanwhile
+    w.set_loading(false);
+    w.frame(store);
+    CHECK(store.tokens() == 5);
+    CHECK(w.receive(proto::FlagLoad{room, 0}));
+    for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) w.frame(store);
+    CHECK(store.tokens() == (room == 7 ? 6 : 5));
+  }
+}

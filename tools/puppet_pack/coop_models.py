@@ -42,6 +42,19 @@ TOP_DOCS = (".md", ".txt")
 # game's own item model names). Worn on the model's puppet as the item's copy <item>_Skin_<id> (skin.gear_items), on
 # your own Link as a self file; the game's item, which every other Link wears, is never changed.
 ARMOR_RE = re.compile(r"^Model/(Armor_(?:Adult|Child)_[A-Za-z0-9_]+)\.\1\.bfres\.zs$")
+# design-model-folder-weapons-0152 phase 1: a sword or sheath made for the model, beside its body, under the game's own
+# model file name (weapon_table reads which from the game's packs). On your own Link: a self file over the sword's pack,
+# as a tunic's; on puppets: copies <item>_Skin_<id>_W<k>, one per wearer in view (a sword's blade values live with its
+# model resource, look_items "Wearer copies"). A sheath is an actor of its own the sword names (WeaponParam
+# SheathName): <sheath>_Skin_<id>, named by the model's own sword only, so no other Link's sheath changes.
+LINK_SWORDS = ("Weapon_Sword_Kokiri", "Weapon_Sword_Master", "Weapon_Sword_Biggoron", "Weapon_Sword_Giant",
+               "Weapon_Sword_BrokenGiant")
+ITEM_FILE_RE = re.compile(r"^Model/((?:Weapon|Item)_[^/]*)$")
+SHIELD_RE = re.compile(r"^Model/(Weapon_Shield_(?:Deku|Hylian|Mirror))\.\1\.bfres\.zs$")
+SWORD_COPIES = 4        # W<k>: wearers of one model in view with its swords; a further one has the game's sword
+SHEATHS = True          # False: the folder's sheaths are left out (should the game refuse a sheath under a new name)
+SHAPE_HEAP = 0x8000     # an item's instance heap grows this much a shape or material over the game's piece (the
+SHAPE_PRE_HEAP = 0x1000  # Master Sword's three take ~0x6500 each over the Kokiri Sword's one), its render info this
 
 
 class ModelError(ValueError):
@@ -92,6 +105,200 @@ def gear_info_path(skin_id, item):
     return f"Component/ModelInfo/{gear_project(skin_id, item)}.engine__component__ModelInfo.bgyml"
 
 
+def weapon_info_path(skin_id, item):
+    """The sword's WeaponParam naming the model's sheath: a path of its own (the game keeps a param by its path, and
+    every other copy of the sword has the game's in its pack)."""
+    return f"Component/WeaponParam/CoopSkin_{skin_id}_{item}.game__component__WeaponParam.bgyml"
+
+
+def sword_copy(skin_id, item, k):
+    """The actor of a model's sword for its k-th wearer in view (coop_skins.h CopySlots)."""
+    return f"{item}_Skin_{skin_id}_W{k}"
+
+
+def sword_project(skin_id, item, k):
+    return f"{gear_project(skin_id, item)}_W{k}"
+
+
+def fmdb_tag(index):
+    """The FmdbName tag of the index-th model (0 first) for a piece that keeps the game's model project
+    (look_items.keeps_project, copy_fmdb): never a Look copy's L<k> or a wearer copy's B<letter>."""
+    from .look_items import COPY_CHARS
+    if not 0 <= index < len(COPY_CHARS):
+        raise ModelError(f"no name left for its piece (model {index + 1} of at most {len(COPY_CHARS)})")
+    return f"S{COPY_CHARS[index]}"
+
+
+def has_weapon_files(files):
+    return any(ITEM_FILE_RE.match(f) for f in files)
+
+
+def weapon_table(dicts, game_read, game_has):
+    """Link's swords and their sheaths, read from the game's packs: {"swords": {item: {"members", "project", "fmdbs"
+    (its model, then its sub models), "param" (its WeaponParam's path), "sheath" (the sheath's actor)}}, "sheaths":
+    {actor: {"members", "project", "fmdb"}}, "files": {model path: ("sword" | "sheath", project, fmdb)}}. A piece not
+    read is not in it (its file is then no model of Link's)."""
+    from . import look_items, sarc
+
+    def members_of(actor):
+        rel = f"Pack/Actor/{actor}.pack.zs"
+        return sarc.read(dicts.decompress(game_read(rel))) if game_has(rel) else None
+    swords, sheaths, files = {}, {}, {}
+    for item in LINK_SWORDS:
+        try:
+            members = members_of(item)
+            if members is None:
+                continue
+            _, proj, _ = look_items.model_info(members, item)
+            fmdbs = look_items.own_fmdbs(members, item)
+            param = (look_items.actor_components(members, item) or {}).get("WeaponRef")
+            param = param[1:] if isinstance(param, str) and param.startswith("?") else None
+            sheath = None
+            if param in members:
+                m = re.match(r"^Work/Actor/([A-Za-z0-9_]+)\.engine__actor__ActorParam\.gyml$",
+                             str(byml.loads(members[param]).get("SheathName")))
+                sheath = m.group(1) if m else None
+            if sheath is not None and sheath not in sheaths:
+                sm = members_of(sheath)
+                if sm is None:
+                    sheath = None
+                else:
+                    sf, sp, _ = look_items.model_info(sm, sheath)
+                    sheaths[sheath] = {"members": sm, "project": sp, "fmdb": sf}
+                    files[f"Model/{sp}.{sf}.bfres.zs"] = ("sheath", sp, sf)
+        except (ValueError, KeyError, AttributeError, struct.error, IndexError):   # not a pack read here
+            continue
+        swords[item] = {"members": members, "project": proj, "fmdbs": fmdbs, "param": param, "sheath": sheath}
+        for f in fmdbs:
+            files[f"Model/{proj}.{f}.bfres.zs"] = ("sword", proj, f)
+    return {"swords": swords, "sheaths": sheaths, "files": files}
+
+
+def weapon_file(rel, table):
+    """What a model folder's Model/Weapon_* or Item_* file is: "" when taken, else the plain line of a file left out
+    alone; ModelError when it refuses the folder; None when it is no such file."""
+    m = ITEM_FILE_RE.match(rel)
+    if m is None:
+        return None
+    name = m.group(1)
+    if name.endswith("_fracture.bfres.zs"):
+        return f"{rel} left out: the broken pieces stay the game's"
+    if SHIELD_RE.match(rel):
+        return f"{rel} left out: a shield in a model folder is not worn yet, the game's stays"
+    if table is not None and rel in table["files"]:
+        if table["files"][rel][0] == "sheath" and not SHEATHS:
+            return f"{rel} left out: the game's sheath stays"
+        return ""
+    if "_Dark" in name:
+        raise ModelError(f"{rel}: that piece is an enemy's, not Link's")
+    if ".anim." in name or "Land_HrlCity_MasterSword" in name:
+        raise ModelError(f"{rel}: the pedestal's sword and the clips stay the game's")
+    raise ModelError(f"{rel}: only swords and sheaths so far, under the game's own model file names ("
+                     + ", ".join(sorted(p[len("Model/"):] for p in (table or {"files": {}})["files"])) + ")")
+
+
+def check_weapons(romfs, files, dicts, read, game_read, game_has, game_table, table, name_taken=None):
+    """design-model-folder-weapons-0152: K3, K4, K5w, K7 and K10 of the folder's swords and sheaths. K5w: the skeleton is
+    the game's piece's exactly (the hand's bone, the back's, a rope's and a cloth's). Returns {model path: {"kind",
+    "project", "fmdb", "path" (the mod's file), "data", "size" (its table entry), "grown" (shapes or materials over the
+    game's)}}; ModelError on any refusal (the whole model, as its body)."""
+    name_taken = name_taken or game_has
+    tex_names = {f[len("Tex/"):-len(".bntx.zs")] for f in files if f.startswith("Tex/") and f.endswith(".bntx.zs")}
+    out = {}
+    for rel in files:
+        if weapon_file(rel, table) != "":
+            continue
+        kind, proj, fmdb = table["files"][rel]
+        entry = game_table.get(rel[:-3])
+        if not game_has(rel) or entry is None:
+            raise ModelError(f"{rel}: the game has no such model (or no size for it) to measure it by")
+        path = os.path.join(romfs, *rel.split("/"))
+        data = unpack(rel, read(path), dicts, MAX_MODEL_RAW)   # K3
+        try:
+            mine = bfres.Bfres(data)   # K4
+            game_data = dicts.decompress(game_read(rel))
+            game = bfres.Bfres(game_data)
+            ours, theirs = [[(b.name, b.parent) for b in m.skeleton()] for m in (mine, game)]
+        except (ValueError, struct.error, IndexError, KeyError, OSError) as e:
+            raise ModelError(f"{rel}: not a model the game reads ({e})")
+        if mine.model.name != fmdb:
+            raise ModelError(f"{rel}: its model is named {mine.model.name}, not {fmdb}")
+        if ours != theirs:
+            i = next((i for i, (a, b) in enumerate(zip(ours, theirs)) if a != b), min(len(ours), len(theirs)))
+            raise ModelError(f"{rel}: its bones are not the game's {kind}'s (bone {i}: "
+                             f"{ours[i][0] if i < len(ours) else '(none)'}, the game's "
+                             f"{theirs[i][0] if i < len(theirs) else '(none)'}): it would not sit in the hand or on "
+                             "the back")
+        if any(i >= len(ours) for i in mine.model.matrix_bones):
+            raise ModelError(f"{rel}: a skin index names a bone it does not have")
+        if any(s.skin_count > MAX_SKIN_COUNT for s in mine.model.shapes):
+            raise ModelError(f"{rel}: a shape with more than {MAX_SKIN_COUNT} skin indices per vertex")
+        theirs = _textures(game.model)
+        missing = sorted(t for t in _textures(mine.model)
+                         if t not in tex_names and t not in theirs and not name_taken(f"Tex/{t}.bntx.zs"))
+        if missing:
+            raise ModelError(f"{rel}: {len(missing)} textures are in neither the model nor the game ("
+                             + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+                             + "): a weapon ships every texture it names, under names of its own")
+        grown = max(len(mine.model.shapes) - len(game.model.shapes),
+                    len(mine.model.materials) - len(game.model.materials), 0)
+        out[rel] = {"kind": kind, "project": proj, "fmdb": fmdb, "path": path, "data": data, "grown": grown,
+                    "size": round_up(entry + max(0, len(data) - len(game_data)))}   # K10
+    return out
+
+
+def drop_variations(doc, fmdbs):
+    """A ModelInfo's or GameActorInfo row's ModelVariationAnims without the clips made for the models in 'fmdbs'
+    (<fmdb>_Color.fmab): they put the game's textures on a material of the game's name."""
+    anims = doc.get("ModelVariationAnims")
+    if isinstance(anims, list):
+        kept = [a for a in anims if not (isinstance(a, dict) and variation_of(str(a.get("Fmab"))) in fmdbs)]
+        doc.pop("ModelVariationAnims")
+        if kept:
+            doc["ModelVariationAnims"] = kept
+    return doc
+
+
+def variation_of(fmab):
+    """The model a colour clip is made for: .../Weapon_Sword_Biggoron_Color.fmab -> Weapon_Sword_Biggoron."""
+    name = fmab.rsplit("/", 1)[-1]
+    name = name[:-len(".fmab")] if name.endswith(".fmab") else name
+    return name[:-len("_Color")] if name.endswith("_Color") else name
+
+
+def sword_pack(members, item, param, actor, info_path, projects, made, sheath, skin_id):
+    """(members, ActorParam bytes, ModelInfo bytes or None, WeaponParam bytes or None) of a sword of a model. 'actor':
+    the copy's name, or the item's own for the wearer's self file. 'projects' {fmdb: the project its model is in}: the
+    item's whole ModelInfo with those moved (none: the item's own kept). 'made': the fmdbs the model brings (their colour
+    clips go). 'sheath': the sheath actor it names, or None."""
+    from . import look_items
+    ap_path = look_items.actor_param_path(item)
+    doc = byml.loads(members[ap_path])
+    comps = doc.setdefault("Components", {})
+    out = {k: v for k, v in members.items() if k != ap_path}
+    info = weapon = None
+    if projects:
+        _, project_, _ = look_items.model_info(members, item)
+        new = look_items.copy_model_info(members, item, actor, project_)   # (the whole info, its $parents merged)
+        new["ModelProjectName"] = projects.get(new["FmdbName"], project_)
+        if isinstance(new.get("SubModels"), list):
+            new["SubModels"] = [dict(m, ModelProjectName=projects[m["FmdbName"]])
+                                if isinstance(m, dict) and m.get("ModelProjectName") == project_
+                                and m.get("FmdbName") in projects else m for m in new["SubModels"]]
+        info = byml.dumps(drop_variations(new, made))
+        comps["ModelInfoRef"] = "?" + info_path
+        out[info_path] = info
+    if sheath is not None:
+        wp = byml.loads(members[param])
+        wp["SheathName"] = f"Work/Actor/{sheath}.engine__actor__ActorParam.gyml"
+        weapon = byml.dumps(wp)
+        comps["WeaponRef"] = "?" + weapon_info_path(skin_id, item)
+        out[weapon_info_path(skin_id, item)] = weapon
+    ap = byml.dumps(doc)
+    out[look_items.actor_param_path(actor)] = ap
+    return out, ap, info, weapon
+
+
 def scan(mod_dir):
     """K1/K2 on the whole folder, before anything is read: [(path from the folder, size)]. ModelError for a link,
     a code file or folder, more than MAX_FILES files or MAX_TOTAL bytes."""
@@ -133,9 +340,10 @@ def model_only_romfs(mod_dir):
     return None
 
 
-def check_layout(mod_dir, romfs, files):
+def check_layout(mod_dir, romfs, files, weapons=None):
     """K1 for the model-only form: only romfs/Model/Player_<Age>.Player_<Age>.bfres.zs, romfs/Tex/*.bntx.zs, and at
-    the folder's top coop-model.json and notes (.md/.txt). 'files': scan()'s list."""
+    the folder's top coop-model.json and notes (.md/.txt). 'files': scan()'s list; 'weapons': weapon_table() when the
+    folder has a weapon's file. Returns the lines of the files left out alone (weapon_file)."""
     top = os.path.relpath(romfs, mod_dir).replace(os.sep, "/")
     head = "" if top == "." else top + "/"
     models = {player_model(v) for v in ("Child", "Adult")}
@@ -143,6 +351,7 @@ def check_layout(mod_dir, romfs, files):
     def top_doc(name):
         return "/" not in name and (name == META_FILE or name.lower().endswith(TOP_DOCS))
     bad = []
+    notes = []
     for rel, _ in files:
         if head and not rel.startswith(head):
             if not top_doc(rel):
@@ -153,11 +362,18 @@ def check_layout(mod_dir, romfs, files):
             continue
         if not head and top_doc(r):
             continue
+        note = weapon_file(r, weapons)
+        if note is not None:
+            if note:
+                notes.append(note)
+            continue
         bad.append(rel)
     if bad:
         raise ModelError(", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
                          + ": not a model's file (only romfs/Model/Player_<Age>.Player_<Age>.bfres.zs, a tunic's "
-                         "romfs/Model/Armor_<Age>_<name>.Armor_<Age>_<name>.bfres.zs and romfs/Tex/*.bntx.zs)")
+                         "romfs/Model/Armor_<Age>_<name>.Armor_<Age>_<name>.bfres.zs, a sword's or sheath's "
+                         "romfs/Model/Weapon_*.bfres.zs and romfs/Tex/*.bntx.zs)")
+    return notes
 
 
 def romfs_files(romfs, files=None, mod_dir=None):

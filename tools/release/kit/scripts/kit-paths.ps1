@@ -3904,7 +3904,8 @@ function Get-KitCoopModelArgs([string]$ProfileDir) {
 # romfs\Pack\Actor\Player_<Age>.pack.zs for you only, as your own tunic is (Set-KitSelfTunic). What was there before
 # (the pack's own liftable Player_Child, or nothing) is kept in coop_skin_self\_base and put back when you wear Link
 # again. Phase 3: a model's tunics too (self_files Pack/Actor/Armor_<Age>_<name>.pack.zs, the game's tunic naming the
-# model's), kept and put back the same way. Returns the files put in.
+# model's), kept and put back the same way; and its swords (design-model-folder-weapons-0152: Pack/Actor/Weapon_Sword_*).
+# Returns the files put in.
 function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     $romfs = Join-Path $PackDir 'romfs'
     $base = Join-Path $PackDir 'coop_skin_self\_base'
@@ -3915,7 +3916,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
             foreach ($s in @($json.skins)) {
                 if ("$($s.id)" -ine $Id -or -not $s.self_files) { continue }
                 foreach ($f in $s.self_files.PSObject.Properties) {
-                    if ($f.Name -match '^Pack/Actor/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
+                    if ($f.Name -match '^Pack/Actor/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+|Weapon_(Sword|Shield)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+|Weapon_(Sword|Shield)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
                         $src = Join-Path $PackDir $f.Value
                         if (Test-Path -LiteralPath $src -PathType Leaf) { $put[$f.Name] = $src }
                     }
@@ -3928,7 +3929,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     foreach ($k in $put.Keys) { $names[[System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileNameWithoutExtension($k))] = $true }
     if (Test-Path -LiteralPath $base -PathType Container) {
         foreach ($f in @(Get-ChildItem -LiteralPath $base -File -ErrorAction SilentlyContinue)) {
-            if ($f.Name -match '^(Armor_(Adult|Child)_[A-Za-z0-9_]+)\.(pack\.zs|none)$') { $names[$Matches[1]] = $true }
+            if ($f.Name -match '^(Armor_(Adult|Child)_[A-Za-z0-9_]+|Weapon_(Sword|Shield)_[A-Za-z0-9_]+)\.(pack\.zs|none)$') { $names[$Matches[1]] = $true }
         }
     }
     foreach ($n in @($names.Keys)) {
@@ -3956,6 +3957,22 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     return @($put.Keys)
 }
 
+# What of you a worn model shows, for the start's line: 'child, adult; 2 tunics; Kokiri Sword' ($Files: the romfs paths
+# Set-KitSelfModel put in).
+function Get-KitModelPieces([string[]]$Files) {
+    $n = @($Files | ForEach-Object { ("$_" -replace '^Pack/Actor/', '') -replace '\.pack\.zs$', '' })
+    $out = @()
+    $ages = @(@('Child', 'Adult') | Where-Object { $n -contains "Player_$_" } | ForEach-Object { $_.ToLowerInvariant() })
+    if ($ages.Count) { $out += ($ages -join ', ') }
+    $tunics = @($n | Where-Object { $_ -like 'Armor_*' }).Count
+    if ($tunics) { $out += $(if ($tunics -eq 1) { '1 tunic' } else { "$tunics tunics" }) }
+    $names = [ordered]@{ Weapon_Sword_Kokiri = 'Kokiri Sword'; Weapon_Sword_Master = 'Master Sword'; Weapon_Sword_Biggoron = "Biggoron's Sword"
+        Weapon_Sword_Giant = "Giant's Knife"; Weapon_Sword_BrokenGiant = "broken Giant's Knife" }
+    $w = @($names.Keys | Where-Object { $n -contains $_ } | ForEach-Object { $names[$_] })
+    if ($w.Count) { $out += ($w -join ', ') }
+    return ($out -join '; ')
+}
+
 # The model you wear: <profile>\coop-model.txt (its first line, an installed model's id; empty or no file: Link). The
 # game gets it as LICHII_COOP_SKIN (CoopPuppetConfig: it sends that model's hash as MOD_DATA coop/skin). Returns the id
 # or ''. LICHII_COOP_SKINS=0: off (nothing worn, nothing sent, nobody shown in a model).
@@ -3972,7 +3989,7 @@ function Set-KitCoopModelEnv([string]$ProfileDir, [string]$PackDir = '') {
     # Phase 2: your own Link in it (its Player packs over the pack's), or back to the pack's own.
     $own = if ($PackDir -and (Test-Path -LiteralPath (Join-Path $PackDir 'coop_puppet.json'))) { @(Set-KitSelfModel $PackDir $id) } else { @() }
     if ($id -and -not $own.Count) { Write-Host "Your model: $id is not in the puppet pack yet (it is made at the next pack make): you stay Link for now." }
-    if ($id) { $env:LICHII_COOP_SKIN = $id; Write-Host "Your model: $id (the others see it when they have the same model installed)." }
+    if ($id) { $env:LICHII_COOP_SKIN = $id; $pieces = Get-KitModelPieces $own; Write-Host "Your model: $id$(if ($pieces) { " ($pieces)" }). The others see it when they have the same model installed." }
     elseif ($env:LICHII_COOP_SKIN) { Remove-Item env:LICHII_COOP_SKIN }
     # Phase 2: the menu's Model row: the models the pack has (LICHII_COOP_MODELS, "A,B") and the file its choice goes to.
     $ids = @()

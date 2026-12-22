@@ -57,7 +57,7 @@ TEST_CASE("fix-dmt-rocks-spawn-guard-0152: every other actor the module sends as
   }
   for (const std::string_view name : guard::BossMinions()) {
     INFO(std::string(name));
-    CHECK_FALSE(CoopObjects::MinionMaker(name).empty());
+    CHECK((!CoopObjects::MinionMaker(name).empty() || CoopObjects::IsHatchling(name)));  // (Gohma's larva: hatched)
     CHECK(guard::KindOf(name, false) == guard::Kind::enemy);
   }
 }

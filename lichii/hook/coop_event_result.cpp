@@ -1065,6 +1065,23 @@ std::set<std::uint64_t> FollowKeepers(std::string_view scene, const std::functio
     return out;
 }
 
+std::map<std::uint64_t, std::array<float, 3>> FollowSpots(std::string_view scene) {
+    std::map<std::uint64_t, std::array<float, 3>> out;
+    for (const auto& t : kTriggers) {
+        if (t.kind != Trigger::follow || t.scene != scene) continue;
+        for (const auto& s : CoopEyeSwitch::Switches()) {
+            if (s.event != t.event || s.scene != scene) continue;
+            if (s.actor.find("StepSwitch") == std::string_view::npos &&
+                s.actor.find("Stepswitch") == std::string_view::npos) {
+                continue;
+            }
+            out.emplace(t.id, s.at);
+            break;
+        }
+    }
+    return out;
+}
+
 Hold HoldFor(std::string_view scene, const std::set<std::string>& applied,
              const std::function<bool(const std::string&)>& played,
              const std::function<bool(std::uint64_t)>& have_key, const std::set<std::string>& given_up,

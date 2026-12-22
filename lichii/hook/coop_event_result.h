@@ -326,6 +326,9 @@ private:
 // 0 and the largest of each linked group. coop_world (WorldSync::SetTriggerKeepers) keeps another game's move, rest
 // place and fall of a keeper until it is no keeper any more (the event played here, or a scene change).
 std::set<std::uint64_t> FollowKeepers(std::string_view scene, const std::function<bool(const std::string&)>& played);
+// fix-deku-blocks-0152 (3.1): the step switch each follow keeper of `scene` may rest on, by keeper, from the event's
+// switch line (coop_eye_switch.h). A keeper not here (a hammer switch, a pillar, a switch with no line) is held whole.
+std::map<std::uint64_t, std::array<float, 3>> FollowSpots(std::string_view scene);
 
 // Frames an output must read back 1 (after our set, or already) to count as set; and how long one event is tried.
 inline constexpr int kApplyFrames = 3;

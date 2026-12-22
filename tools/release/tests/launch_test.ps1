@@ -351,6 +351,19 @@ try {
     Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
     [void](Set-KitCoopModelEnv $cmoProfile)
     Check (-not (Test-Path (Join-Path $cmoActor 'Armor_Adult_Zora.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Player_Adult.pack.zs')) -eq 'pack own adult') 'coop-models P3: back to Link: the game''s own tunic again (the model''s file gone)'
+    # fix-custom-model-pause-preview-0152: the pause menu's own Link (PouchPlayer_<Age>) wears the model too, and is the
+    # game's again (no file) with Link; a model of one age brings that age's only.
+    Write-File (Join-Path $cmoPack 'coop_skin_self\SSLinkv2\PouchPlayer_Adult.pack.zs') 'menu adult'
+    Write-File (Join-Path $cmoPack 'coop_puppet.json') ('{"actors": [], "skins": [{"id": "SSLinkv2", "self_files": {' +
+        '"Pack/Actor/Player_Adult.pack.zs": "coop_skin_self/SSLinkv2/Player_Adult.pack.zs", ' +
+        '"Pack/Actor/PouchPlayer_Adult.pack.zs": "coop_skin_self/SSLinkv2/PouchPlayer_Adult.pack.zs"}}]}')
+    Write-File (Join-Path $cmoProfile 'coop-model.txt') 'SSLinkv2'
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    Check ((Get-Content -Raw (Join-Path $cmoActor 'PouchPlayer_Adult.pack.zs')) -eq 'menu adult' -and -not (Test-Path (Join-Path $cmoActor 'PouchPlayer_Child.pack.zs'))) 'coop-models: the pause menu Link wears the model too (its age only)'
+    Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    Check (-not (Test-Path (Join-Path $cmoActor 'PouchPlayer_Adult.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Player_Adult.pack.zs')) -eq 'pack own adult') 'coop-models: back to Link: the pause menu Link is the game own again'
     foreach ($v in 'LICHII_COOP_SKIN', 'LICHII_COOP_MODELS', 'LICHII_COOP_MODEL_FILE') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $pa526 = @(Get-KitPackArgs 'T' '' '')
     Check ($pa526.Count -ge 4 -and $pa526[0] -eq '-I' -and $pa526[1] -eq '-B' -and $pa526[2] -eq '-u' -and $pa526[3] -eq 'T') "row 526: the kit's pack command runs python -I -B -u <tool> [$pa526]"

@@ -268,6 +268,38 @@ class WeaponLooksTest(unittest.TestCase):
                         self.assertGreater(leaf["PositionZ"], 0)
         self.assertNotIn("Bone", t["Weapon_Range_Hookshot"]["Coop_Look_Frost"][0])   # (its own assets name none)
 
+    def test_two_swords_wear_their_own_edge(self):
+        # (design-element-fx-0152 P1: Master Sword light, Kokiri Sword forest; the other swords the shared Edge)
+        t = weapon_looks.table()
+        edge = {u: [lf["RuntimeAssetName"] for lf in t[u]["Coop_Look_Edge"]] for u in weapon_looks.SWORDS}
+        shared = [s for s, *_ in weapon_looks.LOOKS["Edge"]]
+        self.assertEqual(edge.pop("Weapon_Sword_Master"), ["Wpn_ItemArrowLight_ChargeLoop_01", "Wpn_ArrowLight_Trail_00"])
+        self.assertEqual(edge.pop("Weapon_Sword_Kokiri"), ["Env_KokiriForest_Insect", "Env_LeafFall_Ply_00"])
+        self.assertEqual(list(edge.values()), [shared] * 3)
+        for user in ("Weapon_Sword_Master", "Weapon_Sword_Kokiri"):   # (every other kind stays the shared one)
+            self.assertEqual(list(weapon_looks.PIECES[user].looks), ["Edge"])
+        # the leaves come out beside the blade once their emitter's own offset is added
+        insects, leaves = t["Weapon_Sword_Kokiri"]["Coop_Look_Edge"]
+        self.assertAlmostEqual(leaves["PositionY"] + weapon_looks.LEAF_UP, 0.2)
+        self.assertAlmostEqual(leaves["PositionZ"] - weapon_looks.LEAF_AHEAD, insects["PositionZ"])
+        self.assertEqual(leaves["Scale"], 1.0)   # (a scale would scale that offset too)
+
+    def test_own_edge_leaves_written_and_read_back(self):
+        e = elink.ELink(fixture())
+        want = [lf for u in ("Weapon_Sword_Master", "Weapon_Sword_Kokiri")
+                for lf in weapon_looks.leaves(weapon_looks.PIECES[u], "Edge")]
+        e.add_blend_key("Item_Hammer", "Coop_Look_Edge", want)
+        e2 = elink.ELink(e.write())
+        e2.check()
+        u = e2.user("Item_Hammer")
+        got = [e2.decode_asset(c[8]) for c in u.calls if c[1] != elink.CONTAINER]
+        got = {a["RuntimeAssetName"]: a for a in got if a.get("RuntimeAssetName") in {w["RuntimeAssetName"] for w in want}}
+        self.assertEqual(len(got), len(want))
+        for w in want:
+            for k in ("Scale", "PositionY", "PositionZ", "EmitterVolumeScale"):
+                if k in w:
+                    self.assertAlmostEqual(got[w["RuntimeAssetName"]][k], w[k], places=5)
+
     def test_every_item_row_has_a_piece_or_a_named_none(self):
         # (design-trial-weapon-looks-noelem-0144 A3 table test: each Kind::item row maps to one key kind by its
         # HitBlock, and to a piece user wearing that key, or to a named "none")

@@ -114,7 +114,7 @@ std::span<const Place> Places();
 // the Banc files by tools/puppet_pack/boss_doors.py (generated rows; run the tool again, do not edit). Kept apart
 // from Places() on purpose: a door entry is one game's own, never a shared played event (HavePlayedEvent), so these
 // events must never reach the shared decider. The door actors are Obj_<Dungeon>_SwitchShutter_* (no "Boss" in the
-// name, so CoopHvSpirit::BossDoor matches none of them): find the door by its place.
+// name): find the door by its place, as a spirit does (CoopHvSpiritGame::BossRoomBehind).
 struct BossDoor {
     std::uint8_t boss;                // CoopBoss::Rooms() index (BOSS_SCENE boss 0-7)
     std::string_view scene;           // Banc folder

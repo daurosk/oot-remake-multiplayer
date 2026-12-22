@@ -1581,6 +1581,13 @@ void Sync::Receive(const proto::Message& message) {
     if (const auto* p = std::get_if<proto::PlayerSample>(&message)) {
         if (p->player_number != proto::kPlayerSelf) {
             std::lock_guard lock(inbox_mutex_);
+            // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free: a late one never sets back where
+            // the player is (older than the newest taken, proto::late_stamp).
+            proto::SampleTime& newest = newest_player_[p->player_number];
+            if (proto::late_stamp(p->time, newest)) {
+                return;
+            }
+            newest = p->time;
             if (p->scene) {
                 scenes_[p->player_number] = {*p->scene, p->time.server_time_us};
             }
@@ -6187,8 +6194,14 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             if (const auto h = held_.find(sample->id); h != held_.end()) {
                 h->second.heard_us = now_us;  // its owner still has it
-                if (sample->state.position && Finite(*sample->state.position)) {
+                // design-sync-smoothness-0152 P2: a late sample (order-free) never sets its place back.
+                const std::uint64_t sent = sample->state.time.server_time_us;
+                if (sample->state.position && Finite(*sample->state.position) &&
+                    !proto::late_stamp(sent, h->second.sent_us)) {
                     h->second.position = *sample->state.position;
+                    if (sent != 0) {
+                        h->second.sent_us = sent;
+                    }
                 }
             }
             Object* o = find(sample->id);

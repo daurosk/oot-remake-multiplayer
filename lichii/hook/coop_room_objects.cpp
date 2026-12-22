@@ -63,7 +63,7 @@ constexpr Placement kPlacements[] = {
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {-77.2f, 120.0f, -1.0f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {-77.2f, 125.5f, -1.0f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 94.5f, -3.5f}, "RideOnPlayer"},
-    {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 100.0f, -3.5f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
+    {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 100.0f, -3.5f}, "IsInPlayer+IsTargetFloor+PlayerSensor+RideOnPlayer"},
     {"GerudoFortress", "Land_GerudoValley_lift_A_01", {43.6f, 122.1f, -70.9f}, ""},
     {"GerudoTrainingGround", "GroundControlActor_ResidentMoveTo", {-2.0f, 103.8f, -105.0f}, ""},
     {"GerudoTrainingGround", "GroundControlActor_Rotate", {-2.2f, 107.9f, -82.1f}, "RotateAxisX"},
@@ -78,6 +78,10 @@ constexpr Placement kPlacements[] = {
     {"IceCavern", "Obj_MoveSpike_A_02", {15.2f, 103.2f, -58.8f}, ""},
     {"InsideGanonCastle", "GroundControlActor_ResidentMoveTo", {47.0f, 99.6f, 37.9f}, ""},
     {"InsideGanonCastle", "GroundControlActor_Rotate", {-39.4f, 103.0f, -61.7f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {25.9f, 104.2f, 34.8f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {34.6f, 104.2f, 29.9f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {40.2f, 104.2f, 59.6f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {49.0f, 104.2f, 54.6f}, ""},
     {"InsideGanonCastle", "Obj_InsideGanonCastle_ExtendingPlatform_A_01", {42.0f, 100.9f, 40.8f}, ""},
     {"InsideGanonCastle", "Obj_MoveSpike_A_01", {-29.6f, 103.9f, 20.3f}, ""},
     {"InsideGanonCastle", "Obj_MoveSpike_A_01", {-23.9f, 103.9f, 10.4f}, ""},
@@ -88,7 +92,7 @@ constexpr Placement kPlacements[] = {
     {"InsideJabuJabuBelly", "GroundControlActor_ResidentMoveTo", {45.7f, 83.9f, -56.6f}, ""},
     {"InsideJabuJabuBelly", "GroundControlActor_ResidentMoveTo", {46.1f, 83.9f, -51.7f}, ""},
     {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_ElevatorLift_A_01", {-32.4f, 83.0f, -93.3f}, "IsTargetFloor+RideOnPlayer"},
-    {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_ElevatorLift_A_02", {-32.4f, 81.8f, -93.3f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
+    {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_ElevatorLift_A_02", {-32.4f, 81.8f, -93.3f}, "IsInPlayer+IsTargetFloor+PlayerSensor+RideOnPlayer"},
     {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_MoveFloor_A_01", {0.3f, 91.0f, -42.6f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"InsideTheDekuTree", "GroundControlActor_ResidentMoveTo", {-27.5f, 87.5f, 28.1f}, ""},
     {"InsideTheDekuTree", "GroundControlActor_ResidentMoveTo", {-0.6f, 52.0f, 58.2f}, ""},
@@ -106,6 +110,12 @@ constexpr Placement kPlacements[] = {
     {"KakarikoVillage", "GroundControlActor_ResidentMoveTo", {-30.6f, 119.5f, -13.6f}, ""},
     {"KakarikoVillage", "GroundControlActor_ResidentMoveTo", {-23.6f, 101.2f, 46.4f}, ""},
     {"Market", "GroundControlActor_SimpleMoveTo", {-43.1f, 102.2f, 1.4f}, "MoveToPosX"},
+    {"ShadowTemple", "Obj_Fan_A_01", {69.7f, 57.2f, 4.4f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {71.8f, 57.3f, 18.4f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {89.8f, 57.3f, 6.4f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {99.6f, 53.3f, 13.5f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {104.7f, 53.3f, -0.7f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {109.6f, 53.3f, 13.5f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_01", {20.6f, 56.4f, 87.4f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_01", {33.4f, 52.5f, 33.1f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_01", {61.0f, 56.0f, 18.4f}, ""},
@@ -114,6 +124,11 @@ constexpr Placement kPlacements[] = {
     {"ShadowTemple", "Obj_MoveSpike_A_01", {112.1f, 52.0f, -21.9f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_02", {49.8f, 56.4f, 80.0f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_02", {53.4f, 56.4f, 80.0f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 61.4f, 84.7f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 63.2f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 72.7f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {106.4f, 75.4f, 17.9f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {106.4f, 75.4f, 34.1f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_MoveFloor_A_01", {56.9f, 51.0f, 57.9f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_MoveFloor_A_02", {71.2f, 58.2f, 81.2f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_MoveFloor_A_02", {71.2f, 59.1f, 92.3f}, ""},
@@ -124,6 +139,8 @@ constexpr Placement kPlacements[] = {
     {"ShadowTemple", "Obj_ShadowTemple_RotateBlade_A_01", {83.9f, 87.2f, -29.7f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_RotateBlade_GlassTruth_A_01", {145.4f, 61.4f, 96.7f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_RotateFloor_A_01", {-215.4f, 41.3f, -43.6f}, "IsOn"},
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f}, "PlayerSensor+SyncIn+isActive+isStop"},
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-176.7f, 41.3f, -66.8f}, "PlayerSensor+SyncIn+isActive+isStop"},
     {"SpiritTemple", "GroundControlActor_ResidentMoveTo", {-0.0f, 157.0f, -54.7f}, ""},
     {"SpiritTemple", "Land_SpiritTemple_ElevatorMirror_A_01", {0.0f, 157.0f, -56.7f}, ""},
     {"SpiritTemple", "Land_SpiritTemple_ElevatorPit_A_01", {0.0f, 153.1f, -54.7f}, ""},
@@ -231,6 +248,63 @@ constexpr SwitchPlug kSwitchPlugs[] = {
     {"WaterTemple", "Obj_SwitchHit_A_02", {-38.6f, 94.0f, -15.8f}, "OnState", "", ""},  // Obj_WaterTemple_SwitchShutter_A_07
     {"WaterTemple", "Obj_SwitchHit_A_06", {-28.5f, 111.5f, 3.5f}, "OnState", "", ""},  // Obj_WaterTemple_Fountain_A_01
     {"WaterTemple", "Obj_SwitchHit_A_06", {52.1f, 110.0f, -23.2f}, "OffState", "", ""},  // Obj_WaterTemple_Fountain_A_01
+    // sync-holes p1: the fire plugs (FIRE_PLUGS). A line that raises an event asker has the guard "own": held only
+    // while our own player's torch of the same event burns (CoopRoomObjects::kOwnGuard).
+    {"DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {36.2f, 100.0f, -59.7f}, "Burning", "own", "DodongoCavern_Gimmick_CandleStickShutter"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks DodongoCavern_Gimmick_CandleStickShutter
+    {"DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {40.8f, 100.0f, -41.1f}, "Burning", "own", "DodongoCavern_Gimmick_CandleStickShutter"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks DodongoCavern_Gimmick_CandleStickShutter
+    {"DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {49.5f, 100.0f, -64.1f}, "Burning", "own", "DodongoCavern_Gimmick_CandleStickShutter"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks DodongoCavern_Gimmick_CandleStickShutter
+    {"GoronCity", "Obj_CandleStick_A_02", {-2.7f, 102.2f, 22.1f}, "Burning", "", ""},  // TriggerGameDataSetBoolTrue[GoronCity_CandleStickNearGoron_IsOn]
+    {"GoronCity", "Obj_CandleStick_TimeExtinguish_A_01", {-4.7f, 99.0f, 8.7f}, "Burning", "own", "GoronCity_LargePot"},  // Obj_CandleStick_TimeExtinguish_A_01+Obj_GoronCity_LargePotLid_A_01+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[HavePlayedEvent.Dm_Goron_0010]; asks GoronCity_LargePot
+    {"GoronCity", "Obj_CandleStick_TimeExtinguish_A_01", {1.8f, 99.0f, 9.7f}, "Burning", "own", "GoronCity_LargePot"},  // Obj_CandleStick_TimeExtinguish_A_01+Obj_GoronCity_LargePotLid_A_01+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[HavePlayedEvent.Dm_Goron_0010]; asks GoronCity_LargePot
+    {"GoronCity", "Obj_CandleStick_TimeExtinguish_A_01", {2.5f, 99.0f, -8.8f}, "Burning", "own", "GoronCity_LargePot"},  // Obj_CandleStick_TimeExtinguish_A_01+Obj_GoronCity_LargePotLid_A_01+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[HavePlayedEvent.Dm_Goron_0010]; asks GoronCity_LargePot
+    {"GoronCity", "Obj_CandleStick_TimeExtinguish_A_01", {7.0f, 99.0f, 1.8f}, "Burning", "own", "GoronCity_LargePot"},  // Obj_CandleStick_TimeExtinguish_A_01+Obj_GoronCity_LargePotLid_A_01+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[HavePlayedEvent.Dm_Goron_0010]; asks GoronCity_LargePot
+    {"HountedWasteland", "Obj_CandleStick_A_02", {12.7f, 86.9f, -98.5f}, "Burning", "own", "HountedWasteland_Ruins_AppearTreasureBox"},  // Gimmick_TreasureBoxAppear_Fall_c6e5.logic.module+OperateANDFixInputTrue; asks HountedWasteland_Ruins_AppearTreasureBox
+    {"HountedWasteland", "Obj_CandleStick_A_02", {19.3f, 86.9f, -98.5f}, "Burning", "own", "HountedWasteland_Ruins_AppearTreasureBox"},  // Gimmick_TreasureBoxAppear_Fall_c6e5.logic.module+OperateANDFixInputTrue; asks HountedWasteland_Ruins_AppearTreasureBox
+    {"HyruleField", "Obj_CandleStick_TimeExtinguish_A_01", {-220.0f, 97.9f, 445.9f}, "Burning", "own", "TreasureBoxAppear_Magic"},  // Gimmick_TreasureBoxAppear_Magic_bce2.logic.module+Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks TreasureBoxAppear_Magic
+    {"HyruleField", "Obj_CandleStick_TimeExtinguish_A_01", {-218.1f, 97.9f, 454.2f}, "Burning", "own", "TreasureBoxAppear_Magic"},  // Gimmick_TreasureBoxAppear_Magic_bce2.logic.module+Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks TreasureBoxAppear_Magic
+    {"HyruleField", "Obj_CandleStick_TimeExtinguish_A_01", {-211.7f, 97.9f, 444.0f}, "Burning", "own", "TreasureBoxAppear_Magic"},  // Gimmick_TreasureBoxAppear_Magic_bce2.logic.module+Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks TreasureBoxAppear_Magic
+    {"HyruleField", "Obj_CandleStick_TimeExtinguish_A_01", {-201.5f, 98.4f, 457.5f}, "Burning", "own", "TreasureBoxAppear_Magic"},  // Gimmick_TreasureBoxAppear_Magic_bce2.logic.module+Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks TreasureBoxAppear_Magic
+    {"InsideGanonCastle", "Obj_CandleStick_TimeExtinguish_A_01", {18.1f, 103.5f, 19.2f}, "Burning", "own", "InsideGanonCastle_Dungeon_ShutterOpen_02_01"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateANDFixInputTrue+TriggerGameDataSetBoolTrue[InsideGanonCastle_NaviHint_02_01]; asks InsideGanonCastle_Dungeon_ShutterOpen_02_01
+    {"InsideGanonCastle", "Obj_CandleStick_TimeExtinguish_A_01", {20.8f, 104.0f, 23.7f}, "Burning", "own", "InsideGanonCastle_Dungeon_ShutterOpen_02_01"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateANDFixInputTrue+TriggerGameDataSetBoolTrue[InsideGanonCastle_NaviHint_02_01]; asks InsideGanonCastle_Dungeon_ShutterOpen_02_01
+    {"InsideGanonCastle", "Obj_CandleStick_TimeExtinguish_A_01", {24.9f, 103.5f, 15.2f}, "Burning", "own", "InsideGanonCastle_Dungeon_ShutterOpen_02_01"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateANDFixInputTrue+TriggerGameDataSetBoolTrue[InsideGanonCastle_NaviHint_02_01]; asks InsideGanonCastle_Dungeon_ShutterOpen_02_01
+    {"InsideGanonCastle", "Obj_CandleStick_TimeExtinguish_A_01", {27.6f, 104.0f, 19.8f}, "Burning", "own", "InsideGanonCastle_Dungeon_ShutterOpen_02_01"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateANDFixInputTrue+TriggerGameDataSetBoolTrue[InsideGanonCastle_NaviHint_02_01]; asks InsideGanonCastle_Dungeon_ShutterOpen_02_01
+    {"InsideGanonCastle", "Obj_CandleStick_TimeExtinguish_A_01", {29.2f, 107.9f, 30.4f}, "Burning", "own", "InsideGanonCastle_Dungeon_ShutterOpen_02_01"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateANDFixInputTrue+TriggerGameDataSetBoolTrue[InsideGanonCastle_NaviHint_02_01]; asks InsideGanonCastle_Dungeon_ShutterOpen_02_01
+    {"InsideGanonCastle", "Obj_CandleStick_TimeExtinguish_A_01", {35.1f, 105.6f, -67.3f}, "Burning", "own", "InsideGanonCastle_Dungeon_FocusOnGimmick_08_01"},  // Obj_InsideGanonCastle_GlassTruth_A_05+OperateAND+OperateANDFixInputTrue+TriggerGameDataSetBoolTrue[InsideGanonCastle_Dungeon_Room08_CandleWasReset]+TriggerGameDataSetBoolTrue[InsideGanonCastle_Room08_Candle_ON]; asks InsideGanonCastle_Dungeon_FocusOnGimmick_08_01
+    {"InsideTheDekuTree", "Obj_CandleStick_TimeExtinguish_A_01", {-67.0f, 82.3f, 37.6f}, "Burning", "own", "InsideTheDekuTree_Gimmick_RoomH_CandleStick"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks InsideTheDekuTree_Gimmick_RoomH_CandleStick
+    {"InsideTheDekuTree", "Obj_CandleStick_TimeExtinguish_A_01", {-63.8f, 82.3f, 45.6f}, "Burning", "own", "InsideTheDekuTree_Gimmick_RoomH_CandleStick"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks InsideTheDekuTree_Gimmick_RoomH_CandleStick
+    {"InsideTheDekuTree", "Obj_CandleStick_TimeExtinguish_A_01", {-59.8f, 82.3f, 38.0f}, "Burning", "own", "InsideTheDekuTree_Gimmick_RoomH_CandleStick"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR; asks InsideTheDekuTree_Gimmick_RoomH_CandleStick
+    {"InsideTheDekuTree", "Obj_SwitchCandleStick_A_02", {-12.9f, 79.4f, -10.5f}, "Burning", "", ""},  // TriggerDungeonRoomStepForward
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {9.0f, 89.6f, 44.6f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {9.1f, 89.6f, 46.3f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {9.6f, 89.6f, 43.0f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {9.6f, 89.6f, 47.9f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {10.7f, 89.6f, 41.7f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {10.7f, 89.6f, 49.2f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {12.2f, 89.6f, 40.8f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {12.2f, 89.6f, 50.0f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {15.5f, 89.6f, 40.9f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {15.5f, 89.6f, 50.0f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {17.0f, 89.6f, 41.7f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {17.0f, 89.6f, 49.2f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.1f, 89.6f, 43.0f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.1f, 89.6f, 47.9f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.6f, 89.6f, 44.6f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {18.7f, 89.6f, 46.3f}, "Burning", "own", "Dm_ShadowTemple_0000"},  // OperateAND+OperateANDFixInputTrue+OperateORFixInputTrue; asks Dm_ShadowTemple_0000
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f}, "isBurning", "", ""},  // OperateAND+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_B3FB4F_EnemyClear]
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-176.7f, 41.3f, -66.8f}, "isBurning", "", ""},  // OperateAND+OperateANDFixInputTrue+OperateOR+TriggerGameDataSetBoolTrue[ShadowTemple_Level_Room_B3FB4F_EnemyClear]
+    {"SpiritTemple", "Obj_CandleStick_A_02", {-17.4f, 104.7f, -47.3f}, "Burning", "own", "SpritTemple_Room05_AppearTreasure"},  // Gimmick_TreasureBoxAppear_Fall_c6e5.logic.module+OperateANDFixInputTrue; asks SpritTemple_Room05_AppearTreasure
+    {"SpiritTemple", "Obj_CandleStick_A_02", {-13.2f, 104.7f, -47.3f}, "Burning", "own", "SpritTemple_Room05_AppearTreasure"},  // Gimmick_TreasureBoxAppear_Fall_c6e5.logic.module+OperateANDFixInputTrue; asks SpritTemple_Room05_AppearTreasure
+    {"SpiritTemple", "Obj_CandleStick_A_02", {4.0f, 114.2f, -57.8f}, "Burning", "own", "SpritTemple_Room08_AppearTreasureBox"},  // Gimmick_TreasureBoxAppear_Magic_03_40d1.logic.module+OperateANDFixInputTrue; asks SpritTemple_Room08_AppearTreasureBox
+    {"WaterTemple", "Obj_CandleStick_TimeExtinguish_A_01", {32.0f, 100.0f, -8.3f}, "Burning", "own", "WaterTemple_Room17_FocusOnGimmick"},  // OperateAND+TriggerGameDataSetBoolTrue[WaterTemple_Room17_00]; asks WaterTemple_Room17_FocusOnGimmick
+    {"WaterTemple", "Obj_CandleStick_TimeExtinguish_A_01", {32.0f, 100.0f, -0.7f}, "Burning", "own", "WaterTemple_Room17_FocusOnGimmick"},  // OperateAND+TriggerGameDataSetBoolTrue[WaterTemple_Room17_01]; asks WaterTemple_Room17_FocusOnGimmick
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {-14.3f, 103.8f, 17.8f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {-9.8f, 104.5f, 1.8f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {-4.3f, 101.6f, 20.2f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {3.3f, 107.4f, 18.7f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {5.2f, 99.6f, 15.8f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {17.4f, 99.7f, 10.2f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {26.7f, 100.3f, -6.8f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {26.7f, 100.3f, -3.2f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
 };
 // g3-objects (room_objects.py --eye-switches coop_eye_switch.cpp --dungeon coop_dungeon.cpp): read by room objects,
 // but the plug also raises an event asker that no flag stops (no flag deletes it or gates its trigger), so a
@@ -255,6 +329,10 @@ std::vector<GuardFlag> GuardFlags(const SwitchPlug& line) {
         std::string_view one = rest.substr(0, plus);
         const bool at_load = one.starts_with(kLoadGuard);
         if (at_load) one.remove_prefix(kLoadGuard.size());
+        if (!at_load && one == kOwnGuard) {  // not a flag: CoopSwitchShare arms it from our own torches
+            rest = plus == std::string_view::npos ? std::string_view() : rest.substr(plus + 1);
+            continue;
+        }
         out.push_back(GuardFlag{one, at_load});
         rest = plus == std::string_view::npos ? std::string_view() : rest.substr(plus + 1);
     }
@@ -274,6 +352,18 @@ std::vector<const SwitchPlug*> SwitchPlugsOf(std::string_view scene, std::string
     }
     return out;
 }
+
+bool OwnGuarded(const SwitchPlug& line) {
+    std::string_view rest = line.guard;
+    while (!rest.empty()) {
+        const std::size_t plus = rest.find('+');
+        if (rest.substr(0, plus) == kOwnGuard) return true;
+        rest = plus == std::string_view::npos ? std::string_view() : rest.substr(plus + 1);
+    }
+    return false;
+}
+
+bool FireLine(const SwitchPlug& line) { return line.plug == "Burning" || line.plug == "isBurning"; }
 
 bool SharedSwitchName(std::string_view name) {
     for (const SwitchPlug& s : kSwitchPlugs) {
@@ -306,7 +396,8 @@ bool Driven(std::string_view scene, std::string_view name, const std::array<floa
 
 bool PlayerDriven(std::string_view why) {
     for (const std::string_view input : {std::string_view("RideOnPlayer"), std::string_view("RideOnCharacter"),
-                                         std::string_view("IsInPlayer"), std::string_view("IsTargetFloor")}) {
+                                         std::string_view("IsInPlayer"), std::string_view("IsTargetFloor"),
+                                         std::string_view("PlayerSensor")}) {
         if (why.find(input) != std::string_view::npos) {
             return true;
         }

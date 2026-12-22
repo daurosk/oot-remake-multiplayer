@@ -1840,6 +1840,7 @@ void Sync::Reset() {
     order_.clear();
     owners_.clear();
     lost_ours_.clear();  // fix-527-boss K4
+    other_kind_.clear();
     present_sent_.clear();
     present_at_ = 0;
     present_once_ = false;
@@ -2748,8 +2749,36 @@ std::uint8_t Sync::OwnerOf(const proto::ObjectId& id) const {
     return it == owners_.end() ? 0 : it->second.player;
 }
 
+bool Sync::OtherKindHere(const Seen& s) const {
+    if (other_kind_.empty() || s.hash == 0 || s.hash == kNoHash || !s.name.starts_with("Enemy_")) {
+        return false;
+    }
+    const auto it = other_kind_.find(proto::ObjectId{proto::ObjectKind::placed, 0, s.hash});
+    return it != other_kind_.end() && it->second.kind != proto::ActorKind(s.name);
+}
+
+bool Sync::LeaveOtherKind(const Object& o, const proto::ObjectState& state, std::uint64_t now_us) {
+    if (!state.actor || !o.reacts || o.id.kind != proto::ObjectKind::placed || bound_.contains(o.address) ||
+        *state.actor == proto::ActorKind(o.name)) {
+        return false;
+    }
+    char id[24];
+    std::snprintf(id, sizeof id, "%#llx", static_cast<unsigned long long>(o.id.value));
+    notes_.emplace_back(o.name + " " + id + ": its owner's game has another enemy here (a randomizer seed or a mod " +
+                        "differs): not shared, ours stays our own game's");
+    const proto::ObjectId gone = o.id;
+    const std::uint64_t address = o.address;
+    other_kind_[gone] = {*state.actor, now_us, false};
+    owners_.erase(gone);
+    objects_.erase(address);  // (`o` ends here)
+    return true;
+}
+
 proto::ObjectState Sync::StateOf(Object& o, std::uint64_t now_us) {
     proto::ObjectState state;
+    if (o.reacts && o.id.kind == proto::ObjectKind::placed) {
+        state.actor = proto::ActorKind(o.name);  // fix-brain-root-null-c9a58-0152
+    }
     state.time = {now_us, ++o.sequence};
     state.position = o.position;
     state.velocity = o.velocity;
@@ -3152,6 +3181,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     }
     ++walk_;  // fix-527-boss K4 (MinionMakerJustLost)
     CountMost(now_us);  // design-copy-most-life-0142 P0
+    // fix-brain-root-null-c9a58-0152: the owner with the other enemy left: ours is listed again.
+    std::erase_if(other_kind_, [now_us](const auto& e) {
+        return !e.second.dead && now_us >= e.second.heard_us + kEncounterStaleUs;
+    });
 
     // What this walk shows: new enemies get ids, known ones their life and
     // place; a drop of life on a copy we do not own is our hit.
@@ -3508,6 +3541,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         if (!IsShared(s.name) || IsOwnInScene(s.name, scene_)) {
             continue;  // (row 212: the fortress's carpenters are each game's own)
+        }
+        if (OtherKindHere(s)) {
+            continue;  // fix-brain-root-null-c9a58-0152: another enemy than its owner's here: our own game's
         }
         now_seen[s.address] = &s;
         const auto it = objects_.find(s.address);
@@ -5953,6 +5989,10 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
         } else if (const auto* remove = std::get_if<proto::ObjectRemove>(&m)) {
             held_.erase(remove->id);
+            if (const auto k = other_kind_.find(remove->id);
+                k != other_kind_.end() && remove->reason == proto::RemoveReason::dead) {
+                k->second.dead = true;  // fix-brain-root-null-c9a58-0152: not ours: ours stays off the listing
+            }
             if (remove->reason == proto::RemoveReason::dead && remove->player_number != self) {
                 // design-drop-owner-roll-0142 P1 (verdict rule 2): its roller's word said it dead; our copy's own death
                 // after this rolls nothing (the previous owner's word after a hand-over too).
@@ -6219,6 +6259,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     }
                 }
             }
+            if (const auto k = other_kind_.find(sample->id); k != other_kind_.end() && sample->state.actor) {
+                k->second = {*sample->state.actor, now_us, false};  // (our kind: shared again from the next walk)
+            }
             Object* o = find(sample->id);
             const auto own = owners_.find(sample->id);
             if (o == nullptr || (own != owners_.end() && own->second.player == self)) {
@@ -6226,6 +6269,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             if (own != owners_.end() && sample->epoch < own->second.epoch) {
                 continue;  // from an owner before the last change
+            }
+            if (LeaveOtherKind(*o, sample->state, now_us)) {
+                continue;  // fix-brain-root-null-c9a58-0152: before any of its state is taken
             }
             // A sample that comes after a newer one (the channel does not keep the order) is as a lost one: all it
             // says, the newer one said later (verbs, orders, shots, brain list, strike, hit, life). A time far behind
@@ -6698,6 +6744,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             send.emplace_back(std::move(state));
         } else if (const auto* handed = std::get_if<proto::HandoverState>(&m)) {
             Object* o = find(handed->id);
+            if (o != nullptr && LeaveOtherKind(*o, handed->state, now_us)) {
+                continue;  // (off our presence too: the server hands it on)
+            }
             if (o != nullptr && handed->state.brain) {
                 o->brain_in = handed->state.brain;  // row 149: the old owner's blackboard move state, ours to take
             }

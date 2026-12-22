@@ -3501,6 +3501,8 @@ proto::ObjectSample EnemySample(const proto::ObjectId& id, std::uint64_t at, con
     return s;
 }
 
+bool Said(Sync& sync, std::string_view part);  // (defined further down)
+
 // The copy's walk at `now` (as player 2), then what it asks the mover to play.
 std::vector<CoopObjects::PlayWish> EnemyPlays(Sync& copy, std::uint64_t now, const std::string& name) {
     Tick(copy, now, {Enemy(0x200, 0x11, 2, 0.0f, name)}, 2);
@@ -5989,6 +5991,127 @@ TEST_CASE("objects: boss-copy-smooth S2: a boss copy's own asks on its other slo
     // Made ours: its own plays run on every slot.
     CHECK(t.Update({{0x3010, 0x200, {}}}) == 1);
     CHECK_FALSE(t.Refuse(0x2000, 1, false, "EyeGuard", none));
+}
+
+TEST_CASE("objects: c9a58-0152: a copy whose owner's game has another enemy at its placed id takes nothing and is its own game's") {
+    const std::string skull = "Enemy_SkullKid";
+    Sync copy;
+    Tick(copy, 0, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    const proto::ObjectId id = *copy.IdOf(0x200);
+    Own(copy, id, 1);
+    const auto from = [&](std::uint64_t at, const std::string& kind, std::uint8_t player = 1) {
+        proto::ObjectSample s = EnemySample(id, at, "SpikeDisappear", 1.0f);
+        s.player_number = player;
+        s.state.life = proto::ObjectLife{3, 3};
+        s.state.bsa = proto::BossBsa{449, 4, {}, {}};  // (verb 4: SkullKid's brain root has no case for it)
+        s.state.actor = proto::ActorKind(kind);
+        return s;
+    };
+    copy.Receive(from(100 * kMs, "Enemy_Spike"));
+    Step step = Tick(copy, 110 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    CHECK(step.writes.empty());                 // not its life
+    CHECK(copy.BossVerbsIn().empty());          // not its brain verb (the crash)
+    CHECK(EnemyPlays(copy, 120 * kMs, skull).empty());
+    CHECK_FALSE(copy.IdOf(0x200));
+    CHECK_FALSE(copy.Ours(0x200));              // nobody's: no hold, its own AI runs
+    CHECK(Said(copy, "has another enemy here"));
+    // Off our presence (the server never hands it to us), and it stays so while that owner sends.
+    copy.Receive(from(1200 * kMs, "Enemy_Spike"));
+    step = Tick(copy, 1300 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    for (const auto& p : All<proto::ObjectPresent>(step)) {
+        CHECK(p.objects.empty());
+    }
+    // Its death there is not ours.
+    proto::ObjectRemove dead;
+    dead.id = id;
+    dead.player_number = 1;
+    dead.reason = proto::RemoveReason::dead;
+    copy.Receive(dead);
+    CHECK(Tick(copy, 1400 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2).writes.empty());
+    // An owner with our kind: shared again.
+    copy.Receive(from(1500 * kMs, skull, 3));
+    Tick(copy, 1600 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    Tick(copy, 1700 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    CHECK(copy.IdOf(0x200) == std::optional<proto::ObjectId>(id));
+}
+
+TEST_CASE("objects: c9a58-0152: the owner with another enemy left: ours is listed again, but not after its death there") {
+    const std::string skull = "Enemy_SkullKid";
+    for (const bool died : {false, true}) {
+        CAPTURE(died);
+        Sync copy;
+        const auto walk = [&](std::uint64_t at) {
+            return Tick(copy, at * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+        };
+        walk(0);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        Own(copy, id, 1);
+        for (std::uint64_t at = 1000; at <= 9000; at += 1000) {  // (a still one's samples: one a second)
+            proto::ObjectSample s = EnemySample(id, at * kMs, "SpikeDisappear", 1.0f);
+            s.state.actor = proto::ActorKind("Enemy_Spike");
+            copy.Receive(s);
+            walk(at + 10);
+            walk(at + 500);
+            CHECK_FALSE(copy.IdOf(0x200));  // while it sends: off, however long
+        }
+        if (died) {
+            proto::ObjectRemove dead;
+            dead.id = id;
+            dead.player_number = 1;
+            dead.reason = proto::RemoveReason::dead;
+            copy.Receive(dead);
+        }
+        walk(9600);
+        walk(13900);
+        CHECK_FALSE(copy.IdOf(0x200));
+        bool listed = false;
+        for (std::uint64_t at = 14100; at <= 17000; at += 100) {
+            for (const auto& p : All<proto::ObjectPresent>(walk(at))) {
+                listed = listed || !p.objects.empty();
+            }
+        }
+        CHECK(listed == !died);
+        CHECK(copy.IdOf(0x200).has_value() == !died);
+    }
+}
+
+TEST_CASE("objects: c9a58-0152: the same kind, or an owner that says none, is shared, and our samples say the kind") {
+    const std::string skull = "Enemy_SkullKid";
+    Sync copy;
+    Tick(copy, 0, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    const proto::ObjectId id = *copy.IdOf(0x200);
+    Own(copy, id, 1);
+    for (const bool said : {false, true}) {
+        proto::ObjectSample s = EnemySample(id, said ? 200 * kMs : 100 * kMs, "Walk", 1.0f);
+        s.state.bsa = proto::BossBsa{1, 12, {}, {}};
+        if (said) s.state.actor = proto::ActorKind(skull);
+        copy.Receive(s);
+        Tick(copy, said ? 210 * kMs : 110 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+        CHECK(copy.BossVerbsIn().size() == 1);
+    }
+    // Ours: every sample says it.
+    Sync owner;
+    Tick(owner, 0, {Enemy(0x100, 0x11, 10, 0.0f, skull)});
+    Own(owner, id, 1);
+    std::vector<proto::ObjectSample> sent;
+    for (std::uint64_t at = 50; at <= 1000; at += 50) {
+        for (auto& s : All<proto::ObjectSample>(Tick(owner, at * kMs, {Enemy(0x100, 0x11, 10, 0.01f * static_cast<float>(at), skull)}))) {
+            sent.push_back(std::move(s));
+        }
+    }
+    REQUIRE_FALSE(sent.empty());
+    for (const auto& s : sent) {
+        CHECK(s.state.actor == std::optional<std::uint32_t>(proto::ActorKind(skull)));
+    }
+    // Handed to us by a game with another kind: not taken, and off our presence.
+    proto::HandoverState h;
+    h.player_number = 1;
+    h.id = id;
+    h.epoch = 1;
+    h.state.actor = proto::ActorKind("Enemy_Spike");
+    copy.Receive(h);
+    Tick(copy, 300 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    CHECK_FALSE(copy.IdOf(0x200));
 }
 
 TEST_CASE("objects: boss-copy-smooth S1: a boss copy plays the owner's repeat of the same animation once, never its own") {

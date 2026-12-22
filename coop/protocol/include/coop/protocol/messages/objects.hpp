@@ -93,7 +93,19 @@ enum class ObjectComponent : std::uint16_t {
   // record's kind words (as `strike`). Sent only with `aim`; a hit without an entry has no kind (its game's plain
   // hurt). Older builds skip it by its length.
   aim_kinds = 42,
+  // fix-brain-root-null-c9a58-0152: which enemy its owner's game has at this placed id: u32 ActorKind of its actor name
+  // (never 0). A placed id is the placement's hash alone, and a game with other enemies there (a randomizer seed or a
+  // mod on one side only) took this one's moves: a brain verb its own AI has no case for is a crash. A copy of another
+  // kind takes nothing (CoopObjects::Sync, docs/objects.md). Older builds skip it by its length.
+  actor = 43,
 };
+
+// Component 43's value: FNV-1a (32 bits) of the actor name, never 0.
+constexpr std::uint32_t ActorKind(std::string_view name) {
+  std::uint32_t h = 2166136261u;
+  for (const char c : name) h = (h ^ static_cast<std::uint8_t>(c)) * 16777619u;
+  return h != 0 ? h : 1;
+}
 
 struct ObjectLife {
   std::int32_t life = 0;
@@ -526,6 +538,7 @@ struct ObjectState {
   std::optional<BossShooterBodies> shooter_body{};  // design-ganon-copy-shots-0144: the shooter calls' bodies (39)
   std::optional<std::uint8_t> shot_look{};          // design-trial-weapon-looks-0144 P5: its Trial look bits (40)
   std::optional<std::vector<std::uint8_t>> anim_plays{};  // design-boss-copy-smooth-0151 S1: play count per slot (41)
+  std::optional<std::uint32_t> actor{};              // fix-brain-root-null-c9a58-0152: a placed enemy's ActorKind (43)
   bool operator==(const ObjectState&) const = default;
 };
 // The server's keep rule for components 25-28: each of s's keyed lists merged onto kept's (MergeKeyed); a list s

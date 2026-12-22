@@ -17,6 +17,7 @@
 // The pad bits are the module's (CoopPauseTab::kPad*: the glue static_asserts them).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -176,6 +177,9 @@ public:
         open_ = true;
         return Close(now_ms, CoopRogueLevel::AutoPick(queue_.front().offers), true);
     }
+
+    // A rejoin with my picks kept: the run's rerolls I had left (after Clear).
+    void KeepRerolls(int left) { rerolls_left_ = std::clamp(left, 0, kRerolls); }
 
     // Ends everything at once (run end, a new run, dev close): nothing chosen; the run's rerolls back to kRerolls.
     void Clear() {

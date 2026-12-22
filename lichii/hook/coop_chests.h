@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "coop/host/flags.hpp"
 
@@ -39,7 +40,18 @@ struct Opened {
 // Every chest's opened flag, in and outside the dungeons (194), sorted by
 // area, actor and key.
 std::span<const Opened> OpenedFlags();
-// The placement key of the chest whose opened flag is `flag`, or nothing.
+// A chest a randomizer seed made (docs/items.md, "Chests a seed makes"): a trap chest or a boss's heart container
+// turned into a chest. The seed gives it an unused saved Bool, another one in another seed, so it is in no list
+// here: the kit's start reads it from the seed's own saved values list (CoopPickups::OneTime::chests).
+struct SeedOpened {
+    std::uint32_t flag;  // the Bool's name hash
+    std::uint64_t key;   // the placement hash
+};
+// The session's seed chests (empty: none). Set at the session's start, before KeyOfOpened is asked.
+void SetSeedOpened(std::vector<SeedOpened> chests);
+std::vector<SeedOpened> SeedOpenedFlags();
+
+// The placement key of the chest whose opened flag is `flag` (the game's own or the seed's), or nothing.
 std::optional<std::uint64_t> KeyOfOpened(std::uint32_t flag);
 
 // Adds the keys and the opened flags to `shared` (made when empty). Returns

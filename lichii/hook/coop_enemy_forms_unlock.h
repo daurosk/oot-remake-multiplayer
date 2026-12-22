@@ -104,8 +104,11 @@ bool CountGate();
 // design-form-unlock-counts phase 2b, the SHARED KILL: a boss or mini-boss the game keeps dead (its name starts
 // `Enemy_DungeonBoss_` or `Enemy_MiddleBoss_`, its counter's row is `once` and not `endless`): every player in the
 // owner game's scene gets the kill when a player's hit killed it. Everything else (Stalchild, the mini-bosses that come
-// back, Enemy_Guay_Boss): the last hitter only.
+// back, Enemy_Guay_Boss): the last hitter only, but for kSharedKills.
 bool SharedKill(std::string_view actor);
+// design-forms-missing-kinds-0152 phase 4: enemies fought as a mini-boss whose name does not say so; their kill is shared
+// too. (An owner question, built on the design's recommendation: drop a name to give its kill to the last hitter only.)
+inline constexpr std::string_view kSharedKills[] = {"Enemy_DeadHand"};
 // The kills that unlock `kind` (an actor: its counter's row); kNeededDefault when it has no counter or no row.
 std::int32_t NeededFor(std::string_view kind);
 // design-forms-missing-kinds-0152 R-alias: an enemy that is no kind of its own but looks like one has its kills count

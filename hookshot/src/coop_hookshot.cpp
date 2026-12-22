@@ -123,6 +123,7 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
+#include "coop_spectate_view.h"
 #include "coop_form_swap_screen.h"
 #include "coop_form_copies_game.h"
 #include "coop_enemy_shots.h"
@@ -516,40 +517,26 @@ thread_local bool t_copy_game = false;
 bool HeldFreeHere() {
     return CoopLiftPlayerGame::HeldFree() && !CoopPauseWorld::OurInputOff();
 }
-// Our Link's BSA, from the action-verb wrap's held asks (crawl.IsOurs), for the aim fallback's main-verb read.
-std::atomic<std::uint64_t> g_held_bsa{0};
 // The aim fallback (LICHII_COOP_CARRY_FREE_AIMSTICK=1, off): held free and our Link's main verb aims (121 / 5).
 bool HeldAimPass(bool held_free) {
     if (!held_free || !CoopLiftPlayerGame::CarryFreeAimStick()) return false;
-    const std::uint64_t bsa = g_held_bsa.load(std::memory_order_relaxed);
+    const std::uint64_t bsa = CoopDbno::Body::TheCrawl().OurBsa();  // (this Link's: none kept from an old one)
     std::int32_t main_now = 0;
     return bsa != 0 &&
            CoopRuntime::Read(CoopBossNative::addr::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), &main_now,
                              sizeof main_now) &&
            CoopLiftPlayer::AimStickPass(true, true, main_now);
 }
-// design-n64-aim-stick-0152 phase 1 ("Aim with the left stick", seat 1): at pad site 21, for the first Link only, with
-// its seat's mode on and its main verb an aim verb, the move stick (s0/s1) is given to the aim stick (s12/s11) and reads
-// 0 (CoopAimStick::Swap). Runs before PadSiteOff's zeroing (menus, the R item choice still win) and before PadSite keeps
-// the Frame (the other games' copy of this Link gets the swapped sticks: it stands). Mode off: one load, nothing else.
+// design-n64-aim-stick-0152 ("Aim with the left stick"): at pad site 21, for a local seat's Link with its seat's mode on
+// and its main verb an aim verb, the move stick (s0/s1) is given to the aim stick (s12/s11) and reads 0
+// (CoopAimStick::Swap). Mode off: relaxed loads, nothing else. A remote player's copy is never a seat.
 static_assert(CoopAimStick::kRangedAttack == CoopLiftPlayer::verb::kRangedAttack &&
               CoopAimStick::kHookshotShoot == CoopLiftPlayer::verb::kHookshotShoot);
-void AimStickSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
-    auto& active = CoopAimStick::OurSwapActive();
-    const CoopAimStick::Mode mode = CoopAimStick::Seats::Of(0);
-    if (mode == CoopAimStick::Mode::kOff) {
-        if (active.load(std::memory_order_relaxed)) active.store(false, std::memory_order_relaxed);
-        return;
-    }
-    namespace a = CoopPlayerInput::addr;
+// One seat's read (0 the first Link, 1-3 local co-op's extra players); `actor` its Link.
+void AimStickSeat(int seat, std::uint64_t actor, std::atomic<bool>& active, CoopPlayerInput::Vregs v) {
     namespace b = CoopBossNative::addr;
-    std::uint64_t actor = 0, table = 0, bsa = 0;
-    // The game's own player (FindPlayer), not CoopObjects::OurLinkActor: that one is the session's object walk, unset solo.
-    BridgeGuest guest;
-    if (!CoopRuntime::Read(component + a::kComponentActor, &actor, 8) || actor == 0 ||
-        actor != CoopPose::FindPlayer(guest, CoopRuntime::MainBase())) {
-        return;  // not seat 1
-    }
+    const CoopAimStick::Mode mode = CoopAimStick::Seats::Of(seat);
+    std::uint64_t table = 0, bsa = 0;
     std::int32_t verb = -1;
     const bool read = CoopRuntime::Read(actor + b::kActorComponents, &table, 8) && table != 0 &&
                       CoopRuntime::Read(table + b::kComponentBsa, &bsa, 8) && bsa != 0 &&
@@ -557,16 +544,16 @@ void AimStickSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
     const bool swap = read && CoopAimStick::Applies(mode, verb);   // (a failed read: no swap)
     // The log (N2 of the design: which verb a first-person look runs): each main verb the first time it is seen with
     // the mode on, and every change between aiming and moving.
-    static std::atomic<std::uint64_t> seen[4]{};
+    static std::atomic<std::uint64_t> seen[CoopAimStick::kSeats][4]{};
     if (read && verb >= 0 && verb < 256) {
         const std::uint64_t bit = 1ull << (verb % 64);
-        if ((seen[verb / 64].fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
-            LOG_INFO(Core, "coop: aim stick: seat 1 main verb {} seen ({})", verb,
+        if ((seen[seat][verb / 64].fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
+            LOG_INFO(Core, "coop: aim stick: seat {} main verb {} seen ({})", seat + 1, verb,
                      CoopAimStick::IsAimVerb(verb) ? "an aim verb" : "not an aim verb");
         }
     }
     if (active.exchange(swap, std::memory_order_relaxed) != swap) {
-        LOG_INFO(Core, "coop: aim stick: seat 1 main verb {}: left stick {}", verb, swap ? "aims" : "moves");
+        LOG_INFO(Core, "coop: aim stick: seat {} main verb {}: left stick {}", seat + 1, verb, swap ? "aims" : "moves");
     }
     if (!swap) return;
     std::array<float, 4> sticks{CoopPlayerInput::SReg(v, 0), CoopPlayerInput::SReg(v, 1), CoopPlayerInput::SReg(v, 12),
@@ -576,6 +563,34 @@ void AimStickSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
     CoopPlayerInput::SetSReg(v, 1, sticks[1]);
     CoopPlayerInput::SetSReg(v, 12, sticks[2]);
     CoopPlayerInput::SetSReg(v, 11, sticks[3]);
+}
+// The first Link, before PadSiteOff's zeroing (menus, the R item choice still win) and before PadSite keeps the Frame
+// (the other games' copy of this Link gets the swapped sticks: it stands).
+void AimStickSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
+    auto& active = CoopAimStick::OurSwapActive();
+    if (CoopAimStick::Seats::Of(0) == CoopAimStick::Mode::kOff) {
+        if (active.load(std::memory_order_relaxed)) active.store(false, std::memory_order_relaxed);
+        return;
+    }
+    // The game's own player (FindPlayer), not CoopObjects::OurLinkActor: that one is the session's object walk, unset solo.
+    std::uint64_t actor = 0;
+    BridgeGuest guest;
+    if (!CoopRuntime::Read(component + CoopPlayerInput::addr::kComponentActor, &actor, 8) || actor == 0 ||
+        actor != CoopPose::FindPlayer(guest, CoopRuntime::MainBase())) {
+        return;  // not seat 1
+    }
+    AimStickSeat(0, actor, active, v);
+}
+// Local co-op's extra players in this game (seats 2 to 4), after PadSite wrote that seat's own controller.
+void AimStickExtraSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
+    if (!CoopAimStick::Seats::AnyExtra()) return;
+    const CoopLocalGame::Game* game = CoopLocalGame::Installed();
+    std::uint64_t actor = 0;
+    if (game == nullptr || !CoopRuntime::Read(component + CoopPlayerInput::addr::kComponentActor, &actor, 8)) return;
+    const int seat = game->Players().Of(actor);
+    if (seat == 0 || CoopAimStick::Seats::Of(seat) == CoopAimStick::Mode::kOff) return;
+    static std::atomic<bool> active[CoopAimStick::kSeats]{};
+    AimStickSeat(seat, actor, active[seat], v);
 }
 struct OwnCall {
     explicit OwnCall(bool copy_game) {
@@ -1031,7 +1046,8 @@ void LogBossShooter() {
         c.kept_given == said.kept_given && c.own_put_back == said.own_put_back && c.open_made == said.open_made &&
         c.kept_sent == said.kept_sent && c.prepare_carried == said.prepare_carried && c.parked == said.parked &&
         c.orphan_kept == said.orphan_kept && c.orphan_taken == said.orphan_taken &&
-        c.orphan_put_back == said.orphan_put_back) {
+        c.orphan_put_back == said.orphan_put_back && c.asked_again == said.asked_again &&
+        c.owner_put_back == said.owner_put_back && c.remade == said.remade && c.reclaimed == said.reclaimed) {
         return;
     }
     said_ms = now;
@@ -1043,11 +1059,14 @@ void LogBossShooter() {
                    "AI, {} of our own AI's open records put back, {} kept prepares sent; started again with {} of "
                    "the owner's open prepares; {} own prepares carried the owner's, {} shoots waited for our own AI's; "
                    "records our own AI held at a copy change: {} kept awake, {} taken by the owner's prepare, {} put "
-                   "back; {} made from the owner's body, {} carried with it",
+                   "back; {} made from the owner's body, {} carried with it; prepares refused at first: {} asked "
+                   "again, {} over meanwhile; records put back by the game itself: {} of ours sent, {} of a copy's "
+                   "prepared again, {} the owner freed unsaid",
              c.owner_kept, c.owner_refused, c.copy_skipped, c.copy_own_ran, c.made, c.refused, c.no_template,
              c.not_prepared, c.dropped, c.restarts, c.put_back, c.own_given, c.own_carried, c.own_shot, c.kept_given,
              c.own_put_back, c.kept_sent, c.open_made, c.prepare_carried, c.parked, c.orphan_kept, c.orphan_taken,
-             c.orphan_put_back, c.body_made, c.body_carried);
+             c.orphan_put_back, c.body_made, c.body_carried, c.asked_again, c.prepare_over, c.owner_put_back, c.remade,
+             c.reclaimed);
 }
 
 // Row 222: how many plugs of the action-verb wrap read as a name (the owner's variations), and how many did not.
@@ -1542,6 +1561,12 @@ void RunCalls(void* ctx) {
     // fix-form-held-pack-0141 (row 576): a form swap refused because the pack is held (solo too): the chat says why.
     if (CoopEnemyFormsGame::TakeHeldRefusal()) {
         if (CoopRando::Rando* r = CoopModsRuntime::Rando(); r != nullptr) r->SayHeld();
+    }
+    {   // design-element-fx-0152 P2: call()'s x8 is (sp - 0xb0) & ~0xf and scratch()'s place (sp - 0x1c0) & ~0xf of the
+        // hook's sp (patch 0004, v4 0002: bridge_call, bridge_scratch), so always 0x110 further on.
+        const bool has = g_api->size >= offsetof(HosCoopApi, scratch) + sizeof(g_api->scratch) && g_api->scratch != nullptr;
+        const std::uint64_t at = has ? g_api->scratch(ctx, nullptr, 0) : 0;
+        CoopCallers::SetResultPlace(at != 0 ? at + 0x110 : 0);
     }
     CoopCallers::RunFrame(guest, SteadyMs(), CoopSvc::kCallsPerFrame, [ctx, &guest](const CoopPuppet::Call& c) {
         if (Refused(c)) {
@@ -5325,7 +5350,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             }
             return c;
         };
-        return CoopNativePlayerGame::PadSite(id, x, v, guest, controller);
+        const int done = CoopNativePlayerGame::PadSite(id, x, v, guest, controller);
+        if (id == CoopPlayerInput::kPadSticks) AimStickExtraSite(x[19], v);   // (its own controller is in v only now)
+        return done;
     }
     if (id == CoopPlayerInput::kWrapButtons || id == CoopPlayerInput::kWrapSticks ||
         id == CoopPlayerInput::kWrapInputOff || id == CoopPlayerInput::kWrapControllerGet) {
@@ -6383,7 +6410,6 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // taken while it is in Wait already, else rewritten in place to Wait and let through (HeldVerb, RequestToWait).
         // After the PvP stun (a stunned Link stays stunned) and before the boss table (our Link is no boss).
         if (!t_own_call && crawl.IsOurs(x[0]) && HeldFreeHere()) {
-            g_held_bsa.store(x[0], std::memory_order_relaxed);
             std::int32_t main_now = 0;
             const auto ask = CoopBossNative::ActionFromRequest(r);
             if (ask && ask->slot == static_cast<std::int32_t>(CoopLiftPlayer::kMainSlot) &&
@@ -7908,16 +7934,27 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
         // tags-jitter-0121: the view this frame is drawn with, as it leaves here (ours when we frame it), for what is
         // placed over the world (CoopCamera::Now: the name tags, the edge arrows).
         int framed = 0;
+        static CoopSpectateView::LogGate spectate_log;  // (one game thread calls this export: the patch's word)
+        const auto spectate = CoopDbno::SpectatePlaces();
+        if (!spectate) spectate_log.Off();
         if (CoopLookView::Camera(eye, target)) {
             framed = 1;
-        } else if (const auto off = CoopDbno::SpectateOffset()) {
+        } else if (spectate) {
             // Down but not out, spectating (coop_dbno_game.h): the game's own camera, as it follows our Link, moved
-            // onto the player we watch, so it follows them the same way (the right stick still turns it).
-            for (int i = 0; i < 3; ++i) {
-                eye[i] += (*off)[i];
-                target[i] += (*off)[i];
-            }
+            // onto the player we watch, so it follows them the same way (the right stick still turns it), and held
+            // above their ground: the game placed it against our lying Link's (coop_spectate_view.h).
+            const std::array<double, 3> e{eye[0], eye[1], eye[2]}, t{target[0], target[1], target[2]};
+            const auto fixed = CoopSpectateView::Onto(eye, target, spectate->ours, spectate->watched);
             framed = 1;
+            if (spectate_log.Step(fixed, SteadyMs())) {
+                const auto &o = spectate->ours, &w = spectate->watched;
+                LOG_INFO(Core, "coop: dbno: spectate view: our feet ({:.2f}, {:.2f}, {:.2f}), watched feet ({:.2f}, "
+                               "{:.2f}, {:.2f}); the game's eye ({:.2f}, {:.2f}, {:.2f}) aim ({:.2f}, {:.2f}, {:.2f}); "
+                               "raised:{}{}{}{}; shown eye {:.2f} m, aim {:.2f} m over the watched feet",
+                         o[0], o[1], o[2], w[0], w[1], w[2], e[0], e[1], e[2], t[0], t[1], t[2],
+                         fixed.aim ? " aim" : "", fixed.pitch ? " pitch" : "", fixed.distance ? " distance" : "",
+                         fixed.Any() ? "" : " nothing", eye[1] - w[1], target[1] - w[1]);
+            }
         } else {
             // design-form-move P1 (6): while a form is live (no event), the game's view moved onto the body by
             // d = body place - Link place, both read here (Link is carried on the body a frame at a time).

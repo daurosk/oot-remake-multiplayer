@@ -235,9 +235,10 @@ bool IsDriver(std::string_view name) {
     if (!name.starts_with("Obj_") && !name.starts_with("Land_")) {
         return false;
     }
-    static constexpr std::array<std::string_view, 12> kParts{
+    static constexpr std::array<std::string_view, 13> kParts{
         "ElevatorLift", "_Elevator_", "MoveFloor", "RotateFloor", "RotateBlade", "MoveSpike",
-        "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown", "FloatFloor"};
+        "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown", "FloatFloor",
+        "MoveClimbWall"};
     for (const std::string_view p : kParts) {
         if (name.find(p) != std::string_view::npos) {
             return true;
@@ -253,7 +254,14 @@ bool PlatformSync::OnFootprint(const coop::protocol::Vec3& platform, const coop:
     return dx * dx + dz * dz <= kRideRadiusM * kRideRadiusM && dy >= -kRideBelowM && dy <= kRideAboveM;
 }
 
+bool PlatformSync::ClimbWall(std::string_view name) {
+    return name.starts_with("Obj_SpiritTemple_MoveClimbWall_");
+}
+
 bool PlatformSync::OurLinkRides(const Driver& d, const coop::protocol::Vec3& player) {
+    if (ClimbWall(d.name)) {
+        return d.climb_plug.value_or(true);  // not read: never write a wall our Link may hang on
+    }
     if (d.ride_plug == false) {
         return false;  // the game says no player is on it
     }
@@ -908,7 +916,8 @@ void PlatformSync::Frame(const std::string& scene, std::uint64_t steady_us, cons
             continue;
         }
         if (step != 0.0f) {
-            out.writes.push_back({d.address, d.hash, g.key, g.seen, *now, true});
+            out.writes.push_back({d.address, d.hash, g.key, g.seen, *now, true,
+                                  g.rate != 0.0f ? std::fabs(g.left / g.rate) : 0.0f});
             g.left -= step;
             s.glide_moved += step;
             ++writes_;
@@ -1023,7 +1032,14 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
     for (const auto& [m, d] : near) {
         State& s = states_[d->hash];
         // Issue 194: no clock write moves our Link; a jump on it (the plug 0 in the air) keeps the hold.
-        if (OurLinkRides(*d, *player)) {
+        // A climb wall is held with its twin (same name, same place): they slide as mirrors, and the game opens each
+        // one's climb by the other's IsClimbed and IsMoving, so one moved alone would part them under our Link.
+        const bool rides =
+            OurLinkRides(*d, *player) ||
+            (ClimbWall(d->name) && std::any_of(near.begin(), near.end(), [d = d, &player](const auto& e) {
+                 return e.second->name == d->name && OurLinkRides(*e.second, *player);
+             }));
+        if (rides) {
             s.ride_until_us = steady_us + kRideGraceUs;
         }
         const bool ridden = steady_us < s.ride_until_us;
@@ -1114,7 +1130,8 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                                   static_cast<unsigned long long>(d->hash), d->name.c_str(), Where(clock->key).c_str(),
                                   static_cast<double>(clock->value), static_cast<double>(want));
                     out.notes.emplace_back(text);
-                    out.writes.push_back({d->address, d->hash, clock->key, want, clock->value, false});
+                    out.writes.push_back({d->address, d->hash, clock->key, want, clock->value, false,
+                                          DriftSeconds(clock->value, want, clock->rate, clock->cycle)});
                     ++writes_;
                     clock->value = want;
                     resumed = true;
@@ -1206,7 +1223,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                 std::snprintf(text, sizeof text,
                               "%016llx %s: our Link rides it (%s): its clock is left %.2f s off until he is off",
                               static_cast<unsigned long long>(d->hash), d->name.c_str(),
-                              d->ride_plug ? "RideOnPlayer" : "footprint", static_cast<double>(drift));
+                              ClimbWall(d->name) ? "IsClimbed" : d->ride_plug ? "RideOnPlayer" : "footprint", static_cast<double>(drift));
                 out.notes.emplace_back(text);
             }
             continue;
@@ -1286,7 +1303,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                           static_cast<double>(drift));
             out.notes.emplace_back(text);
         }
-        out.writes.push_back({d->address, d->hash, h.tick.key, want, mine->second, false});
+        out.writes.push_back({d->address, d->hash, h.tick.key, want, mine->second, false, drift});
         s.finder.Wrote(h.tick.key);  // floor-phase-2: the step across our write is not judged as the game's
         if (s.told_readback < kMaxReadbackLines) {
             ++s.told_readback;

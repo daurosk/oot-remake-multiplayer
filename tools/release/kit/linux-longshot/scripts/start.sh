@@ -378,7 +378,8 @@ kit_run_game() {
     esac
     export LONGSHOT_NO_UPDATE_CHECK=1 OOT_COOP_KIT=$DATA LONGSHOT_CACHE=$SQUADALA_CACHE
     # (build-devlost-fault-map-0144, patches-v4 0086: after a lost GPU device, the renderer's fault-address map for the next
-    # starts, until 5 newer crash records say no more; a value of your own, even an empty one, is kept)
+    # starts: a loss among the newest 5 crash records, or its mark in install.json under 60 days old; a value of your own, even
+    # an empty one, is kept)
     if [[ -z ${RX_VK_FAULT_MAP+x} && -n $py && -f $KIT/scripts/problem_report.py ]] &&
         "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" fault-map >/dev/null 2>&1; then
         export RX_VK_FAULT_MAP=1

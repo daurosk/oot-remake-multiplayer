@@ -224,7 +224,8 @@ TEST_CASE("rogue level P1: the one table is the arsenal's live rows by index + 1
     }
     CHECK(lv::Find(1) != nullptr);                 // bomb_bloom: the first row, live
     CHECK(lv::ArsenalId(1) == "bomb_bloom");
-    CHECK(lv::Find(2) == nullptr);                 // megaton_tremor: a trial row, never offered
+    CHECK(lv::Find(2) != nullptr);                 // megaton_tremor: live by the area carrier (design-trial-cool-abilities-0152 P1)
+    CHECK(lv::ArsenalId(2) == "megaton_tremor");
     CHECK(table[table.size() - 3].id == lv::kFillerHeart);
     CHECK(table[table.size() - 2].id == lv::kFillerMagic);
     CHECK(table[table.size() - 1].id == lv::kFillerAmmo);
@@ -625,7 +626,9 @@ TEST_CASE("rogue level W3: Bomb Bloom's element rows: one element per .of, only 
 TEST_CASE("rogue level W1b: with 30 rows picked no new row is offered, my own still are") {
     const auto table = lv::Table();
     lv::Picks p;
-    for (const auto& r : table) {   // (30 rows of mine, bomb_bloom the first)
+    for (const auto& r : table) {   // (30 rows of mine, bomb_bloom the first; no combo: one replaces its partners)
+        const auto* a = CoopRogueArsenal::Find(lv::ArsenalId(r.id));
+        if (a != nullptr && a->kind == CoopRogueArsenal::Kind::combo) continue;
         if (!r.filler && p.rows.size() < lv::kMaxPickRows) p.rows.emplace_back(r.id, 1);
     }
     REQUIRE(p.rows.size() == lv::kMaxPickRows);
@@ -659,12 +662,12 @@ TEST_CASE("rogue level W2: an effect row is offered only while I own its .of row
     CHECK(powder.of == bomb.id);
     CHECK(echo.of == bomb.id);
     CHECK(powder.max_level == 2);
-    for (const auto& r : table) {   // (the trial weapons' effect rows are never in the table)
-        CHECK(lv::ArsenalId(r.id) != "ember_heart");
-        CHECK(lv::ArsenalId(r.id) != "chu_powder");
-        CHECK(lv::ArsenalId(r.id) != "aftershock");
+    for (const auto& r : table) {   // (design-trial-cool-abilities-0152 P1: their weapons are live, so they are offered)
         if (r.kind != lv::Kind::item || r.item != static_cast<std::uint8_t>(ar::Item::effect)) CHECK(r.of == 0);
     }
+    CHECK(ByArsenal("ember_heart").of == ByArsenal("dins_ember").id);
+    CHECK(ByArsenal("chu_powder").of == ByArsenal("chu_pack").id);
+    CHECK(ByArsenal("aftershock").of == ByArsenal("megaton_tremor").id);
     lv::Me me;
     me.age = lv::kAgeChild;
     me.items = 0xFFFFFFFFu;            // (every item: an effect row never goes by them)
@@ -730,6 +733,31 @@ TEST_CASE("build-trial-child-start-0144: Adult Link is offered to a child once, 
         if (r.ages != lv::kAgeAdult) continue;
         CHECK_MESSAGE(lv::Weight(r, child, lv::Table()) == 0, std::string(r.name));
     }
+}
+
+TEST_CASE("rogue level: the cool-abilities P2 rows are offered (the trial one never) and their cards say the numbers") {
+    namespace ar = CoopRogueArsenal;
+    const auto row = [](std::string_view id) -> const lv::Row* {
+        for (std::size_t i = 0; i < ar::kRows.size(); ++i) {
+            if (ar::kRows[i].id == id) return lv::Find(static_cast<std::uint8_t>(i + 1));
+        }
+        return nullptr;
+    };
+    for (const char* id : {"storm_call", "frost_nova", "fire_trail", "spin_tempest", "farores_step", "boomerang_orbit"}) {
+        INFO(id);
+        const lv::Row* r = row(id);
+        REQUIRE(r != nullptr);
+        for (int l = 1; l <= 5; ++l) CHECK(lv::AboutOf(*r, l).find('{') == std::string::npos);
+    }
+    CHECK(row("fairy_guardian") == nullptr);
+    // (the card starts with its level)
+    CHECK(lv::AboutOf(*row("storm_call"), 2).find("Stuns up to 3 foes within 4.5 m every 5.5 s") != std::string::npos);
+    CHECK(lv::AboutOf(*row("spin_tempest"), 1).find("Blasts and stuns 1 foe within 3 m every 8 s, 250% power") != std::string::npos);
+    CHECK(lv::AboutOf(*row("avalanche"), 1).find("Freezes 8 foes, 400% blasts every 3.5 s") != std::string::npos);
+    CHECK(lv::AboutOf(*row("thunderclap"), 1).find("Stuns 6 foes, 400% blasts every 2.4 s") != std::string::npos);
+    CHECK(lv::AboutOf(*row("blazing_stride"), 1).find("Moving burns 5 foes; effects fire 35% sooner") != std::string::npos);
+    CHECK(lv::AboutOf(*row("chu_stampede"), 1).find("5 Bombchus every 4 s; effects fire 35% sooner") != std::string::npos);
+    CHECK(lv::AboutOf(*row("farores_step"), 5).find("Dodges one hit every 8 s, then a 1.5 s ward") != std::string::npos);
 }
 
 // build-trial-xp-strength-0152 (owner trial-plus 12-20: no slower level ups): the scripted waves 1-10 mix (every

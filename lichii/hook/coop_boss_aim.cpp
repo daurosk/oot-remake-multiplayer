@@ -200,14 +200,16 @@ std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id) {
     return s;
 }
 
-void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us) {
+void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor,
+                   std::uint64_t now_us) {
     if (slot == 0 || actor == 0) return;
     if (ask_ && ask_->linked) return;  // its Set is done: its SetTargetInfo goes first
-    ask_ = AskOf{boss, slot, actor, now_us, false};
+    if (pending_ == Step::link || pending_ == Step::set) return;  // that call's Done must not count for a new ask
+    ask_ = AskOf{boss, slot, actor, now_us, player, false};
 }
 
-std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Read& read,
-                                         const Write& write, std::string* said) {
+std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve,
+                                         const Read& read, const Write& write, std::string* said) {
     if (pending_ != Step::none) {
         if (now_us - pending_at_ < kStepUs) return std::nullopt;
         pending_ = Step::none;  // its call never came back: the step is asked again
@@ -215,6 +217,15 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
     if (!ask_ || main == 0) return std::nullopt;
     if (now_us - ask_->at >= kRefillUs) {
         ask_.reset();  // the keeper asks again while the loss lasts
+        return std::nullopt;
+    }
+    // fix-crash-gohma-fight-update-0152: the ask's addresses against this frame's.
+    if (const Now now = resolve(ask_->boss, ask_->player); now.slot != ask_->slot || now.actor != ask_->actor) {
+        if (said) {
+            *said = std::string(now.slot != ask_->slot ? "the boss" : "the player") + " it was asked for is gone at step " +
+                    (block_ == 0 ? "malloc" : ask_->linked ? "set" : "link") + ": dropped";
+        }
+        ask_.reset();
         return std::nullopt;
     }
     RefillCall c;
@@ -247,6 +258,7 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
         c.function = main + kSetFromTargetInfo;
         c.x = {ask_->slot, block_, 0};
         pending_ = Step::set;
+        if (said) *said = "link bound, now put in slot 0";  // once per ask: the last word before a crash there
     }
     pending_at_ = now_us;
     return c;
@@ -279,6 +291,7 @@ std::string_view WhyName(Why why) {
     switch (why) {
         case Why::hitter: return "last hitter";
         case Why::stunned: return "stunned: nearest";
+        case Why::volley: return "random, for its ball";
         case Why::nearest: break;
     }
     return "nearest";
@@ -286,60 +299,80 @@ std::string_view WhyName(Why why) {
 
 std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_at, std::span<const Candidate> candidates,
                                    const Mood& mood, bool hold) {
-    const Candidate* nearest = nullptr;
-    float nearest_m = 0.0f;
-    const Candidate* kept = nullptr;
-    float kept_m = 0.0f;
-    const Candidate* hitter = nullptr;
-    float hitter_m = 0.0f;
-    const auto now = current_.find(boss);
+    struct Seen {
+        const Candidate* who = nullptr;
+        float m = 0.0f;
+        void Nearer(const Candidate& c, float metres) {
+            if (who == nullptr || metres < m) *this = {&c, metres};
+        }
+    };
+    Seen nearest, kept, hitter, volley;
+    Seen near, came;  // the nearest within kCloseM; the nearest of those who came that near this frame
+    State& s = state_[boss];
+    std::uint32_t close = 0;
+    // The final volley: a player it does not wait for (Mood::not_close) is never close, so its ball goes at `volley`.
+    const bool volley_here = !mood.stunned && mood.volley &&
+                             std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& c) {
+                                 return c.ok && c.player == *mood.volley && Distance(c.at, boss_at) <= kAreaM;
+                             });
+    const std::uint32_t not_close = volley_here ? mood.not_close : 0;
     for (const Candidate& c : candidates) {
-        if (!c.ok) continue;
+        if (!c.ok || c.player >= 32) continue;
         const float m = Distance(c.at, boss_at);
         if (!std::isfinite(m) || m > kAreaM) continue;
-        if (nearest == nullptr || m < nearest_m) {
-            nearest = &c;
-            nearest_m = m;
+        const std::uint32_t bit = 1u << c.player;
+        const bool was_close = (s.close & bit) != 0;
+        const bool may_close = (not_close & bit) == 0;
+        if (may_close && m <= kCloseM) {
+            near.Nearer(c, m);
+            if (!was_close) came.Nearer(c, m);
         }
-        if (now != current_.end() && now->second == c.player) {
-            kept = &c;
-            kept_m = m;
-        }
-        if (mood.hitter && *mood.hitter == c.player) {
-            hitter = &c;
-            hitter_m = m;
-        }
+        if (may_close && (m <= kCloseM || (was_close && m <= kCloseM + kHysteresisM))) close |= bit;
+        nearest.Nearer(c, m);
+        if (s.player == c.player) kept = {&c, m};
+        if (!mood.stunned && mood.volley == c.player) volley = {&c, m};
+        if (!mood.stunned && mood.hitter == c.player) hitter = {&c, m};
     }
-    if (nearest == nullptr) {
-        current_.erase(boss);
+    if (nearest.who == nullptr) {
+        state_.erase(boss);
         return std::nullopt;
     }
+    if (volley.who != nullptr) hitter = {};  // a volley's pick comes before the hitter
+    const auto is_close = [close](const Seen& p) { return p.who != nullptr && (close >> p.who->player & 1u) != 0; };
+    const bool kept_came = is_close(kept) && (s.close >> kept.who->player & 1u) == 0;
+    s.close = close;
+    // A new hit leads until a player comes close after it; the same hit seen again changes nothing.
+    if (!mood.hitter) {
+        s.hit.reset();
+        s.hit_leads = false;
+    } else if (const std::pair hit(*mood.hitter, mood.hit_at); s.hit != hit) {
+        s.hit = hit;
+        s.hit_leads = true;
+    }
+    if (kept_came) s.hit_leads = false;  // the kept one (an attack holds it) came close after the hit
     const Why why = mood.stunned ? Why::stunned : Why::nearest;
-    // close: only the close rule's own pick (the gate lets it in at once); every other pick waits for the gate.
-    const auto pick = [](std::uint8_t player, float m, bool changed, Why w, bool close = false) {
-        return Pick{player, m, changed, w, close};
+    // at_once: only the close rule's own pick (the gate lets it in at once); every other pick waits for the gate.
+    const auto take = [&s](const Seen& p, Why w, bool at_once = false) {
+        const bool changed = s.player != p.who->player;
+        s.player = p.who->player;
+        return Pick{p.who->player, p.m, changed, w, at_once};
     };
-    const auto take_nearest = [&](Why w, bool close = false) {
-        const bool changed = now == current_.end() || now->second != nearest->player;
-        current_[boss] = nearest->player;
-        return pick(nearest->player, nearest_m, changed, w, close);
-    };
-    // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis.
-    if (nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) return take_nearest(why, true);
-    if (hold && kept != nullptr) return pick(kept->player, kept_m, false, why);  // C1: within an attack
-    if (!mood.stunned && hitter != nullptr) {
-        const bool changed = now == current_.end() || now->second != hitter->player;
-        current_[boss] = hitter->player;
-        return pick(hitter->player, hitter_m, changed, Why::hitter);
+    // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis. While a hit leads,
+    // only one who came close this frame: those who were there already lost the pick to that hit.
+    const Seen& closest = hitter.who != nullptr && s.hit_leads ? came : near;
+    if (closest.who != nullptr && !is_close(kept)) {
+        s.hit_leads = false;
+        return take(closest, why, true);
     }
-    if (kept != nullptr && kept_m <= nearest_m + kHysteresisM) {
-        return pick(kept->player, kept_m, false, why);
-    }
-    return take_nearest(why);
+    if (hold && kept.who != nullptr) return take(kept, why);  // C1: within an attack
+    if (volley.who != nullptr && (!is_close(kept) || is_close(volley))) return take(volley, Why::volley);
+    if (hitter.who != nullptr && (!is_close(kept) || s.hit_leads)) return take(hitter, Why::hitter);
+    if (kept.who != nullptr && kept.m <= nearest.m + kHysteresisM) return take(kept, why);
+    return take(nearest, why);
 }
 
 void Policy::Keep(std::span<const std::uint64_t> bosses) {
-    std::erase_if(current_, [bosses](const auto& e) {
+    std::erase_if(state_, [bosses](const auto& e) {
         return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end();
     });
 }
@@ -370,6 +403,12 @@ void FilterOurLink(std::span<Candidate> candidates) {
 void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners) {
     for (Candidate& c : candidates) {
         if (c.player != 0 && (c.player >= 32 || (runners >> c.player & 1u) == 0)) c.ok = false;
+    }
+}
+
+void FilterVillains(std::span<Candidate> candidates, std::uint32_t villains) {
+    for (Candidate& c : candidates) {
+        if (c.player < 32 && (villains >> c.player & 1u) != 0) c.ok = false;
     }
 }
 
@@ -490,6 +529,7 @@ Mood Board::MoodOf(std::uint64_t boss, std::uint64_t now_us) const {
     mood.stunned = it->second.stunned;
     if (it->second.hit_at != 0 && now_us >= it->second.hit_at && now_us - it->second.hit_at < kHitterUs) {
         mood.hitter = it->second.hitter;
+        mood.hit_at = it->second.hit_at;
     }
     return mood;
 }

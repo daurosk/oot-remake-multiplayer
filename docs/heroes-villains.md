@@ -28,22 +28,25 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 0.14.3):
 
 - Pick a side with the Your side row on that page or `/side villain` / `/side hero`, unless the host assigns sides.
+  Pick before the host's Start too (it needs a Hero and a Villain): until then a Villain plays on as a Hero.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
-- Take 41 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 41 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
+- Take 46 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 46 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club
   Moblin, Stalfos, Wolfos, White Wolfos, Dinolfos, Iron Knuckle (black, silver and white), Like Like, Torch Slug,
   ReDead, Gibdo, Dodongo, baby Dodongo, Freezard, blue and red Tektite,
-  Keese (plain, fire and ice), Guay, Bubble (blue, white, red and green), Poe, the Poe sisters Amy, Beth and Joelle,
-  Biri, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula and Skulltula.
+  Keese (plain, fire and ice), Guay, Bubble (blue, white, red, green and big green), Poe, the Poe sisters Amy, Beth and Joelle, Sharp, Flat,
+  Biri, Bari, Floormaster, Gohma Larva, Armos, Octorok, Deku Baba, Stinger, Shell Blade, Skullwalltula, Skulltula and
+  Dead Hand.
 - As a spirit, climb ladders, vines and crawlspaces and close text boxes; picking a side with a Hero in the scene moves
   nobody.
+- As a spirit with Malice (the meter, `/malice`), press Y or type `/raise` within 6 m of an enemy: one more of it rises
+  beside it (0.15.2, not yet seen in a game).
 - Play free or in rounds (`/round` says the time left or who won), with the host's values on the Game modes pages.
 
 **Open:**
 
 - Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
   too), nor the enemy kinds that are no forms kind.
-- Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
 - Invasion and Dungeon-entrance spawn are designs only.
 
 ## The idea
@@ -274,10 +277,10 @@ game's normal camera, on its hidden Link.
 ### First kinds
 
 The possessable kinds (`kHvKinds`, coop/protocol heroes_villains.hpp) are the forms kinds whose Foe copy in the pack
-swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 41 from 0.15.2
+swings its attacks (`enemy_forms.py` KINDS, Foe from `make_foe_variant`), but for the mini-bosses: 46 from 0.15.2
 (design-hv-villain-world-0143 V3; the Iron Knuckles and the Like Like joined in design-forms-missing-kinds-0152
-phase 1; `tools/puppet_pack/tests/test_hv_kinds.py` keeps the list
-in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
+phase 1, Sharp and Flat in phase 2, the Big Green Bubble and the Bari in phase 3, Dead Hand in phase 4;
+`tools/puppet_pack/tests/test_hv_kinds.py` keeps the list in step with KINDS). MVP: five. A Villain touching any other live enemy is told in the chat: "Not taken: <name> (not a
 kind a Villain takes)", once per enemy per 5 s.
 
 | Kind | Why | Where to meet it |
@@ -341,11 +344,11 @@ Hard or not possible now, and why:
   the "Respawn grace" (5 s) back up or alive again takes no Villain's hit (the server drops it), and with "Protect weak
   Heroes" on no enemy within 6 m of them is taken, even with "No takes near a Hero" off.
 - **Malice** (host option, human 2026-12-08, "Malice spawns" on): a Villain's meter, held by the server, that pays
-  for raising one more enemy of a kind native to the room (the raise itself is the game's part, not built). Taking an
+  for raising one more enemy beside a live one ("The Malice raise" below). Taking an
   enemy stays free. One raise is 100 points; a Villain holds at most three. A new Villain, and every Villain at a
   round's start, has the "Starting raises" (1). It grows by time (one raise in "A raise by time", 120 s; 0 off), when
   the Villain's enemy dies, in it or within 10 s of being left ("Malice for a loss", 50 %), and for each hit that lands
-  on a Hero ("Malice for a hit", 25 %, at most once a second). The Villain's meter and the ask to raise will be types 586 and 587.
+  on a Hero ("Malice for a hit", 25 %, at most once a second). The Villain's meter and the ask to raise are types 600 and 601.
 - Only a calm enemy is taken: Villains set up ahead of the Heroes, not in the middle of a fight. For the game glue:
   an enemy must not notice a Villain's spirit, or it counts as in a fight.
 - **Leave**: one press of the forms button (the left stick pressed in, or the right one: Forms button): the enemy is let go at once and the Villain is a
@@ -640,25 +643,30 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
     test `tests/lichii/hv_spirit_test.cpp`). A boss door that holds says
     `coop: hv spirit: boss door: held (no Hero past it)`, at most once in 5 s.
 
-## Design only (not built)
-
 ### The Malice raise
 
-The meter is built (server, "Malice" above); spending it is not. A Villain with 100 points raises one enemy of a kind
-native to the room they are in, at their place, and takes it as it appears.
+Built (design-hv-open-options-0152 M1 and M2, 0.15.2), not yet run in a game. Code: `lichii/hook/coop_hv_raise.h` (the
+model, the spot, the ask, the made list; test `tests/lichii/hv_raise_test.cpp`), `coop_heroes_villains_game.cpp`
+(`AskRaise`, `OnRaiseWalk`), `coop_objects.cpp` (`PlanRaised`). Log lines: `coop: hv: hv raise: ...`.
 
-- **Kinds**: only a kind that stands in this room by the game's own placement, so its object is already loaded, and that
-  has a form and a Foe. Nothing is loaded for a raise.
-- **Shared** by the made-id path the boss minions use ([dungeons-boss.md](dungeons-boss.md) "Minions"): the Villain's
-  game makes it and owns it, the others make their copy from the made id.
-- **Writes no save**: no `ActorGameDataSetting`, no kill counter, no drop.
-- **Never counts toward a room's "defeat all enemies"** wait: it joins no battle group, so a door neither waits for it
-  nor opens by it.
+- **Ask**: Y as a spirit, or `/raise`. The model is the nearest living shared enemy of a kind a Villain takes, within 6 m
+  of the spirit, that no other Villain is in. The new one rises 1.5 m from it toward the spirit, at the model's height,
+  so its kind is loaded and the floor is one the game stands that kind on. Not a model: the Skullwalltula (on a wall)
+  and the Poe sisters (each is a step of the temple's puzzle).
 - **Server rules** (as a take): a Villain, the mode and "Malice spawns" on, 100 points, not in a boss room whose fight
   runs, inside the area of an area-bound round, no Hero within "No takes near a Hero" of the place.
-- **Messages** (kept numbers): 586 `MALICE_STATE`, server to the Villain, `u16` points (0 to 300). 587 `RAISE_ASK`,
-  client, kind (string 1 to 64) and 3 x `f32` place; the server answers with `MALICE_STATE`, and the points drop only
-  when it allows the raise.
+- **Messages** (600 to 604 kept; bodies in [protocol.md](protocol.md)): 600 `MALICE_STATE`, server to the Villain, the
+  points and the answer. 601 `RAISE_ASK`, client, kind and place (at most 8 m from the asker, one a second); the points
+  drop only when the server allows the raise. An answer after 3 s, or in another scene, makes nothing; an enemy the game
+  has not made in 4 s is given up (the points stay spent).
+- **Made** by the Villain's game with the game's own create, as Difficulty's extra enemies, and shared as its made object;
+  the others make their copy. Its id has bit 41 set (`Sync::kRaisedBit`), so no game takes it for the twin of a spawn of
+  its own (row 348). It is a plain enemy then: its own AI, drops and kill count, any owner.
+- **Not taken as it rises**: the spirit has to leave it once and fly into it again.
+- **Writes no save of its own**: it has no placement. A room's `Obj_EnemyCounter` counts its own linked placements only, so
+  a shut door should not wait for it (read from the game's data for the extras; not seen with a raise).
+
+## Design only (not built)
 
 ### Round options
 
@@ -693,7 +701,7 @@ as it at the dungeon's entrance. Host option "Entrance spawn" (off). The usual w
   enemy is let go at a door; a spawned one is not.)
 - **Doors**: it passes only doors the Heroes have already opened, never a locked one, and uses no key.
 - **Clears**: it never counts toward a room's "defeat all enemies" wait, and it saves and drops nothing (as the
-  Malice raise).
+  Difficulty's extras).
 - **Finding the Heroes**: the minimap's player markers, which are already there.
 - **Loading**: a kind needs its object loaded in that scene. Own kinds have it; an extra may not (U25), and one that
   does not is left off the list.

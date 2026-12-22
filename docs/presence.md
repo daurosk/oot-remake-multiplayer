@@ -23,6 +23,7 @@ for (auto n : presence.players_in_scene(local_scene)) {
   - **extrapolated** past the last sample with its velocity, up to `extrapolate_us`.
   - **held** after that, at the extrapolation's end, with `fade` going from 1 to 0 over `fade_us`. Draw with `fade` as opacity; 0 means hide.
 - Two samples further apart than `max_gap_us` are not joined (the player paused or stalled): the pose holds and fades at the first, then jumps to the second.
+- **After a hole** (design-sync-smoothness-0152 P5): the move from a guessed pose (extrapolated or held) to the next one that its speed does not explain goes into `Pose::slide`, an offset that halves every 60 ms (`blend.hpp`, `JumpBlend`). `position` stays where the player is; `position + slide` is where a body placed by us (the posed puppet) is drawn, so it slides back instead of jumping. Shown at once, with no slide: a move of 3 m or more, a new scene, a player that had faded out, and any move between two joined samples (the player really moved like that). The real Player copy never gets it: it walks to `position` by itself (`coop_native_keep.h`). A second `shown` at the same or a slightly older time only reads the slide.
 - A sample without a rotation keeps the newest rotation before it. There is no spin on the wire, so rotation is held, not extrapolated.
 
 ## Defaults and tuning

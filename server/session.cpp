@@ -235,7 +235,10 @@ void Session::received(ConnectionId id, std::uint8_t channel,
   if (c.state == State::awaiting_hello) {
     if (auto version = hello_protocol_version(bytes);
         version && *version != kProtocolVersion) {
-      refuse(id, c, RefuseReason::wrong_protocol_version, now_us, version_note(*version, session_release_));
+      Hello theirs = hello_opening(bytes).value_or(Hello{});
+      theirs.protocol_version = *version;
+      refuse_version(id, c, RefuseReason::wrong_protocol_version, now_us, version_note(*version, session_release_),
+                     theirs);
       return;
     }
   }
@@ -500,9 +503,11 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
     expected = player_count() == 0 ? hello.game_build_id : session_game_build_;
   }
   if (auto reason = check_hello(hello, expected)) {
-    refuse(id, c, *reason, now_us,
-           *reason == RefuseReason::wrong_protocol_version ? version_note(hello.protocol_version, session_release_)
-                                                           : std::string());
+    refuse_version(id, c, *reason, now_us,
+                   *reason == RefuseReason::wrong_protocol_version
+                       ? version_note(hello.protocol_version, session_release_)
+                       : std::string(),
+                   hello);
     return;
   }
   // Another co-op release than the host's on the same protocol plays (owner, 2026-11-21: refuse only when the wire
@@ -758,7 +763,7 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   // The first player in hosts. The joiner learns who hosts, then gets the
   // whole flag table, both on the progress channel and so before any
   // FLAG_STATE relayed after this.
-  if (!host_) host_ = id;
+  if (!host_) set_host(id);
   send(id, kChannelProgress, Host{connections_.at(*host_).number});
   // PvP on: told at join, after HOST. Off is not told: every
   // game starts each connection with PvP off (docs/protocol.md, "PvP").
@@ -1122,6 +1127,14 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     on_flag_load(c, *load);
     return;
   }
+  if (const auto* delta = std::get_if<FlagDelta>(&message)) {
+    on_flag_delta(id, c, *delta);
+    return;
+  }
+  if (const auto* ack = std::get_if<FlagDeltaAck>(&message)) {
+    on_flag_delta_ack(id, *ack);
+    return;
+  }
   if (std::holds_alternative<SaveAsk>(message) || std::holds_alternative<SavePart>(message)) {
     on_save(id, c, message, now_us);
     return;
@@ -1198,6 +1211,10 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   }
   if (const auto* ask = std::get_if<PossessAsk>(&message)) {
     on_possess_ask(id, c, *ask, now_us);
+    return;
+  }
+  if (const auto* ask = std::get_if<RaiseAsk>(&message)) {
+    on_raise_ask(c, *ask, now_us);
     return;
   }
   if (const auto* st = std::get_if<PossessState>(&message)) {
@@ -1509,8 +1526,11 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   if (const auto* drop = std::get_if<DropSpawn>(&message)) {
     // fix-spawn-grief-0144 item 3: a pickup the games share, in the sender's own scene, at a game's rate.
     bool fast = false;
-    const char* why = !protocol::spawn_guard::IsDropActor(drop->actor) ? "no shared pickup"
-                      : drop->scene != c.scene                         ? "another scene"
+    // fix-rando-owed-token-item-0152: or what a placed Gold Skulltula left, named for the games that owe it.
+    const bool skulltula = (drop->flags & drop_spawn::sourced) != 0 && drop->source.kind == ObjectKind::placed &&
+                           protocol::spawn_guard::IsSkulltulaDropActor(drop->actor);
+    const char* why = !skulltula && !protocol::spawn_guard::IsDropActor(drop->actor) ? "no shared pickup"
+                      : drop->scene != c.scene                                       ? "another scene"
                       : (fast = !c.drop_rate.Take(now_us, protocol::spawn_guard::kDropBurst,
                                                   protocol::spawn_guard::kDropRefillUs))
                           ? "too fast"
@@ -1523,7 +1543,8 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     }
   }
   if (const auto* drop = std::get_if<DropSpawn>(&message);
-      drop != nullptr && (drop->flags & drop_spawn::sourced) != 0) {
+      drop != nullptr && (drop->flags & drop_spawn::sourced) != 0 &&
+      protocol::spawn_guard::IsDropActor(drop->actor)) {  // (a Skulltula's named item is no roll: every word passes)
     auto& sources = drop_sources_[drop->scene];
     if (sources.size() >= kMaxDropSources && !sources.contains(drop->source)) sources.clear();
     const auto [first, added] = sources.try_emplace(drop->source, c.number);
@@ -1546,7 +1567,9 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   // this player) is relayed as it came (presence places it by its stamp) but says nothing of where the player is now.
   const PlayerSample* newest_sample = nullptr;
   if (const auto* sample = std::get_if<PlayerSample>(&message)) {
-    if (late_stamp(sample->time, c.newest_sample)) {
+    // fix-late-stamp-title-0152: nor does one made before its game went to the title but come after that notice
+    // (another channel): it would put the player back in the scene it left, and the save load there be no entry.
+    if (late_stamp(sample->time, c.newest_sample) || late_stamp(sample->time.server_time_us, c.title_us)) {
       ++stats_.late_samples;
     } else {
       if (sample->time.server_time_us != 0) c.newest_sample = sample->time;
@@ -1910,6 +1933,8 @@ void Session::mods_gate_check(std::uint64_t now_us) {
       say_to(cid, line);
     }
     send(cid, kChannelSession, Refused{RefuseReason::mods_differ});
+    tell_version_once(RefuseReason::mods_differ, it->second.nickname, {},
+                      it->second.nickname + " was taken out: their mods differ from yours.", now_us);
     actions_.push_back(DisconnectAction{cid});
     remove_player(cid, LeaveReason::kicked, now_us,
                   "mods still differ from the host's after " + std::to_string(config_.mods_grace_us / 1'000'000) +
@@ -2470,6 +2495,8 @@ void Session::on_flag_state(ConnectionId id, Connection& c, Message& message, st
     // One load number a message: each part of a long reset its own, so a guest's ack names the parts it applied.
     reset->load = ++load_seq_;
     c.load_acked = load_seq_;  // the host's game made it (a host that becomes a guest later is not fenced by it)
+    ++c.resets_in;
+    host_table_in_ = true;     // (a table asked for before the save was in goes out as FLAG_RESET)
     on_host_reset(flags, reset->load, now_us);
   }
   set_sender(message, c.number);
@@ -2624,6 +2651,7 @@ void Session::on_flag_snapshot(ConnectionId id, Connection& c, const FlagSnapsho
       // Sent on even past max_flags, as a FLAG_STATE past it would be.
       keep_flag(e);
       added.flags.push_back(e);
+      if (e.kind == FlagKind::int32) host_added_.insert(e.key);
     } else if (!(it->second == e)) {
       ++stats_.flag_clashes;
       kept.flags.push_back(it->second);
@@ -2631,6 +2659,113 @@ void Session::on_flag_snapshot(ConnectionId id, Connection& c, const FlagSnapsho
   }
   if (!added.flags.empty()) send_to_others(id, kChannelProgress, added);
   if (!kept.flags.empty()) send(id, kChannelProgress, kept);
+  if (part.part + 1 == part.part_count) host_table_in_ = true;
+}
+
+void Session::set_host(std::optional<ConnectionId> id) {
+  host_ = id;
+  host_table_in_ = false;
+  host_added_.clear();
+}
+
+// design-progress-loss-0152 phase 3 (docs/protocol.md, "Counts"): a count change is added once, whatever drops on the way.
+Session::CountSeen& Session::count_seen(std::uint64_t stream, const FlagKey& key) {
+  const auto [it, fresh] = count_seen_.try_emplace({stream, key});
+  if (fresh) {
+    count_order_.push_back(it->first);
+    if (count_order_.size() > kMaxCountStreams) {
+      count_seen_.erase(count_order_.front());
+      count_order_.pop_front();
+    }
+  }
+  return it->second;
+}
+
+FlagEntry Session::count_total(const FlagKey& key) const {
+  const auto it = flags_.find(key);
+  if (it != flags_.end() && it->second.kind == FlagKind::int32) return it->second;
+  return FlagEntry{key, FlagKind::count_delta, 0};
+}
+
+void Session::on_flag_delta(ConnectionId id, Connection& c, FlagDelta delta) {
+  if (!host_) return;
+  const FlagKey key = delta.entry.key;
+  CountSeen& seen = count_seen(delta.stream, key);
+  const auto answer = [&] {
+    seen.settled = std::max(seen.settled, delta.seq);
+    send(id, kChannelProgress, FlagDeltaAck{c.number, delta.stream, delta.seq, count_total(key)});
+  };
+  if (delta.seq <= seen.settled) {  // its ack was lost
+    ++stats_.count_repeats;
+    answer();
+    return;
+  }
+  if (!same_game(id, *host_)) {
+    // Made in the game a host save load replaced: the save's count stands (on_flag_set's fence, by the change's own
+    // number, so nothing waits and nothing times out).
+    const auto fence = reset_fence_.find(key);
+    if (fence != reset_fence_.end() && fence->second.load > delta.load) {
+      ++stats_.count_fenced;
+      answer();
+      return;
+    }
+  }
+  if (!host_table_in_) {
+    ++stats_.count_early;
+    return;
+  }
+  if (id == *host_) {
+    // Made while it was a player, never answered by the host of then: in its game and so in its table, but the
+    // server's value won over that (on_flag_snapshot). Added to that value here; a count the server took from this
+    // host's own table has it already.
+    ++stats_.count_acks;
+    const auto it = flags_.find(key);
+    if (it != flags_.end() && it->second.kind == FlagKind::int32 && !host_added_.contains(key)) {
+      const std::int64_t sum = std::int64_t{static_cast<std::int32_t>(it->second.value)} +
+                               static_cast<std::int32_t>(delta.entry.value);
+      it->second.value = static_cast<std::uint32_t>(static_cast<std::int32_t>(
+          std::clamp<std::int64_t>(sum, 0, std::numeric_limits<std::int32_t>::max())));
+      answer();
+      send_to_others(id, kChannelProgress, FlagState{c.number, {it->second}});
+      return;
+    }
+    answer();
+    return;
+  }
+  delta.player_number = c.number;
+  delta.load = connections_.at(*host_).resets_in;
+  const FlagOrigin origin{c.number, {delta.entry}};
+  send(*host_, kChannelProgress, delta);
+  ++stats_.flag_relayed;
+  ++stats_.relayed;
+  if (delta.seq <= seen.told) return;  // sent again: the others know who
+  seen.told = delta.seq;
+  std::vector<std::uint8_t> bytes;
+  if (encode(Message{origin}, bytes) != Error::none) return;
+  for (const auto& [other_id, other] : connections_) {
+    if (other.number != c.number && other_id != *host_ && other.state == State::joined) {
+      actions_.push_back(SendAction{other_id, kChannelProgress, bytes});
+      ++stats_.origins_sent;
+    }
+  }
+}
+
+void Session::on_flag_delta_ack(ConnectionId id, FlagDeltaAck ack) {
+  if (id != host_) {
+    ++stats_.flag_refused;
+    return;
+  }
+  ++stats_.count_acks;
+  CountSeen& seen = count_seen(ack.stream, ack.entry.key);
+  seen.settled = std::max(seen.settled, ack.seq);
+  // With its total in one step: a host gone between the two would leave a change settled that no count has.
+  if (ack.entry.kind == FlagKind::int32) {
+    keep_flag(ack.entry);
+  } else {
+    ack.entry = count_total(ack.entry.key);
+  }
+  const auto target = connection_of(ack.to_player);
+  if (target && *target != id) send(*target, kChannelProgress, ack);
 }
 
 bool Session::keep_flag(const FlagEntry& e) {
@@ -2677,6 +2812,7 @@ constexpr std::uint8_t kBusy = status::loading | status::paused | status::dead;
 
 // Heroes vs Villains: a take's reach (4 m, for lag), and how long a BOSS_ROOM holds (in_room is resent every 2 s).
 constexpr double kHvReachM = 4.0;
+constexpr double kHvRaiseReachM = 8.0;  // a raise's place from the asker (the games look 6 m around, 1.5 m beside)
 constexpr std::uint64_t kBossRoomFreshUs = 5'000'000;
 
 constexpr std::uint8_t kFighting = object_presence::in_fight | object_presence::targeting;
@@ -2894,6 +3030,7 @@ void Session::on_object_present(ConnectionId id, Connection& c, const ObjectPres
     // fix-owner-deku-blocks-resync-0152: its game is on the title: it left its scene (the game unloads it). Both
     // streams' last scene words are forgotten, so the first sample or listing of the scene its save loads into is an
     // entry (set_scene's replay of the world, the spawns and the relays), also when that is the scene it left.
+    c.title_us = stamp(now_us);  // a sample made before now says nothing of where it is (on PLAYER_SAMPLE)
     c.sample_scene.clear();
     c.present_scene.clear();
     set_scene(id, c, std::string(), now_us);
@@ -3301,9 +3438,11 @@ void Session::on_damage(ConnectionId id, Connection& c, Damage& d, std::uint64_t
     }
     return;
   }
-  if (d.cause == static_cast<std::uint8_t>(protocol::DamageCause::rally_return)) {
+  if (d.cause == static_cast<std::uint8_t>(protocol::DamageCause::rally_return) ||
+      protocol::area_cond_type(d.cause) >= 0) {
     // design-boss-rally-0151 P-A: a rally ball sent back on a copy. Only a notice to the fight owner, whose game decides
-    // it: no hit, no stun, no hand-over, no fight mark.
+    // it: no hit, no stun, no hand-over, no fight mark. An area ability's condition on a copy the same
+    // (design-cool-abilities-owner-request-0152): its amount 0 is no stun of the sender's.
     send(*o.owner, kChannelOwnership, d);
     ++stats_.relayed;
     ++stats_.damage_relayed;
@@ -6013,7 +6152,8 @@ bool Session::ban_gate(ConnectionId id, Connection& c, const Hello& hello, const
   if (config_.dedicated) {
     if (config_.host_identity && c.id_p.empty() && bans_->bans() != 0) {
       ++stats_.old_games_refused;
-      refuse(id, c, RefuseReason::wrong_coop_version, now_us, "an older game cannot prove who it is (this server keeps bans)");
+      refuse_version(id, c, RefuseReason::wrong_coop_version, now_us,
+                     "an older game cannot prove who it is (this server keeps bans)", hello);
       return false;
     }
     if (!newcomers_open(now_us) && !known_->regular(c.id_p, today())) {
@@ -6683,13 +6823,81 @@ bool is_same_network_ipv6(const std::array<std::uint8_t, 16>& address) {
 }
 
 void Session::refuse(ConnectionId id, Connection& c, RefuseReason reason,
-                     std::uint64_t now_us, const std::string& why, std::optional<JoinWorld> world) {
+                     std::uint64_t now_us, const std::string& why, std::optional<JoinWorld> world, bool logged) {
   send(id, kChannelSession, Refused{reason, std::move(world)});
   actions_.push_back(DisconnectAction{id});
   c.state = State::closing;
   c.refused_at = now_us;
+  if (!logged) return;
   log("refused a connection, reason " + std::to_string(static_cast<int>(reason)) +
       (why.empty() ? std::string() : ": " + why));
+}
+
+void Session::refuse_version(ConnectionId id, Connection& c, RefuseReason reason, std::uint64_t now_us,
+                             const std::string& why, const Hello& hello) {
+  const std::string name = hello.nickname.empty() || blank_name(hello.nickname) || hidden_characters(hello.nickname)
+                               ? std::string()
+                               : hello.nickname;
+  const std::string who = name.empty() ? std::string("Someone") : name;
+  std::string version, line;
+  if (reason == RefuseReason::wrong_protocol_version) {
+    version = std::to_string(hello.protocol_version);
+    std::string theirs = coop_release(hello.build_id), mine = session_release_;
+    if (theirs == mine) theirs.clear(), mine.clear();  // (test builds of one release: the names would not tell them apart)
+    const auto named = [](const std::string& release) { return release.empty() ? std::string() : " (" + release + ")"; };
+    const bool newer = hello.protocol_version > kProtocolVersion;
+    line = who + " could not join: their game is " + (newer ? "newer" : "older") + named(theirs) + " than yours" +
+           named(mine) + (newer ? ". Update your game." : ": they need to update.");
+  } else if (reason == RefuseReason::wrong_game_build) {
+    version = hello.game_build_id;
+    line = who + " could not join: their Ocarina of Time is another version than yours. Both games need the same one.";
+  }
+  refuse(id, c, reason, now_us, why, std::nullopt, tell_version_once(reason, name, version, line, now_us));
+}
+
+bool Session::tell_version_once(RefuseReason reason, const std::string& name, const std::string& version,
+                                const std::string& line, std::uint64_t now_us) {
+  const std::string kind = std::to_string(static_cast<int>(reason)) + "|";
+  std::string key = kind + version + "|" + name;
+  const bool room = version_told_.contains(key) || version_told_.size() < kMaxVersionTold;
+  if (!room) key = kind;  // (no real key: those have a second bar)
+  const auto [it, first] = version_told_.try_emplace(key, VersionTold{now_us, 0, false, reason});
+  VersionTold& told = it->second;
+  if (!first) {
+    ++told.again;
+    ++stats_.version_refused_again;
+  }
+  // (nobody hosts yet: told at a later knock)
+  if (room && !told.said && !line.empty() && !config_.dedicated && host_) {
+    if (version_chats_ == 0 || now_us - version_chats_since_ >= kVersionToldUs) {
+      version_chats_since_ = now_us;
+      version_chats_ = 0;
+    }
+    if (version_chats_ < kMaxVersionChats) {
+      ++version_chats_;
+      told.said = true;
+      say_to(*host_, line);
+    }
+  }
+  return first;
+}
+
+void Session::count_version_refusals(std::uint64_t now_us, bool all) {
+  for (auto it = version_told_.begin(); it != version_told_.end();) {
+    VersionTold& told = it->second;
+    if (!all && now_us - told.since < kVersionToldUs) {
+      ++it;
+      continue;
+    }
+    if (told.again != 0) {
+      log("refused the same game " + std::to_string(told.again) + " more times, reason " +
+          std::to_string(static_cast<int>(told.reason)) + " (joining again does not change it)");
+    }
+    told.again = 0;
+    told.since = now_us;
+    // (a hosted session keeps who was told until it is empty; a dedicated one says it again after the time)
+    it = all || config_.dedicated ? version_told_.erase(it) : std::next(it);
+  }
 }
 
 void Session::disconnected(ConnectionId id, std::uint64_t now_us, const std::string& link) {
@@ -6771,9 +6979,10 @@ void Session::remove_player(ConnectionId id, LeaveReason reason, std::uint64_t n
   log("player " + std::to_string(c.number) + " left: " + c.nickname +
       (!why.empty() ? " (" + why + ")" : reason == LeaveReason::timed_out ? " (timed out)" : ""));
   if (player_count() == 0) {
+    if (!config_.dedicated) count_version_refusals(now_us, /*all=*/true);
     session_game_build_.clear();
     session_release_.clear();
-    host_.reset();
+    set_host(std::nullopt);
     pvp_ = config_.pvp;
     pvp_set_by_ = 0;
     party_wait_ = config_.party_wait;
@@ -6826,7 +7035,7 @@ void Session::remove_player(ConnectionId id, LeaveReason reason, std::uint64_t n
         next = other;
       }
     }
-    host_ = next;
+    set_host(next);
     const std::uint8_t number = connections_.at(*host_).number;
     send_to_others(id, kChannelProgress, Host{number});
     log("player " + std::to_string(number) + " hosts now");
@@ -6909,6 +7118,7 @@ void Session::tick(std::uint64_t now_us, std::uint64_t stood_still_us, std::size
   count_known_minutes(now_us);     // design-perma-ban-0144 Phase 2: minutes played with this host
   push_bans();                     // Phase 3: the Banned players page of the host's game (or an admin's), when it changed
   remind_held_new_players(now_us);
+  count_version_refusals(now_us);
   hv_send(hv_.tick(now_us));   // Heroes vs Villains: a round's clock
   mods_gate_check(now_us);     // public games: a player whose mods still differ after its grace (cheap: no list, no work)
   if (hv_pending_ && now_us - hv_told_us_ >= kHvPreflightGapUs) hv_recheck(now_us);   // a held preflight (<= 1/s)
@@ -7498,8 +7708,7 @@ void Session::on_possess_ask(ConnectionId id, Connection& c, const PossessAsk& m
     t.busy = busy(c) || (c.status & status::in_cutscene) != 0;
     t.outside = !hv_.area().empty() && o.scene != hv_.area();
     // Its own game's BOSS_ROOM says it is in the room; elsewhere in the dungeon the normal rules hold.
-    t.boss_room = !c.boss_room_scene.empty() && c.boss_room_scene == c.scene &&
-                  now_us - c.boss_room_us < kBossRoomFreshUs;
+    t.boss_room = in_boss_room(c, now_us);
     // Ambush protection: engaged by its last fight (or its last chase of a Hero) within the host's seconds, or by
     // chasing a Hero now.
     const protocol::HvSettings& rules = hv_.rules();
@@ -7535,6 +7744,41 @@ void Session::on_possess_ask(ConnectionId id, Connection& c, const PossessAsk& m
   o.possessed_by = id;
   ++stats_.hv_takes;
   hv_send(hv_.took(c.number, m.id, o.epoch, now_us));
+}
+
+bool Session::in_boss_room(const Connection& c, std::uint64_t now_us) {
+  return !c.boss_room_scene.empty() && c.boss_room_scene == c.scene && now_us - c.boss_room_us < kBossRoomFreshUs;
+}
+
+// RAISE_ASK (design-hv-open-options-0152 M1): the take rules for the place asked for; allowed, the Malice is paid and the
+// Villain's own game makes the enemy.
+void Session::on_raise_ask(Connection& c, const RaiseAsk& m, std::uint64_t now_us) {
+  if (!hv_.raise_due(c.number, now_us)) {
+    ++stats_.hv_raise_dropped;
+    return;
+  }
+  const auto from_place = [&](const Connection& o) -> std::optional<double> {
+    if (!o.position || (now_us > o.position_at && now_us - o.position_at > config_.position_stale_us)) return std::nullopt;
+    return metres(*o.position, m.at);
+  };
+  HvTarget t;
+  const auto mine = from_place(c);
+  t.in_reach = mine && *mine <= kHvRaiseReachM;
+  t.busy = busy(c) || (c.status & status::in_cutscene) != 0;
+  t.outside = !hv_.area().empty() && c.scene != hv_.area();
+  t.boss_room = in_boss_room(c, now_us);
+  for (const auto& [other_id, other] : connections_) {
+    if (other.number == 0 || other.scene != c.scene || hv_.side(other.number) != protocol::HvSide::hero) continue;
+    const auto far = from_place(other);
+    if (!far) continue;
+    if (!t.hero_m || *far < *t.hero_m) t.hero_m = *far;
+    if (hv_.rules().protect && hv_.shielded(other.number, now_us) && (!t.shielded_m || *far < *t.shielded_m)) {
+      t.shielded_m = *far;
+    }
+  }
+  const PossessReason why = hv_.check_raise(c.number, m.kind, t, now_us);
+  ++(why == PossessReason::none ? stats_.hv_raises : stats_.hv_raise_refused);
+  hv_send(hv_.raise_answer(c.number, m.ask, why, now_us));
 }
 
 std::uint8_t Session::max_players() const {
@@ -7624,6 +7868,8 @@ bool Session::spawn_allowed(Connection& c, const ObjectSpawn& spawn, protocol::s
   // design-rogue-bosses B0: a Trial boss wave's mini-boss is a made boss only while the host's run is on; in story
   // play (or on the official game) it is refused as any other boss body.
   if (kind == guard::Kind::trial_boss && !trial_run_on()) kind = guard::Kind::refused;
+  // fix-dmt-rocks-spawn-guard-0152: the trail's rocks only from a player on the trail.
+  if (kind == guard::Kind::trail_rock && !guard::IsTrailRockScene(c.scene)) kind = guard::Kind::refused;
   std::size_t live = 0;
   if (kind != guard::Kind::refused) {
     for (const auto& [oid, o] : objects_) {

@@ -1229,7 +1229,7 @@ function Get-KitLogGameExes([string]$Kit, [string[]]$Running = $null) {
     }
     $exes = @($games | ForEach-Object { Get-KitHookshotExe $_ })
     if ($null -eq $Running) {
-        $Running = @(Get-Process longshot, hookshot -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ })
+        $Running = @(Get-Process longshot, hookshot -ErrorAction SilentlyContinue | ForEach-Object { Get-KitProcessExe $_ } | Where-Object { $_ })
     }
     $exes += $Running
     $seen = @{}
@@ -3904,8 +3904,10 @@ function Get-KitCoopModelArgs([string]$ProfileDir) {
 # romfs\Pack\Actor\Player_<Age>.pack.zs for you only, as your own tunic is (Set-KitSelfTunic). What was there before
 # (the pack's own liftable Player_Child, or nothing) is kept in coop_skin_self\_base and put back when you wear Link
 # again. Phase 3: a model's tunics too (self_files Pack/Actor/Armor_<Age>_<name>.pack.zs, the game's tunic naming the
-# model's), kept and put back the same way. PouchPlayer_<Age>: the pause menu's own Link, an actor beside Player_<Age>
-# (without it the menu showed Link while the world showed the model). Returns the files put in.
+# model's), kept and put back the same way; and its swords and shields (design-model-folder-weapons-0152:
+# Pack/Actor/Weapon_Sword_*, Weapon_Shield_*).
+# PouchPlayer_<Age>: the pause menu's own Link, an actor beside Player_<Age> (without it the menu showed Link while the
+# world showed the model). Returns the files put in.
 function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     $romfs = Join-Path $PackDir 'romfs'
     $base = Join-Path $PackDir 'coop_skin_self\_base'
@@ -3916,7 +3918,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
             foreach ($s in @($json.skins)) {
                 if ("$($s.id)" -ine $Id -or -not $s.self_files) { continue }
                 foreach ($f in $s.self_files.PSObject.Properties) {
-                    if ($f.Name -match '^Pack/Actor/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
+                    if ($f.Name -match '^Pack/Actor/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+|Weapon_(Sword|Shield)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+|Weapon_(Sword|Shield)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
                         $src = Join-Path $PackDir $f.Value
                         if (Test-Path -LiteralPath $src -PathType Leaf) { $put[$f.Name] = $src }
                     }
@@ -3929,7 +3931,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     foreach ($k in $put.Keys) { $names[[System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileNameWithoutExtension($k))] = $true }
     if (Test-Path -LiteralPath $base -PathType Container) {
         foreach ($f in @(Get-ChildItem -LiteralPath $base -File -ErrorAction SilentlyContinue)) {
-            if ($f.Name -match '^(Armor_(Adult|Child)_[A-Za-z0-9_]+)\.(pack\.zs|none)$') { $names[$Matches[1]] = $true }
+            if ($f.Name -match '^(Armor_(Adult|Child)_[A-Za-z0-9_]+|Weapon_(Sword|Shield)_[A-Za-z0-9_]+)\.(pack\.zs|none)$') { $names[$Matches[1]] = $true }
         }
     }
     foreach ($n in @($names.Keys)) {
@@ -3957,6 +3959,23 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     return @($put.Keys)
 }
 
+# What of you a worn model shows, for the start's line: 'child, adult; 2 tunics; Kokiri Sword' ($Files: the romfs paths
+# Set-KitSelfModel put in).
+function Get-KitModelPieces([string[]]$Files) {
+    $n = @($Files | ForEach-Object { ("$_" -replace '^Pack/Actor/', '') -replace '\.pack\.zs$', '' })
+    $out = @()
+    $ages = @(@('Child', 'Adult') | Where-Object { $n -contains "Player_$_" } | ForEach-Object { $_.ToLowerInvariant() })
+    if ($ages.Count) { $out += ($ages -join ', ') }
+    $tunics = @($n | Where-Object { $_ -like 'Armor_*' }).Count
+    if ($tunics) { $out += $(if ($tunics -eq 1) { '1 tunic' } else { "$tunics tunics" }) }
+    $names = [ordered]@{ Weapon_Sword_Kokiri = 'Kokiri Sword'; Weapon_Sword_Master = 'Master Sword'; Weapon_Sword_Biggoron = "Biggoron's Sword"
+        Weapon_Sword_Giant = "Giant's Knife"; Weapon_Sword_BrokenGiant = "broken Giant's Knife"
+        Weapon_Shield_Deku = 'Deku Shield'; Weapon_Shield_Hylian = 'Hylian Shield'; Weapon_Shield_Mirror = 'Mirror Shield' }
+    $w = @($names.Keys | Where-Object { $n -contains $_ } | ForEach-Object { $names[$_] })
+    if ($w.Count) { $out += ($w -join ', ') }
+    return ($out -join '; ')
+}
+
 # The model you wear: <profile>\coop-model.txt (its first line, an installed model's id; empty or no file: Link). The
 # game gets it as LICHII_COOP_SKIN (CoopPuppetConfig: it sends that model's hash as MOD_DATA coop/skin). Returns the id
 # or ''. LICHII_COOP_SKINS=0: off (nothing worn, nothing sent, nobody shown in a model).
@@ -3973,7 +3992,7 @@ function Set-KitCoopModelEnv([string]$ProfileDir, [string]$PackDir = '') {
     # Phase 2: your own Link in it (its Player packs over the pack's), or back to the pack's own.
     $own = if ($PackDir -and (Test-Path -LiteralPath (Join-Path $PackDir 'coop_puppet.json'))) { @(Set-KitSelfModel $PackDir $id) } else { @() }
     if ($id -and -not $own.Count) { Write-Host "Your model: $id is not in the puppet pack yet (it is made at the next pack make): you stay Link for now." }
-    if ($id) { $env:LICHII_COOP_SKIN = $id; Write-Host "Your model: $id (the others see it when they have the same model installed)." }
+    if ($id) { $env:LICHII_COOP_SKIN = $id; $pieces = Get-KitModelPieces $own; Write-Host "Your model: $id$(if ($pieces) { " ($pieces)" }). The others see it when they have the same model installed." }
     elseif ($env:LICHII_COOP_SKIN) { Remove-Item env:LICHII_COOP_SKIN }
     # Phase 2: the menu's Model row: the models the pack has (LICHII_COOP_MODELS, "A,B") and the file its choice goes to.
     $ids = @()
@@ -4190,6 +4209,49 @@ function Get-KitCrashPendingDir([string]$GameDir) {
     return (Join-Path $GameDir 'bug-reports\pending')
 }
 
+# (fix-devlost-w5700-over-share-r2-0152, row 2147) Whether a crash record says the GPU device was lost: its first 'reason:' line is
+# 'device lost', or an unclean record's 'log_tail_device_lost:' says yes. $Name: the record's file name; only those lines are
+# read (the record is data). longshot-install.ps1 Test-SquadalaDevLostRecent and problem-send.ps1 Add-ProblemSentCrashes.
+function Test-KitDevLostRecordText([string]$Name, [string[]]$Lines) {
+    foreach ($line in @($Lines)) {
+        if ($Name -like 'unclean-*') {
+            if ($line -match '^\s*log_tail_device_lost:\s*(\S+)') { return ($Matches[1] -ieq 'yes') }
+        } elseif ($line -match '^\s*reason:\s*(.*?)\s*$') { return ($Matches[1] -match '^(?i)device[ _]lost$') }
+    }
+    $false
+}
+
+# The durable mark of a lost GPU device: devlost_seen = <UTC yyyy-MM-dd> in install.json (the records it came from are pushed
+# out by newer ones or go with the game's folder). '' when there is none. The Linux kit: problem_report.py mark_devlost_seen.
+$script:KitV4DevLostSeenDays = 60
+function Get-KitV4DevLostSeen([string]$SqHome) {
+    try { $text = [System.IO.File]::ReadAllText((Join-Path $SqHome 'install.json')) } catch { return '' }
+    if ($text -match '"devlost_seen"\s*:\s*"(\d{4}-\d{2}-\d{2})"') { return $Matches[1] }
+    ''
+}
+# Writes it (only that value: the rest of the file stays as it is; beside, then moved over). $false with no install.json.
+function Set-KitV4DevLostSeen([string]$SqHome, [datetime]$When = [DateTime]::UtcNow) {
+    $path = Join-Path $SqHome 'install.json'
+    try { $text = [System.IO.File]::ReadAllText($path) } catch { return $false }
+    if ($text -notmatch '^\s*\{\s*"') { return $false }
+    $day = $When.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+    $had = Get-KitV4DevLostSeen $SqHome
+    if ($had -and [string]::CompareOrdinal($had, $day) -ge 0) { return $true }
+    $new = if ($text -match '"devlost_seen"\s*:') { ([regex]'"devlost_seen"\s*:\s*(?:"[^"]*"|null)').Replace($text, "`"devlost_seen`": `"$day`"", 1) }
+           else { ([regex]'^\s*\{').Replace($text, "{`n    `"devlost_seen`": `"$day`",", 1) }
+    $tmp = "$path.seen"
+    [System.IO.File]::WriteAllText($tmp, $new, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    $true
+}
+# Whether that mark is under $KitV4DevLostSeenDays days old
+function Test-KitV4DevLostSeen([string]$SqHome, [datetime]$Now = [DateTime]::UtcNow) {
+    $day = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact((Get-KitV4DevLostSeen $SqHome), 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal', [ref]$day)) { return $false }
+    ($Now.ToUniversalTime().Date - $day).TotalDays -lt $script:KitV4DevLostSeenDays
+}
+
 # A comma list with $Entry added (once; a LONGSHOT_SET entry for the same mod:key is replaced).
 function Add-KitEnvEntry([string]$List, [string]$Entry) {
     $kept = @()
@@ -4377,6 +4439,23 @@ function Get-KitV4GameProcess($Builder, [int]$Seconds = 120) {
         if ($Builder.HasExited -or (Get-Date) -ge $until) { return $null }
         Start-Sleep -Milliseconds 500
     }
+}
+
+# The program (.exe) process $Process (Get-Process's) runs; '' when it is not known (no access, or not yet). Windows
+# PowerShell's Path is the first module the process has loaded: for a moment after its start that is none, or ntdll.dll
+# (3 of 300 starts measured), before its own .exe is listed. So a Path that is no .exe says nothing about the program.
+function Get-KitProcessExe($Process) {
+    $path = "$($Process.Path)"
+    if ($path -notlike '*.exe') { return '' }
+    return $path
+}
+
+# Whether process $Process runs program $Exe: its .exe's path; when that is not known (Get-KitProcessExe), its name, which
+# Windows gives from the process's creation on and for every process (right in 300 of 300 starts, path known or not).
+function Test-KitProcessIs($Process, [string]$Exe) {
+    $path = Get-KitProcessExe $Process
+    if (-not $path) { return "$($Process.ProcessName)" -ieq [System.IO.Path]::GetFileNameWithoutExtension($Exe) }
+    try { return [string]::Equals([System.IO.Path]::GetFullPath($path), [System.IO.Path]::GetFullPath($Exe), [StringComparison]::OrdinalIgnoreCase) } catch { return $false }
 }
 
 # Games (longshot-game.exe) running from $GameDir.

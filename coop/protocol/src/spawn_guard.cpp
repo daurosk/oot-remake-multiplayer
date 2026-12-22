@@ -53,6 +53,9 @@ constexpr std::array<std::string_view, 6> kTrialBosses{{
     "Enemy_MiddleBoss_BigOcto", "Enemy_DungeonBoss_Barinade", "Enemy_DungeonBoss_Ganondorf",
 }};
 
+// The rocks of RollingRockSpawnActor_DeathMountainTrail and _Large (player logs: `rock made: Obj_RollingRock_A_02`, _A_03).
+constexpr std::array<std::string_view, 2> kTrailRocks{{"Obj_RollingRock_A_02", "Obj_RollingRock_A_03"}};
+
 bool In(std::span<const std::string_view> list, std::string_view name) {
   return std::find(list.begin(), list.end(), name) != list.end();
 }
@@ -65,6 +68,11 @@ std::span<const std::string_view> SlotChildren() { return kSlotChildren; }
 std::span<const std::string_view> BossMinions() { return kBossMinions; }
 std::span<const std::string_view> TrialBosses() { return kTrialBosses; }
 bool IsTrialBoss(std::string_view actor) { return In(kTrialBosses, actor); }
+std::span<const std::string_view> TrailRocks() { return kTrailRocks; }
+bool IsTrailRock(std::string_view actor) { return In(kTrailRocks, actor); }
+bool IsTrailRockScene(std::string_view scene) {
+  return scene == "DeathMountainTrail_Adult" || scene == "DeathMountainTrail_Child";
+}
 
 Kind KindOf(std::string_view actor, bool by_slot) {
   if (actor.empty() || actor.size() > kMaxActorChars) return Kind::refused;
@@ -75,6 +83,8 @@ Kind KindOf(std::string_view actor, bool by_slot) {
       if (actor.starts_with(p)) return Kind::shot;
     }
   }
+  // Death Mountain Trail's rocks (Session::spawn_allowed: only from a player on the trail).
+  if (IsTrailRock(actor)) return Kind::trail_rock;
   // A boss part or an object a maker holds: only as its maker's slot child (without one, the rules below).
   if (by_slot && In(kSlotChildren, actor)) return Kind::enemy;
   if (In(kBossMinions, actor)) return Kind::enemy;
@@ -107,6 +117,9 @@ Limits LimitsFor(Kind kind, bool trial) {
     case Kind::trial_boss:
       // design-rogue-bosses B0: only in a Trial run, two alive at once per maker (a pair), then one each 30 s.
       return trial ? Limits{2, 2, 30'000'000} : Limits{};
+    case Kind::trail_rock:
+      // One rock per spawner each 7.5 s (SpawnTime), 5 spawners at most: two rounds at once, then one a second.
+      return {40, 10, 1'000'000};
     case Kind::refused:
       break;
   }
@@ -123,6 +136,16 @@ constexpr std::array<std::string_view, 21> kDrops{{
 
 bool IsDropActor(std::string_view actor) { return In(kDrops, actor); }
 std::span<const std::string_view> DropActors() { return kDrops; }
+
+bool IsSkulltulaDropActor(std::string_view actor) {
+  if (actor == "Obj_Token_Gold") return true;
+  if (actor.size() <= 7 || !actor.starts_with("Obj_") || !(actor.ends_with("_GS") || actor.ends_with("_GH"))) return false;
+  for (const char c : actor) {
+    const bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    if (!plain) return false;
+  }
+  return true;
+}
 
 bool Rate::Take(std::uint64_t now_us, std::uint32_t burst, std::uint64_t refill_us) {
   if (burst == 0) return false;
@@ -175,7 +198,10 @@ Verdict Budget::Take(Kind kind, bool trial, std::size_t live, std::uint64_t now_
   if (kind == Kind::trial_boss && !trial) return Verdict::actor;  // story play: a made boss is never legit
   const Limits l = LimitsFor(kind, trial);
   if (live >= l.live) return Verdict::many;
-  Rate& rate = kind == Kind::shot ? shots_ : kind == Kind::trial_boss ? bosses_ : enemies_;
+  Rate& rate = kind == Kind::shot         ? shots_
+               : kind == Kind::trial_boss ? bosses_
+               : kind == Kind::trail_rock ? rocks_
+                                          : enemies_;
   return rate.Take(now_us, l.burst, l.refill_us) ? Verdict::ok : Verdict::fast;
 }
 

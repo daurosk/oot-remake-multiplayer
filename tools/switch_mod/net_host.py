@@ -172,6 +172,17 @@ def free_udp_port() -> int:
     return port
 
 
+def wait_listening(srv: subprocess.Popen, log_path: Path, port: int) -> None:
+    """Back once the server says it listens on port (its log). Not a fixed sleep: on a loaded PC the server took longer
+    than 1 s, and a join sent to a port not open yet ends in Windows' port-unreachable ("enet_host_service error"). A
+    server that never says so ends by its own --run-for-ms, and that is the failure told."""
+    while f"listening on port {port} " not in log_path.read_text(encoding="utf-8", errors="replace"):
+        if srv.poll() is not None:
+            sys.exit(f"net_host: the server ended (exit {srv.returncode}) and never listened on port {port}:\n"
+                     + log_path.read_text(encoding="utf-8", errors="replace"))
+        time.sleep(0.05)
+
+
 def end_to_end(exe: Path, server: str, client: str, out: Path, module_first: bool = False,
                host_options: list[str] | None = None, bans_file: Path | None = None) -> int:
     """module_first: the module joins first, so it is the session's host, and coop_test joins it 3 s later. With
@@ -189,7 +200,7 @@ def end_to_end(exe: Path, server: str, client: str, out: Path, module_first: boo
                             "--run-for-ms", "40000", *(host_options or []),
                             *(["--bans-file", str(bans_file)] if bans_file else [])],
                            stdout=logs["server"], stderr=subprocess.STDOUT)
-    time.sleep(1.0)
+    wait_listening(srv, out / f"e2e{tag}-server.log", port)
     ct_args = [client, "--connect", f"127.0.0.1:{port}", "--password", pw, "--clients", "1",
                "--seconds", "25", "--name", "longshot"]
     fs_args = [str(exe), "join", "127.0.0.1", str(port), pw, "emulator", str(proto), "15", "1"]
@@ -239,7 +250,7 @@ def old_module_refused(exe: Path, server: str, out: Path) -> int:
     with open(log_path, "w", encoding="utf-8") as slog:
         srv = subprocess.Popen([server, "--port", str(port), "--bind", "127.0.0.1", "--password", pw,
                                 "--run-for-ms", "20000"], stdout=slog, stderr=subprocess.STDOUT)
-        time.sleep(1.0)
+        wait_listening(srv, log_path, port)
         fs = subprocess.run([str(exe), "join", "127.0.0.1", str(port), pw, "emulator", str(proto), "10", "0"],
                             capture_output=True, text=True, timeout=60)
         srv.terminate()
@@ -272,7 +283,7 @@ def dedicated_with_ban(exe: Path, server: str, out: Path) -> int:
                                 "--relay-room", room, "--public", "--dedicated", "--bans-file", str(bans),
                                 "--run-for-ms", "20000"],
                                stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT)
-        time.sleep(1.0)
+        wait_listening(srv, log_path, port)
         fs = subprocess.run([str(exe), "join", "127.0.0.1", str(port), public_password(room), "emulator", str(proto),
                              "10", "0"], capture_output=True, text=True, timeout=60)
         srv.terminate()
@@ -300,7 +311,7 @@ def listen_host_with_ban(exe: Path, server: str, client: str, out: Path) -> int:
     srv = subprocess.Popen([server, "--port", str(port), "--bind", "127.0.0.1", "--password", pw,
                             "--bans-file", str(bans), "--run-for-ms", "25000"],
                            stdout=logs["server"], stderr=subprocess.STDOUT)
-    time.sleep(1.0)
+    wait_listening(srv, out / "e2e-listen-ban-server.log", port)
     ct = subprocess.Popen([client, "--connect", f"127.0.0.1:{port}", "--password", pw, "--clients", "1",
                            "--seconds", "14", "--name", "longshot", "--player-id"],
                           stdout=logs["coop_test"], stderr=subprocess.STDOUT)

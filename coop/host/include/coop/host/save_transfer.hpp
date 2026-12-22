@@ -13,6 +13,7 @@
 // Plain code: no ENet, no emulator. The hook (lichii/hook/coop_save.cpp) feeds
 // it the network's messages and the file times.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -117,6 +118,7 @@ static_assert(kMaxOutboxParts * protocol::kMaxSavePart <= 4 * std::size_t{protoc
               "the save outbox grew: raise coop::net::kSlowPeerBytes with it");
 
 // What the host sends, and when (on the network thread under the hook's lock).
+// (The slot the host plays is not known: an ask waits a while for the game's next save instead, guess_held.)
 // A guest's ask is answered AT ONCE with the newest slot on disk, also right
 // after the host's own save load: a guest never waits on the host's next door
 // for a save. With no slot on disk the asker is told so at once
@@ -143,6 +145,7 @@ class Planner {
     protocol::SaveReason reason = protocol::SaveReason::join;
     bool no_save = false;  // the host has no save on disk: send pack_no_save()
     bool fresh = false;    // written after the ask (a round): the newest slot is the host's game now
+    bool guess = false;    // the slot played is not known and the wait is over: the newest on disk, maybe another save
     bool operator==(const Send&) const = default;
   };
   // How long an ask waits for the save it asked the host's game for (well under the guest's re-ask,
@@ -191,6 +194,7 @@ class Planner {
       return false;
     }
     answered_[player] = now_us;
+    if (asks_.empty()) waiting_since_us_ = now_us;   // (not a re-ask: it would start the wait of guess_held over)
     asks_.insert(player);
     if (fresh_after && !round_) {
       round_ = Round{*fresh_after, now_us, true, std::nullopt};
@@ -264,7 +268,19 @@ class Planner {
   // What to send now, given the newest slot's write time (nothing when the
   // host has no save yet: then each ask gets a no_save Send). Each Send is
   // handed out once. `now_us`: the clock of on_ask (a round's time limit).
-  std::vector<Send> due(std::optional<Time> newest_write, std::uint64_t now_us = 0);
+  // `slot_unknown_since` (design-progress-loss-0152 H10): the host plays a file and which slot is not known, since
+  // then. The newest slot on disk is a guess at another age than the group's flags, so the asks wait (guess_held)
+  // for the first save of the host's game after that: the newest slot is then the one played. The wait has a limit
+  // (a game that does not save soon would leave the guest with no save at all): then the guess goes (Send::guess).
+  std::vector<Send> due(std::optional<Time> newest_write, std::uint64_t now_us = 0,
+                        std::optional<Time> slot_unknown_since = std::nullopt);
+  // Whether an ask waits for that first save now: as long as its round waits; with no round (the game cannot be asked
+  // for a save) kFreshSaveCapUs from the first ask, under the guest's give-up like the round's.
+  bool guess_held(std::optional<Time> newest_write, std::optional<Time> slot_unknown_since,
+                  std::uint64_t now_us) const {
+    if (asks_.empty() || !is_guess(newest_write, slot_unknown_since)) return false;
+    return round_ ? round_waits(now_us) : now_us - waiting_since_us_ < kFreshSaveCapUs;
+  }
 
  private:
   struct Round {
@@ -275,11 +291,22 @@ class Planner {
     bool will_save = false;   // extend_round: wait up to kFreshSaveCapUs
     bool off = false;         // end_round_off: send now
   };
+  // The newest slot on disk is not known to be the one played: nothing was saved since the slot is not known.
+  static bool is_guess(std::optional<Time> newest_write, std::optional<Time> slot_unknown_since) {
+    return newest_write && slot_unknown_since && *newest_write <= *slot_unknown_since;
+  }
+  // The open round still waits for its save (none written yet).
+  bool round_waits(std::uint64_t now_us) const {
+    if (round_->cooled || round_->off) return false;
+    const std::uint64_t waited = now_us - round_->start_us;
+    return waited < kFreshSaveUs || (round_->will_save && waited < kFreshSaveCapUs);   // (row 600/620)
+  }
   RoundEnd last_round_end_ = RoundEnd::limit;
   std::uint64_t last_round_waited_us_ = 0;
   std::optional<Round> round_;
   std::set<std::uint8_t> fresh_owed_;   // a fresh Send that could not go out (retry)
   std::set<std::uint8_t> asks_;
+  std::uint64_t waiting_since_us_ = 0;   // the first of asks_ came then (on_ask's clock)
   std::map<std::uint8_t, std::uint64_t> answered_;  // asks taken (when), until the player leaves
   bool reload_ = false;
   std::optional<Time> loaded_at_;  // the host's last load, until a save after it
@@ -373,6 +400,14 @@ class PlayedSlot {
   bool loaded_ = false;   // a load since the title
 };
 
+// Since when the host plays a file whose slot is not known (Planner::due's slot_unknown_since, H10), from the last
+// frame's `since`. `nothing`: no file of the group's is played (a new game not saved yet, a run). `loaded`: a save load
+// of ours this frame. A slot known by its write keeps `since`: the game opens the file before the save is in it, and
+// the autosave slots rotate, so until then it holds an older save (guess_held ends with the new write time).
+std::optional<std::filesystem::file_time_type> slot_unknown_since(
+    std::optional<std::filesystem::file_time_type> since, const PlayedSlot& played, bool nothing, bool in_game,
+    bool loaded, std::filesystem::file_time_type now);
+
 // The slot to send: `played` when it is a slot_NN folder of `game_dir` with a progress.sav, else the newest
 // (newest_slot). `played_used` says which.
 std::optional<std::filesystem::path> slot_to_send(const std::filesystem::path& game_dir,
@@ -383,6 +418,20 @@ std::optional<std::filesystem::path> slot_to_send(const std::filesystem::path& g
 // time), or nothing.
 std::optional<std::filesystem::path> newest_slot(const std::filesystem::path& game_dir);
 std::optional<std::filesystem::file_time_type> newest_write(const std::filesystem::path& game_dir);
+
+// A newer save of the play the host loaded (design-progress-loss-0152 H9): the group follows the slot loaded, so an
+// older one takes everybody back; the host is told that a newer one is there. Nothing is loaded or merged for it.
+struct NewerSlot {
+  std::filesystem::path slot;
+  std::chrono::seconds after{};  // written this long after the played one
+};
+// The newest slot_NN of `played`'s folder written after `played` whose playthrough id is `played`'s. `ids`: per
+// slot folder name (CoopGoldMode::Playthroughs). Nothing when `played` has no id or none is newer; a newer slot with
+// no id or another one is another play (or not known) and never counts.
+std::optional<NewerSlot> newer_slot_of_play(const std::filesystem::path& played,
+                                            const std::map<std::string, std::string>& ids);
+// The host's chat line for it (one place for the wording).
+std::string newer_save_line(const NewerSlot& newer);
 // A slot folder's files (progress.sav must be there).
 std::optional<SaveSlot> read_slot(const std::filesystem::path& slot_dir);
 

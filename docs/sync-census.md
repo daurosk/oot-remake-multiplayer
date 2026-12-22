@@ -10,20 +10,22 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (229 carried, 123 per player, 89 scenery, 72 derived, 53 undecided)
-- Plugs read by room graphs: 382 (256 carried, 71 derived, 43 per player, 12 undecided)
-- Saved flags read or set by room graphs: 1621 (922 named by a shared list, 590 per player, 109 undecided)
+- Families: 566 (237 carried, 129 per player, 90 scenery, 75 derived, 35 undecided)
+- Plugs read by room graphs: 382 (260 carried, 72 derived, 44 per player, 6 undecided)
+- Saved flags read or set by room graphs: 1621 (919 named by a shared list, 701 per player, 1 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
 switch share = kSwitchPlugs, group flag = kGroupFlags (coop_room_objects.cpp), eye switch = kSwitches
-(coop_eye_switch.cpp), and the tables of coop_dungeon.cpp (keys), coop_chests.cpp (chests), coop_door_seen.cpp (doors), coop_boss_door.cpp (boss door), coop_presence_gates.inc (presence gates), coop_pickup_share_table.inc (pickups), coop_pivot.h (pivot), coop_event_result.cpp (event result).
+(coop_eye_switch.cpp), and the tables of coop_dungeon.cpp (keys), coop_chests.cpp (chests), coop_door_seen.cpp (doors), coop_boss_door.cpp (boss door), coop_presence_gates.inc (presence gates), coop_pickup_share_table.inc (pickups), coop_pivot.h (pivot), coop_event_result.cpp (event result), coop_ride_start.cpp (ride start).
 A carrier delivers only its own plugs: world and take the life (Dead, Logic_Alive, ...), world also a
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
 event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's
 Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),
-bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
+bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,
+boss orders = coop_boss_orders.h kTileReceive (Ganondorf's floor tiles),
+open holes = coop_dungeon.cpp kOpenHoles.
 bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).
 **derived** = each game computes it from state that is shared: made and removed by its room's logic only (no
 plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that
@@ -98,9 +100,9 @@ on the way needs another object's state too.
 | `Common_Fragment_BrokenIronRock` | 222 | 0 | DeathMountainCrater, DeathMountainTrail, DesertColossus, FireTemple +5 | scenery | no logic node, no life, no AI in its pack |
 | `Common_Fragment_BrokenRock` | 550 | 0 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, DodongoCavern +10 | carried | world, take |
 | `CrumblingGanonCastle_CrackWall` | 3 | 3 | GanonCastle | carried | world, take |
-| `CrumblingGanonCastle_CrumblingBackground` | 8 | 8 | GanonCastle | undecided |  |
+| `CrumblingGanonCastle_CrumblingBackground` | 8 | 8 | GanonCastle | per player | The tower falls apart around each player's own run. |
 | `CrumblingGanonCastle_CrumblingPlatform` | 5 | 5 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
-| `CrumblingGanonCastle_CrumblingRubble` | 2 | 2 | GanonCastle | undecided |  |
+| `CrumblingGanonCastle_CrumblingRubble` | 2 | 2 | GanonCastle | per player | The tower falls apart around each player's own run. |
 | `CrumblingGanonCastle_HookShotTarget` | 1 | 1 | GanonCastle | per player | Targets are scenery; the ones a switch reveals come with the switch. |
 | `DeathMtCrater_LavaFall` | 40 | 0 | DeathMountainCrater | scenery | It only burns what touches it, the same in every game (scenery). |
 | `DeathMtCrater_Signboard` | 2 | 0 | DeathMountainCrater | carried | world, take |
@@ -225,7 +227,7 @@ on the way needs another object's state too.
 | `FldObj_AirWall_RollingRock` | 15 | 0 | DeathMountainTrail | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_Door` | 13 | 13 | ForestTemple | carried | doors |
 | `ForestTemple_Elevator` | 6 | 6 | DreamWorld, ForestTemple | carried | platforms, lift ride, presence gates |
-| `ForestTemple_FallingCeiling` | 1 | 1 | ForestTemple | undecided |  |
+| `ForestTemple_FallingCeiling` | 1 | 1 | ForestTemple | carried | pause counter |
 | `ForestTemple_GhostPicture` | 8 | 8 | ForestTemple | carried | keys |
 | `ForestTemple_Ladder` | 1 | 0 | ForestTemple | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_MovableBox` | 9 | 9 | ForestTemple | carried | world, event result |
@@ -238,11 +240,11 @@ on the way needs another object's state too.
 | `ForestTemple_TwistedCorridor` | 2 | 2 | ForestTemple | derived | follows ForestTemple_SageOfForest_TwistedCorridor_A_01, ForestTemple_SageOfForest_TwistedCorridor_A_02 |
 | `ForestTemple_WaterPlane` | 2 | 0 | ForestTemple | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_WaterPlaneDynamic` | 1 | 0 | ForestTemple | carried | group flag, presence gates |
-| `GanonCastle_Barrier` | 1 | 1 | InsideGanonCastle | undecided |  |
+| `GanonCastle_Barrier` | 1 | 1 | InsideGanonCastle | derived | Its room deletes it by the shared flag InsideGanonCastle_IsAllBarrierClear, read live (derived per game). |
 | `GanonCastle_Bridge` | 1 | 1 | GanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Create) |
 | `GanonCastle_BrokenRubble` | 28 | 28 | DreamWorld, GanonCastle | undecided |  |
 | `GanonCastle_CandleStick` | 16 | 0 | GanonCastle | scenery | no logic node, no life, no AI in its pack |
-| `GanonCastle_CastleGate` | 2 | 2 | GanonCastle | undecided |  |
+| `GanonCastle_CastleGate` | 2 | 2 | GanonCastle | per player | The gate outside opens for everyone by the shared flag GanonCastle_IsOpenMainGate; the escape's last gate opens when your own Zelda reaches it. |
 | `GanonCastle_FallingRockManager` | 1 | 1 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
 | `GanonCastle_FireWall` | 38 | 38 | DreamWorld, GanonCastle | undecided | reads flags nobody shares: HavePlayedEvent.Dm_FinalBattle_0010 |
 | `GanonCastle_FireWallCircle` | 2 | 2 | DreamWorld, GanonCastle | undecided |  |
@@ -260,17 +262,17 @@ on the way needs another object's state too.
 | `GerudoValley_Heart_Piece` | 2 | 0 | GerudoValley | carried | take |
 | `GerudoValley_SignBoard` | 4 | 0 | GerudoValley, HountedWasteland | carried | world, take |
 | `GerudoValley_WaterFall_Big` | 2 | 0 | GerudoValley | scenery | no logic node, no life, no AI in its pack |
-| `Gerudo_CowBoneDecoration` | 15 | 0 | DreamWorld, GerudoFortress, GerudoTrainingGround | undecided |  |
+| `Gerudo_CowBoneDecoration` | 15 | 0 | DreamWorld, GerudoFortress, GerudoTrainingGround | carried | keys |
 | `Gerudo_FlyingCarpetFloor` | 2 | 0 | HountedWasteland | scenery | A floor to stand on; nothing changes it (scenery). |
 | `Gerudo_GlassTruth` | 3 | 0 | GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_HangingSign` | 8 | 0 | GerudoFortress, GerudoValley | scenery | It swings in the game of the player who hits it (scenery). |
-| `Gerudo_HorsebackArcheryPot` | 7 | 7 | GerudoFortress | carried | world, take |
-| `Gerudo_PalmFruit` | 40 | 0 | DesertColossus | undecided |  |
-| `Gerudo_PalmTree` | 26 | 0 | DesertColossus | undecided |  |
+| `Gerudo_HorsebackArcheryPot` | 7 | 7 | GerudoFortress | per player | A minigame round is each player's own. |
+| `Gerudo_PalmFruit` | 40 | 0 | DesertColossus | carried | world, take |
+| `Gerudo_PalmTree` | 26 | 0 | DesertColossus | scenery | It sways in the game of the player who hits it; the fruit it lets go is shared (scenery). |
 | `Gerudo_PotFurnace` | 1 | 0 | GerudoFortress | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_QuickSand` | 12 | 0 | HountedWasteland | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_RotateFloor` | 1 | 1 | GerudoTrainingGround | carried | platforms |
-| `Gerudo_StoneStatue` | 1 | 1 | GerudoTrainingGround | undecided |  |
+| `Gerudo_StoneStatue` | 1 | 1 | GerudoTrainingGround | carried | switch share |
 | `Gerudo_StoneTablet` | 2 | 0 | HountedWasteland | per player | A sign, tablet or statue is read by the player who checks it. |
 | `Gerudo_SwitchShutter` | 53 | 52 | DreamWorld, GerudoFortress, GerudoTrainingGround | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Gimmick_AnswerPosAnchor` | 71 | 11 | DodongoCavern, DreamWorld, FireTemple, ForestTemple +9 | derived | made and removed by its room's logic only (inputs: none) |
@@ -331,24 +333,24 @@ on the way needs another object's state too.
 | `IceCave_SwitchShutter` | 2 | 2 | DreamWorld, IceCavern | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_TBoxPedestal` | 2 | 0 | DreamWorld, IceCavern | scenery | no logic node, no life, no AI in its pack |
 | `InsideGanonCastle_Abyss_Lava` | 1 | 0 | InsideGanonCastle | scenery | no logic node, no life, no AI in its pack |
-| `InsideGanonCastle_BrokenFloor` | 160 | 0 | DreamWorld, InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_BrokenFloor` | 160 | 0 | DreamWorld, InsideGanonCastle | carried | boss orders |
 | `InsideGanonCastle_CandleStand` | 154 | 0 | DreamWorld, GanonCastle, InsideGanonCastle | scenery | no logic node, no life, no AI in its pack |
-| `InsideGanonCastle_Core` | 6 | 6 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_Core` | 6 | 6 | InsideGanonCastle | derived | Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game). |
 | `InsideGanonCastle_ElevatedFloor` | 1 | 1 | InsideGanonCastle | carried | lift ride |
 | `InsideGanonCastle_ExtendingPlatform` | 1 | 0 | InsideGanonCastle | carried | platforms, group flag |
 | `InsideGanonCastle_Fire` | 12 | 12 | InsideGanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `InsideGanonCastle_GlassTruth` | 17 | 13 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_GlassTruth` | 17 | 13 | InsideGanonCastle | per player | The Lens of Truth shows hidden things only to the player using it; room 08's glass floors follow each game's own torch, and the event it starts is shared. |
 | `InsideGanonCastle_IronKnuckle_Chair` | 4 | 2 | DreamWorld, InsideGanonCastle | derived | broken in one game, its flag removes it in the others: InsideGanonCastle_Dungeon_Room24_BlackChairBroken, InsideGanonCastle_Dungeon_Room24_WhiteChairBroken |
 | `InsideGanonCastle_LobbyTube` | 6 | 6 | InsideGanonCastle | derived | follows InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
-| `InsideGanonCastle_RayShaft` | 1 | 1 | InsideGanonCastle | undecided | reads flags nobody shares: InsideGanonCastle_NaviHint_17_End |
+| `InsideGanonCastle_RayShaft` | 1 | 1 | InsideGanonCastle | derived | Its room makes it once the room's spider web is gone, and the web is shared (derived per game). |
 | `InsideGanonCastle_RoofBlackFade` | 1 | 1 | InsideGanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
 | `InsideGanonCastle_SageRoomTube` | 6 | 6 | InsideGanonCastle | derived | follows InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
 | `InsideGanonCastle_SageSymbol` | 6 | 6 | InsideGanonCastle | derived | follows InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
-| `InsideGanonCastle_SinkFloor` | 1 | 0 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_SinkFloor` | 1 | 0 | InsideGanonCastle | per player | A sinking floor sinks under the player standing on it. |
 | `InsideGanonCastle_SpiderWeb` | 1 | 1 | InsideGanonCastle | carried | world, take, keys |
 | `InsideGanonCastle_SwitchShutter` | 33 | 33 | DreamWorld, InsideGanonCastle | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `InsideJabu_Jabu_ElevatorLift` | 3 | 3 | DreamWorld, InsideJabuJabuBelly | carried | platforms, lift ride |
-| `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | undecided |  |
+| `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | carried | open holes |
 | `InsideJabu_Jabu_HoleFloorFrame` | 5 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
 | `InsideJabu_Jabu_MoveFloor` | 1 | 1 | InsideJabuJabuBelly | carried | platforms, lift ride |
 | `InsideJabu_Jabu_RoofBlackFade` | 1 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
@@ -440,15 +442,15 @@ on the way needs another object's state too.
 | `ShadowTemple_Door` | 10 | 10 | ShadowTemple | carried | doors |
 | `ShadowTemple_DrumField` | 2 | 2 | DreamWorld, ShadowTemple | derived | follows Enemy_DungeonBoss_BongoBongo_LeftHand.IsBeatDrum, Enemy_DungeonBoss_BongoBongo_RightHand.IsBeatDrum |
 | `ShadowTemple_FallDownPillar` | 1 | 0 | ShadowTemple | carried | presence gates |
-| `ShadowTemple_FallingCeiling` | 2 | 2 | ShadowTemple | undecided |  |
-| `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys |
+| `ShadowTemple_FallingCeiling` | 2 | 2 | ShadowTemple | carried | pause counter |
+| `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys, event result |
 | `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | derived | follows ShadowTemple_Room_01_GimmickClear, ShadowTemple_Statue.InCorrect |
 | `ShadowTemple_GlassTruth` | 33 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | carried | pause counter |
 | `ShadowTemple_HookShotDecoration` | 14 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_InteractiveSpiderWebParts` | 1 | 0 | ShadowTemple | carried | take, keys |
 | `ShadowTemple_MoveFloor` | 8 | 2 | DreamWorld, ShadowTemple | carried | platforms |
-| `ShadowTemple_PaddleShip` | 3 | 3 | DreamWorld, ShadowTemple | undecided | reads flags nobody shares: ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered |
+| `ShadowTemple_PaddleShip` | 3 | 3 | DreamWorld, ShadowTemple | carried | ride start |
 | `ShadowTemple_RotateBlade` | 1 | 0 | ShadowTemple | carried | platforms |
 | `ShadowTemple_RotateBlade_GlassTruth` | 1 | 0 | ShadowTemple | carried | platforms |
 | `ShadowTemple_RotateFloor` | 1 | 1 | ShadowTemple | carried | platforms |
@@ -527,7 +529,7 @@ on the way needs another object's state too.
 | `SpiritTemple_HangingFloor` | 1 | 0 | SpiritTemple | carried | group flag |
 | `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | carried | switch share |
 | `SpiritTemple_MovableBox` | 5 | 3 | SpiritTemple | carried | world |
-| `SpiritTemple_MoveClimbWall` | 4 | 4 | SpiritTemple | undecided |  |
+| `SpiritTemple_MoveClimbWall` | 4 | 4 | SpiritTemple | carried | platforms |
 | `SpiritTemple_RayShaft` | 6 | 2 | SpiritTemple | undecided |  |
 | `SpiritTemple_RollingRock` | 3 | 0 | SpiritTemple | carried | world |
 | `SpiritTemple_SpikeWall` | 4 | 0 | SpiritTemple | scenery | no logic node, no life, no AI in its pack |
@@ -728,11 +730,11 @@ on the way needs another object's state too.
 | `ForestTemple_TwistedCorridor.Logic_Alive` | 2 | derived | only drives ForestTemple_TwistCorridor01_IsConstraint, ForestTemple_TwistCorridor02_IsConstraint |
 | `GanonCastle_BrokenRubble.Dead` | 10 | undecided |  |
 | `GerudoTrainingGround_FireWall.Burning` | 2 | derived | only drives StepSwitch.ForceTrunOff, GerudoTrainingGround_Dungeon_Room06_Fire |
-| `Gerudo_HorsebackArcheryPot.Dead` | 7 | carried | world, take |
-| `Gerudo_StoneStatue.IsOn_Xm` | 1 | undecided |  |
-| `Gerudo_StoneStatue.IsOn_Xp` | 1 | undecided |  |
-| `Gerudo_StoneStatue.IsOn_Zm` | 1 | undecided |  |
-| `Gerudo_StoneStatue.IsOn_Zp` | 1 | undecided |  |
+| `Gerudo_HorsebackArcheryPot.Dead` | 7 | per player | A minigame round is each player's own. |
+| `Gerudo_StoneStatue.IsOn_Xm` | 1 | carried | switch share |
+| `Gerudo_StoneStatue.IsOn_Xp` | 1 | carried | switch share |
+| `Gerudo_StoneStatue.IsOn_Zm` | 1 | carried | switch share |
+| `Gerudo_StoneStatue.IsOn_Zp` | 1 | carried | switch share |
 | `Gerudo_StoneStatue.isDownEnd` | 1 | derived | only drives EyeSwitch.IsFreeze |
 | `Gerudo_SwitchShutter.IsCreateToken` | 11 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Gerudo_SwitchShutter.IsFinishEvent` | 13 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
@@ -777,8 +779,8 @@ on the way needs another object's state too.
 | `IceCave_SwitchShutter.IsPushPlusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_SwitchShutter.LockMinusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_SwitchShutter.LockPlusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_Core.Dead` | 6 | undecided |  |
-| `InsideGanonCastle_Core.IsLifeZero` | 6 | derived | only drives InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
+| `InsideGanonCastle_Core.Dead` | 6 | derived | Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game). |
+| `InsideGanonCastle_Core.IsLifeZero` | 6 | derived | Its room deletes it by the trial's shared BarrierRemove flag; its plugs feed only the event of the player who broke it (derived per game). |
 | `InsideGanonCastle_ElevatedFloor.StoppingAtBase` | 1 | derived | only drives InsideGanonCastle_ElevatedFloor.IisForceWarp |
 | `InsideGanonCastle_IronKnuckle_Chair.Dead` | 2 | derived | only drives InsideGanonCastle_Dungeon_Room24_BlackChairBroken, InsideGanonCastle_Dungeon_Room24_WhiteChairBroken |
 | `InsideGanonCastle_SpiderWeb.CanPassing` | 1 | carried | world, take, keys |
@@ -866,7 +868,7 @@ on the way needs another object's state too.
 | `ShadowTemple_GimmickFloor.OffState` | 1 | derived | only drives ShadowTemple_Statue.IsSendAttention |
 | `ShadowTemple_Guillotine.isFalling` | 1 | carried | pause counter |
 | `ShadowTemple_MoveFloor.IsCrushPlayer` | 2 | per player | A lift that crushes you resets your own boat ride. |
-| `ShadowTemple_PaddleShip.IsStop` | 3 | undecided |  |
+| `ShadowTemple_PaddleShip.IsStop` | 3 | carried | ride start |
 | `ShadowTemple_SkullPot.Dead` | 9 | carried | world, take, event result, keys |
 | `ShadowTemple_SpikeBoard.Dead` | 6 | carried | event result, keys |
 | `ShadowTemple_SpikeBoard.SyncOut` | 2 | carried | keys |
@@ -1067,31 +1069,31 @@ Flags a hook or host list names are only counted above.
 | `EnemyInfo_SelectBattle` | Bool | DreamWorld |  | per player | This player's own screen, counter or gear. |
 | `Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish` | Bool | DreamWorld, GanonCastle |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
 | `Enemy_MiddleBoss_IronKnuckle_Nabooru_BossAppear` | Bool | SpiritTemple |  | per player | A moment of this game's own boss fight or its music; the boss beaten is shared. |
-| `EscapeFromCrumblingGanonCastle_2F_FallDown` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_4F_BreakRoom` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_AreYouOkCheck` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_Bridge_ZeldaHoldON` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_CreateDistantView` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_EndTrap_Relief00_Play` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_EndTrap_Runaway00_Play` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_FailSafe_01` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_FailSafe_05` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IgnoreZeldaLookIKToPlayer` | Bool |  | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IsCaughtByFireTrap_3F` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IsRedeadAllDead` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_IsZeldaArrivedWaitPoint` | Bool | GanonCastle | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_OpenLastGate` | Bool |  | GanonCastle | undecided |  |
-| `EscapeFromCrumblingGanonCastle_SetBackRubble` | Bool | GanonCastle |  | undecided |  |
-| `EscapeFromCrumblingGanonCastle_StartFireTrap_3F` | Bool | GanonCastle |  | undecided |  |
+| `EscapeFromCrumblingGanonCastle_2F_FallDown` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_4F_BreakRoom` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_AreYouOkCheck` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_Bridge_ZeldaHoldON` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_CreateDistantView` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_EndTrap_Relief00_Play` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_EndTrap_Runaway00_Play` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_FailSafe_01` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_FailSafe_05` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IgnoreZeldaLookIKToPlayer` | Bool |  | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IsCaughtByFireTrap_3F` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IsRedeadAllDead` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_IsZeldaArrivedWaitPoint` | Bool | GanonCastle | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_OpenLastGate` | Bool |  | GanonCastle | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_SetBackRubble` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
+| `EscapeFromCrumblingGanonCastle_StartFireTrap_3F` | Bool | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
 | `FairySpirit_AppearPoint_WallOn` | Bool | BottomOfTheWell, ForestTemple |  | per player | Only the camera's walls while this player's own song calls a fairy. |
-| `FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos` | Bool |  | DreamWorld, GanonCastle | undecided |  |
-| `FinalBattleField_Cloud` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FinalBattleField_ShouldDeleteMasterSword` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FinalBattleField_WhileGanonDown` | Bool |  | DreamWorld, GanonCastle | undecided |  |
-| `FinalBattleField_ZeldaPos_FirstHalf` | Bool | DreamWorld |  | undecided |  |
-| `FinalBattleField_ZeldaPos_SecondHalf` | Bool |  | DreamWorld, GanonCastle | undecided |  |
-| `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | undecided |  |
+| `FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos` | Bool |  | DreamWorld, GanonCastle | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_Cloud` | Bool | DreamWorld, GanonCastle |  | per player | The last field's own sky, set by each game's fight. |
+| `FinalBattleField_ShouldDeleteMasterSword` | Bool | DreamWorld, GanonCastle |  | per player | The dropped Master Sword is each player's own to pick up. |
+| `FinalBattleField_WhileGanonDown` | Bool |  | DreamWorld, GanonCastle | per player | Set by each game's own Ganon as he goes down. |
+| `FinalBattleField_ZeldaPos_FirstHalf` | Bool | DreamWorld |  | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_ZeldaPos_SecondHalf` | Bool |  | DreamWorld, GanonCastle | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | per player | Zelda's place in the last fight is each game's own. |
+| `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | per player | Zelda's place in the last fight is each game's own. |
 | `FireArrow_HasPass1stTarget` | Bool | HyruleField | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `FireTemple_BossGroundChange` | Bool | FireTemple |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
@@ -1239,8 +1241,7 @@ Flags a hook or host list names are only counted above.
 | `HavePlayedEvent.Get_StoneOfWater_MeetRuto` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
-| `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
-| `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | undecided |  |
+| `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | per player | A minigame round is each player's own. |
 | `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | per player | A hint, a lesson or Navi's help for this player alone. |
 | `HavePlayedEvent.NaviTips_Gauntlet_01` | Bool | GerudoTrainingGround | GerudoTrainingGround | per player | A hint, a lesson or Navi's help for this player alone. |
 | `HavePlayedEvent.Npc_GuidePoe_Adult_Appearance` | Bool | HountedWasteland |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
@@ -1293,22 +1294,30 @@ Flags a hook or host list names are only counted above.
 | `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `IceCavern_Room07_RightSide` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Impa_InterestZeldaLullaby_NoCheckFlag` | Bool |  | HyruleCastle | per player | What this player's own song calls up while it lasts; the game clears it again. |
-| `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | undecided |  |
-| `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | undecided |  |
+| `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | per player | Read by one room node whose value nothing uses; the room's result, Room13_Cleared, is shared. |
+| `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | per player | Never read by the game; one player's own failed try (docs/dungeon.md). |
 | `InsideGanonCastle_IsEnterBossRoom` | Bool | InsideGanonCastle |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `InsideGanonCastle_NaviHelp_Room05_00` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `InsideGanonCastle_NaviHelp_Room12_00` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `InsideGanonCastle_NaviHint_02_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_06_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_08_02` | Bool |  | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_NaviHint_02_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_06_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_08_02` | Bool |  | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
+| `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | per player | Navi's hints are each player's own. |
 | `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `InsideJabuJabuBelly_Room07_StepSwitch_Clear_OnlyRuto` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_Room07_StepSwitch_Ruto` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
 | `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
 | `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
 | `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_RutoReaction_04` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_12` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_15` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_17` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_25` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_Ruto_IsChangeMassScale` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where your own Link stands by Ruto. |
 | `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `InsideTheDekuTree_BossArea_ChangeENVForBoss` | Bool | InsideTheDekuTree |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
@@ -1321,6 +1330,7 @@ Flags a hook or host list names are only counted above.
 | `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
 | `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
 | `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | per player | Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared. |
+| `Insidejabujabu_Room7_01_Cleared` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Mirrors the first switch in each game; the press itself crosses by the switch share. |
 | `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
@@ -1433,35 +1443,31 @@ Flags a hook or host list names are only counted above.
 | `LakeHylia_IsOnHouseOutside` | Bool | HyruleField | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
 | `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | per player | How things stand on this player's visit; the game sets it back again. |
-| `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `LiftUp_SuperCucco2` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `LiftUp_SuperCucco3` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRaceGoaledIngo` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRaceGoaledPlayer` | Bool | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRaceLoseOtherThanEpona` | Bool | HyruleField |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRaceProgressIngo` | Int | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRaceProgressPlayer` | Int | HyruleField | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRace_NearChair` | Bool |  | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LonLonRanch_GambleRace_RideSideFence` | Bool |  | HyruleField | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_GambleRaceGoaledIngo` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceGoaledPlayer` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceLoseOtherThanEpona` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceProgressIngo` | Int | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRaceProgressPlayer` | Int | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRace_NearChair` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `LonLonRanch_GambleRace_RideSideFence` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
 | `LonLonRanch_IsNearBed` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
-| `LonLonRanch_PlayingGambleRace` | Bool | HyruleField |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LostWood_HitTargetOfDekuScrub_InvalidHit` | Bool |  | LostWood | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `LostWood_HitTargetOfDekuScrub_IsReverseHit` | Bool |  | LostWood | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `LonLonRanch_PlayingGambleRace` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `LostWood_HitTargetOfDekuScrub_InvalidHit` | Bool |  | LostWood | per player | A minigame round is each player's own. |
+| `LostWood_HitTargetOfDekuScrub_IsReverseHit` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `LostWood_ScrubForestStage_NaviChat_SameMask` | Bool | LostWood |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `LostWood_SkullkidArea_NaviChat_Check` | Bool |  | LostWood | per player | A hint, a lesson or Navi's help for this player alone. |
-| `Lostwood_HitTargetOfDekuScrub_IsEdgeHit` | Bool |  | LostWood | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Lostwood_HitTargetOfDekuScrub_IsEdgeHit` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `Lostwood_Npc_SkullKid_Child_03` | Bool |  | LostWood | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `Market_Child_FoundMasterSword` | Bool |  | Market | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
 | `Market_Child_TimeTempleDoor_Opened` | Bool | Market |  | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
 | `Market_Child_TimeTemple_DeleteLightShaft_FirstTime_00` | Bool | Market |  | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
 | `Market_GossipMemberAssembled_01` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
-| `Market_Item_Bottle_TutorialEvent_Cleared` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
-| `Market_Item_Bottle_TutorialEvent_Insect_Delete` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
 | `Market_Item_Bottle_TutorialEvent_LotOfInsect` | Bool |  | Market | per player | A hint, a lesson or Navi's help for this player alone. |
-| `Market_Item_Bottle_TutorialEvent_Started` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
 | `Market_MemberAssembled` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
-| `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | per player | A minigame round is each player's own. |
 | `Market_Npc_Hylia_005_Child_ArrivedAction1` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
 | `Market_Npc_Hylia_052_Child_AND_Richard_ArrivedHome` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Market_Npc_Hylia_052_Child_BringDog` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
@@ -1480,82 +1486,81 @@ Flags a hook or host list names are only counted above.
 | `Market_OneOfMemberAssembled` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
 | `Market_StreetShop_IgnoreAttentionArea` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Meet_Ruto_First` | Bool | InsideJabuJabuBelly |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
-| `MiniGame_BombchuBowling_CounterSpawnFlag` | Bool | Market |  | undecided |  |
-| `MiniGame_BombchuBowling_GimickRegeneration` | Bool | Market |  | undecided |  |
-| `MiniGame_BombchuBowling_Progress` | Int | Market | Market | undecided |  |
-| `MiniGame_BombchuBowling_SecondTargetType` | Int | Market |  | undecided |  |
-| `MiniGame_CatchCucco_CuccoLifting` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_HasCrateAlive` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_HasCuccoBeenMovedFromBrick` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_InFenceCount` | Int | KakarikoVillage | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_IsCuccoIntheFence` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_IsLifting` | Bool |  | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_PlayerInfrontFence` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `MiniGame_CatchCucco_PutsInFence` | BoolArray |  | KakarikoVillage | undecided |  |
-| `MiniGame_ChoiceTreasure_GimickRegeneration` | Bool | Market |  | undecided |  |
-| `MiniGame_ChoiceTreasure_IsClear` | Bool | Market |  | undecided |  |
-| `MiniGame_DampeRace_PlayerPassedShutterClosepoints` | BoolArray | Graveyard | Graveyard | undecided |  |
-| `MiniGame_DampeRace_TreasureBoxOpened` | Bool | Graveyard |  | undecided |  |
-| `MiniGame_Diving_IsNearWater` | Bool |  | ZoraDomain | undecided |  |
-| `MiniGame_Diving_IsNearWaterFall` | Bool |  | ZoraDomain | undecided |  |
-| `MiniGame_Diving_LimitDoArea` | Bool | ZoraDomain |  | undecided |  |
-| `MiniGame_Diving_PlayerWatch` | Bool |  | ZoraDomain | undecided |  |
-| `MiniGame_Diving_Playing` | Bool | ZoraDomain |  | undecided |  |
-| `MiniGame_FindOutCucco_PlayerInside` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_AfterGameOver` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_CanRainyTalk` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_CancelTutorialByTakeHat` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_HintSinkLure_AtStart` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_In_AttentionDisableArea` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsActiveTutorial` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsDawnOrDusk` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLPlayerInRoom` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLureDropInNoFishWater` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLureDropInRoom` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsLureDropNearFishman` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsPlayInSouthWest` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_IsRevenged` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_OnceCatchFish` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_PlayCountUntileRainy` | Int | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_Rainy` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_RecordFishSize_Adult` | Int | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_RecordFishSize_Child` | Int | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_ShowedTutorial_Interested` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_Fishing_SpawnedLoach` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_TalkedTutorial_Battle` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_TalkedTutorial_Chance` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_TalkedTutorial_Hooking` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_Fishing_Tutorial_LureOnGround` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_WaitTutorial_Chance` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_Fishing_isInCorner` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HitTarget_HrlCity_OutShop` | Bool | KakarikoVillage, Market | KakarikoVillage, Market | undecided |  |
-| `MiniGame_HitTarget_IsAskedFinishBecauseOfZeroRemain` | Bool | KakarikoVillage, Market |  | undecided |  |
-| `MiniGame_HorseRace_Around1stLap` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_CheckPoint1` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_CheckPoint2` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_CheckPoint3` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_Establishing` | Bool | HyruleField |  | per player | One player's own horse race. |
-| `MiniGame_HorseRace_GoalRailPointIndex` | Int | HyruleField |  | undecided |  |
-| `MiniGame_HorseRace_Goaled` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_IsHurdleCleared` | BoolArray |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_IsNearEpona` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_IsNewRecord` | Bool | KokiriForest |  | undecided |  |
-| `MiniGame_HorseRace_IsRoundOne` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_LimitDoArea` | Bool |  | HyruleField | undecided |  |
-| `MiniGame_HorseRace_ProgressRound` | Int | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_Timeup` | Bool | HyruleField |  | undecided |  |
-| `MiniGame_HorseRace_WrongWay` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorsebackArchery_Establishing` | Bool | GerudoFortress |  | undecided |  |
-| `MiniGame_HorsebackArchery_Progress` | Int | GerudoFortress | GerudoFortress | undecided |  |
-| `MiniGame_SkullKidSession_IsAttackHit` | Bool | LostWood |  | undecided |  |
-| `MiniGame_SmallKeyNum` | Int | Market |  | undecided |  |
-| `MiniGame_TimerMinute` | Int | Graveyard |  | undecided |  |
-| `MiniGame_TimerSecond` | Int | Graveyard |  | undecided |  |
-| `MinigGame_HorseRace_Permission` | Bool |  | HyruleField | undecided |  |
-| `Minigame_DampeRace_TreasureBoxState` | Enum | Graveyard |  | undecided |  |
-| `Minigame_HorseRace_MalonSayStart` | Bool | HyruleField |  | undecided |  |
-| `Minigame_SkullKidSession_OnCenter` | Bool |  | LostWood | undecided |  |
-| `Minigame_SkullKidSession_OnPoint` | Bool |  | LostWood | undecided |  |
+| `MiniGame_BombchuBowling_CounterSpawnFlag` | Bool | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_BombchuBowling_GimickRegeneration` | Bool | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_BombchuBowling_Progress` | Int | Market | Market | per player | A minigame round is each player's own. |
+| `MiniGame_BombchuBowling_SecondTargetType` | Int | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_CuccoLifting` | Bool | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_HasCrateAlive` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_HasCuccoBeenMovedFromBrick` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_InFenceCount` | Int | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_IsCuccoIntheFence` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_IsLifting` | Bool |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_PlayerInfrontFence` | Bool | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_CatchCucco_PutsInFence` | BoolArray |  | KakarikoVillage | per player | A minigame round is each player's own. |
+| `MiniGame_ChoiceTreasure_GimickRegeneration` | Bool | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_DampeRace_PlayerPassedShutterClosepoints` | BoolArray | Graveyard | Graveyard | per player | A minigame round is each player's own. |
+| `MiniGame_DampeRace_TreasureBoxOpened` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_IsNearWater` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_IsNearWaterFall` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_LimitDoArea` | Bool | ZoraDomain |  | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_PlayerWatch` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |
+| `MiniGame_Diving_Playing` | Bool | ZoraDomain |  | per player | A minigame round is each player's own. |
+| `MiniGame_FindOutCucco_PlayerInside` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_Fishing_AfterGameOver` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_CanRainyTalk` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_CancelTutorialByTakeHat` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_HintSinkLure_AtStart` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_In_AttentionDisableArea` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsActiveTutorial` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsDawnOrDusk` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLPlayerInRoom` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLureDropInNoFishWater` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLureDropInRoom` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsLureDropNearFishman` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsPlayInSouthWest` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_IsRevenged` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_OnceCatchFish` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_PlayCountUntileRainy` | Int | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_Rainy` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_RecordFishSize_Adult` | Int | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_RecordFishSize_Child` | Int | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_ShowedTutorial_Interested` | Bool | HyruleField |  | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_SpawnedLoach` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_TalkedTutorial_Battle` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_TalkedTutorial_Chance` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_TalkedTutorial_Hooking` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_Tutorial_LureOnGround` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_WaitTutorial_Chance` | Bool | HyruleField | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_Fishing_isInCorner` | Bool |  | HyruleField | per player | Each player fishes in their own game: their rod, records and lessons (the fish and the prizes are shared). |
+| `MiniGame_HitTarget_HrlCity_OutShop` | Bool | KakarikoVillage, Market | KakarikoVillage, Market | per player | A minigame round is each player's own. |
+| `MiniGame_HitTarget_IsAskedFinishBecauseOfZeroRemain` | Bool | KakarikoVillage, Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Around1stLap` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_CheckPoint1` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_CheckPoint2` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_CheckPoint3` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Establishing` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_GoalRailPointIndex` | Int | HyruleField |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Goaled` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsHurdleCleared` | BoolArray |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsNearEpona` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsNewRecord` | Bool | KokiriForest |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_IsRoundOne` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_LimitDoArea` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_ProgressRound` | Int | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_Timeup` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorseRace_WrongWay` | Bool | HyruleField | HyruleField | per player | A minigame round is each player's own. |
+| `MiniGame_HorsebackArchery_Establishing` | Bool | GerudoFortress |  | per player | A minigame round is each player's own. |
+| `MiniGame_HorsebackArchery_Progress` | Int | GerudoFortress | GerudoFortress | per player | A minigame round is each player's own. |
+| `MiniGame_SkullKidSession_IsAttackHit` | Bool | LostWood |  | per player | A minigame round is each player's own. |
+| `MiniGame_SmallKeyNum` | Int | Market |  | per player | A minigame round is each player's own. |
+| `MiniGame_TimerMinute` | Int | Graveyard |  | per player | A minigame round is each player's own. |
+| `MiniGame_TimerSecond` | Int | Graveyard |  | per player | A minigame round is each player's own. |
+| `MinigGame_HorseRace_Permission` | Bool |  | HyruleField | per player | A minigame round is each player's own. |
+| `Minigame_DampeRace_TreasureBoxState` | Enum | Graveyard |  | per player | A minigame round is each player's own. |
+| `Minigame_HorseRace_MalonSayStart` | Bool | HyruleField |  | per player | A minigame round is each player's own. |
+| `Minigame_SkullKidSession_OnCenter` | Bool |  | LostWood | per player | A minigame round is each player's own. |
+| `Minigame_SkullKidSession_OnPoint` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `MountainTrail_AdultFallingRockDemoActivated` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
 | `MountainTrail_AdultFallingRockDemoEnded` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
 | `MountainTrail_Adult_DropFirstFallingRock` | Bool | DeathMountainTrail | DeathMountainTrail | per player | The rocks fall for the player who walks under them; nothing stays changed. |
@@ -1634,7 +1639,7 @@ Flags a hook or host list names are only counted above.
 | `Npc_Kokiri_Saria_Child_ScheduleChange` | Bool | SacredForestMeadow | SacredForestMeadow | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Npc_Kokiri_Saria_Child_WarpDone` | Bool | KokiriForest |  | per player | A moment of a story scene in this game; the quest step and the scene's lasting result are shared. |
 | `Npc_Kokiri_Saria_Child_WarpStandby` | Bool |  | KokiriForest | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
-| `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | per player | What this player's own song calls up while it lasts; the game clears it again. |
+| `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `Npc_Talon_Act_Farmear_Now` | Bool |  | HyruleField | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
 | `Npc_Talon_Act_RestingPlace_Near` | Bool |  | HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `Npc_Zora_001_Child_Near` | Bool |  | ZoraDomain | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
@@ -1665,13 +1670,13 @@ Flags a hook or host list names are only counted above.
 | `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | per player | A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp). |
 | `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `SkullKid_OnCenter` | Bool |  | LostWood | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
+| `SkullKid_OnCenter` | Bool |  | LostWood | per player | A minigame round is each player's own. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
-| `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | undecided |  |
+| `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | per player | The escape is each player's own run with their own Zelda. |
 | `SubEvent_FindRichard_RichardRivival` | Bool | Market |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
 | `SubEvent_GetScarecrow_Link_RightPosition` | Bool |  | HyruleField | per player | What this player's own song calls up while it lasts; the game clears it again. |
@@ -1683,9 +1688,9 @@ Flags a hook or host list names are only counted above.
 | `SubEvent_RunnningRace_BancChangeGoAreaIn` | Bool |  | GerudoValley, HyruleField | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
 | `UI_DungeonMapPlayerAreaNo` | Int |  | BottomOfTheWell, ShadowTemple | per player | This player's own screen, counter or gear. |
 | `UI_FieldMapPlayerAreaNo` | Int |  | GerudoFortress, SacredForestMeadow | per player | This player's own screen, counter or gear. |
-| `UnderTheGrave_DampeRace_HeartGetClearTime` | Bool | Graveyard |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
-| `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | per player | One player's own round of the race, tour or game; its prize is shared where the game gives it once. |
+| `UnderTheGrave_DampeRace_HeartGetClearTime` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
+| `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
 | `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |

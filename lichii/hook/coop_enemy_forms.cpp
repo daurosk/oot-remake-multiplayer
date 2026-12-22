@@ -329,6 +329,25 @@ std::optional<float> FacingDeg(const std::array<float, 9>& rows) {
     return BearingDeg(rows[2], rows[8]);
 }
 
+void ReactionEnd::Step(std::int32_t verb, std::optional<std::uint32_t> word, std::uint64_t asks) {
+    if (verb != verb_) {
+        Reset();
+        verb_ = verb;
+        asks_ = asks;
+    }
+    const bool finished = word && (*word == 2 || *word == 3);
+    const bool idle = (finished || (word && *word == 4)) && asks == asks_;
+    done_run_ = finished ? done_run_ + 1 : 0;
+    idle_run_ = idle ? idle_run_ + 1 : 0;
+    asks_ = asks;
+}
+
+bool ReactionEnd::Done() const {
+    const bool hit = verb_ == verb::kInterruptSmallHit || verb_ == verb::kInterruptMediumHit ||
+                     verb_ == verb::kInterruptHugeHit || verb_ == verb::kInterruptRepelled;
+    return done_run_ >= kDoneFrames || (hit && idle_run_ >= kIdleFrames);
+}
+
 std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uint64_t frames) {
     if (now.hit) {
         return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
@@ -690,6 +709,9 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
                            now.clips,   now.asks,          now.carry_refused, HeldBound(now), now.stepped};
             playing_.reset();
             loco_ = 0;  // (the want is asked again once the reaction is left)
+            if (kept_) {
+                kept_->in_hop = false;  // (the hop was cut: its press ages as any other)
+            }
             if (press) {
                 kept_ = Kept{*press, frame, dir};
             }
@@ -702,7 +724,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         }
         if (!by) {
             if (press) {
-                kept_ = Kept{*press, frame, dir};
+                kept_ = Kept{*press, frame, dir, k.hop && now.verb == k.walk};
             }
             // design-forms-487 R1 (1): the move is asked again every frame while it plays (start_over off, changed 0,
             // the same verb, plug and place), as an AI asks its current action: the game steps it only then. Not a
@@ -743,7 +765,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
     if (!press && after_) {
         press = after_->button;  // (the press that asked a pose's leave: its move now, whatever its age)
         press_dir = after_->dir;
-    } else if (!press && kept_ && frame - kept_->frame <= kPressKeepFrames) {
+    } else if (!press && kept_ && (kept_->in_hop || frame - kept_->frame <= kPressKeepFrames)) {
         press = kept_->button;
         press_dir = kept_->dir;
     }

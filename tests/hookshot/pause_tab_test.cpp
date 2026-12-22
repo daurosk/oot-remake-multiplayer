@@ -273,6 +273,8 @@ TEST_CASE("pause tab (0.11.9): the five entries' words, in at most a row's width
     turned.s.in_one = true;
     turned.turned_away = "full";
     CHECK(RowTexts(turned)[kRowJoin] == "Turned away");
+    turned.link_loop = true;   // (nobody turned it away: the link kept dropping)
+    CHECK(RowTexts(turned)[kRowJoin] == "Connection lost");
 
     for (const SessionView& v : {idle, host, guest, joining, w, starting, fv, turned}) {
         for (const std::string& r : RowTexts(v)) CHECK(r.size() <= kRowChars);

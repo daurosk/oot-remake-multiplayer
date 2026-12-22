@@ -77,6 +77,9 @@ std::atomic<std::uint32_t> g_iron_looks{0};
 std::atomic<bool> g_embrace_ready{false};
 std::atomic<bool> g_embraced{false};
 std::atomic<std::int32_t> g_life_now{0};
+// design-trial-cool-abilities-0152 P2 farores_step: the next enemy hit on our Link may be dropped (the Loadout's
+// StepReady as of its last Step), and one was (the Step does the rest: Loadout::Stepped).
+rl::StepGate g_step;
 
 struct Job {
     enum class Kind : std::uint8_t { look, ward_on, ward_off };
@@ -110,6 +113,7 @@ struct State {
     std::set<std::string> missing;  // keys our user does not have (said once)
     CoopWeaponLook::Wants looks{};  // the weapon look's wanted bits a piece (Step)
     std::uint64_t said_warded = 0, said_fortified = 0, said_mighty = 0, said_frosted = 0;
+    std::uint64_t looks_said = 0;  // looks started
 };
 
 State& TheState() {
@@ -146,6 +150,7 @@ void PublishMods(const rl::Loadout& loadout) {
     g_frost.store(m.frost_pct, std::memory_order_release);
     g_fortitude.store(m.fortitude_pct, std::memory_order_release);
     g_iron_every.store(m.iron_every, std::memory_order_release);
+    g_step.Publish(loadout.StepReady());
     if (!m.embrace) {
         g_embrace_ready.store(false, std::memory_order_release);
     }
@@ -479,6 +484,9 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     if (g_embraced.exchange(false, std::memory_order_acq_rel)) {
         s.loadout.Embraced();
     }
+    if (g_step.TakeUsed()) {
+        s.loadout.Stepped();  // (cool-abilities P2 farores_step: the Life step dropped a hit)
+    }
     const rl::Orders o = s.loadout.Step(here.now_ms, here.hold, vitals);
     if (s.loadout.TakeEmbraceReady()) {
         g_embrace_ready.store(true, std::memory_order_release);
@@ -581,8 +589,8 @@ std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t re
         return c;
     }
     case Pending::emit:
-        if (s.doing) {
-            // fix-trial-effects-show-0152 E3: one line per fire, so a run's log shows each look the game started.
+        if (s.doing && (++s.looks_said <= 20 || s.looks_said % 20 == 0)) {
+            // fix-trial-effects-show-0152 E3: a run's log shows the looks the game started (the first 20, then every 20th).
             LOG_INFO(Core, "coop: rogue: look {} started", s.doing->key);
         }
         if (s.doing && s.doing->kind == Job::Kind::ward_on) {
@@ -624,7 +632,8 @@ std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {
     const std::uint32_t pct = g_fortitude.load(std::memory_order_acquire);
     const std::uint32_t iron = g_iron_every.load(std::memory_order_acquire);
     const bool embrace = g_embrace_ready.load(std::memory_order_acquire);
-    if ((pct == 100 && iron == 0 && !embrace) || attacker == 0) {
+    const bool step = g_step.Ready();
+    if ((pct == 100 && iron == 0 && !embrace && !step) || attacker == 0) {
         return sum;  // (no attacker: not an enemy's hit)
     }
     if (CoopPvp::On()) {
@@ -632,6 +641,9 @@ std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {
         if (!CoopDifficulty::HitsAsEnemy(by)) {
             return sum;  // (PvP: another player's hit is not an enemy's)
         }
+    }
+    if (step && g_step.Take()) {
+        return 0;  // cool-abilities P2 farores_step: this enemy hit dodged (the ward and look at the next Step)
     }
     std::int32_t took = sum;
     if (pct != 100) {

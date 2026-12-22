@@ -501,6 +501,9 @@ void Crawl::Want(const Wanted& w) {
         world_next_ = kWorldChecks.size();
         world_verb_ = 0;
     }
+    if (w.actor != want_.actor || w.bsa != want_.bsa) {
+        ForgetAsk();  // (the node is in the old Link's AI tree: learnt again from this one's first Walk / Wait)
+    }
     want_ = w;
     bsa_.store(w.bsa, std::memory_order_release);
 }
@@ -721,6 +724,21 @@ std::optional<CoopPuppet::Call> Crawl::StepWorld(CoopPuppet::Guest& guest, std::
     c.x[1] = 0;
     pending_ = Pending::world;
     return c;
+}
+
+void Crawl::ForgetAsk() {
+    learnt_ = false;
+    node_ = 0;
+    slot_ = 0;
+    flags_ = 0;
+}
+
+std::optional<Crawl::OwnAsk> Crawl::LinkAsk() const {
+    std::lock_guard lock(mutex_);
+    if (want_.bsa == 0 || !learnt_) {
+        return std::nullopt;
+    }
+    return OwnAsk{want_.bsa, node_, slot_, flags_};
 }
 
 bool Crawl::Skip(std::uint64_t bsa, const CoopBossNative::Request& request, bool own) {
@@ -1473,6 +1491,7 @@ void Crawl::EndGoneLink(CoopPuppet::Guest& guest, std::uint64_t main_base) {
              "scene load, the title, Character Select, a save load): no game call on him" +
              (want_.lying ? "; the down's crawl, pose and steer on him end" : ""));
     }
+    ForgetAsk();  // (his AI tree went too; a Link remade at the same address is not seen as another by Want)
     crawling_ = false;
     airborne_ = false;
     standing_ = false;

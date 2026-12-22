@@ -7,6 +7,9 @@
 #include <deque>
 #include <mutex>
 
+#include "coop_cond_proofs.h"
+#include "coop_rogue_combos.h"
+
 namespace CoopRogueItemsOwner {
 namespace {
 
@@ -30,17 +33,46 @@ Queue& TheQueue() {
     return q;
 }
 
+// (q.mutex taken here) The newest kMaxDue stay.
+void Push(const Due& d) {
+    Queue& q = TheQueue();
+    std::lock_guard lock(q.mutex);
+    if (q.due.size() >= kMaxDue) q.due.pop_front();
+    q.due.push_back(d);
+    detail::g_due.store(q.due.size(), std::memory_order_release);
+}
+
+std::vector<ri::Owned> RowsOf(const CoopRogueLevel::Picks& picks, bool items_only) {
+    std::vector<ri::Owned> out;
+    for (const auto& [id, level] : picks.rows) {
+        const std::string_view name = CoopRogueLevel::ArsenalId(id);
+        const ra::Row* row = name.empty() ? nullptr : ra::Find(name);
+        if (row == nullptr || (items_only && row->kind != ra::Kind::item) || !row->live) continue;
+        out.push_back(ri::Owned{row, ra::ClampLevel(*row, level)});
+    }
+    return out;
+}
+
 }  // namespace
 
 void Note(std::uint8_t player, std::uint8_t cause, std::uint64_t actor, bool ours, std::string_view of) {
     const ra::Row* made = of.empty() ? nullptr : ra::Find(of);
     const bool item = cause != 0 && cause <= kCauseMagic && ri::ItemOfCause(cause) != ri::Item::none;
     if (actor == 0 || (made != nullptr ? !ours || cause != 0 : !item)) return;
-    Queue& q = TheQueue();
-    std::lock_guard lock(q.mutex);
-    if (q.due.size() >= kMaxDue) q.due.pop_front();
-    q.due.push_back(Due{player, cause, actor, SteadyMs(), ours, made != nullptr ? made->id : std::string_view{}});
-    detail::g_due.store(q.due.size(), std::memory_order_release);
+    Push(Due{player, cause, actor, SteadyMs(), ours, made != nullptr ? made->id : std::string_view{}});
+}
+
+void NoteArea(std::uint8_t player, int type, std::uint64_t actor) {
+    if (actor == 0 || (type != CoopCondProofs::kBurning && type != CoopCondProofs::kFrozen &&
+                       type != CoopCondProofs::kStun)) {
+        return;
+    }
+    Due d;
+    d.player = player;
+    d.actor = actor;
+    d.at_ms = SteadyMs();
+    d.area = static_cast<std::int8_t>(type);
+    Push(d);
 }
 
 std::vector<Due> Take(std::uint64_t now_ms) {
@@ -86,14 +118,26 @@ bool HasCond(std::span<const ri::Owned> owned, ri::Item item, std::uint32_t weap
 }
 
 std::vector<ri::Owned> OwnedOf(const CoopRogueLevel::Picks& picks) {
-    std::vector<ri::Owned> out;
-    for (const auto& [id, level] : picks.rows) {
-        const std::string_view name = CoopRogueLevel::ArsenalId(id);
-        const ra::Row* row = name.empty() ? nullptr : ra::Find(name);
-        if (row == nullptr || row->kind != ra::Kind::item || !row->live) continue;
-        out.push_back(ri::Owned{row, ra::ClampLevel(*row, level)});
+    return RowsOf(picks, true);
+}
+
+std::vector<ri::Owned> AllOwnedOf(const CoopRogueLevel::Picks& picks) { return RowsOf(picks, false); }
+
+const ra::Row* AreaCondRow(std::span<const ri::Owned> owned, int type) {
+    for (const ri::Owned& o : owned) {
+        if (o.row == nullptr || type < 0) continue;
+        if (o.row->kind == ra::Kind::item) {
+            const ra::OnHit& h = o.row->on_hit;
+            if (h.block == ra::HitBlock::make && ra::CarrierOf(h.thing, h.set_off).cond == type) return o.row;
+            continue;
+        }
+        if (o.row->block != ra::Block::make && o.row->block != ra::Block::area) continue;
+        if (o.row->touch_dm != 0 && o.row->area_cond == type) return o.row;   // (boomerang_orbit: what its copies touch)
+        for (const CoopRogueCombos::Area& a : CoopRogueCombos::Areas(*o.row, o.level)) {
+            if (a.cond == type) return o.row;
+        }
     }
-    return out;
+    return nullptr;
 }
 
 std::vector<CondRoll> CondRolls(std::span<const ri::Owned> owned, std::uint8_t cause, std::uint64_t seed,

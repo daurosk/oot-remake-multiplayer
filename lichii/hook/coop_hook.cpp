@@ -12,6 +12,7 @@
 // view_mutex. OnFrame never holds two at once.
 
 #include "coop_hook.h"
+#include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
 #include "coop_freeze_watch.h"  // fix-native-adopt-freeze-0144
 #include "coop_mem_probe.h"
 #include "coop_fresh.h"
@@ -161,6 +162,7 @@
 #include "coop_puppet.h"
 #include "coop_puppet_own.h"
 #include "coop_ride.h"
+#include "coop_ride_start.h"
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_rogue_effects_game.h"
@@ -180,6 +182,7 @@
 #include "coop_scrub_sale.h"
 #include "coop_bean_spots.h"
 #include "coop_shop_sale.h"
+#include "coop_silver_count.h"
 #include "coop_scrub_talk.h"
 #include "coop_sites.h"
 #include "coop_svc.h"
@@ -481,6 +484,8 @@ struct MendClocks {
     std::array<bool, CoopStory::kMends> mended{};
     std::array<bool, CoopStory::kMends> set_back_said{};
     std::array<std::uint64_t, CoopStory::kStepFloors> floors{};  // row 145
+    std::uint64_t zelda = 0;     // CoopStory::ZeldaMetMend's hold
+    bool zelda_mended = false;  // once per load
     std::uint64_t effects = 0;
     CoopStory::EffectsGiven given;  // once per flag per load (review of owl-time)
     std::array<std::uint64_t, CoopStory::kGiftsMax> gifts{};  // rows 195/204: hold clocks
@@ -492,6 +497,8 @@ struct MendClocks {
         mended = {};
         set_back_said = {};
         floors = {};
+        zelda = 0;
+        zelda_mended = false;
         effects = 0;
         given.NewLoad();
     }
@@ -607,6 +614,19 @@ void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle) {
                      at.value_or(0), *raise, floor.what);
         }
     }
+    // Only outside events: the event's own flag is set at its end, a while after its last scene's.
+    if (!idle || clocks.zelda_mended ||
+        !CoopStory::ZeldaMetMend(flags.get_bool(CoopStory::zelda::kLastScene), flags.get_bool(CoopStory::zelda::kMet))) {
+        clocks.zelda = 0;
+    } else if (clocks.zelda == 0) {
+        clocks.zelda = now_us;
+    } else if (now_us - clocks.zelda >= kHoldUs &&
+               coop::host::GameFlags::set_bool(memory, CoopStory::zelda::kMet, true)) {
+        clocks.zelda = 0;
+        clocks.zelda_mended = true;
+        LOG_INFO(Core, "coop: story: the meeting with Zelda was played by the group but not marked here: set to 1 "
+                       "(the beds' dream world)");
+    }
     MendGifts(memory, flags, clocks, idle, now_us, kHoldUs);
     std::array<const CoopStory::Effect*, CoopStory::kEffectsMax> due{};
     const std::size_t n = idle ? CoopStory::EffectsDue([&](std::uint32_t h) { return flags.get_bool(h); }, due) : 0;
@@ -672,6 +692,8 @@ void ApplyEventOwner(coop::host::PlayerReading& reading) {
         coop::host::name_of(reading.animation), &reading.free_play);
 }
 
+void SoloNotice(std::string line);   // (below: g_solo_chat)
+
 class Coop {
 public:
     // main's address in a game process (split screen with co-op off: LocalFrameOff below).
@@ -707,6 +729,7 @@ public:
         config.from_menu = settings_.from_menu;   // (a refusal's words)
         config.first_way = settings_.first_way;   // (Steam ways: the "ways" line's name of the way in)
         config.log = [](const std::string& line) { LOG_INFO(Core, "{}", line); };
+        if (!settings_.hosting) config.link_loop = CoopLobby::LinkLoop();   // fix-reconnect-loop-breaker-0152
         // Seed gate (docs/seed-gate.md): HELLO names the randomizer seeds this game plays; the join waits until its
         // mods are hashed (the server lets in only the host's seed exactly).
         if (settings_.hosting) {
@@ -758,8 +781,16 @@ public:
         shop_sale_ = once_.shop_sale;
         if (flag_error.empty() && once_.gifts) {  // one-time gifts (coop_shop_sale.h kOnceGifts): once for the group
             const std::size_t added = CoopShopSale::MergeGifts(session.shared);
-            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs, "
-                           "randomizer: silver rupee items)", added);
+            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs)",
+                     added);
+        }
+        // fix-rando-once-gifts-0152 (docs/items.md, "Every location of a randomizer seed"): only in a seed.
+        seed_gifts_ = once_.gifts && CoopShopSale::PlaysSeed();
+        if (flag_error.empty() && seed_gifts_) {
+            CoopShopSale::MergeSeedGifts(session.shared);  // (two are story flags too: already in the list)
+            const std::size_t ends = CoopQuests::MergeSeedQuests(session.shared, CoopQuests::On());
+            LOG_INFO(Core, "coop: gifts: randomizer: sharing {} paid flags and {} quest ends (diving game, Treasure "
+                           "Chest Game, 100 tokens, Lost Dog, Lake Hylia's sun, potion shop)", CoopShopSale::kSeedGifts.size(), ends);
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
@@ -841,6 +872,7 @@ public:
         // one-time pots too), shared from the start: the host's snapshot then carries one taken before a save +
         // reload, and a copy another game still has loaded goes (CoopPickups::IsOneTime). Row 471: + gold twins.
         CoopPickups::SetOneTime({});
+        CoopChests::SetSeedOpened({});
         one_time_.reset();
         heart_check_.Arm();  // rows 514/515: the host's save in the game now is checked too (host only, below)
         // fix-local-coop-profile-files-0141 (row 543): why this session has no list (with heart lines), for the
@@ -875,6 +907,19 @@ public:
                 }
                 for (const std::uint32_t flag : list->flags) {
                     session_->share_pickup_named(coop::protocol::FlagKey(flag, std::uint16_t{0}));
+                }
+                // The chests the seed made (a trap chest, a boss's heart container): each one's opened Bool, one way
+                // like the game's own chests' (CoopChests::OpenedFlags), so its item is given once for the group.
+                if (CoopChests::On()) {
+                    std::vector<CoopChests::SeedOpened> chests;
+                    for (const auto& c : list->chests) {
+                        session_->share_pickup_named(coop::protocol::FlagKey(c.flag, std::uint16_t{0}));
+                        chests.push_back({c.flag, c.key});
+                    }
+                    if (!chests.empty()) {
+                        LOG_INFO(Core, "coop: chests: {} chests this seed made shared", chests.size());
+                    }
+                    CoopChests::SetSeedOpened(std::move(chests));
                 }
                 CoopPickups::SetOneTime(*list);
                 one_time_ = *list;  // rows 514/515: its heart lines, for the host's save check
@@ -1051,6 +1096,10 @@ public:
             for (const auto& f : CoopDungeon::LiveFlags()) {
                 session_->share_one_way(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
+            session_->share_pickup_named(coop::protocol::FlagKey(CoopDungeon::kLiftUpRuto.hash, std::uint16_t{0}));
+            for (const auto& k : CoopDungeon::LiveKeys()) {  // cow bones: the rupee is had, the bone stays
+                session_->share_one_way(coop::protocol::FlagKey::key64_flag(k.key));
+            }
         }
         if (item_pickups_ && CoopChests::On()) {  // one way: an opened chest never closes again
             for (const auto& k : CoopChests::Keys()) {
@@ -1079,7 +1128,9 @@ public:
             for (const auto& f : CoopShopSale::kOnceGifts) {
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
-            for (const auto& f : CoopShopSale::kSilverCounts) {  // a seed's silver rupee items count for everyone
+        }
+        if (sharing_ && seed_gifts_) {  // a seed's prizes (coop_shop_sale.h kSeedGifts): paid once for everyone
+            for (const auto& f : CoopShopSale::kSeedGifts) {
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
         }
@@ -1376,6 +1427,12 @@ public:
             for (const std::uint32_t hash : coop::host::gold_race_flags()) {
                 keys.push_back(coop::protocol::FlagKey(hash, std::uint16_t{0}));
             }
+            if (seed_gifts_) {  // the 100 tokens' reward too: each racer claims its own
+                for (const std::uint32_t hash : {CoopShopSale::kSkullFatherHealed, CoopShopSale::kSkullHouseClean,
+                                                 CoopQuests::kTokenQuest}) {
+                    keys.push_back(coop::protocol::FlagKey(hash, std::uint16_t{0}));
+                }
+            }
             const std::size_t was = session_->keep_local(keys);
             LOG_INFO(Core, "coop: flags: Gold Skulltulas not shared: {} keys kept in this game ({} were shared)",
                      keys.size(), was);
@@ -1541,6 +1598,30 @@ public:
             const bool sale_on = once_.scrub_sale;
             const bool shop_on = shop_sale_;
             const bool gift_on = once_.gifts;
+            const bool seed_on = seed_gifts_;
+            CoopShopSale::SeedGiftHere seed_here;  // fix-rando-once-gifts-0152: where a seed's paid flags may land
+            std::vector<std::uint32_t> seed_unready;  // CoopQuests::SeedQuestsNotReady
+            if (seed_on) {
+                coop::host::GameFlags now(*memory);
+                // The Treasure Chest Game was won elsewhere (a take or a join's snapshot landed): our prize chest goes,
+                // as its own flow does on a win; its game puts the Red Rupee chest there. (Our own win: gone already.)
+                const auto won = now.get_bool(CoopShopSale::kTreasureCleared);
+                if (won && treasure_won_ == std::optional<bool>(false) && *won) {
+                    CoopObjects::TakenForOthers({CoopShopSale::kTreasurePrizeChest});
+                    LOG_INFO(Core, "coop: gifts: randomizer: the Treasure Chest Game's prize is paid: a prize chest "
+                                   "still here goes, a win pays the Red Rupee from now on");
+                }
+                if (won) treasure_won_ = won;
+                seed_here.in_event = sale_here.in_event;
+                seed_here.diving = now.get_bool(CoopShopSale::kDivingPlaying);
+                seed_here.bottle_started = now.get_bool(CoopShopSale::kBottleStarted);
+                seed_here.bottle_bug_gone = now.get_bool(CoopShopSale::kBottleBugGone);
+                seed_here.bottle_cleared = now.get_bool(CoopShopSale::kBottleCleared);
+                if (const auto step = now.get_enum(CoopQuests::kTokenQuest)) {
+                    seed_here.tokens_complete = *step == CoopQuests::kQuestComplete;
+                }
+                seed_unready = CoopQuests::SeedQuestsNotReady([&now](std::uint32_t h) { return now.get_enum(h); });
+            }
             const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
@@ -1557,6 +1638,14 @@ public:
                     return coop::host::GameFlags(*memory).get_key64(k).value_or(false);
                 };
                 event_result_.Visit(hold_scene_, played);
+                // p14: a swap the room makes only at its load, by a shared flag (the Shadow Temple's falling floor).
+                event_result_.Flags(
+                    [&memory](std::string_view n) {
+                        return coop::host::GameFlags(*memory).get_bool(coop::protocol::flag_hash(n)).value_or(false);
+                    },
+                    reading && reading->scene ? std::optional<std::array<float, 3>>(std::array<float, 3>{
+                                                    reading->position[0], reading->position[1], reading->position[2]})
+                                              : std::nullopt);
                 // Row 336: a lock-only event (class live in 0.12.0) whose set is given up lands as it did there.
                 // B1 (Dark Link's room): another game's room lock waits at the door until our Link is inside.
                 std::optional<CoopEventResult::FightHere> fight;
@@ -1596,7 +1685,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   seed_on, seed_here, seed_unready, rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1619,6 +1708,11 @@ public:
                 }
                 if (gift_on && CoopShopSale::GiftWaits(key.hash, sale_here.in_event)) {
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
+                }
+                if (seed_on && (CoopShopSale::SeedGiftWaits(key.hash, seed_here) ||
+                                (seed_here.in_event && CoopQuests::IsSeedQuest(key.hash)) ||
+                                std::find(seed_unready.begin(), seed_unready.end(), key.hash) != seed_unready.end())) {
+                    return true;  // a seed's prize another player got waits (kSeedGifts, SeedQuests)
                 }
                 if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
                     return true;  // bombchu bowling's clears: our own prize is paid and counted first
@@ -1822,6 +1916,11 @@ public:
                 LogDrained(dungeon_drops_, "dungeon", "starts");
             }
             for (const auto& e : got) {
+                // design-census-ship-0152: a ride's start is no played event of ours: never the live decider's.
+                if (const auto* ride = CoopRideStart::RideOf(e.scene, e.name)) {
+                    RemoteRide(*ride, e, view, memory);
+                    continue;
+                }
                 if (e.scene == hold_scene_ &&
                     CoopDungeon::HeldIn(coop::host::flag_hash("HavePlayedEvent." + e.name))) {
                     LOG_INFO(Core, "coop: dungeon: player {} started the event {} in this scene", e.player_number,
@@ -1829,6 +1928,7 @@ public:
                     live_decider_.Started(e.name, e.scene);
                 }
             }
+            OurRide(view, memory);  // design-census-ship-0152: our own ship left: said once
             const bool running_now = reading && reading->event_running.value_or(false);
             if (memory && !hold_scene_.empty()) {
                 // Only the held gimmick events (their result comes no other way);
@@ -1888,6 +1988,7 @@ public:
             LogDrained(dungeon_drops_, "dungeon", "starts");
             dungeon_kept_.Clear();  // fix-event-start-lost-0143: no hold (co-op idle, solo): nothing of ours waits
             result_held_events_.clear();  // co-op idle or no hold: nothing of others waits (row 336 clock stops)
+            (void)ride_decider_.Local(std::nullopt, 0);  // not read now: no start of ours said late
         }
         CoopFrameTop::Here("dungeon-event-starts");  // fix-396: the part that just ran (coop_frame_top.h)
         if (shared_scenes_) {
@@ -2148,6 +2249,7 @@ public:
         }
         }
         for (const auto& line : report.heal_lines) LOG_INFO(Core, "{}", line);  // design-flag-heal-0142
+        for (const auto& line : report.progress_lines) LOG_INFO(Core, "coop: {}", line);  // design-progress-loss-0152
         if (const coop::host::FlagStats fs = session_->flag_stats(); fs.away_given != away_told_) {
             away_told_ = fs.away_given;  // rca-trial-outsider-flags-0144: once per way home (0 again: a new session)
             if (fs.away_given != 0) {
@@ -2241,8 +2343,8 @@ public:
         for (const auto& f : session_->take_keeps_failing()) {  // row 140: the key of a write that keeps failing
             const auto* item = f.key.kind == coop::protocol::FlagKeyKind::named ? coop::host::find_item(f.key.hash)
                                                                                 : nullptr;
-            LOG_WARNING(Core, "coop: flags: write of {} keeps failing: {} tries ({}) (row 140)",
-                        FlagKeyText(f.key, item), f.count, f.site);
+            LOG_WARNING(Core, "coop: flags: write of {} keeps failing: {} tries ({}; refused by {}) (row 140)",
+                        FlagKeyText(f.key, item), f.count, f.site, *f.why != '\0' ? f.why : "a layer that does not say");
         }
         for (const auto& g : session_->take_counts_guarded()) {  // issue 89 (docs/items.md)
             LOG_INFO(Core,
@@ -2435,41 +2537,68 @@ public:
                 LOG_INFO(Core, "coop: boss: {}", line);
             }
             // The group's Ganondorf is dead and our Link stands in his castle with no death event of ours: into the
-            // escape, by the scene change his death setting asks (coop_end_stage.h). Alone, in a race, a Trial of
-            // Courage run or a Heroes vs Villains round: never (no record, or not the story's end).
+            // escape, by the scene change his death setting asks (coop_end_stage.h). A player of the group stands on
+            // the last field and we are still in the escape or the castle: there, by the last gate's scene change.
+            // Alone, in a race, a Trial of Courage run or a Heroes vs Villains round: never (no record and nobody on
+            // the field, or not the story's end).
             {
                 const auto dead = [&](std::uint8_t boss) {
                     return std::find(beaten.begin(), beaten.end(), boss) != beaten.end();
                 };
                 const bool story = report.connected && !report.race && !CoopRogue::RunOn() &&
                                    !CoopHvSideGame::RoundRunning();
+                // fix-final-follow-escape-complete-0152: on the last field in the story's end (CatchUpQuests gives
+                // the last gate's result to a game that came by the party's gate).
+                end_gate_.See(story && view.scene && *view.scene == CoopEndStage::kField, CoopEvery::NowUs());
                 CoopEndStage::Local end;
                 end.scene = view.scene;
                 end.ganondorf_dead = story && dead(CoopEndStage::kGanondorf);
                 end.ganon_dead = dead(CoopEndStage::kGanon);
-                if (end.ganondorf_dead && view.scene && *view.scene == CoopEndStage::kCastle) {
+                if (story && view.scene &&
+                    (*view.scene == CoopEndStage::kCastle || *view.scene == CoopEndStage::kEscape)) {
+                    end.party_on_field = session_->with_presence([](coop::presence::Presence& p) {
+                        for (const std::uint8_t n : p.players()) {
+                            const auto* player = p.player(n);
+                            if (player != nullptr && player->scene() == CoopEndStage::kField) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    });
                     end.free = at && reading && reading->link_actor && !reading->event_running.value_or(true) &&
                                !reading->in_menu.value_or(false) && CoopDbno::OurState() == CoopDbno::State::up;
+                    end.asking = CoopTeleport::Underway();
+                    for (const std::string_view to : {CoopEndStage::kEscape, CoopEndStage::kField}) {
+                        const auto phase = CoopTeleport::MapChangePhase(to);
+                        end.asking = end.asking || phase == CoopTeleport::MapAsk::Phase::held ||
+                                     phase == CoopTeleport::MapAsk::Phase::asked;
+                    }
+                }
+                if (view.scene && *view.scene == CoopEndStage::kCastle) {  // his fight is only there
                     end.death_may_run = CoopBoss::DeathMayRun(CoopEndStage::kGanondorf);
                     if (const auto boss = CoopBoss::BossOfScene(*view.scene)) {
                         end.boss_here = CoopObjects::LastBossAlive(boss->bodies).has_value();
                     }
-                    const auto phase = CoopTeleport::MapChangePhase(CoopEndStage::kEscape);
-                    end.asking = phase == CoopTeleport::MapAsk::Phase::held ||
-                                 phase == CoopTeleport::MapAsk::Phase::asked || CoopTeleport::Underway();
+                    const CoopBoss::DeathScenes scenes = CoopBoss::DeathScenesOf(CoopEndStage::kGanondorf);
+                    end.death_ran = scenes.ran;
+                    end.hitter_watching = scenes.playing;
                 }
-                const CoopBoss::DeathScenes scenes = CoopBoss::DeathScenesOf(CoopEndStage::kGanondorf);
-                end.death_ran = scenes.ran;
-                end.hitter_watching = scenes.playing;
                 const auto step = end_stage_.Tick(end, CoopEvery::NowUs());
                 if (!step.log.empty()) {
                     LOG_INFO(Core, "coop: {}", step.log);
                 }
                 // (teleport off: no set either, or our game would have neither its Ganondorf nor a way on)
-                if (step.ask && CoopTeleport::MapChange(std::string(CoopEndStage::kEscape),
-                                                        std::string(CoopEndStage::kEscapeStart))) {
+                // Our own way out came first (our last gate, a game over's reload): an ask still held would load the
+                // scene again from where we are now. One that was made is the game's: it is taken or not.
+                if (!step.drop.empty() &&
+                    CoopTeleport::MapChangePhase(step.drop) == CoopTeleport::MapAsk::Phase::held) {
+                    CoopTeleport::DropMapChange("end stage: we left the scene it was asked in");
+                }
+                if (step.ask && CoopTeleport::MapChange(std::string(step.scene), std::string(step.start)) &&
+                    step.give_set) {
                     // The change is only held here and asked from a later step (CoopTeleport::Frame), so the set is in
-                    // first, his death setting's own order: Defeat_Ganon to Step06, then the escape reserved.
+                    // first, his death setting's own order: Defeat_Ganon to Step06, then the escape reserved (from there on
+                    // each arrival event sets its own step).
                     for (const CoopBossBeaten::Write& w :
                          CoopBossBeaten::GiveNow(CoopEndStage::kGanondorf, read_flag)) {
                         const bool ok = CoopBossBeaten::WriteTo(boss_io, w);
@@ -2957,6 +3086,14 @@ public:
                 chest_flags_.clear();
             }
         }
+        // fix-rando-silver-same-moment-0152: a seed's silver rupee rooms, from the group's shared number.
+        if (world != nullptr && game_store && sharing_ && once_.items) {
+            for (const auto& line : silver_count_.Frame(*game_store,
+                                                        reading.has_value() && load_mend_.ready() && !OurLinkInEvent(reading),
+                                                        CoopEvery::NowUs())) {
+                LOG_INFO(Core, "coop: {}", line);
+            }
+        }
         if (!reading) CoopTime::Loading(report.server_now_us);  // issue 159: a reload, a death
         CoopFrameTop::Here("drops");  // fix-283: the part that just ran (coop_frame_top.h)
         CoopTime::Frame(system, view.game ? base_ : 0, world,
@@ -3244,6 +3381,9 @@ public:
         }
         if (CoopHvSideGame::OnChat(text, *session_)) {
             return true;  // /side and /round: the same (docs/heroes-villains.md)
+        }
+        if (CoopHvGame::OnChat(text)) {
+            return true;  // /malice, /raise: the Villain's meter and raise (docs/heroes-villains.md)
         }
         if (CoopHvSetupGame::OnChat(text, *session_)) {
             return true;  // /hv start, /hv stop: the setup page's Start (design-hv-setup-menu-0144)
@@ -4278,10 +4418,12 @@ private:
             std::optional<std::uint64_t> round_trip_us;
             std::uint64_t server_now_us;
             std::vector<coop::net::Player> players;
+            coop::net::ClockMoves clock;  // design-sync-smoothness-0152 P0
         };
         Net net = session_->with_client([](coop::net::Client& c) {
             const bool on = c.state() == coop::net::State::connected;
-            return Net{c.traffic(), c.link(), c.round_trip_us(), on ? c.server_now_us() : 0, c.players()};
+            return Net{c.traffic(), c.link(), c.round_trip_us(), on ? c.server_now_us() : 0, c.players(),
+                       c.take_clock_moves()};
         });
         coop::net::TrafficLineExtras extras;
         extras.ms = ms;
@@ -4302,6 +4444,9 @@ private:
             }
         });
         LOG_INFO(Core, "coop: net: {}", coop::net::traffic_line(net.traffic, extras));
+        // design-sync-smoothness-0152 P0: the smoothness counters for the same part (coop_smooth_stats.h).
+        LOG_INFO(Core, "coop: smooth: {}",
+                 CoopSmoothStats::Line(CoopSmoothStats::Instance().Take(), net.clock, ms));
         // build-sync-net-lanes-0144 P1: one line per lane (KB/s each way, skipped over the send cap, lost).
         for (const std::string& line : coop::net::lane_lines(net.traffic.lanes, ms)) {
             LOG_INFO(Core, "coop: net lane {}", line);
@@ -4364,6 +4509,10 @@ private:
                         event.link.on_steam_way ? "Steam" : "first");
             LogLinkEnd(event);
             break;
+        case EventKind::link_loop:
+            note_ = coop::net::link_loop_text(event);
+            LOG_WARNING(Core, "{}", coop::net::link_loop_line(event));
+            break;
         case EventKind::player_joined:
             LOG_INFO(Core, "coop: player {} '{}' joined", event.player, event.nickname);
             break;
@@ -4408,7 +4557,14 @@ private:
             sources_reset_ = true;
             chat_.Add("reconnected as player " + std::to_string(event.welcome.player_number), true);
             break;
+        case EventKind::link_loop: {   // fix-reconnect-loop-breaker-0152
+            const std::string line = coop::net::link_loop_text(event) + ". Co-op stopped: choose Join again to retry.";
+            chat_.Add(line, true);
+            SoloNotice(line);   // (the menu ends this session a moment later, and its chat with it)
+            break;
+        }
         case EventKind::disconnected:
+            if (event.last_try) break;   // (link_loop follows, and says it)
             // Row 260: dropped because too much waited to go (a line far slower than the game's traffic): said so.
             // fix-net-silent-drops-0143: the server could not send us a message: the rejoin brings it all again.
             chat_.Add(event.drop_reason == coop::net::DropReason::backlog
@@ -4560,6 +4716,7 @@ private:
     CoopBoss::StaleBossFlags stale_boss_;  // issue 148: shut boss doors from older builds
     CoopBossBeaten::AliveDue boss_alive_;  // rows 159/669: BOSS_ALIVE due after our own save load until sent (host)
     CoopEndStage::Follower end_stage_;     // design-final-castle-escape-0152: into the escape with the party
+    CoopEndStage::GateLeft end_gate_;      // fix-final-follow-escape-complete-0152: on the last field (GateLeftWant)
     CoopBossBeaten::Apply boss_beaten_;    // G2: a boss the group beat, given to a game that did not see it die
     std::string_view boss_shut_in_name_;  // issue 148: CoopBoss::ShutInFlag, and its hash
     std::uint32_t boss_shut_in_hash_ = 0;
@@ -4700,11 +4857,13 @@ private:
         if (s.top_write_failure_count > 0) {
             const coop::protocol::FlagKey& k = s.top_write_failure;
             if (k.kind == coop::protocol::FlagKeyKind::key64) {
-                LOG_INFO(Core, "coop: flags: top write failure: key64 0x{:016x} table {} ({} of {}, in {})", k.key,
-                         k.table, s.top_write_failure_count, s.write_failures, s.top_write_failure_site);
+                LOG_INFO(Core, "coop: flags: top write failure: key64 0x{:016x} table {} ({} of {}, in {}; {})", k.key,
+                         k.table, s.top_write_failure_count, s.write_failures, s.top_write_failure_site,
+                         s.top_write_failure_why);
             } else {
-                LOG_INFO(Core, "coop: flags: top write failure: named 0x{:08x}[{}] ({} of {}, in {})", k.hash,
-                         k.index, s.top_write_failure_count, s.write_failures, s.top_write_failure_site);
+                LOG_INFO(Core, "coop: flags: top write failure: named 0x{:08x}[{}] ({} of {}, in {}; {})", k.hash,
+                         k.index, s.top_write_failure_count, s.write_failures, s.top_write_failure_site,
+                         s.top_write_failure_why);
             }
         }
     }
@@ -4726,6 +4885,8 @@ private:
     bool shop_sale_on_ = EnvString("LICHII_COOP_SHOP_SALE") != "0";  // =0: the randomizer's one-time shelves each game's own
     bool shop_sale_ = false;  // this session shares the shop sold counters (a seed with shops)
     // fix-rewards-items-off-0144: this session's once-for-the-group switches (all off with LICHII_COOP_ITEMS=0)
+    bool seed_gifts_ = false;  // coop_shop_sale.h kSeedGifts are shared (a randomizer seed, items on)
+    std::optional<bool> treasure_won_;  // kTreasureCleared as our game last showed it
     CoopItemOnce::Gate once_ = CoopItemOnce::For(EnvString("LICHII_COOP_ITEMS"), scrub_sale_on_, shop_sale_on_, false);
     bool live_events_ = false;     // LICHII_COOP_LIVE_EVENTS: on unless =0 (issue 129)
     // deku-switches (#176 #129): an eye-switch room event starts by our eye's FirstOn (coop_eye_switch.h).
@@ -4784,6 +4945,7 @@ private:
     std::uint64_t read_misses_ = 0;
     const char* read_miss_step_ = nullptr;
     CoopLiveEvents::Decider live_decider_;
+    CoopRideStart::Decider ride_decider_;  // design-census-ship-0152: the Shadow Temple ship's start
     std::mutex live_mutex_;  // the requester runs on the calc thread (CoopSvc caller)
     CoopLiveEvents::Requester live_requester_;
     CoopLiveEvents::StartSource start_source_;  // our own gimmick event starts
@@ -4855,6 +5017,7 @@ private:
         case R::check: why = K::check; break;
         case R::switched_off: why = K::switched_off; break;
         case R::over_budget: why = K::over_budget; break;
+        case R::clock: why = K::over_budget; break;  // (only streams; the same: the next one goes)
         case R::link: why = K::link; break;
         }
         return CoopEventKeep::NotSent(LinkOf(c), why, coop::net::to_string(c.state()),
@@ -4910,6 +5073,7 @@ private:
     std::uint32_t samples_seq_ = 0;
     std::uint64_t presents_ = 0;
     coop::host::LoadMend load_mend_;  // issue 138: when ItemFlagStore grants and mends
+    CoopSilverCount::Counter silver_count_;  // a seed's silver rupee rooms (coop_silver_count.h)
     CoopPickupShare::Share pickup_share_;  // design-shared-pickups-0143: item pickups shared (the host's rule)
     // P2 part B: every chest's opened flag as last read (empty: read again first), and the ones the flag share
     // wrote here for another player lately (steady us).
@@ -4927,14 +5091,16 @@ private:
         }
         const bool first = chest_flags_.empty();
         std::size_t rose = 0;
-        for (const auto& o : CoopChests::OpenedFlags()) {
-            const auto v = game.read(coop::protocol::FlagKey(o.flag, std::uint16_t{0}));
-            if (!v) continue;
+        const auto look = [&](std::uint32_t flag) {
+            const auto v = game.read(coop::protocol::FlagKey(flag, std::uint16_t{0}));
+            if (!v) return;
             const bool open = v->value != 0;
-            auto [it, fresh] = chest_flags_.try_emplace(o.flag, open);
-            if (!fresh && !it->second && open && !chest_for_others_.contains(o.flag)) ++rose;
+            auto [it, fresh] = chest_flags_.try_emplace(flag, open);
+            if (!fresh && !it->second && open && !chest_for_others_.contains(flag)) ++rose;
             it->second = open;
-        }
+        };
+        for (const auto& o : CoopChests::OpenedFlags()) look(o.flag);
+        for (const auto& o : CoopChests::SeedOpenedFlags()) look(o.flag);
         if (first) return;
         if (rose == 1) {
             pickup_share_.ChestOpened(now);
@@ -4961,6 +5127,74 @@ private:
             return guess->room;
         }
         return std::nullopt;
+    }
+
+    // design-census-ship-0152 (coop_ride_start.h): LICHII_COOP_RIDE_START=0: each player rides their own ship.
+    static bool RideStartOn() {
+        static const bool on = [] {
+            const char* v = std::getenv("LICHII_COOP_RIDE_START");
+            return v == nullptr || std::string_view(v) != "0";
+        }();
+        return on;
+    }
+
+    // Another player's ship left: ours leaves too (our own flag, by the game's setter), if it can.
+    void RemoteRide(const CoopRideStart::Ride& ride, const coop::protocol::DungeonEvent& e, const FrameView& view,
+                    std::optional<EmulatorMemory>& memory) {
+        if (!RideStartOn() || !view.scene || *view.scene != ride.scene) return;  // (relayed to our last scene)
+        ride_decider_.Visit(*view.scene);
+        bool in_room = false;
+        if (view.position) {
+            const std::array<float, 3> at{(*view.position)[0], (*view.position)[1], (*view.position)[2]};
+            in_room = CoopRooms::ClearlyIn(DungeonRooms(), ride.scene, at, ride.room) == CoopRooms::Where::in_room;
+        }
+        const std::uint64_t now_ms = SteadyMs();
+        auto verdict = ride_decider_.Remote(memory ? coop::host::GameFlags(*memory).get_bool(ride.hash) : std::nullopt,
+                                            in_room, CoopRideStart::TheShips().AtHome(ride), now_ms);
+        if (verdict == CoopRideStart::Verdict::set) {
+            if (coop::host::GameFlags::set_bool(*memory, ride.hash, true)) {
+                ride_decider_.Wrote(now_ms);
+                LOG_INFO(Core, "coop: sync: ship departure from P{}: ours leaves too", e.player_number);
+                return;
+            }
+            // The game's queue is full or was being emptied: asked again next frame, under the same guards.
+            std::lock_guard lock(dungeon_events_mutex_);
+            CoopEventKeep::PushNewest(dungeon_events_in_, e, kStartQueueCap, [](const auto& a, const auto& b) {
+                return a.scene == b.scene && a.name == b.name;
+            });
+            return;
+        }
+        LOG_INFO(Core, "coop: sync: ship departure from P{} dropped ({})", e.player_number,
+                 CoopRideStart::Why(verdict));
+    }
+
+    // Our own ship's start, said once to the others in our scene. Read only while another player is in it.
+    void OurRide(const FrameView& view, std::optional<EmulatorMemory>& memory) {
+        const std::string scene = view.scene.value_or(std::string());
+        ride_decider_.Visit(scene);
+        const auto* ride = RideStartOn() ? CoopRideStart::RideIn(scene) : nullptr;
+        if (ride == nullptr) return;
+        const bool others = session_->with_presence([&](coop::presence::Presence& p) {
+            for (const std::uint8_t n : p.players()) {
+                const auto* player = p.player(n);
+                if (player != nullptr && player->scene() == scene) return true;
+            }
+            return false;
+        });
+        std::optional<bool> flag;
+        if (others && memory) flag = coop::host::GameFlags(*memory).get_bool(ride->hash);
+        if (!ride_decider_.Local(flag, SteadyMs())) return;
+        coop::protocol::DungeonEvent e;
+        e.scene = scene;
+        e.name = std::string(ride->flag);
+        session_->with_client([&](coop::net::Client& c) {
+            if (c.send(coop::protocol::Message{e})) {
+                LOG_INFO(Core, "coop: sync: our ship departed: sent to the others in this scene");
+            } else {  // (not kept: a start said late would move a ship whose rider has gone)
+                LOG_INFO(Core, "coop: sync: our ship departed: {}", NotSentOf(c).text);
+            }
+            return 0;
+        });
     }
 
     // cutscene-bleed (#251, review-0116-c item 2): our Link is clearly in another dungeon room than `room`: the
@@ -5295,10 +5529,16 @@ private:
         for (const auto& line : challenges_.TakeNotes()) {
             LOG_INFO(Core, "coop: story: {}", line);
         }
+        auto gate = GateLeftWant(memory, flags);
         if (in_event) {
             if (saved_fight_read_ && saved_fight_tries_ > 0) {  // row 1949: an event after the read (a boss intro)
                 saved_fight_tries_ = 0;
                 saved_fight_wants_.clear();
+            }
+            if (gate) {  // in an event too: the arrival's, and Ganon's appearance is the event that needs it
+                std::vector<CoopQuest::StepWant> one;
+                one.push_back(std::move(*gate));
+                challenges_.Want(std::move(one));
             }
             return;
         }
@@ -5316,8 +5556,32 @@ private:
             for (auto& w : CoopQuests::LiveWants(value)) wants.push_back(std::move(w));
         }
         if (auto w = FollowTradeItem(memory)) wants.push_back(std::move(*w));
+        if (gate) wants.push_back(std::move(*gate));
         StampClaimWait(memory);
         challenges_.Want(std::move(wants));
+    }
+
+    // fix-final-follow-escape-complete-0152 (coop_end_stage.h): on the last field in the story's end, a game whose
+    // escape quest still stands at a step of its run came by the party's gate, not its own, whose event
+    // (CrumblingGanonCastle_EscapeComplete) is the only setter of Complete: it gets that result. The GameData step
+    // here, the manager's through the game's setStep (the returned want): the manager is what Zelda's schedule
+    // follows, and Ganon's appearance waits for her. Each list while we stand there, so a reload of the last
+    // battle's restart save (made on arrival, maybe before this) is put right again; a game at Ready, NotReady or
+    // Complete gets no write and no ask (CoopEndStage::kEscapeRun).
+    std::optional<CoopQuest::StepWant> GateLeftWant(EmulatorMemory& memory, coop::host::GameFlags& flags) {
+        if (!end_gate_.Owed(CoopEvery::NowUs())) return std::nullopt;
+        const auto was = flags.get_enum(CoopEndStage::kEscapeQuest);
+        if (CoopEndStage::EscapeRunning(was) &&
+            coop::host::GameFlags::set_enum(memory, CoopEndStage::kEscapeQuest, CoopEndStage::kEscapeDone)) {
+            LOG_INFO(Core,
+                     "coop: end stage: quest {} {:#x} -> Complete: we came onto the last field by the party's gate, "
+                     "our own gate's event did not run",
+                     CoopEndStage::kEscapeQuestName, *was);
+        }
+        CoopQuest::StepWant w{CoopEndStage::kEscapeChallenge, CoopEndStage::kEscapeDone, {},
+                              std::string(CoopEndStage::kEscapeQuestName)};
+        w.steps.assign(CoopEndStage::kEscapeRun.begin(), CoopEndStage::kEscapeRun.end());
+        return w;
     }
 
     // U15 (holy, 2026-12-08: "no matter how many times you play the Sun's Song or time passes he keeps telling you
@@ -5705,6 +5969,7 @@ std::atomic<bool> g_mod_refused{false};  // a game mod patches where co-op does 
 // Notices with no session (Solo, or co-op off): a typed chat line that could not go says why here (SendTypedChat);
 // ChatLines shows them while there is no session. Cleared when a session starts.
 CoopChat::Log g_solo_chat;
+void SoloNotice(std::string line) { g_solo_chat.Add(std::move(line), true); }
 std::unique_ptr<Coop> g_coop;  // set by Start or Begin, cleared by End or Shutdown
 std::vector<std::unique_ptr<Coop>> g_ended;  // End's: kept until Shutdown (see End)
 // SetColor's colour: a session started after it wears it, not the settings' (guarded).
@@ -5964,6 +6229,8 @@ void LocalFrameOff(Core::System& system, bool writes) {
     EmulatorMemory memory(system.ApplicationMemory(), base);
     coop::host::PlayerReader reader(memory);
     std::optional<coop::host::PlayerReading> full;
+    // fix-solo-input-after-leave-0152: our Link reads our pad after a session too, whichever actor the game makes him.
+    CoopNativePlayerGame::SoloFrame([&reader] { return reader.find_player_actor().value_or(0); });
     CoopLocalGame::Facts facts;
     if (writes && step.FullRead(CoopLocalGame::HasSeats())) {
         full = reader.read();

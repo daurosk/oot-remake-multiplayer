@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_form_copies_game.h"
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 
 #include <algorithm>
 #include <array>
@@ -1070,7 +1071,8 @@ private:
         std::uint32_t link_id = CoopPvpNative::kNoLockId;
         // design-form-moblin-rush-wall-0143: not at our Link (no Link here, Heroes vs Villains does not aim at us, a
         // plain co-op copy, or out of reach): the place its player's form charged at (AimPlace).
-        if (!link || *link == 0 || !guest.Read(*link + kActorPosition, link_at.data(), sizeof link_at) ||
+        if (!link || !CoopActorLive::LiveIn(guest, *link) ||  // (fix-crash-gohma-fight-update-0152)
+            !guest.Read(*link + kActorPosition, link_at.data(), sizeof link_at) ||
             !guest.Read(*link + CoopPvpNative::kActorId, &link_id, sizeof link_id) || link_id == CoopPvpNative::kNoLockId) {
             return AimPlace(guest, st);
         }

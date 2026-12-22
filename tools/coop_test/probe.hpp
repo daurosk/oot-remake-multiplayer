@@ -19,7 +19,9 @@
 //   default settings) against where the path really was at the time shown.
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <cstdio>
 #include <limits>
 #include <map>
@@ -75,6 +77,11 @@ struct ShownError {
   std::uint64_t extrapolated = 0;  // frames past the last sample, within the limit
   std::uint64_t held = 0;          // frames past the limit: the puppet holds and fades
   std::uint64_t hidden = 0;        // held frames faded right out (fade 0)
+  // design-sync-smoothness-0152 P0: every frame's error (for p50/p95), and the largest step between two drawn
+  // frames against the step before it (a stop then a lunge: a big ratio; the step before counts at least a quarter
+  // of the path's own step a frame, so a held puppet starting again shows).
+  std::vector<double> errors;
+  double step_ratio_max = 0;
 
   ShownError& operator+=(const ShownError& other);
 };
@@ -85,6 +92,10 @@ struct ProbeConfig {
   std::string nickname;
   std::string password;  // the join password
   bool player_id = false;  // Options::player_id: a fresh player secret and this PC's id parts (PLAYER_ID)
+  // As a game: each other player drawn at its own show delay from its samples' ages (presence seen()).
+  bool aged_delay = false;
+  // The client's clock in microseconds; empty: the steady clock (--profile runs on simulated time).
+  std::function<std::uint64_t()> now_us;
 };
 
 class Probe {
@@ -137,6 +148,8 @@ class Probe {
     SequenceTracker unreliable;
     SequenceTracker samples;
     ShownError shown;
+    std::optional<std::array<double, 3>> last_shown;  // the place drawn the frame before
+    std::optional<double> last_step;
   };
 
   void handle(const net::Event& event);

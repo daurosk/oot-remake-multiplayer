@@ -60,8 +60,8 @@ enum class FlagKind : std::uint8_t {
   float32 = 2,   // IEEE-754 bits, finite
   uint32 = 3,    // an enum flag's hash, or any other unsigned value
   // A change to a count (small keys, Gold Skulltula tokens, heart pieces),
-  // two's complement: +1 got, -1 used. FLAG_SET only, named keys only; the
-  // host adds it to its value and answers FLAG_STATE with the int32 total.
+  // two's complement: +1 got, -1 used. FLAG_DELTA (and FLAG_SET), named keys
+  // only; the host adds it to its value and states the int32 total.
   count_delta = 4,
 };
 
@@ -151,6 +151,35 @@ struct FlagLoad {
   std::uint32_t room = 0;
   std::uint32_t load = 0;
   bool operator==(const FlagLoad&) const = default;
+};
+
+// FLAG_DELTA (137, design-progress-loss-0152 phase 3), channel 1: one change to one count (+1 got, -1 used), until it is
+// answered. From a player: sent again every 2 s, after a reconnect and to a new host, always with the same numbers. The
+// server passes it to the host, whose game adds it once and answers FLAG_DELTA_ACK. stream: the sending game's random
+// number for its changes (never 0; player numbers are given again, this is not); seq: rises with each change of the
+// stream (never 0); a stream has at most one change of a count on its way, so for each count they come in order.
+// load: from a player, the last host save load (FLAG_LOAD's number) its game had when the change was made: one made
+// before a load that set the count is not added. Relayed to the host: how many of the host's own FLAG_RESETs the
+// server had had, for the same rule about the load on its way meanwhile.
+struct FlagDelta {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint64_t stream = 0;
+  std::uint32_t seq = 0;
+  std::uint32_t load = 0;
+  FlagEntry entry{};  // a count_delta
+  bool operator==(const FlagDelta&) const = default;
+};
+
+// FLAG_DELTA_ACK (138), channel 1: the change is settled (added, or not to be added: made before a save load). From the
+// host for `to_player`, before the FLAG_STATE with the new total; the server keeps the number (it answers the same
+// change itself from then on) and the total in one step, and passes it on. entry: the count's total, an int32; or a
+// count_delta of 0 when the sender has no total for it.
+struct FlagDeltaAck {
+  std::uint8_t to_player = 1;  // 1 to 16
+  std::uint64_t stream = 0;
+  std::uint32_t seq = 0;
+  FlagEntry entry{};
+  bool operator==(const FlagDeltaAck&) const = default;
 };
 
 // SAVE_ASK: a guest asks the host for its save (docs/protocol.md, "Save

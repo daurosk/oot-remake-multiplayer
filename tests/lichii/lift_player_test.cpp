@@ -4622,7 +4622,13 @@ TEST_CASE("carry-free P1: the wrap's branch order, the pad site, the struggle ma
     const std::string body = src.substr(site, src.find("\n}\n", site) - site);
     CHECK(body.find("CoopPose::FindPlayer(") != std::string::npos);
     CHECK(body.find("= CoopObjects::OurLinkActor()") == std::string::npos);
-    CHECK(swap < src.find("return CoopNativePlayerGame::PadSite(id, x, v, guest, controller);"));
+    const auto pad_site = src.find("const int done = CoopNativePlayerGame::PadSite(id, x, v, guest, controller);");
+    REQUIRE(pad_site != std::string::npos);
+    CHECK(swap < pad_site);
+    // Seats 2 to 4: only after PadSite, which writes that seat's own controller into the registers.
+    const auto extra = src.find("if (id == CoopPlayerInput::kPadSticks) AimStickExtraSite(x[19], v);");
+    REQUIRE(extra != std::string::npos);
+    CHECK(pad_site < extra);
     CHECK(src.find("CoopLiftPlayerGame::OurInputOff() && !held_free) ||") != std::string::npos);
     const std::string objects = SourceOf("coop_objects.cpp");
     // P3: the carried pose's caller (order 76) is gone: nothing holds our held Link's slot 0 any more.

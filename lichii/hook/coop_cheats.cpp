@@ -28,7 +28,8 @@ bool On() {
 std::vector<std::string> Items() {
     std::vector<std::string> names;
     for (const auto& item : coop::host::item_flags()) {
-        if (item.on && item.rule != coop::host::ItemRule::per_player) {
+        if (item.on && item.rule != coop::host::ItemRule::per_player &&
+            !item.name.ends_with(".SmallKeyTotalNum")) {  // (a seed's silver rupee numbers: no item)
             names.emplace_back(item.name);
         }
     }

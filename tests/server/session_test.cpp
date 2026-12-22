@@ -1392,6 +1392,118 @@ TEST_CASE("report 138 (4): a guest's old value in flight just after the host's s
   CHECK(h.session.stats().reset_fenced == 2);
 }
 
+// design-progress-loss-0152 phase 3: a count change is added once, whatever is lost on the way.
+namespace {
+FlagEntry count_total(std::uint32_t hash, std::int32_t n) {
+  return FlagEntry{hash, 0, FlagKind::int32, static_cast<std::uint32_t>(n)};
+}
+FlagDelta count_change(std::uint64_t stream, std::uint32_t seq, std::int32_t by, std::uint32_t load = 0,
+                       std::uint32_t hash = 8) {
+  return FlagDelta{0, stream, seq, load, FlagEntry{hash, 0, FlagKind::count_delta, static_cast<std::uint32_t>(by)}};
+}
+}  // namespace
+
+TEST_CASE("count changes: passed to the host once its table is in, its ack kept with the total and passed back") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.clear();
+  const FlagDelta d = count_change(0xaau, 4, 1);
+  h.receive(2, d, kChannelProgress);
+  CHECK(messages_of<FlagDelta>(h, 1).empty());  // the host's table is not in: its value would go over the change
+  CHECK(h.session.stats().count_early == 1);
+  h.receive(1, FlagSnapshot{0, 1, {count_total(8, 2)}}, kChannelProgress);
+  h.clear();
+  h.receive(2, d, kChannelProgress);
+  FlagDelta relayed = d;
+  relayed.player_number = 2;
+  CHECK(messages_of<FlagDelta>(h, 1) == std::vector{relayed});
+  CHECK(messages_of<FlagDelta>(h, 3).empty());
+  CHECK(messages_of<FlagOrigin>(h, 3) == std::vector{FlagOrigin{2, {d.entry}}});
+  // Sent again while the host's game holds it: passed on (the host knows it), the others not told twice.
+  h.clear();
+  h.receive(2, d, kChannelProgress);
+  CHECK(messages_of<FlagDelta>(h, 1).size() == 1);
+  CHECK(messages_of<FlagOrigin>(h, 3).empty());
+  // Only the host may ack.
+  h.receive(3, FlagDeltaAck{2, d.stream, d.seq, count_total(8, 9)}, kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2).empty());
+  h.clear();
+  h.receive(1, FlagDeltaAck{2, d.stream, d.seq, count_total(8, 3)}, kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, d.stream, d.seq, count_total(8, 3)}});
+  // The ack was lost: answered by the server with the total it has, never passed on again.
+  h.clear();
+  h.receive(2, d, kChannelProgress);
+  CHECK(messages_of<FlagDelta>(h, 1).empty());
+  CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, d.stream, d.seq, count_total(8, 3)}});
+  CHECK(h.session.stats().count_repeats == 1);
+}
+
+TEST_CASE("count changes: a host gone before its ack: the new host gets the change, one gone after it does not") {
+  for (const bool acked : {false, true}) {
+    CAPTURE(acked);
+    Harness h;
+    h.join(1, "Link");
+    h.join(2, "Zelda");
+    h.join(3, "Saria");
+    h.receive(1, FlagSnapshot{0, 1, {count_total(8, 2)}}, kChannelProgress);
+    const FlagDelta d = count_change(0xaau, 1, 1);
+    h.receive(3, d, kChannelProgress);
+    // The ack without the FLAG_STATE after it: the host went between the two.
+    if (acked) h.receive(1, FlagDeltaAck{3, d.stream, d.seq, count_total(8, 3)}, kChannelProgress);
+    h.session.disconnected(1, h.now);
+    h.clear();
+    h.receive(3, d, kChannelProgress);  // at the HOST message: the new host's table is not in yet
+    CHECK(messages_of<FlagDelta>(h, 2).empty());
+    h.receive(2, FlagSnapshot{0, 1, {count_total(8, 2)}}, kChannelProgress);
+    h.collect();
+    CHECK(messages_of<FlagState>(h, 2).size() == (acked ? 1 : 0));  // the 3 it did not hear of
+    h.receive(3, d, kChannelProgress);
+    CHECK(messages_of<FlagDelta>(h, 2).size() == (acked ? 0 : 1));
+    CHECK(messages_of<FlagDeltaAck>(h, 3).size() == (acked ? 2 : 0));
+  }
+}
+
+TEST_CASE("count changes: made before a host save load that set the count: settled with the save's count") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.receive(1, FlagSnapshot{0, 1, {count_total(8, 2), count_total(9, 1)}}, kChannelProgress);
+  h.receive(1, FlagReset{0, {count_total(8, 0)}}, kChannelProgress);
+  h.clear();
+  h.receive(2, count_change(0xaau, 1, 1, 0), kChannelProgress);
+  CHECK(messages_of<FlagDelta>(h, 1).empty());
+  CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, 0xaau, 1, count_total(8, 0)}});
+  CHECK(h.session.stats().count_fenced == 1);
+  // Another count, and one made after the load; each says how many of the host's resets the server had.
+  h.receive(2, count_change(0xaau, 2, 1, 0, 9), kChannelProgress);
+  h.receive(2, count_change(0xaau, 3, 1, 1), kChannelProgress);
+  const auto relayed = messages_of<FlagDelta>(h, 1);
+  REQUIRE(relayed.size() == 2);
+  CHECK(relayed[0].load == 1);
+  CHECK(relayed[1].seq == 3);
+}
+
+TEST_CASE("count changes: a player that becomes host: the server adds what no host acked to its own value, once") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.receive(1, FlagSnapshot{0, 1, {count_total(8, 2)}}, kChannelProgress);
+  h.session.disconnected(1, h.now);
+  h.receive(2, FlagSnapshot{0, 1, {count_total(8, 3), count_total(9, 1)}}, kChannelProgress);  // its game has both
+  h.clear();
+  h.receive(2, count_change(0xaau, 1, 1), kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2) == std::vector{FlagDeltaAck{2, 0xaau, 1, count_total(8, 3)}});
+  CHECK(messages_of<FlagState>(h, 3) == std::vector{FlagState{2, {count_total(8, 3)}}});
+  h.receive(2, count_change(0xaau, 1, 1), kChannelProgress);  // again
+  CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(8, 3));
+  // A count the server had no value for came with the host's table, the change in it.
+  h.receive(2, count_change(0xaau, 2, 1, 0, 9), kChannelProgress);
+  CHECK(messages_of<FlagDeltaAck>(h, 2).back().entry == count_total(9, 1));
+}
+
 TEST_CASE("report 138 (4): the host's own changes are never fenced, a guest's that waited over its rate are") {
   Harness h;
   h.join(1, "Link");
@@ -13599,6 +13711,50 @@ TEST_CASE("heroes villains: a take needs 4 m of reach, no event, no boss room") 
   CHECK(refusal() == PossessReason::none);
 }
 
+TEST_CASE("heroes villains: RAISE_ASK is answered to the asker, by the place asked for, and paid only when allowed") {
+  OwnerHarness h;
+  h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
+  h.receive(2, SidePick{1}, kChannelSession);
+  hv_start(h, {1, 2});
+  h.clear();
+  h.run(250'000);
+  REQUIRE(messages_to<MaliceState>(h, 2).size() == 1);
+  CHECK(messages_to<MaliceState>(h, 2)[0].points == 100);
+  CHECK(messages_to<MaliceState>(h, 1).empty());
+  std::uint8_t number = 0;
+  const auto ask = [&](ConnectionId who, float x) {
+    h.stand(1, 0);
+    h.stand(2, 20);
+    h.clear();
+    h.receive(who, RaiseAsk{0, ++number, "Enemy_Moblin", {x, 0, 0}}, kChannelSession);
+    CHECK(messages_to<MaliceState>(h, who == 1 ? 2 : 1).empty());
+    const auto got = messages_to<MaliceState>(h, who);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].ask == number);
+    h.run(1'250'000);
+    return got[0].reason;
+  };
+  CHECK(ask(1, 1) == PossessReason::not_villain);
+  CHECK(ask(2, 29) == PossessReason::range);
+  h.receive(2, BossRoom{0, "Field", 1, BossState::in_room}, kChannelSession);
+  CHECK(ask(2, 18) == PossessReason::event_or_boss_room);
+  h.receive(2, BossRoom{0, "Field", 1, BossState::left}, kChannelSession);
+  h.stand(2, 7);
+  h.clear();
+  h.receive(2, RaiseAsk{0, 50, "Enemy_Moblin", {5, 0, 0}}, kChannelSession);  // 5 m from the Hero at 0
+  REQUIRE(messages_to<MaliceState>(h, 2).size() == 1);
+  CHECK(messages_to<MaliceState>(h, 2)[0].reason == PossessReason::near_hero);
+  h.receive(2, RaiseAsk{0, 51, "Enemy_Moblin", {5, 0, 0}}, kChannelSession);  // at once again: no answer
+  CHECK(messages_to<MaliceState>(h, 2).size() == 1);
+  CHECK(h.session.stats().hv_raise_dropped == 1);
+  h.run(1'250'000);
+  CHECK(h.session.stats().hv_raises == 0);
+  CHECK(ask(2, 18) == PossessReason::none);
+  CHECK(h.session.stats().hv_raises == 1);
+  CHECK(ask(2, 18) == PossessReason::no_malice);
+  CHECK(h.session.stats().hv_raise_refused == 5);
+}
+
 TEST_CASE("heroes villains: no take of an enemy that is fighting or has noticed a Hero") {
   OwnerHarness h;  // player 1 (a Hero) owns enemy 7
   h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}, {"coop", "hv_near_m", "0"}}}, kChannelSession);
@@ -15829,6 +15985,30 @@ TEST_CASE("fix-spawn-grief-0144: legit made spawns pass (a shot, a bomb, a rolle
   CHECK(h.session.stats().spawn_refused_actor == 2);
 }
 
+TEST_CASE("fix-dmt-rocks-spawn-guard-0152: the trail's rocks reach the others, only from a player on the trail") {
+  GuardHarness h;
+  const auto made = [](std::uint64_t v) { return ObjectId{ObjectKind::made, 1, v}; };
+  h.receive(1, ObjectSpawn{0, made(1), "Obj_RollingRock_A_02", 0, state_at(1, 1)}, kChannelOwnership);  // Graveyard
+  CHECK(h.session.object_count() == 0);
+  CHECK(h.session.stats().spawn_refused_actor == 1);
+  h.receive(1, present_in("DeathMountainTrail_Adult", {}), kChannelOwnership);
+  h.receive(2, present_in("DeathMountainTrail_Adult", {}), kChannelOwnership);
+  h.clear();
+  h.receive(1, ObjectSpawn{0, made(2), "Obj_RollingRock_A_02", 0, state_at(1, 1)}, kChannelOwnership);
+  h.receive(1, ObjectSpawn{0, made(3), "Obj_RollingRock_A_03", 0, state_at(1, 1)}, kChannelOwnership);
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 2);
+  CHECK(messages_to<ObjectSpawn>(h, 3).empty());  // not on the trail
+  h.receive(1, ObjectSpawn{0, made(4), "Obj_RollingRock_A_01", 0, state_at(1, 1)}, kChannelOwnership);  // a placed one
+  CHECK(h.session.object_count() == 2);
+  CHECK(h.session.stats().spawn_refused_actor == 2);
+  // The rock owner's next listing (never a rock in it) keeps them; its leaving the trail removes them for the others.
+  h.receive(1, present_in("DeathMountainTrail_Adult", {}), kChannelOwnership);
+  CHECK(h.session.object_count() == 2);
+  h.receive(1, present_in("Graveyard", {}), kChannelOwnership);
+  CHECK(h.session.object_count() == 0);
+  CHECK(messages_to<ObjectRemove>(h, 2).size() == 2);
+}
+
 TEST_CASE("design-rogue-bosses B0: a Trial boss is made only while the host's run is on, two alive at most") {
   GuardHarness h;
   const auto made = [](std::uint64_t v) { return ObjectId{ObjectKind::made, 3, v}; };
@@ -15894,6 +16074,30 @@ TEST_CASE("fix-spawn-grief-0144: the host's Trial run raises the enemy caps, a g
   }
   CHECK(h.session.stats().spawn_refused_fast == 4);
   CHECK(h.session.object_count() == 48);
+}
+
+TEST_CASE("fix-rando-owed-token-item-0152: a Gold Skulltula's seed item is named through the server, by placed source only") {
+  ObjectHarness h;
+  h.receive(1, sample_in("Graveyard"), kChannelPlayerSamples);
+  h.receive(2, sample_in("Graveyard"), kChannelPlayerSamples);
+  h.receive(3, sample_in("Graveyard"), kChannelPlayerSamples);
+  h.clear();
+  const ObjectId skulltula{ObjectKind::placed, 0, 0x7d0c91bb1c9a4ce5};
+  DropSpawn d{0, ObjectId{ObjectKind::made, 3, 5}, "Graveyard", "Obj_Bomb_GS", {1.0f, 0.0f, 0.0f}, 5,
+              drop_spawn::sourced, skulltula};
+  h.receive(3, d, kChannelOwnership);
+  h.receive(3, d, kChannelOwnership);  // told again for a player who came in
+  CHECK(messages_to<DropSpawn>(h, 1).size() == 2);
+  d.id.maker = 2;
+  h.receive(2, d, kChannelOwnership);  // another game that has it too: no roll, nothing withheld
+  CHECK(messages_to<DropSpawn>(h, 1).size() == 3);
+  CHECK(h.session.stats().drop_refused == 0);
+  d.source = {ObjectKind::made, 2, 9};
+  h.receive(2, d, kChannelOwnership);
+  d.flags = 0, d.source = {};
+  h.receive(2, d, kChannelOwnership);
+  CHECK(messages_to<DropSpawn>(h, 1).size() == 3);
+  CHECK(h.session.stats().drop_refused == 2);
 }
 
 TEST_CASE("fix-spawn-grief-0144: DROP_SPAWN only of a shared pickup, in the sender's scene, at a game's rate") {
@@ -16869,9 +17073,20 @@ TEST_CASE("fix-owner-deku-blocks-resync-0152: a player back from the title in th
   CHECK(messages_to<WorldPlace>(h, 2).empty());
   // Player 2's game goes to the title (an empty listing, no scene) and its save loads back into the Deku Tree: the
   // first sample there is an entry, also before its first listing, and the block's rest and the web's break come.
+  PlayerSample in_flight = sample_in("InsideTheDekuTree");
+  in_flight.time = {h.now, 1};
+  h.now += 20'000;
   h.receive(2, ObjectPresent{}, kChannelOwnership);
   h.clear();
-  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  // fix-late-stamp-title-0152: its last sample before the title comes after the notice (another channel): it is
+  // relayed, but does not put the player back in the scene, or the save load below would be no entry.
+  h.receive(2, in_flight, kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+  CHECK(h.session.stats().late_samples == 1);
+  h.now += 500'000;
+  PlayerSample loaded = sample_in("InsideTheDekuTree");
+  loaded.time = {h.now, 2};
+  h.receive(2, loaded, kChannelPlayerSamples);
   CHECK(messages_to<WorldPlace>(h, 2) == std::vector<WorldPlace>{by(1, rested("InsideTheDekuTree", 0x83, 4.0f))});
   CHECK(messages_to<WorldBreak>(h, 2) == std::vector<WorldBreak>{by(1, broke("InsideTheDekuTree", 0x0181))});
   // Its first listing of the scene right after is no second entry.
@@ -16917,4 +17132,155 @@ TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, n
   h.run(3 * kSecond);
   CHECK(h.root_asks(1).empty());
   CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+}
+
+namespace {
+
+// A game of another version (or game build) knocks once: HELLO, REFUSED, gone. Each knock is a new connection.
+void knock_as(Harness& h, ConnectionId id, const std::string& name, int protocol, const std::string& build,
+              const std::string& game_build = {}) {
+  h.connect(id);
+  Hello hello = hello_from(name);
+  hello.protocol_version = static_cast<std::uint16_t>(protocol);
+  hello.build_id = build;
+  if (!game_build.empty()) hello.game_build_id = game_build;
+  h.receive(id, hello, kChannelSession);
+  h.session.disconnected(id, h.now);
+  h.collect();
+}
+
+struct VersionLog {
+  std::vector<std::string> lines;
+  std::size_t count(const std::string& part) const {
+    return static_cast<std::size_t>(std::count_if(lines.begin(), lines.end(), [&](const std::string& l) {
+      return l.find(part) != std::string::npos;
+    }));
+  }
+};
+
+SessionConfig version_config(VersionLog& log) {
+  SessionConfig config;
+  config.silence_timeout_us = 4'000'000'000;
+  config.log = [&log](const std::string& line) { log.lines.push_back(line); };
+  return config;
+}
+
+void host_of(Harness& h, const std::string& build) {
+  h.player_keys[1] = PlayerKey{1};   // (a public game takes no game without one)
+  h.connect(1);
+  Hello hello = hello_from("Link");
+  hello.build_id = build;
+  h.receive(1, hello, kChannelSession);
+  REQUIRE(h.session.player_count() == 1);
+  h.clear();
+}
+
+}  // namespace
+
+TEST_CASE("a game of a newer version knocking 20 times: the host is told once, the log has one line and a count") {
+  VersionLog log;
+  Harness h(version_config(log));
+  host_of(h, "Longshot v0.15.0");
+  for (ConnectionId id = 2; id < 22; ++id) knock_as(h, id, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");
+  CHECK(all_to<Refused>(h, 21) == std::vector<Refused>{Refused{RefuseReason::wrong_protocol_version}});   // (each is answered)
+  CHECK(all_to<Chat>(h, 1) ==
+        std::vector<Chat>{Chat{0, "Zelda could not join: their game is newer (v0.15.1) than yours (v0.15.0). Update your game."}});
+  CHECK(log.count("refused a connection, reason 1") == 1);
+  CHECK(h.session.stats().version_refused_again == 19);
+  CHECK(log.count("more times") == 0);
+  h.now += Session::kVersionToldUs;
+  h.session.tick(h.now);
+  h.collect();
+  CHECK(log.count("refused the same game 19 more times, reason 1") == 1);
+  // Later still: the host knows it already.
+  knock_as(h, 30, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");
+  CHECK(all_to<Chat>(h, 1).size() == 1);
+}
+
+TEST_CASE("a game of an older version: the host is told that they need to update, each player once") {
+  VersionLog log;
+  Harness h(version_config(log));
+  host_of(h, "Longshot v0.15.1");
+  for (ConnectionId id = 2; id < 6; ++id) {
+    knock_as(h, id, id % 2 == 0 ? "Zelda" : "Mika", kProtocolVersion - 1, "Longshot v0.15.0");
+  }
+  CHECK(all_to<Chat>(h, 1) ==
+        std::vector<Chat>{
+            Chat{0, "Zelda could not join: their game is older (v0.15.0) than yours (v0.15.1): they need to update."},
+            Chat{0, "Mika could not join: their game is older (v0.15.0) than yours (v0.15.1): they need to update."}});
+  // Back with a third version, still not the host's: said, it is news.
+  knock_as(h, 9, "Zelda", kProtocolVersion + 1, "Longshot v0.15.2");
+  CHECK(all_to<Chat>(h, 1).size() == 3);
+}
+
+TEST_CASE("a version refusal with no readable or a hidden name says Someone, and a flood of names is capped") {
+  VersionLog log;
+  Harness h(version_config(log));
+  host_of(h, "a test tool");
+  h.connect(2);
+  h.receive_raw(2, Bytes{1, 0, 2, 0, 1, 0}, kChannelSession);
+  REQUIRE(all_to<Chat>(h, 1).size() == 1);
+  CHECK(all_to<Chat>(h, 1)[0].text == "Someone could not join: their game is older than yours: they need to update.");
+  knock_as(h, 3, "Li\xE2\x80\x8Bnk", 1, "x");
+  CHECK(all_to<Chat>(h, 1).size() == 1);   // (a zero-width name: Someone again)
+  for (ConnectionId id = 10; id < 110; ++id) knock_as(h, id, "N" + std::to_string(id), 1, "x");
+  CHECK(all_to<Chat>(h, 1).size() == Session::kMaxVersionChats);
+  CHECK(log.count("refused a connection, reason 1") <= Session::kMaxVersionTold + 1);
+}
+
+TEST_CASE("another game build tells the host once, and a knock before a host is in is told at the next one") {
+  VersionLog log;
+  Harness h(version_config(log));
+  knock_as(h, 50, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");   // (Host.bat's window, nobody in yet)
+  host_of(h, "Longshot v0.15.0");
+  knock_as(h, 51, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");
+  CHECK(all_to<Chat>(h, 1).size() == 1);
+  for (ConnectionId id = 2; id < 6; ++id) knock_as(h, id, "Mika", kProtocolVersion, "Longshot v0.15.0", "0000000000000000");
+  const auto chats = all_to<Chat>(h, 1);
+  REQUIRE(chats.size() == 2);
+  CHECK(chats[1].text ==
+        "Mika could not join: their Ocarina of Time is another version than yours. Both games need the same one.");
+  CHECK(log.count("refused a connection, reason 2") == 1);
+}
+
+TEST_CASE("a dedicated server tells nobody in the game and logs a version refusal once per name per 10 minutes") {
+  VersionLog log;
+  SessionConfig config = version_config(log);
+  config.public_game = true;
+  config.dedicated = true;
+  Harness h(config);
+  host_of(h, "Longshot v0.15.1");
+  for (ConnectionId id = 2; id < 12; ++id) knock_as(h, id, "Zelda", kProtocolVersion - 1, "Longshot v0.15.0");
+  CHECK(all_to<Chat>(h, 1).empty());
+  CHECK(log.count("refused a connection, reason 1") == 1);
+  h.now += Session::kVersionToldUs;
+  h.session.tick(h.now);
+  h.collect();
+  CHECK(log.count("refused the same game 9 more times") == 1);
+  knock_as(h, 20, "Zelda", kProtocolVersion - 1, "Longshot v0.15.0");
+  CHECK(log.count("refused a connection, reason 1") == 2);
+}
+
+// design-cool-abilities-owner-request-0152: an area ability on a copy asks the owner's game for a condition: relayed to
+// the owner only, no stun hand-over (a plain DAMAGE of 0 there is one: "ai-stuns").
+TEST_CASE("area conditions: a DAMAGE area cause goes to the owner only, never a stun or a hand-over") {
+  for (const DamageCause cause : {DamageCause::area_burn, DamageCause::area_freeze, DamageCause::area_stun}) {
+    CAPTURE(static_cast<int>(cause));
+    OwnerHarness h;
+    h.join(3, "Saria");
+    h.receive(3, present_in("Field", {placed(7)}), kChannelOwnership);
+    h.stand(1, 4);
+    h.stand(2, 6);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, static_cast<std::uint8_t>(cause), {}, {}}, kChannelOwnership);
+    const auto got = messages_to<Damage>(h, 1);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].cause == static_cast<std::uint8_t>(cause));
+    CHECK(got[0].player_number == 2);
+    CHECK(messages_to<Damage>(h, 2).empty());
+    CHECK(messages_to<Damage>(h, 3).empty());
+    CHECK(h.asks() == 0);
+    CHECK(h.session.stats().stun_to_stunner == 0);
+    CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+  }
 }

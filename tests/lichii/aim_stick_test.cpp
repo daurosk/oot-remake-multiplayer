@@ -65,6 +65,12 @@ TEST_CASE("aim stick: Seats keeps each seat's mode") {
     CHECK(CoopAimStick::Seats::Of(1) == Mode::kOn);
     CHECK(CoopAimStick::Seats::Of(2) == Mode::kOff);
     CHECK(CoopAimStick::Seats::Of(4) == Mode::kOff);
+    CHECK(CoopAimStick::Seats::AnyExtra());
+    CoopAimStick::Seats::SetAll(CoopAimStick::FromKey("on"));
+    CHECK_FALSE(CoopAimStick::Seats::AnyExtra());   // (the first Link's alone)
+    CoopAimStick::Seats::SetAll(CoopAimStick::FromKey("off,off,off,inverted"));
+    CHECK(CoopAimStick::Seats::AnyExtra());
     CoopAimStick::Seats::SetAll({});
     CHECK(CoopAimStick::Seats::Of(0) == Mode::kOff);
+    CHECK_FALSE(CoopAimStick::Seats::AnyExtra());
 }

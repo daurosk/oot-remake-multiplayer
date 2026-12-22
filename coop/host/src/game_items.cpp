@@ -26,6 +26,7 @@ constexpr ItemFlag kItems[] = {
   {"PouchData.Item_Token_Gold.StockNum", 0x04735978, K::int32, R::count, true},
   {"DungeonInfo.InsideTheDekuTree.IsGetCompass", 0x06c51ff2, K::boolean, R::any, true},
   {"IsGet.Armor_Child_Mask_Amiibo0", 0x06f13bb2, K::boolean, R::any, true},
+  {"DungeonInfo.InsideTheDekuTree.SmallKeyTotalNum", 0x06fd87fc, K::int32, R::count, true},  // CoopSilverCount
   {"PouchData.Item_OddMushroom.StockNum", 0x07de3e6f, K::int32, R::mirror, true},
   {"PouchData.Item_PocketEgg.StockNum", 0x07f10aaf, K::int32, R::mirror, true},
   {"PouchData.Weapon_Shield_Hylian.StockNum", 0x08befd3a, K::int32, R::max, true},
@@ -107,6 +108,7 @@ constexpr ItemFlag kItems[] = {
   {"IsGet.Item_WeirdEgg", 0x44ab1487, K::boolean, R::any, true},
   {"DungeonInfo.WaterTemple.EnteredFloorBit", 0x45408bef, K::uint32, R::bits, true},
   {"DungeonInfo.DodongoCavern.EnteredFloorBit", 0x46913e20, K::uint32, R::bits, true},
+  {"DungeonInfo.IceCavern.SmallKeyTotalNum", 0x470dbabe, K::int32, R::count, true},  // CoopSilverCount
   {"PouchData.Armor_Child_Mask_Skull.StockNum", 0x47b2d775, K::int32, R::max, true},
   {"PouchData.Item_FaroreWind.StockNum", 0x47f2ca87, K::int32, R::max, true},
   {"PouchData.Armor_Child_Mask_Amiibo1.StockNum", 0x486c59a4, K::int32, R::max, true},
@@ -221,6 +223,7 @@ constexpr ItemFlag kItems[] = {
   {"DungeonInfo.FinalBattleField.SmallKeyNum", 0xa04bfd48, K::int32, R::count, true},
   {"IsGet.Item_StickBag_Large", 0xa10f2dcf, K::boolean, R::any, true},
   {"PouchData.Item_Boomerang.StockNum", 0xa1d76d31, K::int32, R::max, true},
+  {"DungeonInfo.FinalBattleField.SmallKeyTotalNum", 0xa2eed388, K::int32, R::count, true},  // CoopSilverCount
   {"DungeonInfo.DodongoCavern.IsGetMap", 0xa52c3a19, K::boolean, R::any, true},
   {"IsGet.Item_BombBag_Small", 0xa63f1e2d, K::boolean, R::any, true},
   {"PlayerStatus.CurrentRupee", 0xa77921d7, K::int32, R::per_player, true},
@@ -234,6 +237,7 @@ constexpr ItemFlag kItems[] = {
   {"PouchData.Item_BombBag_Small.StockNum", 0xb0a1bf51, K::int32, R::max, true},
   {"PouchData.Weapon_Sword_Biggoron.StockNum", 0xb0b3e399, K::int32, R::max, true},
   {"IsGet.Item_FairyBless_MP", 0xb1309073, K::boolean, R::any, true},
+  {"DungeonInfo.DodongoCavern.SmallKeyTotalNum", 0xb1e9293f, K::int32, R::count, true},  // CoopSilverCount
   {"IsGet.Armor_Child_Mask_Gerudo", 0xb1fc4c1d, K::boolean, R::any, true},
   {"IsGet.Item_BombBag_Medium", 0xb2c478da, K::boolean, R::any, true},
   {"DungeonInfo.FinalBattleField.IsGetMap", 0xb3b65c1a, K::boolean, R::any, true},
@@ -284,6 +288,7 @@ constexpr ItemFlag kItems[] = {
   {"PouchData.Item_Bomb.StockNum", 0xdb1bcd4f, K::int32, R::per_player, true},
   {"IsGet.Item_Melody_ForestMinuet", 0xdc0a0b54, K::boolean, R::any, true},
   {"PouchData.Item_BulletBag_Small.StockNum", 0xdc52acaf, K::int32, R::max, true},
+  {"DungeonInfo.InsideJabuJabuBelly.SmallKeyTotalNum", 0xdd488a50, K::int32, R::count, true},  // CoopSilverCount
   {"IsGet.Item_AgonyStone", 0xdd587ed8, K::boolean, R::any, true},
   {"IsGet.Item_StickBag_Small", 0xde2389d4, K::boolean, R::any, true},
   {"IsGet.Armor_Adult_Normal", 0xde513abd, K::boolean, R::any, true},
@@ -876,6 +881,7 @@ void ItemFlagStore::grant(std::uint32_t item, bool new_item) {
 }
 
 bool ItemFlagStore::write(const protocol::FlagEntry& entry) {
+  why_ = nullptr;
   const FlagKey key = key_of(entry);
   const bool named = key.kind == protocol::FlagKeyKind::named && key.index == 0;
   const ItemFlag* item = named ? find_item(key.hash) : nullptr;
@@ -887,6 +893,8 @@ bool ItemFlagStore::write(const protocol::FlagEntry& entry) {
     const auto now = takes ? inner_.read(key) : std::nullopt;
     if (!now || now->kind != protocol::FlagKind::int32) {
       ++stats_.refused;
+      why_ = takes ? "ItemFlagStore: a count change on a value that is not read"
+                   : "ItemFlagStore: a count change this flag does not take";
       return false;
     }
     const std::int64_t sum = std::int64_t{as_int(now->value)} + as_int(entry.value);
@@ -900,6 +908,8 @@ bool ItemFlagStore::write(const protocol::FlagEntry& entry) {
   if (item == nullptr) return inner_.write(entry);
   if (entry.kind != item->kind || item->rule == ItemRule::per_player) {
     ++stats_.refused;
+    why_ = item->rule == ItemRule::per_player ? "ItemFlagStore: a per-player item"
+                                              : "ItemFlagStore: not this item's kind";
     return false;
   }
   const auto now = inner_.read(key);

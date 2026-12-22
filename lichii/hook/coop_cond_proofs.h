@@ -35,6 +35,13 @@ inline constexpr bool kStunLive = true;
 // a trial row whatever its condition type (coop_rogue_arsenal.h ZeroLive).
 inline constexpr bool kZeroTakeLive = false;
 
+// design-trial-cool-abilities-0152 P1 (the AREA carrier, design F2): a bare PlayerShockWave (the hammer's ground wave) or
+// ExpandFireField (Din's Fire's dome) made by name has nothing that drives it (no AIInfoRef, no shooter start state).
+// While false, every make of one is carried by the area instead (coop_rogue_arsenal.h CarrierOf): the wave as Item_Bomb
+// set off at the foes round the fire + the stun, the dome as the burn on them. true puts the bare actor back: only
+// after the owner's N1 hand check (the 0.15.2 owner test) passes.
+inline constexpr bool kBareShootableLive = false;
+
 // Whether a type's condition rows may be live (offered) and its look synced.
 constexpr bool Live(int type) {
     return (type == kBurning && kBurningLive) || (type == kFrozen && kFrozenLive) ||

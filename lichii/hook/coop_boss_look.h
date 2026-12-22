@@ -6,7 +6,7 @@
 // points. A copy's own AI is held, so nothing asked there: its broom kept the bare animation's fixed pitch and its beam
 // hit the floor halfway. Volvagia's fire breath turns his head by the same node (controller `Default`).
 //
-// The owner reads its actor's look-IK slots and sends the ones an AI node gave a place (component 44 `look_ik`); the
+// The owner reads its actor's look-IK slots and sends the ones an AI node gave a place (component 45 `look_ik`); the
 // copy makes the node's own three calls: activate when the owner's turns on, the place every frame, deactivate with the
 // owner's own mode when it ends. Read in the game's code (main+):
 //   the component      [[actor+0x270]+0x2d8] (its getter 0xc714e0); +0x138 bit 0: usable

@@ -171,6 +171,7 @@ TEST_CASE("gear params: the game's sword and its co-op copies wear the material,
     CHECK(WearsPart("Weapon_Sword_Master", p));
     CHECK(WearsPart("Weapon_Sword_Master_Look3", p));
     CHECK(WearsPart("Weapon_Sword_Master_Blade12", p));
+    CHECK(WearsPart("Weapon_Sword_Master_Game", p));
     CHECK_FALSE(WearsPart("Weapon_Sword_Master_Dark", p));
     CHECK_FALSE(WearsPart("Weapon_Sword_Kokiri", p));
     CHECK_FALSE(WearsPart("Weapon_Sword_Maste", p));

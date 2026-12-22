@@ -126,6 +126,8 @@ inline constexpr std::int32_t kDisappear = 96;
 inline constexpr std::int32_t kBasicAttack = 112;
 inline constexpr std::int32_t kRushAttack = 116;
 inline constexpr std::int32_t kInterruptSmallHit = 134;
+inline constexpr std::int32_t kInterruptMediumHit = 135;
+inline constexpr std::int32_t kInterruptHugeHit = 136;
 inline constexpr std::int32_t kInterruptDie = 141;
 inline constexpr std::int32_t kInterruptRepelled = 146;  // (fix-torch-slug-glide-stuck-0144: AskRepelled)
 inline constexpr std::int32_t kInterruptDrown = 157;  // (asked of a body in deep water: Kind::drowns)
@@ -551,7 +553,8 @@ struct Pad {
     bool repel = false;
     // fix-torch-slug-glide-stuck-0144 F2: the slot holds a reaction (Slot::reaction, never InterruptDie) whose slot record
     // result word read 2 or 3 (finished) on Driver::kClipSettleFrames frames in a row, the slot on that verb all along:
-    // the Driver leaves it as after any ended move (the kept press, the stick's walk, Rest's Wait).
+    // the Driver leaves it as after any ended move (the kept press, the stick's walk, Rest's Wait). A hit reaction also
+    // when nothing runs it any more (ReactionEnd).
     bool world_done = false;
     // design-form-actions-all P3 (appendix A3 step 3): the form's Target slot 0 (the slot the NEEDS TARGET modules read)
     // already holds a place this frame, so the caller can write the lock-on target's place into it at the ask. A
@@ -582,6 +585,30 @@ struct Slot {
     bool reaction = false;
 };
 
+// When the reaction the slot holds is over (Pad::world_done). One Step a frame the slot holds a world verb and no move of
+// ours plays, with the slot record's result word (0 = running, 2 / 3 = finished, 4 = not run this update; none: unread)
+// and the count of the game's own reaction asks of the form.
+// - Any verb: 2 or 3 on kDoneFrames frames in a row (fix-torch-slug-glide-stuck-0144 F2).
+// - A hit (Small, Medium, Huge) or a Repelled (asked once by a guard, Pad::repel; its word was seen going 4 / 2,
+//   rca-torch-slug-glide-stuck-0144): also when it did not run (2, 3 or 4) for kIdleFrames frames in a row with no new ask.
+//   The game asks a hit again each frame while it plays, then stops; the finished word can go to 4 before kDoneFrames
+//   of it are seen, and the form then stood in the hit for good (fix-hv-stuck-form). A freeze, a stun or a knock-down
+//   keeps the first rule only: the game may hold those on purpose.
+class ReactionEnd {
+public:
+    static constexpr std::uint64_t kDoneFrames = 2;   // (Driver::kClipSettleFrames)
+    static constexpr std::uint64_t kIdleFrames = 10;  // (a CHOICE: a sixth of a second)
+    void Step(std::int32_t verb, std::optional<std::uint32_t> word, std::uint64_t asks);
+    void Reset() { *this = ReactionEnd{}; }
+    bool Done() const;
+
+private:
+    std::int32_t verb_ = 0;
+    std::uint64_t asks_ = 0;
+    std::uint64_t done_run_ = 0;  // frames in a row of 2 / 3
+    std::uint64_t idle_run_ = 0;  // frames in a row of 2 / 3 / 4 with no new ask
+};
+
 // The body's moves (design-form-move P1 (3)-(5)). Pure, counted in game frames (never wall-clock). Called once a
 // frame the form is live; gives the frame's ONE result: ask a move (verb + place), ask Wait, or nothing.
 // - Locomotion: Wait at or under kStickDeadZone (at once, no hold); else the kind's `run` (kinds with one) from
@@ -602,7 +629,7 @@ struct Slot {
 //   is back on a rest clip (Pad::anim_rest) after a non-rest one, or the result word says finished, never before
 //   kAnimMinFrames; else the kind's count (CountFor) ends it (unread animation: the caller logs "form anim: UNREAD").
 //   The frame it ends the stick's want is asked. One press made while a move plays is kept for its end when
-//   at most kPressKeepFrames old.
+//   at most kPressKeepFrames old (or made in a travelling hop, Kept::in_hop).
 // - Poses: each L tap asks the next pose of the row (wrapping); a taken pose with a `leave` holds the body posed:
 //   nothing is asked while the stick rests, and the next L, any other button or a stick want first asks the leave;
 //   the other button's move is asked at the leave's end (whatever its age), the locomotion likewise.
@@ -656,7 +683,9 @@ public:
     // P3: a needs_target Ask may be asked this frame: ZL holds a target and the caller can write its place into the
     // form's Target slot 0 (Pad::target_slot).
     static bool Aimed(const Pad& pad) { return kTargetSlotLive && pad.target_slot && pad.lock_at.has_value(); }
-    // A press made while a move plays is asked when it ends, if it is at most this old.
+    // A press made while a move plays is asked when it ends, if it is at most this old. Not one made in a hop kind's
+    // travelling hop (the Tektite's walk, about 58 frames, the next asked at once while the stick is held): that is its
+    // walking, so its press is asked at the hop's end (Kept::in_hop).
     static constexpr std::uint64_t kPressKeepFrames = 20;
     // The made form's Appear plays this many frames (a CHOICE: 1200 ms, the a_ms the Appear kinds had, at 60 a second).
     static constexpr std::uint64_t kAppearFrames = 72;
@@ -844,6 +873,8 @@ private:
         Button button = Button::attack;
         std::uint64_t frame = 0;
         Dir dir = Dir::none;
+        // fix-hv-combat-0152: made in a hop kind's travelling hop: asked when that hop ends, whatever its age.
+        bool in_hop = false;
     };
     std::optional<Kept> kept_;   // the newest press made while a move played
     std::optional<Kept> after_;  // a press that asked a pose's leave first: asked at the leave's end

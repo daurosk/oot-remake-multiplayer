@@ -134,7 +134,7 @@ constexpr Result kResults[] = {
     {"InsideGanonCastle_SilverToken_Unlock_Room16", "InsideGanonCastle", {-12.8f, 111.7f, 15.3f}, "EventBool"},  // asker (EventRequestActor): Obj_silverRupeeCounter.Vanish
     {"InsideJabuJabuBellyRoom01StepSwitch", "InsideJabuJabuBelly", {7.3f, 109.7f, -48.1f}, ""},  // live (EventRequestActor): results through shared flags
     {"InsideJabuJabuBellyRoom05Swich", "InsideJabuJabuBelly", {26.8f, 106.4f, -57.4f}, ""},  // live (EventRequestActor): results through shared flags
-    {"InsideJabuJabuBellyRoom07StepSwitch", "InsideJabuJabuBelly", {15.0f, 100.7f, -138.8f}, ""},  // live (EventRequestActor): results through shared flags
+    {"InsideJabuJabuBellyRoom07StepSwitch", "InsideJabuJabuBelly", {15.0f, 100.7f, -138.8f}, "EventBool+EventFinish"},  // asker (EventRequestActor): unshared flag Insidejabujabu_Room7_01_Cleared
     {"InsideJabuJabuBellyRoom07StepSwitch02", "InsideJabuJabuBelly", {-12.5f, 98.1f, -136.0f}, ""},  // live (EventRequestActor): results through shared flags
     {"InsideJabuJabuBellyRoom14StepSwitch", "InsideJabuJabuBelly", {32.0f, 78.0f, -69.6f}, "EventBool+EventBoolEX1+EventFinish"},  // asker (EventRequestActor): Obj_InsideJabu_Jabu_StepSwitch_A_04.BootUp
     {"InsideJabuJabuBellyRoom14StepSwitch_Under", "InsideJabuJabuBelly", {26.5f, 78.0f, -69.6f}, "EventBool+EventBoolEX1+EventFinish"},  // asker (EventRequestActor): Obj_InsideJabu_Jabu_StepSwitch_A_04.BootUp
@@ -288,6 +288,16 @@ constexpr Play kPlays[] = {
     {"Dm_InsideGanonCastle_0035", "InsideGanonCastle", "Obj_LiftRock_C_01", {-15.2f, 103.9f, -48.3f}, "ToLift_0035"},
 };
 
+// The flag swaps (p14), read by hand from the romfs: every object input behind a gate that keeps its first reading
+// (UpdateOnce, or a FixInputTrue gate that is true until the flag comes) was listed; in all others the object's own
+// break or push, its event's result or a flag read live already shows it to everyone.
+// Shadow Temple, ShadowTemple_Level_Room_B1F_B_Prefab_e203: #25 = AND(FloorFalled, UpdateOnce 1); #25.True -> the upper
+// floor's Logic_Delete (#16) and the lower one's Logic_Create (#17). Its shape is 4.98 x 5.8 m, turned 90 degrees.
+constexpr FlagSwap kFlagSwaps[] = {
+    {"ShadowTemple_Level_Room_26_FloorFalled", "ShadowTemple", "Obj_ShadowTemple_FallingFloor_A_01",
+     {-39.958f, 90.420f, -10.130f}, {3.3f, 2.9f}},
+};
+
 constexpr Guard kGuards[] = {
     {"DodongoCavern_CandleStick", "DodongoCavern", "DodongoCavern_Gimmick_CandleStickShutter"},
     {"FireTemple_Room03_EventHasPlayed", "FireTemple", "FocusOnGimmick_FireTemple_FlareDancer02"},
@@ -307,6 +317,7 @@ constexpr Guard kGuards[] = {
     {"InsideJabuJabuBelly_Room14_PlayedSwitchEvent_Lower", "InsideJabuJabuBelly", "InsideJabuJabuBellyRoom14StepSwitch_Under"},
     {"InsideJabuJabuBelly_Room14_PlayedSwitchEvent_Upper", "InsideJabuJabuBelly", "InsideJabuJabuBellyRoom14StepSwitch"},
     {"InsideTheDekuTree_RoomC_Cleared", "InsideTheDekuTree", "InsideTheDekuTree_Gimmick_FallingLadder"},
+    {"Insidejabujabu_Gimmick_Room7Event", "InsideJabuJabuBelly", "InsideJabuJabuBellyRoom07StepSwitch"},
     {"ShadowTemple_RoomB1FD_Cleared", "ShadowTemple", "ShadowTemple_04_EnemyAnnihilation_Clear"},
     {"SpiritTemple_Room08_Unlocked_00", "SpiritTemple", "SpiritTemple_Level_Room_08_SwitchOn_01"},
     {"WaterTemple_Room02_00", "WaterTemple", "WaterTemple_FocusonGimmick_02"},
@@ -568,10 +579,11 @@ constexpr Trigger kTriggers[] = {
     {Trigger::token, "SpiritTemple", "SpiritTemple_Level_Room_16_SilverToken_Unlock", "", 0xd12664a0540d94e8, 0x8e7e2c616d6f8711},  // a token of Obj_silverRupeeCounter_02
 };
 // The tool's proof lines: every other trigger leaf (of the events with a live place), and why shared state cannot
-// raise it. Four leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
+// raise it. Five leaves are switch share plugs (coop_room_objects.cpp kSwitchPlugs, g3-objects): each is held only
 // behind its guard, which is on once our asker is disarmed, so the hold cannot raise our trigger ('held by the switch
 // share only behind its guard'). A torch's Burning is held only while our own player's torch of the event burns
-// (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play.
+// (sync-holes p1, CoopRoomObjects::kOwnGuard): then the hold may complete our trigger, as our own play. So are the
+// Gerudo Training Ground statue's eyes (census-families-rest p10).
 //   BottomOfTheWell_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   Dm_DodongoCave_0010: BombFlowerChainExplosionManager.IsSuccessSameTimeExplodeNum: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   Dm_FireTemple_0029: flag FireTemple_Room14_HammmerStair_Complete: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
@@ -623,10 +635,10 @@ constexpr Trigger kTriggers[] = {
 //   GerudoTrainingGround_06_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   GerudoTrainingGround_08_FenceFallDown: Obj_StepSwitch_A_01.FirstOn: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   GerudoTrainingGround_10_FallTreasureBox: Obj_EyeSwitch_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xm: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xp: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zm: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zp: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xm: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Xp: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zm: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
+//   GerudoTrainingGround_Room04_StoneGimmick: Obj_Gerudo_StoneStatue_B_01.IsOn_Zp: held by the switch share only while an eye of this event our own player hit is on (our player took part: our own play)
 //   IceCavern_Room01_DefeatEnemy: flag IceCavern_Room01_Unlocked: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   IceCavern_Room05_SilverToken_Appear: flag HaveEncountered_Token: not shared (each game's own)
 //   InsideGanonCastle_Dungeon_AppaerTreasureBox_08: Obj_StepSwitch_A_01.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -648,7 +660,7 @@ constexpr Trigger kTriggers[] = {
 //   InsideJabuJabuBellyRoom01StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_03.OnState: held by the switch share only behind its guard InsideJabuJabuBelly_Gimmick_Onswitch_first (on: our asker is disarmed)
 //   InsideJabuJabuBellyRoom01StepSwitch: flag InsideJabuJabuBelly_Gimmick_Onswitch_first: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   InsideJabuJabuBellyRoom05Swich: Obj_InsideJabu_Jabu_SwitchHit_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
-//   InsideJabuJabuBellyRoom07StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_03.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
+//   InsideJabuJabuBellyRoom07StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_03.OnState: held by the switch share only behind its guard Insidejabujabu_Gimmick_Room7Event (on: our asker is disarmed)
 //   InsideJabuJabuBellyRoom07StepSwitch: flag Insidejabujabu_Gimmick_Room7Event: read negated: another game's 1 only lowers the trigger; a saved room flag the game never clears (a 0 comes only with a save load)
 //   InsideJabuJabuBellyRoom07StepSwitch02: Obj_InsideJabu_Jabu_Stepswitch_A_02.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
 //   InsideJabuJabuBellyRoom14StepSwitch: Obj_InsideJabu_Jabu_StepSwitch_A_04.OnState: each game's own (no shared flag, key, kill, switch share line or followed world object that can drive it)
@@ -762,6 +774,13 @@ bool Has(const std::vector<std::uint32_t>& list, std::uint32_t hash) {
 std::span<const Result> Results() { return kResults; }
 
 std::span<const Play> Plays() { return kPlays; }
+
+std::span<const FlagSwap> FlagSwaps() { return kFlagSwaps; }
+
+bool OverSwap(const FlagSwap& s, const std::array<float, 3>& link) {
+    return std::abs(link[0] - s.at[0]) <= s.half[0] && std::abs(link[2] - s.at[2]) <= s.half[1] &&
+           link[1] >= s.at[1] - 1.0f && link[1] <= s.at[1] + 4.0f;
+}
 
 const char* SwapByteNot(const CoopLogicProbe::Plug& plug, std::uint64_t main) {
     if (!CoopLogicSet::CanSetInput(plug)) return "its Logic_Delete has no value address, or the game marks its changes";
@@ -1189,6 +1208,7 @@ void Setter::Leave() {
     applied_.clear();
     ended_.clear();
     swaps_.clear();
+    flag_swaps_.clear();
     held_since_.clear();
     given_up_.clear();
     clear_held_first_.clear();
@@ -1210,6 +1230,7 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         applied_.clear();
         ended_.clear();
         swaps_.clear();  // the room loads again: its graph makes the end state itself
+        flag_swaps_.clear();
         held_since_.clear();
         given_up_.clear();
         clear_held_first_.clear();
@@ -1230,6 +1251,16 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
     if (!wanted_.empty() && (wanted_.front().scene != scene_ ||
                              (!wanted_.front().repulse && played && played(wanted_.front().event)))) {
         wanted_.front().until_ms = 1;  // Frame ends it as timed out ("not set here")
+    }
+}
+
+void Setter::Flags(const std::function<bool(std::string_view)>& on, const std::optional<std::array<float, 3>>& link) {
+    std::lock_guard lock(mutex_);
+    link_ = link;
+    for (const auto& s : kFlagSwaps) {
+        if (s.scene != scene_ || flag_swaps_.contains(s.flag) || !on(s.flag)) continue;
+        flag_swaps_.insert(s.flag);
+        swaps_.push_back(Swap{std::string(s.flag), s.actor, s.at, {}, 0, 0, 0, &s, 0});
     }
 }
 
@@ -1542,7 +1573,7 @@ std::optional<CoopPuppet::Call> Setter::PlayStep(CoopPuppet::Guest& guest, Try& 
     const auto next = [&](const std::string& why, std::uint64_t swap_actor = 0) {
         const Play& p = *plays[t.play];
         notes_.push_back("result: " + t.event + ": our " + std::string(p.actor) + " " + why);
-        if (swap_actor != 0) swaps_.push_back(Swap{t.event, p.actor, p.at, p.as, swap_actor, now_ms, 0});
+        if (swap_actor != 0) swaps_.push_back(Swap{t.event, p.actor, p.at, p.as, swap_actor, now_ms, 0, nullptr, 0});
         ++t.play;
         t.play_calls = 0;
         t.play_ones = 0;
@@ -1607,7 +1638,20 @@ void Setter::SwapStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_
             it = swaps_.erase(it);
         };
         const std::string_view names[] = {w.actor_name};
+        if (w.line != nullptr && w.actor == 0 && now_ms < w.look_ms) {
+            ++it;
+            continue;
+        }
         const auto here = find_(guest, main, names, w.at, kPerformerAtM);
+        if (w.line != nullptr && w.actor == 0) {  // p14: our object may not be loaded, or have fallen here too
+            w.look_ms = now_ms + kSwapLookMs;
+            if (here.empty()) {
+                ++it;
+                continue;
+            }
+            w.actor = here.front();
+            w.since_ms = now_ms;
+        }
         if (std::find(here.begin(), here.end(), w.actor) == here.end()) {
             drop(w.written_ms != 0 ? "is gone after our swap: its room graph made its end actor"
                                    : "is gone before our swap (its room took it)");
@@ -1621,8 +1665,13 @@ void Setter::SwapStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_
             }
             continue;
         }
-        if (now_ms < w.since_ms + kSwapAfterMs && SlotZeroName(guest, w.actor) == w.as) {
+        if (w.line == nullptr && now_ms < w.since_ms + kSwapAfterMs && SlotZeroName(guest, w.actor) == w.as) {
             ++it;  // its AS still plays
+            continue;
+        }
+        if (w.line != nullptr && (!link_ || OverSwap(*w.line, *link_))) {
+            w.since_ms = now_ms;  // p14: our Link is on it: it falls under him by its own AI, or he steps off
+            ++it;
             continue;
         }
         const auto plug = CoopLogicSet::InputPlug(guest, w.actor, key);

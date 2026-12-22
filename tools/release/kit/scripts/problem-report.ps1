@@ -24,7 +24,7 @@ $script:ProblemLine = '(?i:warning|error): coop|coop: (?:link ended|rejoin try \
 # traffic, relay, boss-shot, copy and end-of-session notes, a load window with the title menu up, a crash's register and
 # stack dump lines; the lock line is read apart, ProblemLockRx)
 $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, game files)?(?:, code)?\s*$|coop: mods: .+: "[^"]*" changes at the next start\.\s*$|coop: enemy form: form gauge: the containers are stuck \([^)]*\): the game''s refresh asked|coop: host: boss fight: .* owner changes \d+ \(|coop: pose: |coop: actors: in \d+ s|invite code is made|camera lost, markers off|' +
-    'coop: flags: (by the game''s events|native)|so far; |coop: objects: list head|/s.*/s|' +
+    'coop: flags: (by the game''s events|native)|so far; |coop: objects: list head|[\w)]/s\b.*[\w)]/s\b|' +
     'local co-op: launcher: \d+ started, \d+ ran already, [1-9]\d* did not start; [^:]*\blost \[\], [^:]*: Local co-op: \d+ games need about 4 GB of video memory each; this PC''s .* has [\d.,]+ GB\. Play with fewer players on this PC, or online with a second PC\.\s*$|' +
     'local co-op: launcher: \d+ started, \d+ ran already, [1-9]\d* did not start; [^:]*\blost \[\], [^:]*: Local co-op on one Steam Deck needs Desktop Mode \(or a docked screen in Desktop Mode\): Game Mode shows one game window at a time\.\s*$|' +
     'coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: (?:ended|our Link plays )|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: ''.*'' not made: a copy enemy''s own shot|coop: save: our game''s gate took the autosave ask( \(an earlier ask was still marked\))? after \d+ refusals|coop: ocarina heard: .*: a replay \(its cell is in a puppet block\): not sent|coop: world: .*: the mover put it down whole: ours not sent|coop: pvp: our Link''s life -?\d+ -> -?\d+ \(the game''s hit was not taken\)|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player''s poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason 11\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+''s copy is left to our Link''s lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod''s saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link''s lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+''s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover''s break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game''s hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+''s copy''s own PreAbyss .*its player''s game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host''s save load|coop: seed gate: the host''s game refused this one for the randomizer seed|coop: flags: reward .* got here while another player''s copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted|coop: save: player \d+ asked for our save again within 10 s: ignored|coop: lift probe: the manager refused our Link''s request|coop: bosses: .*: copy key .* \(0x[0-9a-f]+\): \d+ put back, 0 refused|coop: world: .*: another game''s life 0 not written: our Link moves it|coop: save: our game''s gate refused the autosave ask \((?:step 3, )?its cooldown after a save, \+0x15c = [\d.]+\): asked again every|server refused: the host restarted its server \(it has a new join password now\)|coop: server refused: the host took you out of the game|coop: save: the host''s save not written: this game uses its own saves \(|coop: refused\s*$|coop: cutscene: our game started the story cutscene .*: not sent|coop: save: resync from host: refused \(not a guest in a session|coop: host: refused a connection, reason 4\s*$|coop: hearts: save check: MaxLife (?<ml>\d+) expected \k<ml>\b.*refused: no one-time list|coop: sound count |the owner''s move was not taken by the game \(3: its slot had taken a request this frame\)|Multiplayer page says: Turned away: wrong protocol version|the join was turned away \(wrong protocol version\)|server refused: wrong protocol version|(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()the host plays another randomizer seed than this game|coop: host: messages the server could not send: reliable 0, unreliable \d+(?: \([^)]*\))?; players dropped to rejoin 0\s*$|' +
@@ -49,7 +49,20 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: copy ctx: feel: .* asked .* \(refused: skipped with its own nothing answer\)\s*$|' +
     'coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|' +
     'coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|' +
-    'coop: awake: held \S+ of player \d+: its game''s far-skip is refused \(requests '
+    'coop: awake: held \S+ of player \d+: its game''s far-skip is refused \(requests |' +
+    # quiet-cct-writer-line-0152 (row 2196): the gate is on; the rule does not cover "not wrapped" / "off by LICHII_COOP_CCT_GATE"
+    'coop: bosses: a boss copy''s CCT move state has one writer, |' +
+    # filter-43 (0152): routine lines of kit v0.15.1 rows 2014-2130 (red setup checks, watched copy writes, guess notes, lines not sent while the link is down, unsteered boss)
+    'coop: hv preflight: .+ fail\s*$|' +
+    'coop: copy ctx: .*\(seen, not refused\)\s*$|' +
+    'coop: puppet: P\d+ \S+: carried: its player''s AS variables \(row 307\) are not written while carried|' +
+    'coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form (shot|water|wall|root) guess: |' +
+    'coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|' +
+    'coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|' +
+    'coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|' +
+    'coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner''s Link\s*$|' +
+    # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
+    'coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$'
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)
@@ -76,7 +89,11 @@ $script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop:
     'coop: server refused: the host did not let you in|coop: host: refused a connection, reason \d+: the game speaks protocol \d+, older than this server''s \d+|coop: look: no puppet pack at [^\n]*(?:a whole new pack waits in _coop-puppet\.new|the kit''s start said: made while a Squadala game was running)|coop: voice: microphone .*\((?:only silence|Off in Longshot)\): the others hear nothing\s*$|' +
     'coop: teleport: stopped: the connection was lost\s*$|' +
     # filter-37 (0144): the designed keep of a dungeon event start after a lost connection
-    'coop: dungeon: our game started the event \S+: not sent \(reconnecting\): kept until we are back\s*$|coop: dungeon: our event \S+ begun while not connected: not sent \(its event is over\)\s*$'
+    'coop: dungeon: our game started the event \S+: not sent \(reconnecting\): kept until we are back\s*$|coop: dungeon: our event \S+ begun while not connected: not sent \(its event is over\)\s*$|' +
+    # quiet-cutscene-theirs-0152: the designed keep of a cutscene another player started here first (row 176)
+    'coop: cutscene: our game started the story cutscene \S+, which player \d+ started here earlier \(held for us\): theirs, not sent\s*$|' +
+    # tooling-problem-filter-steam-lobby-0152 (row 2224): a refused Steam lobby join is shown to the player
+    'coop: (?:host|multiplayer tab): Steam: Steam did not let this game into that lobby \(a wrong code, the host left, or not friends\)\s*$'
 $script:ProblemPair = 'coop: puppet: P\d+: request 0x\w+ in handle slot 0x\w+ timed out before it gave an actor'
 $script:ProblemPairNeeds = 'its create timed out'
 # CENSUS lines (flag census, design-flag-census-0142): the flags the game wrote that no list of ours has. Never a problem
@@ -87,7 +104,7 @@ $script:ProblemCensusCut = 1000
 # WAY lines (design-room-direct-way-0144 E): how each room guest reached the host (the host's "direct way: guest let
 # through" / "direct way: no, <why>", the guest's "direct way: result" / "direct way: silent"). Never a problem and not
 # counted; in a report sent for other lines they are their own section, "Ways to the host". (as problem_report.py)
-$script:ProblemWayRx = New-Object regex 'coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent ))', 'Compiled'
+$script:ProblemWayRx = New-Object regex 'coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent )|net: ways: )', 'Compiled'
 # A start merge that failed or timed out: the report keeps the last $ProblemMergeKept lines of the tool's own output
 # before it (context: in the text, not counted)
 $script:ProblemMergeEnd = 'coop: merge: (?:ended with \d+ after|did not end in \d+ ms|could not be started)'
@@ -103,9 +120,10 @@ $script:ProblemCrashTailLines = 30
 $script:ProblemCrashTailRuns = 3
 # (tooling-crash-record-boss-brains-0144, row 1313: every boss brain line of the run before the crash goes with them, the
 # newest $ProblemCrashBrainLines, in the log's order: the 523 discriminator "a copy's brain verb is N, the owner's M", "its
-# own AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N")
+# own AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N"; fix-crash-gohma-fight-update-0152: and
+# whom a boss was set at, its refills and a target that was gone, "boss aim: ...": the crash in a Target slot's link)
 $script:ProblemCrashBrainLines = 60
-$script:ProblemCrashBrainRx = [regex]'coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner''s first state)'
+$script:ProblemCrashBrainRx = [regex]'coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner''s first state)|coop: boss aim: .*(?: refill|refill: | is gone| goes at |lost its target)'
 # fix-crash-record-fatal-text-0144 (rca-crash-hos-fatal-ai-0144): Longshot's own start lines of the mods' switched ExeFS
 # patches ('mods: <mod>: its ExeFS patches are on/off at this start (built in behind a switch)', then 'mods: ExeFS patches:
 # N of M switched mods on; ...') go with them too: which code mods were on in the run that crashed. The run's first
@@ -169,8 +187,56 @@ $script:ProblemModuleRx = New-Object regex 'coop: build (?:[A-Za-z]+ )?([A-Za-z0
 $script:ProblemContextRx = New-Object regex $script:ProblemContext, 'Compiled'
 $script:ProblemPairRx = New-Object regex $script:ProblemPair, 'Compiled'
 
+# fix-crash-line-never-deduped-0152 (report 2197): a crash's own lines ("[hos <thread>] CRASH: ..."), the register and stack
+# dumps left out. No routine or context rule is asked about them (as problem_report.py CRASH_LINE).
+$script:ProblemCrashLineRx = New-Object regex '^\s*(?:\[[^\]]*\]\s*)+CRASH:', 'Compiled'
+$script:ProblemCrashDumpRx = New-Object regex 'CRASH:\s+(?:x\d+\b|\[x\d+)', 'Compiled'
+$script:ProblemCrashPartRx = [regex]'CRASH: (?:host backtrace|guest backtrace|host registers|thread )'   # (what follows a crash's first line)
+$script:ProblemCrashFrameRx = [regex]'([^\s/\\]+)\+(0x[0-9a-fA-F]+)'
+
+# The CRASH lines of a run (masked, in order) as one group per crash: a new one starts at each first line. Each group is
+# @{ Key; Lines }.
+function Get-ProblemCrashGroups([string[]]$Lines) {
+    $groups = New-Object 'System.Collections.Generic.List[hashtable]'
+    $headed = $false
+    foreach ($t in $Lines) {
+        $head = -not $script:ProblemCrashPartRx.IsMatch($t)
+        if ($groups.Count -eq 0 -or ($head -and $headed)) {
+            $groups.Add(@{ Key = ''; Lines = (New-Object 'System.Collections.Generic.List[string]') })
+            $headed = $false
+        }
+        $groups[$groups.Count - 1].Lines.Add($t)
+        $headed = $headed -or $head
+    }
+    foreach ($g in $groups) { $g.Key = Get-ProblemCrashKey $g.Lines.ToArray() }
+    , $groups.ToArray()
+}
+
+# Which crash it is: its first line with the module+offset it stopped at, every other number blanked. Stopped in another
+# module (the C runtime, a driver: memcpy or abort() is one place for many crashes) or nowhere known: our first four
+# frames of the host backtrace too.
+function Get-ProblemCrashKey([string[]]$Group) {
+    $head = @($Group | Where-Object { -not $script:ProblemCrashPartRx.IsMatch($_) })
+    $s = $(if ($head.Count) { $head[0] } else { $Group[0] }) -replace '^\s*(?:\[[^\]]*\]\s*)+', ''
+    $at = $script:ProblemCrashFrameRx.Match($s)
+    $s = $s -creplace 'on thread .*? at ', 'on thread # at '
+    $s = $s -creplace '(?<![\w.])\?\+0x[0-9a-fA-F]+', '?+#'
+    $s = $s -creplace '(?<!\+)(?<!exception )\b(?:0x[0-9a-fA-F]+|[0-9a-f]{8,}|\d+(?:\.\d+)?)\b', '#'
+    if (-not $at.Success -or $at.Groups[1].Value -notmatch '^(?:longshot|hookshot)') {
+        $trace = @($Group | Where-Object { $_.Contains('CRASH: host backtrace') })
+        $frames = @(if ($trace.Count) { $script:ProblemCrashFrameRx.Matches($trace[0]) | ForEach-Object { $_.Value } })
+        if ($at.Success) {
+            $i = [array]::IndexOf($frames, $at.Value)
+            if ($i -ge 0) { $frames = @($frames | Select-Object -Skip ($i + 1)) }
+        }
+        foreach ($f in @($frames | Where-Object { $_ -match '^(?:longshot|hookshot)' } | Select-Object -First 4)) { $s += " $f" }
+    }
+    'crash-' + (Get-ProblemFingerprint $s -Exact)
+}
+
 # '' (not a problem), 'problem', 'context', 'pair', 'census' or 'way'
 function Get-ProblemKind([string]$Line) {
+    if ($script:ProblemCrashLineRx.IsMatch($Line)) { return $(if ($script:ProblemCrashDumpRx.IsMatch($Line)) { '' } else { 'problem' }) }
     if ($Line.Contains($script:ProblemCensus)) { return 'census' }
     if ($script:ProblemWayRx.IsMatch($Line)) { return 'way' }
     if (-not $script:ProblemLineRx.IsMatch($Line) -or $script:ProblemRoutineRx.IsMatch($Line)) { return '' }
@@ -202,6 +268,8 @@ function Protect-ProblemNames([string]$Text, [System.Collections.Generic.HashSet
 function Get-ProblemFingerprint([string]$Masked, [switch]$Exact) {
     $s = $Masked -replace '^\[[^\]]*\]\s*', ''
     if (-not $Exact) {
+        # design-boss-takeover-stuck-0153 P0: a stuck take-over's own state ("; plan ...") is no kind of its own
+        $s = $s -replace '(take-over stuck: restarted \([^)]*?); plan [^)]*\)', '$1)'
         $s = $s -replace '<([a-z]+)-\d+>', '<$1>'
         $s = $s -replace '0x[0-9a-fA-F]+|\b[0-9a-f]{8,}\b', '#'
         $s = $s -replace '\d+(\.\d+)?', '#'
@@ -304,6 +372,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
         $exefsTail = New-Object 'System.Collections.Generic.List[System.Tuple[long,string]]'   # (fix-crash-record-fatal-text-0144)
         $memTail = New-Object 'System.Collections.Generic.Queue[System.Tuple[long,string]]'   # (tooling-problem-mem-lines-0144)
         $lineNo = [long]0
+        $crash = New-Object 'System.Collections.Generic.List[string]'   # the run's CRASH lines, in order
         $crashTail = $null   # set at the run's first CRASH line: the coop: lines before it
         try {
             while ($null -ne ($line = $reader.ReadLine())) {
@@ -325,11 +394,16 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                     elseif ($line.Contains('coop:')) {
                         $coopTail.Enqueue([System.Tuple]::Create($lineNo, $line))
                         if ($coopTail.Count -gt $script:ProblemCrashTailLines) { [void]$coopTail.Dequeue() }
-                        if ($line.Contains('coop: bosses: ') -and $script:ProblemCrashBrainRx.IsMatch($line)) {
+                        if ($line.Contains('coop: boss') -and $script:ProblemCrashBrainRx.IsMatch($line)) {
                             $brainTail.Enqueue([System.Tuple]::Create($lineNo, $line))
                             if ($brainTail.Count -gt $script:ProblemCrashBrainLines) { [void]$brainTail.Dequeue() }
                         }
                     }
+                }
+                if ($line.Contains('CRASH:') -and $script:ProblemCrashLineRx.IsMatch($line)) {
+                    # (kept past the 20000 lines too: a crash is a full run's last lines)
+                    if (-not $script:ProblemCrashDumpRx.IsMatch($line) -and $crash.Count -lt 100) { $crash.Add($line.Trim()) }
+                    continue
                 }
                 # (Test-ProblemLine, inline: a call a line is most of the time on a large log)
                 if ($line.Contains('player ') -or $line.Contains("name '") -or $line.Contains('join_lan: joining ')) { [void](Protect-ProblemNames $line $Names) }
@@ -352,7 +426,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                     elseif ($seenKinds.Count -lt 40 -and -not $lines.Contains($t)) { $seenKinds[$kind] = $t; $lines[$t] = 1; $kinds[$t] = 'context' }
                     continue
                 }
-                if ($line.Contains(': direct way: ') -and $script:ProblemWayRx.IsMatch($line)) {
+                if (($line.Contains(': direct way: ') -or $line.Contains('coop: net: ways: ')) -and $script:ProblemWayRx.IsMatch($line)) {
                     $t = $line.Trim()
                     $kinds[$t] = 'way'
                     if ($lines.Contains($t)) { $lines[$t]++ } elseif ($lines.Count -lt 20000) { $lines[$t] = 1 }
@@ -390,6 +464,20 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
             $fp = Get-ProblemFingerprint $masked -Exact:($kinds[$t] -eq 'census')
             if ($events.Contains($fp)) { $events[$fp].Count += $lines[$t] }
             else { $events[$fp] = @{ Line = $masked.Substring(0, [Math]::Min($(if ($masked.Contains('CRASH:')) { 2000 } elseif ($kinds[$t] -eq 'census') { $script:ProblemCensusCut } else { Get-ProblemLineCut $masked }), $masked.Length)); Count = $lines[$t]; Kind = $(if ($kinds.ContainsKey($t)) { $kinds[$t] } else { 'problem' }) } }
+        }
+        $crashCount = [ordered]@{}
+        foreach ($t in $crash) {
+            $masked = Protect-ProblemNames (Protect-LogText $t $Mask $UserName $PcName) $Names
+            if (-not (Test-ProblemHasAddress $masked)) { $crashCount[$masked] = 1 + [int]$crashCount[$masked] }
+        }
+        if ($crashCount.Count) {
+            foreach ($g in (Get-ProblemCrashGroups @($crashCount.Keys))) {
+                foreach ($masked in $g.Lines) {
+                    $fp = $g.Key + '-' + (Get-ProblemFingerprint $masked)
+                    if ($events.Contains($fp)) { $events[$fp].Count += $crashCount[$masked] }
+                    else { $events[$fp] = @{ Line = $masked.Substring(0, [Math]::Min(2000, $masked.Length)); Count = $crashCount[$masked]; Kind = 'problem'; Crash = $g.Key } }
+                }
+            }
         }
         $tail = @(foreach ($t in @($crashTail | Where-Object { $_ })) {
             $masked = Protect-ProblemNames (Protect-LogText $t.Trim() $Mask $UserName $PcName) $Names
@@ -466,6 +554,9 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         $mods += $run.Module
         if (@($run.CrashTail).Count) { $crashed += @{ Session = $read.Count; Lines = @($run.CrashTail) } }
         foreach ($fp in $run.Events.Keys) {
+            # (fix-crash-line-never-deduped-0152: a crash is known by where it stopped, not by its lines' prints. One
+            # reported before makes no report, but its lines go with a report made for something else, as context does)
+            if ($run.Events[$fp].Crash -and $State.sent.Contains($run.Events[$fp].Crash)) { $run.Events[$fp].Kind = 'context' }
             # (filter-21: context is never marked sent, so a print left in sent from when its line was a problem does not
             # hide it)
             if ($State.sent.Contains($fp) -and $run.Events[$fp].Kind -ne 'context') { continue }
@@ -536,7 +627,7 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
     Get-ChildItem -LiteralPath $OutDir -Filter 'coop-report-*.zip' -File -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -Skip $script:ProblemZipsKept |
         Remove-Item -Force -ErrorAction SilentlyContinue
-    foreach ($fp in $counted) { $State.sent[$fp] = (Get-Date -Format 'yyyy-MM-dd') }
+    foreach ($fp in $counted) { $State.sent[$(if ($new[$fp].Crash) { $new[$fp].Crash } else { $fp })] = (Get-Date -Format 'yyyy-MM-dd') }
     @{ Zip = $zip; Count = $counted.Count }
 }
 

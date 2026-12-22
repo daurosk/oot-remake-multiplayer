@@ -16,6 +16,7 @@
 #include <new>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <variant>
@@ -170,10 +171,13 @@ HosCoopStatus status_of(const CoopHostMenu::Menu& menu) {
     return s;
 }
 
-// Waits up to `ms` (longer under a sanitizer: coop_test::limit_ms) for `done`, pumping what the test owns.
-// Run out, it names the menu's last log lines.
+// Waits for `done`, pumping what the test owns. Every caller waits for something that must come, and none says how fast:
+// `ms` is what it takes on an idle PC, and the limit only ends a test whose event never comes. (At `ms` itself, 3 to
+// 8 s, a PC with 30 compilers running ran out of it before the menu's threads had their turns: a different case red in
+// nearly every full run, fix-flaky-ctest-trio-0152.) Run out, it names the menu's last log lines.
+constexpr int kNeverComesMs = 120'000;
 bool wait_for(const std::function<bool()>& done, int ms, const std::function<void()>& pump = {}) {
-    const int limit = coop_test::limit_ms(ms);
+    const int limit = (std::max)(coop_test::limit_ms(ms), kNeverComesMs);
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(limit);
     while (std::chrono::steady_clock::now() < until) {
         if (pump) {
@@ -213,17 +217,26 @@ bool wait_joined(const CoopHostMenu::Menu& host, std::size_t players, const std:
     return ok;
 }
 
-// A port nothing listens on now. The CI runners on one PC share the network, so a fixed port in a
-// test clashes with the same test (or coop_test) on another runner.
+// A port nothing listens on now, nor on the 4 after it (Host tries those too). The CI runners on one PC share the
+// network, so a fixed port in a test clashes with the same test (or coop_test) on another runner. Not one the system
+// hands out for port 0 either (Linux from 32768, Windows from 49152): the next such socket of any program on the PC
+// took it, and those after it, before Host had it ("cannot listen on port 49281 or the 4 after it").
 std::uint16_t free_port() {
     EnetLife enet;
-    const ENetSocket socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
-    ENetAddress local = nat::to_enet(nat::Addr{0x7F000001u, 0});  // loopback only (bind_guard: no firewall prompt)
-    REQUIRE(enet_socket_bind(socket, &local) == 0);
-    ENetAddress got{};
-    REQUIRE(enet_socket_get_address(socket, &got) == 0);
-    enet_socket_destroy(socket);
-    return got.port;
+    std::random_device random;
+    for (int tries = 0; tries < 1000; ++tries) {
+        const auto port = static_cast<std::uint16_t>(20000 + random() % 1500 * 5);  // (below 27500: not the default 27510)
+        bool free = true;
+        for (std::uint16_t i = 0; free && i < 5; ++i) {
+            const ENetSocket socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+            ENetAddress local = nat::to_enet(nat::Addr{0x7F000001u, static_cast<std::uint16_t>(port + i)});  // loopback only (bind_guard: no firewall prompt)
+            free = enet_socket_bind(socket, &local) == 0;
+            enet_socket_destroy(socket);
+        }
+        if (free) return port;
+    }
+    FAIL("no free port in 1000 tries");
+    return 0;
 }
 
 HosCoopHostOptions host_options() {
@@ -998,12 +1011,15 @@ TEST_CASE("host menu: the memory line stays cheap with a big heap, the heap spli
   for (int i = 0; i < 1'000'000; ++i) {
     blocks.emplace_back(new char[48 + (i % 5) * 8]);
   }
-  const auto t0 = std::chrono::steady_clock::now();
+  // The fastest of 10 reads: a loaded PC can stop this thread in some of them, but a heap walk is in every one.
+  double ms = 1e9;
   for (int i = 0; i < 10; ++i) {
-    CHECK_FALSE(CoopHostMenu::ProcessMemoryText().empty());
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string text = CoopHostMenu::ProcessMemoryText();
+    ms = (std::min)(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    CHECK_FALSE(text.empty());
   }
-  const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  CHECK(ms < 50.0);   // 10 reads; ~0.01 ms each here, a heap walk alone is more than 5 ms
+  CHECK(ms < 5.0);   // ~0.01 ms here; a heap walk alone is more than 5 ms
   CHECK(std::string(CoopHostMenu::kMemoryHeapsEnv) == "OOT_COOP_MEMORY_HEAPS");
 #ifdef _WIN32
   CHECK(CoopHostMenu::MemoryHeapsOn() == (std::getenv("OOT_COOP_MEMORY_HEAPS") != nullptr &&
@@ -1078,6 +1094,17 @@ TEST_CASE("host menu: LeaveSoon returns at once, and Host right after starts onl
         if (++game.connects == 2) disconnects_at_second_connect = game.disconnects.load();
         return true;
     };
+    // The old session's end is held in its goodbye until the test lets it go: a LeaveSoon or HostStart that waited for
+    // it would only be back once the hold gives up (no "< 20 ms", which a loaded PC's scheduler alone passes).
+    std::atomic<bool> may_end{false}, gave_up{false};
+    h.disconnect = [&] {
+        ++game.disconnects;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!may_end && !gave_up) {
+            if (std::chrono::steady_clock::now() >= until) gave_up = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
     CoopHostMenu::Menu menu(std::move(h));
     HosCoopHostOptions o = host_options();
     REQUIRE(menu.HostStart(&o) == 1);
@@ -1087,22 +1114,29 @@ TEST_CASE("host menu: LeaveSoon returns at once, and Host right after starts onl
     const auto ms_since = [](clock::time_point t) {
         return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t).count();
     };
-    const auto left = clock::now();
+    const std::uint16_t first_port = status_of(menu).port;
     menu.LeaveSoon();
-    CHECK(ms_since(left) < 20);
+    CHECK_FALSE(gave_up);                          // (back while the old session is still held)
     CHECK(status_of(menu).state == HOS_COOP_IDLE);
 
-    const auto again = clock::now();
     REQUIRE(menu.HostStart(&o) == 1);  // the same port
-    CHECK(ms_since(again) < 20);
+    CHECK_FALSE(gave_up);
+    {
+        std::lock_guard lock(game.mutex);
+        CHECK(game.connects == 1);                 // (the new session waits for the old one's end, on its own thread)
+    }
+    const auto let_go = clock::now();
+    may_end = true;
     REQUIRE(wait_for([&] {
         std::lock_guard lock(game.mutex);
         return game.connects == 2;
     }, 3000));
-    CHECK(ms_since(left) >= 150);                  // the old session served its goodbye first
+    CHECK(ms_since(let_go) >= 150);                // the old session served its goodbye first
     CHECK(disconnects_at_second_connect == 1);     // and its disconnect came before this connect, once
     REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_HOSTING; }, 3000));
-    CHECK(status_of(menu).port == o.port);         // bound: the old server was closed first
+    // bound: the old server was closed first. (Another program can take the free port before the first Host does; that
+    // one then sits on the next port, and this says nothing.)
+    if (first_port == o.port) CHECK(status_of(menu).port == o.port);
 
     menu.LeaveSoon();
     menu.LeaveSoon();  // twice is fine
@@ -1606,8 +1640,54 @@ TEST_CASE("host menu: Steam friends: a link that ended is started again only by 
     REQUIRE(wait_for([&] { return spawns.load() == 2; }, 5000));
     REQUIRE(wait_for([&] { list.Look("squadala-steam-link", true); return list.Now().state.rfind("Steam: ", 0) == 0; }, 5000));
     list.Look("squadala-steam-link", false);   // (the page left, then opened again)
-    list.Look("squadala-steam-link", true);
-    REQUIRE(wait_for([&] { return spawns.load() == 3; }, 5000));
+    // (looked at every frame, as the module does: the old link may still be ending at the first look)
+    REQUIRE(wait_for([&] { list.Look("squadala-steam-link", true); return spawns.load() == 3; }, 5000));
+}
+
+// The why is shown a moment before the link's thread is done. A Refresh or a reopening in that moment was lost: the
+// thread's end then said "failed", and no look started the link again.
+TEST_CASE("host menu: Steam friends: Refresh and reopening while a failed link is still ending are kept") {
+    EnetLife enet;
+    std::atomic<int> spawns{0}, may_end{0};
+    std::atomic<bool> hold{false};
+    // The link's thread destroys its copy of the spawn after it has shown the why, before it ends: held there.
+    struct HoldsTheEnd {
+        std::atomic<int>*spawns, *may_end;
+        std::atomic<bool>* hold;
+        ~HoldsTheEnd() {
+            if (!hold->exchange(false)) return;
+            while (may_end->load() < spawns->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    {
+        CoopSteamLink::FriendsList list(
+            [&, end = HoldsTheEnd{&spawns, &may_end, &hold}](const std::vector<std::string>&, std::string& why) {
+                ++spawns;
+                hold = true;
+                why = "Steam is not running";
+                return false;
+            });
+        const auto look = [&] { list.Look("squadala-steam-link", true); };
+        const auto failed = [&] { return list.Now().state == "Steam: Steam is not running"; };
+        look();
+        REQUIRE(wait_for(failed, 5000));
+        list.AskNow();   // (Refresh, the link still ending)
+        look();
+        may_end = 1;
+        CHECK(wait_for([&] { look(); return spawns.load() == 2; }, 5000));
+        REQUIRE(wait_for(failed, 5000));
+        list.Look("squadala-steam-link", false);   // (left and opened again, the link still ending)
+        look();
+        may_end = 2;
+        CHECK(wait_for([&] { look(); return spawns.load() == 3; }, 5000));
+        may_end = 1000;
+        REQUIRE(wait_for(failed, 5000));
+        for (int frame = 0; frame < 30; ++frame) {   // (nothing asked since: not started again)
+            look();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(spawns.load() == 3);
+    }
 }
 
 // Steam ways (design-direct-connection-0144 phase 1): the helper beside a join that is not a Steam code join.

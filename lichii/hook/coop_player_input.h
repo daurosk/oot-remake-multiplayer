@@ -439,6 +439,11 @@ public:
 
     // Our Link's actor here (0: not known yet). The calc thread, each frame.
     void SetLocal(std::uint64_t actor) { ours_actor_.store(actor, std::memory_order_relaxed); }
+    // With no session (Leave, a stop for a code mod): the last session's Link must not stay "ours", or every later one
+    // (a save load, an age change) is unknown and reads nothing. `link`: the game's own Link now (0: none), kept only
+    // while copies of the session are still in the game (an unlisted one stays unknown, never our pad); then 0, as in
+    // a game that never had a session. The calc thread.
+    void SetLocalSolo(bool copies_left, std::uint64_t link) { SetLocal(copies_left ? link : 0); }
     // Local co-op: the controller index (1-3) an extra local player's Player reads, 0 for any other actor. Set once,
     // any time (the sites read it on the game's threads).
     using PadOfFn = int (*)(std::uint64_t actor);
@@ -454,13 +459,17 @@ public:
         }
         if (IsStill(actor)) return Who::still;
         const std::uint64_t ours = ours_actor_.load(std::memory_order_relaxed);
-        if (ours == 0 || actor == ours) return actor == 0 ? Who::unknown : Who::ours;
+        if (actor == 0) return Who::unknown;
+        if (actor == ours) return Who::ours;
+        // Before "our Link not known yet": with no session nothing sets it (split screen solo), and an extra local
+        // player reads its own controller there too, never player 1's.
         if (const PadOfFn of = local_pad_of_.load(std::memory_order_acquire)) {
             if (const int k = of(actor); k > 0) {
                 if (pad) *pad = k;
                 return Who::local_pad;
             }
         }
+        if (ours == 0) return Who::ours;  // (our Link not known: the only Player left is the game's own)
         return Who::unknown;  // another Player that is neither ours nor a known copy: never our pad
     }
 

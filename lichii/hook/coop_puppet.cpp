@@ -1039,6 +1039,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             d.rotation = t.rotation;
             d.show = Show::hide;
             d.why = "look donor";
+            d.slide = t.slide;  // P5: shown again mid-slide it goes on from there
             d.gear = t.gear;  // its worn pieces are the real Player's gear textures
             d.color = t.color;
         }
@@ -1980,7 +1981,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 } else if (t->show == Show::hide && ThirdLetGoFirst(slot, "hidden")) {
                     // lift-model-b step 2: a carrier's Lifter holds it: parked once it let go (ThirdHoldCall).
                 } else if (t->show == Show::hide) {
-                    slot.smooth.Set(t->position);  // out of sight: comes back where they are
+                    slot.smooth.Set(SlidPlace(*t));  // out of sight: comes back where they are
                     slot.follow.Reset();
                     slot.meter.Reset();
                     Vec3 parked = t->position;
@@ -2086,7 +2087,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         " of it): not drawn until it runs again (it would hang where it was)");
                 }
                 if (slot.native_hidden) {
-                    slot.smooth.Set(t->position);  // (as a hide: comes back where they are)
+                    slot.smooth.Set(SlidPlace(*t));  // (as a hide: comes back where they are)
                     slot.follow.Reset();
                     slot.meter.Reset();
                     slot.meter_skip = true;  // (issue 194: not drawn meanwhile, no snap to measure)
@@ -2414,7 +2415,7 @@ void Director::StandInFrame(Slot& slot, Guest& guest, const Target& t, std::uint
         }
     }
     if (t.show == Show::hide) {
-        slot.smooth.Set(t.position);  // out of sight: comes back where they are
+        slot.smooth.Set(SlidPlace(t));  // out of sight: comes back where they are
         slot.follow.Reset();
         slot.turner.Reset();
         Vec3 parked = t.position;
@@ -2423,11 +2424,13 @@ void Director::StandInFrame(Slot& slot, Guest& guest, const Target& t, std::uint
         meter.Wrote(parked, std::nullopt, false);
     } else {
         const bool held = t.show == Show::hold;
-        if (at) slot.smooth.Spawned(*at, t.position);  // a new actor: eased from where the game made it
+        const Vec3 slid = SlidPlace(t);  // P5: a posed body
+        const std::optional<Vec3> velocity = SlidVelocity(t);
+        if (at) slot.smooth.Spawned(*at, slid);  // a new actor: eased from where the game made it
         const double even_ms = cadence_.At(now_ms);
-        Vec3 place = t.position;
-        if (t.velocity && !held) {
-            place = slot.follow.Step(t.position, *t.velocity, input_.made_ms, even_ms);
+        Vec3 place = slid;
+        if (velocity && !held) {
+            place = slot.follow.Step(slid, *velocity, input_.made_ms, even_ms);
         } else {
             slot.follow.Reset();
         }
@@ -4429,9 +4432,11 @@ std::optional<Call> Director::Equip(Slot& slot, const Target& target, Guest& gue
 
 std::optional<std::string> Director::WornWant(const Slot& slot, const std::optional<std::string>& want) const {
     std::optional<std::string> w = Wearable(want);
-    if (w && !w->empty() && RemoteNative(slot) && !slot.actor_name.ends_with("_Pvp") && NativeGearTwin(*w)) {
+    // (<item>_Game, KeepGameGear: the harmless twin is made from the game's item too, so it is that item's)
+    if (w && !w->empty() && RemoteNative(slot) && !slot.actor_name.ends_with("_Pvp") &&
+        NativeGearTwin(CoopSkins::GameGearItem(*w))) {
         // (PvP: their _Pvp copy keeps the game's piece; its sword family then stays on their donor, LiveOwn)
-        w = *w + "_CopyGear";
+        w = std::string(CoopSkins::GameGearItem(*w)) + "_CopyGear";
     }
     return w;
 }
@@ -8489,6 +8494,9 @@ void Director::ClothProbe(Guest& guest, std::uint64_t actor, const std::string& 
 void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint64_t now_ms) {
     const std::string who = "P" + std::to_string(slot.number);
     const bool held = target.show == Show::hold;
+    // design-sync-smoothness-0152 P5: every slot drawn here is posed by us (a puppet, a donor), so it takes the slide.
+    const Vec3 slid = SlidPlace(target);
+    const std::optional<Vec3> velocity = SlidVelocity(target);
     Vec3 at{};
     std::optional<Vec3> read;
     // Row 312 round 8 (CoopLiftPlayer::LiftKeyed): only the slot drawing a player's liftable copy keeps that
@@ -8724,18 +8732,17 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
             Say(who + " snap " + std::to_string(*snap).substr(0, 5) + " m (" +
                 (*snap >= CoopSnap::kWarpM ? std::string("warp") : ShowText(target.show)) + ")");
         }
-        slot.smooth.Spawned(at, target.position);  // a new puppet: eased from where the game made it (no spawn pop)
+        slot.smooth.Spawned(at, slid);  // a new puppet: eased from where the game made it (no spawn pop)
     }
     // jitter-b (coop_follow.h): their place taken to this game frame and followed in even
     // steps. Held (their cutscene) it is drawn where the samples say, as before.
-    Vec3 place = target.position;
-    Vec3 raw = target.position;
+    Vec3 place = slid;
+    Vec3 raw = slid;
     // jitter-2: at the even frame time (coop_follow.h Cadence), so each frame's step is even.
     const double even_ms = cadence_.At(now_ms);
-    if (target.velocity && !held) {
-        place = slot.follow.Step(target.position, *target.velocity, input_.made_ms, even_ms);
-        raw = slot.raw_follow.Step(target.position, *target.velocity, input_.made_ms,
-                                   static_cast<double>(now_ms));
+    if (velocity && !held) {
+        place = slot.follow.Step(slid, *velocity, input_.made_ms, even_ms);
+        raw = slot.raw_follow.Step(slid, *velocity, input_.made_ms, static_cast<double>(now_ms));
     } else {
         slot.follow.Reset();
         slot.raw_follow.Reset();
@@ -8787,10 +8794,9 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
     }
     // idle-twitch's proof line: while they stand still, how much the puppet still moves ('drawn')
     // and how much the place handed in does ('handed in': their sender's and presence's noise).
-    const bool still = target.velocity && !held &&
-                       std::hypot((*target.velocity)[0], (*target.velocity)[1], (*target.velocity)[2]) <
-                           CoopFollow::kIdleSpeed;
-    if (const auto r = slot.stillness.Step(still, target.position, target.turn, drawn, turned, now_ms)) {
+    const bool still = velocity && !held &&
+                       std::hypot((*velocity)[0], (*velocity)[1], (*velocity)[2]) < CoopFollow::kIdleSpeed;
+    if (const auto r = slot.stillness.Step(still, slid, target.turn, drawn, turned, now_ms)) {
         constexpr float kDeg = 57.29578f;
         char buf[200];
         std::snprintf(buf, sizeof(buf),
@@ -8836,24 +8842,48 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
         }
         CoopPuppetBody::Input in;
         in.body = read;
+        // fix-owner-dodongo-entry-pillar-0152 (coop_platform_carry.h Solids): never inside our motor lift.
+        const bool adult = CoopPuppetBody::AdultName(slot.actor_name);
+        const auto kept_out = CoopPlatformCarry::TheSolids().KeepOut(CoopPuppetBody::LinkBody(drawn, adult), now_ms);
+        const Vec3 body_at = kept_out.place;
+        if (kept_out.how != slot.lift_kept_out && now_ms >= slot.lift_kept_out_ms + 1000) {
+            slot.lift_kept_out = kept_out.how;
+            slot.lift_kept_out_ms = now_ms;
+            if (kept_out.how == CoopPlatformCarry::Out::no) {
+                Say(who + " lift body: out of our lift, on their place again");
+            } else {
+                char buf[200];
+                std::snprintf(buf, sizeof(buf), " lift body: their place is inside our %.*s: body kept %s, %.2f m off it",
+                              static_cast<int>(kept_out.lift.size()), kept_out.lift.data(),
+                              kept_out.how == CoopPlatformCarry::Out::top ? "on top" : "beside it",
+                              CoopPuppetBody::Length(CoopPuppetBody::Sub(body_at, drawn)));
+                Say(who + buf);
+            }
+        }
         // Never inside the Link this game simulates: the place gives way to him before the rule sees it
         // (the setter is a teleport, and a body teleported into his would trap or throw him).
-        in.place = drawn;
+        in.place = body_at;
         bool gave_way = false;  // sync-lag-0131-2: the body only; the picture stays on their place
         if (const auto ours = OwnBody(guest)) {
             float moved = 0.0f;
             // Row 384/399: the copy of the player carrying our Link (ShowLifts: from the lift's yes to his own
             // landing, held or thrown) is never his floor: its body steps aside (CoopPuppetBody::FloorOk).
+            const auto body = CoopPuppetBody::LinkBody(body_at, adult);
             in.place = CoopPuppetBody::Yield(
-                CoopPuppetBody::LinkBody(drawn, CoopPuppetBody::AdultName(slot.actor_name)), *ours, &moved,
+                body, *ours, &moved,
                 CoopPuppetBody::FloorOk(g_our_carrier.load(std::memory_order_relaxed), PlayerOf(slot.number)));
+            if (in.place[1] < body_at[1] &&
+                CoopPlatformCarry::TheSolids().KeepOut(CoopPuppetBody::LinkBody(in.place, adult), now_ms).how !=
+                    CoopPlatformCarry::Out::no) {
+                in.place = CoopPuppetBody::Yield(body, *ours, &moved, false);  // down is our lift: sideways instead
+            }
             if (moved > 0.0f) {
                 ++slot.body_yield;
                 gave_way = true;
             }
         }
-        if (target.velocity && !held) {
-            in.velocity = *target.velocity;
+        if (velocity && !held) {
+            in.velocity = *velocity;
         }
         in.dt = static_cast<float>(cadence_.PeriodMs() / 1000.0);
         in.jump = jump > 0.0f || !slot.body_last;
@@ -9420,6 +9450,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         }
         skins_shown = CoopSkins::Shown(settings_.skins, std::move(wearers), settings_.skins_cap);
     }
+    sword_slots_.Begin();
     for (const auto& r : remotes) {
         if (r.number == 0 || !(r.fade > 0.0f)) {
             continue;
@@ -9653,6 +9684,8 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         }
         t.position = r.position;
         t.velocity = r.velocity;
+        t.slide = r.slide;
+        t.slide_velocity = r.slide_velocity;
         t.sample_age_ms = r.sample_age_ms;
         if (r.rotation) {
             t.rotation = QuatToMatrix(*r.rotation);
@@ -9708,9 +9741,20 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         // colour copies below then leave those pieces (a model's tunic is not Link's to recolour).
         if (skin) {
             if (const CoopSkins::PackSkin* s = CoopSkins::Find(settings_.skins, *skin, r.adult);
-                s != nullptr && !s->gear.empty() &&
+                s != nullptr && !(s->gear.empty() && s->swords.empty()) &&
                 (CoopSkins::IsActorOf(t.actor, s->id) || CoopSkins::IsActorOf(t.donor, s->id))) {
-                CoopSkins::DressInGear(t.gear, *s);
+                // (design-model-folder-weapons-0152: a sword copy of their own; none left: the game's sword)
+                const std::size_t copies = CoopSkins::SwordCopies(*s);
+                const std::size_t nth = copies == 0 ? 0 : sword_slots_.Take(s->hash, r.number, copies);
+                const bool all = CoopSkins::DressInGear(t.gear, *s, nth);
+                const std::uint32_t bit = r.number < 32 ? 1u << r.number : 0u;
+                if (all) {
+                    sword_told_ &= ~bit;
+                } else if ((sword_told_ & bit) == 0) {
+                    sword_told_ |= bit;
+                    notes_.push_back("P" + std::to_string(r.number) + " wears the game's sword: " +
+                                     std::to_string(copies) + " players in model " + s->id + " already hold its copies");
+                }
             }
         }
         const bool own_copy = r.look_copy && *r.look_copy >= 1 && *r.look_copy <= settings_.look_copies;
@@ -9724,6 +9768,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             DressInLook(t.gear, settings_.look_neutral, settings_.look_items);
         }
         DressInTwins(t.gear, settings_.look_twins, settings_.blade_twins);   // (row 320; the Director may undo it)
+        CoopSkins::KeepGameGear(t.gear, settings_.game_gear);   // (last: only a piece still the plain item)
         t.drawn = r.drawn;
         t.lit = r.lit;
         t.look = r.look;
@@ -9747,6 +9792,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         }
         in.targets.push_back(std::move(t));
     }
+    sword_slots_.End();
     CapNatives(in);
     if (settings_.debug && position && now_ms - scene_since_ms_ >= settings_.debug_delay_ms) {
         if (!debug_spot_) {
@@ -11826,6 +11872,8 @@ std::vector<Remote> CollectShown(coop::presence::Presence& p, std::uint64_t serv
         r.number = n;
         r.position = pose->position;
         r.velocity = pose->velocity;
+        r.slide = pose->slide;
+        r.slide_velocity = pose->slide_velocity;
         r.rotation = pose->rotation;
         r.fade = pose->fade;
         if (const auto* player = p.player(n)) {

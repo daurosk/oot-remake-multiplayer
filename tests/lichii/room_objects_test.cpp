@@ -16,14 +16,14 @@ using namespace CoopRoomObjects;
 
 TEST_CASE("room objects: the generated table is whole and the issues' objects are in it") {
     const auto all = Placements();
-    CHECK(all.size() == 150);
+    CHECK(all.size() == 155);
     std::size_t driven = 0;
     std::set<std::string> scenes;
     for (const Placement& p : all) {
         driven += p.why.empty() ? 0 : 1;
         scenes.emplace(p.scene);
     }
-    CHECK(driven == 26);
+    CHECK(driven == 27);
     CHECK(scenes.contains("InsideTheDekuTree"));
     CHECK(scenes.contains("InsideJabuJabuBelly"));
     CHECK(scenes.contains("ForestTemple"));
@@ -156,6 +156,9 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
         // a step switch's OnState: Jabu-Jabu room 1's shutters (the trigger reads the flag negated)
         {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {8.5f, 102.5f, -51.4f}, "OnState",
          "InsideJabuJabuBelly_Gimmick_Onswitch_first", "InsideJabuJabuBellyRoom01StepSwitch"},
+        // the same switch in Room 7: its gate's lock, through a flag that is each game's own (followers audit)
+        {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {7.7f, 92.3f, -141.3f}, "OnState",
+         "Insidejabujabu_Gimmick_Room7Event", "InsideJabuJabuBellyRoom07StepSwitch"},
         // a step switch's OnState: the Deku Tree room D lifts (the flag deletes the asker, read only at the room's
         // load: a load guard, see below)
         {"InsideTheDekuTree", "Obj_StepSwitch_A_02", {-17.5f, 119.6f, -4.9f}, "OnState",
@@ -230,7 +233,7 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
     // Every guarded switch line is one of the seven above; the timed switches keep no guard. The fire plugs (sync-holes
     // p1) have the guard "own" exactly when they raise an asker, and never a flag guard.
     // The light plug (p2: the Spirit Temple's big mirror) raises no asker and has no guard.
-    std::size_t guarded = 0, switches = 0, fire = 0, light = 0;
+    std::size_t guarded = 0, switches = 0, fire = 0, light = 0, eyes = 0;
     for (const SwitchPlug& s : SwitchPlugs()) {
         if (FireLine(s)) {
             ++fire;
@@ -238,6 +241,13 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
             CAPTURE(s.place[0]);
             CHECK(OwnGuarded(s) == !s.asks.empty());
             CHECK(GuardFlags(s).empty());
+            continue;
+        }
+        if (EyeLine(s)) {  // census-families-rest p10: the statue's four eyes, all of one event
+            ++eyes;
+            CHECK(OwnGuarded(s));
+            CHECK(GuardFlags(s).empty());
+            CHECK(s.asks == "GerudoTrainingGround_Room04_StoneGimmick");
             continue;
         }
         CHECK_FALSE(OwnGuarded(s));
@@ -250,10 +260,15 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
         ++switches;
         if (!s.guard.empty()) ++guarded;
     }
-    CHECK(guarded == 7);
-    CHECK(switches == 16);
+    CHECK(guarded == 8);
+    CHECK(switches == 17);
     CHECK(fire == 55);
     CHECK(light == 1);
+    // One room graph reads both plugs of a held switch (Jabu-Jabu room 7: OnState sets the gate's flag, OffState lowers it).
+    for (const SwitchPlug& s : SwitchPlugs()) {
+        CHECK(s.clears == (s.asks == "InsideJabuJabuBellyRoom07StepSwitch" ? "OffState" : ""));
+    }
+    CHECK(eyes == 4);
     CHECK(GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "", ""}).empty());
     const auto two = GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "A+B", ""});
     REQUIRE(two.size() == 2);

@@ -193,7 +193,8 @@ std::optional<std::string> exchange(const Url& url, const std::string& request, 
   char data[4096];
   while (raw.size() < (1u << 20)) {
     wait = ENET_SOCKET_WAIT_RECEIVE;
-    if (left() == 0 || enet_socket_wait(s, &wait, left()) != 0) break;
+    // (time over: left() is 0, so this only looks; an answer that came while this thread stood still is still read)
+    if (enet_socket_wait(s, &wait, left()) != 0) break;
     if (!(wait & ENET_SOCKET_WAIT_RECEIVE)) break;
     ENetBuffer b;
     b.data = data;
@@ -486,10 +487,13 @@ bool Mapping::open() {
   char data[2048];
   for (;;) {
     const std::uint64_t now = steady_ms();
-    if (now - start >= config_.discovery_ms) break;
-    if (first_answer != 0 && now - first_answer >= 500) break;  // the others answer about at once
+    // Judged after the socket was read once more: answers can wait there when this thread stood still (a loaded PC).
+    const bool over = now - start >= config_.discovery_ms ||
+                      (first_answer != 0 && now - first_answer >= 500);  // the others answer about at once
     enet_uint32 wait = ENET_SOCKET_WAIT_RECEIVE;
-    enet_socket_wait(s, &wait, static_cast<enet_uint32>((std::min)(std::uint64_t{100}, config_.discovery_ms - (now - start))));
+    enet_socket_wait(s, &wait, over ? 0u
+                                    : static_cast<enet_uint32>((std::min)(std::uint64_t{100},
+                                                                          config_.discovery_ms - (now - start))));
     for (;;) {
       ENetAddress from{};
       ENetBuffer b;
@@ -504,6 +508,7 @@ bool Mapping::open() {
         if (first_answer == 0) first_answer = steady_ms();
       }
     }
+    if (over) break;
   }
   if (locations.empty()) {
     failure_ = Failure::kNoRouter;

@@ -285,7 +285,8 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
     const std::size_t all =
         CoopDungeon::Flags().size() + CoopDungeon::LiveFlags().size() + CoopDungeon::AutogenFlags().size() +
         CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() +
-        CoopDungeon::CapstanDirs().size() + CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
+        CoopDungeon::CapstanDirs().size() + CoopDungeon::OpenHoles().size() + CoopDungeon::LiveKeys().size() +
+        CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
     const std::size_t n = CoopDungeon::Merge(none, true);
     REQUIRE(none.has_value());
     CHECK(n == all);
@@ -645,6 +646,66 @@ TEST_CASE("dungeon: a Gerudo Fortress switch shutter A opened is open in B, goss
     CHECK(b.values[key].value == 1);
 }
 
+TEST_CASE("dungeon: Ganon's Castle's trials, tower barrier, tower rooms and main gate cross at once (final-castle-escape p1)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::vector<host::FlagKey> keys;
+    for (const char* n :
+         {"InsideGanonCastle_Dungeon_BarrierRemove_Fire", "InsideGanonCastle_Dungeon_BarrierRemove_Forest",
+          "InsideGanonCastle_Dungeon_BarrierRemove_Light", "InsideGanonCastle_Dungeon_BarrierRemove_Shadow",
+          "InsideGanonCastle_Dungeon_BarrierRemove_Spirit", "InsideGanonCastle_Dungeon_BarrierRemove_Water",
+          "InsideGanonCastle_IsAllBarrierClear",
+          // the tower lift's upper sensor and the lobby's pots are made from it, live
+          "HavePlayedEvent.Dm_InsideGanonCastle_0090", "InsideGanonCastle_Dungeon_Room20_Cleared",
+          "InsideGanonCastle_Dungeon_Room22_Cleared", "InsideGanonCastle_Dungeon_Room24_Cleared",
+          "InsideGanonCastle_Dungeon_Room24_Unlocked", "InsideGanonCastle_Dungeon_Room24_BlackChairBroken",
+          "InsideGanonCastle_Dungeon_Room24_WhiteChairBroken", "GanonCastle_IsOpenMainGate"}) {
+        CAPTURE(n);
+        const auto hash = host::flag_hash(n);
+        const auto key = host::FlagKey(hash, std::uint16_t{0});
+        CHECK(list->contains(key));
+        CHECK_FALSE(CoopDungeon::HeldIn(hash).has_value());  // written while B stands in the castle
+        keys.push_back(key);
+    }
+    const auto count = host::FlagKey(host::flag_hash("InsideGanonCastle_Dungeon_Barrier_Count"), std::uint16_t{0});
+    CHECK(list->contains(count));
+    CHECK_FALSE(CoopDungeon::HeldIn(count.hash).has_value());
+
+    Game a;
+    Game b;
+    for (Game* g : {&a, &b}) {
+        for (const auto& k : keys) g->set(k, 0);
+        g->values[count] = {count, proto::FlagKind::int32, 1};  // one trial left
+    }
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    wa.frame(a);
+    wb.frame(b);
+    for (const auto& k : keys) a.set(k, 1);
+    a.values[count].value = 0;
+    std::size_t sent = 0;
+    for (const auto& out : wa.frame(a)) {
+        proto::Message m;
+        REQUIRE(proto::decode(out.bytes, m) == proto::Error::none);
+        const auto* set = std::get_if<proto::FlagSet>(&m);
+        REQUIRE(set);
+        sent += set->flags.size();
+        wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+    }
+    CHECK(sent == keys.size() + 1);
+    wb.frame(b);
+    for (const auto& k : keys) CHECK(b.values[k].value == 1);
+    CHECK(b.values[count].value == 0);
+
+    // The escape is each player's own run with their own Zelda: none of its flags is shared.
+    for (const auto& f : CoopDungeon::Flags()) {
+        CHECK_FALSE(std::string_view(f.name).starts_with("EscapeFromCrumblingGanonCastle_"));
+        CHECK_FALSE(std::string_view(f.name).starts_with("Npc_Hylia_Zelda_Adult_"));
+    }
+}
+
 TEST_CASE("dungeon: the slingshot room's ladder event played in A is set in B (issue 129)") {
     namespace proto = coop::protocol;
     std::optional<host::SharedFlags> list;
@@ -979,7 +1040,9 @@ TEST_CASE("dungeon: which flags are held: class-asker gimmick events and the cor
         constexpr std::string_view kPlayed = "HavePlayedEvent.";
         if (name.starts_with(kPlayed)) {
             // Row 98(2): a class-live event (every result by shared flags, coop_event_result.cpp) is not held.
-            const bool is_live = CoopEventResult::IsLive(std::string_view(name).substr(kPlayed.size()));
+            // Neither is Ganon's Castle's last trial's scene: its room reads the played flag itself, live.
+            const bool is_live = CoopEventResult::IsLive(std::string_view(name).substr(kPlayed.size())) ||
+                                 name == "HavePlayedEvent.Dm_InsideGanonCastle_0090";
             CHECK_MESSAGE(in.has_value() == !is_live, name);
             if (in && !in->empty()) CHECK(CoopDungeon::IsDungeonScene(*in));
             live += is_live ? 1 : 0;
@@ -1045,6 +1108,66 @@ TEST_CASE("dungeon: a room switch flag crosses one way, the game's own reset sta
     wb.frame(b);
     CHECK(b.values[gate].value == 0);
     CHECK(wb.stats().load_reverts == 0);
+}
+
+TEST_CASE("dungeon: Jabu-Jabu's held Room 7 switch and where Ruto stands are each game's own") {
+    std::set<std::string> names;
+    for (const auto& f : CoopDungeon::Flags()) names.insert(f.name);
+    for (const char* out : {"Insidejabujabu_Room7_01_Cleared", "InsideJabuJabuBelly_Room07_StepSwitch_Ruto",
+                            "InsideJabuJabuBelly_Room07_StepSwitch_Clear_OnlyRuto", "InsideJabuJabuBelly_RutoReaction_04",
+                            "InsideJabuJabuBelly_RutoReaction_12", "InsideJabuJabuBelly_RutoReaction_15",
+                            "InsideJabuJabuBelly_RutoReaction_17", "InsideJabuJabuBelly_RutoReaction_25",
+                            "InsideJabuJabuBelly_Ruto_IsChangeMassScale"}) {
+        CHECK_MESSAGE(names.count(out) == 0, out);
+    }
+    // What was done once stays the group's: the gate's event, the second switch, the lines she said.
+    for (const char* in : {"Insidejabujabu_Gimmick_Room7Event", "Insidejabujabu_Room7_Cleared",
+                           "InsideJabuJabuBelly_Room07_StepSwitch_ClearSound", "InsideJabuJabuBelly_RutoReaction_Executed_07"}) {
+        CHECK_MESSAGE(names.count(in) == 1, in);
+    }
+}
+
+TEST_CASE("dungeon: Ruto can be lifted in every game once one player talked to her") {
+    namespace proto = coop::protocol;
+    CHECK(host::flag_hash("LiftUp_Ruto") == CoopDungeon::kLiftUpRuto.hash);
+    for (const auto& f : CoopDungeon::Flags()) CHECK(f.hash != CoopDungeon::kLiftUpRuto.hash);  // the pickup rule, not both ways
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    const auto lift = host::FlagKey(CoopDungeon::kLiftUpRuto.hash, 0);
+    Game a;
+    Game b;
+    a.set(lift, 0);
+    b.set(lift, 0);
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    for (auto* w : {&wa, &wb}) CHECK(w->share_pickup_named(lift));
+    wa.frame(a);
+    wb.frame(b);
+
+    // A talks to her: B can lift her too.
+    a.set(lift, 1);
+    auto out = wa.frame(a);
+    REQUIRE(out.size() == 1);
+    proto::Message m;
+    REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+    wb.receive(proto::Message{proto::FlagState{1, std::get<proto::FlagSet>(m).flags}});
+    wb.frame(b);
+    CHECK(b.values[lift].value == 1);
+
+    // A walks out without her: its event lowers the flag for A alone.
+    a.set(lift, 0);
+    CHECK(wa.frame(a).empty());
+    wb.receive(proto::Message{proto::FlagState{1, {{lift, proto::FlagKind::boolean, 0}}}});
+    wb.frame(b);
+    CHECK(b.values[lift].value == 1);
+
+    // B loads a save from before the talk: the group's 1 is put back.
+    wb.set_loading(true);
+    b.set(lift, 0);
+    CHECK(wb.frame(b).empty());
+    wb.set_loading(false);
+    wb.frame(b);
+    CHECK(b.values[lift].value == 1);
 }
 
 TEST_CASE("dungeon: a held flag names its event, for the live start") {
@@ -1346,4 +1469,105 @@ TEST_CASE("dungeon: a Spirit Temple mirror's saved direction is shared, the last
     wa.receive(proto::Message{proto::FlagState{2, set->flags}});
     wa.frame(a);
     CHECK(a.values[dir].value == 0);
+}
+
+namespace {
+// What a player's game sent this frame, given to the other game as the host's answer. -> entries sent.
+std::size_t Relay(host::FlagWatcher& from, Game& game, host::FlagWatcher& to, Game& other) {
+    std::size_t sent = 0;
+    for (const auto& out : from.frame(game)) {
+        coop::protocol::Message m;
+        REQUIRE(coop::protocol::decode(out.bytes, m) == coop::protocol::Error::none);
+        const auto* set = std::get_if<coop::protocol::FlagSet>(&m);
+        REQUIRE(set);
+        sent += set->flags.size();
+        to.receive(coop::protocol::Message{coop::protocol::FlagState{1, set->flags}});
+    }
+    to.frame(other);
+    return sent;
+}
+} // namespace
+
+TEST_CASE("dungeon: a hole of Jabu-Jabu's floor that opened stays open for all, each way (census p11)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::set<std::uint32_t> seen;
+    for (const auto& f : CoopDungeon::OpenHoles()) {
+        const std::string name = "IsOpenHole." + std::to_string(f.hole);
+        CHECK_MESSAGE(host::flag_hash(name) == f.hash, name);
+        CHECK(seen.insert(f.hash).second);
+        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // the hole reads it when it is made
+    }
+    CHECK(seen.size() == 4);
+
+    Game a;
+    Game b;
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    const auto first = host::FlagKey(CoopDungeon::OpenHoles()[0].hash, std::uint16_t{0});
+    const auto second = host::FlagKey(CoopDungeon::OpenHoles()[1].hash, std::uint16_t{0});
+    for (Game* g : {&a, &b}) {
+        for (const auto& k : {first, second}) g->values[k] = {k, proto::FlagKind::boolean, 0};
+    }
+    wa.frame(a);
+    wb.frame(b);
+    a.values[first].value = 1;
+    CHECK(Relay(wa, a, wb, b) == 1);
+    CHECK(b.values[first].value == 1);
+    b.values[second].value = 1;
+    CHECK(Relay(wb, b, wa, a) == 1);
+    CHECK(a.values[second].value == 1);
+}
+
+TEST_CASE("dungeon: a cow bone's rupee is had once a visit for all, and the bone stays (census p11)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::set<std::uint64_t> pickups;
+    for (const auto& k : CoopDungeon::Keys()) pickups.insert(k.key);
+    for (const auto& k : CoopDungeon::WorldKeys()) pickups.insert(k.key);
+    std::set<std::uint64_t> seen;
+    for (const auto& k : CoopDungeon::LiveKeys()) {
+        CHECK(std::string_view(k.actor).starts_with("Obj_Gerudo_CowBoneDecoration_"));
+        CHECK(std::string_view(k.dungeon) != "DreamWorld");
+        CHECK(seen.insert(k.key).second);
+        CHECK_FALSE(pickups.contains(k.key));  // never a one-time key: the game resets it
+        CHECK(list->contains(host::FlagKey::key64_flag(k.key)));
+    }
+    CHECK(seen.size() == 13);
+
+    const auto bone = host::FlagKey::key64_flag(CoopDungeon::LiveKeys()[0].key);
+    Game a;
+    Game b;
+    for (Game* g : {&a, &b}) g->values[bone] = {bone, proto::FlagKind::boolean, 0};
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    CHECK(wa.share_one_way(bone));
+    CHECK(wb.share_one_way(bone));
+    CHECK_FALSE(wb.share_one_way(bone));
+    wa.frame(a);
+    wb.frame(b);
+
+    // A hits it: B's bone has given its rupee too, and nothing in B's room is taken away for it.
+    a.values[bone].value = 1;
+    CHECK(Relay(wa, a, wb, b) == 1);
+    CHECK(b.values[bone].value == 1);
+    CHECK(wb.take_written_for_others().empty());
+
+    // A leaves and its game resets the key: B's stays, and nothing puts A's back.
+    a.values[bone].value = 0;
+    CHECK(Relay(wa, a, wb, b) == 0);
+    CHECK(a.values[bone].value == 0);
+    CHECK(b.values[bone].value == 1);
+
+    // The next visit gives it again: B, reset too, hits first this time.
+    b.values[bone].value = 0;
+    CHECK(Relay(wb, b, wa, a) == 0);
+    b.values[bone].value = 1;
+    CHECK(Relay(wb, b, wa, a) == 1);
+    CHECK(a.values[bone].value == 1);
 }

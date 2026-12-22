@@ -50,6 +50,11 @@ The exit code is 0 for a pass and 1 for a fail; the last lines say why it failed
 | `--port N` | 27510 | the port of the server in this process; 0 picks a free one |
 | `--report-every N` | 10 | also print a report every N seconds; 0 only at the end |
 | `--name TEXT` | test | nickname prefix; the clients are `TEXT1` to `TEXT4` |
+| `--profile NAME` | | `lan`, `online`, `relay`, `bad` or `all`: the link-profile table (below) instead of a soak |
+
+### Link profiles
+
+`coop_test --profile all --seconds 60` runs the real server and clients on simulated time (a busy PC changes nothing) with each client behind a test line (`server/test_link.hpp`): datagrams held for half the round trip, each jittered on its own so later ones overtake earlier ones, lost, and stalled. It prints one table row a profile: the error of the shown place, the share of frames drawn between two samples, run on or held, the largest step against the step before it, samples lost, how the clock estimate moved, and what the line did. Compare a change's table with the one before it. How many of the samples the line delivers ENet hands over: `tests/net/order_loopback_test.cpp`.
 
 ## What each client sends
 

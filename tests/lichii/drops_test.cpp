@@ -1189,6 +1189,36 @@ TEST_CASE("drops: the roller verdict, one rule each (design-drop-owner-roll-0142
     CHECK(Stops(VerdictOf(&r)));
 }
 
+// census-families-rest-0152 p12: a break written into one of our actors is the roller's word unless the actor was ours
+// and nobody else moved it (design-drop-owner-roll-0142 rule 2: a copy's break told to its owner is rule 5's).
+TEST_CASE("drops: a copy's break told to the owner leaves the owner's roll (census p12)") {
+    using CoopDrops::MakerRow;
+    using CoopDrops::Verdict;
+    CoopDrops::BreakWords words;
+    const auto verdict = [&words](std::uint64_t at, bool written, bool owned, bool moved_by_other) {
+        MakerRow r;
+        r.owned = owned;
+        r.moved_by_other = moved_by_other;
+        r.died_by_word = words.IsWord(at, written, owned, moved_by_other);
+        return CoopDrops::VerdictOf(&r);
+    };
+    // A pot or a palm fruit of ours that a copy's player broke in place: we roll, and only we.
+    CHECK(verdict(0x100, false, true, false) == Verdict::owned);
+    CHECK(verdict(0x100, true, true, false) == Verdict::owned);
+    CHECK(verdict(0x100, true, true, false) == Verdict::owned);
+    // Ours, but another player threw it: it broke and rolled there, also once their moves are old.
+    CHECK(verdict(0x200, true, true, true) == Verdict::by_word);
+    CHECK(verdict(0x200, true, true, false) == Verdict::by_word);
+    // The owner broke its own; the id is handed to us while our crate is still breaking: no second roll.
+    CHECK(verdict(0x300, true, false, false) == Verdict::by_word);
+    CHECK(verdict(0x300, true, true, false) == Verdict::by_word);
+    // The actor left the walk: its address starts afresh.
+    words.Keep({});
+    CHECK(verdict(0x300, true, true, false) == Verdict::owned);
+    // The break was put back (restored): afresh too.
+    CHECK(verdict(0x200, false, true, false) == Verdict::owned);
+}
+
 TEST_CASE("drops: the maker is the shared thing nearest the create argument in its caller's frame (P1 guess)") {
     std::map<std::uint64_t, std::uint64_t> words;  // a fake stack, u64 words
     const auto read = [&words](std::uint64_t at, void* out, std::size_t size) {

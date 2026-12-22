@@ -517,7 +517,9 @@ inline constexpr std::array<Source, 16> kOther{{
     {0xe3c6e4a3, "KakarikoVillage_GatheringTokenGold_GetReward50", Family::none},  // a heart piece
     {0x3f43245b, "MiniGame_HorsebackArchery_GotaHeart", Family::none},             // horseback archery: a heart piece
     {0x46e5bc53, "MiniGame_HorsebackArchery_ISGetSpecialPrize", Family::none},
-    {0x5a66513c, "UnderTheGrave_DampeRace_HeartGeted", Family::none},              // Dampe's race: a heart piece
+    // Dampé's race (adult), a heart piece: its chest is shared (opened for all), so with each player's own flag a later
+    // winner got that opened chest and nothing, not the rupee chest.
+    {0x5a66513c, "UnderTheGrave_DampeRace_HeartGeted", Family::none},
     {0x61cf7ba1, "MiniGame_BombchuBowling_ClearThirdTime", Family::none},          // a heart piece
     {0xb5127e75, "GraveYard_DiggingHoleTour_Drop_HeartPiece", Family::none},       // Dampé's tour: a heart piece
     {0xad7a21ce, "Npc_Hylia_045_HasDived", Family::none},                          // the lab dive: a heart piece
@@ -630,8 +632,11 @@ class ItemFlagStore final : public FlagStore {
   bool is_max(FlagKey key) override;
   // DungeonInfo.<dungeon>.IsGetMap and .IsGetCompass (issue 146).
   bool is_one_way(FlagKey key) override;
+  bool holds(FlagKey key) override { return inner_.holds(key); }
+  bool holds_exact(const protocol::FlagEntry& entry) override { return inner_.holds_exact(entry); }
   bool busy(FlagKey key) override { return inner_.busy(key); }
   Known known(FlagKey key) override { return inner_.known(key); }  // row 1180
+  const char* refusal() override { return why_ != nullptr ? why_ : inner_.refusal(); }  // row 2207
   // The value as it is (no max, OR or mirror merging; per-player flags still
   // refused): the host's save decides (docs/flags.md, "Saves").
   bool write_exact(const protocol::FlagEntry& entry) override;
@@ -664,6 +669,7 @@ class ItemFlagStore final : public FlagStore {
 
   bool exact_ = false;      // write_exact: take the value as it is
   bool keep_bits_ = false;  // write_load_back: and OR a bits item (floors)
+  const char* why_ = nullptr;  // our own refusal of the last write (refusal); none: the inner store's
   FlagStore& inner_;
   LoadMend* load_ = nullptr;
   bool ready_ = true;

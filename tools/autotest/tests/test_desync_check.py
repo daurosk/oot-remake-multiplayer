@@ -112,7 +112,7 @@ class Rows(unittest.TestCase):
 class RealPage(unittest.TestCase):
     """The page in the repository."""
 
-    KNOWN_TIES = {"FallingFloor_A_03", "Obj_Rupee_*", "Obj_Heart", "Obj_TBox_*"}
+    KNOWN_TIES = {"Obj_Rupee_*", "Obj_Heart", "Obj_TBox_*"}
 
     @classmethod
     def setUpClass(cls):
@@ -155,9 +155,8 @@ class RealPage(unittest.TestCase):
         self.assertEqual(sr.match(self.rows, "Obj_Heart")["label"], "not proven")
         t = sr.match(self.rows, "Obj_TBox_Basic")
         self.assertEqual((t["tied"], len(t["rows"])), (True, 2))
-        ff = sr.match(self.rows, "FallingFloor_A_03")
-        self.assertTrue(ff["tied"])
-        self.assertEqual(len(ff["rows"]), 3)
+        ff = sr.match(self.rows, "FallingFloor_A_03")            # on three rows, all live: no tie
+        self.assertEqual((ff["tied"], ff["label"]), (False, "live"))
 
     def test_a_stalchild_prints_live_not_proven(self):
         m = sr.match(self.rows, "Enemy_Stalchild")

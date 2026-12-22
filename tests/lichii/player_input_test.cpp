@@ -497,6 +497,49 @@ TEST_CASE("player input: aim with the left stick (design-n64-aim-stick-0152): th
     CHECK((local[0].sticks == std::array<float, 4>{0.0f, 0.0f, 0.5f, -0.25f}));   // the others' copy stands
 }
 
+TEST_CASE("player input: aim with the left stick, seat 2 on and aiming, seat 1 off: only seat 2's sticks change") {
+    using namespace pad;
+    Memory m;
+    Wraps w;
+    constexpr std::uint64_t kPad2 = 0x8000;
+    m.Set(kLocalComp + addr::kComponentActor, kLocal);
+    m.Set(kOtherComp + addr::kComponentActor, kOther);
+    w.SetLocal(kLocal);
+    w.SetLocalPads(+[](std::uint64_t a) { return a == kOther ? 1 : 0; });
+    m.Set<std::uint32_t>(kPad2 + addr::kPadPressed, 0x0);
+    m.Set<std::uint32_t>(kPad2 + addr::kPadReleased, 0x0);
+    m.Set<std::uint32_t>(kPad2 + addr::kPadHeld, 0x0);
+    m.Set(kPad2 + addr::kPadSticks, std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f});
+    const auto controller = [&](int k) -> std::uint64_t { return k == 1 ? kPad2 : 0; };
+    const CoopAimStick::Modes modes = CoopAimStick::FromKey("off,on");
+    // One seat's read as the hookshot site runs it: the first Link's swap before PadSite, an extra player's after it.
+    const auto read = [&](int seat, std::uint64_t component, std::int32_t verb) {
+        Regs r;
+        r.x[19] = component;
+        CoopPlayerInput::SetSReg(r.v, 0, 0.75f), CoopPlayerInput::SetSReg(r.v, 1, -0.5f);   // (player 1's pad)
+        CoopPlayerInput::SetSReg(r.v, 12, 0.125f), CoopPlayerInput::SetSReg(r.v, 11, 0.0f);
+        const auto swap = [&] {
+            const CoopAimStick::Mode mode = modes[static_cast<std::size_t>(seat)];
+            if (!CoopAimStick::Applies(mode, verb)) return;
+            std::array<float, 4> s = Sticks(r);
+            CoopAimStick::Swap(s, mode);
+            for (int i = 0; i < 4; ++i) CoopPlayerInput::SetSReg(r.v, i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 12 : 11, s[i]);
+        };
+        if (seat == 0) swap();
+        w.PadSite(CoopPlayerInput::kPadSticks, r.x.data(), r.v, m.Guest(), controller);
+        if (seat != 0) swap();
+        return Sticks(r);
+    };
+    CHECK((read(0, kLocalComp, 121) == std::array<float, 4>{0.75f, -0.5f, 0.125f, 0.0f}));   // seat 1: as it was
+    CHECK((read(1, kOtherComp, 121) == std::array<float, 4>{0.0f, 0.0f, 0.25f, 0.5f}));      // seat 2: its own pad, aiming
+    CHECK((read(1, kOtherComp, 40) == std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f}));       // seat 2 walks again
+    // Split screen with no session (our Link's actor is never set there): the same, seat 2 never reads player 1's pad.
+    w.SetLocal(0);
+    CHECK((read(0, kLocalComp, 121) == std::array<float, 4>{0.75f, -0.5f, 0.125f, 0.0f}));
+    CHECK((read(1, kOtherComp, 121) == std::array<float, 4>{0.0f, 0.0f, 0.25f, 0.5f}));
+    CHECK((read(1, kOtherComp, 40) == std::array<float, 4>{0.25f, 0.5f, 0.0f, 0.0f}));
+}
+
 TEST_CASE("player input: at the real pad read a copy never gets our pad, only its player's move stick (rows 368/369)") {
     using namespace pad;
     Memory m;
@@ -559,6 +602,41 @@ TEST_CASE("player input: at the real pad read a copy never gets our pad, only it
     const auto c = w.Pads();
     CHECK(c.calls[0] == 6);
     CHECK(c.copies[0] == 5);
+}
+
+TEST_CASE("player input: after a session ended our next Link reads our pad, and its copies still never do") {
+    using namespace pad;
+    Memory m;
+    Wraps w;
+    constexpr std::uint64_t kNewComp = 0x6000, kNew = 0xd000;
+    m.Set(kRemoteComp + addr::kComponentActor, kRemote);
+    m.Set(kOtherComp + addr::kComponentActor, kOther);  // a copy no slot lists (a late create)
+    m.Set(kNewComp + addr::kComponentActor, kNew);      // our Link after a save load or an age change
+    w.SetLocal(kLocal);
+    w.SetRemote(2, kRemote);
+    const auto held = [&](std::uint64_t comp) {
+        const Regs r = Read(w, m, comp, 0x1, 0x11, 0x0, {0.5f, -0.25f, 0.75f, 0.1f});
+        const bool all = r.x[9] == 0x11 && Sticks(r) == std::array<float, 4>{0.5f, -0.25f, 0.75f, 0.1f};
+        const bool none = r.x[9] == 0 && Sticks(r) == std::array<float, 4>{};
+        return all ? 1 : none ? 0 : -1;
+    };
+    CHECK(held(kNewComp) == 0);  // the cause: the session's last Link kept, the new one is nobody's
+    // Left, the copies not deleted yet: the new Link has our pad, they have nothing.
+    w.SetParked(2, true);
+    w.SetLocalSolo(true, kNew);
+    CHECK(held(kNewComp) == 1);
+    CHECK(held(kRemoteComp) == 0);
+    CHECK(held(kOtherComp) == 0);
+    // All gone: any Link of the game's, also one made where a copy was.
+    w.SetRemote(2, 0);
+    w.SetParked(2, false);
+    w.SetLocalSolo(false, 0);
+    CHECK(held(kNewComp) == 1);
+    CHECK(held(kRemoteComp) == 1);
+    // Split screen with no session: the extra player still reads its own controller, never ours.
+    w.SetLocalPads(+[](std::uint64_t a) { return a == kOther ? 1 : 0; });
+    CHECK(held(kOtherComp) == 0);
+    CHECK(held(kNewComp) == 1);
 }
 
 TEST_CASE("player input: our read stopping (a menu) sends one still frame, so their copy of us stops") {

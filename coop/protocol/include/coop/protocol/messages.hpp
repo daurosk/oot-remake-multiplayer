@@ -68,6 +68,8 @@ enum class MessageType : std::uint16_t {
   sign_cut = 80,   // 80 to 84: signs (docs/world.md, "Signs")
   flag_reset = 135,  // 135 to 139: the host's save load (docs/protocol.md, "Saves")
   flag_load = 136,
+  flag_delta = 137,
+  flag_delta_ack = 138,
   ocarina_note = 140,  // 140 to 144: the other players' Ocarina (docs/protocol.md, "Ocarina")
   ocarina_sound = 141,
   ocarina_bend = 142,
@@ -151,6 +153,8 @@ enum class MessageType : std::uint16_t {
   hv_preflight = 587,
   hv_score = 588,
   hv_setup = 589,
+  malice_state = 600,  // 600 to 604: Heroes vs Villains, the Malice raise (protocol 30; 602 to 604 kept)
+  raise_ask = 601,
   emote = 615,  // 615 to 619: emotes and pings (docs/protocol.md, "Emotes")
   player_name = 630,  // 630 to 634: names (docs/protocol.md, "Changing the name")
   flag_digest = 640,  // 640 to 644: flag heal (docs/protocol.md, "Flag heal"; design-flag-heal-0142)
@@ -186,9 +190,10 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
                              OcarinaBend, StoryEnd, Whisper, FlagDigest, FlagDigestAsk, PickupShare, FlagLoad,
+                             FlagDelta, FlagDeltaAck,
                              HvReady, HvPreflight, HvSetup, GrabState, EventRing, EnemySound,
                              PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody,
-                             LobbyBans, LobbyBanEdit>;
+                             LobbyBans, LobbyBanEdit, MaliceState, RaiseAsk>;
 
 MessageType type_of(const Message& message);
 // A message type's name as docs/protocol.md writes it (PLAYER_POSE); "type N" for a number this build does not name.
@@ -237,6 +242,23 @@ constexpr bool order_free(MessageType type) {
     default:
       return false;
   }
+}
+
+// fix-late-stamp-title-0152: the stamp of a stream's message whose receivers tell a late one by the stamp alone (no
+// sequence to say it was sent later: OBJECT_SAMPLE, PLATFORM_CLOCK, PLATFORM_COUNTER, a PLAYER_POSE that is not Link's
+// body); nullopt for any other message, and for one with no stamp. A sender whose server time stepped back would have these dropped.
+inline std::optional<std::uint64_t> stamp_only(const Message& message) {
+  std::uint64_t stamp = 0;
+  if (const auto* object = std::get_if<ObjectSample>(&message)) {
+    stamp = object->state.time.server_time_us;
+  } else if (const auto* platform = std::get_if<PlatformClock>(&message)) {
+    stamp = platform->server_time_us;
+  } else if (const auto* counter = std::get_if<PlatformCounter>(&message)) {
+    stamp = counter->server_time_us;
+  } else if (const auto* pose = std::get_if<PlayerPose>(&message); pose != nullptr && pose->time.sequence == 0) {
+    stamp = pose->time.server_time_us;
+  }
+  return stamp != 0 ? std::optional(stamp) : std::nullopt;
 }
 
 // Whether a message of this type may arrive on this channel. False for a type

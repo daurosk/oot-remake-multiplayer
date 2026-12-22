@@ -170,6 +170,16 @@ std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life);
 // `attacker_at` (the record's +0x2a0) is our game's own: our Link or a piece it holds, one of our shots (OwnShots), or,
 // as the walk's row 388 rule, no other player's body or piece and the place at our Link (CoopPvpNative::OursByPlace).
 bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at);
+// design-trial-cool-abilities-0152 P1 (any thread): whether the enemy actor at `address` is a copy of one another player
+// owns (the objects walk's last Sync::Copies). In a session a Trial area condition is asked of the owner for those: the
+// enemy owner's game starts conditions (design-rogue-item-upgrades-0144 4.1); solo never asks.
+// fix-area-ability-unshared-enemy-0152: false is ours OR nobody's (an enemy the sync does not share): started here.
+bool IsAnothersEnemy(std::uint64_t address);
+// design-cool-abilities-owner-request-0152 (any thread): an area ability of ours reached the enemy at `address`, another
+// player's: its owner's game is asked, with the next walk, to start condition `type` (burning 0, frozen 1, stun 6) on the
+// real one (Sync::SendAreaCond: DAMAGE amount 0, area cause). False: not asked (no such type, or kMaxAreaAsks waiting).
+inline constexpr std::size_t kMaxAreaAsks = 32;
+bool AskAreaCond(std::uint64_t address, int type);
 // design-form-damage D1 step 2 (coop_pvp_native_game.cpp): a PvP strike on our enemy form `form` (its live actor,
 // CoopEnemyFormsGame::OurFormActor) is the game's own hit on the form's Life, as the enemy copies' hits are given
 // (Mover::Hit, D10): `amount` (the hitter's game applied the enemy's defence; the form takes it as it is, N6), at `at`
@@ -184,6 +194,9 @@ void ReplayOnHorse(std::uint64_t horse, std::int32_t amount, const std::array<fl
                    std::uint32_t strength);
 void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
                  const std::array<float, 3>& from, const std::array<std::uint32_t, kPvpKindWords>& kind);
+// fix-hv-combat-0152: the same for a hit that names no kind (PVP_HIT): a plain slash, as HurtOurLink's.
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from);
 
 // Emulator thread, each frame (G1, coop/host/event_owner.hpp): whether an event
 // runs in our game (`in_event`: the actors it binds here act for it and their
@@ -221,6 +234,8 @@ unsigned TakeChestsOpenedTwice();
 std::optional<bool> LastBossAlive(std::span<const std::string_view> bodies);
 // The same walk: whether LastBossAlive's false is a body read at life 0 (BossReadDead); false when unread.
 bool LastBossReadDead(std::span<const std::string_view> bodies);
+// The same walk: whether our game has no body of the boss any more (BossGone); false when unread.
+bool LastBossGone(std::span<const std::string_view> bodies);
 // The same walk: whether the boss has lost life (BossHurt).
 std::optional<bool> LastBossHurt(std::span<const std::string_view> bodies);
 // The same walk: whether the boss is still in its pre-battle phase (BossPreBattle).

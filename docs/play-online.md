@@ -652,6 +652,8 @@ After a refusal the game says `Turned away: <reason>` (on the title screen: `You
 | What you see | What to do |
 |---|---|
 | `connection lost, reconnecting` | Wait: it tries to get back in. If co-op stops, the game tries the last game again up to 5 times (after 5 seconds, then every 15). After that, use **Join** yourself. |
+| `The connection to the host keeps dropping (...). Co-op stopped: choose Join again to retry.` | The game got in and was dropped 4 times in a row within 5 minutes, each time in under a minute, so it stopped trying. You play on alone. The words in brackets say how the last one ended. Use **Join** to try again: the same game's code, room or address keeps the game you are playing, as long as you did not go back to the title. If it keeps happening, send the logs. |
+| `The connection was lost and could not be made again. Co-op stopped: choose Join again to retry.` | The 5 tries after a drop all failed. Check that the host still plays, then use **Join**. |
 | `connection too slow for the game's traffic, reconnecting` | Close downloads and streams. It gets you back in by itself. |
 | `the server could not send this game a message, reconnecting` | Wait: you get everything again when you are back. |
 | `The host ended the session.` | The host left or closed the game. Play on alone, or join again when they host. The game does not retry. |

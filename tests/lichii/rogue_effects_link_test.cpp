@@ -86,6 +86,21 @@ TEST_CASE("rogue link: arming, levels and what the upgrades make of the numbers"
     l.Disarm();
     CHECK_FALSE(l.On());
     CHECK(l.mods().might_pct == 100);
+    // cool-abilities P3: blazing_stride replaces haste and keeps its level 5 timers on every effect
+    l.Arm("haste", 5);
+    const std::uint32_t haste = l.mods().haste_permille;
+    l.Disarm("haste");
+    CHECK(l.mods().haste_permille == 1000);
+    REQUIRE(l.Arm("blazing_stride", 1) == rl::Loadout::Armed::ok);
+    CHECK(l.mods().haste_permille == haste);
+    CHECK(l.mods().MakePermille() == 650);
+    // chu_stampede replaces haste too: the same timers stay, for the made effects and the Link side's
+    l.Disarm();
+    CHECK(l.mods().haste_permille == 1000);
+    REQUIRE(l.Arm("chu_stampede", 1) == rl::Loadout::Armed::ok);
+    CHECK(l.mods().haste_permille == haste);
+    CHECK(l.mods().MakePermille() == 650);
+    CHECK(l.mods().Cooldown(10000) == 6500);
 }
 
 TEST_CASE("rogue link: Nayru's Ward is up its time every cooldown (Haste), ends on time even while held") {
@@ -286,4 +301,87 @@ TEST_CASE("rogue link: /rogue wave") {
     CHECK(c->kind == re::Command::Kind::wave);
     CHECK(re::ParseCommand("/rogue wave 2")->kind == re::Command::Kind::bad);
     CHECK(re::Usage().find("nayrus_ward") != std::string::npos);
+}
+
+// ---- design-trial-cool-abilities-0152 P2 ----
+TEST_CASE("rogue link P2: farores_step drops one hit a cooldown, then its ward and Farore's look") {
+    rl::Loadout l;
+    CHECK(l.Arm("storm_call", 1) == rl::Loadout::Armed::make);       // an area row is the Runner's
+    CHECK(l.Arm("boomerang_orbit", 1) == rl::Loadout::Armed::make);
+    REQUIRE(l.Arm("farores_step", 1) == rl::Loadout::Armed::ok);
+    CHECK_FALSE(l.StepReady());
+    auto o = l.Step(0, {}, V(12, 12));
+    CHECK(l.StepReady());  // ready from its pick
+    CHECK_FALSE(o.ward_up_ms);
+    l.Stepped();  // the Life step dropped an enemy hit
+    o = l.Step(100, {}, V(12, 12));
+    REQUIRE(o.ward_up_ms);
+    CHECK(*o.ward_up_ms == 1000);
+    CHECK(Has(o, rl::kStepKey));
+    CHECK_FALSE(l.StepReady());  // its 12 s from the dodge
+    o = l.Step(100 + 11999, {}, V(12, 12));
+    CHECK_FALSE(l.StepReady());
+    o = l.Step(100 + 12000, {}, V(12, 12));
+    CHECK(l.StepReady());
+    // held (a menu) or in a form: no hit dropped
+    rl::Hold menu;
+    menu.menu = true;
+    l.Step(20000, menu, V(12, 12));
+    CHECK_FALSE(l.StepReady());
+    rl::Hold form;
+    form.in_form = true;
+    l.Step(20001, form, V(12, 12));
+    CHECK_FALSE(l.StepReady());
+    l.Step(20002, {}, V(12, 12));
+    CHECK(l.StepReady());
+    // Haste shortens it; level 5's ward is 1.5 s
+    rl::Loadout h;
+    h.Arm("farores_step", 5);
+    h.Arm("haste", 5);  // 650 thousandths
+    h.Step(0, {}, V(12, 12));
+    h.Stepped();
+    o = h.Step(10, {}, V(12, 12));
+    REQUIRE(o.ward_up_ms);
+    CHECK(*o.ward_up_ms == 1500);
+    h.Step(10 + 5199, {}, V(12, 12));
+    CHECK_FALSE(h.StepReady());
+    h.Step(10 + 5200, {}, V(12, 12));  // 8000 x 0.65
+    CHECK(h.StepReady());
+    h.Disarm("farores_step");
+    CHECK_FALSE(h.StepReady());
+}
+
+TEST_CASE("rogue link P2: fairy_guardian's heal is the Link side's (its fairy the Runner's)") {
+    rl::Loadout l;
+    REQUIRE(l.Arm("fairy_guardian", 3) == rl::Loadout::Armed::ok);  // trial: the dev command's
+    auto o = l.Step(0, {}, V(8, 12));
+    REQUIRE(o.life);
+    CHECK(*o.life == 10);  // 2 quarter hearts at level 3
+    CHECK(Has(o, rl::kHealKey));
+    o = l.Step(11999, {}, V(10, 12));
+    CHECK_FALSE(o.life);  // its 12 s
+    o = l.Step(12000, {}, V(10, 12));
+    REQUIRE(o.life);
+    CHECK(*o.life == 12);
+    CHECK(Has(o, rl::kHealFullKey));
+}
+
+TEST_CASE("rogue link P2: one ready farores_step drops one hit, published again or not (fix-audit-low-0152)") {
+    rl::StepGate g;
+    CHECK_FALSE(g.Take());
+    g.Publish(true);
+    CHECK(g.Ready());
+    CHECK(g.Take());
+    g.Publish(true);  // the Loadout has not seen the hit yet: still ready there
+    CHECK_FALSE(g.Ready());
+    CHECK_FALSE(g.Take());
+    g.Publish(false);
+    CHECK(g.TakeUsed());  // the Step sees the hit, once
+    CHECK_FALSE(g.TakeUsed());
+    g.Publish(true);  // the cooldown passed
+    CHECK(g.Take());
+    CHECK(g.TakeUsed());
+    g.Publish(true);
+    g.Publish(false);  // the row went
+    CHECK_FALSE(g.Take());
 }

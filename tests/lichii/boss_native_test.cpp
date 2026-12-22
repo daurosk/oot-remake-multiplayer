@@ -1924,6 +1924,9 @@ TEST_CASE("boss-die-0116: the stall check judges only fight moves: never a death
     CHECK(StallJudged("Cry", 24));
     // The sleep a boss waits in for its intro: never a held move (Gohma re-chosen twice before anyone came in).
     CHECK_FALSE(StallJudged("Sleep", 21));
+    // fix-crash-barinade-tentacle-unbind-0152: Barinade's look, held in her attack with nobody hitting her: no stall
+    CHECK_FALSE(StallJudged("Body_All_Material_Anime", 15, true));
+    CHECK_FALSE(StallJudged("Body_All_Material_Anime", 15));
 }
 
 TEST_CASE("boss-die-0116: every boss and part held in its death or a cut never chooses again, a live stuck move does") {
@@ -7510,6 +7513,108 @@ TEST_CASE("design-boss-owner-model-0144 P1c: a boss made ours held still in one 
     CHECK(t.Totals().takeover_stuck == 2);
 }
 
+TEST_CASE("design-boss-takeover-stuck-0153 P0: the stuck line names the plan, the hand-over and both brains") {
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    const auto copy = [](const char* animation) {
+        Boss b = KdOwnerAt(animation, 0.0f);
+        b.role = Role::copy;
+        b.owner = 2;
+        return b;
+    };
+    const auto start = [&](Table& t, const char* animation) {
+        t.SetOn(true, true);
+        t.Publish({copy(animation)});
+        t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+        while (t.Step(g, false, 0, kMain)) {
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+        }
+    };
+    const auto ours = [&](Table& t, const char* animation) {
+        t.Publish({KdOwnerAt(animation, 0.0f)});
+        if (t.Step(g, false, 0, kMain)) {
+            CHECK_FALSE(t.OnBrainVerb(kBsa, 4, true, true));
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+        }
+        (void)t.TakeNotes();
+    };
+    const auto line = [](Table& t) {
+        for (const std::string& n : t.TakeNotes()) {
+            if (n.find("take-over stuck: restarted") != std::string::npos) {
+                return n;
+            }
+        }
+        return std::string{};
+    };
+    {
+        Table t;  // no hit, its own AI asked no brain verb as a copy, attacking not read
+        start(t, "Walk");
+        ours(t, "Walk");
+        REQUIRE(KdFor(t, g, Table::kTakeoverStillSteps + 2, "Walk", 3.0f));
+        CHECK(line(t) == "Enemy_DungeonBoss_Dodongo: take-over stuck: restarted ('Walk' 180 frames in one place with no "
+                         "hit, 3 s after it was made ours; plan rechoose, 0 late, handed in same, held from 0 s, brain ? "
+                         "owner 4, attacking ?): its AI chooses again from its root (1 of 2)");
+    }
+    {
+        Table t;  // our own hit just before, nothing asked since: 'hit' with 0 late (design cause C2)
+        start(t, "Walk");
+        t.NoteOwnHit(kActor, false, true);
+        ours(t, "Walk");
+        REQUIRE(KdFor(t, g, Table::kTakeoverStillSteps + 2, "Walk", 3.0f));
+        CHECK(line(t).find("; plan hit, 0 late, handed in same, held from 0 s,") != std::string::npos);
+    }
+    {
+        Table t;  // its own AI's brain ask as a copy; then another move, entered as ours 2 s later, held (cause C3)
+        start(t, "Walk");
+        CHECK(t.OnBrainVerb(kBsa, 7, true, false));
+        ours(t, "Walk");
+        CHECK_FALSE(KdFor(t, g, 125, "Walk", 1.0f, 0.5f));
+        REQUIRE(KdFor(t, g, Table::kTakeoverStillSteps + 2, "DownDamage", 80.0f));
+        const std::string n = line(t);
+        CAPTURE(n);
+        CHECK(n.find("('DownDamage' 180 frames") != std::string::npos);
+        CHECK(n.find("; plan rechoose, 0 late, handed in 'Walk', held from 2 s, brain 7 owner 4, attacking ?)") !=
+              std::string::npos);
+    }
+    {
+        Table t;  // handed over in its old owner's stun, attacking read; a long name and move: all in a report's 300
+        const auto ganon = [](Role role, const char* animation) {
+            Boss b = KdOwnerAt(animation, 3.0f);
+            b.role = role;
+            b.owner = role == Role::owner ? 1 : 2;
+            b.name = "Enemy_DungeonBoss_Ganon_SecondHalfBattle";
+            b.attacking = false;
+            b.own_attack = true;
+            return b;
+        };
+        t.SetOn(true, true);
+        t.Publish({ganon(Role::copy, "Down_Start")});
+        t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+        while (t.Step(g, false, 0, kMain)) {
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+        }
+        std::string n;
+        for (std::uint64_t i = 0; i < Table::kTakeoverStillSteps + 5 && n.empty(); ++i) {
+            t.Publish({ganon(Role::owner, i == 0 ? "Down_Start" : "LightArrowDown_Start")});
+            if (t.Step(g, false, 0, kMain)) {
+                CHECK_FALSE(t.OnBrainVerb(kBsa, 4, true, true));
+                CHECK_FALSE(t.Step(g, true, 0, kMain));
+            }
+            n = line(t);
+        }
+        CAPTURE(n);
+        const std::string proof = "; plan stun, 0 late, handed in 'Down_Start', held from 0 s, brain ? owner 4, attacking 0";
+        REQUIRE(n.find(proof) != std::string::npos);
+        CHECK(std::string("[hos Presentation Thread] coop: bosses: ").size() + n.find(proof) + proof.size() <= 300);
+    }
+    CHECK(std::string(TakeoverPlanName(TakeoverPlan::none)) == "none");
+    CHECK(std::string(TakeoverPlanName(TakeoverPlan::resume)) == "resume");
+    CHECK(std::string(TakeoverPlanName(TakeoverPlan::restart)) == "restart");
+    CHECK(std::string(TakeoverPlanName(TakeoverPlan::roll_on)) == "roll_on");
+    CHECK(std::string(TakeoverPlanName(TakeoverPlan::event)) == "event");
+}
+
 TEST_CASE("fix-boss-gohma-intro-0151: a boss made ours in its pre-battle wait is never restarted as stuck") {
     // rc-0151-2, the owner's game: Gohma made ours in 'Pre_Battle_Ceiling_Wait' (the intro not played anywhere),
     // 'take-over stuck: restarted' twice, then she left the ceiling with no intro and walked into a wall.
@@ -7854,6 +7959,9 @@ TEST_CASE("build-twinrova-midbeam-0144: a sister made ours mid-beam, flying unde
     CHECK(t.Totals().idle_stuck == 0);
     CHECK(HasNote(stuck_notes, "Enemy_DungeonBoss_Koume: take-over stuck: restarted ('BeamAttack_Loop' held 180 "
                                "frames since it was made ours mid-attack, no attack of her own, "));
+    // (design-boss-takeover-stuck-0153 P0: this watch's line says its hand-over too)
+    CHECK(HasNote(stuck_notes, "; plan rechoose, 0 late, handed in same, held from "));
+    CHECK(HasNote(stuck_notes, ", attacking 0): lock cleared, "));
     CHECK(HasNote(stuck_notes, "lock cleared, its after-attack verb 40 goes in first, its AI chooses again (1 of 2)"));
     CHECK(HasNote(stuck_notes, "lock cleared, its after-attack verb 40 goes in first, its AI chooses again (2 of 2)"));
 }

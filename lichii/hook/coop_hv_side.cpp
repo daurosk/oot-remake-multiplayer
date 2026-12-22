@@ -153,7 +153,11 @@ proto::HvSide Book::SideOf(std::uint8_t player) const {
     return Valid(player) ? sides_[player] : proto::HvSide::hero;
 }
 
-std::vector<std::string> Book::OnSides(const proto::SideState& s, std::uint8_t self, const Names& name) {
+proto::HvSide Book::SideInForce(std::uint8_t player, bool on) const {
+    return on ? SideOf(player) : proto::HvSide::hero;
+}
+
+std::vector<std::string> Book::OnSides(const proto::SideState& s, std::uint8_t self, const Names& name, bool staged) {
     std::vector<std::string> lines;
     std::array<proto::HvSide, proto::kMaxPlayers + 1> now{};
     now.fill(proto::HvSide::hero);
@@ -174,6 +178,8 @@ std::vector<std::string> Book::OnSides(const proto::SideState& s, std::uint8_t s
                 lines.push_back(now[p] != proto::HvSide::villain ? "You are a Hero now."
                                 : own_reason == proto::SideReason::infected
                                     ? "You were taken out: you are a Villain now. Run into an enemy to take it over."
+                                : staged
+                                    ? "You are a Villain once the host starts: then run into an enemy to take it over."
                                     : "You are a Villain: run into an enemy to take it over.");
                 if (now[p] == proto::HvSide::villain) {
                     lines.push_back("Left stick press: leave an enemy, or hop to the next Hero.");
@@ -250,10 +256,10 @@ bool Book::AnyVillain() const {
     return false;
 }
 
-std::size_t Book::Heroes(std::size_t players) const {
+std::size_t Book::Heroes(std::size_t players, bool on) const {
     std::size_t villains = 0;
     for (const proto::HvSide s : sides_) {
-        if (s == proto::HvSide::villain) ++villains;
+        if (on && s == proto::HvSide::villain) ++villains;
     }
     return players > villains ? players - villains : 1;
 }

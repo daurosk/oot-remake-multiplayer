@@ -24,6 +24,7 @@
 #include "coop_form_camera.h"
 #include "coop_form_copies.h"
 #include "coop_form_copies_game.h"
+#include "coop_heroes_villains_game.h"
 #include "coop_hv_mode.h"
 #include "coop_hv_side_game.h"
 #include "coop_life_gauge.h"
@@ -70,6 +71,7 @@ struct Shared {
     std::atomic<bool> on{false};
     // The pad thread's.
     std::atomic<std::uint64_t> buttons{0};
+    std::atomic<bool> opener{false};  // the forms button down, in an enemy too (sp::ButtonSeen)
     std::atomic<std::int32_t> stick_x{0}, stick_y{0};
     std::atomic<std::uint32_t> do_action{0};
     std::atomic<bool> do_known{false};
@@ -78,6 +80,8 @@ struct Shared {
     std::atomic<bool> yield{false};
     std::atomic<bool> a_was{false};
     std::atomic<bool> a_act{false};
+    std::atomic<bool> raise_was{false};  // Y: the pad thread's edge, latched for Frame as A's
+    std::atomic<bool> raise_ask{false};
     std::atomic<std::size_t> enemies_live{0};
     // Frame -> caller, and the walk -> caller.
     std::mutex mutex;
@@ -379,14 +383,23 @@ bool Active() noexcept {
 
 std::uint64_t OnPad(std::uint64_t buttons, const std::int32_t stick[4]) noexcept {
     Shared& s = TheShared();
+    s.opener.store((buttons & CoopEnemyForms::OpenerBit(CoopEnemyForms::OpenerNow())) != 0, std::memory_order_relaxed);
     if (!s.active.load(std::memory_order_acquire) || stick == nullptr) {
         s.buttons.store(0, std::memory_order_relaxed);
         s.a_was.store(false, std::memory_order_relaxed);
+        s.raise_was.store(AsksOf(buttons).raise, std::memory_order_relaxed);  // (a form's Y still held is no ask)
+        s.raise_ask.store(false, std::memory_order_relaxed);
         return buttons;
     }
     s.buttons.store(buttons, std::memory_order_relaxed);
     s.stick_x.store(stick[0], std::memory_order_relaxed);
     s.stick_y.store(stick[1], std::memory_order_relaxed);
+    const bool y_now = AsksOf(buttons).raise;
+    if (y_now && !s.raise_was.exchange(y_now, std::memory_order_relaxed)) {
+        s.raise_ask.store(true, std::memory_order_release);
+    } else {
+        s.raise_was.store(y_now, std::memory_order_relaxed);
+    }
     const bool a = s.do_known.load(std::memory_order_acquire) &&
                    sp::AReachesGame(s.do_action.load(std::memory_order_relaxed));
     // design-hv-villain-world-0143 V1: A pressed at a Climb / Crawl prompt starts one of Link's own acts (Frame's
@@ -538,7 +551,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     in.villain = villain;
     in.formed = formed;
     in.free = free && position.has_value() && !CoopTeleport::Underway() && !yielding;
-    in.button = active && asks.hop && !yielding;
+    in.button = sp::ButtonSeen(villain, formed, active, yielding, s.opener.load(std::memory_order_relaxed));
     in.thrown_out = g.was_formed && !formed && CoopEnemyFormsGame::OurFormDied();
     in.boss_room_alone = boss_alone;
     in.life = CoopObjects::OurLinkLife();
@@ -551,6 +564,9 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     in.scene = scene;
     in.position = position.value_or(proto::Vec3{});
     in.age = age;
+    if (s.raise_ask.exchange(false, std::memory_order_acq_rel) && active && in.free) {
+        CoopHvGame::AskRaise(false);  // Y: one more of the enemy beside us (the Malice raise)
+    }
     const sp::Output out = g.spirit.Step(in);  // (out.release: the possession's own, coop_heroes_villains_game.h)
     g.was_formed = formed;
     if (out.hop_to != 0) {
@@ -641,6 +657,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
             g.buttons_line_ms = now;
             std::lock_guard lock(s.mutex);
             s.lines.emplace_back(sp::kButtonsLine);
+            if (settings.malice) s.lines.emplace_back(sp::kRaiseLine);
         }
     }
     // L2 (row 941 "enemies in the room respawn"): once per side change, kSideLineMs after it, what it did.

@@ -1,5 +1,7 @@
 #include "options.hpp"
 
+#include "test_link.hpp"
+
 #include <charconv>
 #include <cstddef>
 #include <limits>
@@ -102,6 +104,16 @@ std::optional<Options> parse_options(const std::vector<std::string>& args,
       options.name = text;
     } else if (arg == "--player-id") {
       options.player_id = true;
+    } else if (arg == "--profile") {
+      if (!value(text)) return std::nullopt;
+      if (text == "all") {
+        for (const auto& p : coop::server::kLinkProfiles) options.profiles.emplace_back(p.name);
+      } else if (coop::server::find_link_profile(text) != nullptr) {
+        options.profiles.push_back(text);
+      } else {
+        error = "--profile must be lan, online, relay, bad or all";
+        return std::nullopt;
+      }
     } else {
       error = "unknown option " + arg;
       return std::nullopt;
@@ -140,6 +152,9 @@ const char* usage() {
          "                       the server's)\n"
          "  --player-id          send a fresh player id and this PC's id parts (PLAYER_ID)\n"
          "                       as a game does; without it, an older game to the server\n"
+         "  --profile NAME       lan, online, relay, bad or all: the clients each behind a\n"
+         "                       test line of that profile, one table row a profile\n"
+         "                       (design-sync-smoothness-0152 P0; --seconds 60 for a minute each)\n"
          "  --help               this text\n"
          "\n"
          "Exits 1 if a reliable message was lost, a client was refused or dropped,\n"

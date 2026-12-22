@@ -12,6 +12,7 @@
 #include <enet/enet.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -25,8 +26,10 @@
 #include "coop/net/enet_path.hpp"
 #include "coop/net/enet_throttle.hpp"
 #include "coop/net/enet_waiting.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
+#include "coop/protocol/os_random.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
 
 namespace coop::net {
@@ -177,6 +180,7 @@ std::string_view to_string(EventKind kind) {
     case EventKind::player_equip: return "player equip";
     case EventKind::waiting_for_host: return "waiting for host";
     case EventKind::checking_seeds: return "checking seeds";
+    case EventKind::link_loop: return "link loop";
   }
   return "unknown";
 }
@@ -347,7 +351,9 @@ std::uint64_t Client::server_now_us() const {
   // One read of the local clock for both: with two, a thread held up between them would add a later time to an older
   // offset, and the next read could be before this one.
   const std::uint64_t now = now_us();
-  return apply_offset(now, used_offset_us(now));
+  const std::uint64_t shown = apply_offset(now, used_offset_us(now));
+  clock_watch_.on_read(now, shown);  // design-sync-smoothness-0152 P0
+  return shown;
 }
 
 // Stamps and "now" use the same (slewed) offset, so a stamp taken now reads as now.
@@ -360,6 +366,15 @@ std::uint64_t Client::to_client_time(std::uint64_t server_time_us) const {
   // Negating the most negative i64 does not fit; it is never a real offset.
   if (offset == std::numeric_limits<std::int64_t>::min()) return server_time_us;
   return apply_offset(server_time_us, -offset);
+}
+
+// fix-late-stamp-title-0152: whether a stamp-only stream (protocol::stamp_only) may go out stamped stamp_us. One stamped
+// before our server time stepped back (another server's clock after a reconnect) and sent after it (a frame reads the
+// time once) would make the server and every game drop the later ones as late (late_stamp) until the time has passed it.
+bool Client::stamp_is_sure(std::uint64_t stamp_us) const {
+  const std::uint64_t now = now_us();
+  const std::uint64_t server_now = apply_offset(now, used_offset_us(now));
+  return stamp_us <= server_now || stamp_us - server_now <= SlewedTime::kMaxSlewUs;
 }
 
 bool Client::start() {
@@ -583,6 +598,8 @@ void Client::stop() {
   if (state_ != State::idle) state_ = State::stopped;
   players_.clear();
   clear_shared();
+  owed_.clear();  // left on purpose: the next join takes the host's counts
+  taken_.clear();
   early_.clear();
 }
 
@@ -653,6 +670,8 @@ void Client::end_attempt(DropReason reason) {
                                                  (first_host_ == kLoopback && first_port_ == steam_way_port_));
   path_pair_.reset();   // (Steam ways: the server forgot this connection's path; a rejoin's STEAM_HERE gets a new one)
   const bool was_connected = state_ == State::connected;
+  // (this PC's own game: its link to its own server on 127.0.0.1; a dedicated server names a host too, no_host)
+  const bool own_game = is_host() && !no_host_ && first_host_ == kLoopback;
   // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection that ended on its Steam way: that way carried a join
   // but not the game (steam_way_failed_). Said once, with why.
   if (was_connected && on_steam && !steam_way_failed_) {
@@ -685,6 +704,24 @@ void Client::end_attempt(DropReason reason) {
   // (the drop itself counted as one, so after a WELCOME the first rejoin try finds 1 here)
   event.tries = ever_welcomed_ ? std::max(failed_attempts_, 1u) : failed_attempts_ + 1;
   event.reconnecting = ever_welcomed_;
+  // fix-reconnect-loop-breaker-0152: a loop of welcomes and drops ends here (small_path is no failure: below).
+  std::optional<LinkLoopRule::Loop> loop;
+  if (was_connected && !own_game && config_.link_loop && reason != DropReason::small_path) {
+    loop = config_.link_loop->note(event.up_ms - std::min(event.up_ms, event.link.quiet_ms), now_us() / 1000);
+  }
+  if (loop) {
+    event.last_try = true;
+    Event stopped = event;
+    stopped.kind = EventKind::link_loop;
+    stopped.last_try = false;
+    stopped.tries = loop->drops;
+    stopped.loop_ms = loop->span_ms;
+    push(std::move(event));
+    ++failed_attempts_;
+    state_ = State::refused;
+    push(std::move(stopped));
+    return;
+  }
   push(std::move(event));
 
   ++failed_attempts_;
@@ -861,6 +898,7 @@ void Client::service(std::uint32_t wait_ms) {
       }
       check_join_timeouts(now);
       if (ring_moved_ && now >= next_ring_us_) send_ring(now);
+      send_counts(false);
       service_peer_links();
       service_path_pair(now);
       break;
@@ -1117,11 +1155,25 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     }
     if (auto sample = clock_sample(pong->ping_sender_time_us,
                                    pong->receiver_time_us, now)) {
+      const auto before = clock_.offset_us();
       clock_.add(*sample);
+      clock_watch_.on_offset(before, clock_.offset_us());  // design-sync-smoothness-0152 P0
     } else {
       ++rejected_;
     }
     return;
+  }
+
+  if (const auto* ack = std::get_if<proto::FlagDeltaAck>(&message)) {
+    on_count_ack(*ack, channel);
+    return;
+  }
+  if (const auto* delta = std::get_if<proto::FlagDelta>(&message)) {
+    if (!is_host()) {
+      ++rejected_;
+      return;
+    }
+    if (!take_count(*delta)) return;  // answered already, or on its way in our game
   }
 
   if (const auto* token = std::get_if<proto::RejoinToken>(&message)) {
@@ -1190,6 +1242,8 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
       return;
     }
   }
+  // The watcher takes the join snapshot from here, not from the flag_snapshot event: the same totals in both.
+  if (auto* part = std::get_if<proto::FlagSnapshot>(&message)) add_owed(part->flags);
   Event event;
   event.kind = EventKind::message;
   event.message = std::move(message);
@@ -1342,7 +1396,8 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // until the PINGs give better ones.
   clock_.reset();
   used_offset_.reset();  // a new estimate: maybe another server's clock; its first offset is taken at once
-  if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
+  clock_watch_.restart();
+  if (auto sample = welcome_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }
   next_ping_us_ = now;  // the first PING goes out in this service()
@@ -1373,6 +1428,14 @@ std::optional<Event> Client::next_event() {
 }
 
 bool Client::send(const proto::Message& message) {
+  if (const auto* load = std::get_if<proto::FlagLoad>(&message)) {
+    // Our game has the host's save loads up to this one: its count changes from here on are made after them.
+    if (load->room == count_room_) made_load_ = std::max(made_load_, load->load);
+  } else if (const auto* ack = std::get_if<proto::FlagDeltaAck>(&message)) {
+    // Our game has added it, whether the ack can go now or not.
+    CountTaken& taken = taken_[{ack->stream, key_of(ack->entry)}];
+    if (ack->seq >= taken.seq) taken = {ack->seq, true};
+  }
   return send_on(message, proto::channel_of(message));
 }
 
@@ -1396,6 +1459,10 @@ bool Client::send_on(const proto::Message& message, std::uint8_t channel) {
   if (switched_off(proto::type_of(message))) {  // P2: its sync switch is off
     lanes_.off(lane);
     last_refusal_ = SendRefusal::switched_off;
+    return false;
+  }
+  if (const auto stamp = proto::stamp_only(message); stamp && !stamp_is_sure(*stamp)) {
+    last_refusal_ = SendRefusal::clock;  // unreliable: the stream's next sample replaces it
     return false;
   }
   if (sheddable(message) && !budget_.allow(shed_tier(lane), now_us())) {
@@ -1649,8 +1716,14 @@ void Client::clear_shared() {
   our_join_.reset();
   their_joins_.clear();
   pending_.clear();
-  kept_deltas_.clear();
-  kept_snapshot_sent_ = false;
+  // What is owed is kept for the same room (on_room). A change taken as host that our game had not added yet is not
+  // (its watcher forgets it at the reconnect): its player sends it again.
+  room_in_ = false;
+  for (auto& [key, owed] : owed_) owed.sent = false;
+  std::erase_if(taken_, [](const auto& t) { return !t.second.added; });
+  resets_sent_ = 0;
+  reset_counts_.clear();
+  table_sent_ = false;
   host_number_ = 0;
   no_host_ = false;   // a new session: its server says again (LOBBY_BANS at join)
   race_ = false;  // a new session: off until its host's settings say on
@@ -1666,26 +1739,17 @@ bool Client::on_host(std::uint8_t number) {
   if (number == host_number_) return false;
   host_number_ = number;
   flush_steam_here();   // (Steam ways: the first HOST of a connection)
-  kept_deltas_.clear();
-  kept_snapshot_sent_ = false;
+  table_sent_ = false;
+  reset_counts_.clear();
+  if (number != player_number_) taken_.clear();  // the new host's from here
+  for (auto& [key, owed] : owed_) owed.sent = false;
+  send_counts(false);  // to the new host; as host ourselves, after our snapshot
   if (pending_.empty()) return true;
   std::vector<proto::FlagEntry> list;
   list.reserve(pending_.size());
   for (const auto& entry : pending_) list.push_back(entry.second);
   if (number == player_number_) {
-    // We are the truth now: what our game asked for is what it keeps. Our
-    // count deltas are in our game already; our snapshot carries them. No
-    // host answered them (its total would have settled them before this
-    // HOST, on the same channel), so the server's table lacks them: kept, to
-    // be added to its value if it answers our snapshot with that.
-    for (const proto::FlagEntry& flag : list) {
-      if (is_delta(flag)) kept_deltas_[key_of(flag)] = flag;
-    }
-    std::erase_if(list, is_delta);
-    if (list.empty()) {
-      pending_.clear();
-      return true;
-    }
+    // We are the truth now: what our game asked for is what it keeps.
     if (send_flags(list, true)) {
       store_flags(list);
       pending_.clear();
@@ -1693,6 +1757,128 @@ bool Client::on_host(std::uint8_t number) {
   } else {
     send_flags(list, false);  // still pending until the new host answers
   }
+  return true;
+}
+
+void Client::owe_count(const proto::FlagEntry& delta) {
+  if (delta.value == 0) return;
+  const FlagKey key = key_of(delta);
+  OwedCount& owed = owed_[key];
+  if (owed.seq == 0) {
+    next_count(owed, made_load_, delta.value);
+    return;
+  }
+  if (!owed.later.empty() && owed.later.back().load == made_load_) {
+    owed.later.back().change = add_delta(owed.later.back().change, delta.value);
+    if (owed.later.back().change == 0) owed.later.pop_back();
+  } else {
+    owed.later.push_back({made_load_, delta.value});
+  }
+}
+
+void Client::next_count(OwedCount& owed, std::uint32_t load, std::uint32_t change) {
+  while (count_stream_ == 0) count_stream_ = proto::os_random_u64();
+  owed.seq = ++count_seq_;
+  owed.load = load;
+  owed.change = change;
+  owed.sent = false;
+}
+
+std::int32_t Client::count_owed(const FlagKey& key) const {
+  const auto it = owed_.find(key);
+  if (it == owed_.end()) return 0;
+  std::uint32_t sum = it->second.change;
+  for (const auto& later : it->second.later) sum = add_delta(sum, later.change);
+  return static_cast<std::int32_t>(sum);
+}
+
+void Client::add_owed(std::vector<proto::FlagEntry>& flags) const {
+  if (owed_.empty()) return;
+  for (proto::FlagEntry& flag : flags) {
+    if (flag.kind != proto::FlagKind::int32 || max_counts_.contains(key_of(flag))) continue;
+    flag.value = add_delta(flag.value, static_cast<std::uint32_t>(count_owed(key_of(flag))));
+  }
+}
+
+void Client::send_counts(bool again) {
+  // Not before this connection's room is known (a change of another room's is not this one's), nor as host before our
+  // table: the server adds ours to the value it kept over it.
+  if (owed_.empty() || state_ != State::connected || !room_in_ || host_number_ == 0) return;
+  if (is_host() && !table_sent_) return;
+  const std::uint64_t now = now_us();
+  for (auto& [key, owed] : owed_) {
+    if (!again && owed.sent && elapsed(now, owed.sent_us) < ms_to_us(kCountResendMs)) continue;
+    const proto::FlagDelta delta{proto::kPlayerSelf, count_stream_, owed.seq, owed.load,
+                                 proto::FlagEntry{key, proto::FlagKind::count_delta, owed.change}};
+    owed.sent = send_raw(delta, proto::kChannelProgress);
+    owed.sent_us = now;
+  }
+}
+
+void Client::on_room(std::uint32_t room) {
+  if (room != count_room_) {
+    // Another session (or the server started again): its host's counts are as they are. With no room before this one,
+    // what is owed was made since we came in, just before the server named it.
+    if (count_room_ != 0) {
+      owed_.clear();
+      taken_.clear();
+    }
+    count_room_ = room;
+    made_load_ = 0;
+  }
+  room_in_ = true;
+  send_counts(false);
+}
+
+void Client::on_count_ack(const proto::FlagDeltaAck& ack, std::uint8_t channel) {
+  const FlagKey key = key_of(ack.entry);
+  const auto it = owed_.find(key);
+  if (ack.stream != count_stream_ || it == owed_.end() || it->second.seq != ack.seq) return;  // settled already
+  OwedCount& owed = it->second;
+  if (owed.later.empty()) {
+    owed_.erase(it);
+  } else {
+    const OwedCount::Later later = owed.later.front();
+    owed.later.pop_front();
+    next_count(owed, later.load, later.change);
+    send_counts(false);
+  }
+  if (ack.entry.kind != proto::FlagKind::int32) return;
+  // The total with it: our game took the last one (a rejoin's snapshot) as without it.
+  const std::array<proto::FlagEntry, 1> total{ack.entry};
+  store_flags(total);
+  Event event;
+  event.channel = channel;
+  event.kind = EventKind::flag_state;
+  event.player = host_number_;
+  event.flags = {ack.entry};
+  add_owed(event.flags);
+  push(std::move(event));
+}
+
+bool Client::take_count(const proto::FlagDelta& delta) {
+  const FlagKey key = key_of(delta.entry);
+  const auto answer = [&] {
+    // Our last stated total; without one the server puts its own in.
+    const auto known = find_flag(key);
+    send_raw(proto::FlagDeltaAck{delta.player_number, delta.stream, delta.seq,
+                                 known && known->kind == proto::FlagKind::int32
+                                     ? *known
+                                     : proto::FlagEntry{key, proto::FlagKind::count_delta, 0}},
+             proto::kChannelProgress);
+  };
+  CountTaken& taken = taken_[{delta.stream, key}];
+  if (delta.seq <= taken.seq) {
+    if (taken.added) answer();
+    return false;  // else our game answers once it has added it
+  }
+  if (const auto reset = reset_counts_.find(key); reset != reset_counts_.end() && delta.load < reset->second) {
+    // It crossed our save load's FLAG_RESET: made in the game that load replaced, for everyone.
+    taken = {delta.seq, true};
+    answer();
+    return false;
+  }
+  taken = {delta.seq, false};
   return true;
 }
 
@@ -1721,7 +1907,7 @@ bool Client::send_flags(std::span<const proto::FlagEntry> flags, bool as_state) 
 }
 
 bool Client::set_flags(std::span<const proto::FlagEntry> flags) {
-  if (state_ != State::connected || flags.empty()) return false;
+  if (flags.empty()) return false;
   // One entry per (hash, index) with the last value given, in first-seen order.
   std::vector<proto::FlagEntry> list;
   std::map<FlagKey, std::size_t> seen;
@@ -1736,28 +1922,21 @@ bool Client::set_flags(std::span<const proto::FlagEntry> flags) {
       list[it->second] = flag;
     }
   }
-  const bool host = is_host();
-  // As host our game is the truth: a count change in it goes out as its
-  // total (the watcher does that once it knows it hosts), never as a delta.
-  if (host) std::erase_if(list, is_delta);
+  // Count changes are owed until settled, also when made (or handed over) in a drop, and when the server has just
+  // made us the host: our game was a player when it made them.
+  for (const proto::FlagEntry& flag : list) {
+    if (is_delta(flag)) owe_count(flag);
+  }
+  std::erase_if(list, is_delta);
+  send_counts(false);
+  if (state_ != State::connected) return false;
   if (list.empty()) return true;
+  const bool host = is_host();
   if (!send_flags(list, host)) return false;
   if (host) {
     store_flags(list);
   } else {
-    const auto keep = [&list](std::map<FlagKey, proto::FlagEntry>& kept) {
-      for (const proto::FlagEntry& flag : list) {
-        auto [it, fresh] = kept.try_emplace(key_of(flag), flag);
-        if (fresh) continue;
-        if (is_delta(flag) && is_delta(it->second)) {
-          // Both unanswered: a resend must carry both.
-          it->second.value = add_delta(it->second.value, flag.value);
-        } else {
-          it->second = flag;
-        }
-      }
-    };
-    keep(pending_);
+    for (const proto::FlagEntry& flag : list) pending_.insert_or_assign(key_of(flag), flag);
   }
   return true;
 }
@@ -1776,17 +1955,20 @@ bool Client::send_flag_reset(std::span<const proto::FlagEntry> flags) {
   }
   for (const proto::Message& message : messages) {
     if (!send_raw(message, proto::kChannelProgress)) return false;
+    ++resets_sent_;
+    for (const proto::FlagEntry& flag : std::get<proto::FlagReset>(message).flags) {
+      if (flag.kind == proto::FlagKind::int32) reset_counts_[key_of(flag)] = resets_sent_;
+    }
   }
   store_flags(flags);
+  for (const proto::FlagEntry& flag : flags) owed_.erase(key_of(flag));  // our save's counts are the group's
+  table_sent_ = true;
+  send_counts(false);
   return true;
 }
 
 bool Client::send_flag_snapshot(std::span<const proto::FlagEntry> flags) {
   if (!is_host()) return false;
-  // Kept deltas ride on the first snapshot after we became host only: a
-  // later one (a new save's table) never has them added.
-  if (kept_snapshot_sent_) kept_deltas_.clear();
-  kept_snapshot_sent_ = true;
   const auto parts = proto::split_snapshot(flags);
   if (!parts) return false;
   for (const proto::FlagSnapshot& part : *parts) {
@@ -1798,6 +1980,8 @@ bool Client::send_flag_snapshot(std::span<const proto::FlagEntry> flags) {
   for (const proto::FlagSnapshot& part : *parts) {
     if (!send_raw(part, proto::kChannelProgress)) return false;
   }
+  table_sent_ = true;
+  send_counts(false);
   return true;
 }
 
@@ -1878,6 +2062,7 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     if (host_number_ == 0 || reset->player_number != host_number_) return false;
     store_flags(reset->flags);
     settle_pending(reset->flags);
+    for (const proto::FlagEntry& flag : reset->flags) owed_.erase(key_of(flag));  // made in the game it replaced
     event.kind = EventKind::flag_reset;
     event.player = reset->player_number;
     event.flags = reset->flags;
@@ -1888,22 +2073,16 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     // clash with our snapshot).
     if (host_number_ == 0 || state->player_number != host_number_) return false;
     std::vector<proto::FlagEntry> flags = state->flags;
-    if (state->player_number == player_number_ && kept_snapshot_sent_ && !kept_deltas_.empty()) {
-      // The server's value on a clash with our snapshot: it lacks our count
-      // deltas no host answered (on_host). Added once, and stated back, so
-      // everyone has our game's total.
-      std::vector<proto::FlagEntry> restated;
-      for (proto::FlagEntry& flag : flags) {
-        const auto kept = kept_deltas_.find(key_of(flag));
-        if (kept == kept_deltas_.end() || flag.kind != proto::FlagKind::int32) continue;
-        flag.value = add_delta(flag.value, kept->second.value);
-        kept_deltas_.erase(kept);
-        restated.push_back(flag);
-      }
-      if (!restated.empty()) send_flags(restated, true);
-    }
     store_flags(flags);
     settle_pending(flags);
+    if (state->player_number == player_number_) {
+      // The server's value over our table's: a player's change our game had added is gone with ours, so it is taken
+      // again when it comes again. One our game has not added yet still waits there: not taken twice.
+      for (const proto::FlagEntry& flag : flags) {
+        std::erase_if(taken_, [&](const auto& t) { return t.second.added && t.first.second == key_of(flag); });
+      }
+    }
+    add_owed(flags);
     event.kind = EventKind::flag_state;
     event.player = state->player_number;
     event.flags = std::move(flags);
@@ -1979,6 +2158,7 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     synced_ = true;
     event.kind = EventKind::flag_snapshot;
     event.flags = std::move(snapshot_flags_);
+    add_owed(event.flags);
     snapshot_flags_.clear();
     snapshot_next_ = 0;
     snapshot_count_ = 0;
@@ -2009,6 +2189,9 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     if (!on_host(host->player_number)) return true;  // the same host again
     event.kind = EventKind::host_changed;
     event.player = host->player_number;
+  } else if (const auto* load = std::get_if<proto::FlagLoad>(&message)) {
+    on_room(load->room);
+    return true;
   } else {
     return true;  // nothing shared
   }

@@ -9,7 +9,9 @@
 //   Runner's CoopRogueEffects::Orders per part), at most `most` actors (LiveCap), the parts in their order.
 // - Ready: appendix A4 "both partners at max level -> the next level-up offers the fusion" (the levelup roll's rule,
 //   coop_rogue_level.cpp Weight, through the levels-only form).
-// - Frozen (P2c shatter): an enemy is frozen while one of its action slots holds the game's InterruptFrozen verb.
+// - Frozen (P2c shatter): an enemy is frozen while one of its action slots holds the game's InterruptFrozen verb, or
+//   the game's Frozen condition is on it (P3: what our own freezes start, and a copy wears). Stunned (P3 thunderclap):
+//   the stun condition is on it, or its model shows the game's blue stun look (a copy wears its owner's).
 // - Embrace (P2b): once per wave a killing blow leaves our Link at kEmbraceQuarters.
 // - IronDrops (P2c): iron_hide drops every nth enemy hit on our Link.
 // - Pull / Stride (P2c, N5 GUESS): what magnet and swiftness put where; whether the game keeps it is logged.
@@ -22,6 +24,7 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_cond_proofs.h"
 #include "coop_rogue_arsenal.h"
 #include "coop_rogue_effects.h"
 
@@ -54,11 +57,25 @@ struct PartOrder {
     CoopRogueEffects::MakeOrder order;
     std::string_view thing{};
     bool set_off = false;
+    bool fuse = false;  // design-trial-cool-abilities-0152 P1: a chu the Runner's fuse sets off (CoopRogueEffects::ChuFuse)
 };
 // A fire of `row` (a make row, combo or not) as create orders. `most`: the fire's count (the Runner's: the row's count
 // with Kokiri Bloom, cut to the room under LiveCap): a row without parts makes that many; parts make theirs, cut to it.
+// design-trial-cool-abilities-0152 P1: each part (or the row) goes through its carrier (CoopRogueArsenal::Carrier /
+// CarrierOf): a carried thing at the foes is made in front of each enemy of its area (one each, at most its count x
+// kAreaFoesPerActor; with a stagger its count is rings, on the nearest kAreaFoesPerActor each), a condition-only carrier
+// makes nothing.
 std::vector<PartOrder> Orders(const Row& row, const Vec3& link, std::optional<float> facing_yaw,
-                              const std::vector<Vec3>& foes, std::uint32_t most);
+                              const std::vector<Vec3>& foes, std::uint32_t most, int level = 1);
+// P1: the conditions a fire of `row` at `level` starts on the enemies round its centre: one per condition type (its
+// parts' carriers merged: the widest reach, the most enemies). `of_pct`: the scale of the owned effect rows of `row`
+// (CoopRogueItems::OfPct), on a condition-only carrier's power.
+struct Area {
+    int cond = -1;
+    std::uint32_t radius_dm = 0;
+    std::uint32_t most = 0;
+};
+std::vector<Area> Areas(const Row& row, int level, std::uint32_t of_pct = 100);
 
 // Appendix A4: the combo may be offered (`level_a` / `level_b`: the levels I own of its partners).
 bool Ready(const Row& combo, int level_a, int level_b);
@@ -78,6 +95,15 @@ constexpr int FrozenSlot(std::span<const std::int32_t> verbs) {
         }
     }
     return -1;
+}
+
+// design-trial-cool-abilities-0152 P3: 'active' is its Condition component's word (CoopStatus::Condition::active; 0:
+// none), 'stun_look' its model's stun ratio (CoopColors::Stun::ratio; 0: none).
+constexpr bool Frozen(std::span<const std::int32_t> verbs, std::uint32_t active) {
+    return FrozenSlot(verbs) >= 0 || (active & 1u << CoopCondProofs::kFrozen) != 0;
+}
+constexpr bool Stunned(std::uint32_t active, float stun_look) {
+    return (active & 1u << CoopCondProofs::kStun) != 0 || stun_look > 0.0f;
 }
 
 // P2b embrace: a hit that takes `took` from our Link's `life` (quarters) and would leave none leaves him at

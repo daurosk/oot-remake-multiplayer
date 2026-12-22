@@ -34,6 +34,9 @@ struct Options {
   // parts, as a game does; a server that keeps a ban then knows a client on its own PC as the host's game (a listen
   // host keeping a ban lets only that one in first). Off: no PLAYER_ID, an older game to the server.
   bool player_id = false;
+  // --profile NAME (or all), design-sync-smoothness-0152 P0: run the clients over each named test line
+  // (server/test_link.hpp kLinkProfiles) in turn and print one table row a profile.
+  std::vector<std::string> profiles;
   bool help = false;
 };
 

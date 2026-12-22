@@ -11,9 +11,12 @@
 // coop.ini by RestartMark). The logic only: CoopPause feeds it co-op's state every update and joins when it says so.
 #pragma once
 
+#include <cctype>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace CoopAutoRejoin {
 
@@ -21,6 +24,13 @@ inline constexpr std::uint64_t kStartDelayMs = 4000;   // after the game's first
 inline constexpr std::uint64_t kFirstRetryMs = 5000;   // after a drop, the first try
 inline constexpr std::uint64_t kRetryMs = 15000;       // between the tries after that
 inline constexpr int kTries = 5;
+
+// The one rule for a join the player did not press (the start's, a drop's tries, a taken name's "(2)", a PC name tried as
+// a room): none once a session turned this game away for a reason joining again cannot change (CoopLobby::StopsRejoin,
+// counted by Seen::refusals) since the player's own last Host or Join.
+inline bool MayJoinByItself(std::uint32_t refusals_at_own_join, std::uint32_t refusals_now) {
+    return refusals_now == refusals_at_own_join;
+}
 
 // What co-op is doing now, as the planner needs it.
 struct Facts {
@@ -49,6 +59,8 @@ public:
     const std::string& Why() const { return why_; }
     // A drop is being tried again (for the page's row: "Rejoining...").
     bool Retrying() const { return next_ms_ != 0; }
+    // True once after the drop's last try failed: the player is told (fix-reconnect-loop-breaker-0152).
+    bool TakeGaveUp() { return std::exchange(gave_up_, false); }
 
 private:
     std::uint64_t first_ms_ = 0;
@@ -56,6 +68,7 @@ private:
     bool was_in_ = false;       // this game was in a friend's game: a drop is noticed when it is idle again
     int tries_ = 0;
     std::uint64_t next_ms_ = 0; // the next try after a drop (0: none planned)
+    bool gave_up_ = false;
     bool turned_away_ = false;  // the session turned this game away; until the player's own Host or Join
     std::string why_;
 };
@@ -79,11 +92,38 @@ enum class AfterJoin {
     to_title,     // a file is loaded: back to the title, where the host's save loads
     stay,         // the game being played goes on; the host's save is used from the title on
 };
-// `keeps_game`: a join made again after a drop (the planner's tries, a name taken on the way back in), not a new one.
+// `keeps_game`: a join made again after a drop (the planner's tries, a name taken on the way back in, the player's own
+// after the link kept dropping: WayBack), not a new one.
 constexpr AfterJoin AfterJoined(bool race, bool title_up, bool keeps_game) {
     if (race) return AfterJoin::own_save;
     if (title_up) return AfterJoin::title_load;
     return keeps_game ? AfterJoin::stay : AfterJoin::to_title;
 }
+
+// The way back into a game whose link kept dropping (coop::net::LinkLoopRule: co-op stopped and told the player to
+// choose Join again). That Join is the player's own, but it only does what the planner's next try would have done, so
+// it keeps the game being played as that try did (AfterJoined). Kept until a game is joined, this one hosts, or the
+// title comes up (another file may be picked there). A join that fails on the way keeps it.
+class WayBack {
+public:
+    // The link to the game joined with `text` kept dropping ("" not known: nothing is kept).
+    void Looped(std::string_view text) { game_ = Game(text); }
+    void Forget() { game_.clear(); }
+    // A join with `text` goes back into that game.
+    bool Keeps(std::string_view text) const { return !game_.empty() && Game(text) == game_; }
+
+private:
+    // The code, room or address: the line's first word, without the password (the host may have changed it).
+    static std::string Game(std::string_view text) {
+        std::string word;
+        for (const char c : text) {
+            const auto u = static_cast<unsigned char>(c);
+            if (std::isspace(u) == 0) word += static_cast<char>(std::tolower(u));
+            else if (!word.empty()) break;
+        }
+        return word;
+    }
+    std::string game_;
+};
 
 }  // namespace CoopAutoRejoin

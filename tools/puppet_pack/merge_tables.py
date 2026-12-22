@@ -68,9 +68,9 @@ import time
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from puppet_pack import autogen_flags, byml, charsel_names, msbt, nup, pause_menu, rstb, sarc, size_guard, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
+    from puppet_pack import autogen_flags, byml, charsel_names, msbt, nup, pause_menu, rstb, sarc, size_guard, snail_layout, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
 else:
-    from . import autogen_flags, byml, charsel_names, msbt, nup, pause_menu, rstb, sarc, size_guard, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs
+    from . import autogen_flags, byml, charsel_names, msbt, nup, pause_menu, rstb, sarc, size_guard, snail_layout, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs
 
 LIST_FILE = "coop-mods.list"
 KEEP_DIR = "_coop-size-table"
@@ -111,7 +111,9 @@ MEMBERS_KEEP = "_coop-archives"   # a mod's own copies of archives the pack's me
 # of each (carry_layouts: an OOTRR nightly seed's Flair over Character Select's strip header): a kit merged before
 # served the seed's strip without his header (the - menu's tab names gone, the Characters tab soft-locked), so it
 # re-merges once from its kept copies)
-MEMBERS_HEAD = "coop-members 6"
+# (7: fix-seed-layout-boot-crash-0152, a mod's layout whose pointers share objects, which crashes the game, is repaired
+# (own_layouts): a kit merged before served it as it was, so it re-merges once from its kept copies)
+MEMBERS_HEAD = "coop-members 7"
 # Row 356: the game's layout category table (which archive holds each layout). The pack adds co-op's chat window
 # (coop_talk.py: CoopTalk_00 under Common); the Character Select mod ships his own copy (his four layouts under
 # Common) and wins it, so the game never loaded CoopTalk_00 and chat stayed on the banner. merge_members merges it like
@@ -1450,7 +1452,7 @@ def _merge_members(root, romfs, say=print):
     changed from the game's own archive (romfs) where the winner left that member as the game has it; a member both
     changed gets the pack's edit made on the mod's copy (pack_edit), whichever of the two wins (fix-map-tab-missing-0142:
     the pack winning too), else stays the winner's and is named. Its own copy is kept in
-    `<mod>/_coop-archives/<path>` with `<path>.txt` (`coop-members 6` / `out <the file written>` / `in <the pack's
+    `<mod>/_coop-archives/<path>` with `<path>.txt` (`coop-members 7` / `out <the file written>` / `in <the pack's
     copy>` / `fit <size path> <size>`), so the next start merges again only when one of them changed, from the kept
     copy; --undo puts it back. Needs the game's romfs (to tell which member changed); without it nothing is merged.
     Texture archives two mods ship go to merge_textures_one (TEXTURES_NOTE), kept and stamped in the same place.
@@ -2426,6 +2428,35 @@ def carry_layouts(games, winner, mods, is_charsel):
 
 
 
+def own_layouts(data, games, whose, rel, say):
+    """An archive's bytes with every layout (.buil) that shares objects made whole (snail_layout.own_objects: the game
+    crashes when it loads one), or the game's own (games: {name: [bytes]}) where that cannot be done; said in words.
+    The same bytes when none is."""
+    out, mended, dropped = [], [], []
+    for name, d in sarc.read_entries(data):
+        if name.endswith(".buil") and d not in games.get(name, ()):
+            try:
+                d, shared = snail_layout.own_objects(d)
+                if shared and name not in mended:
+                    mended.append(name)
+            except ValueError as e:
+                if name not in games:
+                    say(f"Menus: {whose} {name} in {rel} is damaged ({e}) and the game has none of its own: it can "
+                        "crash the game. Turn that mod off if it does.")
+                else:
+                    d = games[name][0]
+                    if name not in dropped:
+                        dropped.append(name)
+        out.append((name, d))
+    if mended:
+        say(f"Menus: {whose} {rel} has a damaged layout that crashes the game while it loads ({', '.join(mended)}: parts "
+            "that share one block); co-op repaired it in the copy the game reads.")
+    if dropped:
+        say(f"Menus: {whose} {rel} has a damaged layout that crashes the game while it loads ({', '.join(dropped)}) and "
+            "it could not be repaired: the game's own is used, that mod's change to it is missing.")
+    return sarc.write(out, data_align=16) if mended or dropped else data
+
+
 def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say, others=(), pack_wins=False):
     """Merges one archive: the pack's members (pack_path, or None) and those of the other mods under the winner
     (others [(name, path)] in load order). pack_wins: the winner is the puppet pack itself (pack_path is then None).
@@ -2523,8 +2554,9 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
             + (f": {shown}" if shown else "") + f"), so each player's character speaks with its own voice. "
             f"Its own copy is kept in {win_name}/{MEMBERS_KEEP}.")
         return need
-    theirs, entries = _members(win_data)
     games, _ = _members(game_data)
+    served = win_data if pack_wins else own_layouts(win_data, games, f"{win_name}'s", rel, say)
+    theirs, entries = _members(served)
     # The other mods, the one nearer the winner first (SHARED_NOTE), then the pack (under the mods the list names):
     # a member two of them changed is the nearer one's, as it was when that mod won the file.
     take, both, lengths, ontop, labels_kept, labelled = {}, [], [], [], [], []
@@ -2547,6 +2579,8 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
         else:
             their_data = read_named(codec, file, mod_label(root, file, who.get(mod_path, "a mod's")))
             lengths.append((mod_path, len(their_data)))
+        if mod_path != pack_path:
+            their_data = own_layouts(their_data, games, who.get(mod_path, "a mod's"), rel, say)
         loaded.append((mod_path, _members(their_data)[0]))
     # fix-owner-pause-tabs-invisible-softlock-0152: a layout two mods other than the pack both changed (an OOTRR
     # nightly seed's Flair panes in MenuOverlay_00 and Character Select's header there): one copy with the changes of
@@ -2688,7 +2722,7 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
             out, lifted = give_liftable(rel, out, own or {})
         except (byml.BymlError, ValueError, KeyError, IndexError, TypeError, struct.error) as e:
             say(f"Actor packs: Link's LiftableRef could not be put on {win_name}'s {rel} ({e}).")
-    if take or placeholders or lifted:
+    if take or placeholders or lifted or served is not win_data:
         new_data = sarc.write(out, data_align=16)
         data = codec.pack(new_data, orig_raw)
     else:
@@ -4241,8 +4275,9 @@ def merge_gamedata_one(root, codec, fname, win_name, win_path, others, game, say
 
 
 ONE_TIME_FILE = "coop-one-time-keys.txt"   # beside the mods (the module's kOneTimeFile, coop_pickups.h)
-ONE_TIME_HEAD = "coop-one-time-keys 4"   # (2: + the gold-twin lines, row 471; 3: + the heart lines, rows 514/515/520/522/527;
-                                         #  4: + the heart chest/reward lines, design-fix-heart-restore phase 2)
+ONE_TIME_HEAD = "coop-one-time-keys 5"   # (2: + the gold-twin lines, row 471; 3: + the heart lines, rows 514/515/520/522/527;
+                                         #  4: + the heart chest/reward lines, design-fix-heart-restore phase 2;
+                                         #  5: + the seed's own chests)
 HEART_ANCHOR = "HeartPieceAnchor"   # a heart piece's map icon in the Banc: one per piece the game counts
 HEART_ANCHOR_FLAG = "HeartPieceAnchor_GameDataPath"   # (its Dynamic) the reward's Bool, else it Links its placement
 CHEST_OPENED = 0xce0c4dfe   # GameData Struct: Murmur3 of a chest's placement hash in decimal -> its opened Bool (issue 87)
@@ -4345,6 +4380,19 @@ def chest_opened_flags(data):
             return {int(_num(m["Hash"])): int(_num(m["Value"])) for m in r["DefaultValue"]
                     if isinstance(m, dict) and "Hash" in m and "Value" in m}
     return {}
+
+
+def seed_chests(actors, game_opened, served_opened):
+    """([(opened Bool, placement hash)] sorted by placement, how many match no placement): the chests a seed made, which
+    are in its opened table and not in the game's own. OOTRR turns a trap chest (slice/trap_chests.rs) and a boss's
+    heart container (boss_heart.rs) that hold another item into a normal chest on the same Hash, and gives each an
+    unused Bool (chest_slot.rs `spares`), another one in another seed: CoopChests::OpenedFlags cannot list them."""
+    new = {m: f for m, f in served_opened.items() if m not in game_opened}
+    if not new:
+        return [], 0
+    of = {autogen_flags.murmur3(str(h)): h for h in actors}
+    found = sorted((of[m], f) for m, f in new.items() if m in of)
+    return [(f, h) for h, f in found], len(new) - len(found)
 
 
 def heart_sources(actors, anchors, placed, rows, bools, opened):
@@ -4466,7 +4514,8 @@ def one_time_keys(root, romfs, say=print, keep=False):
       and heart container's source, for the host's heart check at its save load (coop_heart_restore.h,
       heart_sources);
     - `twin <hex>` / `flag <8 hex>` (row 471): a gold twin's pickup key and its spot's `RandoBrk.*` Bool, from an
-      OOTRR >= 0.9.0 seed (gold_twins); the module drops them with the holders when the served list changed.
+      OOTRR >= 0.9.0 seed (gold_twins); the module drops them with the holders when the served list changed;
+    - `chest <8 hex> <hex>`: a chest the seed made, its opened Bool and its placement (seed_chests); dropped with them.
 
     The served list is the winner's GameData/<the game's list> (merge_gamedata ran first), else the game's own; its
     line `served <path under mods> <FNV-1a 64>` (or `served - -`) lets the module drop the holders when that list
@@ -4511,12 +4560,15 @@ def one_time_keys(root, romfs, say=print, keep=False):
             with open(served_path, "rb") as f:
                 served_data = codec.unpack(f.read())
             served_rows, served_bools = key_rows(served_data), bool_rows(served_data)
+        game_opened = chest_opened_flags(game_data)
+        served_opened = chest_opened_flags(served_data) if having else game_opened
         anchors = {}
         actors = banc_actors(codec, romfs, anchors)
         placed = placed_pickups(codec, romfs, actors)
         pickups = sorted(h for h in placed if saved_once(served_rows.get(h)))
         hearts, anchors_unmatched = heart_sources(actors, anchors, placed, served_rows, served_bools,
-                                                  chest_opened_flags(served_data if having else game_data))
+                                                  served_opened)
+        chests, chests_unmatched = seed_chests(actors, game_opened, served_opened)
         holders = sorted(h for h, r in served_rows.items()
                          if saved_once(r) and h in game_rows and game_rows[h][0] in RESETTING)
         twins, flags, unmatched = gold_twins(actors, game_rows, served_rows, game_bools, served_bools)
@@ -4528,7 +4580,8 @@ def one_time_keys(root, romfs, say=print, keep=False):
     text = "\n".join([ONE_TIME_HEAD, game_line, served_line] + [f"pickup {h:016x}" for h in pickups]
                      + [f"holder {h:016x}" for h in holders] + [heart_line(h, k) for h, k in hearts]
                      + [f"twin {h:016x}" for h in twins]
-                     + [f"flag {f:08x}" for f in flags]) + "\n"
+                     + [f"flag {f:08x}" for f in flags]
+                     + [f"chest {f:08x} {h:016x}" for f, h in chests]) + "\n"
     write_atomic(out_path, text.encode("utf-8"))
     beside = [f for f in lists if f != fname]
     say(f"One-time pickups: {len(pickups)} placed pickups, {len(holders)} one-time holders and {len(twins)} gold-twin "
@@ -4538,6 +4591,8 @@ def one_time_keys(root, romfs, say=print, keep=False):
         f"{sum(1 for _, k in hearts if k == 'container')} heart containers; {anchors_unmatched} heart map anchors not "
         f"matched) "
         f"({ONE_TIME_FILE}); {unmatched} new saved-once rows of {served_rel if having else 'the game'} not matched."
+        + (f" {len(chests)} chests the seed made listed, {chests_unmatched} not matched." if chests or chests_unmatched
+           else "")
         + (f" The game's list: {fname} ({', '.join(beside)} beside it, an older version's: not read)." if beside else ""))
     return 0
 

@@ -23,6 +23,7 @@
 //   Fortitude also counts on quarter-heart hits.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -47,6 +48,7 @@ inline constexpr std::string_view kHealFullKey = "Healing_HP_Full";    // design
 inline constexpr std::string_view kMagicFullKey = "Healing_MP_Full";   // design fact 7
 inline constexpr std::string_view kMagicKey = "Healing_MP";            // Magic Font's fill (the game's magic refill glow)
 inline constexpr std::string_view kGiftKey = "Dm_FairyFountain_Power_Up";  // design fact 7
+inline constexpr std::string_view kStepKey = "FaroreTrigger";  // design-trial-cool-abilities-0152 F7 (farores_step)
 
 // What the owned upgrades make of the run's numbers (appendix A3).
 struct Mods {
@@ -115,6 +117,11 @@ public:
     // killing blow is turned (Embraced: the ward and the fill come at the next Step).
     bool TakeEmbraceReady() { return std::exchange(embrace_new_, false); }
     void Embraced() { embraced_ = true; }
+    // design-trial-cool-abilities-0152 P2 farores_step: the next enemy hit on our Link may be dropped now (owned, its
+    // cooldown x Haste passed, nothing held, not in a form), as of the last Step; the Life step dropped one
+    // (Stepped: the ward and its look come at the next Step, the cooldown starts there).
+    bool StepReady() const { return step_ready_; }
+    void Stepped() { stepped_ = true; }
     std::uint64_t WardUntil() const { return ward_until_; }
     // What is due at `now_ms`. `vitals`: none while our Link's records cannot be read (no heal, gift or vessel then).
     Orders Step(std::uint64_t now_ms, const Hold& hold, const std::optional<Vitals>& vitals);
@@ -139,6 +146,33 @@ private:
     std::optional<std::uint64_t> font_last_;
     bool embrace_new_ = false;
     bool embraced_ = false;
+    bool step_ready_ = false;
+    bool stepped_ = false;
+};
+
+// farores_step between the two threads: the Step publishes the Loadout's StepReady, the Life step takes it for one hit.
+// One word, so a ready published again before the Step has seen the taken one (TakeUsed) cannot be taken twice.
+class StepGate {
+public:
+    void Publish(bool ready) {
+        std::uint8_t from = ready ? kNone : kReady;
+        word_.compare_exchange_strong(from, ready ? kReady : kNone, std::memory_order_acq_rel);  // (used: kept)
+    }
+    bool Ready() const { return word_.load(std::memory_order_acquire) == kReady; }
+    // The Life step: true for the one hit that is dropped.
+    bool Take() {
+        std::uint8_t from = kReady;
+        return word_.compare_exchange_strong(from, kUsed, std::memory_order_acq_rel);
+    }
+    // The Step: a hit was dropped since the last one (Loadout::Stepped).
+    bool TakeUsed() {
+        std::uint8_t from = kUsed;
+        return word_.compare_exchange_strong(from, kNone, std::memory_order_acq_rel);
+    }
+
+private:
+    static constexpr std::uint8_t kNone = 0, kReady = 1, kUsed = 2;
+    std::atomic<std::uint8_t> word_{kNone};
 };
 
 // `pct` percent of a hit `sum`, the parts of a point carried in `carry` (hundredths, below 100) to the next hit.

@@ -8,7 +8,9 @@
 #include "coop_child_probe.h"
 #include "coop_drops.h"
 #include "coop_enemy_shots.h"
+#include "coop_objects_sync.h"
 #include "coop_spawn.h"
+#include "coop/protocol/heroes_villains.hpp"
 #include "coop/protocol/spawn_guard.hpp"
 
 namespace guard = coop::protocol::spawn_guard;
@@ -40,10 +42,38 @@ TEST_CASE("fix-spawn-grief-0144: the guard's shot lists are the module's shots")
   }
 }
 
+TEST_CASE("fix-dmt-rocks-spawn-guard-0152: every other actor the module sends as a made spawn passes the guard") {
+  // The spawn sync's third kind (CoopSpawn::IsShared): the trail's rocks.
+  for (const std::string_view name : guard::TrailRocks()) {
+    INFO(std::string(name));
+    CHECK(CoopEnemyShots::IsTrailRock(name));
+    CHECK(CoopSpawn::IsShared(name));
+    CHECK(guard::KindOf(name, false) == guard::Kind::trail_rock);
+  }
+  // The objects sync's made spawns (coop_objects_sync.cpp's walk): rolls, splits, hatchlings, minions, run-time spawns.
+  for (const char* name : {"Enemy_Stalchild", "Enemy_Stalchild_Big", "Enemy_Poe", "Enemy_Floormaster_Little",
+                           "Enemy_Floormaster_Little_Truth", "Enemy_Gohma_Larva", "Enemy_Peahat_Larva", "Enemy_Guay"}) {
+    INFO(std::string(name));
+    CHECK(guard::KindOf(name, false) == guard::Kind::enemy);
+  }
+  for (const std::string_view name : guard::BossMinions()) {
+    INFO(std::string(name));
+    CHECK((!CoopObjects::MinionMaker(name).empty() || CoopObjects::IsHatchling(name)));  // (Gohma's larva: hatched)
+    CHECK(guard::KindOf(name, false) == guard::Kind::enemy);
+  }
+}
+
 TEST_CASE("fix-spawn-grief-0144: the guard's drops are the module's (CoopDrops::IsDrop)") {
   for (const std::string_view name : guard::DropActors()) {
     INFO(std::string(name));
     CHECK(CoopDrops::IsDrop(name));
   }
   CHECK_FALSE(guard::IsDropActor("Obj_HeartContainer"));
+}
+
+TEST_CASE("hv raise: every kind a Villain may raise is a plain made enemy to the guard") {
+  for (const std::string_view name : coop::protocol::kHvKinds) {
+    INFO(std::string(name));
+    CHECK(guard::KindOf(name, false) == guard::Kind::enemy);
+  }
 }

@@ -1,0 +1,193 @@
+coop: v4 Barinade arm cut + unbind guard (rows 2199-2201): coop.boss.armCut, an arm that is off already is not cut again; coop.bind.unbindNone, an unbind on no ModelBind returns
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093. Apply with: git apply hookshot/patches-v4/0096-coop-v4-arm-cut-guard.patch
+
+The crash of 0050 (a write at guest 0 of length -1, in the ModelBind's clear of its bound bone name) from another caller:
+guest lr 0x80980a04 0x80980494 0x8297e60c 0x8297d988. Barinade's OneshotBarinadeCutArm (f_8297d8a0, in her InterruptSmallHit)
+reads which arm the last hit named (the damage component's bits 4-6 at +0x132c; here bit 4, the back arm, 'Up_Arm_7_C')
+and f_8297e4e0 plays that Arm actor's 'Break', unbinds it from her bone and throws it, its ModelBind unchecked. The game
+turns the cut arm's hit off right behind it (f_82fa1f10), so an arm with no ModelBind is one that hit already cut.
+- coop.boss.armCut: before +0xec of f_8297e4e0 (x0 the arm); no ModelBind: a jump to +0x284, its own return. The arm
+  stays where it fell and the node goes on as after a cut.
+- coop.bind.unbindNone: before +0x18 of the unbind f_80980340 (x0 the ModelBind); none: a jump to +0x48, its own return
+  for a ModelBind bound to nothing. It covers every one of its 22 callers; main+0x2c13348 and main+0x3050a3c check
+  nothing either.
+Bound arms and every other unbind run as shipped. Build e0f3ccfa only; words checked against the game's main (e0f3ccfa).
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index aa440efaf..68939daa5 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -541,6 +541,8 @@ coop.status.partFlag	core
+ coop.screens.charselFree	core
+ coop.screens.savePicture	core
+ coop.boss.jellyfishUnstick	core
++coop.boss.armCut	core
++coop.bind.unbindNone	core
+ coop.scene.loadNoMap	core
+ coop.music.groupName	core
+ coop.music.groupVolume	core
+diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
+index ca0a8bf6f..20a18dc84 100644
+--- a/game/crates/game-core/src/engine.rs
++++ b/game/crates/game-core/src/engine.rs
+@@ -170,6 +170,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+         EngineCallback { site: "coop.screens.charselFree", handler: Handler::C(host_sys::sites::coop_charsel_free()) },
+         EngineCallback { site: "coop.screens.savePicture", handler: Handler::C(host_sys::sites::coop_save_picture()) },
+         EngineCallback { site: "coop.boss.jellyfishUnstick", handler: Handler::C(host_sys::sites::coop_jellyfish_unstick()) },
++        EngineCallback { site: "coop.boss.armCut", handler: Handler::C(host_sys::sites::coop_arm_cut()) },
++        EngineCallback { site: "coop.bind.unbindNone", handler: Handler::C(host_sys::sites::coop_unbind_none()) },
+         EngineCallback { site: "coop.scene.loadNoMap", handler: Handler::C(host_sys::sites::coop_load_scene_no_map()) },
+         EngineCallback { site: "coop.music.groupName", handler: Handler::C(host_sys::sites::coop_music_group_name()) },
+         EngineCallback { site: "coop.music.groupVolume", handler: Handler::C(host_sys::sites::coop_music_group_volume()) },
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index 73d5a86a8..04d9e0fb4 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -207,6 +207,10 @@ unsafe extern "C" {
+     /// host/coop_bridge.c: `coop.boss.jellyfishUnstick`, 1 (past the unstick, to its return) when the actor a jellyfish's
+     /// Unstick reaches has no ModelBind.
+     pub fn hos_coop_site_jellyfish_unstick(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.boss.armCut`, 1 (past the cut, to its return) when Barinade's arm has no ModelBind.
++    pub fn hos_coop_site_arm_cut(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.bind.unbindNone`, 1 (to the unbind's own return) when it runs on no ModelBind.
++    pub fn hos_coop_site_unbind_none(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.scene.loadNoMap`, 1 (to the step's own exit) when the game's RequestLoadCurrentScene
+     /// runs with no map (Banc+0x38 0).
+     pub fn hos_coop_site_load_scene_no_map(c: *mut Ctx) -> c_int;
+@@ -1272,6 +1276,9 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_save_picture(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0050): its host functions
+     pub unsafe extern "C" fn hos_coop_site_jellyfish_unstick(_: *mut Ctx) -> c_int { 0 }
++    // co-op (patches-v4 0096): its host functions
++    pub unsafe extern "C" fn hos_coop_site_arm_cut(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_unbind_none(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0051): its host functions
+     pub unsafe extern "C" fn hos_coop_site_load_scene_no_map(_: *mut Ctx) -> c_int { 0 }
+     // co-op (patches-v4 0064): its host functions
+diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
+index 48306276f..25e97f367 100644
+--- a/game/crates/host-sys/src/sites.rs
++++ b/game/crates/host-sys/src/sites.rs
+@@ -76,6 +76,10 @@ site_fns! {
+     coop_save_picture => hos_coop_site_save_picture;
+     /// `coop.boss.jellyfishUnstick`: an Unstick that reaches an actor with no ModelBind is not run on it (host/coop_bridge.c).
+     coop_jellyfish_unstick => hos_coop_site_jellyfish_unstick;
++    /// `coop.boss.armCut`: Barinade's arm that is off already is not cut again (host/coop_bridge.c).
++    coop_arm_cut => hos_coop_site_arm_cut;
++    /// `coop.bind.unbindNone`: an unbind on no ModelBind returns (host/coop_bridge.c).
++    coop_unbind_none => hos_coop_site_unbind_none;
+     /// `coop.scene.loadNoMap`: the game's "load the current scene" step with no map takes its own exit (host/coop_bridge.c).
+     coop_load_scene_no_map => hos_coop_site_load_scene_no_map;
+     /// `coop.music.groupName`: is the sound group about to get its params one of the music groups (host/coop_bridge.c).
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 61e4fc506..b3c885322 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6948,6 +6948,48 @@ to = 0xe0
+ at = "jump"
+ builds.e0f3ccfa = { fn = "f_82657340" }
+ 
++# Co-op: Barinade's arm that is already off is not cut again (oot-remake-multiplayer's patches-v4 0096, rows 2199-2201: the
++# same write at guest 0, length -1, guest lr main+0x295e60c). OneshotBarinadeCutArm (f_8297d8a0) reads which arm the last
++# hit named (the damage component's bits 4-6 at +0x132c) and calls f_8297e4e0 for it: the Arm actor of that slot (blr at
++# +0xe0) plays 'Break', is unbound from her bone through its ModelBind (+0x120..+0x128, unchecked) and thrown. Run twice for
++# one hit, the arm has no ModelBind the second time. The site is before +0xec (mov x22, x0: the arm); host/coop_bridge.c
++# answers 1 when it has none: a jump to +0x284, the function's own return (the same frame).
++
++[[site]]
++name = "coop.boss.armCut"
++engine = "hos_coop_site_arm_cut"
++doc = "Barinade's CutArm is about to break off the Arm actor x0 (its Break animation, the unbind through its ModelBind [[x0+0x270]+0x18], the throw); with no ModelBind it is off already and the cut returns"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:actor"]
++signature = "f9405508 d63f0100 ???????? 911ae908 aa0003f6 b81d03bf"   # (ldr x8, [x8, #0xa8]; blr x8: the arm; adrp / add x8: 'Break'; mov x22, x0; stur wzr, [x29, #-0x30])
++signature_offset = 0xdc
++guards = [{ offset = 0x0, signature = "d503237f d103c3ff" }, { offset = 0x120, signature = "aa1603e0 9797de37 9780074e" }, { offset = 0x284, signature = "fd4053e8 a94e4ff4 a94d57f6 a94c5ff8 a94b7bfd 9103c3ff d65f0fff" }]   # (pacibsp; sub sp, sp, #0xf0 / mov x0, x22; bl f_80f75ee0; bl f_80980340 / its return)
++offset = 0xec
++to = 0x284
++at = "jump"
++builds.e0f3ccfa = { fn = "f_8297e4e0" }
++
++# Co-op: the unbind itself with no ModelBind returns (patches-v4 0096): f_80980340 has 22 callers, most check their actor's
++# ModelBind for 0 first, four read it from an actor and do not (f_82657340 and f_8297e4e0 above, main+0x2c13348,
++# main+0x3050a3c). Nothing is bound, so there is nothing to unbind. Before +0x18 (ldr w8, [x0, #0x80], its first read of
++# x0); 1 jumps to +0x48, its own return for a ModelBind bound to nothing (the same frame).
++
++[[site]]
++name = "coop.bind.unbindNone"
++engine = "hos_coop_site_unbind_none"
++doc = "The ModelBind unbind (x0 the component) is about to read it; with none (0) it returns as for one bound to nothing"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:bind"]
++signature = "b9408008 aa0003f3 3100051f 540001c1 79407669 79407268"   # (ldr w8, [x0, #0x80]; mov x19, x0; cmn w8, #1; b.ne; ldrh w9, [x19, #0x3a]; ldrh w8, [x19, #0x38])
++signature_offset = 0x18
++guards = [{ offset = 0x0, signature = "d503237f d10103ff" }, { offset = 0x48, signature = "a9434ff4 f94013f5 a9417bfd 910103ff d65f0fff" }]   # (pacibsp; sub sp, sp, #0x40 / its return)
++offset = 0x18
++to = 0x48
++at = "jump"
++builds.e0f3ccfa = { fn = "f_80980340" }
++
+ # Co-op: the game's "load the current scene" step with no map takes its own exit (oot-remake-multiplayer's v3 patch 0090,
+ # rows 860 890: a read of guest 0x150 in ModuleSystemWorker2). SeqExecuteBancBasedResourceMgrRequestLoadCurrentScene
+ # (vtable main+0x4bc4b70 slot 29, the thunk f_8114b3a0) runs f_8114b3b0: x19 = the Banc module (cbz x19 at +0x2c to the
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index bab8bdc0e..652df8c9f 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1648,6 +1648,40 @@ int hos_coop_site_jellyfish_unstick(Ctx *c) {
+     return 1;
+ }
+ 
++/* coop.boss.armCut (oot-remake-multiplayer's patches-v4 0096; rows 2199-2201: the jellyfish's crash from another caller,
++   guest lr main+0x960a04 / main+0x960494 / main+0x295e60c / main+0x295d988). Barinade's OneshotBarinadeCutArm (f_8297d8a0)
++   cuts the arm the last hit named: f_8297e4e0 takes that slot's Arm actor (x0 at +0xec), plays its 'Break', unbinds it from
++   her bone through its ModelBind (unchecked) and throws it. The game turns that arm's hit off behind the cut, so an arm with
++   no ModelBind is one the same hit already cut (the node run again). 1 jumps to +0x284, the function's own return (same
++   frame): the arm stays where it fell; the node goes on (her cut arm's targets off, her TentacleCutBitFlag), as after a
++   cut. An arm with a ModelBind runs as shipped. One log line each time, at most 8 a run. */
++int hos_coop_site_arm_cut(Ctx *c) {
++    static volatile long said;
++    const uint64_t actor = c->x[0];
++    uint64_t bind = 0;
++    if (actor >= 0x100000ull) {
++        const uint64_t parts = COOP_U64(actor + 0x270);
++        if (parts >= 0x100000ull) bind = COOP_U64(parts + 0x18);
++    }
++    if (bind) return 0;
++    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8)
++        hos_log("coop: bosses: Barinade's arm (%#llx) is off already: not cut again (patches-v4 0096; row 2200)",
++                (unsigned long long)actor);
++    return 1;
++}
++
++/* coop.bind.unbindNone (patches-v4 0096): the unbind f_80980340 on no ModelBind (x0 0, or the unmapped first MB), whichever
++   of its 22 callers asked: 1 jumps to +0x48, its own return for a ModelBind bound to nothing. One log line each time, at
++   most 8 a run (lr names the caller). */
++int hos_coop_site_unbind_none(Ctx *c) {
++    static volatile long said;
++    if (c->x[0] >= 0x100000ull) return 0;
++    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8)
++        hos_log("coop: bosses: an unbind with no ModelBind (caller lr %#llx): nothing to unbind (patches-v4 0096)",
++                (unsigned long long)c->x[30]);
++    return 1;
++}
++
+ /* coop.scene.loadNoMap (v3 patch 0090, oot-remake-multiplayer's rows 860 890: a read of guest 0x150 in ModuleSystemWorker2).
+    SeqExecuteBancBasedResourceMgrRequestLoadCurrentScene (vtable main+0x4bc4b70 slot 29, the thunk f_8114b3a0) runs
+    f_8114b3b0: x19 = the Banc module, its own cbz (+0x2c) to the exit +0x480 when there is none, then [x19+0x38] (the
+diff --git a/host/game_host.h b/host/game_host.h
+index 07465ca11..6a32030ad 100644
+--- a/host/game_host.h
++++ b/host/game_host.h
+@@ -255,6 +255,8 @@ int hos_coop_site_status_part_flag(Ctx *c);
+ int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Character Select's closed screens let go) */
+ int hos_coop_site_save_picture(Ctx *c);       /* (coop.screens.savePicture: 1 when a save slot's picture has no decode heap) */
+ int hos_coop_site_jellyfish_unstick(Ctx *c);  /* (coop.boss.jellyfishUnstick: 1 when the unstuck actor has no ModelBind) */
++int hos_coop_site_arm_cut(Ctx *c);            /* (coop.boss.armCut: 1 when the arm to cut has no ModelBind: off already) */
++int hos_coop_site_unbind_none(Ctx *c);        /* (coop.bind.unbindNone: 1 when an unbind runs on no ModelBind) */
+ int hos_coop_site_load_scene_no_map(Ctx *c);  /* (coop.scene.loadNoMap: 1 when RequestLoadCurrentScene runs with no map) */
+ int hos_coop_site_music_group_name(Ctx *c);   /* (coop.music.groupName: notes a music sound group; 0) */
+ int hos_coop_site_music_group_volume(Ctx *c); /* (coop.music.groupVolume: its Volume 0 with LICHII_COOP_MUSIC off; 0) */

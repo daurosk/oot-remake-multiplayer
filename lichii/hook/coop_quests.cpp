@@ -6,6 +6,8 @@
 #include <string_view>
 #include <utility>
 
+#include "coop_shop_sale.h"
+
 #ifdef LICHII_COOP
 #include "common/logging.h"
 #endif
@@ -163,6 +165,42 @@ const std::vector<Quest>& Table() {
     return kQuests;
 }
 
+// Read from the romfs flows and OOTRR v0.9.1 (flow_locations.json, story_skip.rs patch_sun_give):
+// - GatheringTokenGold: the cursed father pays the 100 tokens' item, is healed (Reward100) and sets Complete; the
+//   healed father, asked while it is not Complete, plays the healing again without him. CoopShopSale::kSeedGifts'
+//   two Bools of the house land after it.
+// - SubEvent_FindRichard event 8: IsCompleted pays rupees, else the seed's item, then Complete.
+// - SubEvent_GetFireArrow: the seed's sun scene sets Step03, pays, then Complete; the scene's asker (Lake Hylia's
+//   logic) runs only before Step03.
+const std::vector<Quest>& SeedTable() {
+    static const std::vector<Quest> kQuests = {
+        {0x110f26e4u, "SubEvent_GetFireArrow", {"NotReady", "Ready", "Step01", "Step02", "Step03", "Complete"},
+         0, true},
+        {kTokenQuest, "GatheringTokenGold", {"NotReady", "Ready", "CollectToken", "Finish", "Complete"}, 0, true},
+        {0x93e84ee3u, "SubEvent_FindRichard", {"NotReady", "Ready", "Step01", "Complete"}, 0, true},
+    };
+    return kQuests;
+}
+
+const Quest* FindIn(const std::vector<Quest>& t, std::uint32_t hash) {
+    const auto it = std::lower_bound(t.begin(), t.end(), hash,
+                                     [](const Quest& q, std::uint32_t h) { return q.hash < h; });
+    return it != t.end() && it->hash == hash ? &*it : nullptr;
+}
+
+std::size_t MergeTable(const std::vector<Quest>& t, std::optional<coop::host::SharedFlags>& shared) {
+    std::vector<coop::host::FlagKey> keys;
+    if (shared) {
+        keys = shared->keys();
+    }
+    const std::size_t before = shared ? shared->size() : 0;
+    for (const Quest& q : t) {
+        keys.push_back(coop::host::FlagKey(q.hash, std::uint16_t{0}));
+    }
+    shared = coop::host::SharedFlags(std::move(keys));  // sorts, drops repeats
+    return shared->size() - before;
+}
+
 bool EnvOff(const char* name) {
 #ifdef _WIN32
     char* value = nullptr;
@@ -193,11 +231,17 @@ std::span<const Quest> Quests() {
     return Table();
 }
 
+std::span<const Quest> SeedQuests() {
+    return SeedTable();
+}
+
+bool IsSeedQuest(std::uint32_t hash) {
+    return FindIn(SeedTable(), hash) != nullptr;
+}
+
 const Quest* Find(std::uint32_t hash) {
-    const auto& t = Table();
-    const auto it = std::lower_bound(t.begin(), t.end(), hash,
-                                     [](const Quest& q, std::uint32_t h) { return q.hash < h; });
-    return it != t.end() && it->hash == hash ? &*it : nullptr;
+    const Quest* quest = FindIn(Table(), hash);
+    return quest != nullptr ? quest : FindIn(SeedTable(), hash);
 }
 
 std::optional<std::int32_t> Rank(const Quest& quest, std::uint32_t value) {
@@ -236,19 +280,20 @@ std::optional<std::uint32_t> ValueAt(const Quest& quest, std::int32_t rank) {
 }
 
 std::size_t Merge(std::optional<coop::host::SharedFlags>& shared, bool on) {
-    if (!on) {
-        return 0;
+    return on ? MergeTable(Table(), shared) : 0;
+}
+
+std::size_t MergeSeedQuests(std::optional<coop::host::SharedFlags>& shared, bool on) {
+    return on ? MergeTable(SeedTable(), shared) : 0;
+}
+
+std::vector<std::uint32_t> SeedQuestsNotReady(const CoopQuest::ReadEnum& value) {
+    std::vector<std::uint32_t> out;
+    for (const Quest& quest : SeedTable()) {
+        const auto now = value(quest.hash);
+        if (!now || Rank(quest, *now) == 0) out.push_back(quest.hash);
     }
-    std::vector<coop::host::FlagKey> keys;
-    if (shared) {
-        keys = shared->keys();
-    }
-    const std::size_t before = shared ? shared->size() : 0;
-    for (const Quest& q : Table()) {
-        keys.push_back(coop::host::FlagKey(q.hash, std::uint16_t{0}));
-    }
-    shared = coop::host::SharedFlags(std::move(keys));  // sorts, drops repeats
-    return shared->size() - before;
+    return out;
 }
 
 bool On() {
@@ -257,18 +302,22 @@ bool On() {
 
 std::vector<CoopQuest::StepWant> LiveWants(const CoopQuest::ReadEnum& value) {
     std::vector<CoopQuest::StepWant> wants;
-    for (const Quest& quest : Table()) {
+    const auto add = [&](const Quest& quest) {
         const bool sent = std::any_of(CoopQuest::Quests().begin(), CoopQuest::Quests().end(),
                                       [&](const CoopQuest::Quest& q) { return q.hash == quest.hash && q.live != 0; });
-        if (sent) continue;
+        if (sent) return;
         const auto now = value(quest.hash);
         const auto rank = now ? Rank(quest, *now) : std::nullopt;
-        if (!rank || *rank < std::max<std::int32_t>(quest.floor, 2)) continue;
-        if (quest.complete_only && *rank != Last(quest)) continue;
-        if (OwnStep(quest, *rank)) continue;  // a fight step: the game's own, CoopQuest kHeld
+        if (!rank || *rank < std::max<std::int32_t>(quest.floor, 2)) return;
+        if (quest.complete_only && *rank != Last(quest)) return;
+        if (OwnStep(quest, *rank)) return;  // a fight step: the game's own, CoopQuest kHeld
         CoopQuest::StepWant w{coop::host::flag_hash(quest.name), *now, {}, quest.name};
         for (const char* step : quest.steps) w.steps.push_back(coop::host::flag_hash(step));
         wants.push_back(std::move(w));
+    };
+    for (const Quest& quest : Table()) add(quest);
+    if (CoopShopSale::PlaysSeed()) {
+        for (const Quest& quest : SeedTable()) add(quest);
     }
     return wants;
 }
@@ -320,7 +369,9 @@ constexpr std::uint32_t kRaceRunning = 0xa253721cu;
 // steps alone held the group's end for good: Dm_LonLon_0040 (Ingo beaten) joined in another player's
 // ranch left that game at AfterWonGambleRace with no race and no horse, so Complete never came. Unread
 // counts as running (held, tried again).
+// A seed's quest (SeedQuests) has no race: only one its game has not readied yet waits.
 bool Store::racing(const Quest& quest, std::optional<std::int32_t> now) const {
+    if (IsSeedQuest(quest.hash)) return now && *now == 0;
     if (!quest.complete_only || !now || *now == Last(quest) || *now < Last(quest) - 2) return false;
     if (!get_bool_) return true;
     return get_bool_(kRaceRunning).value_or(true);
@@ -407,16 +458,19 @@ bool Store::put(const Quest& quest, const coop::protocol::FlagEntry& entry, bool
 
 bool Store::write(const coop::protocol::FlagEntry& entry) {
     const Quest* quest = Plain(entry.key) ? Find(entry.key.hash) : nullptr;
+    ours_ = quest != nullptr;
     return quest != nullptr ? put(*quest, entry, false) : inner_.write(entry);
 }
 
 bool Store::write_exact(const coop::protocol::FlagEntry& entry) {
     const Quest* quest = Plain(entry.key) ? Find(entry.key.hash) : nullptr;
+    ours_ = quest != nullptr;
     return quest != nullptr ? put(*quest, entry, true) : inner_.write_exact(entry);
 }
 
 bool Store::write_load_back(const coop::protocol::FlagEntry& entry) {
     const Quest* quest = Plain(entry.key) ? Find(entry.key.hash) : nullptr;
+    ours_ = quest != nullptr;
     return quest != nullptr ? put(*quest, entry, true) : inner_.write_load_back(entry);
 }
 

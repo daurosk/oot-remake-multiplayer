@@ -7,6 +7,7 @@
 #include <cstring>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace CoopFileWrite {
 
@@ -48,7 +49,18 @@ bool Fail(Failure* why, const fs::path& p, const char* step, const std::error_co
     return false;
 }
 
-void Wait() { std::this_thread::sleep_for(std::chrono::milliseconds(kWaitMs)); }
+std::function<void()>& TestWait() {
+    static std::function<void()> wait;
+    return wait;
+}
+
+void Wait() {
+    if (TestWait()) {
+        TestWait()();
+        return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(kWaitMs));
+}
 
 // A file of ours made writable (a read-only one cannot be replaced or moved over on Windows).
 void Writable(const fs::path& p) {
@@ -75,6 +87,8 @@ std::FILE* OpenNew(const fs::path& tmp, std::error_code& ec) {
 std::string Failure::Text() const {
     return file + " (" + step + ": error " + std::to_string(code) + (message.empty() ? "" : ", " + message) + ")";
 }
+
+void SetWaitForTest(std::function<void()> wait) { TestWait() = std::move(wait); }
 
 bool WriteWhole(const fs::path& p, const std::string& text, Failure* why) {
     fs::path tmp = p;   // (never p.string(): the narrow form names another file for a folder outside the PC's code page)

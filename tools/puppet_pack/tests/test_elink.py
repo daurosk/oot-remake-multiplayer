@@ -237,8 +237,8 @@ def arsenal_item_rows():
     out = []
     for m in re.finditer(r"Row\{(.*?)\}\s*,\s*\n", text, re.S):
         body = m.group(1)
-        end = text.find("Row{", m.end())
-        body += text[m.end(): end if end >= 0 else len(text)]   # (fields after an inner {...}, like .of)
+        ends = [i for i in (text.find("Row{", m.end()), text.find("\n};", m.end())) if i >= 0]   # (the last row: its table's end)
+        body += text[m.end(): min(ends) if ends else len(text)]   # (fields after an inner {...}, like .of)
         if "Kind::item" not in body:
             continue
         get = lambda p: (re.search(p, body) or [None, None])[1]  # noqa: E731

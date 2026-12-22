@@ -10626,3 +10626,46 @@ TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at t
         plan(now += 20);
     }
 }
+
+// design-sync-smoothness-0152 P5: presence's slide moves the bodies we pose, never their real Player.
+TEST_CASE("puppet slide: a posed copy is drawn off its place by it, held it is not (sync-smoothness P5)") {
+    Game g;
+    Director d;
+    MakeLive(d, g);
+    std::uint64_t now = 20;
+    Target t = At(1, 4, 5, 6);
+    d.SetInput(Wants({t}));
+    Frame(d, g, now);
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 4, 5, 6);
+    // After a hole: their place 0.5 m on, the slide takes it back to where the copy was drawn; then it dies away.
+    t = At(1, 4.5f, 5, 6);
+    t.slide = {-0.5f, 0, 0};
+    d.SetInput(Wants({t}));
+    Frame(d, g, now += 33);
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 4, 5, 6);
+    t.slide = {-0.25f, 0, 0};
+    d.SetInput(Wants({t}));
+    Frame(d, g, now += 33);
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 4.25f, 5, 6);
+    t.show = CoopPuppet::Show::hold;  // their cutscene: where the samples say
+    d.SetInput(Wants({t}));
+    Frame(d, g, now += 33);
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 4.5f, 5, 6);
+}
+
+TEST_CASE("native player: the keep never gets the slide, only the true place (sync-smoothness P5)") {
+    NativeReset reset;
+    g_native_fails.clear();
+    CoopPuppet::SetNativeAllowed(0xffffu);
+    CoopPuppet::SetNativeFail(&RecordNativeFail);
+    Game g;
+    Director d;
+    MakeNativeLive(d, g, At(1, 0, 0, 0, "Player_Child"), kBase + addr::kActorVtable, true);
+    Target t = At(1, 0, 0, 0, "Player_Child");
+    t.velocity = CoopPuppet::Vec3{0, 0, 0};
+    t.slide = {-2.5f, 0, 0};
+    t.slide_velocity = {20.0f, 0, 0};
+    d.SetInput(Wants({t}));
+    for (std::uint64_t now = 240; now < 400; now += 33) CHECK(Frame(d, g, now).empty());  // on its place: not moved
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 0, 0, 0);
+}

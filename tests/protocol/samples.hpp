@@ -116,6 +116,10 @@ inline std::vector<Message> object_messages() {
   all.push_back(FlagDigestAsk{0, 0, {5}});
   all.push_back(FlagLoad{0x9e3779b9u, 0xfffffffeu});
   all.push_back(FlagLoad{});
+  all.push_back(FlagDelta{2, 0x0123456789abcdefull, 7, 3, FlagEntry{0x11223344u, 5, FlagKind::count_delta, 1}});
+  all.push_back(FlagDelta{0, 1, 0xffffffffu, 0, FlagEntry{8, 0, FlagKind::count_delta, 0xffffffffu}});
+  all.push_back(FlagDeltaAck{16, 0x0123456789abcdefull, 7, FlagEntry{0x11223344u, 5, FlagKind::int32, 4}});
+  all.push_back(FlagDeltaAck{1, 1, 1, FlagEntry{8, 0, FlagKind::count_delta, 0}});
   all.push_back(VoiceFrame{2, 65535, 0, {0xf8, 0xff, 0xfe}});
   all.push_back(VoiceFrame{0, 7, voice::end, {}});
   all.push_back(LinkSound{2, "Pl_Voice_Attack_00"});
@@ -242,6 +246,9 @@ inline std::vector<Message> every_message() {
     all.push_back(SidePick{kHvSideOther});
     all.push_back(SideSet{3, 1});
     all.push_back(HvScore{{{1, 2, 0}, {3, 0, 4}}});
+    all.push_back(MaliceState{2, 250, 0, PossessReason::none});
+    all.push_back(MaliceState{3, 40, 7, PossessReason::no_malice});
+    all.push_back(RaiseAsk{0, 255, "Enemy_Moblin", {1.0f, 2.0f, 3.0f}});
     all.push_back(HvReady{3, 0});
     all.push_back(HvReady{0, 3});
     all.push_back(HvPreflight{0x05, {{1, 0}, {2, 0x11}}});

@@ -241,6 +241,23 @@ TEST_CASE("hv spirit: one press leaves an enemy, held on it hops to the nearest 
     CHECK(step(2300, true, false).hop_to == 3);
 }
 
+// fix-hv-stuck-form: the button was read only while the spirit was on, so the leaving press, still down, was a new one.
+TEST_CASE("hv spirit: the press that leaves an enemy, still down when the spirit comes on, does not hop") {
+    const std::vector<CoopDbno::Teammate> heroes{Hero(2, 30.0f)};
+    sp::Spirit s;
+    const auto step = [&](std::uint64_t now, bool held, bool formed) {
+        auto in = At(now, heroes);
+        in.formed = formed;
+        in.button = sp::ButtonSeen(true, formed, sp::SpiritOn(true, formed, false, false), false, held);
+        return s.Step(in);
+    };
+    step(0, false, true);
+    step(100, true, true);
+    CHECK(step(133, true, false).hop_to == 0);
+    CHECK(step(200, false, false).hop_to == 0);
+    CHECK(step(300, true, false).hop_to == 2);  // a press of its own
+}
+
 TEST_CASE("hv spirit: no leave within 3 s of a hit on the enemy") {
     const std::vector<CoopDbno::Teammate> heroes{Hero(2, 30.0f)};
     sp::Spirit s;
@@ -397,6 +414,8 @@ TEST_CASE("hv spirit glue: the pad keeps the sticks, ZL and pause, A only when t
     CHECK_FALSE(asks.down);
     CHECK(asks.hop);
     CHECK(g::AsksOf(pad::b).down);
+    CHECK(g::AsksOf(pad::y).raise);  // Y: the Malice raise, never the game's (SpiritPad above)
+    CHECK_FALSE(asks.raise);
     // design-form-buttons-0143: with the right stick as the forms button its press is the hop, never the camera's;
     // the left stick press is then the game's nothing (not passed, not a hop).
     CHECK(g::SpiritPad(all, false, pad::stick_r) == (passed & ~pad::stick_r));

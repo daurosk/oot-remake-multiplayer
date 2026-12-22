@@ -25,9 +25,14 @@ inline constexpr std::uint32_t kRetry = 600;
 inline void Frame(bool on) {
     CoopCallNote::Note& note = CoopCallNote::The();
     static std::uint32_t frame = 0;
+    static bool was_on = false;
     ++frame;
+    // fix-brain-root-null-c9a58-0152: asked at co-op's first frame too (only every kRetry frames before: a crash up to
+    // 20 s after joining had no note).
+    const bool began = on && !was_on;
+    was_on = on;
     if (note.sink() == nullptr) {
-        if (!on || frame % kRetry != 1) return;
+        if (!on || (!began && frame % kRetry != 1)) return;
         note.SetSink(reinterpret_cast<CoopCallNote::Sink>(CoopHostSym::Find("hos_crash_note")));
         if (note.sink() == nullptr) return;
     }

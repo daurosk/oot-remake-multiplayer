@@ -243,6 +243,51 @@ TEST_CASE("story: what one player leaves done in the overworld is done for the o
     }
 }
 
+TEST_CASE("story: the meeting with Zelda one player had opens the beds' dream world for both, each way (census p11)") {
+    constexpr const char* kMeet = "HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda";
+    // The beds ask for both; the scenes that keep the other player from playing the event are shared.
+    for (const char* name : {kMeet, "Market_Adult_GetLightPrelude", "HavePlayedEvent.Dm_HrlCastle_0060"}) {
+        CHECK_MESSAGE(CoopStory::Find(host::flag_hash(name)) != nullptr, name);
+    }
+    std::optional<host::SharedFlags> list;
+    CoopStory::Merge(list, true);
+    for (const bool a_meets : {true, false}) {
+        Game a;
+        Game b;
+        a.set(Key(kMeet), 0);
+        b.set(Key(kMeet), 0);
+        host::FlagWatcher wa(*list, host::FlagRole::player);
+        host::FlagWatcher wb(*list, host::FlagRole::player);
+        wa.frame(a);
+        wb.frame(b);
+        Game& from = a_meets ? a : b;
+        Game& to = a_meets ? b : a;
+        from.set(Key(kMeet), 1);
+        const auto out = (a_meets ? wa : wb).frame(from);
+        REQUIRE(out.size() == 1);
+        proto::Message m;
+        REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+        const auto* set = std::get_if<proto::FlagSet>(&m);
+        REQUIRE(set);
+        (a_meets ? wb : wa).receive(proto::Message{proto::FlagState{1, set->flags}});
+        (a_meets ? wb : wa).frame(to);
+        CHECK(to.get(Key(kMeet)) == 1);
+    }
+}
+
+TEST_CASE("story: a group that met Zelda before the meeting's flag was shared gets it (census p11)") {
+    namespace z = CoopStory::zelda;
+    CHECK(z::kMet == host::flag_hash("HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda"));
+    CHECK(z::kLastScene == host::flag_hash("HavePlayedEvent.Dm_HrlCastle_0060"));
+    CHECK(CoopStory::Find(z::kMet) != nullptr);
+    CHECK(CoopStory::Find(z::kLastScene) != nullptr);
+    CHECK(CoopStory::ZeldaMetMend(true, false));
+    CHECK_FALSE(CoopStory::ZeldaMetMend(true, true));
+    CHECK_FALSE(CoopStory::ZeldaMetMend(false, false));  // not met yet: the event must still play
+    CHECK_FALSE(CoopStory::ZeldaMetMend(std::nullopt, false));
+    CHECK_FALSE(CoopStory::ZeldaMetMend(true, std::nullopt));
+}
+
 TEST_CASE("story: a scene one player saw counts as seen for the other (issue 173)") {
     std::optional<host::SharedFlags> list;
     CoopStory::Merge(list, true);

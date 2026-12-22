@@ -2,6 +2,13 @@
 // Auto-rejoin's planner (hookshot/src/coop_auto_rejoin.h): when the last friend's game is joined again by itself.
 #include <doctest/doctest.h>
 
+#include "coop_test_paths.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 #include "coop_auto_rejoin.h"
 #include "coop_lobby_game.h"
 
@@ -429,6 +436,30 @@ TEST_CASE("auto-rejoin: a join made again after a drop keeps the game being play
     }
 }
 
+// audit-regressions-0152 finding 4: before the loop stop, a drop's tries kept the game being played for ever. The player's
+// own Join it asks for does too.
+TEST_CASE("auto-rejoin: the player's Join after the link kept dropping keeps the game being played") {
+    WayBack back;
+    CHECK_FALSE(back.Keeps("K7QX2M"));   // (no loop: a first join, the host's save)
+    CHECK_FALSE(back.Keeps(""));
+    back.Looped("forest-gang@relay.example secret");
+    CHECK(back.Keeps("forest-gang@relay.example secret"));
+    CHECK(back.Keeps(" Forest-Gang@relay.example newsecret "));   // (typed by hand, a changed password)
+    CHECK(back.Keeps("forest-gang@relay.example"));               // (a try that failed: the next one too)
+    CHECK_FALSE(back.Keeps("other-gang@relay.example secret"));   // (another game: its host's save)
+    CHECK_FALSE(back.Keeps(""));
+    back.Forget();   // (in again, hosting, or the title)
+    CHECK_FALSE(back.Keeps("forest-gang@relay.example secret"));
+    back.Looped("");
+    CHECK_FALSE(back.Keeps(""));
+    // The module's wiring: set at the loop stop, asked by every Join, ended at the title, by a Host and once in.
+    std::ifstream file(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "hookshot" / "src" / "coop_pause.cpp", std::ios::binary);
+    const std::string pause((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(pause.find("g_join_keeps = keeps_game || g_way_back.Keeps(text);") != std::string::npos);
+    CHECK(pause.find("g_way_back.Looped(") != std::string::npos);
+    CHECK(pause.find("if (CoopTitle::Up()) g_way_back.Forget();") != std::string::npos);
+}
+
 TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with reconnect on and Auto-rejoin on or off") {
     for (const bool setting : {false, true}) {
         CAPTURE(setting);
@@ -447,5 +478,53 @@ TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with rec
         for (std::uint64_t end = t + 120000; t < end; t += 500) any = p.Tick(f, t) || any;
         CHECK_FALSE(any);
         CHECK_FALSE(p.Retrying());
+    }
+}
+
+TEST_CASE("auto-rejoin: no join by itself after a refusal joining again cannot change, until the player's own") {
+    CHECK(MayJoinByItself(0, 0));         // (the start's join; a full game or a taken name is not counted)
+    CHECK_FALSE(MayJoinByItself(0, 1));   // (another version: StopsRejoin)
+    CHECK(MayJoinByItself(1, 1));         // (the player's own Join since)
+    // The planner: at the start and after a drop, one refused join and never another.
+    for (const bool drop : {false, true}) {
+        Planner p;
+        Facts f = IdleOn();
+        std::uint64_t t = 1000;
+        if (drop) {
+            f.idle = false, f.guest_in = true;
+            CHECK_FALSE(p.Tick(f, t));
+            f.idle = true, f.guest_in = false;
+        }
+        int joins = 0;
+        for (; t < 600000; t += 250) {
+            f.turned_away = false;
+            if (p.Tick(f, t)) {
+                ++joins;
+                f.turned_away = true;
+                p.Tick(f, t += 250);
+            }
+        }
+        CHECK(joins == 1);
+    }
+}
+
+// fix-reconnect-loop-breaker-0152: the last failed try is told on screen, each time (it was one log line per game run).
+TEST_CASE("auto-rejoin: giving up is told once per drop") {
+    Planner p;
+    Facts f = IdleOn();
+    std::uint64_t t = 1000;
+    p.Tick(f, t);
+    for (int drop = 0; drop < 2; ++drop) {
+        CAPTURE(drop);
+        Facts in = f;
+        in.idle = false, in.guest_in = true;
+        p.Tick(in, t += 10000);
+        int told = 0;
+        for (int i = 0; i < 400; ++i) {
+            p.Tick(f, t += 500);
+            told += p.TakeGaveUp() ? 1 : 0;
+        }
+        CHECK(told == 1);
+        CHECK(p.Why() == "gave up after 5 tries");
     }
 }

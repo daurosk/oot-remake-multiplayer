@@ -2326,5 +2326,13 @@ class CctWriterLine(unittest.TestCase):
         self.assertIsNone(pr.PROBLEM_ROUTINE.search(said + "not wrapped in this hookshot.exe: its own asks run (put back each frame)"))
 
 
+class CutsceneTheirsLine(unittest.TestCase):
+    def test_held_start_is_routine_near_misses_count(self):
+        said = "[hos host] coop: cutscene: our game started the story cutscene spot00_demo01"
+        self.assertFalse(pr.is_problem(said + ", which player 2 started here earlier (held for us): theirs, not sent"))
+        self.assertTrue(pr.is_problem(said + ", which player 2 started here earlier (held for us): could not be sent"))
+        self.assertTrue(pr.is_problem(said + ", which player 2 started here earlier: theirs, not sent"))
+
+
 if __name__ == "__main__":
     unittest.main()

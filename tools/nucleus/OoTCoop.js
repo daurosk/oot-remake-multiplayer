@@ -464,7 +464,8 @@ function coopOwnWritten(text) {
 var COOP_PLAYER_HEAD = "# This player's own co-op settings (controller, keyboard, look) on a PC where several games share one kit.\r\n" +
     "# Everything else is in the kit's coop-options.ini. Written by the game.\r\n";
 function coopPlayerKey(k) {   // (k lower case, as coopKeepKeys passes it)
-    return k === "lichii_coop_pad" || k === "lichii_coop_keyboard" || k === "color" || k.indexOf("look_") === 0;
+    return k === "lichii_coop_pad" || k === "lichii_coop_keyboard" || k === "lichii_coop_aim_stick" || k === "color" ||
+        k.indexOf("look_") === 0;
 }
 
 // `text` with key=value set (the line replaced, else added).

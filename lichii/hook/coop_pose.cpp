@@ -1104,6 +1104,8 @@ struct StateData {
     std::array<std::map<std::uint32_t, Track>, std::size_t{proto::kMaxPlayers} + 1> tracks;
     // Phase 3 of design-ocarina-songs-heard: per player and skeleton, when each bone was last in a received pose.
     std::array<std::map<std::uint32_t, std::vector<std::uint64_t>>, std::size_t{proto::kMaxPlayers} + 1> heard;
+    // design-sync-smoothness-0152 P2: each skeleton's newest PLAYER_POSE taken (order-free: a late one is not).
+    std::array<std::map<std::uint32_t, proto::SampleTime>, std::size_t{proto::kMaxPlayers} + 1> newest_pose;
     // What was last written to each puppet, to see whether the game keeps it.
     std::vector<Written> written_last;
     // puppet-anim: when each player's body pose was last written on its
@@ -1118,6 +1120,7 @@ struct StateData {
     std::uint64_t outbox_ms = 0;
     std::map<std::uint8_t, Evenness> evenness;  // the puppets' shown body pose
     unsigned sent = 0, received = 0, written = 0, refused = 0, kept = 0, overwritten = 0;
+    unsigned late = 0;  // design-sync-smoothness-0152 P2: PLAYER_POSEs older than their skeleton's newest (not taken)
     unsigned pieces_sent_n = 0, pieces_written = 0;
     // carry-fable-5 (TakeWritesOf): the one watched actor and its counts.
     std::uint64_t watch_actor = 0;
@@ -1703,7 +1706,8 @@ void OnCalcFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
         Say(s, (s.local_model.empty() ? std::string("?") : s.local_model) + " " +
                    std::to_string(s.first.size()) + " bones, " + std::to_string(s.last_size) +
                    " moving; " + std::to_string(s.sent) + " sent/s, " +
-                   std::to_string(s.received) + " received/s, " + std::to_string(s.written) +
+                   std::to_string(s.received) + " received/s (" + std::to_string(s.late) + " late), " +
+                   std::to_string(s.written) +
                    " written/s, " + std::to_string(s.refused) + " refused/s; held pieces " +
                    std::to_string(s.pieces_outbox.size()) + " ours, " +
                    std::to_string(s.pieces_sent_n) + " sent/s, " + std::to_string(s.pieces_written) +
@@ -1718,7 +1722,7 @@ void OnCalcFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
                    std::to_string(s.copies_written) + " written/s, kept " + std::to_string(s.copies_kept) +
                    ", overwritten " + std::to_string(s.copies_overwritten) + ", waiting " +
                    std::to_string(s.copies_waiting) + ", no track " + std::to_string(s.copies_unmatched) + facing);
-        s.sent = s.received = s.written = s.refused = s.kept = s.overwritten = 0;
+        s.sent = s.received = s.written = s.refused = s.kept = s.overwritten = s.late = 0;
         s.pieces_sent_n = s.pieces_written = s.navi_sent_n = 0;
         s.copies_sent_n = s.copies_written = s.copies_kept = s.copies_overwritten = s.copies_waiting = 0;
         s.copies_unmatched = 0;
@@ -2302,6 +2306,17 @@ void Receive(const proto::PlayerPose& m, std::uint64_t now_ms) {
     State& s = S();
     std::lock_guard lock(s.mutex);
     if (m.player_number == 0 || m.player_number >= s.tracks.size()) return;
+    // design-sync-smoothness-0152 P2: PLAYER_POSE comes order-free. One older than the newest taken for its skeleton
+    // came late: drawn as the newest it would pull the limbs back for a frame; the newer one already said more.
+    // (The parts of one send share its stamp: equal is not late.)
+    {
+        proto::SampleTime& newest = s.newest_pose[m.player_number][m.skeleton];
+        if (proto::late_stamp(m.time, newest)) {
+            ++s.late;
+            return;
+        }
+        if (m.time.server_time_us != 0) newest = m.time;
+    }
     auto& tracks = s.tracks[m.player_number];
     auto& track = tracks[m.skeleton];
     // jitter-3: its sample time on our clock (sane: not ahead, not stale).
@@ -2332,6 +2347,7 @@ void Receive(const proto::PlayerPose& m, std::uint64_t now_ms) {
         tracks.erase(oldest);
     }
     std::erase_if(s.heard[m.player_number], [&](const auto& kv) { return !tracks.contains(kv.first); });
+    std::erase_if(s.newest_pose[m.player_number], [&](const auto& kv) { return !tracks.contains(kv.first); });
     ++s.received;
 }
 

@@ -280,7 +280,9 @@ bool Spaced(std::string_view key) {
 }  // namespace
 
 bool PlayerKey(std::string_view key) {
-    return key == "LICHII_COOP_PAD" || key == "LICHII_COOP_KEYBOARD" || key == "color" || key.rfind("look_", 0) == 0;
+    // (LICHII_COOP_AIM_STICK goes with the controller: one game's one-stick pad never changes the other games' sticks)
+    return key == "LICHII_COOP_PAD" || key == "LICHII_COOP_KEYBOARD" || key == "LICHII_COOP_AIM_STICK" || key == "color" ||
+           key.rfind("look_", 0) == 0;
 }
 
 namespace {
@@ -534,6 +536,7 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     }
     o.map_names = !Off(IniGet(options_ini, "LICHII_COOP_MAP_NAMES"));
     o.name_tags = !Off(IniGet(options_ini, "LICHII_COOP_NAME_TAGS"));   // (on unless 0: player-markers-toggle-0144)
+    o.aim_stick = CoopAimStick::FromKey(IniGet(options_ini, "LICHII_COOP_AIM_STICK").value_or(""));   // (all off: no line)
     o.others_models = !Off(IniGet(options_ini, "LICHII_COOP_OTHERS_MODELS"));   // (on unless 0: design-custom-models-0145)
     o.enemy_hearts = On(IniGet(options_ini, "LICHII_COOP_ENEMY_HEARTS"));   // (off unless on: design-enemy-health-display)
     // The relay lines Host.bat reads too (coop-options.ini, "Advanced: relay"): the Multiplayer tab's Host uses them
@@ -697,6 +700,10 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
     o = IniUnset(o, "LICHII_COOP_HUD_SIZE");   // (0.11.8's "Player list" size, removed: a kit's old line goes)
     o = map_names ? IniUnset(o, "LICHII_COOP_MAP_NAMES") : IniSet(o, "LICHII_COOP_MAP_NAMES", "0", false);
     o = name_tags ? IniUnset(o, "LICHII_COOP_NAME_TAGS") : IniSet(o, "LICHII_COOP_NAME_TAGS", "0", false);
+    {   // (design-n64-aim-stick-0152: a line only while a seat is not off, so an untouched file stays as it was)
+        const std::string aim = CoopAimStick::ToKey(aim_stick);
+        o = aim.empty() ? IniUnset(o, "LICHII_COOP_AIM_STICK") : IniSet(o, "LICHII_COOP_AIM_STICK", aim, false);
+    }
     o = others_models ? IniUnset(o, "LICHII_COOP_OTHERS_MODELS") : IniSet(o, "LICHII_COOP_OTHERS_MODELS", "0", false);
     o = enemy_hearts ? IniSet(o, "LICHII_COOP_ENEMY_HEARTS", "1", false) : IniUnset(o, "LICHII_COOP_ENEMY_HEARTS");
     options_ini = std::move(o);
@@ -751,6 +758,7 @@ std::vector<std::pair<std::string, std::string>> Options::Environment() const {
         {"LICHII_COOP_MAP", map_players ? "" : "0"},
         {"LICHII_COOP_MAP_NAMES", map_names ? "" : "0"},
         {"LICHII_COOP_NAME_TAGS", name_tags ? "" : "0"},
+        {"LICHII_COOP_AIM_STICK", CoopAimStick::ToKey(aim_stick)},
         {"LICHII_COOP_OTHERS_MODELS", others_models ? "" : "0"},
         {"LICHII_COOP_ENEMY_HEARTS", enemy_hearts ? "1" : ""},
         {"LICHII_COOP_COME_BACK", !come_back ? "0" : come_back_start ? "start" : ""},
@@ -1166,6 +1174,17 @@ std::vector<std::string> VpnLines(const std::vector<LanAddress>& vpn, std::uint1
 }
 
 
+namespace {
+
+// A status message ("the relay does not know this join code") as a line of the page.
+std::string AsSentence(std::string text) {
+    if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
+    if (!text.empty() && text.back() != '.' && text.back() != '?' && text.back() != '!') text += '.';
+    return text;
+}
+
+}  // namespace
+
 std::vector<std::string> PlainStatus(const HostView& v) {
     std::vector<std::string> out;
     if (v.host && v.problem == HOS_COOP_PROBLEM_BAD_CODE && !v.invite.empty()) {   // the friend's answer code
@@ -1247,6 +1266,16 @@ std::vector<std::string> PlainStatus(const HostView& v) {
             return {"Player 1's game on this PC could not be reached.",
                     "Check that game 1 is still open and hosting, then press Join again (no code is needed).",
                     "Still nothing: close every game and start Local Co-op again."};
+        }
+        // (fix-refusal-text-in-game-0152: what the relay, Steam or the password check said was in the log only here, under
+        // "check the code": too many wrong codes, say, needs a wait)
+        if (!v.message.empty()) {
+            if (v.problem == HOS_COOP_PROBLEM_RELAY_JOIN || v.problem == HOS_COOP_PROBLEM_STEAM) {
+                return {"Your friend could not be reached.", AsSentence(v.message)};
+            }
+            if (v.problem == HOS_COOP_PROBLEM_NO_PASSWORD || v.problem == HOS_COOP_PROBLEM_BAD_PASSWORD) {
+                return {AsSentence(v.message)};
+            }
         }
         return {"Your friend could not be reached.",
                 "Check that they are hosting right now and that the code is their newest one.",

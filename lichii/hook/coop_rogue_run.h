@@ -140,6 +140,29 @@ bool BackInRun(bool said_left, const MeInfo& now);
 // A guest's Rejoin run: the host's run is the one we left (done_run_id) and still takes players (gather, countdown or
 // waves: the existing mid-run join); over / result / leaving: wait for the host's next one.
 bool RejoinOpen(const std::optional<RunInfo>& host, std::uint32_t done_run_id);
+
+// ---- design-trial-midrun-players-0152 P2: a player who comes to a run already on chooses it (Join run). ----
+// A guest with no run of its own hears the host's run in `state`: too late to be taken along unasked (it is out of that
+// run, the done-run state, until Join run). asked: it was there for the run's gather, or asked for it (Join / Rejoin run).
+bool LateJoin(bool was_idle, RunState state, bool asked);
+// A guest whose trip reached the arena in wave `arrived_wave`: it is in the arena (trial_me in_arena: counted, standing,
+// its picks) from the next wave's start; in a gather or countdown at once. Until then it says travelling.
+bool ArriveAt(std::uint16_t arrived_wave, std::uint16_t wave, RunState state);
+// A player not seen in the arena before in this run says in_arena now.
+bool JoinedRun(bool seen_in, const MeInfo& now);
+// The banner that a run is on, for a player out of it who was never in it: once, then at each of the next two waves.
+inline constexpr int kLateLines = 3;
+bool LateLineDue(int said, std::uint16_t said_wave, const RunInfo& host);
+// What each game still in the run says of another player, from his trial_me (one PlayerSeen a player and run).
+struct PlayerSeen {
+    bool part = false;   // he was there for the gather, or seen in the arena: his leaving is news
+    bool in = false;     // seen in the arena
+    bool left = false;   // "left the run" said
+};
+enum class RunNews : std::uint8_t { none, left, back, joined };
+// first: our first look at this run (whoever is in the arena then was there before us: nothing to say).
+RunNews NewsOf(PlayerSeen& p, const MeInfo& now, std::uint32_t run_id, RunState state, bool first);
+
 std::vector<std::uint8_t> PackMe(const MeInfo& m);
 std::optional<MeInfo> UnpackMe(std::span<const std::uint8_t> b);
 

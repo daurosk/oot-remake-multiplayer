@@ -71,6 +71,7 @@
 #include "coop_own_record.h"
 #include "coop_race_mode.h"
 #include "coop_boss_beaten.h"
+#include "coop_end_stage.h"
 #include "coop_frame_clock.h"
 #include "coop_show_delay.h"  // interactions-smooth P6: the show delay's floor
 #include "coop_boss_scenes.h"
@@ -705,6 +706,7 @@ public:
         config.pc_parts = [](const coop::protocol::IdPublicKey& host) { return coop::net::this_pc().parts_for(host); };
         config.join_password = settings_.password;
         config.steam_link_port = settings_.steam_link_port;   // (Steam guest links; 0: none)
+        config.from_menu = settings_.from_menu;   // (a refusal's words)
         config.first_way = settings_.first_way;   // (Steam ways: the "ways" line's name of the way in)
         config.log = [](const std::string& line) { LOG_INFO(Core, "{}", line); };
         if (!settings_.hosting) config.link_loop = CoopLobby::LinkLoop();   // fix-reconnect-loop-breaker-0152
@@ -1141,6 +1143,7 @@ public:
         CoopTeleport::OnEvent(event, client);  // /teleport (docs/setup.md "Chat commands")
         CoopPvp::OnEvent(event, client);  // PvP (docs/play-online.md "PvP")
         CoopHvSideGame::OnEvent(event, client);  // Heroes vs Villains sides and rounds (docs/heroes-villains.md)
+        CoopHvSpiritGame::OnEvent(event);  // who is in a boss room, for a spirit at its door
         CoopHvSetupGame::OnEvent(event, client);  // its setup page: HV_READY, HV_PREFLIGHT, HV_SETUP (design-hv-setup-menu-0144)
         CoopHvGame::OnEvent(event, client);  // Heroes vs Villains possession (step 3)
         CoopPartyWait::OnEvent(event, client);  // wait for the party (docs/party-wait.md)
@@ -1560,7 +1563,9 @@ public:
                 // Row 336: a lock-only event (class live in 0.12.0) whose set is given up lands as it did there.
                 // B1 (Dark Link's room): another game's room lock waits at the door until our Link is inside.
                 std::optional<CoopEventResult::FightHere> fight;
+                std::optional<std::array<float, 3>> link_at;  // fix-lockroom-clear-0152: the nearest asker for a replay
                 if (reading && reading->scene) {
+                    link_at = std::array<float, 3>{reading->position[0], reading->position[1], reading->position[2]};
                     fight = CoopEventResult::FightHere{
                         {reading->position[0], reading->position[1], reading->position[2]},
                         coop::host::GameFlags(*memory)
@@ -1569,7 +1574,9 @@ public:
                 }
                 result_hold = CoopEventResult::HoldFor(hold_scene_, event_result_.Applied(), played, have_key,
                                                        event_result_.GivenUp(result_held_events_, SteadyMs(),
-                                                                             OurLinkInEvent(reading)),
+                                                                             OurLinkInEvent(reading),
+                                                                             CoopEventResult::AllDead(hold_scene_),
+                                                                             link_at),
                                                        fight);
                 const std::pair<std::size_t, std::size_t> waits{result_hold.waiting_keys.size(),
                                                                 result_hold.waiting.size()};
@@ -2429,6 +2436,49 @@ public:
             }
             for (const std::string& line : boss_beaten_.TakeNotes()) {
                 LOG_INFO(Core, "coop: boss: {}", line);
+            }
+            // The group's Ganondorf is dead and our Link stands in his castle with no death event of ours: into the
+            // escape, by the scene change his death setting asks (coop_end_stage.h). Alone, in a race, a Trial of
+            // Courage run or a Heroes vs Villains round: never (no record, or not the story's end).
+            {
+                const auto dead = [&](std::uint8_t boss) {
+                    return std::find(beaten.begin(), beaten.end(), boss) != beaten.end();
+                };
+                const bool story = report.connected && !report.race && !CoopRogue::RunOn() &&
+                                   !CoopHvSideGame::RoundRunning();
+                CoopEndStage::Local end;
+                end.scene = view.scene;
+                end.ganondorf_dead = story && dead(CoopEndStage::kGanondorf);
+                end.ganon_dead = dead(CoopEndStage::kGanon);
+                if (end.ganondorf_dead && view.scene && *view.scene == CoopEndStage::kCastle) {
+                    end.free = at && reading && reading->link_actor && !reading->event_running.value_or(true) &&
+                               !reading->in_menu.value_or(false) && CoopDbno::OurState() == CoopDbno::State::up;
+                    end.death_may_run = CoopBoss::DeathMayRun(CoopEndStage::kGanondorf);
+                    if (const auto boss = CoopBoss::BossOfScene(*view.scene)) {
+                        end.boss_here = CoopObjects::LastBossAlive(boss->bodies).has_value();
+                    }
+                    const auto phase = CoopTeleport::MapChangePhase(CoopEndStage::kEscape);
+                    end.asking = phase == CoopTeleport::MapAsk::Phase::held ||
+                                 phase == CoopTeleport::MapAsk::Phase::asked || CoopTeleport::Underway();
+                }
+                const CoopBoss::DeathScenes scenes = CoopBoss::DeathScenesOf(CoopEndStage::kGanondorf);
+                end.death_ran = scenes.ran;
+                end.hitter_watching = scenes.playing;
+                const auto step = end_stage_.Tick(end, CoopEvery::NowUs());
+                if (!step.log.empty()) {
+                    LOG_INFO(Core, "coop: {}", step.log);
+                }
+                // (teleport off: no set either, or our game would have neither its Ganondorf nor a way on)
+                if (step.ask && CoopTeleport::MapChange(std::string(CoopEndStage::kEscape),
+                                                        std::string(CoopEndStage::kEscapeStart))) {
+                    // The change is only held here and asked from a later step (CoopTeleport::Frame), so the set is in
+                    // first, his death setting's own order: Defeat_Ganon to Step06, then the escape reserved.
+                    for (const CoopBossBeaten::Write& w :
+                         CoopBossBeaten::GiveNow(CoopEndStage::kGanondorf, read_flag)) {
+                        const bool ok = CoopBossBeaten::WriteTo(boss_io, w);
+                        LOG_INFO(Core, "coop: end stage: {} {}", w.name, ok ? "written" : "could not be written");
+                    }
+                }
             }
         }
         {  // our own key spends, for the locks' give-back (docs/dungeon.md, "Locked doors")
@@ -4293,7 +4343,7 @@ private:
             break;
         case EventKind::refused:
             note_ = (event.refuse_reason == coop::protocol::RefuseReason::host_ended ? std::string() : "refused: ") +
-                    std::string(coop::net::refuse_text(event));
+                    coop::net::refuse_text(event);
             LOG_WARNING(Core, "coop: server {}", note_);
             LogLinkEnd(event);
             break;
@@ -4523,6 +4573,7 @@ private:
     bool sharing_ = false;  // a flag list is shared; set by Begin
     CoopBoss::StaleBossFlags stale_boss_;  // issue 148: shut boss doors from older builds
     CoopBossBeaten::AliveDue boss_alive_;  // rows 159/669: BOSS_ALIVE due after our own save load until sent (host)
+    CoopEndStage::Follower end_stage_;     // design-final-castle-escape-0152: into the escape with the party
     CoopBossBeaten::Apply boss_beaten_;    // G2: a boss the group beat, given to a game that did not see it die
     std::string_view boss_shut_in_name_;  // issue 148: CoopBoss::ShutInFlag, and its hash
     std::uint32_t boss_shut_in_hash_ = 0;
@@ -6010,6 +6061,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
             mend_since_us.NewLoad();  // the title or a load: nothing to read yet
         }
     }
+    CoopObjects::GsItemsSolo(system, solo_running);  // a randomizer's Gold Skulltula items (coop_gs_item.h)
     // map-icons-255-4: the play-test bridge's map change warps (an entrance, a boss stage, the other age) with no
     // session: CoopTeleport::MapChange only stores the ask, and only CoopTeleport::Frame carries it out (and keeps the
     // arrival's starter and the event window), which the session's frame calls. Called here while it has one under
@@ -6694,6 +6746,7 @@ bool Begin(Settings settings) {
         return false;
     }
     g_started = true;  // Start() then reads no coop.ini
+    settings.from_menu = true;
     LOG_INFO(Core, "coop: on (from the menu), server {}:{}, name '{}', join password {}", settings.server,
              settings.port, settings.name, settings.password.empty() ? "none" : "set");
     if (g_chosen_color) {

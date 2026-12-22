@@ -345,15 +345,15 @@ std::vector<Player> Players(const coop::net::Client& client) {
 // design-unstuck-row-0143 phase 2: the fall loop acts. Due (3 void-outs in 30 s in this scene) and not held (the
 // game's own respawn has ended: no load, no event, a ground verb; not down, carried or in a round): the nearest
 // partner standing in our scene is asked (Beside, same scene only); no partner, refused, another scene or no answer in
-// FallRescue::kAnswerUs: PlanUnstuck's target, the cooldown ignored. Either placing starts the cooldown and empties the
-// count. Present thread, in a session (UnstuckFrame).
+// FallRescue::kAnswerUs: PlanUnstuck's target (on the first frame not held), the cooldown ignored. Either placing
+// starts the cooldown and empties the count. Present thread, in a session (UnstuckFrame).
 void FallFrame(Core::System& system, std::uint64_t main_base, const Local& local, coop::host::Session& session,
                std::uint64_t server_now_us, std::uint64_t now, UnstuckIn in, std::vector<std::string>& lines) {
     Glue& g = TheGlue();
     const bool due = g.falls.Due();
     if (g.rescue.Asking() && !due) {
         g.rescue.Drop();  // the scene changed meanwhile (the count emptied): nothing more of this fall loop
-        LOG_INFO(Core, "coop: unstuck: you kept falling: dropped (the scene changed)");
+        LOG_INFO(Core, "coop: unstuck: you kept falling: dropped (the scene changed, or held off too long)");
         return;
     }
     if (!due && !g.rescue.Asking()) {
@@ -397,7 +397,7 @@ void FallFrame(Core::System& system, std::uint64_t main_base, const Local& local
         LOG_INFO(Core, "coop: unstuck: you kept falling ({} in {} s): asking player {} (same scene) to stand beside",
                  FallLoop::kFalls, FallLoop::kWindowUs / 1'000'000, step.partner->number);
         if (!Beside(step.partner->number, step.partner->name, Asker::unstuck)) {
-            g.rescue.Drop();  // teleport off: the target on the next frame
+            g.rescue.NotAsked();  // teleport off: the target on the next frame
         }
         break;
     case FallRescue::Kind::beside:
@@ -413,15 +413,16 @@ void FallFrame(Core::System& system, std::uint64_t main_base, const Local& local
         g.falls.Clear();  // placed or refused: this fall loop is over
         if (const auto* no = std::get_if<UnstuckNo>(&plan)) {
             lines.push_back(UnstuckLine(*no, in));
-            LOG_INFO(Core, "coop: unstuck: you kept falling: refused: {}", lines.back());
+            LOG_INFO(Core, "coop: unstuck: you kept falling: refused: {} ({}, in {})", lines.back(),
+                     FallWhyText(step.why), local.scene.value_or("-"));
             break;
         }
         const UnstuckPlan& p = std::get<UnstuckPlan>(plan);
         const bool ok = CoopBoss::MoveLink(system, main_base, CoopBoss::Vec{p.place.x, p.place.y, p.place.z});
-        LOG_INFO(Core, "coop: unstuck: you kept falling: {} {} of {}: place move to {:.1f} {:.1f} {:.1f}: {}",
+        LOG_INFO(Core, "coop: unstuck: you kept falling: {} {} of {}: place move to {:.1f} {:.1f} {:.1f}: {} ({})",
                  p.kind == UnstuckPlan::Kind::fight_arrival ? "fight arrival" : "entrance",
                  p.start.empty() ? "-" : p.start, p.scene, p.place.x, p.place.y, p.place.z,
-                 ok ? "asked" : "NOT asked");
+                 ok ? "asked" : "NOT asked", FallWhyText(step.why));
         if (ok) {
             g.unstuck_moved_us = now;
             lines.push_back(FallDoneLine(p));
@@ -631,7 +632,7 @@ void UnstuckFrame(Core::System& system, std::uint64_t main_base, const Local& lo
                   std::uint64_t server_now_us, std::uint64_t now) {
     Glue& g = TheGlue();
     const std::optional<std::int32_t> verb = CoopPuppet::OurLinkMainVerb();
-    if (const auto n = g.falls.Add(verb, local.scene, now)) {
+    if (const auto n = g.falls.Add(verb, local.scene, now, local.event)) {
         LOG_INFO(Core, "coop: unstuck: void fall seen ({} in {} s) in {}", *n, FallLoop::kWindowUs / 1'000'000,
                  local.scene.value_or("-"));
     }

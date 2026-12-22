@@ -741,6 +741,8 @@ struct SessionView {
     std::string lan_game;                 // a game's view: the game picked, as its row said it
     std::string turned_away;              // a guest the host's game turned away (kicked, banned, full: the Lobby's
                                           // refusal, its short reason), "" not; Leave, then join again
+    std::string turned_next;              // what helps instead of joining again, for co-op the launcher started
+                                          // (coop::net::refuse_next_step: another release, a wrong password); "" none
     bool banned = false;                  // (by the host's ban: joining again cannot work)
     bool link_loop = false;               // (not by the host: the link kept dropping, CoopLobby::Seen::link_loop)
     std::string host_password;            // the host's Session view: the join password, once A asked for it

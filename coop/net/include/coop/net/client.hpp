@@ -111,6 +111,7 @@
 #include <vector>
 
 #include "coop/net/clock.hpp"
+#include "coop/net/how_to_update.hpp"
 #include "coop/net/path_pair.hpp"
 #include "coop/net/peer_links.hpp"
 #include "coop/net/path_mark.hpp"
@@ -224,6 +225,9 @@ struct ClientConfig {
   // every client of the game run). Unset: the client tries for as long as it runs. Never counts for a game that hosts
   // on this PC (HOST names us, over 127.0.0.1).
   std::shared_ptr<LinkLoopRule> link_loop;
+  // The player joined (or hosted) in the game's own menu, not with the game's start (Join.bat, coop.ini): only the
+  // words of a refusal follow it (Event::from_menu, refuse_text).
+  bool from_menu = false;
   // The game's log for the links' lines ("coop: net: Steam link with P3 up"); empty: none.
   std::function<void(const std::string&)> log;
 };
@@ -234,6 +238,10 @@ struct ClientConfig {
 // flag ENet sends it reliably, and on a lossy VPN one lost fragment held
 // the channel until the timeout (issue 143).
 std::uint32_t packet_flags(std::uint8_t channel);
+// design-sync-smoothness-0152 P2: the same, plus ENet's unsequenced flag for a message type sent order-free
+// (protocol::order_free): a late packet is handed over, not dropped. One longer than a datagram is still sent as
+// unreliable fragments (ENet only sends a packet that fits one datagram unsequenced).
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type);
 
 // Row 544: the calling thread, a network pump (this game's client, or the server a hosting game runs), raised to the
 // game's own highest thread priority. Longshot runs its process ABOVE_NORMAL and its game threads at ABOVE_NORMAL and
@@ -375,6 +383,8 @@ struct Event {
   // typed), so a wrong password means that host asks for its password on its
   // own network too (docs/protocol.md "Same network").
   bool same_network_key = false;
+  // refused: ClientConfig::from_menu, so refuse_text says what to do in the way this player joined.
+  bool from_menu = false;
   // refused wrong_world (seed gate, docs/seed-gate.md): what the host plays (its seeds, its randomizer settings).
   std::optional<protocol::JoinWorld> world;
   DropReason drop_reason = DropReason::none;  // connect_failed, disconnected
@@ -442,15 +452,24 @@ std::uint32_t link_timeout_ms(const ClientConfig& config);
 // Longest chat text in characters (code points), as in the protocol.
 inline constexpr std::size_t kMaxChatChars = protocol::kMaxChatChars;
 
-// Text to show for a refusal, "unknown reason" for one this build does not know.
+// Text to show for a refusal, "unknown reason" for one this build does not know. The Windows launcher's words;
+// a game shows refuse_text.
 std::string_view refuse_reason_text(protocol::RefuseReason reason);
 
 // Text to show for a `refused` event. A wrong join password on an automatic
 // reconnect means the host started its server again (each start makes a new
 // password and invite; issue 85), so it says that; a wrong password for the
 // same-network key means the host on this network asks for its password
-// (row 251), so it says that; else refuse_reason_text.
-std::string_view refuse_text(const Event& event);
+// (row 251), so it says that; else refuse_reason_text. The part after the
+// first ':' says what to do in the way the player joined (Event::from_menu:
+// the menu's rows, else the launcher's files) on this system; the part before
+// it is the same for all (the menus' rows, the problem report's filters).
+std::string refuse_text(const Event& event, bool on_linux = kOnLinux);
+
+// What the player does next after a `refused` event, one sentence for the menus' row under the reason; "" for none of
+// its own (the caller's plain "join again" words). From the menu nearly every reason has one; from the launcher only
+// those that joining again cannot help.
+std::string refuse_next_step(const Event& event, bool on_linux = kOnLinux);
 
 class Client {
  public:
@@ -812,6 +831,8 @@ class Client {
   bool run_world_ = false;
   // Each player's world as its newest sample named it on the wire: 0 not known, 1 the story, 2 a run.
   std::array<std::uint8_t, protocol::kMaxPlayers + 1> world_of_{};
+  // design-sync-smoothness-0152 P2: the newest PLAYER_SAMPLE taken from each player (protocol::late_stamp).
+  std::array<protocol::SampleTime, protocol::kMaxPlayers + 1> newest_sample_{};
   std::size_t other_world_time_dropped_ = 0;
 
   std::map<FlagKey, protocol::FlagEntry> flags_;

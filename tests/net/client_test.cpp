@@ -631,6 +631,7 @@ TEST_CASE("client: a JOIN_CHALLENGE is answered once with the proof of the join 
   FakeServer server;
   ClientConfig config = config_for(server);
   config.join_password = "hunter2";
+  config.from_menu = true;
   Client client(config);
   Events events;
   REQUIRE(client.start());
@@ -662,6 +663,7 @@ TEST_CASE("client: a JOIN_CHALLENGE is answered once with the proof of the join 
   CHECK(refuse_reason_text(refused.refuse_reason).starts_with("wrong join password"));
   // A join the player started keeps the plain wrong-password text.
   CHECK_FALSE(refused.reconnecting);
+  CHECK(refused.from_menu);
   CHECK(refuse_text(refused).starts_with("wrong join password"));
   CHECK(client.state() == State::refused);
 }
@@ -799,6 +801,65 @@ TEST_CASE("client: an unknown refusal reason is kept") {
   const Event& refused = events.all[*events.find(EventKind::refused)];
   CHECK(static_cast<int>(refused.refuse_reason) == 99);
   CHECK(refuse_reason_text(refused.refuse_reason) == "unknown reason");
+}
+
+// fix-refusal-text-in-game-0152: the next step names what the player used to join: the menu's rows, or the launcher's
+// files, on this system. The words before the first ':' (menu rows, problem report filters) are the same for all.
+TEST_CASE("client: a refusal's next step follows how the player joined, and the system") {
+  using R = proto::RefuseReason;
+  const auto has = [](const std::string& text, const char* word) { return text.find(word) != std::string::npos; };
+  const auto head = [](std::string_view text) { return std::string(text.substr(0, text.find(':'))); };
+  Event e;
+  e.kind = EventKind::refused;
+  for (const R reason : {R::wrong_protocol_version, R::wrong_game_build, R::server_full, R::name_taken, R::bad_name,
+                         R::bad_password, R::kicked, R::banned, R::not_let_in, R::wrong_coop_version, R::wrong_world,
+                         R::world_not_ready, R::mods_differ, R::no_player_key, R::not_encrypted, R::host_ended}) {
+    e.refuse_reason = reason;
+    for (const bool menu : {false, true}) {
+      for (const bool on_linux : {false, true}) {
+        for (const bool reconnecting : {false, true}) {
+          INFO("reason ", static_cast<int>(reason), " menu ", menu, " linux ", on_linux, " again ", reconnecting);
+          e.from_menu = menu;
+          e.reconnecting = reconnecting;
+          const std::string text = refuse_text(e, on_linux);
+          const std::string next = refuse_next_step(e, on_linux);
+          if (menu || on_linux) {   // (a .bat file is the Windows launcher's only)
+            CHECK_FALSE(has(text, ".bat"));
+            CHECK_FALSE(has(next, ".bat"));
+          }
+          if (!on_linux) CHECK_FALSE(has(text + next, ".sh"));
+          if (!(reason == R::bad_password && reconnecting)) CHECK(head(text) == head(refuse_reason_text(reason)));
+          if (menu) CHECK(next.empty() == (reason == R::host_ended));
+          // The Windows launcher keeps its words.
+          if (!menu && !on_linux && !reconnecting) CHECK(text == refuse_reason_text(reason));
+        }
+      }
+    }
+  }
+  e.reconnecting = false;
+  e.refuse_reason = R::bad_password;
+  e.from_menu = true;
+  CHECK(has(refuse_text(e, false), "Password row"));
+  CHECK(has(refuse_next_step(e, false), "Password row"));
+  e.from_menu = false;
+  CHECK(has(refuse_text(e, false), "Join.bat"));
+  CHECK(has(refuse_next_step(e, false), "Join.bat"));
+  CHECK(refuse_next_step(e, true).empty());
+  e.refuse_reason = R::wrong_protocol_version;
+  for (const bool menu : {false, true}) {
+    e.from_menu = menu;
+    CHECK(has(refuse_text(e, true), "start-squadala.sh"));
+    CHECK(has(refuse_next_step(e, true), "start-squadala.sh"));
+  }
+  // The host's own password on its network, and a reason of a newer server.
+  e.refuse_reason = R::bad_password;
+  e.same_network_key = true;
+  CHECK(refuse_text(e, false).starts_with("this host asks for its join password on its own network too"));
+  CHECK(has(refuse_next_step(e, false), "Password row"));
+  e.same_network_key = false;
+  e.refuse_reason = static_cast<R>(99);
+  CHECK(refuse_text(e, false) == "unknown reason");
+  CHECK(refuse_next_step(e, false).empty());
 }
 
 TEST_CASE("client: a version refusal tells the player to update every kit (0.11.5 vs 0.11.6)") {
@@ -2897,6 +2958,73 @@ int queued(ENetPeer* peer, enet_uint8 command) {
   return n;
 }
 }  // namespace
+
+TEST_CASE("client: an order-free type goes unsequenced when it fits a datagram (design-sync-smoothness-0152 P2)") {
+  const auto flags = [](std::uint8_t channel, proto::MessageType type) {
+    return coop::net::packet_flags(channel, static_cast<std::uint16_t>(type));
+  };
+  constexpr std::uint32_t kFree = ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT | ENET_PACKET_FLAG_UNSEQUENCED;
+  // The types whose receivers place by stamp or drop a late one (protocol::order_free).
+  CHECK(flags(proto::kChannelPlayerSamples, proto::MessageType::player_sample) == kFree);
+  CHECK(flags(proto::kChannelPlayerSamples, proto::MessageType::player_pose) == kFree);
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::object_sample) == kFree);
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::platform_clock) == kFree);
+  CHECK(flags(proto::kChannelVoice, proto::MessageType::voice_frame) == kFree);
+  // The others on the same channels stay sequenced.
+  for (const auto type : {proto::MessageType::navi_sample, proto::MessageType::lift_place,
+                          proto::MessageType::player_input, proto::MessageType::player_ride,
+                          proto::MessageType::mirror_body, proto::MessageType::form_moves,
+                          proto::MessageType::local_sample}) {
+    CAPTURE(static_cast<int>(type));
+    CHECK_FALSE(proto::order_free(type));
+    CHECK(flags(proto::kChannelPlayerSamples, type) == ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+  }
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::world_move) == ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+  CHECK(flags(proto::kChannelObjectSamples, proto::MessageType::platform_counter) ==
+        ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+  // A reliable channel is never made unsequenced, whatever the type says.
+  CHECK(flags(proto::kChannelSession, proto::MessageType::player_sample) == ENET_PACKET_FLAG_RELIABLE);
+  CHECK(flags(proto::kChannelOwnership, proto::MessageType::object_sample) == ENET_PACKET_FLAG_RELIABLE);
+  CHECK(flags(proto::kChannelPlayerSamples, proto::MessageType{0}) == ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
+
+  // late_stamp: older than the newest and at most kLateStampUs behind; equal, newer, no stamp or far behind are not.
+  CHECK(proto::late_stamp(9'950'000, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(10'000'000, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(10'050'000, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(0, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(5, 0));
+  CHECK(proto::late_stamp(10'000'000 - proto::kLateStampUs, 10'000'000));
+  CHECK_FALSE(proto::late_stamp(10'000'000 - proto::kLateStampUs - 1, 10'000'000));
+
+  // With a sequence: an older stamp sent later is the sender's clock moved back, not a late packet.
+  CHECK(proto::late_stamp(proto::SampleTime{9'950'000, 41}, proto::SampleTime{10'000'000, 42}));
+  CHECK_FALSE(proto::late_stamp(proto::SampleTime{9'950'000, 43}, proto::SampleTime{10'000'000, 42}));
+  CHECK_FALSE(proto::late_stamp(proto::SampleTime{9'950'000, 1}, proto::SampleTime{10'000'000, 0xffffffffu}));  // wraps
+  CHECK(proto::late_stamp(proto::SampleTime{9'950'000, 0}, proto::SampleTime{10'000'000, 42}));
+
+  // On the wire: one that fits a datagram is ENet's SEND_UNSEQUENCED (a late one is handed over, not dropped); one
+  // longer still goes as unreliable fragments, never reliably.
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_as(client, server, events, 2, {{1, "Saria"}});
+  ENetPeer* peer = server.last_peer;
+  REQUIRE(peer != nullptr);
+  server.service();  // nothing else left queued
+  std::vector<std::uint8_t> fits(200, 0x55);
+  REQUIRE(enet_peer_send(peer, proto::kChannelObjectSamples,
+                         enet_packet_create(fits.data(), fits.size(),
+                                            flags(proto::kChannelObjectSamples, proto::MessageType::object_sample))) == 0);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_UNSEQUENCED) == 1);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE) == 0);
+  std::vector<std::uint8_t> big(3000, 0x55);
+  REQUIRE(enet_peer_send(peer, proto::kChannelPlayerSamples,
+                         enet_packet_create(big.data(), big.size(),
+                                            flags(proto::kChannelPlayerSamples, proto::MessageType::player_pose))) == 0);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE_FRAGMENT) == 3);
+  CHECK(queued(peer, ENET_PROTOCOL_COMMAND_SEND_FRAGMENT) == 0);
+}
 
 TEST_CASE("client: a sample longer than a datagram stays unreliable, in unreliable fragments") {
   // Issue 143 review: ENet sends a packet on an unreliable channel that does

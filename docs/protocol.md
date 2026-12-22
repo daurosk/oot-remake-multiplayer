@@ -30,9 +30,11 @@ Each rule answers a way the TotK online sync was seen to break.
 | 0 | reliable, ordered | handshake, lobby, chat, player state flags (paused, loading, cutscene) |
 | 1 | reliable, ordered | shared progress (flags, items, dungeon state) |
 | 2 | reliable, ordered | ownership and damage events |
-| 3 | unreliable, sequenced | player samples (position, rotation, animation) |
-| 4 | unreliable, sequenced | object and enemy samples from their owners |
-| 5 | unreliable, sequenced | proximity voice (`VOICE_FRAME`, protocol 11) |
+| 3 | unreliable, sequenced (order-free types: unsequenced) | player samples (position, rotation, animation) |
+| 4 | unreliable, sequenced (order-free types: unsequenced) | object and enemy samples from their owners |
+| 5 | unreliable, unsequenced | proximity voice (`VOICE_FRAME`, protocol 11) |
+
+- Order-free sends (design-sync-smoothness-0152 P2, 0.15.2, no protocol change): ENet's sequenced mode throws away an unreliable packet that arrives after a later-sent one on its channel, and channels 3 and 4 each carry many streams (every player's samples and poses, every object's samples), so one reorder cost some other stream its sample. `PLAYER_SAMPLE`, `PLAYER_POSE`, `OBJECT_SAMPLE`, `PLATFORM_CLOCK` and `VOICE_FRAME` are sent unsequenced (`order_free` in `coop/protocol/messages.hpp`) by the games and the server, when the sealed message fits one datagram (a longer one still goes as unreliable fragments). Every receiver of those types places a message by its own stamp, or drops one older than the newest it took for the same stream (`late_stamp`: older and at most 2 s behind; further back, or with a newer sequence where the stream counts its sends, is the sender's clock set back, taken): presence, the pose tracks, the object copies, the platform clocks, voice's jitter buffer, and the server's own state (a late `PLAYER_SAMPLE` is relayed but never sets where the player is; a late `OBJECT_SAMPLE` is neither taken nor relayed; both counted as `late_samples`). Other types on those channels stay sequenced. The traffic seal takes a counter up to 64 behind (below), so a sealed late packet still opens.
 
 - Each message type has its channel, and each is sent by the client, the server or both (table below). A receiver refuses a message that came on the wrong channel or from a side that may not send it (`check_received` in the code).
 - The server relays and decides; it never runs the game. The host player's game is the source of truth for shared progress (stage 4).
@@ -808,7 +810,7 @@ Type 365, no protocol bump (design-story-skip-together-0142; 365 to 369 kept for
 
 ### Switch states (`SWITCH_STATE`)
 
-Protocol 12, type 356 (in the gimmick range 355 to 359; branch `room-objects`). It carries one room switch's output plug (`OnState`, `OffState`, ...) going on or off by its own player's press. These are the timed step, eye and hit switches that a room object reads through its own timer, delay or gates, with no event and no saved flag. The 12 lines are generated from the room graphs ([objects.md](objects.md), "Timed switches").
+Protocol 12, type 356 (in the gimmick range 355 to 359; branch `room-objects`). It carries one room switch's output plug (`OnState`, `OffState`, ...) going on or off by its own player's press. These are the timed step, eye and hit switches that a room object reads through its own timer, delay or gates, with no event and no saved flag. The lines are generated from the room graphs ([objects.md](objects.md), "Timed switches"). Since 0.15.2 it also carries the torches a player lights (`Burning`, `isBurning`) and the Spirit Temple's big mirror (`LightHit`): same message, no version bump; a build whose table has no such line drops it.
 
 Fields:
 - `u8` player (0 from a game; the server writes the sender).

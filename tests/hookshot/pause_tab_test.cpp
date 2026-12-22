@@ -400,6 +400,14 @@ TEST_CASE("pause tab: the details list on the right: the session, why co-op fail
     CHECK(DetailLines(idle)[1].value == "kokiri");
     CHECK(DetailLines(idle)[2].value == "On");
     CHECK(DetailLines(idle)[0].name == "Not in a session");   // (the same on the Session view)
+    // fix-refusal-text-in-game-0152: turned away, co-op the launcher started: what helps when joining again does not.
+    SessionView away;
+    away.s.in_one = true;
+    away.turned_away = "wrong protocol version";
+    CHECK(DetailLines(away)[1].name.find("Leave, then") != std::string::npos);
+    away.turned_next = "Run Update.bat in the older kit.";
+    CHECK((DetailLines(away)[1].name + " " + DetailLines(away)[2].name).find("Run Update.bat") != std::string::npos);
+    CHECK((DetailLines(away)[1].name + " " + DetailLines(away)[2].name).find("Leave") == std::string::npos);
     // Failed: why as lines of text (no value) on the free lines, the release kept on the last.
     SessionView fv;
     fv.s.failed = true;

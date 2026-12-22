@@ -132,6 +132,14 @@ std::uint32_t packet_flags(std::uint8_t channel) {
              : static_cast<std::uint32_t>(ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
 }
 
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type) {
+  std::uint32_t flags = packet_flags(channel);
+  if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && proto::order_free(static_cast<proto::MessageType>(type))) {
+    flags |= ENET_PACKET_FLAG_UNSEQUENCED;  // (one longer than a datagram still goes as unreliable fragments)
+  }
+  return flags;
+}
+
 std::string_view to_string(State state) {
   switch (state) {
     case State::idle: return "idle";
@@ -230,16 +238,81 @@ std::string_view refuse_reason_text(proto::RefuseReason reason) {
   return "unknown reason";
 }
 
-std::string_view refuse_text(const Event& event) {
+namespace {
+
+// The refusals whose next step depends on how the player joined; the others say the same to all.
+bool other_release(proto::RefuseReason reason) {
+  return reason == proto::RefuseReason::wrong_protocol_version || reason == proto::RefuseReason::wrong_coop_version;
+}
+
+// The reason's words before its next step ("wrong join password").
+std::string head_of(std::string_view text) { return std::string(text.substr(0, text.find(':'))); }
+
+}  // namespace
+
+std::string refuse_text(const Event& event, bool on_linux) {
+  const bool launcher_bat = !event.from_menu && !on_linux;   // (Join.bat and Update.bat are the Windows kit's)
+  if (other_release(event.refuse_reason) && !launcher_bat) {
+    const bool protocol = event.refuse_reason == proto::RefuseReason::wrong_protocol_version;
+    return head_of(refuse_reason_text(event.refuse_reason)) + ": this game and the " +
+           (protocol ? "server" : "host's") + " are different releases; the player with the older one: " +
+           std::string(how_to_update(on_linux));
+  }
   if (event.same_network_key && event.refuse_reason == proto::RefuseReason::bad_password) {
     return "this host asks for its join password on its own network too: type the "
            "password the host sent you, then join again";
   }
   if (event.reconnecting && event.refuse_reason == proto::RefuseReason::bad_password) {
-    return "the host restarted its server (it has a new join password now): ask the host "
-           "for the new invite, then start Join.bat again with it";
+    return std::string("the host restarted its server (it has a new join password now): ask the host "
+                       "for the new invite, then ") +
+           (launcher_bat ? "start Join.bat again with it" : "join with it in the Multiplayer tab");
   }
-  return refuse_reason_text(event.refuse_reason);
+  if (event.refuse_reason == proto::RefuseReason::bad_password && !launcher_bat) {
+    return head_of(refuse_reason_text(event.refuse_reason)) +
+           (event.from_menu ? ": ask the host for it, type it in the Password row and press Join again"
+                            : ": ask the host for it, then join again in the Multiplayer tab");
+  }
+  return std::string(refuse_reason_text(event.refuse_reason));
+}
+
+std::string refuse_next_step(const Event& event, bool on_linux) {
+  const bool bad_password = event.refuse_reason == proto::RefuseReason::bad_password;
+  if (!event.from_menu) {
+    if (other_release(event.refuse_reason)) {
+      return on_linux ? "In the older kit, start start-squadala.sh from a terminal and say yes to the update."
+                      : "Run Update.bat in the older kit.";
+    }
+    if (bad_password && !on_linux && !event.same_network_key) {
+      return event.reconnecting ? "Start Join.bat again with the new invite."
+                                : "Start Join.bat again and type the right one.";
+    }
+    return {};
+  }
+  switch (event.refuse_reason) {
+    case proto::RefuseReason::wrong_protocol_version:
+    case proto::RefuseReason::wrong_coop_version:
+      return "The player with the older one: " + std::string(how_to_update(on_linux)) + ".";
+    case proto::RefuseReason::wrong_game_build: return "Both games need the same version of the game.";
+    case proto::RefuseReason::server_full: return "Join again when someone leaves.";
+    case proto::RefuseReason::name_taken:
+      return "Pick another name in Multiplayer, Settings, You, then Join again.";
+    case proto::RefuseReason::bad_name: return "Type a name in Multiplayer, Settings, You, then Join again.";
+    case proto::RefuseReason::bad_password:
+      if (event.same_network_key) return "Type the password the host sent you in the Password row, then Join again.";
+      if (event.reconnecting) return "Ask the host for the new invite, then Join with it.";
+      return "Ask the host for it, type it in the Password row, then Join again.";
+    case proto::RefuseReason::kicked: return "You can Join again.";
+    case proto::RefuseReason::banned: return "You cannot join that game again.";
+    case proto::RefuseReason::not_let_in: return "Ask the host, or try again later.";
+    case proto::RefuseReason::wrong_world: return "Only games on the host's seed can join.";
+    case proto::RefuseReason::mods_differ:
+      return "Your game switches its mods to match at the title. Then Join again.";
+    case proto::RefuseReason::world_not_ready: return "Join again in a moment.";
+    case proto::RefuseReason::no_player_key: return "Start the game again so it makes one, then Join again.";
+    case proto::RefuseReason::not_encrypted: return "Ask the host to update, then Join again.";
+    case proto::RefuseReason::host_ended: break;   // (no refusal: said on its own)
+  }
+  return {};
 }
 
 Client::Client(ClientConfig config)
@@ -1002,8 +1075,18 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
   if (peer_links_ && !peer_links_->fresh(message)) return;
   // rca-trial-bystander-0144 fix 5.1 + 5.3 (coop/protocol/scene_world.hpp): each sender's world as its sample names it
   // on the wire; its clock is not taken across worlds; then every scene as this game holds it ("~" + the other's).
+  // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free; a late one (older than the newest from its
+  // sender) still goes on to presence, which places it by its stamp, but never sets this game's view of the sender.
+  bool newest_sample = true;
   if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
-      sample != nullptr && sample->scene && !sample->scene->empty() && sample->player_number <= proto::kMaxPlayers) {
+      sample != nullptr && sample->player_number <= proto::kMaxPlayers) {
+    proto::SampleTime& newest = newest_sample_[sample->player_number];
+    newest_sample = !proto::late_stamp(sample->time, newest);
+    if (newest_sample && sample->time.server_time_us != 0) newest = sample->time;
+  }
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
+      newest_sample && sample != nullptr && sample->scene && !sample->scene->empty() &&
+      sample->player_number <= proto::kMaxPlayers) {
     world_of_[sample->player_number] = sample->scene->starts_with(proto::kRunWorldPrefix) ? 2 : 1;
   }
   if (const auto* time = std::get_if<proto::TimeOfDay>(&message);
@@ -1038,7 +1121,8 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
   if (const auto ring_lane = proto::ring_lane_of(proto::type_of(message))) {
     if (const auto from = proto::sender_of(message)) rings_.received(*from, *ring_lane);
   }
-  if (const auto* sample = std::get_if<proto::PlayerSample>(&message); sample != nullptr && sample->scene) {
+  if (const auto* sample = std::get_if<proto::PlayerSample>(&message);
+      newest_sample && sample != nullptr && sample->scene) {
     rings_.scene(sample->player_number, *sample->scene);
   }
   // P2: its sync switch is off here (after the ring count: it came, so it is no loss).
@@ -1183,7 +1267,10 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
     event.leave_reason = left->reason;
     std::erase_if(players_, [&](const Player& p) { return p.number == left->player_number; });
     rings_.forget(left->player_number);
-    if (left->player_number <= proto::kMaxPlayers) world_of_[left->player_number] = 0;
+    if (left->player_number <= proto::kMaxPlayers) {
+      world_of_[left->player_number] = 0;
+      newest_sample_[left->player_number] = {};
+    }
     std::erase_if(their_joins_, [&](const OpenJoin& j) { return j.player == left->player_number; });
   } else if (const auto* status = std::get_if<proto::PlayerStatus>(&message)) {
     Player* known = player_entry(status->player_number);
@@ -1498,7 +1585,8 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
     if (!sealed) return false;
     bytes = *sealed;
   }
-  const std::uint32_t flags = packet_flags(channel);
+  const std::uint16_t type = plain.size() >= 2 ? static_cast<std::uint16_t>(plain[0] | (plain[1] << 8)) : 0;
+  const std::uint32_t flags = packet_flags(channel, type);
   if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && link_.outgoing_bytes > kSlowPeerBytes) {
     // Row 260: a backlog to the server: an unreliable message (the next one replaces it) is not queued.
     ++link_.unreliable_skipped;
@@ -1516,7 +1604,6 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
   link_.largest_sent = std::max<std::uint32_t>(link_.largest_sent,
                                                static_cast<std::uint32_t>(bytes.size()));
   sent_by_type_.add(plain);
-  const std::uint16_t type = plain.size() >= 2 ? static_cast<std::uint16_t>(plain[0] | (plain[1] << 8)) : 0;
   lanes_.sent(lane_of_type(type), bytes.size());
   budget_.charge(bytes.size(), now_us());
   if (const auto ring = proto::ring_lane_of(static_cast<proto::MessageType>(type))) {
@@ -1547,7 +1634,10 @@ Traffic Client::traffic() {
   return out;
 }
 
-void Client::push(Event event) { events_.push_back(std::move(event)); }
+void Client::push(Event event) {
+  if (event.kind == EventKind::refused) event.from_menu = config_.from_menu;
+  events_.push_back(std::move(event));
+}
 
 bool Client::is_other_player(std::uint8_t number) const {
   const Player* known = find_player(number);

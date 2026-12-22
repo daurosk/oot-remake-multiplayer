@@ -173,6 +173,7 @@
 #include "coop_local_layer.h"
 #include "coop_local_probe.h"
 #include "coop_player_input.h"
+#include "coop_aim_stick.h"
 #include "coop_png.h"
 #include "coop_window_brand.h"
 #include "coop_local_pace.h"
@@ -525,6 +526,55 @@ bool HeldAimPass(bool held_free) {
            CoopRuntime::Read(CoopBossNative::addr::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), &main_now,
                              sizeof main_now) &&
            CoopLiftPlayer::AimStickPass(true, true, main_now);
+}
+// design-n64-aim-stick-0152 phase 1 ("Aim with the left stick", seat 1): at pad site 21, for the first Link only, with
+// its seat's mode on and its main verb an aim verb, the move stick (s0/s1) is given to the aim stick (s12/s11) and reads
+// 0 (CoopAimStick::Swap). Runs before PadSiteOff's zeroing (menus, the R item choice still win) and before PadSite keeps
+// the Frame (the other games' copy of this Link gets the swapped sticks: it stands). Mode off: one load, nothing else.
+static_assert(CoopAimStick::kRangedAttack == CoopLiftPlayer::verb::kRangedAttack &&
+              CoopAimStick::kHookshotShoot == CoopLiftPlayer::verb::kHookshotShoot);
+void AimStickSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
+    auto& active = CoopAimStick::OurSwapActive();
+    const CoopAimStick::Mode mode = CoopAimStick::Seats::Of(0);
+    if (mode == CoopAimStick::Mode::kOff) {
+        if (active.load(std::memory_order_relaxed)) active.store(false, std::memory_order_relaxed);
+        return;
+    }
+    namespace a = CoopPlayerInput::addr;
+    namespace b = CoopBossNative::addr;
+    std::uint64_t actor = 0, table = 0, bsa = 0;
+    // The game's own player (FindPlayer), not CoopObjects::OurLinkActor: that one is the session's object walk, unset solo.
+    BridgeGuest guest;
+    if (!CoopRuntime::Read(component + a::kComponentActor, &actor, 8) || actor == 0 ||
+        actor != CoopPose::FindPlayer(guest, CoopRuntime::MainBase())) {
+        return;  // not seat 1
+    }
+    std::int32_t verb = -1;
+    const bool read = CoopRuntime::Read(actor + b::kActorComponents, &table, 8) && table != 0 &&
+                      CoopRuntime::Read(table + b::kComponentBsa, &bsa, 8) && bsa != 0 &&
+                      CoopRuntime::Read(b::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), &verb, sizeof verb);
+    const bool swap = read && CoopAimStick::Applies(mode, verb);   // (a failed read: no swap)
+    // The log (N2 of the design: which verb a first-person look runs): each main verb the first time it is seen with
+    // the mode on, and every change between aiming and moving.
+    static std::atomic<std::uint64_t> seen[4]{};
+    if (read && verb >= 0 && verb < 256) {
+        const std::uint64_t bit = 1ull << (verb % 64);
+        if ((seen[verb / 64].fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
+            LOG_INFO(Core, "coop: aim stick: seat 1 main verb {} seen ({})", verb,
+                     CoopAimStick::IsAimVerb(verb) ? "an aim verb" : "not an aim verb");
+        }
+    }
+    if (active.exchange(swap, std::memory_order_relaxed) != swap) {
+        LOG_INFO(Core, "coop: aim stick: seat 1 main verb {}: left stick {}", verb, swap ? "aims" : "moves");
+    }
+    if (!swap) return;
+    std::array<float, 4> sticks{CoopPlayerInput::SReg(v, 0), CoopPlayerInput::SReg(v, 1), CoopPlayerInput::SReg(v, 12),
+                                CoopPlayerInput::SReg(v, 11)};
+    CoopAimStick::Swap(sticks, mode);
+    CoopPlayerInput::SetSReg(v, 0, sticks[0]);
+    CoopPlayerInput::SetSReg(v, 1, sticks[1]);
+    CoopPlayerInput::SetSReg(v, 12, sticks[2]);
+    CoopPlayerInput::SetSReg(v, 11, sticks[3]);
 }
 struct OwnCall {
     explicit OwnCall(bool copy_game) {
@@ -3772,6 +3822,7 @@ bool Start(const HosCoopApi* api) {
     g_map_players.store(!EnvOff("LICHII_COOP_MAP"));   // (the same for the map's players and names)
     g_map_names.store(!EnvOff("LICHII_COOP_MAP_NAMES"));
     CoopHook::SetNameTags(!EnvOff("LICHII_COOP_NAME_TAGS"));   // (player-markers-toggle-0144: the same)
+    CoopAimStick::Seats::SetAll(CoopAimStick::FromKey(Env("LICHII_COOP_AIM_STICK")));   // (design-n64-aim-stick-0152)
     SetEnemyHearts(EnvOn("LICHII_COOP_ENEMY_HEARTS"));   // (design-enemy-health-display P3: off unless the line says 1)
     CoopFiles::CheckName();  // never the PC's user or PC name as the co-op name (coop_name_privacy.h), before coop.ini is read
     const auto ini = CoopFiles::CoopIni();
@@ -5210,6 +5261,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         if (phase != CoopPlayerInput::kPadPhase || ctx == nullptr) return 0;
         namespace a = CoopPlayerInput::addr;
         auto* v = reinterpret_cast<CoopPlayerInput::Vregs>(static_cast<char*>(ctx) + a::kCtxVregs);
+        if (id == CoopPlayerInput::kPadSticks) AimStickSite(x[19], v);   // (design-n64-aim-stick-0152: first, see there)
         if (id == CoopPlayerInput::kPadButtons || id == CoopPlayerInput::kPadSticks) {
             // Rows 317 and 299, the same cause: our Link's own input held off (another player's Link holds ours;
             // a game menu over a world that runs) was wrap 18's, which never runs: our Link gets nothing here.
@@ -5220,7 +5272,11 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             // camera stick (s12/s11) is zeroed for our Link: the item choice's cursor reads it, the camera must not.
             const bool camera_off = id == CoopPlayerInput::kPadSticks && CoopPauseWorld::CameraInputOff();
             std::uint64_t actor = 0;
-            const auto link = ours_off || camera_off ? CoopObjects::OurLinkActor() : std::nullopt;
+            auto link = ours_off || camera_off ? CoopObjects::OurLinkActor() : std::nullopt;
+            if (!link && camera_off) {   // (solo: no object walk; the item choice's cursor must not aim there either)
+                BridgeGuest guest;
+                link = CoopPose::FindPlayer(guest, CoopRuntime::MainBase());
+            }
             if (link && CoopRuntime::Read(x[19] + a::kComponentActor, &actor, 8) && actor == *link) {
                 // throw-fable-2: thrown and out of the hands, our Link's buttons reach it (the game's own jump
                 // attack out of Fall); never under a game menu over a running world. design-carry-free-actions P1:
@@ -7755,7 +7811,13 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_picture(int tab, HosCoopMenuPicture* out)
 static void StartUiWindow() {
     CoopUiIpc::SetLog([](const char* line) { LOG_INFO(Core, "{}", line); });
     CoopUiIpc::MenuCalls menu;
-    menu.tabs = [] { return hos_coop_menu_tabs(); };
+    menu.tabs = [] {
+        static CoopBoundary::Site site{"coop_window_tabs"};
+        return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
+            const int longshot = hos_coop_menu_tabs();   // (asked in every state: its log line, tools/autotest reads it)
+            return CoopMenuTabsRule::WindowTabs(g_on, longshot, CoopPause::Tabs());
+        });
+    };
     menu.tab_name = [](int tab) { return hos_coop_menu_tab_name(tab); };
     menu.page = [](int tab, HosCoopMenuPage* out) { return hos_coop_menu_page(tab, out); };
     // design-menu-ux G6: the page just filled on this thread (CoopPause::HeldPage), its rows' tints and `end`.
@@ -7965,7 +8027,10 @@ COOP_HOOKSHOT_EXPORT uint64_t hos_coop_pad(uint64_t buttons, int32_t stick[4]) n
                 static_assert((pt::kPadStickUp | pt::kPadStickDown | pt::kPadStickLeft | pt::kPadStickRight) ==
                               CoopLiftPlayer::kStruggleStickBits);
                 const bool held_free = HeldFreeHere();
-                CoopLiftPlayerGame::NotePad(b & CoopLiftPlayer::StruggleMask(held_free, HeldAimPass(held_free)));
+                // (design-n64-aim-stick-0152: the left stick aiming is no struggle either)
+                const bool aiming = HeldAimPass(held_free) ||
+                                    CoopAimStick::OurSwapActive().load(std::memory_order_relaxed);
+                CoopLiftPlayerGame::NotePad(b & CoopLiftPlayer::StruggleMask(held_free, aiming));
             },
             [] {
                 const uint64_t h = CoopTitle::RowsOurs() || CoopTitle::FocusOffFirst() ? std::uint64_t{0}

@@ -2630,3 +2630,25 @@ TEST_CASE("pose: only bones that really move set the show delay: a small or stil
     static_assert(coop::presence::ShowDelay::kFastRad == CoopPose::kRampRad);
     static_assert(coop::presence::ShowDelay::kFastUnit == CoopPose::kRampUnit);
 }
+
+TEST_CASE("pose: a late PLAYER_POSE (order-free) is not taken as the newest (design-sync-smoothness-0152 P2)") {
+    CoopPose::SetLog({}, false);
+    const std::uint32_t skel = CoopPose::SkeletonId(kBones, "Player_Adult");
+    auto pose = [&](std::uint64_t sent, std::uint16_t bone) {
+        coop::protocol::PlayerPose m;
+        m.player_number = 9;
+        m.skeleton = skel;
+        m.time.server_time_us = sent;
+        m.bones.push_back(coop::protocol::PoseBone{
+            bone, 0, std::nullopt, std::array<std::int16_t, 3>{100, 0, 0}, std::nullopt});
+        return m;
+    };
+    const std::uint64_t t0 = 7'000'000;
+    CoopPose::Receive(pose(50'000'000, 2), t0);
+    CoopPose::Receive(pose(49'950'000, 3), t0 + 100);  // sent 50 ms before the one taken: late, dropped
+    CHECK(CoopPose::BonesHeard(9, skel, t0 + 50).empty());
+    CoopPose::Receive(pose(50'000'000, 3), t0 + 200);  // the same stamp (another part of one send): taken
+    CHECK(CoopPose::BonesHeard(9, skel, t0 + 150) == std::vector<std::uint16_t>{3});
+    CoopPose::Receive(pose(40'000'000, 4), t0 + 300);  // 10 s back: the sender's clock set back, taken
+    CHECK(CoopPose::BonesHeard(9, skel, t0 + 250) == std::vector<std::uint16_t>{4});
+}

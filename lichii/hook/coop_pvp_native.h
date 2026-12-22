@@ -431,9 +431,17 @@ public:
         }
         return std::nullopt;
     }
+    // design-sync-smoothness-0152 P2: `sent_us` is the sample's own stamp (server time; 0: none). OBJECT_SAMPLE comes
+    // order-free: one older than the newest taken for the object came late and is not its newest place.
     void Sample(const proto::ObjectId& id, const std::optional<Vec3>& at, const std::optional<Vec3>& velocity,
-                std::uint64_t now_us) {
-        if (at) Place(id, *at, velocity, now_us);
+                std::uint64_t now_us, std::uint64_t sent_us = 0) {
+        if (!at) return;
+        const auto it = std::find_if(objects_.begin(), objects_.end(), [&](const Object& o) { return o.id == id; });
+        if (it != objects_.end() && proto::late_stamp(sent_us, it->sent_us)) return;
+        if (Place(id, *at, velocity, now_us) && sent_us != 0) {
+            const auto placed = std::find_if(objects_.begin(), objects_.end(), [&](const Object& o) { return o.id == id; });
+            if (placed != objects_.end()) placed->sent_us = sent_us;
+        }
     }
     void Remove(const proto::ObjectId& id, const Vec3& at, std::uint64_t now_us) {
         if (Place(id, at, std::nullopt, now_us)) {
@@ -479,6 +487,7 @@ private:
         std::uint64_t last_us = 0;
         bool gone = false;
         std::uint8_t cause = 0;
+        std::uint64_t sent_us = 0;  // design-sync-smoothness-0152 P2: the newest sample's stamp taken (Sample)
     };
     static float Distance3(const Vec3& a, const Vec3& b) {
         const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
@@ -500,7 +509,7 @@ private:
         auto it = std::find_if(objects_.begin(), objects_.end(), [&](const Object& o) { return o.id == id; });
         if (it == objects_.end()) {
             if (objects_.size() >= kObjects) objects_.erase(objects_.begin());
-            objects_.push_back(Object{id, {}, std::nullopt, now_us, false, 0});
+            objects_.push_back(Object{id, {}, std::nullopt, now_us, false, 0, 0});
             it = std::prev(objects_.end());
         }
         if (it->gone) return true;  // its end is its last place

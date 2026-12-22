@@ -121,6 +121,9 @@ bool IsLyingKey(std::string_view name);
 // known yet (a Skulltula knocked away as it died, a token that fell:
 // items-sync).
 bool IsGoldToken(std::string_view name);
+// audit-rando-coop-locations-0152: a randomizer seed's Gold Skulltula drop in place of the token (OOTRR
+// shuffle_skulltulas: "Obj_<pickup>_GS", "Obj_<pickup>_GH"); IsGoldToken holds for it too.
+bool IsSeedGoldDrop(std::string_view name);
 // True for the placement hash of a Gold Skulltula (gold_skulltula_keys).
 bool IsGoldSkulltulaKey(std::uint64_t hash);
 // The Gold Skulltula placement a taken key names: the placement for its own key
@@ -712,6 +715,11 @@ public:
     // keeper are not made here; they land once it is no keeper. Our own push or hit of it goes out as usual. Present
     // thread, before Tick.
     void SetTriggerKeepers(std::set<std::uint64_t> hashes) { trigger_keepers_ = std::move(hashes); }
+    // fix-deku-blocks-0152 (3.1, handout: a block tied to a puzzle jingle did not move for the other player): the step
+    // switch a keeper may rest on. Such a keeper follows another game's moves and rest places that stay more than
+    // kTriggerSpotM across from it; only the stretch onto the switch waits for the event, as before.
+    void SetTriggerSpots(std::map<std::uint64_t, std::array<float, 3>> spots) { trigger_spots_ = std::move(spots); }
+    static constexpr float kTriggerSpotM = 2.5f;
     // Present thread: the host loaded a save (host-save's FLAG_RESET): kept
     // breaks (locks) are forgotten, so our locks come back with their rooms.
     void ForgetKept();
@@ -897,6 +905,11 @@ private:
         bool roller = false;               // IsRoller: rolls on its own
         std::uint32_t place_seen = 0;      // the rest place we last took (Remote::place_serial)
         std::optional<coop::protocol::Vec3> follow_from;  // where it rested before another game moved it
+        // fix-deku-blocks-0152: the last place it rested at in this follow (where it started, or a rest place of the
+        // mover taken since). A trigger keeper whose last stretch waits goes back there, held until back_until (0: not),
+        // so it never stops off its push grid in the middle of a push.
+        std::optional<Sample> follow_rest;
+        std::uint64_t back_until = 0;
         // The proof line of this follow (coop_seen.h): where and when it started, and whose move it is.
         coop::protocol::Vec3 seen_from{};
         std::uint64_t seen_from_us = 0;
@@ -928,6 +941,8 @@ private:
     std::uint64_t OwnAnchor(const Object& o, const coop::protocol::Vec3& from, bool& shared);
     std::set<std::uint64_t> trigger_keepers_;
     std::set<std::uint64_t> trigger_said_;  // keepers logged
+    std::map<std::uint64_t, std::array<float, 3>> trigger_spots_;  // SetTriggerSpots
+    std::set<std::uint64_t> trigger_spot_said_;  // keepers logged as followed away from their switch
     // A lying small key we took that has not gone out as our break yet.
     std::optional<std::string> TookKey(std::uint64_t hash) const;  // its count
     // A token's id (TokenId) from where it is, or 0: not known.
@@ -982,6 +997,7 @@ private:
     std::vector<std::pair<std::uint32_t, std::uint64_t>> own_drops_;  // (key flag, when)
     bool no_key_logged_ = false;
     bool twins_said_ = false;  // the scene's gold twins logged once
+    bool seed_drops_said_ = false;  // audit-rando-coop-locations-0152: the scene's seed Skulltula drops logged once
     std::uint64_t lent_hash_ = 0;         // the lock a lent key is out for (0: none)
     std::uint32_t lent_key_ = 0;            // its count's flag, to take it back
     std::vector<std::uint32_t> lend_back_;  // lent keys to take back, for this Tick's Out::lend_returns

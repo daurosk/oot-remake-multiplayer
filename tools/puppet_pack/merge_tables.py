@@ -893,6 +893,51 @@ def put_back_stale(root, keep_name, target_of, touched, say, label, mark=None):
                 "above it now).")
 
 
+# fix-merge-seed-gone-0152 (row 2143, v0.15.1): a seed folder put in by hand (OOTRR-<seed>) was deleted, moved or made
+# again while the start merge read it (fnv64 takes seconds over a large table; its second os.stat found no folder:
+# "could not be merged ... [WinError 3]"). merge_lock keeps the kit's own swaps out, but not the player's Explorer or
+# OOTRR's own app. The steps after it read the mods list again and went on without the folder, while the table being
+# merged was left without the rows of the mods that were still there. Now each step leaves such a mod's failure to
+# _main, which compares the mods with those the pass began with and merges again what is there now.
+_went = set()   # (this pass: the names of the mods whose folder a step found gone)
+
+
+def went_away(mods):
+    """Whether a step failed because a mod it was reading ([(name, path)]) is no mod folder any more (find_mods's
+    rule). Kept in _went: _main says it and merges again, so the step says nothing."""
+    gone = [n for n, p in mods
+            if not (os.path.isdir(os.path.join(p, "romfs")) or os.path.isdir(os.path.join(p, "exefs")))]
+    _went.update(gone)
+    return bool(gone)
+
+
+def mods_now(root):
+    """What a merge pass depends on: {name: (path, folder id)} of the mods that are on, their order, the kept seed. The
+    folder id tells a folder deleted and made again under its name (Windows only: some Linux drives, exFAT among them,
+    give one folder a new number at any time, which would merge again for nothing)."""
+    def folder_id(path):
+        if os.name != "nt":
+            return None
+        try:
+            return os.stat(path).st_ino
+        except OSError:
+            return None
+    on = mods_on(root)
+    return {n: (p, folder_id(p)) for n, p in on}, [n for n, _ in on], kept_seed(root)
+
+
+def mods_settled(root, quiet=1.0, most=10.0):
+    """Waits until the mods stayed the same for `quiet` seconds (a delete or a copy still running), `most` at most."""
+    import time
+    until = time.monotonic() + most
+    now = mods_now(root)
+    while time.monotonic() < until:
+        time.sleep(quiet)
+        last, now = now, mods_now(root)
+        if last == now:
+            break
+
+
 def merge_rows(root, romfs, say=print):
     """Player report 144/145: the puppet pack adds rows to RSDB tables (ActorInfo, GameActorInfo: CoopPuppet_*,
     CoopShot_*, ...). Longshot serves each RSDB file from the mod indexed last, like the size table, so a mod that
@@ -956,6 +1001,9 @@ def merge_rows(root, romfs, say=print):
             try:
                 line, need = merge_rows_one(root, codec, fname, win_name, win_path, pack, say, others, game)
             except (OSError, ValueError, KeyError, IndexError, MergeError) as e:
+                if went_away([(win_name, win_path)] + others):
+                    failed += 1
+                    continue
                 if pack is not None:
                     tell(f"Actor tables: {win_name}'s RSDB/{fname} could not be merged with the puppet pack's rows ({e}): "
                         "the other players can't be shown with it on.")
@@ -1436,7 +1484,8 @@ def _merge_members(root, romfs, say=print):
                            say, "Menus")
         for rel in files:
             real = [(n, p) for n, p in order if tree_has(os.path.join(p, "romfs"), rel)]
-            if real and between_mods_only(rel) and pack_path is not None:
+            if (real and between_mods_only(rel) and pack_path is not None
+                    and not (rel in MODEL_ARCHIVES and pack_ships(pack_path, rel))):
                 # (ACTOR_PACKS_NOTE, TEXTURES_NOTE: between the other mods only. The puppet pack's own copies stay as
                 # they were: served when it wins one, else the winner's whole)
                 if real[-1][1] == pack_path:
@@ -1475,6 +1524,9 @@ def _merge_members(root, romfs, say=print):
                         merge_members_one(root, codec, rel, win_name, win_path, pack, game, say, others,
                                           pack_wins=win_path == pack_path))
             except (OSError, ValueError, KeyError, IndexError, MergeError, sarc.SarcError) as e:
+                if went_away(having):
+                    failed += 1
+                    continue
                 if pack is not None:
                     tell(f"{area_of(rel)}: {win_name}'s {rel} could not be merged with the puppet pack's ({e}): "
                         f"{lost_with(rel)}")
@@ -1577,11 +1629,15 @@ def pack_edit(rel, name, theirs, ours=None):
     pause menu's layouts get pause_menu's edits on his copy (his panes kept, ours added); a message file gets co-op's
     labels (strings/<language>) added to his. Raises ui_pack.UiPackError (or the parsers' errors) when it cannot.
     Row 511 G3 (ii): the real Player_Child pack's ActorParam (PACK_ARCHIVES) that a seed changed too (OOTRR writes Link's
-    packs): the pack's Components.LiftableRef goes on the winner's ActorParam, every key of his kept."""
-    if rel in PACK_ARCHIVES and name == player_actor_param(rel):
-        ref = liftable_ref_of((ours or [None])[0])
-        if ref is None:
-            return None   # (a pack without it: before row 419)
+    packs): the pack's Components.LiftableRef goes on the winner's ActorParam, every key of his kept, and so does the
+    ModelInfoRef of the installed model you wear (MODEL_ARCHIVES too)."""
+    if rel in PACK_ARCHIVES + MODEL_ARCHIVES and name == player_actor_param(rel):
+        mine = (ours or [None])[0]
+        refs = {"LiftableRef": liftable_ref_of(mine) if rel in PACK_ARCHIVES else None,
+                "ModelInfoRef": worn_model_ref_of(mine)}
+        refs = {k: v for k, v in refs.items() if v is not None}
+        if not refs:
+            return None   # (a pack without them: before row 419, no model worn)
         out = []
         for d in theirs[name]:
             doc = byml.loads(d)
@@ -1592,7 +1648,7 @@ def pack_edit(rel, name, theirs, ours=None):
                 comps = doc["Components"] = {}
             if not isinstance(comps, dict):
                 raise ValueError(f"{name}'s Components is not a table")
-            comps["LiftableRef"] = ref
+            comps.update(refs)
             out.append(byml.dumps(doc))
         return out
     if rel == pause_menu.COMMON_ARCHIVE:
@@ -1646,6 +1702,28 @@ ARCHIVE_TAILS = (".sarc.zs", ".blarc.zs")
 # build-carry-any-age-0144 (owner 2026-12-14: every age carries every age): Player_Adult's pack the same way.
 PACK_ARCHIVES = ("Pack/Actor/Player_Child.pack.zs", "Pack/Actor/Player_Adult.pack.zs")
 LIFT_NOTE = "other players cannot carry this Link"
+# fix-custom-model-pause-preview-0152: the pause menu's Link (PouchPlayer_<Age>), in the pack only while you wear an
+# installed model (kit-paths.ps1 Set-KitSelfModel). Character Select ships both packs too and wins them, so his copy gets
+# the pack's ModelInfo as PACK_ARCHIVES' does for the Link in the world; else the menu showed Link and the world the model.
+MODEL_ARCHIVES = ("Pack/Actor/PouchPlayer_Child.pack.zs", "Pack/Actor/PouchPlayer_Adult.pack.zs")
+WORN_MODEL_INFO = "Component/ModelInfo/CoopSkin_"   # (coop_models.model_info_path)
+
+
+def pack_ships(pack_path, rel):
+    return pack_path is not None and tree_has(os.path.join(pack_path, "romfs"), rel)
+
+
+def worn_model_ref_of(data):
+    """The ActorParam's Components.ModelInfoRef when it names an installed model's ModelInfo (WORN_MODEL_INFO), or None."""
+    if data is None:
+        return None
+    try:
+        doc = byml.loads(data)
+    except Exception:   # (any parse error: no ref read)
+        return None
+    comps = doc.get("Components") if isinstance(doc, dict) else None
+    ref = comps.get("ModelInfoRef") if isinstance(comps, dict) else None
+    return ref if isinstance(ref, str) and ref.lstrip("?").startswith(WORN_MODEL_INFO) else None
 
 
 def pack_actor(rel):
@@ -1767,6 +1845,8 @@ def lost_with(rel):
     """What is missing when the pack's copy of `rel` is not merged into the winner's (the end of the line said)."""
     if is_barslist(rel):
         return "the other players' characters speak with Link's voice (or the viewer's pick) with it on."
+    if rel in MODEL_ARCHIVES:
+        return "the pause menu shows Link, not the model you wear, with it on."
     return "the co-op menus' text and panes are missing with it on."
 
 
@@ -3020,9 +3100,11 @@ def merge_mods(root, romfs, say=print, fit=None, game=""):
                     try:
                         fit_in_place(root, codec, win_name, win_path, fname, fit, say)
                     except (OSError, ValueError, MergeError) as e:
+                        failed += 1
+                        if went_away(having):
+                            continue
                         say(f"Size tables: {win_name}'s could not take the merged actor tables' sizes ({e}): the "
                             "other players can't be shown with it on.")
-                        failed += 1
                 continue
             pack_in = [] if ours else [p for n, p in others if is_pack(n)]
         try:
@@ -3039,9 +3121,11 @@ def merge_mods(root, romfs, say=print, fit=None, game=""):
                     continue
             failed += merge_one(root, codec, fname, win_name, win_path, others, say, fit)
         except (OSError, ValueError, MergeError) as e:
+            failed += 1
+            if went_away(having):
+                continue
             remove_mark(win_path)  # (an old mark must not keep the puppets on)
             say(f"Size tables: {win_name} could not be merged ({e}): the other players can't be shown with it on.")
-            failed += 1
     return failed
 
 
@@ -3690,6 +3774,8 @@ def merge_self_models(root, romfs, say=print):
                     "Customize Link does not show on your own Link while it is on; the other players still see it.")
             except (OSError, ValueError, MergeError) as e:
                 failed += 1
+                if went_away([(name, path)]):
+                    break
                 say(f"Your Link's colours: {name}'s {rel} could not be given co-op's own tunic names ({e}): with it "
                     "on, your Link's tunic colour does not change.")
         if own_names:
@@ -3768,6 +3854,8 @@ def merge_gamedata(root, romfs, say=print):
             try:
                 need = merge_gamedata_one(root, codec, fname, win_name, win_path, others, game, say)
             except (OSError, ValueError, KeyError, IndexError, TypeError, MergeError) as e:
+                if went_away(having):
+                    continue
                 tell(f"Saved values: {win_name}'s GameData/{fname} could not be merged with what {names} changed ({e}): "
                     "their values are missing. Turn one of these mods off.")
                 continue
@@ -4799,9 +4887,44 @@ def main(argv=None):
 
 
 def _main(a):
+    import time
     if a.undo:
         undo(a.mods)
         return 0
+    # (fix-native-tabs-cs: a .nup, given or the profile's game, read as the game's RomFS; a folder given stays as it is)
+    game = a.romfs or (profile_game(_profile["dir"]) if _profile["dir"] is not None else "")
+    packed = ""   # (the .nup a.romfs was taken out of: loose_shorts measures the game's models in it)
+    if game and (not a.romfs or os.path.isfile(game)):
+        packed = game if os.path.isfile(game) else ""
+        home = os.path.dirname(os.path.abspath(_profile["dir"] if _profile["dir"] is not None else a.mods))
+        a.romfs = game_romfs(game, home)
+    started, passes = time.monotonic(), 0
+    while True:
+        _went.clear()
+        passes += 1
+        before, code = _merge_pass(a, game, packed)
+        now = mods_now(a.mods)
+        if now == before and not _went:
+            return code
+        gone = sorted(n for n in _went | set(before[0]) if n not in now[0])
+        made = sorted(n for n in _went | set(now[0]) if n in now[0] and (n in _went or before[0].get(n) != now[0][n]))
+        what = " and ".join(([f"{', '.join(gone)} went away or was switched off"] if gone else [])
+                            + ([f"{', '.join(made)} was put in, switched on or replaced"] if made else [])
+                            or ["their order changed"])
+        # (a pass takes up to a minute, and the game ends the whole merge at START_MERGE_CUT)
+        if passes >= MERGE_PASSES or time.monotonic() - started > START_MERGE_CUT / 4:
+            print(f"Mods: your mods changed again while they were merged ({what}): start Squadala again once your mods "
+                  "folder is as you want it.")
+            return 1
+        print(f"Mods: your mods changed while they were merged ({what}): merging them again as they are now.")
+        mods_settled(a.mods)
+
+
+MERGE_PASSES = 3   # (_main: the merge again when the mods changed under it, at most this many in all)
+
+
+def _merge_pass(a, game, packed):
+    """One merge of the mods that are on. Returns (mods_now as it began, 0 or 1)."""
     # (fix-menus-merge-own-archive-0143: before every step, so no copy of the pack is taken as another mod's file)
     # (a copy it could not set aside is said; the merge runs as before and guard_menus still checks the menus' sizes)
     try:
@@ -4813,13 +4936,11 @@ def _main(a):
         put_back_screens(a.mods)
     except OSError as e:
         print(f"Screens: the co-op puppet pack's own screens table could not be put back ({type(e).__name__}: {e}).")
-    # (fix-native-tabs-cs: a .nup, given or the profile's game, read as the game's RomFS; a folder given stays as it is)
-    game = a.romfs or (profile_game(_profile["dir"]) if _profile["dir"] is not None else "")
-    packed = ""   # (the .nup a.romfs was taken out of: loose_shorts measures the game's models in it)
-    if game and (not a.romfs or os.path.isfile(game)):
-        packed = game if os.path.isfile(game) else ""
-        home = os.path.dirname(os.path.abspath(_profile["dir"] if _profile["dir"] is not None else a.mods))
-        a.romfs = game_romfs(game, home)
+    before = mods_now(a.mods)
+    return before, _merge_steps(a, game, packed)
+
+
+def _merge_steps(a, game, packed):
     won = []
     if _profile["dir"] is not None:
         won = store_winners(a.mods, load_order(a.mods))

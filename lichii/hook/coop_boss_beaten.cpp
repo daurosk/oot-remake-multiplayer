@@ -76,7 +76,38 @@ bool InBeatenRange(const BeatenSet& set, std::uint32_t step) {
            std::find(last.below.begin(), last.below.end(), step) != last.below.end();
 }
 
+// `set`'s beaten values our game lacks, added to `out`.
+void AddSet(const BeatenSet& set, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read,
+            std::vector<Write>& out) {
+    for (const BeatenBool& b : set.bools) {
+        const std::optional<std::uint32_t> now = read(b.hash);
+        if (now && (*now != 0) != b.value) {
+            out.push_back(Write{set.room, b.hash, false, b.value ? 1u : 0u, b.name});
+        }
+    }
+    const std::optional<std::uint32_t> step = read(set.quest);
+    if (step && std::find(set.below.begin(), set.below.end(), *step) != set.below.end()) {
+        // Two sets of one quest (Ganondorf's Step06, Ganon's Complete), both read before either is written: one
+        // write, the furthest step (the one the other's step is below), whatever order the record holds them in.
+        const auto same = std::find_if(out.begin(), out.end(),
+                                       [&](const Write& w) { return w.is_enum && w.hash == set.quest; });
+        if (same == out.end()) {
+            out.push_back(Write{set.room, set.quest, true, set.step, set.quest_name});
+        } else if (std::find(set.below.begin(), set.below.end(), same->value) != set.below.end()) {
+            *same = Write{set.room, set.quest, true, set.step, set.quest_name};
+        }
+    }
+}
+
 } // namespace
+
+std::vector<Write> GiveNow(std::uint8_t room, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read) {
+    std::vector<Write> out;
+    if (const BeatenSet* set = ForRoom(room)) {
+        AddSet(*set, read, out);
+    }
+    return out;
+}
 
 std::span<const BeatenSet> Sets() {
     return kSets;
@@ -361,24 +392,7 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
         }
         checked_.push_back(room);
         const std::size_t before = out.size();
-        for (const BeatenBool& b : set->bools) {
-            const std::optional<std::uint32_t> now = read(b.hash);
-            if (now && (*now != 0) != b.value) {
-                out.push_back(Write{room, b.hash, false, b.value ? 1u : 0u, b.name});
-            }
-        }
-        const std::optional<std::uint32_t> step = read(set->quest);
-        if (step && std::find(set->below.begin(), set->below.end(), *step) != set->below.end()) {
-            // Two sets of one quest (Ganondorf's Step06, Ganon's Complete), both read before either is written: one
-            // write, the furthest step (the one the other's step is below), whatever order the record holds them in.
-            const auto same = std::find_if(out.begin(), out.end(),
-                                           [&](const Write& w) { return w.is_enum && w.hash == set->quest; });
-            if (same == out.end()) {
-                out.push_back(Write{room, set->quest, true, set->step, set->quest_name});
-            } else if (std::find(set->below.begin(), set->below.end(), same->value) != set->below.end()) {
-                *same = Write{room, set->quest, true, set->step, set->quest_name};
-            }
-        }
+        AddSet(*set, read, out);
         Unwait(room);
         if (in_area && out.size() > before) {
             // U14: the warp came from co-op here: the flags the room's logic makes it from.

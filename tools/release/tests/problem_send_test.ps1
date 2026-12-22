@@ -10,6 +10,7 @@ $scripts = Join-Path (Split-Path -Parent $PSScriptRoot) 'kit\scripts'
 . (Join-Path $scripts 'kit-paths.ps1')   # (Get-KitCrashPendingDir; problem-send.ps1 loads it itself when run)
 . (Join-Path $scripts 'problem-report.ps1')
 . (Join-Path $scripts 'problem-send.ps1')
+$script:ProblemCardReader = { [pscustomobject]@{ Name = 'NVIDIA Test 9000'; DriverVersion = '32.0.15.6094' }; [pscustomobject]@{ Name = 'Test Radeon'; DriverVersion = '' } }   # (never this PC's own)
 $script:ProblemEventReader = { param([hashtable]$Filter) @() }   # (this PC's own System log is never read here: the gap test's stand-ins)
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
@@ -467,6 +468,56 @@ Check ($g1 -match 'Windows display events \(4101, nvlddmkm\) in the 10 minutes b
 Check ($gZip -and (Test-ProblemSendZip $gZip 'Testuser' 'TESTPC-01') -eq '') 'gap: its zip passes the gate'
 $script:ProblemEventReader = { param([hashtable]$Filter) @() }
 
+# fix-devlost-no-log-context-0152 (rows 2169 2172): a run whose id is thousands of lines into a shared run log (Restart now) is
+# found, with its own lines only; no log of the run: the events, the cards and a line saying so, never another run's tail
+$ra = 'a1' * 16; $rb = 'b2' * 16; $rc = 'c3' * 16
+$shLines = @('[hos host] vulkan: GPU: First Run Card, driver 1') + @(1..500 | ForEach-Object { "[hos host] first run $_" }) +
+    @('[hos host] error: VK_ERROR_DEVICE_LOST first', "[hos host] run_id: $rb", '[hos host] vulkan: GPU: Second Run Card, driver 2') +
+    @(1..5 | ForEach-Object { "[hos host] second run $_" }) + @("[hos host] coop: the last crash was run_id: $rc", '[hos host] error: VK_ERROR_DEVICE_LOST second', "[hos host] run_id: $('d4' * 16)", '[hos host] third run', '[hos host] error: VK_ERROR_DEVICE_LOST third')
+$shLog = New-Log 'squadala-run.log' $ra $shLines
+$shRec = Join-Path $pend 'crash-20261212T120000Z.txt'
+[System.IO.File]::WriteAllText($shRec, "when: 2026-12-12T12:00:00Z`r`nreason: device lost`r`nrun_id: $rb`r`nlog: longshot_log.txt`r`n")
+$sh = Get-ProblemDevLostLines $shRec @($shLog)
+Check (@($sh.Tail).Count -eq 9 -and $sh.Tail[-1] -match 'LOST second' -and "$($sh.Tail)" -notmatch 'first run|third' -and "$($sh.Gpu)" -match 'Second Run Card' -and "$($sh.Gpu)" -notmatch 'First Run Card') 'no log: a run started again in the same log is found, its own lines only'
+$r1 = Get-ProblemCrashedRun $ra '' @($shLog)
+Check (@($r1.Lines).Count -ge 503 -and $r1.Lines[0] -match $ra -and "$($r1.Lines)" -notmatch 'second run') 'no log: the first run ends where the next one starts'
+$other = New-Log 'longshot_log.txt' $ra @('[hos host] other run line', '[hos host] error: VK_ERROR_DEVICE_LOST other')
+Check ($null -eq (Get-ProblemCrashedRun $rc 'longshot_log.txt' @($shLog, $other))) 'no log: another run with the named file is not taken (nor a line that quotes the id)'
+Check ($null -eq (Get-ProblemCrashedRun '' 'longshot_log.txt' @($other))) 'no log: a record without an id does not take a log that has one'
+Remove-Item -LiteralPath $shRec
+[System.IO.File]::WriteAllText((Join-Path $pend 'crash-20261212T121000Z.txt'), "when: 2026-12-12T10:00:00Z`r`nreason: device lost`r`nrun_id: $rc`r`nlog: longshot_log.txt`r`n")
+$script:ProblemEventReader = { param([hashtable]$Filter) if ($Filter.Id -eq 4101) { [pscustomobject]@{ TimeCreated = [datetime]::new(2026, 12, 12, 9, 59, 0, [DateTimeKind]::Utc).ToLocalTime(); Id = 4101; ProviderName = 'Display' } } }
+$nZip = Add-ProblemSendReport $kit 'kit: x' @($other) @($game) 'Testuser' 'TESTPC-01'
+$script:ProblemEventReader = { param([hashtable]$Filter) @() }
+$nf = if ($nZip) { Read-ZipText $nZip } else { @{} }
+$n1 = "$(@($nf.Keys | Where-Object { $_ -like 'crash-record-*' } | ForEach-Object { $nf[$_] }) -join "`n")"
+Check ($n1 -match "crashed run's log was not found \(looked in 1 log file\(s\)\)" -and $n1 -match '20261212T095900Z event 4101 Display' -and $n1 -notmatch 'other run line|LOST other') 'no log: the record says so, the display events still go, no other run lines'
+Check ($n1 -match "graphics cards: 2" -and $n1 -match 'NVIDIA Test 9000, driver 32\.0\.15 build 6094' -and $n1 -match 'Test Radeon, driver not known') 'no log: the cards and drivers still go'
+Check ($nZip -and (Test-ProblemSendZip $nZip 'Testuser' 'TESTPC-01') -eq '') 'no log: its zip passes the gate'
+& {   # -All: the running game's log and Longshot 4's own rotated logs, which the reports leave out
+    function Get-KitLogGameExes { @() }
+    function Get-KitV4Install { 'v4' }
+    function Get-KitV4Layouts { 'lay' }
+    function Get-KitV4LogFiles { [pscustomobject]@{ File = (Get-Item -LiteralPath $shLog); Sub = 'run' }; [pscustomobject]@{ File = (Get-Item -LiteralPath $other); Sub = 'game' } }
+    $few = @(Get-ProblemLogs $kit -Running $true); $all = @(Get-ProblemLogs $kit -All -Running $true)
+    Check ($few -notcontains $shLog -and $few -notcontains $other -and $all -contains $shLog -and $all -contains $other) 'no log: a crashed run is looked for in the running game''s and the game folder''s logs too'
+}
+# review-fix-devlost-no-log-context-0152: a name with an accent, joined long before the tail, is masked in it (the log is UTF-8)
+$zoe = 'Zo' + [char]0xE9 + 'Link'
+$rz = 'e5' * 16
+$zLog = New-Log 'squadala-run.log' $rz (@("[hos Main] coop: player 2 joined: $zoe") + @(1..80 | ForEach-Object { "[hos Main] line $_" }) + @("[hos Main] coop: waiting for $zoe now", '[hos host] error: VK_ERROR_DEVICE_LOST'))
+[System.IO.File]::WriteAllText((Join-Path $pend 'crash-20261212T122000Z.txt'), "when: 2026-12-12T12:20:00Z`r`nreason: device lost`r`nrun_id: $rz`r`nlog: longshot_log.txt`r`n")
+$zZip = Add-ProblemSendReport $kit 'kit: x' @($zLog) @($game) 'Testuser' 'TESTPC-01'
+$zf = if ($zZip) { Read-ZipText $zZip } else { @{} }
+$z1 = "$(@($zf.Keys | Where-Object { $_ -like 'crash-record-*' } | ForEach-Object { $zf[$_] }) -join "`n")"
+Check ($z1 -match 'coop: waiting for <name> now' -and $z1 -notmatch 'Link now') 'no log: a player name with an accent is masked in the run''s lines'
+$long = New-Log 'longshot_log.7.txt' $rz (@('[hos host] vulkan: GPU: Long Card') + @(1..300 | ForEach-Object { "[hos Main] line $_" }) + @('[hos host] error: VK_ERROR_DEVICE_LOST'))
+$h0, $t0max = $script:ProblemRunHead, $script:ProblemRunTail
+$script:ProblemRunHead = 10; $script:ProblemRunTail = 100
+$lr = Get-ProblemCrashedRun $rz '' @((Join-Path $game 'gone.txt'), $long)
+$script:ProblemRunHead, $script:ProblemRunTail = $h0, $t0max
+Check (@($lr.Lines).Count -eq 110 -and $lr.Lines[1] -match 'Long Card' -and $lr.Lines[-1] -match 'DEVICE_LOST') 'no log: of a huge run only its first and last lines are kept, a log that is gone is passed over'
+Remove-Item -LiteralPath $shLog, $other, $long -ErrorAction SilentlyContinue
 # fix-devlost-w5700-over-share-r2-0152 (row 2147): a sent record of a lost device leaves the mark the next start's fault map reads
 # (kit-paths.ps1 Test-KitV4DevLostSeen), whether or not the record is still there; another crash leaves none
 Check (-not (Test-Path -LiteralPath $env:SQUADALA_HOME)) 'mark: no Squadala home so far: the sends above made none'

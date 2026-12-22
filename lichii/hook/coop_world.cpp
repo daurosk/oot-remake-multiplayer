@@ -4,6 +4,7 @@
 #include "coop_gold_mode.h"
 #include "coop_pickups.h"
 #include "coop_seen.h"
+#include "coop_shop_sale.h"
 #include "coop_show_delay.h"
 
 #include <algorithm>
@@ -196,7 +197,30 @@ bool IsLyingKey(std::string_view name) {
 }
 
 bool IsGoldToken(std::string_view name) {
-    return name == "Obj_Token_Gold";
+    if (name == "Obj_Token_Gold") {
+        return true;
+    }
+    return IsSeedGoldDrop(name);
+}
+
+bool IsSeedGoldDrop(std::string_view name) {
+    // audit-rando-coop-locations-0152: OOTRR (pinned v0.9.1) shuffle_skulltulas has the Skulltula drop
+    // "<pickup>_GS" (pickup_pack/kit.rs SUFFIX), or "<pickup>_GH" (HANG: one that hangs where the token hangs), in
+    // place of its token. Only its pick-up sets the Skulltula's key (slice/skulls.rs NOTE), as the token's does, so
+    // it is the token for the world sync: taken once, gone everywhere. Before, only the vanilla name was known and
+    // another game's copy stayed takeable.
+    // Not "Obj_Token_Gold_Fall": only a broken pot, crate, ... drops it (pot_slice/targets.rs actor_of; a Skulltula
+    // that keeps its token drops Obj_Token_Gold, slice/skull_kit.rs kit_actor). As a Skulltula's token it was deleted
+    // near a Skulltula taken before, and its pick-up went out as that Skulltula's.
+    if (!name.starts_with("Obj_")) {
+        return false;
+    }
+    for (const std::string_view suffix : {std::string_view("_GS"), std::string_view("_GH")}) {
+        if (name.size() > 4 + suffix.size() && name.ends_with(suffix)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::uint64_t TokenId(std::uint64_t skulltula_hash) {
@@ -228,9 +252,9 @@ std::uint64_t PlacementOfTokenId(std::uint64_t id) {
 bool IsCapstan(std::string_view name) {
     // Turned in place by a player pushing a bar (CapstanParam, Capstan AI; block survey 2026-11-21): the Spirit
     // Temple's three light mirrors (8 turns a lap, CapstanMirrorDirIndex) and the Shadow Temple's room 1 statue
-    // (CorrectDirIndex). Their directions are per-placement game data with no name, read by their AI; their turn
-    // is shared as a shifter's (a turn is a move, its rotation sent) and never held. The Forest Temple's turning
-    // floor goes by its named flag instead (coop_pivot.h).
+    // (CorrectDirIndex). Their turn is shared as a shifter's (a turn is a move, its rotation sent) and never held;
+    // the mirrors' saved direction and the statue's right one are shared Ints (coop_dungeon.h CapstanDir). The Forest
+    // Temple's turning floor goes by its named flag instead (coop_pivot.h).
     return name.starts_with("Obj_SpiritTemple_CapstanMirror_") || name == "Obj_ShadowTemple_Statue_A_01";
 }
 
@@ -556,6 +580,7 @@ void WorldSync::Receive(const proto::Message& message) {
 
 void WorldSync::Reset() {
     trigger_said_.clear();
+    trigger_spot_said_.clear();
     scene_.clear();
     scene_since_ = 0;
     objects_.clear();
@@ -1079,6 +1104,14 @@ void WorldSync::OweToken(std::uint64_t placement, const proto::Vec3& at, std::ui
         IsTokenTaken(TokenId(placement)) || owed_.contains(placement) || owed_.size() >= 64) {
         return;
     }
+    if (CoopShopSale::SeedTokensElsewhere()) {
+        // audit-rando-coop-locations-0152: the seed put another item at the Skulltulas, and which one is here is not
+        // known: a token of ours would count one the seed never placed and set the spot's key, so its item was lost.
+        // The game that killed it has the item; left there, it comes back with its Skulltula.
+        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: no token made here (the "
+                                "seed's item lies in that game)");
+        return;
+    }
     Owed w;
     w.at = at;
     w.due_us = now_us + kTokenOwedUs;
@@ -1484,6 +1517,15 @@ void WorldSync::Poses(std::uint64_t now_us, std::vector<CoopObjects::PoseWrite>&
         if (!o.following || o.remove) {
             continue;
         }
+        if (o.back_until != 0 && o.follow_rest) {  // fix-deku-blocks-0152: back to its last rest place (Move)
+            CoopObjects::PoseWrite w;
+            w.address = address;
+            w.position = o.follow_rest->position;
+            w.rotation = CoopObjects::MatOf(o.follow_rest->rotation);
+            w.still = true;
+            out.push_back(w);
+            continue;
+        }
         const auto r = remote_.find(o.hash);
         if (r == remote_.end()) {
             continue;
@@ -1549,8 +1591,33 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
     }
     // Row 98(2): a keeper does not start following another game (its moves and its new rest place wait); one it
     // already follows (it became a keeper on the way) goes on to its rest place.
-    const bool kept = !o.ours && !o.following && r != nullptr &&
-                      (remote || (r->place && o.place_seen != r->place_serial)) && KeepsForTrigger(o, "move", out);
+    // fix-deku-blocks-0152 (3.1): a keeper with a step switch (SetTriggerSpots) follows them while they stay away
+    // from it; its stretch onto the switch waits, whether or not it follows already (that follow ends here, back at
+    // its last rest place: stopped where it was in the push, it would stand off its push grid).
+    bool kept = false;
+    if (!o.ours && r != nullptr && (remote || (r->place && o.place_seen != r->place_serial))) {
+        const auto spot = trigger_keepers_.contains(o.hash) ? trigger_spots_.find(o.hash) : trigger_spots_.end();
+        if (spot != trigger_spots_.end()) {
+            // A rest place still here is newer than the moves (Receive drops it at a newer move). Moves may be lost, so
+            // it counts first: the last move we had can be far from the switch and the rest place on it.
+            const proto::Vec3 to = r->place ? r->place->position : r->samples.back().position;
+            const float dx = to[0] - spot->second[0];
+            const float dz = to[2] - spot->second[2];
+            const float across = std::sqrt(dx * dx + dz * dz);
+            if (across <= kTriggerSpotM) {
+                kept = KeepsForTrigger(o, "move onto its switch", out);
+            } else if (trigger_spot_said_.insert(o.hash).second) {
+                char more[96];
+                std::snprintf(more, sizeof more, "%.1f m from its step switch; the last %.1f m onto it", across,
+                              kTriggerSpotM);
+                out.notes.push_back(Line("world: trigger: %016llx %s: another game's move followed %s waits until our "
+                                         "game played the event",
+                                         o.hash, o.name, more));
+            }
+        } else {
+            kept = !o.following && KeepsForTrigger(o, "move", out);
+        }
+    }
     if (kept) {
         remote = false;
     }
@@ -1567,7 +1634,8 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
                                    o.rotation ? UnitQuat(o.rotation) : first.rotation});
         }
     }
-    if (!kept && !o.ours && r != nullptr && r->place && o.place_seen != r->place_serial) {
+    const bool placed = !kept && !o.ours && r != nullptr && r->place && o.place_seen != r->place_serial;
+    if (placed) {
         o.place_seen = r->place_serial;
         o.settle_us = now_us;
         if (!o.following) {
@@ -1601,7 +1669,12 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
             o.seen_from = o.position;  // (a rest place with no moves before it: drawn as a jump, 0 ms)
             o.seen_from_us = now_us;
             o.seen_player = r != nullptr ? r->player : 0;
+            o.follow_rest = Sample{now_us, o.rest, UnitQuat(o.rest_rotation)};
         }
+        if (placed) {
+            o.follow_rest = r->place;
+        }
+        o.back_until = 0;
         o.following = true;
         if (remote) {
             o.followed_us = now_us;  // live moves only: a settling copy's breaks are ours to send at once
@@ -1611,8 +1684,22 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
         o.quiet_until = now_us + kQuietUs;
         return;
     }
+    if (o.following && kept && o.follow_rest && (o.back_until == 0 || now_us < o.back_until)) {
+        if (o.back_until == 0) {
+            o.back_until = now_us + kSettleUs;
+            out.notes.push_back(Line("world: trigger: %016llx %s goes back to its last rest place while the stretch onto "
+                                     "its switch waits%s",
+                                     o.hash, o.name, ""));
+        }
+        o.rest = o.position;
+        o.rest_rotation = o.rotation;
+        o.quiet_until = now_us + kQuietUs;
+        return;
+    }
     if (o.following) {
         o.following = false;
+        o.back_until = 0;
+        o.follow_rest.reset();
         SeenMove(o, now_us, out.notes);
         o.seen_from_us = 0;
         o.rest = o.position;
@@ -1821,6 +1908,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         broken_.clear();
         held_breaks_.clear();
         twins_said_ = false;
+        seed_drops_said_ = false;
         remote_.clear();
         gone_.clear();
         went_.clear();
@@ -1854,6 +1942,11 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     }
     Drain(now_us);
     for (std::string& count : give_back_) {
+        if (count.empty()) {
+            out.notes.push_back("world: taken here and by another player at once, and it raised no count here (a "
+                                "randomizer item at a Gold Skulltula, ...): both keep it, none goes back");
+            continue;
+        }
         out.notes.push_back("world: taken here and by another player at once (" + count +
                             "): theirs came first, ours goes back");
         out.give_back.push_back(std::move(count));
@@ -1891,6 +1984,15 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     for (const CoopObjects::Seen& s : seen) {
         if (IsBlockAnchor(s.name)) {
             anchors_.push_back({s.address, s.position});
+        }
+    }
+    if (!seed_drops_said_) {
+        const auto drop = std::find_if(seen.begin(), seen.end(),
+                                       [](const CoopObjects::Seen& s) { return IsSeedGoldDrop(s.name); });
+        if (drop != seen.end()) {
+            seed_drops_said_ = true;
+            out.notes.push_back("world: randomizer: " + std::string(drop->name) +
+                                " is a Gold Skulltula's seed item: shared as its token (taken once, gone in every game)");
         }
     }
     if (!twins_said_) {
@@ -1963,7 +2065,10 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             o.twin = twin;
             o.key = key;
             if (token) {
-                o.count = kTokenCount;
+                // A seed's drop that is not a token raised no token count, so a take by two at once gives none back
+                // (what it gave stays: a shared item is one anyway; docs/items.md).
+                const bool counts = !IsSeedGoldDrop(s.name) || s.name.starts_with("Obj_Token_Gold_");
+                o.count = counts ? kTokenCount : "";
             } else if (key) {
                 o.count = KeyCountOf(scene_).value_or("");
             }

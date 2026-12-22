@@ -89,6 +89,23 @@ struct SongOfTimeFlag {
 // Shared as the named flags are (Merge).
 std::span<const SongOfTimeFlag> SongOfTimeFlags();
 
+// The Spirit Temple's turning mirrors' saved direction (design-sync-holes-sweep phase 3). Each
+// Obj_SpiritTemple_CapstanMirror_A_01 keeps a saved Int (ResetTypeValue 8), a member of the GameDataList struct
+// `CapstanMirrorDirIndex`: "CapstanMirrorDirIndex.<the mirror placement's Hash, decimal>". The mirror's AI reads it
+// (QueryGetGameDataInt) and writes it (OneShotSetGameDataInt); the live turn is a shared shifter (coop_world.cpp
+// IsCapstan), so without this a reload or a late join put each game's mirror back to its own saved direction.
+// Shared as the water level is: the last write wins. Room 19's mirror (Logic/SpiritTemple_Level_Room_19_Prefab_c32c)
+// also has a ResetRotate input: a game whose own player is off the stage while a switch is lit and not solved yet puts
+// it back to 0. That 0 is shared as well; the games still agree and a solved switch keeps its own flag.
+// Generated and checked by autogen_flags.py --capstans.
+struct CapstanDir {
+    std::uint32_t hash;    // the Int
+    std::uint8_t room;     // the placement's DefaultDungeonRoomIndex
+    std::uint64_t mirror;  // the mirror placement's Hash
+};
+
+std::span<const CapstanDir> CapstanDirs();
+
 // One lock placement and its door's Bool. A door has one or two locks.
 struct LockDoor {
     std::uint64_t lock;  // the lock placement's Hash

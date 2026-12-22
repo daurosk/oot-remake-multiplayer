@@ -1,6 +1,7 @@
 // Written by tools/puppet_pack/start_points.py from the game's scene files; do not edit.
 // {scene, start point name, arrival event}: the arrival event the game's own doors ask at that start
 // (their entrance actor's NextEventName); a start not listed arrives with Dm_SY_BancChangeArrive.
+    {"CrumblingGanonCastle", "CrumblingGanonCastle_StartPos", "CrumblingGanonCastle_Arrive"},
     {"DeathMountainCrater_Adult", "Crater_GoronCitySide", "DeathMountainCrater_Arrive"},
     {"DeathMountainCrater_Adult", "Crater_MountainTrailSide", "DeathMountainCrater_Arrive"},
     {"DeathMountainCrater_Adult", "OutsideOfFireTemple", "Dm_SY_BancChangeArrive_DeathMountainCrater_02"},

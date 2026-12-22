@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <set>
 #include <string>
 #include <vector>
@@ -381,15 +382,100 @@ TEST_CASE("hv spirit glue: doors from the walk's names and the actor's facing") 
     CHECK(g::DoorCandidate("Obj_SwitchShutter_A"));
     CHECK_FALSE(g::DoorCandidate("Enemy_Stalchild"));
     CHECK_FALSE(g::DoorCandidate("Obj_Do"));
-    CHECK(g::BossDoor("Obj_DoorBoss"));
-    CHECK_FALSE(g::BossDoor("Obj_DoorShutter"));
+    CHECK_FALSE(g::DoorCandidate("Obj_FireTemple_SwitchShutter_A_01"));  // (as before: only the boss doors' actors)
     const std::array<float, 9> facing_x{0, 0, 2, 0, 1, 0, 0, 0, 0};
-    const auto d = g::DoorOf({1, 2, 3}, facing_x, false);
+    const auto d = g::DoorOf({1, 2, 3}, facing_x);
     REQUIRE(d);
     CHECK(d->face_x == doctest::Approx(1.0f));
     CHECK(d->face_z == doctest::Approx(0.0f));
     CHECK(d->foot[1] == doctest::Approx(2.0f));
-    CHECK_FALSE(g::DoorOf({0, 0, 0}, std::array<float, 9>{}, false));
+    CHECK_FALSE(g::DoorOf({0, 0, 0}, std::array<float, 9>{}));
+}
+
+namespace {
+
+coop::protocol::Message BossRoomSaid(std::uint8_t player, const CoopBoss::Room& room, coop::protocol::BossState state) {
+    coop::protocol::BossRoom m;
+    m.player_number = player;
+    m.scene = std::string(room.scene);
+    m.room = room.index;
+    m.state = state;
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("hv spirit glue: every boss door is found by its place, with the room behind it") {
+    namespace g = CoopHvSpiritGame;
+    for (const CoopBoss::Room& room : CoopBoss::Rooms()) {
+        CAPTURE(room.scene);
+        CHECK(g::DoorCandidate(CoopBossDoor::ActorName(room.index)));
+        const CoopLiveEvents::BossDoor* door = CoopLiveEvents::BossDoorOf(room.index);
+        REQUIRE(door != nullptr);
+        CHECK(g::BossRoomBehind(room.scene, {door->x, door->y, door->z}) == &room);
+        CHECK(g::BossRoomBehind(room.scene, {door->x, door->y + 3.0f, door->z}) == &room);  // on its way up
+        CHECK(g::BossRoomBehind(room.scene, {door->x + 5.0f, door->y, door->z}) == nullptr);  // another shutter
+        CHECK(g::BossRoomBehind("Field", {door->x, door->y, door->z}) == nullptr);
+        // Out of the room before the door, in it past the door: the way in is held, the way out never.
+        const float toward = (room.centre_x - door->x) * door->forward_x + (room.centre_z - door->z) * door->forward_z;
+        REQUIRE(std::abs(toward) > 2.0f);
+        const float way = toward > 0.0f ? 1.0f : -1.0f;
+        const auto at = [&](float depth) {
+            return CoopDbno::Vec3{door->x + way * depth * door->forward_x, door->y + 1.0f,
+                                  door->z + way * depth * door->forward_z};
+        };
+        CHECK_FALSE(g::RoomSide(room, at(-0.5f)));
+        CHECK_FALSE(g::InBossRoom(room, at(-0.5f)));
+        CHECK(g::RoomSide(room, at(sp::kDoorOutM)));
+        CHECK(g::InBossRoom(room, {room.centre_x, (room.y_low + room.y_high) / 2.0f, room.centre_z}));
+        CHECK(g::HeroInBossRoom(room, {room.centre_x, (room.y_low + room.y_high) / 2.0f, room.centre_z}));
+        CHECK_FALSE(g::HeroInBossRoom(room, at(-0.5f)));  // before the door: not in, though StillInside has slack
+        // The far corner, just outside the circle (Morpha's square room): a Hero there is still in.
+        const CoopDbno::Vec3 corner{room.centre_x + way * door->forward_x * (room.radius + 5.0f), room.y_low,
+                                    room.centre_z + way * door->forward_z * (room.radius + 5.0f)};
+        CHECK_FALSE(g::InBossRoom(room, corner));
+        CHECK(g::HeroInBossRoom(room, corner));
+        using Hold = g::BossDoorHold;
+        CHECK(g::HoldAtBossDoor(room, at(-0.5f), false, true) == Hold::no_hero);
+        CHECK(g::HoldAtBossDoor(room, at(-0.5f), true, true) == Hold::open);
+        CHECK(g::HoldAtBossDoor(room, at(0.5f), false, std::nullopt) == Hold::open);
+        // Only Jabu-Jabu's door makes its boss itself.
+        CHECK(g::HoldAtBossDoor(room, at(-0.5f), true, std::nullopt) ==
+              (room.index == 2 ? Hold::boss_not_made : Hold::open));
+    }
+}
+
+TEST_CASE("hv spirit glue: a Hero is past the boss door from his intro until he leaves, wins or goes quiet") {
+    using State = coop::protocol::BossState;
+    const CoopBoss::Room& gohma = *CoopBoss::RoomByIndex(0);
+    const CoopBoss::Room& dodongo = *CoopBoss::RoomByIndex(1);
+    const auto is_hero = [](std::uint8_t n) { return n != 1 && n != 3; };  // 1 is us, 3 a Villain
+    CoopBoss::Sync s;
+    const auto say = [&](std::uint8_t player, State state, std::uint64_t now) {
+        s.Receive(BossRoomSaid(player, gohma, state));
+        const CoopBoss::Actions out = s.Tick(CoopBoss::Local{}, now);
+        CHECK(out.send.empty());  // it only listens
+        CHECK_FALSE(out.pull);
+    };
+    CHECK_FALSE(s.AnyIn(gohma, 0, is_hero));
+    say(3, State::intro_end, 1'000'000);  // a Villain in there opens nothing
+    CHECK_FALSE(s.HeroPastDoor(gohma, 1'000'000, is_hero));
+    CHECK_FALSE(s.AnyIn(gohma, 1'000'000, is_hero));
+    say(2, State::in_room, 2'000'000);  // near the door only
+    CHECK(s.AnyIn(gohma, 2'000'000, is_hero));
+    CHECK_FALSE(s.HeroPastDoor(gohma, 2'000'000, is_hero));
+    say(2, State::intro_start, 3'000'000);
+    CHECK(s.HeroPastDoor(gohma, 3'000'000, is_hero));
+    CHECK(s.HeroPastDoor(gohma, 1'000'000, is_hero));  // the server's time stepped back
+    CHECK_FALSE(s.HeroPastDoor(dodongo, 3'000'000, is_hero));
+    CHECK_FALSE(s.HeroPastDoor(gohma, 3'000'001 + CoopBoss::Sync::kFightQuietUs, is_hero));  // not heard since
+    CHECK_FALSE(s.AnyIn(gohma, 3'000'001 + CoopBoss::Sync::kFightQuietUs, is_hero));
+    say(2, State::left, 4'000'000);
+    CHECK_FALSE(s.HeroPastDoor(gohma, 4'000'000, is_hero));
+    say(2, State::intro_end, 5'000'000);
+    CHECK(s.HeroPastDoor(gohma, 5'000'000, is_hero));
+    say(2, State::defeated, 6'000'000);
+    CHECK_FALSE(s.HeroPastDoor(gohma, 6'000'000, is_hero));
 }
 
 TEST_CASE("hv spirit glue: a spirit's kind shows the fairy, 1 m up, never a Foe") {

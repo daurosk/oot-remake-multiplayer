@@ -653,7 +653,8 @@ public static class FakeLongshot {
     Check ((Invoke-SquadalaV4Start $kit3 $src3 -Repair) -eq 0) 'I4: -Repair: exit 0'
     $vf = (Read-Text (Join-Path $v3 'verify.txt')) -split "`n"
     Check (($vf[0..5] -join '|') -eq "verify|--profile|$p3|--repair|--output|user") 'I4: -Repair runs verify --profile <ours> --repair'
-    $until = [DateTime]::UtcNow.AddSeconds(15)
+    Wait-SquadalaStandIns 'I4: before the damaged program'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
     while ($true) {   # (the fake game the last start played may still hold the program for a moment)
         try { [System.IO.File]::WriteAllText((Join-Path $v3 'Longshot.exe'), 'damaged'); break } catch { if ([DateTime]::UtcNow -gt $until) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -2093,16 +2094,15 @@ try {
     [void](Set-KitV4DevLostSeen $fmHome)
     Check ((Get-KitV4DevLostSeen $fmHome) -eq $fmToday -and @([regex]::Matches((Get-Content (Join-Path $fmHome 'install.json') -Raw), 'devlost_seen')).Count -eq 1) 'fault map: a newer loss moves the mark'
     # (games 2-4 of a local session have game folders of their own: a loss there arms the next session)
-    $fmB = Join-Path $fm 'gameB'
-    foreach ($p in 'profile', 'profileB') { Write-File (Join-Path $fmHome "$p\profile.json") '{}' }
+    $fmA = Join-Path $fm 'ver\builds\a'; $fmB = Join-Path $fm 'ver\builds\b'
+    New-Item -ItemType Directory -Force -Path $fmA, $fmB | Out-Null
     $hadInfoRun = $script:KitV4InfoRun
-    $script:KitV4InfoRun = { param($Exe, $Prof, $Cache) (@{ build = @{ folder = $(if ($Prof -like '*profileB') { $fmB } else { $fmGame }); present = $true } } | ConvertTo-Json) }.GetNewClosure()
+    $script:fmAsked = 0
+    $script:KitV4InfoRun = { param($Exe, $Prof, $Cache) $script:fmAsked++; '{}' }
     try {
         $fmInst = [pscustomobject]@{ Home = $fmHome; Version = (Join-Path $fm 'ver'); Program = (Join-Path $fm 'ver\Longshot.exe'); Cache = ''; Kit = '' }
-        $fmOne = Get-KitV4Layout $fmInst (Join-Path $fmHome 'profile') -Fresh
-        $fmN = $script:KitV4Layouts.Count
-        $fmDirs = @(Get-SquadalaSeatGameDirs $fmInst $fmOne)
-        Check (($fmDirs -join '|') -eq "$fmGame|$fmB" -and $script:KitV4Layouts.Count -eq $fmN) 'fault map: every seat''s game folder, player 1''s first, and none of their places kept for later'
+        $fmDirs = @(Get-SquadalaSeatGameDirs $fmInst ([pscustomobject]@{ GameDir = $fmB }))
+        Check (($fmDirs -join '|') -eq "$fmB|$fmA" -and $script:fmAsked -eq 0) 'fault map: every seat''s game folder, player 1''s first, the builder not asked (seconds a profile)'
         Check (@(Get-SquadalaSeatGameDirs $null $null).Count -eq 0) 'fault map: nothing built yet: no folders'
         & $fmMark $null
         New-FmRecord 'crash-20261220T100000Z.txt' 'device lost' '' (Join-Path $fmB 'diagnostics\bug-reports\pending')

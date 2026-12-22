@@ -55,6 +55,9 @@ calls you wrote. `tools/check_content.py` enforces it and must pass; never bypas
   the `id` when there are several). `hit` with `real` (script `hit NAME N real`) goes in as a hit record through the
   game's damage step, as another player's hit is replayed, so a boss's own hit reaction runs (Phantom Ganon's phase
   change); a plain `hit` is given straight to the Life step and stops at the boss's life stops.
+- Hold the shield up at an actor with the script line `guard NAME TICKS` (`live.py do`, for set-up: the MCP `act` refuses it as it does `face`, a written yaw): Link is turned to the
+  nearest actor of that name in the world list, then ZL is held for TICKS, the game's own lock-on and shield (the
+  Mirror Shield up at a boss beam). `guard NAME` alone only turns him.
 - Talk with `talk`: it reads the speakers and the reply buttons and presses A to the end. When buttons show and no
   `reply` is left it stops and lists them: talk again with `reply` (a text, or a list in order) and the `since` it
   gave. `boxes` hold each box's words (the markup cut out, kept in `raw`) with its speaker; `get_text` reads the texts the game set since a `last`. Both need a game built with patch

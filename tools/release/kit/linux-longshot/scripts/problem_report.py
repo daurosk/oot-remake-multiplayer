@@ -55,7 +55,7 @@ except ImportError:  # (not Linux: the unit tests on Windows; nothing runs at th
 
 # The module's problems, as problem-report.ps1's (case-sensitive; the (?i:...) parts are not)
 PROBLEM_LINE = re.compile(
-    r"(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|couldn't|refus\w*|not taken|gave up|"
+    r"(?i:warning|error): coop|coop: (?:link ended|rejoin try \d+ failed): |coop: .*\b(?:fail\w*|could not|couldn't|refus\w*|not taken|gave up|"
     r"giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|\brow 502 guard\b|"
     r"\brow 1149 guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|"
     r"\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|"
@@ -104,6 +104,9 @@ PROBLEM_ROUTINE = re.compile(
 # kept in the text of a report sent for other lines (it explains stale-pack lines). PAIR lines: a problem only when the
 # same report also has PAIR_NEEDS (the create's abandon line); alone they are routine.
 PROBLEM_CONTEXT = re.compile(
+    # fix-client-disconnect-why-0152: why each link to the host ended, and each failed rejoin try: kept with a report
+    # (its "link keeps ending" warning, the same cause again and again, is the problem)
+    r"coop: link ended: |coop: rejoin try \d+ failed: |"
     r"coop: look: the \S+ wardrobe's step failed \(bad allocation\): tried again at the next step|coop: look: the look worker's pass failed \(bad allocation\): tried again at the next one|"
     r"warning: coop: the game was not started with Start Squadala|warning: coop: memory: low: |warning: coop: this game's network thread ran \d+ ms late|warning: coop: host: the server's thread ran \d+ ms late|"
     r"warning: coop: no packets from the server for \d+ ms|warning: coop: connection lost; reconnecting|coop: host: player \d+ left: .*\(timed out|"
@@ -875,7 +878,8 @@ class Kit:
         return out
 
     def logs_to_read(self, running=None):
-        """The finished sessions' logs (the running game's own longshot_log.txt is left for later), oldest first."""
+        """The finished sessions' logs (the running game's own longshot_log.txt is left for later), oldest first.
+        running=False: every log there is (a crashed run is looked for by its run_id, crashed_run)."""
         files = []
         for d in self.game_dirs():
             for sub in (d, d / "logs", d / "diagnostics" / "logs"):
@@ -1158,34 +1162,90 @@ def kernel_gpu_lines(path, reader=None):
     return [f"{t - when:+.1f}s {kernel_mask(s)}" for t, s in keep]
 
 
+# fix-devlost-no-log-context-0152 (rows 2169 2172), as problem-send.ps1's Get-ProblemCrashedRun: the run's own 'run_id:' line
+# is looked for in the whole log (a game started again can go on in the same file) and only that run's lines are taken.
+_RUN_ID_LINE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*run_id:\s*([0-9a-f]{16,})\s*$")
+
+
+RUN_HEAD, RUN_TAIL = 5000, 100000   # (of a huge run only its first and last lines are kept)
+
+
+def crashed_run(run_id, logname, logs):
+    """The crashed run's lines, from the log that holds its 'run_id:' line, up to the next run's; None when no log does. A
+    record without a run_id: the log it names, only when that log has no id either (never another run's lines)."""
+    for log in logs:
+        if not run_id and (not logname or Path(log).name != logname):
+            continue
+        head, tail = [], collections.deque(maxlen=RUN_TAIL)
+        ids, found, on = 0, False, True   # (the lines above the log's first id are that run's)
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                for l in f:
+                    l = l.rstrip("\r\n")
+                    m = _RUN_ID_LINE.match(l) if "run_id:" in l else None
+                    if m:
+                        ids += 1
+                        if not run_id or (found and m.group(1) != run_id):
+                            break
+                        on = found = m.group(1) == run_id
+                        if not on:
+                            head.clear()
+                            tail.clear()
+                    if on:
+                        (head if len(head) < RUN_HEAD else tail).append(l)
+        except OSError:
+            continue
+        if found or (not run_id and not ids):
+            return head + list(tail)
+    return None
+
+
+def cards_read():
+    """This PC's graphics cards for a 'device lost' record: lspci's name of each (no slot, no ids) and its kernel driver, else
+    the vendor and device numbers of /sys/class/drm; NVIDIA's driver version, else the kernel's. At most 4."""
+    out = []
+    try:
+        for d in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
+            if not re.fullmatch(r"card\d+", d.name):
+                continue
+            dev = d / "device"
+            slot = os.path.basename(os.path.realpath(dev))
+            drv = os.path.basename(os.path.realpath(dev / "driver")) if (dev / "driver").exists() else "not known"
+            r = _command_out(["lspci", "-s", slot]) if re.fullmatch(r"[0-9a-f:.]+", slot) else None
+            name = r[1].strip().partition(": ")[2] if r is not None and r[0] == 0 else ""
+            if not name:
+                name = " ".join(f"{k} {(dev / k).read_text().strip()}" for k in ("vendor", "device") if (dev / k).is_file())
+            if name:
+                ver = f"kernel {os.uname().release}"
+                if drv == "nvidia":
+                    m = re.search(r"\s(\d+\.\d+(?:\.\d+)?)\s", _first_line("/proc/driver/nvidia/version"))
+                    ver = m.group(1) if m else ver
+                out.append(f"{name}, driver {drv} ({ver})")
+    except (OSError, AttributeError, ValueError):
+        pass
+    return out[:4]
+
+
+def _first_line(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.readline()
+    except OSError:
+        return ""
+
+
 def devlost_lines(path, logs):
     """For a 'device lost' crash record: (the 60 lines of that run's log before its last 'device lost' line, that line
     included; at most DEVLOST_GPU_MAX GPU lines: the first of each DEVLOST_GPU_FIRST line and the last before the loss of each
     DEVLOST_GPU_LAST line, then the log's other GPU / driver / VRAM lines, in the log's order), raw (the caller masks
-    them). The run is the one with the record's run_id, else the log the record names. ([], []) for another reason or no
-    such log."""
+    them). The run is crashed_run's. ([], []) for another reason or no such log."""
     rec = devlost_record(path)
     if rec is None:
         return [], []
-    run_id, logname = rec
-    pick = None
-    for log in logs:
-        try:
-            if run_id and run_key(log) == run_id:
-                pick = log
-                break
-        except OSError:
-            continue
-        if logname and Path(log).name == logname and pick is None:
-            pick = log
-    if pick is None:
+    run = crashed_run(*rec, logs)
+    if run is None:
         return [], []
-    try:
-        with open(pick, encoding="utf-8", errors="replace") as f:
-            lines = [l.rstrip("\r\n") for l in f]
-            lines = [l for l in lines if l.strip()]
-    except OSError:
-        return [], []
+    lines = [l for l in run if l.strip()]
     end = next((i for i in range(len(lines) - 1, -1, -1) if _DEVLOST_RE.search(lines[i])), len(lines) - 1)
     at = []
     for p in DEVLOST_GPU_FIRST:
@@ -1596,31 +1656,20 @@ def boot_context(crashes, logs, mask, user, pc, names, profiles_of=None, tail=Tr
     m = re.match(r"[0-9a-f]{16,}", _field(head, "run_id"))
     run_id = m.group(0) if m else ""
     logname = re.split(r"[\\/]", _field(head, "log"))[-1]
-    pick = None
-    for log in logs:
-        top = "\n".join(_head(log, 400))
-        if run_id and re.search(rf"run_id:\s*{run_id}", top):
-            pick = log
-            break
-        if logname and pick is None and Path(log).name == logname and not (run_id and "run_id:" in top):
-            pick = log
-    if pick is None:
+    run = crashed_run(run_id, logname, logs)
+    if run is None:
         out.append("Size tables lines: the crashed run's log was not found")
     else:
         size, host, last = [], [], collections.deque(maxlen=BOOT_TAIL_LINES)
-        try:
-            with open(pick, encoding="utf-8", errors="replace") as f:
-                for l in f:
-                    l = l.strip()
-                    if not l:
-                        continue
-                    last.append(l)
-                    if "Size tables:" in l:
-                        size.append(l)
-                    elif BOOT_HOST.search(l):
-                        host.append(l)
-        except OSError:
-            pass
+        for l in run:
+            l = l.strip()
+            if not l:
+                continue
+            last.append(l)
+            if "Size tables:" in l:
+                size.append(l)
+            elif BOOT_HOST.search(l):
+                host.append(l)
         out.append(f"Size tables lines of the crashed run: {len(size)}")
         out += [f"  {l}" for l in size[-BOOT_SIZE_MAX:]]
         out.append(f"Host lines of the crashed run (size table, RSDB, unread files, fs, start merge): {len(host)}")
@@ -1643,6 +1692,7 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
     with Lock(kit.logs, "reports", wait) as lock:
         if lock is None:
             return None
+        run_logs = kit.logs_to_read(running=False) if logs is None else logs
         logs = kit.logs_to_read() if logs is None else logs
         game_dirs = kit.game_dirs() if game_dirs is None else game_dirs
         rs = read_report_state(kit.report_state)
@@ -1658,7 +1708,7 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
             ss["crashes"] = ss["crashes"] + [c.name for c in old]
             write_send_state(kit.send_state, ss)
         if crashes:   # (masked with every player's name in the logs, also those of sessions read before)
-            log_names(logs, names)
+            log_names(list(dict.fromkeys([*logs, *run_logs])), names)
         write_report_state(kit.report_state, rs)
         if rep is None and not crashes:
             return None
@@ -1683,13 +1733,14 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
         stuck_fs, stuck_coop, stuck_note = (stuck_lines(logs) if any(c.name.startswith("stuck-") for c in crashes)
                                             else ([], [], ""))
         try:   # (any fault leaves the report as it was; only while it stays under the gate's entry cap, 120 KB)
-            block = boot_context(crashes, logs, mask, user, pc, names, kit.profiles_of)
+            block = boot_context(crashes, run_logs, mask, user, pc, names, kit.profiles_of)
             if len((files["problem-report.txt"] + block).encode("utf-8")) > 100 * 1024:   # (the run's last lines go first)
-                block = boot_context(crashes, logs, mask, user, pc, names, kit.profiles_of, tail=False)
+                block = boot_context(crashes, run_logs, mask, user, pc, names, kit.profiles_of, tail=False)
             if len((files["problem-report.txt"] + block).encode("utf-8")) <= 100 * 1024:
                 files["problem-report.txt"] += block
         except Exception:
             pass
+        cards = None
         for n, c in enumerate(crashes, 1):
             name = re.sub(r"-\d+-\d+(?=\.txt$)", "", c.name)
             text = name + "\r\n" + crash_text(c, mask, user, pc, names)
@@ -1703,9 +1754,14 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
                 for l in stuck_coop:
                     m = protect_names(protect(l, mask, user, pc), names)
                     text += ("(a line with an address was left out)" if has_address(m) else m[:line_cut(m)]) + "\r\n"
-            tail, gpu = devlost_lines(c, logs)
-            if tail:   # (tooling-devlost-context-0141: what the game was doing, and which GPU and driver)
-                for title, group in ((f"The log's last {len(tail)} line(s) up to the 'device lost' line:", tail), (f"The log's GPU / driver lines: {len(gpu)}", gpu)):
+            tail, gpu = devlost_lines(c, run_logs)
+            if devlost_record(c) is not None:   # (tooling-devlost-context-0141: what the game was doing, and which GPU and driver)
+                if not tail:
+                    text += f"The crashed run's log was not found (looked in {len(run_logs)} log file(s)): no log lines.\r\n"
+                cards = cards_read() if cards is None else cards   # (once a zip)
+                for title, group in ((f"This PC's graphics cards: {len(cards)}", cards), (f"The log's last {len(tail)} line(s) up to the 'device lost' line:", tail), (f"The log's GPU / driver lines: {len(gpu)}", gpu)):
+                    if not tail and title.startswith("The log's "):
+                        continue
                     text += title + "\r\n"
                     for l in group:
                         m = protect_names(protect(l, mask, user, pc), names)

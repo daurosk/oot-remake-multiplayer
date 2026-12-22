@@ -1761,12 +1761,14 @@ function Set-SquadalaFaultMap([string[]]$GameDirs, [string]$SqHome = '') {
     $true
 }
 
-# The game folders of every Squadala profile there is (local co-op's games 2-4 have their own), $First's (player 1's) before.
-# The seats' layouts are not left in the cache: the build after this may give a seat another folder.
+# The game folders whose records count: $First's (player 1's), then every one beside it (<version>\builds\<name>: local co-op's
+# games 2-4 have their own). Read off the disk, as the Linux kit does: asking the builder costs seconds a profile, at every start.
 function Get-SquadalaSeatGameDirs($Install, $First) {
-    $had = $script:KitV4Layouts.Clone()
-    try { $all = @($First) + @(Get-KitV4Layouts $Install) } finally { $script:KitV4Layouts = $had }
-    @($all | Where-Object { $_ -and $_.GameDir } | ForEach-Object { $_.GameDir } | Select-Object -Unique)
+    $all = @(if ($First -and $First.GameDir) { $First.GameDir })
+    if ($Install -and $Install.Version) {
+        $all += @(Get-ChildItem -LiteralPath (Join-Path $Install.Version 'builds') -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    @($all | Select-Object -Unique)
 }
 
 function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]$AskLocal, [switch]$Restart, [switch]$ChooseGame) {
@@ -1921,7 +1923,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     if ($retry.Action -eq 'retry') { $record.shader_retry = $retry.Key; Write-SquadalaInstallJson $sq $record }
     $env:OOT_COOP_KIT = $Kit
     # (after a lost GPU device, the renderer's fault-address map for this start: Test-SquadalaDevLostRecent)
-    [void](Set-SquadalaFaultMap @(Get-SquadalaSeatGameDirs $v4 $l) $sq)
+    try { [void](Set-SquadalaFaultMap @(Get-SquadalaSeatGameDirs $v4 $l) $sq) } catch { }   # (never stops the start)
     # (Original game: profile.json in step before the builder reads it for the build and its stamp; kit-paths.ps1)
     $orig = Sync-KitV4OriginalGame $profileDir (Join-Path $versionDir 'squadala')
     if ($orig) { Write-Host $orig }

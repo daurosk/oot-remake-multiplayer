@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (222 carried, 122 per player, 89 scenery, 71 derived, 62 undecided)
 - Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
-- Saved flags read or set by room graphs: 1621 (866 named by a shared list, 182 per player, 573 undecided)
+- Saved flags read or set by room graphs: 1621 (872 named by a shared list, 182 per player, 567 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -1141,7 +1141,6 @@ Flags a hook or host list names are only counted above.
 | `Found_Npc_Hylia_015_Adult` | Bool | GerudoFortress |  | undecided |  |
 | `Found_Npc_Hylia_016_Adult` | Bool | GerudoFortress |  | undecided |  |
 | `Fourth_daughter_Generate` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `GatheringTokenGold_Father_BacktoHuman` | Bool | KakarikoVillage |  | undecided |  |
 | `GerudoFortress_AppearGerudoThief_Npc_Hylia_013_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
 | `GerudoFortress_AppearGerudoThief_Npc_Hylia_014_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
 | `GerudoFortress_AppearGerudoThief_Npc_Hylia_015_Adult` | Bool | GerudoFortress | GerudoFortress | undecided |  |
@@ -1360,7 +1359,6 @@ Flags a hook or host list names are only counted above.
 | `KakarikoVillage_CarpentersArrived_MeetingPosition` | Bool |  | KakarikoVillage | undecided |  |
 | `KakarikoVillage_Child_NaviGuideSkulltulaHouse` | Bool | KakarikoVillage |  | undecided |  |
 | `KakarikoVillage_Child_NaviGuide_TokenGold_Over10` | Bool | KakarikoVillage |  | undecided |  |
-| `KakarikoVillage_GatheringTokenGold_CleanUp` | Bool | KakarikoVillage |  | undecided |  |
 | `KakarikoVillage_GatheringTokenGold_DoorClosed` | Bool |  | KakarikoVillage | undecided |  |
 | `KakarikoVillage_Gimmick_IsReDeadDestroyed` | Bool | HyruleField | HyruleField | undecided |  |
 | `KakarikoVillage_IchiroArrived_Action3` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
@@ -1478,10 +1476,7 @@ Flags a hook or host list names are only counted above.
 | `Market_Child_TimeTempleDoor_Opened` | Bool | Market |  | undecided |  |
 | `Market_Child_TimeTemple_DeleteLightShaft_FirstTime_00` | Bool | Market |  | undecided |  |
 | `Market_GossipMemberAssembled_01` | Bool |  | Market | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_Cleared` | Bool | Market |  | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_Insect_Delete` | Bool | Market |  | undecided |  |
 | `Market_Item_Bottle_TutorialEvent_LotOfInsect` | Bool |  | Market | undecided |  |
-| `Market_Item_Bottle_TutorialEvent_Started` | Bool | Market |  | undecided |  |
 | `Market_MemberAssembled` | Bool |  | Market | undecided |  |
 | `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | undecided |  |
 | `Market_Npc_Hylia_005_Child_ArrivedAction1` | Bool |  | Market | undecided |  |
@@ -1515,7 +1510,6 @@ Flags a hook or host list names are only counted above.
 | `MiniGame_CatchCucco_PlayerInfrontFence` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
 | `MiniGame_CatchCucco_PutsInFence` | BoolArray |  | KakarikoVillage | undecided |  |
 | `MiniGame_ChoiceTreasure_GimickRegeneration` | Bool | Market |  | undecided |  |
-| `MiniGame_ChoiceTreasure_IsClear` | Bool | Market |  | undecided |  |
 | `MiniGame_DampeRace_PlayerPassedShutterClosepoints` | BoolArray | Graveyard | Graveyard | undecided |  |
 | `MiniGame_DampeRace_TreasureBoxOpened` | Bool | Graveyard |  | undecided |  |
 | `MiniGame_Diving_IsNearWater` | Bool |  | ZoraDomain | undecided |  |

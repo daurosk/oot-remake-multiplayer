@@ -182,7 +182,6 @@ $script:ProblemModuleRx = New-Object regex 'coop: build (?:[A-Za-z]+ )?([A-Za-z0
 $script:ProblemContextRx = New-Object regex $script:ProblemContext, 'Compiled'
 $script:ProblemPairRx = New-Object regex $script:ProblemPair, 'Compiled'
 
-# '' (not a problem), 'problem', 'context', 'pair', 'census' or 'way'
 # fix-crash-line-never-deduped-0152 (report 2197): a crash's own lines ("[hos <thread>] CRASH: ..."), the register and stack
 # dumps left out. No routine or context rule is asked about them (as problem_report.py CRASH_LINE).
 $script:ProblemCrashLineRx = New-Object regex '^\s*(?:\[[^\]]*\]\s*)+CRASH:', 'Compiled'
@@ -230,6 +229,7 @@ function Get-ProblemCrashKey([string[]]$Group) {
     'crash-' + (Get-ProblemFingerprint $s -Exact)
 }
 
+# '' (not a problem), 'problem', 'context', 'pair', 'census' or 'way'
 function Get-ProblemKind([string]$Line) {
     if ($script:ProblemCrashLineRx.IsMatch($Line)) { return $(if ($script:ProblemCrashDumpRx.IsMatch($Line)) { '' } else { 'problem' }) }
     if ($Line.Contains($script:ProblemCensus)) { return 'census' }

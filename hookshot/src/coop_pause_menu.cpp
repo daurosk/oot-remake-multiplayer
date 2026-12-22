@@ -825,16 +825,19 @@ void Menu::TrialLines(std::vector<Line>& out) const {
             static constexpr const char* kHostStates[] = {"", "Travelling", "Get ready", "Wave", "Over", "Result",
                                                           "Going back"};
             const int h = std::clamp(t.host_state, 1, 6);
-            out.push_back({Note("You left the run."), Act::kNone, {}});
+            out.push_back({Note(t.never_in ? "A run is on." : "You left the run."), Act::kNone, {}});
             Row host = Note(std::string("The host's run: ") +
                             (h == 3 ? "Wave " + std::to_string(t.host_wave) : std::string(kHostStates[h])));
             host.own_name = h == 3;
             out.push_back({host, Act::kNone, {}});
             const bool ending = h >= 4;
-            out.push_back({Action("Rejoin run", "", ending), Act::kTrialRejoin,
+            out.push_back({Action(t.never_in ? "Join run" : "Rejoin run", "", ending), Act::kTrialRejoin,
                            ending ? std::string("The run is ending: wait for the host's next one.")
-                                  : std::string("Saves, then the title screen and a fresh starter kit. You keep your "
-                                                "picks.")});
+                           : t.never_in
+                               ? std::string("Saves, then the title screen and a starter kit. You join at the next "
+                                             "wave and get the picks the party has earned.")
+                               : std::string("Saves, then the title screen and a fresh starter kit. You keep your "
+                                             "picks.")});
             return;
         }
         if (s == 0) {

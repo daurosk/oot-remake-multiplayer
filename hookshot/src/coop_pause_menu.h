@@ -274,6 +274,7 @@ struct Session {
         int host_state = 0;
         int host_wave = 0;
         bool trip_busy = false;
+        bool never_in = false;   // design-trial-midrun-players-0152 P2: that run was on when we came (Join run)
         bool operator==(const Trial&) const = default;
     };
     Trial trial;

@@ -100,7 +100,8 @@ bool IsGrassActor(std::string_view name);
 // Obj_HammerSlipPillar, destruction FallingRock). Shared by WorldSync like a
 // breakable, but never moved and never deleted: another game's break writes
 // life 0 so the game drops it here too (breakables, sync-coverage P1). Not
-// IsBreakable: the enemy-style object sharing leaves them alone.
+// IsBreakable: the enemy-style object sharing leaves them alone. The falling
+// icicles (Obj_FallingIcicle_*) too: their break is shared, their fall never.
 bool IsFaller(std::string_view name);
 
 // A small key lying in a dungeon or the Gerudo Fortress (Obj_Dungeon_SmallKey*,

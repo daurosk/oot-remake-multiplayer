@@ -248,14 +248,27 @@ std::uint64_t Client::now_us() const {
   return config_.now_us ? config_.now_us() : steady_now_us();
 }
 
-std::uint64_t Client::server_now_us() const { return server_now_floor_.read(to_server_time(now_us())); }
+// The slewed offset (clock.hpp SlewedTime), moved to the local time now; 0 before any sample.
+std::int64_t Client::used_offset_us(std::uint64_t local_now_us) const {
+  const auto target = clock_.offset_us();
+  if (!target) return 0;
+  return used_offset_.offset(local_now_us, *target);
+}
 
+std::uint64_t Client::server_now_us() const {
+  // One read of the local clock for both: with two, a thread held up between them would add a later time to an older
+  // offset, and the next read could be before this one.
+  const std::uint64_t now = now_us();
+  return apply_offset(now, used_offset_us(now));
+}
+
+// Stamps and "now" use the same (slewed) offset, so a stamp taken now reads as now.
 std::uint64_t Client::to_server_time(std::uint64_t client_time_us) const {
-  return apply_offset(client_time_us, clock_.offset_us().value_or(0));
+  return apply_offset(client_time_us, used_offset_us(now_us()));
 }
 
 std::uint64_t Client::to_client_time(std::uint64_t server_time_us) const {
-  const std::int64_t offset = clock_.offset_us().value_or(0);
+  const std::int64_t offset = used_offset_us(now_us());
   // Negating the most negative i64 does not fit; it is never a real offset.
   if (offset == std::numeric_limits<std::int64_t>::min()) return server_time_us;
   return apply_offset(server_time_us, -offset);
@@ -1159,7 +1172,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // HELLO out and WELCOME back are a first round trip: a rough first sample
   // until the PINGs give better ones.
   clock_.reset();
-  server_now_floor_.reset();  // a new estimate: maybe another server's clock, earlier than the last read
+  used_offset_.reset();  // a new estimate: maybe another server's clock; its first offset is taken at once
   if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }

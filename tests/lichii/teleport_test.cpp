@@ -1212,7 +1212,6 @@ TEST_CASE("teleport: arrival watch: a retry never asked is given up, never silen
     // No Link: nothing is asked, whatever the flags say, until kRetryWaitUs.
     CHECK(w.Tick(kKakariko, false, false, retry_at + 1) == Act::none);
     CHECK(w.Tick(kNoFlag, true, false, retry_at + kS) == Act::none);
-    CHECK(w.Tick(kNoFlag, false, true, retry_at + 2 * kS) == Act::none);  // not an arrival: our ask never went
     CHECK(w.Tick(kNoFlag, false, false, retry_at + ArrivalWatch::kRetryWaitUs - 1) == Act::none);
     CHECK(w.retry_pending());
     CHECK(w.Tick(kNoFlag, false, false, retry_at + ArrivalWatch::kRetryWaitUs) == Act::gave_up);
@@ -1225,6 +1224,154 @@ TEST_CASE("teleport: arrival watch: a retry never asked is given up, never silen
     const std::uint64_t end3 = ReserveAndLoad(w, end2 + ArrivalWatch::kStuckUs + 5 * kS, true);
     CHECK_FALSE(w.retry_pending());
     CHECK(w.Tick(kKakariko, false, true, end3 + kS) == Act::arrived);
+}
+
+// fix-arrival-giveup-residual-0152 (row 2104).
+TEST_CASE("teleport: arrival watch: a retry the game never takes is retried, then given up with its line") {
+    ArrivalWatch w;
+    std::uint64_t t = ReserveAndLoad(w, 0) + ArrivalWatch::kStuckUs;
+    REQUIRE(w.Tick(kNoFlag, false, false, t) == Act::retry);
+    w.Begin("KakarikoVillage_Child", "Kakariko_MountainTrailSide", t, true);
+    CHECK(w.Tick(kNoFlag, false, false, t + ArrivalWatch::kUnseenUs - 1) == Act::none);
+    t += ArrivalWatch::kUnseenUs;
+    REQUIRE(w.Tick(kNoFlag, false, false, t) == Act::retry);
+    w.Begin("KakarikoVillage_Child", "Kakariko_MountainTrailSide", t, true);
+    CHECK(w.Tick(kNoFlag, false, false, t + ArrivalWatch::kUnseenUs) == Act::gave_up);
+    CHECK_FALSE(w.active());
+}
+
+TEST_CASE("teleport: arrival watch: the first arrival, late, ends the retry") {
+    ArrivalWatch w;
+    std::uint64_t t = ReserveAndLoad(w, 0) + ArrivalWatch::kStuckUs;
+    REQUIRE(w.Tick(kKakariko, false, false, t) == Act::retry);
+    CHECK(w.Tick(kKakariko, false, true, t + kS) == Act::arrived);  // while the retry waits
+    CHECK_FALSE(w.active());
+    t = ReserveAndLoad(w, 100 * kS) + ArrivalWatch::kStuckUs;
+    REQUIRE(w.Tick(kNoFlag, false, false, t) == Act::retry);
+    w.Begin("KakarikoVillage_Child", "Kakariko_MountainTrailSide", t, true);
+    CHECK(w.Tick(kNoFlag, false, true, t + kS) == Act::none);  // after its ask: ours or the arrival, not known yet
+    CHECK(w.Tick(kNoFlag, false, false, t + 2 * kS) == Act::arrived);
+}
+
+TEST_CASE("teleport: the game's clock stands still while its main thread does not run, but not in a load") {
+    CoopTeleport::GameClock c;
+    std::uint64_t wall = 50 * kS, steps = 1;
+    const auto run = [&](std::uint64_t us, bool game, bool loading) {
+        const std::uint64_t from = c.now();
+        for (std::uint64_t end = wall + us; wall < end;) {
+            wall += kS / 100;
+            c.Tick(wall, game ? ++steps : steps, loading);
+        }
+        return c.now() - from;
+    };
+    c.Tick(wall, steps, false);
+    CHECK(run(5 * kS, true, false) == 5 * kS);
+    CHECK(run(20 * kS, false, false) < CoopTeleport::GameClock::kStallUs);  // less than the watch's 8 s
+    CHECK(c.stalled());
+    CHECK(run(5 * kS, true, false) == 5 * kS);
+    CHECK_FALSE(c.stalled());
+    CHECK(run(20 * kS, false, true) == 20 * kS);  // a load: counted
+    CoopTeleport::GameClock none;                  // the cave never called: wall time
+    none.Tick(kS, 0, false);
+    const std::uint64_t from = none.now();
+    for (int i = 1; i <= 50; ++i) none.Tick(kS + i * kS / 10, 0, false);
+    CHECK_FALSE(none.stalled());
+    CHECK(none.now() - from == 5 * kS);
+}
+
+// Row 2104: "stopped: the connection was lost" between the load and its arrival event emptied the game's reservation:
+// no arrival event, black for good (docs/scenes.md, teleport-b3).
+TEST_CASE("teleport: a trip that ends between the load and its arrival leaves the game its reservation") {
+    for (const int how : {0, 2, 3}) {  // the connection lost, the partner gone, a new /teleport
+        CAPTURE(how);
+        Trip trip(true);
+        const Local here = At("LakeHylia_Child", 0, 0, 0);
+        trip.Start(2, "Rex", here, 0);
+        REQUIRE(trip.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS).start_event);
+        Local loading;
+        loading.loading_banc = true;
+        trip.Tick(loading, 2 * kS);
+        Local there = At("Graveyard_Child", 0, 0, 0);
+        there.reserved_banc = "Graveyard_Child";
+        CHECK_FALSE(trip.Tick(there, 3 * kS).cancel_scene);
+        const auto end = how == 3 ? trip.Start(3, "Sam", there, 4 * kS) : trip.Left(static_cast<std::uint8_t>(how));
+        CHECK_FALSE(end.cancel_scene);
+        CHECK_FALSE(end.ask);
+        CHECK(trip.phase() == Trip::Phase::idle);
+        CHECK_FALSE(trip.Tick(there, 30 * kS).cancel_scene);  // however late the arrival begins
+        there.event = true;
+        CHECK_FALSE(trip.Tick(there, 31 * kS).cancel_scene);
+        there.event = false;
+        CHECK_FALSE(trip.Tick(there, 32 * kS).cancel_scene);
+        CHECK(trip.Tick(there, 32 * kS + Trip::kSettleUs).cancel_scene);  // the game left it: a later talk must not load
+        CHECK_FALSE(trip.Tick(there, 40 * kS).cancel_scene);
+    }
+}
+
+// The same between the map change event's reservation and its load: the event's fade is closed, the load is coming.
+TEST_CASE("teleport: a trip that ends between the game's reservation and its load leaves it the reservation") {
+    for (const int how : {0, 2, 3}) {  // the connection lost, the partner gone, a new /teleport
+        CAPTURE(how);
+        Trip trip(true);
+        Local here = At("LakeHylia_Child", 0, 0, 0);
+        const auto end = [&](std::uint64_t t) {
+            return how == 3 ? trip.Start(3, "Sam", here, t) : trip.Left(static_cast<std::uint8_t>(how));
+        };
+        trip.Start(2, "Rex", here, 0);
+        REQUIRE(trip.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS).start_event);
+        here.reserved_banc = "Graveyard_Child";
+        here.event = true;
+        CHECK_FALSE(trip.Tick(here, 2 * kS).cancel_scene);
+        CHECK_FALSE(end(3 * kS).cancel_scene);
+        CHECK(trip.phase() == Trip::Phase::idle);
+        CHECK_FALSE(trip.Tick(here, 6 * kS).cancel_scene);  // the event still runs
+        here.event = false;
+        CHECK_FALSE(trip.Tick(here, 6 * kS + kS / 30).cancel_scene);  // the gap before the load
+        Local loading;
+        loading.loading_banc = true;
+        CHECK_FALSE(trip.Tick(loading, 7 * kS).cancel_scene);
+        Local there = At("Graveyard_Child", 0, 0, 0);
+        there.reserved_banc = "Graveyard_Child";
+        CHECK_FALSE(trip.Tick(there, 30 * kS).cancel_scene);  // its arrival is due
+        // A reservation the game never loads is emptied, or a later talk would load it.
+        Trip never(true);
+        here = At("LakeHylia_Child", 0, 0, 0);
+        never.Start(2, "Rex", here, 0);
+        never.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS);
+        here.reserved_banc = "Graveyard_Child";
+        never.Left(0);
+        CHECK_FALSE(never.Tick(here, 2 * kS).cancel_scene);
+        CHECK(never.Tick(here, 2 * kS + Trip::kSettleUs).cancel_scene);
+        CHECK(never.Start(3, "Sam", here, 4 * kS).ask);
+        // Nothing reserved yet: over at once.
+        Trip early(true);
+        here.reserved_banc = "";
+        early.Start(2, "Rex", here, 0);
+        early.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS);
+        early.Left(0);
+        CHECK(early.Tick(here, kS).cancel_scene);
+        CHECK(early.phase() == Trip::Phase::idle);
+    }
+}
+
+TEST_CASE("teleport: Link has not settled, and nothing is emptied, before the arrival event began") {
+    Trip trip(true);
+    const Local here = At("LakeHylia_Child", 0, 0, 0);
+    trip.Start(2, "Rex", here, 0);
+    trip.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS);
+    Local there = At("Graveyard_Child", 0, 0, 0);
+    there.reserved_banc = "Graveyard_Child";
+    for (std::uint64_t t = 3 * kS; t < 20 * kS; t += kS / 2) {
+        const auto a = trip.Tick(there, t);
+        CHECK_FALSE(a.cancel_scene);
+        CHECK_FALSE(a.ask);
+    }
+    there.event = true;
+    trip.Tick(there, 20 * kS);
+    there.event = false;
+    there.reserved_banc = "";
+    CHECK(trip.Tick(there, 21 * kS).game_cleared);
+    CHECK(trip.Tick(there, 21 * kS + Trip::kSettleUs).ask);
 }
 
 // The watch's retry empties the starter whatever the start (a start with its entrance actor too).

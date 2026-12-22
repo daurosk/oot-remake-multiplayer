@@ -412,6 +412,7 @@ void ArrivalWatch::Begin(std::string_view scene, std::string_view start, std::ui
     const int retries = retry ? retries_ : 0;
     *this = ArrivalWatch{};
     retries_ = retries;
+    again_ = retry;
     if (scene.empty() || start.empty()) {
         return;
     }
@@ -419,6 +420,18 @@ void ArrivalWatch::Begin(std::string_view scene, std::string_view start, std::ui
     since_us_ = now_us;
     scene_ = scene;
     start_ = start;
+}
+
+ArrivalWatch::Act ArrivalWatch::Again(std::uint64_t now_us) {
+    if (retries_ >= kMaxRetries) {
+        active_ = false;
+        pending_ = false;
+        return Act::gave_up;
+    }
+    ++retries_;
+    pending_ = true;  // still active: waits for the glue's ask (Begin with retry)
+    since_us_ = now_us;
+    return Act::retry;
 }
 
 ArrivalWatch::Act ArrivalWatch::Tick(const std::optional<std::string>& reserved_banc, bool loading, bool event,
@@ -432,6 +445,9 @@ ArrivalWatch::Act ArrivalWatch::Tick(const std::optional<std::string>& reserved_
         return act;
     };
     if (pending_) {
+        if (event && !loading) {
+            return over(Act::arrived);  // our ask never went: the first arrival, late
+        }
         // Our retry was handed out and not asked yet (Begin ends this): given up after kRetryWaitUs, never silence.
         return now_us - since_us_ >= kRetryWaitUs ? over(Act::gave_up) : Act::none;
     }
@@ -443,6 +459,15 @@ ArrivalWatch::Act ArrivalWatch::Tick(const std::optional<std::string>& reserved_
         loaded_ = true;  // (a load seen first: the reservation was missed between two reads)
         seen_ = true;
         load_us_ = now_us;
+    }
+    if (!seen_ && again_) {
+        // Our Go event reserves our scene while it runs: an event that came and went without that is the first arrival.
+        if (event) {
+            event_ = true;
+        } else if (event_) {
+            return over(Act::arrived);
+        }
+        return !event && now_us - since_us_ >= kUnseenUs ? Again(now_us) : Act::none;
     }
     if (!seen_) {
         return now_us - since_us_ >= kUnseenUs ? over(Act::untaken) : Act::none;
@@ -469,13 +494,7 @@ ArrivalWatch::Act ArrivalWatch::Tick(const std::optional<std::string>& reserved_
     if (now_us - since_us_ < kStuckUs) {
         return Act::none;
     }
-    if (retries_ >= kMaxRetries) {
-        return over(Act::gave_up);
-    }
-    ++retries_;
-    pending_ = true;  // still active: waits for the glue's ask (Begin with retry)
-    since_us_ = now_us;
-    return Act::retry;
+    return Again(now_us);
 }
 
 std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local) {
@@ -498,10 +517,24 @@ std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local) {
     return r;
 }
 
+bool Trip::ArrivalDue(const Local& local) const {
+    return map_event_ && requested_ && local.scene && *local.scene == scene_ && local.reserved_banc &&
+           *local.reserved_banc == scene_ && (!arrival_ || local.event);
+}
+
+bool Trip::LoadDue(const Local& local) const {
+    return map_event_ && requested_ && !local.loading_banc && LoadReserved(local) && *local.reserved_banc == scene_;
+}
+
 Trip::Actions Trip::Start(std::uint8_t number, std::string name, const Local& local, std::uint64_t now_us,
                           bool same_scene_only) {
     Actions a;
     same_only_ = same_scene_only;
+    if (ArrivalDue(local) || LoadDue(local)) {
+        phase_ = Phase::idle;  // (the reservation stays the game's: Tick)
+        a.lines.push_back("teleport: wait until your game is loaded");
+        return a;
+    }
     if (requested_) {
         a.cancel_scene = true;  // the old one's scene change is no longer wanted
         a.restore_start = !loaded_;
@@ -618,6 +651,7 @@ Trip::Actions Trip::Accepted(std::uint8_t number, const coop::protocol::JoinTarg
     taken_ = false;
     seen_request_ = false;
     loaded_ = false;
+    arrival_ = false;
     requested_ = true;
     a.scene = scene_;
     a.start = start_;
@@ -667,9 +701,11 @@ Trip::Actions Trip::Left(std::uint8_t number) {
     if (phase_ == Phase::idle || (number != 0 && number != player_)) {
         return a;
     }
-    a.cancel_scene = requested_;
-    a.restore_start = a.cancel_scene && !loaded_;
-    requested_ = false;
+    if (!map_event_) {
+        a.cancel_scene = requested_;
+        a.restore_start = a.cancel_scene && !loaded_;
+        requested_ = false;
+    }  // else: the load, or its arrival, may still be to come. Tick empties what the game leaves, and when.
     a.lines.push_back(number == 0 ? "teleport: stopped: the connection was lost"
                                   : "teleport: stopped: " + name_ + " left");
     phase_ = Phase::idle;
@@ -681,7 +717,28 @@ Trip::Actions Trip::Tick(const Local& local, std::uint64_t now_us) {
     // A trip that ended (settle given up, left) in the middle of a load with
     // our request still there: emptied on the first tick outside a load, or a
     // request the game keeps taking would load the scene again and again.
+    if (local.loading_banc || !local.scene) {
+        arrival_ = false;
+    } else if (*local.scene == scene_ && local.event) {
+        arrival_ = true;
+    }
     if (phase_ == Phase::idle && requested_ && !local.loading_banc && local.scene) {
+        // fix-arrival-giveup-residual-0152 (row 2104): the connection lost, or the partner gone, between the load and
+        // its arrival event emptied the reservation here: no arrival, black for good. The game empties it itself after
+        // the arrival; only one still there once that is over and Link has settled is emptied.
+        if (ArrivalDue(local)) {
+            settle_us_ = 0;
+            return a;
+        }
+        // The same between the map change event's reservation and its load (a frame or two after that event: row 329).
+        if (map_event_ && local.reserved_banc && *local.reserved_banc == scene_) {
+            if (settle_us_ == 0 || local.event || local.load_pending || local.menu) {
+                settle_us_ = now_us;
+            }
+            if (now_us - settle_us_ < kSettleUs) {
+                return a;
+            }
+        }
         a.cancel_scene = true;
         requested_ = false;
         return a;
@@ -794,8 +851,8 @@ Trip::Actions Trip::Tick(const Local& local, std::uint64_t now_us) {
             requested_ = false;
             a.game_cleared = true;  // nothing to write: logged so a run shows the request is gone
         }
-        if (!local.scene || !local.position || local.event || local.loading_banc) {
-            settle_us_ = 0;  // still loading, or the arrival's own event
+        if (!local.scene || !local.position || local.event || local.loading_banc || ArrivalDue(local)) {
+            settle_us_ = 0;  // still loading, or the arrival's own event (running, or still to come)
         } else if (*local.scene != scene_) {
             phase_ = Phase::idle;
             a.lines.push_back("teleport: stopped: you left " + scene_);
@@ -811,7 +868,7 @@ Trip::Actions Trip::Tick(const Local& local, std::uint64_t now_us) {
         }
         // Settled, left, or given up with our request still there: emptied
         // now (the start name is that scene's own after the load: kept).
-        if (phase_ != Phase::settling && requested_ && !local.loading_banc) {
+        if (phase_ != Phase::settling && requested_ && !local.loading_banc && !ArrivalDue(local)) {
             a.cancel_scene = true;
             requested_ = false;
         }

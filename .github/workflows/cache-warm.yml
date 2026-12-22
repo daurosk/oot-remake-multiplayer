@@ -82,6 +82,10 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
       - name: sccache
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad  # v0.0.9
+        with:
+          # Pinned: the version is part of every cache key, so each new sccache release made the whole cache cold (v0.21.0 ->
+          # v0.22.0 on 12-19: 509 of 793 objects missed, Build step 70 min). The same version in build, msvc-hook and cache-warm.
+          version: "v0.22.0"
       - name: Configure
         shell: bash
         run: >
@@ -142,6 +146,10 @@ jobs:
           echo "$v" | grep -q 'Version 19\.44\.' || { echo "::error::want cl 19.44 (VS 2022 toolset 14.44), got: $v"; exit 1; }
       - name: sccache
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad  # v0.0.9
+        with:
+          # Pinned: the version is part of every cache key, so each new sccache release made the whole cache cold (v0.21.0 ->
+          # v0.22.0 on 12-19: 509 of 793 objects missed, Build step 70 min). The same version in build, msvc-hook and cache-warm.
+          version: "v0.22.0"
       - name: Compile the Hookshot module (hookshot_coop, coop_server)
         shell: bash
         run: |

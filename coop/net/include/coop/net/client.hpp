@@ -574,10 +574,14 @@ class Client {
   std::optional<std::int64_t> clock_offset_us() const { return clock_.offset_us(); }
 
   std::uint64_t now_us() const;
-  // The server's clock now, estimated; the client's clock before any sample. Never earlier than the last call
-  // since the last WELCOME by more than MonotonicTime::kMaxHoldUs: a new best clock sample may lower the offset, the
-  // time holds instead (a larger drop, after a held join's rough first sample, steps back once).
+  // The server's clock now, estimated; the client's clock before any sample. Its offset is slewed toward the
+  // estimator's (clock.hpp SlewedTime: at most 2 % of the time passed, 20 % just after a WELCOME), so it runs on evenly, never stands still and
+  // never goes back; only a difference over SlewedTime::kMaxSlewUs (a held join's rough first sample) steps once.
+  // clock_offset_us() above is the estimator's own, unslewed.
   std::uint64_t server_now_us() const;
+  // Steps of the used offset since the last WELCOME (the first estimate included) and the largest (us).
+  std::uint64_t clock_steps() const { return used_offset_.steps(); }
+  std::uint64_t clock_largest_step_us() const { return used_offset_.largest_step_us(); }
   std::uint64_t to_server_time(std::uint64_t client_time_us) const;
   std::uint64_t to_client_time(std::uint64_t server_time_us) const;
 
@@ -731,7 +735,8 @@ class Client {
   PathMark path_mark_;  // enet_path.hpp
 
   ClockEstimator clock_;
-  mutable MonotonicTime server_now_floor_;  // server_now_us(); reset with clock_ at a WELCOME
+  mutable SlewedTime used_offset_;  // server_now_us(), to_server_time, to_client_time; reset with clock_ at a WELCOME
+  std::int64_t used_offset_us(std::uint64_t local_now_us) const;
   std::vector<Player> players_;  // sorted by number
   std::string hello_name_;              // the nickname the last HELLO carried
   std::deque<std::string> names_asked_;  // PLAYER_NAMEs sent and not yet answered

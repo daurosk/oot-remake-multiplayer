@@ -22,7 +22,7 @@
 # windows instead, phase 2). HOS_COOP_WINDOW_STATE: window memory (design-local-coop-remember-0143 phase 4, patch-v4
 # 0065): a seat on X writes its window's place to <profile>/squadala/window-now.txt; local_place.py plan folds it. OOT_COOP_RESTART_LOOP is never set for a local game: the menu's Restart restarts that game
 # as before (Windows: known-issues 291). LONGSHOT_KEEP / _BASE: each game's own (local_coop_launch).
-LOCAL_COOP_RUN_KEYS=(LICHII_COOP_PAD LICHII_COOP_KEYBOARD LICHII_COOP_COLOR OOT_COOP_LOCAL_HOST HOS_FULLSCREEN HOS_FPS_MAX
+LOCAL_COOP_RUN_KEYS=(LICHII_COOP_PAD LICHII_COOP_KEYBOARD LICHII_COOP_AIM_STICK LICHII_COOP_COLOR OOT_COOP_LOCAL_HOST HOS_FULLSCREEN HOS_FPS_MAX
     HOS_ASPECT HOS_OUTPUT_RES HOS_WINDOW_SIZE HOS_FOV_DEFAULT LONGSHOT_SET OOT_COOP_RESTART_LOOP LONGSHOT_KEEP LONGSHOT_KEEP_BASE
     LICHII_COOP_MUSIC HOS_COOP_WINDOW_STATE)
 # The placer beside this file (design-linux-local-coop phase 2: layouts, a monitor per player, full screen per seat).

@@ -301,7 +301,7 @@ $script:StuckCoopSkip = 'native tags: no markers|memory: screen heap|memory: pro
 function Get-ProblemStuckLines([string[]]$Logs) {
     foreach ($log in @($Logs | Sort-Object { (Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue).LastWriteTime } -Descending)) {
         $lines = @()
-        try { $lines = @(Get-Content -LiteralPath $log -ErrorAction Stop) } catch { continue }
+        try { $lines = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction Stop) } catch { continue }   # (UTF-8: a name with an accent is masked)
         $stuck = -1
         for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match 'coop: stuck load: a scene load') { $stuck = $i; break } }
         if ($stuck -lt 0) { continue }
@@ -332,7 +332,7 @@ function Get-ProblemStuckLines([string[]]$Logs) {
 # events of the 10 minutes before the record's 'when:' (else the UTC stamp in its name): id 4101 (the display driver
 # stopped responding and was reset) and any of the source nvlddmkm, each as its UTC time (20261212T095830Z), id and source only (no message
 # text, which may hold the PC's or user's name), at most 20 (Get-ProblemDisplayEvents).
-# The run is the one with the record's run_id, else the log the record names. Only the record's reason:/run_id:/log: lines are
+# The run is found by Get-ProblemCrashedRun; without its log the display events still come (DevLost: such a record). Only the record's reason:/run_id:/log: lines are
 # read (player text is data). Empty for another reason or no such log.
 $script:DevLostTail = 60
 $script:DevLostGpuMax = 16
@@ -385,6 +385,54 @@ function Get-ProblemRecordWhen([string]$Record) {
     }
     $null
 }
+# The crashed run's lines (fix-devlost-no-log-context-0152, rows 2169 2172): @{ Log; Lines } of the log that holds the run's
+# own 'run_id:' line, $null when none does. The whole log is looked through: a game Longshot started again (the Insert
+# menu's Restart now, a mod change) goes on in the same squadala-run.log, so the run's id can be thousands of lines in; only
+# that run's lines are returned, up to the next run's id. A record without a run_id: the log it names, only when that log
+# has no id either (Longshot's own log name goes to the next run at every start: never another run's lines).
+# Read a line at a time as UTF-8 (as Get-ProblemLogNames reads the names masked in these lines), and of a huge run only its
+# first $ProblemRunHead and last $ProblemRunTail lines are kept.
+$script:ProblemRunIdLine = '^\s*(?:\[[^\]]*\]\s*)*run_id:\s*([0-9a-f]{16,})\s*$'
+$script:ProblemRunHead = 5000
+$script:ProblemRunTail = 100000
+function Get-ProblemCrashedRun([string]$RunId, [string]$LogName, [string[]]$Logs) {
+    foreach ($log in @($Logs | Where-Object { $_ })) {
+        if (-not $RunId -and (-not $LogName -or (Split-Path -Leaf $log) -ne $LogName)) { continue }
+        $head = New-Object 'System.Collections.Generic.List[string]'
+        $tail = New-Object 'System.Collections.Generic.Queue[string]'
+        $headMax = $script:ProblemRunHead; $tailMax = $script:ProblemRunTail
+        $ids = 0; $found = $false; $on = $true   # (the lines above the log's first id are that run's)
+        try {
+            $reader = New-Object System.IO.StreamReader((Open-ProblemLog $log), (New-Object System.Text.UTF8Encoding $false), $true)
+            try {
+                while ($null -ne ($line = $reader.ReadLine())) {
+                    if ($line.Contains('run_id:') -and $line -match $script:ProblemRunIdLine) {
+                        $ids++
+                        if (-not $RunId) { break }
+                        if ($Matches[1] -eq $RunId) { $found = $true; $on = $true }
+                        elseif ($found) { break }
+                        else { $on = $false; $head.Clear(); $tail.Clear() }
+                    }
+                    if (-not $on) { continue }
+                    if ($head.Count -lt $headMax) { $head.Add($line) }
+                    else { $tail.Enqueue($line); if ($tail.Count -gt $tailMax) { [void]$tail.Dequeue() } }
+                }
+            } finally { $reader.Dispose() }
+        } catch { continue }
+        if ($found -or (-not $RunId -and -not $ids)) { $head.AddRange($tail); return @{ Log = $log; Lines = $head.ToArray() } }
+    }
+    $null
+}
+# This PC's graphics cards as Windows lists them, for a 'device lost' record: name and driver version only, at most 4. The
+# version's last number apart ('32.0.15 build 6094'): four numbers with dots read as an address to the gate.
+$script:ProblemCardReader = { Get-CimInstance Win32_VideoController -OperationTimeoutSec 15 -ErrorAction Stop }   # (tests put a stand-in here)
+function Get-ProblemCards {
+    try {
+        @(& $script:ProblemCardReader | Where-Object { $_ -and $_.Name } | Select-Object -First 4 | ForEach-Object {
+            "$($_.Name), driver $(if ($_.DriverVersion) { "$($_.DriverVersion)" -replace '\.(\d+)$', ' build $1' } else { 'not known' })"
+        })
+    } catch { }
+}
 function Get-ProblemDevLostLines([string]$Record, [string[]]$Logs) {
     $reason = ''; $runId = ''; $logName = ''
     try {
@@ -395,16 +443,10 @@ function Get-ProblemDevLostLines([string]$Record, [string[]]$Logs) {
         }
     } catch { return @{ Tail = @(); Gpu = @() } }
     if ($reason -notmatch '(?i)device[ _]lost|vulkan fatal' -and -not ((Split-Path -Leaf $Record) -like 'unclean-*' -and (Test-ProblemUncleanDevLost $Record))) { return @{ Tail = @(); Gpu = @() } }
-    $pick = $null
-    foreach ($log in @($Logs)) {
-        $head = ''
-        try { $head = (Get-Content -LiteralPath $log -TotalCount 400 -ErrorAction Stop) -join "`n" } catch { continue }
-        if ($runId -and $head -match "run_id:\s*$runId") { $pick = $log; break }
-        if ($logName -and -not $pick -and (Split-Path -Leaf $log) -eq $logName) { $pick = $log }
-    }
-    if (-not $pick) { return @{ Tail = @(); Gpu = @() } }
-    $lines = @()
-    try { $lines = @(Get-Content -LiteralPath $pick -ErrorAction Stop) } catch { return @{ Tail = @(); Gpu = @() } }
+    $events = @(Get-ProblemDisplayEvents (Get-ProblemRecordWhen $Record))   # (no log needed: sent without one too)
+    $run = Get-ProblemCrashedRun $runId $logName $Logs
+    if (-not $run) { return @{ Tail = @(); Gpu = @(); Events = $events; DevLost = $true } }
+    $lines = @($run.Lines)
     $end = $lines.Count - 1
     for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match '(?i)device[ _]lost|vulkan fatal') { $end = $i; break } }
     $from = [Math]::Max(0, $end - $script:DevLostTail)
@@ -421,7 +463,7 @@ function Get-ProblemDevLostLines([string]$Record, [string[]]$Logs) {
             -not @($script:DevLostGpuLast | Where-Object { $l.Contains($_) }).Count) { $at.Add($i) }   # (only the last of those)
     }
     $gpu = @($at | Sort-Object | Select-Object -First $script:DevLostGpuMax | ForEach-Object { $lines[$_] })
-    @{ Tail = @($lines[$from..$end]); Gpu = $gpu; Events = @(Get-ProblemDisplayEvents (Get-ProblemRecordWhen $Record)) }
+    @{ Tail = @($lines[$from..$end]); Gpu = $gpu; Events = $events; DevLost = $true }
 }
 
 # The next start's word on the last crash (kit-crash-next-start-hint-0143): the newest crash record of this kit's game
@@ -584,7 +626,8 @@ function Get-ProblemExefsSwitchText([string]$CrashPath, $Mask, [string]$UserName
 # one when only a crash is new) and the new crash records as crash-record-<n>.txt. $null when there is nothing new.
 function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, [string]$OutZip, [string]$Version = '',
                             [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
-                            [System.Collections.Generic.HashSet[string]]$Names = $null, [int]$OldCrashes = 0, [hashtable]$Stuck = $null, [string[]]$Logs = @(), [string[]]$CrashTails = @()) {
+                            [System.Collections.Generic.HashSet[string]]$Names = $null, [int]$OldCrashes = 0, [hashtable]$Stuck = $null, [string[]]$Logs = @(), [string[]]$CrashTails = @(), [string[]]$RunLogs = $null) {
+    if ($null -eq $RunLogs) { $RunLogs = $Logs }   # (the logs a crashed run is looked for in: Get-ProblemLogs -All)
     if (-not $ReportZip -and @($Crashes).Count -eq 0) { return $null }
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("coop-send-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -611,10 +654,10 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             [System.IO.File]::WriteAllText($report, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
         }
         try {
-            $boot = @(Get-ProblemBootContext $Crashes $Logs $mask $UserName $PcName $Names)
+            $boot = @(Get-ProblemBootContext $Crashes $RunLogs $mask $UserName $PcName $Names)
             $bt = ($boot -join "`r`n") + "`r`n"   # (only while problem-report.txt stays under the gate's entry cap, 120 KB)
             if ($boot.Count -and ((Get-Item -LiteralPath $report).Length + [System.Text.Encoding]::UTF8.GetByteCount($bt)) -gt 100KB) {
-                $boot = @(Get-ProblemBootContext $Crashes $Logs $mask $UserName $PcName $Names -NoTail)   # (the run's last lines go first)
+                $boot = @(Get-ProblemBootContext $Crashes $RunLogs $mask $UserName $PcName $Names -NoTail)   # (the run's last lines go first)
                 $bt = ($boot -join "`r`n") + "`r`n"
             }
             if ($boot.Count -and ((Get-Item -LiteralPath $report).Length + [System.Text.Encoding]::UTF8.GetByteCount($bt)) -le 100KB) {
@@ -622,6 +665,7 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             }
         } catch { }
         $n = 0
+        $cards = $null
         foreach ($c in @($Crashes)) {
             $n++
             $text = "$($c.Name -replace '-\d+-\d+(?=\.txt$)', '')`r`n" + (Get-ProblemCrashText $c.FullName $mask $UserName $PcName $Names)
@@ -641,10 +685,13 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
                     $text += $m + "`r`n"
                 }
             }
-            $dl = Get-ProblemDevLostLines $c.FullName $Logs   # (tooling-devlost-context-0141)
-            if (@($dl.Tail).Count) {
-                foreach ($grp in @(@("The log's last $(@($dl.Tail).Count) line(s) up to the 'device lost' line:", $dl.Tail), @("The log's GPU / driver lines: $(@($dl.Gpu).Count)", $dl.Gpu),
+            $dl = Get-ProblemDevLostLines $c.FullName $RunLogs   # (tooling-devlost-context-0141)
+            if ($dl.DevLost) {
+                if (-not @($dl.Tail).Count) { $text += "The crashed run's log was not found (looked in $(@($RunLogs).Count) log file(s)): no log lines.`r`n" }
+                if ($null -eq $cards) { $cards = @(Get-ProblemCards) }   # (asked once a zip: a slow answer is waited for once)
+                foreach ($grp in @(@("This PC's graphics cards: $($cards.Count)", $cards), @("The log's last $(@($dl.Tail).Count) line(s) up to the 'device lost' line:", $dl.Tail), @("The log's GPU / driver lines: $(@($dl.Gpu).Count)", $dl.Gpu),
                                    @("Windows display events (4101, nvlddmkm) in the $($script:DevLostEventMinutes) minutes before it: $(@($dl.Events).Count)", $dl.Events))) {
+                    if (-not @($dl.Tail).Count -and $grp[0] -like "The log's *") { continue }
                     $text += $grp[0] + "`r`n"
                     foreach ($l in @($grp[1])) {
                         $m = Protect-ProblemNames (Protect-LogText $l $mask $UserName $PcName) $Names
@@ -745,15 +792,10 @@ function Get-ProblemBootContext([System.IO.FileInfo[]]$Crashes, [string[]]$Logs,
             elseif ($l -match '^\s*log:\s*(.+?)\s*$') { $logName = ($Matches[1] -split '[\\/]')[-1] }
         }
     } catch { }
-    $pick = $null
-    foreach ($log in @($Logs)) {
-        try { $head = (Get-Content -LiteralPath $log -TotalCount 400 -ErrorAction Stop) -join "`n" } catch { continue }
-        if ($runId -and $head -match "run_id:\s*$runId") { $pick = $log; break }
-        if ($logName -and -not $pick -and (Split-Path -Leaf $log) -eq $logName -and -not ($runId -and $head -match 'run_id:')) { $pick = $log }
-    }
-    if (-not $pick) { $out += "Size tables lines: the crashed run's log was not found" }
+    $run = Get-ProblemCrashedRun $runId $logName $Logs
+    if (-not $run) { $out += "Size tables lines: the crashed run's log was not found" }
     else {
-        $all = @(Get-Content -LiteralPath $pick -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $all = @($run.Lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
         $size = @($all | Where-Object { $_.Contains('Size tables:') })
         $host_ = @($all | Where-Object { -not $_.Contains('Size tables:') -and $_ -cmatch $script:BootHostPattern })
         $out += "Size tables lines of the crashed run: $($size.Count)"
@@ -938,7 +980,8 @@ function Add-ProblemSendReport([string]$Kit, [string]$Version = '', [string[]]$L
     $lock = Enter-ProblemSendLock $Wait
     if (-not $lock) { return $null }
     try {
-        if ($null -eq $Logs) { $Logs = @(Get-ProblemLogs $Kit) }
+        $runLogs = $Logs   # (fix-devlost-no-log-context-0152: a crashed run is looked for in every log there is)
+        if ($null -eq $Logs) { $Logs = @(Get-ProblemLogs $Kit); $runLogs = @(Get-ProblemLogs $Kit -All) }
         if ($null -eq $GameDirs) { $GameDirs = @(Get-ProblemGameDirs $Kit) }
         $rf = Get-ProblemStateFile $Kit
         $rs = Read-ProblemState $rf
@@ -951,10 +994,10 @@ function Add-ProblemSendReport([string]$Kit, [string]$Version = '', [string[]]$L
         $crashes = @(Get-ProblemCrashRecords $GameDirs $ss.crashes $Version $installed $old)
         $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names $installed $tails -HasCrash:($crashes.Count -gt 0) -PackTailFile (Join-Path $Kit 'logs\pack-make-failed.txt')
         # (a crash record is masked with every player's name in the logs, also those of sessions read before)
-        if ($crashes) { Get-ProblemLogNames $Logs $names }
+        if ($crashes) { Get-ProblemLogNames @(@($Logs) + @($runLogs) | Select-Object -Unique) $names }
         $out = Join-Path (Get-ProblemSendDir $Kit) ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + (New-ProblemSendId) + '.zip')
         $stuck = if (@($crashes | Where-Object { $_.Name -like 'stuck-*' }).Count) { Get-ProblemStuckLines $Logs } else { $null }
-        $zip = New-ProblemSendZip $(if ($report) { $report.Zip } else { '' }) $crashes $out $Version $UserName $PcName $names $old.Count $stuck $Logs $tails.ToArray()
+        $zip = New-ProblemSendZip $(if ($report) { $report.Zip } else { '' }) $crashes $out $Version $UserName $PcName $names $old.Count $stuck $Logs $tails.ToArray() $runLogs
         Write-ProblemState $rf $rs
         # (an older record is known from now on: counted in one zip's header at most, never read again)
         if ($old.Count) { $ss.crashes = @($ss.crashes) + @($old | ForEach-Object { $_.Name }); Write-ProblemSendState $sf $ss }

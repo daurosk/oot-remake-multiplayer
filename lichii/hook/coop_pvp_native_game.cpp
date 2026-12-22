@@ -432,7 +432,8 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         }
     } else if (const auto* sample = std::get_if<proto::ObjectSample>(&event.message)) {
         if (sample->id.maker != client.player_number()) {
-            g.made.Sample(sample->id, sample->state.position, sample->state.velocity, SteadyUs());
+            g.made.Sample(sample->id, sample->state.position, sample->state.velocity, SteadyUs(),
+                          sample->state.time.server_time_us);
         }
     } else if (const auto* removed = std::get_if<proto::ObjectRemove>(&event.message)) {
         if (removed->id.maker != client.player_number()) {
@@ -952,7 +953,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 legacy_paid = g.ledger.SettleTaken(a, *strike_key, now_us);
             }
             g.mercy.Since(CoopPvp::LastHurt());  // closes the native gate only (row 388: no mercy refusal)
-            const auto d =
+            auto d =
                 CoopPvpNative::DecidePathB(s, a != 0 && pvp_for(a), view, in, g.tables, g.seq_gate, g.mercy, now_us,
                                            &g.native_ledger, legacy_paid, &g.known_counts,
                                            CoopPvpNative::StunGate{CoopPvpStunGame::Refuses(),
@@ -1046,11 +1047,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                              CoopPvpStunGame::Start(a, s.seq, true) ? "held 2000 ms"
                                                                    : "one runs or just ended: damage only");
                 }
-                const std::int32_t before = d->result.life + d->take;
+                // (bonus life L1: a possessed enemy's life can pass the 80 the judgement and the wire hold)
+                const std::int32_t before = form_pair ? form_pair->life : d->result.life + d->take;
+                const std::int32_t left = std::max(before - d->take, 0);
+                d->result.life = std::min(left, proto::kMaxPvpLife);
                 LOG_INFO(Core, "coop: pvp: strike on our form: {} quarters, form life {} -> {} (P{}'s strike {}, {})",
-                         q, before, d->result.life, a, s.seq,
+                         q, before, left, a, s.seq,
                          d->from == CoopPvpNative::CountFrom::table ? "our tables" : "path B's amount");
-                g.form_check = {d->result.life, now_us + kFormLifeCheckUs, a, s.seq};
+                g.form_check = {left, now_us + kFormLifeCheckUs, a, s.seq};
             } else if (apply == CoopPvpNative::PathBApply::link_native) {
                 if (d->take > 0) CoopPvp::NoteHurt(now_us);  // today's PVP_HIT path's mercy too
                 CoopObjects::HurtOurLinkNative(d->take, s.at, s.from, s.kind, a);

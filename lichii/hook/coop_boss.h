@@ -312,8 +312,27 @@ public:
     // the cutscene's then (King Dodongo still in his pit, Gohma in her intro animations), not the fight's: as owner
     // it would hold every other game's boss there (Readiness, `in_intro`). `event`: our game runs an event now.
     bool InIntro(bool event, std::uint64_t now_us) const;
+    // build-hv-open-options-b1-0152 (a Heroes vs Villains spirit at a boss door): whether a player `is_hero` names is
+    // past that room's boss door (their intro started or their fight is on, not beaten or left since), heard within
+    // kFightQuietUs: the same fact the pull rests on (FightActive), by side. As of the last Tick.
+    bool HeroPastDoor(const Room& room, std::uint64_t now_us, const std::function<bool(std::uint8_t)>& is_hero) const {
+        return AnyHeard(room, now_us, is_hero, true);
+    }
+    // ... or says it is in that room at all (also only near it: in_room).
+    bool AnyIn(const Room& room, std::uint64_t now_us, const std::function<bool(std::uint8_t)>& is_hero) const {
+        return AnyHeard(room, now_us, is_hero, false);
+    }
 
 private:
+    bool AnyHeard(const Room& room, std::uint64_t now_us, const std::function<bool(std::uint8_t)>& is_hero,
+                  bool past_door) const {
+        const std::uint64_t now = std::max(now_us, last_now_);  // (Step's clock: never before heard_at)
+        return std::any_of(remotes_.begin(), remotes_.end(), [&](const auto& entry) {
+            const Remote& r = entry.second;
+            return r.in_room && (r.committed || !past_door) && r.room == room.index && r.scene == room.scene &&
+                   now - r.heard_at <= kFightQuietUs && is_hero(entry.first);
+        });
+    }
     struct Remote {
         std::string scene;
         std::uint8_t room = 0;
@@ -553,5 +572,12 @@ std::vector<std::string> TakeLines();
 bool DeathMayRun(std::uint8_t boss);
 // - U14: the same as the hold's name for the log (nullptr: none).
 const char* DeathHold(std::uint8_t boss);
+// - design-final-castle-escape-0152: whether our game ran boss `boss`'s death event in this fight, and whether that
+//   death scene still plays as far as our game heard (Director phase outro: no game's end of it yet).
+struct DeathScenes {
+    bool ran = false;
+    bool playing = false;
+};
+DeathScenes DeathScenesOf(std::uint8_t boss);
 
 } // namespace CoopBoss

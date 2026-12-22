@@ -329,6 +329,9 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
                 g.mods_refusal = ModsRefusal{host->second, name != g.names.end() ? name->second : std::string()};
             }
         }
+        // Taken out of a session (REFUSED after WELCOME): out from here. The leave that follows (coop_hook.cpp Run's
+        // end) resets the rest; while this still said connected, coop_mods_runtime MatchTick dropped the refusal.
+        g.connected = false;
         return;
     case EventKind::player_left:
         g.lists.erase(event.player);

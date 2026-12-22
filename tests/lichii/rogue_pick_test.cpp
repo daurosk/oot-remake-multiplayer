@@ -234,6 +234,22 @@ TEST_CASE("rogue pick P4: X asks a reroll, 2 per run, counted down, the new offe
     CHECK(p.RerollsLeft() == pk::kRerolls);
 }
 
+TEST_CASE("trial-midrun P4: a rejoin keeps the rerolls I had left, never more than a run has") {
+    pk::Picker p;
+    p.Clear();
+    p.KeepRerolls(1);
+    CHECK(p.RerollsLeft() == 1);
+    std::optional<pk::Chosen> c;
+    p.Queue(Three(2));
+    p.Step(1000, true);
+    Pad(p, pk::kPadX, 1010, c);
+    CHECK(*p.TakeReroll() == 2u);   // (the run's second reroll: another seed than the first)
+    p.KeepRerolls(9);
+    CHECK(p.RerollsLeft() == pk::kRerolls);
+    p.KeepRerolls(-1);
+    CHECK(p.RerollsLeft() == 0);
+}
+
 TEST_CASE("rogue pick P4: a reroll asked but never rolled is given back when the pick closes") {
     pk::Picker p;
     p.Queue(Three(2));

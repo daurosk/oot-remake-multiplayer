@@ -461,7 +461,7 @@ try {
     Check ((Get-KitLocalFps $kit) -eq 0) 'local_fps: anything else is no cap'
 
     # --- Each game's variables ---
-    $env:LICHII_COOP_PAD = 'auto'; $env:LICHII_COOP_COLOR = 'red'
+    $env:LICHII_COOP_PAD = 'auto'; $env:LICHII_COOP_COLOR = 'red'; $env:LICHII_COOP_AIM_STICK = 'on,off,off,off'
     $script:KitLocalPlayer1Color = 'red'
     Set-KitLocalEnvironment 1 27561 'pw' 30
     Check ($env:OOT_COOP_LOCAL_HOST -eq '27561:pw' -and $env:LICHII_COOP_PAD -eq '1' -and $env:LICHII_COOP_KEYBOARD -eq 'focus') 'game 1: hosts, pad 1 and the keyboard'
@@ -470,6 +470,7 @@ try {
     Check (-not $env:HOS_FPS_MAX -and $env:HOS_FULLSCREEN -eq '0') 'game 1 with no local_fps: no cap of ours (the player''s own)'
     Set-KitLocalEnvironment 3 27561 'pw' 30
     Check (-not $env:OOT_COOP_LOCAL_HOST -and -not $env:LICHII_COOP_PAD -and -not $env:LICHII_COOP_KEYBOARD -and -not $env:LICHII_COOP_COLOR) 'game 3: no host, its controller and colour from its coop-player.ini (not player 1''s)'
+    Check (-not $env:LICHII_COOP_AIM_STICK) 'game 3: Aim with the left stick from its own coop-player.ini (not the game''s that started it)'
     Check ($env:HOS_WINDOW_NOACTIVATE -eq '1' -and -not $env:HOS_FPS_MAX) 'game 3: opens behind (its cap is in its own options file)'
     # (design-voice-linux P2: voice only in game 1; games 2..N start with LICHII_COOP_VOICE=off, game 1 as found)
     Check ($env:LICHII_COOP_VOICE -eq 'off') 'game 3: voice off for the run (game 1 has the microphone)'

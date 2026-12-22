@@ -633,8 +633,12 @@ class Carriers:
         self.rules = Rules(repo)
         self.tables = [(label, sorted(l for l in _lits(_read(repo, os.path.join(HOOK, f))) if is_placed(l)))
                        for label, f in TABLES]
+        from .room_objects import is_paused_hazard
         room = _read(repo, os.path.join(HOOK, "coop_room_objects.cpp"))
         self.riders = set(_array(room, "kRiderNames"))
+        # kPlacements' free pause-counter hazards (room_objects.PAUSE_PARTS): CoopCounters lines their waits up
+        self.paused = {n for n, why in self._plug_lines(_body(room, "kPlacements[] ="), 1, 2).items()
+                       if why == {""} and is_paused_hazard(n)}
         self.switch_plugs = self._plug_lines(_body(room, "kSwitchPlugs[] ="), 1, 2)
         self.groups = set()
         for line in re.findall(r"^\s*\{(.*)\},", _body(room, "kGroupFlags[] ="), re.M):
@@ -693,6 +697,8 @@ class Carriers:
             out.append(("take", LIFE_PLUGS))
         if any(r.is_driver(n) for n in names):
             out.append(("platforms", frozenset()))
+        if any(n in self.paused for n in names):
+            out.append(("pause counter", frozenset({"isFalling"})))  # set by the same loop
         if any(r.is_bomb_flower(n) for n in names):
             out.append(("bomb fruit", frozenset()))
         if any(n in self.riders for n in names):
@@ -1003,8 +1009,8 @@ def markdown(doc, carriers, reasons, undecided):
            "moved object's place and turn, a switch its state; a table that names the actor delivers all of them.",
            "Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),",
            "event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's",
-           "Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,",
-           "open holes = coop_dungeon.cpp kOpenHoles.",
+           "Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),",
+           "bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags, open holes = coop_dungeon.cpp kOpenHoles.",
            "bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).",
            "**derived** = each game computes it from state that is shared: made and removed by its room's logic only (no",
            "plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that",

@@ -1024,6 +1024,11 @@ foreach ($said in @('[hos host] coop: host: Steam: ','[hos sead::MainThread] coo
     Check ((Get-ProblemKind ($said + 'Steam could not make a lobby')) -eq 'problem') "steam lobby: another Steam failure counts: $said"
 }
 
+# tooling-problem-filter-denied-liveuse-0152 (row 2233): the host's own "no" is routine; the live use fallback is context.
+foreach ($tail in @('',' (and keeps them out)')) { Check ((Get-ProblemKind ('[hos host] coop: host: refused a connection, reason 9: the host did not let Mido in' + $tail)) -eq '') "denied join routine: $tail" }
+Check ((Get-ProblemKind '[hos host] coop: host: refused a connection, reason 9: the host did not let Mido in: send failed') -eq 'problem') 'denied join: a near miss counts'
+Check ((Get-ProblemKind '[hos sead::MainThread] coop: puppet: live use: P2 family bow off until the scene changes (3 mismatches in 10 s): their donor shows it') -eq 'context') 'live use fallback is context'
+
 # filter-40 (0144): the designed Solo chat note is routine; other not-sent reasons count.
 foreach ($l in @('[hos host] coop: chat not sent (no session: Solo); the box stays open','[hos host] coop: chat not sent (co-op off: a code mod); the box stays open')) { Check ((Get-ProblemKind $l) -eq '') "filter-40 routine: $l" }
 foreach ($l in @('[hos host] coop: chat not sent (client reconnecting); the box stays open','[hos host] coop: chat not sent (the line was refused); the box stays open')) { Check ((Get-ProblemKind $l) -eq 'problem') "filter-40 problem: $l" }

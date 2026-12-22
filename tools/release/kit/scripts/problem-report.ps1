@@ -64,7 +64,9 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
     'coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$|' +
     # tooling-problem-filter-gear-retry-0152 (rows 2232, 2110): a refused gear put that is asked again; the give-up counts
-    'coop: (?:puppet: )?P\d+ wears [a-z ]+ ''[^'']*'' \(returned 0\): refused, .*; not worn, asked again in \d+ ms \(try \d+ of \d+\)\s*$'
+    'coop: (?:puppet: )?P\d+ wears [a-z ]+ ''[^'']*'' \(returned 0\): refused, .*; not worn, asked again in \d+ ms \(try \d+ of \d+\)\s*$|' +
+    # tooling-problem-filter-denied-liveuse-0152 (row 2233): the host said no to a player; the host's own choice
+    'coop: host: refused a connection, reason 9: the host did not let .* in(?: \(and keeps them out\))?\s*$'
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)
@@ -95,7 +97,9 @@ $script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop:
     # quiet-cutscene-theirs-0152: the designed keep of a cutscene another player started here first (row 176)
     'coop: cutscene: our game started the story cutscene \S+, which player \d+ started here earlier \(held for us\): theirs, not sent\s*$|' +
     # tooling-problem-filter-steam-lobby-0152 (row 2224): a refused Steam lobby join is shown to the player
-    'coop: (?:host|multiplayer tab): Steam: Steam did not let this game into that lobby \(a wrong code, the host left, or not friends\)\s*$'
+    'coop: (?:host|multiplayer tab): Steam: Steam did not let this game into that lobby \(a wrong code, the host left, or not friends\)\s*$|' +
+    # tooling-problem-filter-denied-liveuse-0152 (row 2233): a puppet's designed fallback to its donor's live use
+    'coop: puppet: live use: P\d+ family .* off until the scene changes \(\d+ mismatches in \d+ s\): their donor shows it\s*$'
 $script:ProblemPair = 'coop: puppet: P\d+: request 0x\w+ in handle slot 0x\w+ timed out before it gave an actor'
 $script:ProblemPairNeeds = 'its create timed out'
 # CENSUS lines (flag census, design-flag-census-0142): the flags the game wrote that no list of ours has. Never a problem

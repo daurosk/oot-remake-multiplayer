@@ -150,7 +150,10 @@ class EnetServer {
   // event follows) and tells the session; `why` goes into its drop line.
   void send_small(ENetPeer* peer, const std::string& why);
   // Ends `peer`'s connection at once with `code` and tells the session (`why` in its drop line).
-  void drop_now(ENetPeer* peer, enet_uint32 code, const std::string& why);
+  // `tell` false (fix-progress-loss-count-drops-0152): without a word to it, for a link its own game has left for a new
+  // one: the notice would go to the socket the new connection uses and can end that one (ENet tells the two apart by a
+  // 2-bit session number only).
+  void drop_now(ENetPeer* peer, enet_uint32 code, const std::string& why, bool tell = true);
   // Opens (on an encrypted connection) and gives a player's packet to the session.
   void receive_now(ConnectionId id, std::uint8_t channel, std::span<const std::uint8_t> bytes);
   // Hands `bytes` (sealed already when the connection is) to ENet.

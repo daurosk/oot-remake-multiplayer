@@ -848,6 +848,13 @@ void Client::service(std::uint32_t wait_ms) {
                        std::get<proto::Refused>(refused).reason ==
                            proto::RefuseReason::bad_password) {
               on_receive(raw.data(), raw.size(), event.channelID);
+            } else if (state_ == State::connected && event.channelID <= proto::kChannelOwnership) {
+              // fix-progress-loss-count-drops-0152: on a reliable channel ENet gave us this in the place of a message
+              // of the server (an old connection of ours that the server still held sent it to this socket; ENet's
+              // session number is 2 bits), so that message is lost for good. Joining again brings the whole state.
+              ++rejected_;
+              if (config_.log) config_.log("coop: net: a message from the server did not open; joining again");
+              end_attempt(DropReason::connection_lost);
             } else {
               ++rejected_;
             }

@@ -74,6 +74,7 @@ struct Harness {
   Session session;
   std::vector<Sent> sent;
   std::vector<ConnectionId> dropped;
+  std::vector<ConnectionId> dropped_now;   // of those: closed at once (DisconnectAction::now)
   // Connections the session switched to encrypted traffic (EncryptAction).
   std::vector<ConnectionId> encrypted;
   // The server's key share sent with each JOIN_CHALLENGE nonce.
@@ -198,6 +199,7 @@ struct Harness {
         sent.push_back({s->to, s->channel, m});
       } else if (auto* d = std::get_if<DisconnectAction>(&a)) {
         dropped.push_back(d->who);
+        if (d->now) dropped_now.push_back(d->who);
       } else {
         encrypted.push_back(std::get<EncryptAction>(a).who);
       }
@@ -2368,6 +2370,10 @@ TEST_CASE("issue 163: without the rejoin token a quiet player's place is never t
   CHECK(std::get<Welcome>(msgs[0].message).player_number == 1);
   CHECK(h.session.stats().rejoined == 1);
   CHECK(h.session.player_number(2) == std::optional<std::uint8_t>{2});
+  // fix-progress-loss-count-drops-0152: the link it left is closed at once (it would send its unacked messages to the
+  // new connection's socket for as long as it stayed open); the refused ones close once their REFUSED is out.
+  CHECK(h.dropped_now == std::vector<ConnectionId>{1});
+  CHECK(std::count(h.dropped.begin(), h.dropped.end(), ConnectionId{1}) == 1);
 }
 
 TEST_CASE("issue 163: every WELCOME comes with a fresh token, an old one is spent") {

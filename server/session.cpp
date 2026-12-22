@@ -619,7 +619,7 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
     ++stats_.rejoined;
     if (!token) ++stats_.rejoined_by_key;
     log("player " + std::to_string(old.number) + " rejoins: " + old.nickname);
-    actions_.push_back(DisconnectAction{*holder});
+    actions_.push_back(DisconnectAction{*holder, true});   // (at once: session.hpp DisconnectAction)
     remove_player(*holder, LeaveReason::timed_out, now_us,
                   "replaced: the same name came back from the same address");
   }

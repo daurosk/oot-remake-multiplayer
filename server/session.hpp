@@ -612,9 +612,13 @@ struct SendAction {
   std::vector<std::uint8_t> bytes;
 };
 
-// Close the connection once what was queued for it has gone out.
+// Close the connection once what was queued for it has gone out. `now` (fix-progress-loss-count-drops-0152): at once
+// instead, with nothing more sent to it (no notice either): a link its own game has left for a new one. Left open it
+// would send its unacked messages again and again to the socket the new connection uses, and ENet's 2-bit session
+// number does not keep more than a few old links apart, so one of them can take the place of a message of the new one.
 struct DisconnectAction {
   ConnectionId who = 0;
+  bool now = false;
 };
 
 // From now on, seal what goes to this connection and open what comes from

@@ -4017,3 +4017,35 @@ TEST_CASE("stamp_only: the streams told late by their stamp alone, never one wit
   player.time = {9, 1};
   CHECK_FALSE(proto::stamp_only(proto::Message{player}).has_value());
 }
+
+TEST_CASE("client: a reliable message that does not open ends the connection and the client joins again (count drops 0152)") {
+  // ENet gave it in the place of a message of the server (an old connection of ours the server still held sent it to
+  // our socket): that message is gone, so only a new join brings what it said.
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  REQUIRE(client.encrypted());
+
+  // On a channel without order nothing is lost with it: dropped, as before.
+  const std::size_t rejected = client.rejected_count();
+  auto keys = std::move(server.cipher);   // (plain from here: what does not open with our keys)
+  server.send_fast(remote_pose(1));
+  pump(client, server, [&] { return client.rejected_count() > rejected; }, 500);
+  events.drain(client);
+  CHECK(client.rejected_count() == rejected + 1);
+  CHECK(events.count(EventKind::disconnected) == 0);
+  CHECK(client.state() == State::connected);
+
+  // On a reliable channel: the connection ends and the next attempt starts.
+  const std::size_t from = server.received.size();
+  server.send(proto::Welcome{1, 5, 20, {}}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  const Event& ended = events.all[*events.find(EventKind::disconnected)];
+  CHECK(ended.drop_reason == DropReason::connection_lost);
+  CHECK(ended.reconnecting);
+  CHECK(client.rejected_count() == rejected + 2);
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>(from).has_value(); }));
+}

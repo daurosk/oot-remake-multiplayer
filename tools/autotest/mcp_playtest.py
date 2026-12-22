@@ -27,6 +27,7 @@ import kit_look  # noqa: E402
 import kit_move  # noqa: E402
 import kit_route  # noqa: E402
 import kit_screens  # noqa: E402
+import kit_session  # noqa: E402
 import kit_swim  # noqa: E402
 import kit_setup  # noqa: E402
 import kit_songs  # noqa: E402
@@ -108,7 +109,7 @@ TOOLS = [
      "stays held), e.g. while the server is down.",
      "inputSchema": {"type": "object", "required": ["seconds"],
                      "properties": {"seconds": {"type": "number", "minimum": 0, "maximum": 600}}}},
-]
+] + kit_session.TOOLS
 
 
 PLAYER = {"type": "string", "enum": list(pc.PLAYERS)}
@@ -697,9 +698,10 @@ class Game:
     """One game's tools: its bridge client, which player it is, and the run's log folder (shared by every game's
     server, so desync_check sees them all)."""
 
-    def __init__(self, player, client, log_dir, session=None):
+    def __init__(self, player, client, log_dir, session=None, fresh=True):
         self.player, self.client, self.log_dir, self.session = player.lower(), client, log_dir, session
-        kit_setup.forget_setup(log_dir, self.player)   # a new server starts with no setup to put back
+        if fresh:
+            kit_setup.forget_setup(log_dir, self.player)   # a new server starts with no setup to put back
         self.match_offsets = {}   # one cursor per `log` match (the plain cursor is not moved by a match)
         self.recorder = None   # a route being recorded (record_route)
         self.route_dir = kit_route.DATA_DIR
@@ -1105,10 +1107,11 @@ CALLS_FILE = "calls.jsonl"
 # Two games from one server (--pair): every PLAYER_TOOLS tool with a `player`; the frames one game runs, the other runs too.
 NO_FRAME_TOOLS = frozenset(("get_state", "look", "get_world", "get_actor", "get_text", "checkpoint", "desync_check",
                             "pause", "resume", "log", "check_logs", "session_status"))
-def _refuse_unknown_args(name, args):
+
+def _refuse_unknown_args(name, args, tools=None):
     """An argument the tool's schema does not list is an error, never ignored: `button` for `buttons` pressed nothing
     and said ok. `player` (a pair's) and `_shared` (the pair's own) are not the tester's."""
-    for t in PLAYER_TOOLS:
+    for t in (PLAYER_TOOLS if tools is None else tools):
         if t["name"] == name:
             known = set((t.get("inputSchema") or {}).get("properties") or {}) | {"player", "_shared"}
             bad = sorted(k for k in args if k not in known)
@@ -1201,7 +1204,42 @@ class Args:
         self.__dict__.update(kw)
 
 
+def bridge_port(session, player, lane=None):
+    """A player's bridge port: the lane's when given, else the one the session's game was started with."""
+    if session and not lane:
+        games = (live.read_json(live.session_file(session), {}) or {}).get("games") or {}
+        port = (games.get(live.TAGS[pc.player_index(player) - 1]) or {}).get("playtest_port") \
+            if pc.player_index(player) <= len(live.TAGS) else None
+        if port:
+            return port
+    return pc.port_for(player, lane)
+
+
+def session_player_call(session):
+    """player_call(player or None, tool, args) for the session tools that need a player tool (None: in every game of
+    the session). The ports are the session's own: without one it is an error, never the default port."""
+    def run(player, tool, args):
+        s = live.open_session(session)
+        tags = live.session_tags(s) if player is None else [live.TAGS[pc.player_index(player) - 1]]
+        ports = {"p%d" % (live.TAGS.index(x) + 1): kit_session._port(s, x) for x in tags}
+        games = {}
+        try:
+            for q, port in ports.items():
+                games[q] = Game(q, pc.Client(port), session, session, fresh=False)
+            if len(games) == 2:
+                return Pair(games).answer(tool, args)
+            return next(iter(games.values())).call(tool, args)
+        finally:
+            for g in games.values():
+                g.client.close()   # (a held game runs on)
+    return run
+
+
 def call(session, name, args):
+    _refuse_unknown_args(name, args, TOOLS)
+    if name in kit_session.NAMES:
+        return _done(kit_session.call(session, name, args, refuse=refuse_face,
+                                      player_call=session_player_call(os.path.abspath(session))))
     if name == "state":
         return live.state(Args(session=session, player=args.get("player"), since=_since(args)))
     if name == "act":
@@ -1300,7 +1338,8 @@ def serve(session, game=None, calllog=None):
                 if calllog and isinstance(params.get("name"), str):
                     calllog.write(params["name"], params.get("arguments"), False, "%s: %s" % (e.__class__.__name__, e),
                                   t=began)
-                reply(id_, {"content": [{"type": "text", "text": "%s: %s" % (e.__class__.__name__, e)}],
+                text = kit_session.with_hint("%s: %s" % (e.__class__.__name__, e))
+                reply(id_, {"content": [{"type": "text", "text": text}],
                             "isError": True})
         elif method == "ping":
             reply(id_, {})
@@ -1323,12 +1362,15 @@ def main(argv=None):
     p.add_argument("--call-log", metavar="FILE", help="write every call here, for `live.py replay` (default: %s in "
                    "the session folder, else in --log-dir)" % CALLS_FILE)
     p.add_argument("--no-call-log", action="store_true", help="write no call log")
+    p.add_argument("--keep-setup", action="store_true", help="remember the last `setup` of this --log-dir (for a caller "
+                   "that starts a server for each call; default: a new server starts with none)")
     a = p.parse_args(argv)
     if a.pair:
         if a.player or a.port:
             p.error("--pair takes both games' ports from --lane (or the default ports): no --player or --port")
         session = os.path.abspath(a.session) if a.session else None
-        serve(None, Pair({q: Game(q, pc.Client(pc.port_for(q, a.lane)), os.path.abspath(a.log_dir), session)
+        serve(None, Pair({q: Game(q, pc.Client(bridge_port(session, q, a.lane)), os.path.abspath(a.log_dir), session,
+                                  fresh=not a.keep_setup)
                           for q in ("p1", "p2")}),
               calllog=None if a.no_call_log else kit_tools.CallLog(
                   a.call_log or call_log_path(session, os.path.abspath(a.log_dir)), "oot-pair"))
@@ -1341,8 +1383,8 @@ def main(argv=None):
             a.call_log or call_log_path(session, None), "oot-playtest"))
         return 0
     session = os.path.abspath(a.session) if a.session else None
-    serve(None, Game(a.player, pc.Client(a.port or pc.port_for(a.player, a.lane)), os.path.abspath(a.log_dir),
-                     session),
+    serve(None, Game(a.player, pc.Client(a.port or bridge_port(session, a.player, a.lane)), os.path.abspath(a.log_dir),
+                     session, fresh=not a.keep_setup),
           calllog=None if a.no_call_log else kit_tools.CallLog(
               a.call_log or call_log_path(session, os.path.abspath(a.log_dir)), "oot-" + a.player))
     return 0

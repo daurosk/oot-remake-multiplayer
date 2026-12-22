@@ -212,7 +212,8 @@ class StateHistory:
 # --- the call log and its replay ------------------------------------------------------------------------------------
 
 READ_ONLY = frozenset(("state", "get_state", "get_world", "get_actor", "log", "check_logs", "session_status", "pause",
-                       "resume", "shot", "screenshot", "look"))   # nothing to run again: they only look (or move a log cursor)
+                       "resume", "shot", "screenshot", "look", "brief", "lines", "shots",
+                       "compare", "watch"))   # nothing to run again: they only look (or move a log cursor)
 NOT_REPLAYED = frozenset(("record_route",))   # writes a repo data file, not the game: a replay would only be refused
 NAME = re.compile(r"^(oot-p[1-4]|oot-pair|oot-playtest|live)$")   # oot-pair: mcp_playtest --pair (p1 and p2)
 

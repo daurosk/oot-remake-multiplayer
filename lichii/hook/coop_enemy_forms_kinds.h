@@ -133,6 +133,13 @@
 // row. All pass check_form. Not read: that a root-only swing or walk plays when asked (phase 7's read; the game code
 // is not on this PC); built by the guess rule, Dark Link and Meg log kRootGuess once per form. Camera radius:
 // Enemy_<X>_Dictionary (Dark Link 1.5, Meg 1.5, Amy 1.4, Beth 1.5, Joelle 1.5).
+// design-forms-missing-kinds-0152 phase 2 (the 1.1.1 romfs read 2026-12-22): Sharp and Flat ask Walk 1, BasicAttack 112,
+// Transform 100, Wait 40: the Poe's row; Vanish 101 is never mapped (OneShotDeathRequestDeath). Camera radius: each
+// Enemy_<X>_Dictionary (Sharp 2.2, Flat 2.3).
+// - Not kinds: Big Poe (its ControllerSet has only a Tgt sensor and it has no Shooter: its BasicAttack can hurt nobody)
+//   and the field Poe, Enemy_Poe_Hyrule (only a Tgt sensor too; its one attack is Strafe 3, which shoots
+//   PoeHyrule_Bullet_FireBall: that shot's body meets ground, objects and players only, so a form's would never hit an
+//   enemy). check_form refuses both ("no EnemyAttack sensor").
 // Every kind is held in the fight brain verb LandBattle (860217336, kDrivenBrainVerb), whose AI names the node our
 // moves are asked with. Every ask node passes a TargetPos (the node's input of that name, same files): the moves get
 // a place ahead of the form (`places`), where the enemy's AI puts its foe.
@@ -293,7 +300,7 @@ inline constexpr std::string_view kRootGuess =
     "form root guess: a root-only move no AI asks plays when asked (phase 7); confirmed by 'form move: slot B verb "
     "112 asked and taken' with the swing seen, overturned by it refused or ending at once (then the row is out)";
 
-inline constexpr std::array<Kind, 45> kKinds{{
+inline constexpr std::array<Kind, 47> kKinds{{
     // design-form-move P1 (3) R1: run 0 (its AS has no Run clip, design-form-kinds-a R1).
     {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 0,
      .attack = {.verb = 112}, .sink = 96, .rise = 95,
@@ -563,6 +570,15 @@ inline constexpr std::array<Kind, 45> kKinds{{
     {.enemy = "Enemy_Poe_Joelle", .actor = "CoopForm_Poe_Joelle", .age = Age::any, .walk = 1, .run = 0,
      .attack = {.verb = 112}, .jump = {.verb = 100},
      .places = true, .reach_m = 2.0f, .camera_radius_m = 1.5f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    // design-forms-missing-kinds-0152 phase 2: Sharp and Flat, the Poe's row (all asked).
+    {.enemy = "Enemy_Poe_Sharp", .actor = "CoopForm_Poe_Sharp", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f, .appear = 0,
+     .attack_frames = 90, .a_frames = 90, .r_frames = 0},
+    {.enemy = "Enemy_Poe_Flat", .actor = "CoopForm_Poe_Flat", .age = Age::any, .walk = 1, .run = 0,
+     .attack = {.verb = 112}, .jump = {.verb = 100},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 0,
      .attack_frames = 90, .a_frames = 90, .r_frames = 0},
 }};
 

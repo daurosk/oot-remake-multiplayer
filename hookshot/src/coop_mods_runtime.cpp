@@ -267,8 +267,10 @@ std::vector<coop::protocol::InstalledMod> MatchInstalled(std::vector<std::pair<s
 
 // The match itself: the player's own values recorded first (the first of an id kept), then each switch asked (the
 // window now, else the next boot), then rejoin_once, then the restart (MatchTick, once the mark is written).
+// `rejoin`: false after a public game refused the mods: the player joins again by hand, as the notice says (a switch
+// that did not take would else go refused, restart, join, refused without end).
 void MatchAct(const coop::protocol::MatchPlan& plan, const std::vector<std::pair<std::string, std::string>>& names,
-              const std::string& host) {
+              const std::string& host, bool rejoin) {
     const auto name_of = [&](const std::string& id) -> std::string {
         for (const auto& [i, n] : names) {
             if (i == id) return n;
@@ -309,7 +311,7 @@ void MatchAct(const coop::protocol::MatchPlan& plan, const std::vector<std::pair
     }
     CoopRuntime::Log("coop: mods: match host: " + std::to_string(asked) + " of " + std::to_string(asks.size()) +
                      " switches asked; your own values kept in " + CoopMods::ToUtf8(file));
-    CoopPause::RejoinForMods(true);
+    CoopPause::RejoinForMods(rejoin);
     g_match_restart_ms = MatchNowMs() + 1500;
 }
 
@@ -326,12 +328,13 @@ void MatchTick() {
     }
     if (now < g_match_next_ms) return;
     g_match_next_ms = now + 250;
+    // A public game's server closed this game for its mods: its host's list, to match at the title all the same.
+    // (Taken before Now: one that comes in between is taken next time, never dropped as an earlier session's.)
+    static std::optional<CoopModShare::ModsRefusal> refused;
+    if (std::optional<CoopModShare::ModsRefusal> r = CoopModShare::TakeModsRefusal()) refused = std::move(*r);
     CoopModShare::View v = CoopModShare::Now();
     CoopMatchHost::Facts f;
     f.guest = v.connected && !v.hosting;
-    // A public game's server closed this game for its mods: its host's list, to match at the title all the same.
-    static std::optional<CoopModShare::ModsRefusal> refused;
-    if (std::optional<CoopModShare::ModsRefusal> r = CoopModShare::TakeModsRefusal()) refused = std::move(*r);
     if (v.connected) refused.reset();   // (a new session: its own host decides)
     if (!f.guest && refused) {
         f.guest = f.refused = true;
@@ -361,7 +364,7 @@ void MatchTick() {
     CoopMatchHost::Out out = g_matcher.Tick(f, plan);
     for (std::string& l : out.lines) MatchLine(std::move(l));
     if (out.act) {
-        MatchAct(plan, names, v.host_name);
+        MatchAct(plan, names, v.host_name, !f.refused);
         refused.reset();
     }
 }

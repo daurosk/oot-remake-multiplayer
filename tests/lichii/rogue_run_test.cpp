@@ -685,6 +685,69 @@ TEST_CASE("rogue run: Rejoin run is open while the run we left takes players") {
     CHECK_FALSE(CoopRogue::RejoinOpen(std::nullopt, 9));
 }
 
+TEST_CASE("design-trial-midrun-players-0152 P2: LateJoin and ArriveAt tables") {
+    for (const S s : {S::idle, S::gather, S::countdown, S::waves, S::over, S::result, S::leaving}) {
+        const bool late = s == S::countdown || s == S::waves || s == S::over || s == S::result;
+        CHECK(LateJoin(true, s, false) == late);
+        CHECK_FALSE(LateJoin(true, s, true));    // (there for its gather, or Join / Rejoin run)
+        CHECK_FALSE(LateJoin(false, s, false));  // (in a run already)
+        CHECK(ArriveAt(4, 4, s) == (s == S::gather || s == S::countdown));
+        CHECK(ArriveAt(4, 5, s) == (s == S::gather || s == S::countdown || s == S::waves));
+    }
+    CHECK_FALSE(ArriveAt(4, 3, S::waves));
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P2: LateLineDue: once, then at each of the next two waves") {
+    RunInfo h;
+    h.state = S::waves;
+    h.wave = 7;
+    CHECK(LateLineDue(0, 0, h));
+    CHECK_FALSE(LateLineDue(1, 7, h));
+    h.wave = 8;
+    CHECK(LateLineDue(1, 7, h));
+    h.wave = 9;
+    CHECK(LateLineDue(2, 8, h));
+    h.wave = 10;
+    CHECK_FALSE(LateLineDue(3, 9, h));
+    h.wave = 0;
+    h.state = S::countdown;
+    CHECK(LateLineDue(0, 0, h));
+    CHECK_FALSE(LateLineDue(1, 0, h));
+    for (const S s : {S::over, S::result, S::leaving}) {   // (nothing to join)
+        h.state = s;
+        CHECK_FALSE(LateLineDue(0, 0, h));
+    }
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P2: NewsOf: joined, left and back, each once") {
+    const MeInfo idle{}, travelling{Phase::travelling}, in{Phase::in_arena};
+    MeInfo out;
+    out.out_run = OutTag(9);
+    CHECK(JoinedRun(false, in));
+    CHECK_FALSE(JoinedRun(true, in));
+    CHECK_FALSE(JoinedRun(false, travelling));
+    PlayerSeen late;   // comes mid-run: out, Join run, travelling, in at a wave's start, leaves, rejoins
+    CHECK(NewsOf(late, idle, 9, S::waves, false) == RunNews::none);
+    CHECK(NewsOf(late, out, 9, S::waves, false) == RunNews::none);
+    CHECK(NewsOf(late, travelling, 9, S::waves, false) == RunNews::none);
+    CHECK(NewsOf(late, in, 9, S::waves, false) == RunNews::joined);
+    CHECK(NewsOf(late, in, 9, S::waves, false) == RunNews::none);
+    CHECK(NewsOf(late, out, 9, S::waves, false) == RunNews::left);
+    CHECK(NewsOf(late, out, 9, S::waves, false) == RunNews::none);
+    CHECK(NewsOf(late, travelling, 9, S::waves, false) == RunNews::none);
+    CHECK(NewsOf(late, in, 9, S::waves, false) == RunNews::back);
+    PlayerSeen start;   // there from the gather: nothing to say of his coming
+    CHECK(NewsOf(start, travelling, 9, S::gather, true) == RunNews::none);
+    CHECK(NewsOf(start, in, 9, S::gather, false) == RunNews::none);
+    CHECK(NewsOf(start, in, 9, S::waves, false) == RunNews::none);
+    PlayerSeen cancelled;   // his trip was cancelled in the gather: said as before
+    CHECK(NewsOf(cancelled, travelling, 9, S::gather, false) == RunNews::none);
+    CHECK(NewsOf(cancelled, out, 9, S::waves, false) == RunNews::left);
+    PlayerSeen before;   // in the arena before we came ourselves
+    CHECK(NewsOf(before, in, 9, S::waves, true) == RunNews::none);
+    CHECK(NewsOf(before, out, 9, S::waves, false) == RunNews::left);
+}
+
 TEST_CASE("fix-trial-host-cancel-wait-0145: a guest whose host cleared its value is out at once, never on its way home") {
     for (const auto st : {CoopRogue::RunState::gather, CoopRogue::RunState::countdown, CoopRogue::RunState::waves,
                           CoopRogue::RunState::result, CoopRogue::RunState::over}) {

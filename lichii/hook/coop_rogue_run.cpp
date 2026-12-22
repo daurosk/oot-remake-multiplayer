@@ -471,4 +471,36 @@ bool RejoinOpen(const std::optional<RunInfo>& host, std::uint32_t done_run_id) {
            (host->state == RunState::gather || host->state == RunState::countdown || host->state == RunState::waves);
 }
 
+bool LateJoin(bool was_idle, RunState state, bool asked) {
+    return was_idle && !asked && (state == RunState::countdown || state == RunState::waves || state == RunState::over ||
+                                  state == RunState::result);
+}
+
+bool ArriveAt(std::uint16_t arrived_wave, std::uint16_t wave, RunState state) {
+    if (state == RunState::gather || state == RunState::countdown) return true;
+    return state == RunState::waves && wave > arrived_wave;
+}
+
+bool JoinedRun(bool seen_in, const MeInfo& now) { return !seen_in && now.phase == Phase::in_arena; }
+
+bool LateLineDue(int said, std::uint16_t said_wave, const RunInfo& host) {
+    if (said >= kLateLines || (host.state != RunState::countdown && host.state != RunState::waves)) return false;
+    return said == 0 || (host.state == RunState::waves && host.wave != said_wave);
+}
+
+RunNews NewsOf(PlayerSeen& p, const MeInfo& now, std::uint32_t run_id, RunState state, bool first) {
+    const bool gathering = state == RunState::gather || state == RunState::countdown;
+    if (state == RunState::gather) p.part = true;
+    if (LeftRun(p.left, now, run_id)) {
+        p.left = true;
+        return p.part ? RunNews::left : RunNews::none;
+    }
+    if (now.phase != Phase::in_arena) return RunNews::none;
+    // (back: only one whose leaving was said; a late joiner's "out" was never news, so he joins)
+    const bool back = p.part && BackInRun(p.left, now);
+    const bool joined = JoinedRun(p.in, now) && !gathering && !first;
+    p = PlayerSeen{true, true, false};
+    return back ? RunNews::back : joined ? RunNews::joined : RunNews::none;
+}
+
 }  // namespace CoopRogue

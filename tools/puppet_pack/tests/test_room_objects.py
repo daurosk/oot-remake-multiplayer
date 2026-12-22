@@ -32,6 +32,29 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertTrue(ro.is_driver("Obj_WaterTemple_FloatFloor_HookShot_A_02"))
         self.assertFalse(ro.is_driver("Obj_WaterTemple_FloatFloor_A_01"))
 
+    def test_paused_hazards_placed_but_no_clock_driver(self):
+        # design-sync-holes-sweep-0152 phase 4: placed for CoopCounters, left out of CoopPlatforms::IsDriver.
+        for name in ("Obj_ShadowTemple_Guillotine_A_01", "Obj_ShadowTemple_SpikeBoard_A_01", "Obj_Fan_A_01"):
+            self.assertTrue(ro.is_placed(name), name)
+            self.assertFalse(ro.is_driver(name), name)
+        self.assertTrue(ro.is_placed("Obj_DodongoCave_MoveFloor_A_01"))
+        self.assertFalse(ro.is_placed("Land_ShadowTemple_GuillotineStand_A_01"))
+        self.assertFalse(ro.is_placed("Npc_Fan_A_01"))
+
+    def test_player_sensed_input(self):
+        area = node()
+        area["type"], area["imm"] = "ActorLogicAreaActor", {"Layer": "Player"}
+        observer = node()
+        observer["type"] = OBSERVER = ro.OBSERVER
+        observer["in"] = dict(observer["in"], udt=[("SensorHitInfoMulti", 0, 0)])
+        wall = node(isActive=1, isStop=-1)
+        self.assertTrue(ro.player_sensed([area, observer, wall], wall))
+        other = node()
+        other["type"], other["imm"] = "ActorLogicAreaActor", {"Layer": "Enemy"}
+        self.assertFalse(ro.player_sensed([other, observer, wall], wall))
+        self.assertFalse(ro.player_sensed([area, observer, node(Logic_Delete=1)], node(Logic_Delete=1)))
+        self.assertEqual(OBSERVER, "HoldActorObserverBySensorHitInfo")
+
     def test_wired_inputs_leave_out_constants_and_resets(self):
         n = node(IsOn=4, Logic_Create=2, RespawnTrigger=3, ForceWarp=5, IisForceWarp=6, Move=-1)
         self.assertEqual(ro.wired_inputs(n), {"IsOn"})
@@ -49,6 +72,72 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertIn("flag", ro.leaf_kind(("node", "HoldGameDataGetBoolSimple", {}), frozenset()))
         self.assertIn("contact", ro.leaf_kind(("node", "HoldActorObserverBySensorHitInfo", {}), frozenset()))
         self.assertIn("blackboard", ro.leaf_kind(("node", "HoldBlackboardGetBool", {}), frozenset()))
+
+    def test_fire_plugs_are_the_torches_a_player_lights(self):
+        for name in ("Obj_CandleStick_TimeExtinguish_A_01", "Obj_CandleStick_A_02", "Obj_CandleStick_GlassTruth_A_02",
+                     "Obj_SwitchCandleStick_A_02"):
+            self.assertTrue(ro.is_fire(name, "Burning"), name)
+            self.assertFalse(ro.is_fire(name, "OnState"), name)
+        self.assertTrue(ro.is_fire("Obj_ShadowTemple_SpikeBoard_A_01", "isBurning"))
+        # Fire walls burn from their own wired input; the spider webs have their key path; Land_ torches are scenery.
+        for name in ("Obj_GerudoTrainingGround_FireWall_A_01", "Obj_FireWallPlane_A_09",
+                     "Obj_InsideTheDekuTree_SpiderWeb_A_01", "Land_HrlCastle_CandleStick_A_01"):
+            self.assertFalse(ro.is_fire(name, "Burning"), name)
+
+    def test_fire_lines_guard_and_twins(self):
+        torch = "Obj_CandleStick_TimeExtinguish_A_01"
+        fire = {
+            ("DodongoCavern", torch, (36.2, 100.0, -59.7), "Burning"): {"readers": {torch}, "asks": {"Ev_B", "Ev_A"}},
+            # one torch of a prefab, placed again 0.1 m apart: one line, its readers and events joined
+            ("ZoraDomain", torch, (-14.3, 103.8, 17.8), "Burning"): {"readers": {"", "OperateAND"}, "asks": set()},
+            ("ZoraDomain", torch, (-14.3, 103.8, 17.9), "Burning"): {"readers": {torch}, "asks": set()},
+            ("ZoraDomain", torch, (26.7, 100.3, -3.2), "Burning"): {"readers": {torch}, "asks": set()},
+        }
+        got = ro.fire_lines(fire)
+        self.assertEqual(len(got), 3)
+        self.assertIn('{36.2f, 100.0f, -59.7f}, "Burning", "own", "Ev_A+Ev_B"},', got[0])
+        self.assertIn('{-14.3f, 103.8f, 17.8f}, "Burning", "", ""},', got[1])
+        self.assertTrue(got[1].endswith(f"// {torch}+OperateAND"))
+        self.assertEqual(len(fire), 4)  # the walk's dict is not changed
+        self.assertEqual(fire[("ZoraDomain", torch, (-14.3, 103.8, 17.8), "Burning")]["readers"], {"", "OperateAND"})
+
+    def test_light_plugs(self):
+        self.assertTrue(ro.is_light("Obj_SolarSwitch_A_02", "isLightMax"))
+        self.assertTrue(ro.is_light("Obj_SpiritTemple_GoddessStatueFace_A_01", "isLightMax"))
+        self.assertTrue(ro.is_light("Obj_SpiritTemple_Mirror_A_01", "LightHit"))
+        self.assertFalse(ro.is_light("Obj_SolarSwitch_A_02", "LightHit"))
+        self.assertFalse(ro.is_light("Obj_SpiritTemple_CapstanMirror_A_01", "LightHit"))
+
+    def test_light_lines_hold_only_what_asks_no_event(self):
+        sun, face, mirror = "Obj_SolarSwitch_A_02", "Obj_SpiritTemple_GoddessStatueFace_A_01", "Obj_SpiritTemple_Mirror_A_01"
+        known = ("SpiritTemple", sun, (1.0, 2.0, 3.0), "isLightMax")
+        light = {
+            ("SpiritTemple", mirror, (-0.0, 159.3, -54.7), "LightHit"): {"readers": {"Ray"}, "asks": set(), "stops": set()},
+            ("SpiritTemple", face, (0.0, 139.5, -65.1), "isLightMax"): {"readers": {"Dm"}, "asks": {"Ev"}, "stops": {"Flag"}},
+            ("SpiritTemple", sun, (4.0, 5.0, 6.0), "isLightMax"): {"readers": set(), "asks": {"Ev2"}, "stops": {"Own"}},
+            known: {"readers": {"Door"}, "asks": set(), "stops": set()},
+        }
+        held, not_held = ro.light_lines(light, {known}, {"Flag"})
+        self.assertEqual(held, ['    {"SpiritTemple", "Obj_SpiritTemple_Mirror_A_01", {-0.0f, 159.3f, -54.7f}, "LightHit", "", ""},  // Ray'])
+        self.assertEqual(len(not_held), 2)
+        self.assertIn("asks Ev2; OPEN: no shared flag", not_held[0])
+        self.assertIn("asks Ev; result and asker's end <- Flag", not_held[1])
+        # an event asked through a flag the plug sets counts too
+        via = {("SpiritTemple", mirror, (0.0, 1.0, 2.0), "LightHit"):
+               {"readers": {"TriggerGameDataSetBoolTrue[Lit]"}, "asks": set(), "stops": set()}}
+        self.assertEqual(len(ro.light_lines(via)[0]), 1)
+        self.assertEqual(ro.light_lines(via, by_flag={("SpiritTemple", "Lit"): {"Ev3"}})[0], [])
+
+    def test_a_torch_whose_flag_asks_an_event_is_guarded_too(self):
+        torch = "Obj_CandleStick_TimeExtinguish_A_01"
+        askers = {("Chest", "ZoraDomain", (0, 0, 0)): {"trigger": [("flag", "Lit", 0, "Bool", False, 0, (), ())]},
+                  ("Other", "ZoraDomain", (1, 0, 0)): {"trigger": [("flag", "Lit", 0, "Bool", True, 0, (), ())]}}
+        by_flag = ro.flag_asks(askers)
+        self.assertEqual(by_flag, {("ZoraDomain", "Lit"): {"Chest"}})  # read negated: only lowers the trigger
+        fire = {("ZoraDomain", torch, (1.0, 2.0, 3.0), "Burning"): {"readers": {"TriggerGameDataSetBoolTrue[Lit]"}, "asks": set()}}
+        self.assertIn('"Burning", "own", "Chest"},', ro.fire_lines(fire, by_flag)[0])
+        self.assertIn('"Burning", "", ""},', ro.fire_lines(fire)[0])
+        self.assertEqual(fire[("ZoraDomain", torch, (1.0, 2.0, 3.0), "Burning")]["asks"], set())
 
     def test_riders_by_logic_not_by_name(self):
         n = node()

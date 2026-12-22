@@ -278,6 +278,28 @@ try {
     Check ($r.State -eq 'restarted' -and $script:launched) "restart v4: a builder letting go after the game's close is waited for ($($r.State): $($r.Why))"
     try { $holder.WaitForExit(10000) | Out-Null } catch { }
 
+    # (a process just started: for a moment Windows PowerShell's Path names the first module loaded, ntdll.dll, not its
+    # program (Build 51062914822). The program is not known yet then: never "another program", on v3 and v4. Another
+    # .exe still is one.)
+    $script:early = Join-Path $env:SystemRoot 'System32\ntdll.dll'
+    & {
+        function Get-Process {
+            [CmdletBinding()]param([int]$Id)
+            $p = Microsoft.PowerShell.Management\Get-Process -Id $Id
+            $p.PSObject.Members.Add((New-Object System.Management.Automation.PSNoteProperty 'Path', $script:early), $true)   # (Add-Member does not replace a type's own member)
+            return $p
+        }
+        $r = Restart-KitLocalHostV4 $lr $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
+        Check ($r.State -eq 'kept' -and $r.Why -match 'did not take the close') "restart v4: a process just started is not another program ($($r.Why))"
+        $r = Restart-KitLocalHost $ping $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
+        Check ($r.State -eq 'kept' -and $r.Why -match 'did not take the close') "restart v3: a process just started is not another program ($($r.Why))"
+        $script:early = Join-Path $env:SystemRoot 'System32\cmd.exe'
+        $r = Restart-KitLocalHostV4 $lr $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
+        Check ($r.Why -match 'another program') 'restart v4: another .exe is another program'
+        $r = Restart-KitLocalHost $ping $PID 1 'pw' 0 @{} -Close { param($g) $false } -Launch { 'never' }
+        Check ($r.Why -match 'another program') 'restart v3: another .exe is another program'
+    }
+
     # --- row 508 on v4: a game 1 that closes at once (after its restart, or at the start) starts no other game
     $dead = Start-Process -FilePath $ping -ArgumentList '-n', '1', '127.0.0.1' -WindowStyle Hidden -PassThru
     $dead.WaitForExit()

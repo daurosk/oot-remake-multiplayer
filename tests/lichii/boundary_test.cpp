@@ -75,6 +75,21 @@ TEST_CASE("boundary: other throws are caught too, with their text") {
     CHECK(log[1].what == "an unknown exception");
 }
 
+TEST_CASE("boundary: a text the exception owns reaches the log whole") {
+    // (MSVC rethrows a copy: a what() kept past the catch was freed memory, "hos_coop_frame threw (W, 1 so far)")
+    CoopBoundary::Site site{"hos_coop_frame"};
+    std::string text = "resource deadlock would occur: ";
+    for (int i = 0; i < 40; ++i) text += "part " + std::to_string(i) + ", ";
+    std::vector<Logged> log;
+    CoopBoundary::Run(site, [&] { throw std::runtime_error(text); },
+                      [&](const char* w, const char* x, std::uint64_t n) {
+                          const std::vector<std::string> reuse(64, std::string(text.size(), '#'));   // (takes freed blocks)
+                          log.push_back({w, x, n});
+                      });
+    REQUIRE(log.size() == 1);
+    CHECK(log[0].what == text);
+}
+
 TEST_CASE("boundary: a log that throws as well is dropped, the call still returns") {
     CoopBoundary::Site site{"test-log-throws"};
     const unsigned v = CoopBoundary::Call(

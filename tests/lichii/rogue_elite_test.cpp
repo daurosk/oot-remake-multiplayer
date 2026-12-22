@@ -126,8 +126,8 @@ TEST_CASE("rogue elite: percents x 3 life and x 1.5 damage, capped, and experien
     const auto* knuckle = rw::FindKind("IronKnuckle_Silver");
     REQUIRE(moblin != nullptr);
     REQUIRE(knuckle != nullptr);
-    CHECK(rw::XpOf(*moblin, true) == 5 * rw::XpOf(*moblin, false));
-    CHECK(rw::XpOf(*knuckle, false) == 30);
+    CHECK(rw::XpOf(*moblin, true, 1) == 3 * rw::XpOf(*moblin, false, 1));
+    CHECK(rw::XpOf(*knuckle, false, 1) == 60);
 }
 
 TEST_CASE("rogue elite: N4 tells are the scan's own keys, every other kind is never an elite") {
@@ -237,11 +237,12 @@ TEST_CASE("rogue elite: the director asks elites and champions as planned and sa
         const auto tell = re::TellKey(rw::kKinds[asks[first_elite].kind].actor);
         REQUIRE(tell.has_value());
         CHECK(lines[0].find("tell " + std::string(*tell)) != std::string::npos);
-        // Its kill gives cost x 5.
+        // Its kill gives x 3 its plain XP (build-trial-xp-strength-0152).
         const auto kill = e.Died(asks[first_elite].tag);
         REQUIRE(kill.has_value());
         CHECK(kill->elite);
-        CHECK(kill->xp == rw::kKinds[asks[first_elite].kind].cost * 5);
+        CHECK(kill->xp == rw::XpOf(rw::kKinds[asks[first_elite].kind], true, kill->wave));
+        CHECK(kill->xp > rw::XpOf(rw::kKinds[asks[first_elite].kind], false, kill->wave));
     }
     CHECK(found);
     CHECK_FALSE(d.EliteOf(123456));

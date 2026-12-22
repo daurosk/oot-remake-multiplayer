@@ -481,6 +481,8 @@ struct MendClocks {
     std::array<bool, CoopStory::kMends> mended{};
     std::array<bool, CoopStory::kMends> set_back_said{};
     std::array<std::uint64_t, CoopStory::kStepFloors> floors{};  // row 145
+    std::uint64_t zelda = 0;     // CoopStory::ZeldaMetMend's hold
+    bool zelda_mended = false;  // once per load
     std::uint64_t effects = 0;
     CoopStory::EffectsGiven given;  // once per flag per load (review of owl-time)
     std::array<std::uint64_t, CoopStory::kGiftsMax> gifts{};  // rows 195/204: hold clocks
@@ -492,6 +494,8 @@ struct MendClocks {
         mended = {};
         set_back_said = {};
         floors = {};
+        zelda = 0;
+        zelda_mended = false;
         effects = 0;
         given.NewLoad();
     }
@@ -606,6 +610,19 @@ void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle) {
             LOG_INFO(Core, "coop: story: quest {:#010x} {:#010x} -> {:#010x}: {} (row 145)", floor.quest,
                      at.value_or(0), *raise, floor.what);
         }
+    }
+    // Only outside events: the event's own flag is set at its end, a while after its last scene's.
+    if (!idle || clocks.zelda_mended ||
+        !CoopStory::ZeldaMetMend(flags.get_bool(CoopStory::zelda::kLastScene), flags.get_bool(CoopStory::zelda::kMet))) {
+        clocks.zelda = 0;
+    } else if (clocks.zelda == 0) {
+        clocks.zelda = now_us;
+    } else if (now_us - clocks.zelda >= kHoldUs &&
+               coop::host::GameFlags::set_bool(memory, CoopStory::zelda::kMet, true)) {
+        clocks.zelda = 0;
+        clocks.zelda_mended = true;
+        LOG_INFO(Core, "coop: story: the meeting with Zelda was played by the group but not marked here: set to 1 "
+                       "(the beds' dream world)");
     }
     MendGifts(memory, flags, clocks, idle, now_us, kHoldUs);
     std::array<const CoopStory::Effect*, CoopStory::kEffectsMax> due{};

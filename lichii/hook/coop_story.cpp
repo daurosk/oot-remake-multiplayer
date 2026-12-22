@@ -567,6 +567,10 @@ std::span<const Mend, kMends> Mends() {
     return kMendList;
 }
 
+bool ZeldaMetMend(std::optional<bool> last_scene, std::optional<bool> met) {
+    return last_scene == true && met == false;
+}
+
 namespace {
 
 // Row 145, read from the romfs (coop_story.h StepFloor): Ready to Step06 of

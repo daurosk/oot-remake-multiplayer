@@ -275,6 +275,19 @@ TEST_CASE("story: the meeting with Zelda one player had opens the beds' dream wo
     }
 }
 
+TEST_CASE("story: a group that met Zelda before the meeting's flag was shared gets it (census p11)") {
+    namespace z = CoopStory::zelda;
+    CHECK(z::kMet == host::flag_hash("HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda"));
+    CHECK(z::kLastScene == host::flag_hash("HavePlayedEvent.Dm_HrlCastle_0060"));
+    CHECK(CoopStory::Find(z::kMet) != nullptr);
+    CHECK(CoopStory::Find(z::kLastScene) != nullptr);
+    CHECK(CoopStory::ZeldaMetMend(true, false));
+    CHECK_FALSE(CoopStory::ZeldaMetMend(true, true));
+    CHECK_FALSE(CoopStory::ZeldaMetMend(false, false));  // not met yet: the event must still play
+    CHECK_FALSE(CoopStory::ZeldaMetMend(std::nullopt, false));
+    CHECK_FALSE(CoopStory::ZeldaMetMend(true, std::nullopt));
+}
+
 TEST_CASE("story: a scene one player saw counts as seen for the other (issue 173)") {
     std::optional<host::SharedFlags> list;
     CoopStory::Merge(list, true);

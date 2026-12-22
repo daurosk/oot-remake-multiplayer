@@ -2068,5 +2068,14 @@ class FaultMap(unittest.TestCase):
         self.assertIn("vk: fault map: on (", "\n".join(gpu))
 
 
+class CctWriterLine(unittest.TestCase):
+    def test_gate_on_is_routine(self):
+        said = "[hos host] coop: bosses: a boss copy's CCT move state "
+        self.assertFalse(pr.is_problem(said + "has one writer, its owner (wrap 63, patch 0102 / patches-v4 0093): its own asks refused"))
+        # (the routine rule is for the gate being on only: the two gate-off variants are not its business)
+        self.assertIsNone(pr.PROBLEM_ROUTINE.search(said + "wrapped, off by LICHII_COOP_CCT_GATE: its own asks run"))
+        self.assertIsNone(pr.PROBLEM_ROUTINE.search(said + "not wrapped in this hookshot.exe: its own asks run (put back each frame)"))
+
+
 if __name__ == "__main__":
     unittest.main()

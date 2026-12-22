@@ -50,6 +50,8 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|' +
     'coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|' +
     'coop: awake: held \S+ of player \d+: its game''s far-skip is refused \(requests |' +
+    # quiet-cct-writer-line-0152 (row 2196): the gate is on; "not wrapped" / "off by LICHII_COOP_CCT_GATE" stay counted
+    'coop: bosses: a boss copy''s CCT move state has one writer, |' +
     # filter-43 (0152): routine lines of kit v0.15.1 rows 2014-2130 (red setup checks, watched copy writes, guess notes, lines not sent while the link is down, unsteered boss)
     'coop: hv preflight: .+ fail\s*$|' +
     'coop: copy ctx: .*\(seen, not refused\)\s*$|' +

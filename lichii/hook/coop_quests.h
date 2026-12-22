@@ -169,6 +169,10 @@ class Store final : public coop::host::FlagStore {
     bool is_max(coop::host::FlagKey key) override;
     bool is_one_way(coop::host::FlagKey key) override { return inner_.is_one_way(key); }
     bool holds(coop::host::FlagKey key) override { return inner_.holds(key); }
+    bool holds_exact(const coop::protocol::FlagEntry& entry) override { return inner_.holds_exact(entry); }
+    Known known(coop::host::FlagKey key) override { return inner_.known(key); }  // row 1180
+    // Row 2207: a quest step's refusal is this store's, any other flag's the inner store's.
+    const char* refusal() override { return ours_ ? "CoopQuests::Store: the quest step was not taken" : inner_.refusal(); }
     // A complete_only quest our game is finishing itself counts as busy, so
     // the end waits (FlagWatcher unwritten_) instead of being dropped. Row 150:
     // only while its race runs in our game (Racing); a game left at a race
@@ -186,6 +190,7 @@ class Store final : public coop::host::FlagStore {
     bool racing(const Quest& quest, std::optional<std::int32_t> now) const;
 
     coop::host::FlagStore& inner_;
+    bool ours_ = false;  // the last write was a quest's (refusal)
     GetEnum get_;
     SetEnum set_;
     GetBool get_bool_;

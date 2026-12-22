@@ -2241,8 +2241,8 @@ public:
         for (const auto& f : session_->take_keeps_failing()) {  // row 140: the key of a write that keeps failing
             const auto* item = f.key.kind == coop::protocol::FlagKeyKind::named ? coop::host::find_item(f.key.hash)
                                                                                 : nullptr;
-            LOG_WARNING(Core, "coop: flags: write of {} keeps failing: {} tries ({}) (row 140)",
-                        FlagKeyText(f.key, item), f.count, f.site);
+            LOG_WARNING(Core, "coop: flags: write of {} keeps failing: {} tries ({}; refused by {}) (row 140)",
+                        FlagKeyText(f.key, item), f.count, f.site, *f.why != '\0' ? f.why : "a layer that does not say");
         }
         for (const auto& g : session_->take_counts_guarded()) {  // issue 89 (docs/items.md)
             LOG_INFO(Core,
@@ -4700,11 +4700,13 @@ private:
         if (s.top_write_failure_count > 0) {
             const coop::protocol::FlagKey& k = s.top_write_failure;
             if (k.kind == coop::protocol::FlagKeyKind::key64) {
-                LOG_INFO(Core, "coop: flags: top write failure: key64 0x{:016x} table {} ({} of {}, in {})", k.key,
-                         k.table, s.top_write_failure_count, s.write_failures, s.top_write_failure_site);
+                LOG_INFO(Core, "coop: flags: top write failure: key64 0x{:016x} table {} ({} of {}, in {}; {})", k.key,
+                         k.table, s.top_write_failure_count, s.write_failures, s.top_write_failure_site,
+                         s.top_write_failure_why);
             } else {
-                LOG_INFO(Core, "coop: flags: top write failure: named 0x{:08x}[{}] ({} of {}, in {})", k.hash,
-                         k.index, s.top_write_failure_count, s.write_failures, s.top_write_failure_site);
+                LOG_INFO(Core, "coop: flags: top write failure: named 0x{:08x}[{}] ({} of {}, in {}; {})", k.hash,
+                         k.index, s.top_write_failure_count, s.write_failures, s.top_write_failure_site,
+                         s.top_write_failure_why);
             }
         }
     }

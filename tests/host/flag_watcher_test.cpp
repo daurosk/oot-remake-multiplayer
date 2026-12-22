@@ -61,6 +61,7 @@ class FakeStore : public FlagStore {
     values[key] = e;
     return true;
   }
+  const char* refusal() override { return "the fake game"; }
   bool busy(FlagKey key) override { return no_room.contains(key); }
   Known known(FlagKey key) override {
     if (key.kind == FlagKeyKind::key64 && table_out) return Known::not_yet;
@@ -1845,6 +1846,8 @@ TEST_CASE("flag watcher: the key of a write that keeps failing is counted and sa
   REQUIRE(said.size() == 1);
   CHECK(said[0].key == kDekuMap);
   CHECK(said[0].count == FlagWatcher::kFailureSayAt);
+  CHECK(std::string_view(said[0].why) == "the fake game");  // row 2207: passed up by the item store
+  CHECK(std::string_view(w.stats().top_write_failure_why) == "the fake game");
   game_store.set(kDekuMap, 1);
   w.frame(store);
   game_store.set(kDekuMap, 0);
@@ -5743,6 +5746,55 @@ TEST_CASE("rush pouch (l): a host in the museum still passes a guest's get on, a
   CHECK(h.frame(w, false).empty());
   CHECK(h.game.get(kRpSmallQuiverGet) == 1);
   CHECK(h.game.get(kRpHoverGet) == 0);
+}
+
+TEST_CASE("rush pouch: under the hook's hold store a waiting item is held, not a write failure (row 2207)") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::player);
+  h.frame(w, false);
+  h.game.set(kRpHoverGet, 1);
+  h.frame(w, false);
+  h.frame(w, true);
+  LentPouchStore view(h.items, h.pouch);
+  HoldFlagStore hold(view, [](FlagKey key) { return key == kDoor; });
+  CHECK(hold.holds(kRpSmallQuiverGet));
+  CHECK(hold.holds(kDoor));
+  CHECK_FALSE(hold.holds(kChest));
+  CHECK(hold.holds_exact(entry(kRpHoverGet, 0)));  // the hall takes no 0 either
+  CHECK_FALSE(hold.holds_exact(entry(kDoor, 0)));  // the hold lets it through
+  CHECK(hold.holds_exact(entry(kDoor, 1)));
+  CHECK(w.receive(state({entry(kRpSmallQuiverGet, 1)})));
+  CHECK(w.receive(proto::Message{proto::FlagReset{1, {entry(kRpHoverGet, 0)}}}));
+  const int frames = static_cast<int>(FlagWatcher::kFailureSayAt) + 10;
+  for (int i = 0; i < frames; ++i) w.frame(hold);
+  CHECK(h.game.get(kRpSmallQuiverGet) == 0);
+  CHECK(h.game.get(kRpHoverGet) == 1);
+  CHECK(w.stats().write_failures == 0);
+  CHECK(w.stats().held_retries >= static_cast<std::uint64_t>(frames));
+  CHECK(w.take_keeps_failing().empty());
+  CHECK(hold.held() == 0);  // not this hold's: the dungeon log lines name its own only
+  CHECK_FALSE(hold.write(entry(kRpSmallQuiverGet, 1)));
+  CHECK(std::string_view(hold.refusal()).starts_with("LentPouchStore"));
+  CHECK_FALSE(hold.write(entry(kDoor, 1)));
+  CHECK(std::string_view(hold.refusal()).starts_with("HoldFlagStore"));
+  h.frame(w, false);  // out
+  CHECK(h.game.get(kRpSmallQuiverGet) == 1);
+  CHECK(h.game.get(kRpHoverGet) == 0);
+}
+
+TEST_CASE("rush pouch: a host in the hall answers a guest's find with it under the hold store (row 2207)") {
+  RushHall h;
+  FlagWatcher w(rush_shared(), FlagRole::host);
+  h.frame(w, false);
+  h.frame(w, true);
+  LentPouchStore view(h.items, h.pouch);
+  HoldFlagStore hold(view, nullptr);
+  CHECK(w.receive(proto::FlagSet{2, {entry(kRpSmallQuiverGet, 1)}}));
+  // Before, the hall's hold was hidden: answered with the host's old 0, and the find was dropped here.
+  CHECK(only<proto::FlagState>(w.frame(hold)) == std::vector{entry(kRpSmallQuiverGet, 1)});
+  CHECK(h.game.get(kRpSmallQuiverGet) == 0);
+  h.frame(w, false);
+  CHECK(h.game.get(kRpSmallQuiverGet) == 1);
 }
 
 TEST_CASE("rush pouch: inside the hall with no own values known (join, relaunch, save load), nothing is sent or taken") {

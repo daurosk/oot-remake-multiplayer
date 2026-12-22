@@ -294,8 +294,8 @@ The ground kinds the old rules left out (design-form-kinds-families-0143 phase 3
 each attacking with a command of its action root that none of its AI asks (root only). The Floormaster has no hide
 pair: its Hide (the divide into small hands) reaches DeathRequestDeath, so the pack refuses it. The Armos's stick asks
 its BattleRun (its hop) and L its Rest (it turns to stone), left by its GetUp. The Leever and the Big Leever are not
-kinds: their spin hurts through no EnemyAttack body sensor (the pack's attack rule refuses them), and their Disappear
-ends the actor.
+kinds: their spin hurts through no EnemyAttack body sensor (the pack's attack rule refuses them), it moves on sand only
+(see phase 5 of design-forms-missing-kinds-0152 below), and their Disappear ends the actor.
 
 The shooters and turrets (design-form-kinds-families-0143 phase 4): a turret never walks, as in the game; its stick
 asks its own Turn (root only on the Octorok and the Moblin with club), and the player swaps back to move. The
@@ -304,7 +304,7 @@ R3): the form's ShooterParam names its own shot `CoopFormShot_<X>`, re-authored 
 the Octorok's nut is AttackAll and keeps it), the copy's names `CoopFormShotCopy_<X>` (no SensorHitRef: it hits
 nothing), the Foe and the Villain keep the enemy's own Shooter. Not read in the game code (design N4): that a shot
 asked with no ZL target still leaves; the log says it once per form (`form shot guess:`). The Peahat is not a kind
-(no EnemyAttack body sensor).
+(no EnemyAttack body sensor; see below).
 
 The water kinds (design-form-kinds-families-0143 phase 5): the Stinger walks and hides with its own Dive / JumpOut,
 the Shell Blade travels with its own Swim; each maps only what its own AI asks. Not read (design N6): that either
@@ -339,6 +339,13 @@ layer. Now it leaves one out only when a form can reach it (`enemy_forms.py` ref
 reaction, a landing or a file another part of the form runs. The hook answers every other ask on a form as taken and
 never runs it (`OnRequest`). Its hands stay with the real one (FORM_DROP_HOLDER). Its Walk and Walk:Crouch are root only
 (`form root guess:`). The Mad Scrub is no kind for the Skull Kid's reason: its only attack is its nut, shot the same way.
+
+No Leever and no Peahat (design-forms-missing-kinds-0152 phase 5, read from the game's files and code, not seen in a
+game). A Leever's touch does hurt, by an entity attack (its SensorHitParam's IsUseAlwaysEntityAt), but its Run checks the
+ground: when the body touches anything that is not sand it bounces in place with no speed. It has no walk clip to use
+instead, so off sand the form could not move. The Peahat has attack bodies (head, kick, tail), but on the layer AttackAll,
+where every kind so far has EnemyAttack. It could join with a pack rule that takes that layer, for the form, its Foe and
+its Villain, once it is known what it does in the air when the stick is let go.
 
 ### The jump button and the status effects (owner 12-09, fix-owner8-form-attacks)
 

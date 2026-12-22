@@ -1394,7 +1394,7 @@ TEST_CASE("enemy forms kinds families P3: the ground kinds ask their own walk an
     Driver d(armos);
     CHECK(d.WantFor(0.5f) == 203);
     CHECK(d.WantFor(1.0f) == 203);
-    // Left out: check_form refuses the Leevers (no EnemyAttack body sensor; their Disappear ends the actor).
+    // Left out: check_form refuses the Leevers (no EnemyAttack body sensor; Run on sand only; Disappear ends the actor).
     for (const char* out : {"CoopForm_Leever", "CoopForm_Leever_Big", "CoopForm_Floormaster_Little"}) {
         CAPTURE(out);
         CHECK(KindOf(out) == nullptr);
@@ -1459,7 +1459,7 @@ TEST_CASE("enemy forms kinds families P4: the shooters and turrets turn with the
         }
     }
     CHECK(kShotGuess.starts_with("form shot guess: "));
-    // Left out: check_form refuses the Peahat (no EnemyAttack body sensor).
+    // Left out: check_form refuses the Peahat (its attack bodies are on AttackAll, not EnemyAttack).
     CHECK(KindOf("CoopForm_Peahat") == nullptr);
 }
 

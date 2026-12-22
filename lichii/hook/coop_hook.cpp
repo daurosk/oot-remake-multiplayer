@@ -3354,6 +3354,9 @@ public:
         if (CoopHvSideGame::OnChat(text, *session_)) {
             return true;  // /side and /round: the same (docs/heroes-villains.md)
         }
+        if (CoopHvGame::OnChat(text)) {
+            return true;  // /malice: the Villain's meter (docs/heroes-villains.md)
+        }
         if (CoopHvSetupGame::OnChat(text, *session_)) {
             return true;  // /hv start, /hv stop: the setup page's Start (design-hv-setup-menu-0144)
         }

@@ -335,6 +335,7 @@ const std::vector<Command>& Commands() {
          "Host only, with Sides: Host assigns. /side #2 villain picks by number."},
         {"/round", "Says the Heroes vs Villains round: the time left, or who won."},
         {"/round start, /round stop", "The host only: starts a round for everyone, or ends it with no winner."},
+        {"/malice", "Says your Malice as a Villain: how many raises you hold."},   // (coop_hv_malice.h)
         {"/hv start, /hv start alone, /hv stop",
          "The host only: starts Heroes vs Villains for everyone, or stops it."},
         {"/wait", "Says whether players are told to wait for the party in this game."},

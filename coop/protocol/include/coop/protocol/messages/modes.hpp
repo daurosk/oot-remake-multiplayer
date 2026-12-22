@@ -552,8 +552,10 @@ enum class PossessReason : std::uint8_t {
   // Released, from the Villain's game: the game made it leave (a door, a loading zone, a ladder, a crawl, a talk,
   // deep water, a void out, an event). Taken at once, even just after a hit; `none` is the Villain's own press.
   forced = 14,
+  no_malice = 15,  // MALICE_STATE only: a raise refused, not enough Malice for one
 };
-inline constexpr std::uint8_t kMaxPossessReason = 14;
+inline constexpr std::uint8_t kMaxRaiseReason = 15;
+inline constexpr std::uint8_t kMaxPossessReason = 14;  // POSSESS_STATE's; MALICE_STATE's is kMaxRaiseReason
 
 // POSSESS_STATE (583): a possession began, ended or was refused. `player_number` is the Villain. From the server to
 // all on a take (possessed) and to the asker on a refusal; from the Villain's game on a release or a death (killer: the
@@ -570,6 +572,30 @@ struct PossessState {
   std::uint16_t cooldown_tenths = 0;
   bool revealed = false;
   bool operator==(const PossessState&) const = default;
+};
+
+// MALICE_STATE (600, protocol 30): a Villain's Malice meter, to that Villain only: when it becomes a Villain, at a
+// round's start, when its number of whole raises changes, and as each RAISE_ASK's answer. `ask` 0: the meter alone
+// (reason none); else the number of the RAISE_ASK it answers: reason none is allowed (the points are paid), any other
+// refused. Server only, channel 0.
+inline constexpr std::uint16_t kMaxMalicePoints = 300;
+struct MaliceState {
+  std::uint8_t player_number = 1;  // the Villain
+  std::uint16_t points = 0;        // 0 to kMaxMalicePoints
+  std::uint8_t ask = 0;
+  PossessReason reason = PossessReason::none;
+  bool operator==(const MaliceState&) const = default;
+};
+
+// RAISE_ASK (601, protocol 30): a Villain asks to raise one more enemy. `ask` the game's own counter (1 to 255, then 1
+// again), `kind` the enemy's actor name (1 to 64), `at` where it is to stand (finite). Client only, channel 0; the
+// server answers with MALICE_STATE.
+struct RaiseAsk {
+  std::uint8_t player_number = kPlayerSelf;
+  std::uint8_t ask = 1;
+  std::string kind;
+  Vec3 at{};
+  bool operator==(const RaiseAsk&) const = default;
 };
 
 enum class RoundPhase : std::uint8_t { none = 0, running = 1, ended = 2 };

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "coop/protocol/messages/objects.hpp"
@@ -37,7 +38,9 @@ struct Seen {
 bool On() noexcept;
 // The objects walk, each walk while On: the game's main base, the living enemies and our Link's place.
 void NoteEnemies(std::uint64_t main, std::vector<Seen> enemies, const std::array<float, 3>* link);
-// Network thread (the session's on_event): POSSESS_STATE, the connection's end.
+// A chat line: true when it was `/malice` (its answer, our Malice meter, shows as a chat line). Any thread.
+bool OnChat(std::string_view text);
+// Network thread (the session's on_event): POSSESS_STATE, MALICE_STATE, the connection's end.
 void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 // Present thread, each frame: our POSSESS_ASK and POSSESS_STATE sent (`session` null: not connected).
 void Frame(coop::host::Session* session);

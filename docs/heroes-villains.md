@@ -45,7 +45,8 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 - Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
   too), nor the enemy kinds that are no forms kind.
-- Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
+- Malice cannot be spent yet: a Villain sees the meter in the chat (`/malice` says it again) and the server answers and
+  charges a raise, but no button asks for one, so the Malice spawns option raises no enemy.
 - Invasion and Dungeon-entrance spawn are designs only.
 
 ## The idea
@@ -347,7 +348,7 @@ Hard or not possible now, and why:
   enemy stays free. One raise is 100 points; a Villain holds at most three. A new Villain, and every Villain at a
   round's start, has the "Starting raises" (1). It grows by time (one raise in "A raise by time", 120 s; 0 off), when
   the Villain's enemy dies, in it or within 10 s of being left ("Malice for a loss", 50 %), and for each hit that lands
-  on a Hero ("Malice for a hit", 25 %, at most once a second). The Villain's meter and the ask to raise will be types 586 and 587.
+  on a Hero ("Malice for a hit", 25 %, at most once a second). The Villain's meter and the ask to raise are types 600 and 601.
 - Only a calm enemy is taken: Villains set up ahead of the Heroes, not in the middle of a fight. For the game glue:
   an enemy must not notice a Villain's spirit, or it counts as in a fight.
 - **Leave**: one press of the forms button (the left stick pressed in, or the right one: Forms button): the enemy is let go at once and the Villain is a
@@ -646,7 +647,8 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
 
 ### The Malice raise
 
-The meter is built (server, "Malice" above); spending it is not. A Villain with 100 points raises one enemy of a kind
+The meter, the ask and its answer are built (server, "Malice" above; `MALICE_STATE`, `RAISE_ASK`); the game's part, the
+button and the enemy itself, is not. A Villain with 100 points raises one enemy of a kind
 native to the room they are in, at their place, and takes it as it appears.
 
 - **Kinds**: only a kind that stands in this room by the game's own placement, so its object is already loaded, and that
@@ -658,9 +660,9 @@ native to the room they are in, at their place, and takes it as it appears.
   nor opens by it.
 - **Server rules** (as a take): a Villain, the mode and "Malice spawns" on, 100 points, not in a boss room whose fight
   runs, inside the area of an area-bound round, no Hero within "No takes near a Hero" of the place.
-- **Messages** (kept numbers): 586 `MALICE_STATE`, server to the Villain, `u16` points (0 to 300). 587 `RAISE_ASK`,
-  client, kind (string 1 to 64) and 3 x `f32` place; the server answers with `MALICE_STATE`, and the points drop only
-  when it allows the raise.
+- **Messages** (600 to 604 kept; bodies in [protocol.md](protocol.md)): 600 `MALICE_STATE`, server to the Villain, the
+  points and the answer. 601 `RAISE_ASK`, client, kind and place (at most 8 m from the asker, one a second); the points
+  drop only when the server allows the raise.
 
 ### Round options
 

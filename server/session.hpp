@@ -891,6 +891,9 @@ struct Stats {
   std::uint64_t hv_start_refused = 0;     // HV_SETUP Start while the preflight fails (design-hv-setup-menu-0144)
   std::uint64_t hv_takes = 0;
   std::uint64_t hv_take_refused = 0;
+  std::uint64_t hv_raises = 0;            // RAISE_ASK allowed and paid
+  std::uint64_t hv_raise_refused = 0;     // answered with a reason
+  std::uint64_t hv_raise_dropped = 0;     // within a second of that player's last one: no answer
   std::uint64_t kept_by_possession = 0;   // a hand-over refused: a Villain holds the enemy
   std::uint64_t horse_hits_relayed = 0;   // HORSE_HIT passed on to the horse's player
   std::uint64_t horse_hits_dropped = 0;   // no fresh ride, other scene, ridden with PvP off, to itself
@@ -1757,6 +1760,9 @@ class Session {
   void on_pvp_hit(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
   // Heroes vs Villains (docs/heroes-villains.md): sides, takes and rounds in hv_.
   void on_possess_ask(ConnectionId id, Connection& c, const protocol::PossessAsk& m, std::uint64_t now_us);
+  void on_raise_ask(Connection& c, const protocol::RaiseAsk& m, std::uint64_t now_us);
+  // Its own game's BOSS_ROOM says it is in a boss room of its scene now.
+  static bool in_boss_room(const Connection& c, std::uint64_t now_us);
   void hv_send(const HvResult& r);
   // Heroes vs Villains setup (design-hv-setup-menu-0144): the preflight from what the server holds, sent to all on a
   // change while staged or started (at most once a second); the stage to all when it changed; the host's HV_SETUP.

@@ -763,6 +763,14 @@ public:
             LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs)",
                      added);
         }
+        // fix-rando-once-gifts-0152 (docs/items.md, "Every location of a randomizer seed"): only in a seed.
+        seed_gifts_ = once_.gifts && CoopShopSale::PlaysSeed();
+        if (flag_error.empty() && seed_gifts_) {
+            CoopShopSale::MergeSeedGifts(session.shared);  // (two are story flags too: already in the list)
+            const std::size_t ends = CoopQuests::MergeSeedQuests(session.shared, CoopQuests::On());
+            LOG_INFO(Core, "coop: gifts: randomizer: sharing {} paid flags and {} quest ends (diving game, Treasure "
+                           "Chest Game, 100 tokens, Lost Dog, Lake Hylia's sun, potion shop)", CoopShopSale::kSeedGifts.size(), ends);
+        }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
             LOG_INFO(Core, "coop: shops: the seed has shops: sharing {} shop sold counters by the highest value "
@@ -1083,6 +1091,11 @@ public:
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
         }
+        if (sharing_ && seed_gifts_) {  // a seed's prizes (coop_shop_sale.h kSeedGifts): paid once for everyone
+            for (const auto& f : CoopShopSale::kSeedGifts) {
+                session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
+            }
+        }
         if (item_pickups_) {  // issue 89: every Gold Skulltula's key, and the token count guarded by them
             std::vector<coop::protocol::FlagKey> skulltulas;
             for (const std::uint64_t key : coop::host::gold_skulltula_keys()) {
@@ -1376,6 +1389,12 @@ public:
             for (const std::uint32_t hash : coop::host::gold_race_flags()) {
                 keys.push_back(coop::protocol::FlagKey(hash, std::uint16_t{0}));
             }
+            if (seed_gifts_) {  // the 100 tokens' reward too: each racer claims its own
+                for (const std::uint32_t hash : {CoopShopSale::kSkullFatherHealed, CoopShopSale::kSkullHouseClean,
+                                                 CoopQuests::kTokenQuest}) {
+                    keys.push_back(coop::protocol::FlagKey(hash, std::uint16_t{0}));
+                }
+            }
             const std::size_t was = session_->keep_local(keys);
             LOG_INFO(Core, "coop: flags: Gold Skulltulas not shared: {} keys kept in this game ({} were shared)",
                      keys.size(), was);
@@ -1541,6 +1560,30 @@ public:
             const bool sale_on = once_.scrub_sale;
             const bool shop_on = shop_sale_;
             const bool gift_on = once_.gifts;
+            const bool seed_on = seed_gifts_;
+            CoopShopSale::SeedGiftHere seed_here;  // fix-rando-once-gifts-0152: where a seed's paid flags may land
+            std::vector<std::uint32_t> seed_unready;  // CoopQuests::SeedQuestsNotReady
+            if (seed_on) {
+                coop::host::GameFlags now(*memory);
+                // The Treasure Chest Game was won elsewhere (a take or a join's snapshot landed): our prize chest goes,
+                // as its own flow does on a win; its game puts the Red Rupee chest there. (Our own win: gone already.)
+                const auto won = now.get_bool(CoopShopSale::kTreasureCleared);
+                if (won && treasure_won_ == std::optional<bool>(false) && *won) {
+                    CoopObjects::TakenForOthers({CoopShopSale::kTreasurePrizeChest});
+                    LOG_INFO(Core, "coop: gifts: randomizer: the Treasure Chest Game's prize is paid: a prize chest "
+                                   "still here goes, a win pays the Red Rupee from now on");
+                }
+                if (won) treasure_won_ = won;
+                seed_here.in_event = sale_here.in_event;
+                seed_here.diving = now.get_bool(CoopShopSale::kDivingPlaying);
+                seed_here.bottle_started = now.get_bool(CoopShopSale::kBottleStarted);
+                seed_here.bottle_bug_gone = now.get_bool(CoopShopSale::kBottleBugGone);
+                seed_here.bottle_cleared = now.get_bool(CoopShopSale::kBottleCleared);
+                if (const auto step = now.get_enum(CoopQuests::kTokenQuest)) {
+                    seed_here.tokens_complete = *step == CoopQuests::kQuestComplete;
+                }
+                seed_unready = CoopQuests::SeedQuestsNotReady([&now](std::uint32_t h) { return now.get_enum(h); });
+            }
             const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
@@ -1596,7 +1639,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   seed_on, seed_here, seed_unready, rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1619,6 +1662,11 @@ public:
                 }
                 if (gift_on && CoopShopSale::GiftWaits(key.hash, sale_here.in_event)) {
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
+                }
+                if (seed_on && (CoopShopSale::SeedGiftWaits(key.hash, seed_here) ||
+                                (seed_here.in_event && CoopQuests::IsSeedQuest(key.hash)) ||
+                                std::find(seed_unready.begin(), seed_unready.end(), key.hash) != seed_unready.end())) {
+                    return true;  // a seed's prize another player got waits (kSeedGifts, SeedQuests)
                 }
                 if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
                     return true;  // bombchu bowling's clears: our own prize is paid and counted first
@@ -4741,6 +4789,8 @@ private:
     bool shop_sale_on_ = EnvString("LICHII_COOP_SHOP_SALE") != "0";  // =0: the randomizer's one-time shelves each game's own
     bool shop_sale_ = false;  // this session shares the shop sold counters (a seed with shops)
     // fix-rewards-items-off-0144: this session's once-for-the-group switches (all off with LICHII_COOP_ITEMS=0)
+    bool seed_gifts_ = false;  // coop_shop_sale.h kSeedGifts are shared (a randomizer seed, items on)
+    std::optional<bool> treasure_won_;  // kTreasureCleared as our game last showed it
     CoopItemOnce::Gate once_ = CoopItemOnce::For(EnvString("LICHII_COOP_ITEMS"), scrub_sale_on_, shop_sale_on_, false);
     bool live_events_ = false;     // LICHII_COOP_LIVE_EVENTS: on unless =0 (issue 129)
     // deku-switches (#176 #129): an eye-switch room event starts by our eye's FirstOn (coop_eye_switch.h).

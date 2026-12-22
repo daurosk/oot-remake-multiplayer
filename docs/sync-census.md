@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (231 carried, 129 per player, 89 scenery, 75 derived, 42 undecided)
 - Plugs read by room graphs: 382 (260 carried, 72 derived, 44 per player, 6 undecided)
-- Saved flags read or set by room graphs: 1621 (914 named by a shared list, 705 per player, 2 undecided)
+- Saved flags read or set by room graphs: 1621 (918 named by a shared list, 702 per player, 1 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -1465,10 +1465,7 @@ Flags a hook or host list names are only counted above.
 | `Market_Child_TimeTempleDoor_Opened` | Bool | Market |  | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
 | `Market_Child_TimeTemple_DeleteLightShaft_FirstTime_00` | Bool | Market |  | per player | Time travel is each player's own, and so is the Door of Time (docs/flags.md). |
 | `Market_GossipMemberAssembled_01` | Bool |  | Market | per player | Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it. |
-| `Market_Item_Bottle_TutorialEvent_Cleared` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
-| `Market_Item_Bottle_TutorialEvent_Insect_Delete` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
 | `Market_Item_Bottle_TutorialEvent_LotOfInsect` | Bool |  | Market | per player | A hint, a lesson or Navi's help for this player alone. |
-| `Market_Item_Bottle_TutorialEvent_Started` | Bool | Market |  | per player | A hint, a lesson or Navi's help for this player alone. |
 | `Market_MemberAssembled` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
 | `Market_Minigame_HitHitTarget_CloseDoor` | Bool | Market | Market | per player | A minigame round is each player's own. |
 | `Market_Npc_Hylia_005_Child_ArrivedAction1` | Bool |  | Market | per player | An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it. |
@@ -1502,7 +1499,6 @@ Flags a hook or host list names are only counted above.
 | `MiniGame_CatchCucco_PlayerInfrontFence` | Bool | KakarikoVillage | KakarikoVillage | per player | A minigame round is each player's own. |
 | `MiniGame_CatchCucco_PutsInFence` | BoolArray |  | KakarikoVillage | per player | A minigame round is each player's own. |
 | `MiniGame_ChoiceTreasure_GimickRegeneration` | Bool | Market |  | per player | A minigame round is each player's own. |
-| `MiniGame_ChoiceTreasure_IsClear` | Bool | Market |  | undecided |  |
 | `MiniGame_DampeRace_PlayerPassedShutterClosepoints` | BoolArray | Graveyard | Graveyard | per player | A minigame round is each player's own. |
 | `MiniGame_DampeRace_TreasureBoxOpened` | Bool | Graveyard |  | per player | A minigame round is each player's own. |
 | `MiniGame_Diving_IsNearWater` | Bool |  | ZoraDomain | per player | A minigame round is each player's own. |

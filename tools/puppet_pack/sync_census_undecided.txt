@@ -43,7 +43,6 @@ family Tree
 family Tree_Tutorial
 family TriForcePoint
 flag HavePlayedEvent.Dm_FinalBattle_0010
-flag MiniGame_ChoiceTreasure_IsClear
 plug FireTemple_MoveFloor.RequestMove
 plug FireTemple_RiseFloor.RequestMove
 plug FireWallPlane.Burning

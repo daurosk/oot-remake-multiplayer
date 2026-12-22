@@ -261,6 +261,63 @@ TEST_CASE("randomizer silver rupees: a joiner takes the host's number, an open r
     CHECK(unread.flags.writes == 0);
 }
 
+TEST_CASE("seed prizes: hashes, one list each, shared only when merged (fix-rando-once-gifts-0152)") {
+    const auto items = coop::host::item_shared_flags();
+    std::optional<coop::host::SharedFlags> base;
+    CoopShopSale::MergeGifts(base);
+    for (const auto& f : CoopShopSale::kSeedGifts) {
+        CHECK_MESSAGE(proto::flag_hash(std::string(f.name)) == f.hash, f.name);
+        CHECK(CoopShopSale::IsSeedGift(f.hash));
+        CHECK_FALSE(CoopShopSale::IsGift(f.hash));
+        CHECK_FALSE(base->contains(FlagKey(f.hash, std::uint16_t{0})));  // the base game's list: unchanged
+        CHECK_FALSE(items.contains(FlagKey(f.hash, std::uint16_t{0})));
+        // The Skulltula House's two Bools are shared story flags in every game; a seed adds their wait.
+        const bool house = f.hash == CoopShopSale::kSkullFatherHealed || f.hash == CoopShopSale::kSkullHouseClean;
+        CHECK((CoopStory::Find(f.hash) != nullptr) == house);
+        for (const auto& d : CoopDungeon::Flags()) CHECK(d.hash != f.hash);
+    }
+    CHECK(proto::flag_hash("MiniGame_Diving_Playing") == CoopShopSale::kDivingPlaying);
+    CHECK(CoopShopSale::MergeSeedGifts(base) == CoopShopSale::kSeedGifts.size());
+    CHECK(CoopShopSale::MergeSeedGifts(base) == 0);
+    CHECK_FALSE(CoopShopSale::PlaysSeed());  // until the randomizer says so
+}
+
+TEST_CASE("seed prizes: each lands only where the game's own flow could have set it (fix-rando-once-gifts-0152)") {
+    using namespace CoopShopSale;
+    SeedGiftHere here{false, false, false, false, false, false};
+    // Nothing runs: the diving game, the chest game and the shop's end land; the rest wait for what comes before.
+    CHECK_FALSE(SeedGiftWaits(kDivingCleared, here));
+    CHECK_FALSE(SeedGiftWaits(kTreasureCleared, here));
+    CHECK_FALSE(SeedGiftWaits(kBottleCleared, here));
+    CHECK(SeedGiftWaits(kBottleStarted, here));  // alone it would shut the shop on a player with no empty bottle
+    CHECK(SeedGiftWaits(kBottleBugGone, here));
+    CHECK(SeedGiftWaits(kSkullFatherHealed, here));
+    CHECK(SeedGiftWaits(kSkullHouseClean, here));
+    CHECK_FALSE(SeedGiftWaits(kOther, here));
+    // The shop: open, then the bug gone, then started.
+    here.bottle_cleared = true;
+    CHECK_FALSE(SeedGiftWaits(kBottleBugGone, here));
+    CHECK(SeedGiftWaits(kBottleStarted, here));
+    here.bottle_bug_gone = true;
+    CHECK_FALSE(SeedGiftWaits(kBottleStarted, here));
+    // Our own tutorial runs: nothing lands in it.
+    here.bottle_cleared = false;
+    here.bottle_bug_gone = false;
+    here.bottle_started = true;
+    CHECK(SeedGiftWaits(kBottleCleared, here));
+    // Our own round of the diving game keeps its target of 5.
+    here.diving = true;
+    CHECK(SeedGiftWaits(kDivingCleared, here));
+    here.tokens_complete = true;
+    CHECK_FALSE(SeedGiftWaits(kSkullFatherHealed, here));
+    CHECK_FALSE(SeedGiftWaits(kSkullHouseClean, here));
+    // In an event, or with nothing read (a load), all wait but the chest game's, which needs no other value.
+    here.in_event = true;
+    for (const auto& f : kSeedGifts) CHECK(SeedGiftWaits(f.hash, here));
+    CHECK_FALSE(SeedGiftWaits(kOther, here));
+    for (const auto& f : kSeedGifts) CHECK(SeedGiftWaits(f.hash, SeedGiftHere{}) == (f.hash != kTreasureCleared));
+}
+
 TEST_CASE("fairy gifts: another player's gift waits only while our Link is in an event") {
     CHECK(CoopShopSale::GiftWaits(0xbc9cec9b, true));
     CHECK_FALSE(CoopShopSale::GiftWaits(0xbc9cec9b, false));

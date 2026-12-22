@@ -16,14 +16,14 @@ using namespace CoopRoomObjects;
 
 TEST_CASE("room objects: the generated table is whole and the issues' objects are in it") {
     const auto all = Placements();
-    CHECK(all.size() == 133);
+    CHECK(all.size() == 150);
     std::size_t driven = 0;
     std::set<std::string> scenes;
     for (const Placement& p : all) {
         driven += p.why.empty() ? 0 : 1;
         scenes.emplace(p.scene);
     }
-    CHECK(driven == 24);
+    CHECK(driven == 26);
     CHECK(scenes.contains("InsideTheDekuTree"));
     CHECK(scenes.contains("InsideJabuJabuBelly"));
     CHECK(scenes.contains("ForestTemple"));

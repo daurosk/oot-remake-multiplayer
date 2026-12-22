@@ -94,6 +94,13 @@ TEST_CASE("rogue link: arming, levels and what the upgrades make of the numbers"
     REQUIRE(l.Arm("blazing_stride", 1) == rl::Loadout::Armed::ok);
     CHECK(l.mods().haste_permille == haste);
     CHECK(l.mods().MakePermille() == 650);
+    // chu_stampede replaces haste too: the same timers stay, for the made effects and the Link side's
+    l.Disarm();
+    CHECK(l.mods().haste_permille == 1000);
+    REQUIRE(l.Arm("chu_stampede", 1) == rl::Loadout::Armed::ok);
+    CHECK(l.mods().haste_permille == haste);
+    CHECK(l.mods().MakePermille() == 650);
+    CHECK(l.mods().Cooldown(10000) == 6500);
 }
 
 TEST_CASE("rogue link: Nayru's Ward is up its time every cooldown (Haste), ends on time even while held") {

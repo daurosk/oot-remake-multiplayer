@@ -228,9 +228,9 @@ std::uint64_t PlacementOfTokenId(std::uint64_t id) {
 bool IsCapstan(std::string_view name) {
     // Turned in place by a player pushing a bar (CapstanParam, Capstan AI; block survey 2026-11-21): the Spirit
     // Temple's three light mirrors (8 turns a lap, CapstanMirrorDirIndex) and the Shadow Temple's room 1 statue
-    // (CorrectDirIndex). Their directions are per-placement game data with no name, read by their AI; their turn
-    // is shared as a shifter's (a turn is a move, its rotation sent) and never held. The Forest Temple's turning
-    // floor goes by its named flag instead (coop_pivot.h).
+    // (CorrectDirIndex). Their turn is shared as a shifter's (a turn is a move, its rotation sent) and never held;
+    // the mirrors' saved direction and the statue's right one are shared Ints (coop_dungeon.h CapstanDir). The Forest
+    // Temple's turning floor goes by its named flag instead (coop_pivot.h).
     return name.starts_with("Obj_SpiritTemple_CapstanMirror_") || name == "Obj_ShadowTemple_Statue_A_01";
 }
 

@@ -88,3 +88,6 @@ flag KakarikoVillage_Windmill_PlayerInFrontDoor Your own Link at the windmill's 
 flag WaterTemple_FocusOnGimmick Each game sets it from the shared switch once its own camera has looked.
 flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
 flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.
+flag SubEvent_GetScarecrow_ScarecrowMarker_Appear Your own song calls your own scarecrow.
+flag DesertColossus_IsStormSongPlayed_02 Each game sets it from the shared oasis flag (DessertClossus_IsStormSongPlayed).
+flag Gimmick_RedIce_Melted Nothing in the game reads it; the melted ice itself is shared.

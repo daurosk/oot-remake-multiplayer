@@ -594,17 +594,18 @@ class CoopModelsTest(unittest.TestCase):
                         clips=["Weapon_Sheath_Biggoron_Animation"])
         return out
 
-    def weapon(self, root, project, fmdb=None, name=None, raw=None, **kw):
+    def weapon(self, root, project, fmdb=None, name=None, raw=None, tex="Mt_Blade_SS_Alb", **kw):
         fmdb = fmdb or project
-        piece = dict(self.BLADE, **{"materials": [("Mt_Blade", ["Mt_Blade_SS_Alb"])], **kw})
+        piece = dict(self.BLADE, **{"materials": [("Mt_Blade", [tex])], **kw})
         self.put(root, f"romfs/Model/{project}.{fmdb}.bfres.zs",
                  raw if raw is not None else self.plain(fake_model(name or fmdb, pad=300, **piece)))
-        self.put(root, "romfs/Tex/Mt_Blade_SS_Alb.bntx.zs", self.plain(fake_tex(b"\x05")))
+        self.put(root, f"romfs/Tex/{tex}.bntx.zs", self.plain(fake_tex(b"\x05")))
 
     def weapon_skins(self, *folders):
         said, ai, gai = [], [], []
         out = os.path.join(self.dir, "out")
-        names = ("Weapon_Sword_Kokiri", "Weapon_Sword_Giant", "Weapon_Sheath_Kokiri", "Weapon_Lsheath_059")
+        names = ("Weapon_Sword_Kokiri", "Weapon_Sword_Giant", "Weapon_Sheath_Kokiri", "Weapon_Lsheath_059",
+                 "Weapon_Shield_Deku", "Weapon_Shield_Hylian")
         rows = {n: {"__RowId": n, "ActorName": n, "ModelProjectName": n, "FmdbName": n, "InstanceHeapSize": 100000}
                 for n in names}
         rows["Weapon_Sword_Giant"]["ModelVariationFmabName"] = "Weapon_Sword_Biggoron_Color"
@@ -712,12 +713,92 @@ class CoopModelsTest(unittest.TestCase):
             self.assertEqual(int(ai[actor]["InstanceHeapSize"]), 100000 + coop_models.SHAPE_HEAP)
         self.assertNotIn("ModelVariationFmabName", ai["Weapon_Sword_Giant_Skin_SS_W2"])
 
+    def game_shield(self, name="Weapon_Shield_Hylian", clips=True):
+        self.put(self.romfs, "Tex/Mt_Blade_Game_Alb.bntx.zs", self.plain(fake_tex()))
+        return self.game_piece(name, clips=[f"{name}_Animation"] if clips else None)
+
+    def test_shield_build(self):
+        """A shield keeps the game's model project (its clips are bound to it) under a FmdbName of the model's own: one
+        copy for the puppets, a self file for its wearer; the game's own files are not written."""
+        game = self.game_shield()
+        folder = self.model()
+        self.weapon(folder, "Weapon_Shield_Hylian", shapes=[("Face", 0, 1), ("Rim", 0, 1)])
+        made, said, out, ai, _ = self.weapon_skins(("Left", self.dir + "/none"), ("SS", folder))
+        [(_, _, entry)] = made
+        item, fmdb = "Weapon_Shield_Hylian", "S2_pon_Shield_Hylian"
+        actor = item + "_Skin_SS"
+        self.assertEqual(entry["gear"], {item: actor}, said)
+        self.assertIn(f"skin SS: weapons {actor}", said)
+        copy, own = self.pack("romfs", "Pack", "Actor", f"{actor}.pack.zs"), self.pack("self", "SS", f"{item}.pack.zs")
+        for members, name in ((copy, actor), (own, item)):
+            got = self.params(members, name)
+            self.assertEqual((got["ModelInfoRef"]["ModelProjectName"], got["ModelInfoRef"]["FmdbName"]), (item, fmdb))
+            self.assertEqual(got["AnimationRef"]["AnimationResources"], [{"ModelProjectName": f"{item}_Animation"}])
+            for path in game:   # (the game keeps a param by its path: the shared ones stay the game's)
+                if not path.startswith("Actor/"):
+                    self.assertEqual(members[path], game[path])
+        self.assertEqual((ai[actor]["ModelProjectName"], ai[actor]["FmdbName"]), (item, fmdb))
+        self.assertEqual({p: f for p, f in entry["self_files"].items() if "Weapon" in p},
+                         {f"Pack/Actor/{item}.pack.zs": f"coop_skin_self/SS/{item}.pack.zs"})
+        with open(os.path.join(out, "romfs", "Model", f"{item}.{fmdb}.bfres.zs"), "rb") as f:
+            mine = self.dicts.decompress(f.read())
+        with open(os.path.join(folder, "romfs", "Model", f"{item}.{item}.bfres.zs"), "rb") as f:
+            theirs = self.dicts.decompress(f.read())
+        self.assertEqual(coop_models.bfres.Bfres(mine).model.name, fmdb)
+        self.assertEqual(mine, theirs.replace(item.encode(), fmdb.encode()))   # (its name only)
+        self.assertFalse(os.path.exists(os.path.join(out, "romfs", "Model", f"{item}.{item}.bfres.zs")))
+        for rel in entry["files"]:
+            self.assertIsNotNone(self.table.get(skin.strip_zs(rel)), rel)
+        # The self file's ActorParam grew (a longer ModelInfo path): so did its entry. More shapes: a bigger heap.
+        ap = f"Actor/{item}.engine__actor__ActorParam.bgyml"
+        self.assertGreater(len(own[ap]), len(game[ap]))
+        self.assertGreater(self.table.get(ap), 6000)
+        self.assertIsNotNone(self.table.get(coop_models.gear_info_path("SS", item)))
+        self.assertGreaterEqual(int(ai[item]["InstanceHeapSize"]), 100000 + coop_models.SHAPE_HEAP)
+
+    def test_shield_two_models_and_sword(self):
+        """Two models' shields: a FmdbName each. A shield beside a sword: both are the model's gear."""
+        self.game_swords()
+        self.game_shield()
+        folders = []
+        for tag in ("AA", "BB"):
+            body = f"Mt_Body_{tag}_Alb"
+            folders.append(self.model(tag, materials=[("Mt_Body", [body]), ("Mt_Hair", ["Mt_Hair_Game_Alb"])], texes={body: fake_tex()}))
+            self.weapon(folders[-1], "Weapon_Shield_Hylian", tex=f"Mt_Blade_{tag}_Alb")
+        self.weapon(folders[1], "Weapon_Sword_Kokiri", tex="Mt_Blade_BB_Alb")
+        made, said, _, ai, _ = self.weapon_skins(("A", folders[0]), ("B", folders[1]))
+        self.assertEqual(len(made), 2, said)
+        self.assertEqual(ai["Weapon_Shield_Hylian_Skin_A"]["FmdbName"], "S1_pon_Shield_Hylian")
+        self.assertEqual(ai["Weapon_Shield_Hylian_Skin_B"]["FmdbName"], "S2_pon_Shield_Hylian")
+        gear = made[1][2]["gear"]
+        self.assertEqual(gear["Weapon_Shield_Hylian"], "Weapon_Shield_Hylian_Skin_B")
+        self.assertEqual(len(gear["Weapon_Sword_Kokiri"]), coop_models.SWORD_COPIES)
+
+    def test_shield_left_out_alone(self):
+        """A game pack without clips of its project, or shields switched off: the game's shield, the body stays."""
+        self.game_shield(clips=False)
+        folder = self.model()
+        self.weapon(folder, "Weapon_Shield_Hylian")
+        made, said, _, _, _ = self.weapon_skins(("SS", folder))
+        self.assertNotIn("Weapon_Shield_Hylian", made[0][2]["gear"])
+        self.assertTrue([s for s in said if "pack is not one this piece fits" in s], said)
+        table = {"files": {"Model/Weapon_Shield_Hylian.Weapon_Shield_Hylian.bfres.zs": ("shield", "x", "y")}}
+        coop_models.SHIELDS = False
+        try:
+            self.assertIn("the game's shield stays", coop_models.weapon_file(next(iter(table["files"])), table))
+        finally:
+            coop_models.SHIELDS = True
+
     def test_weapon_files_left_out_or_refused(self):
         self.game_swords()
+        self.game_shield()
         cases = [
             (("Weapon_Sword_Master_Dark",), {}, "an enemy's, not Link's"),
             (("Weapon_Sword_Master", "Land_HrlCity_MasterSword"), {}, "pedestal"),
-            (("Weapon_Hammer",), {}, "only swords and sheaths so far"),
+            (("Weapon_Hammer",), {}, "only swords, shields and sheaths so far"),
+            (("Weapon_Shield_Hylian_Dark",), {}, "an enemy's, not Link's"),
+            (("Weapon_Shield_Hylian",), {"bones": [("Root", -1), ("Blade", 0)]}, "its bones are not the game's shield's"),
+            (("Weapon_Shield_Hylian",), {"name": "Weapon_Shield_Deku"}, "its model is named Weapon_Shield_Deku"),
             (("Weapon_Sword_Kokiri",), {"bones": [("Root", -1), ("Blade", 0)]}, "its bones are not the game's sword's"),
             (("Weapon_Sword_Kokiri",), {"bones": [("Root", -1)], "matrix": (0,)}, "its bones are not the game's sword's"),
             (("Weapon_Sword_Kokiri",), {"matrix": (7,)}, "a skin index names a bone"),
@@ -739,9 +820,8 @@ class CoopModelsTest(unittest.TestCase):
         self.weapon(folder, "Weapon_Sword_Biggoron", "Weapon_Sword_Biggoron_fracture")
         self.weapon(folder, "Weapon_Shield_Hylian")
         made, said, _, _, _ = self.weapon_skins(("SS", folder))
-        self.assertEqual(list(made[0][2]["gear"]), ["Weapon_Sword_Kokiri"], said)
+        self.assertEqual(list(made[0][2]["gear"]), ["Weapon_Sword_Kokiri", "Weapon_Shield_Hylian"], said)
         self.assertEqual(len([s for s in said if "_fracture" in s and "broken pieces stay the game's" in s]), 1, said)
-        self.assertEqual(len([s for s in said if "Weapon_Shield_Hylian" in s and "not worn yet" in s]), 1, said)
 
     def test_heaps_from_bones(self):
         row = {"InstanceHeapSize": 100000, "PreActorRenderInfoHeapSize": 30000, "Other": 5}

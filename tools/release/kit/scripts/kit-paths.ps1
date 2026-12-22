@@ -3904,7 +3904,8 @@ function Get-KitCoopModelArgs([string]$ProfileDir) {
 # romfs\Pack\Actor\Player_<Age>.pack.zs for you only, as your own tunic is (Set-KitSelfTunic). What was there before
 # (the pack's own liftable Player_Child, or nothing) is kept in coop_skin_self\_base and put back when you wear Link
 # again. Phase 3: a model's tunics too (self_files Pack/Actor/Armor_<Age>_<name>.pack.zs, the game's tunic naming the
-# model's), kept and put back the same way; and its swords (design-model-folder-weapons-0152: Pack/Actor/Weapon_Sword_*).
+# model's), kept and put back the same way; and its swords and shields (design-model-folder-weapons-0152:
+# Pack/Actor/Weapon_Sword_*, Weapon_Shield_*).
 # PouchPlayer_<Age>: the pause menu's own Link, an actor beside Player_<Age> (without it the menu showed Link while the
 # world showed the model). Returns the files put in.
 function Set-KitSelfModel([string]$PackDir, [string]$Id) {
@@ -3968,7 +3969,8 @@ function Get-KitModelPieces([string[]]$Files) {
     $tunics = @($n | Where-Object { $_ -like 'Armor_*' }).Count
     if ($tunics) { $out += $(if ($tunics -eq 1) { '1 tunic' } else { "$tunics tunics" }) }
     $names = [ordered]@{ Weapon_Sword_Kokiri = 'Kokiri Sword'; Weapon_Sword_Master = 'Master Sword'; Weapon_Sword_Biggoron = "Biggoron's Sword"
-        Weapon_Sword_Giant = "Giant's Knife"; Weapon_Sword_BrokenGiant = "broken Giant's Knife" }
+        Weapon_Sword_Giant = "Giant's Knife"; Weapon_Sword_BrokenGiant = "broken Giant's Knife"
+        Weapon_Shield_Deku = 'Deku Shield'; Weapon_Shield_Hylian = 'Hylian Shield'; Weapon_Shield_Mirror = 'Mirror Shield' }
     $w = @($names.Keys | Where-Object { $n -contains $_ } | ForEach-Object { $names[$_] })
     if ($w.Count) { $out += ($w -join ', ') }
     return ($out -join '; ')

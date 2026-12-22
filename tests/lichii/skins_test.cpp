@@ -303,6 +303,44 @@ TEST_CASE("custom models weapons: a sword's copies from coop_puppet.json, one a 
     CHECK(gear[0] == std::string("Weapon_Sword_Kokiri"));
 }
 
+TEST_CASE("custom models weapons: a shield is one copy for every wearer, never a colour copy") {
+    const auto skins = CoopSkins::PackSkins(
+        R"({"skins": [{"id": "SS", "sha256": ")" + Hex(0x11) + R"(", "actors": {"Adult": "CoopPuppet_Adult_Skin_SS"}, )"
+        R"("gear": {"Weapon_Shield_Hylian": "Weapon_Shield_Hylian_Skin_SS"}, "form": "model"}]})");
+    REQUIRE(skins.size() == 1);
+    CHECK(skins[0].swords.empty());
+    CoopPuppet::PlannerSettings s;
+    s.skins = skins;
+    s.look_items = {"Weapon_Shield_Hylian", "Weapon_Shield_Deku"};
+    s.look_twins = s.look_items;
+    s.look_copies = 15;
+    s.look_neutral = 16;
+    std::vector<CoopPuppet::Remote> remotes(7);
+    for (std::size_t i = 0; i < remotes.size(); ++i) {
+        remotes[i].number = static_cast<std::uint8_t>(i + 1);
+        remotes[i].scene = "Kokiri";
+        remotes[i].adult = true;
+        remotes[i].gear[1] = i == 6 ? "Weapon_Shield_Deku" : "Weapon_Shield_Hylian";
+        remotes[i].look_copy = i + 1;
+        if (i != 0) remotes[i].skin = CoopSkins::Value{2, H(0x11), "SS"};   // players 2 to 7
+    }
+    CoopPuppet::Planner p(s);
+    const auto in = p.Plan(0x8000000, std::string("Kokiri"), CoopPuppet::Vec3{0, 0, 0}, false, remotes, 1000);
+    REQUIRE(in.targets.size() == remotes.size());
+    for (const auto& t : in.targets) {
+        CAPTURE(t.number);
+        const std::string shield = t.gear[1].value_or("");
+        if (t.number == 1) {
+            CHECK(shield == "Weapon_Shield_Hylian_Look1_A");   // Link: his colour copy, as before
+        } else if (t.number == 7) {
+            CHECK(shield == "Weapon_Shield_Deku_Look7_A");     // not in the model: the game's in their colours
+        } else {
+            CHECK(shield == "Weapon_Shield_Hylian_Skin_SS");
+        }
+    }
+    for (const auto& n : p.TakeNotes()) CHECK(n.find("wears the game's sword") == std::string::npos);
+}
+
 TEST_CASE("custom models weapons: a wearer keeps their copy while others come and go") {
     CoopSkins::CopySlots slots;
     const auto plan = [&](std::vector<std::uint8_t> players) {

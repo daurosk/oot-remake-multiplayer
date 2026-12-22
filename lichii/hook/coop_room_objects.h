@@ -100,6 +100,9 @@ struct SwitchPlug {
     std::string_view plug;
     std::string_view guard = {};  // "" no asker; else the flags that must all be on in our game before a hold
     std::string_view asks = {};   // the events the plug's askers ask ('+'-joined; "" no asker)
+    // The switch's opposite plug, kept 0 while the hold is on ("" none): for a room graph that reads both (OnState sets
+    // a flag, OffState takes it back), or our own switch, still up, would answer the hold with its OffState.
+    std::string_view clears = {};
 };
 std::span<const SwitchPlug> SwitchPlugs();
 inline constexpr std::string_view kLoadGuard = "load:";
@@ -119,6 +122,11 @@ bool FireLine(const SwitchPlug& line);
 // falls on it. The goddess face and the lift's sun switch raise an event asker and have no line: their results come
 // by shared flags (room_objects.py light_lines prints each).
 bool LightLine(const SwitchPlug& line);
+// census-families-rest p10 (design-census-families-rest-0152 phase 10): one of the four eyes of the Gerudo Training
+// Ground's statue (IsOn_Xm, IsOn_Xp, IsOn_Zm, IsOn_Zp; room_objects.py EYE_PLUGS): its log lines say "eye". The room
+// asks its event when one game sees all four, so the lines have the guard "own" (kOwnGuard) as a room's torches: two
+// players who each hit some eyes finish the statue in both games.
+bool EyeLine(const SwitchPlug& line);
 struct GuardFlag {
     std::string_view flag;
     bool at_load = false;  // written "load:<flag>": read by the room only when it loads

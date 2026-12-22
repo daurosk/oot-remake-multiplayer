@@ -7,11 +7,13 @@
 
 #include <cwchar>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "coop_start_env.h"
 #include "hos_coop_restart.h"
 
 namespace {
@@ -162,4 +164,26 @@ TEST_CASE("kit restart: the Mods tab's Reset game asks the Squadala window, then
           std::string::npos);
     // (a new want is a new patch's line, not a change of patch 0012's file: the module's copy has none)
     CHECK(ReadText(kRepo / "hookshot" / "src" / "hos_coop_menu.h").find("WANT_RESTART") == std::string::npos);
+}
+
+TEST_CASE("kit restart: the switches this game set itself are left out, so the new game reads coop-options.ini") {
+    std::map<std::string, std::string> env{{"LICHII_COOP_COLOR", "red"}, {"PATH", "p"}};
+    const auto get = [&](const std::string& n) -> CoopStartEnv::Value {
+        const auto it = env.find(n);
+        return it == env.end() ? CoopStartEnv::Value{} : CoopStartEnv::Value{it->second};
+    };
+    const auto set = [&](const std::string& n, const CoopStartEnv::Value& v) {
+        if (v) env[n] = *v; else env.erase(n);
+    };
+    CoopStartEnv::Own own;
+    own.Note("LICHII_COOP_PAD", false), env["LICHII_COOP_PAD"] = "2";       // (from the file at the start)
+    own.Note("LICHII_COOP_COLOR", true), env["LICHII_COOP_COLOR"] = "blue";   // (set before the game: not ours)
+    own.Note("LICHII_COOP_PAD", true);                                        // (set again: ours still)
+    own.Note("LICHII_COOP_MAP", false);                                       // (never set)
+    const auto before = env;
+    const auto handed = own.Without(get, set, [&] { return env; });
+    CHECK(handed == std::map<std::string, std::string>{{"LICHII_COOP_COLOR", "blue"}, {"PATH", "p"}});
+    CHECK(env == before);   // (the running game's own are as they were)
+    CHECK(ModuleRestart().find("CoopStartEnv::TheOwn().Without(get, set, [] { return GetEnvironmentStringsW(); })") !=
+          std::string::npos);
 }

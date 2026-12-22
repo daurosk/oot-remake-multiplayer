@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every chest and boss heart container a randomizer seed can put an item in, from OOTRR v0.9.1
+# (github.com/REALAZK/ootrr, GPL-3.0-or-later) data/locations.json: <kind> <placement hash> <name>.
+# chest: a chest of the game; made: a trap chest or a boss heart container the seed turns into a chest;
+# game: the Treasure Chest Game's, which each player plays alone.
+chest 0258b24f2ac0a365 Shadow Temple After Wind Hidden Chest
+chest 02b982471f5248d3 Gerudo Training Ground Maze Right Central Chest
+chest 033f5b9324bf56aa Graveyard Dampe Race High Rupee Chest
+chest 08c44828386468bf Bottom of the Well Center Skulltula Chest
+chest 0b66198d17d6584e Deku Tree Slingshot Chest
+chest 0bcd752563b0aa40 Dodongos Cavern Upper Lizalfos Chest
+chest 0bf7cf354d5ab5a2 Fire Temple Scarecrow Chest
+chest 0c2484b6cc20b4cd Bottom of the Well Fire Keese Chest
+chest 0e4a45a510ad6148 Ganons Castle Light Trial First Left Chest
+chest 0f6d9d21b4856e49 Shadow Temple Early Silver Rupee Chest
+chest 1014a2481de2b403 DMC Upper Grotto Chest
+chest 10266fe15a73cb29 HF South Poe Chest
+chest 1041dd4d83575dda Forest Temple First Room Chest
+chest 10557564b63cb936 GC Maze Center Chest
+chest 10761d44d9d4fa3e Colossus Grotto Beamos Chest
+chest 14d5a5e50bd51ac7 Spirit Temple Child Climb North Chest
+chest 17a99b8b3e705af7 Fire Temple Big Lava Room Blocked Door Chest
+chest 180e2cce4e8d1b35 Shadow Temple Compass Chest
+chest 187c597584cfdb4a SFM Time Block Grotto Chest
+chest 1a22008b43943930 Gerudo Training Ground Maze Right Key Chest
+chest 1af01d8f10ce451a Gerudo Training Ground Maze Path Final Chest
+chest 1e937e4a772e9fb3 Spirit Temple Statue Room Hand Chest
+chest 21d0c63ae1970637 Gerudo Training Ground Lobby Right Chest
+chest 228e7b7a60ba339b Spirit Temple Silver Gauntlets Chest
+chest 22bf8064463f9175 Water Temple Dragon Chest
+chest 292e3ed6acacbe44 HF Rocks Near Cow Grotto Chest
+chest 2b702a67d25f1421 ZD Chest
+chest 2c0f7c71d105e427 Forest Temple Map Chest
+chest 2fa5e3dfba115737 Forest Temple Red Poe Chest
+chest 30b7dbf43f3e5ea0 Jabu Jabus Belly Compass Chest
+chest 32169a7e099404c1 Jabu Jabus Belly Basement 2 Octoroks Chest
+chest 3330422225a7368f Fire Temple Boulder Maze Side Room Chest
+chest 33437a1475511b03 Water Temple Central Bow Target Chest
+chest 3397f157a95cb936 Gerudo Training Ground Underwater Silver Rupee Chest
+chest 339bcc54345541e7 Shadow Temple Invisible Blades Invisible Chest
+chest 340b800b9af46da8 Gerudo Training Ground Heavy Block Fifth Chest
+chest 35b54149ba5a641a GC Maze Silver Chest
+chest 36cf66ad4f0b9d14 Fire Temple Big Lava Room Lower Open Door Chest
+chest 3949ee033ed95498 Ice Cavern Push Block Room Chest
+chest 3b5e6ea69d7d2458 Spirit Temple Early Adult Right Chest
+chest 3bf55116610cd9f8 Gerudo Training Ground Hidden Ceiling Chest
+chest 3bfd359c80644eeb Graveyard Dampe Race Low Rupee Chest
+chest 3c5bb811b4cf54dd KF West Ledge Chest
+chest 3cadc194d595b9a3 Gerudo Training Ground Hammer Room Switch Chest
+chest 3d1a64837516e782 GC Maze Left Chest
+chest 3eb89d2265745041 Gerudo Training Ground Before Heavy Block Chest
+chest 3f38f9b9a399e19a KF Midos Top Right Chest
+chest 415c4dae2d3990cc Gerudo Training Ground Beamos Chest
+chest 41b13f78b6c5b10c Ganons Castle Light Trial Lullaby Chest
+chest 44db1a332e1181a1 Gerudo Training Ground Hammer Room Clear Chest
+chest 49a3d494a379b083 Forest Temple Boss Key Chest
+chest 49adff86edcadf65 Spirit Temple Child Bridge Chest
+chest 49f747e3fdb01997 Gerudo Training Ground Heavy Block Third Chest
+chest 4b5a948bcf608499 Bottom of the Well Front Center Bombable Chest
+chest 4cb5467d30e9d84a Jabu Jabus Belly Boomerang Chest
+chest 4e328fd6ca19fe0e Fire Temple Near Boss Chest
+chest 4ed7596563996ea6 Shadow Temple After Wind Enemy Chest
+chest 4f26a195e1a40726 Spirit Temple Child Early Torches Chest
+chest 4fdf975f9a02007c HF Storms Grotto Near Kakariko Redead Chest
+chest 503da0706624f6da Shadow Temple Falling Spikes Switch Chest
+chest 561cbe4b374f3739 GV Storms Grotto Lens Chest
+chest 5982ecccbb376369 Forest Temple Well Chest
+chest 59b30a4094780bae GV Octorok Grotto Chest
+chest 5f311732ca6be0f4 Ice Cavern Iron Boots Chest
+chest 5fb9df4f1ab34ff5 Gerudo Training Ground Heavy Block Second Chest
+chest 5fc4b82a3d4ae3c4 LH Gravestone Grotto Torches Chest
+chest 606e1ee44bb4262c Forest Temple Blue Poe Chest
+chest 678d9ffc5389d2ff Ganons Castle Light Trial Third Left Chest
+chest 686c7d83d07add16 Dodongos Cavern End of Bridge Chest
+chest 68922f37569af70b Forest Temple Floormaster Chest
+chest 6bbf538133fc2e17 Dodongos Cavern Lower Lizalfos Chest
+chest 6d9f85b61029b1cb Ganons Castle Spirit Trial Crystal Switch Chest
+chest 6ef4c6ed9df5f1d9 SFM Wolfos Grotto Chest
+chest 719b95b90a9d76fa Gerudo Training Ground Maze Path Second Chest
+chest 730ff8dc1ed0a3c9 Dodongos Cavern Map Chest
+chest 748a6f06e9487abb Bottom of the Well Right Bottom Fake Wall Chest
+chest 771092ae2f3b7100 Deku Tree Map Chest
+chest 77750b6072f44277 Dodongos Cavern Lobby Bombable Chest
+chest 7988dc941c3d29f8 Fire Temple Flare Dancer Chest
+chest 7a7a8d591e365abe Wasteland Chest
+chest 7aa865b1d1bc6070 ZR Open Grotto Chest
+chest 7aeee5ed95a7b2f8 Shadow Temple Falling Spikes Lower Chest
+chest 7c8fdee01d0ef972 Bottom of the Well Front Left Fake Wall Chest
+chest 7d6fea9d6a023899 Forest Temple Basement Chest
+chest 7eb06d3218678cf3 DMC Hammer Grotto Chest
+chest 7ee3170a9e18d404 Spirit Temple Hallway Right Invisible Chest
+chest 7ff8df2fa8e85da9 Shadow Temple Boss Key Chest
+chest 80d8145de418987b Deku Tree Compass Chest
+chest 83602ac1d21befb2 Bottom of the Well Map Chest
+chest 8588aaeeac14eed7 Graveyard Heart Piece Grave Chest
+chest 85b620f58f55317a Fire Temple Boulder Maze Upper Chest
+chest 86f700bfe72c18fc KF Midos Bottom Right Chest
+chest 88226065e35dab4d DMT Chest
+chest 88bb8d8c33b9dc83 Shadow Temple Spike Walls Left Chest
+chest 89444976a912e2fa HF East Poe Chest
+chest 898c124383c0ad0f Gerudo Training Ground Near Scarecrow Chest
+chest 8af25d13333bf6dc Spirit Temple Mirror Shield Chest
+chest 8f8e98673c407743 Shadow Temple Invisible Blades Visible Chest
+chest 900901699af3b852 Water Temple Boss Key Chest
+chest 9203677a1637eb0b Fire Temple Highest Goron Chest
+chest 94720782c821ae21 Gerudo Training Ground Maze Path First Chest
+chest 95180dd9690395e4 Gerudo Training Ground Maze Path Third Chest
+chest 9652edaf3158c9b6 KF Midos Bottom Left Chest
+chest 9758695f1fdc4a3c Bottom of the Well Back Left Bombable Chest
+chest 99cc40ac3c369908 Forest Temple Bow Chest
+chest 9b30befed364e110 Gerudo Training Ground Lobby Left Chest
+chest 9dc359c40cd5dfe7 Deku Tree Compass Room Side Chest
+chest 9f93f42b07b595af Ice Cavern Map Chest
+chest a079b1b091faf40f Gerudo Training Ground Eye Statue Chest
+chest a0bdd6b7a2265cb1 Dodongos Cavern Bomb Flower Platform Chest
+chest a22243c7d156dcce Water Temple Central Pillar Chest
+chest a223e49f14d4546f Gerudo Training Ground Maze Right Side Chest
+chest a2a137bb90f701fa Bottom of the Well Invisible Chest
+chest a32161766e5a9960 Gerudo Training Ground Heavy Block First Chest
+chest a58e4896b72a2f2a Kak Windmill Roof Chest
+chest a71e7700463b4bb5 Spirit Temple Near Four Armos Chest
+chest a7b05ca3e496906e Fire Temple Megaton Hammer Chest
+chest a8c7127dd81a8bb9 Dodongos Cavern Bomb Bag Chest
+chest aa0e8f651deeafa5 Dodongos Cavern Staircase Top Bombable Chest
+chest ab4dd26b0113ac53 GF Chest
+chest ab54e7b25c589a22 Shadow Temple Wind Hint Chest
+chest ae686b6127c55811 Fire Temple Boulder Maze Lower Chest
+chest b171aee0229fa97e KF Midos Top Left Chest
+chest b2df4cb474484f29 Deku Tree Basement Chest
+chest b30e25a1c5e03c1e Kak Open Grotto Chest
+chest b329070612b6f1b9 Spirit Temple First Mirror Right Chest
+chest b3a812edc57747ca Fire Temple Compass Chest
+chest b4ca60d52ca4d05f Deku Tree Slingshot Room Side Chest
+chest b588e3f93990af69 Kak Windmill Roof Chest
+chest bb5ea265515c11c0 Gerudo Training Ground Stalfos Chest
+chest bbc05231a9cd40c2 Shadow Temple Map Chest
+chest bbeee5ed57d3abd0 Ice Cavern Compass Chest
+chest bceaaaf2bc02291d GV Chest
+chest bfe8a21e1a060a3a Spirit Temple Topmost Chest
+chest c03d32a754e00f7b Spirit Temple Map Chest
+chest c2d8d982a99411ce Spirit Temple Hallway Left Invisible Chest
+chest c2efa1563584d93b Ganons Castle Light Trial Second Right Chest
+chest c31f81a17795f048 Fire Temple Boss Key Chest
+chest c7e7e5400add48ae Ganons Castle Water Trial Right Chest
+chest c9b6fa7844300a71 Shadow Temple Hover Boots Chest
+chest cb461988f4162350 GC Maze Right Chest
+chest cd11547d5a93dbf6 Forest Temple First Stalfos Chest
+chest cda7447b91ab4dba KF Storms Grotto Chest
+chest cef0a7e181e1af55 Bottom of the Well Compass Chest
+chest cf3fb5f292997772 Jabu Jabus Belly Map Chest
+chest cfa53d0c7049a789 Ganons Castle Light Trial Invisible Enemies Chest
+chest d0ee852c5e8a8bea ZF Scarecrow Ledge Chest
+chest d12ebfcc345aecd9 Fire Temple Scarecrow Ledge Third Chest
+chest d1caf4a18c8695b7 Forest Temple Falling Ceiling Room Chest
+chest d49f0a2e9f8f56af Ganons Castle Light Trial Lullaby Room Invisible Chest
+chest d8f55e36a867fa76 Spirit Temple Compass Chest
+chest dc0cbd0ac9f0b18a GV Ledge Chest Near Octorok Grotto
+chest dcf29a6f249b7191 Forest Temple Eye Switch Chest
+chest de9e62394333948e Graveyard Dampe Race Hookshot Chest
+chest e1d25a9ccd2acdfe Spirit Temple Boss Key Chest
+chest e362f2ae2e789aea Water Temple Map Chest
+chest e3eeb72cf74cac2c Water Temple Compass Chest
+chest e4d909e591e99f8d Water Temple Compass Room Chest
+chest e6a415884d4825c9 GF Hideout Hole Chest
+chest e721a50e0511d8be Bottom of the Well Lens of Truth Chest
+chest e7f15bebc65f9252 Fire Temple Map Chest
+chest e89059b57059473a KF Kokiri Sword Chest
+chest e8f2b9202396f6ec Fire Temple Boulder Maze Shortcut Chest
+chest eab569abb9d4d59a Graveyard Shield Grave Chest
+chest eab8ef3e0eb98f97 Ganons Castle Forest Trial Chest
+chest ebf2bc14b3a12fd2 Fire Temple Scarecrow Ledge Second Chest
+chest ec3f782c547551a1 LH Poe Chest
+chest ed345a357fd30226 Ganons Tower Boss Key Chest
+chest f19252eeb3665718 Spirit Temple Sun Block Room Chest
+chest f21b7ae43e7ff515 LLR Tower Ledge Chest
+chest f2948997ede7b25f KF West Ledge Chest
+chest f34e286424822e73 Dodongos Cavern Compass Chest
+chest f50c7ad82f346cc6 Ganons Castle Shadow Trial Golden Gauntlets Chest
+chest f6571bb2b874c05d GV Storms Grotto Chest
+chest f872a2d9f751b318 Shadow Temple Invisible Floormaster Chest
+chest faa0fc3748e1cbfd Water Temple Longshot Chest
+chest fb2ca21db0a9d839 Water Temple Torches Chest
+chest fda77bc1cd57461c Ganons Castle Shadow Trial Front Chest
+chest ff8a367dbd828c94 GV Storms Grotto Lens Chest
+game 18a426a4e1b33438 Market Treasure Chest Game Room 1 Top
+game 4a41216cc82beaae Market Treasure Chest Game Room 2 Top
+game 59e77e33f7a2e25f Market Treasure Chest Game Room 4 Top
+game 66911938a0a35daa Market Treasure Chest Game Room 1 Bottom
+game 851c668c6d47f410 Market Treasure Chest Game Room 3 Bottom
+game a81dd978f9cb363c Market Treasure Chest Game Room 2 Bottom
+game b12123c3bd6e1fb7 Market Treasure Chest Game Room 3 Top
+game bd33c3ad2a351771 Market Treasure Chest Game Room 4 Bottom
+game d9525ed1fbaa9811 Market Treasure Chest Game Room 5 Bottom
+game ea47120466ee31ae Market Treasure Chest Game Reward
+game fd1fc0e7b7b96197 Market Treasure Chest Game Room 5 Top
+made 0c2890660b2dce2a Spirit Temple First Mirror Left Chest
+made 2d25a878403879e9 Ganons Castle Water Trial Left Chest
+made 41811f125b1eedd5 Spirit Temple Twinrova Heart
+made 4f8d551f0b787fd1 Ganons Castle Light Trial First Right Chest
+made 5262cea56c53554d Dodongos Cavern King Dodongo Heart
+made 6d60b2f312e38b28 Gerudo Training Ground Heavy Block Fourth Chest
+made 8389cafb1277d318 Fire Temple Volvagia Heart
+made 9e4c30a740cafe9f Ganons Castle Light Trial Third Right Chest
+made c835e1d03656bf46 Water Temple Morpha Heart
+made f43ccb260f5576dc Shadow Temple Bongo Bongo Heart
+made f45f5319d88e7ac7 Jabu Jabus Belly Barinade Heart
+made f6002fc210b8aa7f Ganons Castle Light Trial Second Left Chest
+made f914fa367471a3e3 Deku Tree Queen Gohma Heart
+made ff11593a22778e7e Forest Temple Phantom Ganon Heart

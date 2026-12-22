@@ -420,6 +420,78 @@ TEST_CASE("event result: row 335: no swap through a constant, without a logic, o
     }
 }
 
+TEST_CASE("event result: p14: a floor another player dropped is swapped in our loaded room, by its shared flag") {
+    REQUIRE(CoopEventResult::FlagSwaps().size() == 1);
+    const auto& line = CoopEventResult::FlagSwaps()[0];
+    const std::string floor(line.actor), scene(line.scene);
+    constexpr std::uint64_t kFloor = 0x500000;
+    const std::array<float, 3> away{line.at[0] + 8.0f, line.at[1], line.at[2]};
+    const std::array<float, 3> on_it{line.at[0] + 1.0f, line.at[1], line.at[2] - 2.0f};
+    bool flag = false;
+    int asked = 0;
+    const auto on = [&](std::string_view n) {
+        ++asked;
+        return flag && n == line.flag;
+    };
+    Cave cave;
+    cave.Performer(floor, kFloor);
+    DeleteInput(cave.g, kFloor, kLatchByte);
+    cave.g.Put<char>(kFloor + 0x8000, 0);  // it plays no AS: nothing to wait for
+    CoopEventResult::Setter s(cave.Finder());
+    std::uint64_t now = 1000;
+    const auto run = [&](const std::optional<std::array<float, 3>>& link, std::uint64_t ms) {
+        for (const std::uint64_t until = now + ms; now < until;) {
+            s.Visit(scene);
+            s.Flags(on, link);
+            cave.Frame(s, now += 16);
+        }
+    };
+    SUBCASE("flag off: nothing, on: written once, no game call, the game takes it") {
+        run(away, 3000);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 0);
+        flag = true;
+        run(away, 100);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 1);
+        CHECK(cave.plays.empty());
+        CHECK(cave.executes == 0);
+        cave.performers.erase(floor);
+        run(away, 100);
+        CHECK(Noted(s.TakeNotes(), "is gone after our swap"));
+        cave.g.Put<std::uint8_t>(kLatchByte, 0);
+        run(away, 3000);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 0);  // once a visit
+    }
+    SUBCASE("our Link on it, or his place not known: it waits until he is off") {
+        flag = true;
+        run(on_it, 15000);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 0);
+        run(std::nullopt, 1000);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 0);
+        run(away, 100);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 1);
+    }
+    SUBCASE("our own floor fell (not at its placement): never written, a room loaded later still is") {
+        flag = true;
+        cave.performers.erase(floor);
+        run(away, 5000);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 0);
+        cave.Performer(floor, kFloor);
+        DeleteInput(cave.g, kFloor, kLatchByte);
+        run(away, CoopEventResult::kSwapLookMs + 100);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 1);
+    }
+    SUBCASE("another scene asks no flag") {
+        flag = true;
+        s.Visit(kDodongo);
+        s.Flags(on, away);
+        cave.Frame(s, now += 16);
+        CHECK(asked == 0);
+        CHECK(cave.g.Get<std::uint8_t>(kLatchByte) == 0);
+    }
+    // Under the floor, where the fallen one lies, is not on it.
+    CHECK_FALSE(CoopEventResult::OverSwap(line, {line.at[0], line.at[1] - 5.3f, line.at[2]}));
+}
+
 TEST_CASE("event result: row 335: SwapByteNot") {
     CoopLogicProbe::Plug plug;
     plug.value = 0;

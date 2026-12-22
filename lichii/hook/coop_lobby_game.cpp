@@ -13,6 +13,7 @@
 #include "common/logging.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop_lobby.h"
 #include "coop_teleport.h"
 
@@ -215,6 +216,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     case EventKind::reconnected:
     case EventKind::disconnected:
     case EventKind::refused:
+    case EventKind::link_loop:
         // Each connection learns the host's mutes again (LOBBY_MUTES after WELCOME).
         g.host_mutes.clear();
         g.dbno.clear();
@@ -224,11 +226,17 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         g.seen.held = false;   // (the wait for the host's answer, if any, ended here)
         g.seen.refused = event.kind == EventKind::refused
                              ? coop::net::refuse_text(event)
-                             : std::string();
+                         : event.kind == EventKind::link_loop ? coop::net::link_loop_text(event)
+                                                              : std::string();
         g.seen.refused_next = event.kind == EventKind::refused ? coop::net::refuse_next_step(event) : std::string();
+        g.seen.link_loop = event.kind == EventKind::link_loop;
         g.seen.banned = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::banned;
         g.seen.mods_differ = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::mods_differ;
         g.seen.host_ended = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::host_ended;
+        if (g.seen.link_loop) {
+            ++g.refusals;   // (no try by itself after it; the chat's line is coop_hook.cpp Chat's)
+            return;
+        }
         if (event.kind == EventKind::refused && (event.taken_out || StopsRejoin(event.refuse_reason))) {
             ++g.refusals;   // (kept across the disconnect that clears `refused`: Seen::refusals)
         }
@@ -400,6 +408,11 @@ bool OwnVoiceMuted() {
     std::lock_guard lock(g.mutex);
     const auto it = g.host_mutes.find(g.seen.self);
     return g.seen.connected && it != g.host_mutes.end() && (it->second & kVoice) != 0;
+}
+
+const std::shared_ptr<coop::net::LinkLoopRule>& LinkLoop() {
+    static const auto rule = std::make_shared<coop::net::LinkLoopRule>();
+    return rule;
 }
 
 Seen Now() {

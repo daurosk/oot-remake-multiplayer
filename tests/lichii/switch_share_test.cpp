@@ -53,8 +53,9 @@ bool Has(const std::vector<std::string>& notes, const char* text) {
 }  // namespace
 
 TEST_CASE("switch share: the generated lines are the timed switches no CoopEyeSwitch line covers") {
-    // 12 timed + 4 behind an asker guard (g3-objects) + 55 fire plugs (sync-holes p1) + 1 light plug (p2)
-    CHECK(CoopRoomObjects::SwitchPlugs().size() == 72);
+    // 12 timed + 5 behind an asker guard (g3-objects, Jabu room 7) + 55 fire plugs (sync-holes p1) + 1 light plug (p2)
+    // + 4 eyes of a statue (census-families-rest p10)
+    CHECK(CoopRoomObjects::SwitchPlugs().size() == 77);
     CHECK(Plate()->plug == "OnState");
     // The Water Temple fountain reads one switch's OffState.
     CHECK(CoopRoomObjects::SwitchPlugsOf("WaterTemple", "Obj_SwitchHit_A_06", {52.1f, 110.0f, -23.2f}).size() == 1);
@@ -252,6 +253,7 @@ TEST_CASE("switch share: a plug that also raises our event asker is held only on
     };
     const Line lines[] = {
         {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {8.5f, 102.5f, -51.4f}, "OnState"},
+        {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {7.7f, 92.3f, -141.3f}, "OnState"},
         {"InsideTheDekuTree", "Obj_StepSwitch_A_02", {-17.5f, 119.6f, -4.9f}, "OnState"},
         {"GerudoTrainingGround", "Obj_StepSwitch_A_04", {52.2f, 97.5f, -86.0f}, "OnState"},
         {"SpiritTemple", "Obj_SolarSwitch_A_02", {45.8f, 121.5f, -47.5f}, "isLightMax"},
@@ -300,11 +302,19 @@ TEST_CASE("switch share: a plug that also raises our event asker is held only on
         // The guard flag came (our asker is gone or its trigger is false): the hold runs the room objects only.
         b.Receive(on, t);
         auto holds = b.Tick(l.scene, seen(false, true), true, 2, t += 100, out, notes);
-        REQUIRE(holds.size() == 1);
+        const bool pair = !found[0]->clears.empty();
+        REQUIRE(holds.size() == (pair ? 2u : 1u));
         CHECK(holds[0] == Hold{0x2000, PlugKey(l.plug)});
+        if (pair) CHECK(holds[1] == Hold{0x2000, PlugKey(found[0]->clears), 0});
         CHECK(Has(notes, "ours held on"));
-        // Our plug now 1 from that hold is not sent back as a press of ours.
+        // Our plug now 1 from that hold is not sent back as a press of ours; its opposite is still kept off.
         holds = b.Tick(l.scene, seen(true, true), true, 2, t += 100, out, notes);
+        CHECK(holds.size() == (pair ? 1u : 0u));
+        CHECK(out.empty());
+        // The presser's off: neither plug is set any more, the switch's AI writes its own.
+        on.on = false;
+        b.Receive(on, t);
+        CHECK(b.Tick(l.scene, seen(true, true), true, 2, t += 100, out, notes).empty());
         CHECK(out.empty());
     }
 }
@@ -774,6 +784,80 @@ TEST_CASE("switch share: sync-holes p2: the Spirit Temple's big mirror lit in A 
 TEST_CASE("switch share: sync-holes p2: a light that asks an event has no line (a hold would replay it)") {
     CHECK_FALSE(CoopRoomObjects::SharedSwitchName("Obj_SpiritTemple_GoddessStatueFace_A_01"));
     CHECK(CoopRoomObjects::SwitchPlugsOf("SpiritTemple", "Obj_SolarSwitch_A_02", {-8.5f, 155.3f, -55.0f}).empty());
+}
+
+TEST_CASE("switch share: census-families-rest p10: two players who hit two eyes each finish the statue in both games") {
+    constexpr const char* kStatue = "Obj_Gerudo_StoneStatue_B_01";
+    // One actor, four lines (one per eye).
+    const auto lines = CoopRoomObjects::SwitchPlugsOf("GerudoTrainingGround", kStatue, {-2.3f, 92.0f, -82.4f});
+    REQUIRE(lines.size() == 4);
+    for (const auto* l : lines) {
+        CHECK(CoopRoomObjects::EyeLine(*l));
+        CHECK_FALSE(CoopRoomObjects::FireLine(*l));
+        CHECK_FALSE(CoopRoomObjects::LightLine(*l));
+    }
+    struct Game {
+        Sharer sharer{};
+        std::uint8_t number;
+        std::uint64_t address;
+        std::array<bool, 4> hit{};   // the eyes its own player hit
+        std::array<bool, 4> plug{};  // the plugs as its game has them
+        std::array<std::uint64_t, 4> set_until{};  // the Setter keeps setting a hold this long (kSetHoldMs)
+        std::vector<proto::SwitchState> out{};
+        std::vector<std::string> notes{};
+        bool done() const { return plug[0] && plug[1] && plug[2] && plug[3]; }
+    };
+    Game a{.number = 1, .address = 0x51}, b{.number = 2, .address = 0x52}, c{.number = 3, .address = 0x53};
+    std::uint64_t now = 1000;
+    const auto walk = [&](std::initializer_list<Game*> games) {
+        now += 100;
+        for (Game* g : games) {
+            std::vector<Seen> seen;
+            for (std::size_t i = 0; i < 4; ++i) seen.push_back(At(lines[i], g->address, g->plug[i]));
+            const auto holds = g->sharer.Tick("GerudoTrainingGround", seen, true, g->number, now, g->out, g->notes);
+            // The statue's AI writes its own eye state each frame; the Setter sets a hold on top of it.
+            for (std::size_t i = 0; i < 4; ++i) {
+                for (const Hold& h : holds) {
+                    if (h.key == PlugKey(lines[i]->plug)) g->set_until[i] = now + kSetHoldMs;
+                }
+                g->plug[i] = g->hit[i] || now < g->set_until[i];
+            }
+        }
+        for (Game* g : games) {
+            for (auto m : g->out) {
+                m.player_number = g->number;
+                for (Game* other : games) {
+                    if (other != g) other->sharer.Receive(m, now);
+                }
+            }
+            g->out.clear();
+        }
+    };
+    // A hits two eyes; nobody else hit one yet: neither B nor C holds any (their askers would replay the event).
+    a.hit = {true, true, false, false};
+    for (int i = 0; i < 5; ++i) walk({&a, &b, &c});
+    CHECK(b.plug == std::array<bool, 4>{});
+    CHECK(Has(b.notes, "no eye of ours for GerudoTrainingGround_Room04_StoneGimmick is lit"));
+    CHECK(Has(b.notes, "sync: eye from P1: Obj_Gerudo_StoneStatue_B_01 IsOn_"));
+    CHECK_FALSE(a.done());
+    // B hits the other two: all four are on in A's game and in B's, though neither player hit more than two.
+    b.hit = {false, false, true, true};
+    bool a_done = false, b_done = false, c_any = false;
+    for (int i = 0; i < 10; ++i) {
+        walk({&a, &b, &c});
+        a_done = a_done || a.done();
+        b_done = b_done || b.done();
+        for (const bool on : c.plug) c_any = c_any || on;
+    }
+    CHECK(a_done);
+    CHECK(b_done);
+    // C's player hit none: nothing is held there, its game gets the result by the shared flag.
+    CHECK_FALSE(c_any);
+    // The statue goes down: each game's AI clears its own eyes, both let go and nothing stays on.
+    a.hit = b.hit = {};
+    for (int i = 0; i < 80; ++i) walk({&a, &b, &c});
+    CHECK(a.plug == std::array<bool, 4>{});
+    CHECK(b.plug == std::array<bool, 4>{});
 }
 
 TEST_CASE("switch share: sync-holes p1: a torch we lit before the room loaded again is no torch of ours") {

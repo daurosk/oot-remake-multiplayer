@@ -127,9 +127,11 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
         if (remote_on && !armed && !s.told_waiting) {
             s.told_waiting = true;
             if (CoopRoomObjects::OwnGuarded(*v.line)) {
-                notes.push_back("switch share: " + Describe(*v.line) + ": another player's is on: not held, no torch of "
-                                "ours for " + std::string(v.line->asks) + " burns (holding it would make our asker ask "
-                                "it: a replay; the result comes by the event's own path)");
+                notes.push_back("switch share: " + Describe(*v.line) + ": another player's is on: not held, no " +
+                                (CoopRoomObjects::EyeLine(*v.line) ? "eye" : "torch") + " of ours for " +
+                                std::string(v.line->asks) + (CoopRoomObjects::EyeLine(*v.line) ? " is lit" : " burns") +
+                                " (holding it would make our asker ask it: a replay; the result comes by the event's "
+                                "own path)");
             } else {
                 notes.push_back("switch share: " + Describe(*v.line) + ": another player's is on: waiting for " +
                                 std::string(v.line->guard) + " here (holding it would raise our asker's trigger: a replay; the result is our asker's)");
@@ -154,6 +156,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             notes.emplace_back(text);
             const char* const kind = CoopRoomObjects::FireLine(*v.line)    ? "torch"
                                      : CoopRoomObjects::LightLine(*v.line) ? "light"
+                                     : CoopRoomObjects::EyeLine(*v.line)   ? "eye"
                                                                            : nullptr;
             if (kind != nullptr) {
                 std::snprintf(text, sizeof text, "sync: %s from P%u: ", kind, static_cast<unsigned>(by));
@@ -195,6 +198,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             s.held = true;
             if (CoopRoomObjects::FireLine(*v.line)) flames_.push_back({v.address, v.line});
             if (v.on != std::optional<bool>(true)) holds.push_back(Hold{v.address, PlugKey(v.line->plug)});
+            if (!v.line->clears.empty()) holds.push_back(Hold{v.address, PlugKey(v.line->clears), 0});
             if (!s.told_held) {
                 s.told_held = true;
                 notes.push_back("switch share: " + Describe(*v.line) +
@@ -360,8 +364,8 @@ std::optional<CoopPuppet::Call> Setter::Next(CoopPuppet::Guest& guest, std::uint
         // The execute reads [actor+0x270] without a check: only a switch whose logic has a live bool plug of that key.
         const auto plug = CoopLogicSet::BoolPlug(guest, h.address, h.key);
         if (!plug) continue;
-        if (plug->value == std::optional<std::uint8_t>(std::uint8_t{1})) continue;  // on already
-        if (!CoopLogicSet::WriteNode(guest, block_, main, h.address, h.key)) continue;
+        if (plug->value == std::optional<std::uint8_t>(h.value)) continue;  // so already
+        if (!CoopLogicSet::WriteNode(guest, block_, main, h.address, h.key, h.value)) continue;
         return CoopLogicSet::Execute(main, block_);
     }
     return std::nullopt;

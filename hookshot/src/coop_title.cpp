@@ -38,6 +38,7 @@
 #include "coop_profile_mods.h"
 #include "coop_runtime.h"
 #include "coop_save.h"
+#include "coop_start_env.h"
 #include "coop_title_menu.h"
 #include "coop_menu_nav.h"
 #include "coop_title_native.h"
@@ -1636,6 +1637,7 @@ void ApplyKitOptions() {
         if (!v.empty() && !PathOf(v).is_absolute() && fs::exists(kit / PathOf(v), ec)) {
             v = Utf8Path(fs::absolute(kit / PathOf(v), ec));   // as play.ps1: a file of the kit
         }
+        CoopStartEnv::TheOwn().Note(k, false);   // (ours: a restart leaves it out, the new game reads the file)
         SetEnv(k, v);
         ++set;
     }

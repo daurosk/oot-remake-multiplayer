@@ -55,6 +55,9 @@ struct PackSkin {
     // Phase 3 (N4): a pack-form model ("form": "pack") has a skeleton of its own and retargeted clips: its puppet takes
     // no pose copy (as a Character Select character's). A model-only one has Link's skeleton (K5): posed as Link.
     bool own_skeleton = false;
+    // design-model-folder-weapons-0152: its swords ("gear": {item: [<item>_Skin_<id>_W1, ...]}): a copy a wearer in view
+    // (CopySlots), as a sword's blade values live with its model resource, which two wearers must not share.
+    std::vector<std::pair<std::string, std::vector<std::string>>> swords{};
     bool operator==(const PackSkin&) const = default;
 };
 
@@ -227,6 +230,14 @@ inline std::vector<PackSkin> PackSkins(std::string_view manifest) {
                     });
                 } else if (k == "gear") {
                     detail::Members(v, 0, [&](const std::string& item, std::string_view name) {
+                        if (!item.empty() && name.starts_with('[')) {
+                            std::vector<std::string> copies;
+                            detail::Elements(name, [&](std::string_view one) {
+                                if (auto actor = detail::Text(one); !actor.empty()) copies.push_back(std::move(actor));
+                            });
+                            if (!copies.empty()) s.swords.emplace_back(item, std::move(copies));
+                            return;
+                        }
                         std::string actor = detail::Text(name);
                         if (!item.empty() && !actor.empty()) s.gear.emplace_back(item, std::move(actor));
                     });
@@ -312,11 +323,23 @@ inline bool IsActorOf(std::string_view actor, std::string_view id) {
 }
 
 // Phase 3: the pieces of 'gear' (optional item names) the skin has a copy of become that copy (<item>_Skin_<id>),
-// before the colour copies (a model's own tunic is not recoloured: the colours paint Link's textures).
+// before the colour copies (a model's own tunic is not recoloured: the colours paint Link's textures). 'nth' (1..): the
+// wearer's place among the model's wearers in view (CopySlots): copy nth of its swords. Returns false when a sword of
+// the model has no copy left for them (their piece is left: the game's sword, on their wearer copy).
 template <class GearArray>
-void DressInGear(GearArray& gear, const PackSkin& skin) {
+bool DressInGear(GearArray& gear, const PackSkin& skin, std::size_t nth = 1) {
+    bool all = true;
     for (auto& piece : gear) {
         if (!piece) continue;
+        for (const auto& [item, copies] : skin.swords) {
+            if (*piece != item) continue;
+            if (nth >= 1 && nth <= copies.size()) {
+                piece = copies[nth - 1];
+            } else {
+                all = false;
+            }
+            break;
+        }
         for (const auto& [item, copy] : skin.gear) {
             if (*piece == item) {
                 piece = copy;
@@ -324,7 +347,55 @@ void DressInGear(GearArray& gear, const PackSkin& skin) {
             }
         }
     }
+    return all;
 }
+
+// The most copies the model has of one of its swords (0: none).
+inline std::size_t SwordCopies(const PackSkin& skin) {
+    std::size_t n = 0;
+    for (const auto& s : skin.swords) n = std::max(n, s.second.size());
+    return n;
+}
+
+// Who holds which sword copy of each model (the planner's): the place stays a player's while they are in view, so no
+// other player's coming or going changes the sword in their hand. A plan: Begin, Take per wearer, End.
+class CopySlots {
+public:
+    void Begin() {
+        for (auto& s : slots_) s.seen = false;
+    }
+    // The place (1..cap) of 'player' among 'model''s wearers: the one they have, else the lowest free; 0: none free.
+    std::size_t Take(const Hash& model, std::uint8_t player, std::size_t cap) {
+        std::vector<bool> held(cap + 1, false);
+        for (auto& s : slots_) {
+            if (s.model != model) continue;
+            if (s.player == player) {
+                s.seen = true;
+                return s.place;
+            }
+            if (s.place <= cap) held[s.place] = true;
+        }
+        for (std::size_t k = 1; k <= cap; ++k) {
+            if (held[k]) continue;
+            slots_.push_back({model, player, k, true});
+            return k;
+        }
+        return 0;
+    }
+    // The places of the players not seen in this plan are free again.
+    void End() {
+        std::erase_if(slots_, [](const Held& s) { return !s.seen; });
+    }
+
+private:
+    struct Held {
+        Hash model{};
+        std::uint8_t player = 0;
+        std::size_t place = 0;
+        bool seen = false;
+    };
+    std::vector<Held> slots_;
+};
 
 // Phase 3 (N4): the puppets that take no pose copy (PackSkin::own_skeleton): each such skin's puppet and quiet copy per
 // age; their twins start with one of these and '_' (OwnSkeleton).

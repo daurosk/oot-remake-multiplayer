@@ -5543,6 +5543,25 @@ TEST_CASE("object samples carry a boss's play count per slot, component 41 (desi
   CHECK(encode(Message{m}, out) == Error::bad_value);
 }
 
+TEST_CASE("object samples carry their enemy's kind, component 43 (fix-brain-root-null-c9a58-0152)") {
+  CHECK(static_cast<int>(ObjectComponent::actor) == 43);
+  static_assert(ActorKind("Enemy_SkullKid") != ActorKind("Enemy_Spike"));
+  ObjectSample m{0, test::kPlacedId, 2, {}};
+  m.state.time = {120, 2};
+  const Bytes none = must_encode(m);
+  m.state.actor = ActorKind("Enemy_SkullKid");
+  const Bytes bytes = must_encode(m);
+  CHECK(bytes.size() == none.size() + 4 + 4);
+  Message back;
+  REQUIRE(decode(bytes, back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == m);
+  REQUIRE(decode(none, back) == Error::none);  // (an older sender: none)
+  CHECK_FALSE(std::get<ObjectSample>(back).state.actor);
+  Bytes out;
+  m.state.actor = 0;
+  CHECK(encode(Message{m}, out) == Error::bad_value);
+}
+
 TEST_CASE("object spawns and samples carry a thing's Trial weapon look, component 40 (design-trial-weapon-looks-0144 P5)") {
   CHECK(static_cast<int>(ObjectComponent::shot_look) == 40);
   ObjectSpawn s{0, test::kMadeId, "NormalArrow", 0, {}};

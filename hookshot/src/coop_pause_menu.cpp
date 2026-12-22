@@ -17,6 +17,7 @@
 #include "coop/protocol/difficulty.hpp"
 #include "coop_i18n.h"
 #include "coop_list_pages.h"
+#include "coop_rogue_run.h"
 #include "coop_steam_link.h"
 
 namespace CoopPauseMenu {
@@ -813,6 +814,12 @@ void Menu::TrialLines(std::vector<Line>& out) const {
         out.push_back({res, Act::kTrialInfo, {}});
         if (t.record) out.push_back({Note("A new record!"), Act::kTrialInfo, {}});
     }
+    // design-trial-midrun-players-0152 P3: the run's owner is gone: our own result, then home; with or without a session
+    if (session_.trial.state == 5 && !t.orphan.empty()) {
+        out.push_back({Note(t.orphan), Act::kNone, {}});
+        out.push_back({Action("Back", ""), Act::kTrialLeave, "Back to the story file you were playing, as it was saved."});
+        return;
+    }
     // rca-trial-stale-run-rejoin-0144: whoever is in a run has a row home. A guest that owns its run (back in the
     // session after a lost server or link, another player hosting) keeps End run (Back at the result), never Again or
     // Start run; the guest's page is for the host's run only.
@@ -1335,8 +1342,10 @@ std::vector<Menu::Line> Menu::Lines() const {
             YourGameLines(out, true);
         } else {
             const GameKind kind = NextKind();
-            out.push_back({Action("Start hosting", "Start", session_.by_launcher || guest), Act::kStartHost,
-                           kind == kKindPublic ? "Starts a public game on this PC: it shows in Public games, and anyone can join without a password."
+            // (design-trial-midrun-players-0152 P3: not in a run, solo or a session's result: the run's saves are its own)
+            out.push_back({Action("Start hosting", "Start", session_.by_launcher || guest || TrialOn()), Act::kStartHost,
+                           TrialOn() ? CoopRogue::kNotInRunLine
+                           : kind == kKindPublic ? "Starts a public game on this PC: it shows in Public games, and anyone can join without a password."
                            : kind == kKindSteam ? "Starts a game on this PC that only your Steam friends see and join."
                                                 : "Starts a game on this PC and makes a code for your friends."});
             out.push_back({Choice("Who can join", kind == kKindSteam    ? "Steam friends only"
@@ -1638,12 +1647,23 @@ std::vector<Menu::Line> Menu::Lines() const {
         std::erase_if(out, [this](const Line& l) { return SettingsGroup(l.act) != page_; });
         if (page_ == Page::kSetControls) {
             out.push_back({PageRow("Commands", ChatKeyWords(options_.chat_key)), Act::kOpenCommands, kCommandsHelp});
-            // design-n64-aim-stick-0152: this player's own setting (never sent), the first Link only (phase 1); counts at once.
-            // Last, so the presses to the rows before it stay as they were.
+            // design-n64-aim-stick-0152: this player's own setting (never sent); counts at once. Last, so the presses to
+            // the rows before it stay as they were.
             out.push_back({Choice("Aim with the left stick", AimStickWords(options_.aim_stick[0])), Act::kAimStick,
                            "For a controller with one stick: while the slingshot, bow, boomerang, hookshot or longshot "
                            "is out, the left stick aims instead of moving Link. Inverted: up and down swapped while "
                            "aiming. Off: the left stick always moves Link."});
+            // One more for each extra player in this game (split screen); the row names keep within the page's width.
+            static constexpr std::array<const char*, CoopAimStick::kSeats> kNames{
+                "", "Player 2: left stick aim", "Player 3: left stick aim", "Player 4: left stick aim"};
+            for (int seat = 1; seat < CoopAimStick::kSeats; ++seat) {
+                const auto i = static_cast<std::size_t>(seat);
+                if (!aim_seats_[i]) continue;
+                out.push_back({Choice(kNames[i], AimStickWords(options_.aim_stick[i])),
+                               static_cast<Act>(static_cast<int>(Act::kAimStick) + seat),
+                               "Aim with the left stick, for this player's controller: On or Inverted (up and down "
+                               "swapped) while the slingshot, bow, boomerang, hookshot or longshot is out."});
+            }
         }
         break;
     case Page::kSettings:   // (6 groups, each a page: design-menu-ux 3.1)
@@ -2091,8 +2111,9 @@ void Menu::TitleHostLines(std::vector<Line>& out, bool host, bool guest) const {
                        "Get Heroes vs Villains ready: sides, rules, then Start once everyone is in."});
         // fix-host-page-trial-row-0144: the other game mode beside it (owner 12-20); Back comes here (trial_from_)
         if (session_.trial.shown) out.push_back(TrialRow());
-        out.push_back({Action("Start hosting", "", guest), Act::kStartHost,
+        out.push_back({Action("Start hosting", "", guest || TrialOn()), Act::kStartHost,
                        guest ? "You are in a friend's game: leave it first (Join a game)."
+                       : TrialOn() ? CoopRogue::kNotInRunLine
                              : "Starts your game on this PC. They play on your save."});
         return;
     }
@@ -3020,6 +3041,7 @@ void Menu::Decide(Act act) {
         Go(Page::kHost, !InSession() && !session_.by_launcher ? Act::kStartHost : Act::kNone);
         break;
     case Act::kStartHost:
+        if (TrialOn()) break;   // (design-trial-midrun-players-0152 P3: the row says why)
         if (NextKind() == kKindPublic && options_.relay_room.empty()) {   // (as kGameKind: a ready name)
             options_.relay_room = CoopTitleMenu::Options::RandomRoomName(static_cast<std::uint64_t>(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -3193,7 +3215,7 @@ void Menu::Decide(Act act) {
         }
         break;
     case Act::kTrialLeave:   // (design-trial-guest-page-0145 P2: a guest, a run on and not on its way back already)
-        if (Guest() && TrialOn() && session_.trial.state != 6 && !session_.trial.trip_busy) {
+        if ((Guest() || !session_.trial.orphan.empty()) && TrialOn() && session_.trial.state != 6 && !session_.trial.trip_busy) {
             request_ = Request{Request::Kind::kTrialLeave, {}};
         }
         break;
@@ -3438,7 +3460,7 @@ void Menu::Decide(Act act) {
     case Act::kChatKey:
     case Act::kController:
     case Act::kKeyboard:
-    case Act::kAimStick:
+    case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4:
     case Act::kNgPlus:
     case Act::kSaveSet:
     case Act::kDifficulty:
@@ -3699,8 +3721,9 @@ void Menu::Change(Act act, int step) {
     case Act::kKeyboard:
         request_ = Request{Request::Kind::kKeyboard, {}};
         break;
-    case Act::kAimStick: {   // (design-n64-aim-stick-0152: Off, On, Inverted; Right and A go on, Left back)
-        auto& m = options_.aim_stick[0];
+    case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4: {
+        // (design-n64-aim-stick-0152: Off, On, Inverted; Right and A go on, Left back; the seat is the Act's place)
+        auto& m = options_.aim_stick[static_cast<std::size_t>(static_cast<int>(act) - static_cast<int>(Act::kAimStick))];
         const int n = 3, i = static_cast<int>(m);
         m = static_cast<CoopAimStick::Mode>((i + (step < 0 ? n - 1 : 1)) % n);
         request_ = Request{Request::Kind::kSave, {}};
@@ -4938,7 +4961,8 @@ Page Menu::SettingsGroup(Act act) {
     switch (act) {
     case Act::kName: case Act::kLook: case Act::kCharAges: case Act::kCharChild: case Act::kCharAdult: case Act::kChatKey:
         return Page::kSetYou;
-    case Act::kController: case Act::kKeyboard: case Act::kAimStick: case Act::kOpenCommands:
+    case Act::kController: case Act::kKeyboard: case Act::kOpenCommands:
+    case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4:
         return Page::kSetControls;
     case Act::kMapPlayers: case Act::kMapNames: case Act::kNameTags:
         return Page::kSetMap;

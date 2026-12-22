@@ -68,6 +68,7 @@ struct Levels {
     lv::Kept kept;
     bool left = false;                 // we left this run (kept taken); the same run id again is a rejoin
     bool rearm = false;
+    int rerolls = 0;                   // the rerolls I had left as last played (Stop's Clear at my result fills them up)
     std::deque<std::pair<std::uint8_t, int>> gifts;
     bool was_open = false;
     int open_level = 0;
@@ -127,6 +128,7 @@ void Begin(Levels& L, const CoopRogueModule::RunView& run) {
     L.left = false;
     L.rearm = false;
     L.gifts.clear();
+    L.rerolls = L.picker.RerollsLeft();
     Log("rogue: levels on (run " + std::to_string(run.info.run_id) + ")");
     // (Rejoin run: a fresh kit, my own picks; only later levels are owed. The keep stays until I leave again or another
     // run begins: a rejoin given up on its way to the arena, a save refused or the trip stopped, loses nothing)
@@ -134,15 +136,17 @@ void Begin(Levels& L, const CoopRogueModule::RunView& run) {
         L.picks = L.kept.picks;
         L.ledger = lv::Ledger{L.picks.answered};
         L.picker.KeepRerolls(L.kept.rerolls_left);
+        L.rerolls = L.picker.RerollsLeft();
         L.rearm = !L.picks.rows.empty();
         Log("rogue: rejoin: " + std::to_string(L.picks.rows.size()) + " picks kept, answered to level " +
             std::to_string(L.picks.answered));
     }
 }
 
-// We left the run (a guest's own way out): my picks kept for its Rejoin. Before Stop (it clears the picker's rerolls).
+// We left the run (a guest's own way out): my picks kept for its Rejoin. The rerolls as last played: a run whose owner
+// was gone went through its result first, and Stop there has cleared the picker of an open card.
 void Keep(Levels& L) {
-    L.kept = lv::Kept{L.run_id, L.picks, L.picker.RerollsLeft()};
+    L.kept = lv::Kept{L.run_id, L.picks, L.rerolls};
     L.kept.picks.choosing = false;
     L.left = true;
     L.rearm = false;
@@ -525,6 +529,7 @@ bool Step(nui::Game& game, std::uint64_t now_ms, std::string_view build, bool so
     }
     const RS state = run ? run->info.state : RS::idle;
     const bool playing = run && run->in_arena && (state == RS::countdown || state == RS::waves);
+    if (state == RS::countdown || state == RS::waves) L.rerolls = L.picker.RerollsLeft();
     if (run && run->left && !L.left) Keep(L);
     if (state != RS::countdown && state != RS::waves) Stop(L, state);
     // design-trial-guest-page-0145 P2: a guest whose run ended by its own way out (Leave run, a lost link): my picks

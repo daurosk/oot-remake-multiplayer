@@ -74,6 +74,11 @@ Setting FromValues(std::string_view pad, std::string_view keyboard, std::vector<
     return s;
 }
 
+std::optional<Setting> AfterLocal(const Setting& now, const Setting& given, const Setting& saved) {
+    if (now != given || saved == now) return std::nullopt;
+    return saved;
+}
+
 std::string PadValue(int pad) {
     if (pad == kNone) {
         return "none";

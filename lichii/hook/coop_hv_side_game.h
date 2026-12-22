@@ -29,9 +29,13 @@ bool OnChat(std::string_view text, coop::host::Session& session);
 void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 // The lines to show since the last call. Any thread.
 std::vector<std::string> TakeLines();
-// This game's side as the server last said (a Hero outside a session), and whether a round runs. Any thread.
+// The side that counts in the game now (everyone a Hero until the host's Start: Down but not out, the difficulty and
+// the takes run as plain co-op while the mode is only staged), and whether a round runs. Any thread.
 coop::protocol::HvSide MySide();
 coop::protocol::HvSide SideOf(std::uint8_t player);
+// The side as picked, staged or started, as the server last said: the setup page and the setup line only.
+coop::protocol::HvSide MyPick();
+coop::protocol::HvSide PickOf(std::uint8_t player);
 bool RoundRunning();
 // Of `players`, the Heroes (CoopHvSide::Book::Heroes). Any thread.
 std::size_t Heroes(std::size_t players);

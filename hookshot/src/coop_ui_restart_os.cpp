@@ -10,6 +10,7 @@
 #include <string>
 
 #include "coop_local_start.h"
+#include "coop_start_env.h"
 #include "hos_coop_restart.h"
 
 #ifdef _WIN32
@@ -61,7 +62,20 @@ bool SpawnKit(LogFn log) {
     bool file = false;
     const std::wstring kit = KitDir(&file);
     if (kit.empty() || !file) return false;
-    wchar_t* from = GetEnvironmentStringsW();
+    // (without the switches this game set itself from coop-options.ini: the new game reads the file as it is now. The
+    // process's variables only: getenv's own copy, which the running game reads, is not touched)
+    const auto get = [](const std::string& name) -> CoopStartEnv::Value {
+        char none = 0;
+        const DWORD n = GetEnvironmentVariableA(name.c_str(), &none, 0);
+        if (n == 0) return std::nullopt;
+        std::string v(n, '\0');
+        v.resize(GetEnvironmentVariableA(name.c_str(), v.data(), n));
+        return v;
+    };
+    const auto set = [](const std::string& name, const CoopStartEnv::Value& v) {
+        SetEnvironmentVariableA(name.c_str(), v ? v->c_str() : nullptr);
+    };
+    wchar_t* from = CoopStartEnv::TheOwn().Without(get, set, [] { return GetEnvironmentStringsW(); });
     wchar_t* env = from != nullptr ? hos_coop_restart_env_block(from, static_cast<unsigned long>(GetCurrentProcessId()))
                                    : nullptr;
     if (from != nullptr) FreeEnvironmentStringsW(from);

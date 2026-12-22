@@ -162,8 +162,8 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why) {
         }
         if (number == 1) {
             if (line != "coop-one-time-keys 1" && line != "coop-one-time-keys 2" && line != "coop-one-time-keys 3" &&
-                line != "coop-one-time-keys 4") {
-                return fail(number, "not a one-time list (coop-one-time-keys 1 to 4)");
+                line != "coop-one-time-keys 4" && line != "coop-one-time-keys 5") {
+                return fail(number, "not a one-time list (coop-one-time-keys 1 to 5)");
             }
             head = true;
             continue;
@@ -203,6 +203,19 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why) {
             out.flags.push_back(static_cast<std::uint32_t>(flag));
             continue;
         }
+        if (line.starts_with("chest ")) {
+            // A chest the seed made: `chest <its opened Bool, 1-8 hex> <its placement>` (head 5).
+            const std::string_view rest = line.substr(6);
+            const std::size_t space = rest.find(' ');
+            std::uint64_t flag = 0;
+            std::uint64_t key = 0;
+            if (space == std::string_view::npos || space == 0 || space > 8 || !Hex(rest.substr(0, space), flag) ||
+                flag == 0 || !Hex(rest.substr(space + 1), key) || key == 0 || key == ~std::uint64_t{0}) {
+                return fail(number, "a bad chest");
+            }
+            out.chests.push_back(OneTimeChest{static_cast<std::uint32_t>(flag), key});
+            continue;
+        }
         if (line.starts_with("heart ")) {
             // Rows 514/515: `heart <hex> piece|container` (the placement's actor, from the game's own Banc), or
             // `heart <8 hex> chest|reward` (a named Bool: a chest's opened flag, a reward's flag; head 4).
@@ -235,7 +248,7 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why) {
         const bool pickup = line.starts_with("pickup ");
         const bool twin = line.starts_with("twin ");
         if (!pickup && !twin && !line.starts_with("holder ")) {
-            return fail(number, "not a pickup, holder, twin or flag line");
+            return fail(number, "not a pickup, holder, twin, flag or chest line");
         }
         std::uint64_t key = 0;
         if (!Hex(line.substr(twin ? 5 : 7), key) || key == 0 || key == ~std::uint64_t{0}) {
@@ -351,19 +364,21 @@ std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note) {
         return std::nullopt;
     }
     note.clear();
-    if (!list->holders.empty() || !list->twins.empty() || !list->flags.empty()) {
+    if (!list->holders.empty() || !list->twins.empty() || !list->flags.empty() || !list->chests.empty()) {
         const auto now = list->served.empty() ? std::nullopt : ReadBytes(path.parent_path() / PathOf(list->served));
         if (!now || Fnv64Hex(*now) != list->served_fnv) {
             // (Row 471: a gold twin's pickup and flag are the seed's own rows too: kept from another seed, they
             // would share keys and flags the served game does not have. The heart lines stay, as the pickups: they
             // are the game's own Banc's placements.)
-            note = std::to_string(list->holders.size()) + " one-time holders, " + std::to_string(list->twins.size()) +
+            note = (list->chests.empty() ? std::string() : std::to_string(list->chests.size()) + " seed chests, ") +
+                   std::to_string(list->holders.size()) + " one-time holders, " + std::to_string(list->twins.size()) +
                    " gold-twin pickups and " + std::to_string(list->flags.size()) + " gold-twin flags left out: " +
                    (list->served.empty() ? std::string("no served list") : list->served) +
                    " changed since the kit's start (start the game from the kit again)";
             list->holders.clear();
             list->twins.clear();
             list->flags.clear();
+            list->chests.clear();
         }
     }
     return list;

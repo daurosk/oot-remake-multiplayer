@@ -63,14 +63,16 @@ ShareSplit SplitByList(const std::vector<std::uint64_t>& keys, InList&& in_list)
 // missed every placement no game had loaded since its start: one taken before a save + reload never loads again,
 // so no game shared its key and another player's copy was taken again; and a randomizer seed's shuffled pots,
 // crates, flying pots and beehives (made saved-once by the seed) were never shared at all.
-//   coop-one-time-keys 4   (1: an older kit's list, no twin/flag lines; 2: no heart lines; 3: no chest/reward heart
-//                          lines; all still read)
+//   coop-one-time-keys 5   (1: an older kit's list, no twin/flag lines; 2: no heart lines; 3: no chest/reward heart
+//                          lines; 4: no seed chest lines; all still read)
 //   game <FNV-1a 64 of the game's own saved values list>
 //   served <path under the mods folder> <FNV-1a 64 of it>   (or "served - -": the game's own list)
 //   pickup <hex>   a placed one-time pickup (rupee, heart, heart piece, Gold Skulltula, token, ...)
 //   holder <hex>   a placement the served list saves once and the game's own list resets (a seed's pot)
 //   twin <hex>     row 471: the pickup a gold twin reveals (OOTRR >= 0.9.0 pot_slice/twin.rs pick_hash), saved once
 //   flag <hex>     row 471: the spot's named Bool `RandoBrk.<16 hex>` (Murmur3 hash, 1-8 hex), on once taken
+//   chest <8 hex> <hex>   a chest the seed made (a trap chest, a boss's heart container): its opened Bool, an unused
+//                  one the seed picked, and its placement (coop_chests.h SeedOpened)
 //   heart <hex> piece|container   rows 514/515: a pickup key that is a heart piece or a heart container
 //   heart <8 hex> chest|reward     a heart piece's source by its saved Bool (named, Murmur3 hash): a chest's opened
 //                  flag (the chest holds the piece) or a reward's flag (NPC, minigame, scrub). Both come from the
@@ -90,11 +92,17 @@ struct OneTimeHeart {
     HeartSource source = HeartSource::piece;
 };
 
+struct OneTimeChest {
+    std::uint32_t flag = 0;  // the opened Bool (named)
+    std::uint64_t key = 0;   // the placement hash
+};
+
 struct OneTime {
     std::vector<std::uint64_t> pickups;
     std::vector<std::uint64_t> holders;
     std::vector<std::uint64_t> twins;  // row 471: gold-twin pickup keys (one-time, not holders)
     std::vector<std::uint32_t> flags;  // row 471: gold-twin spot flags (named Bool hashes)
+    std::vector<OneTimeChest> chests;  // the chests the seed made (its own rows, dropped with the holders)
     std::vector<OneTimeHeart> hearts;  // rows 514/515: heart pieces' and containers' sources (game's own, kept always)
     std::string served;      // the served list's path under the mods folder; empty: the game's own
     std::string served_fnv;  // its FNV-1a 64, 16 lower-case hex
@@ -106,7 +114,7 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why = nu
 // FNV-1a 64 of bytes, 16 lower-case hex (merge_tables.py fnv64_bytes).
 std::string Fnv64Hex(std::string_view bytes);
 
-// Reads `file` (UTF-8 path). Its holders, twins and flags are dropped (`note` says so) when the served list is no longer the one it
+// Reads `file` (UTF-8 path). Its holders, twins, flags and seed chests are dropped (`note` says so) when the served list is no longer the one it
 // was made from (a seed built or taken out since the kit's start): kept, a pot the served game resets would break
 // for everyone. Nothing when the file is missing or bad (`note` says which).
 std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note);

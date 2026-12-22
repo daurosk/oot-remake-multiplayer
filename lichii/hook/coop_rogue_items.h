@@ -181,6 +181,9 @@ std::vector<Owned> Effects(std::span<const Owned> owned, Item item, std::uint32_
 // a positive sum stays at least 1; a sum of 0 stays 0, design U5). 'said': the rows that changed it.
 std::int32_t Scale(std::span<const Owned> owned, Item item, std::int32_t sum, std::vector<const Row*>* said = nullptr,
                    Blow blow = {});
+// design-cool-abilities-owner-request-0152 3: the owned effect rows' scale for weapon row 'of' in percent (100: none), for
+// what that row does without a made actor's hit (a condition-only area's power: ember_heart on dins_ember).
+std::uint32_t OfPct(std::span<const Owned> owned, std::string_view of);
 // Whether a row covering 'item' held as 'weapon' asks the strength word (spin_only / finisher_only): the Life step
 // reads it only then.
 bool NeedsWord(std::span<const Owned> owned, Item item, std::uint32_t weapon);

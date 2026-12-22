@@ -47,15 +47,19 @@ public:
     // A new connection: every player a Hero, no round.
     void Reset();
     // SIDE_STATE: the lines to show (`self` this game's player number). The first after a Reset says nothing of
-    // the others, only this player's own side when it is not a Hero.
-    std::vector<std::string> OnSides(const coop::protocol::SideState& s, std::uint8_t self, const Names& name);
+    // the others, only this player's own side when it is not a Hero. `staged`: picked before the host's Start, so our
+    // own Villain line says it counts from there.
+    std::vector<std::string> OnSides(const coop::protocol::SideState& s, std::uint8_t self, const Names& name,
+                                     bool staged = false);
     // ROUND_STATE: the lines to show (a start, an end, a stop, and the last minute).
     std::vector<std::string> OnRound(const coop::protocol::RoundState& r, std::uint8_t self);
 
     // HV_SCORE: the lines under a round's end.
     static std::vector<std::string> OnScore(const coop::protocol::HvScore& s, const Names& name);
 
-    coop::protocol::HvSide SideOf(std::uint8_t player) const;
+    coop::protocol::HvSide SideOf(std::uint8_t player) const;   // as told: the pick, also before the host's Start
+    // The side that counts in the game: a Hero until the mode is in force (`on`), as the server's own side().
+    coop::protocol::HvSide SideInForce(std::uint8_t player, bool on) const;
     const coop::protocol::RoundState& Round() const { return round_; }
     // POSSESS_STATE: who is in an enemy.
     void OnPossess(const coop::protocol::PossessState& p);
@@ -63,7 +67,8 @@ public:
     bool Revealed(std::uint8_t player) const;   // in an enemy a hit has landed on or from
     bool AnyVillain() const;   // (a round needs one to start)
     // Of `players`, those who are not Villains (at least 1): what the automatic difficulty counts.
-    std::size_t Heroes(std::size_t players) const;
+    // Everyone while the mode is not in force.
+    std::size_t Heroes(std::size_t players, bool on = true) const;
     bool Running() const { return round_.phase == coop::protocol::RoundPhase::running; }
 
     // The answer to "/side" and "/round" alone (`mode_on`: the host has Heroes vs Villains on).

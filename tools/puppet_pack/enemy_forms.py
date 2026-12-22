@@ -188,6 +188,14 @@ KINDS = (
     ("Enemy_Poe_Beth", "CoopForm_Poe_Beth", (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
     ("Enemy_Poe_Joelle", "CoopForm_Poe_Joelle",
      (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
+    # design-forms-missing-kinds-0152 phase 2: the composer brothers, the Poe's moves, all asked. The Big Poe and the
+    # field Poe (Enemy_Poe_Hyrule) are left out: neither has an EnemyAttack body sensor (attack_plan refuses them). The
+    # Big Poe has no Shooter either; the field Poe's one attack is Strafe's PoeHyrule_Bullet_FireBall, whose body meets
+    # ground, objects and players only (HitOnlyGroundAndObjectAndPlayer), never an enemy.
+    ("Enemy_Poe_Sharp", "CoopForm_Poe_Sharp",
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
+    ("Enemy_Poe_Flat", "CoopForm_Poe_Flat",
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Transform", 100, False))),
 )
 # (the enemy's actor, the form's actor). The hook (coop_enemy_forms.h kForms) makes these same ones.
 FORMS = tuple((enemy, actor) for enemy, actor, _ in KINDS)

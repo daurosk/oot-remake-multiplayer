@@ -58,6 +58,10 @@ Setting FromValues(std::string_view pad, std::string_view keyboard, std::vector<
 std::string PadValue(int pad);
 std::string KeyboardValue(Keyboard keyboard);
 
+// A local co-op session of this PC ended: game 1's setting from here, the player's own saved one, when it still reads
+// what local co-op gave it (`given`); nothing when the player chose another since, or nothing changes.
+std::optional<Setting> AfterLocal(const Setting& now, const Setting& given, const Setting& saved);
+
 // The row's order: auto, 1 .. connected, none, auto. A pad past `connected`
 // (unplugged) goes on to none.
 int NextPad(int pad, int connected);

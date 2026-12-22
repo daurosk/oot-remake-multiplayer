@@ -42,6 +42,9 @@ $kit = Join-Path $tmp 'kit'
 $game = Join-Path $tmp 'game'
 New-Item -ItemType Directory -Path (Join-Path $kit 'logs'), (Join-Path $kit 'scripts'), (Join-Path $game 'bug-reports\pending') -Force | Out-Null
 $env:OOT_COOP_PROBLEM_SEND_URL = ''
+# (a sent record of a lost device writes its mark in the Squadala home: a test's own, never this PC's)
+$hadSqHome = $env:SQUADALA_HOME
+$env:SQUADALA_HOME = Join-Path $tmp 'sq-home'
 function New-Log([string]$Name, [string]$RunId, [string[]]$Lines) {
     $path = Join-Path $game $Name
     [System.IO.File]::WriteAllText($path, ((@("[hos host] run_id: $RunId") + $Lines) -join "`r`n"), (New-Object System.Text.UTF8Encoding $false))
@@ -515,6 +518,35 @@ $lr = Get-ProblemCrashedRun $rz '' @((Join-Path $game 'gone.txt'), $long)
 $script:ProblemRunHead, $script:ProblemRunTail = $h0, $t0max
 Check (@($lr.Lines).Count -eq 110 -and $lr.Lines[1] -match 'Long Card' -and $lr.Lines[-1] -match 'DEVICE_LOST') 'no log: of a huge run only its first and last lines are kept, a log that is gone is passed over'
 Remove-Item -LiteralPath $shLog, $other, $long -ErrorAction SilentlyContinue
+# fix-devlost-w5700-over-share-r2-0152 (row 2147): a sent record of a lost device leaves the mark the next start's fault map reads
+# (kit-paths.ps1 Test-KitV4DevLostSeen), whether or not the record is still there; another crash leaves none
+Check (-not (Test-Path -LiteralPath $env:SQUADALA_HOME)) 'mark: no Squadala home so far: the sends above made none'
+New-Item -ItemType Directory -Path $env:SQUADALA_HOME -Force | Out-Null
+$sqJson = Join-Path $env:SQUADALA_HOME 'install.json'
+$kitM = Join-Path $tmp 'kitM'
+New-Item -ItemType Directory -Path (Get-ProblemSendDir $kitM) -Force | Out-Null
+[void](Set-ProblemSendChoice $kitM $true)
+$sentM = { param($z, $u, $i, $id) @{ Result = 'sent'; Why = '' } }
+$n = 0
+foreach ($m in @(@('crash-20261220T100000Z.txt', 'reason: exception', $false), @('unclean-20261220T100000Z.txt', "reason: device lost`r`nlog_tail_device_lost: no", $false),
+                 @('crash-20261220T110000Z.txt', 'reason: device lost', $true), @('unclean-20261220T110000Z.txt', 'log_tail_device_lost: yes', $true))) {
+    $n++
+    [System.IO.File]::WriteAllText($sqJson, '{ "v": 1 }')
+    New-TestZip (Join-Path (Get-ProblemSendDir $kitM) "20261220-10000$n-$([guid]::NewGuid().ToString('N')).zip") @{ 'problem-report.txt' = "x`r`n"; 'crash-record-1.txt' = "$($m[0])`r`n$($m[1])`r`n" }
+    $r = @(Send-ProblemQueue $kitM 'https://reports.example.org/v1/problem-report' $sentM)
+    Check ($r.Count -eq 1 -and $r[0].Result -eq 'sent' -and (Test-KitV4DevLostSeen $env:SQUADALA_HOME) -eq $m[2] -and (Get-Content $sqJson -Raw | ConvertFrom-Json).v -eq 1) "mark: $($m[0]): $(if ($m[2]) { 'marked' } else { 'none' }) on send ($($r[0].Result) $($r[0].Why))"
+}
+# (patches-v4 0094 and the cap: a log with every line of both lists, among other GPU lines, keeps every one)
+$evLog = New-Log 'longshot_log.7.txt' '77777777777777777777777777777777' (@($script:DevLostGpuFirst | ForEach-Object { "[hos Presentation Thread] $_ x" }) +
+    @(1..30 | ForEach-Object { "[hos host] the driver says $_" }) + @('[hos Presentation Thread] error: VK_ERROR_DEVICE_LOST (VkResult -4)') +
+    @($script:DevLostGpuLast | ForEach-Object { "[hos Presentation Thread] $_ the last" }) + @('[hos Presentation Thread] vk: device lost: 2 checkpoints (9000 markers set)'))
+$evRec = Join-Path $pend 'crash-20261212T120100Z.txt'
+[System.IO.File]::WriteAllText($evRec, "when: 2026-12-12T12:00:00Z`r`nreason: device lost`r`nrun_id: 77777777777777777777777777777777`r`n")
+$evGpu = @((Get-ProblemDevLostLines $evRec @($evLog)).Gpu)
+$evMiss = @(@($script:DevLostGpuFirst) + @($script:DevLostGpuLast) | Where-Object { $p = $_; -not @($evGpu | Where-Object { $_.Contains($p) }).Count })
+Check ($evMiss.Count -eq 0 -and $evGpu.Count -le $script:DevLostGpuMax) "evidence: every device-lost line is kept (missing: $($evMiss -join ', '))"
+Check (@('vk: device lost: heaps:', 'vk: device lost: give-backs:', 'vk: device lost: sparse:' | Where-Object { $script:DevLostGpuLast -notcontains $_ }).Count -eq 0) 'evidence: the heaps, give-backs and sparse lines are among them'
+Remove-Item -LiteralPath $evRec, $evLog -Force
 
 # tooling-devlost-send-0141: an unclean-*.txt record with 'log_tail_device_lost: yes' is sent like a crash record (once); any other is not
 [System.IO.File]::WriteAllText((Join-Path $pend 'unclean-20261122T120000Z.txt'), "reason: ended without a clean exit`r`nrun_id: 66666666666666666666666666666666`r`nlog_tail_device_lost: yes`r`n")
@@ -635,7 +667,7 @@ foreach ($c in @(@('v0.14.1', $true), @('v0.14.1-rc2', $true), @('Squadala kit v
     Check ((Test-ProblemReleaseVersion $c[0]) -eq $c[1]) "version '$($c[0])' sends by itself: $($c[1])"
 }
 
-# crash-context: a crash seen before makes no report; the run's lines still go with its new record
+# crash-context: a crash seen before makes no report; the run's lines (its CRASH lines too, not counted) go with its new record
 $ctLines = @('[hos host] coop: native ui: scene load began', '[hos host] CRASH: exception 0xc0000005 (read 0x150) at longshot.exe+0x1a2b3c')
 $ct1 = New-Log 'longshot_log.ct1.txt' 'cccc0000cccc0000cccc0000cccc0000' $ctLines
 [void](Add-ProblemSendReport $kit 'kit: x' @($ct1) @($game) 'Testuser' 'TESTPC-01')
@@ -643,7 +675,7 @@ $ct2 = New-Log 'longshot_log.ct2.txt' 'dddd0000dddd0000dddd0000dddd0000' $ctLine
 [System.IO.File]::WriteAllText((Join-Path $game 'bug-reports\pending\crash-20261121T191000Z.txt'), "Exception`r`n")
 $ctZip = Add-ProblemSendReport $kit 'kit: x' @($ct2) @($game) 'Testuser' 'TESTPC-01'
 $ctText = if ($ctZip) { (Read-ZipText $ctZip)['problem-report.txt'] } else { '' }
-Check ($ctText -match '1 crash record' -and $ctText -match 'Before the crash' -and $ctText -match 'scene load began') 'a crash seen before: the record goes with the lines before it'
+Check ($ctText -match '0 new problem\(s\) from 1 session' -and $ctText -match '1x \[hos host\] CRASH: exception' -and $ctText -match 'Before the crash' -and $ctText -match 'scene load began') 'a crash seen before: the record goes with the lines before it'
 Check ((Test-ProblemSendZip $ctZip 'Testuser' 'TESTPC-01') -eq '') 'and that zip passes the gate'
 
 # kit-crash-next-start-hint-0143: the next start says the last crash in one line, once per record, from the record's text only
@@ -751,6 +783,7 @@ foreach ($case in @(@{ Up = 28; Name = 'crash-20261217T091621Z.txt' }, @{ Up = 9
 }
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($null -ne $hadSqHome) { $env:SQUADALA_HOME = $hadSqHome } else { Remove-Item Env:\SQUADALA_HOME -ErrorAction SilentlyContinue }
 
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }
 Write-Host 'all problem-send checks passed'

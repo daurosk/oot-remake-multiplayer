@@ -1229,7 +1229,7 @@ function Get-KitLogGameExes([string]$Kit, [string[]]$Running = $null) {
     }
     $exes = @($games | ForEach-Object { Get-KitHookshotExe $_ })
     if ($null -eq $Running) {
-        $Running = @(Get-Process longshot, hookshot -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ })
+        $Running = @(Get-Process longshot, hookshot -ErrorAction SilentlyContinue | ForEach-Object { Get-KitProcessExe $_ } | Where-Object { $_ })
     }
     $exes += $Running
     $seen = @{}
@@ -4439,6 +4439,23 @@ function Get-KitV4GameProcess($Builder, [int]$Seconds = 120) {
         if ($Builder.HasExited -or (Get-Date) -ge $until) { return $null }
         Start-Sleep -Milliseconds 500
     }
+}
+
+# The program (.exe) process $Process (Get-Process's) runs; '' when it is not known (no access, or not yet). Windows
+# PowerShell's Path is the first module the process has loaded: for a moment after its start that is none, or ntdll.dll
+# (3 of 300 starts measured), before its own .exe is listed. So a Path that is no .exe says nothing about the program.
+function Get-KitProcessExe($Process) {
+    $path = "$($Process.Path)"
+    if ($path -notlike '*.exe') { return '' }
+    return $path
+}
+
+# Whether process $Process runs program $Exe: its .exe's path; when that is not known (Get-KitProcessExe), its name, which
+# Windows gives from the process's creation on and for every process (right in 300 of 300 starts, path known or not).
+function Test-KitProcessIs($Process, [string]$Exe) {
+    $path = Get-KitProcessExe $Process
+    if (-not $path) { return "$($Process.ProcessName)" -ieq [System.IO.Path]::GetFileNameWithoutExtension($Exe) }
+    try { return [string]::Equals([System.IO.Path]::GetFullPath($path), [System.IO.Path]::GetFullPath($Exe), [StringComparison]::OrdinalIgnoreCase) } catch { return $false }
 }
 
 # Games (longshot-game.exe) running from $GameDir.

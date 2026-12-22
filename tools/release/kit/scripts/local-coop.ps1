@@ -2399,10 +2399,7 @@ function Restart-KitLocalHost([string]$Exe, [int]$HostPid, [int]$Port, [string]$
         [int]$CloseSeconds = 20, [scriptblock]$Launch = $null, [scriptblock]$Close = $null, [int]$VramMB = 0) {
     $old = $null
     try { $old = Get-Process -Id $HostPid -ErrorAction Stop } catch { return @{ State = 'kept'; Game = $null; Why = "Game 1 (process $HostPid) was not found, so it was not restarted." } }
-    $path = "$($old.Path)"
-    $same = $true   # (the process's exe not readable: it is the pid game 1 gave for itself)
-    if ($path) { try { $same = [string]::Equals([System.IO.Path]::GetFullPath($path), [System.IO.Path]::GetFullPath($Exe), [StringComparison]::OrdinalIgnoreCase) } catch { $same = $false } }
-    if (-not $same) {
+    if (-not (Test-KitProcessIs $old $Exe)) {
         return @{ State = 'kept'; Game = $null; Why = 'Game 1 was not restarted (another program has its process number).' }
     }
     # (row 1507: the game's own window, not .NET's first window of the process: Request-KitLocalGameClose)
@@ -2670,10 +2667,7 @@ function Restart-KitLocalSeatV4($Layout, [int]$Player, [int]$GamePid, [int]$Port
     $who = "Game $Player"
     $old = $null
     try { if ($GamePid -le 0) { throw 'none' }; $old = Get-Process -Id $GamePid -ErrorAction Stop } catch { return @{ State = 'kept'; Game = $null; Why = "$who (process $GamePid) was not found, so it was not restarted." } }
-    $path = "$($old.Path)"
-    $same = $true   # (the process's exe not readable: it is the pid the game gave for itself)
-    if ($path -and $Layout.GameExe) { try { $same = [string]::Equals([System.IO.Path]::GetFullPath($path), [System.IO.Path]::GetFullPath($Layout.GameExe), [StringComparison]::OrdinalIgnoreCase) } catch { $same = $false } }
-    if (-not $same) { return @{ State = 'kept'; Game = $null; Why = "$who was not restarted (another program has its process number)." } }
+    if ($Layout.GameExe -and -not (Test-KitProcessIs $old $Layout.GameExe)) { return @{ State = 'kept'; Game = $null; Why = "$who was not restarted (another program has its process number)." } }
     if ($Player -gt 1 -and $Kit) {
         # (its coop.ini first, while it still runs: one that cannot be written keeps the game as it is)
         try { Write-KitLocalPlayer $Layout.ProfileCoopDir $Kit $Player $Port $Password $Fps -V4 } catch { return @{ State = 'kept'; Game = $null; Why = "$who was not restarted: $($_.Exception.Message)" } }

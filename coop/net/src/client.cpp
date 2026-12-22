@@ -1041,7 +1041,7 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     note_end(event);   // (state_ still connected)
     event.link = link();
     // The server says why in its own chat line right before (server/session.cpp apply_lobby): the same channel, so
-    // in order. Only that line ("you were kicked by ..."), just now: an older server sends none, and any other line of
+    // in order. Only that line ("you were kicked by ...", "you were taken out: ..."), just now: an older server sends none, and any other line of
     // the server's is not this kick's why.
     if (server_said_us_ != 0 && server_said_.starts_with("you were ") && elapsed(now_us(), server_said_us_) < ms_to_us(kServerSaidFreshMs)) {
       event.text = server_said_;

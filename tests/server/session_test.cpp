@@ -15017,6 +15017,7 @@ TEST_CASE("idle seats: a full public game gives the longest idle new player's se
     CHECK(all_to<Refused>(h, 3).front() == Refused{RefuseReason::kicked});
     CHECK(all_to<Refused>(h, 2).empty());
     CHECK(said(h, 2, "N3 was taken out: idle for 11 minutes, and the game is full"));
+    CHECK(said(h, 3, "you were taken out: idle for 11 minutes, and the game is full"));   // (its own why: link_end.hpp)
     CHECK(h.session.player_count() == 4);
     CHECK(h.session.stats().idle_taken_out == 1);
     h.session.disconnected(11, h.now);

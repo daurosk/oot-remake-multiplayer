@@ -23,6 +23,8 @@ std::pair<std::string, std::string> refused_parts(const Event& e) {
     case proto::RefuseReason::host_ended:
       return {"host closed their game", "the host ended the session"};
     default:
+      // After a WELCOME (up_ms): the server took this game out of the session (a public game's mods gate, ...).
+      if (e.up_ms != 0) return {"taken out by the host's server", std::string(refuse_text(e))};
       return {"turned away on the way back in", std::string(refuse_text(e))};
   }
 }
@@ -44,7 +46,7 @@ std::string drop_detail(const Event& e) {
   switch (e.drop_reason) {
     case DropReason::connection_lost:
       return e.silent ? "nothing came from the host's server: its game closed or stood still, or the network dropped"
-                      : "the host's server closed the link without a reason (it may have restarted)";
+                      : "the host's server closed the link without a reason (it may have restarted, or no longer heard this game)";
     case DropReason::handshake_timeout: return "the host's server did not answer the join in time";
     case DropReason::no_route: return "the host's address could not be used";
     case DropReason::small_path: return "full-size packets did not get through; joining again with small ones";

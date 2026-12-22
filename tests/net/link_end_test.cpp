@@ -59,6 +59,18 @@ TEST_CASE("link end: the host's close, a kick and a refusal on the way back in")
       "coop: link ended: turned away on the way back in (server full; up 0 s"));
 }
 
+TEST_CASE("link end: a refusal of a game that was in the session is not one on the way back in") {
+  Event e;
+  e.kind = EventKind::refused;
+  e.refuse_reason = proto::RefuseReason::mods_differ;
+  e.up_ms = 20'000;
+  e.way = "room";
+  CHECK(link_end_cause(e) == "taken out by the host's server");
+  const std::string line = link_end_line(e).value_or("");
+  CHECK(line.starts_with("coop: link ended: taken out by the host's server (your mods differ"));
+  CHECK(line.ends_with("; up 20 s; last packet 0 ms ago; path relay)"));
+}
+
 TEST_CASE("link end: a refusal of the player's own first join ends no link (first joins and Solo: no line)") {
   Event e;
   e.kind = EventKind::refused;
@@ -71,7 +83,7 @@ TEST_CASE("link end: a refusal of the player's own first join ends no link (firs
   CHECK_FALSE(rejoin_try_line(chat).has_value());
 }
 
-TEST_CASE("link end: rejoin are counted, the first join's tries tries are not rejoin tries") {
+TEST_CASE("link end: rejoin tries are counted, the first join's tries are not rejoin tries") {
   Event e = drop(DropReason::handshake_timeout, false, 0, 4'000, "server");
   e.kind = EventKind::connect_failed;
   e.tries = 2;

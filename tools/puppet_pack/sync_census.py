@@ -16,6 +16,8 @@ Two halves:
   no following). For every node it records the flags it reads (a GameDataName* string input of a Hold/Query node) and
   sets (of a Trigger/Set node), kept when GameDataList saves them (ResetTypeValue 8 or 24, census_rows.SAVED). For every
   family it reads the pack's ActorParam chain: a LifeRef, an AI (AIInfoRef/ASRef... see PACK_KEYS).
+  It also follows every wired input of a placed object back to its sources and every read plug on to its readers
+  (class Room: gates, delays, module inputs and outputs), so classify can tell what follows shared state by itself.
   It writes tools/puppet_pack/sync_census.json (committed: names and counts only).
 
   classify (no romfs: reads the committed json, the hook's sources and the committed reasons file):
@@ -93,21 +95,210 @@ def flag_use(node_type):
     return "read"
 
 
+class Room:
+    """One room logic group (an AiGroup and its modules): follows an input to its sources and a plug to its readers.
+
+    A source is one word: flag:NAME, exp:NAME (a BoolExp), plug:FAMILY.PLUG (a placed object's output), actor:NAME.PLUG
+    (any other actor's), asker:EVENT.OUTPUT, link (a sensor that waits for the player's own Link), sensor:NAME (one that
+    waits for another actor), node:TYPE (a game state the census has no rule for) or input:MODULE.NAME (a module input
+    no caller wires). "@once" ends a source behind a gate whose UpdateOnce is 1: the room reads it when it loads.
+    A reader is one word: set:FLAG, input:FAMILY.INPUT, actor:NAME.INPUT, asker:EVENT or node:TYPE.INPUT; "&" ends a
+    reader that a gate feeds from this plug AND another object's: two players can each hold half of it."""
+
+    DEPTH = 24
+
+    def __init__(self, mods, by_id, graph):
+        self.by_id = by_id
+        self.mods = [(pre, name, inst, graph(logic) if logic else None) for pre, logic, inst in mods
+                     for name in [os.path.basename(str(logic or ""))[: -len(".ain")]]]
+        self._drivers = {}
+
+    def actor(self, pre, node):
+        inst = node["imm"].get("InstanceName")
+        return self.by_id.get((pre, inst)) if inst else None
+
+    @staticmethod
+    def event(actor):
+        """The event a request actor asks, '' for any other actor."""
+        if "RequestActor" not in str(actor.get("Gyaml", "")):
+            return ""
+        return next((str(v) for k, v in sorted((actor.get("Dynamic") or {}).items()) if k.endswith("EventName") and v), "?")
+
+    @staticmethod
+    def wired(gr, node, kinds=("bool", "int")):
+        """[(input, source node, its output, kind)] of a node's wired inputs, multi-input lists opened."""
+        out = []
+        for kind in kinds:
+            for name, a, b in node["in"].get(kind, ()):
+                if name == "UpdateOnce":
+                    continue
+                if a <= -100:
+                    out += [(name, s, o, kind) for s, o in gr[1](-100 - a, b)]
+                elif a >= 0:
+                    out.append((name, a, b, kind))
+        return out
+
+    def _inside(self, pre, node):
+        """(prefix, graph) of the module a call node runs, or None when this group does not hold it."""
+        inst = node["imm"].get("InstanceName")
+        if not inst or not node["type"].endswith(".module"):
+            return None
+        return next(((p, g) for p, name, i, g in self.mods
+                     if g and i == inst and name == node["type"] and p != pre and p.startswith(pre)), None)
+
+    def _callers(self, pre):
+        """[(prefix, graph, call node index)] of the nodes that run the module at pre."""
+        out = []
+        for p, name, inst, g in self.mods:
+            if p != pre or inst is None:
+                continue
+            for pp, _, _, pg in self.mods:
+                if pg and pp != pre and pre.startswith(pp):
+                    out += [(pp, pg, k) for k, n in enumerate(pg[0])
+                            if n["type"] == name and n["imm"].get("InstanceName") == inst]
+        return out
+
+    def _word(self, actor, plug):
+        name = str(actor.get("Gyaml"))
+        event = self.event(actor)
+        if event:
+            return f"asker:{event}.{plug}"
+        return f"plug:{family(name)}.{plug}" if is_placed(name) else f"actor:{name}.{plug}"
+
+    def sources(self, pre, gr, src, out, kind="bool", once=False, seen=None, depth=0, plugs_to=None):
+        """The set of source words that the output (src, out) of this graph comes from. plugs_to, when a list, gets
+        (actor, plug) of every actor among them."""
+        seen = set() if seen is None else seen
+        if not 0 <= src < len(gr[0]) or (id(gr), pre, src, out, kind, once) in seen or depth > self.DEPTH:
+            return set()
+        seen.add((id(gr), pre, src, out, kind, once))
+        node = gr[0][src]
+        end = "@once" if once else ""
+        plugs = node["out"].get(kind, ())
+        plug = plugs[out] if 0 <= out < len(plugs) else ""
+        actor = self.actor(pre, node)
+        if actor is not None:
+            if plugs_to is not None:
+                plugs_to.append((actor, plug))
+            return {self._word(actor, plug) + end}
+        if not node["type"]:  # a module input
+            port, found, called = node["imm"].get("Name", ""), set(), False
+            for pp, pg, k in self._callers(pre):
+                called = True
+                for name, s, o, kd in self.wired(pg, pg[0][k]):
+                    if name == port:
+                        found |= self.sources(pp, pg, s, o, kd, once, seen, depth + 1, plugs_to)
+            return found if called else {f"input:{port}{end}"}
+        for key, value in node["sdef"].items():
+            if key.startswith("GameDataName") and value:
+                return {f"{'exp' if key == 'GameDataNameBoolExp' else 'flag'}:{value}{end}"}
+        if node["type"] == "HoldGameDataHavePlayedEvent":
+            return {f"flag:HavePlayedEvent.{node['sdef'].get('EventName', '')}{end}"}
+        if "SensorHitInfo" in node["type"]:
+            who = str(node["sdef"].get("ActorName", "")) or "any"
+            return {("link" if who == "Player" else f"sensor:{who}") + end}
+        inside = self._inside(pre, node)
+        if inside:
+            p, g = inside
+            found = set()
+            for n in g[0]:
+                if not n["type"] and n["imm"].get("Name") == plug:
+                    for _, s, o, kd in self.wired(g, n):
+                        found |= self.sources(p, g, s, o, kd, once, seen, depth + 1, plugs_to)
+            return found
+        wires = self.wired(gr, node)
+        gate = node["type"].startswith(("Operate", "HoldGeneral")) or node["type"].endswith(".module")
+        if not gate or not wires:
+            return {f"node:{node['type']}{end}"}
+        once = once or node.get("bdef", {}).get("UpdateOnce") == 1
+        found = set()
+        for _, s, o, kd in wires:
+            found |= self.sources(pre, gr, s, o, kd, once, seen, depth + 1, plugs_to)
+        return found
+
+    def _joins(self, pre, gr, j, src, out, origin):
+        """True when gate j needs (src, out) AND another state a second player could hold: any other actor's or plug's,
+        but not whether an enemy, or the origin (actor, plug) itself, is there (Logic_Alive, Dead: shared lives)."""
+        node = gr[0][j]
+        if "AND" not in node["type"] and "Count" not in node["type"] and "Math" not in node["type"]:
+            return False
+        others = []
+        for _, s, o, kd in self.wired(gr, node):
+            if (s, o) != (src, out):
+                self.sources(pre, gr, s, o, kd, plugs_to=others)
+        there = lambda a, p: p in ("Logic_Alive", "Dead") and (  # noqa: E731
+            a is origin[0] or str(a.get("Gyaml")).startswith("Enemy_"))
+        return any((a is not origin[0] or p != origin[1]) and not there(a, p) and not self.event(a)
+                   and not (a is origin[0] and origin[1] in ("Logic_Alive", "Dead")) for a, p in others)
+
+    def readers(self, pre, gr, src, out, kind="bool", joined=False, seen=None, depth=0, origin=None):
+        """The set of reader words that the output (src, out) of this graph drives."""
+        seen = set() if seen is None else seen
+        origin = origin or (self.actor(pre, gr[0][src]), gr[0][src]["out"][kind][out])
+        found = set()
+        if depth > self.DEPTH or (id(gr), pre, src, out, kind, joined) in seen:
+            return found
+        seen.add((id(gr), pre, src, out, kind, joined))
+        for j, node in enumerate(gr[0]):
+            for name, s, o, kd in self.wired(gr, node):
+                if (s, o, kd) != (src, out, kind):
+                    continue
+                end = "&" if joined else ""
+                actor = self.actor(pre, node)
+                if actor is not None:
+                    event = self.event(actor)
+                    gyaml = str(actor.get("Gyaml"))
+                    found.add((f"asker:{event}" if event else f"input:{family(gyaml)}.{name}" if is_placed(gyaml)
+                               else f"actor:{gyaml}.{name}") + end)
+                    continue
+                flag = next((v for k, v in node["sdef"].items() if k.startswith("GameDataName") and v), None)
+                if flag and flag_use(node["type"]) == "set":
+                    found.add(f"set:{flag}{end}")
+                    continue
+                if not node["type"]:  # a module output
+                    for pp, pg, k in self._callers(pre):
+                        for kk in ("bool", "int"):
+                            outs = pg[0][k]["out"].get(kk, ())
+                            if node["imm"].get("Name") in outs:
+                                found |= self.readers(pp, pg, k, list(outs).index(node["imm"]["Name"]), kk, joined, seen,
+                                                      depth + 1, origin)
+                    continue
+                inside = self._inside(pre, node)
+                if inside:
+                    p, g = inside
+                    for k, n in enumerate(g[0]):
+                        if not n["type"] and n["imm"].get("Name") == name:
+                            for kk in ("bool", "int"):
+                                for y in range(len(n["out"].get(kk, ()))):
+                                    found |= self.readers(p, g, k, y, kk, joined, seen, depth + 1, origin)
+                    continue
+                outs = [(kk, y) for kk in ("bool", "int") for y in range(len(node["out"].get(kk, ())))]
+                if not outs or not node["type"].startswith(("Operate", "HoldGeneral")) and \
+                        not node["type"].endswith(".module"):
+                    found.add(f"node:{node['type']}.{name}{end}")
+                    continue
+                also = joined or self._joins(pre, gr, j, src, out, origin)
+                for kk, y in outs:
+                    found |= self.readers(pre, gr, j, y, kk, also, seen, depth + 1, origin)
+        return found
+
+
 def scan_graphs(scenes, graph):
     """The census of placed families and flags from already-read scenes.
 
     scenes: {scene: (actors, groups)}, the Banc documents' Actors and AiGroups lists.
     graph:  logic path -> read_graph() result or None.
-    -> {"families": {...}, "flags": {name: {"read": [scenes], "set": [scenes]}}}"""
+    A family's "undriven": the scenes of its placements that no input drives, by what is wired ("" = nothing).
+    -> {"families": {...}, "flags": {name: {"read": [scenes], "set": [scenes], "from": sources of its setters}}}"""
     from .eye_switches import _int, _prefix
     fams, flags = {}, {}
 
     def fam(name):
         return fams.setdefault(family(name), {"names": set(), "placed": 0, "nodes": 0, "scenes": set(),
-                                              "inputs": set(), "plugs": {}})
+                                              "inputs": set(), "from": {}, "undriven": {}, "plugs": {}})
 
     for scene, (actors, groups) in sorted(scenes.items()):
-        by_hash = {}
+        by_hash, wired = {}, {}  # wired: id of a placed actor -> its wired inputs
         for a in actors:
             if "Hash" in a:
                 by_hash[_int(a["Hash"])] = a
@@ -122,6 +313,9 @@ def scan_graphs(scenes, graph):
             mods = [("", g.get("Logic", ""))] + [(_prefix(r["Path"]), r["Logic"]) for r in refs if "Logic" in r]
             by_id = {(_prefix(r["Path"]), r["Id"]): by_hash[_int(r["Reference"])]
                      for r in refs if "Reference" in r and _int(r["Reference"]) in by_hash}
+            room = Room([("", g.get("Logic", ""), None)] + [(_prefix(r["Path"]), r["Logic"], r.get("InstanceName"))
+                                                            for r in refs if "Logic" in r], by_id, graph)
+            read = set()
             for pre, logic in mods:
                 gr = graph(logic) if logic else None
                 if gr is None:
@@ -133,14 +327,21 @@ def scan_graphs(scenes, graph):
                     a = by_id.get((pre, inst)) if inst else None
                     if a is not None and is_placed(a.get("Gyaml")):
                         actor_of[i] = a["Gyaml"]
+                        wired.setdefault(id(a), set()).update(w[0] for w in room.wired(gr, node, ("bool",)))
                         f = fam(a["Gyaml"])
                         f["nodes"] += 1
                         f["inputs"].update(n for n, src, _ in node["in"]["bool"] if src != -1)
+                        for name, src, out, kind in room.wired(gr, node, ("bool",)):
+                            f["from"].setdefault(name, set()).update(room.sources(pre, gr, src, out, kind))
                 for node in nodes:
                     for key, value in node["sdef"].items():
                         if key.startswith("GameDataName") and value:
                             use = flag_use(node["type"])
-                            flags.setdefault(value, {"read": set(), "set": set()})[use].add(scene)
+                            row = flags.setdefault(value, {"read": set(), "set": set(), "from": set()})
+                            row[use].add(scene)
+                            if use == "set":
+                                for _, src, out, kind in room.wired(gr, node, ("bool",)):
+                                    row["from"] |= room.sources(pre, gr, src, out, kind)
                     sources = []
                     for _, src, out in node["in"]["bool"]:
                         if src <= -100:
@@ -151,9 +352,16 @@ def scan_graphs(scenes, graph):
                         if src in actor_of:
                             plugs = nodes[src]["out"]["bool"]
                             if 0 <= out < len(plugs):
-                                p = fam(actor_of[src])["plugs"].setdefault(plugs[out], {"reads": 0, "scenes": set()})
+                                p = fam(actor_of[src])["plugs"].setdefault(
+                                    plugs[out], {"reads": 0, "scenes": set(), "to": set()})
                                 p["reads"] += 1
+                                if (pre, src, out) not in read:
+                                    read.add((pre, src, out))
+                                    p["to"] |= room.readers(pre, gr, src, out)
                                 p["scenes"].add(scene)
+        for a in actors:
+            if is_placed(a.get("Gyaml")) and wired.get(id(a), set()) <= NOT_DRIVING:
+                fam(a["Gyaml"])["undriven"].setdefault("+".join(sorted(wired.get(id(a), ()))), set()).add(scene)
     return {"families": fams, "flags": flags}
 
 
@@ -185,18 +393,22 @@ def scan(romfs, log=print):
         scenes[os.path.basename(folder)] = (actors, groups)
     census = scan_graphs(scenes, graph)
     with open(os.path.join(romfs, "GameData", "GameDataList.Product.110.byml.zs"), "rb") as f:
-        tables = game_tables(byml.loads(dicts.decompress(f.read()))["Data"])
+        data = byml.loads(dicts.decompress(f.read()))["Data"]
+    tables = game_tables(data)
     flags = {}
     for name, use in census["flags"].items():
         table, reset = tables.get(murmur3(name), (None, None))
         if reset in SAVED:
             flags[name] = {"table": table, "read": sorted(use["read"]), "set": sorted(use["set"])}
+    visit, exps = visit_flags(census), expressions(census, data, flags)
     from .look_items import actor_components
     out = {}
     for fname, f in sorted(census["families"].items()):
         row = {"names": sorted(f["names"]), "placed": f["placed"], "nodes": f["nodes"], "scenes": sorted(f["scenes"]),
-               "inputs": sorted(f["inputs"]),
-               "plugs": {p: {"reads": v["reads"], "scenes": sorted(v["scenes"])} for p, v in sorted(f["plugs"].items())}}
+               "inputs": sorted(f["inputs"]), "from": {i: sorted(s) for i, s in sorted(f["from"].items())},
+               "undriven": {i: sorted(s) for i, s in sorted(f["undriven"].items())} if f["nodes"] else {},
+               "plugs": {p: {"reads": v["reads"], "scenes": sorted(v["scenes"]), "to": sorted(v["to"])}
+                         for p, v in sorted(f["plugs"].items())}}
         keys = set()
         for name in row["names"]:
             src = os.path.join(romfs, "Pack", "Actor", name + ".pack.zs")
@@ -211,7 +423,39 @@ def scan(romfs, log=print):
     log(f"sync census: {len(out)} families, {sum(r['placed'] for r in out.values())} placements, "
         f"{len(flags)} saved flags read or set by room graphs")
     return {"source": "romfs Banc + Logic + Pack/Actor + GameDataList (1.1.1)", "families": out,
+            "visit": {n: visit[n] for n in sorted(visit) if n not in flags}, "exps": exps,
             "flags": dict(sorted(flags.items()))}
+
+
+def _words(census):
+    """Every source and reader word of the families."""
+    for f in census["families"].values():
+        for words in list(f["from"].values()) + [p["to"] for p in f["plugs"].values()]:
+            yield from words
+
+
+def visit_flags(census):
+    """{flag: the sources of its setters} of every flag the families' words name (scan() keeps the ones no save has:
+    a room's own notes, as good as what sets them)."""
+    out, todo = {}, {w.split(":", 1)[1].split("@")[0].rstrip("&") for w in _words(census) if w.startswith(("flag:", "set:"))}
+    while todo:
+        name = todo.pop()
+        out[name] = sorted(census["flags"].get(name, {}).get("from", ()))
+        todo |= {w[5:].split("@")[0] for w in out[name] if w.startswith("flag:")} - set(out)
+    return out
+
+
+def expressions(census, data, flags):
+    """{BoolExp name: its operands}: a flag's name, "#hash" for a Bool no graph names, or "enum" (a story step)."""
+    from .census_rows import _int
+    names = {murmur3(n): n for n in census["flags"]}
+    rows = {_int(r["Hash"]) & 0xFFFFFFFF: r for r in data.get("BoolExp", ())}
+    out = {}
+    for exp in sorted({w[4:].split("@")[0] for w in _words(census) if w.startswith("exp:")}):
+        ops = [[_int(v) for v in op] for op in rows.get(murmur3(exp), {}).get("Values", ())]
+        out[exp] = sorted({names.get(op[1], f"#{op[1]:08x}") if op[0] == 0 else "enum"
+                           for op in ops if len(op) > 1 and op[0] != 2})  # 0 a Bool, 2 a constant, else an Enum compare
+    return out
 
 
 # ---------------------------------------------------------------- classify (no romfs)
@@ -223,6 +467,8 @@ SWITCH = re.compile(r"^Obj_(?:[A-Za-z]+_)*(?:EyeSwitch|StepSwitch|SwitchHit|Hamm
 PRESS_SWITCH = re.compile(r"^Obj_(?:[A-Za-z_]+_)?(?:StepSwitch|Stepswitch)(?:_|$)")
 # Inputs that only make, remove or reset an actor (room_objects.NOT_DRIVING)
 NOT_DRIVING = frozenset({"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp"})
+# The dream battles are one player's own (sync_census_reasons.txt): nothing there has to follow another game
+OWN_SCENES = frozenset({"DreamWorld"})
 
 
 def _read(repo, rel):
@@ -265,6 +511,7 @@ class Rules:
         (os.path.join(HOOK, "coop_objects_sync.cpp"), ("bool RemovedWhenTaken(", "bool IsShared(",
                                                         "bool IsOwnFollower(")),
         (os.path.join(HOOK, "coop_platforms.cpp"), ("bool IsDriver(",)),
+        (os.path.join(HOOK, "coop_spawn.cpp"), ("bool IsBombFlower(",)),
     )
 
     def __init__(self, repo=REPO):
@@ -281,6 +528,8 @@ class Rules:
         self.faller_prefixes = tuple(re.findall(r'starts_with\("([^"]+)"\)', faller))
         self.driver_parts = _array(_body(_read(repo, os.path.join(HOOK, "coop_platforms.cpp")), "bool IsDriver("),
                                    "kParts")
+        self.flower_prefixes = tuple(re.findall(r'starts_with\("([^"]+)"\)', _body(
+            _read(repo, os.path.join(HOOK, "coop_spawn.cpp")), "bool IsBombFlower(")))
 
     # coop_world.cpp
     def is_lock(self, n):
@@ -329,6 +578,10 @@ class Rules:
         return (n.startswith(tuple(self.taken_prefixes)) or any(p in n for p in self.taken_parts)
                 or n.startswith("Animal_") or self.is_breakable(n))
 
+    # coop_spawn.cpp IsBombFlower: the fruit a player lifts goes to the others as a bomb
+    def is_bomb_flower(self, n):
+        return n.startswith(self.flower_prefixes)
+
     # coop_platforms.cpp IsDriver
     def is_driver(self, n):
         if n.startswith(("GroundControlActor_", "GrouondControlActor_")):
@@ -359,6 +612,8 @@ TABLES = (
     ("pivot", "coop_pivot.h"),
     ("event result", "coop_event_result.cpp"),
 )
+
+EVENT_FILES = ("coop_live_places.cpp", "coop_event_result.cpp", "coop_shared_scenes.cpp", "coop_hallway.cpp")
 
 
 def _named(names, literal):
@@ -393,6 +648,13 @@ class Carriers:
             m = re.match(r"\s*\{Trigger::(\w+),.*//\s*([A-Za-z]\w*)\.(\w+)", line)
             if m and is_placed(m.group(2)):
                 self.event_plugs.setdefault(m.group(2), set()).add(m.group(3))
+        # The room events another player's game hears of: a live place, a result line, a shared scene, a hallway turn
+        self.events = set()
+        for name in EVENT_FILES:
+            text = re.sub(r"//.*", "", _read(repo, os.path.join(HOOK, name)))
+            self.events.update(l for l in _lits(text) if re.fullmatch(r"\w+", l))
+        # Land_ parts of the room whose life a hook table shares (the covers of the hidden holes)
+        self.lands = {l for l in _lits(_read(repo, os.path.join(HOOK, "coop_dungeon.cpp"))) if l.startswith("Land_")}
         story = _read(repo, os.path.join(HOOK, "coop_story.cpp"))
         self.story_items = {l for l in _lits(story) if l.startswith("Item_")}
         bean = _read(repo, os.path.join(HOOK, "coop_bean_spots.h"))
@@ -407,6 +669,7 @@ class Carriers:
                     if f.endswith((".cpp", ".h", ".inc", ".hpp")):
                         self.flags |= _lits(_read(repo, os.path.relpath(os.path.join(dp, f), repo)))
         # Left out of the shared lists on purpose: a literal that says "not shared" is no carrier.
+        self.hashes = {murmur3(l) for l in self.flags}
         self.not_shared = frozenset(_array(_read(repo, os.path.join(HOOK, "coop_dungeon.cpp")), "kNotShared"))
 
     @staticmethod
@@ -428,6 +691,8 @@ class Carriers:
             out.append(("take", LIFE_PLUGS))
         if any(r.is_driver(n) for n in names):
             out.append(("platforms", frozenset()))
+        if any(r.is_bomb_flower(n) for n in names):
+            out.append(("bomb fruit", frozenset()))
         if any(n in self.riders for n in names):
             out.append(("lift ride", frozenset({"RideOnPlayer", "RideOnCharacter"})))
         for label, table in (("switch share", self.switch_plugs), ("eye switch", self.eye_plugs)):
@@ -491,23 +756,170 @@ def derived(row):
             and not {"LifeRef", "AIInfoRef"} & set(row.get("pack", ())))
 
 
+# How a reason ends: it says the object follows shared state, or that nothing about it can differ
+PER_GAME, SCENERY = "(derived per game).", "(scenery)."
+
+
+def said(why):
+    """(verdict, detail) of a reasons line."""
+    return ("derived" if why.endswith(PER_GAME) else "scenery" if why.endswith(SCENERY) else "per player"), why
+
+
+class Follow:
+    """What follows shared state on its own (design-census-families-rest-0152 phase 8), read from the scan's wiring.
+
+    A family follows when it has an input that drives it (not only NOT_DRIVING ones), every source of those inputs is
+    shared (shared()), no source of any input is a saved flag nobody shares, and every plug of it that a graph reads
+    follows too: a torch lit by a player has shared inputs as well, but its Burning asks an event. An own Link's sensor
+    on a driving input does not follow: it starts the object in one game only (a falling ceiling, a climb wall).
+    One placement that no input drives keeps the whole family out (undriven(); the dream battles aside): the others'
+    wiring says nothing about it.
+    A family with a life and no AI (a chair an Iron Knuckle breaks) follows when its Dead sets the shared flag that
+    deletes it.
+
+    A plug follows when each reader is a setter of a shared or reasoned flag, an input of a decided family, an area or a
+    demo's actor, or an event the others hear of; never through a gate that needs another object's state too ("&":
+    two players can hold half each and neither game sees both). A mover's plugs (platforms) follow when its own inputs do.
+
+    Least fixpoint: a family or plug is in only when what it rests on is in already; nothing vouches for itself."""
+
+    def __init__(self, doc, carriers, reasons):
+        self.doc, self.carriers, self.reasons = doc, carriers, reasons
+        fams = doc["families"]
+        self.found = {f: carriers.of(r["names"]) for f, r in fams.items()}
+        self.why = {f: reasons.of("family", f) for f in fams}
+        self.families, self.plugs = {}, {}  # name -> what it follows, in words
+        before = None
+        while before != (len(self.families), len(self.plugs)):
+            before = (len(self.families), len(self.plugs))
+            for fname, row in sorted(fams.items()):
+                for plug, p in sorted(row["plugs"].items()):
+                    if (fname, plug) not in self.plugs and not self.plug_decided(fname, plug):
+                        why = self.plug(fname, row, p)
+                        if why:
+                            self.plugs[fname, plug] = why
+                if fname not in self.families and not self.found[fname] and not self.why[fname]:
+                    why = self.family(fname, row)
+                    if why:
+                        self.families[fname] = why
+
+    def flag(self, name, seen=()):
+        """True when a flag has the same value in every game: a shared list names it, or no save has it and everything
+        that sets it is shared."""
+        if name in self.carriers.not_shared or name in seen:
+            return False
+        if name in self.carriers.flags:
+            return True
+        froms = self.doc.get("visit", {}).get(name)
+        return bool(froms) and all(self.shared(w, (*seen, name)) for w in froms)
+
+    def expression(self, name):
+        ops = self.doc.get("exps", {}).get(name)
+        return bool(ops) and all(int(o[1:], 16) in self.carriers.hashes if o.startswith("#") else
+                                 o != "enum" and self.flag(o) for o in ops)
+
+    def plug_decided(self, fname, plug):
+        return any(plugs is ALL or plug in plugs for _, plugs in self.found.get(fname, ())) or \
+            bool(self.reasons.of("plug", f"{fname}.{plug}"))
+
+    def shared(self, word, seen=()):
+        kind, _, rest = word.partition(":")
+        rest = rest.split("@")[0]
+        name, _, plug = rest.rpartition(".")
+        if kind == "flag":
+            return self.flag(rest, seen)
+        if kind == "exp":
+            return self.expression(rest)
+        if kind == "asker":
+            return name in self.carriers.events
+        if kind == "actor":  # the boss sync; a cover's shared break
+            return name.startswith("Enemy_DungeonBoss_") or (plug in LIFE_PLUGS and name in self.carriers.lands)
+        if kind == "plug":
+            return (name, plug) in self.plugs or any(
+                plugs is ALL or plug in plugs for _, plugs in self.found.get(name, ()))
+        return False
+
+    def blocked(self, row):
+        """The saved flags among a family's sources that no shared list names."""
+        names = {w[5:].split("@")[0] for words in row.get("from", {}).values() for w in words if w.startswith("flag:")}
+        return sorted(n for n in names if n in self.doc["flags"] and not self.flag(n))
+
+    @staticmethod
+    def undriven(row):
+        """What is wired to the placements no input drives, as a set of "A+B" input names."""
+        return {i for i, scenes in row.get("undriven", {}).items() if set(scenes) - OWN_SCENES}
+
+    def driven(self, row):
+        """The sources of the inputs that drive a family; empty when there are none, one is not shared or a placement
+        has none."""
+        if self.undriven(row):
+            return []
+        words = {w for i, ws in row.get("from", {}).items() if i not in NOT_DRIVING for w in ws}
+        return sorted(words) if words and all(self.shared(w) for w in words) and not self.blocked(row) else []
+
+    def family(self, fname, row):
+        if not all((fname, p) in self.plugs or self.plug_decided(fname, p) for p in row["plugs"]):
+            return None
+        words = self.driven(row)
+        if words:
+            return "follows " + self.say(words)
+        dead = {w[4:] for w in row["plugs"].get("Dead", {}).get("to", ()) if w.startswith("set:")}
+        gone = {w[5:] for w in row.get("from", {}).get("Logic_Delete", ()) if w.startswith("flag:")}
+        if dead and dead == gone and set(row["from"]) == {"Logic_Delete"} \
+                and self.undriven(row) <= {"Logic_Delete"} and "AIInfoRef" not in row.get("pack", ()) \
+                and all(self.flag(n) for n in dead):
+            return "broken in one game, its flag removes it in the others: " + self.say(sorted("flag:" + n for n in gone))
+        return None
+
+    def plug(self, fname, row, p):
+        words = p.get("to", ())
+        if words and all(self.reader(w) for w in words):
+            return "only drives " + self.say(words)
+        if any(label == "platforms" for label, _ in self.found[fname]) and self.driven(row):
+            return "its mover follows " + self.say(self.driven(row))
+        return None
+
+    def reader(self, word):
+        kind, _, rest = word.partition(":")
+        if rest.endswith("&"):
+            return False
+        name = rest.rpartition(".")[0]
+        if kind == "set":
+            return self.flag(rest) or rest in self.carriers.not_shared or bool(self.reasons.of("flag", rest))
+        if kind == "input":  # a "(derived per game)" sentence rests on what drives the object: it cannot vouch for that
+            why = self.why.get(name)
+            return bool(self.found.get(name) or why and not why.endswith(PER_GAME)) or name in self.families
+        if kind == "asker":
+            return rest in self.carriers.events
+        return kind == "actor" and (name.startswith("Dm_") or "Area" in name)
+
+    @staticmethod
+    def say(words):
+        shown = [w.partition(":")[2] + (" (on reload)" if w.endswith("@once") else "") for w in words]
+        shown = [s.replace("@once", "") for s in shown]
+        return ", ".join(shown[:3]) + (f" +{len(shown) - 3}" if len(shown) > 3 else "")
+
+
 def classify(doc, carriers, reasons):
     """-> (families, plugs, flags, holes): rows of (key, verdict, detail); holes = sorted 'kind key' strings."""
     fam_rows, plug_rows, flag_rows, holes = [], [], [], []
+    follow = Follow(doc, carriers, reasons)
     for fname, row in sorted(doc["families"].items()):
-        found = carriers.of(row["names"])
-        why = reasons.of("family", fname)
+        found, why = follow.found[fname], follow.why[fname]
         if found:
             verdict, detail = "carried", ", ".join(label for label, _ in found)
         elif why:
-            verdict, detail = "per player", why
+            verdict, detail = said(why)
         elif scenery(row):
             verdict, detail = "scenery", "no logic node, no life, no AI in its pack"
         elif derived(row):
             verdict, detail = "derived", "made and removed by its room's logic only (inputs: " + \
                 (", ".join(row["inputs"]) or "none") + ")"
+        elif fname in follow.families:
+            verdict, detail = "derived", follow.families[fname]
         else:
-            verdict, detail = "HOLE", ""
+            blocked = follow.blocked(row)
+            verdict, detail = "HOLE", "reads flags nobody shares: " + ", ".join(blocked) if blocked else ""
             holes.append("family " + fname)
         fam_rows.append((fname, verdict, detail))
         for plug in sorted(row["plugs"]):
@@ -517,7 +929,9 @@ def classify(doc, carriers, reasons):
             if by:
                 pv, pd = "carried", ", ".join(by)
             elif pwhy or why:
-                pv, pd = "per player", pwhy or why
+                pv, pd = said(pwhy or why)
+            elif (fname, plug) in follow.plugs:
+                pv, pd = "derived", follow.plugs[fname, plug]
             else:
                 pv, pd = "HOLE", ""
                 holes.append("plug " + key)
@@ -572,7 +986,8 @@ def markdown(doc, carriers, reasons, undecided):
            f"- Families: {len(fams)} ({count(fams, 'carried')} carried, {count(fams, 'per player')} per player,"
            f" {count(fams, 'scenery')} scenery, {count(fams, 'derived')} derived, {count(fams, 'HOLE')} undecided)",
            f"- Plugs read by room graphs: {len(plugs)} ({count(plugs, 'carried')} carried,"
-           f" {count(plugs, 'per player')} per player, {count(plugs, 'HOLE')} undecided)",
+           f" {count(plugs, 'derived')} derived, {count(plugs, 'per player')} per player,"
+           f" {count(plugs, 'HOLE')} undecided)",
            f"- Saved flags read or set by room graphs: {len(flags)} ({count(flags, 'named')} named by a shared list,"
            f" {count(flags, 'per player')} per player, {count(flags, 'HOLE')} undecided)",
            "",
@@ -585,9 +1000,13 @@ def markdown(doc, carriers, reasons, undecided):
            "Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),",
            "event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's",
            "Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.",
-           "**derived** = made and removed by its room's logic only (no plug of it read, no input but create, delete,",
-           "reset, no life and no AI of its own): each game computes it from the flags and plugs that feed it,",
-           "which are census lines themselves.",
+           "bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).",
+           "**derived** = each game computes it from state that is shared: made and removed by its room's logic only (no",
+           "plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that",
+           "drives it (each placement has one) comes from a shared flag, a carried or derived plug, an event the other",
+           "games hear of or the boss (sync_census.py Follow; a sensor of the player's own Link does not count), or a reasons line says so.",
+           "A plug is derived when all it drives is a shared flag, a decided object, an area or such an event, and no gate",
+           "on the way needs another object's state too.",
            "",
            "## Families",
            "",
@@ -601,6 +1020,13 @@ def markdown(doc, carriers, reasons, undecided):
     for key, v, d in plugs:
         fname, plug = key.split(".", 1)
         out.append(f"| `{key}` | {doc['families'][fname]['plugs'][plug]['reads']} | {shown(v)} | {_cell(d)} |")
+    once = sorted({(f, i, w.split(":", 1)[1].split("@")[0]) for f, row in doc["families"].items()
+                   for i, words in row.get("from", {}).items() for w in words if w.endswith("@once")})
+    verdict = {f: v for f, v, _ in fams}
+    out += ["", "## Inputs the room reads only when it loads", "",
+            "Behind a gate with UpdateOnce: a flag from another game shows here after a reload.", "",
+            "| Family | Input | Source | Family verdict |", "|---|---|---|---|"]
+    out += [f"| `{f}` | `{i}` | `{w}` | {shown(verdict[f])} |" for f, i, w in once]
     out += ["", "## Saved flags read or set by room graphs, not named by a shared list", "",
             "Flags a hook or host list names are only counted above.", "",
             "| Flag | Table | Read in | Set in | Verdict | Reason |", "|---|---|---|---|---|---|"]
@@ -618,10 +1044,10 @@ def write_data(doc, path=DATA):
     line = lambda k, v: json.dumps(k) + ": " + json.dumps(v, sort_keys=True, separators=(",", ":"))  # noqa: E731
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("{\n" + json.dumps("source") + ": " + json.dumps(doc["source"]) + ",\n")
-        for part in ("families", "flags"):
+        for part in ("families", "visit", "exps", "flags"):
             rows = sorted(doc[part].items())
             f.write(json.dumps(part) + ": {\n" + ",\n".join(line(k, v) for k, v in rows) + "\n}")
-            f.write(",\n" if part == "families" else "\n")
+            f.write(",\n" if part != "flags" else "\n")
         f.write("}\n")
 
 

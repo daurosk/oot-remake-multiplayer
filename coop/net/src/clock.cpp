@@ -1,5 +1,6 @@
 #include "coop/net/clock.hpp"
 
+#include <algorithm>
 #include <limits>
 
 namespace coop::net {
@@ -52,6 +53,47 @@ std::optional<std::int64_t> ClockEstimator::offset_us() const {
   }
   return best->offset_us;
 }
+
+std::int64_t SlewedTime::offset(std::uint64_t local_us, std::int64_t target_us) {
+  if (!started_) {
+    started_ = true;
+    shown_ = target_us;
+    started_at_ = local_us;
+    at_ = local_us;
+    ++steps_;
+    return shown_;
+  }
+  if (local_us < at_) at_ = local_us;  // a local clock that went back: no budget, never a wrap
+  // |target - shown| through u64: the difference of two i64 may not fit an i64.
+  const bool up = target_us > shown_;
+  const std::uint64_t gap = up ? static_cast<std::uint64_t>(target_us) - static_cast<std::uint64_t>(shown_)
+                               : static_cast<std::uint64_t>(shown_) - static_cast<std::uint64_t>(target_us);
+  if (gap == 0) {
+    at_ = local_us;
+    return shown_;
+  }
+  if (gap > kMaxSlewUs) {
+    shown_ = target_us;
+    at_ = local_us;
+    ++steps_;
+    largest_step_us_ = std::max(largest_step_us_, gap);
+    return shown_;
+  }
+  const bool settling = local_us - started_at_ < kSettleUs;  // a clock gone back before the start wraps: not settling
+  const std::uint64_t us_per_slew_us = 100 / (settling ? kSettlePercent : kRatePercent);
+  const std::uint64_t budget = (local_us - at_) / us_per_slew_us;
+  if (budget >= gap) {
+    shown_ = target_us;
+    at_ = local_us;
+  } else {
+    // budget < gap <= kMaxSlewUs: fits an i64. The unspent remainder of local time is kept for the next read.
+    shown_ += up ? static_cast<std::int64_t>(budget) : -static_cast<std::int64_t>(budget);
+    at_ += budget * us_per_slew_us;
+  }
+  return shown_;
+}
+
+void SlewedTime::reset() { *this = SlewedTime{}; }
 
 std::uint64_t apply_offset(std::uint64_t time_us, std::int64_t offset_us) {
   if (offset_us >= 0) {

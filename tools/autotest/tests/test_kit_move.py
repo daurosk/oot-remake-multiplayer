@@ -49,8 +49,7 @@ class Sim:
         self.cam_yaw, self.cam_pitch = 0.0, 0.0
         self.aim_stick = "right"
         self.has_view = True
-        self.grab_needed = False   # a block moves only after A was held 30 frames at it (prompt "Grab"); a tap climbs
-        self.grabbed = False
+        self.grabbed = False       # a block moves only after A was held 30 frames at it (prompt "Grab"); a tap climbs
         self.a_held = 0
         self.wrote_yaw = 0         # `face` lines seen (a written yaw; the kit must turn with the stick)
         self.drift = 0.0           # degrees a frame the view drifts while drawing with no stick (a wobble)
@@ -114,6 +113,7 @@ class Sim:
         return {"ok": True}
 
     def step(self, frames=1):
+        self._drop_grab()
         self._frames(frames)
         return {"ok": True, "state": self.state()}
 
@@ -235,9 +235,19 @@ class Sim:
         nx = self.pos[0] + math.sin(math.radians(yaw)) * step
         nz = self.pos[2] + math.cos(math.radians(yaw)) * step
         for a in self.actors:
+            if a.get("block") and self.grabbed and math.hypot(nx - a["pos"][0], nz - a["pos"][2]) >= 0.9:
+                a["pos"][0] += nx - self.pos[0]              # a pull: the held block comes along
+                a["pos"][2] += nz - self.pos[2]
             if a.get("block") and math.hypot(nx - a["pos"][0], nz - a["pos"][2]) < 0.9:
-                if self.grab_needed and not self.grabbed:
-                    self.prompt = "Grab"
+                if not self.grabbed:
+                    # The game's grab area: 0.1 m to either side of a face's middle line, the feet 0 to 0.25 m above the
+                    # block's base (0.1 m margin). Leaning on with no grab climbs the block.
+                    d = (self.pos[0] - a["pos"][0], self.pos[2] - a["pos"][2])
+                    up = self.pos[1] - a["pos"][1]
+                    self.prompt = "Grab" if min(abs(d[0]), abs(d[1])) <= 0.1 and -0.1 <= up <= 0.35 else None
+                    self.leaned = getattr(self, "leaned", 0) + 1
+                    if self.leaned > 40:
+                        self.pos[1] += 1.0
                     return
                 self.lean += 1
                 if self.lean < self.lean_needed:
@@ -591,19 +601,32 @@ class Push(unittest.TestCase):
         self.assertEqual(r["moved_m"], 0.0)
         self.assertEqual(g.frame - 100, frames_before)    # only frames that ran are counted
 
+    def test_an_event_on_the_walk_is_not_grabbed_over(self):
+        g = Sim(actors=[block()])
+        walk = km.pc.walk_to
+
+        def walk_into_event(*a, **k):
+            return dict(walk(*a, **k), arrived=False, reason="event")
+        km.pc.walk_to = walk_into_event
+        try:
+            r = km.push(g, 3, 2.0, name="Obj_PushBlock")
+        finally:
+            km.pc.walk_to = walk
+        self.assertEqual(r["result"], "not reached", r)
+        self.assertEqual(r["moved_m"], 0.0)
+
     def test_holds_a_to_grab_before_the_stick(self):
         g = Sim(actors=[block()])
-        g.grab_needed = True
         r = km.push(g, 3, 2.0, name="Obj_PushBlock")
         self.assertEqual(r["result"], "pushed", r)
-        self.assertEqual(r["grab"], {"prompt": "Grab", "held": True, "after": "Empty"})
+        self.assertEqual((r["grab"]["prompt"], r["grab"]["held"], r["grab"]["after"]), ("Grab", True, "Empty"))
         self.assertEqual(g.pos[1], 0.0)   # not climbed onto it
-        self.assertEqual(g.dropped, 0)    # A held through the push: the grab never let go
+        self.assertEqual(g.dropped, 1)    # A held through the push: let go once, at the end
+        self.assertFalse(g.grabbed)
 
     def test_input_order_a_then_a_with_the_stick(self):
         # The by-hand order: A alone GRAB_FRAMES, then A with the stick toward the block, never the stick alone.
         g = Sim(actors=[block()])
-        g.grab_needed = True
         g.cam_yaw = 30.0                  # a camera not along the push: the stick must be turned for it
         calls, orig_input, orig_move = [], g.input, g.move
 
@@ -625,31 +648,57 @@ class Push(unittest.TestCase):
             self.assertEqual(c[0], "input", calls)            # no `move`: it would let go of A
             self.assertEqual(c[2], ["A"], c)
             self.assertEqual(c[1], [30.0, 1.0], c)            # world yaw 0 with the camera at 30: 30 to the right
-        self.assertEqual(g.dropped, 0)
 
     def test_without_the_grab_the_block_does_not_move(self):
         g = Sim(actors=[block()])
-        g.grab_needed = True
         orig = g.input
         g.input = lambda stick=None, buttons=(), frames=1, rstick=None: orig(stick, [b for b in buttons if b != "A"],
                                                                              frames, rstick)
         r = km.push(g, 3, 2.0, name="Obj_PushBlock")
-        self.assertEqual(r["result"], "stuck", r)
+        self.assertEqual(r["result"], "not grabbed", r)
         self.assertEqual(r["moved_m"], 0.0)
 
     def test_a_tap_climbs_onto_it_and_is_reported(self):
         g = Sim(actors=[block()])
-        g.grab_needed = True
         orig = g.input
         g.input = lambda stick=None, buttons=(), frames=1, rstick=None: orig(stick, buttons, min(frames, 4), rstick)
         r = km.push(g, 3, 2.0, name="Obj_PushBlock")
-        self.assertEqual(r["result"], "stuck", r)
+        self.assertEqual(r["result"], "not grabbed", r)
         self.assertIn("climbed onto the block", r["reason"])
 
-    def test_no_prompt_presses_nothing(self):
-        g = Sim(actors=[block()])
+    def test_no_prompt_presses_nothing_and_does_not_climb(self):
+        g = Sim(actors=[block(pos=(0.0, 0.6, 3.0))])         # its base is above his feet: the game offers no grab
         r = km.push(g, 3, 2.0, name="Obj_PushBlock")
-        self.assertEqual(r["grab"], {"prompt": None, "held": False})
+        self.assertEqual(r["result"], "no prompt", r)
+        self.assertFalse(r["grab"]["held"])
+        self.assertIn("0 to 0.25 m above the base", r["reason"])
+        self.assertEqual((g.pos[1], r["moved_m"]), (0.0, 0.0))
+
+    def test_steps_onto_the_middle_line_of_the_face(self):
+        # The walk may end 0.3 m to the side; the game offers Grab only within 0.1 m of the middle.
+        for x in (0.28, -0.28):
+            g = Sim(pos=(x, 0.0, 1.8), actors=[block()])
+            r = km.push(g, 3, 1.0, name="Obj_PushBlock")
+            self.assertEqual(r["result"], "pushed", r)
+            self.assertLessEqual(abs(r["grab"]["side_m"]), 0.1)
+
+    def test_pulls_steps_toward_him(self):
+        g = Sim(actors=[block()])
+        r = km.push(g, 3, name="Obj_PushBlock", pull=True, steps=2)
+        self.assertEqual(r["result"], "pulled", r)
+        self.assertEqual(r["yaw"], 180.0)
+        self.assertGreaterEqual(r["moved_m"], 1.35)
+        self.assertLess(r["block"]["to"][2], 1.7)
+
+    def test_no_yaw_takes_the_nearest_face(self):
+        g = Sim(pos=(0.5, 0.0, 0.0), actors=[block()])
+        self.assertEqual(km.push(g, 3, 1.0)["yaw"], 0.0)
+
+    def test_interact_with_creeps_into_the_prompt(self):
+        g = Sim(actors=[block()])
+        r = ph.interact_with(g, 3, "Obj_PushBlock", near_m=1.2)
+        self.assertTrue(r["pressed"], r)
+        self.assertGreater(r["crept"], 0)
 
     def test_no_list_and_gone(self):
         g = Sim(actors=[block()])
@@ -784,7 +833,7 @@ class Mcp(unittest.TestCase):
         out = g._call("jump", {"x": 0, "z": 1})
         self.assertEqual(out["result"], "landed")
         out = g._call("push", {"id": 7, "name": "Obj_Eye", "distance_m": 1})
-        self.assertEqual(out["result"], "slipped")   # (an eye is no block: Link walks past it)
+        self.assertEqual(out["result"], "no prompt")   # (an eye is no block: nothing to grab)
 
     def test_bad_arguments_are_refused(self):
         g = self.game(Sim(actors=[eye()]))

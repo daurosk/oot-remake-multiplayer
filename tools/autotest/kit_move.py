@@ -35,7 +35,15 @@ PUSH_STUCK_LOOKS = 6      # a block starts to slide only after Link has leaned o
 PUSH_STAND_M = 1.2        # Link starts this far from the block's centre, on the side away from the push
 PUSH_DONE_M = 0.15        # the block counts as pushed when it is this close to the distance asked
 GRAB_FRAMES = 30          # A held this long on a block grabs it (a short tap climbs onto it instead)
-GRAB_LEAN_FRAMES = 24     # at most this much leaning on the block, 4 frames a look, for the A prompt to come
+GRAB_LEAN_FRAMES = 32     # at most this much leaning on the block, 4 frames a look, for the Grab prompt to come
+GRAB_LEAN_STRENGTH = 0.5  # the stick while leaning: a walk, so he stops against the block
+GRAB_TRIES = 2            # walks to the face before giving up on the prompt
+FACE_MAX_M = 3.0          # a big block: Link stopped against its face at most this far from its centre
+LET_GO_FRAMES = 30        # after A is let go, before the block is measured
+LINE_TOL_M = 0.05         # Link this near the middle line of the block's face (the game's grab area: about 0.1 m)
+LINE_TOL_DEG = 5.0        # and facing within this of square to it
+LINE_ROUNDS = 40          # light sideways pushes of the stick at most
+PUSH_STEP_LEN_M = 0.75    # one step: half a 1.5 m block (the block's PushPerBlock is 2)
 JUMP_STEP_M = 0.1         # a run look that brings Link less than this nearer made no progress
 FALL_M = 1.0              # landing this far below `land_y`: fell
 RESPAWN_M = 3.0           # Link moved this far between two looks without running there: put back (a pit, a void)
@@ -566,22 +574,67 @@ def climb(client, up=True, to_y=None, face=None, max_frames=MAX_FRAMES, chunk=CH
 
 # --- push -------------------------------------------------------------------------------------------------------------
 
-def push(client, ident, distance_m, name=None, yaw=None, max_frames=MAX_FRAMES, chunk=CHUNK,
-         stuck_looks=PUSH_STUCK_LOOKS, stand_m=PUSH_STAND_M):
-    """Push the block `ident` (+ `name`, from the world list) `distance_m` metres along world yaw `yaw` (none: the
-    direction from Link to the block). Link walks to the block's far side from the push (`stand_m` from its centre),
-    turns to it with the stick and leans on it until A offers something (the game's "Grab"), holds A `GRAB_FRAMES` to grab (a short tap
-    would climb onto it), then pushes with the stick at full with A still held (a frame without A lets go), a look
-    every `chunk` frames. `grab` says what A offered
-    and whether it was held.
+def _across(pos, x, z, yaw):
+    """How far `pos` is to the right-hand side (yaw + 90) of the line through (x, z) along `yaw`."""
+    r = math.radians(yaw + 90.0)
+    return (pos[0] - x) * math.sin(r) + (pos[2] - z) * math.cos(r)
 
-    Results: `pushed` (the block moved the distance), `stuck` (it did not move for `stuck_looks` looks while Link stayed
-    on it: it is blocked, at its end, or not a block that moves), `slipped` (Link moved but the block did not: he slid
-    off its side), `stopped` (the bridge refused the move: no camera, an event; no frame ran), `not reached` (the walk to the block's side stopped), or a stop (gone, no world list, scene changed,
-    event, hurt, timed out). `moved_m` is how far the block went along the push."""
+
+def _line_up(client, x, z, yaw, out):
+    """Step Link sideways onto the line through (x, z) along `yaw` (light pushes of the stick), then turn him along it.
+    Returns (state, stop): `stop` is a (result, reason) or None."""
+    st = _st(client)
+    for _ in range(LINE_ROUNDS):
+        pos = _pos(st)
+        if pos is None:
+            return st, ("stuck", pc.no_position_reason(st))
+        side = _across(pos, x, z, yaw)
+        if abs(side) <= LINE_TOL_M:
+            break
+        why = _refused(client.move((yaw + (-90.0 if side > 0 else 90.0)) % 360, ph.TURN_STRENGTH, ph.TURN_FRAMES,
+                                   check=False))
+        if why:
+            return st, ("stopped", "move refused: " + why)
+        out["frames"] += ph.TURN_FRAMES
+        st = _st(client)
+    pos, r = _pos(st), math.radians(yaw)
+    t = ph.turn_to(client, pos[0] + 20.0 * math.sin(r), pos[2] + 20.0 * math.cos(r), tol=LINE_TOL_DEG)
+    out["turn"] = t
+    out["frames"] += t["frames"]
+    st = _st(client)
+    if not t["turned"]:
+        return st, ("stopped" if "refused" in t["reason"] else "stuck", "the turn to the block: " + t["reason"])
+    return st, None
+
+
+def _is_grab(prompt):
+    return isinstance(prompt, str) and prompt.strip().lower() == "grab"
+
+
+def push(client, ident, distance_m=None, name=None, yaw=None, max_frames=MAX_FRAMES, chunk=CHUNK,
+         stuck_looks=PUSH_STUCK_LOOKS, stand_m=PUSH_STAND_M, pull=False, steps=None):
+    """Grab the block `ident` (+ `name`, from the world list) and push it, or `pull` it, `distance_m` metres (or `steps`
+    of PUSH_STEP_LEN_M) along world yaw `yaw`, the way the BLOCK goes. No yaw: the compass way nearest to Link's own
+    side of it (a push away from him, a pull toward him); the list has no turn of a block, so give `yaw` for a block
+    that is not square to the compass.
+
+    The game offers "Grab" only near the middle of one of the block's four faces: about 0.1 m to either side of the
+    face's middle line, facing it, feet no lower than the block's base and at most about 0.25 m above it. So Link
+    walks to the face, steps sideways onto its middle line, turns square to it and leans on it, a few frames a look,
+    until A offers "Grab". Then A is held `GRAB_FRAMES` (a short tap climbs), the stick pushes or pulls with A still
+    held (a frame without A lets go), and A is let go at the end. With no prompt he never goes on leaning: that makes
+    him climb the block. He steps back and tries once more, then stops.
+
+    Results: `pushed` / `pulled`, `no prompt` (the reason has where he stood against what the game asks), `not grabbed`
+    (A was held on the prompt and nothing took), `stuck` (grabbed, but it did not move for `stuck_looks` looks), `slipped`
+    (Link left the block), `stopped` (the bridge refused a move), `not reached` (the walk to the face stopped), or a stop
+    (gone, no world list, scene changed, event, hurt, timed out). `moved_m` is how far the block went along the way
+    asked, measured again after the let-go."""
     st = _st(client)
     out = _base(st)
-    out.update(moved_m=0.0, block=None)
+    out.update(moved_m=0.0, block=None, grab={"prompt": None, "held": False})
+    if distance_m is None:
+        distance_m = (1 if steps is None else steps) * PUSH_STEP_LEN_M
     a, w = ph._look(client, ident)
     stop = ph._no_list(w)
     if stop:
@@ -594,50 +647,96 @@ def push(client, ident, distance_m, name=None, yaw=None, max_frames=MAX_FRAMES, 
     if link is None or not start:
         return _out(out, "stuck", pc.no_position_reason(st) if link is None else "the block has no position", st)
     if yaw is None:
-        yaw = pc.yaw_to(link, start[0], start[2]) % 360
+        face = round(pc.yaw_to(link, start[0], start[2]) / 90.0) * 90.0
+        yaw = face + (180.0 if pull else 0.0)
     yaw = float(yaw) % 360
+    face = (yaw + 180.0) % 360 if pull else yaw          # the way Link looks at the block
     dx, dz = math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
-    out.update(block={"id": a.get("id"), "name": name, "from": start}, yaw=round(yaw, 1))
-    stand = (start[0] - dx * stand_m, start[2] - dz * stand_m)
-    r = pc.walk_to(client, stand[0], stand[1], tolerance=0.3, max_frames=min(240, max_frames))
-    out["frames"] += r.get("frames", 0)
-    st = pc.game_of(r["state"]) if isinstance(r.get("state"), dict) else _st(client)
-    if not r.get("arrived"):
-        return _out(out, "not reached", "the walk to the block's side: " + str(r.get("reason")), st)
-    t = ph.turn_to(client, start[0], start[2])
-    out["turn"] = t
-    out["frames"] += t["frames"]
+    fx, fz = math.sin(math.radians(face)), math.cos(math.radians(face))
+    out.update(block={"id": a.get("id"), "name": name, "from": start}, yaw=round(yaw, 1), pull=bool(pull))
+    watch = None
+    for attempt in range(GRAB_TRIES):
+        r = pc.walk_to(client, start[0] - fx * stand_m, start[2] - fz * stand_m, tolerance=0.3,
+                       max_frames=min(240, max_frames))
+        out["frames"] += r.get("frames", 0)
+        if not r.get("arrived"):
+            st = pc.game_of(r["state"]) if isinstance(r.get("state"), dict) else _st(client)
+            at = _pos(st)
+            # A block wider than `stand_m` stops him short of the point: against the right face is near enough.
+            why = str(r.get("reason"))
+            if not at or not r.get("frames") or why.startswith(("scene changed", "loading", "event", "move refused")) \
+                    or abs(_across(at, start[0], start[2], face)) > 0.6 \
+                    or not 0.5 < (start[0] - at[0]) * fx + (start[2] - at[2]) * fz < FACE_MAX_M:
+                return _out(out, "not reached", "the walk to the block's side: " + why, st)
+        st, stop = _line_up(client, start[0], start[2], face, out)
+        if stop:
+            return _out(out, stop[0], stop[1], st)
+        watch = watch or _Watch(st)
+        floor = _pos(st)[1]
+        leaned, touching, last = 0, 0, _pos(st)
+        while not _is_grab(st.get("prompt")) and leaned < GRAB_LEAN_FRAMES and touching < 2:
+            why = _refused(client.move(face, GRAB_LEAN_STRENGTH, 4, check=False))
+            if why:
+                return _out(out, "stopped", "move refused: " + why, st)
+            leaned += 4
+            out["frames"] += 4
+            st = _st(client)
+            stop = watch.stop(st)
+            if stop:
+                return _out(out, stop.split(" (")[0], stop, st)
+            pos = _pos(st) or last
+            touching = touching + 1 if math.dist(pos, last) < 0.01 else 0      # he stands against it: no more leaning
+            last = pos
+        if _is_grab(st.get("prompt")):
+            break
+    pos = _pos(st) or link
+    off = (face - float(st.get("facing") or 0.0) + 180.0) % 360.0 - 180.0
+    out["grab"] = {"prompt": st.get("prompt"), "held": False, "tries": attempt + 1,
+                   "side_m": round(_across(pos, start[0], start[2], face), 2),
+                   "gap_m": round((start[0] - pos[0]) * fx + (start[2] - pos[2]) * fz, 2),
+                   "above_base_m": round(pos[1] - start[1], 2), "facing_off": round(off, 1)}
+    g = out["grab"]
+    if not _is_grab(g["prompt"]):
+        why = "A offers %s, not Grab, after %d tries: Link is %.2f m to the side of the face's middle, %.2f m from " \
+              "the block's centre, feet %.2f m above its base, %.0f degrees off" \
+              % (g["prompt"] or "nothing", g["tries"], g["side_m"], g["gap_m"], g["above_base_m"], g["facing_off"])
+        if pos[1] > floor + 0.5:
+            why += "; he climbed onto it"
+        elif not -0.1 <= g["above_base_m"] <= 0.35:
+            why += "; the game wants the feet 0 to 0.25 m above the base: try another face"
+        elif abs(g["side_m"]) > 0.1:
+            why += "; the game wants him within 0.1 m of the middle: something stands in the way"
+        return _out(out, "no prompt", why, st)
+    client.input(None, ["A"], GRAB_FRAMES)
+    out["frames"] += GRAB_FRAMES
     st = _st(client)
-    if not t["turned"]:
-        return _out(out, "stopped" if "refused" in t["reason"] else "stuck", "the turn to the block: " + t["reason"], st)
-    watch = _Watch(st)
-    # The grab: lean on the block until A offers something, then hold A (a tap climbs onto the block). A and the
-    # stick then push; without a prompt nothing is pressed and the stick alone leans on it as before.
-    leaned = 0
-    while ph.no_prompt(st.get("prompt")) and leaned < GRAB_LEAN_FRAMES:
-        why = _refused(client.move(yaw, 1.0, 4, check=False))
-        if why:
-            return _out(out, "stopped", "move refused: " + why, st)
-        leaned += 4
-        out["frames"] += 4
-        st = _st(client)
-        stop = watch.stop(st)
-        if stop:
-            return _out(out, stop.split(" (")[0], stop, st)
-    out["grab"] = {"prompt": st.get("prompt"), "held": False}
-    if not ph.no_prompt(st.get("prompt")):
-        client.input(None, ["A"], GRAB_FRAMES)
-        out["frames"] += GRAB_FRAMES
-        st = _st(client)
-        out["grab"].update(held=True, after=st.get("prompt"))
-        now = _pos(st)
-        if now and link and now[1] > link[1] + 0.5:
-            return _out(out, "stuck", "Link went up %.2f m: he climbed onto the block instead of grabbing it"
-                        % (now[1] - link[1]), st)
-        stop = watch.stop(st)
-        if stop:
-            return _out(out, stop.split(" (")[0], stop + " while grabbing", st)
-    still, last_moved, last_link = 0, 0.0, _pos(st)
+    g.update(held=True, after=st.get("prompt"))
+    now = _pos(st)
+    if now and now[1] > floor + 0.5:
+        return _out(out, "not grabbed", "Link went up %.2f m: he climbed onto the block instead of grabbing it"
+                    % (now[1] - floor), st)
+    stop = watch.stop(st)
+    if stop:
+        return _out(out, stop.split(" (")[0], stop + " while grabbing", st)
+    if _is_grab(st.get("prompt")):
+        return _out(out, "not grabbed", "A was held %d frames and still offers Grab" % GRAB_FRAMES, st)
+
+    def moved_now(p):
+        return (p[0] - start[0]) * dx + (p[2] - start[2]) * dz
+
+    def let_go(result, reason):
+        """A and the stick are up: wait for the block to come to rest, then measure it."""
+        client.step(LET_GO_FRAMES)
+        out["frames"] += LET_GO_FRAMES
+        b, _ = ph._look(client, ident)
+        if not ph._gone(b, name) and b.get("pos"):
+            out["moved_m"] = round(moved_now(b["pos"]), 2)
+            out["block"]["to"] = b["pos"]
+        end = _st(client)
+        g["let_go"] = True
+        return _out(out, result, reason + "; %.2f m after the let-go" % out["moved_m"], end)
+
+    still, last_moved = 0, 0.0
     while True:
         a, w = ph._look(client, ident)
         st = _st(client)
@@ -647,37 +746,29 @@ def push(client, ident, distance_m, name=None, yaw=None, max_frames=MAX_FRAMES, 
         if ph._gone(a, name):
             return _out(out, "gone", "the block left the list", st)
         p = a.get("pos") or start
-        moved = (p[0] - start[0]) * dx + (p[2] - start[2]) * dz
+        moved = moved_now(p)
         out["moved_m"] = round(moved, 2)
         link = _pos(st)
         out["trace"].append([out["frames"], round(moved, 2)])
         if moved >= distance_m - PUSH_DONE_M:
-            return _out(out, "pushed", "the block moved %.2f m" % moved, st)
-        if moved - last_moved < PUSH_STEP_M:
-            still += 1
-            if link and last_link and math.hypot(link[0] - p[0], link[2] - p[2]) > stand_m + 1.0:
-                return _out(out, "slipped", "Link is %.1f m from the block and it did not move: he slid off its side"
-                            % math.hypot(link[0] - p[0], link[2] - p[2]), st)
-        else:
-            still = 0
+            return let_go("pulled" if pull else "pushed", "the block moved %.2f m" % moved)
+        if link and math.hypot(link[0] - p[0], link[2] - p[2]) > max(stand_m, g["gap_m"]) + 1.0:
+            return let_go("slipped", "Link is %.1f m from the block: he let go of it"
+                          % math.hypot(link[0] - p[0], link[2] - p[2]))
+        still = still + 1 if moved - last_moved < PUSH_STEP_M else 0
         if still >= stuck_looks:
-            return _out(out, "stuck", "the block did not move for %d frames (moved %.2f m of %.2f): blocked, at its "
-                        "end, or not a block that moves" % (still * chunk, moved, distance_m), st)
+            return let_go("stuck", "grabbed, but the block did not move for %d frames (moved %.2f m of %.2f): blocked, "
+                          "or at its end" % (still * chunk, moved, distance_m))
         if out["frames"] >= max_frames:
-            return _out(out, "timed out", "the block moved %.2f m of %.2f" % (moved, distance_m), st)
-        last_moved, last_link = moved, link
+            return let_go("timed out", "the block moved %.2f m of %.2f" % (moved, distance_m))
+        last_moved = moved
         n = min(chunk, max_frames - out["frames"])
-        if out["grab"]["held"]:
-            # A stays held with the stick (by hand: A, then A and the stick): a frame without A lets go of the block.
-            # `move` presses no button, so the stick comes from the camera view, as the bridge turns it.
-            stick = move_stick(st.get("view"), yaw)
-            if stick is None:
-                return _out(out, "stopped", "no camera view in the state for the stick (A must stay held)", st)
-            client.input(stick, ["A"], n)
-        else:
-            why = _refused(client.move(yaw, 1.0, n, check=False))
-            if why:
-                return _out(out, "stopped", "move refused: " + why, st)
+        # A stays held with the stick: a frame without A lets go of the block. `move` presses no button, so the stick
+        # comes from the camera view, as the bridge turns it.
+        stick = move_stick(st.get("view"), yaw)
+        if stick is None:
+            return let_go("stopped", "no camera view in the state for the stick (A must stay held)")
+        client.input(stick, ["A"], n)
         out["frames"] += n
 
 

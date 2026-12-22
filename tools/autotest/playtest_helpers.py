@@ -364,6 +364,27 @@ def interact(client, what="talk", frames=PRESS_FRAMES):
             "event": after.get("event"), "frames": 2 * frames}
 
 
+CREEP_FRAMES = 24      # interact_with: at most this many frames of small steps, 4 a look, for the A prompt to come
+
+
+def creep_to_prompt(client, point):
+    """The A prompt comes only in the small area an object gives it (a chest: close in front), often nearer than the
+    walk stops. Small steps toward `point` until A offers something, he stands against it, or CREEP_FRAMES ran.
+    Returns the frames used."""
+    used, still = 0, 0
+    st = pc.game_of(client.state())
+    scene = st.get("scene")
+    while no_prompt(st.get("prompt")) and used < CREEP_FRAMES and still < 2 and st.get("pos") and not st.get("event") \
+            and st.get("scene") == scene and not st.get("loading"):
+        was = st["pos"]
+        if not client.move(pc.yaw_to(was, point[0], point[2]) % 360, 0.5, 4, check=False).get("ok"):
+            break
+        used += 4
+        st = pc.game_of(client.state())
+        still = still + 1 if st.get("pos") and math.dist(was, st["pos"]) < 0.01 else 0
+    return used
+
+
 def interact_with(client, ident, name=None, near_m=INTERACT_M, max_frames=MAX_FRAMES):
     """go_to_actor, face it, then interact (A only when the state's prompt says an action is there). Returns
     interact's answer with `walk` (go_to_actor's); when the walk or the turn did not get there, `result` says why and
@@ -374,7 +395,11 @@ def interact_with(client, ident, name=None, near_m=INTERACT_M, max_frames=MAX_FR
     f = face(client, ident, name or (g.get("actor") or {}).get("name"))
     if not f["faced"]:
         return {"result": "not faced: %s" % f["reason"], "pressed": False, "walk": g}
-    return dict(interact(client, "interact with"), walk=g)
+    crept = creep_to_prompt(client, f["actor"]["pos"])
+    out = dict(interact(client, "interact with"), walk=g, crept=crept)
+    if "frames" in out:
+        out["frames"] += crept
+    return out
 
 
 def _death(client, line, name, ident, out, death_frames=None):

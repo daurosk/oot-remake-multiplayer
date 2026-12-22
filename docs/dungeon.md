@@ -368,6 +368,11 @@ its own AI (`AnimeDriven`; the controller rumbles while it turns). Its direction
   (the grab prompt)`, or `A does <name> (n) (no grab prompt: another target is picked before the bars; mode ...,
   N targets, pick range [S, E): i:type ...)`. No Grab line at all while standing at a bar means the bars sent none
   (the floor line then says why).
+- **A push block's Grab** (`Obj_MovableBox_A_01`, read from its pack, 2026-12-22): four attention clients, one a face,
+  each with three checks that must all pass: an `AreaFan` (45 degrees, 1.0 m, grown from the player), an `AreaBox` 0.75 m
+  from the centre along the block's own axis (no size to the sides, only the 0.1 m margin; 0 to 0.25 m up from the
+  block's base) and a clear `Line`. So Link has to stand near the middle of a face with his feet about level with the
+  block's base. Leaning on it for a while climbs it (its material's `Wall_DelayClamber`).
 - Tests: `tests/lichii/pivot_test.cpp`.
 
 ## Locked doors (branch `locked-doors`)

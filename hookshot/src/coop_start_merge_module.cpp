@@ -11,6 +11,7 @@
 #include <system_error>
 #include <vector>
 
+#include "coop/protocol/ini_text.hpp"
 #include "coop_match_host.h"
 #include "coop_original.h"
 #include "coop_profile_mods.h"
@@ -141,7 +142,7 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
             std::ifstream in(t, std::ios::binary);
             std::ostringstream s;
             s << in.rdbuf();
-            options = s.str();
+            options = coop::protocol::ini_text(s.str());   // (fix-coop-ini-bom-0152)
             break;
         }
     }
@@ -168,7 +169,7 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
                 std::ifstream in(t, std::ios::binary);
                 std::ostringstream s;
                 s << in.rdbuf();
-                coop_ini = s.str();
+                coop_ini = coop::protocol::ini_text(s.str());   // (fix-coop-ini-bom-0152)
                 break;
             }
             for (auto& l : CoopMatchHost::BootRestore(profile, SavedHome(profile), coop_ini, options)) Say(std::move(l));

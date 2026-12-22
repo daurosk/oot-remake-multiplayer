@@ -5,6 +5,7 @@
 
 #include "coop_steam_link.h"   // (IsSteamCode: a Steam code is never a name to look up)
 #include "hos_coop_host.h"
+#include "coop/protocol/ini_text.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "options.hpp"   // (coop::server::host_password_problem)
 #include "session.hpp"   // (coop::server::is_same_network: the server's own rule for a line without the password)
@@ -81,6 +82,10 @@ namespace {
 
 // The file's lines without their ends, and whether it uses CRLF.
 std::vector<std::string> Lines(std::string_view text, bool& crlf) {
+    // (a hand-saved file: a UTF-8 mark dropped, UTF-16 read as UTF-8, so line 1's key is found and written once, and
+    // the text written back is UTF-8 without a mark; fix-coop-ini-bom-0152)
+    const std::string decoded = coop::protocol::ini_text(text);
+    text = decoded;
     crlf = text.find("\r\n") != std::string_view::npos;
     std::vector<std::string> out;
     std::size_t at = 0;

@@ -647,6 +647,11 @@ class PlayerServer(unittest.TestCase):
             self.assertEqual(self.games["p1"].via, "map_event")
         self.assertEqual(self.call("p1", "flag", name="F2", value=True)["was"], 0)
         self.assertIs(self.games["p1"].flags["F2"], True)
+        self.games["p1"].flags["F2"] = 0
+        with self.assertRaisesRegex(ValueError, "flag_read"):           # no value: once wrote 1, a "read" that solved a puzzle
+            self.call("p1", "flag", name="F2")
+        self.assertEqual(self.games["p1"].flags["F2"], 0)
+        self.call("p1", "flag", name="F2", value=True)
         self.assertEqual(self.call("p1", "flag_read", name="F2")["value"], True)
         self.assertEqual(self.call("p1", "flag_read", name="Nope")["kind"], "unknown")
         self.call("p1", "give", item="bombs")

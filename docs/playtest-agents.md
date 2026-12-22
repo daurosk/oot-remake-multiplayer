@@ -96,7 +96,7 @@ tool has no row here: add the row with the tool.
 | drop a player out, bring one back, stop the server, add a third player | `quit_game`, `relaunch`, `server`, `client` |
 | send one of Longshot's own control requests | `longshot` |
 
-Known faults: `push` (grab, pull, steps) is not yet run in a game, only against the fake one; `arrive`'s boss life step failed in its run
+Known faults: `arrive`'s boss life step failed in its run
 (read the life with `look`); `compare` can fail with a dump error when a boss is in the room (use `look` on both); the
 game does not log the chat it receives, so `wait` cannot see it (take a picture); `preset` in `oot-pair` with no
 `player` failed (set one player at a time).
@@ -137,6 +137,15 @@ game does not log the chat it receives, so `wait` cannot see it (take a picture)
 
 ### Things that trip a tester
 
+- **Start from a save that fits the test.** A puzzle, block, chest or door test needs a save in which that dungeon is
+  not done yet. In a finished dungeon a push block loads on its answer spot (in the Deku Tree basement the flag is
+  `InsideTheDekuTree_Level_RoomH_ClearBlock`), chests are open and there is no prompt. Setting the flags back by hand
+  is not enough: on 2026-12-22 the block then stood at its start and "Grab" still did not come, with co-op on or off,
+  while a save from the start of the dungeon gave it at once. Use such a save in both games, and read the
+  flags of the puzzle with `flag_read` before you call a missing prompt a bug.
+- `push` was run in a game on 2026-12-22 (the Deku Tree basement block, push and pull, both players). One step moved
+  that block 1.5 m, not 0.75 m: read where the block stands after it.
+- A chest offers "Open" only from its front. No prompt from one side: try the others.
 - A `warp` asked while a talk is open waits for that event: the game takes the scene request only after it ends, so the
   call answers `timeout` with `event` still true, and no press reaches the game during it. End the talk first (press A
   or B until `event` is false), then warp.

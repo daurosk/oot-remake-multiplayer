@@ -598,8 +598,9 @@ PLAYER_TOOLS = [
                      "properties": {"scene": {"type": "string"}, "entrance": {"type": "string"},
                                     "timeout": {"type": "number", "minimum": 1, "maximum": 600}}}},
     {"name": "flag", "description": "Set a game flag (a GameData flag name or a 0x hash) to a value: a number, "
-     "true/false, or an enum value's name. Done inside the held frame; replies with the old value (was).",
-     "inputSchema": {"type": "object", "required": ["name"],
+     "true/false, or an enum value's name. Done inside the held frame; replies with the old value (was). "
+     "It always writes: `value` must be given; to read a flag use `flag_read`.",
+     "inputSchema": {"type": "object", "required": ["name", "value"],
                      "properties": {"name": {"type": "string"},
                                     "value": {"type": ["integer", "boolean", "string"]}}}},
     {"name": "flag_read", "description": "Read one game flag (a GameData flag name, a 0x hash or key64:0xKEY); "
@@ -1016,7 +1017,9 @@ class Game:
             kit_setup.refuse_event(c, "the warp")
             return c.warp(args["scene"], args.get("entrance"), _bounded(args, "timeout", 60, 1, 600))
         if name == "flag":
-            return c.flag(args["name"], args.get("value", 1))
+            if args.get("value") is None:
+                raise ValueError("flag writes: give a value (to read a flag, use flag_read); nothing was written")
+            return c.flag(args["name"], args["value"])
         if name == "flag_read":
             return c.flag_read(args["name"])
         if name == "give":

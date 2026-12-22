@@ -92,8 +92,8 @@
 // InterruptSpecialAction01 47, ...) are all in kInterruptVerbs already (check_form names none unknown). Not mapped:
 // Vanish 101 (Bubbles and Poe: the Poe's reaches OneShotDeathRequestDeath), Fly 7, Appear 95 (asked by the Bubbles'
 // and Biri's AI: the Appear ask of new rows is design-form-swap-effect's). Camera radius: each Enemy_<X>_Dictionary
-// (Bubble Blue / White 1.4, Red 1.5 and Biri 1.4 through $parent, Poe 1.8). Bari is left out (it splits into Biris on
-// death, an ActorHolder of its own).
+// (Bubble Blue / White 1.4, Red 1.5 and Biri 1.4 through $parent, Poe 1.8). Bari was left out here (it splits into Biris
+// on death, an ActorHolder of its own); design-forms-missing-kinds-0152 phase 3 below has it, without the holder.
 // design-form-kinds-families-0143 phase 3 (appendix C; the dump romfs read 2026-12-13): the ground kinds the old rules
 // left out, reached by root_only moves (design F3: in the action root, asked by none of the kind's AI). Asked
 // (asked_verbs): Floormaster Walk 1, Run 4, Wait 40, Hide 92, Appear 95; Gohma Larva Walk 1, Wait 40; Armos Wait 40,

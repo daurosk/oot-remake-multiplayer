@@ -31,10 +31,13 @@ class RoomObjectsTest(unittest.TestCase):
         # floors (they float on the water level) stay out of the table.
         self.assertTrue(ro.is_driver("Obj_WaterTemple_FloatFloor_HookShot_A_02"))
         self.assertFalse(ro.is_driver("Obj_WaterTemple_FloatFloor_A_01"))
+        # design-census-families-rest-0152 phase 13: the sliding climb walls run on their looping animation.
+        self.assertTrue(ro.is_driver("Obj_SpiritTemple_MoveClimbWall_B_02"))
 
     def test_paused_hazards_placed_but_no_clock_driver(self):
         # design-sync-holes-sweep-0152 phase 4: placed for CoopCounters, left out of CoopPlatforms::IsDriver.
-        for name in ("Obj_ShadowTemple_Guillotine_A_01", "Obj_ShadowTemple_SpikeBoard_A_01", "Obj_Fan_A_01"):
+        for name in ("Obj_ShadowTemple_Guillotine_A_01", "Obj_ShadowTemple_SpikeBoard_A_01", "Obj_Fan_A_01",
+                     "Obj_ForestTemple_FallingCeiling_A_01", "Obj_ShadowTemple_FallingCeiling_A_01"):
             self.assertTrue(ro.is_placed(name), name)
             self.assertFalse(ro.is_driver(name), name)
         self.assertTrue(ro.is_placed("Obj_DodongoCave_MoveFloor_A_01"))
@@ -56,7 +59,7 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertEqual(OBSERVER, "HoldActorObserverBySensorHitInfo")
 
     def test_wired_inputs_leave_out_constants_and_resets(self):
-        n = node(IsOn=4, Logic_Create=2, RespawnTrigger=3, ForceWarp=5, IisForceWarp=6, Move=-1)
+        n = node(IsOn=4, Logic_Create=2, RespawnTrigger=3, ForceWarp=5, IisForceWarp=6, EnableClumbBlock=7, Move=-1)
         self.assertEqual(ro.wired_inputs(n), {"IsOn"})
         self.assertEqual(ro.wired_inputs(node(IsInPlayer=-100)), {"IsInPlayer"})  # the multi-input list
         self.assertEqual(ro.wired_inputs(node(Move=-1)), set())

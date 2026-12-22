@@ -6015,6 +6015,7 @@ private:
             const std::vector<coop::protocol::Vec3> others = sync_.OthersHere(server_now_us);
             for (auto& d : platform_drivers_) {
                 d.ride_plug.reset();  // read fresh each tick
+                d.climb_plug.reset();
                 d.other_on = std::any_of(others.begin(), others.end(), [&d](const coop::protocol::Vec3& o) {
                     return CoopPlatforms::PlatformSync::OnFootprint(d.position, o);
                 });
@@ -6029,9 +6030,11 @@ private:
                 if (!plugs) {
                     continue;
                 }
+                const bool climb = CoopPlatforms::PlatformSync::ClimbWall(d.name);
+                const std::uint32_t key = (climb ? CoopSwitchShare::PlugKey("IsClimbed") : CoopLiftRide::kRideOnPlayer) ^ 7u;
                 for (const CoopLogicProbe::Plug& p : *plugs) {
-                    if (p.key == (CoopLiftRide::kRideOnPlayer ^ 7u) && p.type == CoopLogicProbe::kBool && p.value) {
-                        d.ride_plug = *p.value != 0;
+                    if (p.key == key && p.type == CoopLogicProbe::kBool && p.value) {
+                        (climb ? d.climb_plug : d.ride_plug) = *p.value != 0;
                         break;
                     }
                 }

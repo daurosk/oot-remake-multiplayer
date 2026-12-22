@@ -235,9 +235,10 @@ bool IsDriver(std::string_view name) {
     if (!name.starts_with("Obj_") && !name.starts_with("Land_")) {
         return false;
     }
-    static constexpr std::array<std::string_view, 12> kParts{
+    static constexpr std::array<std::string_view, 13> kParts{
         "ElevatorLift", "_Elevator_", "MoveFloor", "RotateFloor", "RotateBlade", "MoveSpike",
-        "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown", "FloatFloor"};
+        "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown", "FloatFloor",
+        "MoveClimbWall"};
     for (const std::string_view p : kParts) {
         if (name.find(p) != std::string_view::npos) {
             return true;
@@ -253,7 +254,14 @@ bool PlatformSync::OnFootprint(const coop::protocol::Vec3& platform, const coop:
     return dx * dx + dz * dz <= kRideRadiusM * kRideRadiusM && dy >= -kRideBelowM && dy <= kRideAboveM;
 }
 
+bool PlatformSync::ClimbWall(std::string_view name) {
+    return name.starts_with("Obj_SpiritTemple_MoveClimbWall_");
+}
+
 bool PlatformSync::OurLinkRides(const Driver& d, const coop::protocol::Vec3& player) {
+    if (ClimbWall(d.name)) {
+        return d.climb_plug.value_or(true);  // not read: never write a wall our Link may hang on
+    }
     if (d.ride_plug == false) {
         return false;  // the game says no player is on it
     }
@@ -1206,7 +1214,7 @@ void PlatformSync::Tick(const std::string& scene, std::uint8_t self, std::uint64
                 std::snprintf(text, sizeof text,
                               "%016llx %s: our Link rides it (%s): its clock is left %.2f s off until he is off",
                               static_cast<unsigned long long>(d->hash), d->name.c_str(),
-                              d->ride_plug ? "RideOnPlayer" : "footprint", static_cast<double>(drift));
+                              ClimbWall(d->name) ? "IsClimbed" : d->ride_plug ? "RideOnPlayer" : "footprint", static_cast<double>(drift));
                 out.notes.emplace_back(text);
             }
             continue;

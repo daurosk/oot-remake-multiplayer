@@ -66,6 +66,11 @@
 //     kSettleUs of sending (until then it follows: lined up from its first
 //     pause, not its third), so it never pulls the others to its own phase.
 //
+//   - The falling ceilings (design-census-families-rest-0152 phase 13: Forest Temple room 24's, Shadow Temple room 11's
+//     two): their rise-and-wait and their fall-and-ground times are by-plug counters of one loop, so each half ends
+//     with the leader's. The Forest one's input BootUp also needs this game's Link in its area: a game whose Link is
+//     not there has its ceiling parked at the top, starts no pause, and leads nobody (kLeaderStalePeriods).
+//
 // No emulator code. Tested in tests/lichii/counters_test.cpp.
 #pragma once
 

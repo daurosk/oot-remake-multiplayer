@@ -73,6 +73,7 @@ struct Shared {
     std::atomic<bool> on{false};
     // The pad thread's.
     std::atomic<std::uint64_t> buttons{0};
+    std::atomic<bool> opener{false};  // the forms button down, in an enemy too (sp::ButtonSeen)
     std::atomic<std::int32_t> stick_x{0}, stick_y{0};
     std::atomic<std::uint32_t> do_action{0};
     std::atomic<bool> do_known{false};
@@ -376,6 +377,7 @@ bool Active() noexcept {
 
 std::uint64_t OnPad(std::uint64_t buttons, const std::int32_t stick[4]) noexcept {
     Shared& s = TheShared();
+    s.opener.store((buttons & CoopEnemyForms::OpenerBit(CoopEnemyForms::OpenerNow())) != 0, std::memory_order_relaxed);
     if (!s.active.load(std::memory_order_acquire) || stick == nullptr) {
         s.buttons.store(0, std::memory_order_relaxed);
         s.a_was.store(false, std::memory_order_relaxed);
@@ -503,7 +505,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     in.villain = villain;
     in.formed = formed;
     in.free = free && position.has_value() && !CoopTeleport::Underway() && !yielding;
-    in.button = active && asks.hop && !yielding;
+    in.button = sp::ButtonSeen(villain, formed, active, yielding, s.opener.load(std::memory_order_relaxed));
     in.thrown_out = g.was_formed && !formed && CoopEnemyFormsGame::OurFormDied();
     in.life = CoopObjects::OurLinkLife();
     if (g.hop_asked) {

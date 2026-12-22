@@ -329,6 +329,25 @@ std::optional<float> FacingDeg(const std::array<float, 9>& rows) {
     return BearingDeg(rows[2], rows[8]);
 }
 
+void ReactionEnd::Step(std::int32_t verb, std::optional<std::uint32_t> word, std::uint64_t asks) {
+    if (verb != verb_) {
+        Reset();
+        verb_ = verb;
+        asks_ = asks;
+    }
+    const bool finished = word && (*word == 2 || *word == 3);
+    const bool idle = (finished || (word && *word == 4)) && asks == asks_;
+    done_run_ = finished ? done_run_ + 1 : 0;
+    idle_run_ = idle ? idle_run_ + 1 : 0;
+    asks_ = asks;
+}
+
+bool ReactionEnd::Done() const {
+    const bool hit = verb_ == verb::kInterruptSmallHit || verb_ == verb::kInterruptMediumHit ||
+                     verb_ == verb::kInterruptHugeHit;
+    return done_run_ >= kDoneFrames || (hit && idle_run_ >= kIdleFrames);
+}
+
 std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uint64_t frames) {
     if (now.hit) {
         return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;

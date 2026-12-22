@@ -126,6 +126,8 @@ inline constexpr std::int32_t kDisappear = 96;
 inline constexpr std::int32_t kBasicAttack = 112;
 inline constexpr std::int32_t kRushAttack = 116;
 inline constexpr std::int32_t kInterruptSmallHit = 134;
+inline constexpr std::int32_t kInterruptMediumHit = 135;
+inline constexpr std::int32_t kInterruptHugeHit = 136;
 inline constexpr std::int32_t kInterruptDie = 141;
 inline constexpr std::int32_t kInterruptRepelled = 146;  // (fix-torch-slug-glide-stuck-0144: AskRepelled)
 inline constexpr std::int32_t kInterruptDrown = 157;  // (asked of a body in deep water: Kind::drowns)
@@ -551,7 +553,8 @@ struct Pad {
     bool repel = false;
     // fix-torch-slug-glide-stuck-0144 F2: the slot holds a reaction (Slot::reaction, never InterruptDie) whose slot record
     // result word read 2 or 3 (finished) on Driver::kClipSettleFrames frames in a row, the slot on that verb all along:
-    // the Driver leaves it as after any ended move (the kept press, the stick's walk, Rest's Wait).
+    // the Driver leaves it as after any ended move (the kept press, the stick's walk, Rest's Wait). A hit reaction also
+    // when nothing runs it any more (ReactionEnd).
     bool world_done = false;
     // design-form-actions-all P3 (appendix A3 step 3): the form's Target slot 0 (the slot the NEEDS TARGET modules read)
     // already holds a place this frame, so the caller can write the lock-on target's place into it at the ask. A
@@ -580,6 +583,29 @@ struct Slot {
     // fix-torch-slug-glide-stuck-0144 F1: an Interrupt verb (CoopEnemyFormsGame::ReactionVerb: a world verb but Land /
     // Fall, which a jump move meets by design): a reaction in the slot ends the ability that plays.
     bool reaction = false;
+};
+
+// When the reaction the slot holds is over (Pad::world_done). One Step a frame the slot holds a world verb and no move of
+// ours plays, with the slot record's result word (0 = running, 2 / 3 = finished, 4 = not run this update; none: unread)
+// and the count of the game's own reaction asks of the form.
+// - Any verb: 2 or 3 on kDoneFrames frames in a row (fix-torch-slug-glide-stuck-0144 F2).
+// - A hit (Small, Medium, Huge): also when it did not run (2, 3 or 4) for kIdleFrames frames in a row with no new ask.
+//   The game asks a hit again each frame while it plays, then stops; the finished word can go to 4 before kDoneFrames
+//   of it are seen, and the form then stood in the hit for good (fix-hv-stuck-form). A freeze, a stun or a knock-down
+//   keeps the first rule only: the game may hold those on purpose.
+class ReactionEnd {
+public:
+    static constexpr std::uint64_t kDoneFrames = 2;   // (Driver::kClipSettleFrames)
+    static constexpr std::uint64_t kIdleFrames = 10;  // (a CHOICE: a sixth of a second)
+    void Step(std::int32_t verb, std::optional<std::uint32_t> word, std::uint64_t asks);
+    void Reset() { *this = ReactionEnd{}; }
+    bool Done() const;
+
+private:
+    std::int32_t verb_ = 0;
+    std::uint64_t asks_ = 0;
+    std::uint64_t done_run_ = 0;  // frames in a row of 2 / 3
+    std::uint64_t idle_run_ = 0;  // frames in a row of 2 / 3 / 4 with no new ask
 };
 
 // The body's moves (design-form-move P1 (3)-(5)). Pure, counted in game frames (never wall-clock). Called once a

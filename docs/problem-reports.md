@@ -33,7 +33,9 @@ side: a few lines a session, and only problems not reported before.
 ## What is in the zip
 
 `problem-report.txt`: `Kit at send:` (the kit's version when the report was made, which is not the version that played the
-game), then one `Session N: module vX (protocol P)` line for each session read (the module's own start line, `coop: build vX,
+game), up to three `Update at start:` lines (the update step of the newest starts, from `logs/update-starts.txt`:
+`<UTC time> kit <release>: update: checked|skipped|failed: <why>`; why an old kit was not updated), then one
+`Session N: module vX (protocol P)` line for each session read (the module's own start line, `coop: build vX,
 protocol P`; `module version not in the log` when a log has none), then one line per new problem with how many times it came
 (`2x [hos Presentation Thread] coop: boss: could not move into the boss room ... giving up`). When a session ended in a crash (a
 `CRASH:` line in its log), a last part under the one heading `Before the crash (the last 30 coop: lines of each crashed run,

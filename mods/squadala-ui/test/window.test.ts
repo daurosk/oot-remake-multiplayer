@@ -2,7 +2,7 @@
 // squadala_ui_mod.py puts it there). game.ipc puts a fake module at the window's endpoint that speaks the module's side
 // of "squadala-ui" v1 (hookshot/src/coop_ui_ipc_codec.h): hello_r, a page, input_r, want.
 import type { FakeGame, Tests } from "longshot/testing";
-import { DIM_OPACITY, Frames, GOLD, frame, tintLook } from "../src/proto.ts";
+import { DIM_OPACITY, Frames, GOLD, fieldHint, fieldText, frame, tintLook } from "../src/proto.ts";
 import { SET_MAX, handle } from "../src/mods.ts";
 import type { Host, HostRow } from "../src/mods.ts";
 
@@ -234,6 +234,15 @@ export default {
     assert.ok(sent.length >= 1);
     assert.equal(sent[sent.length - 1].value, "Zelda");
     assert.equal(sent[sent.length - 1].row, 3);
+  },
+
+  "a typed row's field holds the module's whole text, never the drawn end or the cursor": (_game, assert) => {
+    const row = { ...PAGE.rows[3], value: "...QQQQ_" };
+    const page = { ...PAGE, selected: 3, typing: 1 };
+    assert.equal(fieldText({ ...page, field: "OOTRR1-AB_" }, row), "OOTRR1-AB_");
+    assert.equal(fieldText({ ...page, field: "" }, row), "");
+    assert.equal(fieldText(page, row), "...QQQQ");   // (an older module)
+    assert.equal(fieldHint(row), "...QQQQ");
   },
 
   "Back with nowhere to go closes the window and hides the tab; Back taken keeps it": async (game, assert) => {

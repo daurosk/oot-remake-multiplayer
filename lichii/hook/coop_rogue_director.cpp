@@ -344,7 +344,7 @@ std::optional<Kill> Director::KillOf(const Entry& e) {
     if (row == nullptr) {
         return std::nullopt;
     }
-    Kill k{e.kind, e.elite, e.wave, CoopRogueWaves::XpOf(*row, e.elite)};
+    Kill k{e.kind, e.elite, e.wave, CoopRogueWaves::XpOf(*row, e.elite, e.wave)};
     if (const CoopRogueWaves::BossRow* boss = CoopRogueWaves::IsBossIndex(e.kind) ? CoopRogueWaves::BossAt(e.kind)
                                                                                     : nullptr;
         boss != nullptr && boss->pair && ++pair_downs_[{e.wave, e.kind}] < 2) {

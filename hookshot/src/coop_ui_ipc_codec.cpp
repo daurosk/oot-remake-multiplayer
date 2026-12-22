@@ -252,6 +252,20 @@ static std::string PageBody(int tab, const HosCoopMenuPage& p, const PageExtra* 
          ",\"gold\":" + Str(p.gold) + ",\"change\":" + Str(p.change) + ",\"confirm\":" + Str(p.confirm) +
          ",\"back\":" + Str(p.back);
     if (end) s += ",\"end\":1";
+    // The typing row's whole text for the window's text field (owner-rando-settings-string-too-long-0152): the row's
+    // value is the native list's drawing of it (a long text's end with "..." before it, a "_" cursor), and the field
+    // sends back all it holds, so a field filled from the value made a long settings string "...<its end>_".
+    if (p.typing && selected >= 0 && p.selected < n) {
+        std::string field;
+        if (x != nullptr && x->field) {
+            field = *x->field;
+        } else {
+            field = p.rows[p.selected].value != nullptr ? p.rows[p.selected].value : "";
+            if (!field.empty() && field.back() == '_') field.pop_back();   // (the cursor the native list draws)
+        }
+        if (field.size() > kFieldMax) field.clear();
+        s += ",\"field\":" + Str(field.c_str());
+    }
     if (first > 0) s += ",\"cut\":" + std::to_string(first);
     if (player_tint) {
         s += ",\"tint_rgb\":[";

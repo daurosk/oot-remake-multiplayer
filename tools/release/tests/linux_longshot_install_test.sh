@@ -367,7 +367,7 @@ os.makedirs(os.path.join(mod, "coop_look"), exist_ok=True)
 open(os.path.join(mod, "coop_look", "gear.bin"), "w").write("g")
 os.makedirs(os.path.join(mod, "coop_self"), exist_ok=True)   # (your own green copy: fix-pack-stale-why-0144)
 open(os.path.join(mod, "coop_self", "green.Angin_Tile_S_Alb.bntx.zs"), "w").write("s")
-open(os.path.join(mod, "coop_puppet.json"), "w").write('{"body": "%s", "tunics": {"green": []}, "look_files": {"gear": "coop_look/gear.bin"}}' % os.environ.get("FAKE_PACK_BODY", ""))
+open(os.path.join(mod, "coop_puppet.json"), "w").write('{"body": "%s", "tunics": {"green": []}, "look_files": {"gear": "coop_look/gear.bin"}, "hud_icons": 0}' % os.environ.get("FAKE_PACK_BODY", ""))
 PY
 export PACK_RUNS="$tmp/pack-runs.txt"; : >"$PACK_RUNS"
 pk=$sq/profile/mods/coop-puppet
@@ -427,6 +427,14 @@ check 'pack: whole again: up to date' bash -c '[[ $1 == *"puppet pack: up to dat
 rm -f "$pk/coop_self/green.Angin_Tile_S_Alb.bntx.zs"; : >"$PACK_RUNS"
 out=$(FAKE_PACK_BODY=v5 inst)
 check 'pack: no own green copy: made again' bash -c '[[ $1 == *"coop_self/green.Angin_Tile_S_Alb.bntx.zs is missing"* && -s $2 && -f $3/coop_self/green.Angin_Tile_S_Alb.bntx.zs ]]' _ "$out" "$PACK_RUNS" "$pk"
+# design-trial-hud-icons-0152 phase 2: a manifest without "hud_icons" (an older tool: names-only Trial HUD) is made again,
+# same stamp; one with "hud_icons": 0 (no icons made) is up to date, never made on every start
+printf '{"tunics": {"green": []}, "look_files": {"gear": "coop_look/gear.bin"}}' >"$pk/coop_puppet.json"; : >"$PACK_RUNS"
+out=$(FAKE_PACK_BODY=v6 inst)
+check 'pack: no "hud_icons" key: made again' bash -c '[[ $1 == *"Trial HUD icons"*"is missing"* && -s $2 && $(cat "$3/coop_puppet.json") == *v6*\"hud_icons\"* ]]' _ "$out" "$PACK_RUNS" "$pk"
+: >"$PACK_RUNS"
+out=$(inst)
+check 'pack: "hud_icons": 0: up to date' bash -c '[[ $1 == *"puppet pack: up to date"* && ! -s $2 ]]' _ "$out" "$PACK_RUNS"
 unset OOT_COOP_PACK_PY
 else
     echo "skip pack: (no python3 on this box)"
@@ -640,6 +648,34 @@ if [[ $(uname -s) == Linux && $(id -u) != 0 ]]; then
         '[[ $1 == 0 && $(grep -c "^play --profile " "$2") == 2 ]] && grep -q "asked for a restart" "$3"' _ "$code" "$ver/calls.txt" "$tmp/restart.out"
     check 'restart: --no-update dropped (a restart looks for updates), --jobs 2 kept' grep -q 'starts again (--jobs 2)\.$' "$tmp/restart.out"
     ((code == 0)) || tail -n 20 "$tmp/restart.out"
+    # rca-old-version-installs-0152: the update step of a start with no terminal, with a stand-in update.sh (its --status
+    # and --launch answers in UPD_STATUS, UPD_STATUS_CODE and UPD_CODE), and its one line in data/logs/update-starts.txt.
+    had_update=0; [[ -f $kit/scripts/update.sh ]] && { had_update=1; mv "$kit/scripts/update.sh" "$tmp/update.sh.kept"; }
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "update $*" >>"$UPD_CALLS"' 'case $1 in' \
+        '--status) [[ -z $UPD_STATUS ]] || echo "$UPD_STATUS"; exit "$UPD_STATUS_CODE" ;;' '--launch) exit "$UPD_CODE" ;;' 'esac' >"$kit/scripts/update.sh"
+    upd=$kit/data/logs/update-starts.txt
+    upd_start() {   # STATUS STATUS_CODE LAUNCH_CODE
+        : >"$ver/calls.txt"; : >"$tmp/upd.calls"; rm -f "$upd"
+        UPD_CALLS=$tmp/upd.calls UPD_STATUS=$1 UPD_STATUS_CODE=$2 UPD_CODE=$3 OOT_COOP_NO_SHORTCUT=1 OOT_COOP_PROBLEM_ADDRESS_LOOKUP=off \
+            bash "$kit/scripts/start.sh" </dev/null >"$tmp/upd.out" 2>&1; code=$?
+        plays=$(grep -c '^play --profile ' "$ver/calls.txt")
+        launches=$(grep -c '^update --launch' "$tmp/upd.calls")
+    }
+    upd_start 'newer v9.9.9' 0 3
+    check 'start.sh, no terminal, auto_update = ask: updates, then the new kit plays once; one line' bash -c \
+        '[[ "$1 $2 $3" == "0 1 1" && $(wc -l <"$4") == 1 ]] && grep -q "update: checked: updated from .* to v9\.9\.9$" "$4"' _ "$code" "$plays" "$launches" "$upd"
+    ((code == 0)) || tail -n 20 "$tmp/upd.out"
+    upd_start 'newer v9.9.9' 0 1
+    check 'start.sh: a failed update says so and this version plays' bash -c \
+        '[[ "$1 $2 $3" == "0 1 1" ]] && grep -q "update: failed: the update to v9\.9\.9 ended 1" "$4"' _ "$code" "$plays" "$launches" "$upd"
+    upd_start '' 1 0
+    check 'start.sh: a check that stops is "failed", not "no newer release"' bash -c \
+        '[[ "$1 $2 $3" == "0 1 0" ]] && grep -q "update: failed: the check: the check stopped" "$4"' _ "$code" "$plays" "$launches" "$upd"
+    upd_start '' 0 0
+    check 'start.sh: nothing newer is said' bash -c \
+        '[[ "$1 $2 $3" == "0 1 0" ]] && grep -q "update: checked: no newer release" "$4"' _ "$code" "$plays" "$launches" "$upd"
+    rm -f "$kit/scripts/update.sh"
+    ((had_update)) && mv "$tmp/update.sh.kept" "$kit/scripts/update.sh"
     rm -f "$kit/start-squadala.sh"
     echo 'coop: a line' >"$ver/builds/sq/logs/longshot_log.txt"
     mkdir -p "$kit/data/game" && echo 'coop: another game' >"$kit/data/game/longshot_log.txt"

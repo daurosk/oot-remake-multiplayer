@@ -828,14 +828,21 @@ Place Beside(const Place& them, const Place& us, float radius) {
     return Place{them[0] + dx * radius, them[1], them[2] + dz * radius};
 }
 
-std::optional<std::string> ShownFrom::Note(std::uint8_t player, bool copy) {
+std::optional<std::string> ShownFrom::Note(std::uint8_t player, bool copy, const std::optional<Place>& at, float head) {
     const auto it = copy_.find(player);
     const bool before = it != copy_.end() && it->second;
     copy_[player] = copy;
     if (copy == before) {
         return std::nullopt;
     }
-    return "form copy: player " + std::to_string(player) + " shown place from " + (copy ? "copy" : "link");
+    std::string line = "form copy: player " + std::to_string(player) + " shown place from " + (copy ? "copy" : "link");
+    if (copy && at) {
+        char spot[96];
+        std::snprintf(spot, sizeof spot, ", tag spot (%.2f, %.2f, %.2f) head %.2f m", static_cast<double>((*at)[0]),
+                      static_cast<double>((*at)[1]), static_cast<double>((*at)[2]), static_cast<double>(head));
+        line += spot;
+    }
+    return line;
 }
 
 }  // namespace CoopFormCopies

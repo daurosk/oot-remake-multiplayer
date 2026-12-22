@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include "coop_form_anchor.h"
 #include "coop_hv_side.h"
 #include "coop_pvp_native.h"
 
@@ -215,3 +216,63 @@ TEST_CASE("Row 4: a form with no lock-on aims at the other side only, any player
     CHECK_FALSE(CoopHvSide::AimAt(false, s, HvSide::hero, HvSide::hero));
 }
 
+
+// fix-hv-issue-400-0152 (issue 400 item 3): a Villain's ZL hold from a form is offered the Hero (their _Pvp copy) with
+// Heroes vs Villains on and the session's PvP OFF; before, the offer list needed PvP on.
+TEST_CASE("hv side: issue 400, the form's ZL hold is offered a Hero copy with PvP off") {
+    using proto::HvSide;
+    proto::HvSettings s{};
+    s.on = true;
+    const auto wants_of = [&](bool pvp_on, HvSide mine, std::array<HvSide, 4> sides, std::array<bool, 4> up) {
+        std::uint32_t wants = 0;
+        for (std::uint8_t n = 1; n <= 3; ++n) {
+            const CoopPvpNative::CopyMode m{CoopHvSide::PvpFor(pvp_on, s, mine, sides[n]), true, true, true, up[n]};
+            if (CoopPvpNative::WantedCopy(m) == CoopPvpNative::CopyActor::pvp) wants |= 1u << n;
+        }
+        return wants;
+    };
+    // P1 Villain (us), P2 Hero, P3 Villain; PvP off.
+    const std::array<HvSide, 4> sides{HvSide::hero, HvSide::villain, HvSide::hero, HvSide::villain};
+    std::uint32_t w = wants_of(false, HvSide::villain, sides, {true, true, true, true});
+    CHECK(CoopHvSide::FormLockOffered(w, 2, 1, true));         // the Hero copy is offered
+    CHECK_FALSE(CoopHvSide::FormLockOffered(w, 3, 1, true));   // a fellow Villain is not
+    CHECK_FALSE(CoopHvSide::FormLockOffered(w, 1, 1, true));   // never ourselves
+    CHECK_FALSE(CoopHvSide::FormLockOffered(w, 2, 1, false));  // not in our scene
+    // A downed Hero (not up): their copy is the plain one, never offered.
+    w = wants_of(false, HvSide::villain, sides, {true, true, false, true});
+    CHECK_FALSE(CoopHvSide::FormLockOffered(w, 2, 1, true));
+    // Plain co-op, PvP off (mode off): nobody; PvP on: every other up player.
+    s.on = false;
+    w = wants_of(false, HvSide::hero, sides, {true, true, true, true});
+    CHECK_FALSE(CoopHvSide::FormLockOffered(w, 2, 1, true));
+    w = wants_of(true, HvSide::hero, sides, {true, true, true, true});
+    CHECK(CoopHvSide::FormLockOffered(w, 2, 1, true));
+    CHECK(CoopHvSide::FormLockOffered(w, 3, 1, true));
+}
+
+// The offer list is for a Hero closer than the hold's reach (a Moblin's is capped at 2.5 m): Link then stands half-way.
+// At the issue's 3.5 m Link stands short of the Hero, and the list has no part in it.
+TEST_CASE("hv side: issue 400, the offered Hero counts inside a Moblin hold's reach, not at 3.5 m") {
+    const auto reach = CoopFormAnchor::LockR(3.8f);  // (Enemy_Moblin's camera_radius_m)
+    CHECK(reach.r == doctest::Approx(2.5f));
+    const std::array<float, 3> at{0.0f, 100.0f, 0.0f};
+    const std::array<float, 9> rows{1, 0, 0, 0, 1, 0, 0, 0, 1};  // (facing +z)
+    const auto close = CoopFormAnchor::NearPlayerAhead(at, rows, reach.r, {{2, {0.0f, 100.0f, 2.0f}, {}}});
+    REQUIRE(close);
+    CHECK(close->number == 2);
+    CHECK_FALSE(CoopFormAnchor::NearPlayerAhead(at, rows, reach.r, {{2, {0.0f, 100.0f, 3.5f}, {}}}));
+}
+
+// fix-hv-issue-400-0152 (related case): the moves' aim and the charge pass over a downed Hero.
+TEST_CASE("hv side: issue 400, a form's aim skips a player who is not up") {
+    using proto::HvSide;
+    proto::HvSettings s{};
+    s.on = true;
+    CHECK(CoopHvSide::AimAtBody(false, s, HvSide::villain, HvSide::hero, true));
+    CHECK_FALSE(CoopHvSide::AimAtBody(false, s, HvSide::villain, HvSide::hero, false));
+    CHECK_FALSE(CoopHvSide::AimAtBody(false, s, HvSide::villain, HvSide::villain, true));
+    s.on = false;
+    CHECK(CoopHvSide::AimAtBody(true, s, HvSide::hero, HvSide::hero, true));
+    CHECK_FALSE(CoopHvSide::AimAtBody(true, s, HvSide::hero, HvSide::hero, false));
+    CHECK_FALSE(CoopHvSide::AimAtBody(false, s, HvSide::hero, HvSide::hero, true));
+}

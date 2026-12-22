@@ -1082,6 +1082,25 @@ class Kit(unittest.TestCase):
         self.assertIn("memory: late recordings 3 ", t)
         self.assertIn("checkpoints (9000", tail[-1])
 
+    def test_devlost_evidence_lines_all_kept(self):
+        # fix-devlost-w5700-over-share-r2-0152 (row 2147, patches-v4 0094): a log with every line of both lists, and other GPU
+        # lines before them, keeps every one (the record of row 2147 sat at the old cap of 16)
+        last = ["[hos Presentation Thread] " + p + " the last" for p in pr.DEVLOST_GPU_LAST]
+        log = self.log("longshot_log.7.txt", "7" * 32, ["[hos Presentation Thread] " + p + " x" for p in pr.DEVLOST_GPU_FIRST]
+                       + [f"[hos host] the driver says {i}" for i in range(30)]
+                       + ["[hos Presentation Thread] error: VK_ERROR_DEVICE_LOST (VkResult -4)"] + last
+                       + ["[hos Presentation Thread] vk: device lost: 2 checkpoints (9000 markers set)"])
+        pend = self.game / "bug-reports" / "pending"
+        pend.mkdir(parents=True, exist_ok=True)
+        rec = pend / "crash-20261212T120100Z.txt"
+        rec.write_text(f"when: 2026-12-12T12:00:00Z\nreason: device lost\nrun_id: {'7' * 32}\n")
+        _, gpu = pr.devlost_lines(rec, [log])
+        for p in pr.DEVLOST_GPU_FIRST + pr.DEVLOST_GPU_LAST:
+            self.assertTrue(any(p in l for l in gpu), p)
+        for p in ("heaps:", "give-backs:", "sparse:"):
+            self.assertIn(f"vk: device lost: {p}", pr.DEVLOST_GPU_LAST)
+        self.assertLessEqual(len(gpu), pr.DEVLOST_GPU_MAX)
+
     def test_unclean_device_lost_sent_like_a_crash(self):
         # tooling-devlost-send-0141: an unclean-*.txt with 'log_tail_device_lost: yes' is sent (once) with the log lines; 'no' is not.
         pr.set_choice(self.kit, True)
@@ -1990,6 +2009,69 @@ class FaultMap(unittest.TestCase):
         self.assertFalse(pr.devlost_recent([self.game]))
         self.rec("crash-20261218T150000Z.txt", "device lost")
         self.assertTrue(pr.devlost_recent([self.game]))
+
+    # --- fix-devlost-w5700-over-share-r2-0152 (row 2147): the loss leaves a mark in install.json that outlives its record -----
+    def squadala(self, days=None):
+        """A Squadala home with a build; days: a mark that old. pr.Kit finds it."""
+        home = self.root / "sq"
+        sq = home / "longshot-9" / "builds" / "aa"
+        sq.mkdir(parents=True, exist_ok=True)
+        mark = "" if days is None else f',\n  "devlost_seen": "{time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))}"'
+        (home / "install.json").write_text(f'{{\n  "v": "1",\n  "game_dir": "{sq.as_posix()}"{mark}\n}}\n', encoding="utf-8")
+        old = pr.Kit.squadala_game, pr.Kit.game_dirs
+
+        def game(kit):
+            kit.squadala_dir = home
+            return sq
+
+        def back():
+            pr.Kit.squadala_game, pr.Kit.game_dirs = old
+        self.addCleanup(back)
+        pr.Kit.squadala_game, pr.Kit.game_dirs = game, lambda kit: [sq]
+        return home, sq
+
+    def armed(self):
+        return pr.main(["--kit", str(self.kit_dir), "fault-map"]) == 0
+
+    def test_mark_written_and_outlives_the_record(self):
+        home, sq = self.squadala()
+        self.assertFalse(self.armed())   # (no loss: not armed, no mark)
+        self.assertNotIn("devlost_seen", (home / "install.json").read_text())
+        rec = self.rec("crash-20261218T100000Z.txt", "device lost", folder=sq / "diagnostics" / "bug-reports" / "pending")
+        self.assertTrue(self.armed())
+        d = json.loads((home / "install.json").read_text())
+        self.assertEqual((d["devlost_seen"], d["v"], d["game_dir"]), (time.strftime("%Y-%m-%d", time.gmtime()), "1", sq.as_posix()))
+        rec.unlink()
+        self.assertTrue(self.armed())
+
+    def test_mark_age(self):
+        self.squadala(10)
+        self.assertTrue(self.armed())
+        self.squadala(59)
+        self.assertTrue(self.armed())
+        self.squadala(61)
+        self.assertFalse(self.armed())
+
+    def test_other_seats_folder(self):
+        home, sq = self.squadala()
+        self.rec("crash-20261218T100000Z.txt", "device lost", folder=sq.parent / "bb" / "diagnostics" / "bug-reports" / "sent")
+        self.assertTrue(self.armed())
+        self.assertTrue(pr.devlost_seen(home))
+
+    def test_mark_on_send(self):
+        for reason, want in (("exception", False), ("device lost", True)):
+            home, _ = self.squadala()
+            kit = pr.Kit(self.kit_dir)
+            kit.send_dir.mkdir(parents=True, exist_ok=True)
+            pr.write_send_state(kit.send_state, {**pr.read_send_state(kit.send_state), "send": "on", "install": "a" * 32})
+            pr.write_zip({"problem-report.txt": "x\r\n", "crash-record-1.txt": f"crash-20261218T100000Z.txt\r\nreason: {reason}\r\n"},
+                         kit.send_dir / f"20261218-100000-{'b' * 32}.zip")
+            self.assertEqual([r for _, r in pr.send_queue(kit, "https://x.org/p", lambda *a: ("sent", ""), "testuser", "testpc")], ["sent"])
+            self.assertEqual(pr.devlost_seen(home), want, reason)
+
+    def test_no_install_json_no_mark(self):
+        self.assertFalse(pr.mark_devlost_seen(self.root / "nowhere"))
+        self.assertFalse(pr.devlost_seen(self.root / "nowhere"))
 
     def test_command(self):
         old = pr.Kit.game_dirs

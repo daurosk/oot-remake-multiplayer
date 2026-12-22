@@ -4189,6 +4189,49 @@ function Get-KitCrashPendingDir([string]$GameDir) {
     return (Join-Path $GameDir 'bug-reports\pending')
 }
 
+# (fix-devlost-w5700-over-share-r2-0152, row 2147) Whether a crash record says the GPU device was lost: its first 'reason:' line is
+# 'device lost', or an unclean record's 'log_tail_device_lost:' says yes. $Name: the record's file name; only those lines are
+# read (the record is data). longshot-install.ps1 Test-SquadalaDevLostRecent and problem-send.ps1 Add-ProblemSentCrashes.
+function Test-KitDevLostRecordText([string]$Name, [string[]]$Lines) {
+    foreach ($line in @($Lines)) {
+        if ($Name -like 'unclean-*') {
+            if ($line -match '^\s*log_tail_device_lost:\s*(\S+)') { return ($Matches[1] -ieq 'yes') }
+        } elseif ($line -match '^\s*reason:\s*(.*?)\s*$') { return ($Matches[1] -match '^(?i)device[ _]lost$') }
+    }
+    $false
+}
+
+# The durable mark of a lost GPU device: devlost_seen = <UTC yyyy-MM-dd> in install.json (the records it came from are pushed
+# out by newer ones or go with the game's folder). '' when there is none. The Linux kit: problem_report.py mark_devlost_seen.
+$script:KitV4DevLostSeenDays = 60
+function Get-KitV4DevLostSeen([string]$SqHome) {
+    try { $text = [System.IO.File]::ReadAllText((Join-Path $SqHome 'install.json')) } catch { return '' }
+    if ($text -match '"devlost_seen"\s*:\s*"(\d{4}-\d{2}-\d{2})"') { return $Matches[1] }
+    ''
+}
+# Writes it (only that value: the rest of the file stays as it is; beside, then moved over). $false with no install.json.
+function Set-KitV4DevLostSeen([string]$SqHome, [datetime]$When = [DateTime]::UtcNow) {
+    $path = Join-Path $SqHome 'install.json'
+    try { $text = [System.IO.File]::ReadAllText($path) } catch { return $false }
+    if ($text -notmatch '^\s*\{\s*"') { return $false }
+    $day = $When.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+    $had = Get-KitV4DevLostSeen $SqHome
+    if ($had -and [string]::CompareOrdinal($had, $day) -ge 0) { return $true }
+    $new = if ($text -match '"devlost_seen"\s*:') { ([regex]'"devlost_seen"\s*:\s*(?:"[^"]*"|null)').Replace($text, "`"devlost_seen`": `"$day`"", 1) }
+           else { ([regex]'^\s*\{').Replace($text, "{`n    `"devlost_seen`": `"$day`",", 1) }
+    $tmp = "$path.seen"
+    [System.IO.File]::WriteAllText($tmp, $new, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    $true
+}
+# Whether that mark is under $KitV4DevLostSeenDays days old
+function Test-KitV4DevLostSeen([string]$SqHome, [datetime]$Now = [DateTime]::UtcNow) {
+    $day = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact((Get-KitV4DevLostSeen $SqHome), 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal', [ref]$day)) { return $false }
+    ($Now.ToUniversalTime().Date - $day).TotalDays -lt $script:KitV4DevLostSeenDays
+}
+
 # A comma list with $Entry added (once; a LONGSHOT_SET entry for the same mod:key is replaced).
 function Add-KitEnvEntry([string]$List, [string]$Entry) {
     $kept = @()

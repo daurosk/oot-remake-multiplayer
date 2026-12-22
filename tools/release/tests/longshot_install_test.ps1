@@ -2062,7 +2062,54 @@ try {
     New-FmRecord 'crash-20261218T200000Z.txt' 'device lost' '' (Join-Path $fmGame 'diagnostics\bug-reports\sent')
     Check ((Test-SquadalaDevLostRecent @($fmGame)) -eq $true) 'fault map: a sent record counts too'
     Check ((Test-SquadalaDevLostRecent @('', (Join-Path $fm 'none'))) -eq $false) 'fault map: no game folder: no'
+    # fix-devlost-w5700-over-share-r2-0152 (row 2147): the loss leaves a mark in install.json that outlives its record
+    $fmHome = Join-Path $fm 'home'
+    Write-File (Join-Path $fmHome 'install.json') "{`r`n    `"v`":  1,`r`n    `"kit`":  `"C:\\k`"`r`n}`r`n"
+    $fmToday = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+    Check ((Set-SquadalaFaultMap @($fmGame) $fmHome) -and (Get-KitV4DevLostSeen $fmHome) -eq $fmToday) 'fault map: a device-lost record leaves its mark in install.json'
+    $fmJ = Read-SquadalaInstallJson $fmHome
+    Check ($fmJ.v -eq 1 -and $fmJ.kit -eq 'C:\k' -and $fmJ.devlost_seen -eq $fmToday) 'fault map: the rest of install.json is as before'
+    Remove-Item -LiteralPath $fmGame -Recurse -Force
+    $fmMark = { param($Days)
+        $m = if ($null -ne $Days) { ', "devlost_seen": "' + [DateTime]::UtcNow.AddDays(-$Days).ToString('yyyy-MM-dd') + '"' } else { '' }
+        Write-File (Join-Path $fmHome 'install.json') ('{"v": 1' + $m + '}')
+    }
+    Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue
+    & $fmMark 10
+    Check ((Set-SquadalaFaultMap @($fmGame) $fmHome) -and $env:RX_VK_FAULT_MAP -eq '1') 'fault map: the records gone, a mark 10 days old: on'
+    $env:RX_VK_FAULT_MAP = '0'
+    Check (-not (Set-SquadalaFaultMap @($fmGame) $fmHome) -and $env:RX_VK_FAULT_MAP -eq '0') 'fault map: the player''s own value is kept with a mark too'
+    Remove-Item Env:\RX_VK_FAULT_MAP -ErrorAction SilentlyContinue
+    & $fmMark 61
+    Check (-not (Set-SquadalaFaultMap @($fmGame) $fmHome) -and $null -eq $env:RX_VK_FAULT_MAP) 'fault map: a mark 61 days old: off'
+    & $fmMark $null
+    Check (-not (Set-SquadalaFaultMap @($fmGame) $fmHome) -and $null -eq $env:RX_VK_FAULT_MAP -and -not (Get-KitV4DevLostSeen $fmHome)) 'fault map: no loss: nothing set, no mark'
+    Check (-not (Set-KitV4DevLostSeen (Join-Path $fm 'nowhere')) -and -not (Test-Path (Join-Path $fm 'nowhere'))) 'fault map: no install.json: no mark made'
+    # (a start writes its whole record again: a mark a hidden send wrote meanwhile stays, a newer one of the record's own too)
+    & $fmMark 3
+    $fmSeen = Get-KitV4DevLostSeen $fmHome
+    Write-SquadalaInstallJson $fmHome @{ v = 1; kit = 'x' }
+    Check ((Get-KitV4DevLostSeen $fmHome) -eq $fmSeen -and (Read-SquadalaInstallJson $fmHome).kit -eq 'x') 'fault map: the mark stays when install.json is written again'
+    [void](Set-KitV4DevLostSeen $fmHome)
+    Check ((Get-KitV4DevLostSeen $fmHome) -eq $fmToday -and @([regex]::Matches((Get-Content (Join-Path $fmHome 'install.json') -Raw), 'devlost_seen')).Count -eq 1) 'fault map: a newer loss moves the mark'
+    # (games 2-4 of a local session have game folders of their own: a loss there arms the next session)
+    $fmB = Join-Path $fm 'gameB'
+    foreach ($p in 'profile', 'profileB') { Write-File (Join-Path $fmHome "$p\profile.json") '{}' }
+    $hadInfoRun = $script:KitV4InfoRun
+    $script:KitV4InfoRun = { param($Exe, $Prof, $Cache) (@{ build = @{ folder = $(if ($Prof -like '*profileB') { $fmB } else { $fmGame }); present = $true } } | ConvertTo-Json) }.GetNewClosure()
+    try {
+        $fmInst = [pscustomobject]@{ Home = $fmHome; Version = (Join-Path $fm 'ver'); Program = (Join-Path $fm 'ver\Longshot.exe'); Cache = ''; Kit = '' }
+        $fmOne = Get-KitV4Layout $fmInst (Join-Path $fmHome 'profile') -Fresh
+        $fmN = $script:KitV4Layouts.Count
+        $fmDirs = @(Get-SquadalaSeatGameDirs $fmInst $fmOne)
+        Check (($fmDirs -join '|') -eq "$fmGame|$fmB" -and $script:KitV4Layouts.Count -eq $fmN) 'fault map: every seat''s game folder, player 1''s first, and none of their places kept for later'
+        Check (@(Get-SquadalaSeatGameDirs $null $null).Count -eq 0) 'fault map: nothing built yet: no folders'
+        & $fmMark $null
+        New-FmRecord 'crash-20261220T100000Z.txt' 'device lost' '' (Join-Path $fmB 'diagnostics\bug-reports\pending')
+        Check ((Set-SquadalaFaultMap $fmDirs $fmHome) -and $env:RX_VK_FAULT_MAP -eq '1' -and (Get-KitV4DevLostSeen $fmHome) -eq $fmToday) 'fault map: game 2''s loss arms the session'
+    } finally { $script:KitV4InfoRun = $hadInfoRun }
     $inst = Get-Content -LiteralPath (Join-Path $scripts 'longshot-install.ps1') -Raw
+    Check ($inst.Contains('Set-SquadalaFaultMap @(Get-SquadalaSeatGameDirs $v4 $l) $sq')) 'fault map: the start asks with every seat''s folder and the home'
     $at = $inst.IndexOf('Set-SquadalaFaultMap @(')
     Check ($at -gt 0 -and $at -gt $inst.IndexOf('$env:OOT_COOP_KIT = $Kit') -and $at -lt $inst.IndexOf('Invoke-SquadalaCharacterSelect $Kit')) 'fault map: set in the v4 start, before the game is built and started'
 } finally {

@@ -141,6 +141,11 @@ address ranges bound and the last 256 unbound (VK_EXT_device_address_binding_rep
 messages alone), each with the give-back site that freed it, and a device fault's address gets a `vk: device fault: map:`
 line: in a live range, in a range unbound N ms / M recordings ago by a site, past a live range's end, or in no known range.
 Start line `vk: fault map: on` or `... not offered by this driver (...)`. Unset nothing changes. The exe only.
+From 0.15.2 the kit keeps it on for 60 days after a loss (`devlost_seen` in Squadala's `install.json`, written at a start that
+finds such a record in any local player's game folder and when such a record is sent), as the records themselves can go.
+**What was given back before the loss (v4).** `0094`: the device-lost report also says each memory heap as the driver gives it
+(`vk: device lost: heaps:`), the last give-backs of memory with their age (`give-backs:`) and the sparse mirrors' blocks
+(`sparse:`); with the fault map on, a faulting address in a sparse mirror says whether its block had memory. Lines only. The exe only.
 **The chat box's mouse wheel (v4, fix-chat-scroll-0144).** `0063`: the open chat box (T) shows the game's scroll bar, but
 nothing on v4 called the module's `hos_coop_mouse` (0002 declared it, 0041 gave the box its keys only), so the wheel over
 the chat never reached it. `host/coop_bridge.c` looks up the optional export; `host/display.c` WM_MOUSEWHEEL and

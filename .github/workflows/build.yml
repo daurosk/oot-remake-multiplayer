@@ -537,6 +537,8 @@ jobs:
         run: python tools/hookshot/tests/test_devlost_late_value_v4.py -v
       - name: Fault-address map after a lost device, RX_VK_FAULT_MAP (patches-v4 0086) tests
         run: python tools/hookshot/tests/test_devlost_fault_map_v4.py -v
+      - name: Device-lost heaps, give-backs and sparse lines (patches-v4 0094) tests
+        run: python tools/hookshot/tests/test_devlost_give_backs_v4.py -v
       - name: Every way out ends with no DLL's detach on Windows (patches-v4 0083) tests
         run: python tools/hookshot/tests/test_process_end_v4.py -v
       - name: Chat box mouse wheel on v4 (patches-v4 0063) tests

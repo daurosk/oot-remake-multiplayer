@@ -526,6 +526,13 @@ inline constexpr std::array<Source, 16> kOther{{
     // each player's own: another player who won in time got that opened chest and nothing, not the rupee chest.
     {0x5a66513c, "UnderTheGrave_DampeRace_HeartGeted", Family::none},
 }};
+// Bombchu bowling pays by its clear Bools and only then counts the clear by reading them again (its flow's
+// MiniGameClearCount: the first one still 0 is set). Another player's first or second clear that landed between the
+// two made ours count as the next one, and that one's prize (the bomb bag, the heart piece, or the seed's item) was
+// never paid to anybody. So those two wait while our Link is in an event.
+inline constexpr bool waits(std::uint32_t hash, bool in_event) {
+  return in_event && (hash == 0x19e5a36b || hash == 0xcdd1c1dd);  // ClearFirstTime, ClearSecondTime
+}
 // A family's units, each one or more keys got together: a bottle slot (PouchData.Bottle<X>.StockNum and
 // BottleInfo.Bottle<X>.IsValid, A to E); an upgrade's tiers (PouchData.<tier>.StockNum and IsGet.<tier>, small
 // to large).

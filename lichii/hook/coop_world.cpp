@@ -202,12 +202,12 @@ bool IsGoldToken(std::string_view name) {
 bool IsSeedGoldDrop(std::string_view name) {
     // audit-rando-coop-locations-0152: OOTRR (pinned v0.9.1) shuffle_skulltulas has the Skulltula drop
     // "<pickup>_GS" (pickup_pack/kit.rs SUFFIX), or "<pickup>_GH" (HANG: one that hangs where the token hangs), in
-    // place of its token, and a token that falls is "Obj_Token_Gold_Fall" (pickup_pack/fall.rs). Only its pick-up
-    // sets the Skulltula's key (slice/skulls.rs NOTE), as the token's does, so it is the token for the world sync:
-    // taken once, gone everywhere. Before, only the vanilla name was known and another game's copy stayed takeable.
-    if (name == "Obj_Token_Gold_Fall") {
-        return true;
-    }
+    // place of its token. Only its pick-up sets the Skulltula's key (slice/skulls.rs NOTE), as the token's does, so
+    // it is the token for the world sync: taken once, gone everywhere. Before, only the vanilla name was known and
+    // another game's copy stayed takeable.
+    // Not "Obj_Token_Gold_Fall": only a broken pot, crate, ... drops it (pot_slice/targets.rs actor_of; a Skulltula
+    // that keeps its token drops Obj_Token_Gold, slice/skull_kit.rs kit_actor). As a Skulltula's token it was deleted
+    // near a Skulltula taken before, and its pick-up went out as that Skulltula's.
     if (!name.starts_with("Obj_")) {
         return false;
     }
@@ -2008,7 +2008,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             if (token) {
                 // A seed's drop that is not a token raised no token count, so a take by two at once gives none back
                 // (what it gave stays: a shared item is one anyway; docs/items.md).
-                const bool counts = !IsSeedGoldDrop(s.name) || s.name.starts_with("Obj_Token_Gold");
+                const bool counts = !IsSeedGoldDrop(s.name) || s.name.starts_with("Obj_Token_Gold_");
                 o.count = counts ? kTokenCount : "";
             } else if (key) {
                 o.count = KeyCountOf(scene_).value_or("");

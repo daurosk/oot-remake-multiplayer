@@ -3698,20 +3698,34 @@ TEST_CASE("world: a trigger keeper with a step switch follows another game's mov
     std::vector<CoopObjects::PoseWrite> poses;
     w.Poses(2300 * kMs, poses);
     CHECK(!poses.empty());
-    // The stretch onto the switch: not followed, nor its rest place on it, until our game played the event.
-    w.Receive(MoveOf(0x50, 2400 * kMs, 18.5f));
-    w.Receive(MoveOf(0x50, 2500 * kMs, 19.5f));
-    w.Receive(PlaceOf(0x50, 20.0f));
-    const auto near = Walk(w, 2600 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    const auto at = [](float x) { return Thing(0x100, 0x50, std::nullopt, kBox, {x, 2.0f, 3.0f}); };
+    // The mover rests at 5 (a grid place), then pushes on.
+    w.Receive(PlaceOf(0x50, 5.0f));
+    Walk(w, 2300 * kMs, {at(3.0f)});
+    w.Receive(MoveOf(0x50, 2900 * kMs, 17.0f));
+    Walk(w, 3000 * kMs, {at(17.0f)});
+    // The stretch onto the switch: not followed, nor its rest place on it, until our game played the event. Our copy
+    // is in the middle of the push (17): it goes back to the mover's last rest place (5), no fix or anchor at 17.
+    w.Receive(MoveOf(0x50, 3100 * kMs, 18.5f));
+    const auto near = Walk(w, 3200 * kMs, {at(17.0f)});
+    CHECK(near.blocks.empty());
+    poses.clear();
+    w.Poses(3250 * kMs, poses);
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(5.0f));
     CHECK(std::any_of(near.notes.begin(), near.notes.end(), [](const std::string& n) {
         return n.find("waits (move onto its switch)") != std::string::npos;
     }));
-    Walk(w, 6000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    w.Receive(PlaceOf(0x50, 20.0f));
+    const auto back = Walk(w, 3800 * kMs, {at(5.0f)});
+    REQUIRE(back.blocks.size() == 1);
+    CHECK(back.blocks[0].to[0] == doctest::Approx(5.0f));
+    Walk(w, 6000 * kMs, {at(5.0f)});
     poses.clear();
     w.Poses(6100 * kMs, poses);
     CHECK(poses.empty());
     w.SetTriggerKeepers({});
-    Walk(w, 7000 * kMs, {Thing(0x100, 0x50, std::nullopt, kBox)});
+    Walk(w, 7000 * kMs, {at(5.0f)});
     w.Poses(7100 * kMs, poses);
     REQUIRE(poses.size() == 1);
     CHECK(poses[0].position[0] == doctest::Approx(20.0f));

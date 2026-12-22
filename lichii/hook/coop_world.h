@@ -901,6 +901,11 @@ private:
         bool roller = false;               // IsRoller: rolls on its own
         std::uint32_t place_seen = 0;      // the rest place we last took (Remote::place_serial)
         std::optional<coop::protocol::Vec3> follow_from;  // where it rested before another game moved it
+        // fix-deku-blocks-0152: the last place it rested at in this follow (where it started, or a rest place of the
+        // mover taken since). A trigger keeper whose last stretch waits goes back there, held until back_until (0: not),
+        // so it never stops off its push grid in the middle of a push.
+        std::optional<Sample> follow_rest;
+        std::uint64_t back_until = 0;
         // The proof line of this follow (coop_seen.h): where and when it started, and whose move it is.
         coop::protocol::Vec3 seen_from{};
         std::uint64_t seen_from_us = 0;

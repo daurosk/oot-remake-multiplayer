@@ -22,11 +22,17 @@
 // No emulator code: tested in tests/lichii/puppet_body_test.cpp.
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "coop_puppet_body.h"
@@ -105,6 +111,211 @@ private:
     mutable std::mutex mutex_;
     std::map<std::uint64_t, Kept> kept_;
 };
+
+// fix-owner-dodongo-entry-pillar-0152 (owner 12-21: Dodongo's Cavern's rising pillar stopped moving with both players
+// on it). A motor lift is a physics slider with little force (Dodongo's: MoveForce 1), and the lifts are put in step
+// pause by pause (coop_counters.h), not height by height: the other player's place on THEIR lift can be metres under
+// the floor of ours. The copy's body is moved by the game's setter, a teleport, so it was put back inside our lift
+// every frame, against the motor. One rule: a copy's body is never put inside the solid of our motor lift. A place
+// inside it goes on top (at most the lift's travel up: the most their lift can be lower), any other overlap goes out
+// sideways. The solid is the lift's own collision shape (coop_lift_solids.inc, tools/puppet_pack/lift_solids.py), so
+// a player really under a lift (the Water Temple's float floor) keeps the place. The body only: the picture stays on
+// their place. Lifts of any other motion type are moved by place (no body can hold them) and are not in the table.
+struct Solid {
+    std::string_view name;
+    float bottom = 0.0f;  // from the lift's actor place, metres
+    float top = 0.0f;
+    float travel = 0.0f;  // MoveDistance; 0: not known, nobody is put on top
+    std::size_t points = 0;
+    std::array<std::array<float, 2>, 20> outline{};  // from above (x, z), counterclockwise
+};
+inline constexpr Solid kSolids[] = {
+#include "coop_lift_solids.inc"
+};
+inline const Solid* SolidOf(std::string_view name) {
+    if (!name.starts_with("Obj_")) {
+        return nullptr;
+    }
+    for (const Solid& s : kSolids) {
+        if (s.name == name) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+// Feet this deep under the shape's highest point still stand on it: the walked floor of Dodongo's pillar is 0.03 m
+// under its highest corner.
+inline constexpr float kSinkM = 0.05f;
+// The walk sees a lift every two frames and the setter's teleport lands a frame later: a rising lift's top is taken
+// this much further on, never more than kMaxLeadM.
+inline constexpr std::uint64_t kLeadMs = 50;
+inline constexpr float kMaxLeadM = 0.2f;
+// A lift that stands still this long well away from both ends of its way is stopped by its motor, not by a wait.
+inline constexpr std::uint64_t kStoppedMs = 3000;
+inline constexpr float kMidWayM = 0.4f;  // over the slow last stretch of Dodongo's pillar (DecelDistance 0.25)
+
+struct MotorLift {
+    std::uint64_t address = 0;
+    const Solid* solid = nullptr;
+    Vec3 at{};
+    float yaw = 0.0f;  // radians, about the up axis
+};
+
+enum class Out : std::uint8_t { no, top, aside };
+struct KeptOut {
+    Vec3 place{};
+    Out how = Out::no;
+    std::string_view lift;
+};
+
+// How far (x, z) is outside the outline (negative: inside), and the way out of its nearest edge.
+inline float OutsideBy(const Solid& s, float x, float z, std::array<float, 2>& way) {
+    float worst = -1e9f;      // the edge it is least inside of (inside: that edge's distance)
+    float nearest = 1e9f;     // outside: the nearest point of the outline
+    std::array<float, 2> near_way{};
+    for (std::size_t i = 0; i < s.points; ++i) {
+        const auto& a = s.outline[i];
+        const auto& b = s.outline[(i + 1) % s.points];
+        const float ex = b[0] - a[0];
+        const float ez = b[1] - a[1];
+        const float len = std::sqrt(ex * ex + ez * ez);
+        if (!(len > 0.0f)) {
+            continue;
+        }
+        const float off = ((x - a[0]) * ez - (z - a[1]) * ex) / len;  // counterclockwise: outside is positive
+        if (off > worst) {
+            worst = off;
+            way = {ez / len, -ex / len};
+        }
+        const float t = std::clamp(((x - a[0]) * ex + (z - a[1]) * ez) / (len * len), 0.0f, 1.0f);
+        const float dx = x - (a[0] + ex * t);
+        const float dz = z - (a[1] + ez * t);
+        const float far = std::sqrt(dx * dx + dz * dz);
+        if (far < nearest) {
+            nearest = far;
+            near_way = far > 1e-4f ? std::array<float, 2>{dx / far, dz / far} : std::array<float, 2>{ez / len, -ex / len};
+        }
+    }
+    if (worst <= 0.0f) {
+        return worst;
+    }
+    way = near_way;
+    return nearest;
+}
+
+class Solids {
+public:
+    // The objects walk: our motor lifts now. Returns the lines for the log.
+    std::vector<std::string> Feed(const std::vector<MotorLift>& lifts, std::uint64_t now_ms) {
+        std::vector<std::string> notes;
+        std::lock_guard lock(mutex_);
+        for (const MotorLift& l : lifts) {
+            if (l.solid == nullptr || !CoopPuppetBody::Finite(l.at)) {
+                continue;
+            }
+            auto [it, fresh] = kept_.try_emplace(l.address);
+            Kept& k = it->second;
+            const float y = l.at[1];
+            if (fresh || k.lift.solid != l.solid) {
+                k = Kept{};
+                k.low = k.high = k.moved_y = y;
+                k.moved_ms = now_ms;
+            } else if (now_ms > k.seen_ms) {
+                const float speed = (y - k.lift.at[1]) / static_cast<float>(now_ms - k.seen_ms);
+                k.rise_per_ms = std::max(speed, 0.0f);
+            }
+            k.lift = l;
+            k.seen_ms = now_ms;
+            k.low = std::min(k.low, y);
+            k.high = std::max(k.high, y);
+            if (std::fabs(y - k.moved_y) > 0.01f) {
+                k.moved_y = y;
+                k.moved_ms = now_ms;
+                if (k.stopped) {
+                    k.stopped = false;
+                    notes.push_back(std::string(l.solid->name) + ": moves again");
+                }
+            } else if (!k.stopped && now_ms >= k.moved_ms + kStoppedMs && y > k.low + kMidWayM &&
+                       y < k.high - kMidWayM) {
+                k.stopped = true;
+                char buf[200];
+                std::snprintf(buf, sizeof(buf),
+                              ": stopped mid-way (%.2f m over its lowest, %.2f m under its highest place): its motor or "
+                              "a stopped game, not a wait",
+                              y - k.low, k.high - y);
+                notes.push_back(std::string(l.solid->name) + buf);
+            }
+        }
+        std::erase_if(kept_, [now_ms](const auto& p) { return now_ms > p.second.seen_ms + kGoneMs; });
+        return notes;
+    }
+    // Where a copy's body goes: `body.feet`, or out of the motor lift of ours it would be inside of.
+    KeptOut KeepOut(const CoopPuppetBody::Capsule& body, std::uint64_t now_ms) const {
+        KeptOut out{body.feet, Out::no, {}};
+        if (!CoopPuppetBody::Finite(body.feet)) {
+            return out;
+        }
+        std::lock_guard lock(mutex_);
+        for (const auto& [address, k] : kept_) {
+            if (now_ms > k.seen_ms + kGoneMs) {
+                continue;
+            }
+            const Solid& s = *k.lift.solid;
+            const float feet = body.feet[1];
+            const float top = k.lift.at[1] + s.top;
+            const float bottom = k.lift.at[1] + s.bottom;
+            if (feet >= top - kSinkM || feet + body.height <= bottom + CoopPuppetBody::kYieldSlackM) {
+                continue;
+            }
+            const float dx = body.feet[0] - k.lift.at[0];
+            const float dz = body.feet[2] - k.lift.at[2];
+            const float c = std::cos(k.lift.yaw);
+            const float sn = std::sin(k.lift.yaw);
+            std::array<float, 2> way{};
+            const float outside = OutsideBy(s, c * dx - sn * dz, sn * dx + c * dz, way);
+            if (outside >= body.radius - CoopPuppetBody::kYieldSlackM) {
+                continue;
+            }
+            out.lift = s.name;
+            if (outside <= 0.0f && feet >= bottom && top - feet <= s.travel + kSinkM) {
+                const float ahead = static_cast<float>((now_ms > k.seen_ms ? now_ms - k.seen_ms : 0) + kLeadMs);
+                out.how = Out::top;
+                out.place[1] = top + std::min(k.rise_per_ms * ahead, kMaxLeadM);
+            } else {
+                const float by = body.radius - outside;
+                out.how = Out::aside;
+                out.place[0] += (c * way[0] + sn * way[1]) * by;
+                out.place[2] += (-sn * way[0] + c * way[1]) * by;
+            }
+            return out;  // the motor lifts of one room stand metres apart: at most one holds a body
+        }
+        return out;
+    }
+    void Clear() {
+        std::lock_guard lock(mutex_);
+        kept_.clear();
+    }
+
+private:
+    struct Kept {
+        MotorLift lift;
+        std::uint64_t seen_ms = 0;
+        float rise_per_ms = 0.0f;
+        float low = 0.0f;   // the lowest and highest place seen
+        float high = 0.0f;
+        float moved_y = 0.0f;
+        std::uint64_t moved_ms = 0;
+        bool stopped = false;
+    };
+    mutable std::mutex mutex_;
+    std::map<std::uint64_t, Kept> kept_;
+};
+
+inline Solids& TheSolids() {
+    static Solids solids;
+    return solids;
+}
 
 inline Store& TheStore() {
     static Store store;

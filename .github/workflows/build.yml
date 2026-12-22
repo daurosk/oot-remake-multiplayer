@@ -370,6 +370,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_story_requests.py -v
       - name: Room objects (own logic) tests
         run: python tools/puppet_pack/tests/test_room_objects.py -v
+      - name: Motor lift solids tests
+        run: python tools/puppet_pack/tests/test_lift_solids.py -v
       - name: Unnamed room bools tests
         run: python tools/puppet_pack/tests/test_autogen_flags.py -v
       - name: Flag census rows tests

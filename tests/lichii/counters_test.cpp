@@ -665,7 +665,7 @@ struct WaitLift {
             sent.push_back(std::get<proto::PlatformCounter>(m));
         }
         for (const auto& w : out.writes) {
-            remaining = w.remaining;
+            remaining = std::max(w.remaining, 0.001f);  // the game itself ends a pause written to 0
         }
         notes.insert(notes.end(), out.notes.begin(), out.notes.end());
     }
@@ -752,6 +752,33 @@ TEST_CASE("counters: a lift far out of step (beyond one pause) comes back in ste
         CHECK(b.sync.Writes() > 0);
         CHECK(WorstEndGap(a, b, 6) < 0.15);
     }
+}
+
+TEST_CASE("counters: Dodongo's rising pillar, late by a rider each loop, is never held for most of a loop (0152)") {
+    // Its real numbers: 3.6 m up at 0.6 m/s, 45 frames at the top, down at 0.4 m/s, 180 frames at home. The
+    // follower's rider makes its way up 1.5 s longer: more than the wait at the top.
+    const auto pillar = [](WaitLift& l, std::uint8_t self, double up) {
+        l.self = self;
+        l.pause = 180.0f;
+        l.far_pause = 45.0f;
+        l.by_plug = true;  // one key for both waits
+        l.moves = {up, 9.0};
+    };
+    WaitLift a;
+    WaitLift b;
+    pillar(a, 1, 6.0);
+    pillar(b, 2, 7.5);
+    std::uint64_t time = 0;
+    Run({&a, &b}, time, 300.0);
+    CHECK(a.sync.Writes() == 0);
+    CHECK(b.sync.Writes() > 0);
+    REQUIRE(b.pause_ends.size() > 24);
+    for (std::size_t i = 1; i < b.pause_ends.size(); ++i) {
+        CAPTURE(i);
+        // A move and its wait: 9 + 3 s at most; held for the leader's next start it was over 20 s.
+        CHECK(static_cast<double>(b.pause_ends[i].first - b.pause_ends[i - 1].first) / 1e6 < 13.0);
+    }
+    CHECK(WorstEndGap(a, b, 8) < 1.6);  // late by its own slower way, never more
 }
 
 TEST_CASE("counters: a leader whose lift stops starting does not hold the others (PR 279 review M1)") {

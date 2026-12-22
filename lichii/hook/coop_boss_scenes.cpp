@@ -1393,6 +1393,13 @@ const char* Director::DeathHold(std::uint8_t boss) const {
         return "the boss director plays its death";
     }
     const Fight& f = fights_[boss];
+    // fix-volvagia-death: a death held for its shared start is not asked yet. The beaten set given in that wait marks
+    // the death event as played, so every game dropped its ask of it at the shared time. Both waits end by themselves
+    // (ScheduleStep: the held ask taken, or asked again and given up; the join at its time).
+    if ((!f.held.empty() && !f.held_done && f.held_kind == Kind::outro) ||
+        (f.join_at != 0 && f.join_kind == Kind::outro)) {
+        return "the wait for its death's shared start";
+    }
     if (f.wait_copy_since != 0) {
         return "the wait for our copy of it to read dead";
     }

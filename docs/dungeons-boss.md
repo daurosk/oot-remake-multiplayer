@@ -1248,6 +1248,11 @@ A copy of Twinrova plays the attack and no bullet comes. A boss's bullets are ma
 
 Patch 0045 wraps the three (ids 28, 29, 30). With `LICHII_COOP_SHOOTER_PROBE=1` the module (`lichii/hook/coop_shooter_probe.{h,cpp}`) logs each call (`coop: shooterprobe: PREPARE`, `SHOOT`, `SLEEP`): the maker, owner or copy, the key's records and their bullets before and after, and the parameters' words; `HOLDS` lines say what each boss's shooter, and its bullets' shooters, hold whenever that changes (looked at five times a second); `COUNTS` each 10 s. It reads only: nothing is written, skipped or answered. Off otherwise. Nothing of it has been seen in the game yet.
 
+When a prepare is refused, and what puts a record back unseen (row 2207, Barinade's beam 0xf9cc0b80):
+
+- prepare takes a record only when its bullet sleeps (actor state 3 or 6), its state (+0xde) is 0 and nothing is asked of the actor (main+0x3036610). A sleep asked now ends in a later frame, so a prepare in the same frame is refused; the game's own Prepare node asks again each frame, and so does our caller now (`Table::AskAgain`, 1.5 s at most).
+- main+0x2eb2850 (AI node OneShotPrapreShooterSleep, run when the attack is left: Barinade, Ganon, Ganondorf, Phantom Ganon, Koume, Kotake) puts back every prepared record without the wrapped sleep. The table looks at the records' states once a frame (`Table::Follow`): the owner lists it as a sleep, a copy prepares again what the owner still holds.
+
 ## Not known yet (for the in-game check)
 
 1. Whether the force-set-matrix move into a room of the same scene loads that room's walls and floor, or Link falls through (the dungeon may stream rooms by `DungeonRoomIndex`). If he falls, the fallback is the scene change, which needs an event running.

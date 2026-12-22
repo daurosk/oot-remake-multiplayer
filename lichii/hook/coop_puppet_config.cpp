@@ -590,6 +590,9 @@ void Configure(bool perceived_safe) {
             }
             if (const auto id = Env("LICHII_COOP_SKIN"); !id.empty()) {
                 own = CoopSkins::Own(settings.skins, id);
+                for (const auto& s : settings.skins) {
+                    if (own && s.id == own->id && s.hash == own->hash) settings.game_gear = s.game_gear;
+                }
                 lines.push_back(own ? "coop: custom models: you wear " + own->id + " (files " +
                                           CoopSkins::HashHead(own->hash) +
                                           "): players with the same model installed see it"

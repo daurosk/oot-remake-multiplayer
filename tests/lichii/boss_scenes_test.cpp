@@ -2427,3 +2427,17 @@ TEST_CASE("fix-phantom-intro-replay-0152: the refused second ask is logged once,
     CHECK(lines(66'000'000) == 1);
     CHECK(lines(66'100'000) == 0);
 }
+
+TEST_CASE("fix-phantom-intro-replay-0152: an ask refused every frame is logged once, until its reason changes or it is taken") {
+    CoopBossScenes::AskLines lines;
+    CHECK(lines.Line(kPhantomSetting, true, false));
+    CHECK(lines.Line(kPhantomSetting, false, true));
+    for (int frame = 0; frame < 100; ++frame) {
+        CHECK_FALSE(lines.Line(kPhantomSetting, false, true));
+        CHECK(lines.Line("Dm_Deku_BossIn", false, false).has_value() == (frame == 0));  // another event, asked between
+    }
+    CHECK(lines.Line(kPhantomSetting, false, false));  // refused by the game itself now
+    CHECK_FALSE(lines.Line(kPhantomSetting, false, false));
+    CHECK(lines.Line(kPhantomSetting, true, false));  // taken: always said
+    CHECK(lines.Line(kPhantomSetting, false, false));
+}

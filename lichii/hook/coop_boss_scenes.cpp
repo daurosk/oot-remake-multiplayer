@@ -1461,6 +1461,21 @@ std::atomic<std::uint32_t>& HeldAsks() {
     return mask;
 }
 
+std::optional<std::string> AskLines::Line(std::string_view name, bool taken, bool by_us) {
+    const auto it = refused_.find(name);
+    if (taken) {
+        if (it != refused_.end()) {
+            refused_.erase(it);
+        }
+    } else if (it != refused_.end() && it->second == by_us) {
+        return std::nullopt;
+    } else {
+        refused_.insert_or_assign(std::string(name), by_us);
+    }
+    return "the game asked the event '" + std::string(name) + "' " +
+           (taken ? "(taken)" : by_us ? "(not taken): refused by co-op" : "(not taken)");
+}
+
 bool RefuseAsk(std::string_view name) {
     const std::uint32_t mask = RefusedDeaths().load(std::memory_order_acquire);
     const std::uint32_t held = HeldAsks().load(std::memory_order_acquire);

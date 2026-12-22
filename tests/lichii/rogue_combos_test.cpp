@@ -48,7 +48,7 @@ TEST_CASE("rogue combos: appendix A4 rows, partners at level 5, no pair twice, l
     }
     CHECK(combos == 10);  // appendix A4's ten (shatter's partner: the granted ice arrow, a row of the table since a4)
     REQUIRE(ra::Find("shatter") != nullptr);
-    CHECK(ra::Find("shatter")->trial);   // (megaton_tremor is still a trial row, N1)
+    CHECK(ra::Find("shatter")->live);   // (design-trial-cool-abilities-0152 P1: megaton_tremor live by the area carrier)
     for (const char* id : {"fairy_fountain", "embrace", "iron_hide"}) {
         CHECK(ra::Find(id)->live);
     }
@@ -146,34 +146,39 @@ TEST_CASE("rogue combos: Ready at both partners' max level only") {
 }
 
 TEST_CASE("rogue combos: mountain_roar is a tremor then six blasts round the ring, cut to the room under the cap") {
+    // design-trial-cool-abilities-0152 P1: the tremor part goes through its carrier: a set-off bomb on each enemy
+    // within 4 m (at most 3), none with no enemy in reach; the six ring blasts as before.
     const ra::Row& roar = *ra::Find("mountain_roar");
     const re::Vec3 link{10.0f, 0.0f, 20.0f};
     const auto all = rc::Orders(roar, link, 0.0f, {}, 99);
-    REQUIRE(all.size() == 7);
-    CHECK(all[0].thing == "PlayerShockWave");
-    CHECK_FALSE(all[0].set_off);
-    CHECK(all[0].order.delay_ms == 0);
-    for (std::size_t k = 1; k < all.size(); ++k) {
+    REQUIRE(all.size() == 6);
+    for (std::size_t k = 0; k < all.size(); ++k) {
         CAPTURE(k);
         CHECK(all[k].thing == "Item_Bomb");
         CHECK(all[k].set_off);
-        CHECK(all[k].order.delay_ms == 150 * k);
+        CHECK(all[k].order.delay_ms == 150 * (k + 1));
         CHECK(std::hypot(all[k].order.at[0] - link[0], all[k].order.at[2] - link[2]) == doctest::Approx(2.0f).epsilon(0.05));
     }
-    const auto cut = rc::Orders(roar, link, 0.0f, {}, 3);
+    const std::vector<re::Vec3> foes{{10.0f, 0.0f, 23.0f}};   // (3 m ahead)
+    const auto with = rc::Orders(roar, link, 0.0f, foes, 99);
+    REQUIRE(with.size() == 7);
+    CHECK(with[0].thing == "Item_Bomb");
+    CHECK(with[0].set_off);
+    CHECK(with[0].order.at == foes[0]);
+    CHECK(with[0].order.target == 0);
+    CHECK(with[0].order.delay_ms == 0);
+    const auto cut = rc::Orders(roar, link, 0.0f, foes, 3);
     REQUIRE(cut.size() == 3);
-    CHECK(cut[0].thing == "PlayerShockWave");
-    CHECK(cut[2].thing == "Item_Bomb");
+    CHECK(cut[0].order.at == foes[0]);
+    CHECK(cut[2].order.delay_ms == 300);
 }
 
 TEST_CASE("rogue combos: sunburst's dome follows its flash, forest_ambush's blasts land on the nuts' spots") {
     const re::Vec3 link{0.0f, 5.0f, 0.0f};
     const auto sun = rc::Orders(*ra::Find("sunburst"), link, 0.0f, {}, 99);
-    REQUIRE(sun.size() == 2);
+    REQUIRE(sun.size() == 1);   // (P1: the dome is carried as the burn on the area, CoopRogueCombos::Areas)
     CHECK(sun[0].thing == "Item_DekuNut");
     CHECK(sun[0].order.at[1] == doctest::Approx(6.0f));  // made 1 m up, lands on Link's spot
-    CHECK(sun[1].thing == "ExpandFireField");
-    CHECK(sun[1].order.delay_ms == 500);
     const auto ambush = rc::Orders(*ra::Find("forest_ambush"), link, 0.0f, {}, 99);
     REQUIRE(ambush.size() == 10);
     for (std::size_t k = 0; k < 5; ++k) {

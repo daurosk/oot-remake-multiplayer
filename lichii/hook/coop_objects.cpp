@@ -260,6 +260,33 @@ int MadeLately(std::uint64_t window_ms) noexcept {
 }
 namespace {
 
+// design-trial-cool-abilities-0152 P1: the enemies our game owns at the last collect walk (Sync::Owned), for OwnsEnemy.
+struct OwnedEnemies {
+    std::mutex mutex;
+    std::set<u64> actors;
+};
+OwnedEnemies& TheOwnedEnemies() {
+    static OwnedEnemies o;
+    return o;
+}
+
+// design-cool-abilities-owner-request-0152: the area conditions to ask of their enemies' owners (AskAreaCond), until the
+// next walk; an ask older than kAreaAskKeepMs (no walk: a load) is dropped.
+constexpr u64 kAreaAskKeepMs = 1500;
+struct AreaAsk {
+    u64 address = 0;
+    int type = -1;
+    u64 at_ms = 0;
+};
+struct AreaAsks {
+    std::mutex mutex;
+    std::vector<AreaAsk> asks;
+};
+AreaAsks& TheAreaAsks() {
+    static AreaAsks a;
+    return a;
+}
+
 constexpr u64 kOcarinaProgramId = 0x0400486024DEC000ULL;
 constexpr std::array<u8, 8> kGameBuildId{0xe0, 0xf3, 0xcc, 0xfa, 0xf5, 0x00, 0x65, 0xae};
 
@@ -3664,7 +3691,15 @@ public:
         sync_.SetEvent(TheLocalEvent().load(), server_now_us, TheOwnEvent().load());
         // fix-527-boss K2: our room (coop_fairy publishes it), stamped on the same clock as the walk's deletes.
         sync_.SetOurRoom(TheOurRoom().load(), server_now_us);
-        NoteBosses(seen, sync_.Owned(), *scene);
+        const auto owned_now = sync_.Owned();
+        NoteBosses(seen, owned_now, *scene);
+        {  // design-trial-cool-abilities-0152 P1: published for OwnsEnemy (the Runner's area condition, any thread)
+            std::set<u64> owned_set;
+            for (const auto& [address, name] : owned_now) owned_set.insert(address);
+            OwnedEnemies& oe = TheOwnedEnemies();
+            std::lock_guard lock(oe.mutex);
+            oe.actors = std::move(owned_set);
+        }
         {  // design-battle-stance-per-player-0142 P1 (coop_stance.h): the walk's enemies, whose they are and whether
            // they are on us, for our Link's answer to the game's "in battle" state.
             std::vector<CoopStance::Fight> fights;
@@ -3890,6 +3925,17 @@ public:
             sync_.SetBeingMade(std::move(being_made));
         }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
+        {  // design-cool-abilities-owner-request-0152: our area abilities' asks, sent by this Tick
+            std::vector<AreaAsk> asks;
+            {
+                AreaAsks& a = TheAreaAsks();
+                std::lock_guard lock(a.mutex);
+                asks.swap(a.asks);
+            }
+            for (const AreaAsk& ask : asks) {
+                if (SteadyNowMs() - ask.at_ms <= kAreaAskKeepMs) sync_.SendAreaCond(ask.address, ask.type);
+            }
+        }
         CoopFrameTop::Here("objects-sync-prep");  // fix-onframe-map-key-0144: a throw in Tick names its step
         sync_.SetInSight([link = player_, camera = CoopCamera::Now()](const coop::protocol::Vec3& at) {
             // Seen, or near enough to be heard and turned to: the reach a falling piece is shared over.
@@ -12334,6 +12380,22 @@ std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life) {
         }
     }
     return 0;
+}
+
+bool OwnsEnemy(std::uint64_t address) {
+    if (address == 0) return false;
+    OwnedEnemies& oe = TheOwnedEnemies();
+    std::lock_guard lock(oe.mutex);
+    return oe.actors.contains(address);
+}
+
+bool AskAreaCond(std::uint64_t address, int type) {
+    if (address == 0 || coop::protocol::area_cause(type) == coop::protocol::DamageCause::unknown) return false;
+    AreaAsks& a = TheAreaAsks();
+    std::lock_guard lock(a.mutex);
+    if (a.asks.size() >= kMaxAreaAsks) return false;
+    a.asks.push_back({address, type, SteadyNowMs()});
+    return true;
 }
 
 bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at) {

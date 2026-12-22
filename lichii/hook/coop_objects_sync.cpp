@@ -2194,6 +2194,15 @@ void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rall
     }
 }
 
+bool Sync::SendAreaCond(std::uint64_t address, int type) {
+    const auto it = objects_.find(address);
+    if (it == objects_.end() || proto::area_cause(type) == proto::DamageCause::unknown) {
+        return false;
+    }
+    it->second.area_out |= static_cast<std::uint8_t>(1u << type);
+    return true;
+}
+
 std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> Sync::BossShooterIn() const {
     std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> out;
     for (const auto& [address, o] : objects_) {
@@ -4795,6 +4804,23 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 send.emplace_back(d);
             }
         }
+        // design-cool-abilities-owner-request-0152: our area ability's conditions on our copy (SendAreaCond) are asked of
+        // its owner's game (not between a HANDOVER_STATE and its owner news: it is ours already).
+        for (int type = 0; o.area_out != 0 && type < 8; ++type) {
+            if ((o.area_out & (1u << type)) == 0) {
+                continue;
+            }
+            o.area_out &= static_cast<std::uint8_t>(~(1u << type));
+            if (known && owner->second.player != self && now_us >= o.handed_until) {
+                proto::Damage d;
+                d.id = o.id;
+                d.epoch = owner->second.epoch;
+                d.amount = 0;
+                d.cause = static_cast<std::uint8_t>(proto::area_cause(type));
+                d.position = o.position;
+                send.emplace_back(d);
+            }
+        }
         // design-enemy-sync phase 4 (step 1, N4): a hit of ours with no fall, kZeroHitWaitUs on: a stun. Said to the
         // owner as a DAMAGE of 0 with its hit record (before: only once the copy's own stun animation showed, which
         // the gate now refuses). The server hands the enemy to us (session.cpp ai-stuns), or the owner replays it.
@@ -6597,6 +6623,14 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 // decides), never a hit or a stun.
                 if (damage->rally && damage->player_number != self && rally_in_.size() < 16) {
                     rally_in_.push_back({o->address, *damage->rally, damage->player_number});
+                }
+                continue;
+            }
+            if (const int type = proto::area_cond_type(damage->cause); type >= 0) {
+                // design-cool-abilities-owner-request-0152: another player's area ability reached its copy of our enemy:
+                // our owner path starts the condition on the real one. Never a hit or a stun of its game's.
+                if (damage->player_number != self) {
+                    CoopRogueItemsOwner::NoteArea(damage->player_number, type, o->address);
                 }
                 continue;
             }

@@ -2028,6 +2028,10 @@ public:
     // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
     // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
     void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // design-cool-abilities-owner-request-0152 (the walk's thread, before Tick): an area ability of ours reached the enemy
+    // at `address`, another player's: DAMAGE amount 0 with the area cause of condition `type` to its owner with the next
+    // Tick (dropped if it is not a copy then). False: not in the walk, or no area condition.
+    bool SendAreaCond(std::uint64_t address, int type);
     // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
     // call.
     struct RallyIn {
@@ -2381,6 +2385,7 @@ private:
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
         std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
+        std::uint8_t area_out = 0;  // the area conditions still to ask its owner (SendAreaCond; bit = the type)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)
         bool picture_replayed = false;     // row 175: its death seen again after that: no more replays

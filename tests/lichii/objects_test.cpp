@@ -29,6 +29,7 @@
 #include "coop_kill_gate.h"
 #include "coop_hold.h"
 #include "coop_objects_sync.h"
+#include "coop_rogue_items_owner.h"
 #include "coop_sensor_claim.h"
 
 namespace proto = coop::protocol;
@@ -14981,4 +14982,58 @@ TEST_CASE("fix-trial-p2-kills-count-0144: no run, no rogue id: an owner's life 0
     Tick(host, 15 * kMs, {Enemy(0x100, none, 3, 0.0f, kind)}, 1);
     CHECK(host.TakeRogueDeaths().empty());
     CHECK_FALSE(host.RogueDeathSaidAt(0x100));
+}
+
+TEST_CASE("objects: an area ability on a copy asks its owner's game for the condition, once (design-cool-abilities-owner-request-0152)") {
+    namespace ro = CoopRogueItemsOwner;
+    for (const auto& [type, cause] : {std::pair{0, proto::DamageCause::area_burn}, std::pair{1, proto::DamageCause::area_freeze},
+                                      std::pair{6, proto::DamageCause::area_stun}}) {
+        CAPTURE(type);
+        CHECK(proto::area_cause(type) == cause);
+        CHECK(proto::area_cond_type(static_cast<std::uint8_t>(cause)) == type);
+        Sync copy, owner;
+        Tick(copy, 0, {Enemy(0x200, 0x11, 12, 0.0f)}, 2);
+        Tick(owner, 0, {Enemy(0x100, 0x11, 12, 0.0f)}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        REQUIRE(owner.IdOf(0x100) == id);
+        Own(copy, id, 1, 3);
+        Own(owner, id, 1, 3);
+        Tick(copy, 10 * kMs, {Enemy(0x200, 0x11, 12, 0.0f)}, 2);
+        Tick(owner, 10 * kMs, {Enemy(0x100, 0x11, 12, 0.0f)}, 1);
+        CHECK(copy.SendAreaCond(0x200, type));
+        CHECK_FALSE(copy.SendAreaCond(0x999, type));   // (not in the walk)
+        CHECK_FALSE(copy.SendAreaCond(0x200, 2));      // (no area condition)
+        const auto sent = All<proto::Damage>(Tick(copy, 20 * kMs, {Enemy(0x200, 0x11, 12, 0.0f)}, 2));
+        REQUIRE(sent.size() == 1);
+        CHECK(sent[0].id == id);
+        CHECK(sent[0].epoch == 3);
+        CHECK(sent[0].amount == 0);
+        CHECK(sent[0].cause == static_cast<std::uint8_t>(cause));
+        CHECK_FALSE(sent[0].hit_record);
+        CHECK(All<proto::Damage>(Tick(copy, 30 * kMs, {Enemy(0x200, 0x11, 12, 0.0f)}, 2)).empty());
+        // our own enemy: nothing to ask
+        CHECK(owner.SendAreaCond(0x100, type));
+        CHECK(All<proto::Damage>(Tick(owner, 20 * kMs, {Enemy(0x100, 0x11, 12, 0.0f)}, 1)).empty());
+
+        ro::Clear();
+        proto::Damage in = sent[0];
+        in.player_number = 1;   // (our own, passed back: nothing)
+        owner.Receive(in);
+        Tick(owner, 30 * kMs, {Enemy(0x100, 0x11, 12, 0.0f)}, 1);
+        CHECK_FALSE(ro::Pending());
+        in.player_number = 2;
+        in.id.value ^= 0x5555;    // (an object we do not know)
+        owner.Receive(in);
+        Tick(owner, 40 * kMs, {Enemy(0x100, 0x11, 12, 0.0f)}, 1);
+        CHECK_FALSE(ro::Pending());
+        in.id = id;
+        owner.Receive(in);
+        const auto step = Tick(owner, 50 * kMs, {Enemy(0x100, 0x11, 12, 0.0f)}, 1);
+        CHECK(step.writes.empty());   // (no hit, no stun)
+        const auto due = ro::Take(0);
+        REQUIRE(due.size() == 1);
+        CHECK(due[0].area == type);
+        CHECK(due[0].player == 2);
+        CHECK(due[0].actor == 0x100);
+    }
 }

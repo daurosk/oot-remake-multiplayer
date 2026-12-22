@@ -19,8 +19,9 @@ Runner::Armed Runner::Arm(std::string_view id, int level) {
     if (row == nullptr) {
         return Armed::unknown;
     }
-    if (!(row->live || row->trial) || row->block != CoopRogueArsenal::Block::make) {
-        return Armed::not_live;  // (P0a / P0b: only make rows the table marks live, or trial for their proof)
+    if (!(row->live || row->trial) ||
+        (row->block != CoopRogueArsenal::Block::make && row->block != CoopRogueArsenal::Block::area)) {
+        return Armed::not_live;  // (P0a / P0b: only make (P1: and area) rows the table marks live, or trial for their proof)
     }
     for (Entry& e : armed_) {
         if (e.row == row) {
@@ -45,6 +46,17 @@ void Runner::Disarm(std::string_view id) {
     if (next_ >= armed_.size()) {
         next_ = 0;
     }
+}
+
+std::uint32_t Runner::Cooldown(std::string_view id) const {
+    for (const Entry& e : armed_) {
+        if (e.row->id == id) {
+            return static_cast<std::uint32_t>(
+                static_cast<std::uint64_t>(CoopRogueArsenal::At(*e.row, e.row->cooldown_ms, e.level)) *
+                cooldown_permille_ / 1000);
+        }
+    }
+    return 0;
 }
 
 int Runner::Level(std::string_view id) const {
@@ -78,10 +90,13 @@ void Runner::Rearm(std::uint64_t now_ms) {
     }
 }
 
-std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap) {
-    if (armed_.empty() || hold.Any() || live >= cap) {
-        return std::nullopt;  // (over the cap: skipped, every timer kept ready)
+std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap,
+                                 std::size_t orbit) {
+    if (armed_.empty() || hold.Any()) {
+        return std::nullopt;
     }
+    const std::size_t shared_room = Room(live, orbit, cap);
+    const std::size_t circle_room = kCapAll - std::min(live - std::min(orbit, live), kCapAll);
     for (std::size_t n = 0; n < armed_.size(); ++n) {
         const std::size_t i = (next_ + n) % armed_.size();
         Entry& e = armed_[i];
@@ -93,12 +108,16 @@ std::optional<Fire> Runner::Step(std::uint64_t now_ms, const Hold& hold, std::si
             continue;  // (P2: a ward combo waits on its ward; a poke waits out the least gap; phase C: a row that
                        // rests in a form; each kept)
         }
+        const std::size_t room = row.aim == CoopRogueArsenal::Aim::orbit ? circle_room : shared_room;
+        if (room == 0 && CoopRogueArsenal::Carrier(row, e.level).cond < 0) {
+            continue;  // (over the cap: skipped, its timer kept ready; P1: a condition row fires, its make skipped)
+        }
         e.poked = false;
         Fire f;
         f.row = e.row;
         f.level = e.level;
         f.count = std::min<std::uint32_t>(CoopRogueArsenal::At(row, row.count, e.level) + extra_,
-                                          static_cast<std::uint32_t>(cap - live));
+                                          static_cast<std::uint32_t>(room));
         f.pct = CoopRogueArsenal::At(row, row.pct, e.level);
         e.last = now_ms;
         next_ = (i + 1) % armed_.size();
@@ -170,6 +189,28 @@ std::vector<int> Targets(const Vec3& link, const std::vector<Vec3>& foes, std::u
     return out;
 }
 
+std::vector<int> AreaTargets(const Vec3& at, const std::vector<Vec3>& foes, float radius_m, std::uint32_t most) {
+    std::vector<std::pair<float, int>> in;
+    for (std::size_t i = 0; i < foes.size(); ++i) {
+        if (!Finite(foes[i]) || !Finite(at)) {
+            continue;
+        }
+        const float d = Dist(at, foes[i]);
+        if (d <= radius_m) {
+            in.emplace_back(d, static_cast<int>(i));
+        }
+    }
+    std::stable_sort(in.begin(), in.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<int> out;
+    for (const auto& p : in) {
+        if (out.size() >= most) {
+            break;
+        }
+        out.push_back(p.second);
+    }
+    return out;
+}
+
 std::vector<Vec3> Places(const Vec3& link, std::optional<float> facing_yaw, const std::vector<Vec3>& foes,
                          std::uint32_t count) {
     const std::vector<int> near = Near(link, foes);
@@ -204,6 +245,37 @@ std::vector<Vec3> Places(const Vec3& link, std::optional<float> facing_yaw, cons
     return out;
 }
 
+Vec3 OrbitAt(const Vec3& centre, float phase, std::uint64_t ms) {
+    const float a = phase + 6.28318530718f * static_cast<float>(ms % kOrbitTurnMs) / static_cast<float>(kOrbitTurnMs);
+    return {centre[0] + std::sin(a) * kOrbitM, centre[1], centre[2] + std::cos(a) * kOrbitM};
+}
+
+bool Moved(const Vec3& before, const Vec3& now) {
+    const float x = now[0] - before[0], z = now[2] - before[2];
+    const float d = std::sqrt(x * x + z * z);
+    return std::isfinite(d) && d >= kMovedLeastM && d <= kMovedMostM;
+}
+
+std::vector<int> Touches::Due(const std::vector<Vec3>& copies, const std::vector<Vec3>& foes,
+                              const std::vector<std::uint64_t>& keys, float touch_m, std::uint32_t gap_ms,
+                              std::uint64_t now_ms) {
+    std::erase_if(last_, [now_ms](const auto& kv) { return now_ms - kv.second > kForgetMs; });
+    std::vector<int> out;
+    for (std::size_t i = 0; i < foes.size() && i < keys.size(); ++i) {
+        const bool near = std::any_of(copies.begin(), copies.end(),
+                                      [&](const Vec3& c) { return Dist(c, foes[i]) <= touch_m; });
+        if (!near) {
+            continue;
+        }
+        if (const auto it = last_.find(keys[i]); it != last_.end() && now_ms - it->second < gap_ms) {
+            continue;  // (touched within its gap)
+        }
+        last_[keys[i]] = now_ms;
+        out.push_back(static_cast<int>(i));
+    }
+    return out;
+}
+
 std::array<float, 9> YawMatrix(float yaw) {
     const float s = std::sin(yaw), c = std::cos(yaw);
     return {c, 0.0f, s, 0.0f, 1.0f, 0.0f, -s, 0.0f, c};
@@ -233,6 +305,13 @@ std::vector<MakeOrder> Orders(const Row& row, const Vec3& link, std::optional<fl
         for (std::uint32_t k = 0; k < count; ++k) {
             const float a = yaw + 6.28318530718f * static_cast<float>(k) / static_cast<float>(count);
             out[k].at = {link[0] + std::sin(a) * kRingM, link[1], link[2] + std::cos(a) * kRingM};
+        }
+        break;
+    case Aim::orbit:
+        // P2: evenly round the circle, the first ahead of Link (the Runner turns them each frame: OrbitAt).
+        for (std::uint32_t k = 0; k < count; ++k) {
+            out[k].phase = yaw + 6.28318530718f * static_cast<float>(k) / static_cast<float>(count);
+            out[k].at = OrbitAt(link, out[k].phase, 0);
         }
         break;
     case Aim::toward_foe: {

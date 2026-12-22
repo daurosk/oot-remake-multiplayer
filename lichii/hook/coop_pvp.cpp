@@ -97,6 +97,9 @@ std::int32_t AmountOf(proto::DamageCause cause) {
     case proto::DamageCause::killed:  // a lifeless copy's kill report (issue 133), never a PvP hit
     case proto::DamageCause::reflected:  // row 177: a notice to a shot's owner (amount 0), never a PvP hit
     case proto::DamageCause::rally_return:  // P-A: a rally ball sent back, a notice to the fight owner, never a PvP hit
+    case proto::DamageCause::area_burn:     // an area ability's ask to an enemy's owner (amount 0), never a PvP hit
+    case proto::DamageCause::area_freeze:
+    case proto::DamageCause::area_stun:
     case proto::DamageCause::unknown: return 0;
     }
     return 0;

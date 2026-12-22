@@ -17093,3 +17093,27 @@ TEST_CASE("a dedicated server tells nobody in the game and logs a version refusa
   knock_as(h, 20, "Zelda", kProtocolVersion - 1, "Longshot v0.15.0");
   CHECK(log.count("refused a connection, reason 1") == 2);
 }
+
+// design-cool-abilities-owner-request-0152: an area ability on a copy asks the owner's game for a condition: relayed to
+// the owner only, no stun hand-over (a plain DAMAGE of 0 there is one: "ai-stuns").
+TEST_CASE("area conditions: a DAMAGE area cause goes to the owner only, never a stun or a hand-over") {
+  for (const DamageCause cause : {DamageCause::area_burn, DamageCause::area_freeze, DamageCause::area_stun}) {
+    CAPTURE(static_cast<int>(cause));
+    OwnerHarness h;
+    h.join(3, "Saria");
+    h.receive(3, present_in("Field", {placed(7)}), kChannelOwnership);
+    h.stand(1, 4);
+    h.stand(2, 6);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, static_cast<std::uint8_t>(cause), {}, {}}, kChannelOwnership);
+    const auto got = messages_to<Damage>(h, 1);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].cause == static_cast<std::uint8_t>(cause));
+    CHECK(got[0].player_number == 2);
+    CHECK(messages_to<Damage>(h, 2).empty());
+    CHECK(messages_to<Damage>(h, 3).empty());
+    CHECK(h.asks() == 0);
+    CHECK(h.session.stats().stun_to_stunner == 0);
+    CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+  }
+}

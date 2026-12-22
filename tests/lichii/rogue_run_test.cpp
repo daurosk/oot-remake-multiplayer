@@ -732,7 +732,7 @@ TEST_CASE("rogue run P1: AddXp fills the party level (design-rogue-levelup 4.0),
     Run r = At(S::waves);
     const RunInfo w = r.Now(T0 + kCountdownMs);
     CHECK(w.party_level == 1);
-    CHECK(w.xp_need == 12);  // NeedFor(1, 1) (6 x 2, review-0144-kw), set when the countdown began
+    CHECK(w.xp_need == 12);  // NeedFor(1, 1) (6 x 2), set when the countdown began
     r.Sent(T0 + kCountdownMs);
     CHECK(r.AddXp(5) == 0);
     CHECK(r.Now(T0 + kCountdownMs).xp == 5);
@@ -741,15 +741,15 @@ TEST_CASE("rogue run P1: AddXp fills the party level (design-rogue-levelup 4.0),
     const RunInfo n = r.Now(T0 + kCountdownMs);
     CHECK(n.party_level == 3);
     CHECK(n.xp == 6);
-    CHECK(n.xp_need == 36);
+    CHECK(n.xp_need == 43);                // 18 x 24 / 10 (build-trial-xp-strength-0152: the need ramps with the level)
     CHECK(r.SetParty(2));                 // a second player in the arena at a wave start
-    CHECK(r.Now(T0 + kCountdownMs).xp_need == 36);   // (level 3 keeps the need it began with)
-    CHECK(r.AddXp(36) == 1);              // level 4 begins with 2
+    CHECK(r.Now(T0 + kCountdownMs).xp_need == 43);   // (level 3 keeps the need it began with)
+    CHECK(r.AddXp(43) == 1);              // level 4 begins with 2
     const RunInfo f = r.Now(T0 + kCountdownMs);
     CHECK(f.party_level == 4);
     CHECK(f.xp == 6);
     CHECK(f.party_size == 2);             // (the players when level 4 began)
-    CHECK(f.xp_need == 80);               // NeedFor(4, 2) = 25 x 16 / 10 x 2
+    CHECK(f.xp_need == 104);              // NeedFor(4, 2) = 25 x 16 / 10 x 26 / 10
     CHECK(r.SendDue(T0 + kCountdownMs + kSendGapMs));   // (a level change goes out at once)
     Run g = At(S::gather);
     CHECK(g.AddXp(1000) == 0);

@@ -6,7 +6,7 @@
 // - Elite: from wave kEliteFirstWave on, make-list entry i of wave w is an elite when
 //   EliteRoll(seed, w, i) % 100 < min(5 + w, 25) and the budget left covers cost x 3 (an elite spends cost x 3 of it).
 //   An elite's life percent is its wave's x 3, its damage percent its wave's x 1.5, each capped as the wave's
-//   (protocol kMaxHpPct 500 / kMaxDamagePct 400); its kill gives cost x 5 (CoopRogueWaves::XpOf).
+//   (protocol kMaxHpPct 500 / kMaxDamagePct 400); its kill gives x 3 its plain XP (CoopRogueWaves::XpOf).
 // - Champion wave: w % 5 == 0: the wave's first entry is one champion (a Tier::champion kind whose first wave is
 //   reached; its cost from the budget), the rest as usual. The wave clock holds until it is dead, at most
 //   kChampionHoldMostMs after the wave began (ChampionClock); a champion wave is never shorter than a wave.

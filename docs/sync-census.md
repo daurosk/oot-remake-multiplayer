@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (221 carried, 108 per player, 84 scenery, 28 derived, 125 undecided)
 - Plugs read by room graphs: 382 (250 carried, 79 per player, 53 undecided)
-- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 68 per player, 695 undecided)
+- Saved flags read or set by room graphs: 1621 (862 named by a shared list, 71 per player, 688 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -1011,8 +1011,7 @@ Flags a hook or host list names are only counted above.
 | `DeathMountainCrater_OpenTresureBox` | Bool | DeathMountainCrater | DeathMountainCrater | undecided |  |
 | `DefeatedEnemyNum.Enemy_ShellBlade` | Int | WaterTemple |  | undecided |  |
 | `DesertColossus_IsSecretHole_TreasureBoxAppear` | Bool | DesertColossus | DesertColossus | undecided |  |
-| `DesertColossus_IsStormSongPlayed_01` | Bool | DesertColossus |  | undecided |  |
-| `DesertColossus_IsStormSongPlayed_02` | Bool |  | DesertColossus | undecided |  |
+| `DesertColossus_IsStormSongPlayed_02` | Bool |  | DesertColossus | per player | Each game sets it from the shared oasis flag (DessertClossus_IsStormSongPlayed). |
 | `DesertColossus_PlayerPosCheck` | Bool |  | HountedWasteland | undecided |  |
 | `DesertColossus_Tbox_On` | Bool | DesertColossus | DesertColossus | undecided |  |
 | `DmF_SY_FallDown_Elevator_Reset` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
@@ -1188,10 +1187,9 @@ Flags a hook or host list names are only counted above.
 | `Get_StoneOfWater_TalkWithImpa_AiScheduleControl` | Bool | HyruleCastle | HyruleCastle | undecided |  |
 | `Gimmick_Insidejabujabu_Updown_MoveWaterSwitch` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
 | `Gimmick_MagicBeanSoil_KokiriForest_LostWood` | Bool | KokiriForest | LostWood | undecided |  |
-| `Gimmick_RedIce_Melted` | Bool |  | IceCavern | undecided |  |
+| `Gimmick_RedIce_Melted` | Bool |  | IceCavern | per player | Nothing in the game reads it; the melted ice itself is shared. |
 | `Gohma_IsLightingForBattle` | Bool | InsideTheDekuTree |  | undecided |  |
 | `GoronCity_BombHitsGoron006` | Bool | GoronCity |  | undecided |  |
-| `GoronCity_CandleStickNearGoron_IsOn` | Bool | GoronCity | GoronCity | undecided |  |
 | `GoronCity_DekuStickBehindGoron` | Bool |  | GoronCity | undecided |  |
 | `GoronCity_DekuStickPot_Broke` | Bool |  | GoronCity | undecided |  |
 | `GoronCity_DekuStickPot_BrokeOutOfArea` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1280,7 +1278,6 @@ Flags a hook or host list names are only counted above.
 | `HountedWasteland_IsInSecondChallenge` | Bool |  | HountedWasteland | undecided |  |
 | `HountedWasteland_IsRespawnAtGuidePoeRuins` | Bool | HountedWasteland | HountedWasteland | undecided |  |
 | `HountedWasteland_TreasureBoxAppear` | Bool | HountedWasteland | HountedWasteland | undecided |  |
-| `HrlField_IsGetRupeeFromTree` | Bool | HyruleField | HyruleField | undecided |  |
 | `HyruleCastle_ImperialSoldier_EnableRetaliation_TargetPlayer` | Bool |  | HyruleCastle | undecided |  |
 | `HyruleCastle_InsideCourtyard` | Bool |  | HyruleCastle | undecided |  |
 | `HyruleCastle_IsBombExist` | Bool |  | HyruleCastle | undecided |  |
@@ -1439,7 +1436,6 @@ Flags a hook or host list names are only counted above.
 | `KokiriForest_Tutorial_BasicGuide` | Bool | KokiriForest | KokiriForest | undecided |  |
 | `LakeHylia_IsOnHouseOutside` | Bool | HyruleField | HyruleField | undecided |  |
 | `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | undecided |  |
-| `LakeHylia_secretHole_appearTreasureBox` | Bool | HyruleField | HyruleField | undecided |  |
 | `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | undecided |  |
 | `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | undecided |  |
@@ -1713,7 +1709,7 @@ Flags a hook or host list names are only counted above.
 | `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | undecided |  |
 | `SubEvent_GetScarecrow_Link_RightPosition` | Bool |  | HyruleField | undecided |  |
 | `SubEvent_GetScarecrow_Pierre_Appear` | Bool | HyruleField |  | undecided |  |
-| `SubEvent_GetScarecrow_ScarecrowMarker_Appear` | Bool | HyruleField |  | undecided |  |
+| `SubEvent_GetScarecrow_ScarecrowMarker_Appear` | Bool | HyruleField |  | per player | Your own song calls your own scarecrow. |
 | `SubEvent_RunningRace_EponaArea` | Bool | GerudoFortress, GerudoValley, HyruleField | GerudoValley, HyruleField | undecided |  |
 | `SubEvent_RunningRace_IsEponaBancChangeArea` | Bool |  | GerudoValley | undecided |  |
 | `SubEvent_RunningRace_NGAreaIn` | Bool |  | HyruleField | undecided |  |

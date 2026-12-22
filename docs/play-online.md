@@ -2,6 +2,32 @@
 
 For players in different places. Every player has done [setup.md](setup.md) first, with the same release. One player is the **host** (their PC runs the server); the others **join**.
 
+## Contents
+
+- [In the game: Host and an invite code (the Longshot kit)](#in-the-game-host-and-an-invite-code-the-longshot-kit)
+- [On an emulator kit: Host.bat and an invite code](#on-an-emulator-kit-hostbat-and-an-invite-code)
+- [Public games: play with anyone, no password (0.11.8)](#public-games-play-with-anyone-no-password-0118)
+- [Steam: a Steam code and the Friends section (0.15.0)](#steam-a-steam-code-and-the-friends-section-0150)
+- [When the invite code does not work: a free VPN network](#when-the-invite-code-does-not-work-a-free-vpn-network)
+- [Without a VPN: port forwarding](#without-a-vpn-port-forwarding)
+- [Advanced: relay with join codes](#advanced-relay-with-join-codes)
+- [Radmin VPN step by step (and ZeroTier, Tailscale)](#radmin-vpn-step-by-step-and-zerotier-tailscale)
+- [Who can join](#who-can-join)
+- [Playing from the host's save](#playing-from-the-hosts-save)
+- [Lobby](#lobby)
+- [PvP: players hurting each other](#pvp-players-hurting-each-other)
+- [Heroes vs Villains (0.15.0)](#heroes-vs-villains-0150)
+- [Lifting a young player (0.13.0, row 317)](#lifting-a-young-player-0130-row-317)
+- [Down but not out](#down-but-not-out)
+- [Difficulty](#difficulty)
+- [Your name](#your-name)
+- [Your colour](#your-colour)
+- [Buttons](#buttons)
+- [On Longshot](#on-longshot)
+- [When you are done](#when-you-are-done)
+- [Does shared progress stay in my save after I disconnect?](#does-shared-progress-stay-in-my-save-after-i-disconnect)
+- [Troubleshooting](#troubleshooting)
+
 ## In the game: Host and an invite code (the Longshot kit)
 
 Host and Join are in the game's menu, **Multiplayer** tab ([setup.md](setup.md) step 5 says how to open it); there is no `.bat` file to start.
@@ -544,7 +570,7 @@ Yes, once your game has saved. Shared progress means the items, songs, chests, k
 | `refused: wrong protocol version` (or a game build mismatch) | Not everyone has the same release: everyone runs `Update.bat` in their kit, the host too ([setup.md](setup.md#updating)); the server's window says which side is older and which release that is (the host's kit names it). Everyone also needs the same game version (`coop: game build ...` in the log). |
 | `connection lost; reconnecting` | The host's connection dropped or the server window was closed. It reconnects on its own when the server is back. |
 | High ping (over about 150 ms) or the others jump around | Distance or a slow connection. With a virtual LAN, try port forwarding instead. Close downloads and streams. |
-| The others show as a dot, not as Link | You have no puppet pack yet ([setup.md, step 4](setup.md#4-the-puppet-pack)), or they are in another area. |
+| The others show as a dot, not as Link | You have no puppet pack yet ([setup-emulator.md, step 4](setup-emulator.md#4-the-puppet-pack)), or they are in another area. |
 | Something else | Close the game, run `collect-logs.cmd` in the kit folder, then type `/bugreport` on the [Squadala! Discord](https://discord.gg/GwtRKAqng5) with a short description and the zip attached, never on a public issue. Addresses in it are masked. |
 
 The log is `emulator\user\log\eden_log.txt`; the co-op lines start with `coop:`. The server's log is in the host's `logs\` folder.

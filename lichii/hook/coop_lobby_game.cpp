@@ -227,7 +227,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
                              : std::string();
         g.seen.banned = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::banned;
         g.seen.host_ended = event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::host_ended;
-        if (event.kind == EventKind::refused && StopsRejoin(event.refuse_reason)) {
+        if (event.kind == EventKind::refused && (event.taken_out || StopsRejoin(event.refuse_reason))) {
             ++g.refusals;   // (kept across the disconnect that clears `refused`: Seen::refusals)
         }
         if (event.kind == EventKind::refused && event.refuse_reason == proto::RefuseReason::name_taken) {

@@ -1395,9 +1395,18 @@ def ootrr_text(path, mask, user, pc, names):
 # BOOT_CRASH_SECONDS, or a sead::MainThread hos_fatal with a guest frame in the boot's model scene, 0x831dd000-0x831dd4ff)
 # adds to problem-report.txt the Mods tab's list (on / off, which serve GameGraphics or the Player models) and the
 # crashed run's 'Size tables:' lines. (as problem-send.ps1)
+# fix-boot-abort-rsdb-0152 (rows 2084-2089: a boot abort in the RSDB table setup, 'Size tables lines: 0', no host line
+# to tell which table failed): 'Size tables:' is the kit's start merge's line only; Longshot 4 fits the size table itself
+# and says so in 'mods: resource size table ...' lines. A boot crash now also adds the crashed run's host lines that tell
+# a failed load (BOOT_HOST: the host's size table, the RSDB and size table files it serves, packs or tables it could not
+# read, 'fs:' failures, the start merge's other lines) and the run's last BOOT_TAIL_LINES lines, masked as the rest.
 BOOT_CRASH_SECONDS = 60
 BOOT_MODS_MAX = 60
 BOOT_SIZE_MAX = 30
+BOOT_HOST_MAX = 40
+BOOT_TAIL_LINES = 60
+BOOT_HOST = re.compile(r"mods: .*(resource size|ResourceSizeTable|RSDB/|cannot|not a |failed|held to it)"
+                       r"|fs: (?!mounted |the saves are kept)|coop: merge: (?!Size tables:)")
 
 
 def _head(path, n):
@@ -1481,8 +1490,8 @@ def boot_mods_dirs(record, profiles_of=None):
     return [d for d in dirs if d.is_dir()]
 
 
-def boot_context(crashes, logs, mask, user, pc, names, profiles_of=None):
-    """The lines a boot crash adds to problem-report.txt ('' for none)."""
+def boot_context(crashes, logs, mask, user, pc, names, profiles_of=None, tail=True):
+    """The lines a boot crash adds to problem-report.txt ('' for none); tail=False leaves the run's last lines out."""
     boot = [c for c in crashes if boot_crash(c)]
     if not boot:
         return ""
@@ -1512,13 +1521,27 @@ def boot_context(crashes, logs, mask, user, pc, names, profiles_of=None):
     if pick is None:
         out.append("Size tables lines: the crashed run's log was not found")
     else:
+        size, host, last = [], [], collections.deque(maxlen=BOOT_TAIL_LINES)
         try:
             with open(pick, encoding="utf-8", errors="replace") as f:
-                size = [l.strip() for l in f if "Size tables:" in l]
+                for l in f:
+                    l = l.strip()
+                    if not l:
+                        continue
+                    last.append(l)
+                    if "Size tables:" in l:
+                        size.append(l)
+                    elif BOOT_HOST.search(l):
+                        host.append(l)
         except OSError:
-            size = []
+            pass
         out.append(f"Size tables lines of the crashed run: {len(size)}")
         out += [f"  {l}" for l in size[-BOOT_SIZE_MAX:]]
+        out.append(f"Host lines of the crashed run (size table, RSDB, unread files, fs, start merge): {len(host)}")
+        out += [f"  {l}" for l in host[-BOOT_HOST_MAX:]]
+        if tail:
+            out.append(f"The crashed run's last {len(last)} lines:")
+            out += [f"  {l}" for l in last]
     masked = []
     for line in out:
         m = protect_names(protect(line, mask, user, pc), names)
@@ -1575,6 +1598,8 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
                                             else ([], [], ""))
         try:   # (any fault leaves the report as it was; only while it stays under the gate's entry cap, 120 KB)
             block = boot_context(crashes, logs, mask, user, pc, names, kit.profiles_of)
+            if len((files["problem-report.txt"] + block).encode("utf-8")) > 100 * 1024:   # (the run's last lines go first)
+                block = boot_context(crashes, logs, mask, user, pc, names, kit.profiles_of, tail=False)
             if len((files["problem-report.txt"] + block).encode("utf-8")) <= 100 * 1024:
                 files["problem-report.txt"] += block
         except Exception:

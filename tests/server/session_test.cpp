@@ -5610,6 +5610,58 @@ TEST_CASE("a player entering a scene later gets the spawns still alive in it") {
   CHECK(messages_to<ObjectSpawn>(h, 1).empty());
 }
 
+TEST_CASE("fix-trial-down-adult-0152: a load that ends in the scene it began in gets the scene's spawns again") {
+  // Owner 12-20: player two, downed in the Trial, was made adult by the Adult Link pick, which reloads the arena it is
+  // in. Its game forgot every copy with the load; its scene name never changed, so it never saw the wave again.
+  OwnerHarness h;
+  const ObjectId tektite{ObjectKind::made, 1, 1};
+  h.receive(1, present_in("BarinadeStage", {}), kChannelOwnership);
+  h.receive(1, ObjectSpawn{0, tektite, "Enemy_Tektite_Red", 0, state_at(3, 2)}, kChannelOwnership);
+  h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 1);  // the entry's own replay
+  h.clear();
+  SUBCASE("a reload of the same scene: sent again once, at its next list") {
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);  // a list while still loading: not yet
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // not before its game lists the scene again
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2) ==
+          std::vector<ObjectSpawn>{{1, tektite, "Enemy_Tektite_Red", object_spawn::settled, state_at(3, 2)}});
+    CHECK(h.session.stats().same_scene_reloads == 1);
+    h.clear();
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // once
+    CHECK(messages_to<ObjectSpawn>(h, 1).empty());  // its maker never gets its own
+  }
+  SUBCASE("a load into another scene: that scene's entry alone, no second replay") {
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // nothing alive in Field
+    CHECK(h.session.stats().same_scene_reloads == 0);
+  }
+  SUBCASE("a load into another scene whose status ends before the new scene is named: no reload counted") {
+    // The sampler sends the cleared status just before the first sample of the new scene.
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("Field", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());  // nothing alive in Field
+    CHECK(h.session.stats().same_scene_reloads == 0);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);  // back: the entry's replay, once
+    CHECK(messages_to<ObjectSpawn>(h, 2).size() == 1);
+  }
+  SUBCASE("other status bits (a pause) are no load") {
+    h.receive(2, PlayerStatus{0, status::paused}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.receive(2, present_in("BarinadeStage", {}), kChannelOwnership);
+    CHECK(messages_to<ObjectSpawn>(h, 2).empty());
+    CHECK(h.session.stats().same_scene_reloads == 0);
+  }
+}
+
 TEST_CASE("a made enemy goes on with a player who has its copy when its owner leaves") {
   OwnerHarness h;
   const ObjectId stalchild{ObjectKind::made, 1, 1};
@@ -15015,6 +15067,7 @@ TEST_CASE("idle seats: a full public game gives the longest idle new player's se
     CHECK(h.session.player_count() == 4);                          // idle, but nobody asks for the seat
     CHECK_FALSE(new_player(h, 11, 11));                            // 3 goes (2 is idle too, for less long)
     CHECK(all_to<Refused>(h, 3).front() == Refused{RefuseReason::kicked});
+    CHECK(said(h, 3, "you were taken out: idle for 11 minutes, and the game is full"));
     CHECK(all_to<Refused>(h, 2).empty());
     CHECK(said(h, 2, "N3 was taken out: idle for 11 minutes, and the game is full"));
     CHECK(said(h, 3, "you were taken out: idle for 11 minutes, and the game is full"));   // (its own why: link_end.hpp)
@@ -15166,6 +15219,11 @@ TEST_CASE("mods gate (public games, design-mods-match-host-0144): a player whose
   const auto r = refused_of(h.to(2));
   REQUIRE(r);
   CHECK(r->reason == RefuseReason::mods_differ);
+  // (told which mods and what to do, in the chat, before the REFUSED)
+  CHECK(said(h, 2, "your mods differ from the host's, so this public game took you out:"));
+  CHECK(said(h, 2, "grief 1: the host does not have it on: switch it off"));
+  CHECK_FALSE(said(h, 2, "chests"));
+  CHECK(server_lines(h, 3).empty());
   CHECK(std::find(h.dropped.begin(), h.dropped.end(), ConnectionId{2}) != h.dropped.end());
   CHECK_FALSE(refused_of(h.to(3)));   // the same mods stay
   CHECK_FALSE(refused_of(h.to(1)));   // the host is never checked

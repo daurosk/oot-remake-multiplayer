@@ -60,6 +60,8 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
         return true;
     }
     const proto::HvSettings hv = CoopHvMode::InForce();
+    // Sides are picked while the mode is staged too: the host's Start needs a Villain (design-hv-setup-menu-0144).
+    const bool sides_open = CoopHvMode::SidesOpen();
     Glue& g = TheGlue();
     std::string line;
     session.with_client([&](coop::net::Client& client) {
@@ -71,12 +73,12 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
         }
         std::lock_guard lock(g.mutex);
         switch (command->kind) {
-        case Kind::side_show: line = g.book.SideLine(client.player_number(), hv.on); return;
+        case Kind::side_show: line = g.book.SideLine(client.player_number(), sides_open); return;
         case Kind::side_bad: line = "side: /side hero, /side villain, /side switch, or /side alone to see it"; return;
         case Kind::round_show: line = g.book.RoundLine(hv.on && hv.rounds); return;
         case Kind::round_bad: line = "round: /round start, /round stop, or /round alone to see it"; return;
         case Kind::side:
-            if (!hv.on) {
+            if (!sides_open) {
                 line = g.book.SideLine(client.player_number(), false);
             } else if (!client.send(proto::SidePick{command->side})) {
                 line = "side: could not be sent";
@@ -87,11 +89,11 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
                 line = "side: only the host sets another player's side";
                 return;
             }
-            if (!hv.on) {
+            if (!sides_open) {
                 line = g.book.SideLine(client.player_number(), false);
                 return;
             }
-            if (!hv.host_sides) {
+            if (!CoopHvMode::Wanted().host_sides) {
                 line = "side: set Sides to Host assigns first (Game modes)";
                 return;
             }

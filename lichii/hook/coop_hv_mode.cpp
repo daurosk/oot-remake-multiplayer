@@ -92,6 +92,8 @@ proto::HvSettings InForce() {
     return s;
 }
 
+bool SidesOpen() { return Wanted().on; }   // (a guest joining a staged setup is told no stage, only the host's on)
+
 std::vector<proto::ModSetting> AsSettings() { return proto::hv_wire_entries(Wanted()); }
 
 bool OwnKey(const proto::ModSetting& s) {

@@ -114,6 +114,17 @@ class OwnObjectsTest(unittest.TestCase):
         self.assertEqual(sl.build(sl.Layout(out)), out)      # (reads as a layout of the game's own does)
         self.assertEqual(sl.own_objects(out), (out, 0))
 
+    def test_a_shared_list_before_the_object_that_has_it_too_is_repaired(self):
+        # (the second part's own +0x38 object has the first part's list, which lies before it in the file)
+        d = bytearray(shared_list())
+        one, two = (p.record for p in ui_pack.read_layout(bytes(d))[1])
+        at = struct.unpack_from("<Q", d, two + 0x38)[0]
+        self.assertLess(struct.unpack_from("<Q", d, one + 0x8)[0], at)
+        d[at:at + 16] = d[one + 0x8:one + 0x18]
+        out, shared = sl.own_objects(bytes(d))
+        self.assertGreater(shared, 0)
+        self.assertEqual(sl.build(sl.Layout(out)), out)
+
     def test_a_whole_layout_and_other_bytes_stay_as_they_are(self):
         for d in (make_layout(), hearted(), b"no layout", b"BFFH" + bytes(64)):
             self.assertEqual(sl.own_objects(d), (d, 0))

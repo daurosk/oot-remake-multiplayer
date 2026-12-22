@@ -356,7 +356,9 @@ class Layout:
             if leaf.t != "leaf":
                 fields = SCHEMA[leaf.t][2]
                 need = max(f[1] + (16 if f[0] in "AD" else 8) for f in fields)
-                first_child = min([c.src for c in self._children(leaf) if c is not None and c.src] or [1 << 60])
+                # (a child before it, a shared list another object has too, says nothing of where this one ends)
+                first_child = min([c.src for c in self._children(leaf) if c is not None and c.src
+                                   and c.src > leaf.src] or [1 << 60])
                 size = min(len(leaf.buf), first_child - leaf.src)
                 assert size >= need, (leaf.t, hex(leaf.src), size, need)
                 leaf.buf = leaf.buf[:size]

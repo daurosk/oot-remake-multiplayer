@@ -659,6 +659,20 @@ endforeach()
 set_property(TARGET coop_tests PROPERTY SOURCES "${coop_tests_main}" ${coop_tests_hookshot_files})
 target_link_libraries(coop_tests PRIVATE coop_tests_code)
 
+# ENet with a clock a test can hold (net/enet_clock.hpp), for coop_protocol_tests only: the three ENet files that read
+# the time, compiled to read the test's function. As objects of the program they come before the enet library, whose
+# own copies of them are then not linked; everything else of ENet stays the library's.
+add_library(coop_enet_test_clock OBJECT
+  "${enet_SOURCE_DIR}/host.c" "${enet_SOURCE_DIR}/peer.c" "${enet_SOURCE_DIR}/protocol.c")
+target_include_directories(coop_enet_test_clock SYSTEM PRIVATE "${enet_SOURCE_DIR}/include")
+target_compile_definitions(coop_enet_test_clock PRIVATE enet_time_get=coop_test_enet_time_get)
+target_compile_options(coop_enet_test_clock PRIVATE $<IF:$<BOOL:${MSVC}>,/w,-w>)
+if(COOP_SANITIZE)
+  target_compile_options(coop_enet_test_clock PRIVATE -fno-sanitize=null,shift-base)   # (as cmake/enet.cmake)
+endif()
+target_sources(coop_protocol_tests PRIVATE $<TARGET_OBJECTS:coop_enet_test_clock>
+  "${CMAKE_CURRENT_SOURCE_DIR}/net/enet_clock.cpp")
+
 # Trial of Courage's trips (trial-saves-trips-0144): coop_save.cpp and coop_rogue_module.cpp with a fake game. A program
 # of its own: it compiles both files in, with stand-ins for the emulator's log and for the game's side they call.
 add_executable(coop_trial_tests main.cpp lichii/trial_trips_test.cpp)

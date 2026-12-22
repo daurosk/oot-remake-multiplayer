@@ -6,6 +6,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <string>
 
 namespace CoopFileWrite {
@@ -27,5 +28,8 @@ inline constexpr int kWaitMs = 25;
 // `text` written to `p`: `p` + ".new" (a leftover one replaced, a read-only one too), then moved over `p` (a read-only
 // `p` made writable first: these are the game's own files). False with *why (when given) when it could not be.
 bool WriteWhole(const std::filesystem::path& p, const std::string& text, Failure* why = nullptr);
+
+// Tests: called instead of the kWaitMs sleep between two tries; {} = the sleep again. The game never sets it.
+void SetWaitForTest(std::function<void()> wait);
 
 }  // namespace CoopFileWrite

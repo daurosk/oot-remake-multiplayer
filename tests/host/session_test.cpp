@@ -118,9 +118,13 @@ coop::server::ServerOptions any_port() {
   return o;
 }
 
+// The limit of a wait for something that must come. It only ends a test whose event never comes: the 3 and 8 s here
+// before could run out on a loaded PC with nothing wrong (fix-flaky-ctest-rest-0152).
+constexpr std::chrono::seconds kNeverComes{120};
+
 bool pump(coop::server::EnetServer& server, const std::vector<Peer*>& peers,
-          const std::function<bool()>& done, int timeout_ms = 3000) {
-  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+          const std::function<bool()>& done, std::chrono::milliseconds limit = kNeverComes) {
+  const auto end = std::chrono::steady_clock::now() + limit;
   while (std::chrono::steady_clock::now() < end) {
     server.service(1);
     for (Peer* p : peers) p->step();
@@ -163,7 +167,7 @@ TEST_CASE("session: two players share a flag through the host, both ways") {
   REQUIRE(pump(server, peers, [&] { return b.store.get(kDoor) == 1; }));
 
   // Nothing echoes: each side sent its one change and nothing more.
-  pump(server, peers, [] { return false; }, 200);
+  pump(server, peers, [] { return false; }, std::chrono::milliseconds(200));
   CHECK(a.session.flags()->stats().changes_sent == 1);
   CHECK(b.session.flags()->stats().changes_sent == 1);
   CHECK(a.store.get(kKey) == 0);
@@ -190,11 +194,11 @@ TEST_CASE("rca-trial-outsider-flags-0144: a host in a run sends no flag digest (
     return digest;
   };
   // FlagHeal::kSettledUs (3 s) and more: settled, a host would send its first digest by now.
-  pump(server, peers, saw_digest, 4000);
+  pump(server, peers, saw_digest, std::chrono::milliseconds(4000));
   CHECK_FALSE(digest);
   // Home again: the digest comes (the check above can see one).
   a.session.set_run(false);
-  CHECK(pump(server, peers, saw_digest, 6000));
+  CHECK(pump(server, peers, saw_digest));
 }
 
 TEST_CASE("session: a new host sends its table, and a later joiner gets it") {
@@ -224,7 +228,7 @@ TEST_CASE("session: a new host sends its table, and a later joiner gets it") {
 
   // The new host's changes go out as the truth and reach a new joiner.
   b.store.set(kChest, 1);
-  pump(server, peers, [] { return false; }, 100);
+  pump(server, peers, [] { return false; }, std::chrono::milliseconds(100));
   Peer c(server.port(), "Saria");
   join(server, peers, c);
   REQUIRE(pump(server, peers, [&] {
@@ -347,9 +351,9 @@ TEST_CASE("session: a held game keeps sending its still player, so the other's p
       return s;
     });
   };
-  // Steps until `done` (8 s at most: a fail, not a hang), A by service() only.
+  // Steps until `done` (kNeverComes at most: a fail, not a hang), A by service() only.
   const auto service_until = [&](const std::function<bool()>& done) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto end = std::chrono::steady_clock::now() + kNeverComes;
     while (std::chrono::steady_clock::now() < end) {
       server.service(1);
       a.session.service();
@@ -418,7 +422,7 @@ TEST_CASE("session: a reconnect while held sends the status and equipment again"
     return p.session.with_client([](net::Client& c) { return c.state() == net::State::connected; });
   };
   const auto run_until = [&](bool with_a, const std::function<bool()>& done) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto end = std::chrono::steady_clock::now() + kNeverComes;
     while (std::chrono::steady_clock::now() < end) {
       server->service(1);
       if (with_a) a.session.service();
@@ -458,7 +462,7 @@ TEST_CASE("session: a reconnect while held sends the status and equipment again"
     });
   };
   const auto step_until = [&](bool frames, const std::function<bool()>& done) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto end = std::chrono::steady_clock::now() + kNeverComes;
     while (std::chrono::steady_clock::now() < end) {
       server->service(1);
       if (frames) a.step();
@@ -484,8 +488,8 @@ TEST_CASE("session: a reconnect while held sends the status and equipment again"
   };
   // A's place comes from the time walked, not from the steps done: a 2 ms sleep takes up to 15.6 ms on Windows.
   const auto walk_start = std::chrono::steady_clock::now();
-  const auto walk_end = walk_start + std::chrono::milliseconds(1500);
-  for (auto now = walk_start; now < walk_end; now = std::chrono::steady_clock::now()) {
+  // Until B's copy is well on its way: one stamped in the old clock never leaves its place, however long A walks.
+  for (auto now = walk_start; x_of_a() <= 20.0f && now < walk_start + kNeverComes; now = std::chrono::steady_clock::now()) {
     const float x = 1.0f + 40.0f * std::chrono::duration<float>(now - walk_start).count();
     a.memory.put_vec3(test::Layout{}.game_ui + addr::kGameUiPosition, {x, 2.0f, 3.0f});
     server->service(1);
@@ -518,7 +522,7 @@ TEST_CASE("session: a frame thread and a network thread per player share a flag"
   std::thread net_a = net_loop(a);
   // B joins once A hosts, so A is player 1.
   auto frames = [&](const std::function<bool()>& done, bool with_b) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    const auto end = std::chrono::steady_clock::now() + kNeverComes;
     while (std::chrono::steady_clock::now() < end) {
       a.last = a.session.frame(a.memory, &a.store);
       if (with_b) b.last = b.session.frame(b.memory, &b.store);

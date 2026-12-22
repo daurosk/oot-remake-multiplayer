@@ -622,16 +622,25 @@ TEST_CASE("status P2: the boards: an unknown player is stale, ours goes stale wh
     CHECK(ours.Get()->kind == sk::frozen);
 }
 
+// The boards' clock, stepped by the test.
+struct BoardClock {
+    BoardClock() { CoopStatus::BoardClockForTest() = 1'000'000; }
+    ~BoardClock() { CoopStatus::BoardClockForTest() = 0; }
+    void Pass(std::uint64_t ms) { CoopStatus::BoardClockForTest() += ms; }
+};
+
 // design-enemy-status-looks P3: a form's status hit on us starts the game's own condition on our body one frame on,
 // only where the hit or the verb started none (no stacking).
 TEST_CASE("status P3: a self start waits a frame, is asked once, skipped when already on, said when it cannot") {
     RwMemory m;
     RwBody(m);
+    BoardClock clock;   // (on the real clock a loaded PC passed kDropMs between an Ask and its Run)
     CoopStatus::SelfStarts starts;
     starts.Ask(CoopStatus::Kind::frozen, "P2's ice hit");
+    clock.Pass(1);
     CHECK(starts.Run(m, kActor).empty());  // not a frame on yet
     CHECK(starts.Pending() == 1);
-    std::this_thread::sleep_for(std::chrono::milliseconds(CoopStatus::SelfStarts::kWaitMs + 20));
+    clock.Pass(CoopStatus::SelfStarts::kWaitMs);
     auto lines = starts.Run(m, kActor);
     REQUIRE(lines.size() == 1);
     CHECK(lines[0].find("asked") != std::string::npos);
@@ -642,7 +651,7 @@ TEST_CASE("status P3: a self start waits a frame, is asked once, skipped when al
     Clear(m, CoopStatus::kStartRequest);
     Set(m, 0x2);
     starts.Ask(CoopStatus::Kind::frozen, "again");
-    std::this_thread::sleep_for(std::chrono::milliseconds(CoopStatus::SelfStarts::kWaitMs + 20));
+    clock.Pass(CoopStatus::SelfStarts::kWaitMs);
     lines = starts.Run(m, kActor);
     REQUIRE(lines.size() == 1);
     CHECK(lines[0].find("skipped") != std::string::npos);
@@ -650,7 +659,7 @@ TEST_CASE("status P3: a self start waits a frame, is asked once, skipped when al
     // A kind with no game type (light_shock: never mapped), and no body: said, nothing written.
     starts.Ask(CoopStatus::Kind::light_shock, "spark");
     starts.Ask(CoopStatus::Kind::frozen, "no body");
-    std::this_thread::sleep_for(std::chrono::milliseconds(CoopStatus::SelfStarts::kWaitMs + 20));
+    clock.Pass(CoopStatus::SelfStarts::kWaitMs);
     lines = starts.Run(m, 0);
     REQUIRE(lines.size() == 2);
     CHECK(lines[0].find("no game type yet") != std::string::npos);

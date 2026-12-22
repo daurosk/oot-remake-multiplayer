@@ -38,15 +38,14 @@ TEST_CASE("clipboard jobs: a paste that blocks returns at once, the text arrives
     CoopClipboard::Jobs jobs;
     std::promise<void> release;
     std::shared_future<void> gate = release.get_future().share();
-    const auto start = std::chrono::steady_clock::now();
     const std::uint64_t ticket = jobs.Add([gate] {   // (a clipboard another program holds)
-        gate.wait();
+        // Let go only after Add is back: an Add that waited for its job would find it given up, with no text.
+        if (gate.wait_for(std::chrono::seconds(60)) != std::future_status::ready) return Nothing();
         CoopClipboard::Done d;
         d.text = "ABCD-EFGH-1234";
         d.ok = true;
         return d;
     });
-    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(100));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK_FALSE(jobs.Take(ticket).has_value());   // (a Tick while it still waits: nothing yet)
     release.set_value();

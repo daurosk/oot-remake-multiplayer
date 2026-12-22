@@ -815,6 +815,71 @@ TEST_CASE("spawn: row 479: a form list emptied deletes its live body, with base 
     }
 }
 
+// fix-hv-combat-0152: a player's form keeps one key for the whole form. Its copy went (they were not heard for 12 s) and
+// was wanted again under the same key: it was never made, so our Link had no body to strike.
+TEST_CASE("spawn: hv combat: a form copy no longer wanted is made again when its key is wanted again") {
+    namespace addr = CoopPuppet::addr;
+    constexpr std::uint64_t base = 0x8000000;
+    constexpr std::uint64_t block = 0x30000000;
+    constexpr std::uint64_t actor = 0x40000000;
+    constexpr std::uint64_t request = 0x50000000;
+    // The second case: wanted again while its first create is still loading: that create is kept, no second one.
+    for (const bool loading : {false, true}) {
+        CAPTURE(loading);
+        FakeGuest guest;
+        guest.Map(base + addr::kActorManagerPtr, 8);
+        guest.Map(base + addr::kGotCreateDefault, 8);
+        guest.Set(base + addr::kActorManagerPtr, std::uint64_t{0x20000000});
+        guest.Map(block, CoopSpawn::Director::kSlots * CoopSpawn::Director::kSlotSize);
+        guest.Map(actor, 0x600);
+        guest.Map(request, 0x10);
+        guest.Set(actor, std::uint64_t{0xabc});
+        guest.Set(actor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+
+        CoopSpawn::Director d;
+        Copy foe;
+        foe.key = CoopSpawn::Director::kFormCopyKeyBit | (1ull << 40) | (2ull << 32) | 5;
+        foe.actor = "CoopFormFoe_Tektite_Blue";
+        d.SetFormCopies(base, {foe});
+        REQUIRE(d.Step(guest, false, 0, 0));
+        auto c = d.Step(guest, true, block, 0);
+        REQUIRE(c);
+        REQUIRE(c->function == base + addr::kCreate);
+        const std::uint64_t handle = c->x[3];
+        d.Step(guest, true, 0, 0);
+        if (loading) {
+            d.SetFormCopies(base, {});
+            CHECK_FALSE(d.Step(guest, false, 0, 8));
+            d.SetFormCopies(base, {foe});
+            CHECK_FALSE(d.Step(guest, false, 0, 12));  // no second create
+        }
+        guest.Set(handle, request);
+        guest.Set(request, std::uint32_t{addr::kRequestReady});
+        REQUIRE(d.Step(guest, false, 0, 16));
+        d.Step(guest, true, actor, 16);
+        CHECK_FALSE(d.Step(guest, false, 0, 25));
+        CHECK(d.Live().count(foe.key) == 1);
+        if (loading) {
+            continue;
+        }
+        d.SetFormCopies(base, {});
+        c = d.Step(guest, false, 0, 33);
+        REQUIRE(c);
+        CHECK(c->function == base + addr::kRequestDelete);
+        CHECK_FALSE(d.Step(guest, true, 0, 33));
+        CHECK_FALSE(d.Step(guest, false, 0, 50));
+
+        d.SetFormCopies(base, {foe});  // heard again, the same form
+        c = d.Step(guest, false, 0, 66);
+        REQUIRE(c);
+        if (c->function == base + addr::kMalloc) {
+            c = d.Step(guest, true, block, 66);
+            REQUIRE(c);
+        }
+        CHECK(c->function == base + addr::kCreate);
+    }
+}
+
 TEST_CASE("spawn: enemy copies never take the shot lane: a shot is made with 16 of them live (fix-longshot-water-unmade-0144)") {
     // A v0.14.3 Water Temple session: every Longshot of another player was "drawn 0 ms" (never made) while the
     // shared enemies' and drops' copies held every slot ("16 busy: 0 being made, 16 live" in other v0.14.3 logs).

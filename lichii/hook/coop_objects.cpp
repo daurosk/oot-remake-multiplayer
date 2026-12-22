@@ -12411,6 +12411,13 @@ void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float
     TheMover().AddHit(hit);
 }
 
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from) {
+    std::array<std::uint32_t, kPvpKindWords> kind{};
+    std::copy_n(CoopHitReplay::kHitTemplate.begin() + CoopHitReplay::kRecKind, kPvpKindWords, kind.begin());
+    HurtOurForm(form, amount, at, from, CoopPvpNative::RecordKind(kind));  // (strength 0: the template's own)
+}
+
 void OnFrame(Core::System& system) {
     // Row 362: every frame, not only with the debug or cheat switch: Frame() also drives the Forest Temple basement's
     // turning floor (Pivot), which before ran only in debug runs, so in play no game's floor followed another's push.

@@ -602,7 +602,7 @@ struct Slot {
 //   is back on a rest clip (Pad::anim_rest) after a non-rest one, or the result word says finished, never before
 //   kAnimMinFrames; else the kind's count (CountFor) ends it (unread animation: the caller logs "form anim: UNREAD").
 //   The frame it ends the stick's want is asked. One press made while a move plays is kept for its end when
-//   at most kPressKeepFrames old.
+//   at most kPressKeepFrames old (or made in a travelling hop, Kept::in_hop).
 // - Poses: each L tap asks the next pose of the row (wrapping); a taken pose with a `leave` holds the body posed:
 //   nothing is asked while the stick rests, and the next L, any other button or a stick want first asks the leave;
 //   the other button's move is asked at the leave's end (whatever its age), the locomotion likewise.
@@ -656,7 +656,9 @@ public:
     // P3: a needs_target Ask may be asked this frame: ZL holds a target and the caller can write its place into the
     // form's Target slot 0 (Pad::target_slot).
     static bool Aimed(const Pad& pad) { return kTargetSlotLive && pad.target_slot && pad.lock_at.has_value(); }
-    // A press made while a move plays is asked when it ends, if it is at most this old.
+    // A press made while a move plays is asked when it ends, if it is at most this old. Not one made in a hop kind's
+    // travelling hop (the Tektite's walk, about 58 frames, the next asked at once while the stick is held): that is its
+    // walking, so its press is asked at the hop's end (Kept::in_hop).
     static constexpr std::uint64_t kPressKeepFrames = 20;
     // The made form's Appear plays this many frames (a CHOICE: 1200 ms, the a_ms the Appear kinds had, at 60 a second).
     static constexpr std::uint64_t kAppearFrames = 72;
@@ -844,6 +846,8 @@ private:
         Button button = Button::attack;
         std::uint64_t frame = 0;
         Dir dir = Dir::none;
+        // fix-hv-combat-0152: made in a hop kind's travelling hop: asked when that hop ends, whatever its age.
+        bool in_hop = false;
     };
     std::optional<Kept> kept_;   // the newest press made while a move played
     std::optional<Kept> after_;  // a press that asked a pose's leave first: asked at the leave's end

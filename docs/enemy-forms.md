@@ -264,6 +264,8 @@ player in PvP besides taking hearts.
 | Beth (`Poe_Beth`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Joelle (`Poe_Joelle`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 
+A Tektite's B or Y pressed during a travelling hop is asked when that hop ends.
+
 The flyers (design-form-kinds-families-0143 phase 1): the enemy's own Walk module flies it and its Wait hovers; the
 stick asks Walk toward a place ahead at the body's own height, so nothing of ours sets a height and there is no up /
 down button. Link rides at the body's place in the game's Free move state; swapping back in mid-air drops him and the
@@ -475,6 +477,8 @@ run with the forms on, whether the gate is on or not.
   bites, the mash prompt and the release are the game's; `lichii/hook/coop_form_grab.h`), and the scream is judged by
   the victim's game. The Like Like's Foe swallows and spits a player and keeps none of their gear
   (design-form-grab phase 3). A PvP hit on a formed player goes to the form's Life.
+  The older hit message (`PVP_HIT`, from a game that has no body of the player yet) does too. A copy that went, because
+  its player was not heard for a while, is made again when that player is heard again in the same form.
 - **Heroes vs Villains** ([heroes-villains.md](heroes-villains.md)) uses forms: a possessed enemy is a
   form of the enemy's kind (the `CoopFormVillain_<X>` variant), whatever the forms switch says, with no kill gate.
 - **Kills.** An enemy one game owns, killed by another player's hit (their `DAMAGE` takes it from above 0 to 0), dies

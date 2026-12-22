@@ -176,6 +176,19 @@ TEST_CASE("pvp: the victim's game takes the life only when it may") {
     CHECK(d->hurt.flags == proto::pvp_hurt::died);
 }
 
+TEST_CASE("pvp: a life above the message's most is judged whole (an enemy form's)") {
+    CoopPvp::Victim v;
+    auto d = v.Hit(HitOn(2, 4), true, Me(100), Them());
+    REQUIRE(d);
+    CHECK(d->take == 4);
+    CHECK(d->hurt.life == proto::kMaxPvpLife);  // 96 left
+    d = v.Hit(HitOn(2, 80), true, Me(100), Them());
+    REQUIRE(d);
+    CHECK(d->take == 80);
+    CHECK(d->hurt.life == 20);
+    CHECK(d->hurt.flags == 0);  // not down
+}
+
 TEST_CASE("pvp: no hurt in a cutscene, menu or load, an attacker's own state does not matter (row 388)") {
     auto guarded = [](CoopPvp::Local me, CoopPvp::Hitter them) {
         CoopPvp::Victim v;

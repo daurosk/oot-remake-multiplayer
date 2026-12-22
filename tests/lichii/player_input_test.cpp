@@ -604,6 +604,41 @@ TEST_CASE("player input: at the real pad read a copy never gets our pad, only it
     CHECK(c.copies[0] == 5);
 }
 
+TEST_CASE("player input: after a session ended our next Link reads our pad, and its copies still never do") {
+    using namespace pad;
+    Memory m;
+    Wraps w;
+    constexpr std::uint64_t kNewComp = 0x6000, kNew = 0xd000;
+    m.Set(kRemoteComp + addr::kComponentActor, kRemote);
+    m.Set(kOtherComp + addr::kComponentActor, kOther);  // a copy no slot lists (a late create)
+    m.Set(kNewComp + addr::kComponentActor, kNew);      // our Link after a save load or an age change
+    w.SetLocal(kLocal);
+    w.SetRemote(2, kRemote);
+    const auto held = [&](std::uint64_t comp) {
+        const Regs r = Read(w, m, comp, 0x1, 0x11, 0x0, {0.5f, -0.25f, 0.75f, 0.1f});
+        const bool all = r.x[9] == 0x11 && Sticks(r) == std::array<float, 4>{0.5f, -0.25f, 0.75f, 0.1f};
+        const bool none = r.x[9] == 0 && Sticks(r) == std::array<float, 4>{};
+        return all ? 1 : none ? 0 : -1;
+    };
+    CHECK(held(kNewComp) == 0);  // the cause: the session's last Link kept, the new one is nobody's
+    // Left, the copies not deleted yet: the new Link has our pad, they have nothing.
+    w.SetParked(2, true);
+    w.SetLocalSolo(true, kNew);
+    CHECK(held(kNewComp) == 1);
+    CHECK(held(kRemoteComp) == 0);
+    CHECK(held(kOtherComp) == 0);
+    // All gone: any Link of the game's, also one made where a copy was.
+    w.SetRemote(2, 0);
+    w.SetParked(2, false);
+    w.SetLocalSolo(false, 0);
+    CHECK(held(kNewComp) == 1);
+    CHECK(held(kRemoteComp) == 1);
+    // Split screen with no session: the extra player still reads its own controller, never ours.
+    w.SetLocalPads(+[](std::uint64_t a) { return a == kOther ? 1 : 0; });
+    CHECK(held(kOtherComp) == 0);
+    CHECK(held(kNewComp) == 1);
+}
+
 TEST_CASE("player input: our read stopping (a menu) sends one still frame, so their copy of us stops") {
     using namespace pad;
     Memory m;

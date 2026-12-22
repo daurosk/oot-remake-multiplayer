@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "coop_player_input.h"
@@ -45,6 +46,10 @@ int PadSite(std::uint32_t id, std::uint64_t* x, CoopPlayerInput::Vregs v, const 
             const std::function<std::uint64_t(int)>& controller);
 // Local co-op: the controller index an extra local player's Player reads (0: not one). Once, at the start.
 void SetLocalPads(CoopPlayerInput::Wraps::PadOfFn of);
+// Each frame with no session (LocalFrameOff), beside Frame: after a session ended our Link is the game's own one now
+// (`link`, asked only while needed; 0 none), and the ended session's copies keep a still pad until the game has
+// deleted them. Then, and in a game that never had a session, nothing.
+void SoloFrame(const std::function<std::uint64_t()>& link);
 // The session's events (network thread).
 void OnEvent(const coop::net::Event& event);
 // Once a present: sends our Link's input while connected, says which actor is each player's real Player.

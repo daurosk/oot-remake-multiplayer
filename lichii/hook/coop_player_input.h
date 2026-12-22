@@ -439,6 +439,11 @@ public:
 
     // Our Link's actor here (0: not known yet). The calc thread, each frame.
     void SetLocal(std::uint64_t actor) { ours_actor_.store(actor, std::memory_order_relaxed); }
+    // With no session (Leave, a stop for a code mod): the last session's Link must not stay "ours", or every later one
+    // (a save load, an age change) is unknown and reads nothing. `link`: the game's own Link now (0: none), kept only
+    // while copies of the session are still in the game (an unlisted one stays unknown, never our pad); then 0, as in
+    // a game that never had a session. The calc thread.
+    void SetLocalSolo(bool copies_left, std::uint64_t link) { SetLocal(copies_left ? link : 0); }
     // Local co-op: the controller index (1-3) an extra local player's Player reads, 0 for any other actor. Set once,
     // any time (the sites read it on the game's threads).
     using PadOfFn = int (*)(std::uint64_t actor);

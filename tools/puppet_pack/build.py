@@ -2850,6 +2850,164 @@ def write_blade_items(romfs, out_romfs, dicts, table, ai_rows, gai_rows, copies,
     return ({"copies": copies, "actors": made, "twins": twins, "files": files} if made else None), new_ai, new_gai
 
 
+def grown_heaps(row, grown):
+    """An item's ActorInfo row with room for the shapes or materials a model's piece has over the game's (coop_models
+    SHAPE_HEAP: the game sizes both heaps for its own piece). No more than the game's: the row as it is."""
+    if grown <= 0:
+        return row
+    row = dict(row)
+    for key, each in (("InstanceHeapSize", coop_models.SHAPE_HEAP), ("PreActorRenderInfoHeapSize",
+                                                                    coop_models.SHAPE_PRE_HEAP)):
+        old = row.get(key)
+        if old is not None:
+            size = int(_num(old)) + each * grown
+            row[key] = type(old)(size) if isinstance(old, byml._Num) else size
+    return row
+
+
+def write_skin_weapons(sk, skin_id, index, out_romfs, self_dir, dicts, t, w, ai_rows, gai_rows, new_ai, ai, gai, mine,
+                       game_read, blade_copies, log=print):
+    """design-model-folder-weapons-0152 phase 1: the swords and sheaths of a model-only skin (coop_models.check_weapons).
+    Each sheath: the actor <sheath>_Skin_<id>, the game's with the model's piece under a project of the skin's own; one
+    whose clips are bound to its model project (look_items.keeps_project: the Biggoron's) stays in the game's project
+    under a FmdbName of its own (S<index>_...), as the shields' twins. Each sword with a piece of the model (its own, a
+    sub model or its sheath): coop_models.SWORD_COPIES copies <item>_Skin_<id>_W<k>, each with a project of its own (the
+    blade's values live with the model resource), and the wearer's self file. What the model does not bring there is the
+    game's, in the wearer copies' neutral colours. Returns ({item: [copies]}, {romfs path: self file}, files)."""
+    gear, self_files, files = {}, {}, []
+    table = sk.weapon_table
+    if not sk.weapons:
+        return gear, self_files, files
+
+    def entry_of_pack(data):
+        return ((len(data) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN
+
+    def put_file(rel, data):
+        w(os.path.join(out_romfs, rel), data)
+        mine[rel] = (skin_id, hashlib.sha256(data).hexdigest())
+        files.append(rel)
+
+    def put_model(rel, raw, size):
+        if rel not in mine:
+            put_file(rel, raw)
+            t.add_new(strip_zs(rel), size)
+
+    def put_actor(actor, pack, row, gai_row):
+        rel = f"Pack/Actor/{actor}.pack.zs"
+        put_file(rel, dicts.compress(pack, PACK_DICT))
+        t.add_new(strip_zs(rel), entry_of_pack(pack))
+        ai.append(row)
+        gai.append(dict(gai_row, __RowId=actor))
+    pieces = {(p["project"], p["fmdb"]): (rel, p) for rel, p in sk.weapons.items()}
+    sheaths = {}   # the game's sheath actor -> the model's
+    for sheath, g in table["sheaths"].items():
+        rel, piece = pieces.get((g["project"], g["fmdb"]), (None, None))
+        if piece is None:
+            continue
+        actor = skin.gear_name(sheath, skin_id)
+        members = g["members"]
+        if sheath not in ai_rows:
+            log(f"skin {skin_id}: {sheath} left out: it is no actor of this game")
+            continue
+        try:
+            raw = read(piece["path"])
+            if look_items.keeps_project(members, sheath):
+                tag = coop_models.fmdb_tag(index)
+                fmdb = look_items.copy_fmdb(g["fmdb"], tag)
+                model = f"Model/{g['project']}.{fmdb}.bfres.zs"
+                raw = recompress(dicts, raw, look_items.model_in_project(piece["data"], g["project"], g["fmdb"], tag),
+                                 level=3)
+                pack, ap, info = look_items.copy_pack_as(members, sheath, actor, tag=tag)
+                row = look_items.info_row_as(ai_rows[sheath], actor, fmdb=fmdb)
+            else:
+                project = coop_models.gear_project(skin_id, sheath)
+                model = f"Model/{project}.{g['fmdb']}.bfres.zs"
+                pack, ap, info = look_items.copy_pack_as(members, sheath, actor, project)
+                row = look_items.info_row_as(ai_rows[sheath], actor, project)
+            chain = look_items.model_info_chain(members, sheath)
+        except (ValueError, KeyError) as e:   # (TunicError and ModelError are ValueErrors)
+            log(f"skin {skin_id}: {sheath} left out, the game's stays: {e}")
+            continue
+        put_model(model, raw, piece["size"])
+        put_actor(actor, pack, grown_heaps(row, piece["grown"]), gai_rows.get(sheath, {}))
+        t.add_new(look_items.actor_param_path(actor),
+                  chain_entry(t, [look_items.actor_param_path(sheath)], ap, members))
+        t.add_new(look_items.model_info_path(actor), chain_entry(t, chain, info, members))
+        sheaths[sheath] = actor
+    for item, g in table["swords"].items():
+        members, project, param = g["members"], g["project"], g["param"]
+        made = [f for f in g["fmdbs"] if (project, f) in pieces]
+        sheath = sheaths.get(g["sheath"])
+        if not made and sheath is None:
+            continue
+        if item not in ai_rows:
+            log(f"skin {skin_id}: {item} left out: it is no actor of this game")
+            continue
+        grown = sum(pieces[project, f][1]["grown"] for f in made)
+        info_chain = look_items.model_info_chain(members, item)
+        ap_path = look_items.actor_param_path(item)
+        weapon = None
+        for k in range(1, coop_models.SWORD_COPIES + 1):
+            actor = coop_models.sword_copy(skin_id, item, k)
+            own = coop_models.sword_project(skin_id, item, k)
+            for f in g["fmdbs"]:
+                model = f"Model/{own}.{f}.bfres.zs"
+                if f in made:
+                    piece = pieces[project, f][1]
+                    put_model(model, read(piece["path"]), piece["size"])
+                    continue
+                rel = f"Model/{project}.{f}.bfres.zs"
+                raw = game_read(rel)
+                data = dicts.decompress(raw)
+                if k <= blade_copies:   # (the wearer copies' own textures: never the ones your Link's colour paints)
+                    data, named = look_items.blade_model_for(data, k)
+                    raw = recompress(dicts, raw, data, level=3) if named else raw
+                put_model(model, raw, t.get(strip_zs(rel)) or len(data))
+            info_path = look_items.model_info_path(actor)
+            out, ap, info, weapon = coop_models.sword_pack(members, item, param, actor, info_path,
+                                                           {f: own for f in g["fmdbs"]}, made, sheath, skin_id)
+            row = look_items.info_row_as(ai_rows[item], actor, own)
+            if coop_models.variation_of(str(row.get("ModelVariationFmabName"))) in made:
+                row.pop("ModelVariationFmabName")
+                row.pop("ModelVariationFmabFrame", None)
+            put_actor(actor, sarc.write(out), grown_heaps(row, grown),
+                      coop_models.drop_variations(dict(gai_rows.get(item, {})), made))
+            t.add_new(look_items.actor_param_path(actor), chain_entry(t, [ap_path], ap, members))
+            t.add_new(info_path, chain_entry(t, info_chain, info, members))
+            gear.setdefault(item, []).append(actor)
+        if weapon is not None:
+            t.add_new(coop_models.weapon_info_path(skin_id, item), chain_entry(t, [param], weapon, members))
+        if not self_dir:
+            continue
+        # Your own Link: the game's item under its own name, naming the model's piece; what the model does not bring
+        # stays the game's own (its project, its colours).
+        own = coop_models.gear_project(skin_id, item)
+        for f in made:
+            piece = pieces[project, f][1]
+            put_model(f"Model/{own}.{f}.bfres.zs", read(piece["path"]), piece["size"])
+        info_path = coop_models.gear_info_path(skin_id, item)
+        out, ap, info, _ = coop_models.sword_pack(members, item, param, item, info_path, {f: own for f in made}, made,
+                                                  sheath, skin_id)
+        pack = sarc.write(out)
+        rel = f"Pack/Actor/{item}.pack.zs"
+        w(os.path.join(self_dir, skin_id, f"{item}.pack.zs"), dicts.compress(pack, PACK_DICT))
+        self_files[rel] = f"{skin.SELF_DIR}/{skin_id}/{item}.pack.zs"
+        t.set(ap_path, grown_entry(t, ap_path, members, ap))
+        if info is not None:
+            t.add_new(info_path, chain_entry(t, info_chain, info, members))
+        t.set(strip_zs(rel), max(t.get(strip_zs(rel)) or 0, entry_of_pack(pack)))
+        if grown:
+            # (the item's one row: a bigger heap is fine for the game's own piece; another model's row before counts)
+            base = next((r for r in reversed(new_ai) if r.get("__RowId") == item), ai_rows[item])
+            row = grown_heaps(ai_rows[item], grown)
+            ai.append(dict(base, **{key: max(row[key], base[key], key=lambda n: int(_num(n)))
+                                    for key in ("InstanceHeapSize", "PreActorRenderInfoHeapSize") if key in row}))
+    if gear or sheaths:
+        log(f"skin {skin_id}: weapons " + ", ".join([f"{i} ({len(c)} copies)" for i, c in gear.items()]
+                                                    + sorted(sheaths.values())))
+    return gear, self_files, files
+
+
 class _StagedTable:
     """A size table's changes held back (write_skins: a skin's entries go in only when it is built whole)."""
 
@@ -2874,7 +3032,8 @@ class _StagedTable:
 
 
 def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None, new_gai=None, log=print,
-                self_dir=None, game_has=None, game_read=None, effects=False, lift_param=None):
+                self_dir=None, game_has=None, game_read=None, effects=False, lift_param=None, gai_rows=None,
+                blade_copies=0):
     """Reads each character model mod (skin.load) and writes its own new files, its AS root copy and
     its copies of the gear it changes (skin.gear_items, `<item>_Skin_<id>`, rows into `new_ai` and
     `new_gai`) into the pack, with their size-table entries. `skins`: [(id, mod folder)]. With
@@ -2887,8 +3046,10 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
     game's romfs has that file (default: a file under `romfs`); `game_read(path)`: its bytes (default: read
     under `romfs`). A .nup build gives both through its reader: `romfs` there holds only some files.
     `lift_param` (liftable_param(), row 419): your own Link's Player_Child pack in a skin gets Ruto's LiftableRef too
-    (add_player_liftable), as the game's own one does (write_player_liftable), so a skin wearer is lifted natively."""
+    (add_player_liftable), as the game's own one does (write_player_liftable), so a skin wearer is lifted natively.
+    `gai_rows` (the game's GameActorInfo rows by name) and `blade_copies` (the pack's wearer copies): write_skin_weapons'."""
     ai_rows = ai_rows or {}
+    gai_rows = gai_rows or {}
     new_ai = new_ai if new_ai is not None else []
     new_gai = new_gai if new_gai is not None else []
     game_members = {}
@@ -2917,11 +3078,13 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
     game_tables = glob.glob(os.path.join(romfs, "System", "Resource", "ResourceSizeTable.Product.*.rsizetable.zs"))
     game_table = ("System/Resource/" + os.path.basename(game_tables[0])) if len(game_tables) == 1 else None
 
-    def one(skin_id, mod_dir, w, t, ai, gai, mine):
+    def one(skin_id, mod_dir, w, t, ai, gai, mine, index):
         """One skin, into w (writes), t (size table), ai/gai (rows) and mine (its files): kept only when
         it is whole, so a broken mod costs only its own skin."""
         # (design-custom-models-0145: a model-only folder is checked against, and built from, the game's own player)
         sk = skin.load(skin_id, mod_dir, dicts, read, game_table, game=(game_members, game_read, game_has, t, written, name_taken))
+        for note in sk.notes:
+            log(f"skin {skin_id}: {note}")
         variants = skin.check_changes_model(sk, game_members, flatten_actor_param)
         items = []  # (path, bytes) for the skin's hash
         files = []
@@ -3119,6 +3282,13 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
             info_path = coop_models.gear_info_path(skin_id, item)
             t.add_new(info_path, max(t.get(info_path) or 0, len(info) + PACK_SIZE_MARGIN))
             t.set(strip_zs(rel_), max(t.get(strip_zs(rel_)) or 0, ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
+        # Its swords and sheaths: "gear" lists a sword's copies, one a wearer in view (coop_skins.h DressInGear)
+        weapons, own_files, made_files = write_skin_weapons(sk, skin_id, index, out_romfs, self_dir, dicts, t, w,
+                                                            ai_rows, gai_rows, new_ai, ai, gai, mine, game_read,
+                                                            blade_copies, log)
+        gear.update(weapons)
+        self_files.update(own_files)
+        files.extend(made_files)
         models = {v: skin.model_info(sk.members[v], flatten_actor_param(sk.members[v], f"Player_{v}"))[1]
                   for v in variants}
         # Phase 3 (N3): a model with more bones than Link's gets a bigger instance heap (skin_heaps); the model-only
@@ -3137,7 +3307,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
             + (f"; {', '.join(skipped)} unchanged, left out" if skipped else ""))
         return sk, as_refs, entry
 
-    for skin_id, mod_dir in skins:
+    for index, (skin_id, mod_dir) in enumerate(skins):
         if skin_id.lower() in seen:
             log(f"skin {skin_id}: left out: the id is given twice")
             continue
@@ -3146,7 +3316,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         t = _StagedTable(table)
         try:
             sk, as_refs, entry = one(skin_id, mod_dir, lambda path, data: writes.append((path, data)), t, ai, gai,
-                                     mine)
+                                     mine, index)
         except Exception as e:  # noqa: BLE001 - any broken mod: its skin is left out, the pack is built
             reason = str(e) if isinstance(e, (skin.SkinError, BuildError)) else f"{type(e).__name__}: {e}"
             log(f"skin {skin_id}: left out: {reason}")
@@ -3854,7 +4024,7 @@ def make_characters(out, log, rec, romfs, dicts):
 
 def make_puppets(out, log, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_footsteps, sound_user, basic_xlink,
                  tunics, test_tunic, skins, test_skin, game_has, game_read, skin_effects, body, pvp, characters, cloth,
-                 effects, link_projects, voiced, carry_seat=False):
+                 effects, link_projects, voiced, carry_seat=False, gai=(), blade_copies=0):
     """The "puppets" part (parts.py): the carry files, the skins and every puppet copy (build_pack jobs and twins), with
     their rows and size-table entries. sp: _setup_pieces. Its pieces of coop_puppet.json and what the next parts read."""
     out_romfs = os.path.join(out, "romfs")
@@ -3878,7 +4048,8 @@ def make_puppets(out, log, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_
         log(f"{asb_carry.CARRY_AS}: {carry_src} with Eaten's clips on Ruto's {asb_carry.RUTO_CLIP}")
     skin_list = write_skins(romfs, out_romfs, dicts, table, skins, ai_rows, new_ai, new_gai, log,
                             self_dir=os.path.join(mod_dir, skin.SELF_DIR), game_has=game_has,
-                            game_read=game_read, effects=skin_effects, lift_param=lift_param) if skins else []
+                            game_read=game_read, effects=skin_effects, lift_param=lift_param,
+                            gai_rows={r["__RowId"]: r for r in gai}, blade_copies=blade_copies) if skins else []
     by_id = {sk.id.lower(): (sk, refs) for sk, refs, _ in skin_list}
     if test_skin and test_skin.lower() not in by_id:
         if any(sid.lower() == test_skin.lower() for sid, _ in skins):
@@ -4673,13 +4844,13 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     made_puppets = part("puppets", lambda out, say, rec: make_puppets(
         out, say, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_footsteps, sound_user, basic_xlink, tunics,
         test_tunic, skins, test_skin, game_has, game_read, skin_effects, body, pvp, characters, cloth, effects,
-        link_projects, voiced, carry_seat=carry_seat),
+        link_projects, voiced, carry_seat=carry_seat, gai=gai, blade_copies=blade_copies),
         {"tunics": tunics, "test_tunic": test_tunic, "heaps": heaps, "sound": sound, "player_footsteps": player_footsteps,
          "sound_user": sound_user, "basic_xlink": basic_xlink, "skins": skin_keys, "test_skin": test_skin,
          "skin_effects": skin_effects, "body": body, "liftable": liftable, "carry": carry, "pvp": pvp,
          "perception": perception, "cloth": cloth, "effects": effects, "characters": characters, "mod": mod_key,
          "link_projects": link_projects, "voices": sorted(voiced["lists"]) if voiced else None,
-         "carry_seat": carry_seat},
+         "carry_seat": carry_seat, "blade_copies": blade_copies if skins else None},
         reads=parts.READS["puppets"])
     made, sound_lists = made_puppets["actors"], made_puppets["sound_lists"]
     any_body, pvp_failed = made_puppets["body"], made_puppets["pvp_failed"]

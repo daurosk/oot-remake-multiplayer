@@ -549,6 +549,200 @@ class CoopModelsTest(unittest.TestCase):
         self.tunic(folder, item="Armor_Adult_Kaiju")
         self.left_out(folder, "the game has no such tunic model")
 
+    # ---- design-model-folder-weapons-0152 phase 1: swords and sheaths ----
+
+    BLADE = {"bones": [("Root", -1), ("Skl_Root", 0)], "materials": [("Mt_Blade", ["Mt_Blade_Game_Alb"])],
+             "shapes": [("Blade", 0, 1)], "matrix": (1,)}
+
+    def game_piece(self, actor, model=None, sheath=None, clips=None, subs=(), variation=()):
+        """The game's sword or sheath: its pack (ActorParam, ModelInfo, a sword's WeaponParam, a sheath's clips)."""
+        project, fmdb = model or (actor, actor)
+        paths = {k: f"Component/{d}/{actor}.{s}.bgyml" for k, d, s in (
+            ("ModelInfoRef", "ModelInfo", "engine__component__ModelInfo"),
+            ("WeaponRef", "WeaponParam", "game__component__WeaponParam"),
+            ("AnimationRef", "AnimationParam", "engine__component__AnimationParam"))}
+        info = {"FmdbName": fmdb, "ModelProjectName": project, "DebugModelScale": 1.0}
+        if subs:
+            info["SubModels"] = [{"FmdbName": f, "ModelProjectName": project} for f in subs]
+        if variation:
+            info["ModelVariationAnims"] = [{"Fmab": f"Work/Model/x/{f}_Color.fmab"} for f in variation]
+        docs = {"ModelInfoRef": info, "AnimationRef": {"AnimationResources": [{"ModelProjectName": c} for c in clips]}
+                if clips else {}}
+        if sheath:
+            docs["WeaponRef"] = {"$parent": "Work/x.gyml", "Range": 0.9,
+                                 "SheathName": f"Work/Actor/{sheath}.engine__actor__ActorParam.gyml"}
+        ap = f"Actor/{actor}.engine__actor__ActorParam.bgyml"
+        members = {ap: byml.dumps({"Components": {k: "?" + paths[k] for k in docs}})}
+        members.update({paths[k]: byml.dumps(d) for k, d in docs.items()})
+        self.put(self.romfs, f"Pack/Actor/{actor}.pack.zs", self.dicts.compress(sarc.write(members), "pack.zsdic"))
+        for f in (fmdb, *subs):
+            self.put(self.romfs, f"Model/{project}.{f}.bfres.zs", self.plain(fake_model(f, **self.BLADE)))
+            self.table.set(f"Model/{project}.{f}.bfres", 200000)
+        for path in members:
+            self.table.set(path, 6000)
+        self.table.set(f"Pack/Actor/{actor}.pack", 20000)
+        return members
+
+    def game_swords(self):
+        self.put(self.romfs, "Tex/Mt_Blade_Game_Alb.bntx.zs", self.plain(fake_tex()))
+        big, broken = "Weapon_Sword_Biggoron", "Weapon_Sword_BrokenBiggoron"
+        out = {"Weapon_Sword_Kokiri": self.game_piece("Weapon_Sword_Kokiri", sheath="Weapon_Sheath_Kokiri"),
+               "Weapon_Sword_Giant": self.game_piece("Weapon_Sword_Giant", (big, big), "Weapon_Lsheath_059",
+                                                     subs=(broken,), variation=(big, broken))}
+        self.game_piece("Weapon_Sheath_Kokiri")
+        self.game_piece("Weapon_Lsheath_059", ("Weapon_Sheath_Biggoron", "Weapon_Sheath_Biggoron"),
+                        clips=["Weapon_Sheath_Biggoron_Animation"])
+        return out
+
+    def weapon(self, root, project, fmdb=None, name=None, raw=None, **kw):
+        fmdb = fmdb or project
+        piece = dict(self.BLADE, **{"materials": [("Mt_Blade", ["Mt_Blade_SS_Alb"])], **kw})
+        self.put(root, f"romfs/Model/{project}.{fmdb}.bfres.zs",
+                 raw if raw is not None else self.plain(fake_model(name or fmdb, pad=300, **piece)))
+        self.put(root, "romfs/Tex/Mt_Blade_SS_Alb.bntx.zs", self.plain(fake_tex(b"\x05")))
+
+    def weapon_skins(self, *folders):
+        said, ai, gai = [], [], []
+        out = os.path.join(self.dir, "out")
+        names = ("Weapon_Sword_Kokiri", "Weapon_Sword_Giant", "Weapon_Sheath_Kokiri", "Weapon_Lsheath_059")
+        rows = {n: {"__RowId": n, "ActorName": n, "ModelProjectName": n, "FmdbName": n, "InstanceHeapSize": 100000}
+                for n in names}
+        rows["Weapon_Sword_Giant"]["ModelVariationFmabName"] = "Weapon_Sword_Biggoron_Color"
+        gai_rows = {"Weapon_Sword_Kokiri": {"__RowId": "Weapon_Sword_Kokiri", "HoldAnimationType": "SmallSword"}}
+        made = build.write_skins(self.romfs, os.path.join(out, "romfs"), self.dicts, self.table, list(folders),
+                                 ai_rows=rows, gai_rows=gai_rows, new_ai=ai, new_gai=gai, log=said.append,
+                                 self_dir=os.path.join(out, "self"), blade_copies=16)
+        return made, said, out, {r["__RowId"]: r for r in ai}, {r["__RowId"]: r for r in gai}
+
+    def pack(self, *path):
+        with open(os.path.join(self.dir, "out", *path), "rb") as f:
+            return sarc.read(self.dicts.decompress(f.read()))
+
+    def params(self, members, actor):
+        comps = byml.loads(members[f"Actor/{actor}.engine__actor__ActorParam.bgyml"])["Components"]
+        return {k: byml.loads(members[v[1:]]) for k, v in comps.items()}
+
+    def test_sword_and_sheath_build(self):
+        game = self.game_swords()["Weapon_Sword_Kokiri"]
+        folder = self.model()
+        self.weapon(folder, "Weapon_Sword_Kokiri")
+        self.weapon(folder, "Weapon_Sheath_Kokiri")
+        with open(os.path.join(folder, "romfs", "Model", "Weapon_Sword_Kokiri.Weapon_Sword_Kokiri.bfres.zs"), "rb") as f:
+            mine = f.read()
+        made, said, out, ai, gai = self.weapon_skins(("SS", folder))
+        [(_, _, entry)] = made
+        copies = [f"Weapon_Sword_Kokiri_Skin_SS_W{k}" for k in (1, 2, 3, 4)]
+        self.assertEqual(entry["gear"], {"Weapon_Sword_Kokiri": copies}, said)
+        self.assertIn("skin SS: weapons Weapon_Sword_Kokiri (4 copies), Weapon_Sheath_Kokiri_Skin_SS", said)
+        # Each copy: a model project of its own with the mod's bytes, the model's sheath, the sword's own rows.
+        for k, actor in enumerate(copies, 1):
+            got = self.params(self.pack("romfs", "Pack", "Actor", f"{actor}.pack.zs"), actor)
+            project = f"CoopSkin_SS_Weapon_Sword_Kokiri_W{k}"
+            self.assertEqual(got["ModelInfoRef"]["ModelProjectName"], project)
+            self.assertEqual(got["WeaponRef"]["SheathName"],
+                             "Work/Actor/Weapon_Sheath_Kokiri_Skin_SS.engine__actor__ActorParam.gyml")
+            self.assertEqual(got["WeaponRef"]["Range"], byml.loads(
+                game["Component/WeaponParam/Weapon_Sword_Kokiri.game__component__WeaponParam.bgyml"])["Range"])
+            with open(os.path.join(out, "romfs", "Model", f"{project}.Weapon_Sword_Kokiri.bfres.zs"), "rb") as f:
+                self.assertEqual(f.read(), mine)
+            self.assertEqual(ai[actor]["ModelProjectName"], project)
+            self.assertEqual(gai[actor]["HoldAnimationType"], "SmallSword")
+        # Your own Link: the game's pack; the game's WeaponParam member stays as it is (the other copies share its path).
+        self.assertEqual(entry["self_files"]["Pack/Actor/Weapon_Sword_Kokiri.pack.zs"],
+                         "coop_skin_self/SS/Weapon_Sword_Kokiri.pack.zs")
+        own = self.pack("self", "SS", "Weapon_Sword_Kokiri.pack.zs")
+        got = self.params(own, "Weapon_Sword_Kokiri")
+        self.assertEqual(got["ModelInfoRef"]["ModelProjectName"], "CoopSkin_SS_Weapon_Sword_Kokiri")
+        self.assertIn("Weapon_Sheath_Kokiri_Skin_SS", got["WeaponRef"]["SheathName"])
+        for path in game:
+            if not path.startswith("Actor/"):
+                self.assertEqual(own[path], game[path])
+        # The sheath: an actor of its own; never a self file, nor the game's own names written.
+        got = self.params(self.pack("romfs", "Pack", "Actor", "Weapon_Sheath_Kokiri_Skin_SS.pack.zs"),
+                          "Weapon_Sheath_Kokiri_Skin_SS")
+        self.assertEqual(got["ModelInfoRef"]["ModelProjectName"], "CoopSkin_SS_Weapon_Sheath_Kokiri")
+        self.assertFalse([p for p in entry["self_files"] if "Sheath" in p])
+        for rel in entry["files"]:
+            self.assertFalse(os.path.exists(os.path.join(self.romfs, *rel.split("/"))), rel)
+            self.assertIsNotNone(self.table.get(skin.strip_zs(rel)), rel)
+        self.assertGreater(self.table.get(coop_models.weapon_info_path("SS", "Weapon_Sword_Kokiri")), 6000)
+        self.assertNotIn("Weapon_Sword_Kokiri", ai)   # (no more shapes than the game's: its row stays)
+
+    def test_sheath_alone_and_clips(self):
+        """A sheath without its sword: the game's sword names it. One with clips keeps the game's model project."""
+        self.game_swords()
+        folder = self.model()
+        self.weapon(folder, "Weapon_Sheath_Biggoron")
+        made, said, out, ai, _ = self.weapon_skins(("Left", self.dir + "/none"), ("SS", folder))
+        [(_, _, entry)] = made
+        self.assertEqual(list(entry["gear"]), ["Weapon_Sword_Giant"], said)
+        got = self.params(self.pack("romfs", "Pack", "Actor", "Weapon_Lsheath_059_Skin_SS.pack.zs"),
+                          "Weapon_Lsheath_059_Skin_SS")
+        self.assertEqual((got["ModelInfoRef"]["ModelProjectName"], got["ModelInfoRef"]["FmdbName"]),
+                         ("Weapon_Sheath_Biggoron", "S2_pon_Sheath_Biggoron"))
+        self.assertEqual(ai["Weapon_Lsheath_059_Skin_SS"]["FmdbName"], "S2_pon_Sheath_Biggoron")
+        with open(os.path.join(out, "romfs", "Model", "Weapon_Sheath_Biggoron.S2_pon_Sheath_Biggoron.bfres.zs"), "rb") as f:
+            self.assertEqual(coop_models.bfres.Bfres(self.dicts.decompress(f.read())).model.name,
+                             "S2_pon_Sheath_Biggoron")
+        # The copy's sword is the game's, in a project of its own; your own keeps the game's model and its ModelInfo.
+        got = self.params(self.pack("romfs", "Pack", "Actor", "Weapon_Sword_Giant_Skin_SS_W1.pack.zs"),
+                          "Weapon_Sword_Giant_Skin_SS_W1")
+        self.assertEqual(got["ModelInfoRef"]["ModelProjectName"], "CoopSkin_SS_Weapon_Sword_Giant_W1")
+        self.assertEqual(len(got["ModelInfoRef"]["ModelVariationAnims"]), 2)
+        own = self.params(self.pack("self", "SS", "Weapon_Sword_Giant.pack.zs"), "Weapon_Sword_Giant")
+        self.assertEqual(own["ModelInfoRef"]["ModelProjectName"], "Weapon_Sword_Biggoron")
+        self.assertIn("Weapon_Lsheath_059_Skin_SS", own["WeaponRef"]["SheathName"])
+
+    def test_sub_model_and_heap(self):
+        """The Biggoron model alone on the Giant's Knife: its broken sub model stays the game's; the clip that puts the
+        game's textures on the brought model goes; more shapes, a bigger heap (the item's own row too)."""
+        self.game_swords()
+        folder = self.model()
+        self.weapon(folder, "Weapon_Sword_Biggoron", shapes=[("Blade", 0, 1), ("Hilt", 0, 1)])
+        made, said, _, ai, _ = self.weapon_skins(("SS", folder))
+        self.assertEqual(list(made[0][2]["gear"]), ["Weapon_Sword_Giant"], said)
+        big, broken = "Weapon_Sword_Biggoron", "Weapon_Sword_BrokenBiggoron"
+        for path, actor, sub in ((("self", "SS"), "Weapon_Sword_Giant", big),
+                                 (("romfs", "Pack", "Actor"), "Weapon_Sword_Giant_Skin_SS_W2",
+                                  "CoopSkin_SS_Weapon_Sword_Giant_W2")):
+            got = self.params(self.pack(*path, f"{actor}.pack.zs"), actor)["ModelInfoRef"]
+            self.assertTrue(got["ModelProjectName"].startswith("CoopSkin_SS_Weapon_Sword_Giant"))
+            self.assertEqual(got["SubModels"], [{"FmdbName": broken, "ModelProjectName": sub}])
+            self.assertEqual(got["ModelVariationAnims"], [{"Fmab": f"Work/Model/x/{broken}_Color.fmab"}])
+            self.assertEqual(int(ai[actor]["InstanceHeapSize"]), 100000 + coop_models.SHAPE_HEAP)
+        self.assertNotIn("ModelVariationFmabName", ai["Weapon_Sword_Giant_Skin_SS_W2"])
+
+    def test_weapon_files_left_out_or_refused(self):
+        self.game_swords()
+        cases = [
+            (("Weapon_Sword_Master_Dark",), {}, "an enemy's, not Link's"),
+            (("Weapon_Sword_Master", "Land_HrlCity_MasterSword"), {}, "pedestal"),
+            (("Weapon_Hammer",), {}, "only swords and sheaths so far"),
+            (("Weapon_Sword_Kokiri",), {"bones": [("Root", -1), ("Blade", 0)]}, "its bones are not the game's sword's"),
+            (("Weapon_Sword_Kokiri",), {"bones": [("Root", -1)], "matrix": (0,)}, "its bones are not the game's sword's"),
+            (("Weapon_Sword_Kokiri",), {"matrix": (7,)}, "a skin index names a bone"),
+            (("Weapon_Sword_Kokiri",), {"materials": [("Mt_Blade", ["Mt_Blade_No_Alb"])]}, "textures are in neither"),
+            (("Weapon_Sword_Kokiri",), {"name": "Weapon_Sword_Master"}, "its model is named Weapon_Sword_Master"),
+            (("Weapon_Sword_Kokiri",), {"raw": b"nothing packed"}, "Weapon_Sword_Kokiri"),
+        ]
+        for i, (file, kw, words) in enumerate(cases):
+            with self.subTest(words=words):
+                folder = self.model(f"w{i}")
+                self.weapon(folder, *file, **kw)
+                self.left_out(folder, words)
+        root = os.path.join(self.dir, "alone")
+        self.weapon(root, "Weapon_Sword_Kokiri")
+        self.left_out(root, "goes into the folder of the model it is made for")
+        # (last: a built model's textures are the pack's from then on)
+        folder = self.model()
+        self.weapon(folder, "Weapon_Sword_Kokiri")
+        self.weapon(folder, "Weapon_Sword_Biggoron", "Weapon_Sword_Biggoron_fracture")
+        self.weapon(folder, "Weapon_Shield_Hylian")
+        made, said, _, _, _ = self.weapon_skins(("SS", folder))
+        self.assertEqual(list(made[0][2]["gear"]), ["Weapon_Sword_Kokiri"], said)
+        self.assertEqual(len([s for s in said if "_fracture" in s and "broken pieces stay the game's" in s]), 1, said)
+        self.assertEqual(len([s for s in said if "Weapon_Shield_Hylian" in s and "not worn yet" in s]), 1, said)
+
     def test_heaps_from_bones(self):
         row = {"InstanceHeapSize": 100000, "PreActorRenderInfoHeapSize": 30000, "Other": 5}
         self.assertEqual(build.skin_heaps(dict(row), 327, 327), {})

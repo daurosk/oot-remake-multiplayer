@@ -902,6 +902,11 @@ struct Target {
     // jitter-b (coop_follow.h): how fast `position` moves, metres a second, as of
     // Input::made_ms. Unset (local players, the debug puppet): drawn where `position` is.
     std::optional<Vec3> velocity;
+    // design-sync-smoothness-0152 P5 (presence's Pose::slide): what a body WE pose (a puppet, a donor) is drawn off
+    // `position` after a hole in their samples, gone in ~250 ms. Never for their real Player (NativeKeep): it walks to
+    // `position` by itself. Read through SlidPlace / SlidVelocity.
+    Vec3 slide{};
+    Vec3 slide_velocity{};
     Mat3 rotation{1, 0, 0, 0, 1, 0, 0, 0, 1};
     // jitter-3: the same rotation as a quaternion, as of Input::made_ms (remote players only):
     // followed to each game frame (coop_follow.h Turner). Unset: `rotation` as it is.
@@ -970,6 +975,16 @@ struct Target {
 // THE rule for "is this target drawn" (design-form-damage D3 step 1 removed design-forms-pvp-hit P1's unseen hurt
 // body: a formed player's every body is hidden, their Foe is their hit body).
 inline bool TargetDrawn(const Target& t) { return t.show != Show::hide; }
+// P5: where a posed body is drawn and how fast that place moves. Held (their cutscene): where the samples say.
+inline Vec3 SlidPlace(const Target& t) {
+    if (t.show == Show::hold) return t.position;
+    return {t.position[0] + t.slide[0], t.position[1] + t.slide[1], t.position[2] + t.slide[2]};
+}
+inline std::optional<Vec3> SlidVelocity(const Target& t) {
+    if (!t.velocity || t.show == Show::hold) return t.velocity;
+    const Vec3& v = *t.velocity;
+    return Vec3{v[0] + t.slide_velocity[0], v[1] + t.slide_velocity[1], v[2] + t.slide_velocity[2]};
+}
 
 // design-native-copies-default-0144 P3: equipment in hand on another player's real Player. The Director runs Hold
 // (the game's change state) and the lit flame on the real Player as on a puppet; a piece counts as in hand there only
@@ -2505,6 +2520,8 @@ struct Remote {
     std::optional<std::string> scene;
     Vec3 position{};
     std::optional<Vec3> velocity;  // presence's, metres a second
+    Vec3 slide{};                  // as Target::slide
+    Vec3 slide_velocity{};
     std::optional<Quat> rotation;
     float fade = 1.0f;
     std::uint8_t status = 0;  // PLAYER_STATUS flags

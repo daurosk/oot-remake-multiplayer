@@ -9,7 +9,6 @@ family CrumblingGanonCastle_CrumblingBackground
 family CrumblingGanonCastle_CrumblingRubble
 family DesertColossus_RockPlace
 family DodongoCave_FireWall
-family FallingIcicle
 family Fan
 family Fire
 family FireTemple_Fire

@@ -1216,6 +1216,7 @@ View Tab::view() const {
         v.help_title = picked.row.own_name ? picked.row.name : CoopI18n::Tr(picked.row.name);
         v.help = picked.row.own_name ? picked.help : CoopI18n::Tr(picked.help);
         v.typing = typing_ && picked.act == Act::kSay;
+        if (v.typing) v.field = picked.row.value;   // (whole, with no cursor: a "_" at its end was typed)
         if (picked.row.kind == RowKind::kToggle) {
             v.change = CoopI18n::Tr("Off / On");
         } else if (picked.act == Act::kPlayersPage || picked.act == Act::kBansPage) {

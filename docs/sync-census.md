@@ -10,7 +10,7 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (221 carried, 122 per player, 89 scenery, 71 derived, 63 undecided)
+- Families: 566 (222 carried, 122 per player, 89 scenery, 71 derived, 62 undecided)
 - Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
 - Saved flags read or set by room graphs: 1621 (858 named by a shared list, 77 per player, 686 undecided)
 
@@ -155,7 +155,7 @@ on the way needs another object's state too.
 | `FairySpirit_AppearPoint_StormSong` | 4 | 4 | BottomOfTheWell, DesertColossus, ShadowTemple | per player | Each player's song calls their own fairy. |
 | `FairySpirit_AppearPoint_SunSong` | 8 | 8 | FireTemple, ForestTemple, Graveyard, HyruleField +2 | per player | Each player's song calls their own fairy. |
 | `Fairy_HidingHole_FairyFountain` | 56 | 56 | HyruleField, InsideGanonCastle, SacredForestMeadow, ZoraRiver | per player | A fairy heals the player who catches it; a fountain refills each time you enter. |
-| `FallingIcicle` | 43 | 43 | IceCavern, InsideGanonCastle | undecided |  |
+| `FallingIcicle` | 43 | 43 | IceCavern, InsideGanonCastle | carried | world |
 | `FallingRockManager` | 16 | 16 | DeathMountainTrail, DreamWorld, FireTemple | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
 | `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | undecided |  |
 | `Fire` | 7 | 7 | FireTemple, InsideGanonCastle | undecided |  |

@@ -2647,7 +2647,7 @@ struct PlannerSettings {
     std::size_t skins_cap = CoopSkins::kShownCap;
     // design-model-folder-weapons-0152 phase 3: the pieces the model WE wear changed for this whole game, each with the
     // game's own under a kept name (PackSkin::game_gear). Also with Show others' custom models off. Empty: none worn.
-    std::vector<std::pair<std::string, std::string>> game_gear;
+    std::vector<std::pair<std::string, std::string>> game_gear{};
 };
 
 // Character Select (github.com/snaildev99/OoT-Character-Select): a player there

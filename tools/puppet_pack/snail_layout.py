@@ -189,9 +189,15 @@ class PDict:
         self.stride, self.items, self.src = stride, list(items or []), src
 
 
+MAX_OBJECTS = 200000      # (a shared object is read once per pointer: a crafted file could ask for no end of them)
+
+
 class Layout:
-    def __init__(self, data):
+    def __init__(self, data, shared_ok=False):
+        """shared_ok: read a layout whose pointers share objects too, each pointer getting an object of its own (build
+        then writes them apart: own_objects); self.shared counts them."""
         d = self.d = bytes(data)
+        self.shared_ok, self.shared, self.arrays, self.objects = shared_ok, 0, set(), 0
         assert d[:4] == b"BFFH" and u32(d, 8) == len(d), "not a layout file"
         self.type_name = d[0x28:0xA8].split(b"\0")[0].decode()
         assert self.type_name == "Nintendo.Ui.ResModels.LayoutResData", self.type_name
@@ -213,13 +219,24 @@ class Layout:
 
     # ---------------------------------------------------------------- parsing
     def _claim(self, off, obj):
+        self.objects += 1
+        assert self.objects <= MAX_OBJECTS, "too many objects"
+        if self.shared_ok:
+            # (an empty array may sit where the next object starts; a filled one read twice is shared)
+            if isinstance(obj, Arr):
+                return
+            self.shared += off in self.seen
+            self.seen[off] = obj
+            return
         assert off not in self.seen or isinstance(self.seen[off], Arr) or isinstance(obj, Arr), \
             "object at %#x referenced twice" % off
         self.seen.setdefault(off, obj)
 
     def _obj(self, t, off):
         size, align, fields = SCHEMA[t]
-        assert off % align == 0, (t, hex(off))
+        # (4 is enough to read one: a randomizer's System page has its added parts at 4-aligned places, which the game
+        # reads; build aligns them as the game's own are)
+        assert off % min(align, 4) == 0, (t, hex(off))
         node = Node(t, b"", align, off)
         self._claim(off, node)
         if size is None:
@@ -272,6 +289,9 @@ class Layout:
         assert stride == 8, stride
         a = Arr(src=v)
         self._claim(v, a)
+        if n:
+            self.shared += v in self.arrays
+            self.arrays.add(v)
         a.items = [self._target(u64(self.d, v + 8 * i), t) for i in range(n)]
         return a
 
@@ -336,7 +356,9 @@ class Layout:
             if leaf.t != "leaf":
                 fields = SCHEMA[leaf.t][2]
                 need = max(f[1] + (16 if f[0] in "AD" else 8) for f in fields)
-                first_child = min([c.src for c in self._children(leaf) if c is not None and c.src] or [1 << 60])
+                # (a child before it, a shared list another object has too, says nothing of where this one ends)
+                first_child = min([c.src for c in self._children(leaf) if c is not None and c.src
+                                   and c.src > leaf.src] or [1 << 60])
                 size = min(len(leaf.buf), first_child - leaf.src)
                 assert size >= need, (leaf.t, hex(leaf.src), size, need)
                 leaf.buf = leaf.buf[:size]
@@ -431,6 +453,28 @@ class Layout:
     @property
     def name(self):
         return self.root.ptr[0x18].text
+
+
+def own_objects(data):
+    """(the layout with an object of its own behind every pointer, how many were shared); (data, 0) as it is when none
+    is, or when it cannot be read. The game turns offsets into addresses once per pointer to an object, so an object two
+    pointers reach has its own offsets turned twice, and the game crashes on the address that makes (a randomizer
+    seed's PaSystemMenu_00.buil: two added buttons with one list of overrides, fix-seed-layout-boot-crash-0152).
+    Raises ValueError when objects are shared and no whole layout can be made of it."""
+    try:
+        lay = Layout(data, shared_ok=True)
+    except (AssertionError, ValueError, KeyError, IndexError, RecursionError, struct.error):
+        return data, 0
+    if not lay.shared:
+        return data, 0
+    try:
+        out = build(lay)
+        left = Layout(out, shared_ok=True).shared
+    except (AssertionError, ValueError, KeyError, IndexError, RecursionError, struct.error) as e:
+        raise ValueError("%d shared objects, not written apart (%s: %s)" % (lay.shared, type(e).__name__, e)) from e
+    if left:
+        raise ValueError("%d objects still shared" % left)
+    return out, lay.shared
 
 
 DICTS = {"panes": 0x20, "materials": 0x40, "pictures": 0x60, "texts": 0x80, "aligns": 0xA0, "parts": 0xC0,

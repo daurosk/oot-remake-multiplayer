@@ -19,14 +19,15 @@ namespace CoopHvMalice {
 
 namespace proto = coop::protocol;
 
-// "/malice" (case, and spaces around it, as the other commands; "/malicex" is not ours).
-inline bool IsCommand(std::string_view text) {
-    constexpr std::string_view kWord = "/malice";
+// "/malice" and "/raise" (case, and spaces around them, as the other commands; "/malicex" is not ours).
+inline constexpr std::string_view kMaliceWord = "/malice";
+inline constexpr std::string_view kRaiseWord = "/raise";
+inline bool IsCommand(std::string_view text, std::string_view word = kMaliceWord) {
     const auto space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
     while (!text.empty() && space(text.front())) text.remove_prefix(1);
-    if (text.size() < kWord.size() || (text.size() > kWord.size() && !space(text[kWord.size()]))) return false;
-    for (std::size_t i = 0; i < kWord.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(text[i])) != kWord[i]) return false;
+    if (text.size() < word.size() || (text.size() > word.size() && !space(text[word.size()]))) return false;
+    for (std::size_t i = 0; i < word.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(text[i])) != word[i]) return false;
     }
     return true;
 }

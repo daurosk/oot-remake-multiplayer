@@ -354,6 +354,13 @@ static_assert(IsRogueEnemyKey(kRogueEnemyKey | 5) && !IsRogueEnemyKey(kEnemyKey 
                   !IsRogueEnemyKey(kExtraKey | 5) && !IsRogueEnemyKey(kHordeKey | 5) &&
                   !IsRogueEnemyKey(kTokenKey | kRogueEnemyBit) && !IsRogueEnemyKey(kRogueEnemyBit),
               "only the rogue's keys are rogue keys (a token's placement may have bit 56)");
+// Heroes vs Villains, the enemies our Malice raised (coop_hv_raise.h): bit 55 under a rogue key (the rogue's counter stays
+// far under it), so every test above that leaves the rogue's out leaves these out too.
+constexpr u64 kRaiseEnemyKey = kRogueEnemyKey | u64{1} << 55;
+constexpr bool IsRaiseEnemyKey(u64 key) { return (key >> 55) == (kRaiseEnemyKey >> 55); }
+static_assert(IsRogueEnemyKey(kRaiseEnemyKey | 5) && IsRaiseEnemyKey(kRaiseEnemyKey | 5) &&
+                  !IsRaiseEnemyKey(kRogueEnemyKey | 5),
+              "a raise's key is out of the others' tests, a rogue key is no raise's");
 static_assert((CoopSpawn::Director::kRogueKeyBit & kRogueEnemyBit) == 0 &&
                   (CoopSpawn::Director::kFormKeyBit & kRogueEnemyBit) == 0 &&
                   (CoopSpawn::Director::kFormCopyKeyBit & kRogueEnemyBit) == 0,
@@ -4720,6 +4727,7 @@ public:
             }
             PlanRogue(system, r, *scene, self, seen, enemies);  // Trial of Courage P0: returns at once, dev switch off
             PlanTokens(enemies);
+            PlanRaised(enemies);
             CoopSpawn::TheDirector().SetEnemies(main_, std::move(enemies));
         }
         for (const auto& note : sync_.TakeNotes()) {
@@ -6072,6 +6080,7 @@ private:
             extras_.Reset();  // difficulty: that run's extra enemies are gone with it
             horde_.Reset();
             rogue_.Reset();  // Trial of Courage P0: the dev command's too
+            CoopHvGame::ForgetRaised();
             rogue_spots_.Reset();
             gs_items_.Clear();  // coop_gs_item.h: the old game's actors
             {
@@ -7484,6 +7493,8 @@ private:
         std::unordered_map<u64, std::pair<std::string, u64>> names;
         std::unordered_map<u64, ActorStamp> stamps;
         std::unordered_map<u64, u64> life_components;
+        std::vector<std::string> raises_waiting;  // coop_heroes_villains_game.h RaiseWalk
+        std::vector<u64> raised_now;
         {
             // Difficulty: the extra enemies the director made so far (coop_difficulty.h Extras).
             std::map<u64, u64> live;
@@ -7505,6 +7516,22 @@ private:
             if (RogueOn()) {
                 rogue_actors_ = actors;  // Trial of Courage P0: the whole walk, for PlanRogue's Keep
             }
+            // Heroes vs Villains: the enemies our Malice raised; one made now is shared as ours in this walk.
+            if (collect_scene_ != nullptr) {
+                CoopHvGame::RaiseScene(*collect_scene_);
+            }
+            std::map<u64, u64> raised;
+            for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
+                if (IsRaiseEnemyKey(key)) {
+                    raised[key & ~kRaiseEnemyKey] = actor;
+                }
+            }
+            CoopHvGame::RaiseWalk walk = CoopHvGame::OnRaiseWalk(actors, raised);
+            for (auto& m : walk.bound) {
+                sync_.ShareRaised(m.address, std::move(m.name));
+                raised_now.push_back(m.address);
+            }
+            raises_waiting = std::move(walk.waiting);
         }
         const u64 now_ms = SteadyNowMs();
         std::vector<std::string> rally_balls;  // row 211: the boss balls a sword sends back, alive in this walk
@@ -7567,7 +7594,11 @@ private:
             // Trial of Courage P0: the same for an enemy our dev command asked (coop_rogue_spawn.h Holds).
             const bool extra_unbound = (known.second == 0 || known.second == ~u64{0}) &&
                                        (extras_.Holds(known.first, now_ms) ||
-                                        (RogueOn() && !rogue_.Ours(a) && rogue_.Holds(known.first, now_ms)));
+                                        (RogueOn() && !rogue_.Ours(a) && rogue_.Holds(known.first, now_ms)) ||
+                                        // (a Malice raise still being made: not one already shared, nor one known now)
+                                        (!raises_waiting.empty() && !sync_.IdOf(a) &&
+                                         std::ranges::find(raised_now, a) == raised_now.end() &&
+                                         std::ranges::find(raises_waiting, known.first) != raises_waiting.end()));
             if (CoopDifficulty::IsEnemy(known.first, false)) {
                 // Down but not out (CoopDbno::NoteEnemiesNear): where the living enemies stand.
                 if (const auto value = LifeValue(r, a); value && r.Get<s32>(value->first + 8).value_or(0) > 0) {
@@ -9169,6 +9200,21 @@ private:
         }
     }
 
+    // Heroes vs Villains, the enemies our Malice raised (coop_hv_raise.h): the game's own, made once, their own AI's.
+    static void PlanRaised(std::vector<CoopSpawn::Copy>& enemies) {
+        for (CoopHvRaise::Made& m : CoopHvGame::Raised()) {
+            CoopSpawn::Copy c;
+            c.key = kRaiseEnemyKey | m.key;
+            c.actor = std::move(m.name);
+            c.position = {m.at[0], m.at[1], m.at[2]};
+            c.act = m.address != 0 ? CoopSpawn::Act::release : CoopSpawn::Act::show;
+            c.place = false;
+            c.remakes = 0;
+            c.real = true;
+            enemies.push_back(std::move(c));
+        }
+    }
+
     // Difficulty (coop_difficulty.h Horde): more night Stalchild beside the
     // rolls this game keeps and shares, the more players stand near each.
     void PlanHorde(const std::string& scene, std::uint8_t self, u64 server_now_us, const std::vector<Seen>& seen,
@@ -9189,8 +9235,9 @@ private:
             }
             ++alive;
             const auto id = sync_.IdOf(s.address);
-            if (!id || id->kind != coop::protocol::ObjectKind::made || id->maker != self || horde_.Ours(s.address)) {
-                continue;  // another game's roll (a copy here), or one we made: no horde of its own
+            if (!id || id->kind != coop::protocol::ObjectKind::made || id->maker != self || horde_.Ours(s.address) ||
+                Sync::IsRaised(*id)) {
+                continue;  // another game's roll (a copy here), or one we made or raised: no horde of its own
             }
             const bool dead = s.life && s.life->life <= 0;
             rolls.push_back({s.address, s.name, {s.position[0], s.position[1], s.position[2]},
@@ -9403,7 +9450,7 @@ private:
         }
         std::map<u64, u64> live;
         for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
-            if (IsRogueEnemyKey(key)) {
+            if (IsRogueEnemyKey(key) && !IsRaiseEnemyKey(key)) {
                 live[key & ~kRogueEnemyKey] = actor;
             }
         }

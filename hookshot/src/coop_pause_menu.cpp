@@ -336,6 +336,7 @@ const std::vector<Command>& Commands() {
         {"/round", "Says the Heroes vs Villains round: the time left, or who won."},
         {"/round start, /round stop", "The host only: starts a round for everyone, or ends it with no winner."},
         {"/malice", "Says your Malice as a Villain: how many raises you hold."},   // (coop_hv_malice.h)
+        {"/raise", "As a Villain's spirit: raises one more of the enemy beside you, as Y does."},
         {"/hv start, /hv start alone, /hv stop",
          "The host only: starts Heroes vs Villains for everyone, or stops it."},
         {"/wait", "Says whether players are told to wait for the party in this game."},
@@ -1188,7 +1189,7 @@ void Menu::HvLines(std::vector<Line>& out, bool guest) const {
     }
     if (page == 6) {   // Malice: what a Villain spends to raise an enemy
         toggle("Malice spawns", s.malice, Act::kHvMalice,
-               "On: a Villain earns Malice and spends it to raise one more enemy of a kind in the room.");
+               "On: a Villain earns Malice and spends it (Y) to raise one more enemy beside the one they fly at.");
         if (!s.malice) return;
         choice("Starting raises", std::to_string(s.malice_start), Act::kHvMaliceStart,
                "How many raises a new Villain has (0 to 3; a Villain holds at most 3).");

@@ -62,14 +62,16 @@ inline std::uint64_t YieldPad(std::uint64_t buttons, bool yielding, bool a_reach
     return yielding ? (buttons & ~opener_bit) : SpiritPad(buttons, a_reaches, opener_bit);
 }
 
-// The pad's flight asks: X up, B down, the forms button (`opener_bit`, design-form-buttons-0143) a hop.
+// The pad's asks: X up, B down, the forms button (`opener_bit`, design-form-buttons-0143) a hop, Y a raise (Malice).
 struct Asks {
     bool up = false;
     bool down = false;
     bool hop = false;
+    bool raise = false;
 };
 inline Asks AsksOf(std::uint64_t buttons, std::uint64_t opener_bit = pad::stick_l) {
-    return {(buttons & pad::x) != 0, (buttons & pad::b) != 0, (buttons & opener_bit) != 0};
+    return {(buttons & pad::x) != 0, (buttons & pad::b) != 0, (buttons & opener_bit) != 0,
+            (buttons & pad::y) != 0};
 }
 
 // An actor of the objects walk a spirit may pass through (docs/heroes-villains.md U12: the candidates). The boss

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "coop/protocol/codec.hpp"
+#include "coop/protocol/heroes_villains.hpp"
 #include "coop_actor_events.h"
 #include "coop_bomb_share.h"
 #include "coop_copy_gate.h"
@@ -8268,6 +8269,27 @@ TEST_CASE("objects: our game hatches its copy of an egg, the owner's larva takes
     }
 }
 
+TEST_CASE("hv raise: a raised larva does not take our own larva out of a copy egg (issue 178)") {
+    Sync b;
+    Tick(b, 0, {Enemy(0x100, 0, 1, 0.0f, kEgg)}, 2, kDeku);
+    Own(b, *b.IdOf(0x100), 1, 1);
+    const std::vector<Seen> seen{Enemy(0x100, 0, 1, 0.0f, kEgg), Enemy(0x300, 0, 1, 1.0f, kLarva)};
+    Tick(b, 100 * kMs, {seen[0]}, 2, kDeku);
+    Tick(b, 200 * kMs, seen, 2, kDeku);
+    proto::ObjectSpawn raise = OwnersLarva(1.5f);
+    raise.id.value |= Sync::kRaisedBit;
+    b.Receive(raise);
+    Tick(b, 300 * kMs, seen, 2, kDeku);
+    CHECK(b.Creates().size() == 1);  // the raise is one of its own
+    // The egg's own larva still finds ours waiting.
+    const proto::ObjectSpawn spawn = OwnersLarva(1.5f);
+    b.Receive(spawn);
+    Tick(b, 400 * kMs, seen, 2, kDeku);
+    REQUIRE(b.IdOf(0x300));
+    CHECK(*b.IdOf(0x300) == spawn.id);
+    CHECK(b.Creates().size() == 1);
+}
+
 TEST_CASE("objects: a larva of ours far from any copy egg is not the owner's (issue 178)") {
     Sync b;
     Tick(b, 0, {Enemy(0x100, 0, 1, 0.0f, kEgg)}, 2, kDeku);
@@ -13539,6 +13561,50 @@ TEST_CASE("build-rogue-p2-elites-0145 N4: another game's elite comes to our dire
         elites += c.elite ? 1 : 0;
     }
     CHECK(elites == 1);
+}
+
+TEST_CASE("hv raise: every raised kind is made in the other games, and is no twin of a spawn of theirs") {
+    const std::uint64_t none = 0;
+    for (const std::string_view kind : proto::kHvKinds) {
+        INFO(std::string(kind));
+        Sync villain;  // player 3
+        Tick(villain, 0, {}, 3);
+        villain.ShareRaised(0x100, std::string(kind));
+        const auto spawns =
+            All<proto::ObjectSpawn>(Tick(villain, 5 * kMs, {Enemy(0x100, none, 3, 0.0f, std::string(kind))}, 3));
+        REQUIRE(spawns.size() == 1);
+        CHECK(Sync::IsRaised(spawns[0].id));
+        CHECK_FALSE(villain.IsRogue(spawns[0].id));
+
+        Sync hero;  // player 1
+        hero.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
+        Tick(hero, 0, {}, 1);
+        auto heard = spawns[0];
+        heard.player_number = 3;
+        hero.Receive(heard);
+        std::uint64_t t = 10 * kMs;
+        for (int i = 0; i < 4 && hero.Creates().empty(); ++i, t += kEncounterWaitUs) Tick(hero, t, {}, 1);
+        REQUIRE(hero.Creates().size() == 1);
+        CHECK(hero.Creates()[0].name == kind);
+    }
+    // Two Villains raise from one model at once: both stay, in both games (an unmarked pair is one: row 348).
+    const std::string moblin = "Enemy_Moblin";
+    Sync a, b;
+    Tick(a, 0, {}, 2);
+    Tick(b, 0, {}, 3);
+    a.ShareRaised(0x100, moblin);
+    b.ShareRaised(0x200, moblin);
+    const auto from_a = All<proto::ObjectSpawn>(Tick(a, 5 * kMs, {Enemy(0x100, none, 3, 0.0f, moblin)}, 2));
+    const auto from_b = All<proto::ObjectSpawn>(Tick(b, 5 * kMs, {Enemy(0x200, none, 3, 2.0f, moblin)}, 3));
+    REQUIRE(from_a.size() == 1);
+    REQUIRE(from_b.size() == 1);
+    a.Receive(from_b[0]);
+    b.Receive(from_a[0]);
+    CHECK(All<proto::ObjectRemove>(Tick(a, 10 * kMs, {Enemy(0x100, none, 3, 0.0f, moblin)}, 2)).empty());
+    CHECK(All<proto::ObjectRemove>(Tick(b, 10 * kMs, {Enemy(0x200, none, 3, 2.0f, moblin)}, 3)).empty());
+    CHECK(a.Creates().size() == 1);
+    CHECK(b.Creates().size() == 1);
+    CHECK(b.IdOf(0x200) == from_b[0].id);
 }
 
 TEST_CASE("build-trial-counts-0144 6b: a rogue id counts only while its object lives here, whatever removed it") {

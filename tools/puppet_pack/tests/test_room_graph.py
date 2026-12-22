@@ -308,10 +308,10 @@ class TriggerGuardsTest(unittest.TestCase):
     def test_is_followed_matches_coop_world(self):
         for name in ("Obj_MovableBox_A_01", "Obj_SliderBox_A_01", "Obj_AmosStatue_A_01", "Obj_RollingRock_A_01",
                      "Obj_HammerSwitch_A_01", "Obj_FireTemple_HammerDropPillar_A_01", "Obj_Deku_MoveFloor_A_01",
-                     "Obj_InsideTheDekuTree_FallingLadder_A_01"):
+                     "Obj_InsideTheDekuTree_FallingLadder_A_01", "Obj_FallingIcicle_A_01", "Obj_FallingIcicle_A_02"):
             self.assertTrue(eye_switches.is_followed(name), name)
         for name in ("Obj_MovableBox_BasePosAnchor", "Obj_StepSwitch_A_01", "Obj_RollingRockArea_A_01",
-                     "Enemy_Wolfos", "Obj_Pot_A_01"):
+                     "Enemy_Wolfos", "Obj_Pot_A_01", "Land_IceCave_Icicles_B_01"):
             self.assertFalse(eye_switches.is_followed(name), name)
 
     def test_a_shared_flag_waits_and_an_unshared_or_negated_one_is_proved(self):

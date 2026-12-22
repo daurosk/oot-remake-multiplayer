@@ -701,11 +701,12 @@ def is_movable(name):
 
 def is_followed(name):
     """coop_world.cpp's followers whose state another game's sync changes here other than by a kill or a key:
-    IsMovable (moves, rest place), IsFaller (life 0: a pillar falls, a hammer switch is pressed), IsShifter (put where
+    IsMovable (moves, rest place), IsFaller (life 0: a pillar falls, a hammer switch is pressed, an icicle breaks), IsShifter (put where
     another game left it), IsGimmickMover (the Deku Tree's moving floor). Breakables go by the kill guard (their
     break is a life write or a remove), lying keys and tokens by their keys."""
     return (is_movable(name) or name.startswith("Obj_FireTemple_HammerSlipPillar_")
-            or name.startswith("Obj_HammerSwitch_") or name.startswith("Obj_FireTemple_HammerDropFloor_")
+            or name.startswith("Obj_HammerSwitch_") or name.startswith("Obj_FallingIcicle_")
+            or name.startswith("Obj_FireTemple_HammerDropFloor_")
             or name.startswith("Obj_FireTemple_HammerDropPillar_") or name.startswith("Obj_FireTemple_HammerStair_")
             or name.startswith("Obj_InsideTheDekuTree_FallingLadder_")
             or name.startswith("Obj_InsideTheDekuTree_FallingFloor_") or name == "Obj_ShadowTemple_FallingFloor_A_03"

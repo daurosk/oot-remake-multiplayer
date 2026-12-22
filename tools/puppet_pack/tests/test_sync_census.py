@@ -160,6 +160,8 @@ class HookRulesTest(unittest.TestCase):
         self.assertTrue(r.prefixes and r.parts and r.grass and r.taken_prefixes and r.driver_parts)
         self.assertTrue(r.is_world("Obj_Pot_A_01"))
         self.assertTrue(r.is_world("Obj_SpiritTemple_CapstanMirror_A_01"))
+        self.assertTrue(r.is_world("Obj_HammerSwitch_A_01"))  # IsFaller, read from the hook
+        self.assertTrue(r.is_world("Obj_FallingIcicle_A_01"))
         self.assertTrue(r.is_world("Obj_Plant_Grass_A_01_Gold"))  # a gold twin: a world object, not a breakable
         self.assertFalse(r.is_breakable("Obj_Plant_Grass_A_01_Gold"))
         self.assertFalse(r.is_world("Obj_CandleStick_TimeExtinguish_A_01"))

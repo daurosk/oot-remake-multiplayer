@@ -1975,7 +1975,7 @@ void MenuRejoin() {
     const auto in = HostRun();
     if (!CoopRogue::RejoinOpen(in, g_done_run_id)) return Say("the run is ending: wait for the host's next one.");
     Log("run: rejoin asked (run " + std::to_string(in->run_id) + ")");
-    g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit and the owed picks)
+    g_done_run_id = 0;   // (the host's run takes us again: the existing mid-run join, a fresh kit, my own picks: levels Kept)
     g_busy.store(true, std::memory_order_relaxed);
 }
 

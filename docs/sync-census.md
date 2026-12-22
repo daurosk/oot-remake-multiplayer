@@ -10,9 +10,9 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (221 carried, 108 per player, 84 scenery, 28 derived, 125 undecided)
-- Plugs read by room graphs: 382 (250 carried, 79 per player, 53 undecided)
-- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 68 per player, 695 undecided)
+- Families: 566 (228 carried, 122 per player, 89 scenery, 71 derived, 56 undecided)
+- Plugs read by room graphs: 382 (255 carried, 71 derived, 42 per player, 14 undecided)
+- Saved flags read or set by room graphs: 1621 (866 named by a shared list, 182 per player, 573 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -22,10 +22,15 @@ A carrier delivers only its own plugs: world and take the life (Dead, Logic_Aliv
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
 event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's
-Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
-**derived** = made and removed by its room's logic only (no plug of it read, no input but create, delete,
-reset, no life and no AI of its own): each game computes it from the flags and plugs that feed it,
-which are census lines themselves.
+Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),
+bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
+bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).
+**derived** = each game computes it from state that is shared: made and removed by its room's logic only (no
+plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that
+drives it (each placement has one) comes from a shared flag, a carried or derived plug, an event the other
+games hear of or the boss (sync_census.py Follow; a sensor of the player's own Link does not count), or a reasons line says so.
+A plug is derived when all it drives is a shared flag, a decided object, an area or such an event, and no gate
+on the way needs another object's state too.
 
 ## Families
 
@@ -74,19 +79,19 @@ which are census lines themselves.
 | `Animal_SuperCucco` | 3 | 3 | HyruleField | carried | take |
 | `Arrow_Fire` | 1 | 1 | HyruleField | undecided |  |
 | `AttentionRock` | 6 | 5 | KokiriForest | per player | One player's own lesson (the Z-target tutorial). |
-| `BlueFire` | 6 | 6 | IceCavern, InsideGanonCastle | undecided |  |
+| `BlueFire` | 6 | 6 | IceCavern, InsideGanonCastle | per player | Each player bottles their own blue fire; the flame never runs out. |
 | `BlueFirePedestal` | 6 | 0 | IceCavern, InsideGanonCastle | scenery | no logic node, no life, no AI in its pack |
 | `BlueFirePedestalLid` | 2 | 1 | IceCavern | carried | event result |
-| `BombFlower` | 87 | 16 | DeathMountainTrail, DodongoCavern, DreamWorld, FireTemple +1 | undecided |  |
+| `BombFlower` | 87 | 16 | DeathMountainTrail, DodongoCavern, DreamWorld, FireTemple +1 | carried | bomb fruit |
 | `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock` | 1 | 1 | DeathMountainTrail | carried | world, take |
-| `Bottle_Letter` | 1 | 1 | HyruleField | undecided |  |
+| `Bottle_Letter` | 1 | 1 | HyruleField | undecided | reads flags nobody shares: Get_StoneOfWater_GetRutoLetter |
 | `BrokenBox` | 52 | 17 | DeathMountainCrater, DreamWorld, FireTemple, GerudoFortress +7 | carried | world, take |
 | `BrokenIcePillar` | 178 | 15 | DreamWorld, IceCavern, InsideGanonCastle | carried | world, take |
 | `BrokenRock` | 106 | 36 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, FireTemple +5 | carried | world, take, keys |
-| `CameraShakeManager` | 33 | 33 | DeathMountainTrail, GanonCastle, SpiritTemple, ZoraFountain | undecided |  |
-| `CandleStick` | 39 | 15 | BottomOfTheWell, DodongoCavern, GoronCity, Graveyard +6 | undecided |  |
-| `CandleStick_GlassTruth` | 16 | 16 | ShadowTemple | undecided |  |
-| `CandleStick_TimeExtinguish` | 50 | 50 | DodongoCavern, GoronCity, HyruleField, InsideGanonCastle +3 | undecided |  |
+| `CameraShakeManager` | 33 | 33 | DeathMountainTrail, GanonCastle, SpiritTemple, ZoraFountain | derived | Each game shakes its own camera (derived per game). |
+| `CandleStick` | 39 | 15 | BottomOfTheWell, DodongoCavern, GoronCity, Graveyard +6 | carried | switch share |
+| `CandleStick_GlassTruth` | 16 | 16 | ShadowTemple | carried | switch share |
+| `CandleStick_TimeExtinguish` | 50 | 50 | DodongoCavern, GoronCity, HyruleField, InsideGanonCastle +3 | carried | switch share |
 | `Chair_BombBoringMarket` | 1 | 0 | Market | scenery | no logic node, no life, no AI in its pack |
 | `ChemicalCollision_For_CandleStick` | 50 | 0 | DreamWorld, SpiritTemple | scenery | no logic node, no life, no AI in its pack |
 | `Common_Bed` | 12 | 12 | GerudoValley, GoronCity, HyruleField, KakarikoVillage +1 | per player | Each player sleeps in their own game. |
@@ -97,7 +102,7 @@ which are census lines themselves.
 | `CrumblingGanonCastle_CrumblingPlatform` | 5 | 5 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
 | `CrumblingGanonCastle_CrumblingRubble` | 2 | 2 | GanonCastle | undecided |  |
 | `CrumblingGanonCastle_HookShotTarget` | 1 | 1 | GanonCastle | per player | Targets are scenery; the ones a switch reveals come with the switch. |
-| `DeathMtCrater_LavaFall` | 40 | 0 | DeathMountainCrater | undecided |  |
+| `DeathMtCrater_LavaFall` | 40 | 0 | DeathMountainCrater | scenery | It only burns what touches it, the same in every game (scenery). |
 | `DeathMtCrater_Signboard` | 2 | 0 | DeathMountainCrater | carried | world, take |
 | `DeathMtCrater_WarpPoint` | 2 | 0 | DeathMountainCrater | per player | Each player warps on their own. |
 | `DeathMtTrail_BrokenRock` | 1 | 1 | DeathMountainTrail | carried | world, take, keys |
@@ -113,18 +118,18 @@ which are census lines themselves.
 | `DodongoCave_BrokenStair` | 2 | 2 | DodongoCavern | carried | event result |
 | `DodongoCave_CrackFloor` | 1 | 1 | DodongoCavern | carried | world, take, keys |
 | `DodongoCave_CrackWall` | 3 | 3 | DodongoCavern | carried | world, take, keys |
-| `DodongoCave_FireWall` | 3 | 3 | DodongoCavern | undecided |  |
-| `DodongoCave_HugeBone` | 2 | 2 | DodongoCavern | undecided |  |
+| `DodongoCave_FireWall` | 3 | 3 | DodongoCavern | undecided | reads flags nobody shares: DodongoCavern_NaviHelp_14_00 |
+| `DodongoCave_HugeBone` | 2 | 2 | DodongoCavern | derived | follows DodongoCavern_OpenedDodongoMouth, DodongoCavern_BlastedLeftEye, DodongoCavern_BlastedRightEye +1 |
 | `DodongoCave_LavaDirty` | 4 | 4 | DodongoCavern, DreamWorld | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `DodongoCave_LavaFall` | 6 | 0 | DodongoCavern, DreamWorld | undecided |  |
+| `DodongoCave_LavaFall` | 6 | 0 | DodongoCavern, DreamWorld | scenery | It only burns what touches it, the same in every game (scenery). |
 | `DodongoCave_LavaFallRock` | 14 | 0 | DodongoCavern, DreamWorld | scenery | no logic node, no life, no AI in its pack |
 | `DodongoCave_MeatRock` | 75 | 0 | DodongoCavern, DreamWorld, GoronCity | scenery | no logic node, no life, no AI in its pack |
 | `DodongoCave_MoveFloor` | 7 | 2 | DodongoCavern | carried | platforms |
-| `DodongoCave_StoneTablet` | 2 | 0 | DodongoCavern | undecided |  |
+| `DodongoCave_StoneTablet` | 2 | 0 | DodongoCavern | per player | A sign, tablet or statue is read by the player who checks it. |
 | `DodongoCave_SwitchShutter` | 13 | 13 | DodongoCavern, DreamWorld | carried | boss door |
 | `Door` | 11 | 0 | Market | carried | doors |
 | `DoorChainLock` | 81 | 81 | BottomOfTheWell, DreamWorld, FireTemple, ForestTemple +6 | carried | world, take |
-| `Door_Hinge` | 87 | 3 | DreamWorld, FireTemple, ForestTemple, GerudoFortress +5 | per player | Opens in each game from the shared flags and keys it reads (derived per game). |
+| `Door_Hinge` | 87 | 3 | DreamWorld, FireTemple, ForestTemple, GerudoFortress +5 | derived | Opens in each game from the shared flags and keys it reads (derived per game). |
 | `Door_NPCHouseA` | 1 | 1 | Market | carried | doors |
 | `Door_NPCHouseB` | 1 | 1 | Market | carried | doors |
 | `Door_PodsRoom` | 1 | 1 | Market | carried | doors |
@@ -134,9 +139,9 @@ which are census lines themselves.
 | `Door_ShopHitTarget` | 1 | 1 | Market | carried | doors |
 | `Door_ShopMask` | 1 | 1 | Market | carried | doors |
 | `Door_ShopMedicine` | 1 | 1 | Market | carried | doors |
-| `Door_ShopTreasureBox` | 1 | 1 | Market | per player | Opens in each game from the shared flags and keys it reads (derived per game). |
-| `DreamWorldTimerManager` | 24 | 0 | DreamWorld | undecided |  |
-| `Dream_Battle_StoneMonument` | 3 | 0 | DreamWorld | undecided |  |
+| `Door_ShopTreasureBox` | 1 | 1 | Market | derived | Opens in each game from the shared flags and keys it reads (derived per game). |
+| `DreamWorldTimerManager` | 24 | 0 | DreamWorld | per player | The dream battles are one player's own. |
+| `Dream_Battle_StoneMonument` | 3 | 0 | DreamWorld | per player | The dream battles are one player's own. |
 | `Dream_TrophyStatue` | 6 | 0 | KokiriForest | scenery | no logic node, no life, no AI in its pack |
 | `Dungeon_SmallKey` | 2 | 2 | BottomOfTheWell, ShadowTemple | carried | world |
 | `Dungeon_SmallKey_GerudoFortress_01` | 2 | 2 | GerudoFortress | carried | world |
@@ -153,7 +158,7 @@ which are census lines themselves.
 | `Fairy_HidingHole_FairyFountain` | 56 | 56 | HyruleField, InsideGanonCastle, SacredForestMeadow, ZoraRiver | per player | A fairy heals the player who catches it; a fountain refills each time you enter. |
 | `FallingIcicle` | 43 | 43 | IceCavern, InsideGanonCastle | carried | world |
 | `FallingRockManager` | 16 | 16 | DeathMountainTrail, DreamWorld, FireTemple | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
-| `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | undecided |  |
+| `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | carried | pause counter |
 | `Fire` | 7 | 7 | FireTemple, InsideGanonCastle | undecided |  |
 | `FireTemple_CandleStick` | 103 | 0 | DeathMountainCrater, DreamWorld, FireTemple | scenery | no logic node, no life, no AI in its pack |
 | `FireTemple_CrackFloor` | 1 | 1 | FireTemple | carried | world, take, keys |
@@ -167,21 +172,21 @@ which are census lines themselves.
 | `FireTemple_HammerSlipPillar` | 32 | 32 | FireTemple, GerudoTrainingGround | carried | world, keys |
 | `FireTemple_HammerStair` | 1 | 1 | FireTemple | carried | world |
 | `FireTemple_HookShotTarget` | 5 | 5 | FireTemple | per player | Targets are scenery; the ones a switch reveals come with the switch. |
-| `FireTemple_Lava` | 4 | 4 | FireTemple | undecided |  |
+| `FireTemple_Lava` | 4 | 4 | FireTemple | derived | It spouts with the shared floor, fire and pushed box; coming in from upstairs starts your own (derived per game). |
 | `FireTemple_LavaDirty` | 2 | 2 | DreamWorld, FireTemple | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `FireTemple_LavaFall` | 14 | 0 | DreamWorld, FireTemple | undecided |  |
+| `FireTemple_LavaFall` | 14 | 0 | DreamWorld, FireTemple | scenery | It only burns what touches it, the same in every game (scenery). |
 | `FireTemple_MovableBox` | 3 | 3 | FireTemple | carried | world |
 | `FireTemple_MoveFloor` | 6 | 2 | FireTemple | carried | platforms |
 | `FireTemple_PrisonCage` | 12 | 12 | FireTemple | carried | group flag |
 | `FireTemple_RiseFloor` | 3 | 3 | FireTemple | carried | lift ride |
 | `FireTemple_SinkFloor` | 10 | 2 | DreamWorld, FireTemple, InsideGanonCastle | undecided |  |
-| `FireTemple_SpiralStaircase` | 1 | 1 | FireTemple | undecided |  |
+| `FireTemple_SpiralStaircase` | 1 | 1 | FireTemple | derived | follows Dm_FireTemple_0025.EventBool, FireTemple_GetHammer |
 | `FireTemple_SwitchShutter` | 10 | 10 | DreamWorld, FireTemple | carried | boss door |
 | `FireTemple_ThreeFaceFire` | 4 | 0 | FireTemple | scenery | no logic node, no life, no AI in its pack |
 | `FireWall` | 5 | 5 | DreamWorld, FireTemple, GerudoTrainingGround, SpiritTemple | undecided |  |
 | `FireWallPlane` | 14 | 14 | FireTemple, GerudoTrainingGround | undecided |  |
 | `FireWallTrap` | 3 | 0 | GerudoTrainingGround | undecided |  |
-| `FireWall_AnubisGimmick` | 2 | 2 | SpiritTemple | undecided |  |
+| `FireWall_AnubisGimmick` | 2 | 2 | SpiritTemple | derived | follows SpritTemple_Room22_StepSwitch.EventBool, SpiritTemple_Room04_FireSet, SpiritTemple_Room22_FireSet |
 | `Firetemple_RollingRock` | 10 | 0 | FireTemple | carried | world |
 | `Flag` | 47 | 0 | DesertColossus, GerudoFortress, HountedWasteland | scenery | no logic node, no life, no AI in its pack |
 | `FldObj_AirWall_All` | 45 | 43 | DreamWorld, HyruleField, WaterTemple | derived | made and removed by its room's logic only (inputs: Logic_Create, Logic_Delete, RespawnTrigger) |
@@ -202,7 +207,7 @@ which are census lines themselves.
 | `FldObj_AirWall_EnemyPoe` | 10 | 0 | Graveyard | scenery | no logic node, no life, no AI in its pack |
 | `FldObj_AirWall_ExcludeNpc` | 2 | 0 | KokiriForest | scenery | no logic node, no life, no AI in its pack |
 | `FldObj_AirWall_ExcludeNpcAndAnimal` | 10 | 0 | Market | scenery | no logic node, no life, no AI in its pack |
-| `FldObj_AirWall_HidingHoleCover` | 27 | 20 | GerudoValley, Graveyard, HyruleField, KokiriForest | undecided |  |
+| `FldObj_AirWall_HidingHoleCover` | 27 | 20 | GerudoValley, Graveyard, HyruleField, KokiriForest | derived | A wall by a hidden hole's cover; it follows the cover, whose break is shared (derived per game). |
 | `FldObj_AirWall_HitBomb_Cube` | 5 | 0 | GerudoValley | scenery | no logic node, no life, no AI in its pack |
 | `FldObj_AirWall_HitOnlyBomb` | 17 | 0 | KakarikoVillage, Market, ZoraDomain, ZoraRiver | scenery | no logic node, no life, no AI in its pack |
 | `FldObj_AirWall_Hookshot` | 25 | 21 | DeathMountainCrater, DodongoCavern, FireTemple, ForestTemple +3 | derived | made and removed by its room's logic only (inputs: Logic_Create) |
@@ -224,13 +229,13 @@ which are census lines themselves.
 | `ForestTemple_GhostPicture` | 8 | 8 | ForestTemple | carried | keys |
 | `ForestTemple_Ladder` | 1 | 0 | ForestTemple | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_MovableBox` | 9 | 9 | ForestTemple | carried | world, event result |
-| `ForestTemple_PhantomGanonPainting` | 12 | 12 | DreamWorld, ForestTemple | undecided |  |
+| `ForestTemple_PhantomGanonPainting` | 12 | 12 | DreamWorld, ForestTemple | derived | follows Enemy_DungeonBoss_PhantomGanon.IsBattle, Enemy_DungeonBoss_PhantomGanon.IsFlyingBattleEnv |
 | `ForestTemple_PivotedFloor` | 1 | 1 | ForestTemple | carried | pivot |
 | `ForestTemple_SwitchCandleStick` | 11 | 11 | DreamWorld, ForestTemple | undecided |  |
-| `ForestTemple_SwitchLamp` | 2 | 2 | ForestTemple | undecided |  |
+| `ForestTemple_SwitchLamp` | 2 | 2 | ForestTemple | derived | follows StepSwitch.OnState |
 | `ForestTemple_SwitchShutter` | 21 | 21 | DreamWorld, ForestTemple | carried | boss door |
-| `ForestTemple_TwistRelief` | 2 | 2 | ForestTemple | undecided |  |
-| `ForestTemple_TwistedCorridor` | 2 | 2 | ForestTemple | undecided |  |
+| `ForestTemple_TwistRelief` | 2 | 2 | ForestTemple | derived | follows ForestTemple_Room11_RoomSpin.EventBool, ForestTemple_Room22_RoomSpin.EventBool, ForestTemple_SageOfForest_TwistedCorridor_A_01 +1 |
+| `ForestTemple_TwistedCorridor` | 2 | 2 | ForestTemple | derived | follows ForestTemple_SageOfForest_TwistedCorridor_A_01, ForestTemple_SageOfForest_TwistedCorridor_A_02 |
 | `ForestTemple_WaterPlane` | 2 | 0 | ForestTemple | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_WaterPlaneDynamic` | 1 | 0 | ForestTemple | carried | group flag, presence gates |
 | `GanonCastle_Barrier` | 1 | 1 | InsideGanonCastle | undecided |  |
@@ -239,15 +244,15 @@ which are census lines themselves.
 | `GanonCastle_CandleStick` | 16 | 0 | GanonCastle | scenery | no logic node, no life, no AI in its pack |
 | `GanonCastle_CastleGate` | 2 | 2 | GanonCastle | undecided |  |
 | `GanonCastle_FallingRockManager` | 1 | 1 | GanonCastle | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
-| `GanonCastle_FireWall` | 38 | 38 | DreamWorld, GanonCastle | undecided |  |
+| `GanonCastle_FireWall` | 38 | 38 | DreamWorld, GanonCastle | undecided | reads flags nobody shares: HavePlayedEvent.Dm_FinalBattle_0010 |
 | `GanonCastle_FireWallCircle` | 2 | 2 | DreamWorld, GanonCastle | undecided |  |
-| `GanonCastle_MasterSword` | 2 | 2 | DreamWorld, GanonCastle | undecided |  |
+| `GanonCastle_MasterSword` | 2 | 2 | DreamWorld, GanonCastle | undecided | reads flags nobody shares: FinalBattleField_ShouldDeleteMasterSword, FinalBattleField_ZeldaPos_FirstHalf, HavePlayedEvent.Dm_FinalBattle_0010 |
 | `GanonCastle_Rubble` | 2 | 2 | DreamWorld, GanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `GanonCastle_SwitchShutter` | 6 | 6 | GanonCastle | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `GanonCastle_SwitchShutter` | 6 | 6 | GanonCastle | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `GanonCastle_TatteredFlag` | 4 | 0 | HyruleCastle, Market | scenery | no logic node, no life, no AI in its pack |
 | `GanonCastle_Vortex` | 1 | 0 | GanonCastle | scenery | no logic node, no life, no AI in its pack |
 | `GerudoTrainingGround_CrackWall` | 1 | 0 | GerudoTrainingGround | carried | world, take, keys |
-| `GerudoTrainingGround_FireWall` | 1 | 1 | GerudoTrainingGround | undecided |  |
+| `GerudoTrainingGround_FireWall` | 1 | 1 | GerudoTrainingGround | derived | follows GerudoTrainingGround_06_DisappearFire.EventBool, GerudoTrainingGround_Dungeon_Room06_Fire |
 | `GerudoTrainingGround_RollingRock` | 4 | 4 | GerudoTrainingGround | carried | world |
 | `GerudoTrainingGround_WaterPlaneFlowing` | 1 | 0 | GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
 | `GerudoValley_Bridge` | 3 | 2 | GerudoValley | derived | made and removed by its room's logic only (inputs: Logic_Create) |
@@ -256,9 +261,9 @@ which are census lines themselves.
 | `GerudoValley_SignBoard` | 4 | 0 | GerudoValley, HountedWasteland | carried | world, take |
 | `GerudoValley_WaterFall_Big` | 2 | 0 | GerudoValley | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_CowBoneDecoration` | 15 | 0 | DreamWorld, GerudoFortress, GerudoTrainingGround | undecided |  |
-| `Gerudo_FlyingCarpetFloor` | 2 | 0 | HountedWasteland | undecided |  |
+| `Gerudo_FlyingCarpetFloor` | 2 | 0 | HountedWasteland | scenery | A floor to stand on; nothing changes it (scenery). |
 | `Gerudo_GlassTruth` | 3 | 0 | GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
-| `Gerudo_HangingSign` | 8 | 0 | GerudoFortress, GerudoValley | undecided |  |
+| `Gerudo_HangingSign` | 8 | 0 | GerudoFortress, GerudoValley | scenery | It swings in the game of the player who hits it (scenery). |
 | `Gerudo_HorsebackArcheryPot` | 7 | 7 | GerudoFortress | carried | world, take |
 | `Gerudo_PalmFruit` | 40 | 0 | DesertColossus | undecided |  |
 | `Gerudo_PalmTree` | 26 | 0 | DesertColossus | undecided |  |
@@ -266,23 +271,23 @@ which are census lines themselves.
 | `Gerudo_QuickSand` | 12 | 0 | HountedWasteland | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_RotateFloor` | 1 | 1 | GerudoTrainingGround | carried | platforms |
 | `Gerudo_StoneStatue` | 1 | 1 | GerudoTrainingGround | undecided |  |
-| `Gerudo_StoneTablet` | 2 | 0 | HountedWasteland | undecided |  |
-| `Gerudo_SwitchShutter` | 53 | 52 | DreamWorld, GerudoFortress, GerudoTrainingGround | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_StoneTablet` | 2 | 0 | HountedWasteland | per player | A sign, tablet or statue is read by the player who checks it. |
+| `Gerudo_SwitchShutter` | 53 | 52 | DreamWorld, GerudoFortress, GerudoTrainingGround | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Gimmick_AnswerPosAnchor` | 71 | 11 | DodongoCavern, DreamWorld, FireTemple, ForestTemple +9 | derived | made and removed by its room's logic only (inputs: none) |
-| `GoronCity_LargePot` | 1 | 1 | GoronCity | undecided |  |
+| `GoronCity_LargePot` | 1 | 1 | GoronCity | undecided | reads flags nobody shares: GoronLargePot_isMoving |
 | `GoronCity_LargePotLid` | 1 | 1 | GoronCity | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
 | `Goron_BrokenRock` | 2 | 2 | GoronCity | carried | world, take, keys |
 | `Goron_Carpet` | 1 | 1 | GoronCity | undecided |  |
 | `Goron_RubyBase` | 2 | 0 | GoronCity | scenery | no logic node, no life, no AI in its pack |
 | `Goron_Statue` | 2 | 2 | GoronCity | carried | world |
-| `Goron_SwitchShutter` | 3 | 3 | GoronCity | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Goron_SwitchShutterCheckActor` | 1 | 1 | GoronCity | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `GossipStone` | 83 | 81 | DeathMountainCrater, DeathMountainTrail, DesertColossus, DodongoCavern +13 | undecided |  |
+| `Goron_SwitchShutter` | 3 | 3 | GoronCity | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Goron_SwitchShutterCheckActor` | 1 | 1 | GoronCity | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `GossipStone` | 83 | 81 | DeathMountainCrater, DeathMountainTrail, DesertColossus, DodongoCavern +13 | per player | Each player's song calls their own fairy at a gossip stone. |
 | `Graveyard_DiggingHoleSoil` | 44 | 33 | Graveyard | undecided |  |
 | `Graveyard_Door` | 2 | 1 | Graveyard | carried | doors |
 | `Graveyard_Ground` | 1 | 0 | Graveyard | scenery | no logic node, no life, no AI in its pack |
 | `Graveyard_Monument` | 4 | 2 | Graveyard | undecided |  |
-| `Graveyard_SwitchShutter` | 7 | 7 | Graveyard, ShadowTemple | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Graveyard_SwitchShutter` | 7 | 7 | Graveyard, ShadowTemple | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Graveyard_Tombstone` | 6 | 6 | Graveyard | carried | world |
 | `Graveyard_WarpPoint` | 2 | 0 | Graveyard | per player | Each player warps on their own. |
 | `GroundControlActor_ResidentMoveTo` | 48 | 38 | BottomOfTheWell, DesertColossus, DreamWorld, FireTemple +9 | carried | platforms |
@@ -301,12 +306,12 @@ which are census lines themselves.
 | `HorseJumpDetectArea_High` | 20 | 0 | HyruleField | scenery | no logic node, no life, no AI in its pack |
 | `HorseJumpEvent_GerudoValley` | 2 | 2 | GerudoValley | undecided |  |
 | `HorseJumpForbidHeight` | 18 | 0 | HyruleField | scenery | no logic node, no life, no AI in its pack |
-| `HrlCastle_StoneBirdStatue` | 1 | 0 | HyruleCastle | undecided |  |
-| `HrlCastle_SwitchShutter` | 1 | 1 | HyruleCastle | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `HrlCastle_StoneBirdStatue` | 1 | 0 | HyruleCastle | per player | A sign, tablet or statue is read by the player who checks it. |
+| `HrlCastle_SwitchShutter` | 1 | 1 | HyruleCastle | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `HrlCastle_WaterPlane` | 1 | 0 | HyruleCastle | scenery | no logic node, no life, no AI in its pack |
 | `HrlCity_Shop_Bed` | 1 | 0 | Market | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_Shop_Door` | 6 | 6 | Market | carried | doors |
-| `HrlCity_Shop_DoorChainLock` | 6 | 6 | Market | per player | A lock's state is its saved flag and the shared small keys (derived per game). |
+| `HrlCity_Shop_DoorChainLock` | 6 | 6 | Market | derived | A lock's state is its saved flag and the shared small keys (derived per game). |
 | `HrlCity_Shop_FakeCucco` | 6 | 6 | Market | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_Shop_HitTarget` | 3 | 3 | Market | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_Shop_MovingObstacle` | 19 | 17 | Market | per player | A shop minigame is played by one player in their own game. |
@@ -315,15 +320,15 @@ which are census lines themselves.
 | `HrlCity_Shop_Target` | 5 | 5 | Market | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_SignBoard` | 1 | 0 | Market | carried | world, take |
 | `HrlCity_WaterPlane` | 2 | 0 | Market | scenery | no logic node, no life, no AI in its pack |
-| `HrlField_BigPoeFenceBranch` | 15 | 15 | HyruleField | derived | made and removed by its room's logic only (inputs: Logic_Create) |
-| `HrlField_BigPoeFenceCantera` | 18 | 15 | HyruleField, Market | undecided |  |
-| `HrlField_BigPoeFenceCloth` | 12 | 12 | HyruleField | undecided |  |
+| `HrlField_BigPoeFenceBranch` | 15 | 15 | HyruleField | per player | A Big Poe appears for the rider who jumps its fence. |
+| `HrlField_BigPoeFenceCantera` | 18 | 15 | HyruleField, Market | per player | A Big Poe appears for the rider who jumps its fence. |
+| `HrlField_BigPoeFenceCloth` | 12 | 12 | HyruleField | per player | A Big Poe appears for the rider who jumps its fence. |
 | `HrlField_DrawBridge` | 1 | 0 | Market | scenery | no logic node, no life, no AI in its pack |
 | `HrlField_Fence` | 8 | 0 | HyruleField | scenery | no logic node, no life, no AI in its pack |
 | `HrlField_StoneSignBoard` | 2 | 0 | HyruleField | carried | world, take |
 | `Ice` | 2 | 2 | ForestTemple | carried | take, keys |
 | `IceCave_RotateBlade` | 1 | 1 | IceCavern | carried | platforms |
-| `IceCave_SwitchShutter` | 2 | 2 | DreamWorld, IceCavern | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter` | 2 | 2 | DreamWorld, IceCavern | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `IceCave_TBoxPedestal` | 2 | 0 | DreamWorld, IceCavern | scenery | no logic node, no life, no AI in its pack |
 | `InsideGanonCastle_Abyss_Lava` | 1 | 0 | InsideGanonCastle | scenery | no logic node, no life, no AI in its pack |
 | `InsideGanonCastle_BrokenFloor` | 160 | 0 | DreamWorld, InsideGanonCastle | undecided |  |
@@ -333,15 +338,15 @@ which are census lines themselves.
 | `InsideGanonCastle_ExtendingPlatform` | 1 | 0 | InsideGanonCastle | carried | platforms, group flag |
 | `InsideGanonCastle_Fire` | 12 | 12 | InsideGanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
 | `InsideGanonCastle_GlassTruth` | 17 | 13 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_IronKnuckle_Chair` | 4 | 2 | DreamWorld, InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_LobbyTube` | 6 | 6 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_RayShaft` | 1 | 1 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_IronKnuckle_Chair` | 4 | 2 | DreamWorld, InsideGanonCastle | derived | broken in one game, its flag removes it in the others: InsideGanonCastle_Dungeon_Room24_BlackChairBroken, InsideGanonCastle_Dungeon_Room24_WhiteChairBroken |
+| `InsideGanonCastle_LobbyTube` | 6 | 6 | InsideGanonCastle | derived | follows InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
+| `InsideGanonCastle_RayShaft` | 1 | 1 | InsideGanonCastle | undecided | reads flags nobody shares: InsideGanonCastle_NaviHint_17_End |
 | `InsideGanonCastle_RoofBlackFade` | 1 | 1 | InsideGanonCastle | derived | made and removed by its room's logic only (inputs: Logic_Delete) |
-| `InsideGanonCastle_SageRoomTube` | 6 | 6 | InsideGanonCastle | undecided |  |
-| `InsideGanonCastle_SageSymbol` | 6 | 6 | InsideGanonCastle | undecided |  |
+| `InsideGanonCastle_SageRoomTube` | 6 | 6 | InsideGanonCastle | derived | follows InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
+| `InsideGanonCastle_SageSymbol` | 6 | 6 | InsideGanonCastle | derived | follows InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
 | `InsideGanonCastle_SinkFloor` | 1 | 0 | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_SpiderWeb` | 1 | 1 | InsideGanonCastle | carried | world, take, keys |
-| `InsideGanonCastle_SwitchShutter` | 33 | 33 | DreamWorld, InsideGanonCastle | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter` | 33 | 33 | DreamWorld, InsideGanonCastle | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `InsideJabu_Jabu_ElevatorLift` | 3 | 3 | DreamWorld, InsideJabuJabuBelly | carried | platforms, lift ride |
 | `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | undecided |  |
 | `InsideJabu_Jabu_HoleFloorFrame` | 5 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
@@ -350,10 +355,10 @@ which are census lines themselves.
 | `InsideJabu_Jabu_StepSwitch` | 4 | 4 | InsideJabuJabuBelly | carried | switch share, eye switch, switch flags |
 | `InsideJabu_Jabu_Stepswitch` | 1 | 1 | InsideJabuJabuBelly | carried | switch flags |
 | `InsideJabu_Jabu_Stone_Water` | 1 | 1 | InsideJabuJabuBelly | undecided |  |
-| `InsideJabu_Jabu_SwayingFloor` | 3 | 0 | InsideJabuJabuBelly | undecided |  |
+| `InsideJabu_Jabu_SwayingFloor` | 3 | 0 | InsideJabuJabuBelly | per player | A swaying floor shocks and calms in each game on its own; it never closes the way. |
 | `InsideJabu_Jabu_SwitchHit` | 4 | 4 | InsideJabuJabuBelly | carried | eye switch, switch flags |
 | `InsideJabu_Jabu_SwitchShutter` | 48 | 48 | DreamWorld, InsideJabuJabuBelly | carried | boss door |
-| `InsideJabu_Jabu_Tentacle` | 3 | 3 | InsideJabuJabuBelly | undecided |  |
+| `InsideJabu_Jabu_Tentacle` | 3 | 3 | InsideJabuJabuBelly | derived | follows InsideJabuJabuBelly_DieObstacleTentacle_Blue, InsideJabuJabuBelly_DieObstacleTentacle_Green, InsideJabuJabuBelly_DieObstacleTentacle_Red |
 | `InsideJabu_Jabu_Toggle` | 1 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
 | `InsideJabu_Jabu_WaterPlane` | 2 | 0 | DreamWorld, InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
 | `InsideTheDekuTree_ElevatorLift` | 3 | 3 | InsideTheDekuTree | carried | platforms |
@@ -362,14 +367,14 @@ which are census lines themselves.
 | `InsideTheDekuTree_FallingLadder` | 1 | 1 | InsideTheDekuTree | carried | world |
 | `InsideTheDekuTree_InteractiveSpiderWebParts` | 12 | 0 | HyruleField, InsideTheDekuTree | carried | take, keys |
 | `InsideTheDekuTree_SpiderWeb` | 13 | 13 | HyruleField, InsideTheDekuTree, ShadowTemple | carried | world, take, keys |
-| `InsideTheDekuTree_Stopper` | 1 | 1 | InsideTheDekuTree | undecided |  |
+| `InsideTheDekuTree_Stopper` | 1 | 1 | InsideTheDekuTree | derived | follows InsideTheDekuTree_Gimmick_FallingLadder.EventBool, InsideTheDekuTree_RoomC_Cleared |
 | `InsideTheDekuTree_StopperBase` | 1 | 0 | InsideTheDekuTree | scenery | no logic node, no life, no AI in its pack |
 | `InsideTheDekuTree_SwitchShutter` | 2 | 2 | DreamWorld, InsideTheDekuTree | carried | group flag |
-| `InsideTheDekuTree_ThornStick` | 1 | 1 | InsideTheDekuTree | undecided |  |
-| `InsideTheDekuTree_WaterGate` | 1 | 1 | InsideTheDekuTree | undecided |  |
+| `InsideTheDekuTree_ThornStick` | 1 | 1 | InsideTheDekuTree | derived | follows InsideTheDekuTree_Gimmick_RoomG_WaterLevelDrop.EventBool, InsideTheDekuTree_RoomG_WaterLevel |
+| `InsideTheDekuTree_WaterGate` | 1 | 1 | InsideTheDekuTree | derived | follows InsideTheDekuTree_Gimmick_RoomG_WaterLevelDrop.EventBool, InsideTheDekuTree_RoomG_WaterLevel |
 | `InsideTheDekuTree_WaterPlane` | 1 | 0 | InsideTheDekuTree | scenery | no logic node, no life, no AI in its pack |
-| `IronKnuckle_Chair` | 5 | 4 | DreamWorld, SpiritTemple | undecided |  |
-| `IronKnuckle_Pillar` | 30 | 18 | DreamWorld, SpiritTemple | undecided |  |
+| `IronKnuckle_Chair` | 5 | 4 | DreamWorld, SpiritTemple | derived | broken in one game, its flag removes it in the others: SpiritTemple_Room12_ChairBroken, SpiritTemple_Room25_ChairBroken, SpiritTemple_Room33_ChairBroken |
+| `IronKnuckle_Pillar` | 30 | 18 | DreamWorld, SpiritTemple | derived | broken in one game, its flag removes it in the others: SpiritTemple_Room12_PillarBroken_01, SpiritTemple_Room12_PillarBroken_02, SpiritTemple_Room12_PillarBroken_03 +15 |
 | `Kakariko_Area` | 4 | 4 | KakarikoVillage | undecided |  |
 | `Kakariko_Bed` | 9 | 0 | KakarikoVillage | scenery | no logic node, no life, no AI in its pack |
 | `Kakariko_CookingPot` | 6 | 0 | KakarikoVillage | scenery | no logic node, no life, no AI in its pack |
@@ -377,12 +382,12 @@ which are census lines themselves.
 | `Kakariko_Door_Hinge` | 2 | 0 | KakarikoVillage | scenery | no logic node, no life, no AI in its pack |
 | `Kakariko_SwitchShutter` | 3 | 2 | KakarikoVillage | carried | group flag |
 | `Kakariko_WaterPlane` | 21 | 0 | KakarikoVillage | scenery | no logic node, no life, no AI in its pack |
-| `Kakariko_Windmill` | 9 | 9 | KakarikoVillage | undecided |  |
-| `Kokiri_Bed` | 2 | 2 | KokiriForest | undecided |  |
+| `Kakariko_Windmill` | 9 | 9 | KakarikoVillage | derived | The mill speeds up in the Song of Storms scene, which is shared (derived per game). |
+| `Kokiri_Bed` | 2 | 2 | KokiriForest | per player | Each player sleeps in their own game. |
 | `Kokiri_Beehive` | 21 | 0 | KakarikoVillage | carried | world, take |
 | `Kokiri_Door` | 19 | 8 | KokiriForest | carried | doors |
 | `Kokiri_DoorPillar` | 12 | 0 | KokiriForest | scenery | no logic node, no life, no AI in its pack |
-| `Kokiri_MessageBoard` | 4 | 0 | KokiriForest | undecided |  |
+| `Kokiri_MessageBoard` | 4 | 0 | KokiriForest | per player | A sign, tablet or statue is read by the player who checks it. |
 | `Kokiri_RollingRock` | 1 | 0 | KokiriForest | carried | world |
 | `Kokiri_RupeeSample` | 2 | 0 | KokiriForest | scenery | no logic node, no life, no AI in its pack |
 | `Kokiri_Signboard` | 8 | 8 | KokiriForest | carried | world, take |
@@ -390,35 +395,35 @@ which are census lines themselves.
 | `LakeHrl_Aquarium` | 6 | 4 | HyruleField | undecided |  |
 | `LakeHrl_Door` | 4 | 2 | HyruleField | carried | doors |
 | `LakeHrl_FishingPondFlag` | 2 | 0 | HyruleField | scenery | no logic node, no life, no AI in its pack |
-| `LakeHrl_GatePillar` | 2 | 2 | HyruleField | undecided |  |
+| `LakeHrl_GatePillar` | 2 | 2 | HyruleField | derived | follows WaterTemple_EmitGatePillar |
 | `LakeHrl_Ice` | 1 | 0 | HyruleField | scenery | no logic node, no life, no AI in its pack |
 | `LakeHrl_SignBoard` | 2 | 0 | HyruleField | carried | world, take |
-| `LakeHrl_StoneTablet` | 2 | 2 | HyruleField | undecided |  |
+| `LakeHrl_StoneTablet` | 2 | 2 | HyruleField | per player | A sign, tablet or statue is read by the player who checks it. |
 | `LakeHrl_SwitchHit` | 2 | 2 | HyruleField | carried | switch flags |
-| `LakeHrl_SwitchShutter` | 2 | 2 | HyruleField | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `LakeHrl_SwitchShutter` | 2 | 2 | HyruleField | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `LakeHrl_WarpPoint` | 2 | 0 | HyruleField | per player | Each player warps on their own. |
 | `LakeHrl_WaterPlane` | 10 | 0 | HyruleField | scenery | no logic node, no life, no AI in its pack |
 | `LiftRock` | 219 | 45 | DeathMountainCrater, DeathMountainTrail, DesertColossus, GanonCastle +8 | carried | world, take, keys, event result |
 | `LonLonRanch_MovableBox` | 9 | 9 | HyruleCastle, HyruleField | carried | world |
 | `LonLon_Door` | 4 | 2 | HyruleField | carried | doors |
-| `LonLon_Fence` | 8 | 0 | HyruleField | undecided |  |
-| `LonLon_Gate` | 4 | 2 | HyruleField | undecided |  |
+| `LonLon_Fence` | 8 | 0 | HyruleField | per player | One player's own horse escape. |
+| `LonLon_Gate` | 4 | 2 | HyruleField | per player | One player's own horse race. |
 | `LonLon_Hurdle` | 5 | 3 | HyruleField | per player | One player's own horse course. |
 | `LonLon_Obstacle` | 5 | 5 | HyruleField | derived | made and removed by its room's logic only (inputs: Logic_Create) |
 | `LostWood_Target` | 1 | 1 | LostWood | per player | One player's own target game. |
 | `MovableBox` | 20 | 18 | DodongoCavern, DreamWorld, ForestTemple, GerudoTrainingGround +4 | carried | world |
 | `MovableBox_BasePosAnchor` | 9 | 1 | DodongoCavern, ForestTemple, HyruleCastle, HyruleField | derived | made and removed by its room's logic only (inputs: none) |
 | `MoveSpike` | 27 | 0 | DodongoCavern, GerudoTrainingGround, IceCavern, InsideGanonCastle +3 | carried | platforms |
-| `OcarinaPoint_GoronCity_SariaSong` | 1 | 0 | GoronCity | undecided |  |
-| `OcarinaPoint_Kakariko_WindmillHouse_Adult` | 2 | 2 | KakarikoVillage | undecided |  |
-| `OcarinaPoint_Kakariko_WindmillHouse_Child` | 1 | 1 | KakarikoVillage | undecided |  |
-| `OcarinaPoint_MiniGame_FrogTenors` | 1 | 0 | ZoraRiver | undecided |  |
-| `OcarinaPoint_SkullKidEvent` | 1 | 1 | LostWood | undecided |  |
-| `OcarinaPoint_SkullKidSession` | 1 | 1 | LostWood | undecided |  |
+| `OcarinaPoint_GoronCity_SariaSong` | 1 | 0 | GoronCity | per player | Your own song at your own spot; what it opens is shared. |
+| `OcarinaPoint_Kakariko_WindmillHouse_Adult` | 2 | 2 | KakarikoVillage | per player | Your own song at your own spot; what it opens is shared. |
+| `OcarinaPoint_Kakariko_WindmillHouse_Child` | 1 | 1 | KakarikoVillage | per player | Your own song at your own spot; what it opens is shared. |
+| `OcarinaPoint_MiniGame_FrogTenors` | 1 | 0 | ZoraRiver | per player | The frog game is one player's own. |
+| `OcarinaPoint_SkullKidEvent` | 1 | 1 | LostWood | per player | Your own song at your own spot; what it opens is shared. |
+| `OcarinaPoint_SkullKidSession` | 1 | 1 | LostWood | per player | Your own song at your own spot; what it opens is shared. |
 | `Ocarina_Time` | 1 | 1 | HyruleField | carried | story item |
 | `Plant_Grass` | 292 | 24 | BottomOfTheWell, DeathMountainTrail, DreamWorld, HyruleField +6 | carried | world, take |
-| `Plant_MagicBeanBud` | 2 | 2 | KokiriForest | undecided |  |
-| `Plant_MagicBeanLeaf` | 75 | 75 | DeathMountainCrater, DeathMountainTrail, DesertColossus, GerudoFortress +11 | undecided |  |
+| `Plant_MagicBeanBud` | 2 | 2 | KokiriForest | undecided | reads flags nobody shares: Gimmick_MagicBeanSoil_KokiriForest_LostWood |
+| `Plant_MagicBeanLeaf` | 75 | 75 | DeathMountainCrater, DeathMountainTrail, DesertColossus, GerudoFortress +11 | undecided | reads flags nobody shares: Gimmick_MagicBeanSoil_KokiriForest_LostWood |
 | `Pot` | 564 | 85 | BottomOfTheWell, DeathMountainCrater, DodongoCavern, DreamWorld +22 | carried | world, take, presence gates |
 | `RedIce` | 18 | 17 | IceCavern, InsideGanonCastle, ZoraDomain | carried | world, take, keys, presence gates |
 | `RollingRock` | 4 | 4 | InsideGanonCastle, WaterTemple | carried | world |
@@ -427,29 +432,29 @@ which are census lines themselves.
 | `Rupee_Green` | 112 | 2 | DeathMountainCrater, DeathMountainTrail, Graveyard, HyruleField +4 | carried | take, keys, pickups |
 | `Rupee_Purple` | 3 | 0 | DeathMountainCrater, KokiriForest | carried | take, pickups |
 | `Rupee_Red` | 7 | 0 | DeathMountainCrater, DeathMountainTrail, HyruleField | carried | take, pickups |
-| `SacredForest_SwitchShutter` | 3 | 0 | DreamWorld, SacredForestMeadow | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `SacredForest_SwitchShutter` | 3 | 0 | DreamWorld, SacredForestMeadow | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `ScarecrowMarker` | 18 | 18 | DeathMountainCrater, DodongoCavern, FireTemple, ForestTemple +8 | per player | Your own song calls your own scarecrow. |
-| `ShadowTemple_AreaStart` | 3 | 0 | ShadowTemple | undecided |  |
+| `ShadowTemple_AreaStart` | 3 | 0 | ShadowTemple | per player | A sign, tablet or statue is read by the player who checks it. |
 | `ShadowTemple_CandleStick` | 15 | 10 | ShadowTemple | undecided |  |
 | `ShadowTemple_CrackWall` | 2 | 1 | ShadowTemple | carried | world, take, keys |
 | `ShadowTemple_Door` | 10 | 10 | ShadowTemple | carried | doors |
-| `ShadowTemple_DrumField` | 2 | 2 | DreamWorld, ShadowTemple | undecided |  |
+| `ShadowTemple_DrumField` | 2 | 2 | DreamWorld, ShadowTemple | derived | follows Enemy_DungeonBoss_BongoBongo_LeftHand.IsBeatDrum, Enemy_DungeonBoss_BongoBongo_RightHand.IsBeatDrum |
 | `ShadowTemple_FallDownPillar` | 1 | 0 | ShadowTemple | carried | presence gates |
 | `ShadowTemple_FallingCeiling` | 2 | 2 | ShadowTemple | undecided |  |
 | `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys |
-| `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | undecided |  |
+| `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | derived | follows ShadowTemple_Room_01_GimmickClear, ShadowTemple_Statue.InCorrect |
 | `ShadowTemple_GlassTruth` | 33 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
-| `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | undecided |  |
+| `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | carried | pause counter |
 | `ShadowTemple_HookShotDecoration` | 14 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_InteractiveSpiderWebParts` | 1 | 0 | ShadowTemple | carried | take, keys |
 | `ShadowTemple_MoveFloor` | 8 | 2 | DreamWorld, ShadowTemple | carried | platforms |
-| `ShadowTemple_PaddleShip` | 3 | 3 | DreamWorld, ShadowTemple | undecided |  |
+| `ShadowTemple_PaddleShip` | 3 | 3 | DreamWorld, ShadowTemple | undecided | reads flags nobody shares: ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered |
 | `ShadowTemple_RotateBlade` | 1 | 0 | ShadowTemple | carried | platforms |
 | `ShadowTemple_RotateBlade_GlassTruth` | 1 | 0 | ShadowTemple | carried | platforms |
 | `ShadowTemple_RotateFloor` | 1 | 1 | ShadowTemple | carried | platforms |
 | `ShadowTemple_SkullPot` | 4 | 4 | ShadowTemple | carried | world, take, event result, keys |
 | `ShadowTemple_Spike` | 1 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
-| `ShadowTemple_SpikeBoard` | 2 | 2 | ShadowTemple | carried | event result, keys |
+| `ShadowTemple_SpikeBoard` | 2 | 2 | ShadowTemple | carried | switch share, event result, keys |
 | `ShadowTemple_Statue` | 1 | 1 | ShadowTemple | carried | world |
 | `ShadowTemple_SwitchShutter` | 16 | 16 | DreamWorld, ShadowTemple | carried | boss door |
 | `Shop_Armor_Goron` | 2 | 0 | GoronCity | per player | A shop minigame is played by one player in their own game. |
@@ -517,7 +522,7 @@ which are census lines themselves.
 | `SpiritTemple_CapstanMirror` | 3 | 3 | SpiritTemple | carried | world |
 | `SpiritTemple_CrackWall` | 2 | 2 | SpiritTemple | carried | world, take, event result, keys |
 | `SpiritTemple_DoorChainLock` | 9 | 9 | SpiritTemple | carried | world, take |
-| `SpiritTemple_FallNet` | 4 | 4 | GerudoTrainingGround, SpiritTemple | undecided |  |
+| `SpiritTemple_FallNet` | 4 | 4 | GerudoTrainingGround, SpiritTemple | derived | follows GerudoTrainingGround_08_FenceFallDown.EventBool, SpiritTemple_Level_Room_03_BoardNetFall.EventBool, SpiritTemple_Level_Room_05_SilverToken_Unlock.EventBool +4 |
 | `SpiritTemple_GoddessStatueFace` | 1 | 1 | SpiritTemple | undecided |  |
 | `SpiritTemple_HangingFloor` | 1 | 0 | SpiritTemple | carried | group flag |
 | `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | undecided |  |
@@ -526,33 +531,33 @@ which are census lines themselves.
 | `SpiritTemple_RayShaft` | 6 | 2 | SpiritTemple | undecided |  |
 | `SpiritTemple_RollingRock` | 3 | 0 | SpiritTemple | carried | world |
 | `SpiritTemple_SpikeWall` | 4 | 0 | SpiritTemple | scenery | no logic node, no life, no AI in its pack |
-| `SpiritTemple_StoneTablet` | 2 | 0 | SpiritTemple | undecided |  |
+| `SpiritTemple_StoneTablet` | 2 | 0 | SpiritTemple | per player | A sign, tablet or statue is read by the player who checks it. |
 | `SpiritTemple_SwitchShutter` | 36 | 36 | DreamWorld, SpiritTemple | carried | boss door |
-| `Spirit_PoeFlat_Event` | 2 | 2 | Graveyard | undecided |  |
-| `Spirit_PoeSharp_Event` | 2 | 2 | Graveyard | undecided |  |
-| `Spirit_Poe_Imprisoned_01` | 3 | 0 | Market | undecided |  |
-| `Spirit_Poe_Imprisoned_02` | 2 | 0 | Market | undecided |  |
+| `Spirit_PoeFlat_Event` | 2 | 2 | Graveyard | undecided | reads flags nobody shares: GraveYard_BrothersSoul_Appears_Flat |
+| `Spirit_PoeSharp_Event` | 2 | 2 | Graveyard | undecided | reads flags nobody shares: GraveYard_BrothersSoul_Appears |
+| `Spirit_Poe_Imprisoned_01` | 3 | 0 | Market | per player | The caged Poes react to the player who hits them. |
+| `Spirit_Poe_Imprisoned_02` | 2 | 0 | Market | per player | The caged Poes react to the player who hits them. |
 | `StepSwitch` | 35 | 35 | DesertColossus, DodongoCavern, DreamWorld, FireTemple +6 | carried | switch share, eye switch, switch flags |
 | `Stepswitch` | 5 | 5 | DodongoCavern, FireTemple, SpiritTemple | carried | switch flags |
-| `SwitchCandleStick` | 2 | 2 | ForestTemple, InsideTheDekuTree | undecided |  |
+| `SwitchCandleStick` | 2 | 2 | ForestTemple, InsideTheDekuTree | carried | switch share |
 | `SwitchHit` | 12 | 12 | FireTemple, InsideGanonCastle, SpiritTemple, WaterTemple | carried | switch share, eye switch, switch flags |
 | `SwitchShutter` | 274 | 274 | BottomOfTheWell, DodongoCavern, DreamWorld, FireTemple +9 | carried | boss door, presence gates |
 | `TBox` | 224 | 136 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, DesertColossus +25 | carried | take, group flag, keys, chests |
 | `TBoxPedestal` | 32 | 0 | BottomOfTheWell, DeathMountainCrater, DodongoCavern, DreamWorld +7 | scenery | no logic node, no life, no AI in its pack |
 | `TBox_GlassTruth` | 11 | 2 | BottomOfTheWell, GerudoTrainingGround, GerudoValley, InsideGanonCastle +2 | carried | take, keys, chests |
 | `TapestryChallengeMenu_Static` | 1 | 0 | HyruleCastle | scenery | no logic node, no life, no AI in its pack |
-| `TimeTemple_Door` | 3 | 2 | HyruleField, Market | per player | Opens in each game from the shared flags and keys it reads (derived per game). |
-| `TimeTemple_MasterSword` | 2 | 2 | Market | undecided |  |
+| `TimeTemple_Door` | 3 | 2 | HyruleField, Market | derived | Opens in each game from the shared flags and keys it reads (derived per game). |
+| `TimeTemple_MasterSword` | 2 | 2 | Market | per player | Each player draws the sword in their own game. |
 | `TimeTemple_MasterSwordBase` | 3 | 0 | Market, SageRoom | scenery | no logic node, no life, no AI in its pack |
 | `TimeTemple_SpiritStone` | 6 | 6 | Market | undecided |  |
-| `TimeTemple_SpiritStoneBase` | 3 | 2 | HyruleField, Market | undecided |  |
+| `TimeTemple_SpiritStoneBase` | 3 | 2 | HyruleField, Market | per player | A sign, tablet or statue is read by the player who checks it. |
 | `TimeTemple_TriforceRelief` | 2 | 2 | Market | undecided |  |
 | `TimeTemple_WarpPoint` | 2 | 0 | Market | per player | Each player warps on their own. |
 | `Tombstone` | 37 | 37 | Graveyard, HyruleField | carried | world |
 | `Tree` | 57 | 9 | HyruleCastle, HyruleField, KakarikoVillage, KokiriForest +2 | undecided |  |
 | `Tree_Tutorial` | 2 | 2 | KokiriForest | undecided |  |
 | `TriForcePoint` | 19 | 6 | BottomOfTheWell, DeathMountainCrater, DeathMountainTrail, DesertColossus +7 | undecided |  |
-| `UnderTheGrave_SwitchShutter` | 4 | 4 | Graveyard | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter` | 4 | 4 | Graveyard | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `WarpPoint` | 18 | 16 | DodongoCavern, DreamWorld, FireTemple, ForestTemple +6 | per player | Each player warps on their own. |
 | `WaterPlane` | 43 | 0 | BottomOfTheWell, DreamWorld, ForestTemple, HyruleField +10 | carried | presence gates |
 | `WaterPlaneCircle` | 27 | 0 | DeathMountainCrater, DeathMountainTrail, DesertColossus, GanonCastle +6 | carried | group flag |
@@ -563,7 +568,7 @@ which are census lines themselves.
 | `WaterTemple_FloatFloor` | 6 | 6 | WaterTemple | carried | platforms |
 | `WaterTemple_FloatFloorManager_HookShot` | 2 | 0 | WaterTemple | carried | platforms |
 | `WaterTemple_FloatFloor_HookShot` | 1 | 0 | WaterTemple | carried | platforms |
-| `WaterTemple_Fountain` | 6 | 6 | WaterTemple | undecided |  |
+| `WaterTemple_Fountain` | 6 | 6 | WaterTemple | derived | It follows the shared switches and flags; its first camera look is each game's own (derived per game). |
 | `WaterTemple_HookShotDecoration` | 42 | 0 | DreamWorld, WaterTemple | carried | group flag |
 | `WaterTemple_HookShotTarget` | 46 | 0 | DreamWorld, WaterTemple | carried | group flag |
 | `WaterTemple_HookShotTargetHole` | 7 | 0 | WaterTemple | scenery | no logic node, no life, no AI in its pack |
@@ -571,21 +576,21 @@ which are census lines themselves.
 | `WaterTemple_Plant_Tree` | 2 | 1 | DreamWorld, WaterTemple | derived | made and removed by its room's logic only (inputs: none) |
 | `WaterTemple_ShutterFrame` | 16 | 0 | DreamWorld, WaterTemple | scenery | no logic node, no life, no AI in its pack |
 | `WaterTemple_Stepswitch` | 1 | 1 | WaterTemple | carried | switch flags |
-| `WaterTemple_StoneTablet` | 3 | 1 | WaterTemple | undecided |  |
+| `WaterTemple_StoneTablet` | 3 | 1 | WaterTemple | per player | A sign, tablet or statue is read by the player who checks it. |
 | `WaterTemple_SwitchShutter` | 27 | 26 | DreamWorld, WaterTemple | carried | boss door |
 | `WaterTemple_WaterPlane` | 41 | 1 | DreamWorld, WaterTemple | carried | group flag, presence gates |
 | `WaterTemple_WaterPlaneFlowing` | 2 | 0 | WaterTemple | scenery | no logic node, no life, no AI in its pack |
 | `Well_CandleStick` | 8 | 8 | BottomOfTheWell | carried | keys |
 | `Well_GlassTruth` | 25 | 0 | BottomOfTheWell, DreamWorld | scenery | no logic node, no life, no AI in its pack |
-| `Well_Monument` | 10 | 0 | BottomOfTheWell, ShadowTemple | undecided |  |
+| `Well_Monument` | 10 | 0 | BottomOfTheWell, ShadowTemple | per player | A sign, tablet or statue is read by the player who checks it. |
 | `Well_StoneStatue` | 1 | 0 | BottomOfTheWell | scenery | no logic node, no life, no AI in its pack |
-| `Well_SwitchShutter` | 9 | 9 | BottomOfTheWell | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter` | 9 | 9 | BottomOfTheWell | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Well_WaterPlane` | 3 | 0 | BottomOfTheWell | carried | group flag |
 | `WireMesh` | 4 | 0 | ForestTemple, GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
 | `ZeldaBarrier` | 1 | 1 | GanonCastle | derived | made and removed by its room's logic only (inputs: none) |
 | `ZoraDomain_DivingGame` | 15 | 15 | ZoraDomain | per player | One player's own diving game. |
 | `ZoraFountain_WaterPlane` | 2 | 0 | ZoraFountain | scenery | no logic node, no life, no AI in its pack |
-| `ZoraRiver_ProtrudeFloor` | 2 | 2 | ZoraRiver | undecided |  |
+| `ZoraRiver_ProtrudeFloor` | 2 | 2 | ZoraRiver | derived | follows Zorariver_TheWaterfallsplits |
 | `ZoraRiver_WaterFall` | 2 | 0 | ZoraRiver | scenery | no logic node, no life, no AI in its pack |
 | `Zora_GuidePost` | 6 | 6 | ZoraDomain | carried | world, take |
 | `Zora_SignBoard` | 2 | 2 | ZoraDomain, ZoraFountain | carried | world, take |
@@ -622,19 +627,19 @@ which are census lines themselves.
 | `AttentionRock.LockOnHavaShield` | 8 | per player | One player's own lesson (the Z-target tutorial). |
 | `AttentionRock.LockOnNotHavaShield` | 8 | per player | One player's own lesson (the Z-target tutorial). |
 | `BlueFirePedestalLid.Dead` | 2 | carried | event result |
-| `BombFlower.BombFlowerFruitBlink` | 16 | undecided |  |
-| `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.BombFlowerFruitBlink` | 1 | undecided |  |
-| `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.BombFlowerFruitNoExit` | 1 | undecided |  |
-| `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.CanExplosionPerformance` | 1 | undecided |  |
+| `BombFlower.BombFlowerFruitBlink` | 16 | per player | The plant regrows in each game; the thrown bomb and the rock it breaks are shared. |
+| `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.BombFlowerFruitBlink` | 1 | per player | The plant regrows in each game; the thrown bomb and the rock it breaks are shared. |
+| `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.BombFlowerFruitNoExit` | 1 | per player | The plant regrows in each game; the thrown bomb and the rock it breaks are shared. |
+| `BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.CanExplosionPerformance` | 1 | per player | The plant regrows in each game; the thrown bomb and the rock it breaks are shared. |
 | `BrokenBox.Dead` | 14 | carried | world, take |
 | `BrokenBox.Logic_Alive` | 1 | carried | world, take |
 | `BrokenIcePillar.Dead` | 15 | carried | world, take |
 | `BrokenRock.Dead` | 30 | carried | world, take, keys |
 | `BrokenRock.IsDeathProcedureComplete` | 20 | carried | world, take, keys |
 | `BrokenRock.Logic_Alive` | 18 | carried | world, take, keys |
-| `CandleStick.Burning` | 8 | undecided |  |
-| `CandleStick_GlassTruth.Burning` | 16 | undecided |  |
-| `CandleStick_TimeExtinguish.Burning` | 84 | undecided |  |
+| `CandleStick.Burning` | 8 | carried | switch share |
+| `CandleStick_GlassTruth.Burning` | 16 | carried | switch share |
+| `CandleStick_TimeExtinguish.Burning` | 84 | carried | switch share |
 | `Common_Bed.ReceiveDoAction` | 12 | per player | Each player sleeps in their own game. |
 | `CrumblingGanonCastle_CrackWall.IsDeathProcedureComplete` | 3 | carried | world, take |
 | `CrumblingGanonCastle_HookShotTarget.IsHookShot` | 1 | per player | Targets are scenery; the ones a switch reveals come with the switch. |
@@ -655,7 +660,7 @@ which are census lines themselves.
 | `DodongoCave_SwitchShutter.LockMinusZ` | 12 | carried | boss door |
 | `DodongoCave_SwitchShutter.LockPlusZ` | 12 | carried | boss door |
 | `DoorChainLock.Dead` | 143 | carried | world, take |
-| `DoorChainLock.ReceiveDoAttention` | 150 | per player | A lock's state is its saved flag and the shared small keys (derived per game). |
+| `DoorChainLock.ReceiveDoAttention` | 150 | derived | A lock's state is its saved flag and the shared small keys (derived per game). |
 | `Door_NPCHouseA.IsOpenDoor` | 1 | carried | doors |
 | `Door_NPCHouseB.IsOpenDoor` | 1 | carried | doors |
 | `Door_PodsRoom.IsOpenDoor` | 1 | carried | doors |
@@ -670,8 +675,8 @@ which are census lines themselves.
 | `Door_ShopMask.IsOpenDoor` | 1 | carried | doors |
 | `Door_ShopMedicine.IsOpenDoor` | 2 | carried | doors |
 | `Door_ShopMedicine.ReceiveDoActionFromOutdoor` | 1 | carried | doors |
-| `Door_ShopTreasureBox.IsOpenDoor` | 2 | per player | Opens in each game from the shared flags and keys it reads (derived per game). |
-| `Door_ShopTreasureBox.ReceiveDoActionFromOutdoor` | 1 | per player | Opens in each game from the shared flags and keys it reads (derived per game). |
+| `Door_ShopTreasureBox.IsOpenDoor` | 2 | derived | Opens in each game from the shared flags and keys it reads (derived per game). |
+| `Door_ShopTreasureBox.ReceiveDoActionFromOutdoor` | 1 | derived | Opens in each game from the shared flags and keys it reads (derived per game). |
 | `Dungeon_SmallKey.Dead` | 4 | carried | world |
 | `EnemyCounter.AllDestroyed` | 1 | carried | keys |
 | `EnemyCounter.Logic_Alive` | 1 | carried | keys |
@@ -719,36 +724,36 @@ which are census lines themselves.
 | `ForestTemple_SwitchShutter.LockMinusZ` | 16 | carried | boss door |
 | `ForestTemple_SwitchShutter.LockPlusZ` | 18 | carried | boss door |
 | `ForestTemple_SwitchShutter.OpenKey` | 4 | carried | boss door |
-| `ForestTemple_TwistedCorridor.IsConstraint` | 2 | undecided |  |
-| `ForestTemple_TwistedCorridor.Logic_Alive` | 2 | undecided |  |
+| `ForestTemple_TwistedCorridor.IsConstraint` | 2 | derived | only drives ForestTemple_TwistCorridor01_IsConstraint, ForestTemple_TwistCorridor02_IsConstraint |
+| `ForestTemple_TwistedCorridor.Logic_Alive` | 2 | derived | only drives ForestTemple_TwistCorridor01_IsConstraint, ForestTemple_TwistCorridor02_IsConstraint |
 | `GanonCastle_BrokenRubble.Dead` | 10 | undecided |  |
-| `GerudoTrainingGround_FireWall.Burning` | 2 | undecided |  |
+| `GerudoTrainingGround_FireWall.Burning` | 2 | derived | only drives StepSwitch.ForceTrunOff, GerudoTrainingGround_Dungeon_Room06_Fire |
 | `Gerudo_HorsebackArcheryPot.Dead` | 7 | carried | world, take |
 | `Gerudo_StoneStatue.IsOn_Xm` | 1 | undecided |  |
 | `Gerudo_StoneStatue.IsOn_Xp` | 1 | undecided |  |
 | `Gerudo_StoneStatue.IsOn_Zm` | 1 | undecided |  |
 | `Gerudo_StoneStatue.IsOn_Zp` | 1 | undecided |  |
-| `Gerudo_StoneStatue.isDownEnd` | 1 | undecided |  |
-| `Gerudo_SwitchShutter.IsCreateToken` | 11 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.IsFinishEvent` | 13 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.IsOpenDoor` | 1 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.IsPlayingEvent` | 13 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.IsPushMinusZ` | 13 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.IsPushPlusZ` | 13 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.LockMinusZ` | 11 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.LockPlusZ` | 11 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Gerudo_SwitchShutter.OpenKey` | 32 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_StoneStatue.isDownEnd` | 1 | derived | only drives EyeSwitch.IsFreeze |
+| `Gerudo_SwitchShutter.IsCreateToken` | 11 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.IsFinishEvent` | 13 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.IsOpenDoor` | 1 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.IsPlayingEvent` | 13 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.IsPushMinusZ` | 13 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.IsPushPlusZ` | 13 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.LockMinusZ` | 11 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.LockPlusZ` | 11 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Gerudo_SwitchShutter.OpenKey` | 32 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Goron_BrokenRock.Dead` | 2 | carried | world, take, keys |
 | `Goron_BrokenRock.IsDeathProcedureComplete` | 4 | carried | world, take, keys |
-| `Goron_SwitchShutter.On` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Goron_SwitchShutter.On` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `GossipStone.IsCreateCompleteFairySpirit` | 81 | per player | Each player's song calls their own fairy at a gossip stone. |
-| `Graveyard_SwitchShutter.Closed` | 5 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Graveyard_SwitchShutter.Closed` | 5 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Graveyard_Tombstone.Dead` | 2 | carried | world |
-| `GroundControlActor_ResidentMoveTo.Moving` | 1 | undecided |  |
-| `GroundControlActor_ResidentMoveTo.StoppingAtIndex1` | 7 | undecided |  |
-| `GroundControlActor_SimpleMoveTo.StoppingAtBase` | 1 | undecided |  |
-| `GroundControlActor_SimpleMoveTo.StoppingAtTarget` | 1 | undecided |  |
-| `GrouondControlActor_DiffentSpeedMoveTo.StoppingAtBase` | 2 | undecided |  |
+| `GroundControlActor_ResidentMoveTo.Moving` | 1 | derived | only drives Kakariko_SwitchShutter.BootUp |
+| `GroundControlActor_ResidentMoveTo.StoppingAtIndex1` | 7 | derived | only drives Fairy.Logic_Create, BottomOfTheWell_Room_01_WaterLevel_Down, ForestTemple_Room07_ChangeWaterLevelActor |
+| `GroundControlActor_SimpleMoveTo.StoppingAtBase` | 1 | per player | The bowling game is played by one player in their own game. |
+| `GroundControlActor_SimpleMoveTo.StoppingAtTarget` | 1 | per player | The bowling game is played by one player in their own game. |
+| `GrouondControlActor_DiffentSpeedMoveTo.StoppingAtBase` | 2 | derived | its mover follows Dm_FireTemple_0026.EventBool, Dm_FireTemple_0026.EventBoolEX1, TBox.OpenState |
 | `GuidePost.Cutted` | 34 | carried | world, take |
 | `GuidePost.Dead` | 34 | carried | world, take |
 | `GuidePost.IsStab` | 34 | carried | world, take |
@@ -758,39 +763,39 @@ which are census lines themselves.
 | `Heart_Container.Dead` | 1 | carried | take, keys, pickups |
 | `Heart_Container.Logic_Alive` | 1 | carried | take, keys, pickups |
 | `HrlCity_Shop_Door.OpenKey` | 6 | carried | doors |
-| `HrlCity_Shop_DoorChainLock.ReceiveDoAttention` | 6 | per player | A lock's state is its saved flag and the shared small keys (derived per game). |
+| `HrlCity_Shop_DoorChainLock.ReceiveDoAttention` | 6 | derived | A lock's state is its saved flag and the shared small keys (derived per game). |
 | `HrlCity_Shop_HitTarget.IsHit` | 3 | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_Shop_HitTarget.Logic_Alive` | 3 | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_Shop_Target.IsDestructed` | 4 | per player | A shop minigame is played by one player in their own game. |
 | `HrlCity_Shop_Target.Logic_Alive` | 4 | per player | A shop minigame is played by one player in their own game. |
 | `Ice.Logic_Alive` | 1 | carried | take, keys |
 | `Ice.isArrow` | 3 | carried | keys |
-| `IceCave_SwitchShutter.IsCreateToken` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `IceCave_SwitchShutter.IsFinishEvent` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `IceCave_SwitchShutter.IsPlayingEvent` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `IceCave_SwitchShutter.IsPushMinusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `IceCave_SwitchShutter.IsPushPlusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `IceCave_SwitchShutter.LockMinusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `IceCave_SwitchShutter.LockPlusZ` | 2 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.IsCreateToken` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.IsFinishEvent` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.IsPlayingEvent` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.IsPushMinusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.IsPushPlusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.LockMinusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `IceCave_SwitchShutter.LockPlusZ` | 2 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `InsideGanonCastle_Core.Dead` | 6 | undecided |  |
-| `InsideGanonCastle_Core.IsLifeZero` | 6 | undecided |  |
-| `InsideGanonCastle_ElevatedFloor.StoppingAtBase` | 1 | undecided |  |
-| `InsideGanonCastle_IronKnuckle_Chair.Dead` | 2 | undecided |  |
+| `InsideGanonCastle_Core.IsLifeZero` | 6 | derived | only drives InsideGanonCastle_Dungeon_BarrierRemove_Fire, InsideGanonCastle_Dungeon_BarrierRemove_Forest, InsideGanonCastle_Dungeon_BarrierRemove_Light +3 |
+| `InsideGanonCastle_ElevatedFloor.StoppingAtBase` | 1 | derived | only drives InsideGanonCastle_ElevatedFloor.IisForceWarp |
+| `InsideGanonCastle_IronKnuckle_Chair.Dead` | 2 | derived | only drives InsideGanonCastle_Dungeon_Room24_BlackChairBroken, InsideGanonCastle_Dungeon_Room24_WhiteChairBroken |
 | `InsideGanonCastle_SpiderWeb.CanPassing` | 1 | carried | world, take, keys |
 | `InsideGanonCastle_SpiderWeb.Dead` | 1 | carried | world, take, keys |
-| `InsideGanonCastle_SwitchShutter.IsCreateToken` | 23 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.IsFinishEvent` | 30 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.IsPlayingEvent` | 31 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.IsPushMinusZ` | 31 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.IsPushPlusZ` | 31 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.LockMinusZ` | 23 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.LockPlusZ` | 25 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideGanonCastle_SwitchShutter.OpenKey` | 7 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `InsideJabu_Jabu_ElevatorLift.Logic_Alive` | 1 | undecided |  |
-| `InsideJabu_Jabu_ElevatorLift.Moving` | 1 | undecided |  |
+| `InsideGanonCastle_SwitchShutter.IsCreateToken` | 23 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.IsFinishEvent` | 30 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.IsPlayingEvent` | 31 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.IsPushMinusZ` | 31 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.IsPushPlusZ` | 31 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.LockMinusZ` | 23 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.LockPlusZ` | 25 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideGanonCastle_SwitchShutter.OpenKey` | 7 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `InsideJabu_Jabu_ElevatorLift.Logic_Alive` | 1 | derived | only drives InsideJabu_Jabu_ElevatorLift.Logic_Delete |
+| `InsideJabu_Jabu_ElevatorLift.Moving` | 1 | derived | only drives InsidejaubjabuBelly_gimic_GetoffLift |
 | `InsideJabu_Jabu_ElevatorLift.RideOnCharacter` | 1 | carried | lift ride |
 | `InsideJabu_Jabu_ElevatorLift.RideOnPlayer` | 2 | carried | lift ride |
-| `InsideJabu_Jabu_ElevatorLift.StoppingAtTarget` | 1 | undecided |  |
+| `InsideJabu_Jabu_ElevatorLift.StoppingAtTarget` | 1 | derived | only drives InsideJabuJabuBelly_gimic_Liftposition |
 | `InsideJabu_Jabu_StepSwitch.OffState` | 5 | carried | switch share, eye switch, switch flags |
 | `InsideJabu_Jabu_StepSwitch.OnState` | 12 | carried | switch share, eye switch, switch flags |
 | `InsideJabu_Jabu_Stepswitch.OnState` | 2 | carried | switch flags |
@@ -803,20 +808,20 @@ which are census lines themselves.
 | `InsideJabu_Jabu_SwitchShutter.IsPushPlusZ` | 20 | carried | boss door |
 | `InsideJabu_Jabu_SwitchShutter.LockMinusZ` | 14 | carried | boss door |
 | `InsideJabu_Jabu_SwitchShutter.LockPlusZ` | 14 | carried | boss door |
-| `InsideJabu_Jabu_Tentacle.Off` | 3 | undecided |  |
-| `InsideJabu_Jabu_Tentacle.ToOff` | 1 | undecided |  |
-| `InsideTheDekuTree_ElevatorLift.OffDown` | 2 | undecided |  |
-| `InsideTheDekuTree_ElevatorLift.OffWait` | 3 | undecided |  |
-| `InsideTheDekuTree_ElevatorLift.OnDown` | 1 | undecided |  |
-| `InsideTheDekuTree_ElevatorLift.OnUp` | 1 | undecided |  |
-| `InsideTheDekuTree_ElevatorLift.OnWait` | 1 | undecided |  |
-| `InsideTheDekuTree_ElevatorLift.OnWait2nd` | 1 | undecided |  |
+| `InsideJabu_Jabu_Tentacle.Off` | 3 | derived | only drives InsideJabuJabuBelly_DeleteObstacleTentacle_Blue, InsideJabuJabuBelly_DeleteObstacleTentacle_Green, InsideJabuJabuBelly_DeleteObstacleTentacle_Red |
+| `InsideJabu_Jabu_Tentacle.ToOff` | 1 | derived | only drives InsideJabuJabuBelly_RutoReaction_13 |
+| `InsideTheDekuTree_ElevatorLift.OffDown` | 2 | derived | only drives Area.Logic_Create, ForbidAutoPlacementAreaCylinder.Logic_Create |
+| `InsideTheDekuTree_ElevatorLift.OffWait` | 3 | derived | its mover follows InsideTheDekuTree_Gimmick_RoomD_PlatformUp.EventBool, InsideTheDekuTree_RoomD_StepSwitch_On_01, StepSwitch.OnState |
+| `InsideTheDekuTree_ElevatorLift.OnDown` | 1 | derived | only drives Area.Logic_Create |
+| `InsideTheDekuTree_ElevatorLift.OnUp` | 1 | derived | only drives Area.Logic_Create |
+| `InsideTheDekuTree_ElevatorLift.OnWait` | 1 | derived | only drives Area.Logic_Create |
+| `InsideTheDekuTree_ElevatorLift.OnWait2nd` | 1 | derived | only drives Area.Logic_Create |
 | `InsideTheDekuTree_SpiderWeb.Burning` | 41 | carried | keys |
 | `InsideTheDekuTree_SpiderWeb.CanPassing` | 9 | carried | world, take, keys |
 | `InsideTheDekuTree_SpiderWeb.Dead` | 17 | carried | world, take, keys |
 | `InsideTheDekuTree_SpiderWeb.Logic_Alive` | 1 | carried | world, take, keys |
-| `IronKnuckle_Chair.Dead` | 3 | undecided |  |
-| `IronKnuckle_Pillar.Dead` | 18 | undecided |  |
+| `IronKnuckle_Chair.Dead` | 3 | derived | only drives SpiritTemple_Room12_ChairBroken, SpiritTemple_Room25_ChairBroken, SpiritTemple_Room33_ChairBroken |
+| `IronKnuckle_Pillar.Dead` | 18 | derived | only drives SpiritTemple_Room12_PillarBroken_01, SpiritTemple_Room12_PillarBroken_02, SpiritTemple_Room12_PillarBroken_03 +15 |
 | `Kakariko_Door.IsNotOpenDoor` | 6 | carried | doors |
 | `Kakariko_Door.IsOpenDoor` | 29 | carried | doors |
 | `Kakariko_Door.ReceiveDoActionFromOutdoor` | 8 | carried | doors |
@@ -858,14 +863,14 @@ which are census lines themselves.
 | `ShadowTemple_Door.IsPushMinusZ` | 10 | carried | doors |
 | `ShadowTemple_Door.IsPushPlusZ` | 10 | carried | doors |
 | `ShadowTemple_Door.OpenKey` | 18 | carried | doors |
-| `ShadowTemple_GimmickFloor.OffState` | 1 | undecided |  |
-| `ShadowTemple_Guillotine.isFalling` | 1 | undecided |  |
-| `ShadowTemple_MoveFloor.IsCrushPlayer` | 2 | undecided |  |
+| `ShadowTemple_GimmickFloor.OffState` | 1 | derived | only drives ShadowTemple_Statue.IsSendAttention |
+| `ShadowTemple_Guillotine.isFalling` | 1 | carried | pause counter |
+| `ShadowTemple_MoveFloor.IsCrushPlayer` | 2 | per player | A lift that crushes you resets your own boat ride. |
 | `ShadowTemple_PaddleShip.IsStop` | 3 | undecided |  |
 | `ShadowTemple_SkullPot.Dead` | 9 | carried | world, take, event result, keys |
 | `ShadowTemple_SpikeBoard.Dead` | 6 | carried | event result, keys |
 | `ShadowTemple_SpikeBoard.SyncOut` | 2 | carried | keys |
-| `ShadowTemple_SpikeBoard.isBurning` | 4 | carried | keys |
+| `ShadowTemple_SpikeBoard.isBurning` | 4 | carried | switch share, keys |
 | `ShadowTemple_Statue.Correct` | 1 | carried | world |
 | `ShadowTemple_Statue.InCorrect` | 2 | carried | world |
 | `ShadowTemple_Statue.RotateClockwise` | 1 | carried | world |
@@ -897,12 +902,12 @@ which are census lines themselves.
 | `SpiritTemple_CrackWall.Dead` | 1 | carried | world, take, event result, keys |
 | `SpiritTemple_CrackWall.IsDeathProcedureComplete` | 2 | carried | world, take, keys |
 | `SpiritTemple_DoorChainLock.Dead` | 10 | carried | world, take |
-| `SpiritTemple_DoorChainLock.ReceiveDoAttention` | 17 | per player | A lock's state is its saved flag and the shared small keys (derived per game). |
+| `SpiritTemple_DoorChainLock.ReceiveDoAttention` | 17 | derived | A lock's state is its saved flag and the shared small keys (derived per game). |
 | `SpiritTemple_GoddessStatueFace.isLightMax` | 5 | undecided |  |
 | `SpiritTemple_Mirror.LightHit` | 1 | undecided |  |
 | `SpiritTemple_MovableBox.IsStop` | 1 | carried | world |
-| `SpiritTemple_MoveClimbWall.IsClimbed` | 5 | undecided |  |
-| `SpiritTemple_MoveClimbWall.IsMoving` | 7 | undecided |  |
+| `SpiritTemple_MoveClimbWall.IsClimbed` | 5 | per player | It only blocks and frees the climb of the player on the wall. |
+| `SpiritTemple_MoveClimbWall.IsMoving` | 7 | per player | It only blocks and frees the climb of the player on the wall. |
 | `SpiritTemple_SwitchShutter.IsCreateToken` | 25 | carried | boss door |
 | `SpiritTemple_SwitchShutter.IsFinishEvent` | 27 | carried | boss door |
 | `SpiritTemple_SwitchShutter.IsPlayingEvent` | 26 | carried | boss door |
@@ -916,7 +921,7 @@ which are census lines themselves.
 | `StepSwitch.OnState` | 38 | carried | switch share, eye switch, switch flags |
 | `Stepswitch.OffState` | 7 | carried | switch flags |
 | `Stepswitch.OnState` | 21 | carried | switch flags |
-| `SwitchCandleStick.Burning` | 1 | undecided |  |
+| `SwitchCandleStick.Burning` | 1 | carried | switch share |
 | `SwitchHit.OffState` | 13 | carried | switch share, eye switch, switch flags |
 | `SwitchHit.OnState` | 27 | carried | switch share, eye switch, switch flags |
 | `SwitchShutter.IsCreateToken` | 7 | carried | boss door, presence gates |
@@ -930,21 +935,21 @@ which are census lines themselves.
 | `TBox.OpenState` | 117 | carried | group flag, keys, chests |
 | `TBox.isReceiveOpen` | 6 | carried | group flag, keys, chests |
 | `TBox_GlassTruth.OpenState` | 3 | carried | keys, chests |
-| `TimeTemple_MasterSword.ReceiveDoAction` | 3 | per player | Each player draws the sword in their own game (design appendix A: per player). |
+| `TimeTemple_MasterSword.ReceiveDoAction` | 3 | per player | Each player draws the sword in their own game. |
 | `Tombstone.IsFinishMove` | 12 | carried | world |
 | `Tombstone.IsMoveAction` | 34 | carried | world |
 | `Tree.IsShake` | 8 | undecided |  |
 | `Tree_Tutorial.IsShake` | 2 | undecided |  |
-| `UnderTheGrave_SwitchShutter.IsCreateToken` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `UnderTheGrave_SwitchShutter.IsFinishEvent` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `UnderTheGrave_SwitchShutter.IsPlayingEvent` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `UnderTheGrave_SwitchShutter.IsPushMinusZ` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `UnderTheGrave_SwitchShutter.IsPushPlusZ` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `UnderTheGrave_SwitchShutter.LockMinusZ` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `UnderTheGrave_SwitchShutter.LockPlusZ` | 4 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.IsCreateToken` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.IsFinishEvent` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.IsPlayingEvent` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.IsPushMinusZ` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.IsPushPlusZ` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.LockMinusZ` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `UnderTheGrave_SwitchShutter.LockPlusZ` | 4 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `WaterTemple_CrackWall.Dead` | 4 | carried | world, take, keys |
 | `WaterTemple_CrackWall.IsDeathProcedureComplete` | 3 | carried | world, take, keys |
-| `WaterTemple_Fountain.isMoving` | 6 | undecided |  |
+| `WaterTemple_Fountain.isMoving` | 6 | derived | It follows the shared switches and flags; its first camera look is each game's own (derived per game). |
 | `WaterTemple_Stepswitch.OffState` | 4 | carried | switch flags |
 | `WaterTemple_Stepswitch.OnState` | 3 | carried | switch flags |
 | `WaterTemple_SwitchShutter.CloseState` | 4 | carried | boss door |
@@ -960,14 +965,14 @@ which are census lines themselves.
 | `WaterTemple_SwitchShutter.OpenState` | 6 | carried | boss door |
 | `WaterTemple_SwitchShutter.Opened` | 6 | carried | boss door |
 | `Well_CandleStick.Dead` | 23 | carried | keys |
-| `Well_SwitchShutter.IsCreateToken` | 5 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.IsFinishEvent` | 7 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.IsPlayingEvent` | 7 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.IsPushMinusZ` | 9 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.IsPushPlusZ` | 9 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.LockMinusZ` | 5 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.LockPlusZ` | 5 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
-| `Well_SwitchShutter.OpenKey` | 6 | per player | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.IsCreateToken` | 5 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.IsFinishEvent` | 7 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.IsPlayingEvent` | 7 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.IsPushMinusZ` | 9 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.IsPushPlusZ` | 9 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.LockMinusZ` | 5 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.LockPlusZ` | 5 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
+| `Well_SwitchShutter.OpenKey` | 6 | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `Zora_GuidePost.Cutted` | 6 | carried | world, take |
 | `Zora_GuidePost.Dead` | 6 | carried | world, take |
 | `Zora_GuidePost.IsStab` | 6 | carried | world, take |
@@ -985,6 +990,21 @@ which are census lines themselves.
 | `silverRupeeCounter_05.AllGet` | 3 | carried | keys |
 | `silverRupeeCounter_06.AllGet` | 1 | carried | keys |
 
+## Inputs the room reads only when it loads
+
+Behind a gate with UpdateOnce: a flag from another game shows here after a reload.
+
+| Family | Input | Source | Family verdict |
+|---|---|---|---|
+| `BrokenBox` | `Logic_Create` | `FireTemple_FlameWallGimmick_Clear` | carried |
+| `BrokenBox` | `Logic_Create` | `Insidejabujabu_Room1_Cleared` | carried |
+| `Fairy_HidingHole_FairyFountain` | `Logic_Create` | `HidingHole_DisappearFairy` | per player |
+| `InsideTheDekuTree_FallingLadder` | `IsOn` | `InsideTheDekuTree_RoomC_Cleared` | carried |
+| `ShadowTemple_FallingFloor` | `Logic_Create` | `ShadowTemple_Level_Room_26_FloorFalled` | carried |
+| `ShadowTemple_FallingFloor` | `Logic_Delete` | `ShadowTemple_Level_Room_26_FloorFalled` | carried |
+| `Tree` | `Logic_Create` | `HrlField_IsGetRupeeFromTree` | undecided |
+| `Tree` | `Logic_Delete` | `HrlField_IsGetRupeeFromTree` | undecided |
+
 ## Saved flags read or set by room graphs, not named by a shared list
 
 Flags a hook or host list names are only counted above.
@@ -999,11 +1019,11 @@ Flags a hook or host list names are only counted above.
 | `Barrinade_doorFlag` | Bool | DreamWorld, InsideJabuJabuBelly |  | undecided |  |
 | `BgmLocalProperty_BGM_EscapeFromGanonTower` | Int |  | GanonCastle | undecided |  |
 | `BlowingOcarinaForBonooru` | Bool | HyruleField |  | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheCenterArea` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheDivingArea` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheReturnArea` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_01_InTheWaterSource` | Bool |  | BottomOfTheWell | undecided |  |
-| `BottomOfTheWell_Level_Room_09_NearRock` | Bool |  | BottomOfTheWell | undecided |  |
+| `BottomOfTheWell_Level_Room_01_InTheCenterArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_01_InTheDivingArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_01_InTheReturnArea` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_01_InTheWaterSource` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `BottomOfTheWell_Level_Room_09_NearRock` | Bool |  | BottomOfTheWell | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Cow_Near_Hole` | Bool |  | DeathMountainTrail, HyruleField | undecided |  |
 | `Cow_Near_LonLonRanch` | Bool |  | HyruleField | undecided |  |
 | `DarniaDoor_Opened` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1011,13 +1031,12 @@ Flags a hook or host list names are only counted above.
 | `DeathMountainCrater_OpenTresureBox` | Bool | DeathMountainCrater | DeathMountainCrater | undecided |  |
 | `DefeatedEnemyNum.Enemy_ShellBlade` | Int | WaterTemple |  | undecided |  |
 | `DesertColossus_IsSecretHole_TreasureBoxAppear` | Bool | DesertColossus | DesertColossus | undecided |  |
-| `DesertColossus_IsStormSongPlayed_01` | Bool | DesertColossus |  | undecided |  |
-| `DesertColossus_IsStormSongPlayed_02` | Bool |  | DesertColossus | undecided |  |
+| `DesertColossus_IsStormSongPlayed_02` | Bool |  | DesertColossus | per player | Each game sets it from the shared oasis flag (DessertClossus_IsStormSongPlayed). |
 | `DesertColossus_PlayerPosCheck` | Bool |  | HountedWasteland | undecided |  |
 | `DesertColossus_Tbox_On` | Bool | DesertColossus | DesertColossus | undecided |  |
-| `DmF_SY_FallDown_Elevator_Reset` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `Dm_ForestTemple_0007_ENV_Change` | Bool | ForestTemple |  | undecided |  |
-| `Dm_Kokiri_0050_After_Near_End` | Bool | KokiriForest | KokiriForest | undecided |  |
+| `DmF_SY_FallDown_Elevator_Reset` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Your own fall puts your own lift back. |
+| `Dm_ForestTemple_0007_ENV_Change` | Bool | ForestTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `Dm_Kokiri_0050_After_Near_End` | Bool | KokiriForest | KokiriForest | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `DodongoCavern_BossGroundChange` | Bool | DodongoCavern |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `DodongoCavern_NaviHelp_00_00` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_NaviHelp_01_00` | Bool |  | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
@@ -1039,16 +1058,16 @@ Flags a hook or host list names are only counted above.
 | `DodongoCavern_NaviHelp_19_04` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_NaviHelp_21_00` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `DodongoCavern_NaviHelp_Room19_05` | Bool | DodongoCavern | DodongoCavern | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `DodongoCavern_Room05_NearTreasureBox` | Bool |  | DodongoCavern | undecided |  |
-| `DodongoCavern_Room10_PlayerOutOfRoom` | Bool |  | DodongoCavern | undecided |  |
+| `DodongoCavern_Room05_NearTreasureBox` | Bool |  | DodongoCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `DodongoCavern_Room10_PlayerOutOfRoom` | Bool |  | DodongoCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `DontShowLocation` | Bool |  | HyruleField | undecided |  |
-| `DreamBossStage_DarkLink_DisappearShadow` | Bool | DreamWorld | DreamWorld | undecided |  |
-| `DreamBossStage_Meg_Switch` | Bool | DreamWorld |  | undecided |  |
-| `DreamWorld_BossRush` | Bool | DreamWorld |  | undecided |  |
-| `DreamWorld_BossRushBossCount` | Int | DreamWorld |  | undecided |  |
-| `DreamWorld_BossRush_Mode` | Int | DreamWorld |  | undecided |  |
-| `DreamWorld_DefeatStalfos` | Bool |  | ShadowTemple | undecided |  |
-| `DreamWorld_ResetPositionDekuSeed` | Bool | DreamWorld |  | undecided |  |
+| `DreamBossStage_DarkLink_DisappearShadow` | Bool | DreamWorld | DreamWorld | per player | Follows this game's own Dark Link; only the room's light or its arena area reads it. |
+| `DreamBossStage_Meg_Switch` | Bool | DreamWorld |  | per player | Only read by the arena's switch as it loads; nothing in the game sets it. |
+| `DreamWorld_BossRush` | Bool | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
+| `DreamWorld_BossRushBossCount` | Int | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
+| `DreamWorld_BossRush_Mode` | Int | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
+| `DreamWorld_DefeatStalfos` | Bool |  | ShadowTemple | per player | Written as the ice melts or the boat's Stalfos die, read by nothing; the ice and the kills are shared themselves. |
+| `DreamWorld_ResetPositionDekuSeed` | Bool | DreamWorld |  | per player | Each player's own Boss Rush run or training. |
 | `Eldest_Daughter_Generate` | Bool | ForestTemple |  | undecided |  |
 | `EnemyInfo_SelectBattle` | Bool | DreamWorld |  | undecided |  |
 | `Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish` | Bool | DreamWorld, GanonCastle |  | undecided |  |
@@ -1069,7 +1088,7 @@ Flags a hook or host list names are only counted above.
 | `EscapeFromCrumblingGanonCastle_OpenLastGate` | Bool |  | GanonCastle | undecided |  |
 | `EscapeFromCrumblingGanonCastle_SetBackRubble` | Bool | GanonCastle |  | undecided |  |
 | `EscapeFromCrumblingGanonCastle_StartFireTrap_3F` | Bool | GanonCastle |  | undecided |  |
-| `FairySpirit_AppearPoint_WallOn` | Bool | BottomOfTheWell, ForestTemple |  | undecided |  |
+| `FairySpirit_AppearPoint_WallOn` | Bool | BottomOfTheWell, ForestTemple |  | per player | Only the camera's walls while this player's own song calls a fairy. |
 | `FinalBattleField_BeforeGanonAppear_IsZeldaInStartPos` | Bool |  | DreamWorld, GanonCastle | undecided |  |
 | `FinalBattleField_Cloud` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FinalBattleField_ShouldDeleteMasterSword` | Bool | DreamWorld, GanonCastle |  | undecided |  |
@@ -1079,29 +1098,29 @@ Flags a hook or host list names are only counted above.
 | `FinalBattleField_ZeldaPos_SecondHalf_MagicCharge` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FinalBattleField_ZeldaPos_SecondHalf_Tired` | Bool | DreamWorld, GanonCastle |  | undecided |  |
 | `FireArrow_HasPass1stTarget` | Bool | HyruleField | HyruleField | undecided |  |
-| `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | undecided |  |
+| `FireTemple_10_CameraArea` | Bool | FireTemple | FireTemple | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `FireTemple_BossGroundChange` | Bool | FireTemple |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `FireTemple_NaviHelp_Room0_02` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `FireTemple_NaviHelp_Room13_03` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `FireTemple_NaviHelp_Room24_00` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `FireTemple_Room04_IsAtCorrectArea` | Bool | FireTemple | FireTemple | undecided |  |
-| `FireTemple_Room08_SwitchWasReset` | Bool |  | FireTemple | undecided |  |
-| `FireTemple_Room10_SwitchWasReset` | Bool |  | FireTemple | undecided |  |
-| `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | undecided |  |
-| `FireTemple_Room13_SwitchWasReset` | Bool |  | FireTemple | undecided |  |
+| `FireTemple_Room04_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); the results it helps set (FireTemple_Room04_GimmickClear, FireTemple_ArrivePlayer_02) are shared themselves. |
+| `FireTemple_Room08_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
+| `FireTemple_Room10_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
+| `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); the result it helps set (FireTemple_Room12_GimmickClear) is shared itself. |
+| `FireTemple_Room13_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `Forbid_MelodyGet_Epona` | Bool |  | HyruleField | undecided |  |
-| `ForestTemple_FirstMessage_02` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_IsInFallingCeilingRoom` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_IsLeftOfTimeBLock` | Bool |  | FireTemple, ForestTemple, SacredForestMeadow | undecided |  |
-| `ForestTemple_NaviHelp00_01` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp00_02` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp00_03` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp00_04` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp02_RideElevator` | Bool | ForestTemple |  | undecided |  |
-| `ForestTemple_NaviHelp08_BoxMoved` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp08_InBack` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp08_InFront` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_NaviHelp16_01` | Bool |  | ForestTemple | undecided |  |
+| `ForestTemple_FirstMessage_02` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_IsInFallingCeilingRoom` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ForestTemple_IsLeftOfTimeBLock` | Bool |  | FireTemple, ForestTemple, SacredForestMeadow | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ForestTemple_NaviHelp00_01` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp00_02` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp00_03` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp00_04` | Bool | ForestTemple | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp02_RideElevator` | Bool | ForestTemple |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp08_BoxMoved` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp08_InBack` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp08_InFront` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `ForestTemple_NaviHelp16_01` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `ForestTemple_NaviHelp_04_01` | Bool |  | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_04_02` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_14_01` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
@@ -1116,8 +1135,8 @@ Flags a hook or host list names are only counted above.
 | `ForestTemple_NaviHelp_22_01` | Bool |  | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_22_02` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `ForestTemple_NaviHelp_29_01` | Bool | ForestTemple | ForestTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `ForestTemple_Room06_CameraInArea` | Bool |  | ForestTemple | undecided |  |
-| `ForestTemple_Room08_ClimbIvy_Near` | Bool |  | ForestTemple | undecided |  |
+| `ForestTemple_Room06_CameraInArea` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ForestTemple_Room08_ClimbIvy_Near` | Bool |  | ForestTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Found_Npc_Hylia_013_Adult` | Bool | GerudoFortress |  | undecided |  |
 | `Found_Npc_Hylia_014_Adult` | Bool | GerudoFortress |  | undecided |  |
 | `Found_Npc_Hylia_015_Adult` | Bool | GerudoFortress |  | undecided |  |
@@ -1157,9 +1176,9 @@ Flags a hook or host list names are only counted above.
 | `GerudoFortress_Npc_Hylia_016_Adult_HaveHearCallingHelp` | Bool |  | GerudoFortress | undecided |  |
 | `GerudoFortress_Npc_Hylia_016_Adult_IsCallingHelp` | Bool | GerudoFortress | GerudoFortress | undecided |  |
 | `GerudoFortress_Npc_Hylia_016_Adult_Treaten` | Bool | GerudoFortress | GerudoFortress | undecided |  |
-| `GerudoTrainingGround_Dungeon_Room03_InSecretRoom` | Bool |  | GerudoTrainingGround | undecided |  |
-| `GerudoTrainingGround_Dungeon_Room08_InSecretRoom` | Bool |  | GerudoTrainingGround | undecided |  |
-| `GerudoTrainingGround_Dungeon_Room09_IsInWater` | Bool |  | GerudoTrainingGround | undecided |  |
+| `GerudoTrainingGround_Dungeon_Room03_InSecretRoom` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `GerudoTrainingGround_Dungeon_Room08_InSecretRoom` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `GerudoTrainingGround_Dungeon_Room09_IsInWater` | Bool |  | GerudoTrainingGround | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `GerudoValley_IsNearTreasureBox` | Bool | GerudoValley | GerudoValley | undecided |  |
 | `GerudoValley_Npc_Gerudo_002_Angry` | Bool |  | GerudoValley | undecided |  |
 | `GerudoValley_Npc_Gerudo_002_PlayerComeBridge` | Bool |  | GerudoValley | undecided |  |
@@ -1183,15 +1202,14 @@ Flags a hook or host list names are only counted above.
 | `Get_StoneOfWater_BigOctoAppear` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `Get_StoneOfWater_EnteredFlowerRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `Get_StoneOfWater_GetRutoLetter` | Bool | HyruleField |  | undecided |  |
-| `Get_StoneOfWater_InRoom06_TogetherwithRuto` | Bool | InsideJabuJabuBelly |  | undecided |  |
+| `Get_StoneOfWater_InRoom06_TogetherwithRuto` | Bool | InsideJabuJabuBelly |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `Get_StoneOfWater_MeetImpa` | Bool | HyruleCastle |  | undecided |  |
 | `Get_StoneOfWater_TalkWithImpa_AiScheduleControl` | Bool | HyruleCastle | HyruleCastle | undecided |  |
-| `Gimmick_Insidejabujabu_Updown_MoveWaterSwitch` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
+| `Gimmick_Insidejabujabu_Updown_MoveWaterSwitch` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Each game's own "the switch was let go" memory that arms its next press; the water's place and both played flags are shared. |
 | `Gimmick_MagicBeanSoil_KokiriForest_LostWood` | Bool | KokiriForest | LostWood | undecided |  |
-| `Gimmick_RedIce_Melted` | Bool |  | IceCavern | undecided |  |
+| `Gimmick_RedIce_Melted` | Bool |  | IceCavern | per player | Nothing in the game reads it; the melted ice itself is shared. |
 | `Gohma_IsLightingForBattle` | Bool | InsideTheDekuTree |  | undecided |  |
 | `GoronCity_BombHitsGoron006` | Bool | GoronCity |  | undecided |  |
-| `GoronCity_CandleStickNearGoron_IsOn` | Bool | GoronCity | GoronCity | undecided |  |
 | `GoronCity_DekuStickBehindGoron` | Bool |  | GoronCity | undecided |  |
 | `GoronCity_DekuStickPot_Broke` | Bool |  | GoronCity | undecided |  |
 | `GoronCity_DekuStickPot_BrokeOutOfArea` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1212,7 +1230,7 @@ Flags a hook or host list names are only counted above.
 | `GoronLargePot_isMoving` | Bool | GoronCity | GoronCity | undecided |  |
 | `GossipStone_CloseBy` | Bool |  | DeathMountainCrater, DeathMountainTrail, DesertColossus | undecided |  |
 | `GossipStone_FairySpiritAppearOk` | Bool |  | DeathMountainCrater, DeathMountainTrail, DesertColossus | undecided |  |
-| `GossipStone_FairySpiritEventCheck` | Bool | DeathMountainCrater, DeathMountainTrail, DesertColossus |  | undecided |  |
+| `GossipStone_FairySpiritEventCheck` | Bool | DeathMountainCrater, DeathMountainTrail, DesertColossus |  | per player | Each player's song calls their own fairy at a gossip stone. |
 | `GraveYard_BrothersSoul_Appears` | Bool | Graveyard |  | undecided |  |
 | `GraveYard_BrothersSoul_Appears_Flat` | Bool | Graveyard |  | undecided |  |
 | `GraveYard_DiggingHoleTour_AreaCheck_Lear` | Bool |  | Graveyard | undecided |  |
@@ -1226,19 +1244,17 @@ Flags a hook or host list names are only counted above.
 | `GraveYard_Hylia_Dampe_002_Tombstone_Save_SE` | Bool | Graveyard | Graveyard | undecided |  |
 | `HaveEncountered_Token` | Bool | BottomOfTheWell, GerudoTrainingGround, IceCavern | BottomOfTheWell, GerudoTrainingGround, IceCavern | undecided |  |
 | `HavePlayedEvent.Dm_FinalBattle_0010` | Bool | DreamWorld, GanonCastle |  | undecided |  |
-| `HavePlayedEvent.Dm_ForestTemple_0007` | Bool | ForestTemple |  | undecided |  |
-| `HavePlayedEvent.Dm_TimeTemple_0065` | Bool | Market |  | undecided |  |
-| `HavePlayedEvent.Dm_TimeTemple_0086` | Bool | HyruleField, Market |  | undecided |  |
-| `HavePlayedEvent.Dm_TimeTemple_0087` | Bool | HyruleField, Market |  | undecided |  |
-| `HavePlayedEvent.Dm_WaterTemple_0000` | Bool | HyruleField | HyruleField | undecided |  |
-| `HavePlayedEvent.Dm_WaterTemple_0022` | Bool | WaterTemple |  | undecided |  |
+| `HavePlayedEvent.Dm_ForestTemple_0007` | Bool | ForestTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `HavePlayedEvent.Dm_TimeTemple_0065` | Bool | Market |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `HavePlayedEvent.Dm_TimeTemple_0086` | Bool | HyruleField, Market |  | per player | Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to. |
+| `HavePlayedEvent.Dm_TimeTemple_0087` | Bool | HyruleField, Market |  | per player | Time travel is each player's own (coop_story.cpp): a child who has not pulled the sword must still be able to. |
+| `HavePlayedEvent.Dm_WaterTemple_0022` | Bool | WaterTemple |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `HavePlayedEvent.Entry_LonLonRanch` | Bool | HyruleField |  | undecided |  |
-| `HavePlayedEvent.ForestTemple_Room11_ElevatorStart` | Bool | ForestTemple |  | undecided |  |
 | `HavePlayedEvent.GerudoFortress_Npc_Hylia_016_Adult_PlayersMoveAway_Near` | Bool | GerudoFortress |  | undecided |  |
 | `HavePlayedEvent.Get_StoneOfFire_EscapeDungeon` | Bool | DeathMountainTrail |  | undecided |  |
 | `HavePlayedEvent.Get_StoneOfWater_MeetRuto` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `HavePlayedEvent.Get_StoneOfWater_RutoGetStone` | Bool | InsideJabuJabuBelly |  | undecided |  |
-| `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | undecided |  |
+| `HavePlayedEvent.Goto_WaterTemple` | Bool | WaterTemple |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda` | Bool | GerudoValley, GoronCity, HyruleField |  | undecided |  |
 | `HavePlayedEvent.MiniGame_DampeRace_OpenGoalTBox` | Bool | Graveyard | Graveyard | undecided |  |
 | `HavePlayedEvent.NaviHint_Trial` | Bool |  | InsideTheDekuTree | undecided |  |
@@ -1280,7 +1296,6 @@ Flags a hook or host list names are only counted above.
 | `HountedWasteland_IsInSecondChallenge` | Bool |  | HountedWasteland | undecided |  |
 | `HountedWasteland_IsRespawnAtGuidePoeRuins` | Bool | HountedWasteland | HountedWasteland | undecided |  |
 | `HountedWasteland_TreasureBoxAppear` | Bool | HountedWasteland | HountedWasteland | undecided |  |
-| `HrlField_IsGetRupeeFromTree` | Bool | HyruleField | HyruleField | undecided |  |
 | `HyruleCastle_ImperialSoldier_EnableRetaliation_TargetPlayer` | Bool |  | HyruleCastle | undecided |  |
 | `HyruleCastle_InsideCourtyard` | Bool |  | HyruleCastle | undecided |  |
 | `HyruleCastle_IsBombExist` | Bool |  | HyruleCastle | undecided |  |
@@ -1293,9 +1308,9 @@ Flags a hook or host list names are only counted above.
 | `HyruleField_Cave_IsEntered_00` | Bool |  | HyruleField | undecided |  |
 | `HyruleField_Cave_IsEntered_01` | Bool |  | HyruleField | undecided |  |
 | `HyruleField_GetOcarinaOfTime_Area` | Bool |  | HyruleField | undecided |  |
-| `IceCavern_Room01Demo_Far` | Bool |  | IceCavern | undecided |  |
-| `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | undecided |  |
-| `IceCavern_Room07_RightSide` | Bool |  | IceCavern | undecided |  |
+| `IceCavern_Room01Demo_Far` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `IceCavern_Room01_ClearNaviHelp_01` | Bool |  | IceCavern | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `IceCavern_Room07_RightSide` | Bool |  | IceCavern | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Impa_InterestZeldaLullaby_NoCheckFlag` | Bool |  | HyruleCastle | undecided |  |
 | `InsideGanonCastele_Dungeon_Room13_Ocarina` | Bool | InsideGanonCastle |  | undecided |  |
 | `InsideGanonCastle_Dungeon_Room08_CandleWasReset` | Bool |  | InsideGanonCastle | undecided |  |
@@ -1307,38 +1322,38 @@ Flags a hook or host list names are only counted above.
 | `InsideGanonCastle_NaviHint_08_02` | Bool |  | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
-| `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
+| `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
+| `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | per player | Where this player's own Ruto stands (an area sensor on her); only the chest shot's camera reads it. |
+| `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
+| `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Only a camera area; each game takes it away from the shared flags (the pillar down, the tentacles gone). |
 | `InsideTheDekuTree_BossArea_ChangeENVForBoss` | Bool | InsideTheDekuTree |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
 | `InsideTheDekuTree_BossArea_ShutIn` | Bool | InsideTheDekuTree | InsideTheDekuTree | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
-| `InsideTheDekuTree_OnTheRoomH_MainRoom` | Bool | InsideTheDekuTree |  | undecided |  |
-| `InsideTheDekuTree_OnTheRoomI_MainRoom` | Bool |  | InsideTheDekuTree | undecided |  |
-| `InsideTheDekuTree_RoomA_NearScaffold` | Bool | InsideTheDekuTree | InsideTheDekuTree | undecided |  |
-| `InsideTheDekuTree_RoomK_Failure` | Bool |  | InsideTheDekuTree | undecided |  |
+| `InsideTheDekuTree_OnTheRoomH_MainRoom` | Bool | InsideTheDekuTree |  | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `InsideTheDekuTree_OnTheRoomI_MainRoom` | Bool |  | InsideTheDekuTree | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideTheDekuTree_RoomA_NearScaffold` | Bool | InsideTheDekuTree | InsideTheDekuTree | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `InsideTheDekuTree_RoomK_Failure` | Bool |  | InsideTheDekuTree | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `InsideTheRoom_Npc_Hylia_013_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_NearTheSwitch_Tentacle_Gate` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_Switch1_InsideArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_Switch2_InsideArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `Insidejabujabu_Room7_Switch2_OnlyLinkOrLuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_GetoffLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_Liftposition_On` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_PlayerOnUpstairsOfLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly_02` | Bool |  | InsideJabuJabuBelly | undecided |  |
-| `InsidejaubjabuBelly_gimic_switchOn_Stone` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
-| `Insidejaubjabu_Room06_OffRigLight` | Bool | InsideJabuJabuBelly |  | undecided |  |
+| `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_NearTheSwitch_Tentacle_Gate` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_Switch1_InsideArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_Switch2_InsideArea` | Bool |  | InsideJabuJabuBelly | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `Insidejabujabu_Room7_Switch2_OnlyLinkOrLuto` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
+| `InsidejaubjabuBelly_gimic_GetoffLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where your own Link stands on the lift. |
+| `InsidejaubjabuBelly_gimic_Liftposition_On` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where your own Link stands on the lift. |
+| `InsidejaubjabuBelly_gimic_PlayerOnUpstairsOfLift` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | This player's own step on or off the lift; it feeds only the dungeon map's room step. The lift itself moves for every rider. |
+| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
+| `InsidejaubjabuBelly_gimic_switchOn_PlayerOnly_02` | Bool |  | InsideJabuJabuBelly | per player | Who stands on this game's own switch right now; no room graph reads it. The switch and the room's clear are shared. |
+| `InsidejaubjabuBelly_gimic_switchOn_Stone` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `Insidejaubjabu_Room06_OffRigLight` | Bool | InsideJabuJabuBelly |  | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
 | `IsArrived_LonLonRanch_AfterMalonAppear` | Bool |  | HyruleField | undecided |  |
 | `IsSettingMapPlayerIconAnchor` | Bool |  | Graveyard, HyruleField | undecided |  |
 | `IsVisitLocation.GerudoValley` | Bool | HyruleField |  | undecided |  |
@@ -1396,8 +1411,8 @@ Flags a hook or host list names are only counted above.
 | `KakarikoVillage_Shiro_ArrivedGasaGosoPosition` | Bool |  | KakarikoVillage | undecided |  |
 | `KakarikoVillage_Shiro_ArrivedGasaGosoPosition_AfterGetStones` | Bool |  | KakarikoVillage | undecided |  |
 | `KakarikoVillage_Shiro_PlayerOntheWorkPlace` | Bool |  | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Windmill_DoorOpened` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
-| `KakarikoVillage_Windmill_PlayerInFrontDoor` | Bool | KakarikoVillage | KakarikoVillage | undecided |  |
+| `KakarikoVillage_Windmill_DoorOpened` | Bool | KakarikoVillage | KakarikoVillage | per player | Your own Link at the windmill's door. |
+| `KakarikoVillage_Windmill_PlayerInFrontDoor` | Bool | KakarikoVillage | KakarikoVillage | per player | Your own Link at the windmill's door. |
 | `Kakariko_Sighboard_Break_01` | Bool |  | KakarikoVillage | undecided |  |
 | `KingZora_Child_DeactivateInterestToPlayer` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `KokiriForest_Adult_Arrived` | Bool |  | KokiriForest | undecided |  |
@@ -1439,7 +1454,6 @@ Flags a hook or host list names are only counted above.
 | `KokiriForest_Tutorial_BasicGuide` | Bool | KokiriForest | KokiriForest | undecided |  |
 | `LakeHylia_IsOnHouseOutside` | Bool | HyruleField | HyruleField | undecided |  |
 | `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | undecided |  |
-| `LakeHylia_secretHole_appearTreasureBox` | Bool | HyruleField | HyruleField | undecided |  |
 | `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | undecided |  |
 | `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | undecided |  |
@@ -1543,7 +1557,7 @@ Flags a hook or host list names are only counted above.
 | `MiniGame_HorseRace_CheckPoint1` | Bool | HyruleField | HyruleField | undecided |  |
 | `MiniGame_HorseRace_CheckPoint2` | Bool | HyruleField | HyruleField | undecided |  |
 | `MiniGame_HorseRace_CheckPoint3` | Bool | HyruleField | HyruleField | undecided |  |
-| `MiniGame_HorseRace_Establishing` | Bool | HyruleField |  | undecided |  |
+| `MiniGame_HorseRace_Establishing` | Bool | HyruleField |  | per player | One player's own horse race. |
 | `MiniGame_HorseRace_GoalRailPointIndex` | Int | HyruleField |  | undecided |  |
 | `MiniGame_HorseRace_Goaled` | Bool | HyruleField | HyruleField | undecided |  |
 | `MiniGame_HorseRace_IsHurdleCleared` | BoolArray |  | HyruleField | undecided |  |
@@ -1585,7 +1599,7 @@ Flags a hook or host list names are only counted above.
 | `NPC_Zora_006_TalkArea` | Bool |  | ZoraDomain | undecided |  |
 | `NaviChat_BottomOfTheWater_With_HeavyBoot` | Bool |  | HyruleField, IceCavern, ZoraFountain | undecided |  |
 | `NaviChat_IsArrived_LakeHylia_Adult` | Bool | HyruleField | HyruleField | undecided |  |
-| `NaviHelp_ShadowTemple_17_A_01` | Bool |  | ShadowTemple | undecided |  |
+| `NaviHelp_ShadowTemple_17_A_01` | Bool |  | ShadowTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
 | `Npc_Gerudo_004_TerrorReceived` | Bool |  | GerudoFortress | undecided |  |
 | `Npc_Goron_001_Adult_FireTemple_Delete` | Bool | FireTemple |  | undecided |  |
 | `Npc_Goron_001_Delete` | Bool | FireTemple |  | undecided |  |
@@ -1663,7 +1677,6 @@ Flags a hook or host list names are only counted above.
 | `Npc_Kokiri_Saria_Child_WarpDone` | Bool | KokiriForest |  | undecided |  |
 | `Npc_Kokiri_Saria_Child_WarpStandby` | Bool |  | KokiriForest | undecided |  |
 | `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | undecided |  |
-| `Npc_SkullKid_Child_IsGetHeartPiece` | Bool | LostWood |  | undecided |  |
 | `Npc_Talon_Act_Farmear_Now` | Bool |  | HyruleField | undecided |  |
 | `Npc_Talon_Act_RestingPlace_Near` | Bool |  | HyruleField | undecided |  |
 | `Npc_Zora_001_Child_Near` | Bool |  | ZoraDomain | undecided |  |
@@ -1681,7 +1694,6 @@ Flags a hook or host list names are only counted above.
 | `Npc_Zora_KingZora_PlayerCameraIn` | Bool |  | ZoraDomain | undecided |  |
 | `Npc_Zora_Ruto_Adult_FastTouch` | Bool | WaterTemple |  | undecided |  |
 | `PlayerStatus.IsActiveGlassTruth` | Bool | HountedWasteland |  | undecided |  |
-| `RoyalFamilyTomb_Room00_Cleared` | Bool | Graveyard | Graveyard | undecided |  |
 | `SacredForestMeadow_Field_WolfosDefeat_01` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
 | `SacredForestMeadow_Field_WolfosDefeat_02` | Bool | SacredForestMeadow | SacredForestMeadow | undecided |  |
 | `SageOfFire_FromCrater` | Bool | GoronCity | GoronCity | undecided |  |
@@ -1698,22 +1710,22 @@ Flags a hook or host list names are only counted above.
 | `SageOfWater_KingZora_RedIce_02` | Bool | ZoraDomain |  | undecided |  |
 | `Second_Daughter_Appears` | Bool | ForestTemple | ForestTemple | undecided |  |
 | `Second_Daughter_Generate` | Bool | ForestTemple | ForestTemple | undecided |  |
-| `Sequence_IsInDreamWorld` | Bool | DreamWorld, FireTemple |  | undecided |  |
-| `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | undecided |  |
-| `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | undecided |  |
-| `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | undecided |  |
+| `Sequence_IsInDreamWorld` | Bool | DreamWorld, FireTemple |  | per player | Each player's own Boss Rush run or training. |
+| `ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered` | Bool | ShadowTemple | ShadowTemple | per player | A lift that crushes you resets your own boat ride (left out in coop_dungeon.cpp). |
+| `ShadowTemple_Level_Room_09_Away` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `ShadowTemple_Level_Room_13_PlayerPosCheck` | Bool |  | ShadowTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `SkullKid_OnCenter` | Bool |  | LostWood | undecided |  |
-| `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | undecided |  |
-| `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | undecided |  |
+| `SpiritTemple_LevelRoom_02_PlayerPosChange1_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_LevelRoom_02_PlayerPosChange2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_LevelRoom_02_PlayerPosChange2_2` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_Level_Room_02_PlayerPosChange1` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `SpiritTemple_Room16_PlayerPosCheck` | Bool |  | SpiritTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Step_EscapeFromCrumblingGanonCastle` | Enum | GanonCastle |  | undecided |  |
 | `SubEvent_FindRichard_RichardRivival` | Bool | Market |  | undecided |  |
 | `SubEvent_FindRichard_Trespassing` | Bool | Market | Market | undecided |  |
 | `SubEvent_GetScarecrow_Link_RightPosition` | Bool |  | HyruleField | undecided |  |
 | `SubEvent_GetScarecrow_Pierre_Appear` | Bool | HyruleField |  | undecided |  |
-| `SubEvent_GetScarecrow_ScarecrowMarker_Appear` | Bool | HyruleField |  | undecided |  |
+| `SubEvent_GetScarecrow_ScarecrowMarker_Appear` | Bool | HyruleField |  | per player | Your own song calls your own scarecrow. |
 | `SubEvent_RunningRace_EponaArea` | Bool | GerudoFortress, GerudoValley, HyruleField | GerudoValley, HyruleField | undecided |  |
 | `SubEvent_RunningRace_IsEponaBancChangeArea` | Bool |  | GerudoValley | undecided |  |
 | `SubEvent_RunningRace_NGAreaIn` | Bool |  | HyruleField | undecided |  |
@@ -1726,28 +1738,28 @@ Flags a hook or host list names are only counted above.
 | `UnderTheGrave_DampeRace_HeartGeted` | Bool | Graveyard | Graveyard | undecided |  |
 | `UnderTheGrave_DampeRace_TreasureAppear` | Bool | Graveyard |  | undecided |  |
 | `UnderTheGrave_DampeRace_TreasureBox_Close` | Bool | Graveyard |  | undecided |  |
-| `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | undecided |  |
-| `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | undecided |  |
-| `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | undecided |  |
+| `UnderTheGrave_Dampe_FarBalloon` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `UnderTheGrave_Hylia_Dampe_002_Talked_ToPlayer` | Bool | Graveyard | Graveyard | per player | Each player sees this story scene themselves; the flag changes only its own trigger, light, fog or autosave. |
+| `UnderTheGrave_PlayerIN` | Bool |  | Graveyard | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
 | `Unlocked_ZoraDomain_00` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `Unlocked_ZoraDomain_01` | Bool | ZoraDomain | ZoraDomain | undecided |  |
 | `WallCrack_Broke_DesertColossus_FairyFountain` | Bool | DesertColossus | DesertColossus | undecided |  |
-| `WaterTemple_DarkLinkRoom_DoorSide` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_DarkLinkRoom_RightSide` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_DarkLink_InBattle` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_IsPlayerInDarkLinkRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room00_Switch_NearThePlatform` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_Room00_Switch_NearTheShutter` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_Room01_NaviHelp` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room02_IsRightSide` | Bool |  | WaterTemple | undecided |  |
-| `WaterTemple_Room03_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room06_NaviHelp` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room22_CreateDome` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room23_DeleteBackRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room23_DeleteFrontRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_Room23_ResetDeletedRoom` | Bool | WaterTemple | WaterTemple | undecided |  |
-| `WaterTemple_SwitchDarkLinkDome` | Bool | WaterTemple | WaterTemple | undecided |  |
+| `WaterTemple_DarkLinkRoom_DoorSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_DarkLinkRoom_RightSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_DarkLink_InBattle` | Bool | WaterTemple | WaterTemple | per player | Follows this game's own Dark Link; only the room's light or its arena area reads it. |
+| `WaterTemple_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | per player | Each game sets it from the shared switch once its own camera has looked. |
+| `WaterTemple_IsPlayerInDarkLinkRoom` | Bool | WaterTemple | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room00_Switch_NearThePlatform` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room00_Switch_NearTheShutter` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room01_NaviHelp` | Bool | WaterTemple | WaterTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `WaterTemple_Room02_IsRightSide` | Bool |  | WaterTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `WaterTemple_Room03_FocusOnGimmick` | Bool | WaterTemple | WaterTemple | per player | Each game sets it from its own switch; the results it leads to are shared (WaterTemple_Room04_00, WaterTemple_Room03_00). |
+| `WaterTemple_Room06_NaviHelp` | Bool | WaterTemple | WaterTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |
+| `WaterTemple_Room22_CreateDome` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_Room23_DeleteBackRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_Room23_DeleteFrontRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_Room23_ResetDeletedRoom` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
+| `WaterTemple_SwitchDarkLinkDome` | Bool | WaterTemple | WaterTemple | per player | Set on and off while one player passes the doors of rooms 22 and 23. Shared, it would take the room or its floor from under another player there. Once Dark Link is beaten (WaterTemple_Room22_Cleared, shared), every game puts both rooms back by itself. |
 | `ZoraDomain_ActivateRutoReaction` | Bool |  | ZoraDomain | undecided |  |
 | `ZoraDomain_fallingWater` | Bool |  | ZoraDomain | undecided |  |
 | `ZoraRutoChild_ProhibitSaveSpawnInfo` | Bool |  | InsideJabuJabuBelly | undecided |  |

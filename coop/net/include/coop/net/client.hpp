@@ -227,6 +227,10 @@ struct ClientConfig {
 // flag ENet sends it reliably, and on a lossy VPN one lost fragment held
 // the channel until the timeout (issue 143).
 std::uint32_t packet_flags(std::uint8_t channel);
+// design-sync-smoothness-0152 P2: the same, plus ENet's unsequenced flag for a message type sent order-free
+// (protocol::order_free): a late packet is handed over, not dropped. One longer than a datagram is still sent as
+// unreliable fragments (ENet only sends a packet that fits one datagram unsequenced).
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type);
 
 // Row 544: the calling thread, a network pump (this game's client, or the server a hosting game runs), raised to the
 // game's own highest thread priority. Longshot runs its process ABOVE_NORMAL and its game threads at ABOVE_NORMAL and
@@ -325,6 +329,9 @@ enum class DropReason : std::uint8_t {
   send_refused,
 };
 
+// fix-owner-online-kick-rejoin-loop-0152: a DropReason in words, for the log's "connection lost" line.
+std::string_view to_string(DropReason reason);
+
 // How the link to the server looked (issue 143), for the log. Read from
 // ENet while a connection is up; a lost connection reports the last values.
 struct LinkInfo {
@@ -341,6 +348,8 @@ struct LinkInfo {
   // What ENet counted for unassembled messages it threw away and we took off
   // again on this connection (lost fragments; issue 175).
   std::uint64_t mended_bytes = 0;
+  // fix-owner-online-kick-rejoin-loop-0152: the connection was on its Steam way when it ended (a disconnected event).
+  bool on_steam_way = false;
 };
 
 struct Event {
@@ -350,6 +359,9 @@ struct Event {
   // refused: during an automatic reconnect (this client was welcomed before),
   // not on the join the player started.
   bool reconnecting = false;
+  // refused: the server took this game out of a session it was in (REFUSED after WELCOME: kicked, banned, its mods
+  // differ in a public game), not a join turned away.
+  bool taken_out = false;
   // refused: this client answered with the same-network key
   // (protocol::kSameNetworkPassword: a host on this network, no password
   // typed), so a wrong password means that host asks for its password on its
@@ -574,10 +586,14 @@ class Client {
   std::optional<std::int64_t> clock_offset_us() const { return clock_.offset_us(); }
 
   std::uint64_t now_us() const;
-  // The server's clock now, estimated; the client's clock before any sample. Never earlier than the last call
-  // since the last WELCOME by more than MonotonicTime::kMaxHoldUs: a new best clock sample may lower the offset, the
-  // time holds instead (a larger drop, after a held join's rough first sample, steps back once).
+  // The server's clock now, estimated; the client's clock before any sample. Its offset is slewed toward the
+  // estimator's (clock.hpp SlewedTime: at most 2 % of the time passed, 20 % just after a WELCOME), so it runs on evenly, never stands still and
+  // never goes back; only a difference over SlewedTime::kMaxSlewUs (a held join's rough first sample) steps once.
+  // clock_offset_us() above is the estimator's own, unslewed.
   std::uint64_t server_now_us() const;
+  // Steps of the used offset since the last WELCOME (the first estimate included) and the largest (us).
+  std::uint64_t clock_steps() const { return used_offset_.steps(); }
+  std::uint64_t clock_largest_step_us() const { return used_offset_.largest_step_us(); }
   std::uint64_t to_server_time(std::uint64_t client_time_us) const;
   std::uint64_t to_client_time(std::uint64_t server_time_us) const;
 
@@ -721,6 +737,12 @@ class Client {
   std::uint32_t first_host_ = 0;
   std::uint16_t first_port_ = 0;
   bool steam_attempt_ = false;
+  // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection of this session ended while it was on its Steam way.
+  // From then on every rejoin goes over the first way first, and a Steam way the server offers is not moved onto again:
+  // v0.15.1 rejoined over the Steam way the drop happened on, and a connection made over it had that way as its
+  // "first", with no room to fall back to, so a Steam way that carries a join but not the game could drop it again and
+  // again. (A possible loop, from the code: the one in the players' logs is REFUSED mods_differ, on_connected_message.)
+  bool steam_way_failed_ = false;
   void on_steam_path(const protocol::SteamPath& path);
   void service_path_pair(std::uint64_t now);
   // ENet's peer sends on the way the path pair uses (none: the first way); in-flight reliable data goes again at once.
@@ -731,7 +753,8 @@ class Client {
   PathMark path_mark_;  // enet_path.hpp
 
   ClockEstimator clock_;
-  mutable MonotonicTime server_now_floor_;  // server_now_us(); reset with clock_ at a WELCOME
+  mutable SlewedTime used_offset_;  // server_now_us(), to_server_time, to_client_time; reset with clock_ at a WELCOME
+  std::int64_t used_offset_us(std::uint64_t local_now_us) const;
   std::vector<Player> players_;  // sorted by number
   std::string hello_name_;              // the nickname the last HELLO carried
   std::deque<std::string> names_asked_;  // PLAYER_NAMEs sent and not yet answered
@@ -755,6 +778,8 @@ class Client {
   bool run_world_ = false;
   // Each player's world as its newest sample named it on the wire: 0 not known, 1 the story, 2 a run.
   std::array<std::uint8_t, protocol::kMaxPlayers + 1> world_of_{};
+  // design-sync-smoothness-0152 P2: the newest PLAYER_SAMPLE taken from each player (protocol::late_stamp).
+  std::array<protocol::SampleTime, protocol::kMaxPlayers + 1> newest_sample_{};
   std::size_t other_world_time_dropped_ = 0;
 
   std::map<FlagKey, protocol::FlagEntry> flags_;

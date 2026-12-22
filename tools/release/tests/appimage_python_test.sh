@@ -2,7 +2,7 @@
 # The Python inside Longshot's Linux builder (hookshot/LINUX.txt: the AppImage the Linux kit unpacks and runs its tools with)
 # must import what Character Select v0.2.2's tool needs (numpy, zstandard, astc_encoder, texture2ddecoder): the kit runs
 # build-from-your-game/player.py with it. Downloads the pinned AppImage from the co-op mirror (SHA-256 checked), unpacks it
-# as the kit does (--appimage-extract, no FUSE) and imports the four packages. Linux only; ~100 MB download.
+# as the kit does (lib.sh squadala_appimage_unpack, no FUSE) and imports the four packages. Linux only; ~100 MB download.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 pin=$repo/hookshot/LINUX.txt
@@ -13,7 +13,9 @@ cd "$tmp"
 curl -fsSL --retry 3 -o "$name" "$mirror/$name" || curl -fsSL --retry 3 -o "$name" "$url"
 [[ $(sha256sum "$name" | cut -d' ' -f1) == "$sha" ]] || { echo "FAIL the AppImage's SHA-256 differs from hookshot/LINUX.txt"; exit 1; }
 chmod +x "$name"
-./"$name" --appimage-extract >/dev/null
+. "$repo/tools/release/kit/linux-longshot/scripts/lib.sh"
+squadala_appimage_unpack "$tmp/$name" "$tmp" || { echo "FAIL the AppImage could not be unpacked: $SQUADALA_UNPACK_WHY"; exit 1; }
+[[ $(sha256sum "$name" | cut -d' ' -f1) == "$sha" ]] || { echo "FAIL the AppImage is not as it was after the unpack"; exit 1; }
 py=squashfs-root/usr/python/bin/python3
 [[ -x $py ]] || { echo "FAIL no $py in the AppImage"; exit 1; }
 if out=$("$py" -I -B -c 'import numpy, zstandard, astc_encoder, texture2ddecoder; print("numpy", numpy.__version__)' 2>&1); then

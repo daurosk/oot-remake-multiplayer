@@ -238,10 +238,11 @@ TEST_CASE("auto-rejoin: the restart's one join (row 281) is not kept when the re
 TEST_CASE("auto-rejoin: only the host's choice and hopeless refusals stop it, a full server or a name taken retries") {
     using R = coop::protocol::RefuseReason;
     for (const R r : {R::kicked, R::banned, R::not_let_in, R::bad_password, R::wrong_protocol_version,
-                      R::wrong_game_build, R::host_ended}) {   // (host_ended: the host's own stop, defaults-0130)
+                      R::wrong_game_build, R::wrong_coop_version, R::wrong_world, R::mods_differ, R::no_player_key,
+                      R::bad_name, R::not_encrypted, R::host_ended}) {   // (host_ended: the host's own stop, defaults-0130)
         CHECK(CoopLobby::StopsRejoin(r));
     }
-    for (const R r : {R::server_full, R::name_taken}) {
+    for (const R r : {R::server_full, R::name_taken, R::world_not_ready}) {
         CHECK_FALSE(CoopLobby::StopsRejoin(r));
     }
 }

@@ -1284,6 +1284,12 @@ public:
     // Issue 150: a boss copy that went into a stun of its own sends a DAMAGE
     // of 0 (the server hands the boss to the stunner) at most this often.
     static constexpr std::uint64_t kStunEveryUs = 2'000'000;
+    // fix-boss-stun-0152: how long a stun replayed on our boss is watched for its own stun animation, how long a boss
+    // copy is off its owner's place (kOffPlaceM) or animation before it is said, and how often each is said.
+    static constexpr std::uint64_t kStunWatchUs = 1'500'000;
+    static constexpr std::uint64_t kOffSayAfterUs = 1'000'000;
+    static constexpr std::uint64_t kOffSayEveryUs = 10'000'000;
+    static constexpr float kOffPlaceM = 2.0f;
     // enemy-sync phase 6 (design Changes 2026-12-03 00:30): a boss copy's own stun (row 169: a weak-point hit, read
     // only from that stun's own animation) plays through the gate and is not covered by the owner's animation, its
     // DAMAGE 0 asks the server for the boss. Bound: kBossStunPassUs after that DAMAGE 0 with the boss still a copy
@@ -2411,6 +2417,15 @@ private:
         std::uint8_t stun_in_from = 0;
         std::optional<coop::protocol::Vec3> stun_in_place;  // fix-owner-boss-guest-stun-0152: its DAMAGE's hit_at
         std::uint64_t asked_at = 0;
+        // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines (StunGuessNotes). Owner side: a stun replayed here,
+        // watched until stun_watch_until for our boss's own stun animation (from: the stunner). Copy side: when our
+        // hit on the boss copy was last said as not ours, and since when the copy is off its owner's place or
+        // animation (off_since; off_said_at: the last such line).
+        std::uint64_t stun_watch_until = 0;
+        std::uint8_t stun_watch_from = 0;
+        std::uint64_t not_ours_said_at = 0;
+        std::uint64_t off_since = 0;
+        std::uint64_t off_said_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
         // A hurt asked of the game: drops up to this much are not our hits.
         std::int32_t hurt_left = 0;
@@ -2594,6 +2609,11 @@ private:
     // design-enemy-sync phase 4 (step 3): the stuns other games said to us (DAMAGE 0) whose kStunReplayUs is over:
     // replayed on our own enemy when it is still ours and no hand-over is pending, else dropped (Apply).
     void ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // fix-boss-stun-0152: the stun animation a boss or part shows as last read, its own or its boss's (a hit on
+    // Barinade's part stuns Barinade); empty: none.
+    std::string StunShownBy(const Object& o) const;
+    // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines for a boss's stun and a boss copy off its owner.
+    void StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint64_t now_us);
     static std::string OwnerAnimationNow(const Object& o);  // its owner's newest sample's animation ("" none)
     void Lower(Object& o, std::int32_t life, std::uint64_t now_us, std::vector<LifeWrite>& writes,
                std::uint8_t hitter,
@@ -2823,6 +2843,7 @@ private:
         std::uint8_t owner = 0;
         std::uint64_t near_us = 0;
         std::uint64_t heard_us = 0;  // its OBJECT_SPAWN or last OBJECT_SAMPLE
+        std::uint64_t sent_us = 0;   // design-sync-smoothness-0152 P2: the newest sample's stamp that set position
     };
     std::map<coop::protocol::ObjectId, Held> held_;
     // Report 99 review: placed ids whose copy (decided_) was killed here this
@@ -2878,6 +2899,8 @@ private:
     // Each other player's scene and the server time of its latest sample
     // (guarded by inbox_mutex_: PLAYER_SAMPLE comes too often for the inbox).
     std::map<std::uint8_t, std::pair<std::string, std::uint64_t>> scenes_;
+    // design-sync-smoothness-0152 P2: each player's newest PLAYER_SAMPLE taken for scenes_ and places_ (with them).
+    std::map<std::uint8_t, coop::protocol::SampleTime> newest_player_;
     // Where the other players stand (same guard), with the sample's server time.
     std::map<std::uint8_t, std::pair<coop::protocol::Vec3, std::uint64_t>> places_;
     std::map<std::string, unsigned> order_;    // next order per name, this scene visit

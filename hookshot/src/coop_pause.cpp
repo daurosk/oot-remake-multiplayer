@@ -929,6 +929,7 @@ void Follow(const HosCoopStatus& st) {
             Leave();
             g_menu.SetNote({"Turned away: " + CoopTitleMenu::ShortReason(seen.refused),
                             seen.banned          ? "You cannot join that game again."
+                            : seen.mods_differ   ? "Match the host's mods (Mods tab), then Join again."
                             : seen.other_version ? "Both games need the same version first: joining again does not help."
                                                  : "Check the room and the join password, then Join again."});
             // (the pause page's Session view says it only for a join made there: one made on the title said it on the
@@ -1384,6 +1385,7 @@ void Save() {
     CoopHvMode::SetChoice(g_menu.options().hv);   // Heroes vs Villains: a host's change counts at once
     CoopHookshot::SetMapOptions(g_menu.options().map_players, g_menu.options().map_names);   // at once too
     CoopHook::SetNameTags(g_menu.options().name_tags);   // (player-markers-toggle-0144: at once, this screen only)
+    CoopAimStick::Seats::SetAll(g_menu.options().aim_stick);   // (design-n64-aim-stick-0152: at once, this game only)
     CoopHookshot::SetEnemyHearts(g_menu.options().enemy_hearts);   // (design-enemy-health-display P3: at once)
     g_auto_rejoin_on = g_menu.options().auto_rejoin;   // (the Auto-rejoin row: counts at once, as the files have it now)
     CoopTeleport::SetComeBack(g_menu.options().come_back);   // design-join-load-place-0142 phase 3: at once too

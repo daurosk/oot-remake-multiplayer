@@ -1366,6 +1366,68 @@ class MergeRowsBetweenModsTest(MergeRowsTest):
         self.assertEqual(self.heaps(self.HAND), {"Npc_Mido": 1, "Player_Child": 22, "Rando_Item": 5})
         self.assertFalse(os.path.exists(self.path(self.HAND, mt.ROWS_MARK)))   # (no pack rows: the module keeps no mark)
 
+    def main_with_seed_change(self, change, times=1):
+        """main() while `change` runs under the first `times` hashes of the seed's ActorInfo (where the player's log had
+        it: fnv64 reads the file, hashes for seconds, then asks for it again). (exit code, output)."""
+        from unittest import mock
+        self.both_mods()
+        self.put_rows(PACK, self.pack_rows())
+        real, left = mt.fnv64_bytes, [times]
+        seed = read(self.path(self.HAND, "romfs", "RSDB", AI))
+
+        def hashing(data):
+            if data == seed and left[0]:
+                left[0] -= 1
+                change()
+            return real(data)
+
+        with mock.patch.object(mt, "fnv64_bytes", hashing), mock.patch.object(mt, "mods_settled", lambda root: None), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = mt.main(["--mods", self.mods, "--romfs", self.romfs])
+        self.assertEqual(left[0], 0, out.getvalue())
+        return code, out.getvalue()
+
+    def test_a_seed_taken_away_during_the_merge_leaves_the_other_mods_merged(self):
+        """fix-merge-seed-gone-0152 (row 2143): the winning seed's folder was deleted under the merge; the pack's and the
+        Character Select mod's rows were not merged with each other and the merge ended with 1."""
+        _, out = self.main_with_seed_change(lambda: shutil.rmtree(self.path(self.HAND)))
+        self.assertNotIn("could not be merged", out)
+        self.assertEqual(out.count("your mods changed while they were merged"), 1, out)
+        self.assertIn(f"{self.HAND} went away", out)
+        self.assertFalse(os.path.exists(self.path(self.HAND)))
+        order = [n for n, _ in mt.load_order(self.mods)]
+        rows = self.heaps(order[-1])
+        self.assertEqual(rows["Player_Child"], 22)                               # (the Character Select mod's row)
+        self.assertTrue({r["__RowId"] for r in self.pack_rows()} <= set(rows))   # (and every row of the pack's)
+
+    @unittest.skipUnless(os.name == "nt", "folder ids are read on Windows only")
+    def test_a_seed_made_again_during_the_merge_is_merged(self):
+        def again():
+            shutil.copytree(self.path(self.HAND), self.path("_new"))
+            shutil.rmtree(self.path(self.HAND))
+            os.rename(self.path("_new"), self.path(self.HAND))
+
+        _, out = self.main_with_seed_change(again)
+        self.assertIn(f"{self.HAND} was put in, switched on or replaced", out)
+        rows = self.heaps(self.HAND)
+        self.assertEqual((rows["Player_Child"], rows["Rando_Item"]), (22, 5))
+        self.assertTrue({r["__RowId"] for r in self.pack_rows()} <= set(rows))
+
+    def test_mods_that_never_settle_end_the_merge_with_a_plain_line(self):
+        from unittest import mock
+        calls = []
+
+        def changing(root):
+            calls.append(root)
+            return {f"mod{len(calls)}": ("", 1)}, [], ""
+
+        self.both_mods()
+        with mock.patch.object(mt, "mods_now", changing), mock.patch.object(mt, "mods_settled", lambda root: None), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mt.main(["--mods", self.mods, "--romfs", self.romfs]), 1)
+        self.assertEqual(len(calls), 2 * mt.MERGE_PASSES)
+        self.assertIn("start Squadala again once your mods folder is as you want it", out.getvalue())
+
     def test_the_screens_table_has_no_row_id_its_rows_are_keyed_by_name(self):
         """The pack's Title_00 (Common added to its archives) and its CoopMenu_00 row, Character Select's CharacterMenu_00
         row: all in the winner's UIScreen table, in the game's order then added rows, the winner's own rows kept."""
@@ -2506,6 +2568,46 @@ class MergeMembersTest(unittest.TestCase):
         line = next(l for l in self.lines if rel in l)
         self.assertIn("co-op's part made on", line)
         self.assertFalse(any(mt.LIFT_NOTE in l for l in self.lines))
+
+    WORN = "Component/ModelInfo/CoopSkin_SS_Child.engine__component__ModelInfo.bgyml"
+
+    def test_the_worn_model_shows_in_the_pause_menu_under_character_select(self):
+        # fix-custom-model-pause-preview-0152: he ships PouchPlayer_<Age> too and wins it. While the pack has it (a
+        # model worn) his copy names the model, his cloth kept; with Link again his file is as he shipped it.
+        rel = mt.MODEL_ARCHIVES[0]
+        ap = mt.player_actor_param(rel)
+        cloth = "Phive/ClothParam/Player_Child.phive__ClothParam.bgyml"
+        doc = {"Components": {"ModelInfoRef": "?Component/ModelInfo/Player_Child.bgyml", "ASRef": "?AS/P.asb"}}
+        game = {ap: byml.dumps(doc), cloth: b"game cloth"}
+        worn = {"Components": dict(doc["Components"], ModelInfoRef="?" + self.WORN)}
+        ours = os.path.join(self.pack, "romfs", *rel.split("/"))
+        self.put(os.path.join(self.romfs, *rel.split("/")), self.archive(game))
+        for his_ap in (game[ap], byml.dumps(dict(doc, SeedKey=7))):   # (left as the game's, or changed by him too)
+            self.put(ours, self.archive(dict(game, **{ap: byml.dumps(worn), self.WORN: b"the model"})))
+            his = self.archive(dict(game, **{ap: his_ap, cloth: b"his cloth"}))
+            self.put(os.path.join(self.mod, "romfs", *rel.split("/")), his)
+            self.assertEqual(self.merge()[0], 0)
+            got = self.served_members(rel)
+            self.assertEqual(byml.loads(got[ap])["Components"], worn["Components"])
+            self.assertEqual(byml.loads(got[ap]).get("SeedKey"), byml.loads(his_ap).get("SeedKey"))
+            self.assertEqual((got[self.WORN], got[cloth]), (b"the model", b"his cloth"))
+            os.remove(ours)
+            self.merge()
+            self.assertEqual(read(os.path.join(self.mod, "romfs", *rel.split("/"))), his)
+
+    def test_a_seed_that_changed_links_actor_param_keeps_the_worn_model(self):
+        rel, ap = self.liftable_packs(his_ap_changed=True)
+        path = os.path.join(self.pack, "romfs", *rel.split("/"))
+        mine = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(read(path)))
+        doc = byml.loads(mine[ap])
+        doc["Components"]["ModelInfoRef"] = "?" + self.WORN
+        self.put(path, self.archive(dict(mine, **{ap: byml.dumps(doc), self.WORN: b"the model"})))
+        self.assertEqual(self.merge()[0], 0)
+        got = self.served_members(rel)
+        comps = byml.loads(got[ap])["Components"]
+        self.assertEqual((comps["ModelInfoRef"], comps["LiftableRef"], comps["SeedRef"]),
+                         ("?" + self.WORN, "?" + self.LIFT_PARAM, "?Component/Seed.bgyml"))
+        self.assertEqual(got[self.WORN], b"the model")
 
     def test_a_game_built_seed_winning_player_child_gets_links_liftable_at_every_start(self):
         # fix-lift-rando-seed-pack-0144 (rows 1149 1150, v0.14.2): a seed the game built (randomizer-*, coop-rando.txt:

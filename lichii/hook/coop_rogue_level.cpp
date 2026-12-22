@@ -387,13 +387,24 @@ std::vector<int> Ledger::Due(int party_level) {
     std::vector<int> out;
     if (!seen_) {
         seen_ = true;
-        if (party_level - 1 > kJoinMostPicks) {
-            dropped_ = party_level - 1 - kJoinMostPicks;
+        if (party_level - queued_ > kJoinMostPicks) {
+            dropped_ = party_level - queued_ - kJoinMostPicks;
             queued_ = party_level - kJoinMostPicks;
         }
     }
     for (int l = queued_ + 1; l <= party_level; ++l) out.push_back(l);
     queued_ = std::max(queued_, party_level);
+    return out;
+}
+
+std::vector<std::pair<std::uint8_t, int>> GiftsOf(const Picks& p) {
+    std::vector<std::pair<std::uint8_t, int>> out;
+    for (const auto& [id, level] : p.rows) {
+        if (ArsenalId(id) == "ice_arrow") out.emplace_back(kGrantIceArrow, 1);
+        const Row* row = Find(id);
+        if (row == nullptr || row->kind != Kind::grant || row->filler) continue;
+        for (int l = 1; l <= level; ++l) out.emplace_back(id, l);
+    }
     return out;
 }
 

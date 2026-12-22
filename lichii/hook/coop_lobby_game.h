@@ -79,10 +79,11 @@ struct Seen {
     std::string refused;                 // why the session turned this game away, in full ("" it did not)
     bool banned = false;                 // that reason is the host's ban (joining again cannot work)
     bool other_version = false;          // that reason is another co-op version or game build (an update has to come first)
+    bool mods_differ = false;            // that reason is a public game's mods gate (RefuseReason::mods_differ)
     bool host_ended = false;             // that reason is the host's own stop (RefuseReason::host_ended): no tries
     // How many times the session turned this game away for a reason joining again by itself cannot undo
-    // (StopsRejoin: the host's Kick or ban or no, a wrong password, another version) since co-op started. It only
-    // grows (Forget keeps it), so a caller that looks less often than events come still sees each one: `refused` is
+    // (StopsRejoin: the host's Kick or ban or no, a wrong password, another version; or any refusal that took it out
+    // of a session it was in) since co-op started. It only grows (Forget keeps it), so a caller that looks less often than events come still sees each one: `refused` is
     // cleared again by the disconnect that follows a kick.
     std::uint32_t refusals = 0;
     // How many times the session refused this game's name as in use there, after the client's own retries (the
@@ -104,11 +105,13 @@ Seen Now();
 // or one a retry cannot change (a wrong password, another protocol version or game build). A full server or a name
 // taken may be gone a few seconds later: those still retry. Seed gate (docs/seed-gate.md): another randomizer seed than
 // the host's (wrong_world) stops it too (the Join page offers what to do); the host's seed not checked yet
-// (world_not_ready) retries.
+// (world_not_ready) retries. fix-owner-online-kick-rejoin-loop-0152: mods unlike a public game's host's (mods_differ),
+// no player key, a blank name and a server that did not encrypt stay as they are until the player does something.
 inline bool StopsRejoin(coop::protocol::RefuseReason r) {
     using R = coop::protocol::RefuseReason;
     return r == R::kicked || r == R::banned || r == R::not_let_in || r == R::bad_password ||
            r == R::wrong_protocol_version || r == R::wrong_game_build || r == R::wrong_coop_version ||
+           r == R::mods_differ || r == R::no_player_key || r == R::bad_name || r == R::not_encrypted ||
            r == R::host_ended || r == R::wrong_world;   // (the host's own stop: nothing to join again, defaults-0130)
 }
 // Who asks to join this host now (the JOIN_KNOCKs not answered yet), oldest first, by nickname. Any thread.

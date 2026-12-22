@@ -1,6 +1,7 @@
 // Tests for the randomizer's one-time shop shelves shared between games (lichii/hook/coop_shop_sale.h).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>
@@ -127,7 +128,7 @@ TEST_CASE("one-time gifts: each flag's name hashes to its listed hash, and no ot
     }
     CHECK_FALSE(CoopShopSale::IsGift(kOther));
     std::optional<coop::host::SharedFlags> shared;
-    CHECK(CoopShopSale::MergeGifts(shared) == 22);
+    CHECK(CoopShopSale::MergeGifts(shared) == 22 + 20);  // (and the silver rupee counts)
     CHECK(CoopShopSale::MergeGifts(shared) == 0);
 }
 
@@ -148,6 +149,30 @@ TEST_CASE("one-time gifts: OOTRR's cows and Medigoron, the frogs' payouts (row 2
     for (const char* n : {"MiniGame_FrogTenors_SongClear", "MiniGame_FrogTenors_GetCount",
                           "MiniGame_FrogTenors_InsectRepellent_Clearnumber", "HavePlayedEvent.Dm_StaffCredit_0000"}) {
         CHECK_FALSE_MESSAGE(IsGift(proto::flag_hash(n)), n);
+    }
+}
+
+TEST_CASE("randomizer silver rupees: every count Bool is shared and never waits (audit-rando-coop-locations-0152)") {
+    const auto items = coop::host::item_shared_flags();
+    std::optional<coop::host::SharedFlags> shared;
+    CoopShopSale::MergeGifts(shared);
+    for (const auto& f : CoopShopSale::kSilverCounts) {
+        CHECK_MESSAGE(proto::flag_hash(std::string(f.name)) == f.hash, f.name);
+        CHECK(shared->contains(FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(CoopShopSale::GiftWaits(f.hash, true));  // held, our own chest would set the same Bool again
+        CHECK_FALSE(CoopShopSale::IsGift(f.hash));           // (not the cows' Dm_StaffCredit rows)
+        CHECK_FALSE(items.contains(FlagKey(f.hash, std::uint16_t{0})));
+        CHECK(CoopStory::Find(f.hash) == nullptr);
+        for (const auto& d : CoopDungeon::Flags()) CHECK(d.hash != f.hash);
+    }
+    // What the fifth item sets is the dungeon list's.
+    for (const char* n : {"InsideGanonCastle_Dungeon_Room03_SilverRupee", "InsideGanonCastle_Dungeon_Room14_SilverRupee",
+                          "IceCavern_Room06_SilverRupeeGet", "IceCavern_Room06_Unlocked",
+                          "BottomOfTheWell_Level_Room_09_A_SilverRupee_GetAll", "BottomOfTheWell_Level_Room_09_A_Clear",
+                          "GerudoTrainingGround_Dungeon_Room02_SilverRupee"}) {
+        const auto& all = CoopDungeon::Flags();
+        CHECK_MESSAGE(std::any_of(std::begin(all), std::end(all),
+                                  [&](const auto& d) { return d.hash == proto::flag_hash(n); }), n);
     }
 }
 

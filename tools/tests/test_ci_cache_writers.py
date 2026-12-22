@@ -91,6 +91,10 @@ class CacheSaves(unittest.TestCase):
         self.assertIn("restore-keys:", blocks[0])
         self.assertIn("actions/cache/save@", blocks[1])
         self.assertNotRegex(text, r"uses: actions/cache@\S+.*\n\s+with:\n\s+path: \.longshot-dl")
+        # the fallback key restores older tools: the script drops them before the save, or each bump would grow the cache
+        with open(os.path.join(ROOT, "tools", "hookshot", "longshot_tools.ps1"), encoding="utf-8") as f:
+            script = f.read()
+        self.assertRegex(script, r"(?s)GITHUB_ACTIONS -eq 'true'.*\$keep -notcontains.*Remove-Item")
 
 
 if __name__ == "__main__":

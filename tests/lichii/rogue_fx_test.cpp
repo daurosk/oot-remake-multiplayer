@@ -147,10 +147,10 @@ TEST_CASE("element band: the command") {
 }
 
 TEST_CASE("element band: range, time and the anchors' way") {
-    CHECK_FALSE(InRange(2.3f));
-    CHECK(InRange(2.4f));
-    CHECK(InRange(14.0f));
-    CHECK_FALSE(InRange(14.1f));
+    CHECK_FALSE(InRange(1.9f));
+    CHECK(InRange(2.0f));
+    CHECK(InRange(15.0f));
+    CHECK_FALSE(InRange(15.1f));
     CHECK_FALSE(InRange(std::numeric_limits<float>::quiet_NaN()));
     CHECK(FlightSeconds(6.0f, 30.0f) == doctest::Approx(0.2f));
     CHECK(FlightSeconds(14.0f, 2.0f) == doctest::Approx(kMaxSeconds));
@@ -192,8 +192,9 @@ TEST_CASE("element band: search, make under the manager's mutex, fly, fade") {
     CHECK(game.searched == "Wpn_Item_Arrow_Light_Shoot_01");
     CHECK(bands.Count() == 1);
     CHECK(game.placed[game.Set(0)][14] == doctest::Approx(0.25f));
-    CHECK(game.Frame(bands, 100) == "ppp");  // 0.2 s of flight: half way
-    CHECK(game.placed[game.Set(0)][14] == doctest::Approx(3.25f));
+    CHECK(game.Frame(bands, 100) == "ppp");  // 6 m at 24 m/s, 0.1 s on: 2.4 m
+    CHECK(game.placed[game.Set(0)][14] == doctest::Approx(2.65f));
+    CHECK(game.Frame(bands, 100) == "ppp");
     CHECK(game.Frame(bands, 100) == "fff");
     CHECK_FALSE(bands.Busy());
     CHECK(game.Frame(bands, 100) == "");

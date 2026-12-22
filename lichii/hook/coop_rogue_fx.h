@@ -68,19 +68,19 @@ struct Look {
     std::string_view set;   // always-loaded file (Effect/static)
     float speed;            // metres a second
 };
-// CHOICE: the light, ice and fire arrows' own shot bursts; speeds are the design's first values.
+// CHOICE: the light, ice and fire arrows' own shot bursts; one speed for all three until the owner has seen them.
 inline constexpr std::array<Look, 3> kLooks{{
-    {"storm", "Wpn_Item_Arrow_Light_Shoot_01", 30.0f},
-    {"frost", "Wpn_Item_Arrow_Ice_Shoot_01", 23.0f},
-    {"flame", "Wpn_ItemArrowFire_Shoot_00", 20.0f},
+    {"storm", "Wpn_Item_Arrow_Light_Shoot_01", 24.0f},
+    {"frost", "Wpn_Item_Arrow_Ice_Shoot_01", 24.0f},
+    {"flame", "Wpn_ItemArrowFire_Shoot_00", 24.0f},
 }};
 constexpr const Look& LookOf(Element e) { return kLooks[static_cast<std::size_t>(e)]; }
 
 inline constexpr std::size_t kAnchors = 3;                                // a band's sets, along the blade
 inline constexpr std::array<float, kAnchors> kShares{0.25f, 0.6f, 0.95f};  // where, in blade lengths
-inline constexpr float kMinRange = 2.4f, kMaxRange = 14.0f;               // metres, sword to foe
+inline constexpr float kMinRange = 2.0f, kMaxRange = 15.0f;               // CHOICE: metres, sword to foe
 inline constexpr float kMaxSeconds = 1.5f;                                // a band's longest flight
-inline constexpr std::size_t kBandsEach = 2, kBandsAll = 6;               // a player's bands, a screen's
+inline constexpr std::size_t kBandsEach = 2, kBandsAll = 8;               // a player's bands, a screen's (four players')
 inline constexpr std::uint64_t kAskMs = 10'000;  // an ask waits this long for a drawn sword and a locked foe in range
 inline constexpr std::uint64_t kMaxStepMs = 100;  // a stalled frame moves a band no further than this
 inline constexpr std::uint32_t kGroup = 1;        // the manager's group an effect user starts from (main+0x10db10)

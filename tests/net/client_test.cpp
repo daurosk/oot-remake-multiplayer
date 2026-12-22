@@ -26,6 +26,7 @@
 #include "coop/net/client.hpp"
 #include "coop/net/enet_path.hpp"
 #include "coop/net/enet_waiting.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
@@ -900,6 +901,57 @@ TEST_CASE("client: taken out after WELCOME (kicked, banned, its mods, any reason
   }
 }
 
+TEST_CASE("client: a kick after WELCOME carries the server's why, its up time and way (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::Chat{proto::kPlayerSelf, "you were kicked by the server (too many refused spawns or world changes)"},
+              proto::kChannelSession);
+  server.send(proto::Refused{proto::RefuseReason::kicked}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& kicked = events.all[*events.find(EventKind::refused)];
+  CHECK(kicked.text == "you were kicked by the server (too many refused spawns or world changes)");
+  CHECK(kicked.way == "server");
+  const auto line = link_end_line(kicked);
+  REQUIRE(line.has_value());
+  CHECK(line->starts_with("coop: link ended: kicked (you were kicked by the server (too many refused spawns"));
+  CHECK(line->find("; path direct (server))") != std::string::npos);
+  CHECK(link_end_cause(kicked) == "kicked");
+}
+
+TEST_CASE("client: a kick with no server line before it says no why was sent") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::Refused{proto::RefuseReason::banned}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& banned = events.all[*events.find(EventKind::refused)];
+  CHECK(banned.text.empty());
+  CHECK(link_end_line(banned).value_or("").starts_with("coop: link ended: banned (by the host; no why sent; up "));
+}
+
+TEST_CASE("client: taken out for its mods after WELCOME logs that, not a lost link (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.send(proto::Chat{proto::kPlayerSelf, "grief 1: the host does not have it on: switch it off"}, proto::kChannelSession);
+  server.send(proto::Refused{proto::RefuseReason::mods_differ}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& out = events.all[*events.find(EventKind::refused)];
+  CHECK(out.up_ms != 0);
+  CHECK(link_end_line(out).value_or("").starts_with(
+      "coop: link ended: taken out by the host's server (your mods differ from the host's"));
+}
+
 TEST_CASE("client: comes back after the server drops it") {
   FakeServer server;
   Client client(config_for(server));
@@ -912,6 +964,11 @@ TEST_CASE("client: comes back after the server drops it") {
   REQUIRE(wait_event(client, server, events, EventKind::disconnected));
   CHECK(events.all[*events.find(EventKind::disconnected)].drop_reason ==
         DropReason::connection_lost);
+  // fix-client-disconnect-why-0152: a close by the server, not a time-out.
+  CHECK_FALSE(events.all[*events.find(EventKind::disconnected)].silent);
+  CHECK(link_end_line(events.all[*events.find(EventKind::disconnected)])
+            .value_or("")
+            .starts_with("coop: link ended: closed by the host's server ("));
   CHECK(client.state() != State::connected);
   CHECK_FALSE(client.send(proto::Chat{0, "while down"}));
 
@@ -922,6 +979,7 @@ TEST_CASE("client: comes back after the server drops it") {
   CHECK(client.state() == State::connected);
   CHECK(events.count(EventKind::welcomed) == 1);
   CHECK(client.send(proto::Chat{0, "back"}));
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::reconnected)]) == "coop: rejoin try 1 got back in");
 }
 
 TEST_CASE("client: a wrong join password on an automatic reconnect says the host restarted") {
@@ -967,6 +1025,12 @@ TEST_CASE("client: a server that vanishes is noticed by the timeout") {
 
   server.vanish();
   REQUIRE(wait_event(client, server, events, EventKind::disconnected, 5000));
+  // fix-client-disconnect-why-0152: nothing came: a time-out, said so.
+  const Event& lost = events.all[*events.find(EventKind::disconnected)];
+  CHECK(lost.silent);
+  CHECK(lost.link.quiet_ms >= 500);
+  CHECK(link_end_cause(lost) == "timeout");
+  CHECK(link_end_line(lost).value_or("").starts_with("coop: link ended: timeout (nothing came from the host's server"));
   // The server is still there, so the client gets back in.
   welcome_client(client, server);
   REQUIRE(wait_event(client, server, events, EventKind::reconnected));
@@ -1010,6 +1074,26 @@ TEST_CASE("client: no answer to HELLO counts as a failed attempt and retries") {
   CHECK(server.connects == 2);
   REQUIRE(wait_event(client, server, events, EventKind::welcomed));
   CHECK(client.failed_attempts() == 0);
+}
+
+TEST_CASE("client: rejoin tries are numbered from 1 after a drop (fix-client-disconnect-why-0152)") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.handshake_timeout_ms = 500;
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  server.drop();
+  REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  REQUIRE(wait_event(client, server, events, EventKind::connect_failed));  // the first try's HELLO is not answered
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::connect_failed)])
+            .value_or("")
+            .starts_with("coop: rejoin try 1 failed: no answer to the join ("));
+  welcome_client(client, server, 0, server.received.size());
+  REQUIRE(wait_event(client, server, events, EventKind::reconnected));
+  CHECK(rejoin_try_line(events.all[*events.find(EventKind::reconnected)]) == "coop: rejoin try 2 got back in");
 }
 
 TEST_CASE("client: a packet bigger than any message is never assembled") {

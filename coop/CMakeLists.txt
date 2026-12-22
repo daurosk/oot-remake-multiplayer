@@ -23,6 +23,7 @@ endif()
 add_library(coop_net STATIC
   net/src/clock.cpp
   net/src/client.cpp
+  net/src/link_end.cpp
   net/src/pc_id.cpp
   net/src/traffic.cpp
   net/src/lanes.cpp

@@ -16,7 +16,7 @@ param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend', 'note
 # was lost, faults the guard caught, crashes, and the exe's row 502 guard (patches-v4 0035: its draw slots H1/H2 verdict), its row 1149 guard and the
 # native NVN layer's own trouble lines (patches-v4 0059: 'nvn: ... is not a block', BeginRecording while recording, names slot). The words are whole words, as the module writes them (lower case), so a
 # scene's name (Lost Woods) or a note that only mentions a crash is not a problem. Matched case-sensitively (-cmatch).
-$script:ProblemLine = '(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|couldn''t|refus\w*|not taken|gave up|' +
+$script:ProblemLine = '(?i:warning|error): coop|coop: (?:link ended|rejoin try \d+ failed): |coop: .*\b(?:fail\w*|could not|couldn''t|refus\w*|not taken|gave up|' +
     'giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|\brow 502 guard\b|' +
     '\brow 1149 guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|' +
     '\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|\bmem: commit of .* failed \(error \d+\)|\bmem: Windows is out of memory|\bstill refused after \d+ s at the commit limit|\bboss end: .*: missing |\bboss watch: .* end .*: drifts (?!anim=0 verb=0 life=0 parts=0)'
@@ -53,7 +53,9 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)
-$script:ProblemContext = 'coop: look: the \S+ wardrobe''s step failed \(bad allocation\): tried again at the next step|coop: look: the look worker''s pass failed \(bad allocation\): tried again at the next one|' +
+# fix-client-disconnect-why-0152: why each link to the host ended, and each failed rejoin try: kept with a report (its
+# "link keeps ending" warning, the same cause again and again, is the problem).
+$script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop: look: the \S+ wardrobe''s step failed \(bad allocation\): tried again at the next step|coop: look: the look worker''s pass failed \(bad allocation\): tried again at the next one|' +
     'warning: coop: the game was not started with Start Squadala|warning: coop: memory: low: |warning: coop: this game''s network thread ran \d+ ms late|warning: coop: host: the server''s thread ran \d+ ms late|' +
     'warning: coop: no packets from the server for \d+ ms|warning: coop: connection lost; reconnecting|coop: host: player \d+ left: .*\(timed out|' +
     '(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()(?:wrong join password|this host asks for its join password on its own network too)|' +

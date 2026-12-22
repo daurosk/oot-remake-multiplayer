@@ -40,6 +40,7 @@ add_executable(coop_tests
   protocol/traffic_crypto_test.cpp
   net/clock_test.cpp
   net/client_test.cpp
+  net/link_end_test.cpp
   net/pc_id_test.cpp
   net/small_path_test.cpp
   net/lag_path_test.cpp

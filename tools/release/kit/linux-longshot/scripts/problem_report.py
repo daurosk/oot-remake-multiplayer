@@ -55,7 +55,7 @@ except ImportError:  # (not Linux: the unit tests on Windows; nothing runs at th
 
 # The module's problems, as problem-report.ps1's (case-sensitive; the (?i:...) parts are not)
 PROBLEM_LINE = re.compile(
-    r"(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|couldn't|refus\w*|not taken|gave up|"
+    r"(?i:warning|error): coop|coop: (?:link ended|rejoin try \d+ failed): |coop: .*\b(?:fail\w*|could not|couldn't|refus\w*|not taken|gave up|"
     r"giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|\brow 502 guard\b|"
     r"\brow 1149 guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|"
     r"\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|"
@@ -104,6 +104,9 @@ PROBLEM_ROUTINE = re.compile(
 # kept in the text of a report sent for other lines (it explains stale-pack lines). PAIR lines: a problem only when the
 # same report also has PAIR_NEEDS (the create's abandon line); alone they are routine.
 PROBLEM_CONTEXT = re.compile(
+    # fix-client-disconnect-why-0152: why each link to the host ended, and each failed rejoin try: kept with a report
+    # (its "link keeps ending" warning, the same cause again and again, is the problem)
+    r"coop: link ended: |coop: rejoin try \d+ failed: |"
     r"coop: look: the \S+ wardrobe's step failed \(bad allocation\): tried again at the next step|coop: look: the look worker's pass failed \(bad allocation\): tried again at the next one|"
     r"warning: coop: the game was not started with Start Squadala|warning: coop: memory: low: |warning: coop: this game's network thread ran \d+ ms late|warning: coop: host: the server's thread ran \d+ ms late|"
     r"warning: coop: no packets from the server for \d+ ms|warning: coop: connection lost; reconnecting|coop: host: player \d+ left: .*\(timed out|"

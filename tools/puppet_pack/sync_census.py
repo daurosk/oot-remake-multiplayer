@@ -277,6 +277,8 @@ class Rules:
         own = _body(_read(repo, os.path.join(HOOK, "coop_objects_sync.cpp")), "bool IsOwnFollower(")
         self.own_prefixes = tuple(re.findall(r'starts_with\("([^"]+)"\)', own))
         self.own_names = frozenset(re.findall(r'name == "([^"]+)"', own))
+        faller = _body(world, "bool IsFaller(")
+        self.faller_prefixes = tuple(re.findall(r'starts_with\("([^"]+)"\)', faller))
         self.driver_parts = _array(_body(_read(repo, os.path.join(HOOK, "coop_platforms.cpp")), "bool IsDriver("),
                                    "kParts")
 
@@ -313,7 +315,7 @@ class Rules:
 
     def is_world(self, n):
         return (self.is_breakable(n) or self.is_movable(n) or self.is_shifter(n)
-                or n.startswith(("Obj_FireTemple_HammerSlipPillar_", "Obj_HammerSwitch_", "Obj_Dungeon_SmallKey"))
+                or n.startswith(self.faller_prefixes + ("Obj_Dungeon_SmallKey",))
                 or n == "Obj_Token_Gold" or (n.endswith("_Gold") and self.is_breakable(n[: -len("_Gold")])))
 
     # coop_objects_sync.cpp IsOwnFollower

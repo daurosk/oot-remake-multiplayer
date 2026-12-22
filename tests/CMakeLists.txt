@@ -130,6 +130,7 @@ add_executable(coop_tests
   lichii/event_refused_test.cpp
   lichii/boundary_test.cpp
   lichii/event_member_test.cpp
+  lichii/gs_item_test.cpp
   lichii/snap_test.cpp
   lichii/child_probe_test.cpp
   lichii/spawn_guard_tables_test.cpp

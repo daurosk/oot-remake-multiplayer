@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (222 carried, 122 per player, 89 scenery, 71 derived, 62 undecided)
 - Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
-- Saved flags read or set by room graphs: 1621 (865 named by a shared list, 182 per player, 574 undecided)
+- Saved flags read or set by room graphs: 1621 (866 named by a shared list, 182 per player, 573 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -1676,7 +1676,6 @@ Flags a hook or host list names are only counted above.
 | `Npc_Kokiri_Saria_Child_WarpDone` | Bool | KokiriForest |  | undecided |  |
 | `Npc_Kokiri_Saria_Child_WarpStandby` | Bool |  | KokiriForest | undecided |  |
 | `Npc_SkullKidSession_IgnoreOcarinaReaction` | Bool |  | LostWood | undecided |  |
-| `Npc_SkullKid_Child_IsGetHeartPiece` | Bool | LostWood |  | undecided |  |
 | `Npc_Talon_Act_Farmear_Now` | Bool |  | HyruleField | undecided |  |
 | `Npc_Talon_Act_RestingPlace_Near` | Bool |  | HyruleField | undecided |  |
 | `Npc_Zora_001_Child_Near` | Bool |  | ZoraDomain | undecided |  |

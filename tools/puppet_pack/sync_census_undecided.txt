@@ -575,7 +575,6 @@ flag Npc_Kokiri_Saria_Child_ScheduleChange
 flag Npc_Kokiri_Saria_Child_WarpDone
 flag Npc_Kokiri_Saria_Child_WarpStandby
 flag Npc_SkullKidSession_IgnoreOcarinaReaction
-flag Npc_SkullKid_Child_IsGetHeartPiece
 flag Npc_Talon_Act_Farmear_Now
 flag Npc_Talon_Act_RestingPlace_Near
 flag Npc_Zora_001_Child_Near

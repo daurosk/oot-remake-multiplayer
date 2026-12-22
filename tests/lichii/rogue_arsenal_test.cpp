@@ -657,6 +657,8 @@ TEST_CASE("rogue arsenal P2 (cool abilities): the new rows, 5 levels each, live 
     CHECK(fairy.amount == ra::Levels{1, 1, 2, 2, 3});
     CHECK(ra::LinkSideToo(fairy));
     CHECK(ra::LinkSideToo(*ra::Find("blazing_stride")));   // (P3: haste's timers)
+    CHECK(ra::LinkSideToo(*ra::Find("chu_stampede")));     // (haste's timers too)
+    CHECK_FALSE(ra::LinkSideToo(*ra::Find("chu_pack")));
     CHECK_FALSE(ra::LinkSideToo(*ra::Find("avalanche")));
     // farores_step: its ward after a dodge
     CHECK(ra::Find("farores_step")->ward_ms == ra::Levels{1000, 1000, 1250, 1250, 1500});

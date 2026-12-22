@@ -756,6 +756,7 @@ TEST_CASE("rogue level: the cool-abilities P2 rows are offered (the trial one ne
     CHECK(lv::AboutOf(*row("avalanche"), 1).find("Freezes 8 foes, 400% blasts every 3.5 s") != std::string::npos);
     CHECK(lv::AboutOf(*row("thunderclap"), 1).find("Stuns 6 foes, 400% blasts every 2.4 s") != std::string::npos);
     CHECK(lv::AboutOf(*row("blazing_stride"), 1).find("Moving burns 5 foes; effects fire 35% sooner") != std::string::npos);
+    CHECK(lv::AboutOf(*row("chu_stampede"), 1).find("5 Bombchus every 4 s; effects fire 35% sooner") != std::string::npos);
     CHECK(lv::AboutOf(*row("farores_step"), 5).find("Dodges one hit every 8 s, then a 1.5 s ward") != std::string::npos);
 }
 

@@ -338,10 +338,12 @@ inline constexpr std::array kRows{
         .partner_a = "nut_burst", .partner_b = "bomb_bloom", .live = true, .proof = "A4, N2; live by the area carrier (P1)", .aim = Aim::ring,
         .caption = "{n} Deku Nuts ring Link every {cd}"},
     // P2b: chu_stampede, fairy_fountain, embrace.
+    //   chu_stampede: haste L5's timers stay on every effect (amount, thousandths: the Link side's, as blazing_stride's).
     Row{.id = "chu_stampede", .name = "Chu Stampede", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "Item_Bombchu", .cooldown_ms = Levels{4000}, .count = Levels{5}, .pct = Levels{200},
-        .partner_a = "chu_pack", .partner_b = "haste", .live = true, .proof = "A4, N2; live by the area carrier (P1)", .aim = Aim::toward_foe,
-        .caption = "{n} Bombchus every {cd}, {pct} power"},
+        .partner_a = "chu_pack", .partner_b = "haste", .live = true, .proof = "A4, N2; live by the area carrier (P1)",
+        .aim = Aim::toward_foe, .amount = Levels{650},
+        .caption = "{n} Bombchus every {cd}; effects fire {cut} sooner"},
     Row{.id = "fairy_fountain", .name = "Fountain's Blessing", .kind = Kind::combo, .max_level = 1,
         .block = Block::vitals, .thing = "Healing_HP", .cooldown_ms = Levels{4000}, .partner_a = "fairys_favor",
         .partner_b = "great_fairys_gift", .live = true, .proof = "A4 (facts 6, 7, 10)", .amount = Levels{1},
@@ -712,9 +714,9 @@ inline constexpr std::array kRows{
 };
 
 // design-trial-cool-abilities-0152 P2: a Runner row whose Link side owns a part too (a make combo's own ward;
-// fairy_guardian's heal; P3 blazing_stride's timers).
+// fairy_guardian's heal; P3 blazing_stride's and chu_stampede's timers).
 constexpr bool LinkSideToo(const Row& r) {
-    return r.ward_every_ms[0] != 0 || r.id == "fairy_guardian" || r.id == "blazing_stride";
+    return r.ward_every_ms[0] != 0 || r.id == "fairy_guardian" || r.id == "blazing_stride" || r.id == "chu_stampede";
 }
 
 constexpr const Row* Find(std::string_view id) {

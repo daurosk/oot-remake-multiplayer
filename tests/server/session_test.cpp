@@ -16847,6 +16847,7 @@ SessionConfig version_config(VersionLog& log) {
 }
 
 void host_of(Harness& h, const std::string& build) {
+  h.player_keys[1] = PlayerKey{1};   // (a public game takes no game without one)
   h.connect(1);
   Hello hello = hello_from("Link");
   hello.build_id = build;

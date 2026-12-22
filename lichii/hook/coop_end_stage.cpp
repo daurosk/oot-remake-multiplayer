@@ -78,4 +78,10 @@ Follower::Step Follower::Tick(const Local& local, std::uint64_t now_us) {
     return out;
 }
 
+bool EscapeRunning(std::optional<std::uint32_t> step) {
+    if (!step) return false;
+    // kEscapeRun without its ends: NotReady and Complete
+    return std::find(kEscapeRun.begin() + 1, kEscapeRun.end() - 1, *step) != kEscapeRun.end() - 1;
+}
+
 } // namespace CoopEndStage

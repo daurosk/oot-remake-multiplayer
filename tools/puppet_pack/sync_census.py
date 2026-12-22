@@ -634,12 +634,13 @@ class Carriers:
         self.rules = Rules(repo)
         self.tables = [(label, sorted(l for l in _lits(_read(repo, os.path.join(HOOK, f))) if is_placed(l)))
                        for label, f in TABLES]
-        from .room_objects import is_paused_hazard
+        from .room_objects import is_paused_hazard, player_driven
         room = _read(repo, os.path.join(HOOK, "coop_room_objects.cpp"))
         self.riders = set(_array(room, "kRiderNames"))
-        # kPlacements' free pause-counter hazards (room_objects.PAUSE_PARTS): CoopCounters lines their waits up
+        # kPlacements' pause-counter hazards (room_objects.PAUSE_PARTS) no player's own body drives: CoopCounters lines
+        # their waits up (one with a shared input, the Forest Temple's falling ceiling, once it loops)
         self.paused = {n for n, why in self._plug_lines(_body(room, "kPlacements[] ="), 1, 2).items()
-                       if why == {""} and is_paused_hazard(n)}
+                       if is_paused_hazard(n) and not any(player_driven(w) for w in why)}
         self.switch_plugs = self._plug_lines(_body(room, "kSwitchPlugs[] ="), 1, 2)
         self.groups = set()
         for line in re.findall(r"^\s*\{(.*)\},", _body(room, "kGroupFlags[] ="), re.M):

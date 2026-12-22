@@ -10,7 +10,7 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (231 carried, 129 per player, 89 scenery, 75 derived, 42 undecided)
+- Families: 566 (234 carried, 129 per player, 89 scenery, 75 derived, 39 undecided)
 - Plugs read by room graphs: 382 (260 carried, 72 derived, 44 per player, 6 undecided)
 - Saved flags read or set by room graphs: 1621 (918 named by a shared list, 702 per player, 1 undecided)
 
@@ -226,7 +226,7 @@ on the way needs another object's state too.
 | `FldObj_AirWall_RollingRock` | 15 | 0 | DeathMountainTrail | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_Door` | 13 | 13 | ForestTemple | carried | doors |
 | `ForestTemple_Elevator` | 6 | 6 | DreamWorld, ForestTemple | carried | platforms, lift ride, presence gates |
-| `ForestTemple_FallingCeiling` | 1 | 1 | ForestTemple | undecided |  |
+| `ForestTemple_FallingCeiling` | 1 | 1 | ForestTemple | carried | pause counter |
 | `ForestTemple_GhostPicture` | 8 | 8 | ForestTemple | carried | keys |
 | `ForestTemple_Ladder` | 1 | 0 | ForestTemple | scenery | no logic node, no life, no AI in its pack |
 | `ForestTemple_MovableBox` | 9 | 9 | ForestTemple | carried | world, event result |
@@ -441,7 +441,7 @@ on the way needs another object's state too.
 | `ShadowTemple_Door` | 10 | 10 | ShadowTemple | carried | doors |
 | `ShadowTemple_DrumField` | 2 | 2 | DreamWorld, ShadowTemple | derived | follows Enemy_DungeonBoss_BongoBongo_LeftHand.IsBeatDrum, Enemy_DungeonBoss_BongoBongo_RightHand.IsBeatDrum |
 | `ShadowTemple_FallDownPillar` | 1 | 0 | ShadowTemple | carried | presence gates |
-| `ShadowTemple_FallingCeiling` | 2 | 2 | ShadowTemple | undecided |  |
+| `ShadowTemple_FallingCeiling` | 2 | 2 | ShadowTemple | carried | pause counter |
 | `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys |
 | `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | derived | follows ShadowTemple_Room_01_GimmickClear, ShadowTemple_Statue.InCorrect |
 | `ShadowTemple_GlassTruth` | 33 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
@@ -528,7 +528,7 @@ on the way needs another object's state too.
 | `SpiritTemple_HangingFloor` | 1 | 0 | SpiritTemple | carried | group flag |
 | `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | carried | switch share |
 | `SpiritTemple_MovableBox` | 5 | 3 | SpiritTemple | carried | world |
-| `SpiritTemple_MoveClimbWall` | 4 | 4 | SpiritTemple | undecided |  |
+| `SpiritTemple_MoveClimbWall` | 4 | 4 | SpiritTemple | carried | platforms |
 | `SpiritTemple_RayShaft` | 6 | 2 | SpiritTemple | undecided |  |
 | `SpiritTemple_RollingRock` | 3 | 0 | SpiritTemple | carried | world |
 | `SpiritTemple_SpikeWall` | 4 | 0 | SpiritTemple | scenery | no logic node, no life, no AI in its pack |

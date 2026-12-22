@@ -52,13 +52,18 @@ from .eye_switches import SWITCH, _int, _place, _prefix, load_guard, read_graph,
 
 PARTS = ("ElevatorLift", "_Elevator_", "MoveFloor", "RotateFloor", "RotateBlade", "MoveSpike",
          "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown",
-         "FloatFloor_HookShot")
+         "FloatFloor_HookShot", "MoveClimbWall")
 # design-sync-holes-sweep-0152 phase 4: hazards whose loop is timed by a pause counter (ExecuteGenericCounter in their
 # pack's root AI: the Shadow Temple guillotines' top and bottom waits, the spike boards' wait, the fans' on/off). They are
 # no clock driver (CoopPlatforms::IsDriver leaves them out); they get a placement so CoopCounters knows which wait a pause
 # is and lines it up pause by pause (AlignPause), and their wired inputs say whether their own player drives them.
-PAUSE_PARTS = ("ShadowTemple_Guillotine_", "ShadowTemple_SpikeBoard_", "Obj_Fan_")
-NOT_DRIVING = {"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp"}
+# design-census-families-rest-0152 phase 13: the falling ceilings (Forest and Shadow Temple), whose rise-and-wait and
+# fall-and-ground times are ExecuteGenericCounterByPlug nodes of one loop.
+PAUSE_PARTS = ("ShadowTemple_Guillotine_", "ShadowTemple_SpikeBoard_", "Obj_Fan_", "Temple_FallingCeiling_")
+# EnableClumbBlock (the Spirit Temple's sliding climb walls): it only adds or removes the wall's ClimbBlocker body for the
+# local climber; the wall's looping animation moves it, whatever the input says.
+NOT_DRIVING = {"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp", "EnableClumbBlock"}
+PLAYER_INPUTS = ("RideOnPlayer", "RideOnCharacter", "IsInPlayer", "IsTargetFloor", "PlayerSensor")
 RIDER_PLUG = "RideOnPlayer"
 # sync-holes p1 (design-sync-holes-sweep-0152, phase 1): the fire plugs a player's own action sets. Each family's AI
 # lights it from a player's fire (QueryChemicalIsContactFire / QueryChemicalIsContactPlayerEmitChemicalE /
@@ -124,6 +129,11 @@ def is_paused_hazard(name):
 def is_placed(name):
     """A name kPlacements lists: a platform driver or a paused hazard."""
     return is_driver(name) or is_paused_hazard(name)
+
+
+def player_driven(why):
+    """CoopRoomObjects::PlayerDriven: that game's own player moves it, so CoopCounters never lines it up."""
+    return any(p in why for p in PLAYER_INPUTS)
 
 
 def wired_inputs(node):

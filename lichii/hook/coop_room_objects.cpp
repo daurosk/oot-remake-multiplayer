@@ -8,7 +8,8 @@ namespace CoopRoomObjects {
 namespace {
 // tools/puppet_pack/room_objects.py on the romfs of build e0f3ccfaf50065ae (1.1.1), 2026-11-16.
 // 133 placements, 24 driven (the hookshot float floor added 2026-12-14: "FloatFloor_HookShot" in PARTS,
-// design-looping-movers-phase-0143 phase 2).
+// design-looping-movers-phase-0143 phase 2); 155 placements, 27 driven since design-sync-holes-sweep-0152 phase 4 (the
+// paused hazards) and design-census-families-rest-0152 phase 13 (the falling ceilings, the sliding climb walls).
 // clang-format off
 constexpr Placement kPlacements[] = {
     {"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {-36.7f, 124.0f, -35.5f}, ""},
@@ -64,6 +65,7 @@ constexpr Placement kPlacements[] = {
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {-77.2f, 125.5f, -1.0f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 94.5f, -3.5f}, "RideOnPlayer"},
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 100.0f, -3.5f}, "IsInPlayer+IsTargetFloor+PlayerSensor+RideOnPlayer"},
+    {"ForestTemple", "Obj_ForestTemple_FallingCeiling_A_01", {56.0f, 109.4f, -32.4f}, "BootUp+IsForceFall"},
     {"GerudoFortress", "Land_GerudoValley_lift_A_01", {43.6f, 122.1f, -70.9f}, ""},
     {"GerudoTrainingGround", "GroundControlActor_ResidentMoveTo", {-2.0f, 103.8f, -105.0f}, ""},
     {"GerudoTrainingGround", "GroundControlActor_Rotate", {-2.2f, 107.9f, -82.1f}, "RotateAxisX"},
@@ -124,6 +126,8 @@ constexpr Placement kPlacements[] = {
     {"ShadowTemple", "Obj_MoveSpike_A_01", {112.1f, 52.0f, -21.9f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_02", {49.8f, 56.4f, 80.0f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_02", {53.4f, 56.4f, 80.0f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_FallingCeiling_A_01", {15.6f, 61.8f, 92.2f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_FallingCeiling_A_01", {20.7f, 61.8f, 92.2f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 61.4f, 84.7f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 63.2f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 72.7f}, ""},
@@ -147,6 +151,8 @@ constexpr Placement kPlacements[] = {
     {"SpiritTemple", "Obj_MoveSpike_A_01", {-31.3f, 103.3f, -23.5f}, ""},
     {"SpiritTemple", "Obj_MoveSpike_A_02", {-33.6f, 104.8f, -34.3f}, ""},
     {"SpiritTemple", "Obj_MoveSpike_A_02", {33.6f, 104.8f, -34.8f}, ""},
+    {"SpiritTemple", "Obj_SpiritTemple_MoveClimbWall_B_01", {13.7f, 136.0f, -17.5f}, ""},
+    {"SpiritTemple", "Obj_SpiritTemple_MoveClimbWall_B_02", {19.8f, 145.0f, -35.0f}, ""},
     {"WaterTemple", "GroundControlActor_ResidentMoveTo", {-80.0f, 119.5f, 7.5f}, ""},
     {"WaterTemple", "GroundControlActor_ResidentMoveTo", {-50.5f, 119.5f, 7.5f}, ""},
     {"WaterTemple", "GroundControlActor_ResidentMoveTo", {-39.2f, 114.6f, 8.6f}, ""},

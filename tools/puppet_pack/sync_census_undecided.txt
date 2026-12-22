@@ -11,7 +11,6 @@ family FireTemple_SinkFloor
 family FireWall
 family FireWallPlane
 family FireWallTrap
-family ForestTemple_FallingCeiling
 family ForestTemple_SwitchCandleStick
 family GanonCastle_BrokenRubble
 family GanonCastle_FireWall
@@ -31,9 +30,7 @@ family LakeHrl_Aquarium
 family Plant_MagicBeanBud
 family Plant_MagicBeanLeaf
 family ShadowTemple_CandleStick
-family ShadowTemple_FallingCeiling
 family SongOfTimeBlock
-family SpiritTemple_MoveClimbWall
 family SpiritTemple_RayShaft
 family Spirit_PoeFlat_Event
 family Spirit_PoeSharp_Event

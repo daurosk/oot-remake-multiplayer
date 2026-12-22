@@ -5,9 +5,6 @@ family BlueFire
 family BombFlower
 family Bottle_Letter
 family CameraShakeManager
-family CandleStick
-family CandleStick_GlassTruth
-family CandleStick_TimeExtinguish
 family CrumblingGanonCastle_CrumblingBackground
 family CrumblingGanonCastle_CrumblingRubble
 family DeathMtCrater_LavaFall
@@ -105,8 +102,6 @@ family ShadowTemple_Guillotine
 family ShadowTemple_PaddleShip
 family SongOfTimeBlock
 family SpiritTemple_FallNet
-family SpiritTemple_GoddessStatueFace
-family SpiritTemple_Mirror
 family SpiritTemple_MoveClimbWall
 family SpiritTemple_RayShaft
 family SpiritTemple_StoneTablet
@@ -114,7 +109,6 @@ family Spirit_PoeFlat_Event
 family Spirit_PoeSharp_Event
 family Spirit_Poe_Imprisoned_01
 family Spirit_Poe_Imprisoned_02
-family SwitchCandleStick
 family TimeTemple_MasterSword
 family TimeTemple_SpiritStone
 family TimeTemple_SpiritStoneBase
@@ -825,9 +819,6 @@ plug BombFlower.BombFlowerFruitBlink
 plug BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.BombFlowerFruitBlink
 plug BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.BombFlowerFruitNoExit
 plug BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock.CanExplosionPerformance
-plug CandleStick.Burning
-plug CandleStick_GlassTruth.Burning
-plug CandleStick_TimeExtinguish.Burning
 plug FireTemple_MoveFloor.RequestMove
 plug FireTemple_RiseFloor.RequestMove
 plug FireWallPlane.Burning
@@ -866,11 +857,8 @@ plug ShadowTemple_GimmickFloor.OffState
 plug ShadowTemple_Guillotine.isFalling
 plug ShadowTemple_MoveFloor.IsCrushPlayer
 plug ShadowTemple_PaddleShip.IsStop
-plug SpiritTemple_GoddessStatueFace.isLightMax
-plug SpiritTemple_Mirror.LightHit
 plug SpiritTemple_MoveClimbWall.IsClimbed
 plug SpiritTemple_MoveClimbWall.IsMoving
-plug SwitchCandleStick.Burning
 plug Tree.IsShake
 plug Tree_Tutorial.IsShake
 plug WaterTemple_Fountain.isMoving

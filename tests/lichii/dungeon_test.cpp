@@ -880,6 +880,7 @@ TEST_CASE("dungeon: the host answers a held write with the asked value") {
 }
 
 TEST_CASE("dungeon: both players get the same Forest Temple room 11 elevator, never under their feet (saved-flag census)") {
+    namespace proto = coop::protocol;
     // The played event picks the elevator the room is made with; its switch's two flags were shared, it was not.
     std::optional<host::SharedFlags> list;
     CoopDungeon::Merge(list, true);

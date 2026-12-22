@@ -1,0 +1,157 @@
+coop: v4 a lost NVIDIA device's report says what the stopped draw was and whether it was a timeout or a fault
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093 (also after 0094). Apply with: git apply hookshot/patches-v4/0095-coop-v4-devlost-nv-draw-facts.patch
+
+fix-devlost-nv-early-0152 (rows 2136, 2169, 2172: NVIDIA, 'device lost' 1.5 to 5 minutes into play on Longshot 4.2.0). The one
+record with a log (2136, RTX 4080 SUPER) stopped in a draw of the game's lit program f5a34dfa77780b43, the second after the ray
+traced bounce light's passes, both checkpoint stages on it. Nothing said whether that draw traced rays itself (the reflections'
+lookup is linked into the lit programs), how large it was, or whether Windows' 2 s timeout or a fault took the device.
+- gpu/vk/vk_draw.cpp checkpoint_draw: a draw's marker keeps its count, instances, target size, the ray tracing terms its shader
+  has and whether its program drew for the first time this run; the NV report prints them after the stage line ('its draw: ...').
+- gpu/vk/vk_draw.cpp marker clock (patch 0088): runs with NVIDIA's checkpoints too, on the timeline alone, started once the
+  device is made (vk_main.cpp, checkpoint_clock_start); the report says 'the GPU had finished no submission for N ms'.
+- gpu/vk/vk_draw.cpp checkpoints_report: the ray tracing rows on, position fetch and how cut-outs are cut.
+Log lines only: no wait, lock, barrier or GPU command added, nothing drawn differently. The cause is not proven by this patch.
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index 3979dc565..3c7e92397 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8694,7 +8694,9 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
+ // device is lost, the markers the GPU reached say which program it was running ----
+ // (Squadala, fix-devlost-nvidia-dispatch-0144: a dispatch's marker keeps its grid and whether it was the program's first
+ // dispatch of the run, for the device-lost report; zero for every other marker: the aggregate inits below leave them so)
+-struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; bool first = false; uint32_t grid[3] = {}; };
++// (Squadala, patch 0095: a draw's marker keeps its size in grid too (count, instances, the target's width | height << 16) and what
++// it is in draw, checkpoint_draw's bits)
++struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; bool first = false; uint32_t grid[3] = {}; uint8_t draw = 0; };
+ Checkpoint checkpoints[1 << 16];
+ thread_local uint32_t checkpoint_last_seq = 0;   // (Squadala: the last marker checkpoint() set on this thread, checkpoint_grid)
+ std::atomic<uint32_t> checkpoint_n{0};
+@@ -8742,6 +8744,31 @@ void checkpoint_grid(const uint32_t grid[3], bool first) {
+     if (k.seq != seq) return;   // (the ring went round: another marker's entry now)
+     k.grid[0] = grid[0], k.grid[1] = grid[1], k.grid[2] = grid[2], k.first = first;
+ }
++/// (Squadala, patch 0095, fix-devlost-nv-early-0152: row 2136, an RTX 4080 SUPER lost its device in a lit draw right after the ray
++/// traced light's passes, and the record could not say whether that draw traced rays itself.) What the draw whose marker this
++/// thread set last is: its size, its target's, the ray tracing terms its fragment module has, and whether its program drew for
++/// the first time this run. Notes only
++enum : uint8_t { kDrawNoted = 1, kDrawGi = 2, kDrawRefl = 4, kDrawMesh = 8, kDrawIndirect = 16, kDrawIndexed = 32 };
++void checkpoint_draw(const Program& p, const DrawArgs& d, uint32_t width, uint32_t height) {
++    const uint32_t seq = checkpoint_last_seq;
++    if (!seq || !checkpoints_on()) return;
++    Checkpoint& k = checkpoints[(seq - 1) & 0xFFFF];
++    if (k.seq != seq || k.kind != 'd') return;   // (the ring went round: another marker's entry now)
++    k.first = !p.dispatched.load(std::memory_order_relaxed) && !p.dispatched.exchange(true, std::memory_order_relaxed);
++    k.grid[0] = (uint32_t)(d.indirect ? d.max : d.mesh ? d.groups[0] : d.count), k.grid[1] = (uint32_t)(d.mesh ? d.groups[1] : d.instances);
++    k.grid[2] = (width & 0xFFFF) | height << 16;
++    k.draw = (uint8_t)(kDrawNoted | (p.rt_gi ? kDrawGi : 0) | (p.rt_refl ? kDrawRefl : 0) | (d.mesh ? kDrawMesh : 0) |
++                       (d.indirect ? kDrawIndirect : 0) | (d.indexed ? kDrawIndexed : 0));
++}
++/// (Squadala, patch 0095) The loss report's line for a draw's marker
++void checkpoint_draw_line(const Checkpoint& k) {
++    if (k.kind != 'd' || !(k.draw & kDrawNoted)) return;
++    const char* unit = k.draw & kDrawIndirect ? "commands at most, indirect" : k.draw & kDrawMesh ? "mesh groups" : k.draw & kDrawIndexed ? "indices" : "vertices";
++    const char* rt = (k.draw & (kDrawGi | kDrawRefl)) == (kDrawGi | kDrawRefl) ? "the bounce light's term and the reflections' rays"
++                     : k.draw & kDrawRefl ? "the reflections' rays" : k.draw & kDrawGi ? "the bounce light's term" : "none";
++    logf("vk:     its draw: %u %s, x %u, target %ux%u; ray tracing in its shader: %s; the program's first draw this run: %s",
++         k.grid[0], unit, k.grid[1], k.grid[2] & 0xFFFF, k.grid[2] >> 16, rt, k.first ? "yes" : "no");
++}
+ const char* checkpoint_kind(char c) {
+     return c == 'd' ? "draw of program" : c == 'c' ? "dispatch of program" : c == 'i' ? "INDIRECT dispatch of program"
+          : c == 'm' ? "mirror sync of pool"
+@@ -8881,7 +8908,7 @@ std::atomic<int64_t> marker_progress_ns{0}, marker_lost_ns{0}, marker_waiting_ns
+ std::atomic<uint32_t> marker_progress_seq{0};
+ void marker_clock_start() {
+     static std::atomic<bool> started{false};
+-    if (!marker_words || started.exchange(true)) return;
++    if (!checkpoints_on() || started.exchange(true)) return;   // (Squadala, patch 0095: with NVIDIA's checkpoints too, the timeline alone)
+     marker_progress_ns.store(steady_ns(), std::memory_order_relaxed);
+     thread_stack::thread([] {
+         ub_thread_off();   // (a background thread: see ub_thread_off)
+@@ -8891,7 +8918,7 @@ void marker_clock_start() {
+         for (;;) {
+             Sleep(100);
+             const uint32_t n = checkpoint_n.load(std::memory_order_relaxed);
+-            const uint32_t low = std::max(done, n > 0xFFFF ? n - 0xFFFF : 0u);   // (the ring holds the last 65536)
++            const uint32_t low = !marker_words ? n : std::max(done, n > 0xFFFF ? n - 0xFFFF : 0u);   // (the ring holds the last 65536)
+             uint32_t newest = 0;
+             for (uint32_t s = n; s > low; s--)
+                 if (marker_words[2 * ((s - 1) & 0xFFFF) + 1] == s) { newest = s; break; }
+@@ -8926,6 +8953,12 @@ void marker_clock_line() {
+     const int64_t lost = marker_lost_ns.load(std::memory_order_relaxed), now = steady_ns();
+     const int64_t end = lost ? lost : now, stall = (end - at) / 1000000;
+     const int64_t w = marker_waiting_ns.load(std::memory_order_relaxed), waited = w ? (end - w) / 1000000 : 0;
++    if (!marker_words) {   // (Squadala, patch 0095: NVIDIA's checkpoints are read only at the loss: the timeline's half of the line)
++        logf("vk: device lost: the GPU had finished no submission for %lld ms with submissions waiting (read every 100 ms; %s): 2000 ms "
++             "or more is Windows' 2 s timeout on one long piece of work (TDR), far under it a fault",
++             (long long)waited, lost ? "until the loss was seen on the timeline" : "until this report: the loss not seen on the timeline first");
++        return;
++    }
+     logf("vk: device lost: the GPU had finished no marked work for %lld ms (the last at marker %u) and no submission for %lld ms "
+          "with submissions waiting (read every 100 ms; %s): the second at 2000 ms or more is Windows' 2 s timeout on one long "
+          "piece of work (TDR); the first alone also counts the CPU's recording (the 'slow submit' lines) and upload chunks, "
+@@ -8935,6 +8968,9 @@ void marker_clock_line() {
+ }
+ } // namespace
+ 
++/// (Squadala, patch 0095) The clock with NVIDIA's checkpoints (vk_main.cpp, once the device is made)
++void checkpoint_clock_start() { marker_clock_start(); }
++
+ void buffer_markers_init() {
+     if (!vkCmdWriteBufferMarkerAMD) return;
+     const VkDeviceSize size = 8ull << 16;
+@@ -9021,7 +9057,10 @@ void checkpoints_report() {
+     logf("vk: device lost: reading %s", dev.checkpoints ? "the checkpoints"
+                                         : marker_words ? "the buffer markers"
+                                                        : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
+-    if (marker_words) marker_clock_line();   // (Squadala, patch 0088: a timeout or a fault, by how long the GPU had finished nothing)
++    if (checkpoints_on()) marker_clock_line();   // (Squadala, patches 0088 and 0095: a timeout or a fault, by how long the GPU had finished nothing)
++    logf("vk: device lost: ray tracing rows on: %#x (1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 lantern lights); "
++         "position fetch %s, cut-outs cut %s", (unsigned)rt::mode(), rt::scene_position_fetch() ? "yes" : "no",
++         rt::scene_alpha() ? "by baked bits" : rt::scene_cuts() ? "by micromaps" : "no");   // (Squadala, patch 0095)
+     memory_lost_report();   // (Squadala: the memory side, before the stage lines)
+     {   // (Squadala, fix-devlost-nvidia-dispatch-0144: the driver's budget at the loss: a 4 GB card allowed its whole VRAM, rows
+         // 1553 and 1556; asked of the physical device, which a lost device still answers)
+@@ -9066,6 +9105,7 @@ void checkpoints_report() {
+                  k.kind == 'i' ? " (the game's words as recorded)" : "", over ? ", OVER the device's limit" : "",
+                  k.first ? "yes" : "no");
+         }
++        checkpoint_draw_line(k);   // (Squadala, patch 0095)
+         // (the ones before it, for context)
+         for (uint32_t b = 1; b <= 6; b++) {
+             const Checkpoint& o = checkpoints[(i - b) & 0xFFFF];
+@@ -16979,6 +17019,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
+     {
+         FINE_SCOPE(FT_PUSHC);
+         push_constants(cmd, p, &at);
++        checkpoint_draw(p, d, at.width, at.height);   // (Squadala, patch 0095: the draw's marker, set in push_constants)
+     }
+     if (watched(p.key)) {   // (RX_VK_WATCH_PROG: the draw's state, 80 lines)
+         static std::atomic<int> n{0};
+diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
+index 4515cc343..f1ac8013a 100644
+--- a/gpu/vk/vk_internal.h
++++ b/gpu/vk/vk_internal.h
+@@ -603,6 +603,8 @@ bool checkpoint_markers();
+ [[noreturn]] void fatal_end(const char* why);
+ /// VK_AMD_buffer_marker's buffer, for RX_VK_CHECKPOINTS on a device without the NV checkpoints (vk_draw.cpp)
+ void buffer_markers_init();
++/// (Squadala, patch 0095) With NVIDIA's checkpoints: the clock that tells a loss by Windows' timeout from a fault (vk_draw.cpp)
++void checkpoint_clock_start();
+ void coopmat_init();   // vk_coopmat.cpp (once the device is made)
+ /// (Squadala, patch 0055) An integrated GPU or AMD RDNA 3 card draws key's upscale network with the fallback (vk_draw.cpp)
+ bool coop_network_stubbed(uint64_t key);
+diff --git a/gpu/vk/vk_main.cpp b/gpu/vk/vk_main.cpp
+index e26d893ab..b3827b8bc 100644
+--- a/gpu/vk/vk_main.cpp
++++ b/gpu/vk/vk_main.cpp
+@@ -1480,6 +1480,7 @@ bool create_device() {
+         logf("vk: the presenter thread waits for its presents to be shown: %s", dev.present_wait ? "yes (VK_KHR_present_wait)" : "no");
+     }
+     if (dev.buffer_marker) buffer_markers_init();
++    else if (dev.checkpoints) checkpoint_clock_start();   // (Squadala, patch 0095)
+     coopmat_init();
+     reflex_device_created();
+     dlssg_device_made();   // (longshot: Streamline's plugins are loaded now: their functions, vk_dlssg.cpp)

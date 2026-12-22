@@ -1834,7 +1834,7 @@ void Sync::Reset() {
     taken_.clear();  // a new scene's actors were made knowing every key
     chest_animations_.clear();
     chest_shown_.clear();
-    web_burns_.clear();
+    endings_.clear();
     hidden_.clear();
     dead_.clear();
     order_.clear();
@@ -3206,14 +3206,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         chest_animations_.swap(chests);
         std::erase_if(chest_shown_, [this](const auto& e) { return !chest_animations_.contains(e.first); });
     }
-    {  // a web gone from the walk (removed, or its room unloaded) burns no more
+    {  // an obstacle gone from the walk ends no more, and a web gone burns no more
         std::set<std::uint64_t> here;
         for (const Seen& s : seen) {
+            if (const auto e = endings_.find(s.address); e != endings_.end() && e->second.hash == s.hash) {
+                here.insert(s.address);
+            }
             if (IsWeb(s.name)) {
                 here.insert(s.address);
                 // fix-owner-deku-spider-web-0152: a web our own game burns (not one a take burns here), once:
                 // the burner's half of the proof (its key then goes to the others, if the game writes it).
-                if (s.animation && s.animation->name == kWebBurn && !web_burns_.contains(s.address) &&
+                if (s.animation && s.animation->name == kWebBurn && !endings_.contains(s.address) &&
                     own_web_burns_.insert(s.address).second) {
                     char key[24];
                     std::snprintf(key, sizeof key, "%#llx", static_cast<unsigned long long>(s.hash));
@@ -3221,7 +3224,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 }
             }
         }
-        std::erase_if(web_burns_, [&here](const auto& e) { return !here.contains(e.first); });
+        std::erase_if(endings_, [&](const auto& e) {
+            if (here.contains(e.first)) return false;
+            if (!e.second.failed) {
+                char text[96];
+                std::snprintf(text, sizeof text, " %#llx: %s, gone after %.1f s",
+                              static_cast<unsigned long long>(e.second.hash), CoopObstacleEnd::EndName(e.second.end),
+                              static_cast<double>(now_us - e.second.since_us) / 1e6);
+                notes_.emplace_back("obstacle ended natively: " + e.second.name + text);
+            }
+            return true;
+        });
         std::erase_if(own_web_burns_, [&here](const std::uint64_t a) { return !here.contains(a); });
     }
     for (const Seen& s : seen) {
@@ -3236,7 +3249,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 const bool beside = player_ && Finite(*player_) && Finite(s.position) &&
                                     CoopGuard::Near(player_, s.position, kTakeNearM);
                 const bool obstacle = !chest && IsTakenObstacle(s.name);
-                const bool near = !chest && !obstacle && beside;
+                // fix-taken-obstacle-native-break-0152: a thing with an end of its own ends beside our Link too (the
+                // Deku Tree's bridge falls under both players, as it does under one).
+                const auto end = chest ? CoopObstacleEnd::End::none : CoopObstacleEnd::EndOf(s.name);
+                const bool near = !chest && !obstacle && end == CoopObstacleEnd::End::none && beside;
                 const bool in_window = t->second.ticks < kTakeBindTicks;
                 const std::string animation = s.animation ? s.animation->name : std::string();
                 const bool open = animation.find("Open") != std::string::npos;
@@ -3254,12 +3270,30 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                     char key[24];
                     std::snprintf(key, sizeof key, "%#llx", static_cast<unsigned long long>(s.hash));
                     // fix-owner-deku-spider-web-0152: one line per case, so the owner's next log shows which held.
+                    const bool native = end != CoopObstacleEnd::End::none && in_window &&
+                                        (!in_sight_ || !Finite(s.position) || in_sight_(s.position));
+                    if (native) {
+                        Ending e;
+                        e.end = end;
+                        e.name = s.name;
+                        e.hash = s.hash;
+                        e.at = s.position;
+                        e.since_us = now_us;
+                        endings_.insert_or_assign(s.address, std::move(e));
+                        if (end == CoopObstacleEnd::End::burst && s.life && s.life->life > 0) {
+                            writes.push_back({s.address, 0, 0, {}});  // dead for its game too, not only asked to die
+                        }
+                    } else if (end != CoopObstacleEnd::End::none) {
+                        t->second.late.insert(s.address);
+                        notes_.emplace_back("obstacle removed (late): " + s.name + " " + key +
+                                            (in_window ? ": out of our player's sight" : ": loaded after it was taken"));
+                    }
                     if (!in_window) {
                         t->second.late.insert(s.address);
                         notes_.emplace_back(s.name + " " + key +
                                             ": taken in another game, loaded here later still standing (its game did "
                                             "not read the key): removed here");
-                    } else if (obstacle && beside) {
+                    } else if (obstacle && beside && !native) {
                         notes_.emplace_back(s.name + " " + key +
                                             ": taken in another game, removed here though our Link is beside it "
                                             "(an obstacle: nothing to take twice)");
@@ -3281,8 +3315,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                         notes_.emplace_back(s.name + " " + key + ": opened in another game, shows open here");
                     } else {
                         notes_.emplace_back(s.name + " " + key +
-                                            (chest ? ": opened in another game"
-                                                   : ": taken or opened in another game, removed here"));
+                                            (chest    ? std::string(": opened in another game")
+                                             : native ? std::string(": taken in another game, ends here by its own end (") +
+                                                            CoopObstacleEnd::EndName(end) + ")"
+                                                      : std::string(": taken or opened in another game, removed here")));
                     }
                 }
                 if (t->second.addresses.contains(s.address)) {
@@ -3426,46 +3462,29 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                         }
                         continue;  // a chest is never removed
                     }
-                    // deku-visuals-b (0.10.1 playtest: webs went, but did not
-                    // burn here): a web and its parts play their own "Burn"
-                    // first; the break or remove below waits until it ran.
-                    // (One loaded after its key came is not burnt again: it goes at once.)
-                    if (IsWeb(s.name) && !t->second.late.contains(s.address)) {
-                        auto burn = web_burns_.find(s.address);
-                        if (burn == web_burns_.end()) {
-                            WebBurn burn_new;
-                            burn_new.since_us = now_us;
-                            web_burns_.emplace(s.address, burn_new);
-                            notes_.emplace_back(s.name + ": burnt in another game, burns here ('" +
-                                                std::string(kWebBurn) + "' played)");
-                            continue;
-                        }
-                        WebBurn& b = burn->second;
-                        if (b.seen_us == 0 && animation == kWebBurn) {
-                            b.seen_us = now_us;
-                            notes_.emplace_back(s.name + ": burns here");
-                            if (s.name.find("SpiderWebParts_") == std::string::npos) {
+                    // Issue 177: it ends by its own end first (EndAsks; a thaw's Melt through Plays). The world sync's
+                    // break may have written its life 0 already: dying, it is not deleted for that.
+                    if (const auto e = endings_.find(s.address); e != endings_.end() && !e->second.failed) {
+                        Ending& ending = e->second;
+                        const bool burn = ending.end == CoopObstacleEnd::End::burn;
+                        const bool thaw = ending.end == CoopObstacleEnd::End::thaw;
+                        if (ending.seen_us == 0 && ((burn && animation == kWebBurn) || (thaw && animation == kThaw))) {
+                            ending.seen_us = now_us;
+                            notes_.emplace_back(s.name + (burn ? ": burns here" : ": melts here"));
+                            if (burn) {
                                 notes_.emplace_back(CoopSeen::Web(s.name));  // proof line (#177), once per web
                             }
                         }
-                        if (b.seen_us != 0 ? now_us - b.seen_us < kWebBurnUs
-                                           : now_us - b.since_us < kWebBurnTryUs) {
-                            continue;  // burning (or still to take)
+                        const std::uint64_t past = now_us - ending.since_us;
+                        if (past < (burn && ending.seen_us == 0 ? kEndAskUs : kEndUs)) {
+                            continue;  // asked, or ending
                         }
-                        if (b.seen_us == 0 && !b.failed) {
-                            b.failed = true;
-                            notes_.emplace_back(s.name + ": '" + std::string(kWebBurn) +
-                                                "' did not take here, broken as before");
-                        }
+                        ending.failed = true;
+                        notes_.emplace_back(s.name + ": did not " + CoopObstacleEnd::EndName(ending.end) +
+                                            " by itself here, removed as before");
                     }
-                    // A falling floor or a web's parts (dungeon-switches, the
-                    // issue 177: the bridge and webs vanished): the fall
-                    // comes here as the shifter's moves, the web's own break
-                    // on life 0; removed only after they had time to play.
-                    const auto burnt = web_burns_.find(s.address);
-                    const bool burnt_here = burnt != web_burns_.end() && burnt->second.seen_us != 0;
-                    if (CoopWorld::IsFallTaken(s.name) && !burnt_here &&
-                        now_us - t->second.since_us < kTakeFallUs) {
+                    // A falling floor or a web's parts removed late: their game may still send the fall.
+                    if (CoopWorld::IsFallTaken(s.name) && now_us - t->second.since_us < kTakeFallUs) {
                         continue;
                     }
                     // Its own break where the game has one: life 0, then the
@@ -7568,11 +7587,10 @@ bool PlaysOver(std::string_view slot_name, std::string_view only_over) {
 }
 
 void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
-    for (const auto& [address, burn] : web_burns_) {
-        // deku-visuals-b: a web burnt elsewhere plays its own "Burn" once
-        // (from frame 0); no longer asked once it showed, so it never restarts.
-        if (burn.seen_us == 0 && !burn.failed) {
-            out.push_back({address, kWebBurn, 1.0f, 0.0f, 1, 0, {}});
+    for (const auto& [address, e] : endings_) {
+        // The Forest Temple's ice plays its own "Melt" once (from frame 0), as its AI does before it dies.
+        if (e.end == CoopObstacleEnd::End::thaw && !e.failed && e.seen_us == 0 && now_us - e.since_us < kThawUs) {
+            out.push_back({address, kThaw, 1.0f, 0.0f, 1, 0, {}});
         }
     }
     for (const auto& [address, show] : chest_shown_) {
@@ -7720,6 +7738,28 @@ void Sync::ChestPlayHeld(std::uint64_t address, std::uint64_t now_us) {
     if (const auto it = chest_shown_.find(address); it != chest_shown_.end() && !it->second.took) {
         it->second.since_us = now_us;
     }
+}
+
+std::vector<CoopObstacleEnd::Ask> Sync::EndAsks(std::uint64_t now_us) const {
+    std::vector<CoopObstacleEnd::Ask> out;
+    for (const auto& [address, e] : endings_) {
+        const std::uint64_t past = now_us - e.since_us;
+        const bool thaw = e.end == CoopObstacleEnd::End::thaw;  // its Melt first, then its death
+        if (e.failed || e.end == CoopObstacleEnd::End::part || (thaw && past < kThawUs) ||
+            past >= kEndAskUs + (thaw ? kThawUs : 0) || (e.end == CoopObstacleEnd::End::burn && e.seen_us != 0)) {
+            continue;
+        }
+        out.push_back({address, e.end, e.at});
+    }
+    return out;
+}
+
+std::set<std::uint64_t> Sync::Endings() const {
+    std::set<std::uint64_t> out;
+    for (const auto& [address, e] : endings_) {
+        if (!e.failed) out.insert(address);
+    }
+    return out;
 }
 
 std::vector<std::uint64_t> Sync::Removes() const {

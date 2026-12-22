@@ -1279,6 +1279,31 @@ TEST_CASE("world: a grass tuft cut by another player is deleted when life 0 leav
     CHECK(w.Removes() == std::vector<std::uint64_t>{0x100});
 }
 
+TEST_CASE("world: a thing ending by its own end is not broken, deleted or moved a second time (issue 177)") {
+    WorldSync w;
+    const char* ice = "Obj_RedIce_A_01";
+    const char* floor = "Obj_InsideTheDekuTree_FallingFloor_A_01";
+    const auto walk = [&](std::uint64_t ms, float y) {
+        return Walk(w, ms * kMs, {Thing(0x100, 0x11, std::nullopt, ice),
+                                  Thing(0x200, 0x12, std::nullopt, floor, {2.0f, y, 3.0f})});
+    };
+    walk(1000, 2.0f);
+    walk(5000, 2.0f);
+    w.SetEnding({0x100, 0x200});
+    w.Receive(BreakOf(0x11));
+    std::size_t sent = 0;
+    for (std::uint64_t t = 5100; t < 7000; t += 100) {  // it falls here, by its own AI
+        const auto out = walk(t, 2.0f - static_cast<float>(t - 5000) * 0.01f);
+        sent += Sent<proto::WorldMove>(out).size() + Sent<proto::WorldPlace>(out).size();
+        CHECK(w.Removes().empty());  // red ice has no life: deleted 0.4 s after the break before
+    }
+    CHECK(sent == 0);
+    // Not ended by itself after all: the break is made as before.
+    w.SetEnding({});
+    for (std::uint64_t t = 7000; t < 7700; t += 100) walk(t, -18.0f);
+    CHECK(w.Removes() == std::vector<std::uint64_t>{0x100});
+}
+
 TEST_CASE("world: life 0 read just before the other player's break is their break") {
     // The enemy sharing wrote life 0 into our tuft first; WORLD_BREAK came a walk later.
     WorldSync w;

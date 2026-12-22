@@ -180,9 +180,11 @@ class GameFlagStore final : public FlagStore {
   // Row 1180: a 64-bit key the game's sorted key list (M + 0xc58 count, M + 0xc60 records) has not (no), the list
   // not in (not_yet), else yes. Named flags: yes.
   Known known(FlagKey key) override;
+  const char* refusal() override { return why_; }  // row 2207
 
  private:
   WritableGameMemory& memory_;
+  const char* why_ = "";  // the last write's refusal
 };
 
 }  // namespace coop::host

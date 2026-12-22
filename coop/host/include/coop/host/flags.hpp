@@ -65,6 +65,15 @@ class FlagStore {
   // each frame; the host answers with the value asked. Default: never.
   virtual bool holds(FlagKey) { return false; }
 
+  // True when write_exact() of `entry` is refused by such a hold now: a hold may let some exact writes through (a
+  // held key's 0, HoldFlagStore). A store with other stores under it answers for them too. Default: a held key's
+  // value other than 0.
+  virtual bool holds_exact(const protocol::FlagEntry& entry) { return entry.value != 0 && holds(key_of(entry)); }
+
+  // Row 2207: which layer refused the last write asked of this store, and why, for the log ("" when nothing says).
+  // Read right after the refused write. A store with other stores under it passes theirs on. Default: "".
+  virtual const char* refusal() { return ""; }
+
   // True while the game's write queue for this flag has no room for us (the
   // GameFlagStore keeps half of it for the game's own sets, issue 175): a
   // refused write of it is kept and tried again each frame, and the host
@@ -106,17 +115,17 @@ class HoldFlagStore final : public FlagStore {
 
   std::optional<protocol::FlagEntry> read(FlagKey key) override { return inner_.read(key); }
   bool write(const protocol::FlagEntry& entry) override {
-    if (holds(key_of(entry))) {
-      ++held_;
-      if (held_keys_.size() < 64) held_keys_.push_back(key_of(entry));
-      return false;
-    }
-    return inner_.write(entry);
+    ours_ = own(key_of(entry));
+    return ours_ ? refuse(entry) : inner_.write(entry);
   }
   bool is_count(FlagKey key) override { return inner_.is_count(key); }
   bool is_max(FlagKey key) override { return inner_.is_max(key); }
   bool is_one_way(FlagKey key) override { return inner_.is_one_way(key); }
-  bool holds(FlagKey key) override { return hold_ && hold_(key); }
+  // Ours, or a store's under this one (row 2207: LentPouchStore's hold was hidden here, so in the Boss Rush hall
+  // each waiting item counted as a write failure every frame, and a host answered a guest's find with its old value).
+  bool holds(FlagKey key) override { return own(key) || inner_.holds(key); }
+  bool holds_exact(const protocol::FlagEntry& entry) override { return own_exact(entry) || inner_.holds_exact(entry); }
+  const char* refusal() override { return ours_ ? "HoldFlagStore: held for now" : inner_.refusal(); }
   bool busy(FlagKey key) override { return inner_.busy(key); }
   Known known(FlagKey key) override { return inner_.known(key); }
   // The host's save load (docs/flags.md, "Saves"): a held 1 still waits, a
@@ -124,20 +133,12 @@ class HoldFlagStore final : public FlagStore {
   // no higher than our game's (row 159: a quest step a guest holds while in a
   // dungeon, which the host's save lowers; held, the reset never lowered it).
   bool write_exact(const protocol::FlagEntry& entry) override {
-    if (entry.value != 0 && holds(key_of(entry)) && !lowers(entry)) {
-      ++held_;
-      if (held_keys_.size() < 64) held_keys_.push_back(key_of(entry));
-      return false;
-    }
-    return inner_.write_exact(entry);
+    ours_ = own_exact(entry);
+    return ours_ ? refuse(entry) : inner_.write_exact(entry);
   }
   bool write_load_back(const protocol::FlagEntry& entry) override {
-    if (entry.value != 0 && holds(key_of(entry))) {
-      ++held_;
-      if (held_keys_.size() < 64) held_keys_.push_back(key_of(entry));
-      return false;
-    }
-    return inner_.write_load_back(entry);
+    ours_ = entry.value != 0 && own(key_of(entry));
+    return ours_ ? refuse(entry) : inner_.write_load_back(entry);
   }
 
   // A max-rule Int at or below our game's value (unread: not lowering).
@@ -148,13 +149,24 @@ class HoldFlagStore final : public FlagStore {
     return now && now->kind == protocol::FlagKind::int32 &&
            static_cast<std::int32_t>(entry.value) <= static_cast<std::int32_t>(now->value);
   }
-  // Writes refused so far, and their flags (at most 64).
+  // Writes this hold refused so far (not those of a store under it), and their flags (at most 64).
   std::uint64_t held() const { return held_; }
   const std::vector<FlagKey>& held_keys() const { return held_keys_; }
 
  private:
+  bool own(FlagKey key) const { return hold_ && hold_(key); }
+  bool own_exact(const protocol::FlagEntry& entry) {
+    return entry.value != 0 && own(key_of(entry)) && !lowers(entry);
+  }
+  bool refuse(const protocol::FlagEntry& entry) {
+    ++held_;
+    if (held_keys_.size() < 64) held_keys_.push_back(key_of(entry));
+    return false;
+  }
+
   FlagStore& inner_;
   Hold hold_;
+  bool ours_ = false;  // the last write was refused by this hold (refusal)
   std::uint64_t held_ = 0;
   std::vector<FlagKey> held_keys_;
 };

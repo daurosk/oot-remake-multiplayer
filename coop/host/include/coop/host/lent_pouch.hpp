@@ -71,6 +71,11 @@ class LentPouchStore final : public FlagStore {
   bool is_count(FlagKey key) override { return inner_.is_count(key); }
   bool is_max(FlagKey key) override { return inner_.is_max(key); }
   bool holds(FlagKey key) override { return lends(key) || inner_.holds(key); }
+  // In the hall a 0 waits too (write_exact).
+  bool holds_exact(const protocol::FlagEntry& entry) override {
+    return lends(key_of(entry)) || inner_.holds_exact(entry);
+  }
+  const char* refusal() override { return ours_ ? "LentPouchStore: in the Boss Rush hall" : inner_.refusal(); }
   bool busy(FlagKey key) override { return inner_.busy(key); }
   Known known(FlagKey key) override { return inner_.known(key); }
   bool is_one_way(FlagKey key) override { return inner_.is_one_way(key); }
@@ -79,6 +84,7 @@ class LentPouchStore final : public FlagStore {
   bool lends(FlagKey key) const { return pouch_.on() && LentPouch::is_item(key); }
   FlagStore& inner_;
   const LentPouch& pouch_;
+  bool ours_ = false;  // the last write was refused for the hall (refusal)
 };
 
 }  // namespace coop::host

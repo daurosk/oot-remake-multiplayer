@@ -389,7 +389,7 @@ function Get-ProblemRecordWhen([string]$Record) {
 # own 'run_id:' line, $null when none does. The whole log is looked through: a game Longshot started again (the Insert
 # menu's Restart now, a mod change) goes on in the same squadala-run.log, so the run's id can be thousands of lines in; only
 # that run's lines are returned, up to the next run's id. A record without a run_id: the log it names, only when that log
-# has no id either (the name longshot_log.txt goes to the next run at every start: never another run's lines).
+# has no id either (Longshot's own log name goes to the next run at every start: never another run's lines).
 # Read a line at a time as UTF-8 (as Get-ProblemLogNames reads the names masked in these lines), and of a huge run only its
 # first $ProblemRunHead and last $ProblemRunTail lines are kept.
 $script:ProblemRunIdLine = '^\s*(?:\[[^\]]*\]\s*)*run_id:\s*([0-9a-f]{16,})\s*$'

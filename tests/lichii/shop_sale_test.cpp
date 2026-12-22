@@ -181,3 +181,19 @@ TEST_CASE("fairy gifts: another player's gift waits only while our Link is in an
     CHECK_FALSE(CoopShopSale::GiftWaits(0xbc9cec9b, false));
     CHECK_FALSE(CoopShopSale::GiftWaits(kOther, true));
 }
+
+TEST_CASE("shop sale: the store passes on what the ones under it hold, know and refuse (rows 1180, 2207)") {
+    class Under final : public Ints {
+    public:
+        bool holds(FlagKey key) override { return key.hash == kOther; }
+        bool holds_exact(const proto::FlagEntry& e) override { return e.key.hash == kOther; }
+        Known known(FlagKey key) override { return key.hash == kOther ? Known::no : Known::yes; }
+        const char* refusal() override { return "under"; }
+    } under;
+    CoopShopSale::Store store(under);
+    CHECK(store.holds(FlagKey(kOther, 0)));
+    CHECK(store.holds_exact(Count(kOther, 0)));
+    CHECK(store.known(FlagKey(kOther, 0)) == coop::host::FlagStore::Known::no);
+    CHECK(store.known(FlagKey(kGoronChild3, 0)) == coop::host::FlagStore::Known::yes);
+    CHECK(std::string(store.refusal()) == "under");
+}

@@ -317,6 +317,51 @@ TEST_CASE("rogue level P1: what a player owes: a joiner at most 5 picks, the old
     CHECK(edge.Dropped() == 0);
 }
 
+TEST_CASE("trial-midrun P4: a rejoin of the same run keeps my picks and owes only later levels") {
+    lv::Kept kept;
+    CHECK_FALSE(kept.For(0));   // (nothing kept)
+    CHECK_FALSE(kept.For(77));
+    kept.run_id = 77;
+    CHECK(kept.For(77));
+    CHECK_FALSE(kept.For(78));   // (another run)
+    kept.picks.rows = {{lv::kGrantHeart, 2}};
+    CHECK(kept.Began(77));
+    CHECK(kept.Began(77));   // (the first rejoin was given up on its way: the next one still has my picks)
+    CHECK(kept.picks.Level(lv::kGrantHeart) == 2);
+    CHECK_FALSE(kept.Began(78));
+    CHECK_FALSE(kept.For(77));   // (another run began: dropped)
+    CHECK(kept.picks.rows.empty());
+    lv::Ledger same{6};
+    CHECK(same.Due(6).empty());   // (rejoined at the level answered: nothing owed)
+    CHECK(same.Dropped() == 0);
+    CHECK(same.Due(7) == std::vector<int>{7});
+    lv::Ledger later{6};
+    CHECK(later.Due(9) == std::vector<int>{7, 8, 9});
+    CHECK(later.Dropped() == 0);
+    lv::Ledger long_away{6};
+    CHECK(long_away.Due(14) == std::vector<int>{10, 11, 12, 13, 14});   // (the cap of 5 holds)
+    CHECK(long_away.Dropped() == 3);
+    lv::Ledger none{1};   // (left before any pick: as a joiner)
+    CHECK(none.Due(4) == std::vector<int>{2, 3, 4});
+}
+
+TEST_CASE("trial-midrun P4: the gifts my kept picks stand for: every grant level from 1, arsenal rows none") {
+    std::uint8_t ice = 0, other = 0;
+    for (const lv::Row& r : lv::Table()) {
+        if (lv::ArsenalId(r.id) == "ice_arrow") ice = r.id;
+        else if (other == 0 && !lv::ArsenalId(r.id).empty()) other = r.id;
+    }
+    REQUIRE(ice != 0);
+    REQUIRE(other != 0);
+    lv::Picks p;
+    p.rows = {{lv::kGrantHeart, 2}, {other, 3}, {lv::kGrantBombs, 3}, {ice, 2}, {lv::kGrantAdult, 1}};
+    const std::vector<std::pair<std::uint8_t, int>> want{
+        {lv::kGrantHeart, 1}, {lv::kGrantHeart, 2}, {lv::kGrantBombs, 1},    {lv::kGrantBombs, 2},
+        {lv::kGrantBombs, 3}, {lv::kGrantIceArrow, 1}, {lv::kGrantAdult, 1}};
+    CHECK(lv::GiftsOf(p) == want);
+    CHECK(lv::GiftsOf(lv::Picks{}).empty());
+}
+
 TEST_CASE("rogue level P1: the shield takes an enemy's hit on my Link while my pick is open, nothing else") {
     CHECK(lv::ShieldTakes(8, true, true, true) == 0);
     CHECK(lv::ShieldTakes(8, false, true, true) == 8);    // pick closed

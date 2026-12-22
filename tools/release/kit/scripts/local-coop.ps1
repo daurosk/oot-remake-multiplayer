@@ -33,7 +33,7 @@ if (-not (Get-Command Get-KitMemoryProblem -ErrorAction SilentlyContinue)) { . (
 $script:KitLocalLinkedPattern = '^(?i)(.+\.(exe|dll|bin|idx|png)|exefs_patches\.txt|longshot_title\.txt|coop-built-from\.txt)$'
 # The folders a game does not start without (its files, the mods its built code needs).
 $script:KitLocalDirsNeeded = @('romfs', 'mods')
-$script:KitLocalKeys = @('LICHII_COOP_PAD', 'LICHII_COOP_KEYBOARD', 'LICHII_COOP_COLOR')
+$script:KitLocalKeys = @('LICHII_COOP_PAD', 'LICHII_COOP_KEYBOARD', 'LICHII_COOP_AIM_STICK', 'LICHII_COOP_COLOR')
 # Every variable a game of the session starts with (Set-KitLocalEnvironment), put back after the starts.
 $script:KitLocalRunKeys = $script:KitLocalKeys + @('OOT_COOP_LOCAL_HOST', 'HOS_WINDOW_NOACTIVATE', 'HOS_FULLSCREEN', 'HOS_FPS_MAX',
     'HOS_ASPECT', 'HOS_OUTPUT_RES', 'HOS_WINDOW_SIZE', 'HOS_FOV_DEFAULT', 'LONGSHOT_SET', 'HOS_COOP_WINDOW_RECT',

@@ -15,6 +15,9 @@
 //    "<name> took <row> <level>" when another player's value gains a level.
 //  - Run end (over, result, leaving, idle): pending picks dropped, the screen closed and unloaded, every row a pick
 //    armed disarmed; my MOD_DATA value is cleared when my result card closes (else at idle).
+//  - Leave run / a lost link, then Rejoin run (design-trial-midrun-players-0152 phase 4): my picks of that run (and the
+//    rerolls left) are kept in this game's memory; the same run id takes them back, armed and given again in the arena,
+//    and only later levels are owed (at most 5). Another run id, or the game closed: nothing kept.
 //  - P2: the run HUD (coop_rogue_hud.h) lives with the pick screen; the result card (coop_rogue_result.h) is made at
 //    my run's over/result once both are unloaded, A closes it (OnPad).
 // Mode off (no run): Step, OnPad, Shield and Busy return in their first line; nothing is made, set or held.

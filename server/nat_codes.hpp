@@ -89,6 +89,8 @@ enum class CodeError {
 };
 // One line for a person ("This is not an invite code: ...").
 std::string explain(CodeError error);
+// The same for an invite code given to the game's own Join (no Join.bat, no server window there).
+std::string explain_invite(CodeError error);
 
 // --- Invite code ---
 struct Invite {

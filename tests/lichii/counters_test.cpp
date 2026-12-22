@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <deque>
@@ -1180,4 +1181,131 @@ TEST_CASE("counters: design-looping-movers-phase-0143 phase 1: a Fire Temple flo
     Run({&a}, time, 240.0);
     CHECK(a.pause_ends.size() > 12);
     CHECK(a.sync.Writes() == 0);
+}
+
+namespace {
+// design-sync-holes-sweep-0152 phase 4: a Shadow Temple guillotine (Obj_ShadowTemple_Guillotine_A_01). Two plain counter
+// nodes, its top and its bottom wait, with the fall and the rise between them. The five placed ones wait 30 frames at
+// both ends, or 15 (the two fast ones). The fall and rise times are the test's own (not read from the pack).
+struct Guillotine {
+    std::uint8_t self = 1;
+    int wait = 0;  // the wait both nodes read: 0 with its placement in the room table, -1 without
+    float length = 30.0f;
+    int state = 0;  // top wait, fall, bottom wait, rise
+    double left = 0.0;
+    std::array<float, 2> remaining{};
+    int stall = 0;  // frames its game stands still (a hitch)
+    CounterSync sync;
+    std::vector<proto::PlatformCounter> sent;
+    std::vector<double> falls;
+
+    void Step(double now) {
+        if (stall > 0) {
+            --stall;
+            return;
+        }
+        if (state % 2 == 0) {
+            float& r = remaining[static_cast<std::size_t>(state / 2)];
+            r -= 1.0f;
+            if (r <= 0.0f) {
+                if (state == 0) {
+                    falls.push_back(now);
+                }
+                left = state == 0 ? 0.4 : 1.0;
+                ++state;
+            }
+            return;
+        }
+        left -= 1.0 / 60.0;
+        if (left <= 0.0) {
+            state = (state + 1) % 4;
+            remaining[static_cast<std::size_t>(state / 2)] = length;
+        }
+    }
+    void Tick(std::uint64_t time_us) {
+        std::vector<Seen> seen;
+        for (std::size_t i = 0; i < 2; ++i) {
+            Seen s;
+            s.node = 0x2140002000 + 0x100 * i;
+            s.owner_hash = kHash;
+            s.owner_name = "Obj_ShadowTemple_Guillotine_A_01";
+            s.remaining = remaining[i];
+            s.duration = length;
+            s.key = KeyOf(kHash, length, s.node, 0x2140001f00);
+            s.wait = wait;
+            seen.push_back(s);
+        }
+        CounterSync::Out out;
+        sync.Tick("ShadowTemple", self, time_us, seen, false, out, {});
+        for (auto& m : out.send) {
+            sent.push_back(std::get<proto::PlatformCounter>(m));
+        }
+        for (const auto& w : out.writes) {
+            remaining[w.node == 0x2140002000 ? 0 : 1] = w.remaining;
+        }
+    }
+};
+
+// Two games' guillotine for three minutes, the second 0.7 s behind and hitching 10 frames every 9 s, messages 80 ms
+// late: the mean gap between the second's falls and the first's nearest, over the last minute.
+double MeanFallGap(float length, int wait) {
+    std::array<Guillotine, 2> g;
+    for (std::size_t i = 0; i < 2; ++i) {
+        g[i].self = static_cast<std::uint8_t>(i + 1);
+        g[i].wait = wait;
+        g[i].length = length;
+        g[i].remaining[0] = length;
+    }
+    g[1].stall = 42;
+    std::vector<std::pair<std::uint64_t, proto::PlatformCounter>> flight;
+    std::uint64_t time = 1'000'000;
+    for (int f = 1; f <= 60 * 180; ++f) {
+        time += 16'667;
+        if (f % 540 == 0) {
+            g[1].stall = 10;
+        }
+        for (Guillotine& x : g) {
+            x.Step(static_cast<double>(time) / 1e6);
+            x.Tick(time);
+            for (auto& m : x.sent) {
+                m.player_number = x.self;
+                flight.push_back({time + 80'000, m});
+            }
+            x.sent.clear();
+        }
+        std::erase_if(flight, [&](const auto& m) {
+            if (m.first > time) {
+                return false;
+            }
+            g[m.second.player_number == 1 ? 1 : 0].sync.Receive(m.second);
+            return true;
+        });
+    }
+    const double end = static_cast<double>(time) / 1e6;
+    double sum = 0.0;
+    int count = 0;
+    for (const double b : g[1].falls) {
+        if (b > end - 60.0 && b < end - 3.0) {
+            double best = 1e9;
+            for (const double a : g[0].falls) {
+                best = std::min(best, std::fabs(a - b));
+            }
+            sum += best;
+            ++count;
+        }
+    }
+    return count > 10 ? sum / count : 1e9;
+}
+}  // namespace
+
+TEST_CASE("counters: design-sync-holes-sweep-0152 phase 4: a placed guillotine falls with the leader's, hitches or not") {
+    for (const float length : {30.0f, 15.0f}) {
+        CAPTURE(length);
+        const double placed = MeanFallGap(length, 0);
+        const double before = MeanFallGap(length, -1);  // no placement: the period rule only
+        CAPTURE(placed);
+        CAPTURE(before);
+        CHECK(placed < 0.1);
+        CHECK(placed < before);
+    }
 }

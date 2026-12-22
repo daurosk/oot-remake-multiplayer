@@ -358,3 +358,23 @@ TEST_CASE("rogue link P2: fairy_guardian's heal is the Link side's (its fairy th
     CHECK(*o.life == 12);
     CHECK(Has(o, rl::kHealFullKey));
 }
+
+TEST_CASE("rogue link P2: one ready farores_step drops one hit, published again or not (fix-audit-low-0152)") {
+    rl::StepGate g;
+    CHECK_FALSE(g.Take());
+    g.Publish(true);
+    CHECK(g.Ready());
+    CHECK(g.Take());
+    g.Publish(true);  // the Loadout has not seen the hit yet: still ready there
+    CHECK_FALSE(g.Ready());
+    CHECK_FALSE(g.Take());
+    g.Publish(false);
+    CHECK(g.TakeUsed());  // the Step sees the hit, once
+    CHECK_FALSE(g.TakeUsed());
+    g.Publish(true);  // the cooldown passed
+    CHECK(g.Take());
+    CHECK(g.TakeUsed());
+    g.Publish(true);
+    g.Publish(false);  // the row went
+    CHECK_FALSE(g.Take());
+}

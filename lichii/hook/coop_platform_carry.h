@@ -186,6 +186,7 @@ inline constexpr std::uint64_t kLeadMs = 50;
 inline constexpr float kMaxLeadM = 0.2f;
 // A lift that stands still this long well away from both ends of its way is stopped by its motor, not by a wait.
 inline constexpr std::uint64_t kStoppedMs = 3000;
+inline constexpr std::uint32_t kSaidStops = 8;  // a lift's mid-way stops said in the log, each with its "moves again"
 inline constexpr float kMidWayM = 0.4f;  // over the slow last stretch of Dodongo's pillar (DecelDistance 0.25)
 
 struct MotorLift {
@@ -267,11 +268,16 @@ public:
                 k.moved_ms = now_ms;
                 if (k.stopped) {
                     k.stopped = false;
-                    notes.push_back(std::string(l.solid->name) + ": moves again");
+                    if (k.stops <= kSaidStops) {
+                        notes.push_back(std::string(l.solid->name) + ": moves again");
+                    }
                 }
             } else if (!k.stopped && now_ms >= k.moved_ms + kStoppedMs && y > k.low + kMidWayM &&
                        y < k.high - kMidWayM) {
                 k.stopped = true;
+                if (++k.stops > kSaidStops) {
+                    continue;  // (a lift that rests between floors: said often enough)
+                }
                 char buf[200];
                 std::snprintf(buf, sizeof(buf),
                               ": stopped mid-way (%.2f m over its lowest, %.2f m under its highest place): its motor or "
@@ -340,6 +346,7 @@ private:
         float moved_y = 0.0f;
         std::uint64_t moved_ms = 0;
         bool stopped = false;
+        std::uint32_t stops = 0;  // mid-way stops since it was first seen
     };
     mutable std::mutex mutex_;
     std::map<std::uint64_t, Kept> kept_;

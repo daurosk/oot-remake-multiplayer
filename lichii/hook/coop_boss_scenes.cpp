@@ -657,7 +657,11 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
             // The design, C2: a copy's game asks the boss's owner to start it. Our game, the owner, in the area: our
             // own start asked (held at the request, it starts it for the area at a shared time); anyone else waits.
             const Boss& bb = kBosses[s->boss];
-            if (f.phase == Phase::none && local.boss_ours == true && local.scene && local.scene == s->scene &&
+            // (Not in the area, or our place not known: the asker starts it itself after kJoinUs. A boss with no room of
+            // its own, Ganondorf or Ganon: the whole scene is the fight's.)
+            const bool in_area = RoomOf(bb) == nullptr ||
+                                 (local.scene && local.position && InArea(bb, s->scene, at, *local.scene, *local.position));
+            if (f.phase == Phase::none && local.boss_ours == true && local.scene && local.scene == s->scene && in_area &&
                 !out.play) {
                 const std::string_view own = AskedSetting(s->boss, "Appear");
                 out.play = std::string(!own.empty() ? own : !bb.intro_asks[0].empty() ? bb.intro_asks[0] : bb.intro);
@@ -1104,11 +1108,18 @@ void Director::ScheduleStep(std::uint8_t b, const Local& local, std::uint64_t no
             }
         }
     }
-    if (b >= kHeldRows && f.asked_owner_at > 1 && now_us - f.asked_owner_at >= kJoinUs && !out.play) {
+    const CoopBoss::Room* asked_room = RoomOf(boss);
+    if ((b >= kHeldRows || asked_room != nullptr) && f.asked_owner_at > 1 && now_us - f.asked_owner_at >= kJoinUs &&
+        !out.play) {
         // E2: our copy asked the owner to start a stage change and no start came within kJoinUs (the owner was busy,
-        // or its game had moved on): the stage's own logic may ask it only once, so our game starts it now.
+        // or its game had moved on): the stage's own logic may ask it only once, so our game starts it now. A room
+        // boss's intro too (its room's or door's setting may be asked once; its owner may be out of the area: Take),
+        // while our Link is still in the area.
         f.asked_owner_at = 1;  // (said once)
-        if (f.phase == Phase::none) {
+        const bool here = asked_room == nullptr ||
+                          (local.scene && local.position &&
+                           InArea(boss, asked_room->scene, std::nullopt, *local.scene, *local.position));
+        if (f.phase == Phase::none && here) {
             const Request again{f.asked_owner_name, false, false};
             out.log.push_back(std::string(boss.intro) + ": no start from the boss's owner within " +
                               std::to_string(kJoinUs / 1'000'000) + " s: we start it (" + again.name + ")");

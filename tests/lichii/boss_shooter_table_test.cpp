@@ -1470,7 +1470,8 @@ TEST_CASE("boss rally P-A: the owner makes one return per shot, from the aimed p
     // P3 swings 6 m from a ball flying at P2: refused.
     CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 6.0f}, 3, 2, 2000) == Table::Verdict::too_far);
     CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 1, 0.5f}, 3, 2, 2000) == Table::Verdict::stale);  // an older shoot
-    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 2, 2000) == Table::Verdict::applied);
+    // fix-audit-low-0152: hit 1.9 m from his feet, read a walk later at 20 fps (19.2 m/s for 0.1 s): counts.
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.9f + 1.92f}, 3, 2, 2000) == Table::Verdict::applied);
     CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 0.0f}, 2, 2, 2001) == Table::Verdict::repeat);  // the first won
     // P-C R2: the reflect waits for the next pick in slot 0 (Picked).
     CHECK_FALSE(t.Step(g, false, 0, kMain, 2010));

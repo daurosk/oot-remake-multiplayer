@@ -479,6 +479,12 @@ TEST_CASE("motor lift: a stop mid-way is said once, a wait at either end never")
     CHECK(lines == 1);
     run(98.2f, 1);
     CHECK(lines == 2);  // moves again
+    // fix-audit-low-0152: a lift that rests between floors is said 8 times, not for ever.
+    for (int i = 0; i < 20; ++i) {
+        run(98.3f, 100);
+        run(98.2f, 1);
+    }
+    CHECK(lines == 2 * CoopPlatformCarry::kSaidStops);
 }
 
 TEST_CASE("platform carry: the Shadow Temple ship carries whoever stands on its deck, a lift keeps its circle") {

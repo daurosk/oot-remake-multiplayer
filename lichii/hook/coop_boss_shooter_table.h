@@ -236,7 +236,10 @@ public:
     // The owner: a held return whose sleep the game refused is asked again this often, this long at most.
     static constexpr std::uint64_t kHeldAgainMs = 30;
     static constexpr std::uint64_t kHeldKeepMs = 2000;
-    static constexpr float kNearM = 2.0f;   // the owner: a player not the ball's target counts only this near it (PA-6)
+    // The owner: a player not the ball's target counts only this near it (PA-6). The distance is read on the walk after
+    // the hit (every two frames), from Link's feet: an estimated 1.5 to 2 m at the hit (not measured), and the ball flies on at 7.2 to 19.2 m/s
+    // (the bosses' LightBallSpeed, LightBallSpeedAtStrongParry): up to 1.3 m more at 30 fps, 1.9 m at 20 fps.
+    static constexpr float kNearM = 4.0f;
     static constexpr float kEndM = 1.5f;    // a copy: a reflected ball ends this near its boss (PA-5)
     static constexpr std::uint64_t kReflectedKeepMs = 5000;  // a copy: a reflected ball not ended is let go
     // design-boss-rally-0151 P-C (R2): the owner's reflect of another player's return waits this long at most for

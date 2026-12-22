@@ -50,6 +50,10 @@ std::string_view Text(Verdict v);  // "ok", "actor not allowed", "too many alive
 // DROP_SPAWN (fix-spawn-grief-0144 item 3): the pickups a game shares (coop_drops.cpp kDrops); anything else refused.
 bool IsDropActor(std::string_view actor);
 std::span<const std::string_view> DropActors();
+// fix-rando-owed-token-item-0152: what a Gold Skulltula leaves: its token (Obj_Token_Gold, a seed's falling
+// Obj_Token_Gold_Fall) or a seed's item in its place (Obj_<pickup>_GS, Obj_<pickup>_GH). In a DROP_SPAWN only with a
+// placed source, the Skulltula: it names the item for a game whose own copy left none.
+bool IsSkulltulaDropActor(std::string_view actor);
 
 // A plain rate: a burst, then one each refill_us (the theoretical arrival time of the next one). Not thread safe.
 class Rate {

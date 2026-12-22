@@ -178,6 +178,7 @@
 #include "coop_scrub_sale.h"
 #include "coop_bean_spots.h"
 #include "coop_shop_sale.h"
+#include "coop_silver_count.h"
 #include "coop_scrub_talk.h"
 #include "coop_sites.h"
 #include "coop_svc.h"
@@ -755,8 +756,8 @@ public:
         shop_sale_ = once_.shop_sale;
         if (flag_error.empty() && once_.gifts) {  // one-time gifts (coop_shop_sale.h kOnceGifts): once for the group
             const std::size_t added = CoopShopSale::MergeGifts(session.shared);
-            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs, "
-                           "randomizer: silver rupee items)", added);
+            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs)",
+                     added);
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
@@ -1074,9 +1075,6 @@ public:
         }
         if (sharing_ && once_.gifts) {  // a one-time gift (coop_shop_sale.h kOnceGifts): given once for everyone
             for (const auto& f : CoopShopSale::kOnceGifts) {
-                session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
-            }
-            for (const auto& f : CoopShopSale::kSilverCounts) {  // a seed's silver rupee items count for everyone
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
         }
@@ -2882,6 +2880,14 @@ public:
             } else {
                 pickup_share_.Off();
                 chest_flags_.clear();
+            }
+        }
+        // fix-rando-silver-same-moment-0152: a seed's silver rupee rooms, from the group's shared number.
+        if (world != nullptr && game_store && sharing_ && once_.items) {
+            for (const auto& line : silver_count_.Frame(*game_store,
+                                                        reading.has_value() && load_mend_.ready() && !OurLinkInEvent(reading),
+                                                        CoopEvery::NowUs())) {
+                LOG_INFO(Core, "coop: {}", line);
             }
         }
         if (!reading) CoopTime::Loading(report.server_now_us);  // issue 159: a reload, a death
@@ -4797,6 +4803,7 @@ private:
     std::uint32_t samples_seq_ = 0;
     std::uint64_t presents_ = 0;
     coop::host::LoadMend load_mend_;  // issue 138: when ItemFlagStore grants and mends
+    CoopSilverCount::Counter silver_count_;  // a seed's silver rupee rooms (coop_silver_count.h)
     CoopPickupShare::Share pickup_share_;  // design-shared-pickups-0143: item pickups shared (the host's rule)
     // P2 part B: every chest's opened flag as last read (empty: read again first), and the ones the flag share
     // wrote here for another player lately (steady us).

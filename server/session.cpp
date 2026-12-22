@@ -1508,8 +1508,11 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   if (const auto* drop = std::get_if<DropSpawn>(&message)) {
     // fix-spawn-grief-0144 item 3: a pickup the games share, in the sender's own scene, at a game's rate.
     bool fast = false;
-    const char* why = !protocol::spawn_guard::IsDropActor(drop->actor) ? "no shared pickup"
-                      : drop->scene != c.scene                         ? "another scene"
+    // fix-rando-owed-token-item-0152: or what a placed Gold Skulltula left, named for the games that owe it.
+    const bool skulltula = (drop->flags & drop_spawn::sourced) != 0 && drop->source.kind == ObjectKind::placed &&
+                           protocol::spawn_guard::IsSkulltulaDropActor(drop->actor);
+    const char* why = !skulltula && !protocol::spawn_guard::IsDropActor(drop->actor) ? "no shared pickup"
+                      : drop->scene != c.scene                                       ? "another scene"
                       : (fast = !c.drop_rate.Take(now_us, protocol::spawn_guard::kDropBurst,
                                                   protocol::spawn_guard::kDropRefillUs))
                           ? "too fast"
@@ -1522,7 +1525,8 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     }
   }
   if (const auto* drop = std::get_if<DropSpawn>(&message);
-      drop != nullptr && (drop->flags & drop_spawn::sourced) != 0) {
+      drop != nullptr && (drop->flags & drop_spawn::sourced) != 0 &&
+      protocol::spawn_guard::IsDropActor(drop->actor)) {  // (a Skulltula's named item is no roll: every word passes)
     auto& sources = drop_sources_[drop->scene];
     if (sources.size() >= kMaxDropSources && !sources.contains(drop->source)) sources.clear();
     const auto [first, added] = sources.try_emplace(drop->source, c.number);

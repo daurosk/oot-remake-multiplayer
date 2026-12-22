@@ -34,6 +34,16 @@ TEST_CASE("spawn guard: the kinds of a made actor") {
   CHECK(KindOf(std::string(65, 'E'), false) == Kind::refused);
 }
 
+TEST_CASE("spawn guard: what a Gold Skulltula leaves (fix-rando-owed-token-item-0152)") {
+  for (const char* n : {"Obj_Token_Gold", "Obj_Token_Gold_Fall", "Obj_Bomb_GS", "Obj_Rupee_Red_GH"}) {
+    CHECK_MESSAGE(IsSkulltulaDropActor(n), n);
+    CHECK_FALSE_MESSAGE(IsDropActor(n), n);
+  }
+  for (const char* n : {"", "Obj_GS", "Obj__GS/..", "Obj_a b_GS", "Enemy_Moblin_GS", "Obj_Heart", "Item_Bomb"}) {
+    CHECK_FALSE_MESSAGE(IsSkulltulaDropActor(n), n);
+  }
+}
+
 TEST_CASE("spawn guard: a maker's budget (burst, refill, live, trial)") {
   Budget b;
   std::uint64_t now = 1'000'000;

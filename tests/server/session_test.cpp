@@ -15796,6 +15796,30 @@ TEST_CASE("fix-spawn-grief-0144: the host's Trial run raises the enemy caps, a g
   CHECK(h.session.object_count() == 48);
 }
 
+TEST_CASE("fix-rando-owed-token-item-0152: a Gold Skulltula's seed item is named through the server, by placed source only") {
+  ObjectHarness h;
+  h.receive(1, sample_in("Graveyard"), kChannelPlayerSamples);
+  h.receive(2, sample_in("Graveyard"), kChannelPlayerSamples);
+  h.receive(3, sample_in("Graveyard"), kChannelPlayerSamples);
+  h.clear();
+  const ObjectId skulltula{ObjectKind::placed, 0, 0x7d0c91bb1c9a4ce5};
+  DropSpawn d{0, ObjectId{ObjectKind::made, 3, 5}, "Graveyard", "Obj_Bomb_GS", {1.0f, 0.0f, 0.0f}, 5,
+              drop_spawn::sourced, skulltula};
+  h.receive(3, d, kChannelOwnership);
+  h.receive(3, d, kChannelOwnership);  // told again for a player who came in
+  CHECK(messages_to<DropSpawn>(h, 1).size() == 2);
+  d.id.maker = 2;
+  h.receive(2, d, kChannelOwnership);  // another game that has it too: no roll, nothing withheld
+  CHECK(messages_to<DropSpawn>(h, 1).size() == 3);
+  CHECK(h.session.stats().drop_refused == 0);
+  d.source = {ObjectKind::made, 2, 9};
+  h.receive(2, d, kChannelOwnership);
+  d.flags = 0, d.source = {};
+  h.receive(2, d, kChannelOwnership);
+  CHECK(messages_to<DropSpawn>(h, 1).size() == 3);
+  CHECK(h.session.stats().drop_refused == 2);
+}
+
 TEST_CASE("fix-spawn-grief-0144: DROP_SPAWN only of a shared pickup, in the sender's scene, at a game's rate") {
   ObjectHarness h;
   h.receive(1, sample_in("Graveyard"), kChannelPlayerSamples);

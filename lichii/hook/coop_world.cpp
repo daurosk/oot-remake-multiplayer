@@ -1343,6 +1343,12 @@ void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
             out.lives.push_back({o.address, 0, 0, {}});
         }
         o.life_written_us = now_us;
+        // census-families-rest-0152 p12 review: the breaker threw it and its moves came with its break (both in one
+        // walk after a stall, or held by KeepsForTrigger), so Move never followed them: still its mover's roll.
+        if (const auto r = remote_.find(o.hash); !o.ours && !o.hung && r != remote_.end() && !r->second.place &&
+                                                 !r->second.samples.empty() && r->second.player == b.player) {
+            o.followed_us = now_us;
+        }
         out.notes.push_back(Line("world: %016llx %s broken by another player%s", o.hash, o.name,
                                  o.life ? "" : " (no life: deleted after a wait)"));
         if (b.player != 0 && o.name.starts_with("Obj_Pot_")) {

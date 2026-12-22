@@ -2463,6 +2463,39 @@ TEST_CASE("world: census p12: a palm fruit's break is shared once, its fall neve
     CHECK(std::find(gone.begin(), gone.end(), 0x100) != gone.end());
 }
 
+// census-families-rest-0152 p12 review: a thrower's moves and its break in one walk of ours still name it the mover (its
+// game rolls the drop, not ours); a break in place, or one after the thing was put down, does not.
+TEST_CASE("world: census p12: a throw whose moves come with its break is still its mover's") {
+    const auto moved = [](bool moves, std::uint8_t mover, bool place) {
+        WorldSync w;
+        Walk(w, 1000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        Walk(w, 5000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        if (moves) {
+            w.Receive(MoveOf(0x11, 5010 * kMs, 1.2f, mover));
+            w.Receive(MoveOf(0x11, 5060 * kMs, 1.5f, mover));
+        }
+        if (place) {
+            proto::WorldPlace p;
+            p.scene = kScene;
+            p.hash = 0x11;
+            p.player_number = mover;
+            p.position = {1.5f, 2.0f, 3.0f};
+            w.Receive(p);
+        }
+        auto b = BreakOf(0x11);
+        b.player_number = 1;
+        w.Receive(b);
+        const auto out = Walk(w, 5100 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        CHECK(out.lives.size() == 1);
+        CHECK(w.BreakWritten(0x100));
+        return w.MovedByOther(0x100, 5100 * kMs);
+    };
+    CHECK(moved(true, 1, false));
+    CHECK_FALSE(moved(false, 1, false));  // broken in place
+    CHECK_FALSE(moved(true, 2, false));   // someone else's old moves
+    CHECK_FALSE(moved(true, 1, true));    // put down first
+}
+
 // ------------------------------------------------- breakables-2
 
 namespace {

@@ -1767,6 +1767,66 @@ TEST_CASE("unstuck fall loop: a same-scene partner is asked first, refused, no a
     }
 }
 
+TEST_CASE("unstuck fall loop: an ask that fails during an event waits for its end, then the target (0152)") {
+    const FallOther saria{2, "Saria", std::string("IceCavern"), Vec{5, 0, 0}};
+    UnstuckIn in = Free("IceCavern", 0, 100, 0);
+    in.local.event = true;
+    const bool held = CoopTeleport::FallHeld(in);
+    REQUIRE(held);
+    {
+        FallRescue r;  // the answer comes in our cutscene (Trip::Accepted refuses it): one result, kept
+        r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        CHECK(r.Tick(true, held, std::nullopt, false, 2 * kS).kind == FallRescue::Kind::none);
+        CHECK(r.Asking());
+        CHECK(r.Tick(true, held, std::nullopt, std::nullopt, 40 * kS).kind == FallRescue::Kind::none);
+        const auto s = r.Tick(true, false, saria, std::nullopt, 41 * kS);
+        CHECK(s.kind == FallRescue::Kind::to_target);
+        CHECK(s.why == FallRescue::Why::refused);
+        CHECK_FALSE(r.Asking());
+    }
+    {
+        FallRescue r;  // the time runs out in the cutscene
+        r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        CHECK(r.Tick(true, held, std::nullopt, std::nullopt, 1 * kS + FallRescue::kAnswerUs).kind ==
+              FallRescue::Kind::none);
+        const auto s = r.Tick(true, false, std::nullopt, std::nullopt, 20 * kS);
+        CHECK(s.kind == FallRescue::Kind::to_target);
+        CHECK(s.why == FallRescue::Why::no_answer);
+    }
+    {
+        FallRescue r;  // a late move beside them still counts: no second move to the target
+        r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        r.Tick(true, held, std::nullopt, std::nullopt, 12 * kS);
+        CHECK(r.Tick(true, held, std::nullopt, true, 13 * kS).kind == FallRescue::Kind::beside);
+        CHECK_FALSE(r.Asking());
+    }
+    {
+        FallRescue r;  // teleport off: the target next, the partner is not asked again every frame
+        r.Tick(true, false, saria, std::nullopt, 1 * kS);
+        r.NotAsked();
+        const auto s = r.Tick(true, false, saria, std::nullopt, 1 * kS + 16'000);
+        CHECK(s.kind == FallRescue::Kind::to_target);
+        CHECK(s.why == FallRescue::Why::not_asked);
+    }
+}
+
+TEST_CASE("unstuck fall loop: an event longer than the window does not use the loop up (0152)") {
+    const std::optional<std::string> scene = "IceCavern";
+    FallLoop f;
+    f.Add(156, scene, 1 * kS);
+    f.Add(0, scene, 2 * kS);
+    f.Add(156, scene, 3 * kS);
+    f.Add(0, scene, 4 * kS);
+    f.Add(156, scene, 5 * kS);
+    REQUIRE(f.Due());
+    for (int t = 6; t <= 65; ++t) f.Add(0, scene, t * kS, true);  // a minute of cutscene
+    CHECK(f.Due());
+    f.Add(0, scene, 94 * kS);
+    CHECK(f.Due());
+    f.Add(0, scene, 95 * kS);  // 30 s outside the event: given up as before
+    CHECK_FALSE(f.Due());
+}
+
 TEST_CASE("unstuck fall loop: a same-scene-only Beside never loads: an answer from another scene ends the trip") {
     const auto here = At("IceCavern", 0, 0, 0);
     Trip trip;

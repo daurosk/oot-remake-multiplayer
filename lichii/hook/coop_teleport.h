@@ -576,21 +576,24 @@ private:
 
 // Our Link's void-outs (the game's PreAbyss, verb 156): rising edges counted per scene over kWindowUs; a scene change
 // empties it. Phase 2: the kFalls-th edge within the window makes it due, and it stays due kWindowUs from then (the
-// game's own respawn runs first; a hold-off keeps it that long), until Clear (a placing done, or given up).
+// game's own respawn runs first; a hold-off keeps it that long), until Clear (a placing done, or given up). An event
+// (a cutscene, a talk) stops that clock: the loop is still due when it ends (fix-unstuck-fall-event-0152).
 class FallLoop {
 public:
     static constexpr std::int32_t kPreAbyss = 156;
     static constexpr int kFalls = 3;
     static constexpr std::uint64_t kWindowUs = 30'000'000;
     // A rising edge of PreAbyss this frame: the falls in the window, this one included; nothing otherwise.
+    // event: an event runs in our game now (Local::event).
     std::optional<int> Add(std::optional<std::int32_t> main_verb, const std::optional<std::string>& scene,
-                           std::uint64_t now_us);
+                           std::uint64_t now_us, bool event = false);
     bool Due() const { return due_us_ != 0; }
     void Clear() { times_.clear(), due_us_ = 0; }
 
 private:
     bool in_fall_ = false;
-    std::uint64_t due_us_ = 0;  // when it became due; 0 not due
+    std::uint64_t due_us_ = 0;  // when it became due (moved on by the time spent in events); 0 not due
+    std::uint64_t last_us_ = 0; // the last Add
     std::string scene_;
     std::vector<std::uint64_t> times_;
 };
@@ -619,23 +622,30 @@ public:
         none,       // not due, or held off, or waiting for the answer
         ask,        // ask `partner` (Beside, Asker::unstuck, same scene only)
         beside,     // the partner's answer moved us: done
-        to_target,  // PlanUnstuck's target now (no partner, refused, another scene, no answer in time)
+        to_target,  // PlanUnstuck's target now (no partner, refused, another scene, no answer in time); never while held
     };
+    // Why the target and not the partner (the log line says it).
+    enum class Why : std::uint8_t { no_partner, refused, no_answer, not_asked };
     struct Step {
         Kind kind = Kind::none;
         std::optional<FallOther> partner;  // ask, beside: who
+        Why why = Why::no_partner;         // to_target
     };
     // due: FallLoop::Due; held: FallHeld; partner: NearestPartner now; moved: TakeRespawnMove(Asker::unstuck).
     Step Tick(bool due, bool held, const std::optional<FallOther>& partner, std::optional<bool> moved,
               std::uint64_t now_us);
+    // Asked, and neither placed nor sent to the target yet (also: the ask failed while held, the target waits).
     bool Asking() const { return asking_; }
-    void Drop() { asking_ = false; }
+    void NotAsked() { failed_ = Why::not_asked; }  // the ask could not be made (teleport off): the target next
+    void Drop() { asking_ = false, failed_.reset(); }
 
 private:
     bool asking_ = false;
+    std::optional<Why> failed_;  // the ask ended with no move: the target on the first frame not held
     std::uint64_t asked_us_ = 0;
     FallOther asked_;
 };
+const char* FallWhyText(FallRescue::Why why);
 
 // design-join-load-place-0142 phase 3 (own place): a guest who rejoins comes back where he left. The place record
 // (coop::host::save::PlaceRecord, own-values/<id>.place.txt) is written by the live game while it plays the host's

@@ -1086,12 +1086,17 @@ UnstuckWant::Step UnstuckWant::Tick(bool menu, bool formed, bool loading, const 
 }
 
 std::optional<int> FallLoop::Add(std::optional<std::int32_t> main_verb, const std::optional<std::string>& scene,
-                                 std::uint64_t now_us) {
+                                 std::uint64_t now_us, bool event) {
+    const std::uint64_t since_last = last_us_ != 0 && now_us > last_us_ ? now_us - last_us_ : 0;
+    last_us_ = now_us;
     if (scene && *scene != scene_) {
         scene_ = *scene;
         times_.clear();
         in_fall_ = false;
         due_us_ = 0;
+    }
+    if (due_us_ != 0 && event) {
+        due_us_ += since_last;  // a cutscene longer than the window must not use the loop up
     }
     if (due_us_ != 0 && now_us - due_us_ >= kWindowUs) {
         due_us_ = 0;  // held off for a whole window: given up (the edges in the window still count)
@@ -1178,15 +1183,23 @@ FallRescue::Step FallRescue::Tick(bool due, bool held, const std::optional<FallO
                                   std::optional<bool> moved, std::uint64_t now_us) {
     Step s;
     if (asking_) {
-        if (moved) {
-            asking_ = false;
-            s.kind = *moved ? Kind::beside : Kind::to_target;
-            if (*moved) s.partner = asked_;
+        if (moved && *moved) {
+            Drop();
+            s.kind = Kind::beside;  // (also an answer later than kAnswerUs, while the target was held off)
+            s.partner = asked_;
             return s;
         }
-        if (now_us - asked_us_ >= kAnswerUs) {
-            asking_ = false;
-            s.kind = Kind::to_target;  // no answer in time (or another asker took the result slot)
+        if (moved) {
+            failed_ = Why::refused;
+        } else if (!failed_ && now_us - asked_us_ >= kAnswerUs) {
+            failed_ = Why::no_answer;  // (or another asker took the result slot)
+        }
+        // fix-unstuck-fall-event-0152: held here too. An event that began after the ask makes the trip refuse the
+        // answer (Trip::Accepted), and the target would refuse for the same event and use the fall loop up.
+        if (failed_ && !held) {
+            s.kind = Kind::to_target;
+            s.why = *failed_;
+            Drop();
         }
         return s;
     }
@@ -1195,6 +1208,7 @@ FallRescue::Step FallRescue::Tick(bool due, bool held, const std::optional<FallO
     }
     if (partner) {
         asking_ = true;
+        failed_.reset();
         asked_us_ = now_us;
         asked_ = *partner;
         s.kind = Kind::ask;
@@ -1203,6 +1217,16 @@ FallRescue::Step FallRescue::Tick(bool due, bool held, const std::optional<FallO
     }
     s.kind = Kind::to_target;
     return s;
+}
+
+const char* FallWhyText(FallRescue::Why why) {
+    switch (why) {
+    case FallRescue::Why::no_partner: return "nobody in this scene to ask";
+    case FallRescue::Why::refused: return "the ask was refused";
+    case FallRescue::Why::no_answer: return "no answer in time";
+    case FallRescue::Why::not_asked: return "teleport is off";
+    }
+    return "?";
 }
 
 std::optional<std::string> DungeonEntranceStart(std::string_view scene) {

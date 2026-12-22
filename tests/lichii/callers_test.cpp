@@ -4,7 +4,9 @@
 // (RunFrame).
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <map>
 #include <stdexcept>
 #include <optional>
@@ -90,6 +92,57 @@ TEST_CASE("callers: CurrentOrder names the caller whose call is being made (fix-
     });
     const std::vector<std::pair<std::uint64_t, int>> want{{0x100, 0}, {0x200, 10}, {0x200, 10}, {0x300, 72}};
     CHECK(seen == want);
+    CoopCallers::ResetForTest();
+}
+
+TEST_CASE("callers: a caller's step may add another caller, first asked in the next frame (fix-frame-deadlock-throw-0152)") {
+    // (as the Mover's step does when a copy starts to burn: it threw "resource deadlock would occur" from Next)
+    std::vector<std::string> log;
+    CoopCallers::ResetForTest(Scripted{"first", 0x100, 0, 0, &log});
+    bool added = false;
+    CoopCallers::Add(20, [&, own = Scripted{"mover", 0x200, 2, 0, &log}](CoopPuppet::Guest& guest, bool after_call,
+                                                                          std::uint64_t result,
+                                                                          std::uint64_t now_ms) mutable {
+        if (!after_call && !std::exchange(added, true)) {
+            CoopCallers::Add(10, Scripted{"before", 0x300, 1, 0, &log});   // (earlier in the order than itself)
+            CoopCallers::Add(30, Scripted{"after", 0x400, 1, 0, &log});
+        }
+        return own(guest, after_call, result, now_ms);
+    });
+    NoGuest guest;
+    std::vector<std::pair<std::uint64_t, int>> called;
+    const auto frame = [&] {
+        called.clear();
+        CoopCallers::RunFrame(guest, 0, 256, [&](const CoopPuppet::Call& c) {
+            called.emplace_back(c.function, CoopCallers::CurrentOrder());
+            return std::optional<std::uint64_t>(0);
+        });
+        return called;
+    };
+    using Calls = std::vector<std::pair<std::uint64_t, int>>;
+    CHECK(frame() == Calls{{0x200, 20}, {0x200, 20}});   // the frame it was added in goes on as it was
+    CHECK(frame() == Calls{{0x300, 10}, {0x200, 20}, {0x200, 20}, {0x400, 30}});
+    CoopCallers::ResetForTest();
+}
+
+TEST_CASE("callers: Add never waits for a frame's callers (fix-frame-deadlock-throw-0152)") {
+    // Another thread may Add under a lock of its own that a caller's step also takes (CoopFormCopiesGame::Frame with
+    // UseSwapCaller): Add waiting for the running step would hang both threads.
+    std::future<void> other;
+    bool came = false;
+    CoopCallers::ResetForTest([&](CoopPuppet::Guest&, bool, std::uint64_t, std::uint64_t) {
+        other = std::async(std::launch::async, [] {
+            CoopCallers::Add(1, [](CoopPuppet::Guest&, bool, std::uint64_t, std::uint64_t) {
+                return std::optional<CoopPuppet::Call>();
+            });
+        });
+        came = other.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        return std::optional<CoopPuppet::Call>();
+    });
+    NoGuest guest;
+    CoopCallers::Next(guest, false, 0, 0);
+    CHECK(came);
+    other.get();
     CoopCallers::ResetForTest();
 }
 

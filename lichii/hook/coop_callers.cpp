@@ -10,7 +10,12 @@ namespace CoopCallers {
 namespace {
 
 struct Callers {
-    std::mutex mutex;
+    // fix-frame-deadlock-throw-0152: a caller's own step may Add another caller (a copy that starts to burn: the
+    // Mover's step -> CoopBurnLookGame::Copies -> Add). One mutex for both was locked twice by the calc thread
+    // ("resource deadlock would occur"): every frame of the burn then ended there, with no call of anyone's made.
+    std::mutex mutex;           // one question at a time; held while the callers run
+    std::mutex added_mutex;     // `added` only; nothing is called while it is held, so Add is safe from anywhere
+    std::vector<std::pair<int, Caller>> added;   // by Add; they join the list as the next frame starts
     std::vector<std::pair<int, Caller>> list;
     Caller first;               // empty: the puppet director
     std::size_t current = 0;    // who made the last call (the calc thread only)
@@ -21,21 +26,36 @@ Callers& The() {
     return callers;
 }
 
+// (mutex held, at a frame's start: `current` names a place in the list only within a frame)
+void TakeAdded(Callers& c) {
+    std::vector<std::pair<int, Caller>> added;
+    {
+        std::lock_guard lock(c.added_mutex);
+        added.swap(c.added);
+    }
+    for (auto& a : added) {
+        const auto at = std::upper_bound(
+            c.list.begin(), c.list.end(), a.first,
+            [](int o, const std::pair<int, Caller>& e) { return o < e.first; });
+        c.list.insert(at, std::move(a));
+    }
+}
+
 } // namespace
 
 void Add(int order, Caller caller) {
     Callers& c = The();
-    std::lock_guard lock(c.mutex);
-    const auto at = std::upper_bound(
-        c.list.begin(), c.list.end(), order,
-        [](int o, const std::pair<int, Caller>& e) { return o < e.first; });
-    c.list.emplace(at, order, std::move(caller));
+    std::lock_guard lock(c.added_mutex);
+    c.added.emplace_back(order, std::move(caller));
 }
 
 std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call,
                                      std::uint64_t result, std::uint64_t now_ms) {
     Callers& c = The();
     std::lock_guard lock(c.mutex);
+    if (!after_call) {
+        TakeAdded(c);
+    }
     // Caller 0 is the puppet director, then the others by order. Each is asked
     // once a frame (after_call false) when its turn comes and gets the result
     // of each call it made; the turn passes on when it has no more calls.
@@ -108,6 +128,10 @@ int CurrentOrder() {
 void ResetForTest(Caller first) {
     Callers& c = The();
     std::lock_guard lock(c.mutex);
+    {
+        std::lock_guard added(c.added_mutex);
+        c.added.clear();
+    }
     c.list.clear();
     c.first = std::move(first);
     c.current = 0;

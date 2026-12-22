@@ -25,7 +25,8 @@ using Caller = std::function<std::optional<CoopPuppet::Call>(
     CoopPuppet::Guest& guest, bool after_call, std::uint64_t result, std::uint64_t now_ms)>;
 
 // Adds a caller; lower orders go first, equal orders in the order added. The
-// puppet director is always asked before all of them. Any thread.
+// puppet director is always asked before all of them. Any thread, also from
+// inside a caller's own step; it is first asked in the next frame.
 void Add(int order, Caller caller);
 
 // The next call to make, for a runtime that makes one call per question. Pass

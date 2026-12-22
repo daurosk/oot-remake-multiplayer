@@ -30,6 +30,7 @@
 #include "coop_pvp.h"
 #include "coop_pvp_native.h"
 #include "coop_pvp_native_game.h"
+#include "coop_pvp_stun_game.h"
 
 namespace CoopPvp {
 namespace {
@@ -369,10 +370,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                                              h.from);
                     CoopHvGame::NoteFormHit(h.player_number);  // Heroes vs Villains: the killer if the form dies of it
                     CoopEnemyFormsGame::AskReaction();
+                    if (CoopPvpStunGame::Struck()) {  // a stunned form flinches and is free, as for a native strike
+                        LOG_INFO(Core, "coop: pvp stun: P{}'s hit (cause {}) hit our held form: the stun ends",
+                                 h.player_number, static_cast<int>(h.cause));
+                    }
                 } else {
                     CoopObjects::HurtOurLink(d->take, h.at, h.from);
                 }
-                local.life = d->hurt.life;
+                local.life = local.life.value_or(0) - d->take;  // (not hurt.life: held to the message's most)
             }
             LOG_INFO(Core, "coop: pvp: hit from P{} ({} quarter hearts): {}", h.player_number, h.amount,
                      d->take > 0 ? "taken" : "kept off (cutscene, menu, load, down or dead)");

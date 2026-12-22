@@ -394,14 +394,19 @@ MOVE_TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "up": {"type": "boolean"}, "to_y": {"type": "number"}, "face_x": {"type": "number"},
          "face_z": {"type": "number"}, "max_frames": {"type": "integer", "minimum": 8, "maximum": kit_move.MAX_FRAMES}}}},
-    {"name": "push", "description": "Push a block (`id` + `name` from get_world) `distance_m` metres along world yaw "
-     "`yaw` (0 = +z, 90 = +x; none: from Link toward the block). Link walks to the block's far side from the push, "
-     "turns to it with the stick, leans on it until A offers \"Grab\", holds A 30 frames to grab it, then pushes at full "
-     "stick. `grab` says what A offered and whether it was held. `result`: pushed, stuck (it did not move for 48 frames "
-     "while Link pushed: blocked, at its end, not a moving block; or Link went up onto it), slipped (Link slid off its side), stopped (a move was refused: no camera; no "
-     "frame ran), not reached (the walk to its side stopped), gone, or a stop. `moved_m` is how far it went along the push. Needs the world list." + MOVE_NOTE,
-     "inputSchema": {"type": "object", "required": ["id", "name", "distance_m"], "properties": dict(
+    {"name": "push", "description": "Grab a block (`id` + `name` from get_world) and push it, or `pull` it, "
+     "`distance_m` metres or `steps` (0.75 m each) along world yaw `yaw`, the way the block goes (0 = +z, 90 = +x; "
+     "none: the compass way nearest to Link's side of it, away from him, or toward him with `pull`; give it for a block "
+     "not square to the compass). Link walks to the face, "
+     "steps onto its middle line (the game offers Grab only within about 0.1 m of it, feet 0 to 0.25 m above the "
+     "block's base), turns square, leans until A offers \"Grab\", holds A 30 frames, pushes with A held, lets go. "
+     "`result`: pushed, pulled, no prompt (`grab` and `reason` say where he stood), not grabbed, stuck (grabbed, but it "
+     "did not move for 48 frames: blocked or at its end), slipped, stopped (a move was refused; no frame ran), not "
+     "reached (the walk to the face stopped), gone, or a stop. `moved_m` is how far the block really went, measured "
+     "after the let-go. Needs the world list." + MOVE_NOTE,
+     "inputSchema": {"type": "object", "required": ["id", "name"], "properties": dict(
          ACTOR_ARGS, distance_m={"type": "number", "minimum": 0.1, "maximum": 20}, yaw={"type": "number"},
+         steps={"type": "integer", "minimum": 1, "maximum": 20}, pull={"type": "boolean"},
          max_frames={"type": "integer", "minimum": 8, "maximum": kit_move.MAX_FRAMES})}},
     {"name": "jump", "description": "Run straight at (`x`, `z`) at full stick so Link jumps off the edge by himself (a "
      "run off a ledge jumps; a walk only drops), with no side steps, until he is on the ground near the point. "
@@ -897,7 +902,8 @@ class Game:
                 face = (num("face_x"), num("face_z"))
             out = kit_move.climb(c, up=args.get("up", True) is not False, to_y=num("to_y"), face=face, max_frames=frames)
         elif name == "push":
-            out = kit_move.push(c, _need_id(args), num("distance_m", 0.1, 20), who, yaw=num("yaw"), max_frames=frames)
+            out = kit_move.push(c, _need_id(args), num("distance_m", 0.1, 20), who, yaw=num("yaw"), max_frames=frames,
+                                pull=args.get("pull") is True, steps=num("steps", 1, 20))
         else:
             out = kit_move.jump(c, num("x"), num("z"), land_y=num("land_y"), tolerance=num("tolerance", 0.2, 5, 0.6),
                                 max_frames=frames)

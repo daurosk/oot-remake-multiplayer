@@ -62,7 +62,9 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|' +
     'coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner''s Link\s*$|' +
     # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
-    'coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$'
+    'coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$|' +
+    # tooling-problem-filter-gear-retry-0152 (rows 2232, 2110): a refused gear put that is asked again; the give-up counts
+    'coop: (?:puppet: )?P\d+ wears [a-z ]+ ''[^'']*'' \(returned 0\): refused, .*; not worn, asked again in \d+ ms \(try \d+ of \d+\)\s*$'
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)

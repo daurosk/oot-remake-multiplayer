@@ -228,6 +228,10 @@ Check (Test-ProblemLine '[hos host] coop: labels: label_set refused: a slot is 0
 Check (-not (Test-ProblemLine '[hos host] coop: bosses: a boss copy''s CCT move state has one writer, its owner (wrap 63, patch 0102 / patches-v4 0093): its own asks refused')) 'cct writer: the gate on is routine'
 Check (-not $script:ProblemRoutineRx.IsMatch('[hos host] coop: bosses: a boss copy''s CCT move state wrapped, off by LICHII_COOP_CCT_GATE: its own asks run')) 'cct writer: the routine rule leaves the gate off by env alone'
 Check (-not $script:ProblemRoutineRx.IsMatch('[hos host] coop: bosses: a boss copy''s CCT move state not wrapped in this hookshot.exe: its own asks run (put back each frame)')) 'cct writer: the routine rule leaves the change not wrapped alone'
+# tooling-problem-filter-gear-retry-0152
+$gear = '[hos host] coop: puppet: P2 wears ocarina holder ''ItemOcarina'' (returned 0): refused, its slot holds nothing; not worn, '
+Check (-not (Test-ProblemLine ($gear + 'asked again in 500 ms (try 1 of 3)'))) 'gear retry is routine'
+Check (Test-ProblemLine ($gear + 'given up after 3 tries (asked anew after a park or when their gear changes)')) 'gear given up stays a problem'
 # quiet-cutscene-theirs-0152
 Check (-not (Test-ProblemLine '[hos host] coop: cutscene: our game started the story cutscene spot00_demo01, which player 2 started here earlier (held for us): theirs, not sent')) 'cutscene theirs: the designed keep is routine'
 Check (Test-ProblemLine '[hos host] coop: cutscene: our game started the story cutscene spot00_demo01, which player 2 started here earlier (held for us): could not be sent') 'cutscene theirs: near miss stays a problem'

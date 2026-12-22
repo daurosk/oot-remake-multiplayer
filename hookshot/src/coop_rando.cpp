@@ -1513,6 +1513,40 @@ std::string SeeLogLine(const std::string& head) {
     return head + ": see " + kLogFile + " in the game's mods folder, " + kFolder + " (the chat has its full path)";
 }
 
+std::string OotrrSaid(std::string_view output) {
+    // An absolute path keeps its file name only: the folders name the player's disks and people.
+    const auto short_paths = [](std::string line) {
+        const auto sep = [](char c) { return c == '\\' || c == '/'; };
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (i > 0 && std::string_view(" '\"(=[").find(line[i - 1]) == std::string_view::npos) continue;
+            const bool drive = i + 2 < line.size() && std::isalpha(static_cast<unsigned char>(line[i])) &&
+                               line[i + 1] == ':' && sep(line[i + 2]);
+            if (!drive && !sep(line[i])) continue;
+            // (a quoted path may hold spaces: it ends at its quote)
+            const char quote = i > 0 && (line[i - 1] == '\'' || line[i - 1] == '"') ? line[i - 1] : ' ';
+            std::size_t end = line.find(quote, i);
+            if (end == std::string::npos) end = line.size();
+            std::size_t last = end;
+            while (last > i && !sep(line[last - 1])) --last;
+            line.replace(i, last - i, "<path>/");
+            i += 6;
+        }
+        return line;
+    };
+    const std::vector<std::string> lines = LastLines(output, static_cast<std::size_t>(-1));
+    if (lines.empty()) return "it printed nothing";
+    const std::string last = ChatSafe(short_paths(lines.back()), 110);
+    for (const std::string& line : lines) {
+        if (line.find("Error") == std::string::npos && line.find("error") == std::string::npos &&
+            line.find("Traceback") == std::string::npos) {
+            continue;
+        }
+        if (line == lines.back()) break;
+        return ChatSafe(short_paths(line), 80) + " ... " + last;
+    }
+    return last;
+}
+
 std::string BuildFailureHint(std::string_view out) {
     if (out.find("the game folder has no") != std::string_view::npos) {
         return "your game files are not version 1.1.1 (co-op's game is update v131072): dump the game with that "
@@ -1714,8 +1748,8 @@ Rando::~Rando() {
     Wait();
 }
 
-void Rando::Say(std::string line) {
-    if (hooks_.log) hooks_.log("randomizer: " + line);
+void Rando::Say(std::string line, std::string_view log_detail) {
+    if (hooks_.log) hooks_.log("randomizer: " + line + std::string(log_detail));
     const std::lock_guard lock(mutex_);
     status_ = std::move(line);
 }
@@ -2701,7 +2735,7 @@ void Rando::Build(const Plan& plan, const Want& want) {
     // `line` is for this game only (the tab and the log: it may name local folders); `reason` is what the others
     // are told, a fixed plain text with no path or setting value in it (a path can hold the Windows user name).
     const bool refresh = plan.what == Plan::Do::refresh;  // the seed stays: only its size table is taken
-    const auto fail = [&](std::string line, std::string_view reason) {
+    const auto fail = [&](std::string line, std::string_view reason, std::string_view log_detail = {}) {
         std::string switch_note;  // (the seed this run would play after a restart: none)
         {
             const std::lock_guard lock(mutex_);
@@ -2729,7 +2763,7 @@ void Rando::Build(const Plan& plan, const Want& want) {
             }
         }
         if (!switch_note.empty()) loader_.NoteChanged(std::string(kFolder) + "/switch", switch_note);
-        Say(std::move(line));
+        Say(std::move(line), log_detail);
         TellOthers();
     };
     const auto exit_text = [](int code) { return ExitText(code); };
@@ -2759,7 +2793,8 @@ void Rando::Build(const Plan& plan, const Want& want) {
             }
             for (const std::string& l : ErrorLines(output, 5)) lines_.push_back(ChatSafe("OOTRR: " + l));  // what it said, each time
         }
-        fail(SeeLogLine(head), reason);
+        // (the problem report keeps only this line of the run: OOTRR's own words go with it, in the log alone)
+        fail(SeeLogLine(head), reason, "; OOTRR said: " + OotrrSaid(output));
     };
     const auto read_log = [&] { return ReadTail(log, kTailBytes); };
     std::string ootrr_setting, game_setting;

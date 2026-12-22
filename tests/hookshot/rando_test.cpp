@@ -465,7 +465,13 @@ TEST_CASE("rando: a failed build is said once and not tried again until the sett
             return l.find(CoopMods::ToUtf8(w.mods / kFolder / kLogFile)) != std::string::npos;
         });
         CHECK(path_logged);  // longshot_log.txt has the full path
+        // The line a problem report keeps names OOTRR's reason; the Mods tab's status does not grow.
+        CHECK(std::any_of(log.begin(), log.end(), [](const std::string& l) {
+            return l.find("could not build the seed (exit 3): see ") != std::string::npos &&
+                   l.find("; OOTRR said: This build cannot apply these settings yet") != std::string::npos;
+        }));
     }
+    CHECK(rando.Status().find("OOTRR said") == std::string::npos);
     const auto chat = rando.TakeLines();
     CHECK(std::find(chat.begin(), chat.end(), "OOTRR: This build cannot apply these settings yet: bridge is dungeons") != chat.end());
     REQUIRE(loader.Set(kFolder, "game_folder", CoopMods::ToUtf8(w.game) + "/"));  // another setting, same seed
@@ -1167,6 +1173,13 @@ TEST_CASE("rando: game files of another version than 1.1.1 say what to do") {
     CHECK(BuildFailureHint("error: the game folder has no Pack/Actor/X.pack.zs").find("not version 1.1.1") !=
           std::string::npos);
     CHECK(BuildFailureHint("something else").empty());
+    CHECK(OotrrSaid("") == "it printed nothing");
+    CHECK(OotrrSaid("Loading\r\nTraceback (most recent call last):\n  File \"/tmp/x/a.py\", line 1\nKeyError: 'x'\n\n") ==
+          "Traceback (most recent call last): ... KeyError: 'x'");
+    CHECK(OotrrSaid("error: cannot open '/run/media/deck/My Card/games/a.pack' (denied)") ==
+          "error: cannot open '<path>/a.pack' (denied)");
+    CHECK(OotrrSaid("cannot read D:\\Stuff\\seed.bin and/or x") == "cannot read <path>/seed.bin and/or x");
+    CHECK(OotrrSaid(std::string(500, 'a') + " error\n" + std::string(500, 'b')).size() <= 200);
     // OOTRR 0.8.2 (owner 11-29): a seed with Silver Rupee shuffle is made, but its build fails.
     CHECK(BuildFailureHint("error: chest 'IC Push Block' Silver Rupee not found in the scenes") == kSilverRupeesLine);
     World w;

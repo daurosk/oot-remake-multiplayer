@@ -58,6 +58,10 @@ def find_romfs(mod_dir):
             return cand
     for cand in (os.path.join(mod_dir, "romfs"), mod_dir):
         model_dir = os.path.join(cand, "Model")
+        if os.path.isdir(model_dir) and any(n.startswith(("Weapon_Sword_", "Weapon_Sheath_", "Weapon_Shield_"))
+                                            for n in os.listdir(model_dir)):
+            raise SkinError(f"{mod_dir}: weapon models without a body: a sword or sheath goes into the folder of the "
+                            "model it is made for, beside its body (romfs/Model/Player_Adult or Player_Child)")
         if os.path.isdir(model_dir) and any(n.startswith("Armor_") for n in os.listdir(model_dir)):
             # (review-0144-cf: a tunic set alone, said as such, not as a broken folder; phase 3 wears a tunic on the
             # model it is made for: its files go into that model's folder, beside its body)
@@ -72,10 +76,11 @@ class Skin:
     pack path to the mod's own file when they differ (the model-only form's renamed player model), `sizes` the
     size-table entries the checks measured (coop_models K10), `projects[variant]` the model-only form's own model
     project (CoopSkin_<id>_<Age>; None for the pack form), `hash` the folder's identity (coop_models.folder_hash),
-    `armors` the model-only form's tunics {item: project} (phase 3, coop_models.check_armors)."""
+    `armors` the model-only form's tunics {item: project} (phase 3, coop_models.check_armors), `weapons` its swords and
+    sheaths (coop_models.check_weapons) with `weapon_table` the game's, `notes` the lines of files left out alone."""
 
     def __init__(self, skin_id, romfs, members, table, files, sources=None, sizes=None, projects=None, hash=None,
-                 armors=None):
+                 armors=None, weapons=None, weapon_table=None, notes=()):
         self.id = skin_id
         self.romfs = romfs
         self.members = members
@@ -86,6 +91,9 @@ class Skin:
         self.projects = projects or {}
         self.hash = hash
         self.armors = armors or {}
+        self.weapons = weapons or {}
+        self.weapon_table = weapon_table
+        self.notes = list(notes)
 
     @property
     def model_only(self):
@@ -174,10 +182,13 @@ def _load_model_only(skin_id, mod_dir, romfs, scanned, dicts, read, game):
     game_members, game_read, game_has, game_table, ours, name_taken = (tuple(game) + ((), None)[len(game) - 4:])[:6]
     files = coop_models.romfs_files(romfs, scanned, mod_dir)
     try:
-        coop_models.check_layout(mod_dir, romfs, scanned)
+        table = coop_models.weapon_table(dicts, game_read, game_has) if coop_models.has_weapon_files(files) else None
+        notes = coop_models.check_layout(mod_dir, romfs, scanned, table)
         models, tex_sizes, model_sizes = coop_models.check_model_only(
             romfs, files, dicts, read, game_read, game_has, game_table, ours, name_taken)
         armors = coop_models.check_armors(romfs, files, dicts, read, game_read, game_has, game_table, name_taken)
+        weapons = coop_models.check_weapons(romfs, files, dicts, read, game_read, game_has, game_table, table,
+                                            name_taken) if table is not None else {}
         members = {}
         for v in models:
             if v not in game_members:
@@ -188,6 +199,8 @@ def _load_model_only(skin_id, mod_dir, romfs, scanned, dicts, read, game):
     sources, sizes, out = {}, dict(tex_sizes), []
     tunics = {rel: item for item, (rel, _) in armors.items()}
     for f in files:
+        if coop_models.ITEM_FILE_RE.match(f):
+            continue   # (a sword or sheath: build.write_skin_weapons; the others are left out, `notes`)
         v = next((v for v, rel in models.items() if rel == f), None)
         if v is not None:
             dst = coop_models.skin_model(skin_id, v)
@@ -204,7 +217,8 @@ def _load_model_only(skin_id, mod_dir, romfs, scanned, dicts, read, game):
     return Skin(skin_id, romfs, members, None, out, sources=sources, sizes=sizes,
                 projects={v: coop_models.project(skin_id, v) for v in models},
                 hash=coop_models.folder_hash(romfs, files, read),
-                armors={item: coop_models.gear_project(skin_id, item) for item in armors})
+                armors={item: coop_models.gear_project(skin_id, item) for item in armors},
+                weapons=weapons, weapon_table=table, notes=notes)
 
 
 def model_info(members, components):

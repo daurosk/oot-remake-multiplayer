@@ -271,3 +271,91 @@ TEST_CASE("custom models P3: the planner caps the models shown and dresses a mod
         }
     }
 }
+
+// ---- design-model-folder-weapons-0152: a model's swords ----
+
+TEST_CASE("custom models weapons: a sword's copies from coop_puppet.json, one a wearer") {
+    const std::string manifest = R"({"skins": [{"id": "SS", "sha256": ")" + Hex(0x11) +
+                                 R"(", "actors": {"Adult": "CoopPuppet_Adult_Skin_SS"}, "gear": {"Armor_Adult_Zora": )"
+                                 R"("Armor_Adult_Zora_Skin_SS", "Weapon_Sword_Master": ["Weapon_Sword_Master_Skin_SS_W1", )"
+                                 R"("Weapon_Sword_Master_Skin_SS_W2"], "Weapon_Sword_Giant": []}, "form": "model"}]})";
+    const auto skins = CoopSkins::PackSkins(manifest);
+    REQUIRE(skins.size() == 1);
+    REQUIRE(skins[0].gear.size() == 1);
+    REQUIRE(skins[0].swords.size() == 1);
+    CHECK(skins[0].swords[0].first == "Weapon_Sword_Master");
+    CHECK(CoopSkins::SwordCopies(skins[0]) == 2);
+    CoopPuppet::Gear gear;
+    gear[0] = "Weapon_Sword_Master";
+    gear[3] = "Armor_Adult_Zora";
+    auto second = gear;
+    CHECK(CoopSkins::DressInGear(second, skins[0], 2));
+    CHECK(second[0] == std::string("Weapon_Sword_Master_Skin_SS_W2"));
+    CHECK(second[3] == std::string("Armor_Adult_Zora_Skin_SS"));
+    for (const std::size_t none : {std::size_t{0}, std::size_t{3}}) {
+        auto late = gear;
+        CHECK_FALSE(CoopSkins::DressInGear(late, skins[0], none));
+        CHECK(late[0] == std::string("Weapon_Sword_Master"));   // the game's (their wearer copy next)
+        CHECK(late[3] == std::string("Armor_Adult_Zora_Skin_SS"));
+    }
+    gear[0] = "Weapon_Sword_Kokiri";   // not in the model
+    CHECK(CoopSkins::DressInGear(gear, skins[0], 0));
+    CHECK(gear[0] == std::string("Weapon_Sword_Kokiri"));
+}
+
+TEST_CASE("custom models weapons: a wearer keeps their copy while others come and go") {
+    CoopSkins::CopySlots slots;
+    const auto plan = [&](std::vector<std::uint8_t> players) {
+        std::vector<std::size_t> out;
+        slots.Begin();
+        for (const auto n : players) out.push_back(slots.Take(H(1), n, 2));
+        slots.End();
+        return out;
+    };
+    CHECK(plan({2, 3, 4}) == std::vector<std::size_t>{1, 2, 0});
+    CHECK(plan({3, 4}) == std::vector<std::size_t>{2, 0});   // 2 left: its place is free from the next plan on
+    CHECK(plan({3, 4}) == std::vector<std::size_t>{2, 1});
+    CHECK(plan({2, 3, 4}) == std::vector<std::size_t>{0, 2, 1});
+    slots.Begin();
+    CHECK(slots.Take(H(2), 9, 2) == 1);   // another model: its own places
+}
+
+TEST_CASE("custom models weapons: the planner gives each wearer a sword copy of their own, a fifth the game's") {
+    CoopPuppet::PlannerSettings s;
+    std::vector<std::string> copies;
+    for (int k = 1; k <= 4; ++k) copies.push_back("Weapon_Sword_Master_Skin_A_W" + std::to_string(k));
+    s.skins = {{"A", H(1), "", "CoopPuppet_Adult_Skin_A", {}, false, {{"Weapon_Sword_Master", copies}}}};
+    s.blade_items = {"Weapon_Sword_Master"};
+    s.blade_copies = 16;
+    std::vector<CoopPuppet::Remote> remotes(6);
+    for (std::size_t i = 0; i < remotes.size(); ++i) {
+        remotes[i].number = static_cast<std::uint8_t>(i + 1);
+        remotes[i].scene = "Kokiri";
+        remotes[i].adult = true;
+        remotes[i].gear[0] = "Weapon_Sword_Master";
+        if (i != 0) remotes[i].skin = CoopSkins::Value{2, H(1), "A"};   // players 2 to 6
+    }
+    CoopPuppet::Planner p(s);
+    const auto sword = [](const CoopPuppet::Input& in, std::uint8_t number) {
+        for (const auto& t : in.targets) {
+            if (t.number == number) return t.gear[0].value_or("");
+        }
+        return std::string("none");
+    };
+    auto in = p.Plan(0x8000000, std::string("Kokiri"), CoopPuppet::Vec3{0, 0, 0}, false, remotes, 1000);
+    CHECK(sword(in, 1) == "Weapon_Sword_Master_Blade1");
+    CHECK(sword(in, 2) == copies[0]);
+    CHECK(sword(in, 5) == copies[3]);
+    CHECK(sword(in, 6) == "Weapon_Sword_Master_Blade6");
+    const auto said = [](const std::vector<std::string>& notes) {
+        return std::count(notes.begin(), notes.end(),
+                          "P6 wears the game's sword: 4 players in model A already hold its copies");
+    };
+    CHECK(said(p.TakeNotes()) == 1);
+    remotes.erase(remotes.begin() + 1);   // player 2 goes: the others keep theirs, player 6 gets the free one
+    (void)p.Plan(0x8000000, std::string("Kokiri"), CoopPuppet::Vec3{0, 0, 0}, false, remotes, 1033);
+    CHECK(said(p.TakeNotes()) == 0);
+    in = p.Plan(0x8000000, std::string("Kokiri"), CoopPuppet::Vec3{0, 0, 0}, false, remotes, 1066);
+    CHECK(sword(in, 3) == copies[1]);
+    CHECK(sword(in, 6) == copies[0]);
+}

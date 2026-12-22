@@ -2871,6 +2871,8 @@ private:
     std::vector<std::string> failed_tunics_;
     std::vector<std::string> failed_lifts_;
     std::vector<std::string> dropped_here_;  // SetDroppedHere
+    CoopSkins::CopySlots sword_slots_;   // design-model-folder-weapons-0152: who holds which copy of a model's swords
+    std::uint32_t sword_told_ = 0;       // bit n: P<n> said to wear the game's sword (no copy left)
     bool standin_ok_ = true;
     bool carry_off_ = false;
     std::uint8_t standin_ages_ = 0;

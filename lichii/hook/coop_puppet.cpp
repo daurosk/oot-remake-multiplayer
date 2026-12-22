@@ -9444,6 +9444,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         }
         skins_shown = CoopSkins::Shown(settings_.skins, std::move(wearers), settings_.skins_cap);
     }
+    sword_slots_.Begin();
     for (const auto& r : remotes) {
         if (r.number == 0 || !(r.fade > 0.0f)) {
             continue;
@@ -9732,9 +9733,20 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         // colour copies below then leave those pieces (a model's tunic is not Link's to recolour).
         if (skin) {
             if (const CoopSkins::PackSkin* s = CoopSkins::Find(settings_.skins, *skin, r.adult);
-                s != nullptr && !s->gear.empty() &&
+                s != nullptr && !(s->gear.empty() && s->swords.empty()) &&
                 (CoopSkins::IsActorOf(t.actor, s->id) || CoopSkins::IsActorOf(t.donor, s->id))) {
-                CoopSkins::DressInGear(t.gear, *s);
+                // (design-model-folder-weapons-0152: a sword copy of their own; none left: the game's sword)
+                const std::size_t copies = CoopSkins::SwordCopies(*s);
+                const std::size_t nth = copies == 0 ? 0 : sword_slots_.Take(s->hash, r.number, copies);
+                const bool all = CoopSkins::DressInGear(t.gear, *s, nth);
+                const std::uint32_t bit = r.number < 32 ? 1u << r.number : 0u;
+                if (all) {
+                    sword_told_ &= ~bit;
+                } else if ((sword_told_ & bit) == 0) {
+                    sword_told_ |= bit;
+                    notes_.push_back("P" + std::to_string(r.number) + " wears the game's sword: " +
+                                     std::to_string(copies) + " players in model " + s->id + " already hold its copies");
+                }
             }
         }
         const bool own_copy = r.look_copy && *r.look_copy >= 1 && *r.look_copy <= settings_.look_copies;
@@ -9771,6 +9783,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         }
         in.targets.push_back(std::move(t));
     }
+    sword_slots_.End();
     CapNatives(in);
     if (settings_.debug && position && now_ms - scene_since_ms_ >= settings_.debug_delay_ms) {
         if (!debug_spot_) {

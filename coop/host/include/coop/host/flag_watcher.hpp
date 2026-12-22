@@ -135,6 +135,9 @@ struct FlagStats {
   std::uint64_t away_entries = 0;      // the last way home: group changes given
   std::uint64_t away_exact = 0;        // of those: keys a FLAG_RESET named (written exactly)
   std::uint64_t away_counts = 0;       // of those: count changes the host added
+  // design-progress-loss-0152 phase 2: count changes that came while our game loaded, and those a save load dropped.
+  std::uint64_t counts_waited = 0;
+  std::uint64_t counts_dropped = 0;
 };
 
 class FlagWatcher {
@@ -974,7 +977,24 @@ class FlagWatcher {
   std::vector<FlagKey> unknown_new_;
   bool park_unknown(FlagStore& store, const protocol::FlagEntry& entry, bool exact);
   void unpark_unknown();
-  Table unadded_;     // host: count deltas whose write failed; tried again
+  Table unadded_;     // host: count deltas not in our game yet: a failed write, or a load (counts_wait); tried again
+  // design-progress-loss-0152 phase 2 (H2): a count delta that came while our game loads. Added at once, it was read
+  // and written in a game about to be replaced: the save load took it away, and the group's count from before it was
+  // put back (Try Again, a kept load) or stated without it. It waits: in unadded_, or in after_save_ when the window's
+  // save was in already (the native load sign). A load that decides drops unadded_ (made in the game it replaces; its
+  // chest's Bool goes back too) and states those counts; after_save_ is added, as such a Bool is written and stays.
+  Table after_save_;
+  Table dropped_counts_;  // end_window: the deltas a deciding load dropped, their counts still to be stated
+  bool counts_wait() const {
+    return loading_ || title_up_ || native_loading_ || native_loaded_ || (window_ && moved_) ||
+           (native_loads_ && title_load_due_);
+  }
+  void wait_count(const protocol::FlagEntry& delta);
+  // Deltas that waited, now added; each named to the player it came from (the chat notices, the log).
+  void add_waited(FlagStore& store, Table deltas);
+  // H5: pickups a save load of ours took back (1 -> 0). The whole-table FLAG_RESET names these 0s, also the
+  // one sent again after a refused one; a pickup the group never had is still left out.
+  std::set<FlagKey> reset_pickups_;
   // fix-rehost-small-keys-0152: a watcher kept over a reconnect (reset()). Until the join snapshot is in, a count's
   // change is not judged: whether what our game did while away counts depends on the room. The same room: our play,
   // added to the group's total (write()). Another room (the host hosted again: join_new_room_): its save decides, and

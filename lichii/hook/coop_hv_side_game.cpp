@@ -158,9 +158,10 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     }
     if (event.kind != EventKind::message) return;
     if (const auto* s = std::get_if<proto::SideState>(&event.message)) {
+        const bool staged = !CoopHvMode::InForce().on;
         std::lock_guard lock(g.mutex);
         g.self = client.player_number();
-        for (auto& line : g.book.OnSides(*s, g.self, [&](std::uint8_t n) { return NameOf(client, n); })) {
+        for (auto& line : g.book.OnSides(*s, g.self, [&](std::uint8_t n) { return NameOf(client, n); }, staged)) {
             g.Line(std::move(line));
         }
         LOG_INFO(Core, "coop: hv: sides told ({} players), ours {}", s->players.size(),
@@ -195,12 +196,26 @@ std::vector<std::string> TakeLines() {
 }
 
 proto::HvSide SideOf(std::uint8_t player) {
+    const bool on = CoopHvMode::InForce().on;
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.book.SideInForce(player, on);
+}
+
+proto::HvSide MySide() {
+    const bool on = CoopHvMode::InForce().on;
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.book.SideInForce(g.self, on);
+}
+
+proto::HvSide PickOf(std::uint8_t player) {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     return g.book.SideOf(player);
 }
 
-proto::HvSide MySide() {
+proto::HvSide MyPick() {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     return g.book.SideOf(g.self);
@@ -213,9 +228,10 @@ bool RoundRunning() {
 }
 
 std::size_t Heroes(std::size_t players) {
+    const bool on = CoopHvMode::InForce().on;
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
-    return g.book.Heroes(players);
+    return g.book.Heroes(players, on);
 }
 
 bool TagShown(std::uint8_t player) {

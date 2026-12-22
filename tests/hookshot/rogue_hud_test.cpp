@@ -18,6 +18,8 @@
 #include "coop_rogue_hud.h"
 #include "coop_rogue_result.h"
 #include "coop_rogue_screens.h"
+#include "coop_native_icon.h"
+#include "coop_ui_heap.h"
 
 namespace {
 
@@ -637,4 +639,286 @@ TEST_CASE("rogue hud bar: a parts list with no TraceGauge of ours (or a list tha
     hud::Bar bar2;
     bar2.Step(loop, BarGame::kLay, 15, 60);
     CHECK(!bar2.Shown());
+}
+
+// ---- design-trial-hud-icons-0152 Phase 1: my picks as the HUD's item buttons ----
+
+namespace {
+
+// A small table: 1 Bomb Bloom (3 levels), 2 Heart Container (1), 3 Boomerang (2), 4 a combo of 1 + 3, 5 an effect row
+// (of 3, 2 levels), 9 a filler, 7 no picture.
+std::optional<hud::RowInfo> TestRow(std::uint8_t id) {
+    switch (id) {
+        case 1: return hud::RowInfo{3, false, 0, 0, false};
+        case 2: return hud::RowInfo{1, false, 0, 0, false};
+        case 3: return hud::RowInfo{2, false, 0, 0, false};
+        case 4: return hud::RowInfo{2, true, 1, 3, false};
+        case 5: return hud::RowInfo{2, false, 0, 0, false};
+        case 6: return hud::RowInfo{1, false, 0, 0, false};
+        case 7: return hud::RowInfo{1, false, 0, 0, false};
+        case 9: return hud::RowInfo{1, false, 0, 0, true};
+        default: return std::nullopt;
+    }
+}
+
+std::string TestPicture(std::uint8_t id, int level) {
+    if (id == 7) return {};
+    return "Pic" + std::to_string(id) + (level > 1 ? "_" + std::to_string(level) : "");
+}
+
+std::vector<std::uint8_t> Ids(const hud::SlotList& l) {
+    std::vector<std::uint8_t> out;
+    for (const auto& s : l.shown) out.push_back(s.id);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("rogue hud icons: my picks as slots: first taken first, levels, +k past the slots") {
+    const auto l = hud::SlotsFor({{1, 2}, {2, 1}, {3, 1}, {5, 2}, {6, 1}}, TestRow, TestPicture, 4);
+    CHECK(!l.text);
+    CHECK(Ids(l) == std::vector<std::uint8_t>{1, 2, 3, 5});   // (an effect row is its own slot)
+    CHECK(l.more == 1);
+    CHECK(l.shown[0].level == "2");
+    CHECK(l.shown[0].picture == "Pic1_2");    // (the pick card's picture for that level)
+    CHECK(l.shown[1].level.empty());          // (a one-level row: no count, as the game shows none on single items)
+    CHECK(l.shown[2].level == "1");
+    const auto all = hud::SlotsFor({{1, 2}, {2, 1}}, TestRow, TestPicture, 10);
+    CHECK(Ids(all) == std::vector<std::uint8_t>{1, 2});
+    CHECK(all.more == 0);
+    CHECK(hud::SlotsFor({}, TestRow, TestPicture, 6) == hud::SlotList{});
+}
+
+TEST_CASE("rogue hud icons: a combo I own takes its first partner's place, both partners dropped") {
+    const auto l = hud::SlotsFor({{2, 1}, {1, 3}, {6, 1}, {3, 2}, {4, 1}}, TestRow, TestPicture, 6);
+    CHECK(Ids(l) == std::vector<std::uint8_t>{2, 4, 6});
+    CHECK(l.shown[1].level == "1");
+    CHECK(l.more == 0);
+    // fillers and ids of another version are no slot (the names line left them out too)
+    CHECK(Ids(hud::SlotsFor({{9, 1}, {200, 1}, {2, 1}}, TestRow, TestPicture, 6)) == std::vector<std::uint8_t>{2});
+}
+
+TEST_CASE("rogue hud icons: no slots or a row with no picture: the names line (one rule, no mixed row)") {
+    CHECK(hud::SlotsFor({{1, 1}}, TestRow, TestPicture, 0).text);
+    const auto l = hud::SlotsFor({{1, 1}, {7, 1}}, TestRow, TestPicture, 6);
+    CHECK(l.text);
+    CHECK(l.shown.empty());
+}
+
+TEST_CASE("rogue hud icons: the picks line is +k (or nothing) beside the buttons, the names line without them") {
+    const auto run = Run(3, 2, 1, 6, 0, 1000);
+    CHECK(hud::TextsFor(run, {"Bomb Bloom 2"}, {}, 3)[3] == "+3");
+    CHECK(hud::TextsFor(run, {"Bomb Bloom 2"}, {}, 0)[3].empty());
+    CHECK(hud::TextsFor(run, {"Bomb Bloom 2"}, {}, std::nullopt)[3] == "Bomb Bloom 2");
+    CHECK(hud::TextsFor(run, {"Bomb Bloom 2"}, {})[3] == "Bomb Bloom 2");
+    CHECK(hud::IconPath(3) == "Pa_RogueIcon_03");
+}
+
+namespace {
+
+struct IconGame final : nui::Game {
+    static constexpr std::uint64_t kLay = 0x94000000, kLay2 = 0x94100000, kPart = 0x96000000, kTable = 0x97000000;
+    static constexpr std::uint64_t kUiHeap = 0x70300000;
+    std::map<std::uint64_t, std::uint8_t> mem;
+    struct Made {
+        std::uint64_t function;
+        std::array<std::uint64_t, 5> x;
+        std::string text;
+    };
+    std::vector<Made> calls;
+    int icons = 4;   // Pa_RogueIcon_00.. in the layout
+    std::uint64_t next_obj = 0x9a000000, next_block = 0x90000000;
+    std::string last_path;
+    std::map<std::uint64_t, std::string> texts;   // text pane -> what it shows
+    std::map<std::uint64_t, bool> shown;          // pane -> its last show
+
+    IconGame() { PutUiHeap(); }
+    bool Read(std::uint64_t a, void* out, std::size_t n) override {
+        auto* o = static_cast<std::uint8_t*>(out);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto it = mem.find(a + i);
+            if (it == mem.end()) return false;
+            o[i] = it->second;
+        }
+        return true;
+    }
+    bool Write(std::uint64_t a, const void* in, std::size_t n) override {
+        const auto* p = static_cast<const std::uint8_t*>(in);
+        for (std::size_t i = 0; i < n; ++i) mem[a + i] = p[i];
+        return true;
+    }
+    std::string Text(std::uint64_t a) {
+        std::string s;
+        for (char c; Read(a + s.size(), &c, 1) && c != 0;) s.push_back(c);
+        return s;
+    }
+    template <typename T>
+    void Put(std::uint64_t a, T v) {
+        Write(a, &v, sizeof v);
+    }
+    void PutUiHeap() {
+        Put<std::uint64_t>(At(CoopUiHeap::kUiScreensSlot), 0x70000000);
+        Put<std::uint64_t>(0x70000000, 0x70100000);
+        Put<std::uint64_t>(0x70100000 + CoopUiHeap::kMakerOffset, 0x70200000);
+        Put<std::uint64_t>(0x70200000 + CoopUiHeap::kParentOffset, kUiHeap);
+        Put<std::uint64_t>(kUiHeap, At(CoopUiHeap::kVtFrame));
+        Put<std::uint64_t>(kUiHeap + 0x20, 0x70400000);
+        Write(0x70400000, "StaticScreenHeap", 17);
+        Put<std::uint64_t>(kUiHeap + 0x28, 0x60000000);
+        Put<std::uint64_t>(kUiHeap + 0x30, 29ull << 20);
+        Put<std::uint64_t>(kUiHeap + 0xb0, 0x60000000);
+        Put<std::uint64_t>(kUiHeap + 0xb8, 0x60000000 + (8ull << 20));
+    }
+    void NoUiHeap() {
+        for (std::uint64_t i = 0; i < 8; ++i) mem.erase(0x70100000 + CoopUiHeap::kMakerOffset + i);
+    }
+    std::optional<std::uint64_t> Call(std::uint64_t f, const std::array<std::uint64_t, 5>& x) override {
+        Made m{f, x, {}};
+        std::uint64_t r = 0;
+        if (f == At(nui::addr::kMalloc)) {
+            r = next_block;
+            next_block += 0x10000;
+        } else if (f == At(fsa::kFindPane)) {
+            m.text = Text(x[1]);
+            const bool ours = m.text.rfind("Pa_RogueIcon_", 0) == 0 && std::stoi(m.text.substr(13)) < icons;
+            r = ours ? PaneOf(m.text) : 0;
+        } else if (f == At(fsa::kPathFind)) {
+            m.text = last_path = Text(x[0]);
+            Put<std::uint64_t>(x[2], kPart);
+            r = 1;
+        } else if (f == At(fsa::kPaneTable)) {
+            r = kTable;
+        } else if (f == At(fsa::kTablePane)) {
+            m.text = last_path;
+            r = PaneOf(last_path);
+            if (last_path.find("T_ItemNum_00") != std::string::npos) Put<std::uint32_t>(r + fsa::kPaneFlags, 2u << 22);
+        } else if (f == At(CoopNativeIcon::addr::kNew)) {
+            r = next_obj;
+            next_obj += 0x100;
+            Put<std::uint8_t>(r + CoopNativeIcon::addr::kFlags, 0);
+        } else if (f == At(CoopNativeIcon::addr::kSet)) {
+            std::uint64_t p = 0;
+            Read(x[1], &p, sizeof p);
+            m.text = Text(p);
+        } else if (f == At(fsa::kPaneSetMsg)) {
+            std::uint64_t t = 0;
+            Read(x[1], &t, sizeof t);
+            texts[x[0]] = Text(t);
+        } else if (f == At(hud::addr::kPaneShow)) {
+            shown[x[0]] = x[1] != 0;
+        }
+        calls.push_back(m);
+        return r;
+    }
+    std::optional<std::uint64_t> CallWide(std::uint64_t f, const std::array<std::uint64_t, 8>& x) override {
+        calls.push_back({f, {x[0], x[1], x[2], x[3], x[4]}, {}});
+        if (f == At(CoopNativeIcon::addr::kCtor)) {
+            Put<std::uint64_t>(x[0] + CoopNativeIcon::addr::kPane, x[0] + 0x10000);
+            Put<std::uint64_t>(x[0] + CoopNativeIcon::addr::kHolder, x[0] + 0x20000);
+        }
+        return 0;
+    }
+    std::uint64_t Main() const override { return kMain; }
+    std::size_t Count(std::uint64_t f) const {
+        return static_cast<std::size_t>(std::count_if(calls.begin(), calls.end(), [&](const Made& c) { return c.function == f; }));
+    }
+    std::vector<std::string> Sets() const {
+        std::vector<std::string> out;
+        for (const auto& c : calls) {
+            if (c.function == At(CoopNativeIcon::addr::kSet)) out.push_back(c.text);
+        }
+        return out;
+    }
+    static std::uint64_t Button(int i) { return PaneOf(hud::IconPath(i)); }
+    static std::uint64_t Digits(int i) { return PaneOf(hud::IconPath(i) + "/T_ItemNum_00"); }
+    static std::uint64_t CountNode(int i) { return PaneOf(hud::IconPath(i) + "/N_Num_00"); }
+};
+
+hud::SlotList Two() {
+    return hud::SlotsFor({{1, 2}, {2, 1}}, TestRow, TestPicture, 4);
+}
+
+bool Said(std::vector<std::string> lines, const std::string& part) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(part) != std::string::npos; });
+}
+
+}  // namespace
+
+TEST_CASE("rogue hud icons: the buttons found, pictures made once, set, levels in the count digits, the rest hidden") {
+    IconGame g;
+    hud::Icons icons;
+    CHECK(icons.Slots() == 0);
+    icons.Step(g, IconGame::kLay, Two(), 1000);
+    CHECK(icons.Slots() == 4);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 4);   // (one picture object per button, on the UI heap)
+    CHECK(g.Sets() == std::vector<std::string>{"Pic1_2", "Pic2"});
+    CHECK(g.texts[IconGame::Digits(0)] == "2");
+    CHECK(g.texts.count(IconGame::Digits(1)) == 0);
+    CHECK(g.shown[IconGame::CountNode(0)]);
+    CHECK(!g.shown[IconGame::CountNode(1)]);   // (a one-level row: its count hidden)
+    CHECK(g.shown[IconGame::Button(0)]);
+    CHECK(g.shown[IconGame::Button(1)]);
+    CHECK(!g.shown[IconGame::Button(2)]);
+    CHECK(!g.shown[IconGame::Button(3)]);
+    CHECK(Said(icons.TakeLines(), "rogue: hud icons: 4 slots"));
+    // nothing changed: no game call at all
+    std::size_t n = g.calls.size();
+    icons.Step(g, IconGame::kLay, Two(), 1016);
+    CHECK(g.calls.size() == n);
+    // a level up: its digits written (into a slot the box does not show), and its picture when the card's differs
+    icons.Step(g, IconGame::kLay, hud::SlotsFor({{1, 3}, {2, 1}}, TestRow, TestPicture, 4), 1032);
+    CHECK(g.texts[IconGame::Digits(0)] == "3");
+    CHECK(g.Sets() == std::vector<std::string>{"Pic1_2", "Pic2", "Pic1_3"});
+    // the same picture at a new level (Heart Container's stays "Pic2" here: a one-level row has no digits): no Set
+    n = g.Count(At(CoopNativeIcon::addr::kSet));
+    icons.Step(g, IconGame::kLay, hud::SlotsFor({{1, 3}, {2, 1}}, TestRow, TestPicture, 4), 1048);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kSet)) == n);
+    // a load (same layout): everything written again, no new picture object
+    icons.Drop();
+    n = g.Count(At(CoopNativeIcon::addr::kSet));
+    icons.Step(g, IconGame::kLay, Two(), 2000);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 4);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kSet)) == n + 2);
+    // closed (the run's end): forgotten, no call; a new layout: made anew
+    n = g.calls.size();
+    icons.Step(g, 0, Two(), 3000);
+    CHECK(g.calls.size() == n);
+    CHECK(icons.Slots() == 0);
+    icons.Step(g, IconGame::kLay2, Two(), 4000);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 8);
+}
+
+TEST_CASE("rogue hud icons: the names line: every button hidden") {
+    IconGame g;
+    hud::Icons icons;
+    icons.Step(g, IconGame::kLay, Two(), 1000);
+    hud::SlotList text;
+    text.text = true;
+    icons.Step(g, IconGame::kLay, text, 1016);
+    for (int i = 0; i < 4; ++i) CHECK(!g.shown[IconGame::Button(i)]);
+}
+
+TEST_CASE("rogue hud icons: an older pack (no buttons) or no picture heap: no slots, the names line, said once") {
+    SUBCASE("older pack") {
+        IconGame g;
+        g.icons = 0;
+        hud::Icons icons;
+        icons.Step(g, IconGame::kLay, Two(), 1000);
+        icons.Step(g, IconGame::kLay, Two(), 1016);
+        CHECK(icons.Slots() == 0);
+        CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 0);
+        const auto lines = icons.TakeLines();
+        CHECK(std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+                  return l == "rogue: hud icons: none in the layout (older pack): the names line";
+              }) == 1);
+    }
+    SUBCASE("no heap") {
+        IconGame g;
+        g.NoUiHeap();
+        hud::Icons icons;
+        icons.Step(g, IconGame::kLay, Two(), 1000);
+        CHECK(icons.Slots() == 0);
+        CHECK(g.Count(At(CoopNativeIcon::addr::kNew)) == 0);
+        CHECK(Said(icons.TakeLines(), "no picture heap: the names line"));
+    }
 }

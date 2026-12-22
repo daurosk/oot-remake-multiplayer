@@ -3572,6 +3572,12 @@ function Get-PuppetPackHint([string]$Manifest, [string]$ToolDir) {
         if ($json.tunics -and $json.tunics.PSObject.Properties['green'] -and -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Manifest) $script:KitPackOwnGreen) -PathType Leaf)) {
             return "Puppet pack: older than this module (no own green tunic copies, $script:KitPackOwnGreen). $script:KitPackRemake"
         }
+        # design-trial-hud-icons-0152 phase 2: the pack tool writes "hud_icons" (the Trial HUD's pick icons it made, 0 when
+        # it made none) into every pack; a manifest without the key is from an older tool, so the Trial HUD shows names
+        # only. Made again, with or without the tool. Only the key counts, never the icon files (0 made never loops).
+        if ($null -eq $json.PSObject.Properties['hud_icons']) {
+            return "Puppet pack: older than this module (no Trial HUD icons). $script:KitPackRemake"
+        }
     } catch {
         return "Puppet pack: coop_puppet.json could not be read. $script:KitPackRemake"
     }

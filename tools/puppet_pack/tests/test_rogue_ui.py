@@ -123,6 +123,50 @@ class P2LayoutTest(unittest.TestCase):
         # the gauge's body 198 right of the part's origin (1.1.1 PaMpGauge_00): the part goes 198 left of centre.
         self.assertEqual(ru.bar_place(timer(), (1256.0, 155.0), 198.0), (-198.0, 677.0 - 30.0 - ru.HUD_BAR_GAP - 77.5))
 
+    def test_bar_place_under_the_icon_row(self):
+        # (design-trial-hud-icons-0152) the bar under the buttons' row when it is taller than the line
+        self.assertEqual(ru.bar_place(timer(), (1256.0, 155.0), 0.0, 424.0), (0.0, 424.0 - ru.HUD_BAR_GAP - 77.5))
+
+    def test_icon_row(self):
+        # 1.1.1's Pa_SelectItem_00 (380 x 492 at 0.85): 4 would fit in 1600 - 240, so scaled to fit 6
+        n, scale, places, more, bottom = ru.icon_row(timer(), (380.0, 492.0), 0.85)
+        self.assertEqual(n, ru.HUD_ICON_MIN_SLOTS)
+        self.assertAlmostEqual(scale, (1360.0 / 6 - 8.0) / 380.0)
+        sw, sh = 380.0 * scale, 492.0 * scale
+        mid = 677.0 + 30.0 - sh / 2   # (taller than the line: its top on the line's top)
+        for i, (x, y) in enumerate(places):
+            self.assertAlmostEqual(x, -800.0 + i * (sw + ru.HUD_ICON_GAP) + sw / 2)
+            self.assertAlmostEqual(y, mid)
+        self.assertAlmostEqual(places[-1][0] + sw / 2 + ru.HUD_ICON_GAP, 800.0 - ru.HUD_MORE_WIDTH)
+        for got, want in zip(more, (800.0 - ru.HUD_MORE_WIDTH / 2, mid, ru.HUD_MORE_WIDTH)):
+            self.assertAlmostEqual(got, want)
+        self.assertAlmostEqual(bottom, mid - sh / 2)
+        # small buttons: at their own scale, at most HUD_ICON_MAX, on the line's middle, the bar where it was
+        n, scale, places, more, bottom = ru.icon_row(timer(), (40.0, 40.0), 1.0)
+        self.assertEqual((n, scale, len(places)), (ru.HUD_ICON_MAX, 1.0, ru.HUD_ICON_MAX))
+        self.assertEqual(places[0], (-780.0, 677.0))
+        self.assertEqual(bottom, 647.0)
+        self.assertAlmostEqual(more[2], 1600.0 - ru.HUD_ICON_MAX * 48.0)
+        with self.assertRaises(ru.RogueUiError):
+            ru.icon_row(timer(), (0.0, 492.0), 0.85)
+
+    def test_icons_refused(self):
+        with self.assertRaises(ru.RogueUiError):   # (a host with no Pa_SelectItem_00)
+            ru.icon_panes(build(LINE, {}, ru.HUD_BAR_HOST), timer())
+        with self.assertRaises(ru.RogueUiError):   # (not PlayerStatus_00)
+            ru.icon_panes(build(LINE, {}, "SimpleInfo_00"), timer())
+
+    def test_hud_parts_missing(self):
+        # an older archive without PlayerStatus_00: neither; without PaItemBtn_00: no buttons, the bar still
+        have = {n + ".buil": b"" for n in (ru.HUD_BAR_LAYOUT, ru.HUD_BAR_HOST, ru.HUD_ICON_LAYOUT)}
+        self.assertEqual(ru.hud_parts_missing(have), (None, None))
+        bar, icons = ru.hud_parts_missing({k: v for k, v in have.items() if k != ru.HUD_BAR_HOST + ".buil"})
+        self.assertIn(ru.HUD_BAR_HOST, bar)
+        self.assertIn(ru.HUD_BAR_HOST, icons)
+        bar, icons = ru.hud_parts_missing({k: v for k, v in have.items() if k != ru.HUD_ICON_LAYOUT + ".buil"})
+        self.assertIsNone(bar)
+        self.assertIn(ru.HUD_ICON_LAYOUT, icons)
+
     def test_bar_refused(self):
         with self.assertRaises(ru.RogueUiError):   # (a host with no Pa_MpGauge_00)
             ru.bar_pane(build(LINE, {}, ru.HUD_BAR_HOST), timer(), b"")
@@ -303,8 +347,10 @@ class GameFilesTest(unittest.TestCase):
         from puppet_pack import zs
         romfs = os.environ["COOP_GAME_ROMFS"]
         dicts = zs.Dicts.from_romfs(romfs)
-        files_, _, (before, after), left = ru.make(ui_pack.PackRun(romfs, None), dicts, lambda d, raw, data: data)
-        self.assertEqual(left, {ru.HUD: None, ru.RESULT: None, ru.HUD_BAR: None})
+        info = {}
+        files_, _, (before, after), left = ru.make(ui_pack.PackRun(romfs, None), dicts, lambda d, raw, data: data,
+                                                   info)
+        self.assertEqual(left, {ru.HUD: None, ru.RESULT: None, ru.HUD_BAR: None, ru.HUD_ICONS_LEFT: None})
         entries = sarc.read_entries(files_[fs.COMMON_ARCHIVE])
         d = next(x for n, x in entries if n == ru.SCREEN + ".buil")
         print("\nCoopRoguePick_00: Common archive %d -> %d bytes plain (+%d); slots %s; lines %s" % (
@@ -316,18 +362,38 @@ class GameFilesTest(unittest.TestCase):
         card_ = next(x for n, x in entries if n == ru.RESULT + ".buil")
         self.assertEqual(cm.layout_name(hud), ru.HUD)
         self.assertEqual(cm.layout_name(card_), ru.RESULT)
-        self.assertEqual([fs.origin(hud, ru.HUD_LINE % i) for i in range(ru.HUD_LINES)], ru.hud_places(hud))
-        self.assertEqual([fs.pane(hud, ru.HUD_LINE % i)[2:] for i in range(ru.HUD_LINES)], [ru.HUD_LINE_SIZE] * 3)
+        # (the last line, the picks line, sits at the icon row's right end: checked below)
+        self.assertEqual([fs.origin(hud, ru.HUD_LINE % i) for i in range(ru.HUD_LINES - 1)], ru.hud_places(hud)[:-1])
+        self.assertEqual([fs.pane(hud, ru.HUD_LINE % i)[2:] for i in range(ru.HUD_LINES - 1)], [ru.HUD_LINE_SIZE] * 2)
         for n in ru.HUD_HIDE:
             self.assertTrue(hidden(hud, n), n)
+        # Phase 1 icons: the HUD's own item button copied info["hud_icons"] times, stored hidden, in a row where the
+        # picks line was; the picks line at its right end; the bar under the row.
+        n = info["hud_icons"]
+        self.assertGreaterEqual(n, ru.HUD_ICON_MIN_SLOTS)
+        icons = [ru.HUD_ICON % i for i in range(n)]
+        self.assertEqual([p.name for p in ui_pack.read_layout(hud)[1]], icons + [ru.HUD_BAR])
+        status = next(x for nm, x in entries if nm == ru.HUD_BAR_HOST + ".buil")
+        record = fs.pane(status, ru.HUD_ICON_TEMPLATE)[2:]
+        n_want, _, places, more, bottom = ru.icon_row(hud, record, 0.85)
+        self.assertEqual(n, n_want)
+        for name, want in zip(icons, places):
+            self.assertTrue(hidden(hud, name), name)
+            self.assertEqual(fs.pane(hud, name)[2:], record)
+            for got, w in zip(fs.origin(hud, name), want):
+                self.assertAlmostEqual(got, w, places=2)
+        for got, w in zip(fs.origin(hud, ru.HUD_LINE % (ru.HUD_LINES - 1)), more[:2]):
+            self.assertAlmostEqual(got, w, places=2)
+        self.assertAlmostEqual(fs.pane(hud, ru.HUD_LINE % (ru.HUD_LINES - 1))[2], more[2], places=2)
+        print("\nCoopRogueHud_00 hud icons: %d slots of %.0fx%.0f, first at %s" % (
+            n, info["hud_icon_size"][0], info["hud_icon_size"][1], fs.origin(hud, icons[0])))
         # P5: the level bar, a PaMpGauge_00 part under the lines, stored hidden (the module shows it).
-        self.assertEqual([p.name for p in ui_pack.read_layout(hud)[1]], [ru.HUD_BAR])
         self.assertTrue(hidden(hud, ru.HUD_BAR))
         bar_size = fs.pane(hud, ru.HUD_BAR)[2:]
         gauge = next(x for n, x in entries if n == ru.HUD_BAR_LAYOUT + ".buil")
         body_x = ru.bar_body_x(gauge)
         self.assertAlmostEqual(body_x, 198.0, places=3)   # (1.1.1: W_GaugeSh_00 -218 .. 614 from the part's origin)
-        for got, want in zip(fs.origin(hud, ru.HUD_BAR), ru.bar_place(hud, bar_size, body_x)):
+        for got, want in zip(fs.origin(hud, ru.HUD_BAR), ru.bar_place(hud, bar_size, body_x, bottom)):
             self.assertAlmostEqual(got, want, places=3)   # (float32 in the file)
         # the gauge's body exactly centred on the HUD frame (x 0) in the built layout
         self.assertAlmostEqual(fs.origin(hud, ru.HUD_BAR)[0] + body_x, ru.hud_places(hud)[-1][0], places=3)

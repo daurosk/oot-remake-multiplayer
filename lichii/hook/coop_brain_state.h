@@ -645,6 +645,16 @@ struct Counts {
 // side did not read. `differ`: the frame each key was first seen differing (updated: keys that agree are dropped);
 // `frame` now. The values due, in key order; a bool as 0 or 1.
 inline constexpr std::uint64_t kCopyBackFrames = 6;
+// fix-owner-gohma-stuck-air-0152 (bubba000 + partner 12-21, v0.15.1: Gohma hung in the air at the fight start on a
+// copy, synced once her owner's went to wall-climb): a copy's CCT move state put the game did not take was asked again
+// only when the owner's state changed. A copy's own state never changes by itself (its brain is skipped once its
+// owner's verbs came; P-B's gate refuses its own asks), so one put not taken (her landing from the ceiling) left the
+// body in its old surface's state for the whole phase. The CCT move state alone is asked again every kCctRetryFrames
+// while it still differs (a locked blackboard key keeps the game's own rule: review-b213-1). Its refusals are noted at
+// the first and the kCctRetrySaid-th try; a body that differs from its owner's state kCctStuckFrames is noted once.
+inline constexpr std::uint64_t kCctRetryFrames = 30;
+inline constexpr std::uint32_t kCctRetrySaid = 10;
+inline constexpr std::uint64_t kCctStuckFrames = 120;
 
 // design-boss-sync-adult1 r7-r9 (L2/L3, logging only): the keys whose EVERY put-back and refusal is noted with its values
 // (own -> owner's, frame) and a number per entry, so a fight's log shows whether a copy chose what its owner chose.
@@ -795,6 +805,12 @@ private:
         // review-b213-2: our own value of each refused key when the game refused it. A change of it (the game's own
         // write: the lock may be over) drops the refused entry, so a lock held only for a while is not kept for good.
         std::map<std::uint32_t, std::int32_t> left_own;
+        // fix-owner-gohma-stuck-air-0152: the frame the copy's last CCT move state put was not taken, the tries since
+        // one was taken; the frame its body was first seen in another state than its owner's (0: the same), noted once.
+        std::uint64_t cct_left_at = 0;
+        std::uint32_t cct_tries = 0;
+        std::uint64_t cct_differ_since = 0;
+        bool cct_stuck_said = false;
         // design-boss-sync-adult1 r7 (L1): the keys whose first put-back / first refusal was noted (a watched key's
         // are all noted, L2).
         std::set<std::uint32_t> copy_said;
@@ -839,6 +855,7 @@ private:
     void FightLineOf(CoopPuppet::Guest& guest, Entry& e);
     // design-boss-rally-0151 P-B: the CCT gate's copies handed in (CoopCctGate), its notes.
     void GateCopies();
+    void CctStuckWatch(Entry& e, const BrainState& ours);  // fix-owner-gohma-stuck-air-0152
     struct CctRefused {
         std::string name = "?";
         std::int32_t owners = -1;

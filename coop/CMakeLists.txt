@@ -83,6 +83,7 @@ add_library(coop_host STATIC
   host/src/map_drop_log.cpp
   host/src/notify.cpp
   host/src/one_way_keeper.cpp
+  host/src/progress_drops.cpp
   host/src/game_memory.cpp
   host/src/player_reader.cpp
   host/src/as_vars.cpp

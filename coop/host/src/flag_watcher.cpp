@@ -7,6 +7,7 @@
 
 #include "coop/host/game_items.hpp"
 #include "coop/host/map_drop_log.hpp"
+#include "coop/host/progress_drops.hpp"
 #include "coop/protocol/codec.hpp"
 
 namespace coop::host {
@@ -24,6 +25,10 @@ void push(std::vector<Outgoing>& out, const protocol::Message& message) {
 }
 
 bool is_delta(const FlagEntry& e) { return e.kind == protocol::FlagKind::count_delta; }
+
+// design-progress-loss-0152: a count our own game lowered in play (a key used on a lock).
+constexpr ProgressCause::Why kOwnSpend{DropCause::spend, 0, 0, "our own game, in play"};
+constexpr ProgressCause::Why kOwnLoad{DropCause::host_load, 0, 0, "our own save load, sent to everyone"};
 
 // Saved progress going back: a Bool from set to 0, an Int lower.
 bool went_back(const FlagEntry& before, const FlagEntry& now) {
@@ -443,6 +448,7 @@ bool FlagWatcher::reward_put_back(FlagStore& store, FlagKey key, const FlagEntry
   if (!put_back || now.value == 0) return false;
   FlagEntry back = before;
   back.key = key;
+  const ProgressCause because(DropCause::put_back, "the same reward given twice (row 272)");
   if (!store.write_exact(back)) {  // exact: OR and max would keep ours
     note_write_failure(store, key, "reward put back");
     return false;  // sent as any gain: the share keeps it, as before row 272
@@ -757,8 +763,14 @@ void FlagWatcher::give_away(std::vector<Incoming>& queue) {
   queue.insert(queue.begin(), std::make_move_iterator(first.begin()), std::make_move_iterator(first.end()));
 }
 
-std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
-  const MapDropBecause because("the flag watcher");  // (a write of ours in the drop log, minimap-b)
+std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
+  // (a write of ours in the drop log, minimap-b.) No cause: each site that may lower a value names its own.
+  const ProgressCause because(DropCause::none, "the flag watcher");
+  // design-progress-loss-0152: no write below reaches the game past it.
+  ProgressStore store(game, progress_, pickups_);
+  using Window = ProgressDrop::Window;
+  const auto note_window = [this](Window window) { progress_.set_state(role_ == FlagRole::host, window); };
+  note_window(window_ ? Window::open : Window::no);
   std::vector<Outgoing> out;
   const unsigned step = ticks_.step();  // 1/60 s that passed (issue 106)
   frames_ += step;
@@ -794,6 +806,7 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
         }
       }
     }
+    const ProgressCause again(progress_.waited(key));  // the reason it was first written for
     if (unwritten_exact_.contains(key)) {
       write_exact(store, entry);
     } else {
@@ -802,7 +815,10 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
   }
   const auto deltas = std::move(unadded_);
   unadded_.clear();
-  for (const auto& [key, entry] : deltas) add(store, entry);
+  for (const auto& [key, entry] : deltas) {
+    const ProgressCause again(progress_.waited(key));
+    add(store, entry);
+  }
 
   Table answers;  // host: FLAG_STATE entries answering a FLAG_SET
   auto queue = std::move(queue_);
@@ -850,7 +866,9 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
     // takes the title instead.
     ++stats_.offline_loads;
     moved_ = true;
+    note_window(Window::ending);
     end_window(store, resets);
+    note_window(Window::no);
     moved_ = false;
   }
   // The game's own load nodes (set_native_loads): from a start until the save is in, the game is loading.
@@ -869,6 +887,7 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
   }
   if (settling() && !window_) {
     window_ = true;
+    note_window(Window::open);
     // Row 140: a room or scene load (also the game's own load nodes) reads the game's own copies in again (the HUD
     // screen's floors): a value left to the game may take a put-back again (owed_, when the window ends).
     game_owned_.clear();
@@ -902,7 +921,9 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
     } else {
       owed_due_ = !owed_.empty();
     }
+    note_window(Window::ending);
     end_window(store, resets);
+    note_window(Window::no);
   }
   // Row 645: what holds this window's changes, for the hook's long-window line (window_held_for / window_held_by).
   if (window_ && loading_) {
@@ -1033,7 +1054,11 @@ void FlagWatcher::handle(FlagStore& store, Incoming& message, Table& answers) {
     received_kind_ = ReceivedKind::reset;
     recording_ = true;
     map_drop_log().note("FLAG_RESET from the host (its save load), " + std::to_string(reset->flags.size()) + " flags");
-    const MapDropBecause because("the flag watcher: the host's save-load reset");
+    const ProgressCause because(
+        ProgressCause::Why{DropCause::host_load, reset->load, reset->player_number, "the host's save load"});
+    if (const std::string counts = counts_change_text(store, reset->flags); !counts.empty()) {
+      progress_.say("counts: the host's save load " + std::to_string(reset->load) + " sets " + counts);
+    }
     apply_reset(store, reset->flags);
     recording_ = false;
     reset_seen_ = true;
@@ -1135,6 +1160,7 @@ void FlagWatcher::apply_state(FlagStore& store, const std::vector<FlagEntry>& fl
       if (role_ == FlagRole::host) {
         const std::uint8_t sender = from_;
         take_origin(key);
+        const ProgressCause because(ProgressCause::Why{DropCause::spend, 0, from_, "another player's game, in play"});
         add(store, entry);
         from_ = sender;
       } else {
@@ -1147,6 +1173,7 @@ void FlagWatcher::apply_state(FlagStore& store, const std::vector<FlagEntry>& fl
     // Who made it: the asker FLAG_ORIGIN named, else the sender.
     const std::uint8_t sender = from_;
     take_origin(key);
+    const ProgressCause because(ProgressCause::Why{DropCause::group, 0, from_, "the group's value"});
     write(store, entry);
     from_ = sender;
   }
@@ -1229,6 +1256,36 @@ bool FlagWatcher::park_unknown(FlagStore& store, const FlagEntry& entry, bool ex
   if (unknown_.size() < kMaxUnknown || unknown_.contains(key)) unknown_[key] = {entry, exact};
   if (unknown_said_.size() < kMaxUnknown && unknown_said_.insert(key).second) unknown_new_.push_back(key);
   return true;
+}
+
+std::string FlagWatcher::counts_text(FlagStore& store, const Table* table) const {
+  std::string text;
+  const auto add = [&text](const FlagKey& key, const FlagEntry& e) {
+    if (e.kind != protocol::FlagKind::int32 || e.value == 0) return;
+    text += (text.empty() ? "" : ", ") + progress_name(key) + " " + std::to_string(as_int(e.value));
+  };
+  for (const FlagKey& key : shared_.keys()) {
+    if (!store.is_count(key)) continue;
+    if (table == nullptr) {
+      if (const std::optional<FlagEntry> now = store.read(key)) add(key, *now);
+    } else if (const auto it = table->find(key); it != table->end()) {
+      add(key, it->second);
+    }
+  }
+  return text.empty() ? "no counts" : text;
+}
+
+std::string FlagWatcher::counts_change_text(FlagStore& store, const std::vector<FlagEntry>& flags) const {
+  std::string text;
+  for (const FlagEntry& e : flags) {
+    const FlagKey key = key_of(e);
+    if (e.kind != protocol::FlagKind::int32 || !store.is_count(key)) continue;
+    const std::optional<FlagEntry> now = store.read(key);
+    if (now && now->value == 0 && e.value == 0) continue;
+    text += (text.empty() ? "" : ", ") + progress_name(key) + " " +
+            (now ? std::to_string(as_int(now->value)) : std::string("?")) + " -> " + std::to_string(as_int(e.value));
+  }
+  return text;
 }
 
 void FlagWatcher::unpark_unknown() {
@@ -1316,6 +1373,11 @@ void FlagWatcher::see_save_load() {
 void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
   unpark_unknown();  // row 1180: a load ended: the values our game refused as unknown are tried once more
   if (!moved_) return;  // a door: the next diff sends what changed, as always
+  progress_.say("counts: our own save load: it has " + counts_text(store) + "; our game had " +
+                counts_text(store, &last_) + " before it" +
+                (role_ != FlagRole::host ? "" : window_retry_ ? " (Try Again: the group's stay)"
+                                            : window_keep_    ? " (a save behind the group: the group's stay)"
+                                                              : " (host: the save's go to everyone)"));
   // Row 360: a kept load (window_keep_) changes nothing of the group: a table asked for meanwhile goes as
   // FLAG_SNAPSHOT from frame(), after the group's values are back in our game.
   if (role_ == FlagRole::host && !window_retry_ && !window_keep_ && snapshot_requested_) {
@@ -1327,6 +1389,7 @@ void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
   // to 'Ready', the compass gone), and the host's load raised them again, a 'New Event' notice for each
   // (world-fails-0115). Our save's own values are kept, nothing sent; the host's save load brings the group's.
   const bool own_save = role_ == FlagRole::player && !played_ && !group_known_;
+  const ProgressCause because(DropCause::load_back, "back to what the group had before our own load");
   int kept = 0;
   Table changed;
   Table raised;  // row 360: a kept load's values ahead of the group: sent as play is (FLAG_STATE)
@@ -1369,6 +1432,7 @@ void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
       }
     } else if (role_ == FlagRole::host) {
       changed[key] = *now;  // the save's value goes to everyone
+      if (is_progress(store, key, pickups_)) progress_.record(key, it->second, *now, store.is_count(key), kOwnLoad);
       last_[key] = *now;
       if (!store.is_count(key)) note_group(*now, nullptr);
     } else if (own_save) {
@@ -1497,6 +1561,9 @@ void FlagWatcher::send_table_reset(FlagStore& store, std::vector<Outgoing>& out,
         now->kind == protocol::FlagKind::int32) {
       now->value = as_bits(as_int(now->value) - g->second.held);  // as send_snapshot
     }
+    if (const auto had = last_.find(key); had != last_.end() && is_progress(store, key, pickups_)) {
+      progress_.record(key, had->second, *now, store.is_count(key), kOwnLoad);
+    }
     last_[key] = *now;
     if (!store.is_count(key)) note_group(*now, nullptr);
     table[key] = *now;
@@ -1522,7 +1589,9 @@ void FlagWatcher::apply_snapshot(FlagStore& store) {
   // An empty table: the host has none yet (its save not loaded, request_snapshot); nothing of the group known.
   if (!snapshot_.empty()) group_known_ = true;
   map_drop_log().note("join snapshot applied, " + std::to_string(snapshot_.size()) + " flags");
-  const MapDropBecause because("the flag watcher: the join snapshot");
+  const ProgressCause because(DropCause::join, "the join snapshot");
+  progress_.say("counts: the join snapshot has " + counts_text(store, &snapshot_) + "; our game had " +
+                counts_text(store));
   for (const auto& [key, entry] : snapshot_) {
     if (!takes(entry)) {
       // not shared here, or a pickup's 0
@@ -1625,6 +1694,8 @@ std::int32_t FlagWatcher::unraced(const FlagEntry& entry) {
 }
 
 void FlagWatcher::answer_set(FlagStore& store, const protocol::FlagSet& set, Table& answers) {
+  const ProgressCause because_state(
+      ProgressCause::Why{DropCause::group, 0, set.player_number, "a player's own value"});
   // Before any entry is written: a source this set brings is the group's then.
   note_raced(store, set);
   for (const auto& original : set.flags) {
@@ -1644,6 +1715,9 @@ void FlagWatcher::answer_set(FlagStore& store, const protocol::FlagSet& set, Tab
       if (as_int(entry.value) == 0) continue;  // all of it raced
     }
     note_for_others(store, entry);
+    const ProgressCause because(is_delta(entry) ? ProgressCause::Why{DropCause::spend, 0, set.player_number,
+                                                                     "another player's game, in play"}
+                                                : ProgressCause::now());
     const bool written = store.write(entry);
     if (!written && is_delta(entry) && (store.holds(key) || store.busy(key))) {
       // A count change (rupees, keys) refused for now: summed with any other
@@ -1843,7 +1917,7 @@ const std::vector<FlagKey>& FlagWatcher::diff_keys() {
 }
 
 void FlagWatcher::put_owed(FlagStore& store) {
-  const MapDropBecause because("the flag watcher: one-way value owed after a room load (row 140)");
+  const ProgressCause because(DropCause::none, "one-way value owed after a room load (row 140)");
   for (const auto& [key, owed] : std::exchange(owed_, {})) {
     std::optional<FlagEntry> now = store.read(key);
     if (!now || now->kind != owed.kind) continue;
@@ -1910,8 +1984,10 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
         // The group's value back at once, so a room loading now has it.
         const auto group = group_.find(key);
         if (group != group_.end() && group->second != *now && !keeps_own(store, group->second)) {
+          const ProgressCause because(DropCause::load_back, "back to the group's value in our own load");
           if (store.holds(key)) {
             unwritten_[key] = group->second;
+            progress_.waits(key);
             it->second = *now;
             continue;
           }
@@ -1934,8 +2010,10 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
         // guest's load does above, so the room the host respawns in has it. Counts: end_window. Row 360: the
         // same for the host's own load of a save behind the group (window_keep_), but what the save is ahead in
         // stays (end_window sends it).
+        const ProgressCause because(DropCause::load_back, "back to what the group had before our own load");
         if (store.holds(key)) {
           unwritten_[key] = it->second;
+          progress_.waits(key);
           it->second = *now;  // (the game's value seen: else the retry takes our game's own as newer and drops it)
           continue;
         }
@@ -1956,9 +2034,11 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
         const auto older = group_before_.find(key);
         if (group != group_.end() && !keeps_own(store, group->second) &&
             backwards(group->second, older != group_before_.end() ? &older->second : nullptr, *now, true)) {
+          const ProgressCause because(DropCause::load_back, "back to the group's value in a load");
           if (store.holds(key)) {
             ++stats_.load_reverts;
             unwritten_[key] = group->second;
+            progress_.waits(key);
             it->second = *now;  // (as above: the retry must not take the load's value as our game's newer one)
             continue;
           }
@@ -2046,7 +2126,7 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
           continue;
         }
       }
-      const MapDropBecause because("the flag watcher: one-way restore (issue 146)");
+      const ProgressCause because(DropCause::none, "one-way restore (issue 146)");
       FlagEntry back = before;
       if (bits_drop) back.value = before.value | now->value;
       if (store.write(back)) {
@@ -2072,7 +2152,9 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
       if (group != group_.end() && !keeps_own(store, group->second) &&
           backwards(group->second, older != group_before_.end() ? &older->second : nullptr,
                     *now, loading_)) {
+        const ProgressCause because(DropCause::load_back, "back to the group's value in a load");
         if (store.holds(key)) {
+          progress_.waits(key);
           // Our game takes the group's value later (HoldFlagStore): kept to
           // write then; the load's older value is ours alone, never sent.
           ++stats_.load_reverts;
@@ -2126,6 +2208,7 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
         continue;  // it->second is the game's value now
       }
       ++hold.tries;
+      const ProgressCause because(DropCause::put_back, "past the most a player may have (cap)");
       if (store.write_exact(back)) {  // exact: the max rule would keep the higher
         ++stats_.max_caps_kept;
         ++stats_.applied;
@@ -2159,6 +2242,7 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
       // its content counts once for the group. Put back, not sent.
       FlagEntry back = before;
       back.key = key;
+      const ProgressCause because(DropCause::put_back, "a chest opened again: its gain counted already (issue 195)");
       if (store.write(back)) {
         --doubled_;
         ++stats_.doubled_gains;
@@ -2213,6 +2297,7 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
       continue;
     }
     ++stats_.changes_sent;
+    if (store.is_count(key) && !restate_.contains(key)) progress_.record(key, before, *now, true, kOwnSpend);
     if (store.is_count(key) && before.kind == protocol::FlagKind::int32 &&
         now->kind == protocol::FlagKind::int32 && as_int(now->value) < as_int(before.value) &&
         own_count_drops_.size() < kMaxOwnCountDrops) {
@@ -2262,6 +2347,7 @@ bool FlagWatcher::hold_reset(FlagStore& store, FlagKey key, const FlagEntry& bef
   FlagEntry back = now;
   back.key = key;
   back.value = as_bits(h->second.low);
+  const ProgressCause because(DropCause::put_back, "our game wrote back what it had before a save load or join");
   if (store.write_exact(back)) {  // exact: the max rule would keep the higher
     ++stats_.applied;
     ++h->second.tries;  // undone again by the game: kMaxCapTries in all, then left to it (still never sent)
@@ -2332,6 +2418,7 @@ void FlagWatcher::age_cap_holds(FlagStore& store, std::uint32_t step) {
 }
 
 void FlagWatcher::settle_guards(FlagStore& store, Table& changes) {
+  const ProgressCause because(DropCause::put_back, "a token another player's take counted already");
   for (auto& [key, g] : guards_) {
     const std::int32_t own = std::exchange(g.own, 0);
     std::int64_t send = 0;  // our own change that goes out
@@ -2364,6 +2451,11 @@ void FlagWatcher::settle_guards(FlagStore& store, Table& changes) {
         }
       }
       send -= drop;  // a drop of our own
+      if (const std::optional<FlagEntry> now = drop > 0 ? store.read(key) : std::nullopt) {
+        FlagEntry had = *now;
+        had.value = as_bits(as_int(now->value) + drop);
+        progress_.record(key, had, *now, true, kOwnSpend);
+      }
     }
     if (g.credit > 0 && g.held == 0 && frames_ - g.credit_since > kGuardHoldFrames) g.credit = 0;
     const std::int32_t matched = std::min(g.held, g.credit);

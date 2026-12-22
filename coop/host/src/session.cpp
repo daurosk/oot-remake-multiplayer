@@ -144,6 +144,7 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
                                   : std::nullopt);
       watcher_->set_scene(scene_readable_);
       queue_flags(watcher_->frame(*flags), out);
+      report.progress_lines = watcher_->take_progress_lines();
       // design-flag-heal-0142: the host's digest every 15 s and its answers to asks (a plain FLAG_STATE); a guest
       // compares the host's and asks for buckets that differ twice (probe: logs only).
       const bool settled = !watcher_->settling() && !watcher_->holding() && !watcher_->table_owed() && !watcher_->run();

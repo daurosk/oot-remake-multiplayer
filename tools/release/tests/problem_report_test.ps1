@@ -920,6 +920,28 @@ foreach ($l in @(
 foreach ($l in @('[hos host] coop: chat not sent (no session: Solo); the box stays open','[hos host] coop: chat not sent (co-op off: a code mod); the box stays open')) { Check ((Get-ProblemKind $l) -eq '') "filter-40 routine: $l" }
 foreach ($l in @('[hos host] coop: chat not sent (client reconnecting); the box stays open','[hos host] coop: chat not sent (the line was refused); the box stays open')) { Check ((Get-ProblemKind $l) -eq 'problem') "filter-40 problem: $l" }
 
+# rca-old-version-installs-0152: the newest 3 lines of logs\update-starts.txt (play.ps1 Write-KitUpdateLine) go in the
+# report as 'Update at start:' lines, masked as the rest; none without the file.
+$u0 = Join-Path $tmp 'upd'
+New-Item -ItemType Directory -Path $u0 -Force | Out-Null
+Check (@(Get-ProblemUpdateLines $u0).Count -eq 0) 'update lines: none without logs\update-starts.txt'
+[System.IO.File]::WriteAllLines((Join-Path $u0 'update-starts.txt'), [string[]]@(
+    '2026-12-20 10:00 UTC kit v0.14.3: update: checked: no newer release for this kit (v0.14.3)',
+    '2026-12-20 11:00 UTC kit v0.14.3: update: failed: the check: GitHub did not answer',
+    '', '2026-12-20 12:00 UTC kit v0.14.3: update: skipped: v0.15.0 is out; the player said no',
+    '2026-12-20 13:00 UTC kit v0.14.3: update: failed: the update to v0.15.0 ended 1: C:\Users\Testuser\Squadala is read-only'))
+$ul = @(Get-ProblemUpdateLines $u0)
+Check ($ul.Count -eq 3 -and $ul[0] -match 'failed: the check' -and $ul[2] -match 'ended 1') "update lines: the newest 3, blank lines left out [$($ul -join ' | ')]"
+$logU = New-Log 'upd_log.txt' 'abcdabcdabcdabcdabcdabcdabcd0152' @('[hos host] coop: boss: could not hand Gohma to Saria or Ruto')
+$repU = New-ProblemReport @($logU) @{ choice = 'on'; runs = @(); sent = [ordered]@{} } $u0 'kit: Squadala-v0.14.3 (release v0.14.3)' 'Testuser' 'TESTPC-01'
+$textU = ''
+if ($repU) {
+    $zU = [System.IO.Compression.ZipFile]::OpenRead($repU.Zip)
+    try { $rU = New-Object System.IO.StreamReader($zU.GetEntry('problem-report.txt').Open()); try { $textU = $rU.ReadToEnd() } finally { $rU.Dispose() } } finally { $zU.Dispose() }
+}
+Check (([regex]::Matches($textU, '(?m)^Update at start: ')).Count -eq 3) 'the report carries the 3 update lines'
+Check ($textU -match 'Update at start: .*the player said no' -and $textU -notmatch 'Testuser') 'the update lines are masked (no user name)'
+
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }
 Write-Host 'problem report tests: all passed'

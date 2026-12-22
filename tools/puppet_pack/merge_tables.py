@@ -1436,7 +1436,8 @@ def _merge_members(root, romfs, say=print):
                            say, "Menus")
         for rel in files:
             real = [(n, p) for n, p in order if tree_has(os.path.join(p, "romfs"), rel)]
-            if real and between_mods_only(rel) and pack_path is not None:
+            if (real and between_mods_only(rel) and pack_path is not None
+                    and not (rel in MODEL_ARCHIVES and pack_ships(pack_path, rel))):
                 # (ACTOR_PACKS_NOTE, TEXTURES_NOTE: between the other mods only. The puppet pack's own copies stay as
                 # they were: served when it wins one, else the winner's whole)
                 if real[-1][1] == pack_path:
@@ -1577,11 +1578,15 @@ def pack_edit(rel, name, theirs, ours=None):
     pause menu's layouts get pause_menu's edits on his copy (his panes kept, ours added); a message file gets co-op's
     labels (strings/<language>) added to his. Raises ui_pack.UiPackError (or the parsers' errors) when it cannot.
     Row 511 G3 (ii): the real Player_Child pack's ActorParam (PACK_ARCHIVES) that a seed changed too (OOTRR writes Link's
-    packs): the pack's Components.LiftableRef goes on the winner's ActorParam, every key of his kept."""
-    if rel in PACK_ARCHIVES and name == player_actor_param(rel):
-        ref = liftable_ref_of((ours or [None])[0])
-        if ref is None:
-            return None   # (a pack without it: before row 419)
+    packs): the pack's Components.LiftableRef goes on the winner's ActorParam, every key of his kept, and so does the
+    ModelInfoRef of the installed model you wear (MODEL_ARCHIVES too)."""
+    if rel in PACK_ARCHIVES + MODEL_ARCHIVES and name == player_actor_param(rel):
+        mine = (ours or [None])[0]
+        refs = {"LiftableRef": liftable_ref_of(mine) if rel in PACK_ARCHIVES else None,
+                "ModelInfoRef": worn_model_ref_of(mine)}
+        refs = {k: v for k, v in refs.items() if v is not None}
+        if not refs:
+            return None   # (a pack without them: before row 419, no model worn)
         out = []
         for d in theirs[name]:
             doc = byml.loads(d)
@@ -1592,7 +1597,7 @@ def pack_edit(rel, name, theirs, ours=None):
                 comps = doc["Components"] = {}
             if not isinstance(comps, dict):
                 raise ValueError(f"{name}'s Components is not a table")
-            comps["LiftableRef"] = ref
+            comps.update(refs)
             out.append(byml.dumps(doc))
         return out
     if rel == pause_menu.COMMON_ARCHIVE:
@@ -1646,6 +1651,28 @@ ARCHIVE_TAILS = (".sarc.zs", ".blarc.zs")
 # build-carry-any-age-0144 (owner 2026-12-14: every age carries every age): Player_Adult's pack the same way.
 PACK_ARCHIVES = ("Pack/Actor/Player_Child.pack.zs", "Pack/Actor/Player_Adult.pack.zs")
 LIFT_NOTE = "other players cannot carry this Link"
+# fix-custom-model-pause-preview-0152: the pause menu's Link (PouchPlayer_<Age>), in the pack only while you wear an
+# installed model (kit-paths.ps1 Set-KitSelfModel). Character Select ships both packs too and wins them, so his copy gets
+# the pack's ModelInfo as PACK_ARCHIVES' does for the Link in the world; else the menu showed Link and the world the model.
+MODEL_ARCHIVES = ("Pack/Actor/PouchPlayer_Child.pack.zs", "Pack/Actor/PouchPlayer_Adult.pack.zs")
+WORN_MODEL_INFO = "Component/ModelInfo/CoopSkin_"   # (coop_models.model_info_path)
+
+
+def pack_ships(pack_path, rel):
+    return pack_path is not None and tree_has(os.path.join(pack_path, "romfs"), rel)
+
+
+def worn_model_ref_of(data):
+    """The ActorParam's Components.ModelInfoRef when it names an installed model's ModelInfo (WORN_MODEL_INFO), or None."""
+    if data is None:
+        return None
+    try:
+        doc = byml.loads(data)
+    except Exception:   # (any parse error: no ref read)
+        return None
+    comps = doc.get("Components") if isinstance(doc, dict) else None
+    ref = comps.get("ModelInfoRef") if isinstance(comps, dict) else None
+    return ref if isinstance(ref, str) and ref.lstrip("?").startswith(WORN_MODEL_INFO) else None
 
 
 def pack_actor(rel):
@@ -1767,6 +1794,8 @@ def lost_with(rel):
     """What is missing when the pack's copy of `rel` is not merged into the winner's (the end of the line said)."""
     if is_barslist(rel):
         return "the other players' characters speak with Link's voice (or the viewer's pick) with it on."
+    if rel in MODEL_ARCHIVES:
+        return "the pause menu shows Link, not the model you wear, with it on."
     return "the co-op menus' text and panes are missing with it on."
 
 

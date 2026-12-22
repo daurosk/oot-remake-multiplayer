@@ -108,6 +108,23 @@ bool CountGate();
 bool SharedKill(std::string_view actor);
 // The kills that unlock `kind` (an actor: its counter's row); kNeededDefault when it has no counter or no row.
 std::int32_t NeededFor(std::string_view kind);
+// design-forms-missing-kinds-0152 R-alias: an enemy that is no kind of its own but looks like one has its kills count
+// for that kind. The game keeps its own counter for each (Enemy_Stalfos_Weak asks the Stalfos' moves and its name label is
+// "Stalfos"; the plain Lizalfos and the withered Deku Baba have no name label of their own), so a kind's kills are its own
+// counter plus its aliases' counters, against the kind's own number (NeededFor(kind)); Earned, the unlock notice and
+// the menu's count use that sum. Who gets a kill is the counter's own rule, unchanged (last hitter; SharedKill). One row
+// per alias here; drop a row to stop it counting.
+struct Alias {
+    std::string_view actor;  // the alias enemy (its own counter, CounterFor(actor))
+    std::string_view kind;   // the forms kind its kills count for
+};
+inline constexpr Alias kAliases[] = {
+    {"Enemy_Dekubaba_Withered", "Enemy_Dekubaba"},
+    {"Enemy_Lizalfos", "Enemy_MiddleBoss_Lizalfos"},
+    {"Enemy_Stalfos_Weak", "Enemy_Stalfos"},
+};
+// The counters whose kills count for `kind`: its own first, then its aliases' (each once); empty when it has no counter.
+std::vector<Counter> CountersOf(std::string_view kind);
 // A kind's kills on the loaded save (the last value read) and the kills it needs.
 struct Progress {
     std::int32_t kills = 0;

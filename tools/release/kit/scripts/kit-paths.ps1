@@ -3904,7 +3904,8 @@ function Get-KitCoopModelArgs([string]$ProfileDir) {
 # romfs\Pack\Actor\Player_<Age>.pack.zs for you only, as your own tunic is (Set-KitSelfTunic). What was there before
 # (the pack's own liftable Player_Child, or nothing) is kept in coop_skin_self\_base and put back when you wear Link
 # again. Phase 3: a model's tunics too (self_files Pack/Actor/Armor_<Age>_<name>.pack.zs, the game's tunic naming the
-# model's), kept and put back the same way. Returns the files put in.
+# model's), kept and put back the same way. PouchPlayer_<Age>: the pause menu's own Link, an actor beside Player_<Age>
+# (without it the menu showed Link while the world showed the model). Returns the files put in.
 function Set-KitSelfModel([string]$PackDir, [string]$Id) {
     $romfs = Join-Path $PackDir 'romfs'
     $base = Join-Path $PackDir 'coop_skin_self\_base'
@@ -3915,7 +3916,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
             foreach ($s in @($json.skins)) {
                 if ("$($s.id)" -ine $Id -or -not $s.self_files) { continue }
                 foreach ($f in $s.self_files.PSObject.Properties) {
-                    if ($f.Name -match '^Pack/Actor/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/(Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
+                    if ($f.Name -match '^Pack/Actor/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and "$($f.Value)" -match '^coop_skin_self/[A-Za-z0-9]{1,20}/((Pouch)?Player_(Adult|Child)|Armor_(Adult|Child)_[A-Za-z0-9_]+)\.pack\.zs$' -and (Split-Path -Leaf $f.Name) -eq (Split-Path -Leaf "$($f.Value)")) {
                         $src = Join-Path $PackDir $f.Value
                         if (Test-Path -LiteralPath $src -PathType Leaf) { $put[$f.Name] = $src }
                     }
@@ -3924,7 +3925,7 @@ function Set-KitSelfModel([string]$PackDir, [string]$Id) {
         } catch { $put = [ordered]@{} }
     }
     # Every name worn now or kept from before (a tunic of the model worn last time is put back too).
-    $names = [ordered]@{ 'Player_Adult' = $true; 'Player_Child' = $true }
+    $names = [ordered]@{ 'Player_Adult' = $true; 'Player_Child' = $true; 'PouchPlayer_Adult' = $true; 'PouchPlayer_Child' = $true }
     foreach ($k in $put.Keys) { $names[[System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileNameWithoutExtension($k))] = $true }
     if (Test-Path -LiteralPath $base -PathType Container) {
         foreach ($f in @(Get-ChildItem -LiteralPath $base -File -ErrorAction SilentlyContinue)) {

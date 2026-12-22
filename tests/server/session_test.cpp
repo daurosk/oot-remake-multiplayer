@@ -15729,6 +15729,30 @@ TEST_CASE("fix-spawn-grief-0144: legit made spawns pass (a shot, a bomb, a rolle
   CHECK(h.session.stats().spawn_refused_actor == 2);
 }
 
+TEST_CASE("fix-dmt-rocks-spawn-guard-0152: the trail's rocks reach the others, only from a player on the trail") {
+  GuardHarness h;
+  const auto made = [](std::uint64_t v) { return ObjectId{ObjectKind::made, 1, v}; };
+  h.receive(1, ObjectSpawn{0, made(1), "Obj_RollingRock_A_02", 0, state_at(1, 1)}, kChannelOwnership);  // Graveyard
+  CHECK(h.session.object_count() == 0);
+  CHECK(h.session.stats().spawn_refused_actor == 1);
+  h.receive(1, present_in("DeathMountainTrail_Adult", {}), kChannelOwnership);
+  h.receive(2, present_in("DeathMountainTrail_Adult", {}), kChannelOwnership);
+  h.clear();
+  h.receive(1, ObjectSpawn{0, made(2), "Obj_RollingRock_A_02", 0, state_at(1, 1)}, kChannelOwnership);
+  h.receive(1, ObjectSpawn{0, made(3), "Obj_RollingRock_A_03", 0, state_at(1, 1)}, kChannelOwnership);
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 2);
+  CHECK(messages_to<ObjectSpawn>(h, 3).empty());  // not on the trail
+  h.receive(1, ObjectSpawn{0, made(4), "Obj_RollingRock_A_01", 0, state_at(1, 1)}, kChannelOwnership);  // a placed one
+  CHECK(h.session.object_count() == 2);
+  CHECK(h.session.stats().spawn_refused_actor == 2);
+  // The rock owner's next listing (never a rock in it) keeps them; its leaving the trail removes them for the others.
+  h.receive(1, present_in("DeathMountainTrail_Adult", {}), kChannelOwnership);
+  CHECK(h.session.object_count() == 2);
+  h.receive(1, present_in("Graveyard", {}), kChannelOwnership);
+  CHECK(h.session.object_count() == 0);
+  CHECK(messages_to<ObjectRemove>(h, 2).size() == 2);
+}
+
 TEST_CASE("design-rogue-bosses B0: a Trial boss is made only while the host's run is on, two alive at most") {
   GuardHarness h;
   const auto made = [](std::uint64_t v) { return ObjectId{ObjectKind::made, 3, v}; };

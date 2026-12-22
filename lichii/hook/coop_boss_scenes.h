@@ -135,6 +135,9 @@ struct Local {
     // true while one is there with life left; nothing when unread). Nobody is moved in where
     // CoopBoss::MayMoveIn says no: that move skips the door's appear event, the only maker of the boss.
     std::optional<bool> boss_made;
+    // fix-phantom-intro-replay-0152: our game has no body of him any more (CoopObjects::LastBossGone). boss_made stays
+    // true for a boss deleted alive (no death), as when our Link walked out of his room.
+    bool boss_gone = false;
     // design-boss-door-entry-0142: whether the room's boss door actor is on our actor list (found by its place;
     // nothing: not read yet). A door entry is asked only at a door that is there.
     std::optional<bool> boss_door;
@@ -362,6 +365,8 @@ private:
         // reload, a walk out): the next ask makes him again, so it plays (player report #30). unmade_since: 0 not gone.
         bool intro_over = false;
         std::uint64_t unmade_since = 0;
+        bool intro_refused = false;       // the last Tick refused a second ask of it
+        bool intro_refused_said = false;  // ... and the log said so (once per fight)
         bool intro_ran = false, outro_ran = false;  // bsc-scenes-ledger: our game ran its intro / death event
         // bsc-scenes-fix-close-0144: the fight was unknown here (phase none) when its death or heart came: our game
         // joined or rejoined (a Reset at a reconnect) after its start, so no intro could run here (report 898).

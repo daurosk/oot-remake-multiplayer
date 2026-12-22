@@ -218,6 +218,8 @@ unsigned TakeChestsOpenedTwice();
 std::optional<bool> LastBossAlive(std::span<const std::string_view> bodies);
 // The same walk: whether LastBossAlive's false is a body read at life 0 (BossReadDead); false when unread.
 bool LastBossReadDead(std::span<const std::string_view> bodies);
+// The same walk: whether our game has no body of the boss any more (BossGone); false when unread.
+bool LastBossGone(std::span<const std::string_view> bodies);
 // The same walk: whether the boss has lost life (BossHurt).
 std::optional<bool> LastBossHurt(std::span<const std::string_view> bodies);
 // The same walk: whether the boss is still in its pre-battle phase (BossPreBattle).

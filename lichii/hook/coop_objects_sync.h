@@ -509,6 +509,10 @@ std::optional<bool> BossAliveKept(const std::vector<Seen>& walk, std::span<const
 // last reading this scene (T1: of several bodies, only bodies[0]'s). False for a boss none of whose bodies was read here (a save that beat it, or the walk
 // never saw it): dead for the pull, never proof of a death (G2 review: a beaten set must never come from it).
 bool BossReadDead(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
+// fix-phantom-intro-replay-0152: whether our game has no body of the boss any more: none on this walk, and each one read
+// this scene deleted since (or none read). BossAliveKept says "alive" for a boss removed alive (no death); this says he
+// is not there, so his room has to make him again. A body the game only took off its list (no delete) is not gone.
+bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
 
 // boss-copy-b: whether a boss is still in its pre-battle phase in one walk,
 // from its body actors' own animation (AS slot 0): Gohma's `Sleep` and

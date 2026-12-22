@@ -277,6 +277,17 @@ bool BossReadDead(const std::vector<Seen>& walk, std::span<const std::string_vie
     return false;
 }
 
+bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last) {
+    for (const Seen& s : walk) {
+        if (std::find(bodies.begin(), bodies.end(), s.name) != bodies.end()) return false;
+    }
+    return std::all_of(bodies.begin(), bodies.end(), [&](std::string_view body) {
+        const auto it = last.find(body);
+        return it == last.end() ||
+               std::all_of(it->second.begin(), it->second.end(), [](const BossLifeSeen& b) { return b.removed; });
+    });
+}
+
 std::optional<bool> BossOurs(const std::vector<Seen>& walk, std::span<const std::uint64_t> ours,
                              std::span<const std::string_view> bodies, std::uint64_t now_us,
                              std::map<std::string, BossOwnership, std::less<>>& last) {

@@ -725,6 +725,7 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
         here.boss_alive = CoopObjects::LastBossAlive(bodies);
         if (sb->room != nullptr) {
             here.boss_made = CoopObjects::LastBossAlive(sb->appear);  // row 361
+            here.boss_gone = CoopObjects::LastBossGone(sb->appear);
         }
     }
     // fix-boss-end-hold-0144: which rows' boss is on our walk, wherever we are (a stage too).

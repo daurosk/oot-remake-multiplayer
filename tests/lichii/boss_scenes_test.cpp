@@ -2390,4 +2390,40 @@ TEST_CASE("fix-phantom-intro-replay-0152: a first ask in the fight, or one after
         CHECK(d.Tick(PhantomAt(false, true), {}, 32'000'000).refuse_deaths == 0);
         plays(d, 33'000'000);
     }
+    SUBCASE("deleted alive (a walk out, his room unloaded): boss_made still says alive, but he is not there") {
+        Director d;
+        PhantomFightOn(d);
+        CHECK(d.Tick(PhantomAt(false, true), {}, 21'000'000).refuse_deaths == kPhantomIntro);
+        Local gone = PhantomAt(false, true);
+        gone.boss_gone = true;
+        CHECK(d.Tick(gone, {}, 30'000'000).refuse_deaths == 0);
+        CHECK(d.Tick(gone, {}, 31'000'000).refuse_deaths == 0);
+        plays(d, 32'000'000);
+    }
+    SUBCASE("our Link out of his area, his body kept by our game") {
+        Director d;
+        PhantomFightOn(d);
+        CHECK(d.Tick(PhantomAt(false, true), {}, 21'000'000).refuse_deaths == kPhantomIntro);
+        Local out = PhantomAt(false, true);
+        out.position->x += 500.0f;
+        CHECK(d.Tick(out, {}, 30'000'000).refuse_deaths == 0);
+        CHECK(d.Tick(out, {}, 31'000'000).refuse_deaths == 0);
+        plays(d, 32'000'000);
+    }
+}
+
+TEST_CASE("fix-phantom-intro-replay-0152: the refused second ask is logged once, with its time") {
+    Director d;
+    PhantomFightOn(d);
+    d.Tick(PhantomAt(false, true), {}, 21'000'000);
+    const std::vector<CoopBossScenes::Request> refused{{kPhantomSetting, false}};
+    const auto lines = [&](std::uint64_t t) {
+        std::size_t n = 0;
+        for (const std::string& l : d.Tick(PhantomAt(false, true), refused, t).log) {
+            n += l.find("asked it again 45 s after it ended here") != std::string::npos ? 1 : 0;
+        }
+        return n;
+    };
+    CHECK(lines(66'000'000) == 1);
+    CHECK(lines(66'100'000) == 0);
 }

@@ -863,6 +863,14 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
             }
             return;
         }
+        if (kind == Kind::intro && f.intro_refused) {  // (its room may ask every frame: said once per fight)
+            if (!std::exchange(f.intro_refused_said, true)) {
+                out.log.push_back(label + ": our game asked it again " +
+                                  std::to_string((now_us - std::min(now_us, played_at_[b][0])) / 1'000'000) +
+                                  " s after it ended here, not taken (refused at the request): one intro per fight");
+            }
+            return;
+        }
         if (++f.not_taken <= 2) {  // fix-boss-end-hold-0144: a held ask is refused every frame
             out.log.push_back(label + ": our game did not take it");
         }
@@ -1379,13 +1387,17 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
     // setting: skipping it left the player held, report #30), and the watch took that long event for his death.
     for (std::size_t i = 0; i < fights_.size(); ++i) {
         Fight& f = fights_[i];
+        f.intro_refused = false;
         if (!f.intro_over) {
             continue;
         }
+        // (Only in his area, with a body of his in our game: a Link who walked out needs the room's ask to make him.)
         const CoopBoss::Room* room = RoomOf(kBosses[i]);
-        if (room != nullptr && local.scene == room->scene && local.boss_made == true) {
+        if (room != nullptr && local.scene == room->scene && local.boss_made == true && !local.boss_gone &&
+            Here(static_cast<std::uint8_t>(i), local)) {
             f.unmade_since = 0;
             if (!local.event && !playing_ && (f.phase == Phase::intro || f.phase == Phase::fight)) {
+                f.intro_refused = true;
                 out.refuse_deaths |= 1u << (i + 16);
             }
         } else if (f.unmade_since == 0) {

@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -177,6 +178,47 @@ private:
     std::optional<Vec3> rest_;  // idle-twitch: where it is held still
     Vec3 vel_{};  // jitter-3: the velocity smoothed
     double last_ms_ = 0.0;
+};
+
+// The places the copies were really given, by actor: what a copy's own movement is measured from. Kept only while a
+// copy is put every game frame. fix-boss-copy-selfmove-0152: the measure was made from the place wished, noted before
+// the frame's skips (our Link's event, a boss in its own appear or death), so a boss left to its own event was said to
+// "move by itself" by the whole way between the event's place and its owner's (Bongo 25.9 m, Gohma 12.8 m), and an
+// enemy so left could seem to come at our Link (Sync::NoteDrift).
+class Puts {
+public:
+    struct Moved {
+        float sum = 0.0f;
+        float max = 0.0f;
+        std::size_t n = 0;  // puts that had one before them
+    };
+    // `actor`, found at `now` (unset: not read), is put at `at` this game frame.
+    void Put(std::uint64_t actor, const std::optional<Vec3>& now, const Vec3& at) {
+        if (const auto was = at_.find(actor); was != at_.end() && now) {
+            const float d = Follower::Distance(*now, was->second);
+            if (std::isfinite(d) && (moved_.size() < kMaxMoved || moved_.contains(actor))) {
+                Moved& m = moved_[actor];
+                m.sum += d;
+                m.max = std::max(m.max, d);
+                ++m.n;
+            }
+        }
+        at_[actor] = at;
+    }
+    // Not put this game frame: its next put is a first one.
+    void Forget(std::uint64_t actor) { at_.erase(actor); }
+    template <typename Pred>
+    void Keep(Pred&& put_this_frame) {
+        std::erase_if(at_, [&](const auto& a) { return !put_this_frame(a.first); });
+    }
+    const std::unordered_map<std::uint64_t, Vec3>& At() const { return at_; }
+    // How far each moved between two puts, since the last ask.
+    std::unordered_map<std::uint64_t, Moved> TakeMoved() { return std::exchange(moved_, {}); }
+
+private:
+    static constexpr std::size_t kMaxMoved = 512;
+    std::unordered_map<std::uint64_t, Vec3> at_;
+    std::unordered_map<std::uint64_t, Moved> moved_;
 };
 
 // jitter-2 (owner re-test on 975a0258: "still jitter a little and seem a little choppy"). The

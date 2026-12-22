@@ -1954,22 +1954,20 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         LOG_INFO(Core, "coop: test place {:.2f} {:.2f} {:.2f}: {}", request.at[0], request.at[1],
                  request.at[2], ok ? "done" : "failed");
     } else if (request.kind == Kind::face && !request.name.empty()) {
-        // guard ACTOR [TICKS]: the nearest actor of that name in the world list (the bridge's get_world)
-        const auto snap = CoopWorldSnapshot::TheStore().Get();
-        const CoopWorldSnapshot::WorldActor* near = nullptr;
-        if (snap) {
-            for (const auto& a : snap->actors) {
-                if (a.name == request.name && (near == nullptr || a.dist < near->dist)) {
-                    near = &a;
-                }
-            }
-        }
-        const bool ok = near && CoopBoss::FaceLink(system, g_state.main, near->pos[0], near->pos[2]);
-        if (near) {
-            LOG_INFO(Core, "coop: test guard {} at {:.2f} {:.2f} ({:.1f} m): {}", request.name, near->pos[0],
-                     near->pos[2], near->dist, ok ? "turned, ZL held" : "turn failed, ZL held");
+        // guard ACTOR [TICKS]: the nearest actor of that name in the world list (the bridge's get_world); the ZL hold, if
+        // any, is the script's next step
+        const auto& store = CoopWorldSnapshot::TheStore();
+        const auto snap = store.Get();
+        const auto now_ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::steady_clock::now().time_since_epoch())
+                                                 .count());
+        const auto* target = snap ? CoopWorldSnapshot::Nearest(*snap, request.name, store.Frame(), now_ms) : nullptr;
+        if (target) {
+            const bool ok = CoopBoss::FaceLink(system, g_state.main, target->pos[0], target->pos[2]);
+            LOG_INFO(Core, "coop: test guard {} at {:.2f} {:.2f} ({:.1f} m): {}", request.name, target->pos[0],
+                     target->pos[2], target->dist, ok ? "turned" : "turn failed");
         } else {
-            LOG_INFO(Core, "coop: test guard {}: none in the world list (ZL held as it is)", request.name);
+            LOG_INFO(Core, "coop: test guard {}: not turned (none of that name in a current world list)", request.name);
         }
     } else if (request.kind == Kind::face) {
         const bool ok = CoopBoss::FaceLink(system, g_state.main, request.at[0], request.at[2]);

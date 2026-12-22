@@ -51,7 +51,7 @@
 //                          for TICKS (none: the turn only): the game's own
 //                          lock-on and shield (the Mirror Shield up at a
 //                          beam); logs
-//                          "coop: test guard NAME at X Z ...: turned, ZL held"
+//                          "coop: test guard NAME at X Z (D m): turned"
 //   aim -56.5 131.5 -10.1  test only (row 173): as face, and our next arrow
 //                          (NormalArrow nocked within 10 s) is put, on the
 //                          first frame it flies, 0.6 m short of world x, y

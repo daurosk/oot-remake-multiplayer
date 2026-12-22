@@ -482,6 +482,7 @@ foreach ($c in @(
     @{ l = '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong protocol version'; r = $true }
     @{ l = '[hos host] coop: multiplayer tab: the join was turned away (wrong protocol version): co-op stopped, the Join rows again'; r = $true }
     @{ l = '[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; run Update.bat in every kit, the host''s too'; r = $true }
+    @{ l = '[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; the player with the older one: close the game, start Squadala again and say yes to the update'; r = $true }
     @{ l = '[hos host] coop: save: our game''s gate refused the autosave ask (step 3, its cooldown after a save, +0x15c = 39.5): asked again every 250 ms for 6 s'; r = $true }
     @{ l = '[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-19 routine=$($c.r): $($c.l)" }
@@ -536,6 +537,12 @@ foreach ($c in @(
     @{ l = '[hos host] warning: coop: host: the server''s thread ran 1184 ms late (a long load or a busy PC held it up)'; k = 'context' }
     @{ l = '[hos host] warning: coop: no packets from the server for 5003 ms (round trip 40 ms, loss 0%, datagram 1392 bytes): a firewall or VPN may be dropping them'; k = 'context' }
     @{ l = '[hos host] warning: coop: connection lost; reconnecting (nothing from the server for 10000 ms, round trip 40 ms)'; k = 'context' }
+    @{ l = '[hos host] coop: link ended: timeout (nothing came from the host''s server: its game closed or stood still, or the network dropped; up 754 s; last packet 30012 ms ago; path relay)'; k = 'context' }
+    @{ l = '[hos host] coop: link ended: kicked (you were kicked by the server (too many refused spawns or world changes); up 61 s; last packet 12 ms ago; path direct (LAN))'; k = 'context' }
+    @{ l = '[hos host] coop: link ended: left (this game stopped co-op: Leave, another Host or Join, or its exit; up 90 s; path relay)'; k = 'context' }
+    @{ l = '[hos host] coop: rejoin try 2 failed: no answer to the join (the host''s server did not answer the join in time; last packet 4000 ms ago; path direct (server))'; k = 'context' }
+    @{ l = '[hos host] coop: rejoin try 3 got back in'; k = '' }
+    @{ l = '[hos host] warning: coop: link keeps ending: timeout, 3 times in 5 min (the lines ''coop: link ended:'' above say more)'; k = 'problem' }
     @{ l = '[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)'; k = 'context' }
     @{ l = '[hos Presentation Thread] coop: teleport: stopped: the connection was lost'; k = 'context' }
     @{ l = '[hos Presentation Thread] coop: dungeon: our game started the event SpritTemple_Room12_OpenShutter: not sent (reconnecting): kept until we are back'; k = 'context' }
@@ -551,6 +558,8 @@ foreach ($c in @(
 # filter-22 (0143): a joiner's wrong password and the router's UPnP remove answer are context; the near lines still count
 $ctx22 = @(
     '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it',
+    '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, type it in the Password row and press Join again',
+    '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong join password Ask the host for it, type it in the Password row, then Join again.',
     '[gst guest] warning: coop: server refused: this host asks for its join password on its own network too: type the password the host sent you, then join again',
     '[hos host] coop: multiplayer tab: the join was turned away (wrong join password): co-op stopped, the Join rows again',
     '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong join password: ask the host for it',

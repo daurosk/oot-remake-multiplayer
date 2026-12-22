@@ -432,7 +432,8 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         }
     } else if (const auto* sample = std::get_if<proto::ObjectSample>(&event.message)) {
         if (sample->id.maker != client.player_number()) {
-            g.made.Sample(sample->id, sample->state.position, sample->state.velocity, SteadyUs());
+            g.made.Sample(sample->id, sample->state.position, sample->state.velocity, SteadyUs(),
+                          sample->state.time.server_time_us);
         }
     } else if (const auto* removed = std::get_if<proto::ObjectRemove>(&event.message)) {
         if (removed->id.maker != client.player_number()) {

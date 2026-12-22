@@ -501,7 +501,8 @@ class ActRefusesFace(unittest.TestCase):
         seen = []
         live.do = lambda a: seen.append(a.script) or {"ok": True}
         try:
-            for script in ("face 1 2", "wait 5; face 1 2", "wait 5\n  FACE 1 2  # turn"):
+            for script in ("face 1 2", "wait 5; face 1 2", "wait 5\n  FACE 1 2  # turn",
+                           "guard Enemy_X", "wait 5; Guard Enemy_X 30"):
                 with self.assertRaises(ValueError) as e:
                     mcp_playtest.call("x", "act", {"player": "A", "script": script})
                 self.assertIn("`face` tool", str(e.exception))

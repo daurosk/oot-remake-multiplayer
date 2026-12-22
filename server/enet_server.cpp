@@ -385,6 +385,14 @@ std::uint32_t packet_flags(std::uint8_t channel) {
              : static_cast<std::uint32_t>(ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
 }
 
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type) {
+  std::uint32_t flags = packet_flags(channel);
+  if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && protocol::order_free(static_cast<protocol::MessageType>(type))) {
+    flags |= ENET_PACKET_FLAG_UNSEQUENCED;  // (one longer than a datagram still goes as unreliable fragments)
+  }
+  return flags;
+}
+
 // The message type of a plain message's bytes (u16 little-endian first, codec.hpp); 0 when too short.
 static std::uint16_t type_on_wire(const std::vector<std::uint8_t>& plain) {
   return plain.size() >= 2 ? static_cast<std::uint16_t>(plain[0] | (plain[1] << 8)) : 0;
@@ -431,7 +439,7 @@ void EnetServer::apply_actions() {
 
 void EnetServer::send_now(ENetPeer* peer, std::uint8_t channel, std::uint16_t type,
                           const std::vector<std::uint8_t>& bytes) {
-  const std::uint32_t flags = packet_flags(channel);
+  const std::uint32_t flags = packet_flags(channel, type);
   auto seen = links_.find(id_of(peer));
   // Row 260: to a peer that has a backlog, an unreliable message (the next one replaces it) is not queued at all.
   if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && seen != links_.end() &&

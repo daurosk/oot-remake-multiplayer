@@ -48,6 +48,8 @@ inline void Add(Field f, std::uint64_t n = 1) {
     detail::g_fields[static_cast<std::size_t>(f)].fetch_add(n, std::memory_order_relaxed);
 }
 inline void SetCommitFree(std::uint64_t mb) { detail::g_commit_free_mb.store(mb, std::memory_order_relaxed); }
+// The PC's free commit in MB as the memory line last read it (once a minute); 0: not read yet.
+inline std::uint64_t CommitFree() { return detail::g_commit_free_mb.load(std::memory_order_relaxed); }
 
 struct Counts {
     std::uint64_t game_actors = 0, puppets = 0, natives = 0, strays = 0, late = 0, copies = 0;

@@ -145,8 +145,8 @@ TEST_CASE("aura body: their bits on: find, search, then a start within the budge
 TEST_CASE("aura body: only starts take from the budget, playing leaves are not started twice") {
     Body b;
     b.StartAll(kPower | kTide);
-    CHECK(b.Started() == 4);
-    CHECK(b.taken == 4);
+    CHECK(b.Started() == 2);  // (one pack key a kind)
+    CHECK(b.taken == 2);
     // Later checks: find says playing: nothing more.
     for (int i = 0; i < 8; ++i) {
         b.now += au::kCheckMs;
@@ -155,7 +155,7 @@ TEST_CASE("aura body: only starts take from the budget, playing leaves are not s
             CHECK_FALSE(b.keeper.Done(true).has_value());
         }
     }
-    CHECK(b.taken == 4);
+    CHECK(b.taken == 2);
 }
 
 TEST_CASE("aura body: bits off, out of 30 m or hidden (want 0): our leaves are killed, no budget") {
@@ -177,7 +177,7 @@ TEST_CASE("aura body: bits off, out of 30 m or hidden (want 0): our leaves are k
         b.keeper.Done(true);
         ++kills;
     }
-    CHECK(kills == 2);
+    CHECK(kills == 1);
     for (int i = 0; i < 8; ++i) {
         const auto op = b.Next(0);  // (walked out of 30 m)
         if (!op) {
@@ -187,7 +187,7 @@ TEST_CASE("aura body: bits off, out of 30 m or hidden (want 0): our leaves are k
         b.keeper.Done(true);
         ++kills;
     }
-    CHECK(kills == 4);
+    CHECK(kills == 2);
     CHECK(b.Started() == 0);
     CHECK_FALSE(b.keeper.Busy());
     CHECK(b.taken == taken);
@@ -196,7 +196,7 @@ TEST_CASE("aura body: bits off, out of 30 m or hidden (want 0): our leaves are k
 TEST_CASE("aura body: a body made again starts everything again") {
     Body b;
     b.StartAll(kPower);
-    CHECK(b.Started() == 2);
+    CHECK(b.Started() == 1);
     // The slot's actor made again (Director::Create: Forget): nothing killed, started again.
     b.keeper.Forget();
     CHECK(b.Started() == 0);

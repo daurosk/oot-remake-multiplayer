@@ -146,4 +146,8 @@ With **This PC: Join a game on another PC**, nobody on this PC starts a server a
 
 ## Something does not work
 
-See the troubleshooting list in [play-online.md](play-online.md#troubleshooting); it applies here too.
+Find the message you see in [play-online.md, Troubleshooting](play-online.md#troubleshooting): the Host, Join and dropped-while-playing tables apply on a home network too. On a LAN also check:
+
+- **No game under Games near you:** both PCs on the same network (not a guest Wi-Fi), the host is hosting, and Windows Firewall lets the host's game through.
+- **A wrong version on a game in the list** (`Runs ...`, `Older version`, `Newer version`): everyone updates to the same release.
+- **Still stuck:** [send the logs](play-online.md#still-stuck).

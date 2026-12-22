@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "coop_form_swap_screen.h"   // (the game's pane calls, as the form swap and pick screens make them)
+#include "coop_native_icon.h"        // (Phase 1 icons: the game's own picture object)
 
 namespace CoopRogueHud {
 
@@ -79,15 +80,251 @@ std::string Fit(const std::vector<std::string>& items, std::size_t width) {
 }
 
 std::vector<std::string> TextsFor(const CoopRogue::RunInfo& run, const std::vector<std::string>& picks,
-                                  const Words& words) {
+                                  const Words& words, std::optional<int> icons_more) {
     std::vector<std::string> t;
     t.push_back(Clock(run.elapsed_ms));
     t.push_back(run.wave > 0 ? words.wave + " " + std::to_string(run.wave) : words.ready);
     const int level = std::max<int>(run.party_level, 1);
     t.push_back(words.level + " " + std::to_string(level) + "   " + std::to_string(run.xp) + " / " +
                 std::to_string(run.xp_need));
-    t.push_back(Fit(picks, kLineWidth));
+    if (icons_more) {
+        t.push_back(*icons_more > 0 ? "+" + std::to_string(*icons_more) : std::string());
+    } else {
+        t.push_back(Fit(picks, kLineWidth));
+    }
     return t;
+}
+
+// ---- Phase 1: the buttons ----
+
+std::string IconPath(int slot) {
+    char b[32];
+    std::snprintf(b, sizeof b, "Pa_RogueIcon_%02d", slot);
+    return b;
+}
+
+SlotList SlotsFor(const std::vector<std::pair<std::uint8_t, std::uint8_t>>& rows, const FindRow& find_row,
+                  const PictureOfRow& picture_of, int slots) {
+    struct Kept {
+        std::size_t at;   // its place: its own, or (a combo) that of its partner taken first
+        std::uint8_t id, level;
+        RowInfo row;
+    };
+    std::vector<Kept> kept;
+    std::vector<std::uint8_t> dropped;   // partners of a combo I own
+    const auto index_of = [&rows](std::uint8_t id) -> std::optional<std::size_t> {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].first == id) return i;
+        }
+        return std::nullopt;
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto row = find_row(rows[i].first);
+        if (!row || row->filler) continue;
+        std::size_t at = i;
+        if (row->combo) {
+            for (const std::uint8_t p : {row->partner_a, row->partner_b}) {
+                if (p == 0) continue;
+                if (const auto j = index_of(p)) {
+                    at = std::min(at, *j);
+                    dropped.push_back(p);
+                }
+            }
+        }
+        kept.push_back({at, rows[i].first, rows[i].second, *row});
+    }
+    std::erase_if(kept, [&dropped](const Kept& k) {
+        return !k.row.combo && std::find(dropped.begin(), dropped.end(), k.id) != dropped.end();
+    });
+    std::stable_sort(kept.begin(), kept.end(), [](const Kept& a, const Kept& b) { return a.at < b.at; });
+    SlotList out;
+    if (slots <= 0) {
+        out.text = true;
+        return out;
+    }
+    for (const auto& k : kept) {
+        Slot s;
+        s.id = k.id;
+        s.picture = picture_of(k.id, k.level);
+        if (s.picture.empty()) return SlotList{{}, 0, true};
+        s.level = k.row.max_level > 1 ? std::to_string(k.level) : std::string();
+        if (static_cast<int>(out.shown.size()) < slots) {
+            out.shown.push_back(std::move(s));
+        } else {
+            ++out.more;
+        }
+    }
+    return out;
+}
+
+void Icons::Say(const std::string& line) {
+    if (std::find(said_.begin(), said_.end(), line) != said_.end()) return;
+    if (said_.size() < 64) said_.push_back(line);
+    if (lines_.size() < 64) lines_.push_back("rogue: hud icons: " + line);
+}
+
+void Icons::Drop() {
+    layout_ = 0;   // (the panes found again and every button written again; the objects kept while it is the same layout)
+    for (auto& s : slots_) {
+        s.rot.Leave(step_, 0);
+        s.picture_set.reset();
+        s.level_set.reset();
+        s.on.reset();
+    }
+}
+
+void Icons::Forget() {
+    Drop();
+    slots_.clear();
+    made_on_ = 0;
+    icons_.clear();
+}
+
+std::uint64_t Icons::PartLayout(nui::Game& game, const std::string& path, std::uint64_t* name) {
+    const std::uint64_t none = 0, out = block_ + kOutAt;
+    if (path.size() + 1 > kPathBytes || !game.Write(block_, path.c_str(), path.size() + 1) ||
+        !game.Write(out, &none, sizeof none)) {
+        return 0;
+    }
+    const auto found = game.Call(game.At(fsa::kPathFind), {block_, layout_, out, 0, 0});
+    std::uint64_t part = 0;
+    if (!found || *found == 0 || !ReadValue(game, out, part) || part == 0) return 0;
+    if (name != nullptr) *name = *found;
+    return part;
+}
+
+// The pane at 'path' ("Part/Pane"), as the form swap screen's Path (coop_form_swap_screen.cpp), 0 none.
+std::uint64_t Icons::Path(nui::Game& game, const std::string& path) {
+    std::uint64_t name = 0;
+    const std::uint64_t part = PartLayout(game, path, &name);
+    if (part == 0) return 0;
+    const auto table = game.Call(game.At(fsa::kPaneTable), {part + 0x40, 0, 0, 0, 0});
+    if (!table || *table == 0) return 0;
+    const auto pane = game.Call(game.At(fsa::kTablePane), {*table, name, 0, 0, 0});
+    return pane ? *pane : 0;
+}
+
+void Icons::Find(nui::Game& game) {
+    std::vector<One> found;
+    for (int i = 0; i < kMaxIcons; ++i) {
+        const std::string p = IconPath(i);
+        if (!game.Write(block_, p.c_str(), p.size() + 1)) break;
+        const auto part = game.Call(game.At(fsa::kFindPane), {layout_, block_, 0, 0, 0});
+        if (!part || *part == 0) break;   // (the copies are numbered from 0: the first missing ends them)
+        One o;
+        o.part = *part;
+        o.picture = Path(game, p + "/" + kIconPicture);
+        o.count_node = Path(game, p + "/" + kIconCountNode);
+        o.count = Path(game, p + "/" + kIconCount);
+        std::uint32_t flags = 0;
+        if (o.count != 0 && (!ReadValue(game, o.count + fsa::kPaneFlags, flags) ||
+                             ((flags >> 22) & 0xfu) != fsa::kTextPaneKind)) {
+            o.count = 0;
+        }
+        found.push_back(std::move(o));
+    }
+    for (std::size_t i = 0; i < found.size() && i < slots_.size(); ++i) found[i].rot = slots_[i].rot;   // (a load: the
+    slots_.clear();                                      // digits' text slots keep their ages, never written under the box)
+    if (found.empty()) {
+        Say("none in the layout (older pack): the names line");
+        return;
+    }
+    if (made_on_ != layout_) {   // (once per layout: each make is the game's for good, fault 9d)
+        icons_.clear();
+        made_on_ = 0;
+        const CoopNativeIcon::PictureHeap heap = CoopNativeIcon::UiHeap(game);   // (fault 9: never heap 0)
+        Say(heap.note);
+        if (heap.heap == 0) {
+            Say("no picture heap: the names line");
+            return;
+        }
+        made_on_ = layout_;
+        for (std::size_t i = 0; i < found.size(); ++i) {
+            const std::uint64_t holder = PartLayout(game, IconPath(static_cast<int>(i)) + "/" + kIconPicturePart, nullptr);
+            const std::uint64_t obj = holder != 0 ? CoopNativeIcon::Make(game, holder, block_ + kIconAt, heap.heap) : 0;
+            if (obj == 0) {
+                Say("picture object not made (button " + std::to_string(i) + "): the buttons before it only");
+                break;
+            }
+            icons_.push_back(obj);
+        }
+    }
+    found.resize(std::min(found.size(), icons_.size()));   // (a button with no picture object is never used)
+    slots_ = std::move(found);
+    Say(std::to_string(slots_.size()) + " slots" + (slots_.empty() ? ": the names line" : ""));
+}
+
+bool Icons::SetLevel(nui::Game& game, std::size_t i, const std::string& text, std::uint64_t now_ms) {
+    One& o = slots_[i];
+    const auto free = o.rot.Free(step_, now_ms);
+    if (!free) return false;   // (no slot free yet: the old digits stay a step longer)
+    const std::string clean = nui::Clean(text, kTextBytes - 1);
+    const std::uint64_t ref = block_ + kTextsAt + (i * kSlotsPerCount + *free) * kTextSlotBytes;
+    nui::Ref r;
+    r.text = ref + sizeof r;
+    r.bytes = static_cast<std::uint32_t>(clean.size());
+    std::uint64_t attrs = 0;
+    ReadValue(game, o.count + fsa::kPaneMsgAttrs, attrs);
+    r.end = static_cast<std::int64_t>(attrs);
+    if (!game.Write(r.text, clean.c_str(), clean.size() + 1) || !game.Write(ref, &r, sizeof r) ||
+        !game.Call(game.At(fsa::kPaneSetMsg), {o.count, ref, 0, 0, 0}).has_value()) {
+        Say("level digits not set");
+        return false;
+    }
+    o.rot.Shows(*free, step_, now_ms);
+    return true;
+}
+
+void Icons::Step(nui::Game& game, std::uint64_t layout, const SlotList& list, std::uint64_t now_ms) {
+    ++step_;
+    if (layout == 0) {
+        if (layout_ != 0 || made_on_ != 0) Forget();
+        return;
+    }
+    if (block_ == 0) {
+        const auto block = game.Call(game.At(nui::addr::kMalloc), {kBlockBytes, 0, 0, 0, 0});
+        if (!block || *block == 0) {
+            Say("the game gave no memory: the names line");
+            return;
+        }
+        block_ = *block;
+    }
+    if (layout != layout_) {
+        Drop();
+        layout_ = layout;
+        Find(game);
+    }
+    const auto show = [&](std::uint64_t pane, bool on) {
+        if (pane != 0) game.Call(game.At(addr::kPaneShow), {pane, on ? 1ull : 0ull, 0, 0, 0});
+    };
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        One& o = slots_[i];
+        const Slot* s = !list.text && i < list.shown.size() ? &list.shown[i] : nullptr;
+        if (s != nullptr) {
+            if (o.picture_set != s->picture) {
+                if (CoopNativeIcon::Set(game, icons_[i], s->picture, block_ + kIconAt)) {
+                    o.picture_set = s->picture;
+                    show(o.picture, true);
+                } else {
+                    Say("picture " + s->picture + " not set");
+                }
+            }
+            if (o.level_set != s->level) {
+                if (s->level.empty()) {
+                    show(o.count_node, false);
+                    o.level_set = s->level;
+                } else if (o.count != 0 && SetLevel(game, i, s->level, now_ms)) {
+                    show(o.count_node, true);
+                    o.level_set = s->level;
+                }
+            }
+        }
+        const bool on = s != nullptr && o.picture_set == s->picture;
+        if (o.on != on) {
+            show(o.part, on);
+            o.on = on;
+        }
+    }
 }
 
 float BarFrame(std::uint32_t xp, std::uint32_t need, std::int32_t last) {

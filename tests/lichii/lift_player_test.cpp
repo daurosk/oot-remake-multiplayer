@@ -4605,8 +4605,18 @@ TEST_CASE("carry-free P1: the wrap's branch order, the pad site, the struggle ma
     CHECK(src.find("CoopLiftPlayer::HeldVerb(ask->verb, main_now)", held) < actions);
     CHECK(src.find("CoopLiftPlayer::RequestToWait(r);", held) < actions);
     CHECK(src.find("CoopLiftPlayer::PadWhileOff(") != std::string::npos);
-    CHECK(src.find("CoopLiftPlayerGame::NotePad(b & CoopLiftPlayer::StruggleMask(held_free, HeldAimPass(held_free)));") !=
+    // (design-n64-aim-stick-0152: "Aim with the left stick" aiming is no struggle either)
+    CHECK(src.find("CoopLiftPlayerGame::NotePad(b & CoopLiftPlayer::StruggleMask(held_free, aiming));") !=
           std::string::npos);
+    const auto aiming = src.find("const bool aiming = HeldAimPass(held_free) ||");
+    REQUIRE(aiming != std::string::npos);
+    CHECK(src.find("CoopAimStick::OurSwapActive().load(std::memory_order_relaxed);", aiming) <
+          src.find("StruggleMask(held_free, aiming)", aiming));
+    // The swap runs first at the sticks' site: before what is zeroed there and before the Frame is kept.
+    const auto swap = src.find("if (id == CoopPlayerInput::kPadSticks) AimStickSite(x[19], v);");
+    REQUIRE(swap != std::string::npos);
+    CHECK(swap < src.find("CoopLiftPlayer::PadSiteOff("));
+    CHECK(swap < src.find("return CoopNativePlayerGame::PadSite(id, x, v, guest, controller);"));
     CHECK(src.find("CoopLiftPlayerGame::OurInputOff() && !held_free) ||") != std::string::npos);
     const std::string objects = SourceOf("coop_objects.cpp");
     // P3: the carried pose's caller (order 76) is gone: nothing holds our held Link's slot 0 any more.

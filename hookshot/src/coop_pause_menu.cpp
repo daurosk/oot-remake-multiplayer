@@ -1576,11 +1576,6 @@ std::vector<Menu::Line> Menu::Lines() const {
                            "in background: the keys count behind other windows too. Off: neither (a controller "
                            "only)."});
         }
-        // design-n64-aim-stick-0152: this player's own setting (never sent), the first Link only (phase 1); counts at once.
-        out.push_back({Choice("Aim with the left stick", AimStickWords(options_.aim_stick[0])), Act::kAimStick,
-                       "For a controller with one stick: while the slingshot, bow, boomerang, hookshot or longshot "
-                       "is out, the left stick aims instead of moving Link. Inverted: up and down swapped while "
-                       "aiming. Off: the left stick always moves Link."});
         out.push_back({Toggle("Show players on map", options_.map_players), Act::kMapPlayers,
                        "The other players as arrows in their colours on the minimap and on the Map page's area and "
                        "dungeon maps (not the world map). Off: neither shows them."});
@@ -1640,6 +1635,12 @@ std::vector<Menu::Line> Menu::Lines() const {
         std::erase_if(out, [this](const Line& l) { return SettingsGroup(l.act) != page_; });
         if (page_ == Page::kSetControls) {
             out.push_back({PageRow("Commands", ChatKeyWords(options_.chat_key)), Act::kOpenCommands, kCommandsHelp});
+            // design-n64-aim-stick-0152: this player's own setting (never sent), the first Link only (phase 1); counts at once.
+            // Last, so the presses to the rows before it stay as they were.
+            out.push_back({Choice("Aim with the left stick", AimStickWords(options_.aim_stick[0])), Act::kAimStick,
+                           "For a controller with one stick: while the slingshot, bow, boomerang, hookshot or longshot "
+                           "is out, the left stick aims instead of moving Link. Inverted: up and down swapped while "
+                           "aiming. Off: the left stick always moves Link."});
         }
         break;
     case Page::kSettings:   // (6 groups, each a page: design-menu-ux 3.1)

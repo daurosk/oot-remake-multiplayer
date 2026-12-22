@@ -12,8 +12,8 @@ Last updated: 2026-11-22.
   handoff, the address index and a build fix for the llvm-mingw toolchain) is reviewed and merged into the 0.11.12
   integration branch as authored; our fixes sit on top. Its branch `test-kit-0117` is no longer the integration branch.
 - The play-test kit has two layers: the live kit ([playtest.md](playtest.md)) and the play-test bridge with one MCP
-  server per game ("Playing through the bridge" there). The rules for an agent tester are in [AGENTS.md](../AGENTS.md),
-  section "Play-testing the game"; this page does not repeat them.
+  server per game ("Playing through the bridge" there). The rules for an agent tester are in
+  [playtest-agents.md](playtest-agents.md); this page does not repeat them.
 - Nothing is merged to main without the maintainer's go.
 
 ## Work in progress: Gold Skulltulas shared or not

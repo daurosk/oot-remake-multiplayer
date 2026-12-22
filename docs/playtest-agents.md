@@ -1,8 +1,8 @@
 # For agents: play-testing the game with the kit
 
 For an AI session (or a person) that was handed **running test games** with the play-test bridge on. It says how to
-start, drive, read, shoot and replay, and what you may write down for the next tester. The tool list and the bridge
-are in [playtest.md](playtest.md); this page is the order to do things in and the rules.
+start, drive, read, shoot and replay, which tool does which step, and what you may write down for the next tester. This
+is the one page of instructions for a tester; how the bridge and each tool work is in [playtest.md](playtest.md).
 
 A coding session never starts games itself: the maintainer's test lane holds the two test copies, and only a run the
 maintainer gave you may start them ([playtest.md](playtest.md), "On a test lane"). If no games are running, you
@@ -38,11 +38,74 @@ calls you wrote. `tools/check_content.py` enforces it and must pass; never bypas
 4. **Hold every game first.** Call `get_state` on each game before anything else: a game whose tools you never called
    still runs in real time. After that **the games are paused between your calls**: nothing happens unless you act.
 
-## 2. Drive
+## 2. Which tool for which step
+
+A tool does the step: use it. Do not write stick scripts, sleep loops or log searches of your own around the bridge.
+A tool fails: read the whole message (most name the next step), try once more after changing something, and say in your
+report which tool failed, with what arguments and the message. Every tool's arguments are in its own description; the
+details are in [playtest.md](playtest.md). A test (`tools/autotest/tests/test_playtest_tool_page.py`) fails when a
+tool has no row here: add the row with the tool.
+
+### One game (`oot-p1`, `oot-p2`; in `oot-pair` with `player`)
+
+| I want to | Tool |
+|---|---|
+| see the whole situation as short text | `look` |
+| read the exact state, or only what changed | `get_state` |
+| see the actors near Link | `get_world`, `get_actor` |
+| read a flag | `flag_read` |
+| read the texts the game showed | `get_text` |
+| take a picture | `screenshot` |
+| read the co-op log, find what went wrong | `log`, `check_logs` |
+| know the run is still sound | `session_status` |
+| let the game run, or wait for something | `step`, `step_until`, `wait_until` |
+| hold the game or let it run free | `pause`, `resume` |
+| set a whole test start up in one call | `setup`, `preset` |
+| get one item, set one flag | `give`, `flag` |
+| be somewhere | `warp`, `place` |
+| get from the title into play | `boot` |
+| set the time of day | `set_time` |
+| save a test point and come back to it | `save_point`, `load_point` |
+| walk, turn | `walk_to`, `go_to`, `go_to_actor`, `face` |
+| keep a walked route for the next tester | `record_route` |
+| climb, move a block, jump off an edge | `climb`, `push`, `jump` |
+| swim and dive | `swim`, `dive` |
+| ride Epona | `mount`, `ride`, `dismount` |
+| press buttons, type, play a song | `press`, `type_text`, `play_song` |
+| talk, open a chest or door, use an A prompt | `talk`, `open`, `interact` |
+| fight | `fight`, `attack`, `shoot` |
+| use an item | `assign`, `use_item` |
+| damage an enemy or Link | `kill`, `hit`, `hurt` |
+| change what Link wears, open co-op's menu, chat | `wear`, `dress`, `menu`, `chat` |
+| compare the shared flags of the games | `checkpoint`, `desync_check` |
+
+### Both games (`oot-playtest`; the players are `A` and `B`)
+
+| I want to | Tool |
+|---|---|
+| see both games in one call | `brief`, `state` |
+| compare where actors stand in both games, read at the same moment | `compare` |
+| play input in both games at the same moment, or in one | `both`, `act` |
+| remember a point in both logs and read what came after | `mark`, `lines` |
+| wait for a log line or a state | `wait`, `wait_log` |
+| see map loads, events and flags as they happen | `watch` |
+| wait real time (while the server is down) | `sleep` |
+| put both players in a fight or a place in one call | `arrive` |
+| take pictures | `shot`, `shots` |
+| compare the shared flags | `checkpoint`, `desync_check` |
+| drop a player out, bring one back, stop the server, add a third player | `quit_game`, `relaunch`, `server`, `client` |
+| send one of Longshot's own control requests | `longshot` |
+
+Known faults: `push` (grab, pull, steps) is not yet run in a game, only against the fake one; `arrive`'s boss life step failed in its run
+(read the life with `look`); `compare` can fail with a dump error when a boss is in the room (use `look` on both); the
+game does not log the chat it receives, so `wait` cannot see it (take a picture); `preset` in `oot-pair` with no
+`player` failed (set one player at a time).
+
+## 3. Drive
 
 - Set a test up with `warp`, `place`, `flag` and `give`. Do not walk across Hyrule. `warp` in free play goes by
   Longshot's teleport (a map of its list, no entrance); for an entrance or another map, start the session with a boot
-  script that warps ([playtest.md](playtest.md), "Rules for a tester").
+  script that warps.
 - Move with `walk_to x z` (short legs, a clear line: it does no pathfinding), `go_to_actor id name`, `press`. After a
   `warp`, `step_until "event == false"` instead of a `step`, `get_state`, `step` loop.
 - Climb, push and jump with `climb` (ladder or vines, to a height), `push` (a block, a distance or steps, `pull` too) and `jump` (run off
@@ -72,7 +135,20 @@ calls you wrote. `tools/check_content.py` enforces it and must pass; never bypas
   get round them). If a step fails twice the same way, stop, write down what you saw and go to the next goal. Do not
   retry for ever, and **never edit the mod's source during a run**: report, do not fix. A fix is another session.
 
-## 3. Read state
+### Things that trip a tester
+
+- A `warp` asked while a talk is open waits for that event: the game takes the scene request only after it ends, so the
+  call answers `timeout` with `event` still true, and no press reaches the game during it. End the talk first (press A
+  or B until `event` is false), then warp.
+- `warp` takes a real scene name (`Market_Child`, not `Market`). In free play it goes by Longshot's teleport: maps of its
+  list, no entrance. An entrance or another map answers `not_in_event`: restart with a boot script that warps there.
+- The pause menu's Key Items and Threads of Time tabs read `???` until the save has a key item and the owl's flag
+  (`UI_IsFinishChallengeMenuOpenEvent`): the game's own masked tab ([game-ui.md](game-ui.md), "The tab strip"), not
+  missing text. For the tab names set the flag and `give` `PouchData.Item_PocketEgg.StockNum`, `Item_OddMushroom`,
+  `Item_Stone_Forest`, `Item_Ocarina_Fairy` and `Item_Medal_Forest` (all five, the same `PouchData.<item>.StockNum`
+  form). Zelda's Letter alone leaves the tab `???`. In a session the flag is shared, so the other game follows.
+
+## 4. Read state
 
 - `get_state`: scene, Link's place `[x, y, z]` in metres, facing (0 = +z, 90 = +x), life, event, loading, the A
   prompt, `room` (a dungeon room, guessed from the puppet pack's rooms table) and `body` (child or adult, from our Link
@@ -86,7 +162,7 @@ calls you wrote. `tools/check_content.py` enforces it and must pass; never bypas
 - Pos and facing are the game's last running snapshot: after steps on a held game they can be old
   (`snapshot_stale`); read `get_state` again after a `step`.
 
-## 4. Shoot and compare
+## 5. Shoot and compare
 
 - `checkpoint TAG` on **every** game with the same tag after each action that should sync, then `desync_check`. A
   `live` difference counts after two looks 60 frames apart ([playtest.md](playtest.md), "What `desync_check` compares").
@@ -95,7 +171,7 @@ calls you wrote. `tools/check_content.py` enforces it and must pass; never bypas
 - A bug report has: the scenario, the steps (the tool calls), what was expected, what happened, the first tag where
   the games differ with each game's frame, and the shot paths. Quote only masked lines.
 
-## 5. Replay and share
+## 6. Replay and share
 
 Every kit call is written to `calls.jsonl` in the session folder, one JSON line each. Run a log again with
 `python -I tools/autotest/live.py replay --session DIR [--dry-run] [FILE]`: looks are skipped, it stops at the first call

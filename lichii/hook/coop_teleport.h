@@ -444,6 +444,9 @@ private:
     // map_event: the reservation of scene_ stands and the game has not played its arrival there yet: the game's to
     // empty (fix-arrival-giveup-residual-0152: emptied before, no arrival event begins and the picture stays black).
     bool ArrivalDue(const Local& local) const;
+    // map_event: the game's map change event reserved scene_ and its load has not begun yet: emptied now, that load
+    // comes with no scene, or not at all, under the event's closed fade.
+    bool LoadDue(const Local& local) const;
     Vec at_{};                    // travelling: the first answer's place, the fallback
     std::uint64_t since_us_ = 0;  // travelling: since the first ask
     std::uint64_t asked_us_ = 0;  // travelling: the last ask

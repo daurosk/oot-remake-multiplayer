@@ -521,11 +521,15 @@ bool Trip::ArrivalDue(const Local& local) const {
            *local.reserved_banc == scene_ && (!arrival_ || local.event);
 }
 
+bool Trip::LoadDue(const Local& local) const {
+    return map_event_ && requested_ && !local.loading_banc && LoadReserved(local) && *local.reserved_banc == scene_;
+}
+
 Trip::Actions Trip::Start(std::uint8_t number, std::string name, const Local& local, std::uint64_t now_us,
                           bool same_scene_only) {
     Actions a;
     same_only_ = same_scene_only;
-    if (ArrivalDue(local)) {
+    if (ArrivalDue(local) || LoadDue(local)) {
         phase_ = Phase::idle;  // (the reservation stays the game's: Tick)
         a.lines.push_back("teleport: wait until your game is loaded");
         return a;
@@ -696,11 +700,11 @@ Trip::Actions Trip::Left(std::uint8_t number) {
     if (phase_ == Phase::idle || (number != 0 && number != player_)) {
         return a;
     }
-    if (!(map_event_ && loaded_)) {
+    if (!map_event_) {
         a.cancel_scene = requested_;
         a.restore_start = a.cancel_scene && !loaded_;
         requested_ = false;
-    }  // else: the load ran, its arrival may still be to come. Tick empties what the game leaves, and when.
+    }  // else: the load, or its arrival, may still be to come. Tick empties what the game leaves, and when.
     a.lines.push_back(number == 0 ? "teleport: stopped: the connection was lost"
                                   : "teleport: stopped: " + name_ + " left");
     phase_ = Phase::idle;
@@ -725,8 +729,9 @@ Trip::Actions Trip::Tick(const Local& local, std::uint64_t now_us) {
             settle_us_ = 0;
             return a;
         }
-        if (map_event_ && *local.scene == scene_ && local.reserved_banc && *local.reserved_banc == scene_) {
-            if (settle_us_ == 0) {
+        // The same between the map change event's reservation and its load (a frame or two after that event: row 329).
+        if (map_event_ && local.reserved_banc && *local.reserved_banc == scene_) {
+            if (settle_us_ == 0 || local.event || local.load_pending || local.menu) {
                 settle_us_ = now_us;
             }
             if (now_us - settle_us_ < kSettleUs) {

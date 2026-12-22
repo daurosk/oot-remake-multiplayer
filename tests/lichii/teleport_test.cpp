@@ -1308,6 +1308,52 @@ TEST_CASE("teleport: a trip that ends between the load and its arrival leaves th
     }
 }
 
+// The same between the map change event's reservation and its load: the event's fade is closed, the load is coming.
+TEST_CASE("teleport: a trip that ends between the game's reservation and its load leaves it the reservation") {
+    for (const int how : {0, 2, 3}) {  // the connection lost, the partner gone, a new /teleport
+        CAPTURE(how);
+        Trip trip(true);
+        Local here = At("LakeHylia_Child", 0, 0, 0);
+        const auto end = [&](std::uint64_t t) {
+            return how == 3 ? trip.Start(3, "Sam", here, t) : trip.Left(static_cast<std::uint8_t>(how));
+        };
+        trip.Start(2, "Rex", here, 0);
+        REQUIRE(trip.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS).start_event);
+        here.reserved_banc = "Graveyard_Child";
+        here.event = true;
+        CHECK_FALSE(trip.Tick(here, 2 * kS).cancel_scene);
+        CHECK_FALSE(end(3 * kS).cancel_scene);
+        CHECK(trip.phase() == Trip::Phase::idle);
+        CHECK_FALSE(trip.Tick(here, 6 * kS).cancel_scene);  // the event still runs
+        here.event = false;
+        CHECK_FALSE(trip.Tick(here, 6 * kS + kS / 30).cancel_scene);  // the gap before the load
+        Local loading;
+        loading.loading_banc = true;
+        CHECK_FALSE(trip.Tick(loading, 7 * kS).cancel_scene);
+        Local there = At("Graveyard_Child", 0, 0, 0);
+        there.reserved_banc = "Graveyard_Child";
+        CHECK_FALSE(trip.Tick(there, 30 * kS).cancel_scene);  // its arrival is due
+        // A reservation the game never loads is emptied, or a later talk would load it.
+        Trip never(true);
+        here = At("LakeHylia_Child", 0, 0, 0);
+        never.Start(2, "Rex", here, 0);
+        never.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS);
+        here.reserved_banc = "Graveyard_Child";
+        never.Left(0);
+        CHECK_FALSE(never.Tick(here, 2 * kS).cancel_scene);
+        CHECK(never.Tick(here, 2 * kS + Trip::kSettleUs).cancel_scene);
+        CHECK(never.Start(3, "Sam", here, 4 * kS).ask);
+        // Nothing reserved yet: over at once.
+        Trip early(true);
+        here.reserved_banc = "";
+        early.Start(2, "Rex", here, 0);
+        early.Accepted(2, Target("Graveyard_Child", 1, 2, 3), here, kS);
+        early.Left(0);
+        CHECK(early.Tick(here, kS).cancel_scene);
+        CHECK(early.phase() == Trip::Phase::idle);
+    }
+}
+
 TEST_CASE("teleport: Link has not settled, and nothing is emptied, before the arrival event began") {
     Trip trip(true);
     const Local here = At("LakeHylia_Child", 0, 0, 0);

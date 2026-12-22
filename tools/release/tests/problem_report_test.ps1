@@ -217,6 +217,10 @@ Check (Test-ProblemLine '[hos host] coop: ocarina heard: our game started ''Song
 Check (Test-ProblemLine '[hos host] coop: net: Steam way lost: back on LAN') 'filter-43: problem line 7 stays a problem'
 Check ((Get-ProblemKind '[hos host] coop: net: ways: straight 40 ms, Steam 90 ms (3 of 20 lost): using straight') -eq 'way') 'filter-43: way line 1'
 Check ((Get-ProblemKind '[hos host] coop: net: ways: back on the straight way') -eq 'way') 'filter-43: way line 2'
+# quiet-mod-label-refused-0152
+Check (-not (Test-ProblemLine '[hos host] coop: mod save-profiles: label_set refused: a slot is 0 to 7 (said once)')) 'mod label refusal is the mod''s note'
+Check (Test-ProblemLine '[hos host] coop: mod save-profiles: data_set refused: too big (said once)') 'mod label: neighbour 1 stays a problem'
+Check (Test-ProblemLine '[hos host] coop: labels: label_set refused: a slot is 0 to 7') 'mod label: neighbour 2 stays a problem'
 Check (-not (Test-ProblemLine '[hos host] coop: guard: crash handler is on')) 'a note that mentions a crash is not a problem'
 Check (-not (Test-ProblemLine '[hos host] coop: actors: unfailing wrongness')) 'the words are whole words'
 Check (Test-ProblemLine '[hos host] coop: link: lost the server') 'lost, as the module writes it, is a problem'

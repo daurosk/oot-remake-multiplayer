@@ -106,6 +106,8 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|"
     r"coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|"
     r"coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner's Link\s*$|"
+    # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
+    r"coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$|"
     # fix-linux-child-env-steam-0152 (row 2098): the loader's notice of Steam's 32-bit overlay in a helper's LD_PRELOAD (a
     # v0.15.0 module said it as the merge's "ERROR: ld.so: ..."; later ones as "ld.so note (not an error): ...")
     r"coop: merge: (?:ERROR: ld\.so|ld\.so note \(not an error\)): object .* from LD_PRELOAD cannot be preloaded .*: ignored\.?\s*$", re.I)

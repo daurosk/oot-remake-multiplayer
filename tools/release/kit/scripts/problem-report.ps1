@@ -101,9 +101,10 @@ $script:ProblemCrashTailLines = 30
 $script:ProblemCrashTailRuns = 3
 # (tooling-crash-record-boss-brains-0144, row 1313: every boss brain line of the run before the crash goes with them, the
 # newest $ProblemCrashBrainLines, in the log's order: the 523 discriminator "a copy's brain verb is N, the owner's M", "its
-# own AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N")
+# own AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N"; fix-crash-gohma-fight-update-0152: and
+# whom a boss was set at, its refills and a target that was gone, "boss aim: ...": the crash in a Target slot's link)
 $script:ProblemCrashBrainLines = 60
-$script:ProblemCrashBrainRx = [regex]'coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner''s first state)'
+$script:ProblemCrashBrainRx = [regex]'coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner''s first state)|coop: boss aim: .*(?: refill|refill: | is gone| goes at |lost its target)'
 # fix-crash-record-fatal-text-0144 (rca-crash-hos-fatal-ai-0144): Longshot's own start lines of the mods' switched ExeFS
 # patches ('mods: <mod>: its ExeFS patches are on/off at this start (built in behind a switch)', then 'mods: ExeFS patches:
 # N of M switched mods on; ...') go with them too: which code mods were on in the run that crashed. The run's first
@@ -322,7 +323,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                     elseif ($line.Contains('coop:')) {
                         $coopTail.Enqueue([System.Tuple]::Create($lineNo, $line))
                         if ($coopTail.Count -gt $script:ProblemCrashTailLines) { [void]$coopTail.Dequeue() }
-                        if ($line.Contains('coop: bosses: ') -and $script:ProblemCrashBrainRx.IsMatch($line)) {
+                        if ($line.Contains('coop: boss') -and $script:ProblemCrashBrainRx.IsMatch($line)) {
                             $brainTail.Enqueue([System.Tuple]::Create($lineNo, $line))
                             if ($brainTail.Count -gt $script:ProblemCrashBrainLines) { [void]$brainTail.Dequeue() }
                         }

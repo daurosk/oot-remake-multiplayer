@@ -2,6 +2,7 @@
 //
 // Enemy forms, the game's side (coop_enemy_forms_game.h; the rules: coop_enemy_forms.h).
 
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_core_switches.h"
 #include "coop_enemy_forms_game.h"
 
@@ -2102,7 +2103,8 @@ private:
         if (aim_due_ && form_ != 0 && aim_actor_ == 0 && aim_place_) {
             return AimPlaceNext(guest, main);
         }
-        if (!aim_due_ || form_ == 0 || aim_actor_ == 0 || !CoopFairy::ActorPresent(guest, aim_actor_)) {
+        if (!aim_due_ || form_ == 0 || aim_actor_ == 0 || !CoopFairy::ActorPresent(guest, aim_actor_) ||
+            !CoopActorLive::LiveIn(guest, aim_actor_)) {  // (fix-crash-gohma-fight-update-0152)
             aim_due_ = false;
             return std::nullopt;
         }

@@ -152,9 +152,11 @@ CRASH_TAIL_LINES = 30
 CRASH_TAIL_RUNS = 3
 # (tooling-crash-record-boss-brains-0144, row 1313: every boss brain line of the run before the crash goes with them, the
 # newest CRASH_BRAIN_LINES, in the log's order: the 523 discriminator "a copy's brain verb is N, the owner's M", "its own
-# AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N")
+# AI started again (brain 0)", "put back ... refused", "held from the owner's first state", "ours held ... (brain N";
+# fix-crash-gohma-fight-update-0152: and whom a boss was set at, its refills and a target that was gone ("boss aim: ...")
 CRASH_BRAIN_LINES = 60
-CRASH_BRAIN = re.compile(r"coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner's first state)")
+CRASH_BRAIN = re.compile(r"coop: bosses: .*(?:brain verb|\(brain \d|started again|put back|owner's first state)"
+                         r"|coop: boss aim: .*(?: refill|refill: | is gone| goes at |lost its target)")
 # fix-crash-record-fatal-text-0144 (rca-crash-hos-fatal-ai-0144): Longshot's own start lines of the mods' switched ExeFS
 # patches ('mods: <mod>: its ExeFS patches are on/off at this start (built in behind a switch)', then 'mods: ExeFS patches:
 # N of M switched mods on; ...') go with them too: which code mods were on in the run that crashed. The run's first
@@ -515,7 +517,7 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
                     mem_tail.append((n, line))
                 elif "coop:" in line:
                     coop_tail.append((n, line))
-                    if "coop: bosses: " in line and CRASH_BRAIN.search(line):
+                    if "coop: boss" in line and CRASH_BRAIN.search(line):
                         brain_tail.append((n, line))
             if not module and "coop: build " in line:
                 mm = PROBLEM_MODULE.search(line)

@@ -8,6 +8,7 @@ family *SwitchShutter* Opens in each game from the shared flags, keys and switch
 family *_Door Opens in each game from the shared flags and keys it reads (derived per game).
 family Door_* Opens in each game from the shared flags and keys it reads (derived per game).
 family *DoorChainLock A lock's state is its saved flag and the shared small keys (derived per game).
+family SpiritTemple_GoddessStatueFace Goes in each game from the shared flag SpiritTemple_Room08_Unlocked_04 (derived per game); holding its light would replay the event.
 
 # design-sync-holes-sweep-0152 section 4.5 verdicts (KEEP per player).
 family Fairy_HidingHole_FairyFountain A fairy heals the player who catches it; a fountain refills each time you enter.

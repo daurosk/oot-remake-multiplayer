@@ -152,8 +152,11 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
                           static_cast<unsigned long long>(now_ms),
                           armed ? "held" : repulse ? "our asker's re-pulse" : "waiting");
             notes.emplace_back(text);
-            if (CoopRoomObjects::FireLine(*v.line)) {
-                std::snprintf(text, sizeof text, "sync: torch from P%u: ", static_cast<unsigned>(by));
+            const char* const kind = CoopRoomObjects::FireLine(*v.line)    ? "torch"
+                                     : CoopRoomObjects::LightLine(*v.line) ? "light"
+                                                                           : nullptr;
+            if (kind != nullptr) {
+                std::snprintf(text, sizeof text, "sync: %s from P%u: ", kind, static_cast<unsigned>(by));
                 notes.push_back(text + Describe(*v.line) + (armed ? " (held)" : " (not held)"));
             }
             if (repulse && sets_plugs_) {

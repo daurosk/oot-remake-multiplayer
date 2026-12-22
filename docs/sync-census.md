@@ -10,8 +10,8 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (228 carried, 122 per player, 89 scenery, 72 derived, 55 undecided)
-- Plugs read by room graphs: 382 (255 carried, 71 derived, 42 per player, 14 undecided)
+- Families: 566 (229 carried, 123 per player, 89 scenery, 72 derived, 53 undecided)
+- Plugs read by room graphs: 382 (256 carried, 71 derived, 43 per player, 12 undecided)
 - Saved flags read or set by room graphs: 1621 (922 named by a shared list, 590 per player, 109 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
@@ -523,9 +523,9 @@ on the way needs another object's state too.
 | `SpiritTemple_CrackWall` | 2 | 2 | SpiritTemple | carried | world, take, event result, keys |
 | `SpiritTemple_DoorChainLock` | 9 | 9 | SpiritTemple | carried | world, take |
 | `SpiritTemple_FallNet` | 4 | 4 | GerudoTrainingGround, SpiritTemple | derived | follows GerudoTrainingGround_08_FenceFallDown.EventBool, SpiritTemple_Level_Room_03_BoardNetFall.EventBool, SpiritTemple_Level_Room_05_SilverToken_Unlock.EventBool +4 |
-| `SpiritTemple_GoddessStatueFace` | 1 | 1 | SpiritTemple | undecided |  |
+| `SpiritTemple_GoddessStatueFace` | 1 | 1 | SpiritTemple | per player | Goes in each game from the shared flag SpiritTemple_Room08_Unlocked_04 (derived per game); holding its light would replay the event. |
 | `SpiritTemple_HangingFloor` | 1 | 0 | SpiritTemple | carried | group flag |
-| `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | undecided |  |
+| `SpiritTemple_Mirror` | 1 | 1 | SpiritTemple | carried | switch share |
 | `SpiritTemple_MovableBox` | 5 | 3 | SpiritTemple | carried | world |
 | `SpiritTemple_MoveClimbWall` | 4 | 4 | SpiritTemple | undecided |  |
 | `SpiritTemple_RayShaft` | 6 | 2 | SpiritTemple | undecided |  |
@@ -903,8 +903,8 @@ on the way needs another object's state too.
 | `SpiritTemple_CrackWall.IsDeathProcedureComplete` | 2 | carried | world, take, keys |
 | `SpiritTemple_DoorChainLock.Dead` | 10 | carried | world, take |
 | `SpiritTemple_DoorChainLock.ReceiveDoAttention` | 17 | derived | A lock's state is its saved flag and the shared small keys (derived per game). |
-| `SpiritTemple_GoddessStatueFace.isLightMax` | 5 | undecided |  |
-| `SpiritTemple_Mirror.LightHit` | 1 | undecided |  |
+| `SpiritTemple_GoddessStatueFace.isLightMax` | 5 | per player | Goes in each game from the shared flag SpiritTemple_Room08_Unlocked_04 (derived per game); holding its light would replay the event. |
+| `SpiritTemple_Mirror.LightHit` | 1 | carried | switch share |
 | `SpiritTemple_MovableBox.IsStop` | 1 | carried | world |
 | `SpiritTemple_MoveClimbWall.IsClimbed` | 5 | per player | It only blocks and frees the climb of the player on the wall. |
 | `SpiritTemple_MoveClimbWall.IsMoving` | 7 | per player | It only blocks and frees the climb of the player on the wall. |

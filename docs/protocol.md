@@ -810,7 +810,7 @@ Type 365, no protocol bump (design-story-skip-together-0142; 365 to 369 kept for
 
 ### Switch states (`SWITCH_STATE`)
 
-Protocol 12, type 356 (in the gimmick range 355 to 359; branch `room-objects`). It carries one room switch's output plug (`OnState`, `OffState`, ...) going on or off by its own player's press. These are the timed step, eye and hit switches that a room object reads through its own timer, delay or gates, with no event and no saved flag. The lines are generated from the room graphs ([objects.md](objects.md), "Timed switches"). Since 0.15.2 it also carries the torches a player lights (`Burning`, `isBurning`): same message, no version bump; a build whose table has no such line drops it.
+Protocol 12, type 356 (in the gimmick range 355 to 359; branch `room-objects`). It carries one room switch's output plug (`OnState`, `OffState`, ...) going on or off by its own player's press. These are the timed step, eye and hit switches that a room object reads through its own timer, delay or gates, with no event and no saved flag. The lines are generated from the room graphs ([objects.md](objects.md), "Timed switches"). Since 0.15.2 it also carries the torches a player lights (`Burning`, `isBurning`) and the Spirit Temple's big mirror (`LightHit`): same message, no version bump; a build whose table has no such line drops it.
 
 Fields:
 - `u8` player (0 from a game; the server writes the sender).

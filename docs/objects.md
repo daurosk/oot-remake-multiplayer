@@ -754,8 +754,15 @@ Plugs that also raise an event asker (g3-objects; owner 07:40 UTC 2026-11-17: a 
 - Fire walls are not in the table: they burn from their own wired input (the room's switches and flags). Neither are the spider webs (their key path).
 - Tests: `switch_share_test.cpp` and `test_room_objects.py` (sync-holes p1, fire plugs).
 
+**Light plugs (sync-holes p2).** Each game computes its own beams, from where its own mirrors point. What a beam lights is shared:
+- The Spirit Temple's big mirror (`Obj_SpiritTemple_Mirror_A_01` `LightHit`): one more line, held like a timed switch. While light falls on it in one game, the beam below it (`Obj_SpiritTemple_RayShaft_A_06`) is there in every game in the scene.
+- Sun switches: one line (room 19, behind its guard flag). The others raise an event asker, so holding them would replay the event; their saved flags carry the result.
+- The goddess statue's face (`SpiritTemple_Room08_Unlocked_04`) and the sun switch that lowers room 31's lift (`SpiritTemple_Room31_Lift_On`): not held for the same reason. The shared flag removes the face, or lowers the lift, in the other games.
+- Another player's Mirror Shield light is not drawn; what it lights still opens for everyone.
+- `room_objects.py` (`LIGHT_PLUGS`, `light_lines`) prints the line and each plug that is not held.
+
 Logs:
-- `coop: sync: torch from P<n>: <torch> <plug> at x y z (held)` / `(not held)`
+- `coop: sync: torch from P<n>: <torch> <plug> at x y z (held)` / `(not held)`; `sync: light from P<n>` for a light plug
 - `coop: sync: flame: <torch> at x y z: lit for another player` / `took no fire; left as it is while held` / `did not go out when asked`
 - `coop: switch share: <switch> <plug> at x y z: our player's press: sent`
 - `...: room loaded with its load guard on: our asker is gone` / `...off: our asker stays, not held this visit`

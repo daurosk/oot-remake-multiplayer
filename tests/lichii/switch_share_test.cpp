@@ -53,8 +53,8 @@ bool Has(const std::vector<std::string>& notes, const char* text) {
 }  // namespace
 
 TEST_CASE("switch share: the generated lines are the timed switches no CoopEyeSwitch line covers") {
-    // 12 timed + 4 behind an asker guard (g3-objects) + 55 fire plugs (sync-holes p1)
-    CHECK(CoopRoomObjects::SwitchPlugs().size() == 71);
+    // 12 timed + 4 behind an asker guard (g3-objects) + 55 fire plugs (sync-holes p1) + 1 light plug (p2)
+    CHECK(CoopRoomObjects::SwitchPlugs().size() == 72);
     CHECK(Plate()->plug == "OnState");
     // The Water Temple fountain reads one switch's OffState.
     CHECK(CoopRoomObjects::SwitchPlugsOf("WaterTemple", "Obj_SwitchHit_A_06", {52.1f, 110.0f, -23.2f}).size() == 1);
@@ -733,6 +733,47 @@ TEST_CASE("switch share: sync-holes p1: a torch that asks an event is held only 
     b.Receive(TorchState(t1, 1, true), now);
     CHECK(walk().empty());
     CHECK(Has(notes, "(not held)"));
+}
+
+TEST_CASE("switch share: sync-holes p2: the Spirit Temple's big mirror lit in A is held lit in B until A's light leaves it") {
+    const auto* m = Torch("SpiritTemple", "Obj_SpiritTemple_Mirror_A_01", {0.0f, 159.3f, -54.7f});
+    CHECK(m->plug == "LightHit");
+    CHECK(m->asks.empty());
+    CHECK(CoopRoomObjects::LightLine(*m));
+    CHECK_FALSE(CoopRoomObjects::FireLine(*m));
+    CHECK_FALSE(CoopRoomObjects::LightLine(*Plate()));
+    Sharer a, b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    std::uint64_t now = 1000;
+    // Alone in the scene: nothing is sent.
+    Sharer solo;
+    CHECK(solo.Tick("SpiritTemple", {At(m, 0x10, true)}, false, 1, now, out, notes).empty());
+    CHECK(out.empty());
+    a.Tick("SpiritTemple", {At(m, 0x10, true)}, true, 1, now, out, notes);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].on);
+    CHECK(out[0].plug == PlugKey("LightHit"));
+    out[0].player_number = 1;
+    b.Receive(out[0], now);
+    CHECK(b.Tick("SpiritTemple", {At(m, 0x20, false)}, true, 2, now += 100, out, notes) ==
+          std::vector<Hold>{Hold{0x20, PlugKey("LightHit")}});
+    CHECK(Has(notes, "sync: light from P1: Obj_SpiritTemple_Mirror_A_01 LightHit"));
+    CHECK(Has(notes, "(held)"));
+    b.Receive(TorchState(m, 1, false), now);
+    out.clear();
+    CHECK(b.Tick("SpiritTemple", {At(m, 0x20, true)}, true, 2, now += 100, out, notes).empty());
+    CHECK(b.Tick("SpiritTemple", {At(m, 0x20, false)}, true, 2, now += 100, out, notes).empty());
+    CHECK(out.empty());  // our hold's echo is not sent back
+    // B's own light on it afterwards is B's own: sent.
+    b.Tick("SpiritTemple", {At(m, 0x20, true)}, true, 2, now += kEchoMs + 100, out, notes);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].on);
+}
+
+TEST_CASE("switch share: sync-holes p2: a light that asks an event has no line (a hold would replay it)") {
+    CHECK_FALSE(CoopRoomObjects::SharedSwitchName("Obj_SpiritTemple_GoddessStatueFace_A_01"));
+    CHECK(CoopRoomObjects::SwitchPlugsOf("SpiritTemple", "Obj_SolarSwitch_A_02", {-8.5f, 155.3f, -55.0f}).empty());
 }
 
 TEST_CASE("switch share: sync-holes p1: a torch we lit before the room loaded again is no torch of ours") {

@@ -44,8 +44,6 @@ family ShadowTemple_CandleStick
 family ShadowTemple_FallingCeiling
 family ShadowTemple_PaddleShip
 family SongOfTimeBlock
-family SpiritTemple_GoddessStatueFace
-family SpiritTemple_Mirror
 family SpiritTemple_MoveClimbWall
 family SpiritTemple_RayShaft
 family Spirit_PoeFlat_Event
@@ -174,7 +172,5 @@ plug Gerudo_StoneStatue.IsOn_Zm
 plug Gerudo_StoneStatue.IsOn_Zp
 plug InsideGanonCastle_Core.Dead
 plug ShadowTemple_PaddleShip.IsStop
-plug SpiritTemple_GoddessStatueFace.isLightMax
-plug SpiritTemple_Mirror.LightHit
 plug Tree.IsShake
 plug Tree_Tutorial.IsShake

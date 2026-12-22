@@ -305,6 +305,8 @@ constexpr SwitchPlug kSwitchPlugs[] = {
     {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {17.4f, 99.7f, 10.2f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
     {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {26.7f, 100.3f, -6.8f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
     {"ZoraDomain", "Obj_CandleStick_TimeExtinguish_A_01", {26.7f, 100.3f, -3.2f}, "Burning", "own", "TreasureBoxAppear_Magic_Big_Distance"},  // Obj_CandleStick_TimeExtinguish_A_01+OperateAND+OperateOR+TriggerGameDataSetBoolTrue[Unlocked_ZoraDomain_01]+ZoraDomain_CandleStick_Prefab_549b.logic.module; asks TreasureBoxAppear_Magic_Big_Distance
+    // sync-holes p2: the light plugs that raise no event asker (LIGHT_PLUGS, light_lines).
+    {"SpiritTemple", "Obj_SpiritTemple_Mirror_A_01", {-0.0f, 159.3f, -54.7f}, "LightHit", "", ""},  // Obj_SpiritTemple_RayShaft_A_06+OperateAND+TriggerGameDataSetBoolFalse[SpiritTemple_Room31_LightHit]+TriggerGameDataSetBoolTrue[SpiritTemple_Room31_LightHit]+TriggerGameDataSetBoolTrue[SpiritTemple_Room31_LightHit_After]
 };
 // g3-objects (room_objects.py --eye-switches coop_eye_switch.cpp --dungeon coop_dungeon.cpp): read by room objects,
 // but the plug also raises an event asker that no flag stops (no flag deletes it or gates its trigger), so a
@@ -316,6 +318,9 @@ constexpr SwitchPlug kSwitchPlugs[] = {
 //   SpiritTemple Obj_SolarSwitch_A_02 {35.4, 121.5, -37.2} isLightMax: Obj_SpiritTemple_CapstanMirror_A_01; asks SpiritTemple_Room19_SunSwitchShutterOpen; isCleared <- SpiritTemple_Room19_LightSwitch_On_03
 //   SpiritTemple Obj_SwitchHit_A_02 {33.6, 111.8, -30.7} OnState: Obj_SpiritTemple_SwitchShutter_A_01+Obj_SwitchShutter_A_06; asks SpritTemple_Room14_OpenShutter; BootUp <- SpiritTemple_Room14_Unlocked_01, ForceControl <- SpiritTemple_Room14_Unlocked_01
 //   SpiritTemple Obj_SwitchHit_A_05 {0.0, 153.1, -46.0} OnState: Obj_SpiritTemple_SwitchShutter_A_01+Obj_SwitchShutter_A_06; asks SpritTemple_Room31_OpenShutter; BootUp <- SpiritTemple_Room31_Unlocked, ForceControl <- SpiritTemple_Room31_Unlocked
+// light plugs with no line here or in coop_eye_switch.cpp: each raises an event asker, not held
+//   SpiritTemple Obj_SolarSwitch_A_02 {-8.5, 155.3, -55.0} isLightMax: -; asks SageOfSpirit_LiftGoesDown; result and asker's end <- SpiritTemple_Room31_Lift_On
+//   SpiritTemple Obj_SpiritTemple_GoddessStatueFace_A_01 {0.0, 139.5, -65.1} isLightMax: Dm_Obj_SpiritTemple_GoddessStatueFace_A_01+HoldGeneralDelayBool+Obj_CameraShakeManager+OperateAND+OperateANDFixInputTrue+OperateOR+OperateORPulse; asks SageOfSpirit_FaceIsBroken+SpiritTemple_FaceIsBroken_Effect; result and asker's end <- SpiritTemple_Room08_Unlocked_04
 // clang-format on
 }  // namespace
 
@@ -364,6 +369,8 @@ bool OwnGuarded(const SwitchPlug& line) {
 }
 
 bool FireLine(const SwitchPlug& line) { return line.plug == "Burning" || line.plug == "isBurning"; }
+
+bool LightLine(const SwitchPlug& line) { return line.plug == "isLightMax" || line.plug == "LightHit"; }
 
 bool SharedSwitchName(std::string_view name) {
     for (const SwitchPlug& s : kSwitchPlugs) {

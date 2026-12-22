@@ -1522,6 +1522,7 @@ public:
             const bool sale_on = once_.scrub_sale;
             const bool shop_on = shop_sale_;
             const bool gift_on = once_.gifts;
+            const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
             // to wait for its replay) of a class-asker event not set here and not played waits.
@@ -1572,7 +1573,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1595,6 +1596,9 @@ public:
                 }
                 if (gift_on && CoopShopSale::GiftWaits(key.hash, sale_here.in_event)) {
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
+                }
+                if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
+                    return true;  // bombchu bowling's clears: our own prize is paid and counted first
                 }
                 if (sale_on) {
                     CoopScrubSale::Here here = sale_here;

@@ -299,6 +299,8 @@ TEST_CASE("pcp router: an answer that waits in the socket is read although the t
   FakeRouter router(FakeRouter::Mode::kPcp);
   Config c = config_for(router);
   c.waits_ms.assign(1'000'000, 0);
+  // (the removal at the end is not waited for: it can be lost behind the many requests the router still has to read)
+  c.renew_waits_ms = {0};
   Mapping m(c);
   REQUIRE(m.open());
   CHECK_FALSE(m.natpmp());

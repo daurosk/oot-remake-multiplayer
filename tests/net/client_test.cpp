@@ -550,7 +550,7 @@ TEST_CASE("client: a name still taken after the retry time is reported and not a
   ClientConfig config = config_for(server);
   config.name_taken_retry_ms = 40;  // raised to the 100 ms floor
   config.name_taken_retry_for_ms = 500;
-  const SteppedClock clock(config, server);
+  SteppedClock clock(config, server);
   Client client(config);
   Events events;
   REQUIRE(client.start());
@@ -609,7 +609,7 @@ TEST_CASE("client: a name taken retry interval below 100 ms is raised to 100 ms"
   ClientConfig config = config_for(server);
   config.name_taken_retry_ms = 1;
   config.name_taken_retry_for_ms = 2000;
-  const SteppedClock clock(config, server);
+  SteppedClock clock(config, server);
   Client client(config);
   Events events;
   REQUIRE(client.start());
@@ -968,7 +968,7 @@ TEST_CASE("client: no answer to HELLO counts as a failed attempt and retries") {
   FakeServer server;
   ClientConfig config = config_for(server);
   config.handshake_timeout_ms = 300;
-  const SteppedClock clock(config, server);
+  SteppedClock clock(config, server);
   Client client(config);
   Events events;
   REQUIRE(client.start());
@@ -2678,7 +2678,7 @@ TEST_CASE("client: the same path with ENet's default datagrams loses the snapsho
 TEST_CASE("client: link() counts the time since the server's last packet") {
   FakeServer server;
   ClientConfig config = config_for(server);
-  const SteppedClock clock(config, server);
+  SteppedClock clock(config, server);
   Client client(config);
   Events events;
   REQUIRE(client.start());

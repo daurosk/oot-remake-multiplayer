@@ -265,6 +265,23 @@ OwnedEnemies& TheOwnedEnemies() {
     return o;
 }
 
+// design-cool-abilities-owner-request-0152: the area conditions to ask of their enemies' owners (AskAreaCond), until the
+// next walk; an ask older than kAreaAskKeepMs (no walk: a load) is dropped.
+constexpr u64 kAreaAskKeepMs = 1500;
+struct AreaAsk {
+    u64 address = 0;
+    int type = -1;
+    u64 at_ms = 0;
+};
+struct AreaAsks {
+    std::mutex mutex;
+    std::vector<AreaAsk> asks;
+};
+AreaAsks& TheAreaAsks() {
+    static AreaAsks a;
+    return a;
+}
+
 constexpr u64 kOcarinaProgramId = 0x0400486024DEC000ULL;
 constexpr std::array<u8, 8> kGameBuildId{0xe0, 0xf3, 0xcc, 0xfa, 0xf5, 0x00, 0x65, 0xae};
 
@@ -3811,6 +3828,17 @@ public:
             sync_.SetBeingMade(std::move(being_made));
         }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
+        {  // design-cool-abilities-owner-request-0152: our area abilities' asks, sent by this Tick
+            std::vector<AreaAsk> asks;
+            {
+                AreaAsks& a = TheAreaAsks();
+                std::lock_guard lock(a.mutex);
+                asks.swap(a.asks);
+            }
+            for (const AreaAsk& ask : asks) {
+                if (SteadyNowMs() - ask.at_ms <= kAreaAskKeepMs) sync_.SendAreaCond(ask.address, ask.type);
+            }
+        }
         CoopFrameTop::Here("objects-sync-prep");  // fix-onframe-map-key-0144: a throw in Tick names its step
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
         CoopFrameTop::Here("objects-sync-tick");
@@ -5403,6 +5431,9 @@ public:
     std::map<u64, std::pair<u64, u64>> landed_hold_;  // address -> (safety cap, placement hash)
     std::set<u64> keeper_addresses_;                          // this walk's keepers (Place skips their removes)
     std::string keeper_scene_;
+    // fix-owner-dodongo-lizalfos-chest-0152 (log only): what was said this visit of each enemy clear's kill actor
+    // (CoopEventResult::EnemyClearFoes), by placement hash.
+    std::map<u64, CoopEventResult::ClearFoe> clear_said_;
     // The follow keepers (CoopEventResult::FollowKeepers) of `scene` by our game's played flags; none before the game's
     // main is known.
     std::set<std::uint64_t> TriggerFollowKeepers(Core::System& system, const std::string& scene) const {
@@ -5442,6 +5473,7 @@ public:
             landed_hold_.clear();
             owned_seen_.clear();
             owned_died_at_.clear();
+            clear_said_.clear();
         }
         std::unordered_map<u64, u64> hash_at;  // address -> placement hash
         std::unordered_map<u64, u64> life_at;  // address -> its Life component
@@ -5535,6 +5567,38 @@ public:
             if (const auto at = hash_at.find(address); at != hash_at.end()) {
                 owned.insert(at->second);
                 owned_seen_.insert(at->second);
+            }
+        }
+        // fix-owner-dodongo-lizalfos-chest-0152 (log only): each enemy clear's kill actor as our walk shows it, one line
+        // per change: our room's own clear (option A) plays only once each of them died HERE.
+        if (flags) {
+            std::unordered_map<u64, std::pair<bool, u64>> walk_of;  // placement hash -> (alive, address)
+            for (const Seen& s : seen) {
+                if (s.hash == 0 || s.hash == ~u64{0}) continue;
+                const bool up = !s.life || s.life->life > 0;
+                const auto [w, fresh] = walk_of.try_emplace(s.hash, up, s.address);
+                if (!fresh && up && !w->second.first) w->second = {true, s.address};  // a live one of the hash wins
+            }
+            const auto seen_of = [&walk_of](std::uint64_t h) -> std::optional<bool> {
+                const auto w = walk_of.find(h);
+                return w == walk_of.end() ? std::nullopt : std::optional<bool>(w->second.first);
+            };
+            for (const auto& f : CoopEventResult::EnemyClearFoes(scene, seen_of, played)) {
+                const auto said = clear_said_.find(f.hash);
+                const std::optional<CoopEventResult::ClearFoe> before =
+                    said == clear_said_.end() ? std::nullopt : std::optional<CoopEventResult::ClearFoe>(said->second);
+                if (before == f.state) continue;
+                clear_said_.insert_or_assign(f.hash, f.state);
+                const auto line = CoopEventResult::ClearFoeLine(f, before);
+                if (!line) continue;
+                std::string who;
+                if (const auto w = walk_of.find(f.hash); w != walk_of.end()) {
+                    const std::optional<u8> owner = sync_.OwnerOrDeathOwnerOf(w->second.second);
+                    who = owned.contains(f.hash) ? " (ours)"
+                          : owner && *owner != 0 ? " (a copy, player " + std::to_string(*owner) + "'s)"
+                                                 : " (a copy, no owner named)";
+                }
+                LOG_INFO(Core, "coop: dungeon: clear: {}{}", *line, who);
             }
         }
         std::set<std::uint64_t> keepers;
@@ -12008,6 +12072,15 @@ bool OwnsEnemy(std::uint64_t address) {
     OwnedEnemies& oe = TheOwnedEnemies();
     std::lock_guard lock(oe.mutex);
     return oe.actors.contains(address);
+}
+
+bool AskAreaCond(std::uint64_t address, int type) {
+    if (address == 0 || coop::protocol::area_cause(type) == coop::protocol::DamageCause::unknown) return false;
+    AreaAsks& a = TheAreaAsks();
+    std::lock_guard lock(a.mutex);
+    if (a.asks.size() >= kMaxAreaAsks) return false;
+    a.asks.push_back({address, type, SteadyNowMs()});
+    return true;
 }
 
 bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at) {

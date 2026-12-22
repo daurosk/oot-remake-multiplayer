@@ -60,17 +60,19 @@ struct PartOrder {
 // with Kokiri Bloom, cut to the room under LiveCap): a row without parts makes that many; parts make theirs, cut to it.
 // design-trial-cool-abilities-0152 P1: each part (or the row) goes through its carrier (CoopRogueArsenal::Carrier /
 // CarrierOf): a carried thing at the foes is made in front of each enemy of its area (one each, at most its count x
-// kAreaFoesPerActor), a condition-only carrier makes nothing.
+// kAreaFoesPerActor; with a stagger its count is rings, on the nearest kAreaFoesPerActor each), a condition-only carrier
+// makes nothing.
 std::vector<PartOrder> Orders(const Row& row, const Vec3& link, std::optional<float> facing_yaw,
                               const std::vector<Vec3>& foes, std::uint32_t most, int level = 1);
 // P1: the conditions a fire of `row` at `level` starts on the enemies round its centre: one per condition type (its
-// parts' carriers merged: the widest reach, the most enemies).
+// parts' carriers merged: the widest reach, the most enemies). `of_pct`: the scale of the owned effect rows of `row`
+// (CoopRogueItems::OfPct), on a condition-only carrier's power.
 struct Area {
     int cond = -1;
     std::uint32_t radius_dm = 0;
     std::uint32_t most = 0;
 };
-std::vector<Area> Areas(const Row& row, int level);
+std::vector<Area> Areas(const Row& row, int level, std::uint32_t of_pct = 100);
 
 // Appendix A4: the combo may be offered (`level_a` / `level_b`: the levels I own of its partners).
 bool Ready(const Row& combo, int level_a, int level_b);

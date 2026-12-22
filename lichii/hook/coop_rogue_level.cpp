@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "coop_rogue_arsenal.h"
+#include "coop_rogue_combos.h"
 
 namespace CoopRogueLevel {
 
@@ -15,7 +16,12 @@ std::uint32_t BaseFor(int level) {
 
 std::uint32_t NeedFor(int level, int party) {
     const std::uint32_t p = static_cast<std::uint32_t>(std::clamp(party, 1, kMaxParty));
-    return BaseFor(level) * (10 + 6 * (p - 1)) / 10 * kXpNeedTimes;
+    return BaseFor(level) * (10 + 6 * (p - 1)) / 10 * NeedTenthsFor(level) / 10;
+}
+
+std::uint32_t NeedTenthsFor(int level) {
+    const std::size_t i = static_cast<std::size_t>(std::clamp(level, 1, static_cast<int>(kXpNeedTenths.size())) - 1);
+    return kXpNeedTenths[i];
 }
 
 int AddXp(Progress& p, std::uint32_t xp, int party_now) {
@@ -456,6 +462,14 @@ std::string Fill(std::string_view text, const ar::Row& r, int level) {
         else if (t == "every") out += Thousandths(at(r.ward_every_ms)) + " s";
         else if (t == "frozen") out += std::to_string(r.frozen_pct) + "%";
         else if (t == "nth") out += std::to_string(r.every_nth);
+        else if (t == "foes" || t == "area") {
+            std::uint32_t foes = 0, radius_dm = 0;
+            for (const CoopRogueCombos::Area& a : CoopRogueCombos::Areas(r, level)) {
+                foes = std::max(foes, a.most);
+                radius_dm = std::max(radius_dm, a.radius_dm);
+            }
+            out += t == "foes" ? std::to_string(foes) : Thousandths(radius_dm * 100) + " m";
+        }
         else {
             out += text.substr(i, close - i + 1);
         }

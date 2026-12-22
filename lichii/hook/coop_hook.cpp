@@ -1456,6 +1456,19 @@ public:
             if (view.scene) {
                 hold_scene_ = *view.scene;
             }
+#ifdef COOP_HOOKSHOT
+            // fix-owner-deku-blocks-resync-0152: on the title the visit ends, also when the save loads back into
+            // the same scene (the room loads again): another player's room results are asked and set anew there.
+            // Before, the visit went on through the load, so a result not set before it was never tried again.
+            // Once as the title comes: hold_scene_ stays the last scene read, so Visit below begins it again each
+            // frame. What that asks before the room is in ends at the save load's end (report.save_load).
+            if (!CoopSave::OnTitle()) {
+                title_visit_left_ = false;
+            } else if (!std::exchange(title_visit_left_, true)) {
+                event_result_.Leave();
+                live_decider_.Leave();
+            }
+#endif
             const bool link = !no_link_since_ || view.at - *no_link_since_ < kHoldRelease;
             const std::optional<std::string> scene =
                 hold_scene_.empty() ? std::nullopt : std::optional<std::string>(hold_scene_);
@@ -1759,6 +1772,11 @@ public:
                                "goes back into our game, nothing of it is reset (row 360)");
             }
             CoopTime::SaveLoaded(report.server_now_us);  // issue 159
+            // fix-owner-deku-blocks-resync-0152: the save is in, its room loads again: a new visit, also in the same
+            // scene. From the title: what was asked there, at our Link's old place, counts for nothing. Game Over's
+            // Try Again comes here with no title between.
+            event_result_.Leave();
+            live_decider_.Leave();
             if (report.hosting) heart_check_.Arm();  // rows 514/515: our own load (Try Again too): check again
             // Row 63: a loaded race save gets our race back, then keeps it. Another save (the player's own, still
             // in the game at the title) is never read into the race.
@@ -2563,7 +2581,7 @@ public:
                             s.position = {at.place[0], at.place[1], at.place[2]};
                             s.head = at.head_m;
                         }
-                        if (const auto line = form_shown_from_.Note(s.number, at.copy)) {
+                        if (const auto line = form_shown_from_.Note(s.number, at.copy, at.place, at.head_m)) {
                             LOG_INFO(Core, "coop: {}", *line);
                         }
                     }
@@ -4662,6 +4680,7 @@ private:
     std::optional<Clock::time_point> no_link_since_;  // the first frame without our Link (the hold's debounce)
     CoopQuests::StepLatch quest_latch_;  // design-boss-softlocks-0144 P2: shared quest steps wait from a dungeon to free
     std::string hold_scene_;       // the last scene read, for the hold
+    bool title_visit_left_ = false;  // this title stay ended the visit (event_result_, live_decider_)
     // Row 1716 (fix-flag-window-no-link-0144): reader misses (frames without a reading, the game running) since the
     // flags' last long-window line, and the step the last one failed at (PlayerReader::miss), for that line.
     std::uint64_t read_misses_ = 0;

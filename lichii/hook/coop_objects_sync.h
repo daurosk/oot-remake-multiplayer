@@ -1284,6 +1284,12 @@ public:
     // Issue 150: a boss copy that went into a stun of its own sends a DAMAGE
     // of 0 (the server hands the boss to the stunner) at most this often.
     static constexpr std::uint64_t kStunEveryUs = 2'000'000;
+    // fix-boss-stun-0152: how long a stun replayed on our boss is watched for its own stun animation, how long a boss
+    // copy is off its owner's place (kOffPlaceM) or animation before it is said, and how often each is said.
+    static constexpr std::uint64_t kStunWatchUs = 1'500'000;
+    static constexpr std::uint64_t kOffSayAfterUs = 1'000'000;
+    static constexpr std::uint64_t kOffSayEveryUs = 10'000'000;
+    static constexpr float kOffPlaceM = 2.0f;
     // enemy-sync phase 6 (design Changes 2026-12-03 00:30): a boss copy's own stun (row 169: a weak-point hit, read
     // only from that stun's own animation) plays through the gate and is not covered by the owner's animation, its
     // DAMAGE 0 asks the server for the boss. Bound: kBossStunPassUs after that DAMAGE 0 with the boss still a copy
@@ -2013,6 +2019,10 @@ public:
     // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
     // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
     void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // design-cool-abilities-owner-request-0152 (the walk's thread, before Tick): an area ability of ours reached the enemy
+    // at `address`, another player's: DAMAGE amount 0 with the area cause of condition `type` to its owner with the next
+    // Tick (dropped if it is not a copy then). False: not in the walk, or no area condition.
+    bool SendAreaCond(std::uint64_t address, int type);
     // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
     // call.
     struct RallyIn {
@@ -2365,6 +2375,7 @@ private:
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
         std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
+        std::uint8_t area_out = 0;  // the area conditions still to ask its owner (SendAreaCond; bit = the type)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)
         bool picture_replayed = false;     // row 175: its death seen again after that: no more replays
@@ -2398,13 +2409,28 @@ private:
         std::uint64_t zero_hit_at = 0;
         std::optional<coop::protocol::HitRecord> zero_hit_record;
         std::optional<coop::protocol::HitRecord> stun_record;  // the record our next stun DAMAGE 0 carries
+        // fix-owner-boss-guest-stun-0152: where that hit landed (the Life's hit place, Seen::hit_at: King Dodongo's
+        // mouth, Gohma's eye, Barinade's body, Big Octo's back). The stun's DAMAGE 0 carries it as hit_at, as a life
+        // hit's DAMAGE does, so the owner's replay lands on the weak point, not at the boss's origin.
+        std::optional<coop::protocol::Vec3> zero_hit_place;
+        std::optional<coop::protocol::Vec3> stun_place;  // the place our next stun DAMAGE 0 carries
         // design-enemy-sync phase 4 (step 3), owner side: the newest DAMAGE 0 with a hit record (another game's stun
         // on its copy), when it came and from whom; and the last HANDOVER_ASK we answered for it (0: none since its
         // last owner news).
         std::uint64_t stun_in_at = 0;
         std::optional<coop::protocol::HitRecord> stun_in_record;
         std::uint8_t stun_in_from = 0;
+        std::optional<coop::protocol::Vec3> stun_in_place;  // fix-owner-boss-guest-stun-0152: its DAMAGE's hit_at
         std::uint64_t asked_at = 0;
+        // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines (StunGuessNotes). Owner side: a stun replayed here,
+        // watched until stun_watch_until for our boss's own stun animation (from: the stunner). Copy side: when our
+        // hit on the boss copy was last said as not ours, and since when the copy is off its owner's place or
+        // animation (off_since; off_said_at: the last such line).
+        std::uint64_t stun_watch_until = 0;
+        std::uint8_t stun_watch_from = 0;
+        std::uint64_t not_ours_said_at = 0;
+        std::uint64_t off_since = 0;
+        std::uint64_t off_said_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
         // A hurt asked of the game: drops up to this much are not our hits.
         std::int32_t hurt_left = 0;
@@ -2588,6 +2614,11 @@ private:
     // design-enemy-sync phase 4 (step 3): the stuns other games said to us (DAMAGE 0) whose kStunReplayUs is over:
     // replayed on our own enemy when it is still ours and no hand-over is pending, else dropped (Apply).
     void ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // fix-boss-stun-0152: the stun animation a boss or part shows as last read, its own or its boss's (a hit on
+    // Barinade's part stuns Barinade); empty: none.
+    std::string StunShownBy(const Object& o) const;
+    // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines for a boss's stun and a boss copy off its owner.
+    void StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint64_t now_us);
     static std::string OwnerAnimationNow(const Object& o);  // its owner's newest sample's animation ("" none)
     void Lower(Object& o, std::int32_t life, std::uint64_t now_us, std::vector<LifeWrite>& writes,
                std::uint8_t hitter,

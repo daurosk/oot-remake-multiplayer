@@ -811,7 +811,9 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
         // design-trial-cool-abilities-0152 P1: the AREA carrier's conditions on the enemies round the fire's centre
         // (our Link, or our form), nearest first, at most its count (CoopRogueCombos::Areas); none in reach: nothing.
         std::string area;
-        for (const CoopRogueCombos::Area& a : CoopRogueCombos::Areas(*fire->row, fire->level)) {
+        // (design-cool-abilities-owner-request-0152 3: a condition-only area x our effect rows of it, ember_heart)
+        for (const CoopRogueCombos::Area& a :
+             CoopRogueCombos::Areas(*fire->row, fire->level, CoopRogueItemsGame::OfPct(fire->row->id))) {
             std::vector<std::uint64_t> actors;
             for (const int t : re::AreaTargets(from->at, foes.at, static_cast<float>(a.radius_dm) / 10.0f, a.most)) {
                 actors.push_back(foes.actor[static_cast<std::size_t>(t)]);

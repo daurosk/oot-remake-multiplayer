@@ -174,6 +174,11 @@ bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::a
 // objects walk's last Sync::Owned). In a session a Trial area condition is started only on those: the enemy owner's
 // game starts conditions (design-rogue-item-upgrades-0144 4.1); solo never asks.
 bool OwnsEnemy(std::uint64_t address);
+// design-cool-abilities-owner-request-0152 (any thread): an area ability of ours reached the enemy at `address`, another
+// player's: its owner's game is asked, with the next walk, to start condition `type` (burning 0, frozen 1, stun 6) on the
+// real one (Sync::SendAreaCond: DAMAGE amount 0, area cause). False: not asked (no such type, or kMaxAreaAsks waiting).
+inline constexpr std::size_t kMaxAreaAsks = 32;
+bool AskAreaCond(std::uint64_t address, int type);
 // design-form-damage D1 step 2 (coop_pvp_native_game.cpp): a PvP strike on our enemy form `form` (its live actor,
 // CoopEnemyFormsGame::OurFormActor) is the game's own hit on the form's Life, as the enemy copies' hits are given
 // (Mover::Hit, D10): `amount` (the hitter's game applied the enemy's defence; the form takes it as it is, N6), at `at`

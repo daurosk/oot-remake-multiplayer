@@ -689,7 +689,30 @@ enum class DamageCause : std::uint8_t {
   // copy boss's Shooter made from the owner's shot). Amount 0; Damage::rally names the owner's shooter record. The
   // server relays it to the owner and nothing else (no hit, no stun hand-over); the owner's game decides it.
   rally_return = 15,
+  // design-cool-abilities-owner-request-0152: an area ability of the sender's (Trial of Courage) reached its copy of the
+  // owner's enemy: it asks the owner's game to start the game's condition on the real one (burning, frozen, stunned).
+  // Amount 0, no hit record. The server relays it to the owner and nothing else (no fight mark, no stun hand-over); the
+  // owner's game decides it by the sender's picks and the enemy's own setting. A game without it drops it.
+  area_burn = 16,
+  area_freeze = 17,
+  area_stun = 18,
 };
+// The game's BadCondition type an area cause asks for (Burning 0, Frozen 1, stun 6); -1: no area cause.
+constexpr int area_cond_type(std::uint8_t cause) {
+  switch (static_cast<DamageCause>(cause)) {
+    case DamageCause::area_burn: return 0;
+    case DamageCause::area_freeze: return 1;
+    case DamageCause::area_stun: return 6;
+    default: return -1;
+  }
+}
+// The area cause that asks for condition `type` (unknown: none does).
+constexpr DamageCause area_cause(int type) {
+  return type == 0   ? DamageCause::area_burn
+         : type == 1 ? DamageCause::area_freeze
+         : type == 6 ? DamageCause::area_stun
+                     : DamageCause::unknown;
+}
 // DAMAGE rally_return's ball (protocol 28, after hit_record on the wire; 16 bytes): the shooter key, the OWNER's
 // record of it (the copy maps its own), the owner's shoot seq the sender knew (the ball's id: one return each), and
 // how far the sender's Link was from the ball on its screen (metres).

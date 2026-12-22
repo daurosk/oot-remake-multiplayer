@@ -163,6 +163,8 @@ Goal: every boss fight the same in every game, run by the game's own code. Gohma
 
 **Since enemy-sync phase 6 (fix-boss-guest-hit-kd-0151, owner 12-20 rc-0151-2: "can't throw bombs into its mouth as player 2").** Phase 6 made `NoteOwnHit` a stamp only (no own time), so a boss copy's own AI no longer runs its weak-point interrupt and its stun never plays: the DAMAGE 0 this section relied on (its own stun's) never went out, and phase 4's N4 (our no-life hit said as a DAMAGE 0 with its hit record) left bosses out. A non-owner's bomb in King Dodongo's mouth (guest log: `our own hit: no own time` at each blast, `our stuns said 0`), seed in Gohma's eye or hit on Barinade's, Bongo Bongo's or Morpha's part reached nobody. Now N4 covers bosses and parts: CoopObjects hands their whose-hit in `Seen::boss_hit_ours` (`hit_ours` stays reset for bosses, issue 133), and our game's own hit on a boss copy that took no life (hit id moved, our Link or our shot the attacker) goes to the owner as a DAMAGE 0 with its hit record (at most one per 2 s). The server keeps it with the owner (`boss_stun_to_owner`; King Dodongo's `stun_stays`) and the owner's game replays the record in its own damage step (`ReplayStuns`), so its own AI runs the weak-point interrupt and chance time and every copy follows its Down. Another player's shot copy going off on our copy is not ours: nothing said. Not covered: a weak-point hit that moves no hit id (only the shot-end reading sees it: no record to replay). Test: `objects_test.cpp` (fix-boss-guest-hit-kd-0151). In game: autotest `hs-boss-stun-gohma` (B, the copy, seeds her eye; screenshots at `b-stunN` must show her stunned in both games; then A, a copy after the hand-over, does the same).
 
+**Since fix-owner-boss-guest-stun-0152 (owner 12-21, v0.15.1, two players over Steam relay: a guest's bomb stun on King Dodongo let only the guest hit; a guest's boomerang never stunned Barinade or the Jabu-Jabu mini-boss; the starter's stun worked for everyone).** The stun's DAMAGE 0 carried its hit record but not where the hit landed, and `ReplayStuns` put the replayed hit at the boss's origin (`Mover::Hit::at` = its position), away from the weak point (King Dodongo's mouth, Gohma's eye, Barinade's body, Big Octo's back). Probable cause, from our code only: a weak-point check that reads the hit's place misses there, so the owner's boss takes no stun. Not proven: that each boss's check reads the place (Gohma's is a reading of her `DamageParameters`, above; King Dodongo's `DodongoCommon_IsEatBomb` was not looked up and may need the bomb itself in his mouth in the owner's game). The log lines below tell: a replay `where it landed` with no `Down` after it means the place was not what was missing. Now the copy keeps the place of its no-life hit (`Seen::hit_at`, `Object::zero_hit_place`), the DAMAGE 0 carries it as `hit_at` (protocol 12's field, as a life hit's DAMAGE), and the owner's replay lands there (`LifeWrite::hit_at`, `Hit::exact`). No new message or field. Log: `stunned here, said to the owner: <boss> (hit record, hit place)`; the owner's `... its hit replayed here where it landed` (or `at its origin (no hit place)`). Test: `objects_test.cpp` (fix-owner-boss-guest-stun-0152).
+
 ## The non-owner's boss teleports and jumps around (tracker row 347, 0.12.0, branch boss-smooth-347)
 
 **Seen.** The owner on two laptops: in boss fights the player who does not own the boss sees it teleport and jump around (Gohma; every boss assumed).
@@ -1712,3 +1714,24 @@ after the tour's place and was warped in.
 
 **Tests.** `boss_test` (readiness per visit), `boss_native_test` (no take-over restart in her three ceiling waits),
 `test_kit_setup.py` (no preset sets a row-1949 fight step). **Not proven in game.**
+
+## A boss stun works only for the fight's starter; Gohma hangs at the start (fix-boss-stun-0152, log only)
+
+Reported 2026-12-21 by two players: King Dodongo stunned by the guest's bomb takes hits only from that guest;
+Barinade can be stunned only by the fight's starter; Big Octo takes no stun from the guest's boomerang, and a host
+stun lets the guest hit; Gohma hangs in the air at her fight's start until she climbs. The cause needs a game run,
+so each cause guess is its own `coop: objects: share` log line (code in `coop_objects_sync.cpp`, test
+"fix-boss-stun-0152" in `tests/lichii/objects_test.cpp`):
+
+| Line | Where | What it means |
+|---|---|---|
+| `boss stun guess A` | owner | A guest's stun came with no hit record: nothing to replay, the owner's boss is not stunned. |
+| `boss stun guess B` | owner | It had a record, but the owner's boss takes no hits or has no life read: not replayed. |
+| `boss stun guess C` | owner | The replay was dropped 300 ms on (no life read, no hurt writer, takes no hits, dead). |
+| `boss stun guess D` | owner | The replay was written, but the owner's game played no stun in 1.5 s: the replayed hit (a sword hit with the record's kinds) does not reach the boss's weak-point interrupt (KD's bomb in the mouth, Big Octo's boomerang, Barinade's stem). |
+| `boss stun: ... stunned our ...` | owner | The replay did stun the owner's boss (for a part: its boss). Neither this nor D is said when the boss was in a stun already, was handed on or died. |
+| `boss stun guess E` | guest | The guest's no-life hit on the boss copy is not read as the guest's own (no Link or shot of ours its attacker): no stun goes to the owner. Not said when another player's shot copy hit there. |
+| `boss copy guess F` | guest | The boss copy is over 2 m off its owner's newest place, or plays another animation, for 1 s (said at most every 10 s). For Gohma at the start: compare the two heights. |
+
+With guess D the fix is a weak-point hit of the right kind on the owner's side; with A, B or C the owner never gets
+or keeps the stun; with E the guest's hit is not tied to its Link; with F Gohma's copy is not placed from her owner.

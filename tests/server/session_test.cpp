@@ -16753,6 +16753,46 @@ TEST_CASE("steam ways: a lost player stays EXPECTed for its rejoin over the Stea
   CHECK(r.h.session.take_steam_orders().empty());
 }
 
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a player back from the title in the scene it left gets its world again") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(1, rested("InsideTheDekuTree", 0x83, 4.0f), kChannelSession);
+  h.receive(1, broke("InsideTheDekuTree", 0x0181), kChannelSession);
+  h.clear();
+  // The same scene again with no title between is no entry: nothing replayed.
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+  // Player 2's game goes to the title (an empty listing, no scene) and its save loads back into the Deku Tree: the
+  // first sample there is an entry, also before its first listing, and the block's rest and the web's break come.
+  h.receive(2, ObjectPresent{}, kChannelOwnership);
+  h.clear();
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  CHECK(messages_to<WorldPlace>(h, 2) == std::vector<WorldPlace>{by(1, rested("InsideTheDekuTree", 0x83, 4.0f))});
+  CHECK(messages_to<WorldBreak>(h, 2) == std::vector<WorldBreak>{by(1, broke("InsideTheDekuTree", 0x0181))});
+  // Its first listing of the scene right after is no second entry.
+  h.clear();
+  h.receive(2, present_in("InsideTheDekuTree", {}), kChannelOwnership);
+  CHECK(messages_to<WorldPlace>(h, 2).empty());
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a switch before the first sample after a same-scene save load is not late") {
+  ObjectHarness h;
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(2, ObjectPresent{}, kChannelOwnership);  // the title
+  h.clear();
+  SwitchState s;
+  s.scene = "InsideTheDekuTree";
+  s.name = "Obj_StepSwitch_A_05";
+  s.place = {17.2f, 112.3f, -23.0f};
+  s.plug = 0x1234abcdu;
+  s.on = true;
+  h.receive(2, s, kChannelSession);
+  CHECK(messages_to<SwitchState>(h, 1).size() == 1);
+  CHECK(h.session.stats().scene_relay_late == 0);
+}
+
 // design-boss-rally-0151 P-A: a copy's Link sent Phantom Ganon's rally ball back. The DAMAGE rally_return is a notice for
 // the fight owner's game only: relayed once, no stun, no hand-over, no hit counted.
 TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, never a stun or a hand-over") {
@@ -16773,4 +16813,28 @@ TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, n
   h.run(3 * kSecond);
   CHECK(h.root_asks(1).empty());
   CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+}
+
+// design-cool-abilities-owner-request-0152: an area ability on a copy asks the owner's game for a condition: relayed to
+// the owner only, no stun hand-over (a plain DAMAGE of 0 there is one: "ai-stuns").
+TEST_CASE("area conditions: a DAMAGE area cause goes to the owner only, never a stun or a hand-over") {
+  for (const DamageCause cause : {DamageCause::area_burn, DamageCause::area_freeze, DamageCause::area_stun}) {
+    CAPTURE(static_cast<int>(cause));
+    OwnerHarness h;
+    h.join(3, "Saria");
+    h.receive(3, present_in("Field", {placed(7)}), kChannelOwnership);
+    h.stand(1, 4);
+    h.stand(2, 6);
+    h.clear();
+    h.receive(2, Damage{0, placed(7), 0, 0, static_cast<std::uint8_t>(cause), {}, {}}, kChannelOwnership);
+    const auto got = messages_to<Damage>(h, 1);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].cause == static_cast<std::uint8_t>(cause));
+    CHECK(got[0].player_number == 2);
+    CHECK(messages_to<Damage>(h, 2).empty());
+    CHECK(messages_to<Damage>(h, 3).empty());
+    CHECK(h.asks() == 0);
+    CHECK(h.session.stats().stun_to_stunner == 0);
+    CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+  }
 }

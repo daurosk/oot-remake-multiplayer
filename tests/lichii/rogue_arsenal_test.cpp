@@ -3,9 +3,14 @@
 #include <doctest/doctest.h>
 
 #include <iterator>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "coop_rogue_arsenal.h"
+#include "coop_rogue_combos.h"
+#include "coop_rogue_items.h"
+#include "coop_rogue_level.h"
 
 namespace ra = CoopRogueArsenal;
 
@@ -525,7 +530,7 @@ TEST_CASE("rogue arsenal P1: Carrier swaps PlayerShockWave to Item_Bomb + cond 6
     CHECK(ra::Carrier(tremor, 1).thing == "Item_Bomb");
     CHECK(ra::Carrier(*ra::Find("dins_ember"), 3).cond == CoopCondProofs::kBurning);
     CHECK(ra::Carrier(*ra::Find("bomb_bloom"), 1).cond == -1);
-    CHECK(ra::AreaMost(tremor, 4, 2) == 2 * ra::kAreaFoesPerActor);
+    CHECK(ra::AreaMost(tremor, 4, 2) == ra::kAreaFoesPerActor);   // (a ring row: the second actor is a second ring)
     // an item row's ON-HIT make goes through the same carrier
     CHECK(ra::CarrierOf(ra::Find("quake_hammer")->on_hit.thing, false).thing == "Item_Bomb");
     CHECK(ra::CarrierOf(ra::Find("dins_echo")->on_hit.thing, false).cond == CoopCondProofs::kBurning);
@@ -535,7 +540,7 @@ TEST_CASE("rogue arsenal P1: a Block::area row's rules (its reach, its cond or t
     ra::Row r{.id = "area_probe", .name = "Area Probe", .kind = ra::Kind::ability, .block = ra::Block::area,
               .cooldown_ms = ra::Levels{6000, 5500, 5000, 4500, 4000}, .count = ra::Levels{2, 3, 4, 5, 6},
               .radius_dm = ra::Levels{40, 45, 50, 55, 60}, .live = true, .look = "ChargeAttack_Splash",
-              .caption = "Area probe", .area_cond = 6};
+              .caption = "Stuns within {area} every {cd}", .area_cond = 6};
     CHECK(ra::RowOk(r));
     const ra::Carried c = ra::Carrier(r, 3);
     CHECK(c.cond == 6);
@@ -674,4 +679,80 @@ TEST_CASE("rogue arsenal P2: RowOk's new rules (touch on an orbit make only, mov
     r = *ra::Find("fairy_guardian");
     r.live = true;
     CHECK_FALSE(ra::RowOk(r));  // live and trial at once
+}
+
+// ---- design-cool-abilities-owner-request-0152 ----
+
+TEST_CASE("rogue arsenal owner-request: a condition-only area's power is its radius and its enemies") {
+    const ra::Row& ember = *ra::Find("dins_ember");
+    struct Want {
+        int level;
+        std::uint32_t of_pct, radius_dm, most;
+    };
+    for (const Want& w : {Want{1, 100, 34, 2}, Want{2, 100, 42, 2}, Want{3, 100, 50, 3}, Want{4, 100, 59, 4},
+                          Want{5, 100, 67, 4}, Want{5, 125, 83, 5}, Want{5, 150, 100, 6}}) {
+        CAPTURE(w.level);
+        CAPTURE(w.of_pct);
+        const auto areas = CoopRogueCombos::Areas(ember, w.level, w.of_pct);
+        REQUIRE(areas.size() == 1);
+        CHECK(areas[0].cond == CoopCondProofs::kBurning);
+        CHECK(areas[0].radius_dm == w.radius_dm);
+        CHECK(areas[0].most == w.most);
+    }
+    const auto wrath = CoopRogueCombos::Areas(*ra::Find("goddess_wrath"), 1);
+    REQUIRE(wrath.size() == 1);
+    CHECK(wrath[0].radius_dm == 67);
+    CHECK(wrath[0].most == 4);
+    // a carrier that makes something keeps its reach: its pct scales the made hit
+    CHECK(ra::Carrier(*ra::Find("megaton_tremor"), 5, 150).radius_dm == ra::kShockAreaDm);
+    CHECK(ra::Carrier(*ra::Find("nut_burst"), 1, 150).radius_dm == ra::kNutAreaDm);
+    // the item row's dome (no pct): as it is
+    CHECK(ra::CarrierOf(ra::Find("dins_echo")->on_hit.thing, false).radius_dm == ra::kFireAreaDm);
+}
+
+TEST_CASE("rogue arsenal owner-request: every live scale row on a weapon changes that weapon's fire") {
+    for (const ra::Row& r : ra::kRows) {
+        if (!r.live || r.of.empty() || r.on_hit.block != ra::HitBlock::scale) continue;
+        const ra::Row& of = *ra::Find(r.of);
+        for (int level = 1; level <= r.max_level; ++level) {
+            const std::vector<CoopRogueItems::Owned> owned{{&r, level}};
+            const std::uint32_t pct = CoopRogueItems::OfPct(owned, of.id);
+            CHECK(pct == ra::At(r, r.on_hit.pct, level));
+            CHECK(CoopRogueItems::OfPct(owned, "nayrus_ward") == 100);
+            for (int l = 1; l <= of.max_level; ++l) {
+                INFO(r.id << " " << level << " on " << of.id << " " << l);
+                // (a made actor's hit takes the percent, OnMadeHit; a carrier that makes nothing must show it in its area)
+                if (!ra::Carrier(of, l).thing.empty()) continue;
+                const auto was = CoopRogueCombos::Areas(of, l), now = CoopRogueCombos::Areas(of, l, pct);
+                REQUIRE(was.size() == 1);
+                REQUIRE(now.size() == 1);
+                CHECK(now[0].radius_dm > was[0].radius_dm);
+                CHECK(now[0].most >= was[0].most);
+            }
+        }
+    }
+    CHECK(CoopRogueItems::OfPct({}, "dins_ember") == 100);
+}
+
+TEST_CASE("rogue arsenal owner-request: a row that makes nothing never promises a hit's power") {
+    for (std::size_t i = 0; i < ra::kRows.size(); ++i) {
+        const ra::Row& r = ra::kRows[i];
+        if (!r.live) continue;
+        for (int l = 1; l <= r.max_level; ++l) {
+            const std::string about = CoopRogueLevel::ArsenalAbout(i, l);
+            INFO(r.id << ": " << about);
+            CHECK(about.find('{') == std::string::npos);   // (every token filled)
+        }
+        if (r.kind != ra::Kind::item && r.block == ra::Block::make && ra::Carrier(r, 1).thing.empty()) {
+            INFO(r.id);
+            CHECK(r.caption.find("{pct}") == std::string_view::npos);
+        }
+    }
+    const auto about = [](std::string_view id, int level) {
+        return CoopRogueLevel::ArsenalAbout(static_cast<std::size_t>(ra::Find(id) - ra::kRows.data()), level);
+    };
+    CHECK(about("dins_ember", 5) == "Lv 5: Sets up to 4 enemies within 6.7 m of Link alight every 5.5 s");
+    CHECK(about("megaton_tremor", 4) ==
+          "Lv 4: 2 stunning rings of blasts within 4 m of Link every 2.8 s, 160% power");
+    CHECK(about("mountain_roar", 1).starts_with("Stunning blasts every 5 s, 200% power"));
 }

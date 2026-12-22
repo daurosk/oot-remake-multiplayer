@@ -171,8 +171,8 @@ struct Row {
     // 100 as "+5%", {less} 100 - amount as "10%", {cut} 1000 - amount thousandths as "8%" ({cut_opt}: ", their timers
     // -N%" or nothing), {qh} amount quarter hearts, {hearts} amount hearts, {reach} amount dm in m, {ward} ward_ms in s
     // ({ward_opt}: ", then a N s ward" or nothing), {every} ward_every_ms in s, {frozen} frozen_pct as "400%", {nth}
-    // every_nth as "10"; design-trial-cool-abilities-0152: {foes} the most enemies the row's area takes (AreaMost),
-    // {area} its carrier's reach in m. An item row's caption is plain words: AboutOf adds its on-hit numbers.
+    // every_nth as "10", {foes} the most enemies the row's area takes and {area} its reach in m (CoopRogueCombos::Areas).
+    // An item row's caption is plain words: AboutOf adds its on-hit numbers.
     std::string_view caption{};
     // design-rogue-weapon-upgrades-0144 W2: an effect row (item Item::effect) names the weapon row of this table whose
     // made actors' hits it acts on (OnMadeHit). Never on any other row; an item row's own bomb is never a weapon row's
@@ -207,6 +207,11 @@ constexpr bool ZeroLive(int type) { return CoopCondProofs::kZeroTakeLive && (typ
 constexpr std::string_view FrostCaption(std::string_view with_stun, std::string_view ice_only) {
     return CoopCondProofs::Live(CoopCondProofs::kStun) ? with_stun : ice_only;
 }
+// design-cool-abilities-owner-request-0152: a wave or dome row's caption says what is really made: the bare actor's words
+// come back with its switch (kBareShootableLive), until then the carrier's (CarrierOf: blasts, stun, burn).
+constexpr std::string_view CarriedCaption(std::string_view bare, std::string_view carried) {
+    return CoopCondProofs::kBareShootableLive ? bare : carried;
+}
 
 // Appendix A2. P0a: bomb_bloom only ("a bomb flower's blast opens at the nearest enemy": MAKE Item_Bomb + set_off,
 // both ages, facts 1-3). L1 -> L5 5.0/1/150, 4.75/1/200, 4.25/1/250, 3.75/2/150, 3.5/2/200: the balance sheet's levels
@@ -237,12 +242,14 @@ inline constexpr std::array kRows{
         .count = Levels{1, 1, 1, 2, 2}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{100, 130, 160, 160, 200},
         .ages = Ages::both, .live = true, .proof = "fact 11, N1 (P0b); live by the area carrier (P1)", .aim = Aim::at_link, .stagger_ms = 400,
         .look = "ShockWave_Ground",
-        .caption = "{n} ground wave{s} from Link every {cd}, {pct} power"},
+        .caption = CarriedCaption("{n} ground wave{s} from Link every {cd}, {pct} power",
+                                   "{n} stunning ring{s} of blasts within {area} of Link every {cd}, {pct} power")},
     Row{.id = "dins_ember", .name = "Din's Ember", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::make,
         .thing = "ExpandFireField", .cooldown_ms = Levels{9000, 8000, 7000, 6000, 5500},
         .count = Levels{1, 1, 1, 1, 1}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{67, 83, 100, 117, 133},
         .ages = Ages::both, .live = true, .proof = "facts 12-13, N1 (P0b); live by the area carrier (P1)", .aim = Aim::at_link, .look = "DinTrigger",
-        .caption = "A fire dome around Link every {cd}, {pct} power"},
+        .caption = CarriedCaption("A fire dome around Link every {cd}, {pct} power",
+                                   "Sets up to {foes} enemies within {area} of Link alight every {cd}")},
     Row{.id = "nut_burst", .name = "Nut Burst", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::make,
         .thing = "Item_DekuNut", .cooldown_ms = Levels{7000, 6500, 6000, 5500, 5000}, .count = Levels{1, 2, 3, 4, 5},
         .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both, .live = true,
@@ -309,17 +316,20 @@ inline constexpr std::array kRows{
         .block = Block::make, .thing = "PlayerShockWave", .cooldown_ms = Levels{5000}, .count = Levels{7},
         .pct = Levels{200}, .partner_a = "bomb_bloom", .partner_b = "megaton_tremor", .live = true, .proof = "A4, N1; live by the area carrier (P1)",
         .aim = Aim::at_link, .look = "ShockWave_Ground",
-        .caption = "{n} ground waves every {cd}, {pct} power"},
+        .caption = CarriedCaption("{n} ground waves every {cd}, {pct} power",
+                                   "Stunning blasts every {cd}, {pct} power")},
     Row{.id = "sunburst", .name = "Sunburst", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "Item_DekuNut", .cooldown_ms = Levels{6000}, .count = Levels{2}, .pct = Levels{250},
         .partner_a = "dins_ember", .partner_b = "nut_burst", .live = true, .proof = "A4, N1, N2; live by the area carrier (P1)", .aim = Aim::at_link, .look = "DinTrigger",
-        .caption = "{n} blazing Deku Nuts every {cd}"},
+        .caption = CarriedCaption("{n} blazing Deku Nuts every {cd}",
+                                   "Stuns near enemies, burns others every {cd}")},
     Row{.id = "ward_breaker", .name = "Ward Breaker", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "PlayerShockWave", .cooldown_ms = Levels{400}, .count = Levels{1}, .pct = Levels{200},
         .partner_a = "nayrus_ward", .partner_b = "megaton_tremor", .live = true, .proof = "A4, N1; live by the area carrier (P1)", .aim = Aim::at_link,
         .ward_ms = Levels{3000}, .look = "ShockWave_Ground", .on_ward_hit = true,
         .ward_every_ms = Levels{12000},
-        .caption = "A {ward} ward every {every}, quakes when hit"},
+        .caption = CarriedCaption("A {ward} ward every {every}, quakes when hit",
+                                   "{ward} ward every {every}, stun blasts if hit")},
     Row{.id = "forest_ambush", .name = "Forest Ambush", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "Item_DekuNut", .cooldown_ms = Levels{5000}, .count = Levels{10}, .pct = Levels{200},
         .partner_a = "nut_burst", .partner_b = "bomb_bloom", .live = true, .proof = "A4, N2; live by the area carrier (P1)", .aim = Aim::ring,
@@ -344,7 +354,8 @@ inline constexpr std::array kRows{
         .pct = Levels{133}, .partner_a = "dins_ember", .partner_b = "nayrus_ward", .live = true, .proof = "A4, N1; live by the area carrier (P1)",
         .aim = Aim::at_link, .ward_ms = Levels{3000}, .look = "DinTrigger", .on_ward = true,
         .ward_every_ms = Levels{12000}, .ward_looks = {"NayruTrigger", "FaroreTrigger"},
-        .caption = "A {ward} ward every {every} with fire domes"},
+        .caption = CarriedCaption("A {ward} ward every {every} with fire domes",
+                                   "A {ward} ward every {every}, burns near foes")},
     Row{.id = "iron_hide", .name = "Iron Knuckle's Hide", .kind = Kind::combo, .max_level = 1, .block = Block::scale,
         .pct = Levels{230}, .partner_a = "fortitude", .partner_b = "might", .live = true, .proof = "A4 (fact 8)",
         .amount = Levels{40}, .every_nth = 10,
@@ -366,7 +377,8 @@ inline constexpr std::array kRows{
         .thing = "PlayerShockWave", .cooldown_ms = Levels{2400}, .count = Levels{2}, .pct = Levels{200},
         .partner_a = "megaton_tremor", .partner_b = "ice_arrow", .live = true, .proof = "A4, N1 + the frozen read; live by the area carrier (P1)",
         .aim = Aim::at_link, .stagger_ms = 400, .look = "ShockWave_Ground", .frozen_pct = 400,
-        .caption = "{n} waves every {cd}; {frozen} to frozen foes"},
+        .caption = CarriedCaption("{n} waves every {cd}; {frozen} to frozen foes",
+                                   "{n} blast rings every {cd}; {frozen} to frozen")},
     // design-rogue-item-upgrades-0144 (appendix A2): the item rows, appended last (no id above moves). Every number is
     // the appendix's CHOICE (balance). LIVE: the on-hit blocks P1a proves by code (scale, make); TRIAL: a row whose
     // proof is open (U10 / U1: a condition started by its request bit; U2: a hit the game counts 0; N1: the arsenal's
@@ -458,7 +470,8 @@ inline constexpr std::array kRows{
     Row{.id = "quake_hammer", .name = "Quake Hammer", .kind = Kind::item, .max_level = 3, .ages = Ages::adult,
         .live = true, .proof = "arsenal fact 11, N1; live by the area carrier (P1)", .item = Item::hammer, .element = Element::none,
         .on_hit = OnHit{.block = HitBlock::make, .chance = Levels{100, 100, 100}, .count = Levels{1, 1, 2}, .thing = "PlayerShockWave"},
-        .caption = "A hammer blow sends the hammer's ground wave out"},
+        .caption = CarriedCaption("A hammer blow sends the hammer's ground wave out",
+                                   "A hammer blow blasts and stuns enemies around it")},
     Row{.id = "ember_stick", .name = "Ember Stick", .kind = Kind::item, .max_level = 3, .ages = Ages::child,
         .live = CondLive(0), .proof = "U10, U1: PROOF COND0 (P3)", .trial = !CondLive(0),
         .item = Item::stick, .element = Element::flame,
@@ -493,7 +506,8 @@ inline constexpr std::array kRows{
     Row{.id = "dins_echo", .name = "Din's Echo", .kind = Kind::item, .max_level = 3, .ages = Ages::both,
         .live = true, .proof = "arsenal fact 12, N1; live by the area carrier (P1)", .item = Item::dins_fire, .element = Element::none,
         .on_hit = OnHit{.block = HitBlock::make, .chance = Levels{100, 100, 100}, .count = Levels{1, 1, 1}, .thing = "ExpandFireField", .delay_ms = 1000},
-        .caption = "A second dome swells after the first"},
+        .caption = CarriedCaption("A second dome swells after the first",
+                                   "Din's Fire leaps to enemies near what it strikes")},
     Row{.id = "nayrus_rebuke", .name = "Nayru's Rebuke", .kind = Kind::item, .max_level = 3, .ages = Ages::both,
         .live = ZeroLive(1), .proof = "U2, U10 (P4)", .trial = !ZeroLive(1), .item = Item::nayrus_love, .element = Element::frost,
         .on_hit = OnHit{.block = HitBlock::cond, .chance = Levels{50, 75, 100}, .cond_type = 1, .on_attacker = true},
@@ -560,7 +574,8 @@ inline constexpr std::array kRows{
     Row{.id = "ember_heart", .name = "Din's Fury", .kind = Kind::item, .max_level = 2, .ages = Ages::both,
         .live = true, .proof = "weapon W9; arsenal N1; live by the area carrier (P1)", .item = Item::effect, .element = Element::none,
         .on_hit = OnHit{.block = HitBlock::scale, .pct = Levels{125, 150}, .chance = Levels{100, 100}},
-        .caption = "Din's Ember burns hotter", .of = "dins_ember"},
+        .caption = CarriedCaption("Din's Ember burns hotter",
+                                   "Din's Ember reaches farther and more enemies"), .of = "dins_ember"},
     Row{.id = "chu_powder", .name = "Chu Fury", .kind = Kind::item, .max_level = 2, .ages = Ages::both,
         .live = true, .proof = "weapon W9; arsenal N2; live by the area carrier (P1)", .item = Item::effect, .element = Element::none,
         .on_hit = OnHit{.block = HitBlock::scale, .pct = Levels{125, 150}, .chance = Levels{100, 100}},
@@ -729,17 +744,44 @@ constexpr Carried CarrierOf(std::string_view thing, bool set_off) {
     }
     return Carried{thing, set_off, false, -1, 0, false};
 }
+// design-cool-abilities-owner-request-0152 3: a condition-only carrier of a timed row makes no hit its pct could scale, so
+// the pct is the area's POWER: its radius and its enemies x pct (and x 'of_pct', the effect rows of this row, ember_heart).
+// In hundredths of a percent; 10000 (as it is) for any other carrier, and for a row with no pct.
+constexpr std::uint64_t AreaPower(const Row& row, const Carried& c, int level, std::uint32_t of_pct) {
+    const std::uint32_t pct = At(row, row.pct, level);
+    return row.block == Block::area || !c.thing.empty() || c.cond < 0 || pct == 0 ? 10000
+                                                                                   : std::uint64_t{pct} * of_pct;
+}
+constexpr std::uint32_t Powered(std::uint32_t v, std::uint64_t power) {
+    return static_cast<std::uint32_t>((v * power + 5000) / 10000);
+}
 // A row's own carrier at 'level': a Block::area row is its own (its area_cond, radius_dm; its thing made at the foes).
-constexpr Carried Carrier(const Row& row, int level) {
+constexpr Carried Carrier(const Row& row, int level, std::uint32_t of_pct = 100) {
     if (row.block == Block::area) {
         return Carried{row.thing, row.set_off, !row.thing.empty(), row.area_cond, At(row, row.radius_dm, level), false};
     }
-    return CarrierOf(row.thing, row.set_off);
+    Carried c = CarrierOf(row.thing, row.set_off);
+    c.radius_dm = Powered(c.radius_dm, AreaPower(row, c, level, of_pct));
+    return c;
 }
-// The most enemies one carried make's area takes: a Block::area row its count; any other 'actors' (the make's count)
-// x kAreaFoesPerActor.
-constexpr std::uint32_t AreaMost(const Row& row, int level, std::uint32_t actors) {
-    return row.block == Block::area ? At(row, row.count, level) : actors * kAreaFoesPerActor;
+// A carried thing at the foes with a stagger: its actors are RINGS, one bomb on each of the nearest kAreaFoesPerActor
+// enemies per ring, stagger_ms apart (megaton_tremor L4 / L5, shatter: "a second ring").
+constexpr bool Rings(const Row& row, const Carried& c) {
+    return row.block != Block::area && c.at_foes && row.stagger_ms != 0;
+}
+// The most enemies one carried make's area takes: a Block::area row its count; a ring row kAreaFoesPerActor; any other
+// 'actors' (the make's count) x kAreaFoesPerActor, a condition-only one x its power (at least 1).
+constexpr std::uint32_t AreaMost(const Row& row, int level, std::uint32_t actors, std::uint32_t of_pct = 100) {
+    if (row.block == Block::area) {
+        return At(row, row.count, level);
+    }
+    const Carried c = CarrierOf(row.thing, row.set_off);
+    if (Rings(row, c)) {
+        return kAreaFoesPerActor;
+    }
+    const std::uint32_t most = actors * kAreaFoesPerActor;
+    const std::uint32_t powered = Powered(most, AreaPower(row, c, level, of_pct));
+    return most != 0 && powered == 0 ? 1 : powered;
 }
 
 // The table's own rules: unique ids, levels 1..5 (combo 1), a make row names its actor, a timed row has a cooldown

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <optional>
@@ -2012,6 +2013,21 @@ TEST_CASE("gold race flags: every Skulltula House reward and what only they give
     CHECK(h != coop::host::kGoldTokenGet);
   }
   CHECK(race.size() == 5 + 6 + 2);
+}
+
+TEST_CASE("rewards: the prizes that paid every player again are shared (audit-rando-coop-locations-0152)") {
+  for (const char* n : {"MiniGame_BombchuBowling_ClearFirstTime", "MiniGame_BombchuBowling_ClearThirdTime",
+                        "GraveYard_DiggingHoleTour_Drop_HeartPiece", "Npc_Hylia_045_HasDived",
+                        "Npc_Hylia_001_IsGetHeartPiece", "Npc_SkullKid_Child_IsGetHeartPiece"}) {
+    INFO(std::string(n));
+    CHECK(std::any_of(rewards::kOther.begin(), rewards::kOther.end(), [&](const auto& r) {
+      return r.name == n && r.hash == coop::protocol::flag_hash(n) && r.family == rewards::Family::none;
+    }));
+  }
+  // Bombchu bowling pays the bomb bag for the second clear (the first pays bombchus): its guard goes by that Bool.
+  const auto bags = rewards::sources(rewards::Family::bomb_bag);
+  const FlagKey second{coop::protocol::flag_hash("MiniGame_BombchuBowling_ClearSecondTime"), 0};
+  CHECK(std::find(bags.begin(), bags.end(), second) != bags.end());
 }
 
 TEST_CASE("rewards: every family has its units and its Bools, each key in one unit (row 272)") {

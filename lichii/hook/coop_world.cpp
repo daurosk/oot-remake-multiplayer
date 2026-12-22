@@ -4,6 +4,7 @@
 #include "coop_gold_mode.h"
 #include "coop_pickups.h"
 #include "coop_seen.h"
+#include "coop_shop_sale.h"
 #include "coop_show_delay.h"
 
 #include <algorithm>
@@ -1095,6 +1096,14 @@ void WorldSync::OweToken(std::uint64_t placement, const proto::Vec3& at, std::ui
         IsTokenTaken(TokenId(placement)) || owed_.contains(placement) || owed_.size() >= 64) {
         return;
     }
+    if (CoopShopSale::SeedTokensElsewhere()) {
+        // audit-rando-coop-locations-0152: the seed put another item at the Skulltulas, and which one is here is not
+        // known: a token of ours would count one the seed never placed and set the spot's key, so its item was lost.
+        // The game that killed it has the item; left there, it comes back with its Skulltula.
+        refund_notes_.push_back("world: randomizer: a Gold Skulltula died in another game: no token made here (the "
+                                "seed's item lies in that game)");
+        return;
+    }
     Owed w;
     w.at = at;
     w.due_us = now_us + kTokenOwedUs;
@@ -1871,6 +1880,11 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     }
     Drain(now_us);
     for (std::string& count : give_back_) {
+        if (count.empty()) {
+            out.notes.push_back("world: taken here and by another player at once, and it raised no count here (a "
+                                "randomizer item at a Gold Skulltula, ...): both keep it, none goes back");
+            continue;
+        }
         out.notes.push_back("world: taken here and by another player at once (" + count +
                             "): theirs came first, ours goes back");
         out.give_back.push_back(std::move(count));
@@ -1989,7 +2003,10 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
             o.twin = twin;
             o.key = key;
             if (token) {
-                o.count = kTokenCount;
+                // A seed's drop that is not a token raised no token count, so a take by two at once gives none back
+                // (what it gave stays: a shared item is one anyway; docs/items.md).
+                const bool counts = !IsSeedGoldDrop(s.name) || s.name.starts_with("Obj_Token_Gold");
+                o.count = counts ? kTokenCount : "";
             } else if (key) {
                 o.count = KeyCountOf(scene_).value_or("");
             }

@@ -22,6 +22,7 @@
 #include "coop_gold_mode.h"
 #include "coop_objects_sync.h"
 #include "coop_pickups.h"
+#include "coop_shop_sale.h"
 #include "coop_world.h"
 
 namespace proto = coop::protocol;
@@ -2987,6 +2988,28 @@ TEST_CASE("world: both players take the same token at once: one token goes back"
     }
 }
 
+TEST_CASE("world: both take a seed's Gold Skulltula item at once: only a token gives a count back "
+          "(audit-rando-coop-locations-0152)") {
+    // A Hookshot raised no token count: giving a token back for it took one from the group.
+    const auto race = [](const char* drop) {
+        WorldSync a;
+        const proto::Vec3 at{1.0f, 2.5f, 3.0f};
+        GraveWalk(a, 1000 * kMs, {Thing(0x100, kGoldHash, 1, kGold, kGoldAt)});
+        GraveWalk(a, 1100 * kMs, {Thing(0x200, 0, std::nullopt, drop, at)});
+        GraveWalk(a, 1200 * kMs, {});
+        GraveWalk(a, 1300 * kMs, {});  // taken: held
+        a.Receive(BreakOf(CoopWorld::TokenId(kGoldHash), 0, kGrave));
+        return GraveWalk(a, 1400 * kMs, {}).give_back;
+    };
+    CHECK(race("Obj_Hookshot_GS").empty());
+    CHECK(race("Obj_Heart_Piece_GH").empty());
+    for (const char* token : {"Obj_Token_Gold_GS", "Obj_Token_Gold_Fall"}) {
+        const auto back = race(token);
+        REQUIRE(back.size() == 1);
+        CHECK(back[0] == CoopWorld::kTokenCount);
+    }
+}
+
 TEST_CASE("world: a token's count is given back once, and its placement key is the game's") {
     const std::uint32_t tokens = proto::flag_hash(CoopWorld::kTokenCount);
     CountStore game;
@@ -3832,6 +3855,20 @@ void CopyGoesWithNoDeath(WorldSync& b) {
     b.OweToken(kGoldHash, kGoldAt, 1100 * kMs);
 }
 } // namespace
+
+TEST_CASE("world: a seed with shuffled Skulltulas gets no vanilla token made here (audit-rando-coop-locations-0152)") {
+    CoopGoldMode::ResetForTest();
+    struct Seed {
+        Seed() { CoopShopSale::SetSeedTokensElsewhere(true); }
+        ~Seed() { CoopShopSale::SetSeedTokensElsewhere(false); }
+    } seed;
+    WorldSync b;
+    CopyGoesWithNoDeath(b);
+    for (std::uint64_t t = 1200; t < 1500 + WorldSync::kTokenOwedUs / 1000; t += 100) {
+        GraveWalk(b, t * kMs, {});
+        CHECK(b.MadeTokens().empty());
+    }
+}
 
 TEST_CASE("world: Shared: a Skulltula killed in another game whose copy here made no token gets one made here") {
     CoopGoldMode::ResetForTest();

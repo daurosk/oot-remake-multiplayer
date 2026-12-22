@@ -575,6 +575,7 @@ foreach ($c in @(
     @{ l = '[hos host] coop: link ended: left (this game stopped co-op: Leave, another Host or Join, or its exit; up 90 s; path relay)'; k = 'context' }
     @{ l = '[hos host] coop: rejoin try 2 failed: no answer to the join (the host''s server did not answer the join in time; last packet 4000 ms ago; path direct (server))'; k = 'context' }
     @{ l = '[hos host] coop: rejoin try 3 got back in'; k = '' }
+    @{ l = '[hos host] warning: coop: link loop: stopped after 4 drops in 62 s (timeout)'; k = 'problem' }
     @{ l = '[hos host] warning: coop: link keeps ending: timeout, 3 times in 5 min (the lines ''coop: link ended:'' above say more)'; k = 'problem' }
     @{ l = '[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)'; k = 'context' }
     @{ l = '[hos Presentation Thread] coop: teleport: stopped: the connection was lost'; k = 'context' }

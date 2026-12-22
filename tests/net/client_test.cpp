@@ -3646,3 +3646,76 @@ TEST_CASE("client: a run is its own world: scenes on the wire and the clock acro
   }
   client.stop();
 }
+
+// fix-reconnect-loop-breaker-0152: welcomed and dropped over and over (report 2104: 157 times in one session).
+TEST_CASE("client: a server that welcomes and drops at once is left after the loop rule's count, told once") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.link_loop = std::make_shared<coop::net::LinkLoopRule>();
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  std::size_t from = 0;
+  constexpr int kDrops = static_cast<int>(coop::net::LinkLoopRule::kDrops);
+  for (int i = 1; i <= kDrops; ++i) {
+    CAPTURE(i);
+    welcome_client(client, server, 0, from);
+    REQUIRE(wait_event(client, server, events, i == 1 ? EventKind::welcomed : EventKind::reconnected));
+    from = server.received.size();
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+    CHECK((client.state() == State::refused) == (i == kDrops));
+  }
+  pump(client, server, [&] { events.drain(client); return false; }, 600);   // (past every retry delay)
+  CHECK(server.connects == kDrops);
+  REQUIRE(events.count(EventKind::link_loop) == 1);
+  const Event& loop = events.all[*events.find(EventKind::link_loop)];
+  CHECK(loop.tries == static_cast<std::uint32_t>(kDrops));
+  CHECK(coop::net::link_loop_text(loop) == "The connection to the host keeps dropping (closed by the host's server)");
+  CHECK(events.count(EventKind::refused) == 0);
+  int last = 0;
+  for (const Event& e : events.all) last += e.kind == EventKind::disconnected && e.last_try ? 1 : 0;
+  CHECK(last == 1);
+}
+
+TEST_CASE("client: the loop rule counts across clients (each automatic rejoin is a new one), one drop is no loop") {
+  FakeServer server;
+  const auto rule = std::make_shared<coop::net::LinkLoopRule>();
+  for (int i = 1; i <= static_cast<int>(coop::net::LinkLoopRule::kDrops); ++i) {
+    CAPTURE(i);
+    ClientConfig config = config_for(server);
+    config.link_loop = rule;
+    Client client(config);
+    Events events;
+    REQUIRE(client.start());
+    welcome_client(client, server);
+    REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+    const bool looped = i == static_cast<int>(coop::net::LinkLoopRule::kDrops);
+    CHECK(client.state() == (looped ? State::refused : State::waiting_retry));
+    CHECK(events.count(EventKind::link_loop) == (looped ? 1 : 0));
+  }
+}
+
+TEST_CASE("client: this PC's own hosting game never trips the loop rule") {
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.link_loop = std::make_shared<coop::net::LinkLoopRule>();
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  std::size_t from = 0;
+  for (int i = 1; i <= static_cast<int>(coop::net::LinkLoopRule::kDrops) + 1; ++i) {
+    CAPTURE(i);
+    welcome_client(client, server, 0, from);
+    REQUIRE(wait_event(client, server, events, i == 1 ? EventKind::welcomed : EventKind::reconnected));
+    server.send(proto::Host{2}, proto::kChannelProgress);
+    REQUIRE(pump(client, server, [&] { events.drain(client); return client.is_host(); }));
+    from = server.received.size();
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
+  }
+  CHECK(client.state() == State::waiting_retry);
+  CHECK(events.count(EventKind::link_loop) == 0);
+}

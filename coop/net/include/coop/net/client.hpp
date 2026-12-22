@@ -28,7 +28,9 @@
 //   13) is waited for as long as it says, plus 5 s, instead of
 //   handshake_timeout_ms; the server ends the wait itself (REFUSED);
 // - the client retries for as long as it runs; the host decides when to give
-//   up (failed_attempts(), then stop()).
+//   up (failed_attempts(), then stop()). But with ClientConfig::link_loop, a
+//   link welcomed and dropped over and over ends the tries (link_end.hpp
+//   LinkLoopRule): `link_loop` after the last `disconnected`, state refused.
 // The event queue grows only by what one service() handles, so a host that
 // drains next_event() after every service() keeps it small.
 //
@@ -126,6 +128,7 @@ struct _ENetPeer;
 namespace coop::net {
 
 class LateRound;  // enet_late_round.hpp
+class LinkLoopRule;  // link_end.hpp
 
 struct ClientConfig {
   std::string host = "127.0.0.1";  // an IP, or a name (see above)
@@ -218,6 +221,10 @@ struct ClientConfig {
   // Steam ways (design-direct-connection-0144): how the way this game joined by is called in the "ways" line
   // ("straight", "room", "LAN"; path_pair.hpp).
   std::string first_way = "server";
+  // fix-reconnect-loop-breaker-0152: when a link that keeps dropping is no longer joined again (link_end.hpp; shared by
+  // every client of the game run). Unset: the client tries for as long as it runs. Never counts for a game that hosts
+  // on this PC (HOST names us, over 127.0.0.1).
+  std::shared_ptr<LinkLoopRule> link_loop;
   // The player joined (or hosted) in the game's own menu, not with the game's start (Join.bat, coop.ini): only the
   // words of a refusal follow it (Event::from_menu, refuse_text).
   bool from_menu = false;
@@ -249,7 +256,8 @@ enum class State : std::uint8_t {
   handshaking,    // HELLO sent, waiting for the answer
   connected,      // WELCOME received
   waiting_retry,  // between attempts
-  refused,        // the server sent REFUSED; the client does not retry (name taken: see name_taken_retry_ms)
+  refused,        // the server sent REFUSED; the client does not retry (name taken: see name_taken_retry_ms), or the
+                  // link kept dropping (ClientConfig::link_loop)
   stopped,        // stop() was called
 };
 
@@ -312,6 +320,10 @@ enum class EventKind : std::uint8_t {
   // attempt waits to connect; said once per wait. A JOIN_KNOCK with join_knock::world (the server waits for the
   // host's seed check) comes as waiting_for_host.
   checking_seeds,
+  // The link was welcomed and dropped again and again (ClientConfig::link_loop): right after the last
+  // `disconnected` (its `last_try`), with that one's drop_reason, silent, link and way; `tries` the drops counted,
+  // `loop_ms` the time they took. The client stops (State::refused).
+  link_loop,
 };
 
 std::string_view to_string(EventKind kind);
@@ -401,6 +413,10 @@ struct Event {
   std::string way;
   bool silent = false;
   std::uint32_t tries = 0;
+  // fix-reconnect-loop-breaker-0152. link_loop: from the first drop counted to the last. disconnected: `last_try`, no
+  // reconnecting starts (link_loop follows).
+  std::uint32_t loop_ms = 0;
+  bool last_try = false;
 };
 
 // A shared flag's place in the table: a name's hash and array index, or a

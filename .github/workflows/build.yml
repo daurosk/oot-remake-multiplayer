@@ -374,6 +374,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_autogen_flags.py -v
       - name: Flag census rows tests
         run: python tools/puppet_pack/tests/test_census_rows.py -v
+      - name: Sync census gate tests
+        run: python tools/puppet_pack/tests/test_sync_census.py -v
       - name: Locked door open bools tests
         run: python tools/puppet_pack/tests/test_lock_doors.py -v
       - name: Bean spots' planted bools tests

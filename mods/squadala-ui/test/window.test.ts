@@ -96,9 +96,59 @@ export default {
     assert.ok(game.ui.query("12:03", { within: scroll! }), "the name row's time");
     assert.ok(game.ui.query("Saria", { within: scroll! }));
     assert.ok(game.ui.query("hi there", { within: scroll! }));
-    fake.send({ ...PAGE, rev: 3 });   // (a page without end: no Scroll)
+    fake.send({ ...PAGE, rev: 3 });   // (a page without end: its rows scroll too, but do not follow the end)
     await game.frames(4);
-    assert.equal(game.ui.findAll({ kind: "Scroll" }).length, 0, "no end: the rows as before");
+    const rows = game.ui.findAll({ kind: "Scroll" });
+    assert.equal(rows.length, 1, "no end: one Scroll for the rows");
+    assert.ok(game.ui.query("Host a game", { within: rows[0] }), "the rows are in it");
+  },
+
+  // fix-owner-rando-menu-cut-off-0152: the randomizer's settings ran off the screen's bottom (Shops and below)
+  "a page taller than the screen scrolls: the window stays on the screen, the selected row in view, help and prompts shown": async (game, assert) => {
+    const fake = await connected(game);
+    await opened(game, fake);
+    const rows: Record<string, unknown>[] = [];
+    for (let i = 0; i < 36; i++) {
+      rows.push(i % 6 === 0
+        ? { name: `Part ${i}`, value: "", kind: 3, on: 0, left: 0, right: 0, fixed: 0 }
+        : i % 6 === 3
+          ? { name: `Number of things ${i}: 6 (set by Part ${i - 3})`, value: "", kind: 4, on: 0, left: 0, right: 0, fixed: 0 }
+          : { name: `Setting number ${i} with a long name`, value: "Off", kind: 1, on: 0, left: 1, right: 1, fixed: 0 });
+    }
+    const last = rows.length - 1;
+    const long = { ...PAGE, rev: 2, rows, selected: 1, help_title: "Setting", help: "A help text. ".repeat(20) };
+    fake.send(long);
+    await game.frames(6);
+    const screenH = 1080;
+    const body = game.ui.find({ kind: "Scroll" });
+    const box = game.ui.layout(body);
+    assert.ok(box.y + box.height <= screenH, `the rows' box ends on the screen: ${JSON.stringify(box)}`);
+    for (const t of ["Back", /^A help text\./]) {   // (the prompts' last word and the help)
+      const n = game.ui.query(t);
+      assert.ok(n, `${t} drawn: ${game.ui.text().slice(-300)}`);
+      const b = game.ui.layout(n!);
+      assert.ok(b.y >= 0 && b.y + b.height <= screenH, `${t} on the screen: ${JSON.stringify(b)}`);
+    }
+    fake.send({ ...long, rev: 3, selected: last });   // (the module moved the cursor to the last row)
+    await game.frames(30);
+    // (layout() is the row's place in the rows, unscrolled: less the Scroll's offset, where it shows)
+    const lb = game.ui.layout(game.ui.find(`Setting number ${last} with a long name`));
+    const sb = game.ui.layout(body);
+    const off = game.ui.scroll(body).offset;
+    const y = lb.y - off;
+    assert.ok(off > 0 && y >= sb.y - 1 && y + lb.height <= sb.y + sb.height + 1 && y + lb.height <= screenH,
+      `the last row in view: row ${JSON.stringify(lb)} offset ${off} rows ${JSON.stringify(sb)}`);
+    fake.send({ ...PAGE, rev: 4 });   // (a short page: the window as small as its rows, nothing scrolled)
+    await game.frames(6);
+    const sb2 = game.ui.layout(game.ui.find({ kind: "Scroll" }));
+    const hb = game.ui.layout(game.ui.find("Your name"));
+    assert.ok(hb.y + hb.height <= sb2.y + sb2.height + 1, `a short page's rows all shown: ${JSON.stringify(hb)} ${JSON.stringify(sb2)}`);
+    // (review: a flat picture on a long page keeps its square; only the rows' Scroll gives way)
+    fake.send({ t: "picture", tab: 0, rev: 1, live: 0, shapes: [[0xff0000ff, 0, 0, 0, 1, 0, 1, 1]] });
+    fake.send({ ...long, rev: 5 });
+    await game.frames(6);
+    const pic = game.ui.layout(game.ui.find({ kind: "Canvas" }));
+    assert.ok(Math.abs(pic.height - 320) < 1 && pic.y + pic.height <= screenH, `the picture whole on a long page: ${JSON.stringify(pic)}`);
   },
 
   "is a system mod: ipc, its window and its key granted": async (game, assert) => {

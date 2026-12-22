@@ -8,6 +8,8 @@
 #include <sstream>
 #include <system_error>
 
+#include "coop/protocol/ini_text.hpp"
+
 namespace fs = std::filesystem;
 
 namespace CoopMatchHost {
@@ -37,7 +39,8 @@ std::vector<std::string_view> Lines(std::string_view text) {
 // "key = value" (or "key=value") of a plain ini text; the last one counts. Comments (# ;) and [sections] skipped.
 std::optional<std::string> Get(std::string_view ini, std::string_view key) {
     std::optional<std::string> out;
-    for (std::string_view line : Lines(ini)) {
+    const std::string decoded = coop::protocol::ini_text(ini);   // (a hand-saved file's mark: fix-coop-ini-bom-0152)
+    for (std::string_view line : Lines(decoded)) {
         line = Trim(line);
         if (line.empty() || line.front() == '#' || line.front() == ';' || line.front() == '[') continue;
         const std::size_t eq = line.find('=');

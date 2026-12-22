@@ -739,6 +739,18 @@ fi
 # where the module and Longshot's mods loader both look: data/game/mods/contents/<title>/coop-puppet.
 pack_from=$game
 [[ -n $pack_from ]] || { [[ -f $remembered ]] && IFS= read -r pack_from <"$remembered" || true; }
+charsel_dirs() {   # MODS: the folders (relative) a Character Select characters.json is looked for in, as the pack
+    # tool's character_select_folders: each folder in MODS, then each mod folder deeper down (romfs or exefs in it, up to
+    # four deep, none of its folders starting with '-', '_' or '.', not under contents/: merge_tables.py find_mods).
+    # Row 2095: his release zip extracted into mods puts the mod at <zip folder>/mods/OoT Character Select.
+    ( cd "$1" 2>/dev/null || exit 0
+      for d in */; do if [[ -d $d ]]; then printf '%s\n' "${d%/}"; fi; done | LC_ALL=C sort || true
+      { find . -mindepth 3 -maxdepth 5 -name characters.json -not -path '*/[-_.]*' -not -path './contents/*' 2>/dev/null || true; } |
+          while IFS= read -r f; do
+              f=${f#./}; f=${f%/characters.json}
+              if [[ -d $f/romfs || -d $f/exefs ]]; then printf '%s\n' "$f"; fi
+          done | LC_ALL=C sort || true )
+}
 mod=$GAME/mods/contents/0400486024DEC000/coop-puppet
 # (the pack tool's own files too: a pack made by another version of the tool is made again, as the
 # Windows kit's Test-KitPuppetPackStale does; the look files and the copies' marks change with it)
@@ -749,16 +761,20 @@ pack_stamp="pack:4 menus:1 tool:$(cd "$DATA/tools/puppet_pack" && LC_ALL=C sha25
 # character puppets follow all three (tools/puppet_pack find_characters), so putting the mod in, replacing it, taking
 # its NPC part out or in (charsel_step: ui / full), or switching it in the Mods tab makes the pack again, as the Windows
 # kit's Get-KitCharacterSelectSeen. C #58, lane 051234: a pack made with the NPC models kept them after a UI-only switch)
-for cs_json in "$GAME"/mods/*/characters.json; do
-    [[ -f $cs_json && -d ${cs_json%/*}/romfs/Model ]] || continue
-    cs_name=${cs_json#"$GAME"/mods/}; cs_name=${cs_name%/characters.json}
-    [[ $cs_name == [-_.]* ]] && continue
+# (also nested where the game finds it, charsel_dirs, and the Characters tab the pack is made for: rows 2095-2097, a
+# default-part-only install changed the tab alone and the pack kept co-op's own tab beside his)
+while IFS= read -r cs_name; do
+    cs_json=$GAME/mods/$cs_name/characters.json
+    [[ -f $cs_json && $cs_name != [-_.]* ]] || continue
+    grep -q '"OoT Character Select"' "$cs_json" 2>/dev/null || continue
     cs_row=$(awk -v n="$cs_name" 'NR == 1 { sub(/\r$/, ""); if ($0 != "coop-mods 1") { done = 1; exit } } NR > 1 { sub(/\r$/, ""); if ($0 == "default off") { d = 1; next }
         s = $1; r = substr($0, length(s) + 2)
         if ((s == "on" || s == "off") && tolower(r) == tolower(n)) { print s; done = 1; exit } } END { if (!done && d) print "off" }' "$GAME/mods/coop-mods.list" 2>/dev/null || true)
-    cs_models=$(cd "${cs_json%/*}/romfs/Model" && LC_ALL=C ls -1 | { grep -E '^Player_(Child|Adult)_C[0-9]{3}\.Player_(Child|Adult)\.bfres\.zs$' || true; } | sha256sum | cut -d' ' -f1)
-    pack_stamp+=" characters:$(sha256_of "$cs_json") models:$cs_models list:${cs_row:-on}"; break
-done
+    cs_models=$(cd "${cs_json%/*}/romfs/Model" 2>/dev/null && LC_ALL=C ls -1 | { grep -E '^Player_(Child|Adult)_C[0-9]{3}\.Player_(Child|Adult)\.bfres\.zs$' || true; } | sha256sum | cut -d' ' -f1) || cs_models=none
+    cs_tab=own   # (his code patch in his exefs: his Characters tab, build.py charsel_native_wanted)
+    if ls -1 "${cs_json%/*}/exefs" 2>/dev/null | grep -qiE '\.(ips|pchtxt)$'; then cs_tab=his; fi
+    pack_stamp+=" charsel:$cs_name characters:$(sha256_of "$cs_json") models:$cs_models list:${cs_row:-on} tab:$cs_tab"; break
+done < <(charsel_dirs "$GAME/mods")
 # A file the pack's manifest names that is gone (a pack tool stopped half way, a hand-copied pack): the look files
 # (coop_look/gear.bin, a colour's .bin) and each tunic's files, as the Windows kit's Get-KitPuppetPackGaps (pack-retry).
 pack_gap() {

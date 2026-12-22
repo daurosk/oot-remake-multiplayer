@@ -55,7 +55,7 @@ std::string IniUnset(std::string_view text, std::string_view key);
 // module home. (Read beside the module home, player 2's pad 2 and keyboard off
 // were never seen: game 2 read every controller and the keyboard.)
 std::filesystem::path PlayerOptionsDir(const std::filesystem::path& game_dir, const std::filesystem::path& profile);
-// Whether `key` is one of them: the controller, the keyboard, the look.
+// Whether `key` is one of them: the controller, its aim stick mode, the keyboard, the look.
 bool PlayerKey(std::string_view key);
 // Whether `key` is one of this game's own view options, "own, else the kit's"
 // (design-local-coop-remember-0143 phase 3): the HUD look, the chat key, the

@@ -274,7 +274,9 @@ bool Spaced(std::string_view key) {
 }  // namespace
 
 bool PlayerKey(std::string_view key) {
-    return key == "LICHII_COOP_PAD" || key == "LICHII_COOP_KEYBOARD" || key == "color" || key.rfind("look_", 0) == 0;
+    // (LICHII_COOP_AIM_STICK goes with the controller: one game's one-stick pad never changes the other games' sticks)
+    return key == "LICHII_COOP_PAD" || key == "LICHII_COOP_KEYBOARD" || key == "LICHII_COOP_AIM_STICK" || key == "color" ||
+           key.rfind("look_", 0) == 0;
 }
 
 namespace {

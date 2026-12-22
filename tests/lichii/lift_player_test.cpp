@@ -4616,6 +4616,12 @@ TEST_CASE("carry-free P1: the wrap's branch order, the pad site, the struggle ma
     const auto swap = src.find("if (id == CoopPlayerInput::kPadSticks) AimStickSite(x[19], v);");
     REQUIRE(swap != std::string::npos);
     CHECK(swap < src.find("CoopLiftPlayer::PadSiteOff("));
+    // Solo works: our Link is the game's own player there, never the session's object walk's (unset with no session).
+    const auto site = src.find("void AimStickSite(");
+    REQUIRE(site != std::string::npos);
+    const std::string body = src.substr(site, src.find("\n}\n", site) - site);
+    CHECK(body.find("CoopPose::FindPlayer(") != std::string::npos);
+    CHECK(body.find("= CoopObjects::OurLinkActor()") == std::string::npos);
     CHECK(swap < src.find("return CoopNativePlayerGame::PadSite(id, x, v, guest, controller);"));
     CHECK(src.find("CoopLiftPlayerGame::OurInputOff() && !held_free) ||") != std::string::npos);
     const std::string objects = SourceOf("coop_objects.cpp");

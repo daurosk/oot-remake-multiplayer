@@ -752,6 +752,14 @@ TEST_CASE("title menu: aim with the left stick (design-n64-aim-stick-0152): off 
     }
     CHECK(seen == 1);
     CHECK(Options::Read("", "LICHII_COOP_AIM_STICK=on\r\n").aim_stick[0] == Mode::kOn);
+    // Several games sharing one kit: it goes with the controller, each game's own, never another game's.
+    CHECK(PlayerKey("LICHII_COOP_AIM_STICK"));
+    const std::string kit = "LICHII_COOP_AIM_STICK=on,off,off,off\r\n";
+    CHECK(Options::Read("", WithPlayerOptions(kit, "")).aim_stick[0] == Mode::kOff);
+    std::string kit_out = kit, player_out;
+    SplitPlayerOptions("LICHII_COOP_AIM_STICK=inverted,off,off,off\r\n", kit_out, player_out);
+    CHECK(IniGet(kit_out, "LICHII_COOP_AIM_STICK") == "on,off,off,off");
+    CHECK(Options::Read("", WithPlayerOptions(kit_out, player_out)).aim_stick[0] == Mode::kInverted);
     o.aim_stick[0] = Mode::kOff;
     o.Write(c, opt);
     CHECK_FALSE(IniGet(opt, "LICHII_COOP_AIM_STICK").has_value());

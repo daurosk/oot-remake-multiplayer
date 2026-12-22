@@ -543,8 +543,12 @@ void AimStickSite(std::uint64_t component, CoopPlayerInput::Vregs v) {
     namespace a = CoopPlayerInput::addr;
     namespace b = CoopBossNative::addr;
     std::uint64_t actor = 0, table = 0, bsa = 0;
-    const auto link = CoopObjects::OurLinkActor();
-    if (!link || !CoopRuntime::Read(component + a::kComponentActor, &actor, 8) || actor != *link) return;  // not seat 1
+    // The game's own player (FindPlayer), not CoopObjects::OurLinkActor: that one is the session's object walk, unset solo.
+    BridgeGuest guest;
+    if (!CoopRuntime::Read(component + a::kComponentActor, &actor, 8) || actor == 0 ||
+        actor != CoopPose::FindPlayer(guest, CoopRuntime::MainBase())) {
+        return;  // not seat 1
+    }
     std::int32_t verb = -1;
     const bool read = CoopRuntime::Read(actor + b::kActorComponents, &table, 8) && table != 0 &&
                       CoopRuntime::Read(table + b::kComponentBsa, &bsa, 8) && bsa != 0 &&
@@ -5268,7 +5272,11 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             // camera stick (s12/s11) is zeroed for our Link: the item choice's cursor reads it, the camera must not.
             const bool camera_off = id == CoopPlayerInput::kPadSticks && CoopPauseWorld::CameraInputOff();
             std::uint64_t actor = 0;
-            const auto link = ours_off || camera_off ? CoopObjects::OurLinkActor() : std::nullopt;
+            auto link = ours_off || camera_off ? CoopObjects::OurLinkActor() : std::nullopt;
+            if (!link && camera_off) {   // (solo: no object walk; the item choice's cursor must not aim there either)
+                BridgeGuest guest;
+                link = CoopPose::FindPlayer(guest, CoopRuntime::MainBase());
+            }
             if (link && CoopRuntime::Read(x[19] + a::kComponentActor, &actor, 8) && actor == *link) {
                 // throw-fable-2: thrown and out of the hands, our Link's buttons reach it (the game's own jump
                 // attack out of Fall); never under a game menu over a running world. design-carry-free-actions P1:

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_hv_spirit_game.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -48,6 +49,7 @@ constexpr std::uint64_t kBlockVelocity = 0;        // the block: 3 floats, then 
 constexpr std::uint64_t kBlockKey = 12;
 constexpr std::uint64_t kEpochBase = 0x40000000;   // our fairy's PLAYER_FORM epochs (the forms' own are small)
 constexpr std::uint64_t kDoorGapMs = 1000;         // after a pass through a door: none again this soon
+constexpr std::uint64_t kHeldLineMs = 5000;        // held at a boss door: said again after this
 
 void Say(const std::string& text) {
     LOG_INFO(Core, "coop: hv spirit: {}", text);
@@ -58,11 +60,6 @@ std::uint64_t NowMs() {
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());
 }
-
-struct DoorActor {
-    std::uint64_t actor = 0;
-    bool boss = false;
-};
 
 struct Shared {
     std::atomic<bool> active{false};
@@ -87,10 +84,14 @@ struct Shared {
     std::uint64_t main = 0;
     std::array<float, 3> velocity{};
     std::optional<std::int32_t> set_life;
-    std::vector<DoorActor> door_actors;
+    std::vector<std::uint64_t> door_actors;
     // Caller -> Frame.
     std::vector<sp::Door> doors;
     std::vector<std::string> lines;  // -> our chat (TakeLines)
+    // build-hv-open-options-b1-0152: the others' BOSS_ROOM, by the boss rooms' own rules (its own lock takes OnEvent's
+    // messages; all else is Frame's). Only listens: it is ticked with no scene, so it asks, moves and sends nothing.
+    CoopBoss::Sync bosses;
+    std::atomic<bool> forget_bosses{false};  // the host loaded a save (as CoopBoss::ForgetFights)
 };
 
 Shared& TheShared() {
@@ -165,7 +166,7 @@ private:
     void Begin(CoopPuppet::Guest& guest) {
         Shared& s = TheShared();
         std::uint64_t main = 0;
-        std::vector<DoorActor> door_actors;
+        std::vector<std::uint64_t> door_actors;
         {
             std::lock_guard lock(s.mutex);
             main = s.main;
@@ -214,12 +215,12 @@ private:
     void Doors(CoopPuppet::Guest& guest) {
         std::vector<sp::Door> doors;
         if (active_) {
-            for (const DoorActor& d : door_actors_) {
+            for (const std::uint64_t actor : door_actors_) {
                 std::array<float, 3> at{};
                 std::array<float, 9> rows{};
-                if (guest.Read(d.actor + CoopPuppet::addr::kActorPosition, at.data(), sizeof at) &&
-                    guest.Read(d.actor + CoopPuppet::addr::kActorRotation, rows.data(), sizeof rows)) {
-                    if (auto door = DoorOf(at, rows, d.boss)) doors.push_back(*door);
+                if (guest.Read(actor + CoopPuppet::addr::kActorPosition, at.data(), sizeof at) &&
+                    guest.Read(actor + CoopPuppet::addr::kActorRotation, rows.data(), sizeof rows)) {
+                    if (auto door = DoorOf(at, rows)) doors.push_back(*door);
                 }
             }
         }
@@ -322,7 +323,7 @@ private:
     bool hide_ = false;  // (fix-hv-link-never-shown-0143: Shared::hide this frame)
     std::array<float, 3> velocity_{};
     std::optional<std::int32_t> set_life_;
-    std::vector<DoorActor> door_actors_;
+    std::vector<std::uint64_t> door_actors_;
 };
 
 void Register() {
@@ -346,6 +347,8 @@ struct Game {
     std::uint64_t epoch = 0;
     std::uint64_t spells = 0;
     std::uint64_t door_at_ms = 0;
+    std::optional<std::uint64_t> held_line_ms;  // the last "boss door: held" line
+    bool boss_alone = false;                    // alone in a boss room (said once)
     int vertical = 0;              // fix-hv-spirit-415-0141: X held (1), B held (-1), neither (0)
     std::uint64_t hold_ms = 0;     // ... since
     std::optional<float> hold_y;   // ... our Link's height then
@@ -414,13 +417,23 @@ void NoteActors(const std::unordered_map<std::uint64_t, std::pair<std::string, s
         shared.enemies_live.store(live, std::memory_order_relaxed);
     }
     if (!Active()) return;
-    std::vector<DoorActor> doors;
+    std::vector<std::uint64_t> doors;
     for (const auto& [actor, known] : names) {
-        if (DoorCandidate(known.first)) doors.push_back({actor, BossDoor(known.first)});
+        if (DoorCandidate(known.first)) doors.push_back(actor);
     }
     Shared& s = TheShared();
     std::lock_guard lock(s.mutex);
     s.door_actors = std::move(doors);
+}
+
+void OnEvent(const coop::net::Event& event) {
+    Shared& s = TheShared();
+    if (!s.on.load(std::memory_order_acquire)) return;  // (mode off: nothing kept)
+    if (event.kind == coop::net::EventKind::flag_reset) {
+        s.forget_bosses.store(true, std::memory_order_release);
+    } else if (event.kind == coop::net::EventKind::message) {
+        s.bosses.Receive(event.message);
+    }
 }
 
 void Frame(Core::System& system, std::uint64_t main_base, const std::optional<std::string>& scene,
@@ -443,7 +456,10 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         g.side_due = false;
         return;
     }
-    s.on.store(true, std::memory_order_release);
+    if (!s.on.exchange(true, std::memory_order_acq_rel) || session == nullptr ||
+        s.forget_bosses.exchange(false, std::memory_order_acq_rel)) {
+        s.bosses.Reset();  // (who is in a boss room is said again every 2 s)
+    }
     Register();
     const std::uint64_t now = NowMs();
     const bool villain = settings.on && main_base != 0 && CoopHvSideGame::MySide() == proto::HvSide::villain;
@@ -476,8 +492,8 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
 
     // The Heroes, as down but not out builds its teammates (coop_dbno_game.cpp).
     std::vector<CoopDbno::Teammate> heroes;
+    std::uint8_t self = 0;
     if (session != nullptr && villain) {  // (only a Villain's spirit hops to a Hero)
-        std::uint8_t self = 0;
         session->with_client([&](coop::net::Client& c) {
             self = c.player_number();
             return true;
@@ -496,6 +512,25 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         }
     }
 
+    // Boss rooms (docs/heroes-villains.md "The spirit's movement" 6): who of the Heroes is past the boss door, and
+    // whether our spirit is in a boss room with no Hero. A Hero there by his place counts too: once the boss is beaten
+    // the games in its room say no more.
+    s.bosses.Tick(CoopBoss::Local{}, server_now_us);
+    const auto is_hero = [self](std::uint8_t number) {
+        return number != self && CoopHvSideGame::SideOf(number) != proto::HvSide::villain;
+    };
+    bool boss_alone = false;
+    if (const CoopBoss::Room* room = active && scene && position ? CoopBoss::RoomOfScene(*scene) : nullptr;
+        room != nullptr && InBossRoom(*room, *position)) {
+        boss_alone = !s.bosses.AnyIn(*room, server_now_us, is_hero) &&
+                     std::none_of(heroes.begin(), heroes.end(), [&](const CoopDbno::Teammate& t) {
+                         return t.scene && t.position && proto::same_place(*t.scene, *scene) &&
+                                InBossRoom(*room, *t.position);
+                     });
+    }
+    if (boss_alone && !g.boss_alone) Say("alone in the boss room of " + *scene + ": back to a Hero");
+    g.boss_alone = boss_alone;
+
     const Asks asks =
         AsksOf(s.buttons.load(std::memory_order_relaxed), CoopEnemyForms::OpenerBit(CoopEnemyForms::OpenerNow()));
     sp::Input in;
@@ -505,6 +540,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     in.free = free && position.has_value() && !CoopTeleport::Underway() && !yielding;
     in.button = active && asks.hop && !yielding;
     in.thrown_out = g.was_formed && !formed && CoopEnemyFormsGame::OurFormDied();
+    in.boss_room_alone = boss_alone;
     in.life = CoopObjects::OurLinkLife();
     if (g.hop_asked) {
         in.moved = CoopTeleport::TakeRespawnMove(CoopTeleport::Asker::hv_spirit);
@@ -558,11 +594,24 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
 
     // Doors: flying at one, through it.
     if (active && in.free && !yielding && now - g.door_at_ms >= kDoorGapMs) {
-        for (const sp::Door& d : doors) {
-            const auto to = sp::PassDoor(d, *position, velocity, false);  // (no Hero-in-boss-room state yet)
+        for (sp::Door& d : doors) {
+            const CoopBoss::Room* room = scene ? BossRoomBehind(*scene, d.foot) : nullptr;
+            d.boss = room != nullptr;
+            const BossDoorHold hold =
+                room == nullptr ? BossDoorHold::open
+                                : HoldAtBossDoor(*room, *position, s.bosses.HeroPastDoor(*room, server_now_us, is_hero),
+                                                 CoopObjects::LastBossAlive(CoopBoss::AppearBodies(*room)));
+            const auto to = sp::PassDoor(d, *position, velocity, hold == BossDoorHold::open);
+            if (!to && hold != BossDoorHold::open && sp::PassDoor(d, *position, velocity, true) &&
+                (!g.held_line_ms || now - *g.held_line_ms >= kHeldLineMs)) {
+                g.held_line_ms = now;
+                Say(hold == BossDoorHold::no_hero
+                        ? "boss door: held (no Hero past it)"
+                        : "boss door: held (our game has not made the boss: the door's own event does)");
+            }
             if (to && CoopBoss::MoveLink(system, main_base, CoopBoss::Vec{(*to)[0], (*to)[1], (*to)[2]})) {
                 g.door_at_ms = now;
-                Say("through a door");
+                Say(d.boss ? "through a boss door" : "through a door");
                 break;
             }
         }

@@ -139,6 +139,11 @@ struct FlagStats {
   // design-progress-loss-0152 phase 2: count changes that came while our game loaded, and those a save load dropped.
   std::uint64_t counts_waited = 0;
   std::uint64_t counts_dropped = 0;
+  std::uint64_t writes_dropped = 0;  // values that waited for our game before a save of ours that decides was in
+  // Phase 3: count changes acked to their player (FLAG_DELTA_ACK); counts whose last value moved with a save load made
+  // while not connected (H4).
+  std::uint64_t counts_acked = 0;
+  std::uint64_t away_loads_shifted = 0;
 };
 
 class FlagWatcher {
@@ -177,6 +182,9 @@ class FlagWatcher {
   // One emulated frame: writes what came in, then compares the shared flags
   // with last frame, and returns the messages to send, in order.
   std::vector<Outgoing> frame(FlagStore& store);
+  // design-progress-loss-0152 phase 3 (H4): instead of frame() while not connected, set_title() before it. no_link: no Link
+  // to read (a load). Reads our counts, writes nothing: a save loaded in the drop is then not taken as play at the rejoin.
+  void frame_away(FlagStore& store, bool no_link);
 
   // One-time pickups (docs/items.md, "One-time pickups"): a Gold Skulltula,
   // its token, a heart container or piece is a 64-bit-key flag keyed by the
@@ -715,7 +723,7 @@ class FlagWatcher {
 
  private:
   using Incoming = std::variant<protocol::FlagSet, protocol::FlagState, protocol::FlagSnapshot,
-                                protocol::FlagReset, protocol::FlagOrigin, protocol::FlagLoad>;
+                                protocol::FlagReset, protocol::FlagOrigin, protocol::FlagLoad, protocol::FlagDelta>;
   using Table = std::map<FlagKey, protocol::FlagEntry>;
 
   void handle(FlagStore& store, Incoming& message, Table& answers);
@@ -990,15 +998,30 @@ class FlagWatcher {
   // save was in already (the native load sign). A load that decides drops unadded_ (made in the game it replaces; its
   // chest's Bool goes back too) and states those counts; after_save_ is added, as such a Bool is written and stays.
   Table after_save_;
+  // The same for other players' values our game had no room for (unwritten_) as the save came in: an opened chest
+  // written into the save would stay open with its key dropped. Held from the save's coming in to the window's end: a
+  // load that decides drops them and states the save's values; else they wait on as before.
+  std::map<FlagKey, std::pair<protocol::FlagEntry, bool>> before_save_;  // with whether the write is exact
+  std::set<FlagKey> dropped_writes_;
+  void hold_before_save();
+  void drop_before_save();
+  void give_before_save();
   Table dropped_counts_;  // end_window: the deltas a deciding load dropped, their counts still to be stated
   bool counts_wait() const {
     return loading_ || title_up_ || native_loading_ || native_loaded_ || (window_ && moved_) ||
-           (native_loads_ && title_load_due_) || (room_unsure_ && frames_ - join_since_ <= kSettleFrames);
+           (native_loads_ && title_load_due_);
   }
-  // Host, back after a drop (reset()): until the server names its room (FLAG_LOAD) what waited is not added. The same
-  // room: its players do not send it again, so it is ours to add. Another room (hosted again): it was the old one's.
-  bool room_unsure_ = false;
   void wait_count(const protocol::FlagEntry& delta);
+  // design-progress-loss-0152 phase 3: other players' count changes (FLAG_DELTA) taken and not acked yet: acked by the
+  // frame our game has them, with the new total. Forgotten with the counts that wait (reset(), set_role()).
+  std::vector<protocol::FlagDeltaAck> count_acks_;
+  void ack_counts(FlagStore& store, const Table& totals, std::vector<Outgoing>& out);
+  // H4 (frame_away): our counts as last read in play while not connected; a load began since.
+  Table away_counts_;
+  bool away_load_ = false;
+  // What a load in the drop changed a count by is the load's: last_ moves with it, so (game now - last_) stays what
+  // our game did in play.
+  void shift_away(const FlagKey& key, const protocol::FlagEntry& now);
   // Deltas that waited, now added; each named to the player it came from (the chat notices, the log).
   void add_waited(FlagStore& store, Table deltas);
   // H5: pickups a save load of ours took back (1 -> 0). The whole-table FLAG_RESET names these 0s, also the

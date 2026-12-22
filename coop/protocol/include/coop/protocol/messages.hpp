@@ -68,6 +68,8 @@ enum class MessageType : std::uint16_t {
   sign_cut = 80,   // 80 to 84: signs (docs/world.md, "Signs")
   flag_reset = 135,  // 135 to 139: the host's save load (docs/protocol.md, "Saves")
   flag_load = 136,
+  flag_delta = 137,
+  flag_delta_ack = 138,
   ocarina_note = 140,  // 140 to 144: the other players' Ocarina (docs/protocol.md, "Ocarina")
   ocarina_sound = 141,
   ocarina_bend = 142,
@@ -188,6 +190,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
                              OcarinaBend, StoryEnd, Whisper, FlagDigest, FlagDigestAsk, PickupShare, FlagLoad,
+                             FlagDelta, FlagDeltaAck,
                              HvReady, HvPreflight, HvSetup, GrabState, EventRing, EnemySound,
                              PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody,
                              LobbyBans, LobbyBanEdit, MaliceState, RaiseAsk>;

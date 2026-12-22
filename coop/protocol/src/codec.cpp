@@ -860,6 +860,40 @@ Error encode_body(const FlagLoad& m, Writer& w) {
   return Error::none;
 }
 
+Error check_flag_delta(const FlagDelta& m) {
+  if (!valid_player_or_self(m.player_number) || m.stream == 0 || m.seq == 0) return Error::bad_value;
+  if (m.entry.kind != FlagKind::count_delta || m.entry.value == 0) return Error::bad_value;
+  return check_flags({m.entry}, 1, Deltas::allowed);
+}
+
+Error check_flag_delta_ack(const FlagDeltaAck& m) {
+  if (!valid_player(m.to_player) || m.stream == 0 || m.seq == 0) return Error::bad_value;
+  if (m.entry.key.kind != FlagKeyKind::named) return Error::bad_value;
+  if (m.entry.kind != FlagKind::int32 && (m.entry.kind != FlagKind::count_delta || m.entry.value != 0)) {
+    return Error::bad_value;
+  }
+  return check_flags({m.entry}, 1, Deltas::allowed);
+}
+
+Error encode_body(const FlagDelta& m, Writer& w) {
+  COOP_TRY(check_flag_delta(m));
+  w.u8(m.player_number);
+  w.u64(m.stream);
+  w.u32(m.seq);
+  w.u32(m.load);
+  write_flags({m.entry}, w);
+  return Error::none;
+}
+
+Error encode_body(const FlagDeltaAck& m, Writer& w) {
+  COOP_TRY(check_flag_delta_ack(m));
+  w.u8(m.to_player);
+  w.u64(m.stream);
+  w.u32(m.seq);
+  write_flags({m.entry}, w);
+  return Error::none;
+}
+
 Error encode_body(const SaveAsk& m, Writer& w) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
   w.u8(m.player_number);
@@ -2345,6 +2379,32 @@ Error decode_body(Reader& r, FlagLoad& m) {
   COOP_READ(r.u32(m.room));
   COOP_READ(r.u32(m.load));
   return Error::none;
+}
+
+// One entry, written as a flag list of one.
+Error read_one_flag(Reader& r, FlagEntry& entry) {
+  std::vector<FlagEntry> one;
+  COOP_TRY(read_flags(r, one, 1, Deltas::allowed));
+  if (one.size() != 1) return Error::bad_value;
+  entry = one.front();
+  return Error::none;
+}
+
+Error decode_body(Reader& r, FlagDelta& m) {
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u64(m.stream));
+  COOP_READ(r.u32(m.seq));
+  COOP_READ(r.u32(m.load));
+  COOP_TRY(read_one_flag(r, m.entry));
+  return check_flag_delta(m);
+}
+
+Error decode_body(Reader& r, FlagDeltaAck& m) {
+  COOP_READ(r.u8(m.to_player));
+  COOP_READ(r.u64(m.stream));
+  COOP_READ(r.u32(m.seq));
+  COOP_TRY(read_one_flag(r, m.entry));
+  return check_flag_delta_ack(m);
 }
 
 Error decode_body(Reader& r, SaveAsk& m) {
@@ -5766,6 +5826,7 @@ MessageType type_of(const Message& message) {
       MessageType::story_end, MessageType::whisper,
       MessageType::flag_digest, MessageType::flag_digest_ask,
       MessageType::pickup_share, MessageType::flag_load,
+      MessageType::flag_delta, MessageType::flag_delta_ack,
       MessageType::hv_ready, MessageType::hv_preflight, MessageType::hv_setup,
       MessageType::grab_state, MessageType::event_ring,
       MessageType::enemy_sound,
@@ -5822,6 +5883,8 @@ std::string type_name(std::uint16_t type) {
     case MessageType::sign_cut: return "SIGN_CUT";
     case MessageType::flag_reset: return "FLAG_RESET";
     case MessageType::flag_load: return "FLAG_LOAD";
+    case MessageType::flag_delta: return "FLAG_DELTA";
+    case MessageType::flag_delta_ack: return "FLAG_DELTA_ACK";
     case MessageType::ocarina_note: return "OCARINA_NOTE";
     case MessageType::ocarina_sound: return "OCARINA_SOUND";
     case MessageType::ocarina_bend: return "OCARINA_BEND";
@@ -5962,6 +6025,8 @@ std::uint8_t channel_of(MessageType type) {
     case MessageType::flag_state:
     case MessageType::flag_reset:
     case MessageType::flag_load:
+    case MessageType::flag_delta:
+    case MessageType::flag_delta_ack:
     case MessageType::flag_origin:
     case MessageType::flag_snapshot:
     case MessageType::host:
@@ -6100,6 +6165,8 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::flag_state:
     case MessageType::flag_reset:
     case MessageType::flag_load:
+    case MessageType::flag_delta:
+    case MessageType::flag_delta_ack:
     case MessageType::flag_origin:
     case MessageType::flag_snapshot:
     case MessageType::host:
@@ -6230,6 +6297,8 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::flag_state:
     case MessageType::flag_reset:
     case MessageType::flag_load:
+    case MessageType::flag_delta:
+    case MessageType::flag_delta_ack:
     case MessageType::flag_snapshot:
     case MessageType::flag_digest:
     case MessageType::flag_digest_ask:
@@ -6317,6 +6386,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, PlayerSample> || std::is_same_v<T, JoinPartner> ||
                       std::is_same_v<T, FlagSet> || std::is_same_v<T, FlagState> ||
                       std::is_same_v<T, FlagReset> || std::is_same_v<T, FlagOrigin> ||
+                      std::is_same_v<T, FlagDelta> ||
                       std::is_same_v<T, PlayerEquip> || std::is_same_v<T, ObjectPresent> ||
                       std::is_same_v<T, HandoverState> || std::is_same_v<T, ObjectSpawn> ||
                       std::is_same_v<T, ObjectSample> || std::is_same_v<T, ObjectRemove> ||
@@ -6471,6 +6541,8 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::flag_state: return decode_as<FlagState>(body, out);
     case MessageType::flag_reset: return decode_as<FlagReset>(body, out);
     case MessageType::flag_load: return decode_as<FlagLoad>(body, out);
+    case MessageType::flag_delta: return decode_as<FlagDelta>(body, out);
+    case MessageType::flag_delta_ack: return decode_as<FlagDeltaAck>(body, out);
     case MessageType::flag_origin: return decode_as<FlagOrigin>(body, out);
     case MessageType::ocarina_note: return decode_as<OcarinaNote>(body, out);
     case MessageType::ocarina_sound: return decode_as<OcarinaSound>(body, out);

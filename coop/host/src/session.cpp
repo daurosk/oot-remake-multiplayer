@@ -154,6 +154,9 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
       if (step.digest) out.emplace_back(protocol::Message{std::move(*step.digest)});
       if (step.ask) out.emplace_back(protocol::Message{std::move(*step.ask)});
     }
+  } else if (watcher_ && flags != nullptr && !race_) {
+    // H4 (design-progress-loss-0152 phase 3): our counts are still followed in a drop.
+    watcher_->frame_away(*flags, !reading.has_value());
   }
   if (watcher_) {
     report.hosting = watcher_->role() == FlagRole::host;
@@ -213,6 +216,10 @@ void Session::queue_flags(const std::vector<Outgoing>& out, std::vector<Outbound
       // made before it, so they go first; the ones after it (the frame's FLAG_SET) follow it.
       if (!changes.flags.empty()) to.emplace_back(std::exchange(changes, FlagChanges{}));
       to.emplace_back(protocol::Message{*load});
+    } else if (auto* ack = std::get_if<protocol::FlagDeltaAck>(&message)) {
+      // design-progress-loss-0152 phase 3: a player's count change our game added, before the total it is in.
+      if (!changes.flags.empty()) to.emplace_back(std::exchange(changes, FlagChanges{}));
+      to.emplace_back(protocol::Message{*ack});
     } else if (auto* part = std::get_if<protocol::FlagSnapshot>(&message)) {
       // The client splits the table again; it wants it whole.
       table.flags.insert(table.flags.end(), part->flags.begin(), part->flags.end());
@@ -328,6 +335,10 @@ void Session::handle(const net::Event& event) {
       }
       // design-reset-fence-seq-0144: the server's room and load number at our join, for the watcher's acks.
       if (sharing && std::holds_alternative<protocol::FlagLoad>(event.message)) {
+        inbox_.emplace_back(event.message);
+      }
+      // design-progress-loss-0152 phase 3: as host, a player's count change, for our game to add and ack.
+      if (sharing && std::holds_alternative<protocol::FlagDelta>(event.message)) {
         inbox_.emplace_back(event.message);
       }
       // Who made a shared change (the chat notices): the server's FLAG_ORIGIN,

@@ -2895,6 +2895,32 @@ TEST_CASE("flag load: type 136, progress channel, both ways, room and load numbe
   CHECK(decode(out, back) != Error::none);
 }
 
+TEST_CASE("flag delta and its ack: types 137 and 138, progress channel, one count change with its numbers") {
+  CHECK(static_cast<int>(MessageType::flag_delta) == 137);
+  CHECK(static_cast<int>(MessageType::flag_delta_ack) == 138);
+  for (const MessageType t : {MessageType::flag_delta, MessageType::flag_delta_ack}) {
+    CHECK(channel_of(t) == kChannelProgress);
+    CHECK(allowed_on_channel(t, kChannelProgress));
+    CHECK_FALSE(allowed_on_channel(t, kChannelSession));
+    CHECK(may_send(Sender::client, t));
+    CHECK(may_send(Sender::server, t));
+  }
+  CHECK(type_name(137) == "FLAG_DELTA");
+  CHECK(type_name(138) == "FLAG_DELTA_ACK");
+  const FlagEntry up{7, 0, FlagKind::count_delta, 1};
+  const FlagEntry total{7, 0, FlagKind::int32, 3};
+  std::vector<std::uint8_t> out;
+  CHECK(encode(Message{FlagDelta{0, 1, 1, 0, up}}, out) == Error::none);
+  CHECK(encode(Message{FlagDelta{0, 0, 1, 0, up}}, out) != Error::none);     // no stream
+  CHECK(encode(Message{FlagDelta{0, 1, 0, 0, up}}, out) != Error::none);     // no number
+  CHECK(encode(Message{FlagDelta{0, 1, 1, 0, total}}, out) != Error::none);  // a value is no change
+  CHECK(encode(Message{FlagDelta{0, 1, 1, 0, FlagEntry{7, 0, FlagKind::count_delta, 0}}}, out) != Error::none);
+  CHECK(encode(Message{FlagDeltaAck{1, 1, 1, total}}, out) == Error::none);
+  CHECK(encode(Message{FlagDeltaAck{0, 1, 1, total}}, out) != Error::none);  // for nobody
+  CHECK(encode(Message{FlagDeltaAck{1, 1, 1, up}}, out) != Error::none);     // a change is no total
+  CHECK(encode(Message{FlagDeltaAck{1, 1, 1, FlagEntry{7, 0, FlagKind::boolean, 1}}}, out) != Error::none);
+}
+
 TEST_CASE("save ask and save part: types 206 and 207, session channel, both ways, parts checked") {
   CHECK(static_cast<int>(MessageType::save_ask) == 206);
   CHECK(static_cast<int>(MessageType::save_part) == 207);

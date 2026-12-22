@@ -1846,38 +1846,6 @@ TEST_CASE("client flags: count deltas go to the host's game, never into the tabl
     CHECK_FALSE(server.find<proto::FlagState>(from).has_value());
     CHECK_FALSE(server.find<proto::FlagSet>(from).has_value());
   }
-
-  SUBCASE("as player") {
-    welcome_as(client, server, events, 2, {{1, "Saria"}, {3, "Zelda"}});
-    std::size_t from = server.received.size();
-    // Two keys in a call and one more later: each call one FLAG_SET; the
-    // unanswered ones add up for a resend.
-    CHECK(client.set_flags(std::vector<proto::FlagEntry>{delta(7, 1), delta(7, 1)}));
-    CHECK(client.set_flag(delta(7, 1)));
-    REQUIRE(pump(client, server, [&] { return count_received<proto::FlagSet>(server, from) == 2; }));
-    CHECK(std::get<proto::FlagSet>(server.received[*server.find<proto::FlagSet>(from)].message)
-              .flags == std::vector<proto::FlagEntry>{delta(7, 2)});
-    REQUIRE(client.pending_flags().size() == 1);
-    CHECK(client.pending_flags().begin()->second == delta(7, 3));
-
-    // Host 1 leaves: the sum goes to the new host, once.
-    from = server.received.size();
-    server.send(proto::Host{3}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::host_changed));
-    const std::size_t at = wait_received<proto::FlagSet>(client, server, from);
-    CHECK(std::get<proto::FlagSet>(server.received[at].message).flags ==
-          std::vector<proto::FlagEntry>{delta(7, 3)});
-
-    // We host next: our game holds the keys already; nothing is stated for
-    // them and nothing waits.
-    from = server.received.size();
-    server.send(proto::Host{2}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::host_changed));
-    settle(client, server, events, 200);
-    CHECK_FALSE(server.find<proto::FlagState>(from).has_value());
-    CHECK(client.pending_flags().empty());
-    CHECK_FALSE(client.find_flag(7).has_value());
-  }
 }
 
 // Addendum 0151 + fix-steam-host-no-steam-0151: STEAM_HERE after the connection's HOST and only once the Steam helper has a
@@ -1956,108 +1924,247 @@ TEST_CASE("client: a server with no hosting game (LOBBY_BANS no_host): HOST self
   CHECK(client.hosts_rules());
 }
 
-TEST_CASE("client flags: our unanswered count delta survives our becoming host") {
-  auto delta = [](std::uint32_t hash, std::int32_t change) {
-    return proto::FlagEntry{hash, 0, proto::FlagKind::count_delta,
-                            static_cast<std::uint32_t>(change)};
-  };
+// design-progress-loss-0152 phase 3: a count change is owed until its ack, and is always sent with the same numbers.
+namespace {
+proto::FlagEntry count_change(std::uint32_t hash, std::int32_t change) {
+  return {hash, 0, proto::FlagKind::count_delta, static_cast<std::uint32_t>(change)};
+}
+
+struct CountsClient {
+  static constexpr std::uint32_t kRoom = 77;
   FakeServer server;
-  Client client(config_for(server));
+  Client client{config_for(server)};
   Events events;
-  REQUIRE(client.start());
-  welcome_as(client, server, events, 2, {{1, "Saria"}, {3, "Zelda"}});
-  // The table as everyone has it: 3 keys (7), a heart piece count (8), a bool.
-  server.send(proto::FlagState{1, {s32_flag(7, 3), s32_flag(8, 1), bool_flag(5, false)}},
-              proto::kChannelProgress);
-  REQUIRE(wait_event(client, server, events, EventKind::flag_state));
+  std::size_t from = 0;
 
-  SUBCASE("unanswered: the server's value on the clash gets it added, once") {
-    // Our game opens a key chest (3 -> 4); host 1 dies before answering.
-    CHECK(client.set_flag(delta(7, 1)));
-    REQUIRE(pump(client, server, [&] { return client.pending_flags().size() == 1; }));
-    server.send(proto::Host{2}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::host_changed));
-    REQUIRE(client.kept_deltas().size() == 1);
-    CHECK(client.pending_flags().empty());
-
-    // Our snapshot has 4; the server holds 3 and sends it back (a clash),
-    // with our bool clash too, which is not a count: unchanged.
-    std::size_t from = server.received.size();
-    CHECK(client.send_flag_snapshot(std::vector{s32_flag(7, 4), s32_flag(8, 1), bool_flag(5, true)}));
-    REQUIRE(pump(client, server, [&] { return count_received<proto::FlagSnapshot>(server, from) == 1; }));
+  void welcome(std::uint8_t self, std::uint8_t host, std::uint32_t room = kRoom, std::uint32_t load = 0) {
+    std::vector<proto::PlayerInfo> others;
+    for (std::uint8_t n = 1; n <= 3; ++n) {
+      if (n != self) others.push_back({n, "P" + std::to_string(n)});
+    }
+    welcome_as(client, server, events, self, others, host);
     from = server.received.size();
+    server.send(proto::FlagLoad{room, load}, proto::kChannelProgress);
+  }
+  proto::FlagDelta next() {
+    const std::size_t at = wait_received<proto::FlagDelta>(client, server, from);
+    from = at + 1;
+    return std::get<proto::FlagDelta>(server.received[at].message);
+  }
+  bool none(int ms = 200) {
+    settle(client, server, events, ms);
+    return !server.find<proto::FlagDelta>(from).has_value();
+  }
+  void ack(const proto::FlagDelta& d, std::int32_t total) {
+    server.send(proto::FlagDeltaAck{client.player_number(), d.stream, d.seq, s32_flag(d.entry.key.hash, total)},
+                proto::kChannelProgress);
+  }
+  // The flags of the next flag_state event.
+  std::vector<proto::FlagEntry> stated() {
     const std::size_t seen = events.all.size();
-    server.send(proto::FlagState{2, {s32_flag(7, 3), bool_flag(5, false)}}, proto::kChannelProgress);
-    const std::size_t at = wait_received<proto::FlagState>(client, server, from);
-    CHECK(std::get<proto::FlagState>(server.received[at].message).flags ==
-          std::vector<proto::FlagEntry>{s32_flag(7, 4)});
     REQUIRE(wait_event(client, server, events, EventKind::flag_state));
-    CHECK(events.all[*events.find(EventKind::flag_state, seen)].flags ==
-          std::vector<proto::FlagEntry>{s32_flag(7, 4), bool_flag(5, false)});
-    CHECK(client.find_flag(7) == s32_flag(7, 4));
-    CHECK(client.find_flag(5) == bool_flag(5, false));
-    CHECK(client.kept_deltas().empty());
-
-    // A later clash on the same key is the server's value only.
-    from = server.received.size();
-    server.send(proto::FlagState{2, {s32_flag(7, 6)}}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::flag_state));
-    settle(client, server, events, 200);
-    CHECK(client.find_flag(7) == s32_flag(7, 6));
-    CHECK_FALSE(server.find<proto::FlagState>(from).has_value());
+    return events.all[*events.find(EventKind::flag_state, seen)].flags;
   }
-
-  SUBCASE("answered before the host died: never counted twice") {
-    CHECK(client.set_flag(delta(8, 1)));
-    REQUIRE(pump(client, server, [&] { return client.pending_flags().size() == 1; }));
-    // Host 1 added it and stated the total before it left.
-    server.send(proto::FlagState{1, {s32_flag(8, 2)}}, proto::kChannelProgress);
-    REQUIRE(pump(client, server, [&] { return client.pending_flags().empty(); }));
-    server.send(proto::Host{2}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::host_changed));
-    CHECK(client.kept_deltas().empty());
-    CHECK(client.send_flag_snapshot(std::vector{s32_flag(7, 3), s32_flag(8, 3)}));
-    // Another player's heart piece reached the server too: its 4 wins as is.
-    const std::size_t from = server.received.size();
-    server.send(proto::FlagState{2, {s32_flag(8, 4)}}, proto::kChannelProgress);
-    REQUIRE(pump(client, server, [&] {
-      events.drain(client);
-      return client.find_flag(8) == s32_flag(8, 4);
-    }));
-    settle(client, server, events, 200);
-    CHECK_FALSE(server.find<proto::FlagState>(from).has_value());
+  void drop() {
+    server.drop();
+    REQUIRE(wait_event(client, server, events, EventKind::disconnected));
   }
+};
+}  // namespace
 
-  SUBCASE("only the first snapshot after the host change carries them") {
-    CHECK(client.set_flag(delta(7, 1)));
-    REQUIRE(pump(client, server, [&] { return client.pending_flags().size() == 1; }));
-    server.send(proto::Host{2}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::host_changed));
-    CHECK(client.send_flag_snapshot(std::vector{s32_flag(7, 4)}));  // no clash: the server took 4
-    CHECK(client.kept_deltas().size() == 1);
-    CHECK(client.send_flag_snapshot(std::vector{s32_flag(7, 0)}));  // a new save's table
-    CHECK(client.kept_deltas().empty());
-    const std::size_t from = server.received.size();
-    server.send(proto::FlagState{2, {s32_flag(7, 4)}}, proto::kChannelProgress);
-    REQUIRE(pump(client, server, [&] {
-      events.drain(client);
-      return client.find_flag(7) == s32_flag(7, 4);
-    }));
-    settle(client, server, events, 200);
-    CHECK_FALSE(server.find<proto::FlagState>(from).has_value());
+TEST_CASE("client counts: a change is owed until its ack, one of a count at a time, and later ones add up") {
+  CountsClient t;
+  REQUIRE(t.client.start());
+  t.welcome(2, 1);
+  CHECK(t.client.set_flags(std::vector{count_change(7, 1), count_change(7, 1), bool_flag(5, true)}));
+  const proto::FlagDelta first = t.next();
+  CHECK(first.stream != 0);
+  CHECK(first.seq != 0);
+  CHECK(first.entry == count_change(7, 2));
+  CHECK(t.client.pending_flags().size() == 1);  // the bool: as before
+  // Two more keys and one used while it is on its way; another count does not wait for it.
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  CHECK(t.client.set_flag(count_change(7, -1)));
+  CHECK(t.client.set_flag(count_change(8, 1)));
+  const proto::FlagDelta other = t.next();
+  CHECK(other.entry == count_change(8, 1));
+  CHECK(other.stream == first.stream);
+  CHECK(other.seq != first.seq);
+  CHECK(t.none());
+  CHECK(t.client.count_owed({7u, 0}) == 3);
+
+  // Another player's change: its total has none of ours, our game's count does.
+  t.server.send(proto::FlagState{1, {s32_flag(7, 5)}}, proto::kChannelProgress);
+  CHECK(t.stated() == std::vector{s32_flag(7, 8)});
+  CHECK(t.client.find_flag(7) == s32_flag(7, 5));  // the group's, as the host said it
+
+  t.ack(first, 7);
+  CHECK(t.stated() == std::vector{s32_flag(7, 8)});  // 7 and the 1 still owed
+  const proto::FlagDelta later = t.next();
+  CHECK(later.entry == count_change(7, 1));
+  CHECK(later.seq > first.seq);
+  t.ack(first, 99);  // an ack come twice: nothing
+  t.ack(later, 8);
+  CHECK(t.stated() == std::vector{s32_flag(7, 8)});
+  t.ack(other, 1);
+  CHECK(t.stated() == std::vector{s32_flag(8, 1)});
+  CHECK(t.client.counts_owed() == 0);
+  CHECK(t.client.find_flag(7) == s32_flag(7, 8));
+}
+
+TEST_CASE("client counts: a change with no answer is sent again after 2 s with the same numbers") {
+  CountsClient t;
+  REQUIRE(t.client.start());
+  t.welcome(2, 1);
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  const proto::FlagDelta first = t.next();
+  CHECK(t.none(1000));
+  CHECK(t.next() == first);
+  t.ack(first, 1);
+  CHECK(t.stated() == std::vector{s32_flag(7, 1)});
+  CHECK(t.none(Client::kCountResendMs + 300));
+}
+
+TEST_CASE("client counts: a drop keeps what is owed for the same room only") {
+  CountsClient t;
+  REQUIRE(t.client.start());
+  t.welcome(2, 1);
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  const proto::FlagDelta first = t.next();
+  t.drop();
+  CHECK_FALSE(t.client.set_flag(count_change(7, 1)));  // found in the drop (or on its way out as it came)
+  CHECK(t.client.count_owed({7u, 0}) == 2);
+
+  SUBCASE("the same room: sent again as it was, and on top of the snapshot") {
+    t.welcome(3, 1);  // another number: the stream says whose it is
+    CHECK(t.next() == first);
+    t.server.send(proto::FlagSnapshot{0, 1, {s32_flag(7, 4), s32_flag(8, 1)}}, proto::kChannelProgress);
+    REQUIRE(wait_event(t.client, t.server, t.events, EventKind::flag_snapshot));
+    CHECK(t.events.all[*t.events.find(EventKind::flag_snapshot)].flags == std::vector{s32_flag(7, 6), s32_flag(8, 1)});
+    // The first ack was lost with the drop: the server's total has that change already.
+    t.ack(first, 4);
+    CHECK(t.stated() == std::vector{s32_flag(7, 5)});
+    CHECK(t.next().entry == count_change(7, 1));
   }
+  SUBCASE("another room: the host's counts as they are") {
+    t.welcome(2, 1, CountsClient::kRoom + 1);
+    CHECK(t.none());
+    CHECK(t.client.counts_owed() == 0);
+  }
+  SUBCASE("left on purpose") {
+    t.client.stop();
+    CHECK(t.client.counts_owed() == 0);
+  }
+}
 
-  SUBCASE("another player becomes host: the delta is sent to it, nothing kept") {
-    CHECK(client.set_flag(delta(7, 1)));
-    REQUIRE(pump(client, server, [&] { return client.pending_flags().size() == 1; }));
-    const std::size_t from = server.received.size();
-    server.send(proto::Host{3}, proto::kChannelProgress);
-    REQUIRE(wait_event(client, server, events, EventKind::host_changed));
-    const std::size_t at = wait_received<proto::FlagSet>(client, server, from);
-    CHECK(std::get<proto::FlagSet>(server.received[at].message).flags ==
-          std::vector<proto::FlagEntry>{delta(7, 1)});
-    CHECK(client.kept_deltas().empty());
-    CHECK(client.pending_flags().size() == 1);
+TEST_CASE("client counts: a new host gets what no host acked, and the host's save load ends it") {
+  CountsClient t;
+  REQUIRE(t.client.start());
+  t.welcome(2, 1, CountsClient::kRoom, 4);
+  settle(t.client, t.server, t.events, 100);  // the room is in
+  // Our game has the host's loads up to 4 from here: a change says so.
+  t.client.send(proto::FlagLoad{CountsClient::kRoom, 4});
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  const proto::FlagDelta first = t.next();
+  CHECK(first.load == 4);
+  t.server.send(proto::Host{3}, proto::kChannelProgress);
+  CHECK(t.next() == first);
+  // Its save load names another count: ours is still owed. Then this one.
+  t.server.send(proto::FlagReset{3, {s32_flag(8, 0)}, 5}, proto::kChannelProgress);
+  REQUIRE(wait_event(t.client, t.server, t.events, EventKind::flag_reset));
+  CHECK(t.client.count_owed({7u, 0}) == 1);
+  t.server.send(proto::FlagReset{3, {s32_flag(7, 0)}, 6}, proto::kChannelProgress);
+  REQUIRE(pump(t.client, t.server, [&] { return t.client.counts_owed() == 0; }));
+  // A change our game made before it took that load (it was on its way out): with the old number, for the server.
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  CHECK(t.next().load == 4);
+  t.client.send(proto::FlagLoad{CountsClient::kRoom, 6});
+  CHECK(t.client.set_flag(count_change(8, 1)));
+  CHECK(t.next().load == 6);
+}
+
+TEST_CASE("client counts: what we owe when we become host goes to the server, after our table") {
+  CountsClient t;
+  REQUIRE(t.client.start());
+  t.welcome(2, 1);
+  CHECK(t.client.set_flag(count_change(7, 1)));
+  const proto::FlagDelta first = t.next();
+  t.server.send(proto::Host{2}, proto::kChannelProgress);
+  REQUIRE(wait_event(t.client, t.server, t.events, EventKind::host_changed));
+  CHECK(t.none());  // not before our table
+  CHECK(t.client.send_flag_snapshot(std::vector{s32_flag(7, 4)}));
+  CHECK(t.next() == first);
+  CHECK(t.server.find<proto::FlagSnapshot>(0).has_value());
+  // The server's value over ours, without it: our game keeps its count.
+  t.server.send(proto::FlagState{2, {s32_flag(7, 3)}}, proto::kChannelProgress);
+  CHECK(t.stated() == std::vector{s32_flag(7, 4)});
+  t.ack(first, 4);
+  CHECK(t.stated() == std::vector{s32_flag(7, 4)});
+  CHECK(t.client.counts_owed() == 0);
+  CHECK(t.client.find_flag(7) == s32_flag(7, 4));
+}
+
+TEST_CASE("client counts, host: a player's change reaches our game once, and is acked again when asked again") {
+  CountsClient t;
+  REQUIRE(t.client.start());
+  t.welcome(1, 1);
+  const auto given = [&] {
+    settle(t.client, t.server, t.events, 150);
+    int n = 0;
+    for (const auto& e : t.events.all) {
+      n += e.kind == EventKind::message && std::holds_alternative<proto::FlagDelta>(e.message) ? 1 : 0;
+    }
+    return n;
+  };
+  const proto::FlagDelta d{2, 0xabcdu, 9, 0, count_change(7, 1)};
+  t.server.send(d, proto::kChannelProgress);
+  CHECK(given() == 1);
+  t.server.send(d, proto::kChannelProgress);  // sent again while our game holds it
+  CHECK(given() == 1);
+  CHECK_FALSE(t.server.find<proto::FlagDeltaAck>(t.from).has_value());
+
+  SUBCASE("our game added it: the ack, and the ack again") {
+    t.client.send(proto::FlagDeltaAck{2, d.stream, d.seq, s32_flag(7, 3)});
+    CHECK(t.client.set_flag(s32_flag(7, 3)));
+    std::size_t at = wait_received<proto::FlagDeltaAck>(t.client, t.server, t.from);
+    t.server.send(d, proto::kChannelProgress);
+    at = wait_received<proto::FlagDeltaAck>(t.client, t.server, at + 1);
+    CHECK(std::get<proto::FlagDeltaAck>(t.server.received[at].message) ==
+          proto::FlagDeltaAck{2, d.stream, d.seq, s32_flag(7, 3)});
+    CHECK(given() == 1);
+    // The next one of that player, and another game's with the same number.
+    t.server.send(proto::FlagDelta{2, 0xabcdu, 10, 0, count_change(7, 1)}, proto::kChannelProgress);
+    t.server.send(proto::FlagDelta{2, 0xeeeeu, 9, 0, count_change(7, 1)}, proto::kChannelProgress);
+    CHECK(given() == 3);
+  }
+  SUBCASE("a drop before our game added it: taken again") {
+    t.drop();
+    t.welcome(1, 1);
+    t.server.send(d, proto::kChannelProgress);
+    CHECK(given() == 2);
+  }
+  SUBCASE("a drop after our game added it: not again, unless the server's value replaced our count") {
+    t.drop();
+    t.client.send(proto::FlagDeltaAck{2, d.stream, d.seq, s32_flag(7, 3)});  // cannot go
+    t.welcome(1, 1);
+    t.server.send(d, proto::kChannelProgress);
+    CHECK(given() == 1);
+    CHECK(t.server.find<proto::FlagDeltaAck>(t.from).has_value());
+    t.server.send(proto::FlagState{1, {s32_flag(7, 2)}}, proto::kChannelProgress);
+    t.server.send(d, proto::kChannelProgress);
+    CHECK(given() == 2);
+  }
+  SUBCASE("it crossed our save load's FLAG_RESET: answered with the save's count, not added") {
+    CHECK(t.client.send_flag_reset(std::vector{s32_flag(8, 5)}));
+    t.server.send(proto::FlagDelta{2, 0xabcdu, 10, 0, count_change(8, 1)}, proto::kChannelProgress);
+    const std::size_t at = wait_received<proto::FlagDeltaAck>(t.client, t.server, t.from);
+    CHECK(std::get<proto::FlagDeltaAck>(t.server.received[at].message).entry == s32_flag(8, 5));
+    CHECK(given() == 1);
+    // One the server had after the reset, and one of a count the reset did not name.
+    t.server.send(proto::FlagDelta{2, 0xabcdu, 11, 1, count_change(8, 1)}, proto::kChannelProgress);
+    t.server.send(proto::FlagDelta{2, 0xabcdu, 12, 0, count_change(9, 1)}, proto::kChannelProgress);
+    CHECK(given() == 3);
   }
 }
 

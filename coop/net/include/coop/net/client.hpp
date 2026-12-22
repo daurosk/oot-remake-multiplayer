@@ -57,19 +57,22 @@
 //   knew we host). Those are answered with the table's value where it has
 //   one (we have stated it since), else the asked value, and set_flag_answer()
 //   is not asked: our own changes as host are the truth.
-// - Count deltas (FlagKind::count_delta, docs/protocol.md "Counts"): a
-//   player's are sent in FLAG_SET; unanswered ones for the same flag add up
-//   in pending_flags() for a resend, and are dropped when we become host
-//   (our game holds them). The host does not answer a delta: it is added to
-//   the end of the `flag_state` event's flags for our game, which adds it
-//   and states the total; set_flag_answer() is not asked, flags() never
-//   holds one, and our own echoed delta is not handed over. As host,
-//   set_flags() drops deltas (our count goes out as its total).
-//   Our deltas still unanswered when we become host never reached the
-//   server's table (the old host's total for them would have settled them:
-//   FLAG_STATE and HOST share the progress channel). Our snapshot carries
-//   them; when the server answers it with its own value on a clash, they are
-//   added to that value, which we state back, so the count is not lost.
+// - Count changes (FlagKind::count_delta, docs/protocol.md "Counts"): each one
+//   a player's game made goes out as its own FLAG_DELTA and stays owed until
+//   its FLAG_DELTA_ACK: sent again every kCountResendMs, after a reconnect to
+//   the same room and to a new host, with the same numbers, so it is added
+//   once. One change of a count at a time; later ones wait and add up. A drop
+//   does not lose them: set_flags() takes them also while not connected.
+//   What is owed is added to every total handed to our game (FLAG_STATE, the
+//   snapshot, the ack), whose own count has it already (heart containers
+//   excepted, set_max_count()); flags() has the host's totals as they came.
+//   The host's save load (FLAG_RESET) and another room end what is owed.
+// - As host, a player's FLAG_DELTA goes to our game once as a `message` event;
+//   its watcher adds it and sends the FLAG_DELTA_ACK with the new total. One
+//   made before our own last save load of that count is answered here, not
+//   added. What we still owe when we become host goes to the server after our
+//   snapshot, which adds it to its value. A count_delta in a FLAG_SET is added
+//   by our game too, with no ack; set_flag_answer() is not asked for either.
 // - Who hosts: the server's HOST message. host_number() and is_host() follow
 //   it, and every change gives a `host_changed` event, the first HOST
 //   included. A client that becomes host sends its table with
@@ -105,6 +108,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -586,9 +590,14 @@ class Client {
   std::uint8_t host_number() const { return host_number_; }
   // Flags sent in a FLAG_SET that no FLAG_STATE or snapshot has carried yet.
   const std::map<FlagKey, protocol::FlagEntry>& pending_flags() const { return pending_; }
-  // Our count deltas unanswered when we became host, waiting for the server's
-  // answer to our snapshot (see "Count deltas" above).
-  const std::map<FlagKey, protocol::FlagEntry>& kept_deltas() const { return kept_deltas_; }
+  // What our game changed a count by that no ack has settled yet (see "Count
+  // changes" above); 0 for none. counts_owed(): how many counts have some.
+  std::int32_t count_owed(const FlagKey& key) const;
+  std::size_t counts_owed() const { return owed_.size(); }
+  // A max-rule int whose rises are sent as changes (heart containers): what is owed is not added to its totals. A game
+  // never lowers it for a total, so one that already had our change (its ack lost in a drop) would count it twice.
+  void set_max_count(const FlagKey& key) { max_counts_.insert(key); }
+  static constexpr std::uint32_t kCountResendMs = 2000;
 
   // Asks to warp to `player`'s scene. The request id, or nothing when not
   // connected, `player` is not in the room or is us, or it could not be sent.
@@ -844,11 +853,44 @@ class Client {
 
   std::map<FlagKey, protocol::FlagEntry> flags_;
   std::map<FlagKey, protocol::FlagEntry> pending_;  // our unanswered FLAG_SETs
-  // Our count deltas still unanswered when we became host: in our game and
-  // so in our snapshot, but not in the server's table. The server's value on
-  // a clash with that snapshot gets them added (on_host, FLAG_STATE).
-  std::map<FlagKey, protocol::FlagEntry> kept_deltas_;
-  bool kept_snapshot_sent_ = false;  // the snapshot they ride on has gone out
+  // design-progress-loss-0152 phase 3: our count changes not settled yet, by count. seq 0: none on its way.
+  struct OwedCount {
+    std::uint32_t seq = 0;
+    std::uint32_t load = 0;
+    std::uint32_t change = 0;  // as FlagEntry::value
+    bool sent = false;         // on this connection
+    std::uint64_t sent_us = 0;
+    struct Later {
+      std::uint32_t load = 0;
+      std::uint32_t change = 0;
+    };
+    std::deque<Later> later{};  // made since; one for each save load of the host they were made after
+  };
+  std::map<FlagKey, OwedCount> owed_;
+  std::set<FlagKey> max_counts_{};  // set_max_count
+  std::uint64_t count_stream_ = 0;  // ours (FlagDelta::stream), drawn at the first change
+  std::uint32_t count_seq_ = 0;
+  std::uint32_t count_room_ = 0;  // the room (FLAG_LOAD) what is owed belongs to
+  bool room_in_ = false;          // this connection's FLAG_LOAD is in: it is that room
+  std::uint32_t made_load_ = 0;   // the last host save load our game has (its own FLAG_LOAD)
+  void owe_count(const protocol::FlagEntry& delta);
+  void next_count(OwedCount& owed, std::uint32_t load, std::uint32_t change);
+  void send_counts(bool again);  // the ones not sent yet, and the ones due (again: all)
+  void on_room(std::uint32_t room);
+  void on_count_ack(const protocol::FlagDeltaAck& ack, std::uint8_t channel);
+  void add_owed(std::vector<protocol::FlagEntry>& flags) const;
+  // As host: the last change taken of each player's count, and whether our game added it. Kept over a drop for the
+  // same room: our game still has it then, unless the server's value replaces ours.
+  struct CountTaken {
+    std::uint32_t seq = 0;
+    bool added = false;
+  };
+  std::map<std::pair<std::uint64_t, FlagKey>, CountTaken> taken_;
+  // Our FLAG_RESETs on this connection, and the last one that set each count (FlagDelta::load).
+  std::uint32_t resets_sent_ = 0;
+  std::map<FlagKey, std::uint32_t> reset_counts_;
+  bool take_count(const protocol::FlagDelta& delta);  // true: for our game
+  bool table_sent_ = false;  // as host: our snapshot (or FLAG_RESET) has gone out
   std::uint8_t host_number_ = 0;
   bool no_host_ = false;   // the last LOBBY_BANS carried lobby_bans::no_host (this connection)
   struct EarlyMessage {

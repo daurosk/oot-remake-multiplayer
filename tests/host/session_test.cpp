@@ -601,3 +601,246 @@ TEST_CASE("session: a long hold of the network lock is kept with its caller's li
   // Taken once.
   CHECK_FALSE(a.session.take_slow_hold().has_value());
 }
+
+// ---- design-progress-loss-0152 phase 3: a count change is added once, over drops and host changes ----
+
+namespace {
+constexpr FlagKey kKeys{0x5000u, 0};
+constexpr FlagKey kHearts{0xfbe01da1u, 0};  // PlayerStatus.MaxLife: a max rule whose rises add up (share_containers)
+
+class CountStore : public FakeStore {
+ public:
+  CountStore() {
+    keys(0);
+    hearts(12);
+  }
+  bool is_count(FlagKey key) override { return key == kKeys; }
+  bool is_max(FlagKey key) override { return key == kHearts; }
+  bool write_exact(const proto::FlagEntry& e) override { return FakeStore::write(e); }
+  bool write(const proto::FlagEntry& e) override {
+    if (key_of(e) == kHearts) {
+      const int value = static_cast<int>(e.value);
+      hearts(e.kind == proto::FlagKind::count_delta ? hearts() + value : std::max(hearts(), value));
+      return true;
+    }
+    if (e.kind != proto::FlagKind::count_delta) return FakeStore::write(e);
+    keys(std::max(0, keys() + static_cast<int>(e.value)));
+    return true;
+  }
+  void keys(int n) { values[kKeys] = proto::FlagEntry{kKeys, proto::FlagKind::int32, static_cast<std::uint32_t>(n)}; }
+  int keys() const { return static_cast<int>(values.at(kKeys).value); }
+  void hearts(int n) { values[kHearts] = proto::FlagEntry{kHearts, proto::FlagKind::int32, static_cast<std::uint32_t>(n)}; }
+  int hearts() const { return static_cast<int>(values.at(kHearts).value); }
+};
+
+struct CountPeer {
+  static SessionSettings settings() {
+    SessionSettings s;
+    s.shared = SharedFlags({kChest, kDoor, kKey, kKeys, kHearts});
+    return s;
+  }
+  CountPeer(std::uint16_t port, const std::string& name)
+      : client(config_for(port, name, 300)), session(client, settings()) {
+    test::make_game(memory);
+    session.share_containers(kHearts);
+    REQUIRE(client.start());
+  }
+  void step() {
+    last = session.frame(no_link ? std::optional<PlayerReading>() : PlayerReader(memory).read(), &store);
+    session.service();
+  }
+  bool up() { return last.connected && client.synced(); }
+  net::Client client;
+  Session session;
+  test::FakeMemory memory;
+  CountStore store;
+  FrameReport last;
+  bool no_link = false;
+};
+
+struct CountGame {
+  EnetLife enet;
+  coop::server::EnetServer server{any_port()};
+  std::vector<std::unique_ptr<CountPeer>> peers;
+
+  explicit CountGame(int players) {
+    REQUIRE(server.start());
+    for (int i = 0; i < players; ++i) {
+      peers.push_back(std::make_unique<CountPeer>(server.port(), "P" + std::to_string(i + 1)));
+      REQUIRE(until([&] { return peers.back()->up(); }));
+      if (i == 0) REQUIRE(until([&] { return peers[0]->last.hosting && server.session().flag_count() == 5; }));
+    }
+  }
+  bool until(const std::function<bool()>& done, int ms = 6000) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < end) {
+      server.service(1);
+      for (auto& p : peers) p->step();
+      if (done()) return true;
+    }
+    return false;
+  }
+  void find(int player, int by = 1) { peers[static_cast<std::size_t>(player)]->store.keys(keys(player) + by); }
+  int keys(int player) const { return peers[static_cast<std::size_t>(player)]->store.keys(); }
+  // The server goes silent until `player` has lost it: what that game sent before is still read after, its answer lost.
+  void cut(int player) {
+    CountPeer& p = *peers[static_cast<std::size_t>(player)];
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      p.step();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (p.last.connected && std::chrono::steady_clock::now() < end);
+    REQUIRE_FALSE(p.last.connected);
+  }
+  bool settled(int total) {
+    const bool there = until([&] {
+      return std::ranges::all_of(peers, [&](const auto& p) {
+        return p->up() && p->store.keys() == total && p->client.counts_owed() == 0;
+      });
+    }, 9000);
+    if (!there) {
+      for (const auto& p : peers) MESSAGE("keys " << p->store.keys() << ", owed " << p->client.counts_owed());
+    }
+    // And it stays so.
+    return there && !until([&] {
+      return std::ranges::any_of(peers, [&](const auto& p) { return p->store.keys() != total; });
+    }, 300);
+  }
+};
+}  // namespace
+
+TEST_CASE("session counts: gains and uses of three players at once add up") {
+  CountGame g(3);
+  g.find(0, 3);
+  REQUIRE(g.settled(3));
+  g.find(0, -1);
+  g.find(1, 1);
+  g.find(2, 1);
+  g.until([] { return false; }, 20);
+  g.find(1, 1);
+  g.find(1, -1);
+  g.find(2, -1);
+  CHECK(g.settled(3));
+  CHECK(g.server.session().stats().dropped() == 0);
+}
+
+TEST_CASE("session counts: a key found right before a guest's connection drops, and one in the drop, are both there once (H1)") {
+  CountGame g(2);
+  g.find(0, 2);
+  REQUIRE(g.settled(2));
+  g.find(1);
+  g.cut(1);
+  g.find(1);  // it plays on
+  CHECK(g.settled(4));
+  CHECK(g.server.session().stats().count_repeats >= 1);  // the first one's ack was the one lost
+}
+
+TEST_CASE("session counts: a save the game loaded in the drop is not play, the key found before it is (H4)") {
+  CountGame g(2);
+  g.find(0, 5);
+  REQUIRE(g.settled(5));
+  CountPeer& guest = *g.peers[1];
+  g.cut(1);
+  const auto steps = [&](int n) {
+    for (int i = 0; i < n; ++i) guest.session.frame(guest.no_link ? std::optional<PlayerReading>()
+                                                                  : PlayerReader(guest.memory).read(), &guest.store);
+  };
+  g.find(1);
+  steps(3);
+  guest.no_link = true;
+  steps(3);
+  guest.store.keys(1);  // an older save of its own
+  SUBCASE("in play again before it is back in") {
+    steps(2);
+    guest.no_link = false;
+    steps(3);
+  }
+  SUBCASE("still loading as it is back in") {
+    g.until([&] { return guest.up(); });
+    guest.no_link = false;
+  }
+  CHECK(g.settled(6));
+}
+
+TEST_CASE("session counts: the host leaves with a guest's key on its way: the next host, or that guest as host, has it (H1)") {
+  for (const int finder : {1, 2}) {  // 1 hosts next
+    CAPTURE(finder);
+    CountGame g(3);
+    g.find(0, 2);
+    REQUIRE(g.settled(2));
+    g.find(finder);
+    g.peers[static_cast<std::size_t>(finder)]->step();
+    g.peers[0]->client.stop();
+    g.peers.erase(g.peers.begin());
+    CHECK(g.settled(3));
+    g.find(0, -1);  // and play goes on
+    CHECK(g.settled(2));
+  }
+}
+
+TEST_CASE("session counts: many drops with changes on all sides lose nothing and add nothing twice") {
+  CountGame g(3);
+  g.find(0, 20);
+  REQUIRE(g.settled(20));
+  int total = 20;
+  std::uint32_t random = 12345;
+  const auto next = [&](int n) {
+    random = random * 1664525u + 1013904223u;
+    return static_cast<int>((random >> 16) % static_cast<std::uint32_t>(n));
+  };
+  for (int round = 0; round < 8; ++round) {
+    const auto play = [&] {
+      for (int i = 0; i < 3; ++i) {
+        const int who = next(3);
+        const int by = next(3) == 0 ? -1 : 1;
+        g.find(who, by);
+        total += by;
+        g.peers[static_cast<std::size_t>(who)]->step();
+        g.until([] { return false; }, next(4));
+      }
+    };
+    play();
+    const int who = 1 + next(2);
+    g.cut(who);
+    g.find(who);
+    ++total;
+    if (next(2) == 0) g.until([&] { return g.peers[static_cast<std::size_t>(who)]->up(); });
+    play();
+  }
+  CHECK(g.settled(total));
+}
+
+TEST_CASE("session counts: a heart container whose answer was lost in a drop is there once, for its finder too") {
+  CountGame g(2);
+  REQUIRE(g.settled(0));
+  CountStore& guest = g.peers[1]->store;
+  guest.hearts(16);
+  g.cut(1);
+  CHECK(g.settled(0));
+  CHECK(g.server.session().stats().count_repeats >= 1);
+  CHECK(g.peers[0]->store.hearts() == 16);
+  CHECK(guest.hearts() == 16);  // was 20: the owed rise on top of the total that had it, and a max rule never lowers
+  // Two at once still give two.
+  g.peers[0]->store.hearts(20);
+  guest.hearts(20);
+  CHECK(g.until([&] { return g.peers[0]->store.hearts() == 24 && guest.hearts() == 24; }));
+  CHECK(g.settled(0));
+  CHECK(guest.hearts() == 24);
+}
+
+TEST_CASE("session counts: a rejoined finder keeps its key while the host's answer waits (the host's game loads)") {
+  CountGame g(2);
+  g.find(0, 2);
+  REQUIRE(g.settled(2));
+  CountPeer& guest = *g.peers[1];
+  g.peers[0]->no_link = true;
+  g.until([] { return false; }, 100);
+  g.find(1);
+  g.cut(1);
+  REQUIRE(g.until([&] { return guest.up() && g.peers[0]->up(); }));
+  // Was 2 here: the join snapshot took the key back until the host's load was over.
+  CHECK_FALSE(g.until([&] { return g.keys(1) != 3; }, 400));
+  CHECK(guest.client.counts_owed() == 1);
+  g.peers[0]->no_link = false;
+  CHECK(g.settled(3));
+}

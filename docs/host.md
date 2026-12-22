@@ -157,7 +157,7 @@ What goes where:
 | From | To |
 |---|---|
 | sampler's `PLAYER_STATUS`, `PLAYER_SAMPLE` | `Client::send` |
-| watcher's `FLAG_SET` / `FLAG_STATE` (the game's own changes) | `Client::set_flags`, which sends `FLAG_SET`, or `FLAG_STATE` when the client hosts, and resends unanswered ones on a host change |
+| watcher's `FLAG_SET` / `FLAG_STATE` (the game's own changes) | `Client::set_flags`, which sends `FLAG_SET`, or `FLAG_STATE` when the client hosts, and resends unanswered ones on a host change; a count change goes as its own `FLAG_DELTA`, owed until acked, also over a drop ([protocol.md](protocol.md), "Counts") |
 | watcher's `FLAG_SNAPSHOT` parts | `Client::send_flag_snapshot`, whole |
 | every `message` event | presence |
 | `FLAG_SNAPSHOT` `message` events, every `flag_state` event | the watcher, at the next frame |

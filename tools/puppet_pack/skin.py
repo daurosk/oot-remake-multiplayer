@@ -60,7 +60,7 @@ def find_romfs(mod_dir):
         model_dir = os.path.join(cand, "Model")
         if os.path.isdir(model_dir) and any(n.startswith(("Weapon_Sword_", "Weapon_Sheath_", "Weapon_Shield_"))
                                             for n in os.listdir(model_dir)):
-            raise SkinError(f"{mod_dir}: weapon models without a body: a sword or sheath goes into the folder of the "
+            raise SkinError(f"{mod_dir}: weapon models without a body: a sword, shield or sheath goes into the folder of the "
                             "model it is made for, beside its body (romfs/Model/Player_Adult or Player_Child)")
         if os.path.isdir(model_dir) and any(n.startswith("Armor_") for n in os.listdir(model_dir)):
             # (review-0144-cf: a tunic set alone, said as such, not as a broken folder; phase 3 wears a tunic on the

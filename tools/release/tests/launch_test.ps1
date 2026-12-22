@@ -351,23 +351,6 @@ try {
     Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
     [void](Set-KitCoopModelEnv $cmoProfile)
     Check (-not (Test-Path (Join-Path $cmoActor 'Armor_Adult_Zora.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Player_Adult.pack.zs')) -eq 'pack own adult') 'coop-models P3: back to Link: the game''s own tunic again (the model''s file gone)'
-    # design-model-folder-weapons-0152: the model's sword is your own Link's too, the game's (or the pack's own) put back
-    # with Link; a sheath is never a self file.
-    foreach ($f in 'Weapon_Sword_Master', 'Weapon_Sword_Kokiri', 'Weapon_Sheath_070') { Write-File (Join-Path $cmoPack "coop_skin_self\SSLinkv2\$f.pack.zs") "model $f" }
-    Write-File (Join-Path $cmoActor 'Weapon_Sword_Kokiri.pack.zs') 'pack own kokiri'
-    Write-File (Join-Path $cmoPack 'coop_puppet.json') ('{"actors": [], "skins": [{"id": "SSLinkv2", "self_files": {' +
-        '"Pack/Actor/Player_Adult.pack.zs": "coop_skin_self/SSLinkv2/Player_Adult.pack.zs", ' +
-        '"Pack/Actor/Weapon_Sword_Master.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Sword_Master.pack.zs", ' +
-        '"Pack/Actor/Weapon_Sword_Kokiri.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Sword_Kokiri.pack.zs", ' +
-        '"Pack/Actor/Weapon_Sheath_070.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Sheath_070.pack.zs"}}]}')
-    Write-File (Join-Path $cmoProfile 'coop-model.txt') 'SSLinkv2'
-    [void](Set-KitCoopModelEnv $cmoProfile)
-    $cmoSaid = (Set-KitCoopModelEnv $cmoProfile 6>&1 | Out-String)
-    Check ((Get-Content -Raw (Join-Path $cmoActor 'Weapon_Sword_Master.pack.zs')) -eq 'model Weapon_Sword_Master' -and (Get-Content -Raw (Join-Path $cmoActor 'Weapon_Sword_Kokiri.pack.zs')) -eq 'model Weapon_Sword_Kokiri' -and -not (Test-Path (Join-Path $cmoActor 'Weapon_Sheath_070.pack.zs'))) 'coop-models weapons: your own Link holds the model''s swords (never a sheath file)'
-    Check ($cmoSaid -match 'Your model: SSLinkv2 \(adult; Kokiri Sword, Master Sword\)\.') "coop-models weapons: the start line names them [$cmoSaid]"
-    Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
-    [void](Set-KitCoopModelEnv $cmoProfile)
-    Check (-not (Test-Path (Join-Path $cmoActor 'Weapon_Sword_Master.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Weapon_Sword_Kokiri.pack.zs')) -eq 'pack own kokiri') 'coop-models weapons: back to Link: the swords from before again'
     # fix-custom-model-pause-preview-0152: the pause menu's own Link (PouchPlayer_<Age>) wears the model too, and is the
     # game's again (no file) with Link; a model of one age brings that age's only.
     Write-File (Join-Path $cmoPack 'coop_skin_self\SSLinkv2\PouchPlayer_Adult.pack.zs') 'menu adult'
@@ -381,6 +364,24 @@ try {
     Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
     [void](Set-KitCoopModelEnv $cmoProfile)
     Check (-not (Test-Path (Join-Path $cmoActor 'PouchPlayer_Adult.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Player_Adult.pack.zs')) -eq 'pack own adult') 'coop-models: back to Link: the pause menu Link is the game own again'
+    # design-model-folder-weapons-0152: the model's sword is your own Link's too, the game's (or the pack's own) put back
+    # with Link; a sheath is never a self file.
+    foreach ($f in 'Weapon_Sword_Master', 'Weapon_Sword_Kokiri', 'Weapon_Shield_Hylian', 'Weapon_Sheath_070') { Write-File (Join-Path $cmoPack "coop_skin_self\SSLinkv2\$f.pack.zs") "model $f" }
+    Write-File (Join-Path $cmoActor 'Weapon_Sword_Kokiri.pack.zs') 'pack own kokiri'
+    Write-File (Join-Path $cmoPack 'coop_puppet.json') ('{"actors": [], "skins": [{"id": "SSLinkv2", "self_files": {' +
+        '"Pack/Actor/Player_Adult.pack.zs": "coop_skin_self/SSLinkv2/Player_Adult.pack.zs", ' +
+        '"Pack/Actor/Weapon_Sword_Master.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Sword_Master.pack.zs", ' +
+        '"Pack/Actor/Weapon_Sword_Kokiri.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Sword_Kokiri.pack.zs", ' +
+        '"Pack/Actor/Weapon_Shield_Hylian.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Shield_Hylian.pack.zs", ' +
+        '"Pack/Actor/Weapon_Sheath_070.pack.zs": "coop_skin_self/SSLinkv2/Weapon_Sheath_070.pack.zs"}}]}')
+    Write-File (Join-Path $cmoProfile 'coop-model.txt') 'SSLinkv2'
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    $cmoSaid = (Set-KitCoopModelEnv $cmoProfile 6>&1 | Out-String)
+    Check ((Get-Content -Raw (Join-Path $cmoActor 'Weapon_Sword_Master.pack.zs')) -eq 'model Weapon_Sword_Master' -and (Get-Content -Raw (Join-Path $cmoActor 'Weapon_Sword_Kokiri.pack.zs')) -eq 'model Weapon_Sword_Kokiri' -and (Get-Content -Raw (Join-Path $cmoActor 'Weapon_Shield_Hylian.pack.zs')) -eq 'model Weapon_Shield_Hylian' -and -not (Test-Path (Join-Path $cmoActor 'Weapon_Sheath_070.pack.zs'))) 'coop-models weapons: your own Link holds the model''s swords and shield (never a sheath file)'
+    Check ($cmoSaid -match 'Your model: SSLinkv2 \(adult; Kokiri Sword, Master Sword, Hylian Shield\)\.') "coop-models weapons: the start line names them [$cmoSaid]"
+    Write-File (Join-Path $cmoProfile 'coop-model.txt') ''
+    [void](Set-KitCoopModelEnv $cmoProfile)
+    Check (-not (Test-Path (Join-Path $cmoActor 'Weapon_Sword_Master.pack.zs')) -and -not (Test-Path (Join-Path $cmoActor 'Weapon_Shield_Hylian.pack.zs')) -and (Get-Content -Raw (Join-Path $cmoActor 'Weapon_Sword_Kokiri.pack.zs')) -eq 'pack own kokiri') 'coop-models weapons: back to Link: the swords from before again'
     foreach ($v in 'LICHII_COOP_SKIN', 'LICHII_COOP_MODELS', 'LICHII_COOP_MODEL_FILE') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
     $pa526 = @(Get-KitPackArgs 'T' '' '')
     Check ($pa526.Count -ge 4 -and $pa526[0] -eq '-I' -and $pa526[1] -eq '-B' -and $pa526[2] -eq '-u' -and $pa526[3] -eq 'T') "row 526: the kit's pack command runs python -I -B -u <tool> [$pa526]"

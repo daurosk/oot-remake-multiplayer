@@ -455,6 +455,7 @@ local_coop_launch() {
             [[ -n $LOCAL_COOP_P1_COLOR ]] && export LICHII_COOP_COLOR=$LOCAL_COOP_P1_COLOR
         fi
         cd -- "${SQUADALA_PROGRAM%/*}" || exit 1
+        kit_game_preload   # (Steam's overlay back for the game alone: lib.sh kit_helper_env)
         exec "$SQUADALA_PROGRAM" "${args[@]}" </dev/null >"$log" 2>&1 9>&-
     ) &
     LOCAL_COOP_PID=$!

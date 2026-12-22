@@ -21,6 +21,47 @@ say() { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 warn() { printf 'Note: %s\n' "$*" >&2; }
 
+# --- Helper programs' environment (fix-linux-child-env-steam-0152, row 2098) ---------------------------------------
+# Started from Steam (a non-Steam game shortcut, Game Mode) the kit gets Steam's LD_PRELOAD (its 32- and 64-bit overlay:
+# each 64-bit helper's ld.so logged "ERROR: ld.so: object '.../steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot
+# be preloaded (wrong ELF class: ELFCLASS32): ignored."), Steam runtime folders in LD_LIBRARY_PATH (its libssl, libcurl,
+# libpython for programs that are not Steam's) and PYTHON* values. kit_helper_env (run below, so by every script that
+# sources lib.sh, before any helper): the scripts' python3, curl/wget, tar, zstd, unzip, xdg-open... get none of it.
+# Steam's LD_PRELOAD is kept in KIT_GAME_LD_PRELOAD for the game alone (kit_game, kit_game_preload): the overlay and
+# Steam Input in the game are wanted. A start outside Steam has none of these: nothing changes. The module's helpers
+# get the same rules from hookshot/src/coop_child_env.h (the same Steam folder words).
+kit_steam_runtime_dir() {   # DIR: a folder of Steam's runtime or client
+    case $1 in *steamrt* | *steam-runtime* | *ubuntu12_32* | *ubuntu12_64* | *pressure-vessel* | */.steam/* | */Steam/*) return 0 ;; esac
+    return 1
+}
+kit_helper_env() {
+    if [[ -n ${LD_PRELOAD+x} ]]; then
+        [[ -n ${KIT_GAME_LD_PRELOAD+x} ]] || export KIT_GAME_LD_PRELOAD=$LD_PRELOAD
+        unset LD_PRELOAD
+    fi
+    if [[ -n ${LD_LIBRARY_PATH+x} ]]; then
+        local d kept='' parts=()
+        IFS=: read -r -a parts <<<"$LD_LIBRARY_PATH" || true
+        for d in ${parts[@]+"${parts[@]}"}; do
+            [[ -z $d ]] || kit_steam_runtime_dir "$d" || kept+=${kept:+:}$d
+        done
+        if [[ -n $kept ]]; then export LD_LIBRARY_PATH=$kept; else unset LD_LIBRARY_PATH; fi
+    fi
+    local v
+    for v in $(compgen -v PYTHON); do unset "$v"; done
+    return 0
+}
+# kit_game COMMAND...: runs the game with Steam's LD_PRELOAD back (none kept: as it is). kit_game_preload: the same in a
+# subshell that execs the game (local co-op's games).
+kit_game() {
+    if [[ -n ${KIT_GAME_LD_PRELOAD-} ]]; then LD_PRELOAD=$KIT_GAME_LD_PRELOAD "$@"; else "$@"; fi
+}
+kit_game_preload() {
+    if [[ -n ${KIT_GAME_LD_PRELOAD-} ]]; then export LD_PRELOAD=$KIT_GAME_LD_PRELOAD; fi
+    return 0
+}
+kit_helper_env
+
 # --- Free memory --------------------------------------------------------------------------------
 # What one game takes (docs/play-lan.md: "Each copy takes about 10 GB of RAM"; start-checks.ps1 on Windows).
 KIT_GAME_GB=10

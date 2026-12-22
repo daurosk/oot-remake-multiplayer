@@ -6253,7 +6253,7 @@ private:
         std::string name;
         ActorStamp stamp;
     };
-    // The "_GS" actors of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
+    // The seed's Skulltula items (IsGsItem) of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
     void GsWalk(Reader& r, const std::vector<GsFound>& found) {
         if (found.empty() && gs_items_.Empty()) {
             return;

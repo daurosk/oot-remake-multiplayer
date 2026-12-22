@@ -2,6 +2,7 @@
 #include "coop_world.h"
 #include "coop_dungeon.h"
 #include "coop_gold_mode.h"
+#include "coop_gs_item.h"
 #include "coop_pickups.h"
 #include "coop_seen.h"
 #include "coop_shop_sale.h"
@@ -212,15 +213,7 @@ bool IsSeedGoldDrop(std::string_view name) {
     // Not "Obj_Token_Gold_Fall": only a broken pot, crate, ... drops it (pot_slice/targets.rs actor_of; a Skulltula
     // that keeps its token drops Obj_Token_Gold, slice/skull_kit.rs kit_actor). As a Skulltula's token it was deleted
     // near a Skulltula taken before, and its pick-up went out as that Skulltula's.
-    if (!name.starts_with("Obj_")) {
-        return false;
-    }
-    for (const std::string_view suffix : {std::string_view("_GS"), std::string_view("_GH")}) {
-        if (name.size() > 4 + suffix.size() && name.ends_with(suffix)) {
-            return true;
-        }
-    }
-    return false;
+    return CoopGsItem::IsGsItem(name);
 }
 
 std::uint64_t TokenId(std::uint64_t skulltula_hash) {

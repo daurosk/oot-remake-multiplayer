@@ -24,7 +24,7 @@ constexpr bool kWorld =
     std::is_same_v<T, FlagSet> || std::is_same_v<T, FlagState> || std::is_same_v<T, FlagSnapshot> ||
     std::is_same_v<T, FlagReset> || std::is_same_v<T, FlagOrigin> || std::is_same_v<T, SaveAsk> ||
     std::is_same_v<T, SavePart> || std::is_same_v<T, FlagDigest> || std::is_same_v<T, FlagDigestAsk> ||
-    std::is_same_v<T, FlagLoad> ||
+    std::is_same_v<T, FlagLoad> || std::is_same_v<T, FlagDelta> || std::is_same_v<T, FlagDeltaAck> ||
     // Enemies, bosses and what players make: owners, copies, hits, hand-overs.
     std::is_same_v<T, ObjectPresent> || std::is_same_v<T, ObjectOwner> || std::is_same_v<T, HandoverAsk> ||
     std::is_same_v<T, HandoverState> || std::is_same_v<T, ObjectSpawn> || std::is_same_v<T, ObjectSample> ||

@@ -654,6 +654,13 @@ struct Stats {
   std::uint64_t load_acks = 0;
   std::uint64_t load_ack_refused = 0;
   std::uint64_t reset_fence_timed_out = 0;
+  // design-progress-loss-0152 phase 3: FLAG_DELTAs settled by the host's ack or by the server itself; sent again after
+  // that (answered here, never added twice); made before a host save load that set the count (not added); not passed on
+  // as the host's table was not in yet (sent again by their player).
+  std::uint64_t count_acks = 0;
+  std::uint64_t count_repeats = 0;
+  std::uint64_t count_fenced = 0;
+  std::uint64_t count_early = 0;
   // Proximity voice. Relayed ones count in relayed too.
   std::uint64_t voice_relayed = 0;      // VOICE_FRAME passed on (once per frame)
   std::uint64_t voice_out_of_range = 0; // a listener left out: too far from the speaker
@@ -1373,6 +1380,7 @@ class Session {
     // joined_us: when it joined, the start of reset_fence_us for loads made before (a guest's game only acks then).
     std::uint32_t load_acked = 0;
     std::uint64_t joined_us = 0;
+    std::uint32_t resets_in = 0;  // as host: its FLAG_RESETs the server took on this connection (FlagDelta::load)
     // The boss room its game says it is in (BOSS_ROOM; coop_boss.h's index),
     // and the BOSS_DIFFICULTY it was last told. boss_room_of: that room's scene (BOSS_ROOM's), so a scene change
     // into it keeps the room (issue 402: a load into the boss room sends BOSS_ROOM before the first sample).
@@ -1608,6 +1616,8 @@ class Session {
   void on_flag_set(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t received_us);
   void on_flag_state(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
   void on_flag_load(Connection& c, const protocol::FlagLoad& load);
+  void on_flag_delta(ConnectionId id, Connection& c, protocol::FlagDelta delta);
+  void on_flag_delta_ack(ConnectionId id, protocol::FlagDeltaAck ack);
   void on_flag_snapshot(ConnectionId id, Connection& c, const protocol::FlagSnapshot& part);
   // The host loaded a save (its FLAG_RESET; docs/flags.md, "Saves"). Every
   // session-wide state kept outside the flag table that the host's save
@@ -2249,6 +2259,26 @@ class Session {
   std::map<protocol::FlagKey, ResetFence> reset_fence_;
   std::uint32_t room_id_ = 0;   // this session's random id (FLAG_LOAD's room), never 0
   std::uint32_t load_seq_ = 0;  // the last load number given (one per relayed FLAG_RESET message)
+  // design-progress-loss-0152 phase 3: each game's changes of each count (FlagDelta stream, key): the last one settled,
+  // and the last one the others were told of (FLAG_ORIGIN). Kept over a host change and an emptied session, so a change
+  // sent again is never added twice; the oldest go past kMaxCountStreams.
+  struct CountSeen {
+    std::uint32_t settled = 0;
+    std::uint32_t told = 0;
+  };
+  using CountStream = std::pair<std::uint64_t, protocol::FlagKey>;
+  static constexpr std::size_t kMaxCountStreams = 4096;
+  std::map<CountStream, CountSeen> count_seen_;
+  std::deque<CountStream> count_order_;
+  CountSeen& count_seen(std::uint64_t stream, const protocol::FlagKey& key);
+  // The host's whole table is in (its snapshot or a FLAG_RESET since it hosts): only then is a count change passed to
+  // it. One that came before would be overwritten by the server's answer to that table. host_added_: the counts the
+  // server had no value for and took from that table.
+  bool host_table_in_ = false;
+  std::set<protocol::FlagKey> host_added_;
+  void set_host(std::optional<ConnectionId> id);
+  // The count's total as the server has it, as an ack's entry.
+  protocol::FlagEntry count_total(const protocol::FlagKey& key) const;
   std::set<std::uint8_t> reset_fence_logged_;  // players whose refusal was logged since the last reset
   std::set<std::uint8_t> reset_fence_timeout_logged_;  // players whose timed-out fence was logged since then
   // Shared objects, by id. Forgotten when no game has them loaded.

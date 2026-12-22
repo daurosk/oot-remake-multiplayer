@@ -139,6 +139,10 @@ struct FlagStats {
   // design-progress-loss-0152 phase 2: count changes that came while our game loaded, and those a save load dropped.
   std::uint64_t counts_waited = 0;
   std::uint64_t counts_dropped = 0;
+  // Phase 3: count changes acked to their player (FLAG_DELTA_ACK); counts whose last value moved with a save load made
+  // while not connected (H4).
+  std::uint64_t counts_acked = 0;
+  std::uint64_t away_loads_shifted = 0;
 };
 
 class FlagWatcher {
@@ -177,6 +181,9 @@ class FlagWatcher {
   // One emulated frame: writes what came in, then compares the shared flags
   // with last frame, and returns the messages to send, in order.
   std::vector<Outgoing> frame(FlagStore& store);
+  // design-progress-loss-0152 phase 3 (H4): instead of frame() while not connected, set_title() before it. no_link: no Link
+  // to read (a load). Reads our counts, writes nothing: a save loaded in the drop is then not taken as play at the rejoin.
+  void frame_away(FlagStore& store, bool no_link);
 
   // One-time pickups (docs/items.md, "One-time pickups"): a Gold Skulltula,
   // its token, a heart container or piece is a 64-bit-key flag keyed by the
@@ -711,7 +718,7 @@ class FlagWatcher {
 
  private:
   using Incoming = std::variant<protocol::FlagSet, protocol::FlagState, protocol::FlagSnapshot,
-                                protocol::FlagReset, protocol::FlagOrigin, protocol::FlagLoad>;
+                                protocol::FlagReset, protocol::FlagOrigin, protocol::FlagLoad, protocol::FlagDelta>;
   using Table = std::map<FlagKey, protocol::FlagEntry>;
 
   void handle(FlagStore& store, Incoming& message, Table& answers);
@@ -992,6 +999,16 @@ class FlagWatcher {
            (native_loads_ && title_load_due_);
   }
   void wait_count(const protocol::FlagEntry& delta);
+  // design-progress-loss-0152 phase 3: other players' count changes (FLAG_DELTA) taken and not acked yet: acked by the
+  // frame our game has them, with the new total. Forgotten with the counts that wait (reset(), set_role()).
+  std::vector<protocol::FlagDeltaAck> count_acks_;
+  void ack_counts(FlagStore& store, const Table& totals, std::vector<Outgoing>& out);
+  // H4 (frame_away): our counts as last read in play while not connected; a load began since.
+  Table away_counts_;
+  bool away_load_ = false;
+  // What a load in the drop changed a count by is the load's: last_ moves with it, so (game now - last_) stays what
+  // our game did in play.
+  void shift_away(const FlagKey& key, const protocol::FlagEntry& now);
   // Deltas that waited, now added; each named to the player it came from (the chat notices, the log).
   void add_waited(FlagStore& store, Table deltas);
   // H5: pickups a save load of ours took back (1 -> 0). The whole-table FLAG_RESET names these 0s, also the

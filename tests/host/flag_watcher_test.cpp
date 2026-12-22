@@ -6446,3 +6446,117 @@ TEST_CASE("flag watcher, host: the whole-table reset takes back a pickup the gro
   CHECK(theirs.get(had) == 0);
   CHECK(theirs.get(saved) == 1);
 }
+
+// ---- design-progress-loss-0152 phase 3: the host acks a count change once its game has it (FLAG_DELTA) ----
+
+namespace {
+proto::FlagDelta token_change(std::uint32_t seq, std::int32_t by) { return {2, 0xabcdu, seq, 0, token_delta(by)}; }
+
+// The acks and the tokens' totals of one frame's messages, in order: an ack as {seq, total}, a total as {0, total}.
+std::vector<std::pair<std::uint32_t, std::int32_t>> settled(const std::vector<Outgoing>& out) {
+  std::vector<std::pair<std::uint32_t, std::int32_t>> list;
+  for (const auto& m : decode(out)) {
+    if (const auto* ack = std::get_if<proto::FlagDeltaAck>(&m)) {
+      CHECK(ack->to_player == 2);
+      CHECK(ack->stream == 0xabcdu);
+      CHECK(ack->entry.kind == proto::FlagKind::int32);
+      list.emplace_back(ack->seq, static_cast<std::int32_t>(ack->entry.value));
+    } else if (const auto* state = std::get_if<proto::FlagState>(&m)) {
+      for (const auto& e : state->flags) {
+        if (e.key == kTokens) list.emplace_back(0, static_cast<std::int32_t>(e.value));
+      }
+    }
+  }
+  return list;
+}
+using Settled = std::vector<std::pair<std::uint32_t, std::int32_t>>;
+}  // namespace
+
+TEST_CASE("count acks: with the new total, before the FLAG_STATE of it") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::host);
+  w.frame(store);
+  CHECK(w.receive(token_change(1, 1)));
+  CHECK(settled(w.frame(store)) == Settled{{1, 6}, {0, 6}});
+  store.tokens(5);  // our game used one as another came: the total does not move, the answer still goes
+  CHECK(w.receive(token_change(2, 1)));
+  CHECK(settled(w.frame(store)) == Settled{{2, 6}, {0, 6}});
+  CHECK(w.frame(store).empty());
+  FlagWatcher player(token_shared(), FlagRole::player);
+  CHECK_FALSE(player.receive(token_change(3, 1)));
+}
+
+TEST_CASE("count acks: not while the change waits for a held write, a load or a run") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::host);
+  w.frame(store);
+  Settled got;
+  const auto frames = [&](int n) {
+    for (int i = 0; i < n; ++i) {
+      for (const auto& s : settled(w.frame(store))) got.push_back(s);
+    }
+  };
+  SUBCASE("a held write") {
+    store.no_room.insert(kTokens);
+    CHECK(w.receive(token_change(1, 1)));
+    frames(5);
+    CHECK(got.empty());
+    store.no_room.clear();
+    frames(2);
+  }
+  SUBCASE("a load") {
+    w.set_loading(true);
+    frames(2);
+    CHECK(w.receive(token_change(1, 1)));
+    frames(5);
+    CHECK(got.empty());
+    w.set_loading(false);
+    frames(FlagWatcher::kSettleFrames + 4);
+  }
+  SUBCASE("a run") {
+    w.set_run(true);
+    CHECK(w.receive(token_change(1, 1)));
+    frames(5);
+    CHECK(got.empty());
+    w.set_run(false);
+    frames(FlagWatcher::kSettleFrames + 4);
+  }
+  CHECK(store.tokens() == 6);
+  CHECK(got == Settled{{1, 6}, {0, 6}});
+}
+
+TEST_CASE("count acks: a change not added at a reconnect is forgotten, as its player sends it again") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::host);
+  w.frame(store);
+  w.set_loading(true);
+  w.frame(store);
+  CHECK(w.receive(token_change(1, 1)));
+  w.frame(store);
+  w.reset();
+  w.set_loading(false);
+  for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) CHECK(settled(w.frame(store)).empty());
+  CHECK(store.tokens() == 5);
+  CHECK(w.receive(token_change(1, 1)));
+  CHECK(settled(w.frame(store)) == Settled{{1, 6}, {0, 6}});
+}
+
+TEST_CASE("count acks: a load that decides answers what it dropped with the save's count") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::host);
+  w.set_native_loads(true);
+  for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) w.frame(store);
+  w.note_save_load_start();
+  w.frame(store);
+  CHECK(w.receive(token_change(1, 1)));
+  w.frame(store);
+  store.tokens(2);
+  w.note_save_loaded(false, false);
+  Settled got;
+  for (int i = 0; i < FlagWatcher::kSettleFrames + 10; ++i) {
+    for (const auto& s : settled(w.frame(store))) got.push_back(s);
+  }
+  CHECK(store.tokens() == 2);
+  REQUIRE(!got.empty());
+  CHECK(got.front() == std::pair<std::uint32_t, std::int32_t>{1, 2});
+}

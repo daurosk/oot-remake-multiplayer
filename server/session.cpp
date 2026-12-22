@@ -758,7 +758,7 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   // The first player in hosts. The joiner learns who hosts, then gets the
   // whole flag table, both on the progress channel and so before any
   // FLAG_STATE relayed after this.
-  if (!host_) host_ = id;
+  if (!host_) set_host(id);
   send(id, kChannelProgress, Host{connections_.at(*host_).number});
   // PvP on: told at join, after HOST. Off is not told: every
   // game starts each connection with PvP off (docs/protocol.md, "PvP").
@@ -1120,6 +1120,14 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   }
   if (const auto* load = std::get_if<FlagLoad>(&message)) {
     on_flag_load(c, *load);
+    return;
+  }
+  if (const auto* delta = std::get_if<FlagDelta>(&message)) {
+    on_flag_delta(id, c, *delta);
+    return;
+  }
+  if (const auto* ack = std::get_if<FlagDeltaAck>(&message)) {
+    on_flag_delta_ack(id, *ack);
     return;
   }
   if (std::holds_alternative<SaveAsk>(message) || std::holds_alternative<SavePart>(message)) {
@@ -2470,6 +2478,8 @@ void Session::on_flag_state(ConnectionId id, Connection& c, Message& message, st
     // One load number a message: each part of a long reset its own, so a guest's ack names the parts it applied.
     reset->load = ++load_seq_;
     c.load_acked = load_seq_;  // the host's game made it (a host that becomes a guest later is not fenced by it)
+    ++c.resets_in;
+    host_table_in_ = true;     // (a table asked for before the save was in goes out as FLAG_RESET)
     on_host_reset(flags, reset->load, now_us);
   }
   set_sender(message, c.number);
@@ -2624,6 +2634,7 @@ void Session::on_flag_snapshot(ConnectionId id, Connection& c, const FlagSnapsho
       // Sent on even past max_flags, as a FLAG_STATE past it would be.
       keep_flag(e);
       added.flags.push_back(e);
+      if (e.kind == FlagKind::int32) host_added_.insert(e.key);
     } else if (!(it->second == e)) {
       ++stats_.flag_clashes;
       kept.flags.push_back(it->second);
@@ -2631,6 +2642,113 @@ void Session::on_flag_snapshot(ConnectionId id, Connection& c, const FlagSnapsho
   }
   if (!added.flags.empty()) send_to_others(id, kChannelProgress, added);
   if (!kept.flags.empty()) send(id, kChannelProgress, kept);
+  if (part.part + 1 == part.part_count) host_table_in_ = true;
+}
+
+void Session::set_host(std::optional<ConnectionId> id) {
+  host_ = id;
+  host_table_in_ = false;
+  host_added_.clear();
+}
+
+// design-progress-loss-0152 phase 3 (docs/protocol.md, "Counts"): a count change is added once, whatever drops on the way.
+Session::CountSeen& Session::count_seen(std::uint64_t stream, const FlagKey& key) {
+  const auto [it, fresh] = count_seen_.try_emplace({stream, key});
+  if (fresh) {
+    count_order_.push_back(it->first);
+    if (count_order_.size() > kMaxCountStreams) {
+      count_seen_.erase(count_order_.front());
+      count_order_.pop_front();
+    }
+  }
+  return it->second;
+}
+
+FlagEntry Session::count_total(const FlagKey& key) const {
+  const auto it = flags_.find(key);
+  if (it != flags_.end() && it->second.kind == FlagKind::int32) return it->second;
+  return FlagEntry{key, FlagKind::count_delta, 0};
+}
+
+void Session::on_flag_delta(ConnectionId id, Connection& c, FlagDelta delta) {
+  if (!host_) return;
+  const FlagKey key = delta.entry.key;
+  CountSeen& seen = count_seen(delta.stream, key);
+  const auto answer = [&] {
+    seen.settled = std::max(seen.settled, delta.seq);
+    send(id, kChannelProgress, FlagDeltaAck{c.number, delta.stream, delta.seq, count_total(key)});
+  };
+  if (delta.seq <= seen.settled) {  // its ack was lost
+    ++stats_.count_repeats;
+    answer();
+    return;
+  }
+  if (!same_game(id, *host_)) {
+    // Made in the game a host save load replaced: the save's count stands (on_flag_set's fence, by the change's own
+    // number, so nothing waits and nothing times out).
+    const auto fence = reset_fence_.find(key);
+    if (fence != reset_fence_.end() && fence->second.load > delta.load) {
+      ++stats_.count_fenced;
+      answer();
+      return;
+    }
+  }
+  if (!host_table_in_) {
+    ++stats_.count_early;
+    return;
+  }
+  if (id == *host_) {
+    // Made while it was a player, never answered by the host of then: in its game and so in its table, but the
+    // server's value won over that (on_flag_snapshot). Added to that value here; a count the server took from this
+    // host's own table has it already.
+    ++stats_.count_acks;
+    const auto it = flags_.find(key);
+    if (it != flags_.end() && it->second.kind == FlagKind::int32 && !host_added_.contains(key)) {
+      const std::int64_t sum = std::int64_t{static_cast<std::int32_t>(it->second.value)} +
+                               static_cast<std::int32_t>(delta.entry.value);
+      it->second.value = static_cast<std::uint32_t>(static_cast<std::int32_t>(
+          std::clamp<std::int64_t>(sum, 0, std::numeric_limits<std::int32_t>::max())));
+      answer();
+      send_to_others(id, kChannelProgress, FlagState{c.number, {it->second}});
+      return;
+    }
+    answer();
+    return;
+  }
+  delta.player_number = c.number;
+  delta.load = connections_.at(*host_).resets_in;
+  const FlagOrigin origin{c.number, {delta.entry}};
+  send(*host_, kChannelProgress, delta);
+  ++stats_.flag_relayed;
+  ++stats_.relayed;
+  if (delta.seq <= seen.told) return;  // sent again: the others know who
+  seen.told = delta.seq;
+  std::vector<std::uint8_t> bytes;
+  if (encode(Message{origin}, bytes) != Error::none) return;
+  for (const auto& [other_id, other] : connections_) {
+    if (other.number != c.number && other_id != *host_ && other.state == State::joined) {
+      actions_.push_back(SendAction{other_id, kChannelProgress, bytes});
+      ++stats_.origins_sent;
+    }
+  }
+}
+
+void Session::on_flag_delta_ack(ConnectionId id, FlagDeltaAck ack) {
+  if (id != host_) {
+    ++stats_.flag_refused;
+    return;
+  }
+  ++stats_.count_acks;
+  CountSeen& seen = count_seen(ack.stream, ack.entry.key);
+  seen.settled = std::max(seen.settled, ack.seq);
+  // With its total in one step: a host gone between the two would leave a change settled that no count has.
+  if (ack.entry.kind == FlagKind::int32) {
+    keep_flag(ack.entry);
+  } else {
+    ack.entry = count_total(ack.entry.key);
+  }
+  const auto target = connection_of(ack.to_player);
+  if (target && *target != id) send(*target, kChannelProgress, ack);
 }
 
 bool Session::keep_flag(const FlagEntry& e) {
@@ -6773,7 +6891,7 @@ void Session::remove_player(ConnectionId id, LeaveReason reason, std::uint64_t n
   if (player_count() == 0) {
     session_game_build_.clear();
     session_release_.clear();
-    host_.reset();
+    set_host(std::nullopt);
     pvp_ = config_.pvp;
     pvp_set_by_ = 0;
     party_wait_ = config_.party_wait;
@@ -6826,7 +6944,7 @@ void Session::remove_player(ConnectionId id, LeaveReason reason, std::uint64_t n
         next = other;
       }
     }
-    host_ = next;
+    set_host(next);
     const std::uint8_t number = connections_.at(*host_).number;
     send_to_others(id, kChannelProgress, Host{number});
     log("player " + std::to_string(number) + " hosts now");

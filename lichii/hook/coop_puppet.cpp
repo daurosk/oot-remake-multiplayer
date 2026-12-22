@@ -1035,6 +1035,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             d.rotation = t.rotation;
             d.show = Show::hide;
             d.why = "look donor";
+            d.slide = t.slide;  // P5: shown again mid-slide it goes on from there
             d.gear = t.gear;  // its worn pieces are the real Player's gear textures
             d.color = t.color;
         }
@@ -1970,7 +1971,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 } else if (t->show == Show::hide && ThirdLetGoFirst(slot, "hidden")) {
                     // lift-model-b step 2: a carrier's Lifter holds it: parked once it let go (ThirdHoldCall).
                 } else if (t->show == Show::hide) {
-                    slot.smooth.Set(t->position);  // out of sight: comes back where they are
+                    slot.smooth.Set(SlidPlace(*t));  // out of sight: comes back where they are
                     slot.follow.Reset();
                     slot.meter.Reset();
                     Vec3 parked = t->position;
@@ -2076,7 +2077,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         " of it): not drawn until it runs again (it would hang where it was)");
                 }
                 if (slot.native_hidden) {
-                    slot.smooth.Set(t->position);  // (as a hide: comes back where they are)
+                    slot.smooth.Set(SlidPlace(*t));  // (as a hide: comes back where they are)
                     slot.follow.Reset();
                     slot.meter.Reset();
                     slot.meter_skip = true;  // (issue 194: not drawn meanwhile, no snap to measure)
@@ -2404,7 +2405,7 @@ void Director::StandInFrame(Slot& slot, Guest& guest, const Target& t, std::uint
         }
     }
     if (t.show == Show::hide) {
-        slot.smooth.Set(t.position);  // out of sight: comes back where they are
+        slot.smooth.Set(SlidPlace(t));  // out of sight: comes back where they are
         slot.follow.Reset();
         slot.turner.Reset();
         Vec3 parked = t.position;
@@ -2413,11 +2414,13 @@ void Director::StandInFrame(Slot& slot, Guest& guest, const Target& t, std::uint
         meter.Wrote(parked, std::nullopt, false);
     } else {
         const bool held = t.show == Show::hold;
-        if (at) slot.smooth.Spawned(*at, t.position);  // a new actor: eased from where the game made it
+        const Vec3 slid = SlidPlace(t);  // P5: a posed body
+        const std::optional<Vec3> velocity = SlidVelocity(t);
+        if (at) slot.smooth.Spawned(*at, slid);  // a new actor: eased from where the game made it
         const double even_ms = cadence_.At(now_ms);
-        Vec3 place = t.position;
-        if (t.velocity && !held) {
-            place = slot.follow.Step(t.position, *t.velocity, input_.made_ms, even_ms);
+        Vec3 place = slid;
+        if (velocity && !held) {
+            place = slot.follow.Step(slid, *velocity, input_.made_ms, even_ms);
         } else {
             slot.follow.Reset();
         }
@@ -8467,6 +8470,9 @@ void Director::ClothProbe(Guest& guest, std::uint64_t actor, const std::string& 
 void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint64_t now_ms) {
     const std::string who = "P" + std::to_string(slot.number);
     const bool held = target.show == Show::hold;
+    // design-sync-smoothness-0152 P5: every slot drawn here is posed by us (a puppet, a donor), so it takes the slide.
+    const Vec3 slid = SlidPlace(target);
+    const std::optional<Vec3> velocity = SlidVelocity(target);
     Vec3 at{};
     std::optional<Vec3> read;
     // Row 312 round 8 (CoopLiftPlayer::LiftKeyed): only the slot drawing a player's liftable copy keeps that
@@ -8702,18 +8708,17 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
             Say(who + " snap " + std::to_string(*snap).substr(0, 5) + " m (" +
                 (*snap >= CoopSnap::kWarpM ? std::string("warp") : ShowText(target.show)) + ")");
         }
-        slot.smooth.Spawned(at, target.position);  // a new puppet: eased from where the game made it (no spawn pop)
+        slot.smooth.Spawned(at, slid);  // a new puppet: eased from where the game made it (no spawn pop)
     }
     // jitter-b (coop_follow.h): their place taken to this game frame and followed in even
     // steps. Held (their cutscene) it is drawn where the samples say, as before.
-    Vec3 place = target.position;
-    Vec3 raw = target.position;
+    Vec3 place = slid;
+    Vec3 raw = slid;
     // jitter-2: at the even frame time (coop_follow.h Cadence), so each frame's step is even.
     const double even_ms = cadence_.At(now_ms);
-    if (target.velocity && !held) {
-        place = slot.follow.Step(target.position, *target.velocity, input_.made_ms, even_ms);
-        raw = slot.raw_follow.Step(target.position, *target.velocity, input_.made_ms,
-                                   static_cast<double>(now_ms));
+    if (velocity && !held) {
+        place = slot.follow.Step(slid, *velocity, input_.made_ms, even_ms);
+        raw = slot.raw_follow.Step(slid, *velocity, input_.made_ms, static_cast<double>(now_ms));
     } else {
         slot.follow.Reset();
         slot.raw_follow.Reset();
@@ -8765,10 +8770,9 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
     }
     // idle-twitch's proof line: while they stand still, how much the puppet still moves ('drawn')
     // and how much the place handed in does ('handed in': their sender's and presence's noise).
-    const bool still = target.velocity && !held &&
-                       std::hypot((*target.velocity)[0], (*target.velocity)[1], (*target.velocity)[2]) <
-                           CoopFollow::kIdleSpeed;
-    if (const auto r = slot.stillness.Step(still, target.position, target.turn, drawn, turned, now_ms)) {
+    const bool still = velocity && !held &&
+                       std::hypot((*velocity)[0], (*velocity)[1], (*velocity)[2]) < CoopFollow::kIdleSpeed;
+    if (const auto r = slot.stillness.Step(still, slid, target.turn, drawn, turned, now_ms)) {
         constexpr float kDeg = 57.29578f;
         char buf[200];
         std::snprintf(buf, sizeof(buf),
@@ -8830,8 +8834,8 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
                 gave_way = true;
             }
         }
-        if (target.velocity && !held) {
-            in.velocity = *target.velocity;
+        if (velocity && !held) {
+            in.velocity = *velocity;
         }
         in.dt = static_cast<float>(cadence_.PeriodMs() / 1000.0);
         in.jump = jump > 0.0f || !slot.body_last;
@@ -9594,6 +9598,8 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         }
         t.position = r.position;
         t.velocity = r.velocity;
+        t.slide = r.slide;
+        t.slide_velocity = r.slide_velocity;
         t.sample_age_ms = r.sample_age_ms;
         if (r.rotation) {
             t.rotation = QuatToMatrix(*r.rotation);
@@ -11751,6 +11757,8 @@ std::vector<Remote> CollectShown(coop::presence::Presence& p, std::uint64_t serv
         r.number = n;
         r.position = pose->position;
         r.velocity = pose->velocity;
+        r.slide = pose->slide;
+        r.slide_velocity = pose->slide_velocity;
         r.rotation = pose->rotation;
         r.fade = pose->fade;
         if (const auto* player = p.player(n)) {

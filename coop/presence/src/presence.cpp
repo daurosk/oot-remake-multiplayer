@@ -183,6 +183,7 @@ SampleResult Player::add(const protocol::PlayerSample& in) {
   // Taken before the drawing checks, so a scene change in a sample too late
   // to draw is still used.
   if (in.scene && (!scene_sequence_ || sequence_after(t.sequence, *scene_sequence_))) {
+    if (scene_ && *scene_ != *in.scene) scene_from_ = t.sequence;
     scene_ = in.scene;
     scene_sequence_ = t.sequence;
   }
@@ -313,6 +314,58 @@ std::optional<Pose> Player::pose_at(std::uint64_t show_us, const Settings& setti
   return pose;
 }
 
+// design-sync-smoothness-0152 P5: a hole in the samples ran the pose on, held it, then put it where the next sample
+// says in one frame. That jump goes into an offset that dies away (blend.hpp JumpBlend). Only a move right after a
+// guess (extrapolated, held) is one: between two joined samples the samples themselves say how it moved, so a real
+// teleport of the player there is shown at once.
+void Player::slide(std::optional<Pose>& pose, std::uint64_t now_us, const Settings& settings) {
+  // An older time than the last one drawn: a clock step (start afresh), or a caller a moment behind (a look only).
+  constexpr std::uint64_t kClockStepUs = 250'000;
+  const auto reset = [this] {
+    blend_.Reset();
+    guessed_ = false;
+    guess_speed_ = 0.0f;
+  };
+  if (!pose || !(pose->fade > 0.0f)) {  // not on screen: it comes back where its player is
+    reset();
+    return;
+  }
+  if (scene_from_) {  // the first pose of a new scene: no slide from the last one
+    const Sample* base = nullptr;
+    for (const Sample& s : samples_) {
+      if (s.time.server_time_us > pose->at_us) break;
+      base = &s;
+    }
+    if (base != nullptr && !sequence_after(*scene_from_, base->time.sequence)) {
+      scene_from_.reset();
+      reset();
+    }
+  }
+  const float scale = std::isfinite(settings.velocity_scale) && settings.velocity_scale > 0.0
+                          ? to_float(settings.velocity_scale)
+                          : 1.0f;
+  const auto fill = [&](const Vec3& speed) {
+    pose->slide = blend_.offset;
+    for (std::size_t k = 0; k < 3; ++k) pose->slide_velocity[k] = speed[k] / scale;
+  };
+  if (blend_.has && now_us < blend_.at_us) {
+    if (blend_.at_us - now_us <= kClockStepUs) {
+      fill({});
+      return;
+    }
+    reset();
+  }
+  const bool guess = pose->how != How::interpolated;
+  const float speed = blend::Length(pose->velocity) * scale;
+  constexpr float kAnySpeed = 1e9f;  // the samples explain the whole move
+  const float explained = guessed_ ? (std::max)(speed, guess_speed_) : kAnySpeed;
+  Vec3 decay{};
+  blend_.Draw(pose->position, Vec3{}, explained, now_us, blend::kBlendMaxM, &decay);
+  fill(decay);
+  guessed_ = guess;
+  guess_speed_ = speed;
+}
+
 Presence::Presence(Settings settings) : settings_(settings) {}
 
 Player* Presence::find(std::uint8_t number) {
@@ -409,7 +462,9 @@ std::optional<Pose> Presence::shown(std::uint8_t number, std::uint64_t server_no
   const std::uint64_t delay = p->delay_.step(server_now_us, settings_.show_delay_us);
   const std::uint64_t show_us = server_now_us > delay ? server_now_us - delay : 0;
   if (!p->last_shown_us_ || show_us > *p->last_shown_us_) p->last_shown_us_ = show_us;
-  return p->pose_at(show_us, settings_);
+  std::optional<Pose> pose = p->pose_at(show_us, settings_);
+  p->slide(pose, server_now_us, settings_);
+  return pose;
 }
 
 void Presence::seen(std::uint8_t number, std::uint64_t sample_us, std::uint64_t server_now_us) {

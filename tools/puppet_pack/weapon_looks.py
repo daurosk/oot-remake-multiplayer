@@ -25,7 +25,8 @@ class Piece:
     """A held piece's ELink user: the bone its looks sit on (None: the actor's root, as the game's own Hookshot
     assets), the length of its blade / shaft along +Z from that bone (0: every leaf on the bone), a scale on every
     leaf, and the kinds of look it wears (exactly those an item row of the arsenal gives it: test_elink.py).
-    looks: this user's own sets for a kind, in place of LOOKS (phase 5: a bomb already shows its fuse)."""
+    looks: this user's own sets for a kind, in place of LOOKS (phase 5: a bomb already shows its fuse). A set there may
+    carry a fourth item, leaf params laid over the ones leaves() makes."""
 
     def __init__(self, bone, length, scale, kinds, looks=None):
         self.bone, self.length, self.scale, self.kinds = bone, length, scale, tuple(kinds)
@@ -33,14 +34,26 @@ class Piece:
 
 
 ALL = KINDS
+# Two swords wear a theme of their own as Edge (design-element-fx-0152 P1); without its `looks=` in PIECES a sword is
+# back on the shared Edge. Only sets that keep emitting: the Farore's Wind and spin-cut light sets are single bursts.
+# Master Sword, light: the light arrow's own glow along the blade (its scale in the game: 0.9) + its flight trail at the tip.
+LIGHT_EDGE = [("Wpn_ItemArrowLight_ChargeLoop_01", 0.6, 0.9), ("Wpn_ArrowLight_Trail_00", 0.95, 0.6)]
+# Kokiri Sword, forest: Kokiri Forest's glowing insects and falling green leaves. The game spreads both over metres
+# around the camera (insects 6 x 5 x 6 m; leaves a 4.5 m circle, 4.75 m up and 7.5 m ahead of their origin), so here
+# EmitterVolumeScale brings the spread to the blade (the particles keep their size) and the leaves' position takes
+# their emitter's offset back, leaving them 0.2 m over the blade.
+LEAF_UP, LEAF_AHEAD = 4.75, 7.5
+FOREST_EDGE = [("Env_KokiriForest_Insect", 0.5, 1.0, {"EmitterVolumeScale": 0.08}),
+               ("Env_LeafFall_Ply_00", 0.5, 1.0, {"EmitterVolumeScale": 0.08, "PositionY": round(0.2 - LEAF_UP, 4),
+                                                  "PositionZ": round(0.225 + LEAF_AHEAD, 4)})]
 # Weapon user -> Piece. Bones and lengths read from the game's models (Model/<project>.bfres.zs skeletons) and the
 # users' own assets (ELink2): swords, stick, hammer and shields have Skl_Root (the stick's tip Effect_0 is +0.48 Z
 # from it, where its own fire sits); the hammer's Skl_Root is its head (+0.555 Z from Root); the boomerang's own trail
 # sits on Bind_A, the slingshot has Skl_Root (its seed point Ph_DekuSeed_1 is the game's Shoot bone); the Hookshot's
 # assets name no bone. First values, tuned on the owner's shots (design N3, P4 "a model's root sits badly").
 PIECES = {
-    "Weapon_Sword_Kokiri": Piece(BONE, 0.45, 1.0, ALL),
-    "Weapon_Sword_Master": Piece(BONE, 0.8, 1.0, ALL),
+    "Weapon_Sword_Kokiri": Piece(BONE, 0.45, 1.0, ALL, looks={"Edge": FOREST_EDGE}),
+    "Weapon_Sword_Master": Piece(BONE, 0.8, 1.0, ALL, looks={"Edge": LIGHT_EDGE}),
     "Weapon_Sword_Biggoron": Piece(BONE, 1.1, 1.0, ALL),
     "Weapon_Sword_Giant": Piece(BONE, 1.1, 1.0, ALL),
     "Weapon_Sword_BrokenGiant": Piece(BONE, 0.45, 1.0, ALL),
@@ -122,7 +135,7 @@ def leaves(piece, kind):
     if not isinstance(piece, Piece):
         piece = Piece(BONE, piece, 1.0, ALL)
     out = []
-    for eset, share, scale in piece.looks.get(kind, LOOKS[kind]):
+    for eset, share, scale, *more in piece.looks.get(kind, LOOKS[kind]):
         leaf = {"RuntimeAssetName": eset}
         if piece.bone:
             leaf["Bone"] = piece.bone
@@ -130,6 +143,8 @@ def leaves(piece, kind):
         leaf["PositionZ"] = round(piece.length * share, 4)
         leaf["BitFlag"] = elink.Raw(BITFLAG)
         leaf["ModelAlphaLink"] = 1
+        for params in more:
+            leaf.update(params)
         out.append(leaf)
     return out
 
@@ -196,7 +211,7 @@ def aura_table():
 
 
 def sets():
-    own = [s for p in PIECES.values() for looks in p.looks.values() for s, _, _ in looks]
+    own = [s for p in PIECES.values() for looks in p.looks.values() for s, *_ in looks]
     return sorted({s for looks in LOOKS.values() for s, _, _ in looks} | set(own) | {lf[0] for lv in AURAS.values() for lf in lv})
 
 

@@ -87,13 +87,13 @@ TEST_CASE("slewed time: first estimate taken at once, then slewed 2 %, reset for
   CHECK_FALSE(s.started());
   CHECK(s.offset(1'000'000, 5'000) == 5'000);  // the first: taken at once
   CHECK(s.steps() == 1u);
-  CHECK(s.offset(1'100'000, 5'000) == 5'000);
+  CHECK(s.offset(4'100'000, 5'000) == 5'000);  // settled (kSettleUs)
   // The estimator drops 4 ms: 100 ms of local time pays 2 ms.
-  CHECK(s.offset(1'200'000, 1'000) == 3'000);
-  CHECK(s.offset(1'300'000, 1'000) == 1'000);
-  CHECK(s.offset(1'400'000, 1'000) == 1'000);
+  CHECK(s.offset(4'200'000, 1'000) == 3'000);
+  CHECK(s.offset(4'300'000, 1'000) == 1'000);
+  CHECK(s.offset(4'400'000, 1'000) == 1'000);
   // A rise slews too.
-  CHECK(s.offset(1'450'000, 3'000) == 2'000);
+  CHECK(s.offset(4'450'000, 3'000) == 2'000);
   CHECK(s.steps() == 1u);
   s.reset();
   CHECK_FALSE(s.started());
@@ -103,30 +103,54 @@ TEST_CASE("slewed time: first estimate taken at once, then slewed 2 %, reset for
 TEST_CASE("slewed time: frequent small reads still slew (the remainder is kept)") {
   SlewedTime s;
   s.offset(0, 0);
+  s.offset(4'000'000, 0);  // settled
   std::int64_t shown = 0;
-  for (std::uint64_t t = 1; t <= 100'000; ++t) shown = s.offset(t, 100'000);  // a read every us for 100 ms
+  for (std::uint64_t t = 1; t <= 100'000; ++t) shown = s.offset(4'000'000 + t, 100'000);  // a read every us for 100 ms
   CHECK(shown == 2'000);  // 2 % of 100 ms, though each read alone pays 0.02 us
 }
 
 TEST_CASE("slewed time: a difference over 250 ms steps once") {
   SlewedTime s;
   s.offset(0, 0);
-  CHECK(s.offset(1'000, static_cast<std::int64_t>(SlewedTime::kMaxSlewUs)) == 20);  // at the bound: slewed
-  CHECK(s.offset(2'000, 2'000'000) == 2'000'000);  // 2 s off: one step
+  s.offset(4'000'000, 0);  // settled
+  CHECK(s.offset(4'001'000, static_cast<std::int64_t>(SlewedTime::kMaxSlewUs)) == 20);  // at the bound: slewed
+  CHECK(s.offset(4'002'000, 2'000'000) == 2'000'000);  // 2 s off: one step
   CHECK(s.steps() == 2u);
   CHECK(s.largest_step_us() == 2'000'000u - 20u);
-  CHECK(s.offset(3'000, -2'000'000) == -2'000'000);  // back 4 s: one step
+  CHECK(s.offset(4'003'000, -2'000'000) == -2'000'000);  // back 4 s: one step
 }
 
 TEST_CASE("slewed time: a local clock that goes back gives no budget and no wrap") {
   SlewedTime s;
   s.offset(1'000'000, 0);
-  CHECK(s.offset(900'000, 10'000) == 0);
-  CHECK(s.offset(950'000, 10'000) == 1'000);
+  s.offset(5'000'000, 0);  // settled
+  CHECK(s.offset(4'900'000, 10'000) == 0);
+  CHECK(s.offset(4'950'000, 10'000) == 1'000);
+}
+
+// A join let in after 400 ms: the WELCOME sample is 200 ms ahead, under the step bound. At 2 % the time was wrong for
+// 10 s (review of phase 1); the settle rate is through within 1.1 s, and the time never stands still or goes back.
+TEST_CASE("server time after a quick yes: settles in about a second, always forward") {
+  ClockEstimator e;
+  e.add(*clock_sample(0, 420'000, 440'000));  // 200 ms ahead
+  SlewedTime s;
+  std::uint64_t last = apply_offset(440'000, s.offset(440'000, *e.offset_us()));
+  CHECK(last == 640'000);
+  e.add(*clock_sample(440'000, 460'000, 480'000));  // the first PONG: offset 0
+  REQUIRE(e.offset_us() == 0);
+  for (std::uint64_t now = 456'000; now <= 1'560'000; now += 16'000) {
+    const std::uint64_t read = apply_offset(now, s.offset(now, *e.offset_us()));
+    REQUIRE(read - last >= 12'799u);  // 80 % of the frame (and a us of rounding)
+    REQUIRE(read - last <= 16'000u);
+    last = read;
+  }
+  CHECK(s.offset(1'560'000, *e.offset_us()) == 0);
+  CHECK(s.steps() == 1u);
 }
 
 // The design's test: seeded round trips 180-260 ms, a PING every 250 ms, server time read every 16.667 ms for 60 s.
-// Every difference of two reads is 16.667 ms +-2 % (and a us of rounding), never 0, never over 17.1 ms. With the old
+// Every difference of two reads is 16.667 ms +-2 % (and a us of rounding), never 0, never over 17.1 ms; +-20 % in the
+// first 3 s (the settle rate). With the old
 // hold a drop of the best sample stood the time still (a difference of 0) and a rise jumped it by up to half a trip.
 TEST_CASE("server time from a jittery link: every frame moves evenly") {
   std::uint32_t seed = 0x5eed1234u;
@@ -161,11 +185,15 @@ TEST_CASE("server time from a jittery link: every frame moves evenly") {
       const std::uint64_t local_gap = now - (1'000'000 + (frame - 1) * 1'000'000 / 60);
       REQUIRE(read > last_read);
       const std::uint64_t d = read - last_read;
-      CHECK(d * 100 >= local_gap * 98 - 100);
-      CHECK(d * 100 <= local_gap * 102 + 100);
-      CHECK(d <= 17'100u);
-      smallest = std::min(smallest, d);
-      largest = std::max(largest, d);
+      const std::uint64_t rate = now - 1'000'000 < SlewedTime::kSettleUs ? SlewedTime::kSettlePercent
+                                                                          : SlewedTime::kRatePercent;
+      CHECK(d * 100 >= local_gap * (100 - rate) - 100);
+      CHECK(d * 100 <= local_gap * (100 + rate) + 100);
+      if (rate == SlewedTime::kRatePercent) {
+        CHECK(d <= 17'100u);
+        smallest = std::min(smallest, d);
+        largest = std::max(largest, d);
+      }
       ++reads;
     }
     last_read = read;
@@ -184,9 +212,10 @@ TEST_CASE("server time from a falling offset: never before a stamp taken earlier
   e.add({200, 5'000});  // the best: offset 5 ms
   for (std::size_t i = 1; i < ClockEstimator::kWindow; ++i) e.add({900, 1'000});
   SlewedTime s;
-  const std::uint64_t client_at_start = 1'000'000;
+  s.offset(1'000'000, *e.offset_us());
+  const std::uint64_t client_at_start = 5'000'000;  // settled
   const std::uint64_t start = apply_offset(client_at_start, s.offset(client_at_start, *e.offset_us()));
-  CHECK(start == 1'005'000);
+  CHECK(start == 5'005'000);
   e.add({900, 1'000});  // the 5 ms sample leaves the window: offset 1 ms
   REQUIRE(e.offset_us() == 1'000);
   const std::uint64_t client_now = client_at_start + 2'000;  // 2 ms later on the client's clock
@@ -195,7 +224,7 @@ TEST_CASE("server time from a falling offset: never before a stamp taken earlier
   CHECK(now > start);
   CHECK(now - start == 1'960);  // 2 ms of client time, 40 us of it slewed off; not ~1.8e19
   // 200 ms later the slew is done (4 ms at 20 ms a second) and the time runs on at the new offset.
-  CHECK(apply_offset(client_at_start + 202'000, s.offset(client_at_start + 202'000, *e.offset_us())) == 1'203'000);
+  CHECK(apply_offset(client_at_start + 202'000, s.offset(client_at_start + 202'000, *e.offset_us())) == 5'203'000);
 }
 
 // Near 0 a negative offset saturates at 0 instead of wrapping (the u64 never wraps).

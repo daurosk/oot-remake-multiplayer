@@ -58,6 +58,7 @@ std::int64_t SlewedTime::offset(std::uint64_t local_us, std::int64_t target_us) 
   if (!started_) {
     started_ = true;
     shown_ = target_us;
+    started_at_ = local_us;
     at_ = local_us;
     ++steps_;
     return shown_;
@@ -78,15 +79,16 @@ std::int64_t SlewedTime::offset(std::uint64_t local_us, std::int64_t target_us) 
     largest_step_us_ = std::max(largest_step_us_, gap);
     return shown_;
   }
-  constexpr std::uint64_t kUsPerSlewUs = 100 / kRatePercent;
-  const std::uint64_t budget = (local_us - at_) / kUsPerSlewUs;
+  const bool settling = local_us - started_at_ < kSettleUs;  // a clock gone back before the start wraps: not settling
+  const std::uint64_t us_per_slew_us = 100 / (settling ? kSettlePercent : kRatePercent);
+  const std::uint64_t budget = (local_us - at_) / us_per_slew_us;
   if (budget >= gap) {
     shown_ = target_us;
     at_ = local_us;
   } else {
     // budget < gap <= kMaxSlewUs: fits an i64. The unspent remainder of local time is kept for the next read.
     shown_ += up ? static_cast<std::int64_t>(budget) : -static_cast<std::int64_t>(budget);
-    at_ += budget * kUsPerSlewUs;
+    at_ += budget * us_per_slew_us;
   }
   return shown_;
 }

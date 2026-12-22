@@ -575,7 +575,7 @@ class Client {
 
   std::uint64_t now_us() const;
   // The server's clock now, estimated; the client's clock before any sample. Its offset is slewed toward the
-  // estimator's (clock.hpp SlewedTime: at most 2 % of the time passed), so it runs on evenly, never stands still and
+  // estimator's (clock.hpp SlewedTime: at most 2 % of the time passed, 20 % just after a WELCOME), so it runs on evenly, never stands still and
   // never goes back; only a difference over SlewedTime::kMaxSlewUs (a held join's rough first sample) steps once.
   // clock_offset_us() above is the estimator's own, unslewed.
   std::uint64_t server_now_us() const;

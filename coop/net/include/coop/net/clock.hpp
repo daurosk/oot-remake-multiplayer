@@ -67,10 +67,15 @@ class ClockEstimator {
 // the wait ahead and the first PONG lowers the offset by seconds; slewed, that would take minutes). Same bound as the
 // old hold and the sampler's own floor (kFrameAgeMaxUs). A step back of more than kMaxSlewUs may still go back in time,
 // as the old hold did past its bound.
+// The first kSettleUs after the first estimate slew at kSettlePercent instead: a WELCOME held for less than half a second
+// (a quick yes, a HELLO sent again) is up to 250 ms ahead, under the step bound. At 2 % that took 12 s, with our time so
+// far ahead that the others' samples ran out (they stand or run on); at 20 % it is gone in about a second.
 class SlewedTime {
  public:
   static constexpr std::uint64_t kMaxSlewUs = 250'000;
   static constexpr std::uint64_t kRatePercent = 2;
+  static constexpr std::uint64_t kSettlePercent = 20;
+  static constexpr std::uint64_t kSettleUs = 3'000'000;
 
   // The offset to use at local time local_us, with the estimator's offset target_us.
   std::int64_t offset(std::uint64_t local_us, std::int64_t target_us);
@@ -85,6 +90,7 @@ class SlewedTime {
  private:
   bool started_ = false;
   std::int64_t shown_ = 0;
+  std::uint64_t started_at_ = 0;  // local time of the first estimate
   std::uint64_t at_ = 0;  // local time up to which the slew budget is spent
   std::uint64_t steps_ = 0;
   std::uint64_t largest_step_us_ = 0;

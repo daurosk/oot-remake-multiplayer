@@ -2547,6 +2547,9 @@ public:
                 };
                 const bool story = report.connected && !report.race && !CoopRogue::RunOn() &&
                                    !CoopHvSideGame::RoundRunning();
+                // fix-final-follow-escape-complete-0152: on the last field in the story's end (CatchUpQuests gives
+                // the last gate's result to a game that came by the party's gate).
+                end_gate_.See(story && view.scene && *view.scene == CoopEndStage::kField, CoopEvery::NowUs());
                 CoopEndStage::Local end;
                 end.scene = view.scene;
                 end.ganondorf_dead = story && dead(CoopEndStage::kGanondorf);
@@ -4713,6 +4716,7 @@ private:
     CoopBoss::StaleBossFlags stale_boss_;  // issue 148: shut boss doors from older builds
     CoopBossBeaten::AliveDue boss_alive_;  // rows 159/669: BOSS_ALIVE due after our own save load until sent (host)
     CoopEndStage::Follower end_stage_;     // design-final-castle-escape-0152: into the escape with the party
+    CoopEndStage::GateLeft end_gate_;      // fix-final-follow-escape-complete-0152: on the last field (GateLeftWant)
     CoopBossBeaten::Apply boss_beaten_;    // G2: a boss the group beat, given to a game that did not see it die
     std::string_view boss_shut_in_name_;  // issue 148: CoopBoss::ShutInFlag, and its hash
     std::uint32_t boss_shut_in_hash_ = 0;
@@ -5525,10 +5529,16 @@ private:
         for (const auto& line : challenges_.TakeNotes()) {
             LOG_INFO(Core, "coop: story: {}", line);
         }
+        auto gate = GateLeftWant(memory, flags);
         if (in_event) {
             if (saved_fight_read_ && saved_fight_tries_ > 0) {  // row 1949: an event after the read (a boss intro)
                 saved_fight_tries_ = 0;
                 saved_fight_wants_.clear();
+            }
+            if (gate) {  // in an event too: the arrival's, and Ganon's appearance is the event that needs it
+                std::vector<CoopQuest::StepWant> one;
+                one.push_back(std::move(*gate));
+                challenges_.Want(std::move(one));
             }
             return;
         }
@@ -5546,8 +5556,32 @@ private:
             for (auto& w : CoopQuests::LiveWants(value)) wants.push_back(std::move(w));
         }
         if (auto w = FollowTradeItem(memory)) wants.push_back(std::move(*w));
+        if (gate) wants.push_back(std::move(*gate));
         StampClaimWait(memory);
         challenges_.Want(std::move(wants));
+    }
+
+    // fix-final-follow-escape-complete-0152 (coop_end_stage.h): on the last field in the story's end, a game whose
+    // escape quest still stands at a step of its run came by the party's gate, not its own, whose event
+    // (CrumblingGanonCastle_EscapeComplete) is the only setter of Complete: it gets that result. The GameData step
+    // here, the manager's through the game's setStep (the returned want): the manager is what Zelda's schedule
+    // follows, and Ganon's appearance waits for her. Each list while we stand there, so a reload of the last
+    // battle's restart save (made on arrival, maybe before this) is put right again; a game at Ready, NotReady or
+    // Complete gets no write and no ask (CoopEndStage::kEscapeRun).
+    std::optional<CoopQuest::StepWant> GateLeftWant(EmulatorMemory& memory, coop::host::GameFlags& flags) {
+        if (!end_gate_.Owed(CoopEvery::NowUs())) return std::nullopt;
+        const auto was = flags.get_enum(CoopEndStage::kEscapeQuest);
+        if (CoopEndStage::EscapeRunning(was) &&
+            coop::host::GameFlags::set_enum(memory, CoopEndStage::kEscapeQuest, CoopEndStage::kEscapeDone)) {
+            LOG_INFO(Core,
+                     "coop: end stage: quest {} {:#x} -> Complete: we came onto the last field by the party's gate, "
+                     "our own gate's event did not run",
+                     CoopEndStage::kEscapeQuestName, *was);
+        }
+        CoopQuest::StepWant w{CoopEndStage::kEscapeChallenge, CoopEndStage::kEscapeDone, {},
+                              std::string(CoopEndStage::kEscapeQuestName)};
+        w.steps.assign(CoopEndStage::kEscapeRun.begin(), CoopEndStage::kEscapeRun.end());
+        return w;
     }
 
     // U15 (holy, 2026-12-08: "no matter how many times you play the Sun's Song or time passes he keeps telling you

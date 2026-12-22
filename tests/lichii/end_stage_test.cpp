@@ -4,10 +4,16 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <map>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "coop_boss_beaten.h"
+#include "coop/protocol/codec.hpp"
 #include "coop_end_stage.h"
+#include "coop_quest.h"
 #include "coop_teleport.h"
 
 using namespace CoopEndStage;
@@ -277,4 +283,122 @@ TEST_CASE("end stage: the last field is entered by the last gate's start point a
     CHECK(CoopTeleport::ArrivalHasStarter(kField, kFieldStart));
     CHECK(CoopTeleport::IsKnownScene(kField));
     CHECK(CoopBossBeaten::DeathScene(kGanon) == kField);
+}
+
+// fix-final-follow-escape-complete-0152: the last gate's own result for a game that came by the party's gate.
+namespace {
+
+std::uint32_t Name(std::string_view s) {
+    return coop::protocol::flag_hash(s);
+}
+
+// Guest memory, byte by byte: unwritten bytes cannot be read.
+class GateMemory : public CoopPuppet::Guest {
+public:
+    std::map<std::uint64_t, std::uint8_t> bytes;
+    bool Read(std::uint64_t address, void* out, std::size_t size) override {
+        auto* o = static_cast<std::uint8_t*>(out);
+        for (std::size_t i = 0; i < size; ++i) {
+            const auto it = bytes.find(address + i);
+            if (it == bytes.end()) return false;
+            o[i] = it->second;
+        }
+        return true;
+    }
+    bool Write(std::uint64_t, const void*, std::size_t) override { return false; }
+    template <typename T>
+    void Put(std::uint64_t address, T v) {
+        const auto bits = static_cast<std::uint64_t>(v);
+        for (std::size_t i = 0; i < sizeof v; ++i) {
+            bytes[address + i] = static_cast<std::uint8_t>(bits >> (8 * i));
+        }
+    }
+};
+
+constexpr std::uint64_t kMain = 0x80020000;
+constexpr std::uint64_t kMgr = 0x90000000;
+constexpr std::uint64_t kEntry = 0x91000000;
+
+// The game's ChallengeMgr with the escape's quest as its only entry, at `at`; the setStep call our want gets.
+std::optional<CoopPuppet::Call> AskedAt(const char* at) {
+    GateMemory m;
+    m.Put<std::uint64_t>(kMain + CoopQuest::kChallengeMgr, kMgr);
+    for (std::uint64_t a = 0; a < 3; ++a) {
+        m.Put<std::int32_t>(kMgr + 0x40 + 0x10 * a, a == 0 ? 1 : 0);
+        m.Put<std::uint64_t>(kMgr + 0x48 + 0x10 * a, a == 0 ? kEntry : 0);
+    }
+    m.Put<std::uint32_t>(kEntry + 0x08, Name("EscapeFromCrumblingGanonCastle"));
+    m.Put<std::uint32_t>(kEntry + 0x10, Name(at));
+    m.Put<std::uint16_t>(kEntry + 0x16, 0);
+    m.Put<std::uint32_t>(kEntry + 0xa4, 0);
+    CoopQuest::StepWant w{kEscapeChallenge, kEscapeDone, {}, std::string(kEscapeQuestName)};
+    w.steps.assign(kEscapeRun.begin(), kEscapeRun.end());
+    CoopQuest::Challenges c;
+    std::vector<CoopQuest::StepWant> wants;
+    wants.push_back(std::move(w));
+    c.Want(std::move(wants));
+    return c.Step(m, false, 0, kMain);
+}
+
+} // namespace
+
+TEST_CASE("end stage: the escape's quest is the game's names, and its run leaves Ready out") {
+    CHECK(kEscapeQuest == Name("Step_EscapeFromCrumblingGanonCastle"));
+    CHECK(kEscapeChallenge == Name(kEscapeQuestName));
+    CHECK(kEscapeDone == Name("Complete"));
+    // The Enum's values in its order (GameDataList): NotReady, Ready, Reset, Step01..Step13, Complete.
+    REQUIRE(kEscapeRun.size() == 16);
+    CHECK(kEscapeRun[0] == Name("NotReady"));
+    CHECK(kEscapeRun[1] == Name("Reset"));
+    for (int i = 1; i <= 13; ++i) {
+        char step[8];
+        std::snprintf(step, sizeof step, "Step%02d", i);
+        CAPTURE(step);
+        CHECK(kEscapeRun[static_cast<std::size_t>(i) + 1] == Name(step));
+        CHECK(EscapeRunning(Name(step)));
+    }
+    CHECK(kEscapeRun.back() == kEscapeDone);
+    CHECK(std::find(kEscapeRun.begin(), kEscapeRun.end(), Name("Ready")) == kEscapeRun.end());
+    CHECK(EscapeRunning(Name("Reset")));
+    CHECK_FALSE(EscapeRunning(Name("NotReady")));
+    CHECK_FALSE(EscapeRunning(Name("Ready")));     // straight from the castle: as before
+    CHECK_FALSE(EscapeRunning(Name("Complete")));  // our own gate
+    CHECK_FALSE(EscapeRunning(std::nullopt));
+    CHECK_FALSE(EscapeRunning(0x12345678u));
+}
+
+TEST_CASE("end stage: a follower from the escape gets its gate's Complete through the game's setStep") {
+    for (const char* at : {"Reset", "Step01", "Step05", "Step13"}) {
+        CAPTURE(at);
+        const auto call = AskedAt(at);
+        REQUIRE(call.has_value());
+        CHECK(call->function == kMain + CoopQuest::kSetStep);
+        CHECK(call->x[0] == kMgr);
+        CHECK(call->x[1] == Name("EscapeFromCrumblingGanonCastle"));
+        CHECK(call->x[2] == Name("Complete"));
+        CHECK(call->x[3] == 0);
+        CHECK(call->x[4] == 0);
+        CHECK(call->x[5] == 0);  // no force, as the game's own calls
+    }
+}
+
+TEST_CASE("end stage: a game at Ready, NotReady or Complete on the last field is asked nothing") {
+    CHECK_FALSE(AskedAt("Ready").has_value());     // straight from the castle
+    CHECK_FALSE(AskedAt("NotReady").has_value());
+    CHECK_FALSE(AskedAt("Complete").has_value());  // the first player through the gate, a save from the field
+    CHECK_FALSE(AskedAt("SomethingNew").has_value());
+}
+
+TEST_CASE("end stage: the gate's result is owed only while the last field was just seen") {
+    GateLeft g;
+    CHECK_FALSE(g.Owed(kS));
+    g.See(true, 10 * kS);
+    CHECK(g.Owed(10 * kS));
+    CHECK(g.Owed(11 * kS));
+    CHECK_FALSE(g.Owed(10 * kS + GateLeft::kFreshUs));  // the frame part that sees the scene stopped
+    g.See(true, 20 * kS);
+    g.See(false, 21 * kS);  // another scene, a load, solo, a race
+    CHECK_FALSE(g.Owed(21 * kS));
+    g.See(true, 0);
+    CHECK(g.Owed(1));
 }

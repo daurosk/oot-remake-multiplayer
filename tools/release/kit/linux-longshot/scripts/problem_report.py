@@ -96,7 +96,10 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: copy ctx: feel: .* asked .* \(refused: skipped with its own nothing answer\)\s*$|"
     r"coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|"
     r"coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|"
-    r"coop: awake: held \S+ of player \d+: its game's far-skip is refused \(requests ", re.I)
+    r"coop: awake: held \S+ of player \d+: its game's far-skip is refused \(requests |"
+    # fix-linux-child-env-steam-0152 (row 2098): the loader's notice of Steam's 32-bit overlay in a helper's LD_PRELOAD (a
+    # v0.15.0 module said it as the merge's "ERROR: ld.so: ..."; later ones as "ld.so note (not an error): ...")
+    r"coop: merge: (?:ERROR: ld\.so|ld\.so note \(not an error\)): object .* from LD_PRELOAD cannot be preloaded .*: ignored\.?\s*$", re.I)
 # CONTEXT lines (filter-13): a notice the player already reads in the game. Never a report by itself and not counted, but
 # kept in the text of a report sent for other lines (it explains stale-pack lines). PAIR lines: a problem only when the
 # same report also has PAIR_NEEDS (the create's abandon line); alone they are routine.

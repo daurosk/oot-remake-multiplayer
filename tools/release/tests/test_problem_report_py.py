@@ -87,6 +87,17 @@ class Masking(unittest.TestCase):
         for line in loud:
             self.assertTrue(pr.is_problem(line), line)
 
+    def test_loader_preload_notice(self):
+        # fix-linux-child-env-steam-0152 (row 2098): Steam's 32-bit overlay notice in a merge helper is no problem line
+        quiet = ["[hos host] coop: merge: ERROR: ld.so: object '/var/home/u/.local/share/Steam/steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored.",
+                 "[hos host] coop: merge: ld.so note (not an error): object '/home/u/.steam/root/ubuntu12_32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored."]
+        loud = ["[hos host] coop: merge: ended with 1 after 2000 ms (failed: it said why above)",
+                "[hos host] coop: merge: ERROR: the pack is wrong"]
+        for line in quiet:
+            self.assertFalse(pr.is_problem(line), line)
+        for line in loud:
+            self.assertTrue(pr.is_problem(line), line)
+
     def test_problem_lines(self):
         self.assertTrue(pr.is_problem(PROBLEMS[2]))
         self.assertFalse(pr.is_problem(PROBLEMS[1]))

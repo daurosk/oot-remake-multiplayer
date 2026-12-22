@@ -61,6 +61,37 @@ check 'fix-519 coop-kit.txt: written in each v4 squadala home, a moved kit rewri
 check 'kit_offline: 1 offline, 0 online; behind a proxy (https_proxy, ALL_PROXY) online with no probe' bash -c '. "$1"
     kit_offline 1 && ! kit_offline 0 && ! https_proxy=http://127.0.0.1:9 kit_offline "" && ! ALL_PROXY=socks5://127.0.0.1:9 kit_offline ""' _ "$lib"
 
+# fix-linux-child-env-steam-0152 (row 2098): started from Steam, the helpers get no LD_PRELOAD / Steam runtime folders /
+# PYTHON*; the game (kit_game, kit_game_preload) gets Steam's LD_PRELOAD back; a start outside Steam is unchanged
+mkdir -p "$tmp/envstub"
+printf '#!/bin/sh\necho "pre=${LD_PRELOAD-none} lib=${LD_LIBRARY_PATH-none} pyh=${PYTHONHOME-none}"\n' >"$tmp/envstub/helper"
+chmod +x "$tmp/envstub/helper"
+check 'helper env: started from Steam, a helper sees no LD_PRELOAD, Steam runtime folders or PYTHON*' bash -c '
+    out=$(LD_PRELOAD=/nonexistent/x.so LD_LIBRARY_PATH=/s/.local/share/Steam/ubuntu12_32/steam-runtime/lib:/opt/mine:/v/Steam/steamrt64/lib \
+        PYTHONHOME=/nonexistent bash -c ". \"\$1\"; \"\$2\"" _ "$1" "$2/envstub/helper")
+    [ "$out" = "pre=none lib=/opt/mine pyh=none" ]' _ "$lib" "$tmp"
+check 'helper env: only Steam folders in LD_LIBRARY_PATH: none left for a helper' bash -c '
+    out=$(LD_PRELOAD=/nonexistent/x.so LD_LIBRARY_PATH=/s/.steam/root/lib:/usr/lib/pressure-vessel/x bash -c ". \"\$1\"; \"\$2\"" _ "$1" "$2/envstub/helper")
+    [ "$out" = "pre=none lib=none pyh=none" ]' _ "$lib" "$tmp"
+cat >"$tmp/envstub/game.sh" <<'EOF'
+# lib.sh, then the game three ways: kit_run_game's, local co-op's subshell exec, and a restart's new start sourcing lib.sh again
+. "$1"
+"$2"
+kit_game "$2"
+(kit_game_preload; exec "$2")
+bash -c '. "$1"; kit_game "$2"' _ "$1" "$2"
+EOF
+check 'helper env: the game gets Steam LD_PRELOAD back (kit_game, kit_game_preload), also after a restart sources lib.sh again' bash -c '
+    out=$(LD_PRELOAD=/nonexistent/x.so bash "$2/envstub/game.sh" "$1" "$2/envstub/helper" 2>/dev/null)
+    [ "$out" = "pre=none lib=none pyh=none
+pre=/nonexistent/x.so lib=none pyh=none
+pre=/nonexistent/x.so lib=none pyh=none
+pre=/nonexistent/x.so lib=none pyh=none" ]' _ "$lib" "$tmp"
+check 'helper env: a start outside Steam: LD_LIBRARY_PATH kept, no LD_PRELOAD for the game either' bash -c '
+    out=$(env -u LD_PRELOAD -u KIT_GAME_LD_PRELOAD LD_LIBRARY_PATH=/opt/a:/opt/b bash -c ". \"\$1\"; \"\$2\"; kit_game \"\$2\"" _ "$1" "$2/envstub/helper")
+    [ "$out" = "pre=none lib=/opt/a:/opt/b pyh=none
+pre=none lib=/opt/a:/opt/b pyh=none" ]' _ "$lib" "$tmp"
+
 check 'kit_steam_input_hint: Steam running, not started by Steam: the warning' bash -c '. "$1"
     out=$(env -u SteamGameId -u SteamAppId -u SteamClientLaunch -u SteamOverlayGameId bash -c ". \"\$1\"; kit_steam_input_hint true" _ "$1")
     [[ $out == *"Steam is open"* && $out == *"Steam Controller"* && $out == *"Steam Input off"* ]]' _ "$lib"

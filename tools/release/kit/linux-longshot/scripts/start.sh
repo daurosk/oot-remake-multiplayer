@@ -318,13 +318,13 @@ kit_run_game() {
         # warn-nopipe: a log that cannot be written (a full disk) never stops the game's own output.
         if [[ -w $LOGS ]] && tee --output-error=warn-nopipe </dev/null >/dev/null 2>&1; then
             say "--- $(date '+%Y-%m-%d %H:%M:%S') the game, from a terminal" >>"$LOGS/game-output.log"
-            "$@" > >(exec 9>&-; tee -i --output-error=warn-nopipe -a "$LOGS/game-output.log") 2>&1 9>&- || code=$?
+            kit_game "$@" > >(exec 9>&-; tee -i --output-error=warn-nopipe -a "$LOGS/game-output.log") 2>&1 9>&- || code=$?
             wait "$!" 2>/dev/null || true   # (the copy's last lines before the problem report and the exit)
         else
-            "$@" 9>&- || code=$?
+            kit_game "$@" 9>&- || code=$?
         fi
     else
-        "$@" >>"$LOGS/game-output.log" 2>&1 9>&- || code=$?
+        kit_game "$@" >>"$LOGS/game-output.log" 2>&1 9>&- || code=$?
     fi
     if [[ -n $py && -f $KIT/scripts/problem_report.py ]] && grep -qs '"send": "on"' "$LOGS/problem-send.json"; then
         "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" after-game-bg >/dev/null 2>&1 9>&- || true

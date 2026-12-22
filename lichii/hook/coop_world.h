@@ -711,6 +711,10 @@ public:
     // keeper are not made here; they land once it is no keeper. Our own push or hit of it goes out as usual. Present
     // thread, before Tick.
     void SetTriggerKeepers(std::set<std::uint64_t> hashes) { trigger_keepers_ = std::move(hashes); }
+    // The actors ending here by their own end for another player's take (CoopObjects::Sync::Endings): their break is
+    // not made a second time, never deleted, and their fall neither follows the other game's moves nor is sent. Present
+    // thread, before Tick.
+    void SetEnding(std::set<std::uint64_t> actors) { ending_ = std::move(actors); }
     // Present thread: the host loaded a save (host-save's FLAG_RESET): kept
     // breaks (locks) are forgotten, so our locks come back with their rooms.
     void ForgetKept();
@@ -926,6 +930,7 @@ private:
     // is set when one near it belongs to another block or a shared grid base.
     std::uint64_t OwnAnchor(const Object& o, const coop::protocol::Vec3& from, bool& shared);
     std::set<std::uint64_t> trigger_keepers_;
+    std::set<std::uint64_t> ending_;  // by address (SetEnding)
     std::set<std::uint64_t> trigger_said_;  // keepers logged
     // A lying small key we took that has not gone out as our break yet.
     std::optional<std::string> TookKey(std::uint64_t hash) const;  // its count

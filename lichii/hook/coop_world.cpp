@@ -1197,6 +1197,9 @@ bool WorldSync::NearTakenPlace(const proto::Vec3& at) const {
 }
 
 void WorldSync::MakeBreak(Object& o, Break& b, std::uint64_t now_us, Out& out) {
+    if (ending_.contains(o.address)) {
+        return;  // it burns, breaks or melts by its own end (a web or red ice has no life: deleted 0.4 s in before)
+    }
     if (o.twin) {
         TwinBreak(o, b, now_us, out);
         return;
@@ -1520,6 +1523,14 @@ void WorldSync::Move(Object& o, std::uint8_t self, std::uint64_t now_us,
         // moved by its own game only: the two locks of a door part by 0.25 m
         // when a player comes near (run lock-open, 2026-11-12: sent as moves
         // and held in place in the other game).
+        return;
+    }
+    if (ending_.contains(o.address)) {
+        // fix-taken-obstacle-native-break-0152: it falls here by its own AI; the other game's fall is not laid over it.
+        o.ours = false;
+        o.following = false;
+        o.rest = o.position;
+        o.rest_rotation = o.rotation;
         return;
     }
     const std::optional<proto::Vec3> before = o.last_walk;

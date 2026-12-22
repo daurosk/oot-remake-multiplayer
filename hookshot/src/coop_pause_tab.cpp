@@ -1410,7 +1410,9 @@ std::vector<ListLine> DetailLines(const SessionView& v) {
         header = "Co-op failed";
     } else if (!v.turned_away.empty()) {
         header = "Turned away";
-        why = v.turned_away + "." + CoopI18n::Tr(v.banned ? " Leave." : " Leave, then join again.");
+        why = v.turned_away + "." + (!v.banned && !v.turned_next.empty()
+                                         ? " " + CoopI18n::Tr(v.turned_next)
+                                         : CoopI18n::Tr(v.banned ? " Leave." : " Leave, then join again."));
     } else if (v.s.hosting) {
         header = "Hosting";
     } else if (v.s.wait_host) {

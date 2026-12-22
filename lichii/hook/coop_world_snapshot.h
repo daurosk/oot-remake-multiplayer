@@ -169,6 +169,18 @@ inline bool IsStale(std::uint64_t snapshot_frame, std::uint64_t now_frame, std::
     return age_ms > kStaleMs && now_frame > snapshot_frame && now_frame - snapshot_frame >= kStaleFrames;
 }
 
+// The nearest actor of that exact name (the test line `guard NAME`); nothing when there is none or the list is stale (it
+// may be of the scene we left).
+inline const WorldActor* Nearest(const Snapshot& snap, std::string_view name, std::uint64_t now_frame,
+                                 std::uint64_t now_ms) {
+    if (IsStale(snap.frame, now_frame, now_ms >= snap.taken_ms ? now_ms - snap.taken_ms : 0)) return nullptr;
+    const WorldActor* best = nullptr;
+    for (const WorldActor& a : snap.actors) {
+        if (a.name == name && (!best || a.dist < best->dist)) best = &a;
+    }
+    return best;
+}
+
 enum class Freshness { current, behind, stale };
 // stale: the walk stopped (a load, a closed room). behind: the game is further on than the snapshot (a held game
 // catches up within a few presents). The snapshot is shown in both cases, with its frame.

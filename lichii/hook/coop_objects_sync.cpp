@@ -65,10 +65,6 @@ bool Turned(const std::optional<proto::Quat>& a, const std::optional<proto::Quat
     return std::fabs(dot) < 0.99995f;  // about 1 degree
 }
 
-proto::Vec3 Lerp(const proto::Vec3& a, const proto::Vec3& b, float t) {
-    return {a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t};
-}
-
 // Normalised linear blend, the short way round.
 proto::Quat Nlerp(const proto::Quat& a, proto::Quat b, float t) {
     float dot = 0.0f;
@@ -1584,6 +1580,13 @@ void Sync::Receive(const proto::Message& message) {
     if (const auto* p = std::get_if<proto::PlayerSample>(&message)) {
         if (p->player_number != proto::kPlayerSelf) {
             std::lock_guard lock(inbox_mutex_);
+            // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free: a late one never sets back where
+            // the player is (older than the newest taken, proto::late_stamp).
+            proto::SampleTime& newest = newest_player_[p->player_number];
+            if (proto::late_stamp(p->time, newest)) {
+                return;
+            }
+            newest = p->time;
             if (p->scene) {
                 scenes_[p->player_number] = {*p->scene, p->time.server_time_us};
             }
@@ -6140,7 +6143,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 const std::uint64_t behind = BehindUs(owner->owner);
                 o->received.push_back({now_us > behind ? now_us - behind : 0, o->position,
                                        o->rotation ? std::optional(QuatOf(*o->rotation)) : std::nullopt,
-                                       std::nullopt, std::nullopt, {}, std::nullopt, std::nullopt, {}});
+                                       std::nullopt, std::nullopt, {}, std::nullopt, std::nullopt, {}, true});
                 o->owner_anim_since = 0;  // (no animation in it: the new owner's first sample starts its own)
                 o->received_seed = true;
             }
@@ -6190,8 +6193,14 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             if (const auto h = held_.find(sample->id); h != held_.end()) {
                 h->second.heard_us = now_us;  // its owner still has it
-                if (sample->state.position && Finite(*sample->state.position)) {
+                // design-sync-smoothness-0152 P2: a late sample (order-free) never sets its place back.
+                const std::uint64_t sent = sample->state.time.server_time_us;
+                if (sample->state.position && Finite(*sample->state.position) &&
+                    !proto::late_stamp(sent, h->second.sent_us)) {
                     h->second.position = *sample->state.position;
+                    if (sent != 0) {
+                        h->second.sent_us = sent;
+                    }
                 }
             }
             Object* o = find(sample->id);
@@ -6293,7 +6302,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                                            sample->state.slots.value_or(
                                                std::vector<proto::SlotAnimation>{}),
                                            sample->state.look, sample->state.status,
-                                           sample->state.anim_plays.value_or(std::vector<std::uint8_t>{})});
+                                           sample->state.anim_plays.value_or(std::vector<std::uint8_t>{}), false});
                     while (o->received.size() > kKeepSamples) {
                         o->received.pop_front();
                     }
@@ -7312,17 +7321,26 @@ void Sync::Lower(Object& o, std::int32_t life, std::uint64_t now_us,
     o.hurt_until = now_us + kHurtWaitUs;
 }
 
-void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
+void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) const {
+    namespace bl = coop::presence::blend;
     for (const auto& [address, o] : objects_) {
+        bl::JumpBlend peek;  // !draws: a look at the places between two draws: the drawn copy's blend stays as it is
+        if (!draws) {
+            peek = o.blend;
+        }
+        bl::JumpBlend& blend = draws ? o.blend : peek;
         if (o.received.empty() || now_us < o.received.back().time ||
             now_us - o.received.back().time > kPoseStaleUs) {
+            blend.Reset();  // design-sync-smoothness-0152 P3: not placed: its next placement is a first one
             continue;
         }
         const auto owner = owners_.find(o.id);
         if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self_) {
+            blend.Reset();
             continue;
         }
         if (ActsInOurEvent(o)) {
+            blend.Reset();
             continue;  // our event places it; after it, eased to its owner's place (row 347)
         }
         // Shown as late as its owner's puppet (report 37: that owner's delay, coop_show_delay.h).
@@ -7343,21 +7361,24 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
             w.starved = t > last.time;  // design-boss-copy-smooth-0151 S5
         }
         w.past_newest = t > last.time;
+        // design-sync-smoothness-0152 P3 (coop/presence/blend.hpp): the target is the curve through the owner's
+        // samples with their velocities (was a straight line: a kink at every 20/s sample), past the newest one an
+        // eased run-on that rests at kExtrapolateUs (was full speed, then a dead stop, then a snap back).
+        bl::Point at{};
+        bool moving = false;  // the target has a speed to give the game (unset: still)
+        float explained = 0.0f;  // how fast its owner says it moves here (JumpBlend: more is a jump)
+        const auto speed_of = [](const Received& r) {
+            return r.velocity && Finite(*r.velocity) ? bl::Length(*r.velocity) : 0.0f;
+        };
         if (t >= last.time) {
-            const float ahead =
-                static_cast<float>(std::min(t - last.time, kExtrapolateUs)) / 1e6f;
-            w.position = last.position;
-            if (last.velocity && Finite(*last.velocity)) {
-                for (std::size_t i = 0; i < 3; ++i) {
-                    w.position[i] += (*last.velocity)[i] * ahead;
-                }
-            }
-            if (last.velocity && Finite(*last.velocity) && t - last.time < kExtrapolateUs) {
-                w.velocity = *last.velocity;  // past the extrapolation it stands still
-            }
+            explained = speed_of(last);
+            const bool fresh = last.velocity && Finite(*last.velocity);
+            at = fresh ? bl::RunOn(last.position, *last.velocity, t - last.time, kExtrapolateUs)
+                       : bl::Point{last.position, {}};
+            moving = fresh && t - last.time < kExtrapolateUs;  // past the run-on it rests
             rotation = last.rotation;
         } else if (t <= o.received.front().time) {
-            w.position = o.received.front().position;
+            at.position = o.received.front().position;
             rotation = o.received.front().rotation;
         } else {
             std::size_t i = 1;
@@ -7366,15 +7387,19 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
             }
             const Received& a = o.received[i - 1];
             const Received& b = o.received[i];
-            const float f = static_cast<float>(t - a.time) / static_cast<float>(b.time - a.time);
-            w.position = Lerp(a.position, b.position, f);
-            const float span_s = static_cast<float>(b.time - a.time) / 1e6f;
-            coop::protocol::Vec3 v{};
-            for (std::size_t k = 0; k < 3; ++k) {
-                v[k] = (b.position[k] - a.position[k]) / span_s;
-            }
-            if (Finite(v)) {
-                w.velocity = v;
+            const std::uint64_t span = b.time - a.time;
+            const float f = static_cast<float>(t - a.time) / static_cast<float>(span);
+            at = a.velocity && b.velocity
+                     ? bl::Hermite(a.position, b.position, *a.velocity, *b.velocity, f, span)
+                     : bl::Line(a.position, b.position, f, static_cast<float>(span) / 1e6f);
+            moving = Finite(at.velocity);
+            // Two real samples: their chord is real motion. A hand-over's stand-in (row 392, seed) is where our
+            // copy stood, not the new owner's: the way from it to the new owner's first sample is a jump.
+            explained = std::max(speed_of(a), speed_of(b));
+            if (!a.seed) {
+                const proto::Vec3 chord{b.position[0] - a.position[0], b.position[1] - a.position[1],
+                                        b.position[2] - a.position[2]};
+                explained = std::max(explained, bl::Length(chord) / (static_cast<float>(span) / 1e6f));
             }
             if (a.rotation && b.rotation) {
                 rotation = Nlerp(*a.rotation, *b.rotation, f);
@@ -7391,9 +7416,22 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
             w.held_by = owner->second.player;
             w.held_strong = true;
         }
-        if (IsBoss(o.name) && w.position[1] < o.first_position[1] - kBossFallBelowStartM) {
+        if (IsBoss(o.name) && at.position[1] < o.first_position[1] - kBossFallBelowStartM) {
             ++boss_copies_kept_;
+            blend.Reset();
             continue;  // row 178: the owner's boss fell out of its room: ours stays in it
+        }
+        // P3: a jump of the target between two draws (a lost sample's return, an owner change: the new owner's
+        // copy was drawn BehindUs late) is taken up by an offset that halves every 60 ms; kBlendMaxM (a boss or
+        // part kBlendMaxBossM) or more is a real teleport, shown at once. A held copy follows its holder exactly.
+        if (w.still) {
+            blend.Reset();
+        }
+        bl::V3 shown_speed{};
+        w.position = blend.Draw(at.position, moving ? at.velocity : bl::V3{}, explained, now_us,
+                                  IsBossOrPart(o.name) ? bl::kBlendMaxBossM : bl::kBlendMaxM, &shown_speed);
+        if ((moving || blend.offset != bl::V3{}) && Finite(shown_speed)) {
+            w.velocity = shown_speed;  // the derivative actually shown
         }
         out.push_back(w);
     }

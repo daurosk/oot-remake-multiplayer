@@ -256,7 +256,9 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
     if (ran != 0) {
         std::ifstream in(out, std::ios::binary);
         std::string line;
-        for (int n = 0; n < 60 && std::getline(in, line); ++n) {
+        // (200: one pass says 30 to 60 lines and merge_tables.py merges up to MERGE_PASSES times when the mods change
+        // under it; at 60 its last lines, what the player has to do, were cut. fix-merge-seed-gone-0152)
+        for (int n = 0; n < 200 && std::getline(in, line); ++n) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             // (a loader notice of the Python's own start, e.g. Steam's 32-bit overlay in LD_PRELOAD, is said as a note,
             // never as the merge's ERROR: coop_child_env.h LoaderNote, fix-linux-child-env-steam-0152)

@@ -550,6 +550,24 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             if (w.size() != 3 || !Number(w[1], step.x) || !Number(w[2], step.z)) {
                 return fail("want: face X Z");
             }
+        } else if (cmd == "GUARD") {
+            // guard ACTOR TICKS (kit-shield-aim): Link is turned to the nearest actor of that name (as `face`), then
+            // ZL is held for TICKS: the game's own lock-on and shield (ZL held without the sword raises the shield,
+            // tools/autotest/kit_fight.py), so the lock-on keeps him facing it, e.g. a Mirror Shield up at a beam.
+            // With no TICKS only the turn (tools/autotest/hookshot.py holds ZL itself after it).
+            if (w.size() < 2 || w.size() > 3 || AllDigits(w[1]) || (w.size() == 3 && !Ticks(w[2], step.ticks))) {
+                return fail("want: guard ACTOR [TICKS]");
+            }
+            Step turn;
+            turn.line = number;
+            turn.kind = Kind::face;
+            turn.mark = std::string(w[1]);
+            if (w.size() == 3) {
+                script.steps.push_back(turn);
+                step.buttons = kZL;
+            } else {
+                step = turn;
+            }
         } else if (cmd == "AIM") {
             step.kind = Kind::aim;
             if (w.size() != 4 || !Number(w[1], step.x) || !Number(w[2], step.y) || !Number(w[3], step.z)) {
@@ -1201,6 +1219,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop_save.h"
 #include "coop_story.h"
 #include "coop_time.h"
+#include "coop_world_snapshot.h"
 #include "core/arm/debug.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
@@ -1934,6 +1953,22 @@ void Do(Core::System& system, const Runner::Request& request, double now,
                                            CoopBoss::Vec{request.at[0], request.at[1], request.at[2]});
         LOG_INFO(Core, "coop: test place {:.2f} {:.2f} {:.2f}: {}", request.at[0], request.at[1],
                  request.at[2], ok ? "done" : "failed");
+    } else if (request.kind == Kind::face && !request.name.empty()) {
+        // guard ACTOR [TICKS]: the nearest actor of that name in the world list (the bridge's get_world); the ZL hold, if
+        // any, is the script's next step
+        const auto& store = CoopWorldSnapshot::TheStore();
+        const auto snap = store.Get();
+        const auto now_ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::steady_clock::now().time_since_epoch())
+                                                 .count());
+        const auto* target = snap ? CoopWorldSnapshot::Nearest(*snap, request.name, store.Frame(), now_ms) : nullptr;
+        if (target) {
+            const bool ok = CoopBoss::FaceLink(system, g_state.main, target->pos[0], target->pos[2]);
+            LOG_INFO(Core, "coop: test guard {} at {:.2f} {:.2f} ({:.1f} m): {}", request.name, target->pos[0],
+                     target->pos[2], target->dist, ok ? "turned" : "turn failed");
+        } else {
+            LOG_INFO(Core, "coop: test guard {}: not turned (none of that name in a current world list)", request.name);
+        }
     } else if (request.kind == Kind::face) {
         const bool ok = CoopBoss::FaceLink(system, g_state.main, request.at[0], request.at[2]);
         if (!ok) {

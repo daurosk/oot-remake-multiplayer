@@ -2149,6 +2149,9 @@ struct LocalRun {
     std::vector<int> confirm;
     std::vector<int> reshape;         // the launcher, once it runs, restarts these (-Reshape)
     CoopLocalStart::AutoPlace auto_place;   // row R2 [R1]: a game of the session dropped and came back
+    // The controller and keyboard this game reads for the session (LocalAct, or the launcher's variables: Init): given
+    // back to the player's saved ones once the session is over and no other game of this PC runs (LocalStep)
+    std::optional<CoopInput::Setting> input;
 };
 LocalRun g_local;
 
@@ -2173,6 +2176,7 @@ struct LocalOrder {
     bool launch = false;   // the launcher runs, for `games` into `session`
     bool restart = false;  // row 446: -Restart (this game is closed and started again first, with its part's shape)
     std::vector<int> reshape;   // row R2: -Reshape (Place's confirmed restarts)
+    bool input_back = false;    // the session is over: the player's own controller again (LocalRun::input)
     bool place_only = false;    // row R2 [R1]: -PlaceOnly, the auto move-only order: no waiting, no answer read
     int games = 0;
     CoopLocalStart::Session session;
@@ -2242,6 +2246,8 @@ LocalOutside GatherLocal(std::uint64_t now) {
         waiting = g_local.waiting || g_local.late;
         const bool shown = (g_shown || g_native) && g_menu.page() == CoopPauseMenu::Page::kLocal;
         o.counted = (shown || TestLocal()) && (o.asked || g_local.counted_ms == 0 || now - g_local.counted_ms >= 2000);
+        // (the local session is over: counted until the others are closed, so this game's controller is its own again)
+        if (g_local.games == 0 && g_local.input && now - g_local.counted_ms >= 2000) o.counted = true;
     }
     if (waiting) {
         // (the process first: one seen ended had written all it ever will, so no answer in the file then is none)
@@ -2423,6 +2429,7 @@ void LocalStep(std::uint64_t now, const LocalOutside& o) {
     if (g_local.ask && o.asked) {   // (one pressed since GatherLocal waits for the next Follow)
         LocalStart(*std::exchange(g_local.ask, std::nullopt), std::exchange(g_local.ask_reshape, {}), o);
     }
+    if (o.counted && g_local.games == 0 && g_local.input && o.running.empty()) g_local_order.input_back = true;
     if (!o.counted) {
         // (not counted: the menu stands on another page; its previews of the Local co-op page still need offered)
         if (o.offered_known) {   // (an extra game too: its own notes, not the by-hand steps or "Leave game first")
@@ -2465,6 +2472,22 @@ void LocalStep(std::uint64_t now, const LocalOutside& o) {
 
 // Not under g_mutex (Tick's thread, after LocalStep): what it ordered.
 void LocalAct(const LocalOrder& order) {
+    if (order.input_back) {
+        MenuLock lock(__func__);
+        if (const auto given = std::exchange(g_local.input, std::nullopt)) {
+            const std::string options = CoopTitle::ReadKitOptions();
+            const auto saved = CoopInput::FromValues(
+                CoopTitleMenu::IniGet(options, "LICHII_COOP_PAD").value_or(""),
+                CoopTitleMenu::IniGet(options, "LICHII_COOP_KEYBOARD").value_or(""), nullptr);
+            if (const auto s = CoopInput::AfterLocal(CoopInput::Current(), *given, saved)) {
+                CoopInput::Apply(*s);
+                InputRows();
+                LOG_INFO(Core, "coop: multiplayer tab: local co-op: over: this game reads controller {}, keyboard {} again",
+                         CoopInput::PadValue(s->pad), CoopInput::KeyboardValue(s->keyboard));
+            }
+        }
+    }
+    const CoopInput::Setting input_before = CoopInput::Current();
     // This game is player 1: controller 1 and the keyboard, for this run (its own choice kept when it made one; with
     // every controller, the other players' pads moved this Link too)
     if (order.pad && CoopInput::Current().pad == CoopInput::kAuto) {
@@ -2482,6 +2505,10 @@ void LocalAct(const LocalOrder& order) {
         LOG_INFO(Core, "coop: multiplayer tab: local co-op: this game reads {} (player 1's in the setup window, this run)",
                  s.pad == CoopInput::kNone ? std::string("no controller, the keyboard and mouse")
                                            : "controller " + std::to_string(s.pad));
+    }
+    if (CoopInput::Current() != input_before) {
+        MenuLock lock(__func__);
+        g_local.input = CoopInput::Current();   // (given back when the session is over)
     }
     if (!order.launch) return;
     const auto kit = CoopFiles::FindKit();
@@ -2539,6 +2566,7 @@ void Init(bool coop_on) {
             g_local.session = {g_local_host->first, g_local_host->second};
             g_local.games = std::clamp(CoopLocalStart::GamesListed(listed),
                                        CoopPauseMenu::kLocalFewest, CoopPauseMenu::kLocalMost);
+            g_local.input = CoopInput::Current();   // (the launcher's variables, taken before: UseInputSelect)
         }
         if (!g_local_host) {
             LOG_WARNING(Core, "coop: multiplayer tab: local co-op: {} {}: not hosting", CoopHostMenu::kLocalHostEnv,

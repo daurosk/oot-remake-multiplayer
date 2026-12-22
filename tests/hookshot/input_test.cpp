@@ -147,3 +147,12 @@ TEST_CASE("CoopInput: the exe's exports pick and name the pads") {
     CoopInput::Bind({});
     CoopInput::Apply({});
 }
+
+TEST_CASE("CoopInput: after a local co-op session game 1 reads the player's own controller again") {
+    const CoopInput::Setting given{1, Keyboard::Focus}, all{};
+    CHECK(CoopInput::AfterLocal(given, given, all) == all);   // (controller 1 for the session, every one again)
+    CHECK(CoopInput::AfterLocal({kNone, Keyboard::Focus}, {kNone, Keyboard::Focus}, {2, Keyboard::Always}) ==
+          CoopInput::Setting{2, Keyboard::Always});
+    CHECK_FALSE(CoopInput::AfterLocal({2, Keyboard::Focus}, given, all).has_value());   // (chosen since: kept)
+    CHECK_FALSE(CoopInput::AfterLocal(given, given, given).has_value());                // (the player's own already)
+}

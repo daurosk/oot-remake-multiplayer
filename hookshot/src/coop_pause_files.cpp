@@ -25,6 +25,7 @@
 #include "coop_runtime.h"
 #include "coop_host_sym.h"
 #include "coop_problem_ask.h"
+#include "coop_start_env.h"
 #include "coop_mod_library.h"
 #include "coop/protocol/ini_text.hpp"
 
@@ -389,6 +390,7 @@ bool SetClipboardText(const std::string& text) {
 
 void SetCoopEnvironment(const CoopTitleMenu::Options& o) {
     for (const auto& [k, v] : o.Environment()) {
+        CoopStartEnv::TheOwn().Note(k, std::getenv(k.c_str()) != nullptr);   // (ours: a restart leaves it out)
         SetEnv(k, v);
     }
 }

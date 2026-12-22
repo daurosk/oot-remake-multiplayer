@@ -46,6 +46,36 @@ class CrateList(unittest.TestCase):
             self.assertEqual(names, ["crash", "longshot-sites", "host-sys"])
             self.assertEqual(missing, ["game/crates/gone"])
 
+    def test_waits_are_put_in_and_put_back(self):
+        path, old, new, why = t.WAITS["longshot-builder"][0]
+        self.assertIn("take_within(", new)  # a wait for the lock, never a sleep
+        self.assertTrue(why)
+        with tempfile.TemporaryDirectory() as root:
+            full = os.path.join(root, *path.split("/"))
+            os.makedirs(os.path.dirname(full))
+
+            def put(text):
+                with open(full, "wb") as f:
+                    f.write(text.encode())
+
+            def got():
+                with open(full, "rb") as f:
+                    return f.read().decode()
+            before = "a\r\n  %s\n  %s\n" % (old.replace("is_some", "is_none"), old)
+            put(before)
+            self.assertEqual(t.put_waits(root, ["crash"]), {})
+            self.assertEqual(got(), before)
+            changed = t.put_waits(root, ["crash", "longshot-builder"])
+            self.assertEqual(got(), before.replace(old, new))
+            self.assertEqual(t.put_waits(root, ["longshot-builder"]), changed)  # after a killed run too
+            t.restore_waits(changed)
+            self.assertEqual(got(), before)
+            for text in ("gone\n", old + old, old + new):
+                put(text)
+                with self.assertRaises(ValueError):
+                    t.put_waits(root, ["longshot-builder"])
+                self.assertEqual(got(), text)
+
     def test_only_the_two_broken_examples_are_left_out(self):
         import tempfile
         self.assertNotIn("testing_game::tests::every_example_passes_its_tests_5", [n for n, _ in t.SKIP["modtool"]])

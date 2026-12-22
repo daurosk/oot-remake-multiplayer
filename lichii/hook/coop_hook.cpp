@@ -4236,7 +4236,12 @@ private:
         if (!line) return;
         link_up_ms_ = 0;
         LOG_INFO(Core, "{}", *line);
-        if (const auto loop = link_loop_.note(coop::net::link_end_cause(event), SteadyMs())) {
+        // One count for the whole game run: each join (auto-rejoin's too) is a new Coop, and an ended one's network
+        // thread may still run beside it.
+        static std::mutex loop_mutex;
+        static coop::net::LinkEndLoop link_loop;
+        std::lock_guard lock(loop_mutex);
+        if (const auto loop = link_loop.note(coop::net::link_end_cause(event), SteadyMs())) {
             LOG_WARNING(Core, "{}", *loop);
         }
     }
@@ -5579,7 +5584,6 @@ private:
     std::atomic<bool> quiet_ = false;
     std::string note_;  // network thread only
     std::uint64_t link_up_ms_ = 0;          // network thread only: SteadyMs() at the last WELCOME, 0: no link up
-    coop::net::LinkEndLoop link_loop_;      // network thread only
     CoopChat::Log chat_;  // locks itself
     CoopChat::Rate rate_;  // locks itself: both chats' send rate
     std::atomic<std::uint8_t> last_whisperer_ = 0;  // /r: the last player whose private line reached us

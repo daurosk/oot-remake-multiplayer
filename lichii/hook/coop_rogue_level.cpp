@@ -454,9 +454,6 @@ std::string Fill(std::string_view text, const ar::Row& r, int level) {
         else if (t == "qh") out += Quarters(amount);
         else if (t == "hearts") out += Hearts(amount);
         else if (t == "reach") out += Thousandths(amount * 100) + " m";
-        // (cool-abilities: the most enemies the row's area takes, and its reach, as its carrier has them)
-        else if (t == "foes") out += std::to_string(ar::AreaMost(r, level, at(r.count)));
-        else if (t == "area") out += Thousandths(ar::Carrier(r, level).radius_dm * 100) + " m";
         else if (t == "ward") out += Thousandths(ward) + " s";
         else if (t == "ward_opt") out += ward == 0 ? std::string() : ", then a " + Thousandths(ward) + " s ward";
         else if (t == "every") out += Thousandths(at(r.ward_every_ms)) + " s";

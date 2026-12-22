@@ -3671,7 +3671,7 @@ TEST_CASE("hookshot: rca-trial-start-warp-0144: the trial's steps wait for our L
     // The teleport glue: no hold only for the arrival watch's retry any more; Local::link from the reading.
     const std::string glue = ReadFile(kRepo / "lichii" / "hook" / "coop_teleport_game.cpp");
     CHECK(glue.find("map_retry &&") == std::string::npos);
-    CHECK(glue.find("g.map_ask.Tick(local, main_base != 0, now)") != std::string::npos);
+    CHECK(glue.find("g.map_ask.Tick(local, main_base != 0, game_now)") != std::string::npos);
     CHECK(glue.find("local.link = reading->link_actor;") != std::string::npos);
     CHECK(glue.find("if (CoopSave::OnTitle()) DropMapChange(") != std::string::npos);
     // Heroes vs Villains: the session over, another setup, arrived or given up: its ask ends too.

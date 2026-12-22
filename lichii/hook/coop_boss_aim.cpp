@@ -200,14 +200,16 @@ std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id) {
     return s;
 }
 
-void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint64_t actor, std::uint64_t now_us) {
+void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor,
+                   std::uint64_t now_us) {
     if (slot == 0 || actor == 0) return;
     if (ask_ && ask_->linked) return;  // its Set is done: its SetTargetInfo goes first
-    ask_ = AskOf{boss, slot, actor, now_us, false};
+    if (pending_ == Step::link || pending_ == Step::set) return;  // that call's Done must not count for a new ask
+    ask_ = AskOf{boss, slot, actor, now_us, player, false};
 }
 
-std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Read& read,
-                                         const Write& write, std::string* said) {
+std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve,
+                                         const Read& read, const Write& write, std::string* said) {
     if (pending_ != Step::none) {
         if (now_us - pending_at_ < kStepUs) return std::nullopt;
         pending_ = Step::none;  // its call never came back: the step is asked again
@@ -215,6 +217,15 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
     if (!ask_ || main == 0) return std::nullopt;
     if (now_us - ask_->at >= kRefillUs) {
         ask_.reset();  // the keeper asks again while the loss lasts
+        return std::nullopt;
+    }
+    // fix-crash-gohma-fight-update-0152: the ask's addresses against this frame's.
+    if (const Now now = resolve(ask_->boss, ask_->player); now.slot != ask_->slot || now.actor != ask_->actor) {
+        if (said) {
+            *said = std::string(now.slot != ask_->slot ? "the boss" : "the player") + " it was asked for is gone at step " +
+                    (block_ == 0 ? "malloc" : ask_->linked ? "set" : "link") + ": dropped";
+        }
+        ask_.reset();
         return std::nullopt;
     }
     RefillCall c;
@@ -247,6 +258,7 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
         c.function = main + kSetFromTargetInfo;
         c.x = {ask_->slot, block_, 0};
         pending_ = Step::set;
+        if (said) *said = "link bound, now put in slot 0";  // once per ask: the last word before a crash there
     }
     pending_at_ = now_us;
     return c;

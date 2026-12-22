@@ -49,6 +49,7 @@
 // dropped, and an actor counts as gone only when two walks in a row miss it.
 
 #include "coop_objects.h"
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_made_diff.h"  // fix-title-stuck-quiet-0144: the always-on made count (Collect)
 #include "coop_child_probe.h"
 #include "coop_mirror_bodies_game.h"  // design-boss-darklink-morpha-0144 B2: our Dark Link for the others
@@ -3041,7 +3042,7 @@ private:
             return std::nullopt;
         }
         const auto to = CoopPvpNative::LockHandOverTo(lock_id, bodies);
-        if (!to) {
+        if (!to || !CoopActorLive::LiveIn(guest, *to)) {  // (fix-crash-gohma-fight-update-0152)
             hand_tries_ = 0;
             return std::nullopt;
         }

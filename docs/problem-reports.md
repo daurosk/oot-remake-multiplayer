@@ -42,7 +42,7 @@ protocol P`; `module version not in the log` when a log has none), then one line
 with every boss brain line before them (the newest 60), not counted):` gives, as `Session N:`, the last 30 `coop:` lines written
 before the first `CRASH:` line, in their order, so the report says what led up to it (scene loads, menus, events), and with them
 every `coop: bosses:` brain line of that run before it (a copy's brain verb against its owner's, its own AI started again, a
-put-back refused, a copy held from its owner's first state, ours held in a brain verb; the newest 60), each once, in the log's
+put-back refused, a copy held from its owner's first state, ours held in a brain verb; and the `coop: boss aim:` lines of whom a boss was set at, its refills and a target that was gone; the newest 60), each once, in the log's
 order (row 1313: the crash record's own `coop_note:` lines name every boss entry's brain verb at the crash). They are masked as every line is (a line that still holds an
 address is replaced by a note), cut at 300 characters, not counted as problems, and given for the newest 3 crashed sessions.
 A crash seen before makes no report by itself; when its new crash record is sent, the same lines go in that zip's

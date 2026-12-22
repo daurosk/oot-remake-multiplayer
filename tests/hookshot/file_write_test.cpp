@@ -7,9 +7,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
-#include <thread>
+#include <utility>
 
 #include "coop_file_write.h"
 #include "../test_temp.h"
@@ -96,6 +97,11 @@ static HANDLE HoldOpen(const fs::path& p) {
                        FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
+struct WaitHook {
+    explicit WaitHook(std::function<void()> wait) { CoopFileWrite::SetWaitForTest(std::move(wait)); }
+    ~WaitHook() { CoopFileWrite::SetWaitForTest({}); }
+};
+
 TEST_CASE("file write: a file held open the whole time: tried again, then a named failure") {
     const fs::path dir = ModTestDir("coop-file-write-held");
     const fs::path p = dir / "coop-options.ini";
@@ -112,7 +118,17 @@ TEST_CASE("file write: a file held open the whole time: tried again, then a name
     CHECK(why.step == "move");
     CHECK((why.code == 5 || why.code == 32 || why.code == 33));
     CHECK(took >= std::chrono::milliseconds((CoopFileWrite::kTries - 1) * CoopFileWrite::kWaitMs));
-    CHECK(took < std::chrono::seconds(2));
+    // (how long it can hold its caller: by its tries, not by this PC's clock)
+    int waits = 0;
+    {
+        const HANDLE again = HoldOpen(p);
+        REQUIRE(again != INVALID_HANDLE_VALUE);
+        const WaitHook hook([&waits] { ++waits; });
+        CHECK_FALSE(CoopFileWrite::WriteWhole(p, "new\n"));
+        CloseHandle(again);
+    }
+    CHECK(waits == CoopFileWrite::kTries);
+    CHECK(waits * CoopFileWrite::kWaitMs < 2000);
     CHECK(Slurp(p) == "old\n");
     CHECK_FALSE(fs::exists(dir / "coop-options.ini.new"));
     // (the program closed: the next Save writes it)
@@ -126,13 +142,13 @@ TEST_CASE("file write: a file held open for a moment: the retried move succeeds"
     Put(p, "old\n");
     const HANDLE h = HoldOpen(p);
     REQUIRE(h != INVALID_HANDLE_VALUE);
-    std::thread release([h] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(CoopFileWrite::kWaitMs * 2));
-        CloseHandle(h);
+    int waits = 0;
+    const WaitHook hook([&waits, h] {   // (closed during the second wait)
+        if (++waits == 2) CloseHandle(h);
     });
     CoopFileWrite::Failure why;
     const bool ok = CoopFileWrite::WriteWhole(p, "new\n", &why);
-    release.join();
+    CHECK(waits == 2);
     CHECK_MESSAGE(ok, why.Text());
     CHECK(Slurp(p) == "new\n");
 }

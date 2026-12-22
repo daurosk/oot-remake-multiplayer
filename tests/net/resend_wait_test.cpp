@@ -1,10 +1,9 @@
 // design-enet-backoff-cap-0144: ENet doubles a reliable command's resend wait on every loss, without end, and judges
 // its time-out from the sentTime of the command that comes due. coop::net::cap_resend_waits (enet_waiting.hpp) holds
 // the waits at max(500 ms, 2 * fresh, quiet / 4) after each service round. Two real ENet hosts talk through a relay in
-// the test's own time (enet_time_set, one millisecond a step): the relay holds each datagram for the line's delay and
+// the test's own time (enet_clock.hpp, one millisecond a step): the relay holds each datagram for the line's delay and
 // drops what the case says. "plain" = the same run without the helper (an old v0.14.3 side).
-// enet_time_set only offsets ENet's clock, which still runs on in real time (unix.c: gettimeofday - timeBase), so a
-// call can read a millisecond more than the step: runs are the same only to that, never exactly.
+// ENet reads exactly the step's time: how fast this PC runs the steps changes nothing.
 
 #include <doctest/doctest.h>
 
@@ -21,6 +20,7 @@
 #include <enet/enet.h>
 
 #include "coop/net/enet_waiting.hpp"
+#include "enet_clock.hpp"
 
 namespace {
 
@@ -65,6 +65,7 @@ struct Line {
   ENetPeer* to_server = nullptr;
   ENetPeer* to_client = nullptr;
   enet_uint32 now = 100'000;
+  coop_test::EnetClock clock{100'000};
   enet_uint32 start = 0;   // when both sides were connected
   std::deque<Datagram> up_held, down_held;
   long datagrams = 0;      // relayed or lost, both ways, from start
@@ -81,7 +82,6 @@ struct Line {
 
   Line(bool cap_server_, bool cap_client_, enet_uint32 one_way, enet_uint32 timeout, Drop d)
       : cap_server(cap_server_), cap_client(cap_client_), one_way_ms(one_way), timeout_ms(timeout), drop(std::move(d)) {
-    enet_time_set(now);
     ENetAddress any{};
     REQUIRE(enet_address_set_host_ip(&any, "127.0.0.1") == 0);
     server = enet_host_create(&any, 2, 3, 0, 0);
@@ -122,7 +122,7 @@ struct Line {
   enet_uint32 ms() const { return now - start; }
 
   void serve(ENetHost* host, bool is_server) {
-    enet_time_set(now);
+    clock.set(now);
     ENetEvent e;
     while (enet_host_service(host, &e, 0) > 0) {
       if (e.type == ENET_EVENT_TYPE_CONNECT) {

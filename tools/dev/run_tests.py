@@ -115,6 +115,8 @@ def failure_text(text):
     for b in blocks:
         rest = [l for l in without_subcase_stack(b) if l.strip() and not DURATION_RE.match(l.rstrip("\r"))
                 and not l.startswith("TEST CASE:") and not re.match(r"^.+(\(\d+\)|:\d+):\s*$", l)]
+        if any("): MESSAGE: " in l for l in rest) and not any("ERROR:" in l for l in rest):
+            continue   # (what a passed case says: enough of them pushed the failure itself out of the printed tail)
         if rest:
             keep.append("\n".join(l for l in b if not DURATION_RE.match(l.rstrip("\r"))).strip("\n"))
     return ("\n" + "=" * 79 + "\n").join(keep)

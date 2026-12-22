@@ -126,6 +126,17 @@ class Pure(unittest.TestCase):
         self.assertIn("values: CHECK( 1 == 2 )", t)
         self.assertIn("THREW exception: no", t)
 
+    def test_failure_text_leaves_out_what_passed_cases_say(self):
+        bar = "=" * 79
+        out = "\n".join([bar, "a.cpp(1):", "TEST CASE:  says", "", "a.cpp(3): MESSAGE: 12 dB", "  logged: delay := 30",
+                         "0.010000 s: says",
+                         bar, "a.cpp(9):", "TEST CASE:  bad", "", "a.cpp(11): MESSAGE: waited 3000 ms",
+                         "a.cpp(12): FATAL ERROR: REQUIRE( x ) is NOT correct!", "0.010000 s: bad"])
+        t = run_tests.failure_text(out)
+        self.assertNotIn("12 dB", t)
+        self.assertIn("waited 3000 ms", t)
+        self.assertIn("FATAL ERROR", t)
+
     def test_ctest_tests_splits_programs(self):
         data = {"tests": [
             {"name": "coop_tests", "command": ["/b/tests/coop_tests"],

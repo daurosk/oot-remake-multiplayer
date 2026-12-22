@@ -261,7 +261,11 @@ TEST_CASE("pause world module: screen updates on several threads take turns (row
     for (int t = 0; t < kThreads; ++t) {
         workers.emplace_back([] {
             t_screen_thread = true;
-            for (int i = 0; i < kUpdates; ++i) P::OnScreen(nullptr, &KindNow);
+            // At least kUpdates, and on until what the checks below look at has happened: a menu's hold let go (the
+            // flipper got its turn) and two threads met. On a loaded PC all the updates could end before either.
+            for (int i = 0; i < kUpdates || g_calls.load() == 0 || g_skip_lines.load() == 0; ++i) {
+                P::OnScreen(nullptr, &KindNow);
+            }
         });
     }
     for (auto& w : workers) w.join();

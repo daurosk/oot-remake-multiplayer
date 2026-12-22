@@ -3663,6 +3663,27 @@ TEST_CASE("spawn: another player's bombchu is a stand-in without a blast while o
         CHECK_FALSE(exploded(run));
         CHECK(run.copies.empty());
     }
+    // The stand-in made by the director, then deleted once its owner's went off: that is no blast either (a noted one
+    // keeps back our own hits beside it, CoopProjectiles::Blasts).
+    CoopProjectiles::TheBlasts().Reset();
+    BombRun drawn;
+    drawn.sync.SetHeldChuStandIn(true);
+    drawn.sync.SetOwnBowling(true);
+    drawn.Tick();
+    thrown(drawn, "Item_Bombchu");
+    drawn.Tick();
+    REQUIRE(drawn.copies.size() == 1);
+    drawn.live[drawn.copies[0].key] = 0x9000;
+    drawn.Tick();
+    proto::ObjectRemove off;
+    off.id = kTheirs;
+    off.reason = proto::RemoveReason::exploded;
+    drawn.sync.Receive(Wire(off, 1));
+    drawn.Tick();
+    drawn.live.clear();
+    drawn.Tick();
+    drawn.Tick();
+    CHECK(CoopProjectiles::TheBlasts().Size() == 0);
     // Thrown and gone before our next frame: no blast either.
     BombRun quick;
     quick.sync.SetHeldChuStandIn(true);

@@ -65,14 +65,15 @@ inline constexpr int kFormSwapCopies = 88;  // design-form-swap-effect-0143 phas
 inline constexpr int kEnemySound = 89;    // build-sync-net-lanes-0144 P3: the owners' enemy sounds on our copies (coop_enemy_sound.h)
 inline constexpr int kBossGuard = 90;     // design-boss-owner-model-0144 P2: boss copies held unhittable with their owner's (coop_boss_guard.h)
 inline constexpr int kBurnLook = 91;      // design-rogue-stun-burn-0145 B1: an enemy's own Chemical_Fire while Burning is on (coop_burn_look.h)
-inline constexpr int kGsItem = 92;        // a randomizer's Gold Skulltula item ended after its get event (coop_gs_item.h)
+inline constexpr int kTorchFlame = 92;    // sync-holes p6: another player's torch lit on ours (coop_torch_flame.h)
+inline constexpr int kGsItem = 94;        // a randomizer's Gold Skulltula item ended after its get event (coop_gs_item.h)
 
 inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,     kDrops,   kGrass,        kTime,
                                  kSwitchStand, kBrainState, kBossTable, kBossOrders, kLiftRide,    kDbnoBody,  kSwitchShare, kBossRooms, kBossShots, kBossShooter, kEventResult, kEyeSwitch,
                                  kLiveEvents, kTeleportEvent, kScrubs, kCounters, kStory,      kHorseCall, kOcarinaEquip, kPvpShield,
                                  kTestDress, kKeptShield, kLifeGauge, kEmote, kEnemyForms, kFormCopies, kPvpBlade,
                                  kHeldGravity, kLiftHeldStill, kPvpStun, kHookState, kFormScream, kHvProbe, kHvGame, kHvSpirit, kSwordEquip,
-                                 kRogueEffects, kFormSwapEffect, kFormSwapCopies, kEnemySound, kBossGuard, kBurnLook,
+                                 kRogueEffects, kFormSwapEffect, kFormSwapCopies, kEnemySound, kBossGuard, kBurnLook, kTorchFlame,
                                  kGsItem};
 
 constexpr bool Unique() {

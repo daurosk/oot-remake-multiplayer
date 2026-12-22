@@ -58,6 +58,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -223,6 +225,16 @@ std::atomic<std::uint32_t>& HeldAsks();
 // Whether our game's ask of `name` is refused now: the death (flow or setting) of a boss in RefusedDeaths,
 // or the intro of a fight our game is in already.
 bool RefuseAsk(std::string_view name);
+// fix-phantom-intro-replay-0152: the "the game asked the event" lines. A room whose ask is refused asks again every
+// frame (18,229 lines in 6 minutes): an event's refusal is said once, and again only when who refused it changed
+// (`by_us`: RefuseAsk) or the event was taken in between. A taken ask is always said. One caller thread.
+class AskLines {
+public:
+    std::optional<std::string> Line(std::string_view name, bool taken, bool by_us);
+
+private:
+    std::map<std::string, bool, std::less<>> refused_;  // the event -> by_us as last said
+};
 // fix-ganon-p2-starter-0144 P1: the boss body whose performer must ask `setting` in our game, as the boss's own
 // StartEvent does (its flow finds an anchor through the starter's links; by name alone it waits there, black):
 // GetMasterSword -> Enemy_DungeonBoss_Ganon; BossDie_2 and BossBind0 -> Enemy_DungeonBoss_Ganon_SecondHalfBattle.

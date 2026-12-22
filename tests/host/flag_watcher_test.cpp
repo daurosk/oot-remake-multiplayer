@@ -6025,10 +6025,29 @@ TEST_CASE("dungeon items: the counts are said at a join, a save load and a chang
   CHECK(lines[0].find(".SmallKeyNum -1 (we had 4)") != std::string::npos);
 }
 
+// Every shared count: the 14 dungeons' keys, the gold Skulltula tokens and the heart pieces (the other items of a row
+// are the first dungeon's).
+std::vector<DungeonRow> count_rows() {
+  std::vector<DungeonRow> rows = dungeon_rows();
+  for (const std::string_view name : {"PouchData.Item_Token_Gold.StockNum", "PouchData.Obj_Heart_Piece.StockNum"}) {
+    DungeonRow row = rows.front();
+    row.name = std::string(name);
+    bool found = false;
+    for (const ItemFlag& item : item_flags()) {
+      if (item.name != name) continue;
+      row.keys = FlagKey{item.hash, 0};
+      found = true;
+    }
+    REQUIRE(found);
+    rows.push_back(row);
+  }
+  return rows;
+}
+
 // Player log (rows 2176, 2177): on a second join of one run the title screen went, the game cleared its flags (maps and
 // floors "went back here ... put back") and only then its load node started, the old Link still read.
 TEST_CASE("dungeon items: the flags cleared between the title's going and the save load send no key as used (fix-rehost-small-keys-0152)") {
-  for (const DungeonRow& r : dungeon_rows()) {
+  for (const DungeonRow& r : count_rows()) {
     CAPTURE(r.name);
     TwoGames t(r);
     t.keys(t.host_game, 4);
@@ -6066,7 +6085,7 @@ TEST_CASE("dungeon items: the flags cleared between the title's going and the sa
 }
 
 TEST_CASE("dungeon items: the host's own flags cleared before its save load take no key from the guests (fix-rehost-small-keys-0152)") {
-  for (const DungeonRow& r : dungeon_rows()) {
+  for (const DungeonRow& r : count_rows()) {
     CAPTURE(r.name);
     TwoGames t(r);
     t.host.set_native_loads(true);

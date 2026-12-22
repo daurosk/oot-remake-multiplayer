@@ -45,15 +45,45 @@ TEST_CASE("boss rally P-C: a volley's first ball goes at a random player, kept u
     CHECK(p.Of(1, three, false, 0) == 0);  // a ball flew: anew
     CHECK(p.Of(1, std::vector<std::uint8_t>{2, 3}, true, 1) == 3);  // our Link went down
     CHECK_FALSE(p.Of(1, std::vector<std::uint8_t>{}, true, 1));
-    // The boss goes at that pick before its last hitter and the nearest, also past the area of the other rules.
+    // The boss goes at that pick before its last hitter and the nearest.
     CoopBossAim::Policy policy;
-    const std::vector<CoopBossAim::Candidate> at{{0, {5.0f, 0.0f, 0.0f}, true}, {2, {50.0f, 0.0f, 0.0f}, true}};
+    const std::vector<CoopBossAim::Candidate> at{{0, {5.0f, 0.0f, 0.0f}, true}, {2, {30.0f, 0.0f, 0.0f}, true}};
     CoopBossAim::Mood mood;
     mood.hitter = 0;
     mood.volley = 2;
     const auto pick = policy.Choose(1, {}, at, mood);
     REQUIRE(pick);
     CHECK(pick->player == 2);
+}
+
+TEST_CASE("boss rally P-C: a close player keeps the pick from a random pick farther off, hit or not") {
+    const std::vector<CoopBossAim::Candidate> at{{0, {2.0f, 0.0f, 0.0f}, true}, {2, {10.0f, 0.0f, 0.0f}, true}};
+    for (const bool hit : {false, true}) {
+        CoopBossAim::Policy policy;
+        CoopBossAim::Mood mood;
+        mood.volley = 2;
+        if (hit) mood.hitter = 2;
+        for (int frame = 0; frame < 4; ++frame) {
+            const auto pick = policy.Choose(1, {}, at, mood);
+            REQUIRE(pick);
+            CHECK(pick->player == 0);
+            CHECK(pick->changed == (frame == 0));
+        }
+        // The close player walks off: the random pick has it.
+        auto off = at;
+        off[0].at[0] = 4.0f;
+        const auto pick = policy.Choose(1, {}, off, mood);
+        REQUIRE(pick);
+        CHECK(pick->player == 2);
+    }
+    // A random pick outside the boss's area (another room of the castle) is not gone at.
+    CoopBossAim::Policy policy;
+    CoopBossAim::Mood mood;
+    mood.volley = 2;
+    const std::vector<CoopBossAim::Candidate> far{{0, {5.0f, 0.0f, 0.0f}, true}, {2, {50.0f, 0.0f, 0.0f}, true}};
+    const auto pick = policy.Choose(1, {}, far, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 0);
 }
 
 TEST_CASE("boss rally P-C: a flying ball locks slot 0, a return waits for its next pick, then the reflect may go") {

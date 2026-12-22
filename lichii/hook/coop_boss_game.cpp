@@ -946,6 +946,7 @@ std::vector<std::pair<std::uint64_t, std::string>> aim_copies;  // phase 1: (act
 std::map<std::uint64_t, std::uint64_t> aim_signs;
 // fix-boss-owner-fight-0151: each boss of ours, its own attack sequence (CoopBossWatch::Read::attacking; TargetGate).
 std::map<std::uint64_t, std::optional<bool>> aim_attacks;
+std::atomic<bool> aim_forget{false};  // ForgetFights (present thread) asks Steer (calc thread) to forget its picks
 bool aim_event = false;  // design-boss-twinrova-ganondorf-0144 G1: an event runs (no refill in it)
 CoopBossWatch::AimWatch& TheAimWatch() {
     static CoopBossWatch::AimWatch watch;
@@ -1279,6 +1280,13 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                                       const std::map<std::uint64_t, std::uint64_t>& slot_links,
                                       const std::map<std::uint64_t, std::uint64_t>& signs,
                                       const std::map<std::uint64_t, std::optional<bool>>& attacks) {
+    if (aim_forget.exchange(false, std::memory_order_acq_rel)) {
+        TheAimPolicy().Forget();  // phase 1
+        TheFirstPick().Forget();
+        TheAimKeeper().Forget();  // design-boss-owner-model-0144 phase 1b
+        TheAimHold().Forget();    // design-boss-darklink-morpha-0144 C1
+        TheAimGate().Forget();    // fix-boss-owner-fight-0151
+    }
     const std::uint64_t now_us = CoopEvery::NowUs();
     const auto& director = CoopPuppet::TheDirector();
     std::optional<CoopPuppet::Call> call;
@@ -1488,19 +1496,30 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         // sends the ball at slot 0). A return by P_n: the next pick goes in slot 0 now, before the owner's reflect
         // call (the shooter table holds that call until Picked, at most kPickWaitMs).
         const std::uint64_t now_ms = now_us / 1000;
-        // Whom a rally ball may go at: every player in the room who is not down, our Link too, at any distance.
+        // Whom a rally ball may go at: every player in the boss's area who is not down, our Link too. The area
+        // (kAreaM) stands for the room: Ganondorf's scene is the whole castle, and a player's room is not known.
         // In his final volley: those of them who have not returned a ball yet (Rally::StillToReturn).
-        const auto up_and_here = [&candidates] {
-            const bool we_are_up = CoopDbno::OurState() == CoopDbno::State::up;
+        const bool we_are_up = CoopDbno::OurState() == CoopDbno::State::up;
+        const auto up_and_here = [&candidates, &boss_at, we_are_up] {
             std::vector<std::uint8_t> fit;
             for (const auto& c : candidates) {
-                if (c.ok && (c.player != 0 || we_are_up)) fit.push_back(c.player);
+                if (c.ok && (c.player != 0 || we_are_up) &&
+                    CoopBossAim::Distance(c.at, *boss_at) <= CoopBossAim::kAreaM) {
+                    fit.push_back(c.player);
+                }
             }
             return fit;
         };
         const auto rally_fit = [&up_and_here, &r] {
             return CoopBossRally::TheRally().StillToReturn(r.actor, up_and_here());
         };
+        // Our Link down is no candidate of a rally boss while another player fits, however near it lies (the other
+        // players' downed Links never are: UnfightablePlayers).
+        if (!we_are_up && CoopBossRally::HasRally(r.actor) && !up_and_here().empty()) {
+            for (auto& c : candidates) {
+                if (c.player == 0) c.ok = false;
+            }
+        }
         if (CoopBossAim::TheBoard().MoodOf(r.key, now_us).stunned) CoopBossRally::TheRally().Down(r.actor);
         const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms);
         CoopBossRally::TheRally().Fit(r.actor, up_and_here());
@@ -1937,11 +1956,8 @@ void ForgetFights(bool guest) {
         aim_bosses.clear();
         aim_copies.clear();
         TheAimWatch().Forget();  // design-boss-target-steer-0142 phase 0: no end lines for a forgotten fight
-        TheAimPolicy().Forget();  // phase 1
-        TheFirstPick().Forget();
-        TheAimKeeper().Forget();  // design-boss-owner-model-0144 phase 1b
-        TheAimHold().Forget();    // design-boss-darklink-morpha-0144 C1
-        TheAimGate().Forget();    // fix-boss-owner-fight-0151
+        aim_forget.store(true, std::memory_order_release);  // the calc thread's own (Steer): policy, first pick, ...
+        CoopBossRally::TheRally().Forget();  // design-boss-rally-0151 P-C
         CoopBossAim::TheBoard().Forget();
         CoopBossAsk::TheBook().Forget();  // design-boss-event-flag-0142 P1
     }

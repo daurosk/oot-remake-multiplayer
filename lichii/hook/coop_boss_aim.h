@@ -158,11 +158,11 @@ class Policy {
 public:
     // Phase 2: stunned -> the nearest; else a hitter who may be chosen (ok, in the area) -> the hitter; else the
     // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b): mood.volley comes before
-    // the hitter and the nearest, at any distance, so the first ball of a volley goes at a random player.
+    // the hitter and the nearest, so the first ball of a volley goes at a random player.
     // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
     // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
     // fix-boss-target-t1b-0151: before all of these, the nearest within kCloseM takes the pick while the kept one is
-    // farther than kCloseM (or there is none).
+    // farther than kCloseM (or there is none), and with mood.volley keeps it while that near.
     std::optional<Pick> Choose(std::uint64_t boss, const coop::protocol::Vec3& boss_at,
                                std::span<const Candidate> candidates, const Mood& mood = {}, bool hold = false);
     void Keep(std::span<const std::uint64_t> bosses);  // bosses not listed are forgotten

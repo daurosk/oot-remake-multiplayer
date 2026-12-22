@@ -299,12 +299,11 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
     for (const Candidate& c : candidates) {
         if (!c.ok) continue;
         const float m = Distance(c.at, boss_at);
-        if (!std::isfinite(m)) continue;
+        if (!std::isfinite(m) || m > kAreaM) continue;
         if (!mood.stunned && mood.volley == c.player) {
             volley = &c;
             volley_m = m;
         }
-        if (m > kAreaM) continue;
         if (nearest == nullptr || m < nearest_m) {
             nearest = &c;
             nearest_m = m;
@@ -318,7 +317,7 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
             hitter_m = m;
         }
     }
-    if (nearest == nullptr && volley == nullptr) {
+    if (nearest == nullptr) {
         current_.erase(boss);
         return std::nullopt;
     }
@@ -334,18 +333,22 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
     };
     // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis.
     // Not in the final volley for a player it does not wait for (Mood::not_close): its ball goes at `volley`.
-    const bool not_close = volley != nullptr && nearest != nullptr && nearest->player < 32 &&
-                           (mood.not_close >> nearest->player & 1u) != 0;
-    if (nearest != nullptr && !not_close && nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) {
+    const auto not_close = [&](const Candidate& c) {
+        return volley != nullptr && c.player < 32 && (mood.not_close >> c.player & 1u) != 0;
+    };
+    if (!not_close(*nearest) && nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) {
         return take_nearest(why, true);
     }
     if (hold && kept != nullptr) return pick(kept->player, kept_m, false, why);  // C1: within an attack
-    if (volley != nullptr) {
+    // A boss with a rally: the close player keeps the pick while they stay that near. A random pick (or a hitter) farther
+    // off would take it back in the next frame, and the close rule again in the one after (a new pick every frame).
+    const bool kept_close = kept != nullptr && kept_m <= kCloseM && !not_close(*kept);
+    if (volley != nullptr && (!kept_close || volley_m <= kCloseM)) {
         const bool changed = now == current_.end() || now->second != volley->player;
         current_[boss] = volley->player;
         return pick(volley->player, volley_m, changed, Why::volley);
     }
-    if (!mood.stunned && hitter != nullptr) {
+    if (!mood.stunned && hitter != nullptr && volley == nullptr) {
         const bool changed = now == current_.end() || now->second != hitter->player;
         current_[boss] = hitter->player;
         return pick(hitter->player, hitter_m, changed, Why::hitter);

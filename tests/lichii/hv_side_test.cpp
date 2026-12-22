@@ -111,6 +111,22 @@ TEST_CASE("hv side: sides as the server tells them, and their lines") {
     CHECK(b.SideLine(2, false).find("off") != std::string::npos);
 }
 
+TEST_CASE("hv side: a Villain picked before the Start is a Hero in the game until it") {
+    Book b;
+    b.Reset();
+    const auto name = [](std::uint8_t n) { return "P" + std::to_string(n); };
+    using E = proto::SideEntry;
+    b.OnSides({{E{1, proto::HvSide::hero}, E{2, proto::HvSide::hero}}}, 2, name, true);
+    const auto lines = b.OnSides({{E{1, proto::HvSide::hero}, E{2, proto::HvSide::villain}}}, 2, name, true);
+    REQUIRE_FALSE(lines.empty());
+    CHECK(lines[0].find("You are a Villain once the host starts") == 0);
+    CHECK(b.SideOf(2) == proto::HvSide::villain);  // the pick, for the setup page
+    CHECK(b.SideInForce(2, false) == proto::HvSide::hero);  // staged: revived and counted as in plain co-op
+    CHECK(b.Heroes(2, false) == 2);
+    CHECK(b.SideInForce(2, true) == proto::HvSide::villain);  // started
+    CHECK(b.Heroes(2, true) == 1);
+}
+
 TEST_CASE("hv side: Infection's lines, for the one taken out and the others") {
     CoopHvSide::Book b;
     using E = proto::SideEntry;

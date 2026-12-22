@@ -28,6 +28,7 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 0.14.3):
 
 - Pick a side with the Your side row on that page or `/side villain` / `/side hero`, unless the host assigns sides.
+  Pick before the host's Start too (it needs a Hero and a Villain): until then a Villain plays on as a Hero.
 - As a Villain, fly as a fairy spirit (X rises, B sinks), take an enemy by running into it, fight the Heroes with the
   enemy's own moves, and leave it with one press of the forms button. Enemy forms does not need to be on.
 - Take 41 kinds (five up to 0.14.2, 14 in 0.14.3, 37 in 0.15.0, 41 from 0.15.2; `kHvKinds`): Stalchild, Moblin, club

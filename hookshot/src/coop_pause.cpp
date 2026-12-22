@@ -503,7 +503,7 @@ CoopPauseMenu::Session SessionNow() {
         s.pickups_shared = CoopPickupShare::Setting();
         s.pause_world = CoopPauseWorldMode::InForce();
         s.hv = CoopHvMode::Wanted();
-        s.side = CoopHvSideGame::MySide();
+        s.side = CoopHvSideGame::MyPick();
         const CoopHvSetupGame::View setup = CoopHvSetupGame::Now();
         s.hv_stage = setup.stage;
         s.hv_preflight = setup.preflight;
@@ -513,7 +513,7 @@ CoopPauseMenu::Session SessionNow() {
         s.hv_place_names = CoopHvPlaceGame::Names();
         if (s.hv.on) {   // (the setup page's player and checklist rows)
             for (const auto& row : Players()) {
-                s.sides.push_back({row.number, row.name, CoopHvSideGame::SideOf(row.number)});
+                s.sides.push_back({row.number, row.name, CoopHvSideGame::PickOf(row.number)});
             }
         }
         s.round_running = CoopHvSideGame::RoundRunning();

@@ -78,6 +78,17 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertEqual(len(fire), 4)  # the walk's dict is not changed
         self.assertEqual(fire[("ZoraDomain", torch, (-14.3, 103.8, 17.8), "Burning")]["readers"], {"", "OperateAND"})
 
+    def test_a_torch_whose_flag_asks_an_event_is_guarded_too(self):
+        torch = "Obj_CandleStick_TimeExtinguish_A_01"
+        askers = {("Chest", "ZoraDomain", (0, 0, 0)): {"trigger": [("flag", "Lit", 0, "Bool", False, 0, (), ())]},
+                  ("Other", "ZoraDomain", (1, 0, 0)): {"trigger": [("flag", "Lit", 0, "Bool", True, 0, (), ())]}}
+        by_flag = ro.flag_asks(askers)
+        self.assertEqual(by_flag, {("ZoraDomain", "Lit"): {"Chest"}})  # read negated: only lowers the trigger
+        fire = {("ZoraDomain", torch, (1.0, 2.0, 3.0), "Burning"): {"readers": {"TriggerGameDataSetBoolTrue[Lit]"}, "asks": set()}}
+        self.assertIn('"Burning", "own", "Chest"},', ro.fire_lines(fire, by_flag)[0])
+        self.assertIn('"Burning", "", ""},', ro.fire_lines(fire)[0])
+        self.assertEqual(fire[("ZoraDomain", torch, (1.0, 2.0, 3.0), "Burning")]["asks"], set())
+
     def test_riders_by_logic_not_by_name(self):
         n = node()
         n["out"]["bool"] = ["Dead", "Moving", "RideOnPlayer"]

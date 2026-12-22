@@ -158,7 +158,7 @@ struct Row {
     std::array<std::string_view, 2> ward_looks{};
     std::uint32_t every_nth = 0;
     // P2c shatter (appendix A4, build-rogue-arsenal-a4-0144): a hit of this make row's actor on an enemy that is frozen
-    // now (CoopRogueCombos::Frozen, its action verb InterruptFrozen) takes this percent instead of pct (0: no such rule).
+    // now (CoopRogueCombos::Frozen: its action verb InterruptFrozen, or the Frozen condition on it) takes this percent instead of pct (0: no such rule).
     std::uint32_t frozen_pct = 0;
     // design-rogue-item-upgrades-0144 (appendix A1): an item row (Kind::item, max_level 3) names its item, its element
     // and its ON-HIT block; none of the columns above (cooldown_ms .. look) is used by it. caption: the card's one line.
@@ -170,7 +170,7 @@ struct Row {
     // is not 1), {pct} pct as "150%", {+pct} pct - 100 as "+50%", {amt} amount, {amt_s} amount ms in s, {+amt} amount -
     // 100 as "+5%", {less} 100 - amount as "10%", {cut} 1000 - amount thousandths as "8%" ({cut_opt}: ", their timers
     // -N%" or nothing), {qh} amount quarter hearts, {hearts} amount hearts, {reach} amount dm in m, {ward} ward_ms in s
-    // ({ward_opt}: ", then a N s ward" or nothing), {every} ward_every_ms in s, {frozen} frozen_pct as "400%", {nth}
+    // ({ward_opt}: ", then a N s ward" or nothing), {every} ward_every_ms in s, {frozen} frozen_pct as "400%", {stunned} pct x stunned_pct as "400%", {nth}
     // every_nth as "10", {foes} the most enemies the row's area takes and {area} its reach in m (CoopRogueCombos::Areas).
     // An item row's caption is plain words: AboutOf adds its on-hit numbers.
     std::string_view caption{};
@@ -190,6 +190,9 @@ struct Row {
     bool moving_only = false;
     std::uint32_t look_gap_ms = 0;
     std::uint32_t touch_dm = 0;
+    // design-trial-cool-abilities-0152 P3 thunderclap: a hit of this row's made actor on an enemy that is stunned now
+    // (CoopRogueCombos::Stunned) takes pct x this percent (200: twice the row's own hit; 0: no such rule).
+    std::uint32_t stunned_pct = 0;
     // Every table fills a Row by field name (designated initializers): a new field can never shift another's numbers.
 };
 
@@ -678,6 +681,33 @@ inline constexpr std::array kRows{
         .count = Levels{1, 1, 1, 1, 1}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{100, 100, 100, 100, 100},
         .ages = Ages::both, .live = false, .proof = "cool-abilities F11, N6", .aim = Aim::orbit, .lift_dm = 12,
         .trial = true, .amount = Levels{1, 1, 2, 2, 3}, .caption = "A fairy circles Link, healing {qh} every {cd}"},
+    // design-trial-cool-abilities-0152 P3 (section 3 "New combos"), appended last: area rows, each at least what BOTH
+    // partners gave at level 5. avalanche / thunderclap: count is the enemies the condition takes; their bombs are the
+    // row's parts (coop_rogue_combos_c.cpp), made a moment after the condition so that the blasts find it on them.
+    //   avalanche:      frost_nova L5's ring (8 enemies, 5.5 m) on bomb_bloom L5's timer with its 2 bombs of 200 %;
+    //                   400 % on a frozen enemy (as shatter).
+    //   thunderclap:    storm_call L5's stun (6 enemies, 6 m) on megaton_tremor L5's timer with its 2 rings of 200 %;
+    //                   twice that on a stunned enemy.
+    //   blazing_stride: fire_trail, on up to 5 enemies.
+    Row{.id = "avalanche", .name = "Avalanche", .kind = Kind::combo, .max_level = 1, .block = Block::area,
+        .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{3500}, .count = Levels{8},
+        .radius_dm = Levels{55}, .pct = Levels{200}, .partner_a = "frost_nova", .partner_b = "bomb_bloom",
+        .live = CondLive(1), .proof = "cool-abilities F5, F6, F7: PROOF COND1", .trial = !CondLive(1),
+        .look = "NayruTrigger", .frozen_pct = 400,
+        .caption = "Freezes {foes} foes every {cd}, then blasts, {frozen} power", .area_cond = 1},
+    Row{.id = "thunderclap", .name = "Thunderclap", .kind = Kind::combo, .max_level = 1, .block = Block::area,
+        .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{2400}, .count = Levels{6},
+        .radius_dm = Levels{60}, .pct = Levels{200}, .partner_a = "storm_call", .partner_b = "megaton_tremor",
+        .live = CondLive(6), .proof = "cool-abilities F5, F6, F7: PROOF COND6", .trial = !CondLive(6),
+        .look = "ChargeAttack_Splash",
+        .caption = "Stuns {foes} foes every {cd}, then blasts, {stunned} power", .area_cond = 6,
+        .stunned_pct = 200},
+    Row{.id = "blazing_stride", .name = "Blazing Stride", .kind = Kind::combo, .max_level = 1, .block = Block::area,
+        .cooldown_ms = Levels{500}, .count = Levels{5}, .radius_dm = Levels{35}, .pct = Levels{100},
+        .partner_a = "fire_trail", .partner_b = "haste", .live = CondLive(0),
+        .proof = "cool-abilities F6, F7: PROOF COND0", .trial = !CondLive(0), .look = "DinTrigger",
+        .caption = "On the move, sets up to {foes} foes within {area} alight", .area_cond = 0, .moving_only = true,
+        .look_gap_ms = 4000},
 };
 
 // design-trial-cool-abilities-0152 P2: a Runner row whose Link side owns a part too (a make combo's own ward;
@@ -798,7 +828,8 @@ constexpr bool ItemRowOk(const Row& r) {
         return false;
     }
     if (!r.thing.empty() || r.set_off || !r.look.empty() || r.cooldown_ms[0] != 0 || r.count[0] != 0 ||
-        r.pct[0] != 0 || !r.partner_a.empty() || !r.partner_b.empty() || r.frozen_pct != 0 || r.area_cond != -1) {
+        r.pct[0] != 0 || !r.partner_a.empty() || !r.partner_b.empty() || r.frozen_pct != 0 || r.stunned_pct != 0 ||
+        r.area_cond != -1) {
         return false;
     }
     if ((h.block == HitBlock::make) != !h.thing.empty() || (h.block != HitBlock::make && (h.set_off || h.ring_dm != 0 ||
@@ -869,8 +900,8 @@ constexpr bool RowOk(const Row& r) {
     if ((r.on_ward || r.on_ward_hit) && (!fires || r.ward_every_ms[0] == 0 || r.ward_ms[0] == 0)) {
         return false;  // (a make combo tied to its own ward)
     }
-    if (r.frozen_pct != 0 && !fires) {
-        return false;  // (shatter's rule is its made actor's hit)
+    if ((r.frozen_pct != 0 || r.stunned_pct != 0) && (!fires || r.thing.empty())) {
+        return false;  // (shatter's and thunderclap's rules are their made actor's hit)
     }
     if (!fires && (r.set_off || !r.look.empty())) {
         return false;  // (only a made actor is set off; a make row's look goes with its fire)

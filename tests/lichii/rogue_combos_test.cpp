@@ -10,7 +10,9 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "coop_cond_proofs.h"
 #include "coop_rogue_arsenal.h"
 #include "coop_rogue_combos.h"
 #include "coop_rogue_effects.h"
@@ -46,7 +48,8 @@ TEST_CASE("rogue combos: appendix A4 rows, partners at level 5, no pair twice, l
             CHECK(rc::Count(r) == r.count[0]);
         }
     }
-    CHECK(combos == 10);  // appendix A4's ten (shatter's partner: the granted ice arrow, a row of the table since a4)
+    CHECK(combos == 13);  // appendix A4's ten (shatter's partner: the granted ice arrow, a row of the table since a4)
+                          // and design-trial-cool-abilities-0152 P3's three
     REQUIRE(ra::Find("shatter") != nullptr);
     CHECK(ra::Find("shatter")->live);   // (design-trial-cool-abilities-0152 P1: megaton_tremor live by the area carrier)
     for (const char* id : {"fairy_fountain", "embrace", "iron_hide"}) {
@@ -88,7 +91,7 @@ TEST_CASE("rogue combos: shatter and its partner ice_arrow (build-rogue-arsenal-
     CHECK(ra::kRows[first_item - 1].id == "shatter");
     for (const auto& r : ra::kRows) {
         CAPTURE(r.id);
-        CHECK((r.frozen_pct == 0 || r.id == "shatter"));
+        CHECK((r.frozen_pct == 0 || r.id == "shatter" || r.id == "avalanche"));
     }
     // the Link side: ice_arrow's level is our own hits' percent on a frozen enemy
     rl::Loadout l;
@@ -110,6 +113,122 @@ TEST_CASE("rogue combos: the frozen read (InterruptFrozen in any action slot)") 
     CHECK(rc::FrozenSlot(frozen) == 2);
     CHECK(rc::FrozenSlot(hit) == -1);
     CHECK(rc::FrozenSlot(std::span<const std::int32_t>{}) == -1);
+    // cool-abilities P3: or the Frozen condition alone (our own freeze, a copy); another condition is not it
+    CHECK(rc::Frozen(frozen, 0));
+    CHECK(rc::Frozen(calm, 1u << CoopCondProofs::kFrozen));
+    CHECK_FALSE(rc::Frozen(calm, 1u << CoopCondProofs::kStun));
+    CHECK_FALSE(rc::Frozen(calm, 0));
+}
+
+// ---- design-trial-cool-abilities-0152 P3 ----
+
+TEST_CASE("rogue combos P3: avalanche, thunderclap, blazing_stride: partners, the partners' level 5 numbers, live") {
+    struct Want {
+        const char* id;
+        const char* a;
+        const char* b;
+        int cond;
+    };
+    for (const Want& w : {Want{"avalanche", "frost_nova", "bomb_bloom", 1},
+                          Want{"thunderclap", "storm_call", "megaton_tremor", 6},
+                          Want{"blazing_stride", "fire_trail", "haste", 0}}) {
+        CAPTURE(w.id);
+        const ra::Row* r = ra::Find(w.id);
+        REQUIRE(r != nullptr);
+        CHECK(r->kind == ra::Kind::combo);
+        CHECK(r->block == ra::Block::area);
+        CHECK(r->partner_a == w.a);
+        CHECK(r->partner_b == w.b);
+        CHECK(r->area_cond == w.cond);
+        CHECK(r->live == CoopCondProofs::Live(w.cond));
+        CHECK(ra::RowOk(*r));
+        CHECK(rc::Ready(*r, 5, 5));
+        CHECK_FALSE(rc::Ready(*r, 5, 4));
+        // never less than the condition partner's level 5: its enemies, its reach, its timer, its look
+        const ra::Row& a = *ra::Find(w.a);
+        CHECK(r->count[0] >= a.count[4]);
+        CHECK(r->radius_dm[0] >= a.radius_dm[4]);
+        CHECK(r->cooldown_ms[0] <= a.cooldown_ms[4]);
+        CHECK(r->look == a.look);
+        const auto areas = rc::Areas(*r, 1);
+        REQUIRE(areas.size() == 1);
+        CHECK(areas[0].cond == w.cond);
+        CHECK(areas[0].most == r->count[0]);
+        CHECK(areas[0].radius_dm == r->radius_dm[0]);
+        re::Runner run;
+        CHECK(run.Arm(w.id, 1) == re::Runner::Armed::ok);
+        CHECK(run.Wants(&ra::Row::frozen_pct) == (r->id == "avalanche"));
+        CHECK(run.Wants(&ra::Row::stunned_pct) == (r->id == "thunderclap"));
+    }
+    const ra::Row& bloom = *ra::Find("bomb_bloom");
+    const ra::Row& avalanche = *ra::Find("avalanche");
+    CHECK(avalanche.cooldown_ms[0] == bloom.cooldown_ms[4]);
+    CHECK(avalanche.pct[0] == bloom.pct[4]);
+    CHECK(rc::Count(avalanche) == bloom.count[4]);
+    CHECK(avalanche.frozen_pct == 400);
+    const ra::Row& tremor = *ra::Find("megaton_tremor");
+    const ra::Row& clap = *ra::Find("thunderclap");
+    CHECK(clap.cooldown_ms[0] == tremor.cooldown_ms[4]);
+    CHECK(clap.pct[0] == tremor.pct[4]);
+    CHECK(clap.stunned_pct == 200);
+    const ra::Row& stride = *ra::Find("blazing_stride");
+    CHECK(stride.count[0] == 5);
+    CHECK(stride.radius_dm[0] == 35);
+    CHECK(stride.moving_only);
+    CHECK(stride.look_gap_ms == 4000);
+}
+
+TEST_CASE("rogue combos P3: the condition first, then the blasts on the nearest enemies, cut to the room") {
+    const re::Vec3 link{0.0f, 0.0f, 0.0f};
+    std::vector<re::Vec3> foes;
+    for (int k = 1; k <= 10; ++k) foes.push_back({0.0f, 0.0f, 0.5f * static_cast<float>(k)});
+    const ra::Row& avalanche = *ra::Find("avalanche");
+    const auto ice = rc::Orders(avalanche, link, 0.0f, foes, avalanche.count[0]);
+    REQUIRE(ice.size() == 2);
+    for (std::size_t k = 0; k < ice.size(); ++k) {
+        CHECK(ice[k].thing == "Item_Bomb");
+        CHECK(ice[k].set_off);
+        CHECK(ice[k].order.target == static_cast<int>(k));
+        CHECK(ice[k].order.delay_ms == 400);
+    }
+    const ra::Row& clap = *ra::Find("thunderclap");
+    const auto rings = rc::Orders(clap, link, 0.0f, foes, clap.count[0]);
+    REQUIRE(rings.size() == 6);
+    for (std::size_t k = 0; k < rings.size(); ++k) {
+        CHECK(rings[k].order.target == static_cast<int>(k % 3));
+        CHECK(rings[k].order.delay_ms == (k < 3 ? 400 : 800));
+    }
+    CHECK(rc::Orders(clap, link, 0.0f, {foes[0]}, clap.count[0]).size() == 2);   // (one enemy takes both rings)
+    CHECK(rc::Orders(clap, link, 0.0f, foes, 4).size() == 4);                    // (LiveCap's room)
+    CHECK(rc::Orders(clap, link, 0.0f, {re::Vec3{0.0f, 0.0f, 9.0f}}, 6).empty());   // (none in reach)
+    CHECK(rc::Orders(*ra::Find("blazing_stride"), link, 0.0f, foes, 5).empty());    // (the burn alone)
+}
+
+TEST_CASE("rogue combos P3: stunned_pct: a hit on a stunned enemy takes twice the row's percent, no other row's") {
+    CHECK(rc::Stunned(1u << CoopCondProofs::kStun, 0.0f));
+    CHECK(rc::Stunned(0, 0.4f));   // (a copy: its owner's blue look)
+    CHECK_FALSE(rc::Stunned(1u << CoopCondProofs::kFrozen | 1u << CoopCondProofs::kBurning, 0.0f));
+    re::Attribution a;
+    constexpr std::uint64_t clap = 0x1000, plain = 0x2000, enemy = 0x30, link = 0x40;
+    const ra::Row& row = *ra::Find("thunderclap");
+    a.Made(clap, 1, row.pct[0], row.frozen_pct, row.stunned_pct);
+    a.Made(plain, 2, 200, 400);
+    auto j = a.Judge(enemy, clap, 2, link, false, false, true);
+    CHECK(j.why == re::Judged::Why::enemy_hit);
+    CHECK(j.stunned);
+    CHECK_FALSE(j.shattered);
+    CHECK(j.sum == 8);
+    j = a.Judge(enemy, clap, 2, link, false, true, false);   // (frozen, not stunned)
+    CHECK_FALSE(j.stunned);
+    CHECK(j.sum == 4);
+    j = a.Judge(enemy, plain, 2, link, false, false, true);  // (a row without the rule)
+    CHECK_FALSE(j.stunned);
+    CHECK(j.sum == 4);
+    j = a.Judge(link, clap, 2, link, false, false, true);    // (our own Link: dropped as ever)
+    CHECK(j.sum == 0);
+    ra::Row bad = *ra::Find("storm_call");
+    bad.stunned_pct = 200;   // (nothing made: no hit for the rule)
+    CHECK_FALSE(ra::RowOk(bad));
 }
 
 TEST_CASE("rogue combos: a shatter tremor's hit on a frozen enemy takes 400 %, else its own") {

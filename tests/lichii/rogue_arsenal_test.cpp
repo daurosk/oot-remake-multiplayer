@@ -17,7 +17,9 @@ namespace ra = CoopRogueArsenal;
 namespace {
 // design-trial-cool-abilities-0152 P2: the new rows, appended after the item rows (no id above moves).
 constexpr std::string_view kCoolP2[]{"storm_call",  "frost_nova",      "fire_trail",    "spin_tempest",
-                                     "farores_step", "boomerang_orbit", "fairy_guardian"};
+                                     "farores_step", "boomerang_orbit", "fairy_guardian",
+                                     // P3's combos
+                                     "avalanche", "thunderclap", "blazing_stride"};
 bool IsCoolP2(std::string_view id) {
     for (const std::string_view c : kCoolP2) {
         if (c == id) return true;

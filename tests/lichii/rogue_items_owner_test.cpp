@@ -261,6 +261,9 @@ TEST_CASE("rogue items owner-request: the asking player's picks must hold a live
     CHECK(row({"spin_tempest"}, 6) == "spin_tempest");
     CHECK(row({"boomerang_orbit"}, 6) == "boomerang_orbit");
     CHECK(row({"boomerang_orbit"}, 0).empty());
+    CHECK(row({"avalanche"}, 1) == "avalanche");   // (P3's combos)
+    CHECK(row({"thunderclap"}, 6) == "thunderclap");
+    CHECK(row({"blazing_stride"}, 0) == "blazing_stride");
     CHECK(row({"farores_step", "fairy_guardian"}, 6).empty());
     CHECK(row({}, 0).empty());
     CHECK(row({"dins_ember"}, -1).empty());

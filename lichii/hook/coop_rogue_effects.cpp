@@ -68,6 +68,10 @@ int Runner::Level(std::string_view id) const {
     return 0;
 }
 
+bool Runner::Wants(std::uint32_t Row::*pct) const {
+    return std::any_of(armed_.begin(), armed_.end(), [pct](const Entry& e) { return e.row->*pct != 0; });
+}
+
 std::string Runner::Show() const {
     std::string out;
     for (const Entry& e : armed_) {
@@ -352,9 +356,10 @@ std::int32_t Scaled(std::int32_t sum, std::uint32_t pct) {
     return std::max<std::int32_t>(1, static_cast<std::int32_t>(capped));
 }
 
-void Attribution::Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct) {
+void Attribution::Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct,
+                       std::uint32_t stunned_pct) {
     if (actor != 0) {
-        made_[actor] = Entry{fire, pct, frozen_pct};
+        made_[actor] = Entry{fire, pct, frozen_pct, stunned_pct};
     }
 }
 
@@ -363,7 +368,7 @@ void Attribution::Gone(std::uint64_t actor) {
 }
 
 Judged Attribution::Judge(std::uint64_t life, std::uint64_t attacker, std::int32_t sum, std::uint64_t our_link_life,
-                          bool pvp, bool frozen) const {
+                          bool pvp, bool frozen, bool stunned) const {
     Judged j;
     j.sum = sum;
     if (attacker == 0 || sum <= 0) {
@@ -385,7 +390,12 @@ Judged Attribution::Judge(std::uint64_t life, std::uint64_t attacker, std::int32
     }
     j.why = Judged::Why::enemy_hit;
     j.shattered = frozen && it->second.frozen_pct != 0;  // (P2c shatter: a frozen enemy takes the row's frozen_pct)
-    j.sum = Scaled(sum, j.shattered ? it->second.frozen_pct : it->second.pct);
+    std::uint32_t pct = j.shattered ? it->second.frozen_pct : it->second.pct;
+    if (stunned && it->second.stunned_pct != 0) {  // (P3 thunderclap; one rounding, as every row's percent)
+        j.stunned = true;
+        pct = pct * it->second.stunned_pct / 100;
+    }
+    j.sum = Scaled(sum, pct);
     return j;
 }
 

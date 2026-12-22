@@ -26,6 +26,23 @@ export interface Page {
   /** G6: rows the module left out at the front (the page's 50000-byte budget); the row numbers here are already the
    *  window's own (the module adds cut back) */
   cut?: number;
+  /** The typing row's whole text, for its text field (the row's value is the native list's drawing of it: a long
+   *  text's end with "..." before it, and a "_" cursor). Absent from an older module: the value less its "_". */
+  field?: string;
+}
+
+/** The typing row's text field's text: the module's `field` (the whole text), else the row's value less the "_"
+ *  cursor the native list draws (owner-rando-settings-string-too-long-0152: a field filled from the drawn value sent
+ *  "...<the end>_" back as the text, so a long settings string never reached the game whole) */
+export function fieldText(page: Page, row: Row): string {
+  if (typeof page.field === "string") return page.field;
+  return row.value.endsWith("_") ? row.value.slice(0, -1) : row.value;
+}
+
+/** The typing row's hint while its field is empty: what the row draws (a password's stars, the end of a text too long
+ *  for a field), less the cursor. What is typed replaces it; Enter alone keeps it. */
+export function fieldHint(row: Row): string {
+  return row.value.endsWith("_") ? row.value.slice(0, -1) : row.value;
 }
 
 /** coop_menu_tint.h's numbers */

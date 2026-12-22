@@ -1825,6 +1825,12 @@ TEST_CASE("unstuck fall loop: an event longer than the window does not use the l
     CHECK(f.Due());
     f.Add(0, scene, 95 * kS);  // 30 s outside the event: given up as before
     CHECK_FALSE(f.Due());
+
+    FallLoop left;  // due, then out of the session for minutes and back in the same scene during an event: given up
+    for (int t = 1; t <= 5; ++t) left.Add(t % 2 != 0 ? 156 : 0, scene, t * kS);
+    REQUIRE(left.Due());
+    left.Add(0, scene, 300 * kS, true);
+    CHECK_FALSE(left.Due());
 }
 
 TEST_CASE("unstuck fall loop: a same-scene-only Beside never loads: an answer from another scene ends the trip") {

@@ -583,6 +583,7 @@ public:
     static constexpr std::int32_t kPreAbyss = 156;
     static constexpr int kFalls = 3;
     static constexpr std::uint64_t kWindowUs = 30'000'000;
+    static constexpr std::uint64_t kMaxStepUs = 1'000'000;  // the most one frame counts as time in an event
     // A rising edge of PreAbyss this frame: the falls in the window, this one included; nothing otherwise.
     // event: an event runs in our game now (Local::event).
     std::optional<int> Add(std::optional<std::int32_t> main_verb, const std::optional<std::string>& scene,

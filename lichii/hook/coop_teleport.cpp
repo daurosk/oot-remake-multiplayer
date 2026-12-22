@@ -7,6 +7,7 @@
 #include "coop/protocol/scene_place.hpp"
 #include "coop/protocol/scene_world.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -1096,7 +1097,9 @@ std::optional<int> FallLoop::Add(std::optional<std::int32_t> main_verb, const st
         due_us_ = 0;
     }
     if (due_us_ != 0 && event) {
-        due_us_ += since_last;  // a cutscene longer than the window must not use the loop up
+        // a cutscene longer than the window must not use the loop up; a gap with no frames (out of the session, where
+        // nothing calls this) is no event time
+        due_us_ += std::min(since_last, kMaxStepUs);
     }
     if (due_us_ != 0 && now_us - due_us_ >= kWindowUs) {
         due_us_ = 0;  // held off for a whole window: given up (the edges in the window still count)

@@ -305,9 +305,10 @@ public:
     Phase phase(std::uint8_t boss) const { return boss < fights_.size() ? fights_[boss].phase : Phase::none; }
     std::uint8_t starter(std::uint8_t boss) const { return boss < fights_.size() ? fights_[boss].starter : 0; }
     // Row 136: whether our game's own death of `boss` may still run here: an outro_start of it not yet taken (the
-    // next Tick joins it), our ask of it within kJoinUs, its event playing, the wait for our copy to read dead, or
-    // any event running in our game (last Tick). Otherwise nothing of ours will run it: CoopBossBeaten::Apply gives
-    // the boss's beaten set in its area then. Present thread (the inbox under its lock).
+    // next Tick joins it), the wait for its shared start (our held ask, or our join of another's), our ask of it within
+    // kJoinUs, its event playing, the wait for our copy to read dead, or any event running in our game (last
+    // Tick). Otherwise nothing of ours will run it: CoopBossBeaten::Apply gives the boss's beaten set in its area
+    // then. Present thread (the inbox under its lock).
     bool DeathMayRun(std::uint8_t boss) const;
     // U14: the same, as the hold's name for the log (nullptr: nothing of ours will run it).
     const char* DeathHold(std::uint8_t boss) const;

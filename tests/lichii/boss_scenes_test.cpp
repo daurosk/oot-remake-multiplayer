@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "coop_boss_beaten.h"
 #include "coop_boss_scenes.h"
 
 namespace proto = coop::protocol;
@@ -2049,6 +2050,69 @@ TEST_CASE("build-boss-rally-pd: the death starts at T for every member") {
     CHECK_FALSE(out.play);
     out = b.Tick(copy, {}, 3'160'000);
     CHECK(out.play.has_value());
+}
+
+TEST_CASE("fix-volvagia-death: a death waiting for its shared start may still run, in the owner's game and a copy's") {
+    // The beaten set given in that wait marks the death event as played, so no game ran the death at T.
+    Director a;
+    Local owner = FireAt(VolvRoom(), 1);
+    owner.boss_made = true;
+    owner.boss_ours = true;
+    owner.boss_alive = true;
+    a.Tick(owner, {}, 1'000'000);
+    CHECK_FALSE(a.DeathMayRun(kVolv));
+    Actions out = a.Tick(owner, {Request{"SageOfFire_DefeatBoss", false}}, 1'100'000);
+    REQUIRE(out.send.size() == 1);
+    REQUIRE(out.send[0].start_in_ms == 250);
+    CHECK(a.DeathMayRun(kVolv));  // held until T
+    a.Tick(owner, {}, 1'400'000);
+    CHECK(a.DeathMayRun(kVolv));  // past T, its own ask not taken yet
+    a.Tick(FireAt(VolvRoom(), 1, true), {Request{"SageOfFire_DefeatBoss", true}}, 1'450'000);
+    CHECK(a.DeathMayRun(kVolv));  // it plays
+    a.Tick(owner, {}, 20'000'000);
+    CHECK_FALSE(a.DeathMayRun(kVolv));  // over
+
+    proto::BossScene death = Scene(1, kVolv, proto::BossSceneKind::outro_start, VolvRoom(), kFire);
+    death.start_in_ms = 250;
+    Director b;
+    Local copy = FireAt(VolvRoom(), 2);
+    copy.boss_made = true;
+    copy.boss_ours = false;
+    copy.boss_alive = false;
+    b.Receive(death);
+    CHECK_FALSE(b.Tick(copy, {}, 3'000'000).play);
+    CHECK(b.DeathMayRun(kVolv));  // waits for T
+    CHECK(b.Tick(copy, {}, 3'160'000).play);
+    CHECK(b.DeathMayRun(kVolv));  // asked
+}
+
+TEST_CASE("fix-volvagia-death: a player elsewhere at the shared start still gets the beaten set on coming in") {
+    const CoopBossBeaten::BeatenSet* set = CoopBossBeaten::ForRoom(kVolv);
+    REQUIRE(set != nullptr);
+    proto::BossScene death = Scene(1, kVolv, proto::BossSceneKind::outro_start, VolvRoom(), kFire);
+    death.start_in_ms = 250;
+    Director b;
+    b.Receive(death);
+    CHECK_FALSE(b.Tick(FireAt(kFar, 2), {}, 3'000'000).play);
+    CHECK_FALSE(b.Tick(FireAt(kFar, 2), {}, 3'300'000).play);  // T passed: nothing asked here
+    CHECK_FALSE(b.Tick(FireAt(VolvRoom(), 2), {}, 4'000'000).play);
+    CHECK_FALSE(b.DeathMayRun(kVolv));
+    const auto alive = [&](std::uint32_t hash) -> std::optional<std::uint32_t> {
+        if (hash == set->quest) {
+            return set->below.back();
+        }
+        for (const auto& w : set->bools) {
+            if (w.hash == hash) {
+                return w.value ? 0u : 1u;
+            }
+        }
+        return std::nullopt;
+    };
+    CoopBossBeaten::Apply apply;
+    const std::vector<std::uint8_t> beaten{kVolv};
+    const auto given = apply.Check(kFire, true, beaten, alive, [](std::uint8_t) { return true; },
+                                   [&](std::uint8_t room) { return b.DeathMayRun(room); });
+    CHECK(given.size() == set->bools.size() + 1);
 }
 
 TEST_CASE("build-boss-rally-pd (review): the owner that held and started the intro still starts the held death") {

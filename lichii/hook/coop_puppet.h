@@ -1575,6 +1575,9 @@ public:
     // fix-puppet-stray-storm-low-memory-0152 (row 2018: 56 creates of a PvP puppet timed out and were deleted): a slot's create that fails again in a row waits twice as long: kRetryMs, 10, 20, then kRetryMs << kRetryDoublings.
     static constexpr std::uint64_t kRetryMs = 5000;
     static constexpr int kRetryDoublings = 3;
+    // Low memory holds a slot's creates only after this many failures in a row: the give-ups (a real Player's, tunic's,
+    // carry's, stand-in's fallback body) come at the 2nd, so a slot held after one would never show its fallback.
+    static constexpr int kMemoryHoldFails = 2;
 
     // design-form-move P2 (4): any actor's playing animation for the forms caller (CoopEnemyFormsGame), by the same
     // readers the puppets use: its AS controller's slot-0 command (OwnCommand) and frame (Frame). None: unread.

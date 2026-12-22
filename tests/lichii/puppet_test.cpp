@@ -5822,8 +5822,8 @@ TEST_CASE("puppet: creates that time out in a row wait 5, 10, 20, then 40 s") {
     REQUIRE(d.Slots()[0].phase == Phase::live);
 }
 
-// The same fix: while the PC is nearly out of memory, a slot whose create failed is not asked again (no create, time
-// out, delete loop); one line; asked at once when memory is back. A slot's first create still goes.
+// The same fix: while the PC is nearly out of memory, a slot whose create failed twice is not asked again (no create, time
+// out, delete loop); one line; asked at once when memory is back. A slot's first two creates still go.
 TEST_CASE("puppet: a failed create waits while the PC is nearly out of memory, one line, asked when memory is back") {
     CommitFreeReset reset;
     CoopBodyCount::SetCommitFree(CoopMemProbe::kLowMb - 50);
@@ -5835,13 +5835,17 @@ TEST_CASE("puppet: a failed create waits while the PC is nearly out of memory, o
     REQUIRE(Find(calls, addr::kCreate) != nullptr);            // the first create goes, low memory or not
     std::uint64_t t = Director::kCreateTimeoutMs + 1;
     CHECK(Frame(d, g, t).empty());                             // timed out
+    calls = Frame(d, g, t += Director::kRetryMs);
+    REQUIRE(Find(calls, addr::kCreate) != nullptr);            // the second goes too (the fallbacks count two)
+    t += Director::kCreateTimeoutMs + 1;
+    CHECK(Frame(d, g, t).empty());                             // timed out again
     for (t += 1000; t < 200000; t += 1000) {
         calls = Frame(d, g, t);
         CHECK(Find(calls, addr::kCreate) == nullptr);  // held: no create for minutes
     }
     int held = 0;
     for (const auto& line : log) {
-        held += line.find("creates that failed wait: this PC is nearly out of memory") != std::string::npos ? 1 : 0;
+        held += line.find("creates that keep failing wait: this PC is nearly out of memory") != std::string::npos ? 1 : 0;
     }
     CHECK(held == 1);
     // Still under kRearmMb: held (no flapping at the line).
@@ -5868,12 +5872,12 @@ TEST_CASE("puppet: low memory never holds the first create of a real Player's fa
     CoopPuppet::SetNativeFail(&RecordNativeFail);
     Game g;
     Director d;
+    CoopBodyCount::SetCommitFree(CoopMemProbe::kLowMb - 50);  // low all along: the second try is what falls back
     d.SetInput(Wants({At(1, 0, 0, 0, CoopNativePlayer::RemoteActorFor(false))}));
     Frame(d, g, 0);
     Frame(d, g, Director::kCreateTimeoutMs + 1);          // timeout 1
     auto calls = Frame(d, g, Director::kCreateTimeoutMs + 6000);
     REQUIRE(Find(calls, addr::kCreate) != nullptr);
-    CoopBodyCount::SetCommitFree(CoopMemProbe::kLowMb - 50);
     std::uint64_t t = 2 * Director::kCreateTimeoutMs + 6001;
     Frame(d, g, t);                                       // timeout 2: the fallback
     REQUIRE(g_native_fails.size() == 1);

@@ -3085,10 +3085,10 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                 slot.retry_ms = now_ms;
                 return std::nullopt;
             }
-            // fix-puppet-stray-storm-low-memory-0152: a slot whose create already failed is not asked again while the PC
-            // is nearly out of memory: each try allocates and frees a whole body. Shown as a not-made puppet is (name tag
+            // fix-puppet-stray-storm-low-memory-0152: a slot whose create failed twice in a row (kMemoryHoldFails) is not
+            // asked again while the PC is nearly out of memory: each try allocates and frees a whole body. Shown as a not-made puppet is (name tag
             // and fairy); asked at once when memory is back, within kRetryMs in a new scene or session. A body's first
-            // create still goes (a real Player's fallback puppet too): a tight but working PC shows its players.
+            // two creates still go (a real Player's fallback puppet too): a tight but working PC shows its players.
             if (t->actor != slot.actor_name) slot.fails_in_row = 0;  // another body: its own count
             if (MemoryHold(slot)) {
                 slot.retry_ms = now_ms;
@@ -9084,12 +9084,12 @@ void Director::MemoryState() {
 }
 
 bool Director::MemoryHold(const Slot& slot) {
-    if (!memory_low_ || slot.fails_in_row == 0) {
+    if (!memory_low_ || slot.fails_in_row < kMemoryHoldFails) {
         return false;
     }
     if (!memory_hold_said_) {
         memory_hold_said_ = true;
-        Say("P" + std::to_string(slot.number) + " " + slot.actor_name + ": creates that failed wait: this PC is nearly "
+        Say("P" + std::to_string(slot.number) + " " + slot.actor_name + ": creates that keep failing wait: this PC is nearly "
             "out of memory (" + std::to_string(CoopBodyCount::CommitFree()) + " MB free); asked again when memory is "
             "free or the scene changes");
     }

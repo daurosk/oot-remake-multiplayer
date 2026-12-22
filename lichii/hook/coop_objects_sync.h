@@ -42,11 +42,13 @@
 #include <utility>
 #include <vector>
 
+#include "coop/presence/blend.hpp"
 #include "coop/protocol/messages.hpp"
 #include "coop_boss_mirror.h"
 #include "coop_boss_watch.h"
 #include "coop_digest.h"
 #include "coop_npc_anim.h"
+#include "coop_obstacle_end.h"
 #include "coop_guard.h"
 #include "coop_copy_delay.h"
 #include "coop_show_delay.h"
@@ -1523,6 +1525,13 @@ public:
     // with their life never read at 0. One that leaves further away was
     // unloaded.
     void SetPlayer(std::optional<coop::protocol::Vec3> player) { player_ = player; }
+    // Whether our player can see or hear a thing at a place (none set: yes). One that cannot be seen is deleted when
+    // taken, not ended by its own end.
+    void SetInSight(std::function<bool(const coop::protocol::Vec3&)> in_sight) { in_sight_ = std::move(in_sight); }
+    // After Tick: the taken obstacles to ask for their own end now (CoopObstacleEnd::Ender::Want), and every one that
+    // is ending by itself (the world sync leaves them alone).
+    std::vector<CoopObstacleEnd::Ask> EndAsks(std::uint64_t now_us) const;
+    std::set<std::uint64_t> Endings() const;
 
     // Row 230. Present thread, before Tick: our own Link took a new hit (its Life step, CoopObjects::NoteOurLinkStepHit)
     // whose attacker stood at `from` (the hit record's +0x2a0; its +0x240 word is a handle, not an actor), with these
@@ -1888,7 +1897,7 @@ public:
     // death never ended it).
     static constexpr std::uint64_t kHeldSayUs = 10'000'000;
     // Present thread, every frame: where each copy we do not own should be.
-    void Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const;
+    void Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws = true) const;
 
     // Present thread: for each copy we do not own, the owner's latest
     // animation and its frame (the mover compares it with the copy's own).
@@ -2274,6 +2283,7 @@ private:
         std::optional<coop::protocol::ObjectLook> look;     // row 344: none: the owner's model shows no stun
         std::optional<coop::protocol::StatusLook> status;   // design-enemy-status-looks P1: none: no condition
         std::vector<std::uint8_t> anim_plays;               // design-boss-copy-smooth-0151 S1 (component 41)
+        bool seed = false;  // row 392's hand-over stand-in (where our copy stood), not an owner's sample
     };
     struct Object {
         coop::protocol::ObjectId id;
@@ -2427,6 +2437,8 @@ private:
         std::uint64_t off_since = 0;
         std::uint64_t off_said_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
+        // design-sync-smoothness-0152 P3: how its drawn place takes up a jump of its owner's (Poses; drawing only).
+        mutable coop::presence::blend::JumpBlend blend;
         // A hurt asked of the game: drops up to this much are not our hits.
         std::int32_t hurt_left = 0;
         std::int32_t hurt_target = 0;
@@ -2843,6 +2855,7 @@ private:
         std::uint8_t owner = 0;
         std::uint64_t near_us = 0;
         std::uint64_t heard_us = 0;  // its OBJECT_SPAWN or last OBJECT_SAMPLE
+        std::uint64_t sent_us = 0;   // design-sync-smoothness-0152 P2: the newest sample's stamp that set position
     };
     std::map<coop::protocol::ObjectId, Held> held_;
     // Report 99 review: placed ids whose copy (decided_) was killed here this
@@ -2898,6 +2911,8 @@ private:
     // Each other player's scene and the server time of its latest sample
     // (guarded by inbox_mutex_: PLAYER_SAMPLE comes too often for the inbox).
     std::map<std::uint8_t, std::pair<std::string, std::uint64_t>> scenes_;
+    // design-sync-smoothness-0152 P2: each player's newest PLAYER_SAMPLE taken for scenes_ and places_ (with them).
+    std::map<std::uint8_t, coop::protocol::SampleTime> newest_player_;
     // Where the other players stand (same guard), with the sample's server time.
     std::map<std::uint8_t, std::pair<coop::protocol::Vec3, std::uint64_t>> places_;
     std::map<std::string, unsigned> order_;    // next order per name, this scene visit
@@ -2951,7 +2966,7 @@ private:
         unsigned ticks = 0;
         std::set<std::uint64_t> addresses;
         bool near_said = false;
-        std::set<std::uint64_t> late;  // obstacles bound after the window (IsTakenObstacle): removed without a burn
+        std::set<std::uint64_t> late;  // obstacles loaded after the take or out of sight: removed, not ended natively
         std::map<std::uint64_t, std::uint64_t> broke_at;  // address: when life 0 was written
         std::uint64_t since_us = 0;          // when the take came
         std::set<std::uint64_t> shown_open;  // chests that showed themselves open
@@ -2993,18 +3008,25 @@ private:
         std::uint64_t lid_seen_us = 0;  // when the opening first showed (0: not yet)
         std::string idle_over = "Close";  // the open idle's only_over until it took
     };
-    // deku-visuals-b: a web another player burnt plays its own kWebBurn
-    // here (Plays) before its break or remove: kWebBurnUs once it showed,
-    // or kWebBurnTryUs if it never takes (then as before).
-    static constexpr const char* kWebBurn = "Burn";
-    static constexpr std::uint64_t kWebBurnUs = 2'500'000;
-    static constexpr std::uint64_t kWebBurnTryUs = 1'000'000;
-    struct WebBurn {
-        std::uint64_t since_us = 0;  // when first asked
-        std::uint64_t seen_us = 0;   // when it first showed kWebBurn (0: not yet)
-        bool failed = false;         // never took: broken as before
+    // fix-taken-obstacle-native-break-0152: an obstacle another player ended, loaded and in sight here when its key
+    // came, ends by its own end (coop_obstacle_end.h), asked for kEndAskUs. It goes by itself; one still standing
+    // kEndUs after (a burn: one that never showed kWebBurn in kEndAskUs) is broken or deleted as before.
+    static constexpr const char* kWebBurn = "Burn";  // what a burning web's AI plays
+    static constexpr const char* kThaw = "Melt";     // Obj_Ice_A_01's own melting, 1 s before its death
+    static constexpr std::uint64_t kEndAskUs = 1'000'000;
+    static constexpr std::uint64_t kThawUs = 1'000'000;
+    static constexpr std::uint64_t kEndUs = 6'000'000;  // (WorldSync::kDeleteUs: a crate takes 4.6 s to go by itself)
+    struct Ending {
+        CoopObstacleEnd::End end = CoopObstacleEnd::End::none;
+        std::string name;
+        std::uint64_t hash = 0;
+        coop::protocol::Vec3 at{};
+        std::uint64_t since_us = 0;
+        std::uint64_t seen_us = 0;  // a burn or thaw: when its animation first showed (0: not yet)
+        bool failed = false;        // did not end by itself
     };
-    std::map<std::uint64_t, WebBurn> web_burns_;
+    std::map<std::uint64_t, Ending> endings_;  // by actor
+    std::function<bool(const coop::protocol::Vec3&)> in_sight_;
     std::set<std::uint64_t> own_web_burns_;  // webs our own game burns, said once (fix-owner-deku-spider-web-0152)
     unsigned chests_opened_twice_ = 0;
     std::map<std::uint64_t, ChestShow> chest_shown_;

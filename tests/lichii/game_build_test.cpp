@@ -81,6 +81,7 @@ TEST_CASE("game build: the table agrees with the readers' constants") {
     CHECK(m.create_actor == p::kCreate);
     CHECK(m.malloc == p::kMalloc);
     CHECK(m.request_delete == p::kRequestDelete);
+    CHECK(m.request_death == p::kRequestDeath);
     CHECK(m.take_created == p::kTakeCreated);
     CHECK(m.drop_create == p::kDropCreate);
     CHECK(m.play_as == p::kPlayAs);

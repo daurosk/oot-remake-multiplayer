@@ -85,7 +85,7 @@ MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customiz
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",
               "find-options", "custom-difficulty", "hv-setup", "hv-rules", "trial")
-MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
+MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 
 
@@ -445,6 +445,16 @@ def parse(text):
                 fail("want: face X Z")
             s.kind = "face"
             s.x, s.z = (_number(v) for v in w[1:])
+        elif cmd == "GUARD":
+            # kit-shield-aim: the module turns Link to the nearest actor of that name ("guard NAME"), then ZL is held
+            # for TICKS here: the game's own lock-on and shield (the Mirror Shield up at a beam).
+            if len(w) not in (2, 3) or _WHOLE.fullmatch(w[1]) or (len(w) == 3 and _ticks(w[2]) is None):
+                fail("want: guard ACTOR [TICKS]")
+            s.kind, s.name, s.text = "guard", w[1], "guard " + w[1]
+            if len(w) == 3:
+                steps.append(s)
+                s = Step("timed", number, _ticks(w[2]))
+                s.buttons = [KEYS["ZL"]]
         elif cmd == "AIM":
             # Row 173: our next arrow is watched and nudged the last bit when its flight already points within 4 degrees
             # and 0.5 m of X Y Z (CoopObjects::QueueTestAim). Link is not turned.

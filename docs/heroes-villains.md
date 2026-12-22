@@ -43,9 +43,7 @@ needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv st
 
 - Bosses and mini-bosses cannot be taken (the Lizalfos, Big Octo, Dark Link, Meg and Nabooru's Iron Knuckle ones
   too), nor the enemy kinds that are no forms kind.
-- The enemy's life is not handed to the form and back, so the Bonus life option does nothing.
 - Malice is counted but cannot be spent: the Malice spawns option raises no enemy.
-- A spirit cannot fly through a boss door, even with a Hero already in the boss room.
 - Invasion and Dungeon-entrance spawn are designs only.
 
 ## The idea
@@ -250,9 +248,12 @@ feeds them is MVP step 3.
    game: nothing is asked of the door, our Link is only put 1.8 m past its middle (`CoopBoss::MoveLink`). The room
    beyond loads as for Link, because the game loads rooms around him and that move is the one `/teleport` already
    uses into another dungeon room **[game, U15]**. Crawlspaces and ladders are used as Link uses them.
-6. **Boss rooms** (the coordinator's default, for the human to change): a boss door lets a fairy through only while a
-   Hero is already in that boss room (`BOSS_ROOM`, states 1 to 3), so a Villain never gets there first. A fairy that
-   finds itself in a boss room with no Hero in it (a way in with no door, or the Heroes left) is moved to a Hero.
+6. **Boss rooms** (the coordinator's default, for the human to change): a boss door lets a fairy in only while a Hero is
+   past it (`BOSS_ROOM`: their intro started or their fight is on, not only near the room), so a Villain never gets
+   there first; out of the room it always lets it through. A fairy in a boss room, past its door, with no Hero in it (a
+   way in with no door, or the Heroes left) is moved to a Hero. Jabu-Jabu's door makes Barinade by its own event: until
+   our game has made it, that door holds, as for the other co-op moves (`CoopBoss::MayMoveIn`). The door is told by
+   its place (`CoopHvSpiritGame::BossRoomBehind`).
 
 ### Names and the Lens (human decisions 2026-12-08)
 
@@ -590,8 +591,9 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
    the form's place with its old verb and sends "released"; the form's death kills it there through the game's hit
    path and sends "died" with the last player who struck the form within 5 s (`CoopHvGame::NoteFormHit`). A release
    the server turns down (a hit just before it) is sent again each second. Every other game sets brain verb 62 on
-   its copy of that object id while it is possessed and its old verb after. Not built yet: the enemy's life handed
-   to the form and back (`coop_hv_life.h`). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
+   its copy of that object id while it is possessed and its old verb after. The form's Life is
+   the enemy's plus Bonus life, never the Villain's hearts, and what is left of the enemy's own goes back to it at a
+   release (`coop_hv_life.h`, log "hv life:"). Pure part: `coop_hv_possess.h`, test `tests/lichii/hv_possess_test.cpp`.
    The pack: `tools/puppet_pack/enemy_forms.py` (`make_villain_variant`) and `spirit_fairy.py`.
 4. **Rounds**: `ROUND_STATE` in the server (counts from `DBNO_STATE` and `POSSESS_STATE`, the goal, the length), the
    DBNO rule change, `/round`. Tests: in the session test (each way a round ends, counts, refill) and
@@ -635,7 +637,8 @@ every host option above (Villain lives, Hero respawns, bonus life, friendly fire
 18. U13 hop: B presses the left stick: B appears beside A; a second press within the host's hop wait does nothing.
 19. U12 doors: B flies into a closed `Obj_Door*` or a shutter: B is on the other side (log `coop: hv spirit:`).
 20. Spirit code: `lichii/hook/coop_hv_spirit_game.{h,cpp}` (pad filter, flight, hop, doors, the fairy copy 1 m up;
-    test `tests/lichii/hv_spirit_test.cpp`). Not built: a boss door (no state yet for a Hero in the boss room).
+    test `tests/lichii/hv_spirit_test.cpp`). A boss door that holds says
+    `coop: hv spirit: boss door: held (no Hero past it)`, at most once in 5 s.
 
 ## Design only (not built)
 
@@ -742,7 +745,7 @@ The list is the dungeon's own enemies that have a form and a Foe, plus one or tw
   to a Hero, and a spirit with little life left never gets a Game Over.
 - **U12**: which actors are the doors (candidates `Obj_Door_*`, `Obj_SwitchShutter_*`): the fairy's door pass finds
   a plain, a locked, a barred and a boss door by name and takes its middle and facing from the actor; a boss door is
-  told by its lock (`CoopDungeon::LockDoors`) or by the boss room beyond it.
+  told by its place (`CoopLiveEvents::BossDoors`).
 - **U13**: the stripped `Obj_Fairy` actor loads and shows, stays where it is put, and moves on the other games; nothing
   can hit, target, catch, bottle or talk to it, it gives no heal and it pushes nobody.
 - **U14**: flight: with gravity scale 0 and its speed set each frame, Link rises, sinks and flies, and walls, floors and

@@ -339,6 +339,17 @@ class ParseTest(unittest.TestCase):
                 hs.parse(bad)
             self.assertIn(want, str(e.exception))
 
+    def test_guard_turns_in_the_module_then_holds_zl(self):  # kit-shield-aim: the Mirror Shield up at a beam
+        turn, hold, only = hs.parse("guard Enemy_DungeonBoss_Kotake 300\nguard Enemy_DungeonBoss_Koume\n")
+        self.assertEqual((turn.kind, turn.name, turn.text), ("guard", "Enemy_DungeonBoss_Kotake", "guard Enemy_DungeonBoss_Kotake"))
+        self.assertEqual((hold.kind, hold.ticks, hold.buttons), ("timed", 300, [hs.KEYS["ZL"]]))
+        self.assertEqual(only.text, "guard Enemy_DungeonBoss_Koume")
+        self.assertIn("guard", hs.MODULE_ONLY)
+        for bad in ("guard", "guard 4096 10", "guard Enemy_X y", "guard Enemy_X 1 2"):
+            with self.assertRaises(hs.ScriptError) as e:
+                hs.parse(bad)
+            self.assertIn("want: guard ACTOR [TICKS]", str(e.exception))
+
     def test_key_names(self):
         s = hs.parse("hold DUP+LCLICK+RCLICK+MINUS+RSTICK_LEFT 5")[0]
         self.assertEqual(s.buttons, ["UP", "LS", "RS", "MINUS"])

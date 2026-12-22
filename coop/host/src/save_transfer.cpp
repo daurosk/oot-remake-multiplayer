@@ -409,6 +409,13 @@ std::optional<fs::file_time_type> newest_write(const fs::path& game_dir) {
   return t;
 }
 
+std::optional<fs::file_time_type> slot_unknown_since(std::optional<fs::file_time_type> since, const PlayedSlot& played,
+                                                     bool nothing, bool in_game, bool loaded, fs::file_time_type now) {
+  if (nothing || (played.slot() && played.source() != PlayedSlot::Source::write)) return std::nullopt;
+  if (!played.slot() && in_game && (!since || loaded)) return now;
+  return since;
+}
+
 std::optional<NewerSlot> newer_slot_of_play(const fs::path& played, const std::map<std::string, std::string>& ids) {
   const auto id = ids.find(played.filename().string());
   if (id == ids.end() || id->second.empty()) return std::nullopt;

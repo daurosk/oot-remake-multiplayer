@@ -118,6 +118,7 @@ static_assert(kMaxOutboxParts * protocol::kMaxSavePart <= 4 * std::size_t{protoc
               "the save outbox grew: raise coop::net::kSlowPeerBytes with it");
 
 // What the host sends, and when (on the network thread under the hook's lock).
+// (The slot the host plays is not known: an ask waits for the game's next save instead, guess_held.)
 // A guest's ask is answered AT ONCE with the newest slot on disk, also right
 // after the host's own save load: a guest never waits on the host's next door
 // for a save. With no slot on disk the asker is told so at once
@@ -381,6 +382,14 @@ class PlayedSlot {
   bool windows_ = false;  // patch 0024's windows came at least once
   bool loaded_ = false;   // a load since the title
 };
+
+// Since when the host plays a file whose slot is not known (Planner::due's slot_unknown_since, H10), from the last
+// frame's `since`. `nothing`: no file of the group's is played (a new game not saved yet, a run). `loaded`: a save load
+// of ours this frame. A slot known by its write keeps `since`: the game opens the file before the save is in it, and
+// the autosave slots rotate, so until then it holds an older save (guess_held ends with the new write time).
+std::optional<std::filesystem::file_time_type> slot_unknown_since(
+    std::optional<std::filesystem::file_time_type> since, const PlayedSlot& played, bool nothing, bool in_game,
+    bool loaded, std::filesystem::file_time_type now);
 
 // The slot to send: `played` when it is a slot_NN folder of `game_dir` with a progress.sav, else the newest
 // (newest_slot). `played_used` says which.

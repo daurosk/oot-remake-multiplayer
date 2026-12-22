@@ -1550,8 +1550,10 @@ void NewerSaveLocked(bool decided) {
     if (!std::exchange(g_newer_connected, true) || decided) g_newer_due = true;
     if (g_newer_due && g_played.slot() && g_playthroughs && CoopGoldMode::HostsOwn()) {
         g_newer_due = false;
-        // (never the co-op folder: its slots are copies of one save, written one after the other)
-        if (!save::is_coop_dir(g_played.slot()->parent_path())) {
+        // (never the co-op folder: its slots are copies of one save, written one after the other; never a slot known by
+        // the game's write: that is the newest, but its file has the old time until the save is in it)
+        if (g_played.source() != save::PlayedSlot::Source::write &&
+            !save::is_coop_dir(g_played.slot()->parent_path())) {
             const auto newest = save::newest_slot(g_played.slot()->parent_path());
             const auto newer = save::newer_slot_of_play(*g_played.slot(), g_playthroughs->Slots());
             const std::string name = g_played.slot()->filename().string();
@@ -1670,9 +1672,8 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
         } else if (known) {
             LOG_INFO(Core, "coop: save: we loaded {}: every guest gets it now", g_played.slot()->filename().string());
         } else {
-            LOG_INFO(Core, "coop: save: we loaded a save (which slot is not known here): a guest that asks gets our "
-                           "newest save at once, and every guest gets this one after the game's next save (a door "
-                           "or a save point)");
+            LOG_INFO(Core, "coop: save: we loaded a save (which slot is not known here): every guest gets it "
+                           "after the game's next save (a door or a save point)");
         }
     }
     // A new game not saved yet: the guests hear "no save yet", never another slot of ours (player report 120).
@@ -1686,12 +1687,10 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
     }
     // design-progress-loss-0152 H10: a file played whose slot is not known (the emulator, a load whose read was not
     // seen). On the title nothing is played yet: the save sent there is followed by the one the host then loads.
-    if (g_trial || new_game || g_played.slot()) {
-        g_slot_unknown_since.reset();
-    } else if (g_in_game && (!g_slot_unknown_since || host_reset || host_kept)) {
-        g_slot_unknown_since = fs::file_time_type::clock::now();
-        g_guess_logged = false;
-    }
+    const auto unknown_before = g_slot_unknown_since;
+    g_slot_unknown_since = save::slot_unknown_since(unknown_before, g_played, g_trial || new_game, g_in_game,
+                                                    host_reset || host_kept, fs::file_time_type::clock::now());
+    if (g_slot_unknown_since != unknown_before) g_guess_logged = false;
     const fs::path& story = StoryDirLocked();
     // Twice a second: what the host owes (it reads the folder's file times).
     if (!story.empty() && !g_planner.idle() && g_folder_every.Due(CoopEvery::NowUs())) {

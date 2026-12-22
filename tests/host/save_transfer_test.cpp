@@ -1005,6 +1005,32 @@ TEST_CASE("save transfer: no guessed slot goes to a guest before the host's game
     CHECK_FALSE(p.guess_held(old, std::nullopt));
     CHECK(p.due(old, 2'000) == std::vector<Send>{{2, proto::SaveReason::join}});
   }
+  SUBCASE("since when: the slot not known in play, and a slot known by its write waits for that write") {
+    using Played = save::PlayedSlot;
+    const auto later = loaded + std::chrono::seconds(30);
+    const auto since = [&](std::optional<fs::file_time_type> was, const Played& played, bool in_game = true,
+                           bool load = false, bool nothing = false) {
+      return save::slot_unknown_since(was, played, nothing, in_game, load, later);
+    };
+    Played played;
+    CHECK_FALSE(since(std::nullopt, played, false));   // the title
+    CHECK(since(std::nullopt, played) == later);
+    CHECK(since(loaded, played) == loaded);
+    CHECK(since(loaded, played, true, true) == later);   // another load
+    CHECK_FALSE(since(loaded, played, true, false, true));   // a new game, a run
+    // The rotated autosave slot is opened: its file still holds an older save, the asks keep waiting.
+    played.on_open("save/slot_03", true, 1);
+    CHECK(since(loaded, played) == loaded);
+    save::Planner p;
+    CHECK(p.on_ask(2, 1'000, loaded));
+    CHECK(p.due(old, 60'000'000, since(loaded, played)).empty());
+    CHECK(p.due(saved, 61'000'000, since(loaded, played)) ==
+          std::vector<Send>{{2, proto::SaveReason::join, false, true}});
+    CHECK_FALSE(since(std::nullopt, played));   // known by a write from the start: nothing waits
+    played.on_load_window(true, 1, "save/slot_03", true);
+    played.on_load_window(false, 2, "save/slot_12", false);
+    CHECK_FALSE(since(loaded, played));   // a load that was read: known
+  }
   SUBCASE("a new game with nothing on disk still says so at once") {
     save::Planner p;
     CHECK(p.on_ask(2, 1'000));
